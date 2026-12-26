@@ -89,6 +89,8 @@ impl PhotocraftApp {
         })?;
         self.os_clip_sig = Some(svg_clip_signature(&clip));
         self.os_clip_ours = None;
+        // Our purged copy is no longer on the OS clipboard: the same pixels seen later were put there by someone else.
+        self.os_clip_purged = None;
         self.os_clip_svg = clip.svg.clone();
         *self.session.clipboard = Some(clip);
         self.clip_external = true;
@@ -319,6 +321,11 @@ impl PhotocraftApp {
         if self.os_clip_sig == Some(sig) && self.session.clipboard.is_some() {
             return Ok((false, true));
         }
+        // An OS clipboard that premultiplies alpha changes the straight bytes the signature samples:
+        // our own copy is then recognised by its full hash (#29695).
+        if self.session.clipboard.is_some() && self.os_clip_ours.is_some_and(|ours| ours == full_hash(w, h, &bytes)) {
+            return Ok((false, true));
+        }
         if self.is_purged_copy(w, h, &bytes) {
             // The window was away since the purge, but nothing newer was copied: grey Paste again.
             crate::menus::note_clipboard_purged(self);
@@ -342,6 +349,8 @@ impl PhotocraftApp {
         self.os_clip_svg = self.os_svg_now().flatten();
         self.os_clip_sig = Some(sig);
         self.os_clip_ours = None;
+        // Our purged copy is no longer on the OS clipboard: the same pixels seen later were put there by someone else.
+        self.os_clip_purged = None;
         self.clip_external = true;
         self.clip_unmirrored = false;
         self.drop_os_clipboard_export();

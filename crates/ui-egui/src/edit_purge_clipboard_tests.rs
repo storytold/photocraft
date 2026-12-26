@@ -103,6 +103,51 @@ fn a_purged_copy_is_not_pasted_back_from_the_os_clipboard() {
 }
 
 #[test]
+fn a_paste_before_the_purge_keeps_the_copy_known_on_a_clipboard_that_premultiplies() {
+    // The OS clipboard stores colours premultiplied, so semi-transparent straight bytes change.
+    let os = OsClipboard::default();
+    let (write, read) = (os.clone(), os.clone());
+    let services = Services {
+        clipboard_set_image: Some(Box::new(move |w, h, bytes| {
+            let altered = bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|px| {
+                    let a = u32::from(px[3]);
+                    let back = |c: u8| ((u32::from(c) * a + 127) / 255 * 255 + a / 2).checked_div(a).unwrap_or(0) as u8;
+                    [back(px[0]), back(px[1]), back(px[2]), px[3]]
+                })
+                .collect();
+            *write.lock().unwrap() = Some((w, h, altered));
+            Ok(())
+        })),
+        clipboard_get_image: Some(Box::new(move || Ok(read.lock().unwrap().clone()))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    let bytes = [200u8, 100, 50, 128].repeat(64);
+    let bounds = photocraft_geom::Rect::new(0, 0, 8, 8);
+    *app.session.clipboard = Some(photocraft_engine::edit_cmds::Clip {
+        components: None,
+        surface: photocraft_raster::Surface::from_interleaved(photocraft_color::PixelFormat::RGBA8, bounds, &bytes),
+        bounds,
+        layers: None,
+        resolution: None,
+        source: None,
+        svg: None,
+        board: None,
+    });
+    app.export_os_clipboard();
+    assert_ne!(os.lock().unwrap().as_ref().unwrap().2[0], bytes[0], "the fake clipboard changes the sampled byte");
+
+    invoke(&mut app, "edit.paste").unwrap();
+    invoke(&mut app, "edit.purge.clipboard").unwrap();
+    assert_eq!(enabled(&app), [false; 3]);
+}
+
+#[test]
 fn a_purge_leaves_another_applications_image_to_paste() {
     let theirs = Some((3, 2, [255u8, 0, 0, 255].repeat(6)));
     let paste_width = |app: &mut PhotocraftApp| {
@@ -114,9 +159,15 @@ fn a_purge_leaves_another_applications_image_to_paste() {
     let os = OsClipboard::default();
     let mut app = copied(&os);
     invoke(&mut app, "edit.purge.clipboard").unwrap();
+    let purged = os.lock().unwrap().clone();
     *os.lock().unwrap() = theirs.clone();
     window_was_away(&app);
     assert_eq!(paste_width(&mut app), 3);
+
+    // The purged pixels put back from outside after that: they are on the OS clipboard now, so they paste.
+    *os.lock().unwrap() = purged;
+    window_was_away(&app);
+    assert_eq!(paste_width(&mut app), 16);
 
     // Our own copy came back from there with one pixel changed.
     let mut app = copied(&os);
