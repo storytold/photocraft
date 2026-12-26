@@ -1105,3 +1105,54 @@ fn a_claim_that_was_taken_away_no_longer_changes_the_record() {
     }
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Windows keeps the claim's name while it is held, but not what the way to it leads to: a backup folder reached through
+/// a junction is another one once that is pointed elsewhere. The record there is another save's, and stays.
+#[cfg(windows)]
+#[test]
+fn a_claim_whose_backup_folder_is_pointed_elsewhere_leaves_the_record_there() {
+    let (dir, sidecar, first) = folder("claim-elsewhere");
+    let (second, backups) = (dir.join("second"), dir.join("link"));
+    create_private(&second).unwrap();
+    let point_at = |folder: &Path| {
+        let _ = fs::remove_dir(&backups);
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&backups).arg(folder).output().unwrap();
+        assert!(made.status.success(), "{made:?}");
+    };
+    let destination = Destination::new(&sidecar, &backups);
+    let theirs = destination.pending([1, 2, 3], NEW, OTHER);
+    let another_save_there = || {
+        point_at(&second);
+        let another = destination.claim().unwrap();
+        another.store(&theirs).unwrap();
+        another
+    };
+    // The save takes its record back when it refuses to write, and removes it when it is done.
+    for (at, refused) in [(Step::Compare, true), (Step::Recorded, false)] {
+        point_at(&first);
+        fs::write(&sidecar, OLD).unwrap();
+        let mut another = None;
+        let saved = update_at(&sidecar, OLD, NEW, &backups, |step, bytes| {
+            if step == at {
+                another = Some(another_save_there());
+                if refused {
+                    bytes.clear();
+                }
+            }
+            Ok(())
+        });
+        assert!(another.is_some() && saved.is_err(), "{at:?}: {saved:?}");
+        assert!(fs::read(&destination.backup).is_ok_and(|kept| kept == theirs), "{at:?}: the other record is gone");
+        assert_eq!(fs::read(&sidecar).unwrap(), if refused { OLD } else { NEW }, "{at:?}");
+    }
+    point_at(&first);
+    let late = destination.claim().unwrap();
+    let another = another_save_there();
+    for changed in [late.remove(), late.store(b"late"), late.set_aside(&dir.join("aside"))] {
+        assert_ne!(changed.unwrap_err().kind(), io::ErrorKind::WouldBlock, "it is not taken for a save under way");
+        assert!(fs::read(&destination.backup).is_ok_and(|kept| kept == theirs), "the other record is gone");
+    }
+    drop((late, another));
+    fs::remove_dir(&backups).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+}
