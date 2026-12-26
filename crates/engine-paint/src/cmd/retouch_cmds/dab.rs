@@ -9,8 +9,8 @@ use super::{
 #[cfg(test)]
 use super::parse_brush;
 use photocraft_algo::retouch::{
-    SPONGE_SINGLE_CHANNEL_FLOW, alt_swap_tone_curve, dodge_burn_by_luma, local_blur3x3, local_sharpen3x3, luma, single_channel_midtones, sponge_chroma_gain,
-    sponge_oklab_chroma, sponge_rgb, sponge_single_channel, tone_curve,
+    SPONGE_SINGLE_CHANNEL_FLOW, alt_swap_tone_curve, dodge_burn_by_luma, local_blur3x3, local_sharpen3x3, luma, single_channel_dodge, single_channel_midtones,
+    sponge_chroma_gain, sponge_oklab_chroma, sponge_rgb, sponge_single_channel, tone_curve,
 };
 use photocraft_color::{ColorMode, SampleType};
 
@@ -479,9 +479,9 @@ fn linear_dodge(v: f32, e: f32, range: ToneRange) -> f32 {
     }
 }
 
-/// The single-channel reference was measured at Exposure 50 % only (#12675, #12689, #33247). Other
-/// exposures keep the luma curve in 8-bit Grayscale and on layer masks; see [`single_channel_tone`]
-/// for the other targets.
+/// The single-channel reference was measured at Exposure 50 % only (#12675, #12689, #33247). At other
+/// exposures Burn keeps the luma curve in 8-bit Grayscale and on layer masks, and Dodge takes
+/// [`single_channel_dodge`] (#33510); see [`single_channel_tone`] for the other targets.
 const MEASURED_SINGLE_CHANNEL_EXPOSURE: f32 = 0.5;
 
 /// The 32-bit Burn reference was measured at Exposure 50 % only (#12674); other exposures keep the
@@ -787,14 +787,18 @@ impl DabTool {
     pub(super) fn effect(&self, fmt: PixelFormat, spacing: f32, airbrush: bool) -> DabEffect {
         let sp = spacing;
         match self.clone() {
+            // Dodge in 8-bit Grayscale and on a layer mask has its own curve at every range and
+            // exposure (#12675, #12689, #33510).
+            Self::DodgeByLuma { range, exposure, target, .. } if target.grayscale_or_mask(fmt) => {
+                let limit: BoxedTone = Box::new(move |c| c.map(|v| single_channel_dodge(v, 1.0, range)));
+                build_up_stroke(fmt, limit, None, 0.0, airbrush, None, move |c| c.map(|v| single_channel_dodge(v, exposure, range)))
+            }
             // Dodge's Protect Tones curves weren't measured in other colour modes, on masks and
-            // channels or on single colour channels (#12680): those keep moving luma. The 8-bit
-            // Grayscale default and the 32-bit curves below are what they used before (#12675,
-            // #12689, #12687) and the other single-channel targets' (#33508), so those cases go
-            // the same way as a `Tone`.
+            // channels or on single colour channels (#12680): those keep moving luma. The 32-bit
+            // curves below are what they used before (#12687) and the other single-channel
+            // targets' (#33508), so those cases go the same way as a `Tone`.
             Self::DodgeByLuma { range, exposure, target, alt_swap } => {
-                let single_channel = range == ToneRange::Midtones
-                    && ((target.grayscale_or_mask(fmt) && (exposure - MEASURED_SINGLE_CHANNEL_EXPOSURE).abs() < 1e-4) || target.other_single_channel(fmt));
+                let single_channel = range == ToneRange::Midtones && target.other_single_channel(fmt);
                 if single_channel || fmt.sample == SampleType::F32 {
                     Self::Tone { burn: false, range, exposure, protect: true, target, alt_swap }.effect(fmt, spacing, airbrush)
                 } else {
