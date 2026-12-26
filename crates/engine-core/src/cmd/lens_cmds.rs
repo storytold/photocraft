@@ -172,6 +172,13 @@ pub(crate) fn edited_lens_params(s: &Session, previous: &Value, patch: &Value, r
         (Value::Object(old), Value::Object(new)) => old.extend(new.clone()),
         (slot, value) => *slot = value.clone(),
     }
+    // Only Auto Scale raises the Scale limit: an edit keeps the filter's record of it, whatever the caller sends.
+    if let Value::Object(map) = &mut params {
+        match previous.get(RESOLVED_SCALE) {
+            Some(resolved) => map.insert(RESOLVED_SCALE.into(), resolved.clone()),
+            None => map.remove(RESOLVED_SCALE),
+        };
+    }
     let new_source = ["profilePath", "profileXml"].iter().any(|key| patch.get(*key).is_some());
     let new_mode = [("matchBestProfile", json!(false)), ("profile", json!("none"))]
         .iter()
@@ -1328,10 +1335,18 @@ mod tests {
         // An edit of another setting keeps it, and it limits what the edit can ask for.
         s.execute("layer.smartFilter.setParams", json!({"layer": layer, "index": 0, "params": {"redCyan": 10}})).unwrap();
         assert_eq!(applied(&stored(&s)), scale);
-        s.execute("layer.smartFilter.setParams", json!({"layer": layer, "index": 0, "params": {"scale": 1999}})).unwrap();
-        assert_eq!(applied(&stored(&s)), scale);
-        // Without a resolved scale the user's limit holds.
+        let raise = json!({"scale": 1999, RESOLVED_SCALE: 1999});
+        for replace in [false, true] {
+            s.execute("layer.smartFilter.setParams", json!({"layer": layer, "index": 0, "params": raise, "replace": replace})).unwrap();
+            assert_eq!(applied(&stored(&s)), scale, "replace: {replace}");
+        }
+        // Without a resolved scale the user's limit holds, for a new command and for an edit.
         assert_eq!(applied(&json!({"scale": 1999})), 150.0);
+        assert!(s.execute(LENS, raise.clone()).is_err());
+        s.execute(LENS, json!({"distortion": 10})).unwrap();
+        s.execute("layer.smartFilter.setParams", json!({"layer": layer, "index": 1, "params": raise})).unwrap();
+        let LayerContent::Smart(sm) = &s.active().unwrap().doc.layer(LayerId(layer.as_u64().unwrap())).unwrap().content else { panic!("smart") };
+        assert_eq!(applied(&sm.smart_filters[1].params), 150.0);
     }
 
     #[test]
