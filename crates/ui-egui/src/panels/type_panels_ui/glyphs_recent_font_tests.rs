@@ -38,13 +38,20 @@ fn a_recent_glyph_is_a_run_in_its_own_font() {
         .build_app(|ui, app: &mut PhotocraftApp| super::body(app, ui), app);
     h.run_steps(4);
 
+    let run = |text: &str, family: &str, weight: u16| (text.to_string(), family.to_string(), weight);
     let runs = |h: &Harness<'static, Box<PhotocraftApp>>| -> Vec<_> {
         let doc = &h.state().session.active().unwrap().doc;
         let LayerContent::Text(text) = &doc.layer(LayerId(layer)).unwrap().content else { panic!("not type") };
-        text.char_runs().iter().map(|run| (run.len, run.style.font_family.clone(), run.style.weight)).collect()
+        let mut rest = text.text.as_str();
+        let run_of = |run: photocraft_doc::text::TextRun| {
+            let (chars, after) = rest.split_at(run.len);
+            rest = after;
+            (chars.to_string(), run.style.font_family, run.style.weight)
+        };
+        text.char_runs().into_iter().map(run_of).collect()
     };
     double_click_recent(&mut h, "Q, U+0051, Glyph Probe Bold");
-    assert_eq!(runs(&h), [(1, "Inter".to_string(), 400), (1, "Glyph Probe".into(), 700), (1, "Inter".into(), 400)]);
+    assert_eq!(runs(&h), [run("a", "Inter", 400), run("Q", "Glyph Probe", 700), run("b", "Inter", 400)]);
 
     // Over a selection with both fonts the glyph keeps its own as well.
     let ed = h.state_mut().ui.text_edit.as_mut().expect("the edit goes on");
@@ -52,7 +59,7 @@ fn a_recent_glyph_is_a_run_in_its_own_font() {
     // Longer than the double-click delay, so that the clicks don't add up with the ones before.
     h.run_steps(40);
     double_click_recent(&mut h, "Q, U+0051, Glyph Probe Bold");
-    assert_eq!(runs(&h), [(1, "Glyph Probe".to_string(), 700)]);
+    assert_eq!(runs(&h), [run("Q", "Glyph Probe", 700)]);
 
     // Also where its font is the one picked in the panel.
     let app = h.state_mut();
@@ -63,5 +70,5 @@ fn a_recent_glyph_is_a_run_in_its_own_font() {
     h.run_steps(40);
     assert_eq!(runs(&h).len(), 2, "a selection with two fonts");
     double_click_recent(&mut h, "Q, U+0051");
-    assert_eq!(runs(&h), [(1, "Glyph Probe".to_string(), 700)]);
+    assert_eq!(runs(&h), [run("Q", "Glyph Probe", 700)]);
 }
