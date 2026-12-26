@@ -24,12 +24,16 @@ fn remove_matte_changes_only_the_semitransparent_cmyk_pixel() {
             })
             .unwrap();
 
-            let before = pixels(&s).read_region(row);
+            // Only the soft edge should follow the existing RGB calculation, at the stored opacity.
+            let mut expected = pixels(&s).clone();
+            let [r, g, b, a] = expected.rgba(2, 0);
+            let background = if command == "layer.matting.removeWhiteMatte" { 1.0 - a } else { 0.0 };
+            let unmatte = |v: f32| ((v - background) / a).clamp(0.0, 1.0);
+            let edge = photocraft_raster::from_rgba(&expected.format(), [unmatte(r), unmatte(g), unmatte(b), a]);
+            expected.write_pixel(2, 0, &edge);
+
             s.execute(command, json!({})).unwrap();
-            let after = pixels(&s).read_region(row);
-            assert_eq!(&after[..10], &before[..10], "{command} at {depth} bits changed opaque or hidden inks");
-            assert_eq!(after[14], before[14], "{command} at {depth} bits changed the edge opacity");
-            assert_ne!(&after[10..14], &before[10..14], "{command} at {depth} bits left the edge matted");
+            assert_eq!(pixels(&s).read_region(row), expected.read_region(row), "{command} at {depth} bits");
         }
     }
 }
