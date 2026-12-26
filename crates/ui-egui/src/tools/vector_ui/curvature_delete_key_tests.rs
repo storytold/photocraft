@@ -65,6 +65,85 @@ fn delete_on_the_selected_anchor_removes_it_not_the_layer() {
     }
 }
 
+/// #33124: the anchor a click on a segment just added is selected, but the keyboard is not on it. Its curve comes
+/// back: a closed path stays closed, an open one in one piece, with the handles it had.
+#[test]
+fn delete_right_after_adding_an_anchor_brings_the_old_curve_back() {
+    for closed in [true, false] {
+        let mut app = app();
+        if closed {
+            app.run("path.delete", json!({"name": "work"})).unwrap();
+            for p in [[200.0, 200.0], [400.0, 200.0], [400.0, 400.0], [200.0, 400.0], [200.0, 200.0]] {
+                click(&mut app, p);
+            }
+        }
+        let before = work(&app).unwrap();
+        assert_eq!(before.subpaths[0].closed, closed);
+        // The middle of the segment leaving the second anchor, on the curve.
+        let [a, b] = [before.subpaths[0].knots[1], before.subpaths[0].knots[2]];
+        let mid = |a: f64, c: f64, d: f64, b: f64| (a + 3.0 * c + 3.0 * d + b) / 8.0;
+        let at = [mid(a.anchor.x, a.out_ctrl.x, b.in_ctrl.x, b.anchor.x), mid(a.anchor.y, a.out_ctrl.y, b.in_ctrl.y, b.anchor.y)];
+        click(&mut app, at);
+        assert_eq!(anchors(&work(&app).unwrap()).len(), anchors(&before).len() + 1, "closed {closed}: the click adds an anchor");
+        let n = app.session.active().unwrap().history.past_len();
+        press(&mut app, egui::Key::Delete);
+        assert_eq!(work(&app).as_ref(), Some(&before), "closed {closed}: the old curve is back");
+        let st = app.session.active().unwrap();
+        assert_eq!((st.history.past_len(), st.history.undo_label()), (n + 1, Some("Delete Anchor Point")), "closed {closed}: one step");
+    }
+}
+
+/// With every anchor of the active shape layer's path selected, Delete deletes the layer in one step, as it did
+/// before; one anchor after another would leave a shape of one anchor and an error.
+#[test]
+fn delete_with_every_anchor_of_the_active_shape_layer_selected_deletes_the_layer() {
+    for key in [egui::Key::Delete, egui::Key::Backspace] {
+        let mut app = app();
+        crate::vector_ui::make_shape(&mut app).unwrap();
+        let shape = app.session.active().unwrap().active_layer.unwrap();
+        assert!(
+            matches!(app.session.active().unwrap().doc.layer(shape).unwrap().content, photocraft_doc::LayerContent::Shape(_)),
+            "{key:?}: a shape layer is active"
+        );
+        // A marquee around all three anchors.
+        testing::press(&mut app, [50.0, 100.0], Modifiers::COMMAND);
+        testing::move_to(&mut app, [450.0, 350.0], Modifiers::COMMAND);
+        testing::release(&mut app, [450.0, 350.0], Modifiers::COMMAND);
+        assert_eq!(app.ui.direct_selection.anchors.len(), 3, "{key:?}: the marquee selects every anchor");
+        let n = app.session.active().unwrap().history.past_len();
+        press(&mut app, key);
+        let st = app.session.active().unwrap();
+        assert!(st.doc.layer(shape).is_none(), "{key:?}: the shape layer is deleted");
+        assert!(!app.ui.status_error, "{key:?}: no error: {}", app.ui.status);
+        assert_eq!(st.history.past_len(), n + 1, "{key:?}: one step");
+    }
+}
+
+/// The same with the keyboard on the path overlay (a click on an anchor gives it): ⌘A selects every anchor and the
+/// overlay's own Delete deletes the layer or the Work Path whole, with no error and no one-anchor path left.
+#[test]
+fn overlay_delete_with_every_anchor_selected_deletes_the_path_whole() {
+    for shape in [true, false] {
+        let mut app = app();
+        let layer = shape.then(|| {
+            crate::vector_ui::make_shape(&mut app).unwrap();
+            app.session.active().unwrap().active_layer.unwrap()
+        });
+        click(&mut app, [400.0, 300.0]);
+        testing::key(&mut app, egui::Key::A, Modifiers::COMMAND);
+        assert_eq!(app.ui.direct_selection.anchors.len(), 3, "shape {shape}: ⌘A selects every anchor");
+        let n = app.session.active().unwrap().history.past_len();
+        press(&mut app, egui::Key::Delete);
+        let st = app.session.active().unwrap();
+        assert!(!app.ui.status_error, "shape {shape}: no error: {}", app.ui.status);
+        match layer {
+            Some(layer) => assert!(st.doc.layer(layer).is_none(), "the shape layer is deleted"),
+            None => assert!(st.doc.work_path.is_none(), "the Work Path is deleted"),
+        }
+        assert_eq!(st.history.past_len(), n + 1, "shape {shape}: one step");
+    }
+}
+
 #[test]
 fn without_a_selected_anchor_delete_removes_the_work_path_not_the_layer() {
     for key in [egui::Key::Delete, egui::Key::Backspace] {

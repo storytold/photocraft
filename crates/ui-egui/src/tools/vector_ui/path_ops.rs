@@ -241,6 +241,59 @@ pub(crate) fn active_shape_path(app: &PhotocraftApp) -> Option<(u64, Path)> {
     }
 }
 
+/// What ⌫ / Delete does with the Curvature Pen's selected anchors when the key reaches the app and not the path
+/// overlay.
+pub(crate) enum CurvatureDelete {
+    /// Remove these anchors `[subpath, knot]` of the path.
+    Anchors(PathRef, Vec<[usize; 2]>),
+    /// Every anchor of a vector mask is selected: the mask's path goes as a whole, with this command.
+    Command(&'static str, Value),
+    /// Every anchor of the Work Path or of the active shape layer's path is selected: the key deletes the whole path
+    /// or layer, as it does with no anchor selected.
+    Whole(PathRef),
+    /// Every anchor is selected on a path that cannot go as a whole (a Type Path, or a shape layer that is not the
+    /// active one): nothing changes, and this is said on the status bar.
+    Refused(&'static str),
+}
+
+/// What ⌫ / Delete does with `anchors` selected on `target` with the Curvature Pen. With every anchor selected the
+/// path goes as a whole: one by one, the last anchor is refused and a one-anchor path stays. A saved path may stay
+/// empty, so its anchors go one by one. The app's key route and the path overlay's own key both ask this.
+pub(crate) fn curvature_delete_of(app: &PhotocraftApp, target: PathRef, anchors: &[[usize; 2]]) -> CurvatureDelete {
+    let mut selected = anchors.to_vec();
+    selected.sort_unstable();
+    selected.dedup();
+    let whole = crate::direct_select::path_of(app, &target).is_some_and(|path| path.subpaths.iter().flat_map(|sp| &sp.knots).count() <= selected.len());
+    if !whole {
+        return CurvatureDelete::Anchors(target, anchors.to_vec());
+    }
+    match target {
+        PathRef::Work => CurvatureDelete::Whole(target),
+        PathRef::Layer(id) if active_shape_path(app).is_some_and(|(shape, _)| shape == id) => CurvatureDelete::Whole(target),
+        PathRef::Layer(id) if targeted_vector_mask_id(app) == Some(id) => CurvatureDelete::Command("path.delete", json!({"name": "layer", "layer": id})),
+        PathRef::Layer(_) => CurvatureDelete::Refused("Select the shape layer to delete it with all of its anchors"),
+        PathRef::TypePath(_) => CurvatureDelete::Refused("Can't delete every anchor of a Type Path"),
+        PathRef::Saved(_) | PathRef::Pen => CurvatureDelete::Anchors(target, anchors.to_vec()),
+    }
+}
+
+/// What ⌫ / Delete removes when the key reaches the app and not the path overlay: the Curvature Pen's selected
+/// anchors. An anchor a click on a segment just added is selected but does not have the keyboard, so the overlay
+/// never sees the key (#33124). With every anchor of the Work Path or of the active shape layer's path selected the
+/// key goes on to delete the whole path or layer as before ([`CurvatureDelete::Whole`]).
+pub(crate) fn delete_key_curvature_anchors(app: &PhotocraftApp) -> Option<CurvatureDelete> {
+    let ds = &app.ui.direct_selection;
+    let usable = app.ui.tool == Tool::CurvaturePen
+        && app.ui.pen.is_none()
+        && app.ui.transform.is_none()
+        && ds.editing.is_none()
+        && !ds.anchors.is_empty()
+        && app.ui.view.shows(app.active_show().target_path)
+        && crate::direct_select::still_valid(app, ds);
+    let target = ds.target.filter(|target| usable && crate::direct_select::writable(app, target))?;
+    Some(curvature_delete_of(app, target, &ds.anchors))
+}
+
 /// Does ⌫ / Delete delete the work path? With the Pen, Freeform Pen, Curvature Pen or Path
 /// Selection tool, no path being drawn and the work path the one these tools show and edit (no
 /// shape layer or targeted vector mask in front of it), as in Photoshop (#5702, #12695). It was
