@@ -126,13 +126,26 @@ fn map_segment(seg: &[Point; 4], f: &impl Fn(Point) -> Point, tol: f64, depth: u
     if seg[1] == seg[0] && seg[2] == seg[3] {
         let (a, b) = (f(seg[0]), f(seg[3]));
         // Collinearity alone loses folds that extend past either mapped endpoint.
-        if PROBES.iter().all(|&t| off_segment(f(lerp(seg[0], seg[3], t)), a, b) <= tol) {
+        let fits = |t| off_segment(f(lerp(seg[0], seg[3], t)), a, b) <= tol;
+        let quarters_fit = PROBES.into_iter().all(fits);
+        // The quarter points can all sit on grid lines. Only pay for four
+        // more probes when we would otherwise return a straight line.
+        if quarters_fit && [0.125, 0.375, 0.625, 0.875].into_iter().all(fits) {
             return vec![[a, a, b, b]];
         }
         // The chord is not a good fit: use an evenly parametrized cubic, then split.
         let line = [seg[0], lerp(seg[0], seg[3], 1.0 / 3.0), lerp(seg[0], seg[3], 2.0 / 3.0), seg[3]];
         let mut out = Vec::new();
-        split_mapped(&line, f, tol, depth, &mut out);
+        if quarters_fit && depth > 0 {
+            // Split once so the probe that found the local bend is sampled
+            // again within a half. Reserve room for error between probes.
+            let (left, right) = halves(&line);
+            for half in [left, right] {
+                split_mapped(&half, f, tol * 0.5, depth - 1, &mut out);
+            }
+        } else {
+            split_mapped(&line, f, tol, depth, &mut out);
+        }
         return out;
     }
     let mut out = Vec::new();
@@ -191,6 +204,31 @@ mod tests {
                 assert!((extreme - expected).abs() < 0.01, "direction ({dx}, {dy}), sign {sign}: {extreme}");
                 assert_eq!(mapped.subpaths[0].knots[0].anchor, fold(Point::new(0.0, 0.0)));
                 assert!(!mapped.subpaths[0].closed);
+            }
+        }
+    }
+
+    #[test]
+    fn map_path_keeps_a_bend_inside_a_single_warp_cell() {
+        let path = Path::new(vec![Subpath::polyline(&[(0.0, 0.0), (120.0, 0.0)])]);
+        // Bend just one cell of a four-column mesh. All five grid anchors
+        // still lie on the original line.
+        for column in 0..4 {
+            let mut mesh = photocraft_geom::warp::BezierMesh::identity([0.0, 0.0, 120.0, 120.0], 4, 1);
+            mesh.points[3 * column + 1][1] -= 24.0;
+            let warp = |p: Point| {
+                let [x, y] = mesh.eval(p.x / 120.0, p.y / 120.0);
+                Point::new(x, y)
+            };
+            let mapped = map_path(&path, warp, 0.1);
+            let segments = mapped.subpaths[0].segments();
+            assert!(segments.len() > 1, "lost the bend in column {column}");
+            for segment in segments {
+                for i in 0..=32 {
+                    let q = eval(&segment, f64::from(i) / 32.0);
+                    let expected = warp(Point::new(q.x, 0.0));
+                    assert!((q.y - expected.y).abs() <= 0.1, "column {column}, {q:?} vs {expected:?}");
+                }
             }
         }
     }
