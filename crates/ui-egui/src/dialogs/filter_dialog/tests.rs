@@ -1332,6 +1332,7 @@ fn fixed_size_filters_preview_at_the_scale_they_apply() {
     let edge = json!([0, 0, 0, 0, 0, 0, 0, -1, 0, 0, 0, -1, 4, -1, 0, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0]);
     for (cmd, p) in [
         ("filter.distort.ripple", json!({"amount": 300.0, "size": "large"})),
+        ("filter.distort.wave", json!({})),
         ("filter.stylize.diffuse", json!({"mode": "normal"})),
         ("filter.stylize.oilPaint", json!({})),
         ("filter.render.flame", json!({})),

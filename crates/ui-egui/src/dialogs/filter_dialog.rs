@@ -177,6 +177,9 @@ fn is_pixel_param_of(command: &str, key: &str) -> bool {
 /// kernels with no size parameter, so a proxy changes their look: edges average away, making
 /// the sharpening and edge detection invisible. These must preview at full resolution (#3929).
 ///
+/// Wave adds up its generators' shifts, so neighbouring pixels can sample places far apart. A reduced
+/// copy averages away that detail, and its preview would differ from what OK writes (#32440).
+///
 /// Content-Aware Fill searches for matching patches, and the matches found on a reduced copy
 /// differ from those found at full size, so its preview would not show what OK writes (#6530).
 ///
@@ -186,6 +189,7 @@ const FULL_RESOLUTION_PREVIEW: &[&str] = &[
     // Color Settings changes no pixels: a reduced proxy would only blur the canvas (#14230).
     "edit.colorSettings",
     "filter.distort.ripple",
+    "filter.distort.wave",
     "filter.stylize.diffuse",
     "filter.stylize.oilPaint",
     "filter.render.flame",
