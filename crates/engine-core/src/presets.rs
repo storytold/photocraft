@@ -220,9 +220,6 @@ struct Persisted {
     // Read entry by entry (`tools::load`): a bad entry must not discard the rest.
     #[serde(default)]
     tool_presets: Option<Value>,
-    // The rows whose name an earlier one has (`tools::split_same_names`), left out when there are none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    tool_presets_same_name: Option<Value>,
     #[serde(default)]
     tool_presets_sorted: Option<bool>,
     #[serde(default)]
@@ -298,7 +295,6 @@ impl PresetState {
         fn keep<T: PartialEq + Clone>(set: &T, builtin: Option<&T>) -> Option<T> {
             (builtin != Some(set)).then(|| set.clone())
         }
-        let (tool_presets, tool_presets_same_name) = tools::split_same_names(&self.tool_presets);
         let p = Persisted {
             gradients: keep(&self.gradients, builtin.map(|b| &b.gradients)),
             gradient: Some(self.gradient.clone()),
@@ -306,8 +302,7 @@ impl PresetState {
             shapes: keep(&self.shapes, builtin.map(|b| &b.shapes)),
             pattern_groups: keep(&self.pattern_groups, builtin.map(|b| &b.pattern_groups)),
             pattern: self.pattern.clone(),
-            tool_presets: keep(&tool_presets, builtin.map(|b| &b.tool_presets)).map(|t| json!(t)),
-            tool_presets_same_name,
+            tool_presets: keep(&self.tool_presets, builtin.map(|b| &b.tool_presets)).map(|t| json!(tools::to_saved(&t))),
             tool_presets_sorted: Some(self.tool_presets_sorted),
             tool_preset_sets: Some(self.tool_preset_sets.clone()),
             documents: Some(json!(self.documents)),
@@ -381,7 +376,6 @@ impl PresetsExt for Session {
             pattern_groups: take(&mut m, "pattern_groups"),
             pattern: take(&mut m, "pattern"),
             tool_presets: take(&mut m, "tool_presets"),
-            tool_presets_same_name: take(&mut m, "tool_presets_same_name"),
             tool_presets_sorted: take(&mut m, "tool_presets_sorted"),
             tool_preset_sets: take(&mut m, "tool_preset_sets"),
             documents: take(&mut m, "documents"),
@@ -450,7 +444,7 @@ impl PresetsExt for Session {
         if let Some(id) = p.pattern {
             st.pattern = Some(id);
         }
-        tools::restore(st, p.tool_presets, p.tool_presets_same_name, p.tool_presets_sorted, p.tool_preset_sets);
+        tools::restore(st, p.tool_presets, p.tool_presets_sorted, p.tool_preset_sets);
         if let Some(d) = p.documents {
             st.documents = crate::document_preset_cmds::load(d);
         }
