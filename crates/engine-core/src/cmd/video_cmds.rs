@@ -107,13 +107,21 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document".into())
 }
 
-/// Indexed Color and Bitmap documents can't hold video layers (#31255).
-fn takes_video_from_file(s: &Session) -> std::result::Result<(), String> {
+/// Indexed Color and Bitmap documents can't hold video layers (#30672, #31255).
+fn takes_video_layers(s: &Session, command: &str) -> std::result::Result<(), String> {
     match s.active().ok_or("no document")?.doc.mode {
-        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
-        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+        ColorMode::Indexed => Err(format!("{command} is unavailable in Indexed Color mode")),
+        ColorMode::Bitmap => Err(format!("{command} is unavailable in Bitmap mode")),
         _ => Ok(()),
     }
+}
+
+fn blank_video_enabled(s: &Session) -> std::result::Result<(), String> {
+    takes_video_layers(s, "New Blank Video Layer")
+}
+
+fn video_from_file_enabled(s: &Session) -> std::result::Result<(), String> {
+    takes_video_layers(s, "New Video Layer from File")
 }
 
 /// Render Video needs a layer other than the Background, in any mode and depth (#18258).
@@ -135,15 +143,24 @@ fn grow_duration(t: &mut Timeline, frames: usize) {
 
 /// Edit the active video layer's [`VideoData`] at the playhead, then re-sync the displayed frame.
 fn edit_video(s: &mut Session, label: &str, f: impl FnOnce(&mut VideoData, usize) -> Result<()>) -> Result<Value> {
+    edit_video_and_seek(s, label, |v, cur| f(v, cur).map(|()| None))
+}
+
+/// The edit can select the frame it inserted. Move before syncing so the next stroke
+/// reaches the new frame and one undo restores both the stack and the playhead.
+fn edit_video_and_seek(s: &mut Session, label: &str, f: impl FnOnce(&mut VideoData, usize) -> Result<Option<usize>>) -> Result<Value> {
     let count = s.edit(label, |doc, active| {
         store(doc);
         let cur = doc.timeline.as_ref().map_or(0, |t| t.current);
         let id = active.ok_or(EngineError::NoDocument)?;
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         let v = l.video.as_mut().ok_or_else(|| EngineError::BadParams { cmd: label.into(), msg: "the active layer is not a video layer".into() })?;
-        f(v, cur)?;
+        let seek = f(v, cur)?;
         let n = v.frames.len();
         if let Some(t) = &mut doc.timeline {
+            if let Some(frame) = seek {
+                t.current = frame;
+            }
             grow_duration(t, n);
         }
         sync(doc);
@@ -192,7 +209,7 @@ fn new_blank(s: &mut Session, _p: &Value) -> Result<Value> {
 
 fn insert_blank(s: &mut Session, _p: &Value) -> Result<Value> {
     let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
-    edit_video(s, "Insert Blank Frame", move |v, cur| {
+    edit_video_and_seek(s, "Insert Blank Frame", move |v, cur| {
         check_frame_growth(v.frames.len(), v.original_frames.as_ref().map(Vec::len))?;
         let at = cur.saturating_add(1).min(v.frames.len());
         v.frames.insert(at, blank_of(fmt));
@@ -200,12 +217,12 @@ fn insert_blank(s: &mut Session, _p: &Value) -> Result<Value> {
             // The stacks stay aligned, but never index past a shorter one.
             original.insert(at.min(original.len()), blank_of(fmt));
         }
-        Ok(())
+        Ok(Some(at))
     })
 }
 
 fn duplicate_frame(s: &mut Session, _p: &Value) -> Result<Value> {
-    edit_video(s, "Duplicate Frame", |v, cur| {
+    edit_video_and_seek(s, "Duplicate Frame", |v, cur| {
         if let Some(f) = v.frames.get(cur) {
             check_frame_growth(v.frames.len(), v.original_frames.as_ref().map(Vec::len))?;
             let f = f.clone();
@@ -214,8 +231,9 @@ fn duplicate_frame(s: &mut Session, _p: &Value) -> Result<Value> {
                 original.insert((cur + 1).min(original.len()), orig);
             }
             v.frames.insert(cur + 1, f);
+            return Ok(Some(cur + 1));
         }
-        Ok(())
+        Ok(None)
     })
 }
 
@@ -533,7 +551,7 @@ fn new_from_file(s: &mut Session, p: &Value) -> Result<Value> {
     // An explicit `fps` wins, then the rate the footage implies, then 30.
     let fps = crate::timeline_cmds::fps_param("layer.videoLayers.newVideoLayerFromFile", p)?.or(footage_fps).unwrap_or(30.0);
     let n = frames.len();
-    let id = s.edit("New Video Layer from File", |doc, active| {
+    let id = s.edit("Add Video Layer", |doc, active| {
         store(doc);
         if doc.timeline.is_none() {
             doc.timeline = Some(Timeline::new(n, fps));
@@ -780,7 +798,10 @@ pub fn render_video_with(
     // PSD / PSB frames would embed the files linked smart objects name: not for a restricted session.
     let opts = photocraft_io::ExportOptions { read_linked_files: s.authorize.is_none(), ..Default::default() };
     // Only a PNG sequence can hold the alpha the option chooses; other formats ignore it.
-    let alpha = (codec == Some(photocraft_codecs::Format::Png)).then_some(alpha);
+    // A PSD frame is flattened too, as the format would keep every layer, but keeps the document's
+    // transparency. PSB frames and multichannel documents (inks, not layers) are left as they are.
+    let flat_psd = ext.eq_ignore_ascii_case("psd") && base.mode != photocraft_doc::ColorMode::Multichannel;
+    let alpha = if codec == Some(photocraft_codecs::Format::Png) { Some(alpha) } else { flat_psd.then_some(RenderAlpha::Kept([1.0; 3])) };
     let mut files = Vec::new();
     for (i, f) in range.enumerate() {
         let mut doc = base.clone();
@@ -951,7 +972,7 @@ macro_rules! spec {
 pub fn specs() -> Vec<CommandSpec> {
     let vl = &["Layer", "Video Layers"] as &[&str];
     vec![
-        spec!("layer.videoLayers.newBlankVideoLayer", "New Blank Video Layer", vl, has_doc, |s, p| new_blank(s, p)),
+        spec!("layer.videoLayers.newBlankVideoLayer", "New Blank Video Layer", vl, blank_video_enabled, |s, p| new_blank(s, p)),
         spec!("layer.videoLayers.insertBlankFrame", "Insert Blank Frame", vl, active_video, |s, p| insert_blank(s, p)),
         spec!("layer.videoLayers.duplicateFrame", "Duplicate Frame", vl, active_video, |s, p| duplicate_frame(s, p)),
         spec!("layer.videoLayers.deleteFrame", "Delete Frame", vl, active_video, |s, p| delete_frame(s, p)),
@@ -960,7 +981,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("layer.videoLayers.showAlteredVideo", "Show Altered Video", vl, active_video, |s, p| show_altered(s, p)),
         spec!("layer.videoLayers.rasterize", "Rasterize", vl, active_video, |s, p| rasterize(s, p)),
         spec!("layer.rasterize.video", "Video", &["Layer", "Rasterize"], active_video, |s, p| rasterize(s, p)),
-        spec!("layer.videoLayers.newVideoLayerFromFile", "New Video Layer from File…", vl, takes_video_from_file, |s, p| new_from_file(s, p)),
+        spec!("layer.videoLayers.newVideoLayerFromFile", "New Video Layer from File…", vl, video_from_file_enabled, |s, p| new_from_file(s, p)),
         CommandSpec {
             params: r#"{"path":file} → {frames, warnings?}"#,
             ..spec!("layer.videoLayers.replaceFootage", "Replace Footage…", vl, active_video, |s, p| replace_footage(s, p))
@@ -982,6 +1003,8 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+mod blank_modes_tests;
+#[cfg(test)]
 mod render_video_range_tests;
 #[cfg(test)]
 mod tests;
@@ -996,3 +1019,7 @@ mod new_from_file_modes_tests;
 #[cfg(test)]
 #[path = "video_cmds/render_video_enabled_tests.rs"]
 mod render_video_enabled_tests;
+
+#[cfg(test)]
+#[path = "video_cmds/render_video_flat_psd_tests.rs"]
+mod render_video_flat_psd_tests;

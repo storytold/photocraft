@@ -31,7 +31,7 @@ fn footage(test: &str) -> String {
 fn indexed_and_bitmap_documents_refuse_it_before_reading_the_file() {
     let bitmap = converted("gray", "image.mode.bitmap", json!({"method": "threshold"}));
     let indexed = converted("rgb", "image.mode.indexedColor", json!({}));
-    for (mut s, reason) in [(bitmap, "not available in Bitmap mode"), (indexed, "not available in Indexed Color mode")] {
+    for (mut s, reason) in [(bitmap, "unavailable in Bitmap mode"), (indexed, "unavailable in Indexed Color mode")] {
         assert!(!s.is_enabled(NEW), "{reason}");
         let before = s.active().unwrap().doc.clone();
         let states = s.active().unwrap().history.past_len();
@@ -40,7 +40,6 @@ fn indexed_and_bitmap_documents_refuse_it_before_reading_the_file() {
         assert!(error.to_string().contains(reason), "{error}");
         let state = s.active().unwrap();
         assert!(std::sync::Arc::ptr_eq(&state.doc, &before) && state.history.past_len() == states, "{reason}");
-        assert!(s.is_enabled("layer.videoLayers.newBlankVideoLayer"), "the other commands stay as they were");
     }
 }
 
