@@ -688,14 +688,14 @@ fn settle(node: &mut Node) -> bool {
 /// While a text edit is open in the active document the Layer menu greys the submenus of whole-layer commands (New Fill
 /// Layer, Arrange, Align, ...) row by row (#32918). The native menu reads only each submenu's own state, so it would keep
 /// such a submenu open with every row greyed inside: grey each Layer submenu that has no row available, as the in-window
-/// bar does by itself.
+/// bar does by itself. Rasterize is greyed the same way whenever none of its rows is available, such as in a document
+/// with only a Background (#30594), editing or not.
 fn layer_submenu_availability(app: &PhotocraftApp, bar: &mut MenuBar) {
-    if !super::enable_rules::editing_here(app) {
-        return;
-    }
+    let editing = super::enable_rules::editing_here(app);
     let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Layer") else { return };
     for node in &mut menu.children {
-        if matches!(node, Node::Submenu { .. }) {
+        let settled = matches!(node, Node::Submenu { label, english, .. } if editing || english.as_deref().unwrap_or(label) == "Rasterize");
+        if settled {
             settle(node);
         }
     }

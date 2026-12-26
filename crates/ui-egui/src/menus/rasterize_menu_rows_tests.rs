@@ -46,6 +46,29 @@ fn a_document_with_only_a_background_has_no_enabled_entry() {
     assert!(enabled(&app).iter().any(|id| id == "layer.rasterize.type"), "a type layer can be rasterized");
 }
 
+/// Whether the Layer › Rasterize submenu itself is enabled in the bar the native menu reads, which takes only each
+/// submenu's own state.
+fn submenu_enabled(app: &PhotocraftApp) -> bool {
+    let bar = fresh_bar(app);
+    let layer = bar.menus.iter().find(|menu| menu.title == "Layer").unwrap();
+    layer
+        .children
+        .iter()
+        .find_map(|node| match node {
+            craft::menu::Node::Submenu { label, english, enabled, .. } if english.as_deref().unwrap_or(label) == "Rasterize" => Some(*enabled),
+            _ => None,
+        })
+        .expect("Layer › Rasterize submenu")
+}
+
+#[test]
+fn the_submenu_itself_is_greyed_in_a_document_with_only_a_background() {
+    let mut app = app();
+    assert!(!submenu_enabled(&app), "no entry is available");
+    app.run("type.create", json!({"x": 10, "y": 30, "text": "Hi", "size": 20})).unwrap();
+    assert!(submenu_enabled(&app), "a type layer can be rasterized");
+}
+
 #[test]
 fn the_commands_without_a_row_still_run() {
     let mut app = app();
