@@ -185,8 +185,8 @@ pub fn auto_slices(canvas: Rect, taken: &[Rect]) -> Vec<Rect> {
     partition(canvas, taken, false).1
 }
 
-/// For disjoint interior user slices (#26594), the side columns continue below a slice.
-/// Only a new slice entering a column ends it. Keep the general partition for layer slices,
+/// For disjoint interior user and layer-based slices (#26594, #30834), the side columns continue
+/// below a slice. Only a new slice entering a column ends it. Keep the general partition for
 /// canvas edges and overlaps, where clipping and stacking can change the visible pieces.
 fn user_auto_slices(canvas: Rect, slices: &[Slice]) -> Option<Vec<Rect>> {
     if slices.is_empty() {
@@ -195,7 +195,13 @@ fn user_auto_slices(canvas: Rect, slices: &[Slice]) -> Option<Vec<Rect>> {
     let mut taken = Vec::with_capacity(slices.len());
     for s in slices {
         let r = s.rect;
-        if s.origin != SliceOrigin::User || r.is_empty() || r.x0 <= canvas.x0 || r.y0 <= canvas.y0 || r.x1 >= canvas.x1 || r.y1 >= canvas.y1 {
+        if !matches!(s.origin, SliceOrigin::User | SliceOrigin::Layer)
+            || r.is_empty()
+            || r.x0 <= canvas.x0
+            || r.y0 <= canvas.y0
+            || r.x1 >= canvas.x1
+            || r.y1 >= canvas.y1
+        {
             return None;
         }
         taken.push(r);
@@ -414,6 +420,10 @@ pub fn base_name(doc: &Document) -> String {
 #[cfg(test)]
 #[path = "slices_auto_layout_tests.rs"]
 mod slices_auto_layout_tests;
+
+#[cfg(test)]
+#[path = "slices/layer_auto_layout_tests.rs"]
+mod layer_auto_layout_tests;
 
 #[cfg(test)]
 mod tests {
