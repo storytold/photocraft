@@ -893,7 +893,9 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
 /// undo step, "Edit Artboard" for one board and "Edit Artboards" for several (the options bar with
 /// boards selected). Only `width`, `height`, `background` and `color` apply to several boards; each
 /// board keeps its top-left corner, and an axis without a value keeps its size. A board is listed by
-/// id, or by name as a recorded step names it.
+/// id, or by name as a recorded step names it. The result lists the boards' ids in `layers` and
+/// their rects in `rects`; an older engine, which applies only the background of a request that
+/// also has a size and answers without `rects`, is told apart by that.
 fn set_several(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "layer.artboard.set";
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -948,7 +950,12 @@ fn set_several(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(if resize { fit_canvas(doc) } else { (0, 0) })
     })?;
     follow_shift(s, shift);
-    Ok(json!({"layers": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
+    // Each board's rect as stored (a shift moves it), `[x, y, width, height]` in the order of `layers`. An engine
+    // from before a `layers` request could take a size answers with `layers` alone and applies only the
+    // background, so a caller that sends a size checks that `rects` is there and holds the size it asked for.
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let rects: Vec<[i64; 4]> = ids.iter().filter_map(|id| doc.layer(*id).and_then(Layer::artboard)).map(|a| xywh(a.rect)).collect();
+    Ok(json!({"layers": ids.iter().map(|i| i.0).collect::<Vec<_>>(), "rects": rects}))
 }
 
 /// The Artboard tool's "+" buttons: a board the size of board `layer` on one of its sides, a

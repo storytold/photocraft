@@ -1389,7 +1389,9 @@ fn a_layers_array_sets_every_listed_boards_background_and_size_in_one_step() {
     assert!(s.execute("layer.artboard.set", json!({"layers": [a.0, b.0], "width": "bad", "height": 60})).is_err());
     assert_eq!(s.active().unwrap().history.entries().len(), n);
     // A width alone keeps each board's corner, height and background, and the canvas grows to show both (#33254).
-    s.execute("layer.artboard.set", json!({"layers": [a.0, b.0], "width": 120})).unwrap();
+    let result = s.execute("layer.artboard.set", json!({"layers": [a.0, b.0], "width": 120})).unwrap();
+    // The result carries the sizes, so a caller can tell this engine from one that applies only a background.
+    assert_eq!(result["rects"], json!([[0, 0, 120, 50], [200, 0, 120, 50]]));
     for (id, x) in [(a, 0), (b, 200)] {
         let board = doc(&s).layer(id).and_then(Layer::artboard).unwrap();
         assert_eq!((board.rect, board.background), (Rect::new(x, 0, x + 120, 50), ArtboardBackground::Black));
