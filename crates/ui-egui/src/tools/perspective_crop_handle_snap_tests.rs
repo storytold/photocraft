@@ -39,7 +39,8 @@ fn corners_box_ends_and_midpoints_snap_only_with_snap_and_document_bounds_on() {
     app.ui.extras.snap = true;
     app.ui.view.snap_to.document_bounds = true;
 
-    // A new box, released near the right edge; then its corner and its left edge's midpoint near the edges.
+    // A new box, released near the right edge; then its corner near the edges; then, on a fresh box, its right edge's
+    // midpoint.
     drag(&mut app, [60.0, 50.0], [393.0, 250.0]);
     assert!(quad_is(&app, [[60.0, 50.0], [400.0, 50.0], [400.0, 250.0], [60.0, 250.0]]), "{:?}", quad(&app));
     drag(&mut app, [60.0, 50.0], [7.0, 7.0]);
@@ -56,5 +57,9 @@ fn corners_box_ends_and_midpoints_snap_only_with_snap_and_document_bounds_on() {
         frame(&mut app);
         drag(&mut app, BOX[0], [7.0, 7.0]);
         assert!(quad_is(&app, [[7.0, 7.0], BOX[1], BOX[2], BOX[3]]), "snap {snap}, bounds {bounds}: {:?}", quad(&app));
+        // A new box released within reach of the right and bottom edges stays where it was released.
+        cancel(&mut app);
+        drag(&mut app, [60.0, 50.0], [393.0, 296.0]);
+        assert!(quad_is(&app, [[60.0, 50.0], [393.0, 50.0], [393.0, 296.0], [60.0, 296.0]]), "box, snap {snap}, bounds {bounds}: {:?}", quad(&app));
     }
 }
