@@ -66,10 +66,43 @@ impl GlyphSource for PhotoGlyphs {
     }
 }
 
-/// What the panel shows of the document: the font of the type being edited or of the active type layer, and whether
-/// a glyph has somewhere to go.
-pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool) {
-    (face(app), can_insert(app))
+/// What the panel shows of the document: the font of the type being edited or of the active type layer, whether a
+/// glyph has somewhere to go, the selected character it highlights, and whether a mouse drag still selects.
+pub(crate) fn panel_key(app: &PhotocraftApp) -> impl Hash + use<> {
+    (face(app), can_insert(app), selected_character(app), app.canvas_tools.type_tool.drag_selects(app))
+}
+
+/// One selected character of the text being edited: the edit's document and layer, its place in the text and itself.
+type SelectedCharacter = (Option<u64>, u64, usize, char);
+
+/// The selection of the text being edited when it is exactly one character.
+fn selected_character(app: &PhotocraftApp) -> Option<SelectedCharacter> {
+    let document = app.ui.text_edit.as_ref()?.document;
+    let (layer, range) = type_tool::target(app)?;
+    let [at, end] = range?;
+    let c = type_tool::target_text(app)?.text.chars().nth(at)?;
+    (end - at == 1).then_some((document, layer, at, c))
+}
+
+/// The cell to highlight for the one selected character (#30305), and whether to bring it into view: in the pass the
+/// selection moved to it. Only in Entire Font. While a mouse drag selects, the highlight waits for its end, so a
+/// drag over several characters does not leave it on the first one.
+fn followed_cell(app: &PhotocraftApp, ui: &egui::Ui) -> (Option<GlyphCell>, bool) {
+    let id = egui::Id::new("glyphs-panel-followed-character");
+    let held: Option<SelectedCharacter> = ui.data(|data| data.get_temp(id)).flatten();
+    let category = app.ui.type_panels.glyph_settings.category.as_str();
+    let follows = (category.is_empty() || category == CATEGORIES[0]) && PhotoGlyphs.ready();
+    let now = if !follows {
+        None
+    } else if app.canvas_tools.type_tool.drag_selects(app) {
+        held
+    } else {
+        selected_character(app)
+    };
+    if now != held {
+        ui.data_mut(|data| data.insert_temp(id, now));
+    }
+    (now.map(|(.., c)| GlyphCell::Char(c)), now != held)
 }
 
 /// Font family and style the panel shows: its own choice, else the type selection's font.
@@ -106,12 +139,19 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let can = can_insert(app);
     let families = type_tool::families_unless_scanning();
     let styles = type_tool::styles_unless_scanning(&family);
-    let out =
+    let (followed, moved) = followed_cell(app, ui);
+    let mut panel =
         GlyphsPanel::new(tl!("Glyphs"), &PhotoGlyphs, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut app.ui.type_panels.glyph_settings))
             .families(&families)
             .styles(&styles)
-            .can_insert(can)
-            .show(ui);
+            .can_insert(can);
+    if let Some(cell) = followed {
+        panel = panel.marked(cell);
+        if moved {
+            panel = panel.reveal(cell);
+        }
+    }
+    let out = panel.show(ui);
     if out.font_changed {
         let mut fonts = type_tool::font_state(app);
         fonts.settings.note_recent(&family);
@@ -141,6 +181,10 @@ pub(crate) fn insert(app: &mut PhotocraftApp, g: &str) -> bool {
     }
     true
 }
+
+#[cfg(test)]
+#[path = "glyphs_follow_character_tests.rs"]
+mod follow_character_tests;
 
 #[cfg(test)]
 mod tests {

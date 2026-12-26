@@ -43,6 +43,11 @@ pub(crate) struct FlyoutState {
 }
 
 impl FlyoutState {
+    /// Whether the text of the edit `session` was being dragged over in the last pass.
+    pub(super) fn dragging_in(&self, session: &str) -> bool {
+        self.dragging.as_deref() == Some(session)
+    }
+
     /// The Type tool's own drag, of the press that began the edit `session`, ended: the next pass of the text
     /// editor takes it as the end of its drag, if it still runs that edit (#27103). Kept here, so a move and a release
     /// that came in one pass count too.
@@ -87,6 +92,10 @@ pub(super) fn after_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &cr
     let dragging = editor.dragged_by(egui::PointerButton::Primary);
     let dragged = std::mem::replace(&mut app.canvas_tools.type_tool.glyph_flyout.dragging, dragging.then(|| session.clone()));
     let drag_ended = !dragging && dragged.is_some_and(|of| of == session);
+    if drag_ended {
+        // The Glyphs panel, drawn before the canvas, follows the selection once the drag is over (#30305).
+        craft::ui::runtime::frame::request_repaint(ui.ctx());
+    }
     // The preference gates the drag's flyout only; the menu's popup shows because the menu was asked (#19579).
     let hover = app.session.prefs().type_.enable_glyph_alternates;
     if !hover && app.canvas_tools.type_tool.glyph_flyout.flyout.as_ref().is_some_and(|f| !f.from_menu) {
