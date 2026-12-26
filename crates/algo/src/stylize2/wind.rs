@@ -5,16 +5,27 @@ use crate::fxutil::{MAXC, luma};
 use crate::image::Image;
 use crate::noise::hash01;
 use crate::{Ctx, WindMethod};
+use photocraft_color::ColorMode;
 use photocraft_geom::Rect;
 
 const MAX_ROW: usize = 1_048_576;
 
-/// A streak starts on the bright side of a drop. Allow for rounding in the
-/// normalized levels when distinguishing one level from two (#32455).
-pub(super) fn edge_strength(method: WindMethod, source: f32, next: f32) -> f32 {
+/// How strongly a streak starts at a pixel of luma `source` whose downwind neighbour has luma
+/// `next`: only where the picture gets darker downwind (#32455).
+///
+/// In RGB a drop of two levels (Blast: one) starts a full streak, so that it still shows in 8 bits;
+/// the cutoffs lie half a level lower to allow for rounding. The other modes' cutoffs are not
+/// known: there any drop starts a streak that grows with the contrast.
+pub(super) fn edge_strength(mode: ColorMode, method: WindMethod, source: f32, next: f32) -> f32 {
     let drop = source - next;
-    let (minimum, strength) = if method == WindMethod::Blast { (0.5, 8.0) } else { (1.5, 4.0) };
-    if drop * 255.0 >= minimum { (drop * strength).min(1.0) } else { 0.0 }
+    let (cutoff, ramp) = if method == WindMethod::Blast { (0.5, 8.0) } else { (1.5, 4.0) };
+    if mode == ColorMode::Rgb {
+        if drop * 255.0 >= cutoff { 1.0 } else { 0.0 }
+    } else if drop > 0.0 {
+        (drop * ramp).min(1.0)
+    } else {
+        0.0
+    }
 }
 
 pub(super) fn streaks(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right: bool, seed: u32) -> Option<Vec<f32>> {
@@ -30,7 +41,8 @@ pub(super) fn streaks(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, fro
     let d = if from_right { -1 } else { 1 };
     // Include the upstream halo. Each source is compared with its downwind neighbour.
     let start = if from_right { out.x1.checked_add(lmax - 1)? } else { out.x0.checked_sub(lmax)? };
-    let sources = w.checked_add(lmax as usize)?;
+    // The last pixel of `out` has nothing downwind of it to streak into.
+    let sources = w.checked_add(lmax as usize)? - 1;
     let mut best = Vec::new();
     best.try_reserve_exact(w).ok()?;
     best.resize(w, (0.0f32, lmax + 1));
@@ -45,15 +57,15 @@ pub(super) fn streaks(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, fro
             let next = s.checked_add(d)?;
             read_px(src, next, y, &mut tmp[..n]);
             let next_luma = luma(ctx, &tmp[..n]);
-            let edge = edge_strength(method, source, next_luma);
+            let edge = edge_strength(ctx.mode, method, source, next_luma);
             source = next_luma;
-            if edge <= 0.0 || !ctx.bounds.contains(s, y) || !ctx.bounds.contains(next, y) {
+            if edge <= 0.0 {
                 continue;
             }
             let len = (hash01(s, y, 44, seed).powi(2) * lmax as f32).max(1.0);
             for k in 1..=(len.floor() as i32).min(lmax) {
                 let x = s.checked_add(d * k)?;
-                if x < out.x0 || x >= out.x1 || !ctx.bounds.contains(x, y) {
+                if x < out.x0 || x >= out.x1 {
                     continue;
                 }
                 let weight = edge * (1.0 - k as f32 / (len + 1.0));

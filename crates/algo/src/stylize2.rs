@@ -406,21 +406,15 @@ fn wind_direct(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right
             px.copy_from_slice(&tmp[..n]);
             continue;
         }
-        if !ctx.bounds.contains(x, y) {
-            continue;
-        }
         let mut best = (0.0f32, x);
         for k in 1..=lmax {
-            let Some(s) = x.checked_sub(d * k) else { break };
-            if !ctx.bounds.contains(s, y) {
-                break;
-            }
+            let s = x - d * k;
             // Each source pixel starts a streak of random length; only edges start visible ones.
             let len = (hash01(s, y, 44, seed).powi(2) * lmax as f32).max(1.0);
             if (k as f32) > len {
                 continue;
             }
-            let edge = wind::edge_strength(method, lum(s, y, &mut tmp), lum(s + d, y, &mut tmp2));
+            let edge = wind::edge_strength(ctx.mode, method, lum(s, y, &mut tmp), lum(s + d, y, &mut tmp2));
             let wgt = edge * (1.0 - k as f32 / (len + 1.0));
             if wgt > best.0 {
                 best = (wgt, s);
