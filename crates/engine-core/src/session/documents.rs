@@ -558,7 +558,26 @@ impl Session {
         self.provisional_use = order_before.zip(self.active().map(|st| st.doc.id)).map(|(order, picked)| (d.doc.id, picked, order));
         // The swatches follow the document now active, in or out of Quick Mask (#17490).
         self.sync_tools_quick_mask();
+        // Nothing open can use what rendering left in the shared caches, up to their budgets of
+        // 768 MB each. A batch closes its files in a session of its own, while the user's
+        // documents still use them.
+        if self.docs.is_empty() && self.recording.batch_depth == 0 {
+            Self::release_off_thread(RenderCaches);
+        }
         Some(d)
+    }
+}
+
+/// Empties the caches of rendered document pixels when dropped, so the release thread frees them.
+/// Decoded smart object sources are not among them: closing their document releases those.
+struct RenderCaches;
+
+impl Drop for RenderCaches {
+    fn drop(&mut self) {
+        photocraft_compose::purge_effect_cache();
+        photocraft_compose::masks::purge_cache();
+        photocraft_compose::shape_split::purge_cache();
+        crate::smart_cmds::purge_stack_cache();
     }
 }
 

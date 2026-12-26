@@ -125,7 +125,8 @@ fn a_cancelled_job_of_a_closed_document_is_released_by_polling() {
         panic!("Gaussian Blur runs as a background job");
     };
     s.close(0);
-    // Seed after close so the close path cannot satisfy the assertion.
+    // Seed after the close, and after what it frees off this thread, so the close path cannot satisfy the assertion.
+    crate::released();
     scratch::give(vec![0u8; scratch::MIN_POOLED_BYTES]);
     assert!(scratch::retained_bytes() > 0);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
