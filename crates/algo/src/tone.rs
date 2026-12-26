@@ -7,7 +7,7 @@
 //! derived from its manual and observation, not from its implementation; Shadows/Highlights is
 //! measured on Photoshop (see [`shadows_highlights()`]).
 
-use photocraft_color::convert::{lab_to_srgb, srgb_to_lab};
+use photocraft_color::convert::{D50, SRGB_TO_XYZ_D50, XYZ_D50_TO_SRGB, lab_to_srgb, linear_to_srgb, mat3_mul, srgb_to_lab, srgb_to_linear};
 use serde::{Deserialize, Serialize};
 
 use crate::fxutil::gauss_blur_n;
@@ -155,10 +155,11 @@ pub struct LabStats {
     pub std: [f32; 3],
 }
 
-/// Statistics for Match Color (pixels weighted by alpha × optional mask).
-pub fn lab_stats(px: &[[f32; 4]], mask: Option<&[f32]>) -> Option<LabStats> {
-    let mut sum = [0.0f64; 3];
-    let mut sq = [0.0f64; 3];
+/// Mean and standard deviation of `N` values per pixel, the pixels weighted by alpha × optional
+/// mask. Deviations are summed around the first pixel's values, so identical pixels give exactly 0.
+fn channel_stats<const N: usize>(px: &[[f32; 4]], mask: Option<&[f32]>, values: impl Fn([f32; 3]) -> [f32; N]) -> Option<([f32; N], [f32; N])> {
+    let mut sum = [0.0f64; N];
+    let mut sq = [0.0f64; N];
     let mut reference = None;
     let mut wsum = 0.0f64;
     for (i, q) in px.iter().enumerate() {
@@ -166,10 +167,10 @@ pub fn lab_stats(px: &[[f32; 4]], mask: Option<&[f32]>) -> Option<LabStats> {
         if w <= 0.0 {
             continue;
         }
-        let lab = srgb_to_lab([q[0], q[1], q[2]]);
-        let reference = *reference.get_or_insert(lab.map(f64::from));
-        for k in 0..3 {
-            let delta = f64::from(lab[k]) - reference[k];
+        let v = values([q[0], q[1], q[2]]);
+        let reference = *reference.get_or_insert(v.map(f64::from));
+        for k in 0..N {
+            let delta = f64::from(v[k]) - reference[k];
             sum[k] += w * delta;
             sq[k] += w * delta * delta;
         }
@@ -179,9 +180,68 @@ pub fn lab_stats(px: &[[f32; 4]], mask: Option<&[f32]>) -> Option<LabStats> {
         return None;
     }
     let reference = reference?;
-    let mean: [f32; 3] = std::array::from_fn(|k| (reference[k] + sum[k] / wsum) as f32);
+    let mean = std::array::from_fn(|k| (reference[k] + sum[k] / wsum) as f32);
     let std = std::array::from_fn(|k| ((sq[k] / wsum - (sum[k] / wsum).powi(2)).max(0.0).sqrt()) as f32);
-    Some(LabStats { mean, std })
+    Some((mean, std))
+}
+
+/// Statistics for Match Color (pixels weighted by alpha × optional mask).
+pub fn lab_stats(px: &[[f32; 4]], mask: Option<&[f32]>) -> Option<LabStats> {
+    channel_stats(px, mask, srgb_to_lab).map(|(mean, std)| LabStats { mean, std })
+}
+
+/// What Match Color reads from the layer and from a picked source: [`LabStats`], and the mean and
+/// standard deviation in the space [`match_color_to_source`] transfers in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MatchStats {
+    pub lab: LabStats,
+    opponent_mean: [f32; 3],
+    opponent_std: [f32; 3],
+}
+
+/// Statistics for Match Color with a source (pixels weighted by alpha × optional mask).
+pub fn match_stats(px: &[[f32; 4]], mask: Option<&[f32]>) -> Option<MatchStats> {
+    let (mean, std) = channel_stats(px, mask, |c| {
+        let (lab, opponent) = (srgb_to_lab(c), to_opponent(c));
+        [lab[0], lab[1], lab[2], opponent[0], opponent[1], opponent[2]]
+    })?;
+    Some(MatchStats {
+        lab: LabStats { mean: [mean[0], mean[1], mean[2]], std: [std[0], std[1], std[2]] },
+        opponent_mean: [mean[3], mean[4], mean[5]],
+        opponent_std: [std[3], std[4], std[5]],
+    })
+}
+
+/// Hunt-Pointer-Estevez cone responses from XYZ divided by its white point, so a gray has three
+/// equal responses, and the inverse.
+const XYZ_TO_CONE: [[f32; 3]; 3] = [[0.389_71, 0.688_98, -0.078_68], [-0.229_81, 1.183_40, 0.046_41], [0.0, 0.0, 1.0]];
+const CONE_TO_XYZ: [[f32; 3]; 3] = [[1.910_196_8, -1.112_123_9, 0.201_908], [0.370_950_1, 0.629_054_3, -0.000_008_1], [0.0, 0.0, 1.0]];
+
+/// Added to a cone response before its logarithm, so black has one. Fitted to the reference
+/// application's results (#25763), not derived: every measured value is within one 8-bit level
+/// from 1.0e-5 to 1.3e-5.
+const CONE_FLOOR: f32 = 1.1e-5;
+
+/// An encoded sRGB colour as the logarithms of its cone responses, turned to one achromatic and two
+/// opponent axes (yellow-blue, red-green), as in Reinhard and others' "Color Transfer between
+/// Images" (2001): `[l, α, β]`.
+fn to_opponent(rgb: [f32; 3]) -> [f32; 3] {
+    let xyz = mat3_mul(&SRGB_TO_XYZ_D50, rgb.map(srgb_to_linear));
+    let cone = mat3_mul(&XYZ_TO_CONE, [xyz[0] / D50[0], xyz[1] / D50[1], xyz[2] / D50[2]]);
+    let [l, m, s] = cone.map(|v| (v.max(0.0) + CONE_FLOOR).ln());
+    [(l + m + s) / 3f32.sqrt(), (l + m - 2.0 * s) / 6f32.sqrt(), (l - m) / 2f32.sqrt()]
+}
+
+/// The inverse of [`to_opponent`]. A colour outside the gamut is cut off at the white point in XYZ
+/// (D50) and then at the sRGB range, which is what the measured results show where blue is full.
+fn from_opponent([l, a, b]: [f32; 3]) -> [f32; 3] {
+    // Past any colour; keeps the exponentials finite.
+    const MAX_LOG: f32 = 16.0;
+    let (l, a, b) = (l / 3f32.sqrt(), a / 6f32.sqrt(), b / 2f32.sqrt());
+    let cone = [l + a + b, l + a - b, l - 2.0 * a].map(|v| v.min(MAX_LOG).exp() - CONE_FLOOR);
+    let xyz = mat3_mul(&CONE_TO_XYZ, cone);
+    let xyz = std::array::from_fn(|i| (xyz[i] * D50[i]).clamp(0.0, D50[i]));
+    mat3_mul(&XYZ_D50_TO_SRGB, xyz).map(|v| linear_to_srgb(v.clamp(0.0, 1.0)))
 }
 
 /// Image › Adjustments › Match Color options (Photoshop ranges).
@@ -247,6 +307,52 @@ pub fn match_color(px: &mut [[f32; 4]], target: &LabStats, source: Option<&LabSt
         for i in 0..3 {
             q[i] = (o[i] + (c[i] - o[i]) * fade).clamp(0.0, 1.0);
         }
+    }
+}
+
+/// Match Color with a picked source, following the reference application's results (#25763):
+/// each pixel's `[l, α, β]` ([`to_opponent`]) is moved from the target's mean to the source's and
+/// scaled by `source deviation / target deviation`. Luminance multiplies the colour by
+/// `(Luminance / 100)^(1/√3)` in linear light (it is added, as a logarithm, to `l`), and Fade blends
+/// the result with the original in the same space, not in RGB.
+///
+/// Measured at Color Intensity 100 with Neutralize off, on 8-bit documents (the command keeps the
+/// Lab transfer for other depths). Another Color Intensity or Neutralize with a source is not
+/// measured here and keeps [`match_color`]'s Lab transfer.
+pub fn match_color_to_source(px: &mut [[f32; 4]], target: &MatchStats, source: &MatchStats, o: &MatchColor) {
+    if o.intensity != 100.0 || o.neutralize {
+        return match_color(px, &target.lab, Some(&source.lab), o);
+    }
+    let fade = (o.fade / 100.0).clamp(0.0, 1.0);
+    let lift = (o.luminance / 100.0).max(0.01).ln();
+    let same = target.opponent_mean == source.opponent_mean && target.opponent_std == source.opponent_std;
+    if fade == 1.0 || (same && lift == 0.0) {
+        return;
+    }
+    // A one-colour source has no ratio to give. The measured one (#25755, #25763) leaves the target
+    // its own spread in `l` and `α` and gives its one value in `β`. Other single colours differ from
+    // axis to axis without a pattern, so this one stands for all: the target keeps its detail.
+    // A source flat only in `α` and `β` is a gray picture, and its ratio of 0 makes the result gray.
+    // A target without spread keeps its own, as in `match_color`.
+    const LOW_SPREAD: f32 = 1e-4;
+    const ONE_COLOUR_SCALE: [f32; 3] = [1.0, 1.0, 0.0];
+    let one_colour = source.opponent_std.iter().all(|&s| s < LOW_SPREAD);
+    let scale: [f32; 3] = std::array::from_fn(|k| {
+        let (t, s) = (target.opponent_std[k], source.opponent_std[k]);
+        if t <= LOW_SPREAD {
+            1.0
+        } else if one_colour {
+            ONE_COLOUR_SCALE[k]
+        } else {
+            s / t
+        }
+    });
+    for q in px.iter_mut().filter(|q| q[3] > 0.0) {
+        let from = to_opponent([q[0], q[1], q[2]]);
+        let mut to: [f32; 3] = std::array::from_fn(|k| (from[k] - target.opponent_mean[k]) * scale[k] + source.opponent_mean[k]);
+        to[0] += lift;
+        let rgb = from_opponent(std::array::from_fn(|k| to[k] + (from[k] - to[k]) * fade));
+        q[..3].copy_from_slice(&rgb);
     }
 }
 
@@ -644,3 +750,7 @@ mod match_color_flat_source_tests;
 #[cfg(test)]
 #[path = "tone_match_color_fade_none_tests.rs"]
 mod match_color_fade_none_tests;
+
+#[cfg(test)]
+#[path = "tone_match_color_source_tests.rs"]
+mod match_color_source_tests;
