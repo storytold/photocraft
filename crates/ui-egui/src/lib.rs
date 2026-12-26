@@ -1600,6 +1600,8 @@ mod options_bar_preset_picker_tests;
 
 #[cfg(test)]
 mod character_styles_redefine_tests;
+#[cfg(test)]
+mod paragraph_styles_override_marker_tests;
 
 #[cfg(test)]
 mod type_options_style_wheel_tests;

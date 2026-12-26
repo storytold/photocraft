@@ -69,13 +69,16 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     let list = if app.session.active().is_some() { app.session.execute(&format!("{prefix}.list"), tgt.clone()).ok() } else { None };
     let styles: Vec<Value> = list.as_ref().and_then(|l| l["styles"].as_array().cloned()).unwrap_or_default();
     let cur = list.as_ref().map(|l| l["current"].clone()).unwrap_or(Value::Null);
+    let text_selected = !tgt.get("range").and_then(Value::as_array).is_some_and(|r| r[0] == r[1]);
+    let character_override = cur["characterOverride"].as_bool().unwrap_or(false);
     let (cur_id, overridden) = if paragraph {
-        (cur["paragraph"].as_u64(), cur["paragraphOverride"].as_bool().unwrap_or(false))
+        // Local character attributes override a paragraph style too (#31484). Not at a bare caret, where Clear Override
+        // has no characters to clear.
+        (cur["paragraph"].as_u64(), cur["paragraphOverride"].as_bool().unwrap_or(false) || (text_selected && character_override))
     } else {
-        (cur["character"].as_u64(), cur["characterOverride"].as_bool().unwrap_or(false))
+        (cur["character"].as_u64(), character_override)
     };
     let has_target = !cur.is_null();
-    let text_selected = !tgt.get("range").and_then(Value::as_array).is_some_and(|r| r[0] == r[1]);
     let rows: Vec<TextStyleRow> = styles.iter().map(|s| TextStyleRow::new(s["id"].as_u64().unwrap_or(0), s["name"].as_str().unwrap_or(""))).collect();
     // With a type layer active, Shift+click applies a character style as a click does and Alt+click does nothing (#27583).
     // A type layer selected along with another kind of active layer, and a text edit, keep the modifiers' other meaning.
