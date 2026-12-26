@@ -54,7 +54,7 @@ fn paths_and_channels_start_at_their_least_height_below_the_documents() {
     assert_eq!(size(&a, "channels"), least, "by the zone");
     let mut a = app();
     dock_beside_documents(&mut a, "history", DockSide::Bottom);
-    assert_eq!(size(&a, "history"), None, "a share of the room");
+    assert_eq!(size(&a, "history"), None, "History has no least height, so it takes a share of the room, not Paths' {least:?}");
 }
 
 /// Drags the tab `label` to `to` and releases it there.
