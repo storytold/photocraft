@@ -35,9 +35,6 @@ mod tests;
 mod log_select_new_row_tests;
 
 #[cfg(test)]
-mod log_row_menu_tests;
-
-#[cfg(test)]
 mod sampler_menu_tests;
 
 #[cfg(test)]
@@ -45,6 +42,9 @@ mod sampler_ctrl_tests;
 
 #[cfg(test)]
 mod sampler_shift_tests;
+
+#[cfg(test)]
+mod log_row_menu_tests;
 
 #[cfg(test)]
 mod data_points_submenu_tests;
