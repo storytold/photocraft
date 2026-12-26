@@ -1489,14 +1489,15 @@ fn record_again_on_an_equalize_step_stores_the_new_choice() {
     app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
     add_action(&mut app, new_action("Equalize", vec![(crate::equalize_ui::COMMAND.into(), json!({ "selectedAreaOnly": true }))]));
     let stored = |app: &PhotocraftApp| app.session.actions().list.actions()[0].steps[0].params["selectedAreaOnly"].clone();
-    for (ok, expected) in [(false, true), (true, false)] {
+    for (ok, choice, expected) in [(false, "entire", true), (true, "entire", false), (true, "selected", true)] {
         let id = record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
-        assert_eq!(dialog_fields(&app, id)["selectedAreaOnly"], "selected");
-        set_field(&mut app, id, "selectedAreaOnly", json!("entire")).unwrap();
+        set_field(&mut app, id, "selectedAreaOnly", json!(choice)).unwrap();
         if ok { answer_ok(&mut app, id) } else { answer_cancel(&mut app, id) }.unwrap();
         assert_eq!(stored(&app), expected);
         assert!(app.held_record_again.is_none(), "the editor holds no step any more");
     }
+    let id = crate::equalize_ui::open(&mut app).value();
+    assert_eq!(dialog_fields(&app, id)["selectedAreaOnly"], "selected", "the dialog opens on the choice Record Again ran");
 }
 
 /// An 8×6 document, a Child action whose first step (a blur) shows its dialog and whose

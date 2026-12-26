@@ -35,6 +35,14 @@ fn last_choice_id() -> egui::Id {
     egui::Id::unique("photocraft.equalize.last_choice")
 }
 
+/// Keeps the choice an OK ran with, in the app's own context, which `open` reads: a confirm over the control channel
+/// can pass another one.
+fn remember_choice(app: &PhotocraftApp, only: bool) {
+    app.ctx().data_mut(|d| {
+        d.insert_temp(last_choice_id(), only);
+    });
+}
+
 /// The choice the dialog opens on: the last OK's in this app run, else the entire image. On a smart
 /// object it is always the selected area, the only choice Equalize can record as a smart filter.
 fn opening_choice(app: &PhotocraftApp) -> &'static str {
@@ -140,22 +148,20 @@ pub fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label>
 
 /// OK: equalizes with the chosen scope and, once that worked, keeps the choice for the next opening in
 /// this app run. An Action paused at the dialog goes on with its next step, or ends when Equalize failed.
-/// Record Again's editor replaces its step's choice instead.
+/// Record Again's editor also replaces its step's choice.
 pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let only = result.fields.text(KEY) != Some(ENTIRE);
     if crate::actions::record_again::owns_dialog(app, result.id) {
-        if let Err(e) = crate::actions::record_again::confirm(app, result.id, COMMAND, json!({ KEY: only })) {
-            crate::dialogs::alerts::report_error(app, e);
+        match crate::actions::record_again::confirm(app, result.id, COMMAND, json!({ KEY: only })) {
+            Ok(_) => remember_choice(app, only),
+            Err(e) => crate::dialogs::alerts::report_error(app, e),
         }
         return;
     }
     let token = crate::actions::token_of(app, result.id);
     match crate::actions::run_step_dialog(app, result.id, COMMAND, json!({ KEY: only })) {
         Ok(_) => {
-            // The app's own context, which `open` reads: a confirm over the control channel can pass another one.
-            app.ctx().data_mut(|d| {
-                d.insert_temp(last_choice_id(), only);
-            });
+            remember_choice(app, only);
             if let Some(token) = token
                 && let Err(e) = crate::actions::resume(app, token)
             {
