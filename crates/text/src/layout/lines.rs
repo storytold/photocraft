@@ -8,6 +8,7 @@ use photocraft_doc::text::{CharStyle, Kerning, TextAlign};
 use skrifa::instance::NormalizedCoord;
 
 use super::area::{LineMetrics, line_metrics};
+use super::diacritics;
 use super::shaping::Para;
 use super::style::{effective_horizontal_scale, first_ascent, squeeze_punctuation, synthetic_bold};
 use super::vertical::{VGlyph, VMetrics};
@@ -65,6 +66,8 @@ struct KernCursor {
     glyph_slot: Vec<usize>,
     /// Layer-text byte range represented by each glyph, parallel to `glyph_slot`.
     glyph_range: Vec<std::ops::Range<usize>>,
+    /// The mark each glyph draws ([`diacritics::glyph_marks`]), parallel to `glyph_slot`; empty when no mark moves.
+    glyph_mark: Vec<Option<diacritics::Mark>>,
     /// Glyphs emitted so far.
     emitted: usize,
     /// First slot whose kerning isn't applied yet.
@@ -304,7 +307,7 @@ fn optical_kern(optical: &mut crate::optical::Cache, st: &CharStyle, a: &KernSlo
 }
 
 /// One kerning cursor per run on `line`.
-fn kern_cursors(line: &Line<'_>, slots: &[KernSlot]) -> Vec<KernCursor> {
+fn kern_cursors(line: &Line<'_>, slots: &[KernSlot], para: &Para<'_>) -> Vec<KernCursor> {
     let mut cursors: Vec<KernCursor> = Vec::new();
     for item in line.items() {
         let PositionedLayoutItem::GlyphRun(gr) = item else {
@@ -316,7 +319,9 @@ fn kern_cursors(line: &Line<'_>, slots: &[KernSlot]) -> Vec<KernCursor> {
         }
         let base = slots.iter().position(|s| s.run == run.index()).unwrap_or(0);
         let (glyph_slot, glyph_range) = glyph_mapping(run, base, slots);
-        cursors.push(KernCursor { run: run.index(), glyph_slot, glyph_range, emitted: 0, applied: base });
+        // Vertical type was not measured: its marks stay where the font puts them.
+        let glyph_mark = if para.env.vertical { Vec::new() } else { diacritics::glyph_marks(run, para.env.styles, |range| para.text_of(range)) };
+        cursors.push(KernCursor { run: run.index(), glyph_slot, glyph_range, glyph_mark, emitted: 0, applied: base });
     }
     cursors
 }
@@ -942,8 +947,14 @@ impl Para<'_> {
         let dx = x0 - lead - m.offset;
         let lc = LineCtx { dx, baseline: f.baseline, slots: &slots, kern_px: &kern_px, line_index: out.lines.len() };
         let (g0, c0, d0) = (out.glyphs.len(), out.clusters.len(), out.decorations.len());
-        let mut state =
-            LineState { cursors: kern_cursors(line, &slots), seen_runs: Vec::new(), vinfo: Vec::new(), extra: 0.0, owners: Owners::default(), content_x: None };
+        let mut state = LineState {
+            cursors: kern_cursors(line, &slots, self),
+            seen_runs: Vec::new(),
+            vinfo: Vec::new(),
+            extra: 0.0,
+            owners: Owners::default(),
+            content_x: None,
+        };
         for item in line.items() {
             if let PositionedLayoutItem::GlyphRun(gr) = item {
                 self.emit_run(out, &lc, &mut state, &gr);
@@ -1134,10 +1145,15 @@ impl Para<'_> {
             let source_range = cursor.as_deref().and_then(|c| c.glyph_range.get(c.emitted)).cloned().unwrap_or_default();
             // Read before `before_glyph` moves the cursor; recorded only if the glyph is drawn.
             let mut slot = cursor.as_deref().and_then(|c| c.glyph_slot.get(c.emitted)).copied();
+            let moved_mark = cursor.as_deref().and_then(|c| c.glyph_mark.get(c.emitted)).copied().flatten();
             if let Some(c) = cursor.as_deref_mut() {
                 c.before_glyph(lc.kern_px, &mut state.extra);
             }
             let mut id = g.id;
+            let (mark_x, mark_y) = match (moved_mark, self.env.styles.get(gr.style().brush.0 as usize)) {
+                (Some(mark), Some(style)) => diacritics::offset(mark, style, run.font_size()),
+                _ => (0.0, 0.0),
+            };
             let mut range = self.map_offset(source_range.start)..self.map_offset(source_range.end);
             if self.is_soft_hyphen(&source_range) {
                 // A soft hyphen draws a hyphen where it ends the line, and nothing elsewhere. The
@@ -1170,8 +1186,8 @@ impl Para<'_> {
             out.glyphs.push(PlacedGlyph {
                 face,
                 id,
-                x: lc.dx + pen + g.x + state.extra,
-                y: lc.baseline + g.y,
+                x: lc.dx + pen + g.x + state.extra + mark_x,
+                y: lc.baseline + g.y + mark_y,
                 style: gr.style().brush.0,
                 orient: GlyphOrient::Horizontal,
                 line_center: None,

@@ -3014,6 +3014,8 @@ fn pasted_char_style_json(style: &photocraft_doc::text::CharStyle) -> serde_json
         "color": [rgb[0], rgb[1], rgb[2], style.color.alpha],
         "tracking": style.tracking,
         "baselineShift": style.baseline_shift_pt,
+        "diacriticX": style.diacritic_x,
+        "diacriticY": style.diacritic_y,
         "horizontalScale": style.horizontal_scale * 100.0,
         "verticalScale": style.vertical_scale * 100.0,
         "underline": style.underline,
@@ -3052,7 +3054,7 @@ fn pasted_char_style_json(style: &photocraft_doc::text::CharStyle) -> serde_json
         FontBaseline::Subscript => "subscript",
         FontBaseline::Normal => "normal",
     });
-    for key in ["size", "tracking", "leading", "baselineShift", "horizontalScale", "verticalScale", "kerning"] {
+    for key in ["size", "tracking", "leading", "baselineShift", "diacriticX", "diacriticY", "horizontalScale", "verticalScale", "kerning"] {
         let Some(value) = obj.get(key).cloned() else { continue };
         let probe = json!({ key: value });
         let refused = photocraft_engine::type_cmds::check_size_tracking(&probe).is_err() || photocraft_engine::type_cmds::check_kerning(&probe).is_err();

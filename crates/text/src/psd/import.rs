@@ -19,7 +19,7 @@ pub fn parse_txt2(data: &[u8]) -> Option<E> {
 /// kerning modes (EngineData writes Optical and "0" alike as `AutoKerning true`) and the
 /// OpenType settings besides (discretionary) ligatures: stylistic sets, contextual alternates,
 /// swashes and the rest ([`TXT2_FEATURES`]), which Photoshop leaves out of EngineData, and the
-/// glyph alternates single characters are set to ([`txt2_alternate`]). Only when the layer's
+/// glyph alternates single characters are set to ([`txt2_alternate`]), and the diacritic positions. Only when the layer's
 /// `TextIndex` entry still holds the layer's text (an edit elsewhere leaves `Txt2` stale).
 ///
 /// Observed layout: `Txt2 /1` is the list of text objects; an object's `/0` is its text model
@@ -68,6 +68,13 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
         }
         if is_numbered {
             add_txt2_features(style, txt2_style);
+            let position = |key: &str| txt2_style.get(key).and_then(E::as_f64).filter(|v| v.is_finite()).map(|v| v.clamp(-1000.0, 1000.0) as f32);
+            if let Some(x) = position(TXT2_DIACRITIC_X) {
+                style.diacritic_x = x;
+            }
+            if let Some(y) = position(TXT2_DIACRITIC_Y) {
+                style.diacritic_y = y;
+            }
         }
     });
     // A character's own alternate goes after its run's flag for that feature (0 when the run has it
@@ -298,6 +305,10 @@ fn unscaled_frame(shape: &TextShape, to_text: &Affine, scale: f64) -> Option<(Af
 /// Alternates, `/28` Stylistic Alternates, `/29` Ornaments. (`/18` and `/19` are the standard and
 /// discretionary ligatures, which EngineData carries too; `/27` is Arabic connection forms.)
 pub const TXT2_FEATURES: [(&str, &str); 7] = [("20", "calt"), ("23", "frac"), ("24", "ordn"), ("25", "swsh"), ("26", "titl"), ("28", "salt"), ("29", "ornm")];
+
+/// The `Txt2` style keys of the horizontal and vertical diacritic positions, which EngineData has no field for (#32331).
+pub const TXT2_DIACRITIC_X: &str = "72";
+pub const TXT2_DIACRITIC_Y: &str = "87";
 
 /// The `Txt2` style key holding the Stylistic Sets as a bit mask: bit n is set n + 1
 /// (`ss01`..`ss20`).

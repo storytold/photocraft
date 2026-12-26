@@ -113,6 +113,8 @@ fn perturbed_char() -> CharStyle {
         language: Some("\u{1}".into()),
         digits: Digits::Malayalam,
         rotate_roman: true,
+        diacritic_x: -1.0,
+        diacritic_y: -1.0,
         style_sheet: None,
     }
 }

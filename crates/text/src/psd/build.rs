@@ -3,8 +3,8 @@ use super::edit::{
     with_modes,
 };
 use super::import::{
-    DYNAMIC_LAYOUTS, DYNAMIC_POSITIONS, DYNAMIC_PREFIX, OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, dynamic_text, kern_units, manual, object_frame,
-    pair_runs, parse_txt2, postscript_for, real,
+    DYNAMIC_LAYOUTS, DYNAMIC_POSITIONS, DYNAMIC_PREFIX, OPENTYPE_KEYS, TXT2_DIACRITIC_X, TXT2_DIACRITIC_Y, TXT2_FEATURES, TXT2_STYLISTIC_SETS, dynamic_text,
+    kern_units, manual, object_frame, pair_runs, parse_txt2, postscript_for, real,
 };
 use super::{
     AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, Orientation, ParagraphStyle, TextAlign, TextLayer, TextShape,
@@ -215,7 +215,7 @@ fn char_spans(layer: &TextLayer) -> Vec<(usize, i64)> {
 /// from the run's own: font (`/0`, an index into `fonts`, the block's `/0 /1 /0` font list, which
 /// a missing font is appended to), size (`/1`), faux bold and italic, leading, scales and tracking
 /// (`/2`–`/8`, EngineData's order), fill colour (`/53`), the OpenType keys and the auto-kern mode
-/// (`/11`). Photoshop reads the character style from here rather than from EngineData, and quit
+/// (`/11`) and the diacritic positions. Photoshop reads the character style from here rather than from EngineData, and quit
 /// on a run holding only the auto-kern mode. `None` when `base` has no style dictionary or is
 /// larger than a template may be (it is copied once per run).
 fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, seed_empty: bool) -> Result<Option<Vec<E>>, Txt2Error> {
@@ -229,7 +229,7 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
     // back would keep the file's old style runs, so the edit would not reach the saved file.
     let compacted;
     // Each run can gain up to TXT2_ADDED_KEYS keys the template may lack (size, leading, features...).
-    const TXT2_ADDED_KEYS: usize = 18;
+    const TXT2_ADDED_KEYS: usize = 20;
     const TXT2_ADDED_KEY_BYTES: usize = 32;
     let base = if copies_fit_plus(base, spans.len(), TXT2_ADDED_KEYS, TXT2_ADDED_KEY_BYTES) {
         base
@@ -276,6 +276,8 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
         }
         let sets = (0..20).filter(|n| feature(&format!("ss{:02}", n + 1)) == Some(true)).fold(0i64, |m, n| m | 1 << n);
         style.set(TXT2_STYLISTIC_SETS, E::Int(sets));
+        style.set(TXT2_DIACRITIC_X, real(s.diacritic_x));
+        style.set(TXT2_DIACRITIC_Y, real(s.diacritic_y));
         style.set("11", E::Int(txt2_mode(s)));
         run.set("1", E::Int(n));
         out.push(run);
@@ -377,7 +379,9 @@ fn txt2_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
     if style.get("4").and_then(E::as_bool) == Some(false) && !auto_leading && !number("5", s.leading_pt.unwrap_or(0.0) * k) {
         return false;
     }
-    if !(number("6", s.horizontal_scale) && number("7", s.vertical_scale) && number("8", s.tracking.round())) {
+    if !(number("6", s.horizontal_scale) && number("7", s.vertical_scale) && number("8", s.tracking.round()))
+        || !(number(TXT2_DIACRITIC_X, s.diacritic_x) && number(TXT2_DIACRITIC_Y, s.diacritic_y))
+    {
         return false;
     }
     if let Some(paint) = style.get("53").and_then(|p| p.get("0")) {
@@ -659,6 +663,12 @@ fn txt2_only_opentype(style: &CharStyle) -> bool {
     false
 }
 
+/// Whether `style` carries a setting other than the auto-kern mode that lives only in `Txt2`: an OpenType one or a
+/// diacritic position.
+fn txt2_only_setting(style: &CharStyle) -> bool {
+    txt2_only_opentype(style) || style.diacritic_x != 0.0 || style.diacritic_y != photocraft_doc::text::DIACRITIC_Y_DEFAULT
+}
+
 /// Whether the document `Txt2` block is needed for `objects`: a non-Metrics auto-kern mode
 /// (`Optical`) is exclusive to `Txt2` — EngineData's `AutoKerning` cannot distinguish Metrics from
 /// Optical — and so are Stylistic Sets and the other [`TXT2_FEATURES`] flags (#10308). A fresh
@@ -668,7 +678,7 @@ fn txt2_only_opentype(style: &CharStyle) -> bool {
 /// path and range live only in the block's frame (see `psd_path`).
 pub fn needs_txt2(objects: &[(i32, &TextLayer)]) -> bool {
     objects.iter().any(|(_, l)| {
-        matches!(l.shape, TextShape::Path { .. }) || l.char_runs().iter().any(|r| r.style.kerning == Kerning::Optical || txt2_only_opentype(&r.style))
+        matches!(l.shape, TextShape::Path { .. }) || l.char_runs().iter().any(|r| r.style.kerning == Kerning::Optical || txt2_only_setting(&r.style))
     })
 }
 
@@ -678,7 +688,7 @@ pub fn needs_txt2(objects: &[(i32, &TextLayer)]) -> bool {
 /// says (Metrics, or Off), never Optical.
 fn td_reopens_txt2_only(layer: &TextLayer, entry: &E) -> bool {
     let runs = layer.char_runs();
-    if runs.iter().any(|r| txt2_only_opentype(&r.style)) {
+    if runs.iter().any(|r| txt2_only_setting(&r.style)) {
         return false;
     }
     let every_run_has_a_mode = entry.path(&["Model", "StyleRun", "RunArray"]).and_then(E::as_array).is_some_and(|file_runs| {

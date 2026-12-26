@@ -140,6 +140,8 @@ pub(crate) fn character_values(style: &CharStyle) -> CharacterValues {
     values.vertical_scale = Some(style.vertical_scale * 100.0);
     values.horizontal_scale = Some(style.horizontal_scale * 100.0);
     values.baseline_shift = Some(style.baseline_shift_pt);
+    values.diacritic_x = Some(style.diacritic_x);
+    values.diacritic_y = Some(style.diacritic_y);
     values.color = Some(Rgba(style.color.to_rgba8()));
     values.faux_bold = Some(style.faux_bold);
     values.faux_italic = Some(style.faux_italic);

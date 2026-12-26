@@ -676,6 +676,8 @@ fn character_step(change: &CharacterChange) -> Option<Step> {
         CharacterChange::VerticalScale(v) => json!({"verticalScale": v}),
         CharacterChange::HorizontalScale(v) => json!({"horizontalScale": v}),
         CharacterChange::BaselineShift(v) => json!({"baselineShift": v}),
+        CharacterChange::DiacriticX(v) => json!({"diacriticX": v}),
+        CharacterChange::DiacriticY(v) => json!({"diacriticY": v}),
         CharacterChange::FauxBold(on) => json!({"fauxBold": on}),
         CharacterChange::FauxItalic(on) => json!({"fauxItalic": on}),
         CharacterChange::Caps(caps) => json!({"caps": match caps {
