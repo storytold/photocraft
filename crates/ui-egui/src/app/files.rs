@@ -927,6 +927,8 @@ impl PhotocraftApp {
                     let e = asset_errors.len().to_string();
                     app.ui.status = crate::i18n::fmt(tl!(template), &[("path", path), ("n", &n), ("dir", dir), ("e", &e)]);
                 }
+                // A Save Document script may have picked a preset: it applies to the tool active now.
+                app.apply_picked_preset_captures();
                 Ok(())
             });
             // The file the document now lives in goes to the top of Open Recent and the Home
