@@ -1226,6 +1226,7 @@ fn every_mapped_command_exports_and_imports_back() {
             json!({"background":"custom","color":[0.25,0.5,0.75],"recordedPreset":"","guideIDs":[],"recordedRect":[2,2,6,6],"changeSizes":8,"changeBackground":1}),
         ),
         ("layer.new.layerViaCopy", json!({})),
+        ("layer.new.layerViaCopy", json!({"pixels": true})),
         ("layer.newFillLayer.solidColor", json!({"color": "#336699"})),
         ("layer.newAdjustmentLayer.hueSaturation", json!({})),
         ("layer.newAdjustmentLayer.threshold", json!({"level": 77})),
@@ -5296,14 +5297,14 @@ fn mapped_shape_creation_is_kept_with_its_geometry_and_stroke() {
 /// Copy and Cut retain all recorded layer options, including labels and fractional opacity.
 #[test]
 fn mapped_copy_cut_layer_options_survive_export() {
-    for (copy, id) in [(true, "layer.new.layerViaCopy"), (false, "layer.new.layerViaCut")] {
+    for (copy, id, params) in [(true, "layer.new.layerViaCopy", json!({"pixels": true})), (false, "layer.new.layerViaCut", json!({}))] {
         let options = desc("Lyr ").with("Nm  ", text("Extracted")).with("Md  ", enm("BlnM", "Mltp")).with("Opct", pct(37.5)).with("Clr ", enm("Clr ", "Bl  "));
         let d = desc("null").with("Nw  ", D::Descriptor(options)).with("Usng", enm("ArSl", "Slct")).with("Cpy ", D::Boolean(copy));
         let loaded = mapped_recording("Mk  ", d);
         assert_eq!(
             loaded.actions[0].steps,
             vec![
-                ActionStep::new(id, json!({})),
+                ActionStep::new(id, params),
                 ActionStep::new("layer.setLabelColor", json!({"color":"blue"})),
                 ActionStep::new("layer.setProps", json!({"name":"Extracted","blend":"Multiply","opacity":0.375}))
             ]
