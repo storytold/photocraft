@@ -1891,6 +1891,9 @@ mod file_info_gps_page_tests;
 mod file_info_raw_data_tests;
 
 #[cfg(test)]
+mod file_info_asset_tags_tests;
+
+#[cfg(test)]
 mod quick_mask_exit_alert_tests;
 
 #[cfg(test)]
