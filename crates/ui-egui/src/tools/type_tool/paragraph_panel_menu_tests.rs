@@ -142,6 +142,10 @@ fn the_composer_rows_set_the_selected_type_layer_and_show_its_composer() {
     h.run_steps(2);
     assert_eq!(rows(&h), [(true, true), (true, false)]);
 
+    let after = states(&h).len();
+    crate::menus::invoke(h.state_mut(), &ctx, "paragraphMenu.singleLineComposer", json!({})).unwrap();
+    assert_eq!(states(&h).len(), after, "the checked row again adds no state");
+
     let first = h.state().session.active().unwrap().active_layer.unwrap().0;
     let changes = [
         ("type.setStyle", json!({"layer": first, "range": [0, 1], "everyLineComposer": true}), [(true, false), (true, false)], "paragraphs that differ"),
@@ -154,7 +158,23 @@ fn the_composer_rows_set_the_selected_type_layer_and_show_its_composer() {
         h.run_steps(2);
         assert_eq!(rows(&h), want, "{case}");
     }
+
+    // Both layers: one choice, one state; one locked layer greys the rows for both.
+    let second = h.state().session.active().unwrap().active_layer.unwrap().0;
+    h.state_mut().run("layer.select", json!({"layer": first, "mode": "add"})).unwrap();
+    h.run_steps(2);
+    assert_eq!(rows(&h), [(true, false), (true, false)], "layers that differ");
+    let before = states(&h).len();
+    crate::menus::invoke(h.state_mut(), &ctx, "paragraphMenu.everyLineComposer", json!({})).unwrap();
+    h.run_steps(2);
+    assert_eq!((rows(&h), states(&h).len()), ([(true, false), (true, true)], before + 1), "both layers changed");
+    h.state_mut().run("layer.select", json!({"layer": first})).unwrap();
+    h.state_mut().run("layer.lockLayers", json!({"all": true})).unwrap();
+    h.state_mut().run("layer.select", json!({"layer": second, "mode": "add"})).unwrap();
+    h.run_steps(2);
+    assert_eq!(rows(&h), [(false, false), (false, true)], "one of them locked");
+    h.state_mut().run("layer.select", json!({"layer": second})).unwrap();
     crate::type_tool::edit_active(h.state_mut(), &ctx).unwrap();
     h.run_steps(2);
-    assert_eq!(rows(&h), [(false, true), (false, false)], "a text edit");
+    assert_eq!(rows(&h), [(false, false), (false, true)], "a text edit");
 }

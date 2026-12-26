@@ -91,12 +91,8 @@ pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
 /// The two composer rows: whether they can be chosen, and the composer that every paragraph of the targeted layers has
 /// (`None` when they differ, which checks neither row). New type is single-line.
 fn composer(app: &PhotocraftApp) -> (bool, Option<bool>) {
-    // Read in place, as this runs every frame: a layer without paragraph runs is single-line.
     let targets = super::defaults::formatting_targets(app);
-    let mut every = targets.iter().flat_map(|(t, _)| {
-        let plain = t.paragraphs.is_empty().then_some(false);
-        t.paragraphs.iter().map(|run| run.style.every_line_composer).chain(plain)
-    });
+    let mut every = targets.iter().flat_map(|(t, _)| t.paragraph_runs()).map(|run| run.style.every_line_composer);
     let first = every.next().unwrap_or(false);
     let shown = every.all(|on| on == first).then_some(first);
     // Which paragraphs the choice reaches during a text edit is not measured in the reference application. One locked
