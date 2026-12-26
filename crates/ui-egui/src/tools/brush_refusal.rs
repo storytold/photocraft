@@ -27,8 +27,8 @@ pub const CONTENT: &str = "Could not use the {tool} because the content of the l
 pub const TARGET_GROUP: &str = "Could not use the {tool} because the target is a group.";
 /// The Remove tool's one measured alert, Lock All (#12552): it doesn't name the tool.
 pub const REMOVE_LOCKED: &str = "Can't use the tool because the layer is locked.";
-/// The Brush's (#31937), the Eraser's (#28517) and the Background Eraser's (#33251) alert when more than one layer is
-/// selected.
+/// The Brush's (#31937), the Eraser's (#28517), the Background Eraser's (#33251) and the Clone Stamp's (#33264) alert
+/// when more than one layer is selected.
 pub const SEVERAL_LAYERS: &str = "Could not use the {tool} because more than one layer is selected.";
 
 /// The colour-mode alerts (#12686); `{tool}` is [`mode_tool_name`]. The engine refuses the
@@ -411,14 +411,16 @@ pub(crate) fn mask_target(target: &serde_json::Value) -> bool {
     target.as_str() == Some("mask")
 }
 
-/// The Brush's (#31937), the Eraser's (#28517) and the Background Eraser's (#33251) alert when more than one layer is
-/// selected: there is no single layer to paint, so it comes before the alerts about the active layer, a group's included.
-/// An alpha channel, the Quick Mask or a filter mask as the target keeps each tool's own behaviour.
+/// The Brush's (#31937), the Eraser's (#28517), the Background Eraser's (#33251) and the Clone Stamp's (#33264) alert when
+/// more than one layer is selected: there is no single layer to paint, so it comes before the alerts about the active
+/// layer, a group's included. An alpha channel, the Quick Mask or a filter mask as the target keeps each tool's own
+/// behaviour.
 fn several_layers_alert(app: &PhotocraftApp, tool: Tool) -> Option<String> {
     let name = match tool {
         Tool::Brush => tl!("brush tool"),
         Tool::Eraser => tl!("eraser"),
         Tool::BackgroundEraser => tl!("background eraser"),
+        Tool::CloneStamp => tl!("clone stamp tool"),
         _ => return None,
     };
     let target = crate::canvas::paint_target(app);
