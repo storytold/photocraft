@@ -868,6 +868,19 @@ pub(crate) fn delete_key_command(app: &PhotocraftApp, id: String) -> String {
     "layer.delete".into()
 }
 
+/// Whether the Delete key deletes one selected group at once, as one layer (#30498): with the focus on the canvas, or
+/// nowhere. The reference application was not measured with the focus in a panel, nor on an artboard: there the
+/// group question still comes first.
+fn deletes_group_at_once(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
+    use craft::ui::runtime::focus;
+    if focus::has_any(ctx) && !focus::document_focused(ctx) {
+        return false;
+    }
+    app.session
+        .active()
+        .is_some_and(|st| st.selected_layers().len() <= 1 && st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(crate::layer_menu_ui::plain_group))
+}
+
 /// The document's only layer is the Background, which can't be deleted.
 fn only_background(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| matches!(st.doc.layers.as_slice(), [layer] if st.doc.is_background(layer.id)))
@@ -1475,6 +1488,12 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     if quick_mask && app.session.active().is_some_and(|st| st.channel_view.quick_mask_targeted(&st.doc)) {
         command.params = json!({ "targetColors": true });
     }
+    if delete && command.id == "layer.delete" && deletes_group_at_once(app, ctx) {
+        if command.params.is_null() {
+            command.params = json!({});
+        }
+        command.params["deleteKey"] = json!(true);
+    }
     if delete && command.id == crate::fill_ui::COMMAND {
         // Delete on the Background opens Fill with its own starting values (#18438).
         crate::fill_ui::opened_by_delete_key(ctx, || dispatch_as(app, ctx, &command, f.alt_variant));
@@ -1675,6 +1694,10 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "delete_key_background_fill_tests.rs"]
 mod delete_key_background_fill_tests;
+
+#[cfg(test)]
+#[path = "layer_delete_key_group_tests.rs"]
+mod layer_delete_key_group_tests;
 
 #[cfg(test)]
 #[path = "quick_mask_delete_key_tests.rs"]
