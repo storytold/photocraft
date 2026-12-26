@@ -66,11 +66,11 @@ fn channels_follow_the_colour_mode() {
     assert_eq!(color_channels(ColorMode::Rgb), [Red, Green, Blue]);
     // Pointer marks bin pixels the way the histogram does.
     let px = [1.0, 0.5, 0.0, 1.0];
-    assert_eq!(channel_level(ColorMode::Rgb, Red, px), 255);
-    assert_eq!(channel_level(ColorMode::Rgb, Green, px), 128);
-    assert_eq!(channel_level(ColorMode::Rgb, Composite, px), 127);
-    assert_eq!(channel_level(ColorMode::Rgb, Luminosity, px), ((0.30 + 0.59 * 0.5) * 255.0f32).round() as u8);
-    assert_eq!(channel_level(ColorMode::Rgb, Blue, [f32::NAN, 0.0, 2.0, 1.0]), 255, "hostile samples clamp, never panic");
+    assert_eq!(channel_level(ColorMode::Rgb, photocraft_doc::SampleType::U8, Red, px), 255);
+    assert_eq!(channel_level(ColorMode::Rgb, photocraft_doc::SampleType::U8, Green, px), 128);
+    assert_eq!(channel_level(ColorMode::Rgb, photocraft_doc::SampleType::U8, Composite, px), 127);
+    assert_eq!(channel_level(ColorMode::Rgb, photocraft_doc::SampleType::U8, Luminosity, px), ((0.30 + 0.59 * 0.5) * 255.0f32).round() as u8);
+    assert_eq!(channel_level(ColorMode::Rgb, photocraft_doc::SampleType::U8, Blue, [f32::NAN, 0.0, 2.0, 1.0]), 255, "hostile samples clamp, never panic");
 }
 
 #[test]
@@ -83,8 +83,8 @@ fn luminosity_and_rgb_channels_are_counted() {
     let h = tone::compute_histograms(doc, tone::IMAGE, ToneSpace::Rgb, HistScope::WholeInput);
     assert_eq!(bins(&h, doc.mode, HistChannel::Red)[255], 800);
     assert_eq!(bins(&h, doc.mode, HistChannel::Green)[0], 400);
-    let red_lum = (0.30f32 * 255.0).round() as usize;
-    assert_eq!(h.lum[red_lum], 400, "red is 30% luminosity");
+    // 0.30 of 255 is 76.5; the reference application puts pure red at 76 (#30400).
+    assert_eq!(h.lum[76], 400, "red is 30% luminosity, at level 76");
     assert_eq!(h.lum[255], 400, "white is full luminosity");
 }
 
