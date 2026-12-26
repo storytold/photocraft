@@ -60,10 +60,29 @@ pub fn paint_surface<'a>(doc: &'a mut Document, id: LayerId, p: &Value) -> Resul
     if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::FilterMask {
         return crate::smart_cmds::filter_mask_surface(doc, id);
     }
+    if !is_mask_target(p) {
+        return editable_pixels(doc, id);
+    }
     let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-    if is_mask_target(p) {
-        l.mask.as_mut().map(|m| &mut m.surface).ok_or_else(|| EngineError::Other("layer has no mask".into()))
-    } else if l.generative.is_some() {
+    l.mask.as_mut().map(|m| &mut m.surface).ok_or_else(|| EngineError::Other("layer has no mask".into()))
+}
+
+/// Matting ignores locks on the target itself. Ancestor locks and generated variations
+/// still protect their pixels, just as they do for painting.
+pub(crate) fn matting_surface(doc: &mut Document, id: LayerId) -> Result<&mut photocraft_raster::Surface> {
+    let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
+    if let Some((_, parent)) = path.split_last() {
+        let inherited = doc.locks_at(parent);
+        if inherited.all || inherited.pixels {
+            check_pixels_unlocked(doc, id)?;
+        }
+    }
+    editable_pixels(doc, id)
+}
+
+fn editable_pixels(doc: &mut Document, id: LayerId) -> Result<&mut photocraft_raster::Surface> {
+    let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+    if l.generative.is_some() {
         // Its pixels are one of its variations: painted, they would no longer be (#17243).
         Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()))
     } else {
