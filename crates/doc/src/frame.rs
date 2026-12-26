@@ -25,7 +25,13 @@ impl Frame {
         let y0 = a.y.min(b.y).min(c.y).min(d.y);
         let x1 = a.x.max(b.x).max(c.x).max(d.x);
         let y1 = a.y.max(b.y).max(c.y).max(d.y);
-        Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32)
+        // A quarter turn can leave an integer edge a few ulps outside the frame.
+        // Remove that noise before rounding the bounds out to whole pixels.
+        let snap = |v: f64| {
+            let nearest = v.round();
+            if (v - nearest).abs() < 1e-9 { nearest } else { v }
+        };
+        Rect::new(snap(x0).floor() as i32, snap(y0).floor() as i32, snap(x1).ceil() as i32, snap(y1).ceil() as i32)
     }
     /// Reject invalid metadata before it can enter geometry or rasterization.
     pub fn valid(&self) -> bool {
@@ -61,5 +67,27 @@ impl Frame {
             density: 1.0,
             feather: 0.0,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Subpath;
+
+    #[test]
+    fn quarter_turn_does_not_add_a_column_to_the_frame() {
+        let size = Affine { m: [400.0, 0.0, 0.0, 40.0, 0.0, 0.0] };
+        let rotated = size.then(&Affine::rotate(std::f64::consts::FRAC_PI_2));
+        let mut frame = Frame {
+            path: Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])]),
+            transform: rotated.then(&Affine::translate(40.0, 0.0)),
+            stroke: None,
+        };
+        assert_eq!(frame.bounds(), Rect::new(0, 0, 40, 400));
+
+        // A real subpixel shift still covers both partially occupied columns.
+        frame.transform = rotated.then(&Affine::translate(40.25, 0.0));
+        assert_eq!(frame.bounds(), Rect::new(0, 0, 41, 400));
     }
 }
