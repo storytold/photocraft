@@ -125,14 +125,14 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(GlyphCell::Char(c)) = out.activated {
         // A recent glyph goes in with the font it was picked from (#30286), any other with the panel's.
         let font = out.font.as_ref().map(|font| (font.family.as_str(), font.style.as_str()));
-        insert(app, &c.to_string(), font);
+        insert(app, &c.to_string(), font, out.recent);
     }
 }
 
 /// Whether a glyph in the font `family` and `style` must bring it along (#30288). Not where the text has that font: the
 /// glyph takes it with its other settings (a weight slider value). Nor over a selection with several fonts, where a
-/// glyph in the panel's font takes the first one; a recent glyph in another font keeps its own (#30286).
-fn brings_font(app: &PhotocraftApp, (family, style): (&str, &str)) -> bool {
+/// glyph in the panel's font takes the first one; a `recent` glyph keeps its own there (#30286).
+fn brings_font(app: &PhotocraftApp, (family, style): (&str, &str), recent: bool) -> bool {
     let Some(text) = type_tool::target_text(app) else { return false };
     let len = text.text.len();
     let byte = |chars: usize| text.text.char_indices().nth(chars).map_or(len, |(at, _)| at);
@@ -149,14 +149,14 @@ fn brings_font(app: &PhotocraftApp, (family, style): (&str, &str)) -> bool {
     let is = |font: &(String, String)| (font.0.as_str(), font.1.as_str()) == (family, style);
     let Some(first) = fonts.next() else { return false };
     let several = fonts.any(|other| other != first);
-    if several { !is(&face(app)) } else { !is(&first) }
+    if several { recent || !is(&face(app)) } else { !is(&first) }
 }
 
 /// Inserts `g` into the type being edited, replacing the selection, in `font` where [`brings_font`] says so (a family
 /// and style), else in the font there. Without an open text edit it changes nothing. Returns whether it was inserted.
-pub(crate) fn insert(app: &mut PhotocraftApp, g: &str, font: Option<(&str, &str)>) -> bool {
+pub(crate) fn insert(app: &mut PhotocraftApp, g: &str, font: Option<(&str, &str)>, recent: bool) -> bool {
     let Some(ed) = app.ui.text_edit.clone() else { return false };
-    let font = font.filter(|font| brings_font(app, *font));
+    let font = font.filter(|font| brings_font(app, *font, recent));
     let (a, b) = (ed.caret.min(ed.anchor), ed.caret.max(ed.anchor));
     let mut p = json!({ "layer": ed.layer, "text": g, "range": [a, b], "coalesce": ed.session });
     if let Some((family, style)) = font {
@@ -202,12 +202,12 @@ mod tests {
             mask: false,
             mask_start_mode: None,
         });
-        assert!(insert(&mut app, "→", None));
-        assert!(insert(&mut app, "€", None));
+        assert!(insert(&mut app, "→", None, false));
+        assert!(insert(&mut app, "€", None, false));
         assert_eq!(text_of_active(&app), "ab→€");
         assert_eq!(app.ui.text_edit.as_ref().map(|e| (e.caret, e.anchor)), Some((4, 4)));
         app.ui.text_edit = None;
-        assert!(!insert(&mut app, "!", None));
+        assert!(!insert(&mut app, "!", None, false));
         assert_eq!(text_of_active(&app), "ab→€");
     }
 }
