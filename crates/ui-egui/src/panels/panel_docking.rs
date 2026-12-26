@@ -870,8 +870,8 @@ pub(crate) fn shortcut_panel_rows(app: &PhotocraftApp) -> Vec<(String, String, C
     rows
 }
 
-/// The host's rows of a docked tab's and a docked icon's menu: Auto-Show Hidden Panels, checked from the preference,
-/// and Interface Options…, which opens Preferences › Workspace.
+/// The host's rows of the menus of a docked tab, a docked icon and a floating window's title bar (#27837): Auto-Show Hidden
+/// Panels, checked from the preference, and Interface Options…, which opens Preferences › Workspace.
 pub(crate) fn tab_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     vec![
         PanelRow::Labelled(Label::from(tl!("Auto-Show Hidden Panels").to_string()), auto_show_toggle(app)),
@@ -955,8 +955,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
             if matches!(layout.root.as_ref().and_then(|root| node_at(root, path)),
                 Some(Node::Dock { side: DockEdge::Start, columns, .. }) if columns.len() == 2));
     // A dock revealed at a window edge covers the canvas instead of taking room from it (#19876).
-    // A docked tab's right click opens its short tab menu (#11405); the panel menu button keeps the panel's own menu,
-    // which starts with Tab Group, the tabs of the panel's group (#19814).
+    // A docked tab's right click opens its short tab menu (#11405), a floating window's title bar the window's
+    // (#27837); the panel menu button keeps the panel's own menu, which starts with Tab Group, the tabs of the
+    // panel's group (#19814).
     let config = DockConfig::default()
         .group_order_items(true)
         .tab_context_menu(true)
@@ -1854,6 +1855,9 @@ mod dock_shift_tab_left_column_tests;
 #[path = "full_screen_shift_tab_docks_tests.rs"]
 mod full_screen_shift_tab_docks_tests;
 
+#[cfg(test)]
+#[path = "floating_title_menu_tests.rs"]
+mod floating_title_menu_tests;
 #[cfg(test)]
 #[path = "panel_menu_tab_group_tests.rs"]
 mod panel_menu_tab_group_tests;
