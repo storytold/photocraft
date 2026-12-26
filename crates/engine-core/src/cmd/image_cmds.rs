@@ -1321,7 +1321,10 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
         if content_aware {
             filled = crate::crop_fill::fill_uncovered(doc, *active, &crate::crop_fill::Coverage::crop(r, original.width, original.height), layer_0)?;
         }
-        doc.selection = None;
+        // Reveal All keeps the mask that crop_doc translated with the canvas.
+        if !keep_background {
+            doc.selection = None;
+        }
         target.apply(doc)
     })?;
     if filled && let Some(st) = s.active_mut() {
