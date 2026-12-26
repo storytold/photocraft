@@ -1365,6 +1365,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabz2"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f77ccd2dfd6403f3ff2c5764e49471f390c2a3700777a15bebd88c9606292bd"
+
+[[package]]
 name = "craft"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=18c809f306b35852556d4098e705a3f295d3d49e#18c809f306b35852556d4098e705a3f295d3d49e"
@@ -1777,8 +1783,8 @@ name = "craft-drawingml"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=18c809f306b35852556d4098e705a3f295d3d49e#18c809f306b35852556d4098e705a3f295d3d49e"
 dependencies = [
- "chrono",
  "craft-xml",
+ "jiff",
  "kurbo 0.13.1",
  "log",
  "serde",
@@ -1814,6 +1820,7 @@ source = "git+https://github.com/storytold/craft-libs?rev=18c809f306b35852556d40
 dependencies = [
  "craft-atomic",
  "dirs",
+ "log",
  "toml_edit",
 ]
 
@@ -1925,10 +1932,12 @@ dependencies = [
  "craft-font-cmap",
  "craft-font-info",
  "craft-font-os-windows",
+ "craft-win32",
  "craft-zip",
  "flate2",
  "log",
  "pkcs8",
+ "rustix 1.1.6",
  "ruzstd",
  "serde",
  "serde_json",
@@ -1939,6 +1948,7 @@ dependencies = [
  "thiserror 2.0.21",
  "toml",
  "ureq",
+ "winapi-util",
  "wuff",
 ]
 
@@ -2197,9 +2207,9 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=18c809f306b35852556d4098e705a3f295d3d49e#18c809f306b35852556d4098e705a3f295d3d49e"
 dependencies = [
  "brotli-decompressor 6.3.2",
- "chrono",
  "craft-tiff",
  "craft-xml",
+ "jiff",
  "quick-xml 0.41.0",
  "serde",
 ]
@@ -2283,6 +2293,7 @@ dependencies = [
  "craft-atomic",
  "craft-pcraft-format",
  "craft-zip",
+ "log",
  "ruzstd",
  "thiserror 2.0.21",
 ]
@@ -2305,12 +2316,12 @@ source = "git+https://github.com/storytold/craft-libs?rev=18c809f306b35852556d40
 dependencies = [
  "aes 0.9.4",
  "bytemuck",
- "chrono",
  "craft-stream-codecs",
  "flate2",
  "hayro",
  "hayro-interpret",
  "hayro-syntax",
+ "jiff",
  "js-sys",
  "md-5 0.11.0",
  "roxmltree 0.21.2",
@@ -2483,10 +2494,10 @@ name = "craft-raw"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=18c809f306b35852556d4098e705a3f295d3d49e#18c809f306b35852556d4098e705a3f295d3d49e"
 dependencies = [
- "chrono",
  "craft-crw",
  "craft-metadata",
  "craft-tiff",
+ "jiff",
  "jxl-oxide",
  "miniz_oxide 0.9.1",
  "rayon",
@@ -2906,7 +2917,6 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=18c809f306b35852556d4098e705a3f295d3d49e#18c809f306b35852556d4098e705a3f295d3d49e"
 dependencies = [
  "base64 0.22.1",
- "chrono",
  "craft-host",
  "craft-theme",
  "craft-ui",
@@ -2914,6 +2924,7 @@ dependencies = [
  "ed25519-dalek",
  "egui",
  "flate2",
+ "jiff",
  "log",
  "plist",
  "rustix 1.1.6",
@@ -2974,6 +2985,7 @@ dependencies = [
  "craft-wayland",
  "craft-win32",
  "egui",
+ "log",
  "muda",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -3000,7 +3012,9 @@ name = "craft-xcf"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=18c809f306b35852556d4098e705a3f295d3d49e#18c809f306b35852556d4098e705a3f295d3d49e"
 dependencies = [
+ "crabz2",
  "flate2",
+ "lzma-rust2",
  "thiserror 2.0.21",
 ]
 
@@ -5799,6 +5813,15 @@ name = "lz4_flex"
 version = "0.11.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "373f5eceeeab7925e0c1098212f2fbc4d416adec9d35051a6ab251e824c1854a"
+
+[[package]]
+name = "lzma-rust2"
+version = "0.23.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1c46f3fcd2e888afdb01a07efc071cb21300e07c68d32c3e8b01b5c8cb1fcaa"
+dependencies = [
+ "sha2 0.11.1",
+]
 
 [[package]]
 name = "maybe-owned"
