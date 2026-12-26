@@ -435,6 +435,12 @@ pub(super) fn status_on_err(app: &mut PhotocraftApp, r: Result<Value, String>) {
 }
 
 #[cfg(test)]
+#[path = "../notes_panel_empty_note_tests.rs"]
+mod notes_panel_empty_note_tests;
+#[cfg(test)]
+#[path = "../notes_panel_hint_tests.rs"]
+mod notes_panel_hint_tests;
+#[cfg(test)]
 mod record_empty_source_tests;
 #[cfg(test)]
 mod record_marquee_source_tests;

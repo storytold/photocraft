@@ -28,11 +28,11 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let current = shown.and_then(|i| note.and_then(|notes| notes.get(i)).map(|note| (i, note.author.clone(), note.text.clone())));
     let (author, text) = current.as_ref().map_or((String::new(), String::new()), |(_, author, text)| (author.clone(), text.clone()));
     Text::new(Label::from(author)).show(ui);
-    let field = TextField::new(Label::from(tl!("Notes")), Bind::given(text))
-        .lines(6)
-        .placeholder(Label::from(tl!("Click a note to view or edit")))
-        .doc_key(NOTE_TEXT)
-        .enabled(current.is_some());
+    let mut field = TextField::new(Label::from(tl!("Notes")), Bind::given(text)).lines(6).doc_key(NOTE_TEXT).enabled(current.is_some());
+    if current.is_none() {
+        let hint = if note.is_some() && n == 0 { tl!("Use the Note tool to add a note") } else { tl!("Click a note to view or edit") };
+        field = field.placeholder(Label::from(hint));
+    }
     let events = field.show(ui).events;
     if current.is_some() && app.ui.analysis.focus_note_text && crate::panel_docking::focus_panel_body(app, ui, NOTES, NOTE_TEXT) {
         app.ui.analysis.focus_note_text = false;
