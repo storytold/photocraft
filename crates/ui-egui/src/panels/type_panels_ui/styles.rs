@@ -7,6 +7,7 @@ use craft::text::ui::style_panel::{RedefineUnchanged, TextStyleAction, TextStyle
 use craft::ui::contract::Bind;
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
+use photocraft_doc::text::{CharStyle, ParagraphStyle};
 use photocraft_engine::type_styles_cmds::LOAD_CHARACTER_STYLES;
 use serde_json::{Value, json};
 
@@ -59,6 +60,54 @@ pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
 // panel kind and the panel's `Facts` (picked row, selection) are private, so the panel's own scope delivers it.
 pub(crate) fn run_fired(_app: &mut PhotocraftApp, _ctx: &egui::Context, _command: &CommandRef) -> bool {
     false
+}
+
+/// Whether the runs, each a length and a value, that reach into `start..end` all have the same value.
+fn alike<T: PartialEq>(runs: impl IntoIterator<Item = (usize, T)>, start: usize, end: usize) -> bool {
+    let (mut at, mut last) = (0, None::<T>);
+    runs.into_iter().all(|(len, value)| {
+        let from = at;
+        at += len;
+        if at <= start || from >= end {
+            return true;
+        }
+        let same = last.as_ref().is_none_or(|last| *last == value);
+        last = Some(value);
+        same
+    })
+}
+
+/// Whether New puts its style on the text selected in a running text edit: characters that all have the same
+/// formatting, whatever character style they are in. What New does with mixed formatting was not measured (#27573,
+/// #31488).
+///
+/// - A character style holds the difference to the defaults of one paragraph style: on a paragraph in another style it
+///   could change how the text looks, so the paragraphs have to be in the same one.
+/// - A paragraph style is measured with all of the text selected only. All paragraphs take it, so all of them have to be
+///   alike, an empty last one too.
+///
+/// An edit that stays in a background document is not one: the command applies in the active document, where its layer
+/// id is missing or names another layer.
+fn new_style_applies(app: &PhotocraftApp, paragraph: bool) -> bool {
+    let Some(active) = app.session.active().map(|st| st.doc.id.0) else { return false };
+    if app.ui.text_edit.as_ref().is_some_and(|ed| ed.document.is_some_and(|document| document != active)) {
+        return false;
+    }
+    let Some((_, Some([start, end]))) = crate::type_tool::target(app) else { return false };
+    let Some(text) = crate::type_tool::target_text(app) else { return false };
+    let byte = |at: usize| text.text.char_indices().nth(at).map_or(text.text.len(), |(byte, _)| byte);
+    let (start, end) = (byte(start), byte(end));
+    // The style itself is no part of the look: a new character style replaces it, a new paragraph style leaves it on.
+    let one_look = alike(text.char_runs().into_iter().map(|run| (run.len, CharStyle { style_sheet: None, ..run.style })), start, end);
+    let paragraphs = text.paragraph_runs().into_iter();
+    one_look
+        && if paragraph {
+            let mut looks = paragraphs.map(|run| ParagraphStyle { style_sheet: None, ..run.style });
+            let first = looks.next();
+            (start, end) == (0, text.text.len()) && looks.all(|look| Some(&look) == first.as_ref())
+        } else {
+            alike(paragraphs.map(|run| (run.len, run.style.style_sheet)), start, end)
+        }
 }
 
 /// The styles panel of one kind, with the Style Options editor of the open style under it.
@@ -132,10 +181,26 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
             let from_selection = from_selection && (paragraph || app.ui.text_edit.is_some());
             let mut p = tgt.clone();
             p["fromSelection"] = json!(from_selection);
+            // The text the style is made from takes it, as in the reference application (#27573, #31488). A style
+            // not made from the selection (no target in the active document) is not put on any text.
+            let applied = from_selection && new_style_applies(app, paragraph);
+            if applied {
+                p["apply"] = json!(true);
+                // All of the text is selected. A range would leave out an empty last paragraph.
+                if paragraph && let Some(p) = p.as_object_mut() {
+                    p.remove("range");
+                }
+            }
             if let Some(r) = super::run(app, &format!("{prefix}.new"), p)
                 && let Some(nid) = r["id"].as_u64()
             {
                 app.ui.type_panels.options = Some((paragraph, nid as u32));
+                // Applied, it is part of the edit's one state, also as its first step.
+                if applied {
+                    // Its row is the one in use. A row clicked before would stay the one that Delete and Duplicate act on.
+                    app.ui.type_panels.style_selection[kind_index] = Default::default();
+                    crate::type_tool::name_edit_history(app);
+                }
             }
         }
         Some(TextStyleAction::Duplicate(id)) => {
