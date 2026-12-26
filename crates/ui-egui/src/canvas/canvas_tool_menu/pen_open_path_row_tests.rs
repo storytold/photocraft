@@ -13,9 +13,14 @@ use crate::state::Tool;
 
 /// The Pen (Path mode, Auto Add/Delete on) with a targeted **Path 1** of one open subpath.
 fn open_path() -> Box<PhotocraftApp> {
+    open_path_through(json!([[100, 100], [400, 100], [400, 300]]))
+}
+
+/// [`open_path`] with the open subpath of **Path 1** through `knots`.
+fn open_path_through(knots: serde_json::Value) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
-    let path = json!({"subpaths": [{"closed": false, "knots": [[100, 100], [400, 100], [400, 300]]}]});
+    let path = json!({"subpaths": [{"closed": false, "knots": knots}]});
     app.run("path.set", json!({"name": "Path 1", "path": path})).unwrap();
     app.ui.selected_path = Some("Path 1".into());
     app.ui.tool = Tool::Pen;
@@ -60,6 +65,26 @@ fn an_inner_anchor_adds_an_anchor_just_before_it() {
     assert_eq!((knots[2].anchor.x, knots[2].anchor.y), (400.0, 100.0), "the clicked anchor stays");
     let added = &knots[1].anchor;
     assert!(added.x < 400.0 && 400.0 - added.x <= 1.0 && (added.y - 100.0).abs() < 1e-6, "{added:?}");
+    assert_eq!(steps(h.state()), before + 1);
+    assert_eq!(h.state().session.active().unwrap().history.undo_label(), Some("Add Anchor Point"));
+}
+
+/// The preceding segment is 0.3 px long, shorter than the half-pixel step back: Add Anchor Point
+/// still heads the menu and splits that segment in the middle; the clicked anchor stays.
+#[test]
+fn an_inner_anchor_after_a_short_segment_adds_an_anchor_in_the_middle_of_it() {
+    let mut h = harness(open_path_through(json!([[100, 100], [100.3, 100], [400, 100]])));
+    let p = screen_of(h.state(), [100.3, 100.0]);
+    right_click(&mut h, p, Modifiers::NONE);
+    assert_top_entry(&h, Tool::Pen, "Add Anchor Point");
+    let before = steps(h.state());
+    h.get_by_label("Add Anchor Point").click();
+    h.run_steps(2);
+    let knots = saved(h.state()).subpaths[0].knots.clone();
+    assert_eq!(knots.len(), 4);
+    assert_eq!((knots[0].anchor.x, knots[0].anchor.y), (100.0, 100.0));
+    assert!((knots[1].anchor.x - 100.15).abs() < 1e-6 && (knots[1].anchor.y - 100.0).abs() < 1e-6, "{:?}", knots[1].anchor);
+    assert_eq!((knots[2].anchor.x, knots[2].anchor.y), (100.3, 100.0), "the clicked anchor stays");
     assert_eq!(steps(h.state()), before + 1);
     assert_eq!(h.state().session.active().unwrap().history.undo_label(), Some("Add Anchor Point"));
 }
