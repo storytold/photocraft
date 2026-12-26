@@ -61,3 +61,27 @@ fn the_glow_leaves_no_gap_along_a_wide_flame() {
         assert!(alpha > 0.0, "transparent pixel at y={y}");
     }
 }
+
+#[test]
+fn the_glow_leaves_no_gap_along_narrower_flames() {
+    for width in [120.0, 140.0] {
+        let spec = FlameSpec {
+            flame_type: FlameType::MultipleFlamesOneDirection,
+            length: 1000.0,
+            width,
+            angle: 0.0,
+            turbulent: 0.0,
+            jag: 0.0,
+            opacity: 100.0,
+            flame_lines: 1.0,
+            ..Default::default()
+        };
+        let path = vec![(100.0, 1200.0), (101.0, 1200.0)];
+        let mut surface = Surface::new(PixelFormat::RGBA8);
+        composite(&mut surface, &flame(&spec, &[path]), Rect::new(-300, 0, 700, 1300), None);
+        for dist in 24..300 {
+            let alpha = surface.pixel(100, 1200 - dist)[3];
+            assert!(alpha > 0.0, "width {width}: transparent pixel {dist} px from the base");
+        }
+    }
+}
