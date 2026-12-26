@@ -30,6 +30,11 @@ pub(crate) fn diffuse(src: &Image, out: Rect, ctx: &Ctx, mode: DiffuseMode, seed
         let (x, y) = xy(out, i);
         match mode {
             DiffuseMode::Anisotropic => {
+                // Average what is visible: a transparent pixel's straight colour contributes
+                // nothing, so the move runs on premultiplied samples (as Fragment,
+                // Mosaic and De-Interlace interpolation do). Straight averaging double-counts
+                // alpha and greys an opaque edge against transparency.
+                let alpha_of = |p: &[f32]| if ctx.alpha { p[n - 1] } else { 1.0 };
                 let me = luma(ctx, px);
                 let mut best = (f32::MAX, (0, 0));
                 // Random start so ties do not bias one direction.
@@ -45,9 +50,12 @@ pub(crate) fn diffuse(src: &Image, out: Rect, ctx: &Ctx, mode: DiffuseMode, seed
                 let (dx, dy) = best.1;
                 read_px(src, x + dx, y + dy, &mut nb[..n]);
                 // Half-way move: anisotropic diffusion softens rather than shuffles.
+                let (a_me, a_nb) = (alpha_of(px), alpha_of(&nb[..n]));
                 for c in 0..n {
-                    px[c] = 0.5 * (px[c] + nb[c]);
+                    let premul = |v: f32, a: f32| if ctx.alpha && c < n - 1 { v * a } else { v };
+                    px[c] = 0.5 * (premul(px[c], a_me) + premul(nb[c], a_nb));
                 }
+                crate::fxutil::unpremul_px(px, ctx.alpha);
             }
             _ => {
                 let (dx, dy) = RING[(hash01(x, y, 1, seed) * 8.0) as usize % 8];

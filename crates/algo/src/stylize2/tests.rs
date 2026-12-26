@@ -230,3 +230,56 @@ fn storage_selection_and_tile_sizes_match_original_kernels() {
         }
     }
 }
+
+/// Anisotropic Diffuse averages premultiplied samples: an opaque white pixel ringed by
+/// transparent black softens to half-transparent white, not half-transparent grey (the
+/// straight average double-counted alpha). The mirror case (transparent centre, opaque
+/// white ring) gains the same half-transparent white, and opaque pixels are unchanged.
+#[test]
+fn anisotropic_diffuse_averages_premultiplied_alpha() {
+    let rect = Rect::new(0, 0, 3, 3);
+    let ctx = Ctx { bounds: rect, mode: ColorMode::Rgb, alpha: true };
+    for (centre, ring, want) in [
+        ([1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 1.0, 0.5]),
+        ([0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 1.0, 1.0], [1.0, 1.0, 1.0, 0.5]),
+        ([1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0], [0.5, 0.5, 0.5, 1.0]),
+    ] {
+        let mut src = Image::new(rect, 4);
+        for (i, px) in src.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            px.copy_from_slice(if i == 4 { &centre } else { &ring });
+        }
+        // Every neighbour is identical, so the seeded tie-break cannot matter.
+        let out = diffuse(&src, rect, &ctx, DiffuseMode::Anisotropic, 7);
+        assert_eq!(&out[16..20], &want, "centre {centre:?} ring {ring:?}");
+    }
+}
+
+/// The premultiplied average is channel-layout generic: unequal semi-transparent
+/// alphas weight by coverage, gray+alpha and CMYK+alpha behave like RGBA, a
+/// no-alpha surface averages straight (bit-identical to before), and a fully
+/// transparent pair loses its hidden straight colour (transparent black, the
+/// Fragment/Mosaic `unpremul_px` convention).
+#[test]
+fn anisotropic_diffuse_premultiplied_alpha_layouts() {
+    let rect = Rect::new(0, 0, 3, 3);
+    type LayoutCase = (ColorMode, bool, &'static [f32], &'static [f32], &'static [f32]);
+    let cases: [LayoutCase; 5] = [
+        // Unequal semi-transparent: premul 0.5*(0.75+0)=0.375, alpha 0.5, colour 0.75.
+        (ColorMode::Rgb, true, &[1.0, 1.0, 1.0, 0.75], &[0.0, 0.0, 0.0, 0.25], &[0.75, 0.75, 0.75, 0.5]),
+        (ColorMode::Grayscale, true, &[1.0, 1.0], &[0.0, 0.0], &[1.0, 0.5]),
+        (ColorMode::Cmyk, true, &[1.0, 0.0, 0.0, 0.0, 1.0], &[0.0; 5], &[1.0, 0.0, 0.0, 0.0, 0.5]),
+        (ColorMode::Rgb, false, &[1.0, 1.0, 1.0], &[0.0, 0.0, 0.0], &[0.5, 0.5, 0.5]),
+        // Hidden colour of a fully transparent pair is discarded.
+        (ColorMode::Rgb, true, &[1.0, 0.0, 0.0, 0.0], &[0.0, 1.0, 0.0, 0.0], &[0.0; 4]),
+    ];
+    for (mode, alpha, centre, ring, want) in cases {
+        let n = centre.len();
+        let ctx = Ctx { bounds: rect, mode, alpha };
+        let mut src = Image::new(rect, n);
+        for (i, px) in src.data.chunks_exact_mut(n).enumerate() {
+            px.copy_from_slice(if i == 4 { centre } else { ring });
+        }
+        let out = diffuse(&src, rect, &ctx, DiffuseMode::Anisotropic, 7);
+        assert_eq!(&out[4 * n..5 * n], want, "{mode:?} alpha={alpha} centre {centre:?}");
+    }
+}
