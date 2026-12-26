@@ -328,6 +328,47 @@ struct Op {
     clear_para: bool,
 }
 
+/// The paragraphs of `t`: byte range, style, and whether a paragraph change to `range` (`None` = the whole layer)
+/// reaches it. A caret reaches the paragraph it is in; at the end of the text that is every paragraph that ends there.
+fn reached_paragraphs(t: &TextLayer, range: Option<(usize, usize)>) -> Vec<(std::ops::Range<usize>, ParagraphStyle, bool)> {
+    let (a, b) = range.unwrap_or((0, t.text.len()));
+    let runs = t.paragraph_runs();
+    let starts: Vec<usize> = runs
+        .iter()
+        .scan(0, |acc, r| {
+            let s = *acc;
+            *acc += r.len;
+            Some(s)
+        })
+        .collect();
+    photocraft_text::layout::split_paragraphs(&t.text)
+        .into_iter()
+        .map(|pr| {
+            let style = runs[starts.iter().rposition(|&s| s <= pr.start).unwrap_or(0)].style.clone();
+            let reached = range.is_none() || (pr.start < b && pr.end > a) || (a == b && a >= pr.start && (a < pr.end || pr.end == t.text.len()));
+            (pr, style, reached)
+        })
+        .collect()
+}
+
+/// Whether every paragraph that a change to `target` reaches has the paragraph style `id` (`None` = Basic) already. A
+/// deleted line break can leave runs of two styles in one paragraph, which the change makes one: all of them count.
+fn paragraph_style_in_use(doc: &Document, target: &[Target], id: Option<u32>) -> bool {
+    let has = |style: &ParagraphStyle| style.style_sheet.filter(|i| *i != 0) == id;
+    target.iter().all(|&(layer, range)| {
+        let Some(t) = text_of(doc, layer) else { return false };
+        let mut at = 0;
+        let mut others = Vec::new();
+        for run in t.paragraph_runs() {
+            if !has(&run.style) {
+                others.push(at..at + run.len);
+            }
+            at += run.len;
+        }
+        reached_paragraphs(t, range).iter().all(|(pr, style, reached)| !reached || (has(style) && !others.iter().any(|o| o.start < pr.end && o.end > pr.start)))
+    })
+}
+
 /// Re-resolves every run and paragraph of `t` against `new` (keeping overrides made against
 /// `old`), applying `op` to bytes `a..b`. Returns whether anything changed.
 fn restyle(t: &mut TextLayer, old: &TextStyles, new: &TextStyles, range: Option<(usize, usize)>, op: Op) -> bool {
@@ -336,20 +377,8 @@ fn restyle(t: &mut TextLayer, old: &TextStyles, new: &TextStyles, range: Option<
     let (a, b) = range.unwrap_or((0, text.len()));
     let whole = range.is_none();
     // Paragraphs.
-    let old_paras = t.paragraph_runs();
-    let starts: Vec<usize> = old_paras
-        .iter()
-        .scan(0, |acc, r| {
-            let s = *acc;
-            *acc += r.len;
-            Some(s)
-        })
-        .collect();
-    let para_at = |off: usize| old_paras[starts.iter().rposition(|&s| s <= off).unwrap_or(0)].style.clone();
     let mut paras: Vec<(std::ops::Range<usize>, ParagraphStyle, Option<u32>)> = Vec::new(); // range, new style, old ref
-    for pr in photocraft_text::layout::split_paragraphs(&text) {
-        let old_p = para_at(pr.start);
-        let touches = whole || (pr.start < b && pr.end > a) || (a == b && a >= pr.start && (a < pr.end || pr.end == text.len()));
+    for (pr, old_p, touches) in reached_paragraphs(t, range) {
         let new_ref = match op.set_para {
             Some(r) if touches => r,
             _ => old_p.style_sheet,
@@ -939,6 +968,10 @@ fn apply(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     let target = target_ranges(s, p)?;
     let clear = p.get("clearOverrides").and_then(Value::as_bool).unwrap_or(false);
     let r = Some(id).filter(|i| *i != 0);
+    // The style in use takes no step, as in the reference application: local attributes stay unless `clearOverrides` asks (#31485).
+    if paragraph && !clear && s.active().is_some_and(|d| paragraph_style_in_use(&d.doc, &target, r)) {
+        return Ok(json!({ "id": id, "layers": 0, "current": current(s, p) }));
+    }
     let op = if paragraph {
         Op { set_para: Some(r), clear_para: clear, clear_char: clear, ..Op::default() }
     } else {
@@ -1157,6 +1190,10 @@ mod character_styles_list_history_tests;
 #[cfg(test)]
 #[path = "../paragraph_styles_duplicate_tests.rs"]
 mod paragraph_styles_duplicate_tests;
+
+#[cfg(test)]
+#[path = "../paragraph_styles_click_in_use_tests.rs"]
+mod paragraph_styles_click_in_use_tests;
 
 #[cfg(test)]
 #[path = "../character_style_set_features_tests.rs"]
