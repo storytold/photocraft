@@ -153,8 +153,8 @@ fn needs_font(app: &PhotocraftApp, (family, style): (&str, &str), layer: Option<
     Some((first.0.as_str(), first.1.as_str()) != (family, style) && there.all(|other| other == first))
 }
 
-/// Inserts `g`, in `font` (a family and style, default: the font there), into the type being edited (replacing the selection), else at the end
-/// of the active type layer. Returns whether it was inserted.
+/// Inserts `g` into the type being edited (replacing the selection), else at the end of the active type layer, in
+/// `font` (a family and style; default: the font there). Returns whether it was inserted.
 pub(crate) fn insert(app: &mut PhotocraftApp, g: &str, font: Option<(&str, &str)>) -> bool {
     let edited = app.ui.text_edit.as_ref().map(|ed| (ed.layer, (ed.caret.min(ed.anchor), ed.caret.max(ed.anchor))));
     let font = font.filter(|font| needs_font(app, *font, edited.map(|e| e.0), edited.map(|e| e.1)) == Some(true));
