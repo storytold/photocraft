@@ -417,8 +417,7 @@ about 6 MB fails: export fewer brushes at a time. `warnings` names each setting 
 a few more) and the brushes it was dropped from.
 
 `brush.presets.importAbr` and `gradient.presets.importGrd` never overwrite a group by default: a
-file whose group name is already taken imports beside it as `<group> 2`, `<group> 3`… (gradients:
-`<group> (2)`, `<group> (3)`…), and the
+file whose group name is already taken imports beside it as `<group> 2`, `<group> 3`…, and the
 result's `group` names the one it landed in. Pass `"replace": true` to delete that group's own
 presets first (built-in brushes are kept); the preset libraries are outside document history, so
 this can't be undone (#10640). In the app, opening such a file (`app.open`, File › Open,

@@ -395,7 +395,7 @@ mod tests {
     }
 
     /// The same prompt guards a gradient group: `Fire.grd` again asks, Cancel imports nothing,
-    /// Import as New Group adds "Fire (2)", Replace swaps "Fire" alone (#10640).
+    /// Import as New Group adds "Fire 2", Replace swaps "Fire" alone (#10640).
     #[test]
     fn reimporting_a_gradient_file_asks_before_touching_its_group() {
         use craft_psd::grd::{GrdColor, GrdGradient, GrdStop, write};
@@ -411,16 +411,16 @@ mod tests {
 
         open(&mut app, "Fire.grd", &grd).unwrap().unwrap();
         press(&mut app, "Cancel");
-        assert_eq!((groups(&app, "Fire"), groups(&app, "Fire (2)")), (1, 0));
+        assert_eq!((groups(&app, "Fire"), groups(&app, "Fire 2")), (1, 0));
 
         open(&mut app, "Fire.grd", &grd).unwrap().unwrap();
         press(&mut app, "Import as New Group");
-        assert_eq!((groups(&app, "Fire"), groups(&app, "Fire (2)")), (1, 1));
-        assert!(app.ui.status.ends_with("from Fire into “Fire (2)”"), "{}", app.ui.status);
+        assert_eq!((groups(&app, "Fire"), groups(&app, "Fire 2")), (1, 1));
+        assert!(app.ui.status.ends_with("from Fire into “Fire 2”"), "{}", app.ui.status);
 
         open(&mut app, "Fire.grd", &grd).unwrap().unwrap();
         press(&mut app, "Replace");
-        assert_eq!((groups(&app, "Fire"), groups(&app, "Fire (2)"), groups(&app, "Fire (3)")), (1, 1, 0));
+        assert_eq!((groups(&app, "Fire"), groups(&app, "Fire 2"), groups(&app, "Fire 3")), (1, 1, 0));
     }
 
     /// Import Brushes… with a PNG: the image becomes the current brush's tip (TOOL-213-12).

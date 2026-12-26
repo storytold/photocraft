@@ -157,15 +157,15 @@ fn group_prefix(name: &str, max_bytes: usize, max_chars: usize) -> &str {
     if end < name.len() { name[..end].trim_end() } else { name }
 }
 
-/// `name`, or `name 2`, `name 3`… (`name (2)`, `name (3)`… when `parens`) when `taken` says it is in use.
-fn free_group(name: &str, max_bytes: usize, max_chars: usize, parens: bool, taken: impl Fn(&str) -> bool) -> String {
+/// `name`, or `name 2`, `name 3`… when `taken` says it is in use.
+fn free_group(name: &str, max_bytes: usize, max_chars: usize, taken: impl Fn(&str) -> bool) -> String {
     let name = group_prefix(name, max_bytes, max_chars);
     if !taken(name) {
         return name.to_string();
     }
     (2..=u32::MAX)
         .map(|i| {
-            let suffix = if parens { format!(" ({i})") } else { format!(" {i}") };
+            let suffix = format!(" {i}");
             // The suffix is ASCII and uses the same number of bytes and characters.
             let prefix = group_prefix(name, max_bytes.saturating_sub(suffix.len()), max_chars.saturating_sub(suffix.len()));
             format!("{prefix}{suffix}")
@@ -209,7 +209,7 @@ fn add_abr_presets(s: &mut Session, p: &Value, group: String, imp: photocraft_io
     } else {
         // One pass over the library, not one per numbered candidate.
         let groups: std::collections::HashSet<&str> = s.tools.presets.iter().map(|x| x.group.as_str()).collect();
-        free_group(&group, max_bytes, max_chars, false, |g| groups.contains(g))
+        free_group(&group, max_bytes, max_chars, |g| groups.contains(g))
     };
     let mut taken = UniqueNames::new(s.tools.presets.iter().map(|x| x.name.as_str()));
     let mut names = Vec::with_capacity(imp.presets.len());
@@ -431,7 +431,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Import Gradients…",
             menu: &[],
             shortcut: None,
-            params: r##"{"path":".grd file"?,"data":base64 bytes?,"group":string?=file name,"replace":bool=false (first delete a group of the same name; false imports beside it as <group> (2))} → {group, imported, count, warnings}"##,
+            params: r##"{"path":".grd file"?,"data":base64 bytes?,"group":string?=file name,"replace":bool=false (first delete a group of the same name; false imports beside it as <group> 2)} → {group, imported, count, warnings}"##,
             enabled: always,
             run: import_grd,
             journal: true,
@@ -746,7 +746,7 @@ fn import_grd(s: &mut Session, p: &Value) -> Result<Value> {
         st.gradients.retain(|g| g.name != group);
         group
     } else {
-        free_group(&group, usize::MAX, usize::MAX, true, |g| st.gradients.iter().any(|x| x.name == g))
+        free_group(&group, usize::MAX, usize::MAX, |g| st.gradients.iter().any(|x| x.name == g))
     };
     imported.name.clone_from(&group);
     st.gradients.push(imported);
@@ -757,6 +757,10 @@ fn import_grd(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 #[path = "gradient_export_grd_tests.rs"]
 mod gradient_export_grd_tests;
+
+#[cfg(test)]
+#[path = "preset_group_numbering_tests.rs"]
+mod preset_group_numbering_tests;
 
 #[cfg(test)]
 #[path = "preset_import_group_suffix_tests.rs"]
@@ -928,9 +932,8 @@ mod tests {
     #[test]
     fn free_group_numbers_past_taken_names() {
         let taken = ["Kit", "Kit (2)", "Kit 2"];
-        assert_eq!(free_group("Set", usize::MAX, usize::MAX, true, |g| taken.contains(&g)), "Set");
-        assert_eq!(free_group("Kit", usize::MAX, usize::MAX, true, |g| taken.contains(&g)), "Kit (3)");
-        assert_eq!(free_group("Kit", usize::MAX, usize::MAX, false, |g| taken.contains(&g)), "Kit 3");
+        assert_eq!(free_group("Set", usize::MAX, usize::MAX, |g| taken.contains(&g)), "Set");
+        assert_eq!(free_group("Kit", usize::MAX, usize::MAX, |g| taken.contains(&g)), "Kit 3");
     }
 
     #[test]
@@ -1010,7 +1013,7 @@ mod tests {
         let first = s.execute("gradient.presets.importGrd", json!({"data": data, "group": "Sky"})).unwrap();
         assert_eq!(first["imported"], json!(["Sunset"]));
         let second = s.execute("gradient.presets.importGrd", json!({"data": data, "group": "Sky"})).unwrap();
-        assert_eq!(second["group"], json!("Sky (2)"));
+        assert_eq!(second["group"], json!("Sky 2"));
         assert_eq!(second["imported"], json!(["Sunset 2"]));
         // Explicit `replace` drops the same-named group, so the original name is free again.
         let third = s.execute("gradient.presets.importGrd", json!({"data": data, "group": "Sky", "replace": true})).unwrap();
@@ -1080,7 +1083,7 @@ mod tests {
         // Re-import adds a group beside it (#10640); with `replace` it replaces the group.
         let n = s.presets().gradients.len();
         let r = s.execute("gradient.presets.importGrd", json!({"data": data, "group": "Fire"})).unwrap();
-        assert_eq!(r["group"], "Fire (2)");
+        assert_eq!(r["group"], "Fire 2");
         assert_eq!(s.presets().gradients.len(), n + 1);
         s.execute("gradient.presets.importGrd", json!({"data": data, "group": "Fire", "replace": true})).unwrap();
         assert_eq!(s.presets().gradients.len(), n + 1);

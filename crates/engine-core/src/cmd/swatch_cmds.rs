@@ -541,15 +541,30 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     // Names stay unique across the library (agents address swatches by name).
     let mut next: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut taken: std::collections::HashSet<String> = lib.iter().flat_map(|g| g.entries.iter().map(|i| i.name.clone())).collect();
-    // Group names are numbered from 1 as in `unique_group` ("Grays 1"), and the numbering
-    // resumes per base name.
+    // A file group named like a group already in the library is numbered from 2 ("e 2"), as the
+    // reference application does (#30940). That was measured for a file whose group names are all
+    // distinct; a file that holds several groups of one name is not measured and keeps the
+    // numbering from 1 ("e 1"…, as `unique_group` does for New Group). The numbering resumes per
+    // base name.
+    let library_groups: std::collections::HashSet<String> = lib.iter().map(|g| g.name.clone()).collect();
+    let distinct_in_file = {
+        let mut seen = std::collections::HashSet::new();
+        groups.iter().all(|g| seen.insert(clip(&g.name)))
+    };
     let mut group_next: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut group_taken: std::collections::HashSet<String> = lib.iter().map(|g| g.name.clone()).collect();
     for mut g in groups {
         g.name = clip(&g.name);
         if group_taken.contains(&g.name) {
-            let from = group_next.get(&g.name).copied().unwrap_or(1);
-            let (i, n) = (from..).map(|i| (i, format!("{} {i}", g.name))).find(|(_, n)| !group_taken.contains(n)).unwrap_or((from, g.name.clone()));
+            let first = if distinct_in_file && library_groups.contains(&g.name) { 2 } else { 1 };
+            let from = group_next.get(&g.name).copied().unwrap_or(first);
+            // The name and its number stay within MAX_NAME, so the new group can be addressed.
+            let numbered = |i: usize| {
+                let suffix = format!(" {i}");
+                let room = MAX_NAME.saturating_sub(suffix.len());
+                format!("{}{suffix}", g.name.chars().take(room).collect::<String>())
+            };
+            let (i, n) = (from..).map(|i| (i, numbered(i))).find(|(_, n)| !group_taken.contains(n)).unwrap_or((from, g.name.clone()));
             group_next.insert(g.name.clone(), i + 1);
             g.name = n;
         }
