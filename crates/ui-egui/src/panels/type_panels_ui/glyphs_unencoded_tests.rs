@@ -15,7 +15,7 @@ fn an_unencoded_glyph_is_listed_drawn_and_refused_aloud() {
     // The spaces with a glyph of their own can be inserted, and only the entire font has them.
     assert!(cells.contains(&GlyphCell::Char('\u{2003}')));
     assert!(!PhotoGlyphs.cells(family, style, "Punctuation").contains(&GlyphCell::Char('\u{2003}')));
-    assert!(PhotoGlyphs.cells(family, style, "Latin").iter().all(|c| matches!(c, GlyphCell::Char(_))));
+    assert!(PhotoGlyphs.cells(family, style, "Basic Latin and Latin 1").iter().all(|c| matches!(c, GlyphCell::Char(_))));
     let inked = |id: u32| PhotoGlyphs.glyph(family, style, GlyphCell::Glyph(id), 32).is_some_and(|image| image.pixels.iter().any(|p| p.a() > 0));
     assert!(ids.iter().take(20).any(|id| inked(*id)));
 

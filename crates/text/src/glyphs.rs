@@ -1,8 +1,11 @@
 //! Glyphs panel support: the characters a face maps (its `cmap`) and its other glyphs, the "Show" categories,
 //! and small glyph previews.
 
+mod features;
+
 use std::collections::{HashMap, HashSet};
 
+use icu_properties::{CodePointMapData, props::GeneralCategory};
 use parley::FontData;
 use parley::fontique::{FontStyle, FontWeight, FontWidth};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
@@ -14,37 +17,47 @@ use skrifa::raw::TableProvider;
 use skrifa::raw::tables::gsub::{SingleSubst, SubstitutionLookup, SubstitutionSubtables};
 use skrifa::{GlyphId, MetadataProvider};
 
+pub use features::FaceCategories;
+
 use crate::FontDb;
 use crate::layout::GlyphFace;
 
-/// The Glyphs panel's "Show" categories, in menu order.
+/// The Glyphs panel's categories that depend on the character alone, in menu order (#30306).
 pub const CATEGORIES: &[&str] = &[
-    "Entire Font",
-    "Basic Latin",
-    "Latin 1",
-    "Latin Extended-A",
-    "Latin Extended-B",
-    "Greek",
-    "Cyrillic",
+    "Basic Latin and Latin 1",
+    "Extended Latin A",
+    "Extended Latin B",
     "Punctuation",
-    "Numbers",
+    "Open & Close Punctuation",
+    "Dashes & Quotes",
+    "Superscript & Subscript",
     "Currency",
-    "Symbols",
+    "Numbers",
     "Math Symbols",
-    "Arrows",
-    "Ornaments",
+    "Symbols",
 ];
 
-/// Whether `c` belongs to a [`CATEGORIES`] entry (unknown names match everything).
+/// The scripts the panel offers for a face that covers them, in menu order.
+pub const SCRIPTS: &[&str] = &["Greek", "Cyrillic", "Arabic", "Hebrew"];
+
+/// Whether `c` belongs to a [`CATEGORIES`] or [`SCRIPTS`] entry (nothing belongs to an unknown name).
 pub fn in_category(c: char, category: &str) -> bool {
     let u = c as u32;
     match category {
-        "Basic Latin" => (0x20..=0x7E).contains(&u),
-        "Latin 1" => (0xA0..=0xFF).contains(&u),
-        "Latin Extended-A" => (0x100..=0x17F).contains(&u),
-        "Latin Extended-B" => (0x180..=0x24F).contains(&u),
+        "Basic Latin and Latin 1" => (0x20..=0x7E).contains(&u) || (0xA0..=0xFF).contains(&u),
+        "Extended Latin A" => (0x100..=0x17F).contains(&u),
+        "Extended Latin B" => (0x180..=0x24F).contains(&u),
         "Greek" => (0x370..=0x3FF).contains(&u) || (0x1F00..=0x1FFF).contains(&u),
         "Cyrillic" => (0x400..=0x52F).contains(&u),
+        "Arabic" => matches!(u, 0x600..=0x6FF | 0x750..=0x77F | 0x870..=0x8FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFC),
+        "Hebrew" => matches!(u, 0x590..=0x5FF | 0xFB1D..=0xFB4F),
+        "Open & Close Punctuation" => matches!(general_category(c), GeneralCategory::OpenPunctuation | GeneralCategory::ClosePunctuation) && !is_low_quote(c),
+        "Dashes & Quotes" => {
+            matches!(c, '"' | '\'')
+                || is_low_quote(c)
+                || matches!(general_category(c), GeneralCategory::DashPunctuation | GeneralCategory::InitialPunctuation | GeneralCategory::FinalPunctuation)
+        }
+        "Superscript & Subscript" => (0x2070..=0x209F).contains(&u) || matches!(u, 0xB9 | 0xB2 | 0xB3),
         "Punctuation" => {
             c.is_ascii_punctuation() && !matches!(c, '$' | '+' | '<' | '=' | '>' | '^' | '`' | '|' | '~')
                 || matches!(u, 0xA1 | 0xA7 | 0xAB | 0xB6 | 0xB7 | 0xBB | 0xBF)
@@ -68,10 +81,17 @@ pub fn in_category(c: char, category: &str) -> bool {
                 || (0x27C0..=0x27EF).contains(&u)
                 || (0x2980..=0x2AFF).contains(&u)
         }
-        "Arrows" => (0x2190..=0x21FF).contains(&u) || (0x27F0..=0x27FF).contains(&u) || (0x2900..=0x297F).contains(&u) || (0x2B00..=0x2BFF).contains(&u),
-        "Ornaments" => (0x2600..=0x27BF).contains(&u) || (0x1F300..=0x1FAFF).contains(&u) || (0xE000..=0xF8FF).contains(&u),
-        _ => true,
+        _ => false,
     }
+}
+
+fn general_category(c: char) -> GeneralCategory {
+    CodePointMapData::<GeneralCategory>::new().get(c)
+}
+
+/// The low quotation marks, which Unicode counts as opening punctuation.
+fn is_low_quote(c: char) -> bool {
+    matches!(c, '\u{201A}' | '\u{201E}' | '\u{2E42}')
 }
 
 impl FontDb {
@@ -373,10 +393,10 @@ mod tests {
         assert!(cm.contains(&'A') && cm.contains(&'€') && cm.contains(&' '));
         assert!(!cm.contains(&'\n'));
         assert!(db.charmap("No Such Family", 400, false).is_empty());
-        let latin: Vec<char> = cm.iter().copied().filter(|c| in_category(*c, "Basic Latin")).collect();
-        assert_eq!(latin.len(), 95);
-        assert!(in_category('€', "Currency") && in_category('—', "Punctuation") && in_category('→', "Arrows"));
-        assert!(!in_category('A', "Punctuation") && in_category('A', "Entire Font"));
+        let latin: Vec<char> = cm.iter().copied().filter(|c| in_category(*c, "Basic Latin and Latin 1")).collect();
+        assert!(latin.contains(&'A') && latin.contains(&'é') && !latin.contains(&'Ā'));
+        assert!(in_category('€', "Currency") && in_category('—', "Punctuation") && in_category('„', "Dashes & Quotes"));
+        assert!(!in_category('A', "Punctuation") && !in_category('„', "Open & Close Punctuation"));
     }
 
     #[test]

@@ -1,0 +1,267 @@
+//! The parts of the Glyphs panel's category list that depend on the face (#30306): the scripts it covers, the OpenType
+//! features it lists, and the glyphs a feature reaches.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use photocraft_doc::text::CharStyle;
+use skrifa::Tag;
+use skrifa::raw::TableProvider;
+use skrifa::raw::tables::gsub::{Gsub, SingleSubst, SubstitutionSubtables};
+use skrifa::raw::tables::layout::{ChainedSequenceContext, SequenceContext, SequenceLookupRecord};
+
+use super::{SCRIPTS, font_ref, in_category, is_listed, mapped_chars};
+use crate::FontDb;
+
+/// The most table entries one [`FontDb::feature_glyphs`] call reads. Offsets in a face can alias one another, so a
+/// small crafted face can name the same tables any number of times; past this the glyphs found so far are listed.
+const MAX_STEPS: usize = 1 << 20;
+
+/// What a face adds to the category list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FaceCategories {
+    /// The [`SCRIPTS`] the face has a character of, in that order.
+    pub scripts: Vec<&'static str>,
+    /// The tags of its substitution features, each once, in the order the face lists them.
+    pub features: Vec<String>,
+}
+
+impl FontDb {
+    /// What the face `style` selects adds to the category list; nothing for an unknown family.
+    pub fn face_categories(&mut self, style: &CharStyle) -> FaceCategories {
+        let mut named = style.clone();
+        self.select_named_face(&mut named);
+        let Some(face) = self.nearest_face(&named.font_family, named.weight, named.italic) else { return FaceCategories::default() };
+        let Some(font) = font_ref(&face) else { return FaceCategories::default() };
+        let mut scripts = HashSet::new();
+        for (c, _) in mapped_chars(&font) {
+            scripts.extend(SCRIPTS.iter().copied().filter(|script| in_category(c, script)));
+        }
+        let mut seen = HashSet::new();
+        let features = font.gsub().and_then(|gsub| gsub.feature_list()).map_or_else(
+            |_| Vec::new(),
+            |list| list.feature_records().iter().map(|record| record.feature_tag()).filter(|tag| seen.insert(*tag)).map(|tag| tag.to_string()).collect(),
+        );
+        FaceCategories { scripts: SCRIPTS.iter().copied().filter(|script| scripts.contains(script)).collect(), features }
+    }
+
+    /// The glyphs the substitution feature `tag` puts into text in the face `style` selects, in glyph order and without
+    /// glyph 0. Each has the first character of [`Self::charmap_for_style`] that maps to it, if any.
+    pub fn feature_glyphs(&mut self, style: &CharStyle, tag: &str) -> Vec<(u32, Option<char>)> {
+        let mut named = style.clone();
+        self.select_named_face(&mut named);
+        let Some(face) = self.nearest_face(&named.font_family, named.weight, named.italic) else { return Vec::new() };
+        let (Some(font), Ok(tag)) = (font_ref(&face), Tag::new_checked(tag.as_bytes())) else { return Vec::new() };
+        let Ok(gsub) = font.gsub() else { return Vec::new() };
+        let reached = reached_by(&gsub, tag);
+        let count = font.maxp().map_or(0, |maxp| u32::from(maxp.num_glyphs()));
+        let mut chars: HashMap<u32, char> = HashMap::new();
+        for (c, glyph) in mapped_chars(&font).filter(|(c, glyph)| is_listed(*c) && reached.contains(glyph)) {
+            let first = chars.entry(glyph).or_insert(c);
+            *first = c.min(*first);
+        }
+        reached.into_iter().filter(|glyph| (1..count).contains(glyph)).map(|glyph| (glyph, chars.get(&glyph).copied())).collect()
+    }
+}
+
+/// The glyphs the lookups of feature `tag` substitute in, those of the lookups a contextual rule runs included.
+fn reached_by(gsub: &Gsub<'_>, tag: Tag) -> BTreeSet<u32> {
+    let mut walk = Walk { glyphs: BTreeSet::new(), lookups: Vec::new(), steps: MAX_STEPS };
+    let (Ok(features), Ok(list)) = (gsub.feature_list(), gsub.lookup_list()) else { return walk.glyphs };
+    // A feature can have a record per script and language system.
+    for record in features.feature_records().iter().filter(|record| record.feature_tag() == tag) {
+        let Ok(feature) = record.feature(features.offset_data()) else { continue };
+        for index in feature.lookup_list_indices() {
+            if !walk.step() {
+                return walk.glyphs;
+            }
+            walk.lookups.push(index.get());
+        }
+    }
+    let mut done = HashSet::new();
+    while let Some(index) = walk.lookups.pop() {
+        if done.insert(index)
+            && let Ok(tables) = list.lookups().get(usize::from(index)).and_then(|lookup| lookup.subtables())
+            && walk.read(&tables).is_none()
+        {
+            break;
+        }
+    }
+    walk.glyphs
+}
+
+/// The glyphs found, the lookups still to read and the entries that may still be read.
+struct Walk {
+    glyphs: BTreeSet<u32>,
+    lookups: Vec<u16>,
+    steps: usize,
+}
+
+impl Walk {
+    /// Counts one entry read; `false` once there were too many.
+    fn step(&mut self) -> bool {
+        self.steps = self.steps.saturating_sub(1);
+        self.steps > 0
+    }
+
+    fn add(&mut self, glyph: impl Into<u32>) -> Option<()> {
+        self.glyphs.insert(glyph.into());
+        self.step().then_some(())
+    }
+
+    /// Queues the lookups a contextual rule runs.
+    fn run(&mut self, records: &[SequenceLookupRecord]) -> Option<()> {
+        for record in records {
+            self.lookups.push(record.lookup_list_index());
+            self.step().then_some(())?;
+        }
+        self.step().then_some(())
+    }
+
+    /// Reads one lookup's subtables; `None` once too many entries were read. A damaged subtable is passed over.
+    fn read(&mut self, tables: &SubstitutionSubtables<'_>) -> Option<()> {
+        match tables {
+            SubstitutionSubtables::Single(tables) => {
+                for table in tables.iter() {
+                    self.step().then_some(())?;
+                    match table {
+                        Ok(SingleSubst::Format1(t)) => {
+                            let Ok(coverage) = t.coverage() else { continue };
+                            for glyph in coverage.iter() {
+                                self.add(glyph.to_u16().wrapping_add_signed(t.delta_glyph_id()))?;
+                            }
+                        }
+                        Ok(SingleSubst::Format2(t)) => {
+                            for glyph in t.substitute_glyph_ids() {
+                                self.add(glyph.get().to_u16())?;
+                            }
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+            SubstitutionSubtables::Multiple(tables) => {
+                for table in tables.iter() {
+                    self.step().then_some(())?;
+                    let Ok(table) = table else { continue };
+                    for sequence in table.sequences().iter() {
+                        self.step().then_some(())?;
+                        for glyph in sequence.iter().flat_map(|s| s.substitute_glyph_ids()) {
+                            self.add(glyph.get().to_u16())?;
+                        }
+                    }
+                }
+            }
+            SubstitutionSubtables::Alternate(tables) => {
+                for table in tables.iter() {
+                    self.step().then_some(())?;
+                    let Ok(table) = table else { continue };
+                    for set in table.alternate_sets().iter() {
+                        self.step().then_some(())?;
+                        for glyph in set.iter().flat_map(|s| s.alternate_glyph_ids()) {
+                            self.add(glyph.get().to_u16())?;
+                        }
+                    }
+                }
+            }
+            SubstitutionSubtables::Ligature(tables) => {
+                for table in tables.iter() {
+                    self.step().then_some(())?;
+                    let Ok(table) = table else { continue };
+                    for set in table.ligature_sets().iter() {
+                        self.step().then_some(())?;
+                        let Ok(set) = set else { continue };
+                        for ligature in set.ligatures().iter() {
+                            self.step().then_some(())?;
+                            if let Ok(ligature) = ligature {
+                                self.add(ligature.ligature_glyph().to_u16())?;
+                            }
+                        }
+                    }
+                }
+            }
+            SubstitutionSubtables::Reverse(tables) => {
+                for table in tables.iter() {
+                    self.step().then_some(())?;
+                    for glyph in table.iter().flat_map(|t| t.substitute_glyph_ids()) {
+                        self.add(glyph.get().to_u16())?;
+                    }
+                }
+            }
+            SubstitutionSubtables::Contextual(tables) => {
+                for table in tables.iter() {
+                    self.step().then_some(())?;
+                    match table {
+                        Ok(SequenceContext::Format1(t)) => {
+                            for set in t.seq_rule_sets().iter() {
+                                self.step().then_some(())?;
+                                let Some(Ok(set)) = set else { continue };
+                                for rule in set.seq_rules().iter() {
+                                    self.run(rule.as_ref().map_or(&[], |rule| rule.seq_lookup_records()))?;
+                                }
+                            }
+                        }
+                        Ok(SequenceContext::Format2(t)) => {
+                            for set in t.class_seq_rule_sets().iter() {
+                                self.step().then_some(())?;
+                                let Some(Ok(set)) = set else { continue };
+                                for rule in set.class_seq_rules().iter() {
+                                    self.run(rule.as_ref().map_or(&[], |rule| rule.seq_lookup_records()))?;
+                                }
+                            }
+                        }
+                        Ok(SequenceContext::Format3(t)) => self.run(t.seq_lookup_records())?,
+                        Err(_) => {}
+                    }
+                }
+            }
+            SubstitutionSubtables::ChainContextual(tables) => {
+                for table in tables.iter() {
+                    self.step().then_some(())?;
+                    match table {
+                        Ok(ChainedSequenceContext::Format1(t)) => {
+                            for set in t.chained_seq_rule_sets().iter() {
+                                self.step().then_some(())?;
+                                let Some(Ok(set)) = set else { continue };
+                                for rule in set.chained_seq_rules().iter() {
+                                    self.run(rule.as_ref().map_or(&[], |rule| rule.seq_lookup_records()))?;
+                                }
+                            }
+                        }
+                        Ok(ChainedSequenceContext::Format2(t)) => {
+                            for set in t.chained_class_seq_rule_sets().iter() {
+                                self.step().then_some(())?;
+                                let Some(Ok(set)) = set else { continue };
+                                for rule in set.chained_class_seq_rules().iter() {
+                                    self.run(rule.as_ref().map_or(&[], |rule| rule.seq_lookup_records()))?;
+                                }
+                            }
+                        }
+                        Ok(ChainedSequenceContext::Format3(t)) => self.run(t.seq_lookup_records())?,
+                        Err(_) => {}
+                    }
+                }
+            }
+            SubstitutionSubtables::EmptyExtension => {}
+        }
+        Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_feature_reaches_its_own_glyphs_only() {
+        let mut db = FontDb::new();
+        let st = CharStyle { font_family: crate::fonts::DEFAULT_FAMILY.into(), ..Default::default() };
+        // Fractions is contextual in the bundled face: its glyphs come from the lookups its rules run (#30306).
+        for tag in ["frac", "tnum", "sups"] {
+            let found = db.feature_glyphs(&st, tag);
+            assert!(!found.is_empty(), "{tag}");
+            assert!(!found.iter().any(|(_, c)| *c == Some('A')), "{tag} leaves A as it is");
+        }
+        assert!(db.feature_glyphs(&st, "zzzz").is_empty());
+        assert!(db.feature_glyphs(&st, "not a tag").is_empty());
+    }
+}
