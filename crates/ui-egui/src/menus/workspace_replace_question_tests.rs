@@ -59,7 +59,7 @@ fn a_taken_name_replaces_the_workspace_only_after_yes() {
     let question = control(&mut h, "ui.dialog.confirm", json!({"dialog": dialog}))["result"]["dialog"].clone();
     assert!(question.is_string() && asked(&h), "{question}");
     let reply = control(&mut h, "ui.dialog.confirm", json!({"dialog": question, "choice": "no"}));
-    assert!(reply["ok"] == true && !asked(&h), "{reply}");
+    assert!(reply["result"]["dialog"].is_string() && !asked(&h), "{reply}");
     assert_eq!(fields(&h), filled);
 
     // Keyboard: Escape is No, and the name comes back selected, so typing it again replaces it.
@@ -74,10 +74,12 @@ fn a_taken_name_replaces_the_workspace_only_after_yes() {
     assert_eq!(fields(&h).unwrap()["name"], "Mmm");
 
     // Enter is OK, then Yes.
-    for _ in 0..2 {
-        h.key_press(egui::Key::Enter);
-        h.run_steps(4);
-    }
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(asked(&h));
+    assert_eq!(saved(&h), [("mmm", false)]);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
     assert!(!asked(&h) && fields(&h).is_none(), "both windows closed");
     assert_eq!(saved(&h), [("Mmm", true)]);
     let set = &h.state().workspaces.set;
