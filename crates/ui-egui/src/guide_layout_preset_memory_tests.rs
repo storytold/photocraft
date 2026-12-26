@@ -173,3 +173,17 @@ fn the_preset_never_reaches_the_command() {
     assert_eq!(remembered_json(&options, &units)["preset"], "twelveColumns");
     assert!(params(&options, &units).get("preset").is_none());
 }
+
+/// A preset added to the Preset list without a remembered name would reopen as Custom; this fails for it.
+#[test]
+fn every_preset_in_the_list_keeps_its_name_through_the_remembered_layout() {
+    use craft::ui::patterns::form_dialogs::GuideLayoutPreset;
+    let h = framed(launch(&Arc::new(MemoryFiles::new())));
+    let units = crate::dialogs::guide_layout_ui::guide_units(h.state());
+    for preset in GuideLayoutPreset::ALL {
+        let mut options = options_of(&json!({}), &units);
+        options.preset = preset;
+        let remembered = remembered_json(&options, &units);
+        assert_eq!(options_of(&remembered, &units).preset, preset, "{preset:?}");
+    }
+}
