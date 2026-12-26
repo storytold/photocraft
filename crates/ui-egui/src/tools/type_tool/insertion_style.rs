@@ -263,11 +263,14 @@ pub(crate) fn paste_attributes_enabled(app: &PhotocraftApp) -> bool {
 
 /// The style Paste Text Attributes applies: the first one of the styled copy, while that copy is on the clipboard
 /// (#28245). `None` for text from elsewhere, which carries no attributes. A host without a clipboard reader (the web
-/// build) can check a copy only during a paste event, so there the last styled copy counts.
+/// build) can check a copy only during a paste event, so there the last styled copy counts whatever replaced it.
 pub(crate) fn copied_attributes(app: &mut PhotocraftApp) -> Result<Option<photocraft_doc::text::CharStyle>, String> {
+    if app.ui.styled_text_clipboard.is_none() {
+        return Ok(None);
+    }
     let clip = match app.services.clipboard_get_text.as_mut() {
         Some(read) => {
-            let text = read()?.unwrap_or_default();
+            let Some(text) = read()? else { return Ok(None) };
             current_copy(app, &text)
         }
         None => app.ui.styled_text_clipboard.as_ref(),

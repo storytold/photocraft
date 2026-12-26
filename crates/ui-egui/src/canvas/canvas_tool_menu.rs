@@ -2954,15 +2954,11 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str, editing: b
         // the edit stays live and coalesces into the edit session's history state.
         PASTE_TEXT_ATTRIBUTES if editing => {
             let mut p = crate::type_tool::formatting_params(app).ok_or("No type to format")?;
-            if let Some([start, end]) = crate::type_tool::selected_range(app) {
-                p["range"] = json!([start, end]);
-                if let Some(style) = crate::type_tool::insertion_style::copied_attributes(app)? {
-                    p["style"] = pasted_char_style_json(&style);
-                }
-            } else {
-                let caret = app.ui.text_edit.as_ref().map_or(0, |e| e.caret);
-                p["range"] = json!([caret, caret]);
-            }
+            // A bare caret or text without attributes (#28245) changes nothing, the edit's history name included.
+            let Some([start, end]) = crate::type_tool::selected_range(app) else { return Ok(()) };
+            let Some(style) = crate::type_tool::insertion_style::copied_attributes(app)? else { return Ok(()) };
+            p["range"] = json!([start, end]);
+            p["style"] = pasted_char_style_json(&style);
             app.run(PASTE_TEXT_ATTRIBUTES, p)?;
         }
         // #19575: Clear deletes the selected characters as the Delete key does; the edit stays live.

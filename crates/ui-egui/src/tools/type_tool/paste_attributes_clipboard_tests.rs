@@ -26,6 +26,13 @@ impl crate::TypeClipboard for Clipboard {
     }
 }
 
+fn runs(app: &PhotocraftApp, layer: u64) -> Vec<photocraft_doc::text::TextRun> {
+    match &app.session.active().unwrap().doc.layer(LayerId(layer)).unwrap().content {
+        LayerContent::Text(t) => t.char_runs(),
+        _ => panic!("expected a type layer"),
+    }
+}
+
 #[test]
 fn paste_text_attributes_follows_the_current_clipboard() {
     let os = Rc::new(RefCell::new(Os { text: Some("Hi"), owned: true }));
@@ -53,6 +60,7 @@ fn paste_text_attributes_follows_the_current_clipboard() {
         super::remember_selection(&mut app, TextSelection::new(0, 2));
         *os.borrow_mut() = Os { text, owned };
         crate::menus::forget_clipboard_kinds(&ctx);
+        let before = runs(&app, layer);
         let ed = app.ui.text_edit.as_mut().unwrap();
         (ed.anchor, ed.caret) = (3, 8);
         assert!(canvas_tool_menu::open(&mut app, Tool::Type, MenuKind::TypeEdit { spelling: None }, egui::pos2(300.0, 300.0), [150.0, 100.0], None));
@@ -61,8 +69,11 @@ fn paste_text_attributes_follows_the_current_clipboard() {
         if enabled {
             canvas_tool_menu::choose(&mut app, &ctx, PASTE_TEXT_ATTRIBUTES);
         }
-        let LayerContent::Text(t) = &app.session.active().unwrap().doc.layer(LayerId(layer)).unwrap().content else { panic!("expected a type layer") };
-        assert_eq!(t.text, "Hi there", "{case}");
-        assert_eq!(t.char_runs().last().unwrap().style.underline, applies, "{case}: style of the selection");
+        let after = runs(&app, layer);
+        if applies {
+            assert!(after.last().unwrap().style.underline, "{case}: the copied style applies");
+        } else {
+            assert_eq!(format!("{after:?}"), format!("{before:?}"), "{case}: no attribute changes");
+        }
     }
 }
