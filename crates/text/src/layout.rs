@@ -157,6 +157,8 @@ pub struct TextLayout {
     pub decorations: Vec<DecorationRect>,
     pub lines: Vec<LineInfo>,
     pub clusters: Vec<ClusterInfo>,
+    /// The layer-text ranges set side by side in one cell of a column (tate-chu-yoko), in order.
+    pub(crate) cells: Vec<Range<usize>>,
     /// Resolved character styles (one per run of the layer; Dynamic Text Block has one per run of
     /// each line, at the size the line is drawn at).
     pub styles: Vec<CharStyle>,
@@ -169,6 +171,12 @@ pub struct TextLayout {
     /// Dynamic Text Block: what each of [`Self::styles`] was scaled by to fit its line. Empty for
     /// ordinary type.
     pub(crate) fitted: Vec<f32>,
+}
+
+/// The one of `cells` (in order) the character at byte `at` is in.
+pub(crate) fn cell_at(cells: &[Range<usize>], at: usize) -> Option<usize> {
+    let i = cells.partition_point(|c| c.start <= at).checked_sub(1)?;
+    cells.get(i).is_some_and(|c| at < c.end).then_some(i)
 }
 
 impl TextLayout {
@@ -338,6 +346,10 @@ impl TextLayout {
     /// at the end of the line a soft wrap ends.
     pub fn typing_shift(&self, offset: usize, upstream: bool, shift_pt: f32, size_pt: Option<f32>) -> f32 {
         let run = run_index_at(&self.run_starts, offset.saturating_sub(1));
+        // It moves tate-chu-yoko along the column (see `run_shift`).
+        if self.vertical && self.styles.get(run).is_some_and(|st| st.tate_chu_yoko) {
+            return 0.0;
+        }
         // The settings are the layer's; a fitted line draws them at its own scale.
         let fitted = |run: usize| self.fitted.get(run).copied().filter(|s| *s > 0.0).unwrap_or(1.0);
         let scale = fitted(self.caret_run(offset, upstream));
@@ -490,6 +502,7 @@ impl Layouter {
             }
         }
         layout.align(para.alignment(), para.align_options());
+        out.cells.extend(para.cross.iter().map(|c| para.map_offset(c.range.start)..para.map_offset(c.range.end)));
         if flow.prev_baseline.is_some() {
             flow.pending_space += para.ps.space_before_pt * env.k;
         }

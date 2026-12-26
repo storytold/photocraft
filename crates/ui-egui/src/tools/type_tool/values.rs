@@ -88,8 +88,11 @@ pub(crate) struct VerticalMarks {
 }
 
 impl VerticalMarks {
-    fn of(chars: &[CharStyle]) -> Self {
-        Self { roman_turned: chars.iter().all(|s| s.rotate_roman), tate_chu_yoko: chars.iter().all(|s| s.tate_chu_yoko) }
+    fn of<'a>(chars: impl IntoIterator<Item = &'a CharStyle>) -> Self {
+        chars.into_iter().fold(Self { roman_turned: true, tate_chu_yoko: true }, |m, s| Self {
+            roman_turned: m.roman_turned && s.rotate_roman,
+            tate_chu_yoko: m.tate_chu_yoko && s.tate_chu_yoko,
+        })
     }
 }
 
@@ -149,16 +152,18 @@ fn runs_at_target(app: &PhotocraftApp) -> Option<TargetStyles> {
         return Some((vec![c], vec![p], roman));
     }
     let mut chars: Vec<CharStyle> = Vec::new();
-    let mut vertical: Vec<CharStyle> = Vec::new();
+    let mut roman: Option<VerticalMarks> = None;
     for t in &texts {
         let runs = t.char_runs();
         if t.orientation == photocraft_doc::text::Orientation::Vertical {
-            vertical.extend(runs.iter().map(|r| r.style.clone()));
+            let own = VerticalMarks::of(runs.iter().map(|r| &r.style));
+            roman = Some(
+                roman.map_or(own, |m| VerticalMarks { roman_turned: m.roman_turned && own.roman_turned, tate_chu_yoko: m.tate_chu_yoko && own.tate_chu_yoko }),
+            );
         }
         chars.extend(runs.into_iter().map(|r| r.style));
     }
     let paras: Vec<ParagraphStyle> = texts.iter().flat_map(|t| t.paragraph_runs().into_iter().map(|r| r.style)).collect();
-    let roman = (!vertical.is_empty()).then(|| VerticalMarks::of(&vertical));
     (!chars.is_empty() && !paras.is_empty()).then_some((chars, paras, roman))
 }
 

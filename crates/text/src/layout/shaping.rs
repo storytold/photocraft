@@ -375,6 +375,8 @@ pub(super) fn is_no_break_glue(c: char) -> bool {
 pub(super) struct CrossCell {
     /// Where its characters are in the paragraph text.
     pub(super) range: Range<usize>,
+    /// Where its trailing whitespace starts, which takes no room in it (its end if it is all whitespace).
+    pub(super) ink_end: usize,
     /// How much of the column it takes: the em of its largest character (px).
     pub(super) len: f32,
 }
@@ -529,7 +531,8 @@ impl<'a> Para<'a> {
             let (base, len) = (self.to_ptext(a), st.size_pt * env.k);
             for (i, ch) in self.text_of(base..self.to_ptext(z)).char_indices() {
                 let at = base + i;
-                if ch == '\n' || self.tabs.binary_search(&at).is_ok() {
+                let ends_line = matches!(ch, '\n' | '\u{B}' | '\u{C}' | '\u{85}' | '\u{2028}' | '\u{2029}');
+                if ends_line || self.tabs.binary_search(&at).is_ok() {
                     continue;
                 }
                 match cells.last_mut().filter(|c| c.range.end == at) {
@@ -537,9 +540,13 @@ impl<'a> Para<'a> {
                         cell.range.end += ch.len_utf8();
                         cell.len = cell.len.max(len);
                     }
-                    None => cells.push(CrossCell { range: at..at + ch.len_utf8(), len }),
+                    None => cells.push(CrossCell { range: at..at + ch.len_utf8(), ink_end: 0, len }),
                 }
             }
+        }
+        for cell in &mut cells {
+            let ink = self.text_of(cell.range.clone()).trim_end().len();
+            cell.ink_end = if ink == 0 { cell.range.end } else { cell.range.start + ink };
         }
         cells
     }
@@ -574,18 +581,16 @@ impl<'a> Para<'a> {
             for (ri, st) in env.styles.iter().enumerate().take(self.si_end).skip(self.si0) {
                 let rs = env.run_starts[ri];
                 let (a, z) = (rs.max(self.start), (rs + env.runs[ri].len).min(self.content_end));
-                if a >= z || st.rotate_roman {
+                if a >= z || (st.rotate_roman && !st.tate_chu_yoko) {
                     continue;
                 }
                 let base = self.to_ptext(a);
                 let piece = self.ptext.get(base..self.to_ptext(z)).unwrap_or("");
                 let px = st.size_pt * env.k;
                 for (i, ch) in piece.char_indices() {
-                    // Lines break with each tate-chu-yoko character taking its share of the cell.
-                    if let Some(cell) = self.cross_cell(base + i).and_then(|c| self.cross.get(c)) {
-                        let n = self.text_of(cell.range.clone()).chars().count().max(1) as f32;
-                        let track = st.tracking / 1000.0 * px;
-                        roman.push(((base + i)..(base + i + ch.len_utf8()), track, cell.len / n - track, ri));
+                    if self.cross_cell(base + i).is_some() {
+                        // Spaced as horizontal type first; `cell_spacing` then gives each its share of the cell.
+                        roman.push(((base + i)..(base + i + ch.len_utf8()), letter_spacing(st, px, false), 0.0, ri));
                     } else if upright_roman(ch) && !ch.is_whitespace() {
                         roman.push(((base + i)..(base + i + ch.len_utf8()), st.tracking / 1000.0 * px, px, ri));
                     }
@@ -739,6 +744,8 @@ impl<'a> Para<'a> {
                 ri == self.si0 || (rs.max(self.start) < end.min(self.content_end))
             })
             .filter_map(|ri| env.styles.get(ri))
+            // It widens tate-chu-yoko across the column, not along it.
+            .filter(|st| !(env.vertical && st.tate_chu_yoko))
             .map(effective_horizontal_scale)
             .fold(0.0f32, f32::max);
         if scale > 0.0 { scale } else { 1.0 }
@@ -938,6 +945,7 @@ impl<'a> Para<'a> {
             *self.cross_advances.borrow_mut() =
                 self.roman.iter().zip(&advances).filter(|(r, _)| self.cross_cell(r.0.start).is_some()).filter_map(|(r, a)| Some((r.0.start, (*a)?))).collect();
             roman_spacing = self.roman.iter().zip(&advances).map(|((_, track, em, _), a)| a.map_or(*track, |a| em + track - (a - track))).collect();
+            self.cell_spacing(&advances, &mut roman_spacing);
             layout = self.shape(lcx, fcx, &vec![wide; self.tabs.len()], &roman_spacing);
         }
         let (mut slots, mut full) = self.break_lines(&mut layout, flow);
@@ -953,6 +961,23 @@ impl<'a> Para<'a> {
             }
         }
         (layout, slots, full)
+    }
+
+    /// The letter spacing with which lines break as if the characters of a tate-chu-yoko cell, of the
+    /// given side-by-side `advances`, shared its length: the same shares `fill_cross_cells` places.
+    fn cell_spacing(&self, advances: &[Option<f32>], spacing: &mut [f32]) {
+        let cell_of = |start: usize| self.cross_cell(start).and_then(|c| Some((c, self.cross.get(c)?)));
+        let mut clusters = vec![0usize; self.cross.len()];
+        for ((range, ..), a) in self.roman.iter().zip(advances) {
+            if let Some((c, cell)) = cell_of(range.start).filter(|(_, cell)| a.is_some() && range.start < cell.ink_end) {
+                clusters[c] += 1;
+            }
+        }
+        for (((range, track, ..), a), spacing) in self.roman.iter().zip(advances).zip(spacing) {
+            let (Some((c, cell)), Some(a)) = (cell_of(range.start), a) else { continue };
+            let share = if range.start < cell.ink_end { cell.len / clusters[c].max(1) as f32 / self.break_scale } else { 0.0 };
+            *spacing = share - (a - track);
+        }
     }
 
     /// The points found without room for their hyphen and the re-breaks left (see `break_lines`).

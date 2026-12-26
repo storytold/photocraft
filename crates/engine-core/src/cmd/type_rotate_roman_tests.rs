@@ -82,10 +82,12 @@ fn tate_chu_yoko_and_rotate_roman_end_each_other() {
         let style = info(&mut s, layer)["runs"][0]["style"].clone();
         (style["rotate_roman"] == json!(true), style["tate_chu_yoko"] == json!(true), column_length(&mut s, layer))
     };
-    let (_, on, upright) = set(json!({"rotateRoman": true, "size": 40}));
+    let (_, on, upright) = set(json!({"size": 40}));
     assert!(!on, "off by default");
+    set(json!({"rotateRoman": true}));
     let (turned, on, cell) = set(json!({"tateChuYoko": true}));
-    assert!(on && !turned && cell < upright, "one cell: {cell} vs {upright}");
+    assert!(on && !turned);
+    assert!((cell * NARROW.len() as f64 - upright).abs() < 1.0, "all in the room of one: {cell} vs {upright}");
     let (turned, on, _) = set(json!({"rotateRoman": true}));
     assert!(turned && !on);
 }

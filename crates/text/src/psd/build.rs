@@ -66,14 +66,7 @@ pub(crate) fn style_sheet_data(s: &CharStyle, font: usize, k: f32) -> E {
                 FontBaseline::Subscript => 2,
             }),
         ),
-        (
-            "BaselineDirection".into(),
-            E::Int(match (s.tate_chu_yoko, s.rotate_roman) {
-                (true, _) => 3,
-                (false, true) => 2,
-                (false, false) => 1,
-            }),
-        ),
+        ("BaselineDirection".into(), E::Int(direction_code(s))),
         ("Underline".into(), E::Bool(s.underline)),
         ("Strikethrough".into(), E::Bool(s.strikethrough)),
         ("Ligatures".into(), E::Bool(s.ligatures)),
@@ -236,7 +229,7 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
     // back would keep the file's old style runs, so the edit would not reach the saved file.
     let compacted;
     // Each run can gain up to TXT2_ADDED_KEYS keys the template may lack (size, leading, features...).
-    const TXT2_ADDED_KEYS: usize = 18;
+    const TXT2_ADDED_KEYS: usize = 19;
     const TXT2_ADDED_KEY_BYTES: usize = 32;
     let base = if copies_fit_plus(base, spans.len(), TXT2_ADDED_KEYS, TXT2_ADDED_KEY_BYTES) {
         base
@@ -284,6 +277,10 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
         let sets = (0..20).filter(|n| feature(&format!("ss{:02}", n + 1)) == Some(true)).fold(0i64, |m, n| m | 1 << n);
         style.set(TXT2_STYLISTIC_SETS, E::Int(sets));
         style.set("11", E::Int(txt2_mode(s)));
+        // It says nothing for horizontal type, which keeps the file's value.
+        if layer.orientation == Orientation::Vertical {
+            style.set(TXT2_DIRECTION, E::Int(direction_code(s)));
+        }
         run.set("1", E::Int(n));
         out.push(run);
     }
@@ -387,6 +384,10 @@ fn txt2_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
     if !(number("6", s.horizontal_scale) && number("7", s.vertical_scale) && number("8", s.tracking.round())) {
         return false;
     }
+    // Only tate-chu-yoko: EngineData leaves the other two to a default that can differ from the value here.
+    if style.get(TXT2_DIRECTION).and_then(E::as_i64).is_some_and(|v| (v == 3) != s.tate_chu_yoko) {
+        return false;
+    }
     if let Some(paint) = style.get("53").and_then(|p| p.get("0")) {
         let (kind, values) = fill_color(&s.color);
         if paint.get("0").and_then(E::as_i64).is_some_and(|v| v != kind) {
@@ -418,6 +419,19 @@ fn caps_code(s: &CharStyle) -> i64 {
         Caps::AllCaps => 2,
     }
 }
+
+/// The code of a style's setting in vertical type, in EngineData (`BaselineDirection`) and `Txt2`
+/// ([`TXT2_DIRECTION`]) alike: 1 upright, 2 roman text turned along the column, 3 tate-chu-yoko.
+fn direction_code(s: &CharStyle) -> i64 {
+    match (s.tate_chu_yoko, s.rotate_roman) {
+        (true, _) => 3,
+        (false, true) => 2,
+        (false, false) => 1,
+    }
+}
+
+/// The `Txt2` key of [`direction_code`].
+const TXT2_DIRECTION: &str = "35";
 
 /// EngineData's `FontBaseline` code of a style: 0 normal, 1 superscript, 2 subscript.
 fn baseline_code(s: &CharStyle) -> i64 {

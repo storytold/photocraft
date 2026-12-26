@@ -438,6 +438,21 @@ fn tate_chu_yoko_sets_the_characters_of_vertical_layers_side_by_side() {
     assert!(ids.iter().all(|&id| !style(&app, id).tate_chu_yoko));
 }
 
+/// Without a type layer the rows set the next type's style, and the one chosen last ends the other there too.
+#[test]
+fn the_vertical_type_rows_end_each_other_for_the_next_type() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    let marks = |app: &PhotocraftApp| (checked(app, C::StandardVerticalRomanAlignment), checked(app, C::TateChuYoko));
+    fire(&mut app, C::TateChuYoko);
+    assert_eq!(marks(&app), (false, true));
+    fire(&mut app, C::StandardVerticalRomanAlignment);
+    assert_eq!(marks(&app), (true, false));
+    fire(&mut app, C::TateChuYoko);
+    fire(&mut app, C::TateChuYoko);
+    assert_eq!(marks(&app), (false, false), "off leaves the characters upright");
+}
+
 /// Over horizontal type the row stays greyed with its check, as the reference shows it, and changes nothing.
 #[test]
 fn standard_vertical_roman_alignment_is_greyed_for_horizontal_type() {

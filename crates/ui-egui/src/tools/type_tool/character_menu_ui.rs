@@ -165,8 +165,8 @@ struct Shown(u32);
 
 const TARGET: u32 = 1;
 const CAN_RESET_CHARACTER: u32 = 1 << 1;
-/// Standard Vertical Roman Alignment and Tate-chu-yoko are live: no type target (it sets the next type's style), or vertical type among
-/// the targeted layers, which alone take its change.
+/// Standard Vertical Roman Alignment and Tate-chu-yoko are live: no type target (they set the next type's style), or vertical type among
+/// the targeted layers, which alone take their change.
 const ROMAN_LIVE: u32 = 1 << 2;
 /// Its check: every described character turns its roman text along the column; greyed for horizontal type, checked.
 const ROMAN_TURNED: u32 = 1 << 3;

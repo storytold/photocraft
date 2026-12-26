@@ -8,10 +8,10 @@ use photocraft_doc::text::{CharStyle, Kerning, TextAlign};
 use skrifa::instance::NormalizedCoord;
 
 use super::area::{LineMetrics, line_metrics};
-use super::shaping::Para;
-use super::style::{effective_horizontal_scale, first_ascent, squeeze_punctuation, synthetic_bold};
+use super::shaping::{CrossCell, Para};
+use super::style::{effective_horizontal_scale, first_ascent, letter_spacing, squeeze_punctuation, synthetic_bold};
 use super::vertical::{CrossGlyph, VGlyph, VMetrics};
-use super::{ClusterInfo, DecorationRect, Flow, GlyphFace, GlyphOrient, LineInfo, PlacedGlyph, RLM, RunBrush, Slot, TextLayout, VClass};
+use super::{ClusterInfo, DecorationRect, Flow, GlyphFace, GlyphOrient, LineInfo, PlacedGlyph, RLM, RunBrush, Slot, TextLayout, VClass, cell_at};
 
 type Line<'a> = parley::Line<'a, RunBrush>;
 type GlyphRun<'a> = parley::GlyphRun<'a, RunBrush>;
@@ -53,6 +53,8 @@ struct CrossSlot {
     cell: usize,
     /// From the column's centre line to where the slot starts, to the right (px).
     x: f32,
+    /// Its width there (px).
+    width: f32,
     /// How far down the cell the slot's share of it starts (px).
     along: f32,
     /// The cell's length along the column, and its baseline below its top (px).
@@ -130,8 +132,9 @@ struct LineState {
 struct Owners {
     clusters: Vec<usize>,
     glyphs: Vec<Option<usize>>,
-    /// The first and last slot of the glyph run each decoration underlines.
-    decorations: Vec<Option<(usize, usize)>>,
+    /// The first and last slot of the glyph run each decoration underlines. Without a last one the
+    /// decoration lies across the column and moves as a whole.
+    decorations: Vec<Option<(usize, Option<usize>)>>,
 }
 
 /// Fixed facts about the line being emitted.
@@ -387,7 +390,8 @@ impl<'a> Stretch<'a> {
         }
         for (d, &ends) in decorations.iter_mut().zip(&self.owners.decorations) {
             let Some((first, last)) = ends else { continue };
-            let (start, (shift, grow)) = (self.of(Some(first)).0, self.of(Some(last)));
+            let start = self.of(Some(first)).0;
+            let (shift, grow) = last.map_or((start, 0.0), |last| self.of(Some(last)));
             if vertical {
                 (d.y0, d.y1) = (d.y0 + start, d.y1 + shift + grow);
             } else {
@@ -480,24 +484,34 @@ fn shift_line(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), vertica
 /// Distributes `slack` between the clusters of the line from `c0` (and their glyphs from `g0`, its
 /// decorations from `d0`); returns what was added to the line's length. With `px` (fractional
 /// widths off), each cluster moves by a whole number of steps of `px`, except the last, which
-/// moves by all of `slack`.
+/// moves by all of `slack`. The characters of a tate-chu-yoko cell move together.
 fn justify_line(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), owners: &Owners, vertical: bool, slack: f32, px: Option<f32>) -> f32 {
     let n = out.clusters.len() - c0;
     if n <= 1 || slack <= 0.0 || !slack.is_finite() {
         return 0.0;
     }
-    let step = slack / (n - 1) as f32;
-    let shift: Vec<f32> = (0..n)
-        .map(|i| match px {
-            Some(px) if i + 1 < n => round_to(step * i as f32, px).min(slack),
+    // How many gaps lie before each cluster; there is none inside a cell.
+    let cells: Vec<_> = out.clusters[c0..].iter().map(|c| cell_at(&out.cells, c.range.start)).collect();
+    let mut gaps = 0;
+    let at: Vec<usize> = std::iter::once(0)
+        .chain(cells.windows(2).map(|w| {
+            gaps += usize::from(w[0].is_none() || w[0] != w[1]);
+            gaps
+        }))
+        .collect();
+    if gaps == 0 {
+        return 0.0;
+    }
+    let step = slack / gaps as f32;
+    let shift: Vec<f32> = at
+        .iter()
+        .map(|&i| match px {
+            Some(px) if i < gaps => round_to(step * i as f32, px).min(slack),
             Some(_) => slack,
             None => step * i as f32,
         })
         .collect();
-    let grow: Vec<f32> = match px {
-        Some(_) => shift.windows(2).map(|w| w[1] - w[0]).chain([0.0]).collect(),
-        None => (0..n).map(|i| if i + 1 < n { step } else { 0.0 }).collect(),
-    };
+    let grow: Vec<f32> = shift.windows(2).map(|w| w[1] - w[0]).chain([0.0]).collect();
     for (c, dx) in out.clusters[c0..].iter_mut().zip(&shift) {
         c.x += dx;
     }
@@ -519,7 +533,8 @@ fn justify_spaces(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), own
     let clusters = &out.clusters[c0..];
     let (Some(first), Some(last)) = (clusters.iter().position(|c| !blank(c)), clusters.iter().rposition(|c| !blank(c))) else { return 0.0 };
     let is = |c: &ClusterInfo, ch: &str| text.get(c.range.clone()) == Some(ch);
-    let mut space: Vec<bool> = clusters.iter().enumerate().map(|(i, c)| i > first && i < last && is(c, " ")).collect();
+    let mut space: Vec<bool> =
+        clusters.iter().enumerate().map(|(i, c)| i > first && i < last && is(c, " ") && cell_at(&out.cells, c.range.start).is_none()).collect();
     // Growing a space before a tab moves the text behind it off its stop.
     if let Some(tab) = clusters[..last].iter().rposition(|c| is(c, "\t")) {
         let field = clusters[tab..].iter().position(|c| !blank(c)).map_or(last, |i| tab + i);
@@ -578,6 +593,25 @@ fn rotate_to_text_space(glyphs: &mut [PlacedGlyph], vinfo: &[VGlyph], baseline: 
             g.y = u;
             g.orient = GlyphOrient::Rotated;
         }
+    }
+}
+
+/// Underline and strikethrough rects of one run set in tate-chu-yoko: across the column, from the
+/// slot `from` to the slot `to` of its cell, whose top is at `top` down the column. They lie on
+/// the characters as in horizontal type.
+fn push_cell_decorations(out: &mut TextLayout, gr: &GlyphRun<'_>, top: f32, column: f32, shift: f32, (from, to): (CrossSlot, CrossSlot)) {
+    let rm = gr.run().metrics();
+    let baseline = top + from.origin - shift;
+    let (x0, x1) = (from.x - column, to.x + to.width - column);
+    let mut push = |offset: f32, size: f32| {
+        let y0 = baseline - offset;
+        out.decorations.push(DecorationRect { x0, y0, x1, y1: y0 + size.max(1.0), style: gr.style().brush.0 });
+    };
+    if gr.style().underline.is_some() {
+        push(rm.underline_offset, rm.underline_size);
+    }
+    if gr.style().strikethrough.is_some() {
+        push(rm.strikethrough_offset, rm.strikethrough_size);
     }
 }
 
@@ -643,9 +677,9 @@ impl Para<'_> {
     /// Tate-chu-yoko: gives the slots of each cell equal shares of its length, through their
     /// kerning, and returns where each goes across the column. They stand side by side as in
     /// horizontal type, their tracking and kerning included, centred on the column. The kerning
-    /// after the last one separates the cell from the next character. Whitespace hanging off the
-    /// line takes no share.
-    fn fill_cross_cells(&self, slots: &[KernSlot], kern_px: &mut [f32], hangs: &[bool]) -> Vec<Option<CrossSlot>> {
+    /// after the last one separates the cell from the next character. Its trailing whitespace takes
+    /// no share.
+    fn fill_cross_cells(&self, slots: &[KernSlot], kern_px: &mut [f32]) -> Vec<Option<CrossSlot>> {
         let env = self.env;
         let mut out = vec![None; slots.len()];
         if self.cross.is_empty() {
@@ -655,8 +689,10 @@ impl Para<'_> {
         while let Some(slot) = slots.get(next) {
             let from = next;
             next += slots[from..].iter().take_while(|s| s.cross == slot.cross).count().max(1);
-            let Some((cell, len)) = slot.cross.and_then(|c| Some((c, self.cross.get(c)?.len))) else { continue };
-            let inside: Vec<usize> = (from..next).filter(|&j| hangs.get(j) != Some(&true)).collect();
+            let Some((cell, CrossCell { len, ink_end, .. })) = slot.cross.and_then(|c| Some((c, self.cross.get(c)?))) else { continue };
+            // Fractional widths off: a whole number of document pixels, as its neighbours take.
+            let len = env.whole_pixel.map_or(*len, |px| round_to(*len, px).max(px));
+            let inside: Vec<usize> = (from..next).filter(|&j| slots.get(j).is_some_and(|s| s.start < *ink_end)).collect();
             let Some(&last) = inside.last() else { continue };
             let Some(tallest) = inside.iter().filter_map(|&j| slots.get(j)).max_by(|a, b| a.size.total_cmp(&b.size)) else { continue };
             let origin = VMetrics::new(&tallest.font, &tallest.coords, tallest.size).em_origin;
@@ -664,8 +700,8 @@ impl Para<'_> {
             let (mut x, mut along) = (0.0f32, 0.0f32);
             for j in from..next {
                 let (Some(s), Some(kern), Some(place)) = (slots.get(j), kern_px.get_mut(j), out.get_mut(j)) else { continue };
-                *place = Some(CrossSlot { cell, x, along, len, origin });
-                if hangs.get(j) == Some(&true) {
+                let place = place.insert(CrossSlot { cell, x, width: 0.0, along, len, origin });
+                if s.start >= *ink_end {
                     *kern = -s.advance;
                     continue;
                 }
@@ -673,12 +709,13 @@ impl Para<'_> {
                 let hs = effective_horizontal_scale(st);
                 let advance = self.cross_advance(s.start).map_or(s.advance, |a| a * hs);
                 if j == last {
-                    x += advance - st.tracking / 1000.0 * st.size_pt * env.k * hs;
+                    place.width = advance - letter_spacing(st, st.size_pt * env.k, false) * hs;
                     *kern += share - s.advance;
                 } else {
-                    x += advance + *kern;
+                    place.width = advance + *kern;
                     *kern = share - s.advance;
                 }
+                x += place.width;
                 along += share;
             }
             for place in out[from..next].iter_mut().flatten() {
@@ -982,7 +1019,7 @@ impl Para<'_> {
         let slots = collect_kern_slots(line, self);
         let mut kern_px = self.kerning(optical, &slots);
         let hangs = hanging_slots(&slots);
-        let cross = self.fill_cross_cells(&slots, &mut kern_px, &hangs);
+        let cross = self.fill_cross_cells(&slots, &mut kern_px);
         let justified = matches!(self.ps.align, TextAlign::JustifyLeft | TextAlign::JustifyCenter | TextAlign::JustifyRight | TextAlign::JustifyAll);
         let (mut exact_kern, mut unjustified) = (None, None);
         if let Some(px) = env.whole_pixel {
@@ -1034,7 +1071,7 @@ impl Para<'_> {
         let emitted = state.extra;
         let added = |extra: f32| if (extra - emitted).is_finite() { extra - emitted } else { 0.0 };
         if env.vertical {
-            state.extra -= squeeze_punctuation(env.text, &mut out.clusters[c0..], &mut out.glyphs[g0..], env.whole_pixel);
+            state.extra -= squeeze_punctuation(env.text, &out.cells, &mut out.clusters[c0..], &mut out.glyphs[g0..], env.whole_pixel);
         }
         let extra_before = state.extra;
         let slack = self.justify_avail(f) - (width + added(state.extra));
@@ -1107,7 +1144,13 @@ impl Para<'_> {
         self.push_glyphs(out, lc, state, gr, face, hs);
         let span = RunSpan { x0: run_x0, x1: lc.dx + gr.offset() + gr.advance() + state.extra, style: si };
         let d = out.decorations.len();
-        push_decorations(out, env.vertical, gr, lc.baseline, st.baseline_shift_pt * env.k, &span);
+        let ends = state.owners.glyphs[first_glyph..].iter().flatten().next().copied().zip(state.owners.glyphs[first_glyph..].iter().flatten().last().copied());
+        let cell = ends.and_then(|(a, b)| Some(((*lc.cross.get(a)?)?, (*lc.cross.get(b)?)?)));
+        if let Some((from, to)) = cell {
+            push_cell_decorations(out, gr, run_x0 - from.along, lc.baseline, st.baseline_shift_pt * env.k, (from, to));
+        } else {
+            push_decorations(out, env.vertical, gr, lc.baseline, st.baseline_shift_pt * env.k, &span);
+        }
         // The run's decorations reach from its first glyph's character to its last's, and on over
         // the characters a ligature took in without a glyph of their own.
         let glyph_slots = &state.owners.glyphs[first_glyph..];
@@ -1119,7 +1162,7 @@ impl Para<'_> {
             }
             slot
         });
-        let ends = glyph_slots.iter().flatten().next().copied().zip(last);
+        let ends = glyph_slots.iter().flatten().next().copied().zip(last).map(|(first, last)| (first, cell.is_none().then_some(last)));
         state.owners.decorations.extend(std::iter::repeat_n(ends, out.decorations.len() - d));
     }
 
@@ -1154,7 +1197,7 @@ impl Para<'_> {
             if in_marker(first) {
                 *start += added;
             }
-            if in_marker(last) {
+            if in_marker(last.unwrap_or(first)) {
                 *end += added;
             }
         }
