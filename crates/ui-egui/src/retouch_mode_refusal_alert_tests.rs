@@ -11,7 +11,8 @@ const TOOLS: [(Tool, &str); 4] = [(Tool::Burn, "burn tool"), (Tool::Sponge, "spo
 
 #[test]
 fn indexed_color_documents_get_the_mode_alert() {
-    for (tool, name) in TOOLS {
+    // The Remove tool (#32973) was measured in Indexed Color only.
+    for (tool, name) in TOOLS.into_iter().chain([(Tool::Remove, "remove tool")]) {
         let mut app = app(tool);
         app.run("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "forced": "none"})).unwrap();
         refused(&mut app, &format!("Could not use the {name} because it does not work with Indexed Color images (convert image to RGB Color mode to edit)."));
