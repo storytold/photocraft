@@ -324,7 +324,7 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 app.ui.properties_field_units,
                 // The Character size of several type layers follows their changed box (#25390, #26497).
                 crate::type_tool::box_size_key(app),
-                // Its type values follow the pending style of an open style options dialog (#28051).
+                // Its character values follow the pending style of an open style options dialog (#28051).
                 crate::type_panels_ui::color_picker::pending_key(app),
             ),
         ),

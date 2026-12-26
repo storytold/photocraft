@@ -54,9 +54,7 @@ fn a_style_that_sets_nothing_shows_full_values_and_ok_stores_none() {
     open(&mut h, style);
     assert_eq!(seen(&mut h), (texts(["Metrics", "Normal", "Normal", "100", "100"]), true, vec!["liga", "calt"]));
     page(&mut h, PAGES[1]);
-    let unset = language(&h);
-    let claims = |name: &str| name == "Multiple" || crate::type_tool::language_entries().iter().any(|(_, language)| language == name);
-    assert!(!unset.as_deref().is_some_and(claims), "no language is claimed: {unset:?}");
+    assert_eq!(language(&h).unwrap_or_default(), "", "no language is claimed, as in the Character panel");
     click(&mut h, Role::Button, "OK");
     assert_eq!(stored(&h), json!({"size_pt": 20.0}));
 }
@@ -120,4 +118,19 @@ fn boxes_switched_back_store_nothing_and_kerning_is_stored_with_its_number() {
     pick(&mut h, "Optical");
     click(&mut h, Role::Button, "OK");
     assert_eq!(stored(&h), json!({"size_pt": 20.0, "kerning": "Optical", "kern": 0.0}));
+
+    // A number over another number, and a list a command set, which an edit of another field leaves alone.
+    let base = json!({"id": 0, "attrs": {"kerning": 50}});
+    h.state_mut().run("type.paragraphStyle.set", base).unwrap();
+    h.state_mut().run("type.paragraphStyle.set", json!({"id": style, "clear": ["kerning", "kern"]})).unwrap();
+    open(&mut h, style);
+    let (ctx, id) = (h.ctx.clone(), h.state().framework.dialogs.stack().top().expect("the dialog"));
+    let set = json!({"size_pt": 20.0, "features": [{"tag": "salt", "value": 2}, {"tag": "calt", "value": 1}]});
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "attrs", set.clone()).unwrap();
+    h.run_steps(4);
+    enter(&mut h, "Kerning", "60");
+    click(&mut h, Role::Button, "OK");
+    let stored = stored(&h);
+    assert_eq!((&stored["kerning"], &stored["kern"]), (&json!("Off"), &json!(60.0)));
+    assert_eq!(stored["features"], set["features"]);
 }

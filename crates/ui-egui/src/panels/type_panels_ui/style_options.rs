@@ -282,12 +282,14 @@ fn in_use(features: &[FontFeature], tag: &str) -> bool {
     features.iter().find(|feature| feature.tag == tag).map_or(tag == "calt", |feature| feature.value > 0)
 }
 
-/// Gives every box that stands as at the opening its entry of then again in `pending`, the `features` list of a
-/// paragraph style: an alternate's number, or none. The style resulted in the attributes `opening` then.
-pub(super) fn switch_boxes_back(pending: &mut Value, opening: &Value) {
-    let opening = features_of(opening);
+/// Gives a box that an edit switched back to where it stood at the opening its entry of then again in `pending`, the
+/// `features` list of a paragraph style after the edit: an alternate's number, or none. The style resulted in the
+/// attributes `opening` then, and in `before` right before the edit.
+pub(super) fn switch_boxes_back(pending: &mut Value, before: &Value, opening: &Value) {
+    let (before, opening) = (features_of(before), features_of(opening));
     let Ok(mut features) = serde_json::from_value::<Vec<FontFeature>>(pending.clone()) else { return };
-    for tag in OPENTYPE_BOXES.into_iter().filter(|tag| in_use(&features, tag) == in_use(&opening, tag)).collect::<Vec<_>>() {
+    let switched_back = |tag: &&str| in_use(&features, tag) != in_use(&before, tag) && in_use(&features, tag) == in_use(&opening, tag);
+    for tag in OPENTYPE_BOXES.into_iter().filter(switched_back).collect::<Vec<_>>() {
         match (features.iter().position(|feature| feature.tag == tag), opening.iter().find(|feature| feature.tag == tag)) {
             (Some(at), Some(then)) => features[at].clone_from(then),
             (Some(at), None) => drop(features.remove(at)),

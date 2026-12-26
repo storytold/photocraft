@@ -118,7 +118,7 @@ fn type_sections(app: &mut PhotocraftApp, ui: &mut egui::Ui, character: bool, pa
 }
 
 fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit, anti_alias: bool) {
-    // Properties shows the pending style of an open style options dialog, as the canvas does (#28051).
+    // Properties shows the character values of the pending style of an open style options dialog, as the canvas does (#28051).
     let pending = if anti_alias { None } else { crate::type_panels_ui::color_picker::pending_doc(app) };
     let pending = pending.as_deref();
     let shown = values::character_values_in(app, pending);

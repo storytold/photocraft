@@ -206,7 +206,8 @@ fn edited(styles: &TextStyles, kind: Kind, pending: &ParagraphStyleDef, mut para
 }
 
 /// Applies one edit of a field to `pending`. A paragraph style's fields have no include check, so an attribute the style
-/// did not set at the opening is one only while it differs from the value the dialog opened with (`styles`).
+/// did not set at the opening is one only while it differs from the value the dialog opened with (`styles`). The two
+/// keys of the kerning count as one.
 fn edit(styles: &TextStyles, kind: Kind, pending: &mut ParagraphStyleDef, params: Value) -> Result<(), String> {
     let mut next = edited(styles, kind, pending, params)?;
     if kind.paragraph()
@@ -215,7 +216,7 @@ fn edit(styles: &TextStyles, kind: Kind, pending: &mut ParagraphStyleDef, params
         let resolved = &entry(styles, kind, opening)["resolved"];
         let before = &resolved["character"];
         if let Some(features) = next.char_attrs.get_mut("features") {
-            switch_boxes_back(features, before);
+            switch_boxes_back(features, &entry(styles, kind, pending)["resolved"]["character"], before);
         }
         // `kerning` and `kern` are one value: half of it would mix with a later change of Basic Paragraph.
         let kerning = ["kerning", "kern"];
