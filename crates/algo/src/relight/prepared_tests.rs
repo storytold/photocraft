@@ -3,7 +3,7 @@ use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn params(softness: f32) -> FilterParams {
-    FilterParams::Relight { angle: -43.0, elevation: 37.0, intensity: 73.0, ambient: 31.0, warmth: -22.0, softness }
+    FilterParams::Relight { angle: -43.0, elevation: 37.0, intensity: 73.0, ambient: 31.0, warmth: -22.0, softness, lights: vec![] }
 }
 
 fn fixture(fmt: PixelFormat, rect: Rect, hostile: bool) -> Surface {
@@ -95,6 +95,28 @@ fn stream_matches_reference_across_depths_models_and_transparency() {
             }
         }
     }
+}
+
+#[test]
+fn stream_matches_reference_for_a_light_list_with_legacy_intensity_zero() {
+    let area = Rect::new(-12, 16, 628, 496);
+    let fmt = PixelFormat::new(ColorMode::Rgb, SampleType::F32, true);
+    let surface = fixture(fmt, area, false);
+    let p = FilterParams::Relight {
+        angle: 0.0,
+        elevation: 0.0,
+        intensity: 0.0,
+        ambient: 30.0,
+        warmth: 0.0,
+        softness: 25.0,
+        lights: vec![
+            crate::RelightLight { x: 0.25, intensity: 50.0, ..Default::default() },
+            crate::RelightLight { kind: crate::RelightLightKind::Directional, intensity: 25.0, ..Default::default() },
+        ],
+    };
+    let streamed = apply(&surface, &p, area, area, None, Some(area), &Interrupt::NONE).expect("streaming is eligible").expect("not canceled");
+    let expected = reference(&surface, &p, area, area, None, Some(area));
+    compare(&streamed, &expected, area, 2e-5);
 }
 
 #[test]
@@ -221,7 +243,7 @@ fn a_one_shot_cancellation_never_writes_an_incomplete_strip() {
     let area = Rect::new(0, 0, 512, 64);
     let surface = fixture(PixelFormat::RGBA8, area, false);
     let ctx = Ctx { bounds: area, mode: ColorMode::Rgb, alpha: true };
-    let p = Params { angle: 45.0, elevation: 40.0, intensity: 40.0, ambient: 55.0, warmth: 0.0, softness: 25.0 };
+    let p = Params { angle: 45.0, elevation: 40.0, intensity: 40.0, ambient: 55.0, warmth: 0.0, softness: 25.0, lights: &[] };
     let step = 2;
     let shading_rows = 2 * step as usize + STRIP;
     let mut output = Output {
@@ -230,7 +252,7 @@ fn a_one_shot_cancellation_never_writes_an_incomplete_strip() {
         area,
         field: area,
         ctx,
-        p,
+        rig: Rig::new(&p, area),
         step,
         shading: vec![0.5; area.width() as usize * shading_rows],
         shading_rows,

@@ -40,7 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         source.write_region(Rect::new(0, y0, width, end), &data);
     }
-    let p = FilterParams::Relight { angle: 45.0, elevation: 40.0, intensity: 40.0, ambient: 55.0, warmth: 0.0, softness };
+    let p = FilterParams::Relight { angle: 45.0, elevation: 40.0, intensity: 40.0, ambient: 55.0, warmth: 0.0, softness, lights: vec![] };
     let mut samples = Vec::with_capacity(reps);
     let mut cancelled = 0;
     let mut checksum = 0.0f64;

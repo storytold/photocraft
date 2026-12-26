@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use photocraft_geom::Rect;
 use photocraft_raster::{Interrupt, Surface};
 
-use super::{MAX_LUMA_PIXELS, Params, finite_all, read_radius, rec709_y, shade_pixels, sigma, step_for_sigma};
+use super::{MAX_LUMA_PIXELS, Params, finite_all, is_identity, lights::Rig, read_radius, rec709_y, shade_pixels, sigma, step_for_sigma};
 use crate::{Ctx, FilterParams, fxutil, image::Image, par};
 
 const STRIP: usize = 32;
@@ -20,10 +20,10 @@ fn zeros(len: usize) -> Option<Vec<f32>> {
 }
 
 fn geometry(params: &FilterParams, area: Rect, bounds: Rect) -> Option<(Rect, [usize; 3], i32)> {
-    let FilterParams::Relight { intensity, softness, .. } = *params else { return None };
+    let FilterParams::Relight { intensity, softness, ref lights, .. } = *params else { return None };
     // One small source window is already cheap. Keep unusual parameter/coordinate domains on
     // the reference path, and check the ring capacity before allocating any input-sized data.
-    if !intensity.is_finite() || intensity == 0.0 || !softness.is_finite() || area.is_empty() {
+    if is_identity(intensity, lights) || !softness.is_finite() || area.is_empty() {
         return None;
     }
     let sig = sigma(softness, bounds);
@@ -147,8 +147,9 @@ fn apply_stream(
     if extent.is_some_and(|e| !e.contains_rect(&area)) {
         return None;
     }
-    let FilterParams::Relight { angle, elevation, intensity, ambient, warmth, softness } = *params else { return None };
-    let p = Params { angle, elevation, intensity, ambient, warmth, softness };
+    let FilterParams::Relight { angle, elevation, intensity, ambient, warmth, softness, ref lights } = *params else { return None };
+    let p = Params { angle, elevation, intensity, ambient, warmth, softness, lights };
+    let rig = Rig::new(&p, bounds);
     let fmt = surface.format();
     let ctx = Ctx { bounds, mode: fmt.mode, alpha: fmt.alpha };
     let row_len = (field.width() as usize).checked_mul(2)?;
@@ -161,7 +162,7 @@ fn apply_stream(
     // multiply metadata for large documents and retain unrelated tiles until every stream ends.
     let mut result = Surface::with_default(fmt, &surface.default_pixel());
     result.put_tiles(area.tiles().filter_map(|tc| surface.tile(tc).map(|tile| (tc, tile.clone()))));
-    let mut output = Output { surface, selection, area, field, ctx, p, step, shading, shading_rows, received: 0, next_y: area.y0, result };
+    let mut output = Output { surface, selection, area, field, ctx, rig, step, shading, shading_rows, received: 0, next_y: area.y0, result };
     let h = field.height() as usize;
     for y in (0..h).step_by(STRIP) {
         if ctl.cancelled() {
@@ -315,7 +316,7 @@ struct Output<'a> {
     area: Rect,
     field: Rect,
     ctx: Ctx,
-    p: Params,
+    rig: Rig,
     step: i32,
     shading: Vec<f32>,
     shading_rows: usize,
@@ -355,11 +356,11 @@ impl Output<'_> {
                 // Selection mixing needs the original pixel too. Both buffers come from the
                 // existing bounded pool, so repeated strips can reuse them at the same size.
                 let mut filtered = src.clone();
-                shade_pixels(&mut filtered.data, t, &self.ctx, self.p, self.step, sample);
+                shade_pixels(&mut filtered.data, t, &self.ctx, &self.rig, self.step, sample);
                 crate::mix_selection(&mut filtered.data, t, sel, &src, self.ctx.alpha);
                 filtered.into_data()
             } else {
-                shade_pixels(&mut src.data, t, &self.ctx, self.p, self.step, sample);
+                shade_pixels(&mut src.data, t, &self.ctx, &self.rig, self.step, sample);
                 src.into_data()
             }
         });

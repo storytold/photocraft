@@ -56,9 +56,18 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
     }
     let map = params.as_object().ok_or_else(|| bad("params must be a JSON object".into()))?;
     crate::param_check::check(spec, params)?;
+    // Explicit lights replace the legacy single-light fields, but not the shared fields.
+    let explicit_relight = id == "filter.render.relight" && map.contains_key("lights");
+    if explicit_relight {
+        crate::filters_ext::validate_relight_lights(params)?;
+    }
     let Some(schema) = crate::param_schema::of(spec) else { return Ok(()) };
     for (key, value) in map {
-        let (valid, expected) = match (schema.param(key), key.as_str()) {
+        let param = schema.param(key);
+        if explicit_relight && param.is_some() && matches!(key.as_str(), "angle" | "elevation" | "intensity" | "warmth") {
+            continue;
+        }
+        let (valid, expected) = match (param, key.as_str()) {
             // Reduce Noise clamps Strength at both ends, but only accepts extra values
             // above the Preserve Details range and below the Reduce Color Noise range (#31758).
             (Some(_), "strength") if id == "filter.noise.reduceNoise" => (value.is_number(), "a number".into()),
