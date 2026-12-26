@@ -949,10 +949,14 @@ fn translated_matches_reading_the_moved_pixels() {
 
 /// Runs `steps` to the end with `more` always false, counting the calls it took.
 fn run_steps(mut steps: TranslateSteps) -> (Surface, usize) {
+    let mut previous = steps.progress();
     for calls in 1..=1_000_000 {
         if let Some(out) = steps.step(&mut || false) {
             return (out, calls);
         }
+        let progress = steps.progress();
+        assert!((previous..=1.0).contains(&progress), "shift progress went from {previous} to {progress} on step {calls}");
+        previous = progress;
     }
     panic!("the shift never finished")
 }
