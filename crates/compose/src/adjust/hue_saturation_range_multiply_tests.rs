@@ -147,7 +147,7 @@ fn row(deg: f32) -> usize {
 fn a_full_range_fades_into_its_factor_without_a_step() {
     let mut ranges = HueRange::defaults();
     ranges[0].saturation = 100.0;
-    let table = hue_range_tables(&ranges, false)[1].clone();
+    let table = hue_range_tables(&ranges, Some(SampleType::U8))[1].clone();
     for (k, pair) in table.windows(2).enumerate() {
         let (a, b) = (table_factor(pair[0]), table_factor(pair[1]));
         assert!((a - b).abs() < 32.0, "row {k}: {a} then {b}");
@@ -163,7 +163,7 @@ fn overlapping_ranges_past_the_limit_keep_their_summed_factor() {
     for range in &mut ranges[3..5] {
         *range = HueRange { hue: 0.0, saturation: 99.0, lightness: 0.0, bounds: [188.0, 195.0, 286.0, 294.0] };
     }
-    let factor = table_factor(hue_range_tables(&ranges, false)[1][row(240.0)]);
+    let factor = table_factor(hue_range_tables(&ranges, Some(SampleType::U8))[1][row(240.0)]);
     assert!((factor - 199.0).abs() < 0.5, "{factor}");
 }
 
@@ -175,7 +175,7 @@ fn thirty_two_bit_ranges_still_add_their_amounts() {
     for range in &mut ranges[3..5] {
         *range = HueRange { hue: 0.0, saturation: 99.0, lightness: 0.0, bounds: [188.0, 195.0, 286.0, 294.0] };
     }
-    let stored = hue_range_tables(&ranges, true)[1][row(240.0)];
+    let stored = hue_range_tables(&ranges, Some(SampleType::F32))[1][row(240.0)];
     assert!((stored - 1.98).abs() < 1e-5, "{stored}");
 }
 
@@ -185,9 +185,9 @@ fn thirty_two_bit_ranges_still_add_their_amounts() {
 fn raising_an_overlapping_range_never_lowers_saturation() {
     let mut ranges = HueRange::defaults();
     ranges[0].saturation = 100.0;
-    let alone = hue_range_tables(&ranges, false)[1].clone();
+    let alone = hue_range_tables(&ranges, Some(SampleType::U8))[1].clone();
     ranges[5].saturation = 10.0;
-    let both = hue_range_tables(&ranges, false)[1].clone();
+    let both = hue_range_tables(&ranges, Some(SampleType::U8))[1].clone();
     for (k, (a, b)) in alone.iter().zip(&both).enumerate() {
         assert!(table_factor(*b) >= table_factor(*a) * (1.0 - 1e-6), "row {k}: {} then {}", table_factor(*a), table_factor(*b));
     }
@@ -200,9 +200,9 @@ fn a_second_range_starting_to_saturate_keeps_a_full_ranges_factor() {
     let mut ranges = HueRange::defaults();
     ranges[0].saturation = 100.0;
     ranges[5].bounds = [255.0, 285.0, 315.0, 375.0];
-    let before = table_factor(hue_range_tables(&ranges, false)[1][row(5.0)]);
+    let before = table_factor(hue_range_tables(&ranges, Some(SampleType::U8))[1][row(5.0)]);
     ranges[5].saturation = 1.0;
-    let after = table_factor(hue_range_tables(&ranges, false)[1][row(5.0)]);
+    let after = table_factor(hue_range_tables(&ranges, Some(SampleType::U8))[1][row(5.0)]);
     assert!(after >= before, "{before} then {after}");
 }
 
@@ -212,10 +212,10 @@ fn a_second_range_starting_to_saturate_keeps_a_full_ranges_factor() {
 fn hue_and_lightness_edits_leave_another_ranges_saturation_alone() {
     let mut ranges = HueRange::defaults();
     ranges[0].saturation = 100.0;
-    let alone = hue_range_tables(&ranges, false)[1].clone();
+    let alone = hue_range_tables(&ranges, Some(SampleType::U8))[1].clone();
     ranges[1].hue = 1.0;
     ranges[2].lightness = 10.0;
-    assert_eq!(hue_range_tables(&ranges, false)[1], alone);
+    assert_eq!(hue_range_tables(&ranges, Some(SampleType::U8))[1], alone);
 }
 
 #[test]

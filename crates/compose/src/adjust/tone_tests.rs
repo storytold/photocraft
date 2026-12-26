@@ -813,7 +813,7 @@ fn lab_hue_saturation_range_lightness_leaves_greys_alone() {
     for r in &mut ranges {
         r.lightness = -50.0;
     }
-    let table = hue_range_tables(&ranges, false);
+    let table = hue_range_tables(&ranges, None);
     let neutral = 128.0 / 255.0;
     // Exactly neutral and with the float noise a round trip through RGB leaves behind.
     for (da, db) in [(0.0, 0.0), (-0.0002, 0.00005), (0.0002, -0.0002)] {
@@ -838,7 +838,7 @@ fn lab_hue_saturation_ranges_hit_the_colours_they_are_named_for() {
         for edited in 0..6 {
             let mut ranges = HueRange::defaults();
             ranges[edited].lightness = -50.0;
-            let table = hue_range_tables(&ranges, false);
+            let table = hue_range_tables(&ranges, None);
             let mut ch = [l / 100.0, (a + 128.0) / 255.0, (b + 128.0) / 255.0];
             lab_hue_saturation(&mut ch, 0.0, 0.0, 0.0, Some(&table));
             let darkened = ch[0] < l / 100.0 - 0.01;

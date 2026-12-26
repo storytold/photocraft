@@ -316,11 +316,13 @@ fn adjusted_with_transfer(
     let orig = buf.clone();
     // 32-bit documents get the float behaviour of an adjustment layer there (Levels doesn't clip);
     // integer depths keep the unrounded, clipped curves, except that 16-bit Posterize and
-    // Threshold use the 16-bit rules an adjustment layer measures against Photoshop, so the
-    // command matches its live preview (an adjustment layer) and Photoshop.
+    // Threshold use the 16-bit rules an adjustment layer measures against Photoshop, and 8-bit
+    // Hue/Saturation the measured 8-bit colour range edges (#14744), so the command matches its
+    // live preview (an adjustment layer) and Photoshop.
     let depth = match (fmt.sample, adj) {
         (photocraft_color::SampleType::F32, _) => Some(fmt.sample),
         (photocraft_color::SampleType::U16, Adjustment::Posterize { .. } | Adjustment::Threshold { .. }) => Some(fmt.sample),
+        (photocraft_color::SampleType::U8, Adjustment::HueSaturation { .. }) => Some(fmt.sample),
         // 8-bit Gradient Map dither scales with the gradient's slope only at a known 8-bit depth,
         // as the adjustment layer that previews it does (#14700).
         (photocraft_color::SampleType::U8, Adjustment::GradientMap { .. }) => Some(fmt.sample),
