@@ -1046,6 +1046,14 @@ fn layer_via(s: &mut Session, cut: bool, pixels: bool) -> Result<Value> {
 fn merge_visible(s: &mut Session) -> Result<Value> {
     s.edit("Merge Visible", |doc, active| {
         let visible: Vec<usize> = doc.layers.iter().enumerate().filter(|(_, l)| l.visible).map(|(i, _)| i).collect();
+        // With hidden siblings and a single visible non-group layer, record the step
+        // without flattening the remaining layer or replacing its identity (#30583).
+        if let [only] = visible.as_slice()
+            && doc.layers.len() > 1
+            && !doc.layers[*only].is_group()
+        {
+            return Ok(());
+        }
         if visible.len() < 2 && !visible.iter().any(|i| doc.layers[*i].is_group()) {
             return Err(EngineError::Other("there are not enough visible layers to merge".into()));
         }
@@ -1184,6 +1192,11 @@ pub(crate) fn auto_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     if id == AUTO_COLOR && (target != Target::Pixels || matches!(auto_colors(s, p), Ok(Some(_)))) {
         return Some(Err("Auto Color needs the composite channel".into()));
     }
+    // Find Dark & Light Colors compares whole colours; one channel has none (#28043).
+    let dark_light = id == "image.autoTone" && p.get("algorithm").and_then(Value::as_str) == Some("darkLight");
+    if dark_light && (target != Target::Pixels || matches!(auto_colors(s, p), Ok(Some(_)))) {
+        return Some(Err("Find Dark & Light Colors needs the composite channel".into()));
+    }
     let st = s.active()?;
     let (exists, why) = match target {
         Target::Pixels => return None,
@@ -1258,7 +1271,8 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
     }
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::Other("the active layer has no pixels".into()))?;
-    let h = histograms(surf, auto_area(&d.doc));
+    // Find Dark & Light Colors counts its own (#28043).
+    let h = if kind == "darkLight" { [[0u64; 256]; 3] } else { histograms(surf, auto_area(&d.doc)) };
     let clip = AUTO_CLIP;
     let mut per = [LevelsChannel::default(), LevelsChannel::default(), LevelsChannel::default()];
     match kind {
@@ -1273,6 +1287,13 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
             let (lo, hi) = clip_points(&all, clip);
             for p in &mut per {
                 (p.in_black, p.in_white) = (lo, hi);
+            }
+        }
+        "darkLight" => {
+            use photocraft_algo::tone::auto_levels::{Kind, analyze};
+            let rows = analyze(surf, auto_area(&d.doc), Kind::DarkLight, &photocraft_raster::Interrupt::NONE).map_err(|e| EngineError::Other(e.to_string()))?;
+            for (p, [black, white, gamma]) in per.iter_mut().zip(rows) {
+                (p.in_black, p.in_white, p.gamma) = (black, white, gamma);
             }
         }
         _ => {
@@ -1301,6 +1322,29 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(Value::Null)
+}
+
+/// The [`auto_adjust`] kind of the algorithm `p` names for Image › Auto Tone: `perChannel`, its own, or `darkLight`,
+/// Find Dark & Light Colors (#28043), which the reference application greys in CMYK documents. Also run before a
+/// floating selection is dropped (`Session::admit`), so a refusal leaves the float in place.
+pub(crate) fn auto_tone_kind(s: &Session, p: &Value) -> Result<&'static str> {
+    let bad = || EngineError::BadParams { cmd: "image.autoTone".into(), msg: "`algorithm` is \"perChannel\" or \"darkLight\"".into() };
+    match p.get("algorithm") {
+        None | Some(Value::Null) => Ok("tone"),
+        Some(v) => match v.as_str().ok_or_else(bad)? {
+            "perChannel" => Ok("tone"),
+            "darkLight" if s.active().is_some_and(|d| d.doc.mode == ColorMode::Cmyk) => {
+                Err(EngineError::Other("Find Dark & Light Colors is not available in CMYK documents".into()))
+            }
+            "darkLight" => Ok("darkLight"),
+            _ => Err(bad()),
+        },
+    }
+}
+
+fn auto_tone(s: &mut Session, p: &Value) -> Result<Value> {
+    let kind = auto_tone_kind(s, p)?;
+    auto_adjust(s, kind, p)
 }
 
 /// Toggle Last State waits for a new step after Edit › Undo or Redo (#29663). With Use Legacy Undo Shortcuts it is the
@@ -1705,7 +1749,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     return crate::channel_clip::cut_target(s, p);
                 }
                 // Refuse a locked layer before copying, so a refused Cut leaves the clipboard alone.
-                let colors = crate::color_channels::target(s, p)?.filter(|c| c.len() > 1 || p.get("target").is_some() || p.get("layer").is_some());
+                let colors = crate::color_channels::clip_colors(s, p)?;
                 // Composite Cut retains Copy's active-layer semantics. A native colour target uses
                 // the same resolved destination for both the copied planes and the cleared samples.
                 let id = if colors.is_some() { crate::commands::layer_param(s, p)? } else { active_id(s)? };
@@ -1795,7 +1839,15 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         spec!("layer.new.layerViaCut", "Layer Via Cut", &["Layer", "New"], Some("Cmd+Shift+J"), "{}", can_layer_via_cut, |s, _| layer_via(s, true, false)),
         spec!("layer.mergeVisible", "Merge Visible", &["Layer"], Some("Cmd+Shift+E"), "{}", has_doc, |s, _| merge_visible(s)),
-        spec!("image.autoTone", "Auto Tone", &["Image"], Some("Cmd+Shift+L"), "{}", has_pixels, |s, p| auto_adjust(s, "tone", p)),
+        spec!(
+            "image.autoTone",
+            "Auto Tone",
+            &["Image"],
+            Some("Cmd+Shift+L"),
+            r##"{"algorithm":"perChannel|darkLight"="perChannel"} (perChannel stretches each channel to its own ends; darkLight is Find Dark & Light Colors, which makes the darkest and the lightest colour neutral: only on the composite, not in CMYK)"##,
+            has_pixels,
+            auto_tone
+        ),
         spec!("image.autoContrast", "Auto Contrast", &["Image"], Some("Cmd+Alt+Shift+L"), "{}", has_pixels, |s, p| auto_adjust(s, "contrast", p)),
         spec!("image.autoColor", "Auto Color", &["Image"], Some("Cmd+Shift+B"), "{}", has_pixels, |s, p| auto_adjust(s, "color", p)),
         spec!("edit.toggleLastState", "Toggle Last State", &["Edit"], Some("Cmd+Alt+Z"), "{}", can_toggle_last_state, |s, _| toggle_last_state(s)),
@@ -1881,12 +1933,20 @@ mod shape_layer_via_copy_tests;
 mod layer_via_cut_locked_group_tests;
 
 #[cfg(test)]
+#[path = "auto_dark_light_command_tests.rs"]
+mod auto_dark_light_command_tests;
+
+#[cfg(test)]
 #[path = "transform_again_background_among_tests.rs"]
 mod transform_again_background_among_tests;
 
 #[cfg(test)]
 #[path = "transform_again_needs_prior_tests.rs"]
 mod transform_again_needs_prior_tests;
+
+#[cfg(test)]
+#[path = "merge_visible_single_tests.rs"]
+mod merge_visible_single_tests;
 
 #[cfg(test)]
 #[path = "image_auto_channel_target_tests.rs"]

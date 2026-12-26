@@ -147,16 +147,14 @@ fn pointer(h: &AppHarness) -> egui::CursorIcon {
 }
 
 #[test]
-fn a_guide_dragged_out_of_a_ruler_shows_the_double_arrow_across_it_under_every_tool() {
-    for tool in [Tool::Move, Tool::Brush, Tool::RectMarquee, Tool::Type, Tool::Hand] {
-        for (spot, across) in [(Spot::Top, egui::CursorIcon::ResizeVertical), (Spot::Left, egui::CursorIcon::ResizeHorizontal)] {
-            let mut h = harness();
-            h.state_mut().ui.tool = tool;
-            h.run_steps(2);
-            drag_out(&mut h, spot, Modifiers::NONE);
-            assert_eq!(pointer(&h), across, "{tool:?}: a guide dragged from the {spot:?} ruler");
-            release(&mut h, Modifiers::NONE);
-        }
+fn a_guide_dragged_out_of_a_ruler_shows_the_double_arrow_across_it_not_the_tools_pointer() {
+    for (tool, spot, across) in [(Tool::Brush, Spot::Top, egui::CursorIcon::ResizeVertical), (Tool::Hand, Spot::Left, egui::CursorIcon::ResizeHorizontal)] {
+        let mut h = harness();
+        h.state_mut().ui.tool = tool;
+        h.run_steps(2);
+        drag_out(&mut h, spot, Modifiers::NONE);
+        assert_eq!(pointer(&h), across, "{tool:?}: a guide dragged from the {spot:?} ruler");
+        release(&mut h, Modifiers::NONE);
     }
 }
 

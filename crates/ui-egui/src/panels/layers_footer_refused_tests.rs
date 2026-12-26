@@ -46,13 +46,13 @@ fn each_entry_is_live_exactly_when_its_command_can_run() {
 }
 
 #[test]
-fn colour_balance_and_vibrance_grey_in_grayscale_with_the_reason_and_stay_live_in_rgb() {
+fn colour_balance_vibrance_and_color_lookup_grey_in_grayscale_with_the_reason_and_stay_live_in_rgb() {
     let live = |app: &PhotocraftApp, id: &str| footer_entries(app).into_iter().find(|(e, _)| e == id).map(|(_, on)| on);
     let rgb = app(json!({"width": 16, "height": 16}), None);
     let gray = app(json!({"width": 16, "height": 16, "mode": "grayscale"}), None);
     let tree = super::layers_tree::PhotoLayers::new(&gray, gray.session.active().unwrap(), &Default::default(), false, None);
     let footer = tree.footer();
-    for id in ["layer.newAdjustmentLayer.colorBalance", "layer.newAdjustmentLayer.vibrance"] {
+    for id in ["layer.newAdjustmentLayer.colorBalance", "layer.newAdjustmentLayer.vibrance", "layer.newAdjustmentLayer.colorLookup"] {
         assert_eq!(live(&rgb, id), Some(true), "{id} in RGB");
         assert_eq!(live(&gray, id), Some(false), "{id} in Grayscale");
         // The greyed entry names the command's own refusal, as its tooltip and accessible description.
