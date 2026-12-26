@@ -438,9 +438,9 @@ fn with_common(d: Descriptor, c: &FxCommon) -> Descriptor {
 }
 
 /// The gradient keys of an effect: Photoshop's own gradient (`source`, with its method as `gs99`)
-/// while `g`'s stops are still it baked (#13557), else `g`'s stops.
+/// while `g`'s stops are still it baked (#13557), else (and for Stripes) `g`'s stops.
 fn gradient_keys(mut d: Descriptor, g: &Gradient, source: Option<&GradientInterpolation>) -> Descriptor {
-    match source.filter(|src| crate::gradient_bake::shared_interpolation_matches(src, &g.stops, &g.opacity_stops)) {
+    match crate::gradient_bake::psd_source(source, &g.stops, &g.opacity_stops, crate::gradient_bake::shared_interpolation_matches) {
         Some(src) => {
             d = d
                 .with("Grad", Value::Descriptor(crate::blocks::gradient_desc_source(src, &g.opacity_stops)))

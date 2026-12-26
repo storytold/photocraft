@@ -583,6 +583,9 @@ fn row_lock_layers_opens_the_dialog() {
     assert!(crate::layers_panel_ui::owns(dialog.key.as_deref().unwrap_or_default()), "the Lock Layers dialog");
     assert!(!layer(&app, masked).locks.any(), "nothing is locked before OK");
     assert_eq!(app.session.active().unwrap().history.past_len(), steps, "no history step yet");
+    // The dialog opens on the layer's own locks (none), so the test ticks All itself (#30761).
+    crate::dialogs::testing::show(&mut app);
+    crate::new_layer_ui::testing::set(&mut app, dialog.id, "all", json!(true)).unwrap();
     crate::dialogs::testing::confirm(&mut app, dialog.id).unwrap();
     assert!(layer(&app, masked).locks.all, "OK locks the clicked layer with All ticked");
 

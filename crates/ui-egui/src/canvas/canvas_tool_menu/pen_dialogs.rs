@@ -12,6 +12,7 @@ use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use photocraft_color::ColorMode;
+use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
 
 use super::pen_pending;
@@ -72,13 +73,13 @@ fn define_custom_shape(_: &PhotocraftApp) -> Vec<Param> {
 fn make_selection_params(app: &PhotocraftApp) -> Vec<Param> {
     let has_selection = app.session.active().is_some_and(|st| st.doc.selection.is_some());
     let operations = MAKE_SELECTION_OPERATIONS.iter().map(|(key, label)| (key.to_string(), tl!(label).to_string().into())).collect();
-    let mut mode = plain("mode", "Operation", ParamKind::radio(operations, Some("replace".into())));
+    let mut mode = plain("mode", "Operation", ParamKind::radio(operations, Some("replace".into()))).stacked_options();
     if !has_selection {
         mode = mode.disabled_options(["add", "subtract", "intersect"]);
     }
     vec![
         Param::section(tl!("Rendering").to_string()),
-        number("feather", "Feather Radius (pixels):", (0.0, 250.0), 0.0, 1),
+        number("feather", "Feather Radius:", (0.0, 250.0), 0.0, 1).unit_label(tl!("pixels")).alert_without_unit(),
         plain("antiAlias", "Anti-aliased", ParamKind::bool(true)),
         Param::section(tl!("Operation").to_string()),
         mode,
@@ -338,21 +339,30 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     if result.key == "path.stroke" {
         return stroke(app, params).map_err(Label::from);
     }
-    app.run(result.key.as_str(), params.clone()).map_err(Label::from)?;
+    app.run(result.key.as_str(), params).map_err(Label::from)?;
     if let Some(chosen) = chosen {
         crate::panels::preset_browser::keep_chosen_shapes(app, chosen);
     }
     if result.key == "path.toSelection" {
-        name_make_selection_step(app, &params, revision);
+        name_make_selection_step(app, revision);
     }
     Ok(())
 }
 
 /// Runs `path.stroke` with the brush of the tool it names, not the live brush (the last brush tool's,
-/// #16182), and puts the live brush back after.
+/// #16182), and puts the live brush back after. Clone Stamp and Healing Brush without a source point
+/// are refused here in the user's words, not the command's (#29338).
 pub(crate) fn stroke(app: &mut PhotocraftApp, mut params: Value) -> Result<(), String> {
     let tool = params.get("tool").and_then(Value::as_str).unwrap_or("brush");
     let Some(&(_, _, tool)) = STROKE_TOOLS.iter().find(|(key, _, _)| *key == tool) else { return app.run("path.stroke", params).map(drop) };
+    if matches!(tool, Tool::CloneStamp | Tool::Healing) && app.session.presets().clone.active().source.is_none() {
+        let message = if cfg!(target_os = "macos") {
+            tl!("No source point is set. Option-click the image with the Clone Stamp or Healing Brush to set one.")
+        } else {
+            tl!("No source point is set. Alt-click the image with the Clone Stamp or Healing Brush to set one.")
+        };
+        return Err(message.to_string());
+    }
     // Capture the chosen tool's mode in the command so Action replay keeps it too.
     if tool == Tool::SpotHealing
         && let Some(fields) = params.as_object_mut()
@@ -426,13 +436,9 @@ fn command_params(app: &PhotocraftApp, result: &ParamResult) -> Option<Value> {
     Some(params)
 }
 
-/// A new selection is the History step Selection Change. The combining operations keep the
-/// engine's Make Selection (not measured). Only a step this run added is renamed: `revision` is from
-/// before it.
-fn name_make_selection_step(app: &mut PhotocraftApp, params: &Value, revision: Option<u64>) {
-    if params.get("mode").and_then(Value::as_str).is_some_and(|m| m != "replace") {
-        return;
-    }
+/// Each of the dialog's four operations is the History step Selection Change (#12917, #29288). Only a
+/// step this run added is renamed: `revision` is from before it.
+fn name_make_selection_step(app: &mut PhotocraftApp, revision: Option<u64>) {
     if let Some(st) = app.session.active_mut().filter(|st| Some(st.revision) != revision) {
         st.history.set_current_label("Selection Change");
     }

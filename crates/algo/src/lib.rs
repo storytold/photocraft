@@ -2001,6 +2001,8 @@ mod custom_zero_matrix_tests;
 #[cfg(test)]
 mod deinterlace_duplication_tests;
 #[cfg(test)]
+mod deinterlace_interpolation_tests;
+#[cfg(test)]
 mod dust_and_scratches_feather_tests;
 #[cfg(test)]
 mod dust_and_scratches_threshold_tests;
@@ -2008,6 +2010,8 @@ mod dust_and_scratches_threshold_tests;
 mod dust_and_scratches_whole_pixel_tests;
 #[cfg(test)]
 mod extrude_grid_tests;
+#[cfg(test)]
+mod extrude_level_height_tests;
 #[cfg(test)]
 mod filter_gallery_grain_contrast_tests;
 #[cfg(test)]
@@ -2019,11 +2023,14 @@ mod filter_gallery_grain_strength_tests;
 #[cfg(test)]
 mod filter_gallery_graphic_pen_tests;
 #[cfg(test)]
+mod filter_gallery_photocopy_tests;
+#[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;
+#[cfg(test)]
+mod oil_relief_tests;
 #[cfg(test)]
 mod paint_bucket_alpha_edge_tests;
 #[cfg(test)]
 mod paint_bucket_transparent_seed_tests;
-
 #[cfg(test)]
-mod deinterlace_interpolation_tests;
+mod pinch_profile_tests;

@@ -827,7 +827,7 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     shadows_highlights_dialog::show_alert(app, ctx);
 }
 
-/// One pass of the dialogs: the guide edit follows its dialog, the palette shows, the filter preview and the Preferences window are fed, the
+/// One pass of the dialogs: the guide edit follows its dialog, the filter preview and the Preferences window are fed, the
 /// framework's host runs every open dialog, and the results are taken. A frame that runs a second pass runs this again;
 /// the host applies only a pass's own input and a result is taken once, so nothing acts twice.
 pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
@@ -835,11 +835,11 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         ui.ctx().request_repaint();
     }
     crate::type_panels_ui::color_picker::check(app, ui.ctx());
-    palette::show(app, ui);
     crate::filter_dialog::reconcile_match_color(app);
     adjust_dialog::feed_gradient_map_reset(app);
     adjust_dialog::feed_levels_depth(app);
     filter_preview_ui::feed(app, ui.ctx());
+    replace_color_preview::feed(app, ui.ctx());
     crate::prefs_ui::feed(app);
     raw_options_ui::poll(app);
     alerts::feed_restored_warning(app, ui.ctx());
@@ -1125,6 +1125,8 @@ mod new_brush_include_color_row_tests;
 mod new_brush_include_pattern_tests;
 #[cfg(test)]
 mod new_brush_remember_tests;
+#[cfg(test)]
+mod new_brush_tip_thumbnail_tests;
 
 #[cfg(test)]
 mod calculations_source2_group_tests;
@@ -1259,6 +1261,8 @@ pub mod new_guide_ui;
 pub mod new_layer_ui;
 #[cfg(test)]
 mod number_field_letter_filter_tests;
+#[cfg(test)]
+mod open_profile_modified_tests;
 pub mod open_prompt;
 pub mod palette;
 pub mod paragraph_text_size;
@@ -1277,6 +1281,7 @@ mod rename_layers_tests;
 pub(crate) mod rename_layers_ui;
 #[cfg(test)]
 mod replace_color_layout_tests;
+pub(crate) mod replace_color_preview;
 pub(crate) mod replace_layer_mask_prompt;
 pub(crate) mod replace_vector_mask_prompt;
 #[cfg(test)]
