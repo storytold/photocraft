@@ -332,6 +332,14 @@ fn replaceable_smart(s: &Session) -> std::result::Result<(), String> {
     unmixed(s).and_then(|_| has_smart(s))?;
     targets_unlocked(s, contents::replace_targets)
 }
+/// Replace Contents without a `layer` acts on the active smart object and its instances, so
+/// several selected layers leave the target ambiguous. A group holding smart objects (no count) passes.
+fn one_selected_for_replace(s: &Session) -> std::result::Result<(), String> {
+    if selected_layers(s)?.is_some_and(|layers| layers.len() > 1) {
+        return Err("select one smart object to replace its contents".into());
+    }
+    Ok(())
+}
 fn any_selected_smart_unlocked(s: &Session) -> std::result::Result<(), String> {
     any_selected_smart(s)?;
     targets_unlocked(s, |s, p| unpack::convert_targets(s, &selected_target(s, p, is_smart)))
@@ -624,10 +632,7 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"layer":id?,"path":str,"fit":"contents"|"cover"|"contain"|"none"?} → {layer,instances,warnings} — fit "contents" (the default) fills every instance’s existing frame: its position, rotation and size are kept (as Photoshop’s Replace Contents), so a file of another pixel size doesn’t change the object’s box, a repeated Replace Contents fills that same frame again, and a warp of the contents follows them into their new source space. "cover" and "contain" keep the new contents’ shape, scaled uniformly to cover the frame or to fit inside it and centred on it (what a cover extends past the frame is not cropped; a later Replace Contents fills the box these contents were placed in); "none" keeps each placement as it is, so the new contents show at their own pixel size from the old placement’s origin (a warp is kept as it is too, over the old contents’ box, so new contents of another size are warped by that box). Any other fit is refused with nothing changed. warnings report an instance whose frame couldn’t be measured or rescaled (its transform was kept), contents of another shape being stretched to fill the frame or extending past it, a warp "none" left on the old contents’ box, a smart filter that isn’t applied, and each instance (named with its id) whose warp from the PSD couldn’t be read, so it is drawn without that warp"##,
             |s| {
                 replaceable_smart(s)?;
-                if selected_layers(s)?.is_some_and(|layers| layers.len() > 1) {
-                    return Err("select one smart object to replace its contents".into());
-                }
-                Ok(())
+                one_selected_for_replace(s)
             },
             replace_contents
         ),
