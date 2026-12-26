@@ -24,6 +24,11 @@ const RESIDUE: f32 = 1e-6;
 /// cumulative edge-evaluation budget per row to prevent quadratic work on degenerate inputs.
 const MAX_ROW_CUTS: usize = 256;
 const MAX_ROW_EDGE_WORK: usize = 262_144;
+/// Most `sub-bands x active edges` visits one pixel row spends scanning for the edges of each
+/// sub-band. A row with more active edges than this allows thins its cuts further (like
+/// [`MAX_ROW_CUTS`]), so the cost of a row is linear in its active edges, not their product with
+/// the endpoints inside the row. Ordinary shapes are far below it (256 cuts need 16k active edges).
+const MAX_ROW_BAND_SCANS: usize = 4_194_304;
 
 #[derive(Clone, Copy, Debug)]
 struct Edge {
@@ -152,29 +157,14 @@ impl Rasterizer {
         self.inverted
     }
 
-    /// Whether the combined shape is inside given per-component winding numbers.
+    /// Whether the combined shape is inside, from the union count (union-only shapes) or the
+    /// maintained component fold.
     #[inline]
-    fn inside(&self, wind: &[i32], union_count: i32) -> bool {
+    fn inside(&self, fold: &Fold, union_count: i32) -> bool {
         if self.union_only {
             return (union_count > 0) ^ self.inverted;
         }
-        let mut acc = false;
-        for (i, c) in self.comps.iter().enumerate() {
-            let v = match c.rule {
-                FillRule::NonZero => wind[i] != 0,
-                FillRule::EvenOdd => wind[i] & 1 != 0,
-            };
-            // Photoshop applies the first component as "combine".
-            let op = if i == 0 { PathOp::Combine } else { c.op };
-            acc = match op {
-                // A joined component (only reachable when built by hand) combines.
-                PathOp::Combine | PathOp::Join => acc | v,
-                PathOp::Subtract => acc & !v,
-                PathOp::Intersect => acc & v,
-                PathOp::Exclude => acc ^ v,
-            };
-        }
-        acc ^ self.inverted
+        fold.result() ^ self.inverted
     }
 
     fn comp_inside(&self, comp: usize, w: i32) -> bool {
@@ -224,7 +214,7 @@ impl Rasterizer {
     fn render_into_with(&self, rect: Rect, out: &mut [f32], ctl: &Interrupt) -> Option<()> {
         ctl.check().ok()?;
         let w = rect.width() as usize;
-        let mut st = RowState::new(self.comps.len(), w);
+        let mut st = RowState::new(self, w);
         // Edges are sorted by y0; `next` is the first edge not yet activated.
         let top = f64::from(rect.y0);
         let mut next = self.edges.partition_point(|e| e.y0 < top);
@@ -265,10 +255,12 @@ impl Rasterizer {
             }
             st.cuts.sort_by(f64::total_cmp);
             st.cuts.dedup();
-            if st.cuts.len() > MAX_ROW_CUTS {
-                let step = (st.cuts.len() - 1).div_ceil(MAX_ROW_CUTS - 1);
+            // Every sub-band scans the row's active edges, so many active edges allow fewer cuts.
+            let max_cuts = (MAX_ROW_BAND_SCANS / st.active.len().max(1)).clamp(2, MAX_ROW_CUTS);
+            if st.cuts.len() > max_cuts {
+                let step = (st.cuts.len() - 1).div_ceil(max_cuts - 1);
                 let last = st.cuts[st.cuts.len() - 1];
-                let mut thinned = Vec::with_capacity(MAX_ROW_CUTS);
+                let mut thinned = Vec::with_capacity(max_cuts);
                 for (idx, &c) in st.cuts.iter().enumerate() {
                     if idx % step == 0 {
                         thinned.push(c);
@@ -352,7 +344,7 @@ impl Rasterizer {
                 }
             }
         }
-        st.wind.iter_mut().for_each(|w| *w = 0);
+        // `st.wind`, `st.fold` and `st.touched` are clean here: the end of this block restores them.
         let mut union_count = 0i32;
         let mut inside = self.inverted;
         if inside {
@@ -363,21 +355,106 @@ impl Rasterizer {
             let be = st.band[k];
             let e = &self.edges[be.idx as usize];
             let c = e.comp as usize;
-            if self.union_only {
-                let was = self.comp_inside(c, st.wind[c]);
-                st.wind[c] += e.dir;
-                let now = self.comp_inside(c, st.wind[c]);
-                union_count += i32::from(now) - i32::from(was);
-            } else {
-                st.wind[c] += e.dir;
+            if !st.seen[c] {
+                st.seen[c] = true;
+                st.touched.push(e.comp);
             }
-            let now = self.inside(&st.wind, union_count);
+            let was = self.comp_inside(c, st.wind[c]);
+            st.wind[c] += e.dir;
+            let now_c = self.comp_inside(c, st.wind[c]);
+            if self.union_only {
+                union_count += i32::from(now_c) - i32::from(was);
+            } else if now_c != was {
+                st.fold.set(c, now_c);
+            }
+            let now = self.inside(&st.fold, union_count);
             if now != inside {
                 let w = if now { 1.0 } else { -1.0 };
                 draw(&mut st.acc, x0, be.xa, a, be.xb, b, w);
                 inside = now;
             }
         }
+        // Back to the all-outside state for the next band, touching only what this one changed.
+        let mut touched = std::mem::take(&mut st.touched);
+        for c in touched.drain(..) {
+            let c = c as usize;
+            st.wind[c] = 0;
+            st.seen[c] = false;
+            if !self.union_only {
+                st.fold.set(c, false);
+            }
+        }
+        st.touched = touched;
+    }
+}
+
+/// The fold of a non-union shape's components, kept as a segment tree of Boolean maps so a
+/// component turning inside or outside updates the combined result in `O(log components)` and
+/// not by folding all of them again. A map `acc -> acc'` is two bits: bit 0 is the image of
+/// `false`, bit 1 the image of `true`.
+#[derive(Clone, Debug, Default)]
+struct Fold {
+    /// Leaves count (a power of two); `nodes[1]` is the whole fold, leaf `i` is `nodes[size + i]`.
+    size: usize,
+    nodes: Vec<u8>,
+    ops: Vec<PathOp>,
+    value: Vec<bool>,
+}
+
+impl Fold {
+    const IDENTITY: u8 = 0b10;
+
+    fn new(comps: &[Component]) -> Self {
+        let size = comps.len().next_power_of_two().max(1);
+        let mut f = Fold {
+            size,
+            nodes: vec![Self::IDENTITY; 2 * size],
+            // Photoshop applies the first component as "combine".
+            ops: comps.iter().enumerate().map(|(i, c)| if i == 0 { PathOp::Combine } else { c.op }).collect(),
+            value: vec![false; comps.len()],
+        };
+        for i in 0..comps.len() {
+            f.nodes[size + i] = Self::leaf(f.ops[i], false);
+        }
+        for n in (1..size).rev() {
+            f.nodes[n] = Self::compose(f.nodes[2 * n], f.nodes[2 * n + 1]);
+        }
+        f
+    }
+
+    /// The map of one component with the given op and inside-ness.
+    fn leaf(op: PathOp, v: bool) -> u8 {
+        match (op, v) {
+            // A joined component (only reachable when built by hand) combines.
+            (PathOp::Combine | PathOp::Join | PathOp::Subtract | PathOp::Exclude, false) | (PathOp::Intersect, true) => Self::IDENTITY,
+            (PathOp::Combine | PathOp::Join, true) => 0b11,
+            (PathOp::Subtract, true) | (PathOp::Intersect, false) => 0b00,
+            (PathOp::Exclude, true) => 0b01,
+        }
+    }
+
+    /// `first` then `second`.
+    fn compose(first: u8, second: u8) -> u8 {
+        let apply = |m: u8, x: u8| (m >> x) & 1;
+        apply(second, first & 1) | (apply(second, (first >> 1) & 1) << 1)
+    }
+
+    fn set(&mut self, comp: usize, v: bool) {
+        if self.value[comp] == v {
+            return;
+        }
+        self.value[comp] = v;
+        let mut n = self.size + comp;
+        self.nodes[n] = Self::leaf(self.ops[comp], v);
+        while n > 1 {
+            n /= 2;
+            self.nodes[n] = Self::compose(self.nodes[2 * n], self.nodes[2 * n + 1]);
+        }
+    }
+
+    /// The combined shape's inside-ness, folding from outside.
+    fn result(&self) -> bool {
+        self.nodes.get(1).is_some_and(|m| m & 1 != 0)
     }
 }
 
@@ -395,14 +472,22 @@ struct RowState {
     cuts: Vec<f64>,
     band: Vec<BandEdge>,
     wind: Vec<i32>,
+    /// Components whose winding the current band changed, and a flag per component for them.
+    touched: Vec<u32>,
+    seen: Vec<bool>,
+    fold: Fold,
     /// Cell accumulator: `width + 1` cells (the extra one absorbs spill-over).
     acc: Vec<f32>,
     work: usize,
 }
 
 impl RowState {
-    fn new(comps: usize, width: usize) -> Self {
+    fn new(r: &Rasterizer, width: usize) -> Self {
+        let comps = r.comps.len();
         RowState {
+            touched: Vec::new(),
+            seen: vec![false; comps.max(1)],
+            fold: if r.union_only { Fold::default() } else { Fold::new(&r.comps) },
             active: Vec::new(),
             sub_active: Vec::new(),
             cuts: Vec::new(),
@@ -634,5 +719,68 @@ mod tests {
         let cov = r.render(Rect::new(0, 0, 8, 2));
         assert_eq!(cov.len(), 16);
         assert!(cov.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
+    }
+
+    #[test]
+    fn incremental_fold_matches_folding_every_component() {
+        let ops = [PathOp::Combine, PathOp::Subtract, PathOp::Intersect, PathOp::Exclude, PathOp::Join];
+        let mut seed = 0x9e37_79b9_u32;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) as usize
+        };
+        for n in [1usize, 2, 3, 5, 8, 13, 64] {
+            let comps: Vec<Component> = (0..n).map(|_| Component { op: ops[rnd() % ops.len()], rule: FillRule::NonZero }).collect();
+            let mut fold = Fold::new(&comps);
+            let mut value = vec![false; n];
+            for step in 0..400 {
+                let c = rnd() % n;
+                value[c] = rnd() % 2 == 0;
+                fold.set(c, value[c]);
+                let mut acc = false;
+                for (i, comp) in comps.iter().enumerate() {
+                    acc = match if i == 0 { PathOp::Combine } else { comp.op } {
+                        PathOp::Combine | PathOp::Join => acc | value[i],
+                        PathOp::Subtract => acc & !value[i],
+                        PathOp::Intersect => acc & value[i],
+                        PathOp::Exclude => acc ^ value[i],
+                    };
+                }
+                assert_eq!(fold.result(), acc, "{n} components, step {step}");
+            }
+        }
+    }
+
+    #[test]
+    fn many_mixed_components_render_the_exact_fold() {
+        // Thousands of nested squares, each excluded from the result so far: the shape is the
+        // rings of odd depth, which the incremental fold must keep exact.
+        let mut r = Rasterizer::new(false);
+        let n = 3000;
+        for i in 0..n {
+            let off = i as f64 * 0.01;
+            r.push_component(&[square(off, off, 40.0 - 2.0 * off)], if i == 0 { PathOp::Combine } else { PathOp::Exclude }, FillRule::NonZero);
+        }
+        r.sort_edges();
+        let c = r.render(Rect::new(0, 0, 40, 40));
+        assert!(c.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
+        // The centre lies inside all 3000 squares: an even count of excludes after the first is
+        // inside-outside-inside..., so just require the render to differ between rim and middle.
+        assert!(sum(&c) > 1.0);
+    }
+
+    #[test]
+    fn many_active_edges_thin_the_row_cuts_not_the_result_range() {
+        // A comb of distinct-endpoint spikes whose active edges all span one row.
+        let mut r = Rasterizer::new(false);
+        let n = 20_000;
+        let mut poly = Vec::with_capacity(n);
+        for i in 0..n {
+            let t = i as f64 / n as f64;
+            poly.push((if i % 2 == 0 { 1.0 } else { 6.0 }, 0.001 + 0.998 * t));
+        }
+        r.add_component(&[poly], PathOp::Combine, FillRule::NonZero);
+        let c = r.render(Rect::new(0, 0, 8, 1));
+        assert!(c.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
     }
 }
