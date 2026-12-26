@@ -376,6 +376,7 @@ linesweeper = { git = "https://github.com/storytold/craft-libs", rev = "e435c4d4
 vello_common = { git = "https://github.com/storytold/craft-libs", rev = "e435c4d45ca9ad33dce930518fe6a3150f658396" }
 vello_cpu = { git = "https://github.com/storytold/craft-libs", rev = "e435c4d45ca9ad33dce930518fe6a3150f658396" }
 simplecss = { git = "https://github.com/storytold/craft-libs", rev = "e435c4d45ca9ad33dce930518fe6a3150f658396" }
+skrifa = { git = "https://github.com/storytold/craft-libs", rev = "e435c4d45ca9ad33dce930518fe6a3150f658396" }
 usvg = { git = "https://github.com/storytold/craft-libs", rev = "e435c4d45ca9ad33dce930518fe6a3150f658396" }
 ecolor = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
 emath = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
