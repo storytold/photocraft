@@ -156,6 +156,19 @@ fn painted_brush(app: &PhotocraftApp, tool: Tool) -> &BrushSettings {
     borrowed.unwrap_or(&app.session.tools.brush)
 }
 
+/// The brush the tip's pose is worked out from: the session brush, with the tip, roundness and size of a stylus eraser's
+/// borrowed tip (`Stylus::eraser_tip_params`), whose projection the stroke decides from them. Its shape dynamics stay the
+/// session brush's, as they do in the stroke.
+pub(crate) fn posed_brush(app: &PhotocraftApp, tool: Tool) -> std::borrow::Cow<'_, BrushSettings> {
+    use std::borrow::Cow;
+    let session = &*app.session.tools.brush;
+    let painted = painted_brush(app, tool);
+    if std::ptr::eq(painted, session) {
+        return Cow::Borrowed(session);
+    }
+    Cow::Owned(BrushSettings { tip: painted.tip.clone(), roundness: painted.roundness, size: painted.size, ..session.clone() })
+}
+
 /// The sample format of the surface a stroke paints into: the layer, or the mask or channel targeted instead.
 fn target_format(app: &PhotocraftApp) -> Option<photocraft_color::PixelFormat> {
     let st = app.session.active()?;
@@ -625,12 +638,13 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroke: Opti
     }
     let tone = ring_tone(app, cx, painting);
     let Some((_, tip)) = &app.brush_tip else { return arrow };
-    let brush = &app.session.tools.brush;
-    let cursor = BrushCursor::new(tip).pose(pose(brush, cx.pointer.as_ref().map(|p| p.sample))).centre(centre).painting(painting).icon(icon).tone(tone).cursor(
-        cx,
-        &options,
-        &space.view,
-    );
+    let brush = posed_brush(app, tool);
+    let cursor =
+        BrushCursor::new(tip).pose(pose(&brush, cx.pointer.as_ref().map(|p| p.sample))).centre(centre).painting(painting).icon(icon).tone(tone).cursor(
+            cx,
+            &options,
+            &space.view,
+        );
     // Quick Selection's sign goes on its ring only, in place of the centre mark: the icon and crosshair the other Painting Cursors settings, Caps
     // Lock or a small tip give were not measured and stay as they are.
     let held = stroke.filter(|_| tool == Tool::QuickSelection).unwrap_or(Mods { alt: option, shift: cx.mods.shift || app.ui.shell.latched.shift, ..cx.mods });
