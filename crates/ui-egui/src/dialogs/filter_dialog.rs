@@ -2622,6 +2622,9 @@ pub(super) fn finish(
     // Crystallize's size likewise: a cancelled or failed job must not change what the dialog opens with (#27720).
     let held_size = (cmd == "filter.pixelate.crystallize").then(|| saved_field(ctx, &cmd, "cellSize"));
     let outcome = crate::actions::run_step_dialog(app, result.id, &cmd, params.clone());
+    if outcome.is_ok() && cmd == "type.warpText" && !crate::type_tool::mask_editing(app) {
+        crate::type_tool::name_edit_history(app);
+    }
     if outcome.is_ok()
         && let Some(before) = held_flatten
     {
