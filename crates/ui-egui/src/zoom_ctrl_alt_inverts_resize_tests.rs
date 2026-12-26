@@ -60,6 +60,7 @@ fn wraps_after(presses: &[Modifiers], animated: bool) -> (Option<bool>, f32) {
     let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        crate::panel_docking::probe::only_documents(&mut app);
         app.session.prefs.edit(|p| {
             p.general.zoom_resizes_windows = false;
             p.general.animated_zoom = animated;

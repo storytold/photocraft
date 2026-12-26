@@ -105,6 +105,7 @@ fn the_joined_window_shows_a_tab_row_whose_tabs_switch_documents() {
     let mut h = Harness::builder().with_size(vec2(1200.0, 800.0)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        crate::panel_docking::probe::only_documents(&mut app);
         app.run("file.new", json!({"width": 400, "height": 300, "name": "Before"})).unwrap();
         app.sync_views();
         invoke(&mut app, "window.arrange.floatAllInWindows", json!({}));
@@ -143,6 +144,7 @@ fn a_floating_window_grows_by_its_tab_row_and_shrinks_back_without_it() {
     let mut h = Harness::builder().with_size(vec2(1200.0, 800.0)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        crate::panel_docking::probe::only_documents(&mut app);
         app.run("file.new", json!({"width": 400, "height": 300, "name": "Before"})).unwrap();
         app.sync_views();
         invoke(&mut app, "window.arrange.floatAllInWindows", json!({}));
@@ -186,6 +188,7 @@ fn a_floating_window_resized_in_width_before_its_tab_row_growth_applies_keeps_th
         PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
         cc.egui_ctx.set_embed_viewports(false);
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        crate::panel_docking::probe::only_documents(&mut app);
         app.background_jobs = false;
         app.run("file.new", json!({"width": 200, "height": 150, "name": "Before"})).unwrap();
         app.sync_views();
@@ -246,6 +249,7 @@ fn a_floating_window_at_its_smallest_height_keeps_its_canvas_when_a_tab_closes_a
         PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
         cc.egui_ctx.set_embed_viewports(false);
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        crate::panel_docking::probe::only_documents(&mut app);
         app.background_jobs = false;
         app.run("file.new", json!({"width": 200, "height": 150, "name": "Before"})).unwrap();
         app.sync_views();
@@ -397,6 +401,7 @@ fn docking_a_window_of_tabs_while_one_of_its_tabs_closes_fronts_the_shown_docume
         PhotocraftApp::setup_window(&cc.egui_ctx, crate::theme::AppTheme::pro(), Decision { frame, overridden: None, desktop }, None);
         cc.egui_ctx.set_embed_viewports(false);
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        crate::panel_docking::probe::only_documents(&mut app);
         app.background_jobs = false;
         // Closing, Shown and Docked, in that order: Shown and Closing float together as tabs, Shown in front.
         for name in ["Closing", "Shown", "Docked"] {

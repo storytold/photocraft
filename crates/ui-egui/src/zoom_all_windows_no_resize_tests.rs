@@ -115,6 +115,7 @@ impl Desktop {
         ctx.set_embed_viewports(false);
         let mut app = PhotocraftApp::with_context(ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         app.background_jobs = false;
+        crate::panel_docking::probe::only_documents(&mut app);
         app.session.prefs.edit(|prefs| {
             prefs.general.animated_zoom = animated;
             prefs.general.zoom_resizes_windows = true;

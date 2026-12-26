@@ -16,6 +16,7 @@ fn three_up() -> H {
     let mut h = Harness::builder().with_size(vec2(1600.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, AppTheme::pro());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        crate::panel_docking::probe::only_documents(&mut app);
         for n in 1..=4 {
             app.run("file.new", json!({"width": 300, "height": 200, "name": format!("W{n}")})).unwrap();
         }

@@ -129,6 +129,7 @@ impl Rig {
             PhotocraftApp::setup_window(&cc.egui_ctx, crate::theme::AppTheme::pro(), Decision { frame, overridden: None, desktop }, None);
             cc.egui_ctx.set_embed_viewports(false);
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+            crate::panel_docking::probe::only_documents(&mut app);
             app.background_jobs = false;
             for name in ["Floating", "B", "C"] {
                 app.run("file.new", json!({"width": 200, "height": 150, "name": name})).unwrap();
