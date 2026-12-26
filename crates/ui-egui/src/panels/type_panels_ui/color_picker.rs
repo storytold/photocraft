@@ -89,7 +89,7 @@ fn valid(app: &PhotocraftApp, t: &Target) -> bool {
     st.doc.id == t.document
         && st.revision == t.revision
         && if t.kind.paragraph() {
-            app.ui.type_panels.options == Some((true, t.id)) && panel_docking::is_front(app, "paragraphStyles") && color(&st.doc, t.kind, t.id).is_ok()
+            app.ui.type_panels.options == Some((true, t.id)) && panel_docking::is_front(app, t.kind.panel()) && color(&st.doc, t.kind, t.id).is_ok()
         } else {
             options_of(app, t.document, t.id).is_some_and(|open| color_of(open.attrs()).is_ok())
         }
@@ -116,7 +116,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: Kind, id: u32) -> Result<Dialo
         color.a = original.alpha;
     }
     let parent = if kind.paragraph() {
-        panel_docking::show_panel(app, "paragraphStyles", Some(true))?;
+        panel_docking::show_panel(app, kind.panel(), Some(true))?;
         app.ui.type_panels.options = Some((true, id));
         None
     } else {
