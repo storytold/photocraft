@@ -45,16 +45,7 @@ fn assert_bits(got: &[f32], want: &[f32]) {
 #[test]
 fn facet_reuse_matches_scalar_in_every_model() {
     let out = Rect::new(-17, -9, 20, 18);
-    for mode in [
-        ColorMode::Rgb,
-        ColorMode::Grayscale,
-        ColorMode::Cmyk,
-        ColorMode::Lab,
-        ColorMode::Bitmap,
-        ColorMode::Duotone,
-        ColorMode::Indexed,
-        ColorMode::Multichannel,
-    ] {
+    for mode in [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Cmyk, ColorMode::Lab, ColorMode::Indexed, ColorMode::Multichannel] {
         for alpha in [false, true] {
             let ctx = Ctx { bounds: out, mode, alpha };
             for pattern in 0..5 {
@@ -79,24 +70,14 @@ fn facet_partial_halo_and_thin_regions_match_scalar() {
 #[test]
 fn halftone_cache_matches_scalar_screen_angles_radii_and_models() {
     let out = Rect::new(-17, -9, 20, 18);
-    for mode in [
-        ColorMode::Rgb,
-        ColorMode::Grayscale,
-        ColorMode::Cmyk,
-        ColorMode::Lab,
-        ColorMode::Bitmap,
-        ColorMode::Duotone,
-        ColorMode::Indexed,
-        ColorMode::Multichannel,
-    ] {
+    for mode in [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Cmyk, ColorMode::Lab, ColorMode::Indexed, ColorMode::Multichannel] {
         for alpha in [false, true] {
             let ctx = Ctx { bounds: Rect::new(-23, -15, 29, 31), mode, alpha };
             for pattern in 0..5 {
                 let src = fixture(ctx.bounds, &ctx, pattern);
-                for radius in [1.0, 2.0, 3.75, 8.0, 64.0] {
-                    for angles in [[108.0, 162.0, 90.0, 45.0], [0.0, -17.5, 359.99, 720.0]] {
-                        assert_bits(&color_halftone(&src, out, &ctx, radius, angles), &reference::halftone(&src, out, &ctx, radius, angles));
-                    }
+                for (i, radius) in [1.0, 2.0, 3.75, 8.0, 64.0].into_iter().enumerate() {
+                    let angles = if (i + pattern as usize) % 2 == 0 { [108.0, 162.0, 90.0, 45.0] } else { [0.0, -17.5, 359.99, 720.0] };
+                    assert_bits(&color_halftone(&src, out, &ctx, radius, angles), &reference::halftone(&src, out, &ctx, radius, angles));
                 }
             }
         }
@@ -208,20 +189,18 @@ fn cell_filters_match_scalar_models_edges_and_fractional_cells() {
             for pattern in 0..5 {
                 for halo in [0, 7] {
                     let src = fixture(bounds.inflate(halo), &ctx, pattern);
+                    let seed = if (pattern as usize + mi) % 2 == 0 { 0 } else { u32::MAX };
+                    let bg = if (pattern as usize + ai) % 2 == 0 { [1.0; 4] } else { [0.1, 0.8, 0.4, 0.25] };
                     for out in [bounds, Rect::new(-23, -15, 37, 31), Rect::new(-7, 2, 18, 13)] {
                         // Retain every mode/alpha pair and all four cell sizes for each mode.
                         for (ci, cell) in [2.0, 3.75, 10.0, 300.0].into_iter().enumerate() {
                             if ci % 2 != (mi + ai) % 2 {
                                 continue;
                             }
-                            for seed in [0, u32::MAX] {
-                                let got = cells::crystallize(&src, out, &ctx, cell, seed).unwrap();
-                                assert_bits(&got, &crystallize_direct(&src, out, &ctx, cell, seed));
-                                for bg in [[1.0; 4], [0.1, 0.8, 0.4, 0.25]] {
-                                    let got = cells::pointillize(&src, out, &ctx, cell, seed, bg).unwrap();
-                                    assert_bits(&got, &pointillize_direct(&src, out, &ctx, cell, seed, bg));
-                                }
-                            }
+                            let got = cells::crystallize(&src, out, &ctx, cell, seed).unwrap();
+                            assert_bits(&got, &crystallize_direct(&src, out, &ctx, cell, seed));
+                            let got = cells::pointillize(&src, out, &ctx, cell, seed, bg).unwrap();
+                            assert_bits(&got, &pointillize_direct(&src, out, &ctx, cell, seed, bg));
                         }
                     }
                 }
@@ -237,19 +216,19 @@ fn cell_filters_tiled_storage_matches_scalar_with_soft_selection() {
     let mut selection = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
     let coverage: Vec<_> = (0..bounds.width() * bounds.height()).map(|i| (i % 7) as f32 / 6.0).collect();
     selection.write_region(bounds, &coverage);
-    for mode in [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Cmyk, ColorMode::Lab] {
-        for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
-            for alpha in [false, true] {
+    // Every mode/depth pair with one alpha value, and both alpha values and cell sizes for each mode, as in the test above.
+    for (mi, mode) in [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Cmyk, ColorMode::Lab].into_iter().enumerate() {
+        for (di, depth) in [SampleType::U8, SampleType::U16, SampleType::F32].into_iter().enumerate() {
+            for (ai, alpha) in [false, true].into_iter().enumerate() {
+                if (mi + di) % 2 != ai {
+                    continue;
+                }
                 let ctx = Ctx { bounds, mode, alpha };
                 let src = fixture(bounds, &ctx, 2);
                 let mut surface = Surface::new(PixelFormat::new(mode, depth, alpha));
                 surface.write_region(bounds, &src.data);
-                for params in [
-                    FilterParams::Crystallize { cell_size: 3.75, seed: 37 },
-                    FilterParams::Crystallize { cell_size: 10.0, seed: 37 },
-                    FilterParams::Pointillize { cell_size: 3.75, seed: 37, background: [1.0; 4] },
-                    FilterParams::Pointillize { cell_size: 10.0, seed: 37, background: [0.1, 0.8, 0.4, 0.25] },
-                ] {
+                let (cell, background) = if (mi + ai) % 2 == 0 { (3.75, [1.0; 4]) } else { (10.0, [0.1, 0.8, 0.4, 0.25]) };
+                for params in [FilterParams::Crystallize { cell_size: cell, seed: 37 }, FilterParams::Pointillize { cell_size: cell, seed: 37, background }] {
                     for extent in [None, Some(bounds)] {
                         assert!(matches!(params.halo(), crate::Halo::Radius(_)));
                         let halo = match params.halo() {

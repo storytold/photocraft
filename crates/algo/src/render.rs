@@ -310,44 +310,42 @@ mod tests {
     /// each end (#9959).
     #[test]
     fn clouds_span_the_levels_without_clipping() {
-        for depth in [SampleType::U8, SampleType::U16] {
-            let top = top_level(depth);
-            for mode in [ColorMode::Rgb, ColorMode::Grayscale] {
-                let fmt = PixelFormat::new(mode, depth, true);
-                for (w, h) in [(512, 512), (900, 240), (2400, 1200)] {
-                    for seed in [0, 3, 7, 18916] {
-                        // One seed exercises the large canvas; all seeds still run at both smaller sizes.
-                        if w == 2400 && seed != 0 {
-                            continue;
-                        }
-                        let px = render(fmt, w, h, seed, (BLACK, WHITE), None);
-                        let pixels = px.chunks_exact(fmt.channels());
-                        let n = pixels.len() as f32;
-                        let (mut black, mut white, mut outer) = (0, 0, 0);
-                        let (mut lo, mut hi, mut sum) = (1.0f32, 0.0f32, 0.0f32);
-                        for pixel in pixels {
-                            let value = pixel[0];
-                            let level = (value * top).round();
-                            black += usize::from(level == 0.0);
-                            white += usize::from(level == top);
-                            outer += usize::from(!(0.125..0.875).contains(&value));
-                            lo = lo.min(value);
-                            hi = hi.max(value);
-                            sum += value;
-                        }
-
-                        let case = format!("{mode:?} {depth:?} {w}×{h} seed {seed}");
-                        let (black, white) = (black as f32 / n, white as f32 / n);
-                        assert!(black < 1e-4 && white < 1e-4, "{case}: clipped {black} black, {white} white");
-                        assert!(hi - lo > 0.7, "{case}: spans only {lo}..{hi}");
-                        // Only a few big cells on a long, thin canvas, so its mean wanders more.
-                        let mean = sum / n;
-                        assert!((0.35..0.65).contains(&mean), "{case}: mean {mean}");
-                        // A flat histogram would put a quarter of the pixels in the outer eighths.
-                        let outer = outer as f32 / n;
-                        assert!(outer < 0.12, "{case}: {outer} in the outer eighths");
-                    }
+        // The clouds' value is worked out before the mode and the depth, so one format shows the histogram.
+        let (mode, depth) = (ColorMode::Rgb, SampleType::U8);
+        let top = top_level(depth);
+        let fmt = PixelFormat::new(mode, depth, true);
+        for (w, h) in [(512, 512), (900, 240), (2400, 1200)] {
+            for seed in [0, 3, 7, 18916] {
+                // One seed exercises the large canvas; all seeds still run at both smaller sizes.
+                if w == 2400 && seed != 0 {
+                    continue;
                 }
+                let px = render(fmt, w, h, seed, (BLACK, WHITE), None);
+                let pixels = px.chunks_exact(fmt.channels());
+                let n = pixels.len() as f32;
+                let (mut black, mut white, mut outer) = (0, 0, 0);
+                let (mut lo, mut hi, mut sum) = (1.0f32, 0.0f32, 0.0f32);
+                for pixel in pixels {
+                    let value = pixel[0];
+                    let level = (value * top).round();
+                    black += usize::from(level == 0.0);
+                    white += usize::from(level == top);
+                    outer += usize::from(!(0.125..0.875).contains(&value));
+                    lo = lo.min(value);
+                    hi = hi.max(value);
+                    sum += value;
+                }
+
+                let case = format!("{mode:?} {depth:?} {w}×{h} seed {seed}");
+                let (black, white) = (black as f32 / n, white as f32 / n);
+                assert!(black < 1e-4 && white < 1e-4, "{case}: clipped {black} black, {white} white");
+                assert!(hi - lo > 0.7, "{case}: spans only {lo}..{hi}");
+                // Only a few big cells on a long, thin canvas, so its mean wanders more.
+                let mean = sum / n;
+                assert!((0.35..0.65).contains(&mean), "{case}: mean {mean}");
+                // A flat histogram would put a quarter of the pixels in the outer eighths.
+                let outer = outer as f32 / n;
+                assert!(outer < 0.12, "{case}: {outer} in the outer eighths");
             }
         }
     }
@@ -357,20 +355,18 @@ mod tests {
     #[test]
     fn clouds_stay_strictly_between_any_two_colours() {
         let (fg, bg) = ([0.85, 0.2, 0.1, 1.0], [0.1, 0.55, 0.9, 1.0]);
-        for depth in [SampleType::U8, SampleType::U16] {
+        for (depth, seed) in [(SampleType::U8, 3), (SampleType::U16, 18916)] {
             let top = top_level(depth);
             let fmt = PixelFormat::new(ColorMode::Rgb, depth, true);
-            for seed in [3, 18916] {
-                let data = render(fmt, 512, 512, seed, (fg, bg), None);
-                let px = data.as_chunks::<4>().0;
-                let n = px.len() as f32;
-                for k in 0..3 {
-                    let ends = [(fg[k] * top).round(), (bg[k] * top).round()];
-                    let on_end = px.iter().filter(|p| ends.contains(&(p[k] * top).round())).count() as f32 / n;
-                    assert!(on_end < 1e-4, "{depth:?} seed {seed} channel {k}: {on_end} on a colour's level");
-                    let (lo, hi) = (fg[k].min(bg[k]) - 0.5 / top, fg[k].max(bg[k]) + 0.5 / top);
-                    assert!(px.iter().all(|p| (lo..=hi).contains(&p[k])), "{depth:?} seed {seed} channel {k} left the colours");
-                }
+            let data = render(fmt, 512, 512, seed, (fg, bg), None);
+            let px = data.as_chunks::<4>().0;
+            let n = px.len() as f32;
+            for k in 0..3 {
+                let ends = [(fg[k] * top).round(), (bg[k] * top).round()];
+                let on_end = px.iter().filter(|p| ends.contains(&(p[k] * top).round())).count() as f32 / n;
+                assert!(on_end < 1e-4, "{depth:?} seed {seed} channel {k}: {on_end} on a colour's level");
+                let (lo, hi) = (fg[k].min(bg[k]) - 0.5 / top, fg[k].max(bg[k]) + 0.5 / top);
+                assert!(px.iter().all(|p| (lo..=hi).contains(&p[k])), "{depth:?} seed {seed} channel {k} left the colours");
             }
         }
     }

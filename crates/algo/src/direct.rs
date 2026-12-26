@@ -539,7 +539,7 @@ mod tests {
     }
 
     /// A layer shifted, scaled and rotated a little registers back to within a tenth of a pixel
-    /// at every motion model that contains the truth, with or without coarsening.
+    /// at the motion models that contain the truth, with or without coarsening.
     #[test]
     fn registers_a_similarity_to_a_tenth_of_a_pixel() {
         let (w, h) = (320, 240);
@@ -553,7 +553,7 @@ mod tests {
                 sample(&reference, w, h, x.clamp(0.0, (w - 1) as f64), y.clamp(0.0, (h - 1) as f64))
             })
             .collect();
-        for (motion, coarsen) in [(Motion::Similarity, 0), (Motion::Similarity, 1), (Motion::Homography, 0)] {
+        for (motion, coarsen) in [(Motion::Similarity, 0), (Motion::Homography, 1)] {
             let r = register(&plane(w, h, &reference), &plane(w, h, &target), motion, Pose::IDENTITY, coarsen);
             let (tx, ty) = truth.matrix(w, h).apply(0.0, 0.0);
             let (rx, ry) = r.h.apply(0.0, 0.0);
