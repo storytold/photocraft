@@ -21,7 +21,7 @@ pub(crate) fn registry_guard() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 pub(crate) static REGISTRY: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Inserts the installed plug-ins into Filter › Plug-ins, above "Install Plug-in…".
+/// Inserts the installed filter plug-ins into Filter › Plug-ins, above "Install Plug-in…".
 pub fn rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
     let plugins = photocraft_plugins::registry::list();
     let Some(at) = rows.iter().position(|r| r.command.id == "plugin.install") else { return };
@@ -34,6 +34,7 @@ pub fn rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
     let enabled = app.session.is_enabled("plugin.run");
     let mut extra: Vec<Row> = plugins
         .iter()
+        .filter(|p| !p.is_panel())
         .map(|p| {
             let m = p.manifest();
             let dots = if m.params.is_empty() || m.name.ends_with('…') { "" } else { "…" };

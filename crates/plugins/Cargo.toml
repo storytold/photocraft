@@ -15,6 +15,8 @@ photocraft-color = { workspace = true }
 photocraft-raster = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+blake3 = { version = "1.8", default-features = false, features = ["pure"] }
+web-time = { workspace = true }
 thiserror = { workspace = true }
 # Pure-Rust WebAssembly interpreter (MIT OR Apache-2.0). Without `wat` (text parsing is test-only)
 # and memory64; `validate` keeps full module validation on.

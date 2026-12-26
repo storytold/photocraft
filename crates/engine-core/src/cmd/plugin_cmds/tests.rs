@@ -40,6 +40,34 @@ fn wat_plugin(id: &str, params: &str, filter: &str) -> Vec<u8> {
     wat::parse_str(src).unwrap()
 }
 
+/// A minimal panel module: `pc_event` answers every event with `[]`, which is a valid reply to
+/// `init` and to anything else. It exists so a folder load can replace a panel that is running.
+fn panel_plugin(id: &str) -> Vec<u8> {
+    panel_plugin_version(id, "2")
+}
+
+fn panel_plugin_version(id: &str, version: &str) -> Vec<u8> {
+    let manifest =
+        format!(r#"{{"id":"{id}","name":"Panel {id}","version":"{version}","kind":"panel","panel":{{"title":"{id}","minWidth":200}},"capabilities":{{}}}}"#);
+    let src = format!(
+        r#"(module
+  (memory (export "memory") 1)
+  (data (i32.const 16) "{data}")
+  (data (i32.const 4096) "[]")
+  (func (export "pc_abi_version") (result i32) (i32.const 2))
+  (func (export "pc_manifest") (result i64) (i64.or (i64.shl (i64.const {len}) (i64.const 32)) (i64.const 16)))
+  (func (export "pc_alloc") (param $n i32) (result i32) (local $old i32)
+    (local.set $old (memory.grow (i32.shr_u (i32.add (local.get $n) (i32.const 65535)) (i32.const 16))))
+    (if (result i32) (i32.eq (local.get $old) (i32.const -1)) (then (i32.const 0)) (else (i32.mul (local.get $old) (i32.const 65536)))))
+  (func (export "pc_free") (param i32 i32))
+  (func (export "pc_event") (param $p i32) (param $len i32) (result i64)
+    (i64.or (i64.shl (i64.const 2) (i64.const 32)) (i64.const 4096))))"#,
+        data = manifest.replace('"', "\\\""),
+        len = manifest.len()
+    );
+    wat::parse_str(src).unwrap()
+}
+
 /// Sets every sample to 0.5.
 const GREY: &str = r#"(local $i i32)
   (block $done (loop $l
@@ -125,16 +153,14 @@ fn example_invert_matches_builtin_invert_and_round_trips_the_registry() {
     assert_eq!(sm.smart_filters[0].params["id"], INVERT_ID);
 
     // Install from a path (native), then remove.
-    let dir = std::env::temp_dir().join(format!("pc-plugin-cmds-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("invert.wasm");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("invert.wasm");
     std::fs::write(&path, INVERT).unwrap();
     let r = crate::session().execute("plugin.install", json!({"path": path.to_str().unwrap()})).unwrap();
     assert_eq!(r["source"], path.to_str().unwrap());
     assert!(crate::session().execute("plugin.install", json!({"path": path.to_str().unwrap(), "replace": false})).is_err());
     crate::session().execute("plugin.remove", json!({"id": INVERT_ID})).unwrap();
     assert!(doc(8).execute("plugin.run", json!({"id": INVERT_ID})).is_err(), "removed");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -338,13 +364,13 @@ fn bad_params_are_errors_not_panics() {
 
 #[test]
 fn preference_folder_is_loaded() {
-    let dir = std::env::temp_dir().join(format!("pc-plugin-prefs-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("grey.wasm"), wat_plugin("test.cmds.folder", "{}", GREY)).unwrap();
-    std::fs::write(dir.join("broken.wasm"), b"nope").unwrap();
+    let _serial = serial();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("grey.wasm"), wat_plugin("test.cmds.folder", "{}", GREY)).unwrap();
+    std::fs::write(dir.path().join("broken.wasm"), b"nope").unwrap();
     let mut s = crate::session();
     // Off by default: setting the folder alone loads nothing.
-    s.execute("prefs.set", json!({"path": "plugIns.additionalPluginsFolder", "value": dir.to_str().unwrap()})).unwrap();
+    s.execute("prefs.set", json!({"path": "plugIns.additionalPluginsFolder", "value": dir.path().to_str().unwrap()})).unwrap();
     assert!(registry::get("test.cmds.folder").is_none());
     s.execute("prefs.set", json!({"path": "plugIns.useAdditionalPluginsFolder", "value": true})).unwrap();
     assert!(registry::get("test.cmds.folder").is_some());
@@ -354,7 +380,41 @@ fn preference_folder_is_loaded() {
     let r = s.execute("plugin.reload", json!({})).unwrap();
     assert_eq!(r["loaded"], json!(["test.cmds.folder"]));
     registry::remove("test.cmds.folder");
-    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn reloading_a_folder_retires_only_panels_with_changed_modules() {
+    let _serial = serial();
+    let kept_id = "test.cmds.reloadkept";
+    let changed_id = "test.cmds.reloadchanged";
+    let dir = tempfile::tempdir().unwrap();
+    let kept_path = dir.path().join("a-kept.wasm");
+    let changed_path = dir.path().join("b-changed.wasm");
+    std::fs::write(&kept_path, panel_plugin(kept_id)).unwrap();
+    std::fs::write(&changed_path, panel_plugin(changed_id)).unwrap();
+    let mut s = crate::session();
+    s.execute("plugin.install", json!({"path": kept_path.to_str().unwrap()})).unwrap();
+    s.execute("plugin.install", json!({"path": changed_path.to_str().unwrap()})).unwrap();
+    s.execute("plugin.panel.open", json!({"id": kept_id})).unwrap();
+    s.execute("plugin.panel.open", json!({"id": changed_id})).unwrap();
+
+    // An unchanged module keeps its live panel.
+    let r = s.execute("plugin.reload", json!({"path": dir.path().to_str().unwrap()})).unwrap();
+    assert_eq!(r["loaded"], json!([kept_id, changed_id]));
+    assert_eq!(r["replaced"], json!([]));
+    assert_eq!(s.execute("plugin.panel.inspect", json!({"id": kept_id})).unwrap()["state"], "running");
+    assert_eq!(s.execute("plugin.panel.inspect", json!({"id": changed_id})).unwrap()["state"], "running");
+
+    // A changed module retires its own panel, while the unchanged panel keeps running.
+    std::fs::write(&changed_path, panel_plugin_version(changed_id, "3")).unwrap();
+    let r = s.execute("plugin.reload", json!({"path": dir.path().to_str().unwrap()})).unwrap();
+    assert_eq!(r["loaded"], json!([kept_id, changed_id]));
+    assert_eq!(r["replaced"], json!([changed_id]));
+    assert_eq!(s.execute("plugin.panel.inspect", json!({"id": kept_id})).unwrap()["state"], "running");
+    assert_eq!(s.execute("plugin.panel.inspect", json!({"id": changed_id})).unwrap()["state"], "closed");
+
+    s.execute("plugin.remove", json!({"id": kept_id})).unwrap();
+    s.execute("plugin.remove", json!({"id": changed_id})).unwrap();
 }
 
 #[test]

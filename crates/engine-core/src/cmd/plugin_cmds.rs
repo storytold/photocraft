@@ -32,13 +32,24 @@ fn always(_: &Session) -> std::result::Result<(), String> {
 }
 
 /// JSON description of an installed plug-in.
-pub fn describe(p: &Plugin) -> Value {
+pub fn describe(p: &Plugin, owner: crate::SessionId) -> Value {
     let m = p.manifest();
-    json!({
+    let mut v = json!({
         "id": m.id, "name": m.name, "version": m.version, "kind": m.kind, "author": m.author, "description": m.description,
         "params": m.params_notation(), "paramsSchema": serde_json::to_value(m).ok().and_then(|v| v.get("params").cloned()),
         "overlap": m.overlap, "area": m.area, "size": p.size(), "source": p.source(),
-    })
+    });
+    // A panel's own declaration and what it asks to be allowed to do, so a UI can show them before
+    // anything is opened.
+    if let Some(o) = v.as_object_mut() {
+        o.insert("abi".into(), json!(p.abi()));
+        o.insert("panel".into(), serde_json::to_value(&m.panel).unwrap_or(Value::Null));
+        o.insert("capabilities".into(), serde_json::to_value(&m.capabilities).unwrap_or(Value::Null));
+        if p.is_panel() {
+            o.insert("open".into(), json!(crate::plugin_panel_cmds::open_ids(owner).iter().any(|id| id == &m.id)));
+        }
+    }
+    v
 }
 
 /// The plug-in's own parameters from command params: `params` if given, else the top-level keys
@@ -118,6 +129,9 @@ pub fn recorded_params(p: &Value) -> Result<Value> {
 
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let plugin = plugin_by_id(RUN, p)?;
+    if plugin.is_panel() {
+        return Err(bad(RUN, format!("plug-in {:?} is a panel: open it with plugin.panel.open", plugin.id())));
+    }
     // Bad parameters fail before anything is touched.
     let resolved = resolved_params(&plugin, p)?;
     let layer = crate::commands::layer_param(s, p)?;
@@ -202,9 +216,11 @@ fn load_dir(dir: &std::path::Path) -> photocraft_plugins::registry::FolderReport
     if !dir.exists() {
         return photocraft_plugins::registry::FolderReport::default();
     }
-    match registry::load_folder(dir) {
+    match registry::load_folder_with(dir, retire_for_changed) {
         Ok(report) => report,
-        Err(e) => photocraft_plugins::registry::FolderReport { loaded: Vec::new(), failed: vec![(dir.display().to_string(), e.to_string())] },
+        Err(e) => {
+            photocraft_plugins::registry::FolderReport { loaded: Vec::new(), replaced: Vec::new(), failed: vec![(dir.display().to_string(), e.to_string())] }
+        }
     }
 }
 
@@ -310,7 +326,7 @@ fn unpersist_plugin(_id: &str, _source: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn install(_s: &mut Session, p: &Value) -> Result<Value> {
+fn install(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "plugin.install";
     let (plugin, bytes) = if let Some(data) = p.get("data") {
         let data = data.as_str().ok_or_else(|| bad(CMD, "`data` must be a base64 string"))?;
@@ -327,12 +343,26 @@ fn install(_s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "give `path` (a .wasm file) or `data` (the module as base64)"));
     };
     let replace = p.get("replace").and_then(Value::as_bool).unwrap_or(true);
-    let existing = registry::get(plugin.id());
-    if !replace && existing.is_some() {
-        return Err(bad(CMD, format!("a plug-in with id {:?} is already installed", plugin.id())));
-    }
-    persist_plugin(plugin.id(), &bytes, [existing.as_ref().and_then(|p| p.source()), plugin.source()])?;
-    Ok(describe(&registry::install(plugin)))
+    let id = plugin.id().to_string();
+    let source = plugin.source().map(str::to_string);
+    // The registry write lock covers the existence check, persisted module and replacement, so a
+    // concurrent `replace: false` install cannot slip between them. Replacing a plug-in also retires
+    // the instance running the old module before an opener can observe the new one.
+    let installed = registry::try_install_under_lock(
+        plugin,
+        |existing| {
+            if !replace && existing.is_some() {
+                return Err(bad(CMD, format!("a plug-in with id {id:?} is already installed")));
+            }
+            persist_plugin(&id, &bytes, [existing.and_then(|p| p.source()), source.as_deref()])
+        },
+        |installed, previous| {
+            if previous.is_some() {
+                crate::plugin_panel_cmds::retire_panel(installed.id());
+            }
+        },
+    )?;
+    Ok(describe(&installed, s.id()))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -345,7 +375,8 @@ fn load_path_bytes(_: &str) -> Result<(Plugin, Vec<u8>)> {
     Err(EngineError::Other("installing from a path is not available on the web; pass the module as base64 `data`".into()))
 }
 
-/// The plug-in folder last loaded from the preferences, and what happened.
+/// The plug-in folder last loaded from the preferences, and what happened. Tests serialize access
+/// to it so reload tests do not race each other.
 static FOLDER: Mutex<Option<(String, Value)>> = Mutex::new(None);
 
 /// Loads the Plug-ins preference folder (`*.wasm`) when it is enabled and has changed since the
@@ -360,20 +391,31 @@ pub(crate) fn sync_prefs(s: &Session) {
     if last.as_ref().is_some_and(|(f, _)| f == folder) {
         return;
     }
-    *last = Some((folder.to_string(), load_folder(folder)));
+    let (report, _loaded) = load_folder(folder);
+    *last = Some((folder.to_string(), report));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn load_folder(folder: &str) -> Value {
-    match registry::load_folder(std::path::Path::new(folder)) {
-        Ok(r) => json!({"folder": folder, "loaded": r.loaded, "failed": r.failed.iter().map(|(f, e)| json!({"file": f, "error": e})).collect::<Vec<_>>()}),
-        Err(e) => json!({"folder": folder, "error": e.to_string()}),
+fn load_folder(folder: &str) -> (Value, Vec<String>) {
+    match registry::load_folder_with(std::path::Path::new(folder), retire_for_changed) {
+        Ok(r) => (
+            json!({"folder": folder, "loaded": r.loaded, "replaced": r.replaced, "failed": r.failed.iter().map(|(f, e)| json!({"file": f, "error": e})).collect::<Vec<_>>()}),
+            r.replaced,
+        ),
+        Err(e) => (json!({"folder": folder, "error": e.to_string()}), Vec::new()),
     }
 }
 
 #[cfg(target_arch = "wasm32")]
-fn load_folder(folder: &str) -> Value {
-    json!({"folder": folder, "error": "plug-in folders are not available on the web"})
+fn load_folder(folder: &str) -> (Value, Vec<String>) {
+    (json!({"folder": folder, "error": "plug-in folders are not available on the web"}), Vec::new())
+}
+
+/// Ends the running instance of a plug-in whose module contents changed. The callback runs while
+/// the registry write lock is held, so opening a new instance cannot race the old module. Stored
+/// values and the failure window are kept: an upgrade is not a removal.
+fn retire_for_changed(id: &str) {
+    crate::plugin_panel_cmds::retire_panel(id);
 }
 
 fn reload(s: &mut Session, p: &Value) -> Result<Value> {
@@ -384,7 +426,7 @@ fn reload(s: &mut Session, p: &Value) -> Result<Value> {
     if folder.is_empty() {
         return Err(bad("plugin.reload", "no folder: pass `path` or set Preferences › Plug-ins › Additional Plug-ins Folder"));
     }
-    let report = load_folder(&folder);
+    let (report, _replaced) = load_folder(&folder);
     if let Some(e) = report.get("error").and_then(Value::as_str) {
         return Err(EngineError::Other(e.to_string()));
     }
@@ -402,9 +444,10 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             params: "{}",
             enabled: always,
-            run: |_, _| {
+            run: |s, _| {
                 let folder = FOLDER.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, r)| r.clone());
-                Ok(json!({"plugins": registry::list().iter().map(|p| describe(p)).collect::<Vec<_>>(), "folder": folder}))
+                let owner = s.id();
+                Ok(json!({"plugins": registry::list().iter().map(|p| describe(p, owner)).collect::<Vec<_>>(), "folder": folder}))
             },
             journal: false,
         },
@@ -427,11 +470,13 @@ pub fn specs() -> Vec<CommandSpec> {
             enabled: always,
             run: |_, p| {
                 let id = p.get("id").and_then(Value::as_str).ok_or_else(|| bad("plugin.remove", "missing `id`"))?;
-                let Some(existing) = registry::get(id) else {
+                // Removal unpersists the module and forgets its panel, values and failure window as one
+                // registry write-locked operation, so a concurrent open cannot keep the removed module.
+                let removed =
+                    registry::try_remove_under_lock(id, |existing| unpersist_plugin(id, existing.source()), |_| crate::plugin_panel_cmds::forget(id))?;
+                if !removed {
                     return Err(err(photocraft_plugins::Error::NotFound(id.into())));
-                };
-                unpersist_plugin(id, existing.source())?;
-                registry::remove(id);
+                }
                 Ok(json!({"removed": id}))
             },
             journal: false,

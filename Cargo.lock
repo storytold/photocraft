@@ -7462,6 +7462,7 @@ dependencies = [
 name = "photocraft-plugins"
 version = "0.24.6"
 dependencies = [
+ "blake3",
  "photocraft-color",
  "photocraft-geom",
  "photocraft-raster",
@@ -7472,6 +7473,7 @@ dependencies = [
  "thiserror 2.0.21",
  "wasmi",
  "wat",
+ "web-time",
 ]
 
 [[package]]

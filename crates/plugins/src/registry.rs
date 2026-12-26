@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
-#[cfg(not(target_arch = "wasm32"))]
 use crate::Error;
 use crate::{Limits, Plugin, Result};
 
@@ -18,12 +17,44 @@ fn bump() {
     REVISION.fetch_add(1, Ordering::Relaxed);
 }
 
+/// Installs `plugin`, replacing one with the same id. Returns the new plug-in and the old one, if
+/// any. The replacement and revision bump happen under one registry write lock.
+pub fn install_replacing(plugin: Plugin) -> (Arc<Plugin>, Option<Arc<Plugin>>) {
+    let p = Arc::new(plugin);
+    let previous = {
+        let mut guard = PLUGINS.write().unwrap_or_else(|e| e.into_inner());
+        let previous = guard.insert(p.id().to_string(), p.clone());
+        bump();
+        previous
+    };
+    (p, previous)
+}
+
 /// Installs `plugin`, replacing one with the same id.
 pub fn install(plugin: Plugin) -> Arc<Plugin> {
+    install_replacing(plugin).0
+}
+
+/// Atomically installs `plugin` under the registry write lock. `before` sees the previous entry and
+/// can reject the install or persist the module; `after` sees the new and previous entries and can
+/// retire the old panel instance. Both callbacks run while the registry write lock is held, so
+/// persistence, replacement and panel retirement are one observable operation.
+///
+/// Lock order is registry then panels. Neither callback may call registry functions that take the
+/// registry lock, because it is already held.
+pub fn try_install_under_lock<E>(
+    plugin: Plugin,
+    before: impl FnOnce(Option<&Arc<Plugin>>) -> std::result::Result<(), E>,
+    after: impl FnOnce(&Arc<Plugin>, Option<&Arc<Plugin>>),
+) -> std::result::Result<Arc<Plugin>, E> {
     let p = Arc::new(plugin);
-    PLUGINS.write().unwrap_or_else(|e| e.into_inner()).insert(p.id().to_string(), p.clone());
+    let mut guard = PLUGINS.write().unwrap_or_else(|e| e.into_inner());
+    before(guard.get(p.id()))?;
+    let previous = guard.insert(p.id().to_string(), p.clone());
     bump();
-    p
+    after(&p, previous.as_ref());
+    drop(guard);
+    Ok(p)
 }
 
 /// Loads `bytes` with the default limits and installs the plug-in.
@@ -40,13 +71,41 @@ pub fn list() -> Vec<Arc<Plugin>> {
     PLUGINS.read().unwrap_or_else(|e| e.into_inner()).values().cloned().collect()
 }
 
-/// Uninstalls `id`; false if it wasn't installed.
-pub fn remove(id: &str) -> bool {
-    let gone = PLUGINS.write().unwrap_or_else(|e| e.into_inner()).remove(id).is_some();
-    if gone {
+/// Uninstalls `id`, returning the removed plug-in; `None` if it wasn't installed.
+pub fn remove_replacing(id: &str) -> Option<Arc<Plugin>> {
+    let mut guard = PLUGINS.write().unwrap_or_else(|e| e.into_inner());
+    let removed = guard.remove(id);
+    if removed.is_some() {
         bump();
     }
-    gone
+    removed
+}
+
+/// Uninstalls `id`; false if it wasn't installed.
+pub fn remove(id: &str) -> bool {
+    remove_replacing(id).is_some()
+}
+
+/// Atomically removes `id` under the registry write lock. `before` sees the installed plug-in and can
+/// reject or unpersist it; `after` runs once the entry is gone. Returns whether an entry was present.
+///
+/// Lock order is registry then panels. Neither callback may call registry functions that take the
+/// registry lock, because it is already held.
+pub fn try_remove_under_lock<E>(
+    id: &str,
+    before: impl FnOnce(&Arc<Plugin>) -> std::result::Result<(), E>,
+    after: impl FnOnce(&Arc<Plugin>),
+) -> std::result::Result<bool, E> {
+    let mut guard = PLUGINS.write().unwrap_or_else(|e| e.into_inner());
+    let Some(removed) = guard.get(id).cloned() else {
+        return Ok(false);
+    };
+    before(&removed)?;
+    guard.remove(id);
+    bump();
+    after(&removed);
+    drop(guard);
+    Ok(true)
 }
 
 /// Changes whenever a plug-in is installed or removed (for caches such as menus).
@@ -101,6 +160,8 @@ pub fn load_file(path: &std::path::Path, limits: Limits) -> Result<Plugin> {
 pub struct FolderReport {
     /// Ids of the plug-ins installed.
     pub loaded: Vec<String>,
+    /// Ids whose module bytes changed and whose old panel instance was therefore retired.
+    pub replaced: Vec<String>,
     /// `(file, error)` for each `.wasm` that failed to load.
     pub failed: Vec<(String, String)>,
 }
@@ -109,17 +170,45 @@ pub struct FolderReport {
 /// reported and skipped; the others still load.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn load_folder(dir: &std::path::Path) -> Result<FolderReport> {
+    load_folder_with(dir, |_| {})
+}
+
+/// Like [`load_folder`], and invokes `on_changed(id)` for every installed plug-in whose module
+/// fingerprint differs from the previous entry (or is new). Each replacement and callback run while
+/// the registry write lock is held, so retiring that plug-in's panel is atomic with its replacement.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_folder_with(dir: &std::path::Path, mut on_changed: impl FnMut(&str)) -> Result<FolderReport> {
     let rd = std::fs::read_dir(dir).map_err(|e| Error::Io(format!("{}: {e}", dir.display())))?;
     let mut files: Vec<std::path::PathBuf> =
         rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("wasm"))).collect();
     files.sort();
     files.truncate(1000);
     let mut report = FolderReport::default();
+    let mut loaded = Vec::new();
     for f in files {
         match load_file(&f, Limits::default()) {
-            Ok(p) => report.loaded.push(install(p).id().to_string()),
+            Ok(p) => loaded.push(p),
             Err(e) => report.failed.push((f.display().to_string(), e.to_string())),
         }
     }
+    for plugin in loaded {
+        let id = plugin.id().to_string();
+        let next = Arc::new(plugin);
+        let mut guard = PLUGINS.write().unwrap_or_else(|e| e.into_inner());
+        let changed = guard.get(&id).is_none_or(|old| old.fingerprint() != next.fingerprint());
+        guard.insert(id.clone(), next);
+        bump();
+        if changed {
+            on_changed(&id);
+            report.replaced.push(id.clone());
+        }
+        drop(guard);
+        report.loaded.push(id);
+    }
     Ok(report)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn load_folder_with(_dir: &std::path::Path, _on_changed: impl FnMut(&str)) -> Result<FolderReport> {
+    Err(Error::Io("plug-in folders are not available on the web".into()))
 }

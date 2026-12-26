@@ -1,6 +1,6 @@
 # Where PhotoCraft falls short of Photoshop
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-12 · **Change:** minor (G6: 0 of 68 tools missing, the Art History Brush partial, #15348; estimate 60–100 h → 2–9 h; breadth ~76% → ~79%; previously: point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment (#9945). G10: JPEG Options shows the size the file will have; FILE-215-19 stays partial (Matte, Scans)) · **Target:** Adobe Photoshop 2026
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-12 · **Change:** minor (G16: ABI v2 panel plug-ins landed and panels can run an allow-listed engine command through `doc.command`, `docs/plugins-v2.md`, AUTO-219-6 partial (a stopped panel runs nothing it had queued, so closing its window cannot change the document); the lettering port is described as a port of the MIT-licensed TyperTools/TypeR, not as clean-room; G6: 0 of 68 tools missing, the Art History Brush partial, #15348; estimate 60–100 h → 2–9 h; breadth ~76% → ~79%; previously: point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment (#9945). G10: JPEG Options shows the size the file will have; FILE-215-19 stays partial (Matte, Scans)) · **Target:** Adobe Photoshop 2026
 
 Every known shortfall against Photoshop 2026 (27.11.0), one entry each, ranked by user impact
 on the way to beta. This is the work list agents pick from: take the highest-ranked entry that
@@ -254,9 +254,29 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 - **Estimate:** 300–600 h. **Human:** owner decision #41 (model licences, local vs remote).
 
 ### G16. Plug-in compatibility
-- **Missing:** hosting Photoshop .8BF filters (#2647), UXP panels, CEP. PhotoCraft has its own
-  sandboxed WebAssembly plug-in ABI v1 (`docs/plugins.md`), but ABI v2 (panels, progress, other
-  layers) is missing (AUTO-219-6).
+- **Missing:** hosting Photoshop .8BF filters (#2647), UXP panels, CEP.
+- **Landed (2026-10-16):** ABI v2 — panel plug-ins (`docs/plugins-v2.md`): a second kind, `Kind::Panel`,
+  that keeps its own state between events, describes a widget tree the host draws in the app's own
+  theme, asks the host about the active document, arms timers, reports progress, keeps plug-in-scoped
+  storage, and is installed, listed, removed and reloaded like a filter, with its own row under
+  Window › Plug-ins. It runs in the same wasmi sandbox with **no host imports**: everything crosses one
+  `pc_event` entry point. A panel **acts** through `doc.command` — an engine command run from a short,
+  reviewed allow-list in the host, gated again by the capability its manifest declares (`read` /
+  `addLayers`); the list is five type commands, and nothing that reaches the file system, the
+  settings, the plug-in registry or a recorded action (AUTO-219-6 partial).
+- **Proof it is enough (2026-10-16):** the ABI has been taken to the far end of what it was designed
+  for — a Rust port of TyperTools/TypeR 1.4.9's manga and comic lettering workflow, about 6,500 lines
+  under the original's MIT licence (© 2017 Swirt), with its own script parser and style library, which
+  letters a page through five allow-listed commands and nothing else (installed as one `.wasm` from
+  its own repository, with attribution to the original authors — not from this one). Install, open,
+  paste a script, press Create, and the document has a styled Type layer in the marquee, at the
+  style's own size, in one undo step, with a size step that grows the type without moving the layer.
+  What it needed is why the list was cut down to those five, and the widget set to what its pages draw.
+- **Still missing in v2:** document images (`doc.capture` / `doc.commit` answer "not supported yet"),
+  storage on disk rather than in memory, layers other than the active document, command and shortcut
+  contribution (so a panel's actions cannot become menu items or hotkeys — the lettering port's three
+  hotkey actions are buttons because of it), selection commands, and
+  Filter › Last Filter repeating a plug-in run.
 - **Estimate:** 250–450 h. **Human:** .8BF needs native code under the isolated-`unsafe` rule.
 
 ## UI / UX gaps
@@ -519,7 +539,10 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 |---|---|---|
 | 2026-12-22 | minor | G8: Dynamic Text in the Block layout, with its toggle in the type task bar and the Type options bar (TYPE-218-11, partial: Circle, Arch and Bow are not drawn yet, #6653); no estimate changed |
 | 2026-12-11 | minor | G10: generic EPS and AI read and serve as smart-object contents, rasterized through the PDF reader (#11631); no estimate changed |
+| 2026-11-16 | minor | G16: ABI v2 panel changes preserved alongside main; conflicts resolved after command/UI module and translation catalog moves; no percentage or estimate changed |
 | 2026-11-09 | minor | G1: baseline JPEGs open a band of rows at a time into the layer, up to 65,535 px a side (was 2^30 px) on 64-bit Linux where free memory is known, refused when memory is short; elsewhere the 2^30 px cap and the byte budget hold; the #12473 map (48,000 × 34,200 px) opens in 3.5 s at a 7.9 GB peak; no estimate changed |
+| 2026-10-22 | minor | G16: a stopped panel runs nothing it had queued — closing the window of a panel that failed no longer runs the engine commands its failing reply had asked for; the lettering port is described as a port of the MIT-licensed TyperTools/TypeR, not as clean-room |
+| 2026-10-21 | minor | G16: ABI v2 panel plug-ins landed — a panel kind with no host imports, a widget tree the host draws, timers, progress, plug-in storage and an allow-listed engine command through `doc.command` (`docs/plugins-v2.md`); AUTO-219-6 partial |
 | 2026-11-08 | minor | G9: Units & Rulers › Column Size takes effect as the Columns width unit of Image Size and Canvas Size (#6214); preferences that do nothing 10 → 8 of 199 |
 | 2026-11-08 | minor | Clarified that all gap estimates retain the historical effort calibration on current main; numerical estimates unchanged |
 | 2026-11-07 | minor | Point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment (#9945). Regressions cover later input and conversion placement. |

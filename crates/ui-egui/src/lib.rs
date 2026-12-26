@@ -102,6 +102,7 @@ pub mod notices;
 pub mod os_window;
 pub mod panels;
 mod pattern_names;
+pub mod plugin_panel_ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod perf_report;
 pub mod preset_files_ui;

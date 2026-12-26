@@ -340,6 +340,8 @@ impl PhotocraftApp {
         if home || self.session.active().is_none() || !crate::blend_preview::layers_shown(self) {
             self.hover_layer = None;
         }
+        // Plug-in panels can open without a document and must keep receiving events on Home.
+        crate::plugin_panel_ui::windows(self, &ctx);
         // Over the window: the background job and update dialogs before the host runs, then every
         // hosted dialog, then the other OS windows' contents.
         jobs_ui::dialog(self, ui);
