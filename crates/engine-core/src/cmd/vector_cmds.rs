@@ -76,6 +76,7 @@ pub use params::pt;
 pub use params::{parse_path, parse_stroke, path_json};
 pub use paths::PEN_STEP_NAMES;
 pub use paths::STROKE_PATH_TOOLS;
+pub(crate) use paths::check_params;
 pub use paths::is_work;
 pub(crate) use paths::make_selection_subpaths_refusal;
 pub use paths::names_layer;
@@ -93,7 +94,10 @@ use shape::{
     merge_components, paste_shape_fill, paste_shape_stroke, path_to_shape, round_corners, selection_to_shape, shape_create, shape_edit, shape_info,
     shape_rasterize,
 };
-pub use shape::{line_frame_min_size, line_frame_scale, line_frame_size, preview_shape_stroke, refresh_shape, shape_path, transform_shape, translate_vectors};
+pub use shape::{
+    line_end_dragged, line_frame_min_size, line_frame_scale, line_frame_size, preview_shape_stroke, refresh_shape, shape_path, transform_shape,
+    translate_vectors,
+};
 pub(crate) use shape::{map_path, map_shape, shift_shape, translate_vectors_wrapped};
 pub use shape::{shape_attributes_paste_refusal, shape_look_locked};
 pub use vector_mask::{VectorMaskDropTarget, vector_mask_drop_target};
@@ -122,7 +126,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Edit Shape",
             [],
             leak(format!(
-                r##"{{"layer":id?,"path":{{…}}? (replaces; drops live shape),"kind":str?,"rect":[x,y,w,h]?,"radii":[tl,tr,br,bl]|r?,"sides":n?,"starRatio":r?,"cornerRadius":px?,"historyName":str? ("Edit Shape" forces the generic label. Omission or null uses the normal label.),"from":[x,y]?,"to":[x,y]?,"weight":px? (live-shape params regenerate the path),"arrowStart":bool?,"arrowEnd":bool?,"arrowWidth":px?,"arrowLength":px?,"arrowConcavity":-50..50? (line arrows),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"op":"combine|…"? + "subpath":index? (default all but the first),"fillRule":"nonzero|evenodd"?,{fill}?,{stroke}? (merged into the current stroke),"gradientStop":{{"paint":"fill|stroke","index":n,"color":[r,g,b]}}? (one stop by location, RGB channels 0..1),"useAlignedRendering":bool?,"name":str?,"stepName":"Drag Paths|Modify Color Fill Layer"? (History step name; Path Selection sends "Drag Paths" when it drags the whole shape, Layer Content Options' colour picker "Modify Color Fill Layer" with a `fill`; default "Edit Shape" or the edit's own name; any other value is refused)}} → shape.info"##
+                r##"{{"layer":id?,"path":{{…}}? (replaces; drops live shape),"kind":str?,"rect":[x,y,w,h]?,"radii":[tl,tr,br,bl]|r?,"sides":n?,"starRatio":r?,"cornerRadius":px?,"historyName":str? ("Edit Shape" forces the generic label. Omission or null uses the normal label.),"from":[x,y]?,"to":[x,y]?,"weight":px? (live-shape params regenerate the path),"arrowStart":bool?,"arrowEnd":bool?,"arrowWidth":px?,"arrowLength":px?,"arrowConcavity":-50..50? (line arrows),"scaleLength":{{"factor":n,"keep":"from|to|middle"}}? (makes a live line factor times as long along its own direction, keeping that point; weight and arrowhead width stay, an arrowhead length scales with it; stops at 1 px or the arrowheads' minimum; not with geometry params or path),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"op":"combine|…"? + "subpath":index? (default all but the first),"fillRule":"nonzero|evenodd"?,{fill}?,{stroke}? (merged into the current stroke),"gradientStop":{{"paint":"fill|stroke","index":n,"color":[r,g,b]}}? (one stop by location, RGB channels 0..1),"useAlignedRendering":bool?,"name":str?,"stepName":"Drag Paths|Transform Path|Modify Color Fill Layer"|a Pen step name? (History step name; Path Selection sends Drag Paths when it drags the whole shape, the Line tool's end handles Transform Path with `scaleLength`, which a locked position refuses, Layer Content Options' colour picker "Modify Color Fill Layer" with a `fill`, the Curvature Pen its click's name while it draws the shape; default "Edit Shape" or the edit's own name; any other value is refused)}} → shape.info"##
             )),
             has_layer,
             shape_edit
@@ -179,7 +183,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "path.delete",
             "Delete Path",
             [],
-            r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"="work" (with "layer": the layer's vector mask),"layer":id? (with "name":"layer"),"historyName":"Delete Selection"? (the step Edit > Clear makes; not with "layer")}"##,
+            r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"="work" (with "layer": the layer's vector mask),"layer":id? (with "name":"layer"),"paths":[savedPathName|"work"]? (instead of name: all of these in one "Delete Path Set" step),"historyName":"Delete Selection"? (the step Edit > Clear makes; not with "layer" or "paths")}"##,
             has_doc,
             path_delete
         ),
@@ -187,7 +191,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "path.transform",
             "Free Transform Path",
             [],
-            r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","layer":id? (with layer target),"vectorMask":bool=false (with the layer target: its vector mask's path, not a shape layer's path),"anchors":[[subpath,knot]×…] (Free Transform Points: only these anchors, each with its own handles, follow the map, and translate/scale/angle and the Distort/Warp frame use their bounds; one "Transform Points" step),"matrix":[a,b,c,d,e,f] | "quad":[[x,y]×4] (Distort/Perspective: where the frame's corners go, clockwise from top-left) | "style"|"mesh"|"warp":… (Warp, as edit.transform.warp) | "translateX":px?,"translateY":px?,"scaleX":factor?,"scaleY":factor?,"angle":degrees?,"rect":[x0,y0,x1,y1]? (the quad's or warp's frame; default = the bounds of what is transformed)} (numeric transforms pivot on those bounds' center)"##,
+            r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","layer":id? (with layer target),"vectorMask":bool=false (with the layer target: its vector mask's path, not a shape layer's path),"paths":[savedPathName|"work"]? (instead of name: all of these together, framed by the bounds of them all, in one step),"anchors":[[subpath,knot]×…] (Free Transform Points: only these anchors, each with its own handles, follow the map, and translate/scale/angle and the Distort/Warp frame use their bounds; one "Transform Points" step),"matrix":[a,b,c,d,e,f] | "quad":[[x,y]×4] (Distort/Perspective: where the frame's corners go, clockwise from top-left) | "style"|"mesh"|"warp":… (Warp, as edit.transform.warp) | "translateX":px?,"translateY":px?,"scaleX":factor?,"scaleY":factor?,"angle":degrees?,"rect":[x0,y0,x1,y1]? (the quad's or warp's frame; default = the bounds of what is transformed),"stepName":"Rotate"? (History step name of a whole path's rotation; default "Transform Path"; any other value is refused)} (numeric transforms pivot on those bounds' center)"##,
             has_doc,
             path_transform
         ),
@@ -460,6 +464,12 @@ mod polygon_history_names_tests;
 mod round_corners_tests;
 
 #[cfg(test)]
+mod path_list_tests;
+
+#[cfg(test)]
+mod make_selection_script_values_tests;
+
+#[cfg(test)]
 mod stroke_path_refusal_tests;
 
 #[cfg(test)]
@@ -467,3 +477,6 @@ mod stroke_path_pencil_hard_tests;
 
 #[cfg(test)]
 mod paste_fill_history_name_tests;
+
+#[cfg(test)]
+mod path_transform_step_tests;

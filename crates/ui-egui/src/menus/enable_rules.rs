@@ -173,6 +173,10 @@ fn kind_blocks(id: &str, l: &Layer) -> bool {
         }
         "layer.rasterize.layerStyle" => !photocraft_engine::rasterize_style_cmds::can_bake(l),
         "layer.layerStyle.copyLayerStyle" | "layer.layerStyle.clear" => l.effects.items.is_empty(),
+        // The menu adds a vector mask only where there is none; it never replaces one (#30650).
+        "layer.vectorMask.revealAll" | "layer.vectorMask.hideAll" | "layer.vectorMask.currentPath" | "layer.vectorMask.add" | "layer.vectorMask.fromPath" => {
+            l.vector_mask.is_some()
+        }
         // The four Combine Shapes operations are judged on the whole selection in [`disabled`] (#18450); Merge Shape
         // Components acts on one shape layer's own components, so the active layer decides it.
         _ => id == "layer.combineShapes.mergeShapeComponents" && !matches!(c, LayerContent::Shape(_)),
@@ -222,6 +226,10 @@ fn quick_mask_blocks(doc: &Document, id: &str) -> bool {
 pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
     let only_background = doc.layers.len() == 1 && doc.layers.first().is_some_and(|b| crate::doc_props_ui::is_background(doc, b));
     if only_background && matches!(id, "layer.mergeVisible" | "layer.flattenImage" | "layer.mergeLayers" | "layer.rasterize.allLayers") {
+        return true;
+    }
+    // Hiding a lone Background would leave nothing to show (#30569). One that is hidden already can still be shown.
+    if only_background && id == "layer.hideLayers" && doc.layers.iter().all(|l| l.visible) {
         return true;
     }
     // A lone Background has no transparency or mask to load: Load Selection waits for a saved
@@ -287,7 +295,9 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
     if id == "layer.new.groupFromLayers" && selected.iter().filter_map(|l| doc.layer(*l)).any(|l| crate::doc_props_ui::is_background(doc, l)) {
         return true;
     }
-    let Some(rule) = selection_targets(id).filter(|_| selected.len() > 1) else { return disabled_for(doc, active, id) };
+    let Some(rule) = selection_targets(id).filter(|_| selected.len() > 1) else {
+        return disabled_for(doc, active, id) || active.is_some_and(|l| would_replace_mask(id, l));
+    };
     let layers = selected.iter().filter_map(|l| doc.layer(*l));
     let can = |l: &Layer| !disabled_for(doc, Some(l), id) && (!matches!(rule, Targets::WithoutMask) || l.mask.is_none());
     let any = match rule {
@@ -295,6 +305,19 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
         Targets::Any | Targets::WithoutMask => layers.into_iter().any(can),
     };
     !any
+}
+
+/// The Layer Mask menu adds a mask only to a layer without one (#30510).
+fn would_replace_mask(id: &str, layer: &Layer) -> bool {
+    layer.mask.is_some()
+        && matches!(
+            id,
+            "layer.layerMask.revealAll"
+                | "layer.layerMask.hideAll"
+                | "layer.layerMask.revealSelection"
+                | "layer.layerMask.hideSelection"
+                | "layer.layerMask.fromTransparency"
+        )
 }
 
 /// Puppet Warp, Perspective Warp and Content-Aware Scale work on one layer: with two or more
@@ -447,12 +470,68 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
     })
 }
 
+/// Layer › Delete › Layer over a selection that holds every top-level layer, or Hidden Layers with every top-level
+/// layer hidden: no layer would remain, so the reference greys the entry (#30492), also for one group that holds
+/// everything, whose layers Ungroup Layers keeps. The commands keep their own refusal for scripts. Artboards, Quick
+/// Mask, an open transform box and a running type edit were not measured and keep their state.
+pub(crate) fn deletes_every_layer(app: &crate::PhotocraftApp, id: &str) -> bool {
+    if !matches!(id, "layer.delete" | "layer.delete.hiddenLayers") {
+        return false;
+    }
+    let Some(st) = app.session.active() else { return false };
+    if st.doc.quick_mask.is_some() || st.doc.has_artboards() || app.ui.transform.is_some() || editing_here(app) {
+        return false;
+    }
+    let layers = &st.doc.layers;
+    if id == "layer.delete.hiddenLayers" {
+        return !layers.is_empty() && layers.iter().all(|l| !l.visible);
+    }
+    let selected: std::collections::HashSet<LayerId> = st.selected_layers().iter().copied().collect();
+    !layers.is_empty() && layers.iter().all(|l| selected.contains(&l.id))
+}
+
 /// Whether the Type tool's editing session is in the active document. A session records the
 /// document it was opened in (none: the active one), so an edit left open in one document does not
 /// grey commands in another.
-fn editing_here(app: &crate::PhotocraftApp) -> bool {
+pub(crate) fn editing_here(app: &crate::PhotocraftApp) -> bool {
     let active = app.session.active().map(|st| st.doc.id.0);
     app.ui.text_edit.as_ref().is_some_and(|edit| edit.document.is_none_or(|d| Some(d) == active))
+}
+
+/// The Layer menu rows and submenus the reference application greys while text is being edited (#32918). New, Layer
+/// Style, Create Clipping Mask, Rasterize and New Layer Based Slice stay live there; the rows below Distribute were not
+/// measured and keep their own rules. New Filter Layer, which only PhotoCraft has, goes with the other New … Layer menus.
+const GREYED_WHILE_TYPING: [&str; 25] = [
+    "layer.copyCSS",
+    "layer.copySvg",
+    "layer.duplicate",
+    "layer.delete",
+    "layer.quickExportAsPng",
+    "layer.exportAs",
+    "layer.renameLayer",
+    "layer.smartFilter",
+    "layer.newFillLayer",
+    "layer.newAdjustmentLayer",
+    "layer.newFilterLayer",
+    "layer.blendIntoScene",
+    "layer.layerContentOptions",
+    "layer.layerMask",
+    "layer.maskAllObjects",
+    "layer.vectorMask",
+    "layer.smartObjects",
+    "layer.videoLayers",
+    "layer.groupLayers",
+    "layer.ungroupLayers",
+    "layer.hideLayers",
+    "layer.arrange",
+    "layer.combineShapes",
+    "layer.align",
+    "layer.distribute",
+];
+
+/// Whether `id` is one of [`GREYED_WHILE_TYPING`] or a row of one of its submenus.
+fn greyed_while_typing(id: &str) -> bool {
+    GREYED_WHILE_TYPING.iter().any(|row| id.strip_prefix(row).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')))
 }
 
 pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
@@ -479,12 +558,15 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     if matches!(id, "type.convertToParagraphText" | "type.convertToPointText") && editing_here(app) {
         return true;
     }
+    if greyed_while_typing(id) && editing_here(app) {
+        return true;
+    }
     // Combine Shapes needs two or more selected shape layers and nothing else (#18450).
     if id.starts_with("layer.combineShapes.") && id != "layer.combineShapes.mergeShapeComponents" {
         let sel = st.selected_layers();
         return sel.len() < 2 || !sel.iter().all(|lid| st.doc.layer(*lid).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))));
     }
-    if several_layers_block(&st.doc, st.selected_layers(), id) || hidden_layer_blocks(app, id) {
+    if several_layers_block(&st.doc, st.selected_layers(), id) || hidden_layer_blocks(app, id) || deletes_every_layer(app, id) {
         return true;
     }
     // The split warps edit the open Warp box's grid: with none they are greyed, also on a smart
@@ -613,8 +695,27 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     {
         return true;
     }
+    // One point type layer with a pixel selection in an RGB 8-bit document: the reference greys Free Transform and the
+    // whole Transform submenu, Again included (#29669), as the right-click selection menus already do. Only that was
+    // measured, for the type itself, so paragraph type, other modes and depths, a targeted mask, channel or path, several
+    // selected layers (a group and the type in it too) and a type layer linked to others keep their own rules. A box
+    // already open can still be committed or cancelled.
+    if (id == "edit.freeTransform" || id.starts_with("edit.transform."))
+        && app.ui.transform.is_none()
+        && st.doc.mode == ColorMode::Rgb
+        && st.doc.depth == photocraft_doc::SampleType::U8
+        && st.doc.selection.is_some()
+        && active.is_some_and(|l| matches!(&l.content, LayerContent::Text(t) if matches!(t.shape, photocraft_doc::text::TextShape::Point)))
+        && target == "pixels"
+        && !app.vector_mask_targeted()
+        && crate::vector_ui::free_transform_path(app).is_none()
+        && st.selected_layers().len() == 1
+        && photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers()) == st.selected_layers()
+    {
+        return true;
+    }
     // Only these commands depend on the selection; skip walking the layers for the rest.
-    if selection_targets(id).is_some() || id == "layer.new.groupFromLayers" {
+    if selection_targets(id).is_some() || matches!(id, "layer.new.groupFromLayers" | "layer.layerMask.fromTransparency") {
         return disabled_for_selection(&st.doc, st.selected_layers(), active, id);
     }
     disabled_for(&st.doc, active, id)
@@ -959,6 +1060,10 @@ mod quick_mask_select_menu_tests;
 mod select_menu_multichannel_tests;
 
 #[cfg(test)]
+#[path = "hide_flat_document_tests.rs"]
+mod hide_flat_document_tests;
+
+#[cfg(test)]
 #[path = "locked_layer_filter_enable_tests.rs"]
 mod locked_layer_filter_enable_tests;
 
@@ -967,8 +1072,16 @@ mod locked_layer_filter_enable_tests;
 mod fill_several_layers_greyed_tests;
 
 #[cfg(test)]
+#[path = "hidden_layer_edits_greyed_tests.rs"]
+mod hidden_layer_edits_greyed_tests;
+
+#[cfg(test)]
 #[path = "several_layers_distort_greyed_tests.rs"]
 mod several_layers_distort_greyed_tests;
+
+#[cfg(test)]
+#[path = "../vector_mask_add_enabled_tests.rs"]
+mod vector_mask_add_enabled_tests;
 
 #[cfg(test)]
 #[path = "transform_hidden_layer_enabled_tests.rs"]
@@ -997,3 +1110,11 @@ mod transform_position_locked_pixel_layer_tests;
 #[cfg(test)]
 #[path = "combine_shapes_enabled_states_tests.rs"]
 mod combine_shapes_enabled_states_tests;
+
+#[cfg(test)]
+#[path = "layer_mask_existing_tests.rs"]
+mod layer_mask_existing_tests;
+
+#[cfg(test)]
+#[path = "layer_delete_enabled_tests.rs"]
+mod layer_delete_enabled_tests;

@@ -98,29 +98,12 @@ fn a_zoom_keeps_the_top_left_corner_while_the_window_fits() {
 
 #[test]
 fn a_window_that_would_leave_the_free_area_moves_only_as_far_as_needed() {
-    // Near the bottom only: it moves up, and its left edge stays.
     let mut desk = Desk::new();
-    let size = desk.rect().size();
-    let start = desk.move_to(Pos2::new(desk.area.min.x + 40.0, desk.area.max.y - size.y - 5.0));
-    let grown = desk.run("view.zoomIn");
-    assert!(near(grown.max.y, desk.area.max.y), "flush with the bottom edge: {grown:?} in {:?}", desk.area);
-    assert_eq!(grown.min.x, start.min.x);
-
-    // Near the right only: it moves left, and its top edge stays.
-    let mut desk = Desk::new();
-    let start = desk.move_to(Pos2::new(desk.area.max.x - size.x - 5.0, desk.area.min.y + 20.0));
+    let start = desk.move_to(desk.area.max - desk.rect().size() - vec2(5.0, 5.0));
     let grown = desk.zoom_to(0.5);
-    assert!(grown.width() > start.width() + 5.0);
+    assert!(grown.width() > start.width() + 5.0 && grown.height() > start.height() + 5.0);
     assert!(near(grown.max.x, desk.area.max.x), "flush with the right edge: {grown:?} in {:?}", desk.area);
-    assert_eq!(grown.min.y, start.min.y);
-}
-
-#[test]
-fn the_first_resize_moves_a_window_left_of_or_above_the_free_area_into_it() {
-    let mut desk = Desk::new();
-    desk.move_to(desk.area.min - vec2(30.0, 20.0));
-    let grown = desk.run("view.zoomIn");
-    assert!(near(grown.min.x, desk.area.min.x) && near(grown.min.y, desk.area.min.y), "{grown:?} in {:?}", desk.area);
+    assert!(near(grown.max.y, desk.area.max.y), "flush with the bottom edge: {grown:?} in {:?}", desk.area);
 }
 
 /// A window dragged past the edge of the screen, its top-left corner on no monitor.

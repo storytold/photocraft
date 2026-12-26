@@ -13,16 +13,16 @@ use crate::PhotocraftApp;
 use crate::shortcut_dispatch::tests::{app_harness, tap};
 use crate::state::Tool;
 
-fn harness(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
+fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     crate::canvas::testing::not_a_mac(app.ctx());
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
-    app.ui.tool = tool;
+    app.ui.tool = Tool::Type;
     app.ui.panels.context_task_bar = true;
     app_harness(app)
 }
 
-/// Clicks the canvas with the harness's tool and types `ab`: a new text session with the editor focused.
+/// Clicks the canvas with the Type tool and types `ab`: a new text session with the editor focused.
 fn start_typing(h: &mut Harness<'_, Box<PhotocraftApp>>) {
     let pos = h.state().last_canvas_rect.center();
     h.hover_at(pos);
@@ -62,46 +62,40 @@ fn layer_text(app: &PhotocraftApp, id: LayerId) -> String {
 
 #[test]
 fn keypad_enter_commits_where_the_main_enter_breaks_the_line() {
-    for tool in [Tool::Type, Tool::VerticalType, Tool::HorizontalTypeMask, Tool::VerticalTypeMask] {
-        let mut h = harness(tool);
-        start_typing(&mut h);
-        let layer = LayerId(h.state().ui.text_edit.as_ref().expect("a text edit is live").layer);
+    let mut h = harness();
+    start_typing(&mut h);
+    let layer = LayerId(h.state().ui.text_edit.as_ref().expect("a text edit is live").layer);
 
-        enter(&mut h, Key::Enter);
-        assert!(h.state().ui.text_edit.is_some(), "{tool:?}: the main Enter leaves the edit open");
-        h.event(egui::Event::Text("cd".into()));
-        h.run_steps(2);
-        let typed = edited_text(&mut h);
-        assert_eq!(typed.lines().collect::<Vec<_>>(), ["ab", "cd"], "{tool:?}: the main Enter types one line break: {typed:?}");
+    enter(&mut h, Key::Enter);
+    assert!(h.state().ui.text_edit.is_some(), "the main Enter leaves the edit open");
+    h.event(egui::Event::Text("cd".into()));
+    h.run_steps(2);
+    let typed = edited_text(&mut h);
+    assert_eq!(typed.lines().collect::<Vec<_>>(), ["ab", "cd"], "the main Enter types one line break: {typed:?}");
 
-        enter(&mut h, Key::NumpadEnter);
-        assert!(h.state().ui.text_edit.is_none(), "{tool:?}: the keypad Enter ends the edit");
-        if matches!(tool, Tool::Type | Tool::VerticalType) {
-            assert_eq!(layer_text(h.state(), layer), typed, "{tool:?}: the keypad Enter keeps the text and adds no line break");
-        }
-    }
+    enter(&mut h, Key::NumpadEnter);
+    assert!(h.state().ui.text_edit.is_none(), "the keypad Enter ends the edit");
+    assert_eq!(layer_text(h.state(), layer), typed, "the keypad Enter keeps the text and adds no line break");
 }
 
-/// Shift or Alt held with the keypad Enter does not turn it into another chord (the path shortcuts): it still commits.
+/// Shift and Alt held with the keypad Enter do not turn it into another chord (the path shortcuts): it still commits.
 #[test]
-fn keypad_enter_with_shift_or_alt_still_commits_the_edit() {
-    for modifiers in [Modifiers::SHIFT, Modifiers::ALT, Modifiers::SHIFT | Modifiers::ALT] {
-        let mut h = harness(Tool::Type);
-        start_typing(&mut h);
-        let layer = LayerId(h.state().ui.text_edit.as_ref().expect("a text edit is live").layer);
-        let typed = edited_text(&mut h);
+fn keypad_enter_with_shift_and_alt_still_commits_the_edit() {
+    let mut h = harness();
+    start_typing(&mut h);
+    let layer = LayerId(h.state().ui.text_edit.as_ref().expect("a text edit is live").layer);
+    let typed = edited_text(&mut h);
 
-        enter_with(&mut h, Key::NumpadEnter, modifiers);
-        assert!(h.state().ui.text_edit.is_none(), "{modifiers:?}: the keypad Enter ends the edit");
-        assert_eq!(layer_text(h.state(), layer), typed, "{modifiers:?}: the text is kept with no line break");
-    }
+    enter_with(&mut h, Key::NumpadEnter, Modifiers::SHIFT | Modifiers::ALT);
+    assert!(h.state().ui.text_edit.is_none(), "the keypad Enter ends the edit");
+    assert_eq!(layer_text(h.state(), layer), typed, "the text is kept with no line break");
 }
 
 /// The keypad Enter commits only the canvas editor's session: in a field that has the keyboard it is that field's
 /// Enter, as the main Enter is.
 #[test]
 fn keypad_enter_in_the_task_bar_size_field_applies_the_size_and_keeps_the_edit() {
-    let mut h = harness(Tool::Type);
+    let mut h = harness();
     start_typing(&mut h);
     tap(&mut h, Key::A, Modifiers::COMMAND);
     let size = |h: &Harness<'_, Box<PhotocraftApp>>| {

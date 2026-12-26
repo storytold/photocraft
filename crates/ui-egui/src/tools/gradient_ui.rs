@@ -140,16 +140,17 @@ pub(crate) fn show_picker(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
 }
 
 /// Whether a right-click on the canvas (or the pasteboard around it) with the Gradient tool opens the gradient preset
-/// picker, in both Gradient and Classic gradient mode, in an 8-bit RGB document: whatever the active layer is (pixel
-/// layer, Background, group, hidden or locked layer, type, smart object, fill layer, #17508), except a live gradient
-/// fill layer, which the tool edits instead and which opens nothing. Not measured, so they keep #12013's rule (only
-/// a shown pixel layer with no lock of its own, the Background's built-in locks aside): a layer mask (other than a
-/// fill layer's) or vector mask, the Quick Mask or an alpha channel as the target, and a layer on an artboard. Other colour modes and bit depths open
-/// nothing.
+/// picker, in both Gradient and Classic gradient mode, in an RGB, CMYK or Grayscale document of 8 or 16 bits (#32952):
+/// whatever the active layer is (pixel layer, Background, group, hidden or locked layer, type, smart object, fill
+/// layer, #17508), except a live gradient fill layer, which the tool edits instead and which opens nothing. Not
+/// measured, so they keep #12013's rule (only a shown pixel layer with no lock of its own, the Background's built-in
+/// locks aside): a layer mask (other than a fill layer's) or vector mask, the Quick Mask or an alpha channel as the
+/// target, and a layer on an artboard. Other colour modes and 32 bits were not measured either and open nothing.
 pub(crate) fn right_click_picks_preset(app: &PhotocraftApp) -> bool {
+    use photocraft_color::{ColorMode, SampleType};
     let Some(st) = app.session.active() else { return false };
     let doc = &st.doc;
-    if doc.mode != photocraft_color::ColorMode::Rgb || doc.depth != photocraft_color::SampleType::U8 {
+    if !matches!(doc.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Grayscale) || !matches!(doc.depth, SampleType::U8 | SampleType::U16) {
         return false;
     }
     let Some(l) = st.active_layer.and_then(|id| doc.layer(id)) else { return false };
@@ -197,16 +198,17 @@ fn edited_fill(app: &PhotocraftApp, layer: &Layer, canvas: Rect32, cmd: &str, p:
     }?;
     // As the command commits it: colours in the document's mode.
     Some(match app.session.active() {
-        Some(st) => cmds::fill_in_mode(edited, Some(f), &st.doc),
+        Some(st) => cmds::fill_in_mode(cmds::DocTones::of(&app.session).edited(edited, f), Some(f), &st.doc),
         None => edited,
     })
 }
 
 /// Options-bar params of a new live gradient. Its fill layer is Normal at 100 %: the options bar's
-/// blend Mode and Opacity belong to the Classic gradient (#12007).
+/// blend Mode and Opacity belong to the Classic gradient (#12007). The options bar sets up only this
+/// next gradient: the active layer's own settings are the Properties panel's and the task bar's (#32948).
 fn create_params(app: &PhotocraftApp, from: [f32; 2], to: [f32; 2]) -> Value {
     let o = &app.ui.tool_options;
-    json!({"from": from, "to": to, "style": o.gradient_style, "reverse": o.gradient_reverse, "dither": o.gradient_dither})
+    json!({"from": from, "to": to, "style": o.gradient_style, "reverse": o.gradient_reverse, "dither": o.gradient_dither, "method": o.gradient_method})
 }
 
 fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
@@ -363,32 +365,6 @@ fn selected_gradient(app: &PhotocraftApp) -> Option<Layer> {
     let l = st.doc.layer(st.active_layer?)?;
     fill_of(l)?;
     Some(l.clone())
-}
-
-/// Live mode: style, reverse and dither changes in the options bar also edit the selected gradient
-/// fill layer (one history step each), as in Photoshop. Its blend mode and opacity are the Layers
-/// panel's: the live bar has no Mode or Opacity (#12007).
-pub fn options_changed(app: &mut PhotocraftApp, before: &crate::state::ToolOptions) {
-    let o = app.ui.tool_options.clone();
-    // A gradient fill layer is edited live whatever the stored choice (#12008).
-    if app.ui.tool != Tool::Gradient || (o.gradient_classic && !fill_layer_active(app)) {
-        return;
-    }
-    let Some((l, ..)) = active_gradient(app) else { return };
-    if o.gradient_style == before.gradient_style && o.gradient_reverse == before.gradient_reverse && o.gradient_dither == before.gradient_dither {
-        return;
-    }
-    let mut p = json!({"layer": l.id.0});
-    if o.gradient_style != before.gradient_style {
-        p["style"] = json!(o.gradient_style);
-    }
-    if o.gradient_reverse != before.gradient_reverse {
-        p["reverse"] = json!(o.gradient_reverse);
-    }
-    if o.gradient_dither != before.gradient_dither {
-        p["dither"] = json!(o.gradient_dither);
-    }
-    let _ = app.run(cmds::SET, p);
 }
 
 /// Properties panel for a live gradient. Every change uses the existing gradient commands.

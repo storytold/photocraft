@@ -30,6 +30,8 @@ mod wand_group_target_tests;
 mod wand_sample_size_tests;
 #[cfg(test)]
 mod wand_seed_outside_tests;
+#[cfg(test)]
+mod wand_semi_transparent_tests;
 
 #[cfg(test)]
 mod color_range_fuzziness_limit_tests;
@@ -39,6 +41,14 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
 }
 fn has_selection(s: &Session) -> std::result::Result<(), String> {
     s.active().filter(|d| d.doc.selection.is_some()).map(|_| ()).ok_or_else(|| "no selection".into())
+}
+
+fn grow_similar_enabled(s: &Session) -> std::result::Result<(), String> {
+    has_selection(s)?;
+    if s.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Bitmap) {
+        return Err("not available in Bitmap mode".into());
+    }
+    Ok(())
 }
 
 fn f(p: &Value, k: &str, d: f32) -> f32 {
@@ -365,9 +375,13 @@ fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
     let within = (contiguous && matches!(m, SelectionMode::Subtract | SelectionMode::Intersect))
         .then(|| s.active().and_then(|st| st.doc.selection.as_ref()).map(|sel| sel::mask_from_surface(Some(sel), pixels.area)))
         .flatten();
+    // On a layer's own pixels the colour decides, not the opacity (#33312). The composite keeps
+    // comparing both, also where it stands in for a layer without pixels.
+    let any_opacity = !all_layers && s.active().is_some_and(|d| d.active_layer.and_then(|id| d.doc.layer(id)).and_then(|l| l.surface()).is_some());
     let how = sel::WandMatch {
         within: within.as_deref(),
         reference,
+        any_opacity,
         distance: wand_distance(s),
         ..sel::WandMatch::new(f(p, "tolerance", 32.0), contiguous, b(p, "antiAlias", true), bound)
     };
@@ -737,7 +751,7 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     // most of a 24 MP Feather or Smooth (#211).
     let padded = if pad == 0 { m } else { pad_mask(&m, w, h, pad, at_bounds) };
     let out = match op {
-        "expand" => sel::expand(&padded, pw, ph, r),
+        "expand" => sel::expand_octagon(&padded, pw, ph, r),
         "contract" => sel::contract_octagon(&padded, pw, ph, r),
         "border" => sel::border(&padded, pw, ph, r),
         "smooth" => sel::smooth(&padded, pw, ph, r),
@@ -747,8 +761,9 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let label = match op {
         "expand" => "Expand Selection",
         "contract" => "Contract Selection",
-        "border" => "Border Selection",
-        "smooth" => "Smooth Selection",
+        // The reference names the step "Border"; "Border Selection" is the dialog title only (#26943).
+        "border" => "Border",
+        "smooth" => "Smooth",
         // The reference names Feather's step "Feather"; "Feather Selection" is its dialog's title only (#29826).
         _ => "Feather",
     };
@@ -929,7 +944,7 @@ pub(crate) fn polygon_selection(s: &mut Session, cmd: &str, label: &str, pts: &[
         };
         let window = feather_window(bounds, area, feather);
         check_edge_samples(cmd, pts, window, p)?;
-        let mask = sel::polygon_window(pts, area, window, b(p, "antiAlias", true));
+        let mask = sel::lasso_window(pts, area, window, b(p, "antiAlias", true));
         let mask = sel::feather(&mask, window.width() as usize, window.height() as usize, feather);
         let selected = s.edit(label, |doc, _| {
             doc.selection = combine_band(doc.selection.as_ref(), &mask, window, mode(p));
@@ -938,16 +953,16 @@ pub(crate) fn polygon_selection(s: &mut Session, cmd: &str, label: &str, pts: &[
         return Ok(json!({ "selected": selected }));
     }
     // Only the rows the polygon spans (#4532): rows outside it are empty, and full-width rows
-    // keep `polygon`'s coverage bit-identical (its x arithmetic is relative to the area's left
+    // keep `lasso_window`'s coverage bit-identical (its x arithmetic is relative to the area's left
     // edge; its y samples are whole rows plus the same sub-row fractions). Points on the
     // pasteboard widen the area, so the part past the canvas edge stays selected (#18117).
     // And only the columns it spans: a narrow outline on a wide canvas must not allocate every
-    // row at the canvas's width. `polygon_window` keeps the whole-area arithmetic.
+    // row at the canvas's width. `lasso_window` keeps the whole-area arithmetic.
     let wide = lasso_area(pts, area);
     let band = polygon_window_rect(pts, wide);
     check_edge_samples(cmd, pts, band, p)?;
     let anti_alias = b(p, "antiAlias", true);
-    let mut mask = sel::polygon_window(pts, wide, band, anti_alias);
+    let mut mask = sel::lasso_window(pts, wide, band, anti_alias);
     // Past the left or top edge the wider area moves the rasteriser's origin, which can shift an
     // anti-aliased edge pixel by one level. The canvas part is rasterised over the canvas as
     // before, so Fill and Delete keep today's result there.
@@ -956,7 +971,7 @@ pub(crate) fn polygon_selection(s: &mut Session, cmd: &str, label: &str, pts: &[
         if !inner.is_empty() {
             let (w, iw) = (band.width() as usize, inner.width() as usize);
             let (dx, dy) = ((inner.x0 - band.x0) as usize, (inner.y0 - band.y0) as usize);
-            for (r, row) in sel::polygon_window(pts, area, inner, anti_alias).chunks_exact(iw).enumerate() {
+            for (r, row) in sel::lasso_window(pts, area, inner, anti_alias).chunks_exact(iw).enumerate() {
                 let at = (dy + r) * w + dx;
                 mask[at..at + iw].copy_from_slice(row);
             }
@@ -1072,7 +1087,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.magicWand",
             "Magic Wand",
             [],
-            r##"{"x":px,"y":px,"tolerance":0..255=32,"contiguous":bool=true,"antiAlias":bool=true,"sampleAllLayers":bool=false,"sampleSize":1|3|5|11|31|51|101=1,"mode":"replace|add|subtract|intersect"="replace"} (samples the visible alpha, Quick Mask, or layer mask when that is the picture; in 8- and 16-bit RGB and Indexed Color with no single colour channels targeted, opposite channel changes count too: each halved channel pair must stay within half the tolerance; an 8-bit Lab or CMYK document with sampleAllLayers off measures it on the active layer's own stored channels: Lightness/a/b, or the four inks with the largest difference counting; sampleAllLayers samples the RGB composite; a top-level group target that holds layers and no nested group, with sampleAllLayers false and no alpha, Quick Mask or layer mask shown as the picture, is refused, and the selection and history stay as they are (an empty or nested group still selects, not measured); sampleSize 1 is Point Sample, else the side of the averaged square; with mode replace a point outside the document is not sampled, so it is not refused on a group target either: it selects nothing and records a Deselect step)"##,
+            r##"{"x":px,"y":px,"tolerance":0..255=32,"contiguous":bool=true,"antiAlias":bool=true,"sampleAllLayers":bool=false,"sampleSize":1|3|5|11|31|51|101=1,"mode":"replace|add|subtract|intersect"="replace"} (samples the visible alpha, Quick Mask, or layer mask when that is the picture; in 8- and 16-bit RGB and Indexed Color with no single colour channels targeted, opposite channel changes count too: each halved channel pair must stay within half the tolerance; an 8-bit Lab or CMYK document with sampleAllLayers off measures it on the active layer's own stored channels: Lightness/a/b, or the four inks with the largest difference counting; on the active layer's own pixels opacity plays no part, so a visible point selects every visible pixel within tolerance of its colour and a fully transparent point only fully transparent pixels; sampleAllLayers samples the RGB composite and compares its opacity too; a top-level group target that holds layers and no nested group, with sampleAllLayers false and no alpha, Quick Mask or layer mask shown as the picture, is refused, and the selection and history stay as they are (an empty or nested group still selects, not measured); sampleSize 1 is Point Sample, else the side of the averaged square; with mode replace a point outside the document is not sampled, so it is not refused on a group target either: it selects nothing and records a Deselect step)"##,
             has_doc,
             magic_wand
         ),
@@ -1107,8 +1122,10 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             |s, p| modify(s, p, "feather")
         ),
-        spec!("select.grow", "Grow", ["Select"], r##"{"tolerance":0..255=32,"sampleAllLayers":bool=false}"##, has_selection, |s, p| grow_similar(s, p, true)),
-        spec!("select.similar", "Similar", ["Select"], r##"{"tolerance":0..255=32,"sampleAllLayers":bool=false}"##, has_selection, |s, p| grow_similar(
+        spec!("select.grow", "Grow", ["Select"], r##"{"tolerance":0..255=32,"sampleAllLayers":bool=false}"##, grow_similar_enabled, |s, p| grow_similar(
+            s, p, true
+        )),
+        spec!("select.similar", "Similar", ["Select"], r##"{"tolerance":0..255=32,"sampleAllLayers":bool=false}"##, grow_similar_enabled, |s, p| grow_similar(
             s, p, false
         )),
         spec!(
@@ -1123,6 +1140,8 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+mod smooth_history_name_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -1135,4 +1154,10 @@ mod wand_rgb_channel_tests;
 mod polygon_lasso_off_canvas_selection_tests;
 
 #[cfg(test)]
+mod border_history_name_tests;
+#[cfg(test)]
 mod feather_history_name_tests;
+
+#[cfg(test)]
+#[path = "select_modes_tests.rs"]
+mod select_modes_tests;

@@ -52,12 +52,14 @@ pub mod prefs;
 pub mod preset_store;
 pub mod presets;
 pub mod proof_sim;
+pub mod sampler_readout;
 mod scratch;
 #[cfg(not(target_arch = "wasm32"))]
 pub use scratch::system_temp_dir;
 pub mod select_mask_edits;
 pub mod shell_commands;
 pub mod shortcut_sets;
+mod silent_path;
 mod slots;
 pub mod snap;
 mod state;
@@ -348,6 +350,9 @@ pub struct Session {
     pub quick_mask_options: state::QuickMaskOptions,
     /// Colour channel the running command may change (a single colour channel is targeted).
     color_restrict: Option<state::Restriction>,
+    /// The running command is one of the runs over every targeted ink (`dispatch_on_each_ink`): a hidden
+    /// ink is painted with the others (#28468).
+    on_each_ink: bool,
     /// Smart object whose filter mask the running command edits (`"target":"filterMask"`): each
     /// edit re-renders it, in the same history step.
     filter_mask_layer: Option<LayerId>,
@@ -443,6 +448,8 @@ pub struct Session {
 #[cfg(test)]
 mod actions_record_purge_tests;
 #[cfg(test)]
+mod add_noise_lab_tests;
+#[cfg(test)]
 mod bitmap_new_channel_tests;
 #[cfg(test)]
 mod bitmap_quick_mask_tests;
@@ -452,6 +459,8 @@ mod blur_filter_kernel_tests;
 mod box_blur_empty_layer_tests;
 #[cfg(test)]
 mod clone_source_closed_document_tests;
+#[cfg(test)]
+mod displace_map_depth_tests;
 #[cfg(test)]
 mod displace_map_modes_tests;
 #[cfg(test)]
@@ -463,11 +472,21 @@ mod fill_layer_mode_tests;
 #[cfg(test)]
 mod fill_quick_mask_opacity_rounding_tests;
 #[cfg(test)]
+mod filters_empty_layer_tests;
+#[cfg(test)]
 mod group_layers_starts_open_tests;
 #[cfg(test)]
 mod group_modes_gray_lab16_tests;
 #[cfg(test)]
 mod group_modes_rgb32_lab8_tests;
+#[cfg(test)]
+mod image_assets_default_sizes_tests;
+#[cfg(test)]
+mod image_assets_duplicate_order_tests;
+#[cfg(test)]
+mod image_assets_empty_layer_tests;
+#[cfg(test)]
+mod image_assets_question_mark_tests;
 #[cfg(test)]
 mod locked_group_child_message_tests;
 #[cfg(test)]
@@ -490,7 +509,11 @@ mod crystallize_last_size_tests;
 #[cfg(test)]
 mod extrude_script_values_tests;
 #[cfg(test)]
+mod raw_develop_list_range_tests;
+#[cfg(test)]
 mod second_keys_zoom_actions_tests;
+#[cfg(test)]
+mod sharpen_edges_32_bit_tests;
 #[cfg(test)]
 mod tests;
 
@@ -499,8 +522,14 @@ mod box_blur_script_radius_tests;
 #[cfg(test)]
 mod dense_budget_tests;
 #[cfg(test)]
+mod despeckle_32_bit_tests;
+#[cfg(test)]
 mod new_layer_cmyk_neutral_tests;
+#[cfg(test)]
+mod offset_selection_tests;
 
+#[cfg(test)]
+mod clone_source_link_tests;
 pub mod command_hints;
 #[cfg(test)]
 mod menu_sets_tests;
@@ -514,4 +543,12 @@ mod dust_and_scratches_script_values_tests;
 #[cfg(test)]
 mod guide_color_at_creation_tests;
 #[cfg(test)]
+mod maximum_radius_clamp_tests;
+
+#[cfg(test)]
 mod guides_from_hidden_layer_tests;
+
+#[cfg(test)]
+mod place_menu_mode_tests;
+#[cfg(test)]
+mod vector_mask_load_empty_tests;
