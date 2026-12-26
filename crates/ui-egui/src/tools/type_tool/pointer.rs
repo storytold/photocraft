@@ -26,6 +26,10 @@ use crate::canvas::tools::{FamilyTool, ToolScope};
 #[path = "box_drag_snap_tests.rs"]
 mod box_drag_snap_tests;
 
+#[cfg(test)]
+#[path = "alt_drag_from_centre_tests.rs"]
+mod alt_drag_from_centre_tests;
+
 pub(crate) fn box_shape(app: &PhotocraftApp, id: LayerId) -> Option<(f32, f32, f32, f32)> {
     match app.session.active().and_then(|s| text_layer(&s.doc, id).map(|t| t.shape.clone()))? {
         photocraft_doc::text::TextShape::Box { x, y, width, height } => Some((x, y, width, height)),
@@ -36,8 +40,8 @@ pub(crate) fn box_shape(app: &PhotocraftApp, id: LayerId) -> Option<(f32, f32, f
 /// The Type family's state between passes, kept in `CanvasTools::type_tool`.
 #[derive(Debug, Default)]
 pub(crate) struct TypeState {
-    /// Where the running press began, in document units: the corner of the box a drag makes, or the point of a
-    /// click. Set by a press that starts new text, taken by its release.
+    /// Where the running press began, in document units: the corner of the box a drag makes (its centre with ⌥,
+    /// `from_centre`), or the point of a click. Set by a press that starts new text, taken by its release.
     pub(super) press: Option<kurbo::Point>,
     /// Whether ⌥ was held at the press of the running gesture. Set with `press`, taken by its release: an Alt+drag
     /// opens the Paragraph Text Size dialog instead of making the box (#12044), the modifier read at the press.
@@ -47,7 +51,8 @@ pub(crate) struct TypeState {
     /// glyphs to the selection at its commit (#12508).
     press_shift: bool,
     /// Whether ⇧ and ⌥ were held together at the press of the running gesture. Set with `press`, taken by its
-    /// release: a Type Mask started so is not measured and keeps replacing the selection (#12508).
+    /// release: a Type Mask started so is not measured and keeps replacing the selection (#12508), and the Horizontal
+    /// Type tool's box is a square while both stay held (#29444).
     press_shift_alt: bool,
     /// The press of the running gesture began editing the type under it: its drag selects from the press to the
     /// pointer, as a drag on type already being edited does (#27103). The editor takes only presses made after it
@@ -331,22 +336,47 @@ fn moved(point_zoom: f64, start: [f64; 2], end: [f64; 2]) -> bool {
     (end[0] - start[0]).abs() >= min || (end[1] - start[1]).abs() >= min
 }
 
+/// The modifiers held at a gesture's press.
+#[derive(Clone, Copy)]
+struct PressKeys {
+    alt: bool,
+    shift: bool,
+    shift_alt: bool,
+}
+
 struct BoxDrag {
+    /// The drawn rectangle, not rounded: opposite corners, the first one at the press unless the box is drawn from
+    /// its centre.
     corners: [kurbo::Point; 2],
     params: [f64; 4],
     lines: Vec<SnapLine>,
 }
 
+/// Whether the running drag draws its box from the press point as the centre (#29444), as `mods` stand now: the
+/// Horizontal Type tool with ⌥ held, whenever it went down, and the Vertical Type Mask tool with ⌥ held since the press
+/// and no selection (#12090). The other type tools and a drag up or to the left are not measured and draw from the corner.
+fn from_centre(app: &PhotocraftApp, start: kurbo::Point, end: kurbo::Point, keys: PressKeys, mods: Mods) -> bool {
+    mods.alt
+        && end.x >= start.x
+        && end.y >= start.y
+        && match app.ui.tool {
+            crate::state::Tool::Type => true,
+            crate::state::Tool::VerticalTypeMask => keys.alt && !crate::canvas::tool_feedback::has_selection(app),
+            _ => false,
+        }
+}
+
 /// The raw motion decides if there is a box. Snap only its moving corner, using the live
-/// modifiers (Control suspends snapping while held). The preview keeps the raw press point. A
+/// modifiers (Control suspends snapping while held). The raw press point stays the corner or the centre. A
 /// snapped axis saves both corners exactly. Round an unsnapped axis unless that would collapse its
-/// span to zero.
-fn box_drag(app: &PhotocraftApp, start: kurbo::Point, end: kurbo::Point, alt: bool, mods: Mods, snap: Option<&Snap>, point_zoom: f64) -> Option<BoxDrag> {
+/// span to zero. A drag [`from_centre`] mirrors the moving corner over the press; ⇧ held with ⌥ since the press makes the
+/// Horizontal Type tool's box a square of twice the shorter axis.
+fn box_drag(app: &PhotocraftApp, start: kurbo::Point, end: kurbo::Point, keys: PressKeys, mods: Mods, snap: Option<&Snap>, point_zoom: f64) -> Option<BoxDrag> {
     if !makes_box(point_zoom, [start.x, start.y], [end.x, end.y]) {
         return None;
     }
     let (target, mut lines) = snap
-        .filter(|_| !alt && app.ui.tool == crate::state::Tool::Type)
+        .filter(|_| !keys.alt && app.ui.tool == crate::state::Tool::Type)
         .map_or_else(|| (end, Vec::new()), |snap| snap.point(end, mods, GestureSnap::default()));
     // A target at the anchor (or beyond it) must not collapse or reverse an otherwise valid drag.
     let accepted = |axis, anchor: f64, raw: f64, target: f64| {
@@ -357,7 +387,17 @@ fn box_drag(app: &PhotocraftApp, start: kurbo::Point, end: kurbo::Point, alt: bo
     let y = accepted(Axis::X, start.y, end.y, target.y);
     lines.retain(|line| if line.along == Axis::Y { x } else { y });
     let end = kurbo::Point::new(if x { target.x } else { end.x }, if y { target.y } else { end.y });
-    let outline = kurbo::Rect::from_points(start, end);
+    let corners = if from_centre(app, start, end, keys, mods) {
+        let mut half = end - start;
+        if keys.shift_alt && mods.shift && app.ui.tool == crate::state::Tool::Type {
+            let side = half.x.min(half.y);
+            half = kurbo::Vec2::new(side, side);
+        }
+        [start - half, start + half]
+    } else {
+        [start, end]
+    };
+    let outline = kurbo::Rect::from_points(corners[0], corners[1]);
     let saved_axis = |origin: f64, span: f64, snapped| {
         let rounded = span.round();
         if snapped || rounded == 0.0 { (origin, span) } else { (origin.round(), rounded) }
@@ -365,7 +405,7 @@ fn box_drag(app: &PhotocraftApp, start: kurbo::Point, end: kurbo::Point, alt: bo
     let (left, width) = saved_axis(outline.x0, outline.width(), x);
     let (top, height) = saved_axis(outline.y0, outline.height(), y);
     let params = [left, top, width, height];
-    Some(BoxDrag { corners: [start, end], params, lines })
+    Some(BoxDrag { corners, params, lines })
 }
 
 /// A press at document `(x, y)`: edits the type under it, or answers `Claimed` for a press that makes new text on
@@ -476,14 +516,6 @@ impl TypeSnapshot {
         }
         Self { tool: app.ui.tool, options, placeholder: app.session.prefs().type_.fill_new_type_layers_with_placeholder, mask_start_mode: None }
     }
-}
-
-/// The modifiers held at a gesture's press.
-#[derive(Clone, Copy)]
-struct PressKeys {
-    alt: bool,
-    shift: bool,
-    shift_alt: bool,
 }
 
 /// #12508: the selection mode the modifiers held at the gesture's press give the mask's commit.
@@ -618,10 +650,9 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
 /// A release that makes new text: from `start` to `end` in document units. A drag of at least 4 screen points both
 /// ways makes a paragraph box; anything less is a click, which makes point text, or text on or in the path under it.
 /// `keys` are the modifiers held at the press of the gesture; `zoom` is the device-pixel zoom of the view it ran in.
-fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], bounds: Option<[f64; 4]>, keys: PressKeys, zoom: f32) {
+fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], drag: Option<BoxDrag>, keys: PressKeys, zoom: f32) {
     let PressKeys { alt: alt_at_press, shift: shift_at_press, shift_alt: shift_alt_at_press } = keys;
-    let (w, h) = ((end[0] - start[0]).abs(), (end[1] - start[1]).abs());
-    let is_box = bounds.is_some();
+    let is_box = drag.is_some();
     // A plain drag or click reads the tool, its options and the placeholder preference as they
     // stand at its release, as they always have (#12044). The Paragraph Text Size dialog below
     // takes this same snapshot, so the mask it creates combines the way this gesture started
@@ -632,21 +663,17 @@ fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], bounds: 
     // Paragraph Text Size dialog instead of committing the drag, and its OK creates the text.
     // Measured for the horizontal Type tool, so the vertical Type tool and the Horizontal Type
     // Mask tool keep the plain drag; Alt+click (a drag too small for a box) stays point text.
-    if alt_at_press && is_box && app.ui.tool == crate::state::Tool::Type {
-        crate::paragraph_text_size::open(app, [start[0].min(end[0]), start[1].min(end[1])], w, h, &snapshot);
-        return;
-    }
-    // Photoshop (#12090): Alt+drag with the Vertical Type Mask tool opens the same dialog. With
-    // no selection the box is drawn from the centre, as with the marquee: the dialog prefills
-    // twice the dragged size and OK centres the box on the drag start. With a selection it
-    // prefills the dragged size and OK puts the box's top-left at the drag start. A drag up or
-    // to the left of its start is not measured, so it keeps today's plain box.
-    if alt_at_press && is_box && app.ui.tool == crate::state::Tool::VerticalTypeMask && end[0] >= start[0] && end[1] >= start[1] {
-        if crate::canvas::tool_feedback::has_selection(app) {
-            crate::paragraph_text_size::open(app, [start[0], start[1]], w, h, &snapshot);
-        } else {
-            crate::paragraph_text_size::open_centred(app, [start[0], start[1]], 2.0 * w, 2.0 * h, &snapshot);
-        }
+    // The Vertical Type Mask tool opens the same dialog (#12090), but its drag up or to the left of
+    // the start is not measured, so that keeps the plain box. The dialog prefills the rectangle the
+    // drag drew, from the centre or the corner (`box_drag`), and OK keeps its top-left (#29444).
+    let sizes_in_dialog = match app.ui.tool {
+        crate::state::Tool::Type => true,
+        crate::state::Tool::VerticalTypeMask => end[0] >= start[0] && end[1] >= start[1],
+        _ => false,
+    };
+    if let Some(drag) = drag.as_ref().filter(|_| alt_at_press && sizes_in_dialog) {
+        let drawn = kurbo::Rect::from_points(drag.corners[0], drag.corners[1]);
+        crate::paragraph_text_size::open(app, [drawn.x0, drawn.y0], drawn.width(), drawn.height(), &snapshot);
         return;
     }
     let mask = app.ui.tool.is_type_mask();
@@ -654,8 +681,8 @@ fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], bounds: 
     // on the path on its outline. The Type Mask tools ignore paths.
     let target = if !mask && !is_box { path_target(app, start[0], start[1]) } else { None };
     let mut p = create_params(app, is_box, &snapshot);
-    if let Some(bounds) = bounds {
-        p["box"] = json!(bounds);
+    if let Some(drag) = drag {
+        p["box"] = json!(drag.params);
     } else {
         p["x"] = json!(start[0].round());
         p["y"] = json!(start[1].round());
@@ -687,7 +714,9 @@ impl TypeTool<'_> {
         let end = space.view.to_doc(cx.pointer?.pos);
         // Shift drags after committing text keep the ordinary outline.
         let snap = self.snap.as_ref().filter(|_| !self.state.shift_after_commit);
-        self.scope.with_app(|app| box_drag(app, start, end, self.state.press_alt, cx.mods, snap, space.view.zoom))
+        let mods = Mods { alt: cx.mods.alt && !self.state.shift_after_commit, ..cx.mods };
+        let keys = PressKeys { alt: self.state.press_alt, shift: self.state.press_shift, shift_alt: self.state.press_shift_alt };
+        self.scope.with_app(|app| box_drag(app, start, end, keys, mods, snap, space.view.zoom))
     }
 }
 
@@ -791,8 +820,9 @@ impl CanvasTool for TypeTool<'_> {
             if after_commit && (dragged || moved(space.view.zoom, [start.x, start.y], [end.x, end.y])) {
                 return;
             }
-            let bounds = box_drag(app, start, end, alt, pointer.mods, self.snap.as_ref(), space.view.zoom).map(|drag| drag.params);
-            create_text(app, [start.x, start.y], [end.x, end.y], bounds, PressKeys { alt, shift, shift_alt }, zoom);
+            let keys = PressKeys { alt, shift, shift_alt };
+            let drag = box_drag(app, start, end, keys, pointer.mods, self.snap.as_ref(), space.view.zoom);
+            create_text(app, [start.x, start.y], [end.x, end.y], drag, keys, zoom);
             // The new session's editor takes the keyboard from the pass it opens, as an edit of existing text does.
             if app.ui.text_edit.is_some() {
                 super::editing::focus_editor(&ctx);

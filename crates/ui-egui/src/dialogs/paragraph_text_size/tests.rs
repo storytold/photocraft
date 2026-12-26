@@ -1,9 +1,9 @@
 //! Alt+drag with the Type tool and the Paragraph Text Size dialog it opens (#12044): the dialog is
-//! measured (prefilled with the dragged size, decimals kept, OK creates the box at the drag start
-//! and adds one History state, Cancel creates nothing and adds none), and the neighbours of that
+//! measured (prefilled with the rectangle drawn from the press point as centre, decimals kept, OK
+//! creates the box at that rectangle's top-left and adds one History state, Cancel creates nothing and adds none), and the neighbours of that
 //! route are checked to keep today's behaviour: a plain drag still makes the box directly, Alt+click
-//! is still point text, the vertical Type tool keeps its plain drag, ⌥ is read at the press so it can
-//! come up or go down mid-drag, a second drag while the dialog is open is swallowed by that dialog,
+//! is still point text, the vertical Type tool keeps its plain drag, ⌥ at the press
+//! decides whether the dialog opens and ⌥ during the drag whether the box runs from its centre, a second drag while the dialog is open is swallowed by that dialog,
 //! the layer keeps the tool, the type options and the placeholder preference that were active when
 //! the dialog opened, and a name the dialog does not show as a field is refused.
 //!
@@ -87,22 +87,22 @@ fn box_rect(app: &PhotocraftApp, id: u64) -> [f64; 4] {
 }
 
 /// #12044: Alt+drag opens the parameter dialog instead of creating the text, prefilled with the
-/// size that was dragged — including its decimals.
+/// size that was drawn, twice the drag from its centre (#29444) — including its decimals.
 #[test]
-fn alt_drag_opens_the_dialog_prefilled_with_the_dragged_size() {
+fn alt_drag_opens_the_dialog_prefilled_with_twice_the_dragged_size() {
     let mut app = app();
     let before = layers(&app);
     drag(&mut app, [10.0, 10.0], [109.5, 60.0], Modifiers::ALT, Modifiers::ALT);
     let (_id, f) = only_dialog(&app);
-    assert_eq!((f["width"].as_f64(), f["height"].as_f64()), (Some(99.5), Some(50.0)), "the dragged size, decimals kept");
+    assert_eq!((f["width"].as_f64(), f["height"].as_f64()), (Some(199.0), Some(100.0)), "twice the 99.5 × 50 drag");
     assert_eq!(layers(&app), before, "the drag itself creates nothing");
     assert!(app.ui.text_edit.is_none(), "and starts no edit session");
 }
 
-/// OK creates the paragraph layer with the box the dialog holds, top-left at the drag's start, and
-/// the placeholder selected — as a plain drag of that box does.
+/// OK creates the paragraph layer with the box the dialog holds, at the top-left of the rectangle the
+/// drag drew although the size was changed (#29444), and the placeholder selected — as a plain drag of that box does.
 #[test]
-fn confirming_creates_the_paragraph_box_at_the_drag_start() {
+fn confirming_creates_the_paragraph_box_at_the_drawn_top_left() {
     let mut app = app();
     drag(&mut app, [10.0, 10.0], [109.5, 60.0], Modifiers::ALT, Modifiers::ALT);
     let (d, _) = only_dialog(&app);
@@ -113,7 +113,7 @@ fn confirming_creates_the_paragraph_box_at_the_drag_start() {
     assert!(app.framework.dialogs.open_dialogs().is_empty(), "OK closes the dialog");
     assert_eq!(history_len(&app), steps + 1, "OK adds one History state, as the drag's create does");
     let ed = app.ui.text_edit.as_ref().expect("OK starts the edit session, as the drag does");
-    assert_eq!(box_rect(&app, ed.layer), [10.0, 10.0, 250.0, 120.0], "the dialog's box at the drag's start");
+    assert_eq!(box_rect(&app, ed.layer), [-89.5, -40.0, 250.0, 120.0], "the dialog's box at the press minus the drag");
     assert_eq!((ed.anchor, ed.caret), (0, PARAGRAPH_PLACEHOLDER.chars().count()), "placeholder text, all of it selected");
     assert_eq!(text(&app, ed.layer).text, PARAGRAPH_PLACEHOLDER, "a box gets the paragraph placeholder, as a dragged one does");
 }
@@ -197,14 +197,15 @@ fn alt_released_mid_drag_still_opens_the_dialog() {
 }
 
 /// The same latch the other way, guard as well: ⌥ pressed only as the button comes up opens nothing,
-/// the gesture stays today's plain drag (rounded to the pixel, as it has always been).
+/// the gesture makes the box at once (rounded to the pixel, as it has always been), drawn from its
+/// centre (#29444).
 #[test]
-fn alt_pressed_mid_drag_makes_the_plain_box_instead() {
+fn alt_pressed_mid_drag_makes_the_box_from_its_centre_at_once() {
     let mut app = app();
     drag(&mut app, [10.0, 10.0], [109.5, 60.0], Modifiers::NONE, Modifiers::ALT);
     assert!(app.framework.dialogs.open_dialogs().is_empty(), "⌥ pressed mid-drag opens no dialog");
     let ed = app.ui.text_edit.as_ref().expect("the drag creates the text at once");
-    assert_eq!(box_rect(&app, ed.layer), [10.0, 10.0, 100.0, 50.0], "the plain drag's rounded box");
+    assert_eq!(box_rect(&app, ed.layer), [-90.0, -40.0, 199.0, 100.0], "the rounded box around the press");
 }
 
 /// Guard: the dialog the first drag opened stays the only one, and a second canvas gesture while it
@@ -262,7 +263,7 @@ fn the_layer_keeps_the_tool_and_options_active_at_the_drag() {
     assert_eq!(t.orientation, photocraft_doc::text::Orientation::Horizontal, "the tool held at the drag, not the one at OK");
     assert_eq!(size_pt(&app, ed.layer), 24.0, "the size held at the drag, not the one at OK");
     assert_eq!(t.char_runs()[0].style.font_family, "Drag Font", "and the family held at the drag");
-    assert_eq!(box_rect(&app, ed.layer), [10.0, 10.0, 99.5, 50.0], "still the box the drag drew");
+    assert_eq!(box_rect(&app, ed.layer), [-89.5, -40.0, 199.0, 100.0], "still the box the drag drew");
 }
 
 /// The same snapshot covers the placeholder preference: turning "Fill new type layers with
@@ -324,5 +325,5 @@ fn a_name_the_dialog_does_not_show_as_a_field_is_refused() {
     for field in ["at", "document", "settings", "centred", "box", "text"] {
         assert!(app.framework.dialogs.set_json_field(&ctx, id, field, json!(1.0)).is_err(), "`{field}` is not a field of this dialog");
     }
-    assert_eq!(only_dialog(&app).1["width"].as_f64(), Some(99.5), "and the two real fields keep the dragged size");
+    assert_eq!(only_dialog(&app).1["width"].as_f64(), Some(199.0), "and the two real fields keep the drawn size");
 }

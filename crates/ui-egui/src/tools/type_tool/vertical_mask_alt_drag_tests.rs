@@ -1,12 +1,11 @@
 //! #12090: Alt+drag with the Vertical Type Mask tool opens the Paragraph Text Size dialog instead
 //! of committing the box. Without a selection the dialog prefills twice the dragged size (the box
-//! is drawn from the centre, as with the marquee) and OK centres the box on the drag start; with a
+//! is drawn from the centre, as with the marquee) and OK keeps the drawn box's top-left; with a
 //! selection it prefills the dragged size and OK puts the box's top-left at the drag start; Cancel
 //! creates nothing and adds no History state. The neighbours of that route keep today's behaviour,
 //! pinned below: Alt+click without a drag is still a point mask, a drag to the left, or up and to
 //! the right of its start keeps today's box (not measured), ⌥ is read at the
-//! press, and on the centred route fields edited in the dialog keep the box centred on the drag
-//! start.
+//! press (let go during the drag, the dialog opens at the dragged size), and fields edited in the dialog keep the drawn box's top-left (#29444).
 //!
 //! The gestures go through the canvas pass (`canvas::testing`) the way the released Type tool does
 //! on the hosted framework, and the dialog is driven the way a control answer drives a hosted
@@ -113,11 +112,10 @@ fn confirming_centres_the_box_on_the_drag_start() {
     );
 }
 
-/// #12090 centred route, field EDIT (the module's claim, `paragraph_text_size.rs`: "fields edited
-/// in the dialog keep the box centred on the drag start"): entering 80 × 40 in the prefilled dialog
-/// moves the top-left so the box stays centred on the drag start.
+/// #29444 measured: entering 80 × 40 in the dialog of a box drawn from its centre keeps the top-left
+/// of the drawn rectangle.
 #[test]
-fn editing_the_fields_keeps_the_box_centred_on_the_drag_start() {
+fn editing_the_fields_keeps_the_drawn_top_left() {
     let mut app = app();
     drag(&mut app, [200.0, 100.0], [250.0, 125.0], Modifiers::ALT, Modifiers::ALT);
     let (d, f) = only_dialog(&app);
@@ -127,7 +125,7 @@ fn editing_the_fields_keeps_the_box_centred_on_the_drag_start() {
     crate::dialogs::confirm(&mut app, &ctx, d).unwrap();
     let ed = app.ui.text_edit.as_ref().expect("OK starts the mask session");
     assert!(ed.mask, "the session is a Type Mask");
-    assert_eq!(box_rect(&app, ed.layer), [160.0, 80.0, 80.0, 40.0], "the typed 80 × 40, still centred on the drag start (200, 100)");
+    assert_eq!(box_rect(&app, ed.layer), [150.0, 75.0, 80.0, 40.0], "the typed 80 × 40 at the drawn box's top-left");
 }
 
 /// #12090 measured, with a selection: the dialog opens at the plain drag size; entering 120 / 80 and OK gives a 120 × 80 box whose
@@ -215,14 +213,14 @@ fn alt_pressed_mid_drag_makes_the_plain_mask_box_instead() {
 }
 
 /// The latch the other way: ⌥ held at the press and let go mid-drag still opens the dialog (the
-/// rule reads the press, as the Type tool's route does).
+/// rule reads the press, as the Type tool's route does), at the dragged size from the corner (#29444).
 #[test]
 fn alt_released_mid_drag_still_opens_the_dialog() {
     let mut app = app();
     let before = layers(&app);
     drag(&mut app, [200.0, 100.0], [250.0, 125.0], Modifiers::ALT, Modifiers::NONE);
     let (_id, f) = only_dialog(&app);
-    assert_eq!((f["width"].as_f64(), f["height"].as_f64()), (Some(100.0), Some(50.0)), "twice the 50 × 25 drag");
+    assert_eq!((f["width"].as_f64(), f["height"].as_f64()), (Some(50.0), Some(25.0)), "the dragged size");
     assert_eq!(layers(&app), before, "the drag itself still creates nothing");
     assert!(app.ui.text_edit.is_none(), "and starts no edit session");
 }
