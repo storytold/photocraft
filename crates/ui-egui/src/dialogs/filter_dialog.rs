@@ -991,6 +991,18 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     }
 }
 
+/// A recorded Shape Blur step opens through [`open_smart_edit`], on its own values and with no remember key, so that
+/// Reset gives those values back (#31918). Its OK is a use of the dialog all the same: the menu dialog opens on it
+/// next, as it does after any other recorded step. The values are saved as the dialog would, through the rows of the
+/// menu dialog: the library shape's entry has no row there and is not kept.
+fn remember_recorded_shape_blur(app: &mut PhotocraftApp, ctx: &egui::Context, result: &ParamResult) {
+    use craft::ui::runtime::memory::set_saved_value;
+    let Some(spec) = photocraft_engine::commands::find(rows::SHAPE_BLUR) else { return };
+    let params = params(app, rows::SHAPE_BLUR, spec.params);
+    let key = SaveKey::named(super::params::memory_scope(rows::SHAPE_BLUR));
+    set_saved_value::<Option<DialogFields>>(ctx, &key, Some(ParamDialog::remembered(&params, &result.fields)));
+}
+
 /// What Fade's Reset remembers between the dialog's builds.
 #[derive(Default)]
 struct FadeResetState {
@@ -1483,7 +1495,8 @@ pub(crate) fn radial_center_percent(recorded: &Map<String, Value>) -> Option<[f6
 
 /// Opens `command`'s dialog to edit a smart filter: the schema defaults overlaid by the `recorded`
 /// parameters (a key the filter never recorded keeps its default), with the smart-filter `target`
-/// `{layer, index, guard}` as the dialog's captured value. It remembers nothing.
+/// `{layer, index, guard}` as the dialog's captured value, or a recorded Shape Blur step on the step's values (see
+/// `open_step_editor`). The dialog remembers nothing itself; [`finish`] remembers a recorded step's OK.
 pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<String, Value>, target: Value) -> Result<DialogId, String> {
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
     let mut params = params(app, command, spec.params);
@@ -2282,6 +2295,10 @@ pub(super) fn finish(
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
         remember_successful_dialog_options(ctx, &cmd, result);
+        // A step dialog of a playing action holds no smart-filter target; a smart filter's own edit stays unsaved.
+        if token.is_some() && command == rows::SHAPE_BLUR && captured.is_null() {
+            remember_recorded_shape_blur(app, ctx, result);
+        }
         if let (Some(before), Ok(reply)) = (held_batch_output, &outcome) {
             let pending = reply.get("pending").and_then(Value::as_bool) == Some(true);
             if token.is_some() || pending || !batch_output_completed(reply) {
