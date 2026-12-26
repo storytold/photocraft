@@ -61,8 +61,9 @@ pub const LINUX_ONLY: &[&str] = &["performance.linuxDisplayServer", "performance
 
 /// Preferences that only do something on Windows; the dialog doesn't show them elsewhere. They still
 /// load, save and round-trip on every platform. The system Color Picker is the Windows colour dialog:
-/// macOS, Linux and the web build have none, so choosing it there would silently keep the app's own.
-pub const WINDOWS_ONLY: &[&str] = &["general.colorPicker"];
+/// macOS, Linux and the web build have none, so choosing it there would silently keep the app's own. The menu
+/// alignment Align UI according to OS settings follows (#26021) is a Windows setting too.
+pub const WINDOWS_ONLY: &[&str] = &["general.colorPicker", "workspace.alignUiToOsSettings"];
 
 pub(super) const GRIDLINE_EVERY: &str = "guidesGridAndSlices.gridlineEvery";
 pub(super) const GRID_UNIT: &str = "guidesGridAndSlices.gridUnit";
@@ -201,7 +202,7 @@ pub fn range(path: &str) -> Option<(f64, f64)> {
         "export.jpegQuality" | "export.webpQuality" => (1.0, 100.0),
         "performance.memoryUsageMb" => (256.0, 1_048_576.0),
         "performance.gpuMemoryMb" => (0.0, 1_048_576.0),
-        "performance.memoryUsagePercent" => (1.0, 95.0),
+        "performance.memoryUsagePercent" => (1.0, 100.0),
         "performance.historyStates" => (1.0, 1000.0),
         "performance.cacheLevels" => (1.0, 8.0),
         "performance.effectCacheMb" => (f64::from(super::EFFECT_CACHE_MIN_MB), f64::from(super::effect_cache_max_mb(super::SMALL_ADDRESS_SPACE))),

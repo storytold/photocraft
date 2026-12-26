@@ -1,13 +1,13 @@
 //! #12665: with the Burn tool's Airbrush toggle on - the brush's Build-up, as for Dodge (#12682) -
 //! a pointer held still over one spot keeps laying dabs, and those dabs darken past the stroke's
-//! one pass until they reach what one dab at 100 % Exposure does, where they stop. With it off, a
-//! repeat of the same dab adds nothing.
+//! first dab until they reach what one dab at 100 % Exposure does, where they stop. With it off, a
+//! pointer held still adds nothing; a drag builds up either way (#12664, `burn_build_up_tests`).
 //!
 //! The reference application's measured greys (124 off, 94 held, 93 at 100 %) are not pinned here:
 //! the epic's Burn tone curves are not in `main` yet, so this document would not give those numbers.
 //! What is pinned is the rule the issue describes, against our own curve: held longer is never
 //! lighter, the hold ends exactly at the 100 % one-dab result and never goes below it, and off
-//! stays a one-pass stroke.
+//! a hold stays one dab.
 
 use serde_json::{Value, json};
 
