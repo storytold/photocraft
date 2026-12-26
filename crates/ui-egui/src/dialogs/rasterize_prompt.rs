@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use super::alerts;
 use crate::PhotocraftApp;
 use crate::state::Tool;
+use photocraft_engine::jobs::{JobEvent, JobId, JobOutcome};
 
 /// A layer kind that must be rasterized before its pixels can be painted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -516,8 +517,8 @@ fn rasterize_then_patch(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u6
 /// OK on the Content-Aware Move prompt: rasterize the layer, then drop the selection by the offset the
 /// drag worked out (#12187). Whatever changed since the drop (the document, the active layer, the
 /// selection) refuses the answer before anything is rasterized and asks the question again with the
-/// reason. A move that the engine refuses right away, without the box, is undone with the rasterizing so
-/// the layer stays as it was.
+/// reason. A move that the engine refuses, without the box, is undone with the rasterizing so the layer
+/// stays as it was: right away here, or when its background job ends ([`on_job_event`]).
 fn rasterize_then_move(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64, drop: CamDrop) -> Result<Value, String> {
     if let Some(why) = stale_document(app, doc) {
         return Err(why);
@@ -540,24 +541,68 @@ fn rasterize_then_move(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64
     let before = app.session.active().map(|st| st.history.past_len());
     let moved = crate::retouch_ui::apply_content_aware_move(app, drop.offset);
     let painted = app.session.active().map(|st| st.history.past_len()) != before;
-    if let Err(err) = moved {
-        let told = !app.ui.status_error;
-        // Taking back the rasterize step is not an Edit › Undo: Toggle Last State stays as it was.
-        if app.session.step_back()
-            && toggle_greyed
-            && let Some(st) = app.session.active_mut()
-        {
-            st.history.note_undo_or_redo();
+    match moved {
+        Ok(Some(job)) => {
+            if let Some(st) = app.session.active() {
+                let waiting = CamRasterized { job, document: st.doc.id, state: st.history.current_id(), toggle_greyed };
+                app.jobs.cam_rasterized.push(waiting);
+            }
         }
-        if told {
-            // The refusal is on screen as an alert already.
-            return Ok(json!({ "refused": err }));
+        Ok(None) => {}
+        Err(err) => {
+            let told = !app.ui.status_error;
+            take_back_rasterize(app, toggle_greyed);
+            if told {
+                // The refusal is on screen as an alert already.
+                return Ok(json!({ "refused": err }));
+            }
+            app.ui.status = err.clone();
+            app.ui.status_error = true;
+            return Err(err);
         }
-        app.ui.status = err.clone();
-        app.ui.status_error = true;
-        return Err(err);
     }
     Ok(json!({ "rasterized": rasterized, "painted": painted }))
+}
+
+/// Takes back the rasterize step of the active document, its last one. That is not an Edit › Undo: Toggle Last State
+/// stays as it was before the step (`toggle_greyed`).
+fn take_back_rasterize(app: &mut PhotocraftApp, toggle_greyed: bool) {
+    if app.session.step_back()
+        && toggle_greyed
+        && let Some(st) = app.session.active_mut()
+    {
+        st.history.note_undo_or_redo();
+    }
+}
+
+/// A Content-Aware Move whose background job runs on the layer rasterized for it.
+#[derive(Clone, Debug)]
+pub(crate) struct CamRasterized {
+    job: JobId,
+    document: photocraft_doc::DocId,
+    /// The rasterize step's history state: only while it is the current one is there something to take back.
+    state: u64,
+    toggle_greyed: bool,
+}
+
+/// A job ended: a Content-Aware Move refused only in its job (no selected pixel lands on the canvas) takes back the
+/// rasterizing that made way for it, also when another document is in front by then. The job's error is reported like
+/// any job's. A move the user cancels keeps the layer rasterized, as Escape in the Transform On Drop box does.
+pub(crate) fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) {
+    let Some(i) = app.jobs.cam_rasterized.iter().position(|c| c.job == e.id) else { return };
+    let c = app.jobs.cam_rasterized.remove(i);
+    if !matches!(e.outcome, JobOutcome::Failed(_)) {
+        return;
+    }
+    let Some(index) = app.session.documents().iter().position(|st| st.doc.id == c.document && st.history.current_id() == c.state) else { return };
+    let (previous, visited) = (app.session.active().map(|st| st.doc.id), app.session.visited_active());
+    if previous == Some(c.document) {
+        take_back_rasterize(app, c.toggle_greyed);
+    } else {
+        app.session.visit(index);
+        take_back_rasterize(app, c.toggle_greyed);
+        app.session.return_from_visits(previous, visited);
+    }
 }
 
 /// The filter prompt's answer: convert (`smart`) or rasterize the layer, then run the filter.

@@ -238,6 +238,8 @@ pub struct JobsUi {
     pub place: Option<PlaceJob>,
     /// Content-Aware Fill settings waiting for their background fill: remembered when it is applied (#14254).
     pub(crate) caf_settings: Vec<(JobId, Value)>,
+    /// Content-Aware Moves running on a layer that was rasterized for them: a refused one takes the rasterizing back (#33348).
+    pub(crate) cam_rasterized: Vec<crate::rasterize_prompt::CamRasterized>,
     /// The Preview box of a confirmed Diffuse dialog waiting for its background run: stored when the run is applied (#29475).
     /// Each carries the number of its confirmation (see `diffuse_confirmed`).
     pub(crate) diffuse_previews: Vec<(JobId, bool, u64)>,
@@ -1067,6 +1069,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     // A Vanishing Point commit's session comes back when its job fails or is cancelled.
     crate::vp_ui::on_job_event(app, &e);
     crate::caf_ui::on_job_event(app, &e);
+    crate::rasterize_prompt::on_job_event(app, &e);
     crate::filter_dialog::on_diffuse_job_event(app, &e);
     crate::liquify_ui::on_job_event(app, &e);
     healing_ended(app, &e);

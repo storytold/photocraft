@@ -281,3 +281,36 @@ fn a_refused_content_aware_move_keeps_the_smart_object() {
         assert_eq!(active_content(&app), "Smart Object", "{case}");
     }
 }
+
+/// #33348: the job refuses a move that lands no selected pixel on the canvas after the drop returned, which still takes
+/// the rasterizing back, also with another document in front; a move that lands keeps it.
+#[test]
+fn a_move_refused_by_its_background_job_keeps_the_smart_object() {
+    for (offset, other_in_front) in [([-47, -45], false), ([-47, -45], true), ([30, 5], false)] {
+        let refused = offset[0] < 0;
+        let mut app = type_app_with_selection();
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        // Only the empty corner of the ellipse's bounds stays on the canvas with the long offset.
+        app.run("select.rect", json!({"x": 8, "y": 16, "width": 40, "height": 30, "ellipse": true})).unwrap();
+        let before = past(&app);
+        app.background_jobs = true;
+        drag(&mut app, [20.0, 30.0], [30.0, 35.0]);
+        let id = prompt(&app).expect("the drop asks to rasterize the Smart Object");
+        alerts::prompt_tag::<Rasterize>(&app).unwrap().cam.as_ref().unwrap().lock().unwrap().offset = offset;
+        confirm(&mut app, id);
+        assert_eq!((active_content(&app), app.session.has_jobs()), ("Pixel", true), "the move runs as a job");
+        if other_in_front {
+            app.run("file.new", json!({"width": 10, "height": 10})).unwrap();
+        }
+        let ctx = app.ctx().clone();
+        while app.session.has_jobs() {
+            crate::jobs_ui::tick(&mut app, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(app.session.active_index(), Some(usize::from(other_in_front)), "the document in front stays there");
+        app.session.set_active(0);
+        let kept = if refused { ("Smart Object", before) } else { ("Pixel", before + 2) };
+        assert_eq!((active_content(&app), past(&app)), kept, "{offset:?}, other in front: {other_in_front}");
+        assert_eq!(app.ui.status_error, refused, "{}", app.ui.status);
+    }
+}
