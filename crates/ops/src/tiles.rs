@@ -65,6 +65,18 @@ impl Tiles {
         self.bytes <= budget as u128 && self.bytes_with(current) <= budget as u128
     }
 
+    /// Bytes of the allocations of `doc` that no retained state holds and that are not in `seen`,
+    /// which gets them.
+    pub(crate) fn bytes_besides(&self, doc: &Document, seen: &mut HashSet<usize>) -> usize {
+        let mut total = 0usize;
+        blocks(doc, |ptr, len| {
+            if !self.refs.contains_key(&ptr) && seen.insert(ptr) {
+                total = total.saturating_add(len);
+            }
+        });
+        total
+    }
+
     pub(crate) fn bytes_with(&self, current: &Document) -> u128 {
         let mut total = self.bytes;
         let mut seen = HashSet::new();

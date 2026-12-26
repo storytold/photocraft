@@ -633,6 +633,21 @@ impl Headless {
                 photocraft_engine::history_options_cmds::snapshot_on_save(&mut this.session);
                 Ok(())
             })?;
+        } else {
+            // A copy over the document's own file (a flat export, or a file that drops part of the document) leaves the
+            // document as unsaved as it was, but Revert goes back to the canvas that was written.
+            let own = stored_path.as_deref() == Some(target_text)
+                || (matches!(&self.filesystem, Filesystem::TrustedLocal) && stored_path.as_deref().is_some_and(|own| file_cmds::same_file(target_text, own)))
+                || self.sources.get(&doc.id.0).is_some_and(|source| self.replaces_source(target_text, source));
+            if own {
+                let written = doc.canvas_state;
+                self.on_doc(Some(i), |this| {
+                    if let Some(state) = this.session.active_mut() {
+                        state.own_file_rewritten(written);
+                    }
+                    Ok(())
+                })?;
+            }
         }
         Ok(json!({ "path": target.to_string_lossy(), "warnings": warnings }))
     }
