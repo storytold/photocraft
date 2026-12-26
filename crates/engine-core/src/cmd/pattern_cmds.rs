@@ -591,9 +591,10 @@ fn rename(s: &mut Session, p: &Value) -> Result<Value> {
     let i = library_index(s, cmd, p)?;
     let id = s.patterns.items[i].id.clone();
     s.patterns.items[i].name = name.clone();
-    // A copy stored in the document is renamed too (a document edit, so undoable).
-    if s.active().is_some_and(|d| d.doc.patterns.iter().any(|q| q.id == id)) {
-        s.edit("Rename Pattern", |doc, _| {
+    // A copy stored in the document is renamed too, as the reference does it: no History step (#31586), but the
+    // document is modified, so closing it asks to save.
+    if s.active().is_some_and(|st| st.doc.patterns.iter().any(|q| q.id == id)) {
+        s.edit_with("Rename Pattern", false, |doc, _| {
             for q in doc.patterns.iter_mut().filter(|q| q.id == id) {
                 q.name = name.clone();
             }
@@ -1121,3 +1122,6 @@ mod pattern_fill_indexed_bitmap_tests;
 #[cfg(test)]
 #[path = "../../../engine/src/cmd/pattern_cmds/define_empty_area_tests.rs"]
 mod define_empty_area_tests;
+#[cfg(test)]
+#[path = "pattern_rename_history_tests.rs"]
+mod pattern_rename_history_tests;
