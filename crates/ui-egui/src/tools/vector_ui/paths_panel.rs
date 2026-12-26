@@ -361,6 +361,11 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                         app.ui.status_error = true;
                     }
                 }
+                // Alt opens Make Selection on Subtract, Shift+Alt on Intersect (#29278).
+                PathsFooterButton::Load if mods.alt && !(mods.shift && (mods.cmd || mods.ctrl)) => {
+                    let operation = if mods.shift { "intersect" } else { "subtract" };
+                    crate::canvas_tool_menu::pen_dialogs::open_make_selection(app, &name, is_saved_layer(&doc, &selected), operation);
+                }
                 PathsFooterButton::Load => {
                     run(app, "path.toSelection", base);
                 }
