@@ -539,6 +539,21 @@ fn pencil_cross(tone: RingTone) -> Cursor {
     Cursor::Painted(PaintedCursor::outline(Vec::new()).marked(true, None).toned(tone))
 }
 
+/// The widest brush outline, in screen pixels, that the reference application draws; a wider tip shows the precise
+/// crosshair instead (#25361).
+const MAX_OUTLINE_PX: f32 = 2000.0;
+/// Rounding the view's zoom may add to a tip that is exactly at the limit, in screen pixels.
+const LIMIT_SLACK_PX: f32 = 0.01;
+
+/// `options` with the size limit as the framework takes it, in screen points. Only the two brush tip cursors have it:
+/// under Precise, Caps Lock shows the brush tip, and whether that has a limit was not measured.
+fn limit_outline(options: BrushCursorOptions, painting: PaintingPref, pixels_per_point: f32) -> BrushCursorOptions {
+    match painting {
+        PaintingPref::NormalTip | PaintingPref::FullSizeTip => options.max_outline((MAX_OUTLINE_PX + LIMIT_SLACK_PX) / pixels_per_point),
+        PaintingPref::Standard | PaintingPref::Precise => options,
+    }
+}
+
 /// The cursor of the active painting tool over the canvas. Reads the tip [`sync_tip`] built; with no view or no
 /// tip it is the system arrow. `stroke` is the running stroke's modifiers, whose sign Quick Selection's ring keeps until the
 /// release; the ring takes the [`ring_tone`] of the backdrop, held during a stroke.
@@ -557,6 +572,7 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroke: Opti
         .show_only_crosshair_while_painting(prefs.show_only_crosshair_while_painting)
         .outline_weight(outline_weight(prefs.brush_tip_outline))
         .caps_lock_precise(true);
+    let options = limit_outline(options, prefs.painting, space.pixels_per_point);
     let option = cx.mods.alt || app.ui.shell.latched.alt;
     let resize = super::brush_resize::PaintResize::chord(tool, craft::behavior::PointerButton::Primary, cx.mods);
     if crate::canvas::cursor_policy::source_target(tool, option, resize, prefs.painting, cx.caps_lock) {
@@ -667,6 +683,10 @@ mod no_cursor_while_painting_tests;
 #[cfg(test)]
 #[path = "brush_cursor_soft_size_tests.rs"]
 mod brush_cursor_soft_size_tests;
+
+#[cfg(test)]
+#[path = "brush_cursor_large_size_limit_tests.rs"]
+mod brush_cursor_large_size_limit_tests;
 
 #[cfg(test)]
 #[path = "brush_cursor_soft_ring_large_tests.rs"]
