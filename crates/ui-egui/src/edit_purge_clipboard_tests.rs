@@ -16,9 +16,15 @@ const PASTES: [&str; 3] = ["edit.paste", "edit.pasteSpecial.pasteInPlace", "file
 
 /// A 16 × 32 copy in a 32 × 32 document, on `os` too.
 fn copied(os: &OsClipboard) -> Box<PhotocraftApp> {
-    let (write, read) = (os.clone(), os.clone());
+    copied_recording(os, &Arc::default())
+}
+
+/// [`copied`], noting the width of every image written to `os`.
+fn copied_recording(os: &OsClipboard, writes: &Arc<Mutex<Vec<u32>>>) -> Box<PhotocraftApp> {
+    let (write, read, writes) = (os.clone(), os.clone(), writes.clone());
     let services = Services {
         clipboard_set_image: Some(Box::new(move |w, h, bytes| {
+            writes.lock().unwrap().push(w);
             *write.lock().unwrap() = Some((w, h, bytes.to_vec()));
             Ok(())
         })),
@@ -106,8 +112,10 @@ fn a_purged_copy_is_not_pasted_back_from_the_os_clipboard() {
 fn a_script_files_purge_and_copy_replace_the_copy_being_converted() {
     for purge in ["edit.purge.clipboard", "edit.purge.all"] {
         let os = OsClipboard::default();
-        let mut app = copied(&os);
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let mut app = copied_recording(&os, &writes);
         *os.lock().unwrap() = None;
+        writes.lock().unwrap().clear();
         app.background_jobs = true;
         app.export_os_clipboard();
         assert!(app.os_clip_export.is_some());
@@ -125,6 +133,7 @@ fn a_script_files_purge_and_copy_replace_the_copy_being_converted() {
         }
         let width = os.lock().unwrap().as_ref().map(|image| image.0);
         assert_eq!(width, Some(4), "{purge}: the script's copy, not the purged one, reaches the OS clipboard");
+        assert_eq!(*writes.lock().unwrap(), [4], "{purge}: the purged copy was never written, not even before the script's");
     }
 }
 
