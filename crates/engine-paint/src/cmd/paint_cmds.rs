@@ -98,7 +98,16 @@ fn indexed_fill_color(doc: &photocraft_doc::Document, p: &Value, c: [f32; 4]) ->
     Some([r, g, b, 1.0])
 }
 
+/// `paint.bucket`. A spot or alpha channel targeted together with the colour channels is filled too (#28470); a
+/// pattern was not measured there and fills the colour channels only.
 fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
+    if p.get("contents").or_else(|| p.get("source")).and_then(Value::as_str) == Some("pattern") {
+        return bucket_on_target(s, p);
+    }
+    crate::brush_cmds::with_joint_alpha(s, p, bucket_on_target)
+}
+
+fn bucket_on_target(s: &mut Session, p: &Value) -> Result<Value> {
     let fg = s.tools.foreground;
     let c = color(p.get("color"), fg);
     let (x, y) = (f(p, "x", 0.0).floor() as i32, f(p, "y", 0.0).floor() as i32);

@@ -770,14 +770,6 @@ fn ink_erase_tone(s: &Session, c: [f32; 4]) -> [f32; 4] {
     swatch_tone(s, &dst, c).unwrap_or(c)
 }
 
-/// Whether `p` targets the first ink of a Multichannel document while all of them are targeted: the engine then runs
-/// the stroke on every ink, and the live stroke shows them all (#27178).
-fn paints_every_ink(s: &Session, p: &Value) -> bool {
-    use crate::channel_cmds::{ChannelTarget, Target, is_multichannel_ink, target_of};
-    let (Some(st), Target::Alpha(ink)) = (s.active(), target_of(p)) else { return false };
-    st.channel_view.all_inks && st.channel_view.target == ChannelTarget::Alpha(ink) && is_multichannel_ink(&st.doc, p)
-}
-
 /// An Eraser stroke in a Multichannel document: `grey` (a tone) painted into every ink channel,
 /// which stores density, blended per channel as the dab covers it. With a colour-component selection
 /// only those inks change. Returns the damage.
@@ -1294,16 +1286,16 @@ fn spacing_warning(brush: &BrushSettings, pts: &[StrokePoint]) -> Option<(f64, S
     })
 }
 
-/// The colour pair an alpha channel takes while it is targeted together with colour channels (#28560):
+/// The colour pair an alpha or spot channel takes while it is targeted together with colour channels (#28560):
 /// the one of several targeted inks or alpha channels, not the pair the swatches show. Nothing sets that
 /// pair yet (#28469), so it holds its defaults.
 const SEVERAL_CHANNELS_COLORS: [[f32; 4]; 2] = photocraft_engine_core::ToolState::PIXEL_COLORS;
 
-/// Run `paint` for the stroke `p`, then once more on the alpha channel targeted together with the colour
+/// Run `paint` for the stroke or fill `p`, then once more on the alpha or spot channel targeted together with the colour
 /// channels, if there is one. Both are one history step; when the second fails the first is taken back.
 /// The alpha channel always takes the several-channels pair, so the stroke's own `color` is left out of
 /// its pass. A `fill` paints the colour channels only.
-fn with_joint_alpha(s: &mut Session, p: &Value, paint: impl Fn(&mut Session, &Value) -> Result<Value>) -> Result<Value> {
+pub(crate) fn with_joint_alpha(s: &mut Session, p: &Value, paint: impl Fn(&mut Session, &Value) -> Result<Value>) -> Result<Value> {
     let joint = crate::channel_cmds::joint_alpha_of_stroke(s, p).filter(|_| !flag(p, "fill", false));
     let Some(alpha) = joint else { return paint(s, p) };
     let checkpoint = s.active().cloned().ok_or(EngineError::NoDocument)?;
@@ -1313,6 +1305,8 @@ fn with_joint_alpha(s: &mut Session, p: &Value, paint: impl Fn(&mut Session, &Va
         let mut on_alpha = p.clone();
         if let Some(params) = on_alpha.as_object_mut() {
             params.remove("color");
+            // A channel has no transparency to preserve, and Fill refuses the option there.
+            params.remove("preserveTransparency");
         }
         on_alpha["target"] = json!({ "channel": alpha });
         let shown = ([s.tools.foreground, s.tools.background], s.tools.cmyk_roles[0]);
@@ -1690,18 +1684,19 @@ impl LiveStroke {
         Ok(live)
     }
 
-    /// The strokes the commit's fan-out paints on the inks after the first one (#27178); none for any other target.
+    /// The strokes the commit's fan-out paints on the other inks (#27178) or targeted channels (#28470); none for one target.
     fn other_plates(s: &Session, cmd: &str, p: &Value, seed: u64) -> Result<Vec<(usize, Self)>> {
-        let Some(st) = s.active().filter(|_| paints_every_ink(s, p)) else { return Ok(Vec::new()) };
         let first = crate::channel_cmds::target_of(p);
-        let inks = st.doc.channels.iter().enumerate().filter(|(i, c)| c.spot.is_some() && crate::channel_cmds::Target::Alpha(*i) != first);
-        inks.map(|(i, _)| {
-            let mut plate = p.clone();
-            plate["target"] = json!({ "channel": i });
-            plate["seed"] = json!(seed);
-            Ok((i, Self::begin_plate(s, cmd, &plate)?))
-        })
-        .collect()
+        let channels = crate::channel_cmds::ink_fan_out(s, cmd, p).unwrap_or_default();
+        let others = channels.into_iter().filter(|i| crate::channel_cmds::Target::Alpha(*i) != first);
+        others
+            .map(|i| {
+                let mut plate = p.clone();
+                plate["target"] = json!({ "channel": i });
+                plate["seed"] = json!(seed);
+                Ok((i, Self::begin_plate(s, cmd, &plate)?))
+            })
+            .collect()
     }
 
     /// Put the other plates' inks into the document the canvas shows.
@@ -3363,6 +3358,9 @@ mod pencil_duotone_grey_tests;
 #[cfg(test)]
 #[path = "../color_and_alpha_target_tests.rs"]
 mod color_and_alpha_target_tests;
+#[cfg(test)]
+#[path = "../several_ink_targets_tests.rs"]
+mod several_ink_targets_tests;
 
 #[cfg(test)]
 #[path = "../pencil_color_channel_grey_tests.rs"]

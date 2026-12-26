@@ -136,8 +136,16 @@ pub fn enabled(s: &Session) -> std::result::Result<(), String> {
     crate::commands::has_pixel_or_channel(s)
 }
 
-/// Edit › Fill.
+/// Edit › Fill. A spot or alpha channel targeted together with the colour channels takes the plain colours too
+/// (#28470); the other contents were not measured there and fill the colour channels only.
 pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
+    if matches!(contents(p)?, "foreground" | "background" | "black" | "white" | "gray") {
+        return crate::brush_cmds::with_joint_alpha(s, p, fill_on_target);
+    }
+    fill_on_target(s, p)
+}
+
+fn fill_on_target(s: &mut Session, p: &Value) -> Result<Value> {
     let contents = contents(p)?;
     let (mode, alpha_paint) = mode(p, s.active().map(|st| st.doc.mode))?;
     let opacity = opacity(p, mode)?;

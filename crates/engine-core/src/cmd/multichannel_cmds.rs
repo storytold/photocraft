@@ -221,6 +221,7 @@ fn remap_view(s: &mut Session, before: &ChannelView, map: &[Option<usize>]) {
     if let ChannelTarget::Alpha(t) = before.target {
         v.target = map.get(t).copied().flatten().map_or(ChannelTarget::Composite, ChannelTarget::Alpha);
     }
+    v.other_alphas = before.other_alphas.iter().filter_map(|t| map.get(*t).copied().flatten()).collect();
     crate::channel_cmds::fix_view(st);
 }
 

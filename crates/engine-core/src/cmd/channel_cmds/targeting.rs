@@ -1,7 +1,7 @@
 use super::manage::fix_view_now;
 use super::planes::{GraySurface, color_count, materialize};
 use super::refs::{ChanRef, bad, parse_ref};
-use super::view::{ChannelTarget, can_join_colors, color_names, display_mode, joint_alpha, touch};
+use super::view::{ChannelTarget, ChannelView, can_join_colors, color_names, display_mode, joint_alpha, touch};
 use super::{ColorMode, DocState, Document, EngineError, Layer, LayerId, Rect, Result, Session, Surface, Value, from_rgba, json, list};
 use photocraft_paint::BrushSettings;
 
@@ -329,6 +329,9 @@ fn refuses_masks(id: &str) -> bool {
 /// command's own precondition applies. Channel Mixer and Hue/Saturation check every target but the
 /// filter mask itself, a layer mask included (#14406, #14749).
 pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    if refuses_several_alphas(s, id, p) {
+        return Some(Err("several channels are targeted; target one channel first".into()));
+    }
     // Black & White's mode/visibility rule applies only to the resolved pixel target (#14401).
     // A mask or channel named in the call must keep its existing path, even over hidden pixels.
     if id == crate::adjust_cmds::BLACK_WHITE_ID
@@ -646,31 +649,63 @@ fn names_first_ink_while_all_are_targeted(s: &Session, params: &Value) -> bool {
         && params.get("target").and_then(|t| t.get("channel")).and_then(Value::as_u64) == Some(first as u64)
 }
 
-/// The ink plates a pixel command runs on, one after the other, when every ink of a Multichannel
-/// document is targeted (#19850): the engine's real target there is all of them, as it is every
-/// colour channel while the composite is targeted in RGB. `None` for any other target, for a
-/// call that names a different one, and for commands that don't paint on the plates (see
-/// [`fans_out_over_inks`]).
-pub(crate) fn ink_fan_out(s: &Session, id: &str, params: &Value) -> Option<Vec<usize>> {
+/// Whether `params` name no target, or the first one of the targeted channels, as the panels and the canvas do.
+fn follows_panel_channel(view: &ChannelView, params: &Value) -> bool {
+    let ChannelTarget::Alpha(first) = view.target else { return false };
+    params.get("target").is_none_or(|t| t.is_null() || t.get("channel").and_then(Value::as_u64) == Some(first as u64))
+}
+
+/// Whether `id` runs on each of several targeted channels ([`ChannelView::several_alphas`]): the paint tools and Fill
+/// (#28470). The Art History Brush paints one channel at a time (#18510).
+fn fans_out_over_alphas(id: &str) -> bool {
+    PAINT_IDS.contains(&id) && id != "paint.artHistoryBrush" || id == "edit.fill" || FILL_KEY_IDS.contains(&id)
+}
+
+/// Whether `id` would edit only one of several targeted channels: what it does with several was not measured, so it is
+/// refused instead of leaving the others out (#28470).
+fn refuses_several_alphas(s: &Session, id: &str, params: &Value) -> bool {
+    let edits_target = match id {
+        "edit.transform" | "edit.transform.again" | "edit.transform.againCopy" | "edit.freeTransform" => {
+            ["layer", "layers"].iter().all(|k| params.get(k).is_none())
+        }
+        // A new layer above takes the fill, whatever is targeted.
+        "paint.outlineFill" => false,
+        _ => (routed(id) || id == "select.float") && !fans_out_over_alphas(id),
+    };
+    edits_target && s.active().is_some_and(|st| st.channel_view.several_alphas().is_some() && follows_panel_channel(&st.channel_view, params))
+}
+
+/// The channels a pixel command runs on, one after the other: every ink of a Multichannel document while all are
+/// targeted (#19850), where the engine's real target is all of them, as it is every colour channel while the
+/// composite is targeted in RGB, or the several channels picked in the panel (#28470). `None` for any other target, for
+/// a call that names a different one, and for commands that don't run on each (see [`fans_out_over_inks`] and
+/// [`fans_out_over_alphas`]).
+pub fn ink_fan_out(s: &Session, id: &str, params: &Value) -> Option<Vec<usize>> {
     let st = s.active()?;
-    if !st.channel_view.all_inks || st.doc.mode != ColorMode::Multichannel || !fans_out_over_inks(id, params) {
+    let several = st.channel_view.several_alphas();
+    let runs_on_each = if several.is_some() {
+        // An Outline Fill on a new layer runs once.
+        fans_out_over_alphas(id) && params.get("newLayer").and_then(Value::as_bool) != Some(true)
+    } else {
+        st.channel_view.all_inks && st.doc.mode == ColorMode::Multichannel && fans_out_over_inks(id, params)
+    };
+    if !runs_on_each {
         return None;
     }
     if params.get("list").and_then(Value::as_bool) == Some(true) {
         return None;
     }
-    // No target, or the one the panel and canvas send for the first ink.
-    let ChannelTarget::Alpha(first) = st.channel_view.target else { return None };
-    match params.get("target") {
-        None | Some(Value::Null) => {}
-        Some(t) if t.get("channel").and_then(Value::as_u64) == Some(first as u64) => {}
-        Some(_) => return None,
+    if !follows_panel_channel(&st.channel_view, params) {
+        return None;
     }
-    let inks: Vec<usize> = st.doc.channels.iter().enumerate().filter(|(_, c)| c.spot.is_some()).map(|(i, _)| i).collect();
+    if several.is_some() {
+        return several;
+    }
+    let inks = ink_channels(&st.doc);
     (inks.len() > 1).then_some(inks)
 }
 
-/// The alpha channel a stroke with `params` paints besides the colour channels (#28560): the one targeted
+/// The alpha or spot channel a stroke or fill with `params` paints besides the colour channels (#28560, #28470): the one targeted
 /// with them, when the call names no other target or layer. The canvas sends the colour target it shows.
 pub fn joint_alpha_of_stroke(s: &Session, params: &Value) -> Option<usize> {
     let st = s.active()?;
@@ -841,6 +876,10 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
         v.target = first_ink.map_or(t, ChannelTarget::Alpha);
         v.all_inks = first_ink.is_some();
         v.joint_alpha = None;
+        // The Quick Mask row leaves the channels targeted before Quick Mask alone.
+        if !(quick && t == ChannelTarget::Composite) {
+            v.other_alphas.clear();
+        }
         v.selected_colors.clear();
         v.adjustment_icon = icon;
         match t {
@@ -894,12 +933,14 @@ fn parse_target(s: &Session, p: &Value, cmd: &str) -> Result<ChannelTarget> {
 }
 
 /// Whether `t` can be added to (or taken out of) the current target, as Shift-click asks: a colour channel
-/// always; the composite and an alpha channel only together with each other or with colour channels, on the
-/// Background (#28560). Otherwise a Shift-click targets the clicked row alone.
+/// always; the composite and an alpha or spot channel only together with each other or with colour channels, on the
+/// Background (#28560, #28470); alpha channels, spot channels and inks with one another on any layer, but not in Quick
+/// Mask (not measured). Otherwise a Shift-click targets the clicked row alone.
 pub fn can_extend_target(st: &DocState, t: ChannelTarget) -> bool {
     match (t, st.channel_view.target) {
         (ChannelTarget::Color(_), _) => true,
-        (ChannelTarget::Composite, ChannelTarget::Alpha(i)) => can_join_colors(st, i),
+        (ChannelTarget::Alpha(_), ChannelTarget::Alpha(_)) => st.doc.quick_mask.is_none(),
+        (ChannelTarget::Composite, ChannelTarget::Alpha(i)) => can_join_colors(st, i) && st.channel_view.several_alphas().is_none(),
         (ChannelTarget::Composite, _) => joint_alpha(st).is_some(),
         (ChannelTarget::Alpha(i), ChannelTarget::Composite | ChannelTarget::Color(_)) => {
             can_join_colors(st, i) && joint_alpha(st).is_none_or(|joint| joint == i)
@@ -914,11 +955,23 @@ fn extend_target(s: &mut Session, t: ChannelTarget, count: usize) -> Result<Valu
     if !can_extend_target(st, t) {
         return Err(bad(
             "channel.target",
-            "only colour channels can be selected together, or one alpha channel with them while the Background of an RGB or Lab document is active",
+            "these channels cannot be targeted together: only one alpha channel joins the colour channels, while the Background of an RGB or Lab document is active, or one spot channel in a flat RGB or CMYK document",
         ));
     }
     let view = &st.channel_view;
+    if let (ChannelTarget::Alpha(i), ChannelTarget::Alpha(first)) = (t, view.target) {
+        let mut channels = if view.all_inks { ink_channels(&st.doc) } else { view.several_alphas().unwrap_or_else(|| vec![first]) };
+        match channels.iter().position(|c| *c == i) {
+            // The last targeted channel stays.
+            Some(at) if channels.len() > 1 => drop(channels.remove(at)),
+            Some(_) => {}
+            None => channels.push(i),
+        }
+        target_alphas(s, channels);
+        return Ok(list(s));
+    }
     let mut alpha = match view.target {
+        ChannelTarget::Alpha(_) if view.several_alphas().is_some() => None,
         ChannelTarget::Alpha(i) => Some(i).filter(|i| can_join_colors(st, *i)),
         _ => joint_alpha(st),
     };
@@ -947,6 +1000,27 @@ fn extend_target(s: &mut Session, t: ChannelTarget, count: usize) -> Result<Valu
         touch(st);
     }
     Ok(list(s))
+}
+
+fn ink_channels(doc: &Document) -> Vec<usize> {
+    doc.channels.iter().enumerate().filter(|(_, c)| c.spot.is_some()).map(|(i, _)| i).collect()
+}
+
+/// Target a set of alpha channels, spot channels and inks and show them; every ink of a Multichannel document is the
+/// target its composite stands for.
+fn target_alphas(s: &mut Session, mut channels: Vec<usize>) {
+    channels.sort_unstable();
+    let every_ink = s.active().is_some_and(|st| st.doc.mode == ColorMode::Multichannel && channels.len() > 1 && channels == ink_channels(&st.doc));
+    let Some((&first, others)) = channels.split_first() else { return };
+    if every_ink {
+        return target(s, ChannelTarget::Composite);
+    }
+    target(s, ChannelTarget::Alpha(first));
+    if let Some(st) = s.active_mut() {
+        others.iter().for_each(|i| st.channel_view.set_alpha_visible(*i, true));
+        st.channel_view.other_alphas = others.to_vec();
+        touch(st);
+    }
 }
 
 /// Target a set of colour channels; all of them are the composite.

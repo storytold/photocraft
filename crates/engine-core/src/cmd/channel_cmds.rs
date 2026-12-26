@@ -127,6 +127,7 @@ pub fn channels_json(st: &DocState) -> Value {
         "target": v.target,
         "selectedColors": v.color_selection(colors).map(|c| c.indices().collect::<Vec<_>>()),
         "jointAlpha": joint_alpha(st),
+        "selectedAlphas": v.several_alphas(),
         "compositeVisible": composite_visible,
         "layerMaskView": crate::mask_view_cmds::view_json(st),
     })
@@ -161,6 +162,9 @@ mod channel_limit_tests;
 #[cfg(test)]
 mod mode_change_view_tests;
 #[cfg(test)]
+#[path = "../several_ink_targets_tests.rs"]
+mod several_ink_targets_tests;
+#[cfg(test)]
 mod split_names_tests;
 #[cfg(test)]
 mod undo_channel_target_tests;
@@ -187,7 +191,7 @@ pub use targeting::Target;
 pub use targeting::color_restriction;
 pub use targeting::edits_channel;
 pub use targeting::inject_target;
-pub(crate) use targeting::ink_fan_out;
+pub use targeting::ink_fan_out;
 pub use targeting::is_channel_target;
 pub use targeting::restrict_to_color;
 pub use targeting::target_layer_mask;
@@ -283,7 +287,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Target Channel",
             [],
             None,
-            r##"{"channel":"composite"|"mask"|"vectorMask"|"quickMask"|"red|green|blue|…"|index|name|{"color":index|name}|{"alpha":index}="composite","colors":[index,…]?,"extend":bool=false} (a color object selects only a native component, never a named alpha channel; colors selects native colour components only; extend toggles one channel, as Shift-click: a colour channel, or, while the Background of an RGB or Lab document is active, one alpha channel together with the composite or colour channels, listed as jointAlpha; all components select the composite)"##,
+            r##"{"channel":"composite"|"mask"|"vectorMask"|"quickMask"|"red|green|blue|…"|index|name|{"color":index|name}|{"alpha":index}="composite","colors":[index,…]?,"extend":bool=false} (a color object selects only a native component, never a named alpha channel; colors selects native colour components only; extend toggles one channel, as Shift-click: a colour channel; or one alpha channel, while the Background of an RGB or Lab document is active, or one spot channel, in a flat RGB or CMYK document, together with the composite or colour channels, listed as jointAlpha; or an alpha channel, spot channel or ink together with others, listed as selectedAlphas; all components select the composite)"##,
             has_doc,
             target_cmd
         ),

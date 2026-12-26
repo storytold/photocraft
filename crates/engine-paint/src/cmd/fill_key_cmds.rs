@@ -13,6 +13,7 @@
 use photocraft_doc::{LayerContent, LayerId};
 use serde_json::{Map, Value, json};
 
+use crate::brush_cmds::with_joint_alpha;
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
@@ -134,7 +135,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: Some("Alt+Backspace"),
             params: PARAMS,
             enabled: foreground_enabled,
-            run: |s, p| fill(s, p, "edit.fillForeground", false, false),
+            run: |s, p| with_joint_alpha(s, p, |s, p| fill(s, p, "edit.fillForeground", false, false)),
             journal: true,
         },
         CommandSpec {
@@ -144,7 +145,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: Some("Cmd+Backspace"),
             params: PARAMS,
             enabled,
-            run: |s, p| fill(s, p, "edit.fillBackground", true, false),
+            run: |s, p| with_joint_alpha(s, p, |s, p| fill(s, p, "edit.fillBackground", true, false)),
             journal: true,
         },
         CommandSpec {
@@ -154,7 +155,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: Some("Alt+Shift+Backspace"),
             params: PARAMS,
             enabled,
-            run: |s, p| fill(s, p, "edit.fillForegroundPreserve", false, true),
+            run: |s, p| with_joint_alpha(s, p, |s, p| fill(s, p, "edit.fillForegroundPreserve", false, true)),
             journal: true,
         },
         CommandSpec {
@@ -164,7 +165,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: Some("Cmd+Shift+Backspace"),
             params: PARAMS,
             enabled,
-            run: |s, p| fill(s, p, "edit.fillBackgroundPreserve", true, true),
+            run: |s, p| with_joint_alpha(s, p, |s, p| fill(s, p, "edit.fillBackgroundPreserve", true, true)),
             journal: true,
         },
         CommandSpec {

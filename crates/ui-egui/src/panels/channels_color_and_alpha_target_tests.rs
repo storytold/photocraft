@@ -50,4 +50,10 @@ fn shift_click_targets_the_composite_and_an_alpha_channel_on_the_background() {
     h.run_steps(2);
     assert_eq!(targeted(&mut h, "RGB", "Alpha 1"), [Row::Alpha(0)]);
     assert_eq!(targeted(&mut h, "Alpha 1", "RGB"), both[..4]);
+
+    // #28470: a spot channel joins an alpha channel on any layer, colour channels only in a flat document.
+    h.state_mut().run("channel.newSpot", json!({"name": "Ink"})).unwrap();
+    h.run_steps(2);
+    assert_eq!(targeted(&mut h, "Alpha 1", "Ink"), [Row::Alpha(0), Row::Alpha(1)]);
+    assert_eq!(targeted(&mut h, "RGB", "Ink"), [Row::Alpha(1)]);
 }

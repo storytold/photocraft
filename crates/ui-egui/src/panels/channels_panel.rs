@@ -66,7 +66,7 @@ struct RowPresentationContext<'a> {
     quick: bool,
     mask_targeted: bool,
     masked: Option<&'a photocraft_doc::Layer>,
-    /// The alpha channel targeted together with the colour channels (#28560).
+    /// The alpha or spot channel targeted together with the colour channels (#28560).
     joint_alpha: Option<usize>,
 }
 
@@ -103,10 +103,11 @@ fn row_presentation(row: Row, context: &RowPresentationContext<'_>, mask_visible
         ),
         Row::Alpha(i) => {
             let channel = &context.doc.channels[i];
-            // The engine's real target: one row, or every ink while a Multichannel document has all
+            // The engine's real target: one row, several rows picked with Shift (#28470), or every ink while a Multichannel document has all
             // its inks targeted, as the colour rows are while the composite is (#19850).
             let targeted = context.view.target == ChannelTarget::Alpha(i)
                 || context.joint_alpha == Some(i)
+                || context.view.several_alphas().is_some_and(|several| several.contains(&i))
                 || (context.view.all_inks && !context.quick && channel.spot.is_some());
             (channel.name.clone(), context.view.alpha_shown(i), targeted)
         }
