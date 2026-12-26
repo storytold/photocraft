@@ -146,16 +146,30 @@ pub fn magic_eraser_refusal(doc: &Document) -> Option<&'static str> {
 
 /// The Magic Eraser's refusal in Quick Mask (#31477): it works on a layer's colours, and the mask has none.
 pub const MAGIC_ERASER_QUICK_MASK_ERROR: &str = "The Magic Eraser does not work on channels. Leave Quick Mask, then click again.";
+/// The reference application's alert for a pixel layer's mask as the target (#34062).
+pub const MAGIC_ERASER_MASK_ERROR: &str = "Could not use the magic eraser because the target channels do not cover the composite.";
+/// The reference application's alert for a saved alpha channel as the target (#34062).
+pub const MAGIC_ERASER_ALPHA_ERROR: &str = "Could not use the magic eraser because it does not work with alpha channels.";
 
-/// Why `paint.magicEraser` with `p` must not run: the document's mode ([`magic_eraser_refusal`]), then the Quick Mask
-/// as the target, named in `p` or followed from the Channels panel. A targeted layer mask or saved alpha channel was
-/// not measured and still erases the layer.
+/// Why `paint.magicEraser` with `p` must not run: the document's mode ([`magic_eraser_refusal`]), then the target, named
+/// in `p` or followed from the Channels panel: the Quick Mask, an alpha channel or a pixel layer's mask. The masks of
+/// other layers were not measured and keep the command's own refusal of a layer without pixels.
 pub fn magic_eraser_press_refusal(s: &Session, p: &Value) -> Option<&'static str> {
     use crate::channel_cmds::{Target, inject_target, target_of};
 
     let st = s.active()?;
-    magic_eraser_refusal(&st.doc)
-        .or_else(|| (target_of(&inject_target(s, "paint.magicEraser", p.clone())) == Target::QuickMask).then_some(MAGIC_ERASER_QUICK_MASK_ERROR))
+    if let Some(why) = magic_eraser_refusal(&st.doc) {
+        return Some(why);
+    }
+    match target_of(&inject_target(s, "paint.magicEraser", p.clone())) {
+        Target::QuickMask => Some(MAGIC_ERASER_QUICK_MASK_ERROR),
+        Target::Alpha(_) => Some(MAGIC_ERASER_ALPHA_ERROR),
+        Target::Mask => {
+            let layer = st.doc.layer(crate::commands::layer_param(s, p).ok()?)?;
+            (matches!(layer.content, LayerContent::Raster(_)) && layer.mask.is_some()).then_some(MAGIC_ERASER_MASK_ERROR)
+        }
+        Target::Pixels | Target::FilterMask => None,
+    }
 }
 
 /// `paint.magicEraser`: erase the wand region around `(x, y)`.
@@ -171,7 +185,8 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
     // #12032: an Indexed Color or a Bitmap document gets the reference's alert before anything is
     // sampled or edited, so the click changes nothing: no pixels, no selection, no History step,
     // and the Background stays a Background. The tool refuses the press with this same text
-    // (`eraser_ui::click`), which is why the check belongs to the command. So does the Quick Mask (#31477).
+    // (`eraser_ui::click`), which is why the check belongs to the command. So do the Quick Mask (#31477), a
+    // layer mask and an alpha channel (#34062).
     if let Some(msg) = magic_eraser_press_refusal(s, p) {
         return Err(EngineError::Other(msg.into()));
     }
