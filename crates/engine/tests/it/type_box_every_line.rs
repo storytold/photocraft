@@ -444,7 +444,7 @@ fn a_paragraph_without_a_stored_composer_opens_with_the_kept_psd_composer() {
         let t = text_layer(&s, id);
         assert!(t.paragraphs[0].style.every_line_composer, "{opened}: the kept data's composer was not taken");
         assert!(t.composer_unstored.is_empty(), "{opened}");
-        s.execute("layer.setProps", json!({"layer": id.0, "opacity": 50})).unwrap();
+        s.execute("layer.setProps", json!({"layer": id.0, "opacity": 0.5})).unwrap();
         s.execute("file.revert", json!({})).unwrap();
     }
 }
