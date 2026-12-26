@@ -2855,6 +2855,30 @@ mod tests;
 mod box_blur_multichannel_tests;
 
 #[cfg(test)]
+#[path = "twirl_multichannel_tests.rs"]
+mod twirl_multichannel_tests;
+
+#[cfg(test)]
+#[path = "ripple_multichannel_tests.rs"]
+mod ripple_multichannel_tests;
+
+#[cfg(test)]
+#[path = "shear_multichannel_tests.rs"]
+mod shear_multichannel_tests;
+
+#[cfg(test)]
+#[path = "spherize_multichannel_tests.rs"]
+mod spherize_multichannel_tests;
+
+#[cfg(test)]
+#[path = "wave_multichannel_tests.rs"]
+mod wave_multichannel_tests;
+
+#[cfg(test)]
+#[path = "zigzag_multichannel_tests.rs"]
+mod zigzag_multichannel_tests;
+
+#[cfg(test)]
 #[path = "../../io/tests/support/recovery_psd.rs"]
 pub(crate) mod psd_open_fixture;
 
