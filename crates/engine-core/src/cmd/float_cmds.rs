@@ -484,6 +484,8 @@ fn keeps_floating(id: &str) -> bool {
             // AI Blend into Scene has no AI service to run it yet: it refuses and changes nothing (#19634).
             // Drop the piece for it once a service can take the job.
             | "layer.blendIntoScene"
+            // Only reads, and reads the piece where it is shown.
+            | "document.checkLayout"
     ) || ["view.", "window.", "help.", "prefs."].iter().any(|p| id.starts_with(p))
 }
 

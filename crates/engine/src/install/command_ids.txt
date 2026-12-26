@@ -131,6 +131,7 @@ layer.layerStyle.contours.delete
 layer.layerStyle.contours.load
 layer.layerStyle.contours.save
 layer.list
+document.checkLayout
 filter.blur.gaussianBlur
 filter.blur.average
 filter.blur.blur

@@ -2164,7 +2164,7 @@ fn paste_text_attributes(s: &mut Session, p: &Value) -> Result<Value> {
 #[path = "type_auto_leading_range_tests.rs"]
 mod auto_leading_range_tests;
 #[path = "type_cut_text.rs"]
-mod cut_text;
+pub(crate) mod cut_text;
 #[cfg(test)]
 #[path = "type_cut_text_tests.rs"]
 mod cut_text_tests;

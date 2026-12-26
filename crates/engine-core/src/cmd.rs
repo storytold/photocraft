@@ -134,6 +134,7 @@ pub mod layer_multi_cmds;
 pub mod layer_nav_cmds;
 mod layer_params;
 mod layer_references;
+pub mod layout_check_cmds;
 pub mod lens_cmds;
 pub mod magnetic_cmds;
 #[cfg(test)]
