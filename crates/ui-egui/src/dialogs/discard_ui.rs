@@ -501,7 +501,8 @@ fn invoke_after_prompt(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
 }
 
 /// Saves `doc`; true once it is saved. A document without a file to write back to asks where in
-/// the save dialog: the prompt then hides until it is answered, and moves on only if it saved.
+/// the save dialog: the prompt then hides until it is answered, and moves on only if it saved (see also
+/// [`save_as_cancelled`]).
 fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, from_control: bool) -> Result<bool, String> {
     let Some(i) = index_of(app, doc) else { return Ok(false) };
     app.session.set_active(i);
@@ -515,6 +516,9 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, from_control: 
     if saved.is_ok() && app.file_dialog_open() {
         let ctx = ctx.clone();
         app.after_file_dialog(move |app, saved| {
+            if saved.as_ref().is_err_and(|e| e == crate::file_dialog::CANCELLED) {
+                save_as_cancelled(app, doc);
+            }
             let saved = saved.map_err(couldnt_save)?;
             saved_document(app, &ctx, doc);
             Ok(saved)
@@ -527,8 +531,19 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, from_control: 
         Ok(_) => Ok(!app.save_options_open()
             && !app.saving()
             && index_of(app, doc).is_some_and(|i| app.services.write_unconfirmed || !app.session.documents()[i].is_dirty())),
-        Err(e) if e == crate::file_dialog::CANCELLED => Ok(false),
+        Err(e) if e == crate::file_dialog::CANCELLED => {
+            save_as_cancelled(app, doc);
+            Ok(false)
+        }
         Err(e) => Err(couldnt_save(e)),
+    }
+}
+
+/// Cancel in the Save As dialog cancels a Close of this one document (#29996). Close All, Close Others and Exit ask about
+/// it again.
+fn save_as_cancelled(app: &mut PhotocraftApp, doc: DocId) {
+    if app.discard.as_ref().is_some_and(|p| p.id == "file.close" && p.docs.first() == Some(&doc)) {
+        app.discard = None;
     }
 }
 
@@ -651,7 +666,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         return;
     }
     if !app.framework.dialogs.is_open::<HostedUnsavedChangesDialog>() {
-        let remaining = app.discard.as_ref().map_or(1, |p| p.docs.len());
+        let remaining = app.discard.as_ref().map_or(1, answered_together);
         // Apply to All is offered only while several documents are left, and never for a revert:
         // the dialog decides from `remaining` and the scope.
         app.framework.dialogs.open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(scope, name).remaining(remaining)));
@@ -659,6 +674,12 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             p.asked = Some(doc);
         }
     }
+}
+
+/// How many documents Apply to All would answer for: the ones left to ask about, but on Exit just this one, as each
+/// document is asked about by itself there (#29991).
+fn answered_together(prompt: &Prompt) -> usize {
+    if prompt.id == EXIT { 1 } else { prompt.docs.len() }
 }
 
 /// What the question's wording and Cancel cover: Revert for `file.revert`, Quit for `file.exit`,
@@ -762,7 +783,7 @@ pub(crate) fn describe(app: &PhotocraftApp, dialogs: &mut Value) {
     let Some(p) = app.discard.as_ref() else { return };
     let name = p.docs.first().and_then(|&doc| index_of(app, doc)).and_then(|i| app.session.documents().get(i)).map(|d| d.doc.name.clone());
     let reverts = p.id == "file.revert";
-    let choices: &[&str] = match (reverts, p.docs.len() > 1) {
+    let choices: &[&str] = match (reverts, answered_together(p) > 1) {
         (true, _) => &["dontSave", "cancel"],
         (false, false) => &["save", "dontSave", "cancel"],
         (false, true) => &["save", "saveAll", "dontSave", "dontSaveAll", "cancel"],

@@ -773,11 +773,11 @@ fn bitmap_output_resolution_budgets_the_hidden_pixels() {
 #[test]
 fn bitmap_halftone_screen_is_laid_out_at_the_output_resolution() {
     // The same 10 lines/inch screen has twice the cell (in pixels) at twice the resolution: the
-    // output equals the 72 ppi screen of the image upsampled first.
+    // output equals the 72 ppi screen of the image enlarged pixel for pixel first.
     let mut a = ramp(64, 64, 8, 72.0);
     a.execute("image.mode.bitmap", json!({"method": "halftone", "frequency": 10, "angle": 0, "resolution": 144})).unwrap();
     let mut b = ramp(64, 64, 8, 72.0);
-    b.execute("image.imageSize", json!({"resolution": 144, "resample": "bicubic", "keepPrintSize": true})).unwrap();
+    b.execute("image.imageSize", json!({"resolution": 144, "resample": "nearest", "keepPrintSize": true})).unwrap();
     b.execute("image.mode.bitmap", json!({"method": "halftone", "frequency": 10, "angle": 0})).unwrap();
     let (da, db) = (doc(&a), doc(&b));
     assert_eq!(da.size, db.size);
@@ -1028,8 +1028,8 @@ fn modes_round_trip_through_pcraft() {
     assert_eq!(back.mode, ColorMode::Indexed);
 }
 
-/// Leaving Duotone for a colour mode keeps the printed look (#2383): the converted pixels are
-/// the displayed ink colours, through the destination profile. Grayscale drops the inks.
+/// Leaving Duotone for a colour mode or Grayscale keeps the printed look (#2383, #29017): the
+/// converted pixels are the displayed ink colours, through the destination profile.
 #[test]
 fn duotone_to_colour_modes_keeps_the_ink_colours() {
     use craft_cms::{Builtin, Transform};
@@ -1049,7 +1049,6 @@ fn duotone_to_colour_modes_keeps_the_ink_colours() {
                 });
                 s.execute("image.mode.duotone", cfg.clone()).unwrap();
                 let before = s.active().unwrap().doc.clone();
-                let gray: Vec<f32> = (0..16).map(|x| before.layers[0].surface().unwrap().pixel(x, 1)[0]).collect();
                 let shown = photocraft_compose::render(&display_document(&before).unwrap(), Rect::from_xywh(0, 1, 16, 1)).into_px();
                 s.execute(&format!("image.mode.{mode}"), json!({})).unwrap();
                 let d = doc(&s);
@@ -1063,22 +1062,18 @@ fn duotone_to_colour_modes_keeps_the_ink_colours() {
                 };
                 assert_eq!(d.mode, target, "{ctx}");
                 let srgb = Builtin::Srgb.profile();
-                let dst = crate::color_cmds::working_profile(target);
+                let dst = s.color().working(target);
                 let t = Transform::new(srgb, &dst, s.color().settings.intent(), s.color().settings.bpc).unwrap();
                 for x in 0..16 {
                     let got = surf.pixel(x, 1);
-                    let want: Vec<f32> = if target == ColorMode::Grayscale {
-                        vec![gray[x as usize]]
-                    } else {
-                        let mut o = [0.0f32; 16];
-                        t.eval(&shown[x as usize][..3], &mut o).unwrap();
-                        o[..target.color_channels()].to_vec()
-                    };
+                    let mut o = [0.0f32; 16];
+                    t.eval(&shown[x as usize][..3], &mut o).unwrap();
+                    let want = &o[..target.color_channels()];
                     // The display's gradient map samples the inks at 33 stops; dark CMYK
                     // separations magnify that a little, more so with the trilinear Lab tables
                     // of craft-libs#4055.
                     let tol = if target == ColorMode::Cmyk { 0.035 } else { 0.02 };
-                    for (g, w) in got.iter().zip(&want) {
+                    for (g, w) in got.iter().zip(want) {
                         assert!((g - w).abs() < tol, "{ctx} x={x}: got {got:?}, want {want:?}");
                     }
                 }

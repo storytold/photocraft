@@ -24,8 +24,10 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, pars: &[(&str, f64)]) {
     }
 }
 
+/// The names the user gave, a renamed factory entry's included.
 fn names(app: &PhotocraftApp) -> Vec<String> {
-    app.ui.shell.custom_pars.iter().map(|c| c.name.clone()).collect()
+    let shell = &app.ui.shell;
+    shell.renamed_pars.values().chain(shell.custom_pars.iter().map(|c| &c.name)).cloned().collect()
 }
 
 fn active_ratio(app: &PhotocraftApp) -> f32 {

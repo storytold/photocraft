@@ -41,8 +41,9 @@ pub use path_ops::{
 };
 pub(crate) use path_ops::{
     active_shape_path, active_type_path, delete_key_deletes_anchors, delete_key_edits_path, deselect_loaded_path, edit_path, free_transform_path,
-    free_transform_point_anchors, free_transform_point_bounds, free_transform_points, outline_bounds, path_selection_moving_layer, path_selection_skips_locked,
-    saved_path_components_selected, targeted_vector_mask, task_bar_free_transform_path, work_path_shown,
+    free_transform_point_anchors, free_transform_point_bounds, free_transform_points, outline_bounds, path_selection_moving_layer, path_selection_pick,
+    path_selection_skips_locked, saved_path_components_selected, select_picked_layer, selected_work_path, targeted_vector_mask, task_bar_free_transform_path,
+    work_path_shown,
 };
 #[cfg(test)]
 pub(crate) use paths_panel::apply as apply_paths_event;
@@ -64,6 +65,8 @@ pub(crate) use host::{VectorTools, replace_draft, replace_draft_as_moved};
 pub(crate) use path_ops::delete_key_deletes_work_path;
 #[cfg(test)]
 pub(crate) use pen::freeform_finish_owned;
+pub(crate) use pen::{draft_adds_layer, save_draft};
+pub(crate) use pen_resume::keeping_draft;
 
 /// Copy only the selected arrow's live parameters into new-arrow defaults.
 /// Existing shapes and geometry are not modified.
@@ -130,6 +133,8 @@ pub struct PenPath {
     /// The draft's Work Path was made on its first anchor (#12890) and takes each click as its own History step;
     /// `resumes` names that path and its subpath.
     pub(crate) live_path: bool,
+    /// A save put the anchors drawn so far into the document (#33131); `resumes` names the path that took them.
+    pub(crate) saved: bool,
     /// The ids of the History states this draft's own live writes minted (#16686 review), oldest first.
     /// A step's name is not proof of who wrote it - `path.set` takes a Pen step name from any caller - while a
     /// History state id (`History::row_id`) is minted by History, never reused, and no parameter can carry one.
@@ -189,10 +194,16 @@ mod tests;
 mod paths_saved_layer_stroke_dialog_tests;
 
 #[cfg(test)]
+mod paths_load_shift_tests;
+
+#[cfg(test)]
 mod paths_stroke_subpath_tests;
 
 #[cfg(test)]
 mod saved_layer_path_keyboard_tests;
+
+#[cfg(test)]
+mod paths_load_alt_click_tests;
 
 #[cfg(test)]
 mod paths_symmetry_menu_tests;
@@ -263,6 +274,9 @@ mod ellipse_path_menus_tests;
 
 #[cfg(test)]
 mod curvature_delete_key_tests;
+
+#[cfg(test)]
+mod curvature_save_tests;
 
 #[cfg(test)]
 mod curvature_ctrl_drag_tests;

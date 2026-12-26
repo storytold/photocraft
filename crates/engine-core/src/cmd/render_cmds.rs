@@ -166,7 +166,7 @@ fn run_flame(s: &mut Session, p: &Value) -> Result<Value> {
         }
     });
     let prims = render2::flame(&spec, &paths);
-    draw(s, "Flame…", p, prims, json!({ "usedPath": used_path }))
+    draw(s, "Flame", p, prims, json!({ "usedPath": used_path }))
 }
 
 fn run_tree(s: &mut Session, p: &Value) -> Result<Value> {
@@ -182,7 +182,8 @@ fn run_tree(s: &mut Session, p: &Value) -> Result<Value> {
     let spec: TreeSpec = spec_from(m)?;
     let prims = render2::tree(&spec, canvas(s)?);
     let name = render2::tree_type_names()[(spec.base_tree_type.clamp(1, 34) - 1) as usize];
-    draw(s, "Tree…", p, prims, json!({ "treeType": name }))
+    // The History step drops the menu entry's ellipsis, as the reference names it (#32290).
+    draw(s, "Tree", p, prims, json!({ "treeType": name }))
 }
 
 fn run_frame(s: &mut Session, p: &Value) -> Result<Value> {
@@ -192,7 +193,7 @@ fn run_frame(s: &mut Session, p: &Value) -> Result<Value> {
     let spec: FrameSpec = spec_from(m)?;
     let prims = render2::picture_frame(&spec, canvas(s)?);
     let name = render2::FRAME_STYLES[(spec.frame.clamp(1, render2::FRAME_STYLES.len() as u32) - 1) as usize];
-    draw(s, "Picture Frame…", p, prims, json!({ "frame": name }))
+    draw(s, "Picture Frame", p, prims, json!({ "frame": name }))
 }
 
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
@@ -207,7 +208,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Flame…",
             menu: &["Filter", "Render"],
             shortcut: None,
-            params: r##"{"flameType":"oneFlameAlongPath|multipleFlamesAlongPath|multipleFlamesPathDirections|multipleFlamesVariousLength|candleLight|multipleFlamesOneDirection","length":1..1000=150,"randomizeLength":bool,"width":1..1000=40,"angle":-180..180=0,"interval":1..1000=60,"adjustIntervalForLoops":bool=true,"useCustomColor":bool,"color":color,"turbulent":0..100=25,"jag":0..100=25,"opacity":0..100=75,"flameLines":1..100=20,"flameBottomAlignment":0..100=20,"flameStyle":"normal|violent|flat","flameShape":"parallel|toCenter|spread|oval|pointed","randomizeShapes":bool,"seed":u32=0,"quality":"draft|low|medium|high|fine","path":text,"newLayer":bool} → {layer,newLayer,bounds,primitives,usedPath}"##,
+            params: r##"{"flameType":"oneFlameAlongPath|multipleFlamesAlongPath|multipleFlamesOneDirection|multipleFlamesPathDirections|multipleFlamesVariousLength|candleLight","length":1..1000=150,"randomizeLength":bool,"width":1..1000=40,"angle":-180..180=0,"interval":1..1000=60,"adjustIntervalForLoops":bool=true,"useCustomColor":bool,"color":color,"turbulent":0..100=25,"jag":0..100=25,"opacity":0..100=75,"flameLines":1..100=20,"flameBottomAlignment":0..100=20,"flameStyle":"normal|violent|flat","flameShape":"parallel|toCenter|spread|oval|pointed","randomizeShapes":bool,"seed":u32=0,"quality":"draft|low|medium|high|fine","path":text,"newLayer":bool} → {layer,newLayer,bounds,primitives,usedPath}"##,
             enabled: has_doc,
             run: run_flame,
             journal: true,
