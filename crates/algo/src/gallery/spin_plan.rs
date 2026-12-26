@@ -17,6 +17,10 @@ impl Plan {
         self.rotations.get(start..start.checked_add(count)?)
     }
 }
+/// The angle of sample `j` of `count`, each in the middle of its part of an arc of `theta`.
+pub(super) fn angle(theta: f32, count: usize, j: usize) -> f32 {
+    theta * ((j as f32 + 0.5) / count as f32 - 0.5)
+}
 pub(super) fn prepare(pins: &[SpinPin]) -> Option<Vec<Plan>> {
     // Under 2 MiB, even for 120 overlapping pins. Larger lists keep direct sampling.
     if pins.len() > 120 {
@@ -30,8 +34,7 @@ pub(super) fn prepare(pins: &[SpinPin]) -> Option<Vec<Plan>> {
         rotations.try_reserve_exact(2079).ok()?;
         for count in 2..=64 {
             for j in 0..count {
-                let phi = theta * (j as f32 / (count - 1) as f32 - 0.5);
-                rotations.push(phi.sin_cos());
+                rotations.push(angle(theta, count, j).sin_cos());
             }
         }
         plans.push(Plan { rotations });

@@ -9,8 +9,7 @@ fn all_rotation_tables_keep_the_direct_bits() {
         let theta = angle.clamp(0.0, 360.0).to_radians();
         for count in 2..=64 {
             for j in 0..count {
-                let phi = theta * (j as f32 / (count - 1) as f32 - 0.5);
-                let (a, b) = phi.sin_cos();
+                let (a, b) = spin_plan::angle(theta, count, j).sin_cos();
                 let (c, d) = plans[0].rotation(count, j).unwrap();
                 assert_eq!((a.to_bits(), b.to_bits()), (c.to_bits(), d.to_bits()));
             }
