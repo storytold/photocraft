@@ -1880,7 +1880,6 @@ name = "craft-font-manager"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=3378c4cdad36ecc38b957418e834cfa0b95ff59f#3378c4cdad36ecc38b957418e834cfa0b95ff59f"
 dependencies = [
- "chrono",
  "craft-behavior",
  "craft-font-catalog",
  "craft-font-cmap",
@@ -2582,6 +2581,7 @@ dependencies = [
  "quick-xml 0.41.0",
  "resvg 0.48.1",
  "roxmltree 0.21.2",
+ "simplecss",
  "thiserror 2.0.21",
  "usvg 0.48.1",
 ]
@@ -2916,7 +2916,6 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=3378c4cdad36ecc38b957418e834cfa0b95ff59f#3378c4cdad36ecc38b957418e834cfa0b95ff59f"
 dependencies = [
  "base64 0.22.1",
- "chrono",
  "craft-host",
  "craft-theme",
  "craft-ui",
@@ -2924,6 +2923,7 @@ dependencies = [
  "ed25519-dalek",
  "egui",
  "flate2",
+ "jiff",
  "log",
  "plist",
  "rustix 1.1.6",

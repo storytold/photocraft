@@ -84,8 +84,8 @@ impl Page {
         }
     }
 
-    /// The style attributes the page sets for a style of `kind`; [`justification_page`] shows the Justification page's own. A paragraph style's kerning, case, position and Roman
-    /// alignment follow with #29170.
+    /// The style attributes the page sets for a style of `kind`; [`justification_page`] shows the Justification page's
+    /// own. A paragraph style's kerning, case, position and Roman alignment follow with #29170.
     fn rows(self, kind: Kind) -> &'static [StyleAttribute] {
         match self {
             Page::Basic if kind.paragraph() => &[
