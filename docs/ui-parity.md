@@ -1,6 +1,6 @@
 # UI parity: tools, handles, modifiers and feel
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-16 · **Change:** minor (Properties › Smart Object › Interpolation sets a placed smart object's resampling, beyond the reference application, #12802; Shape tools keep their own Fill and Stroke colours, independent of the foreground and background, #6695; View › New Guide Layout… reopens with the layout its last OK applied, after a restart too, #12978; files dropped together open as tabs in name order, #12806) · **Target:** Adobe Photoshop 2026
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-16 · **Change:** minor (Curves Auto button, #9229; Properties › Smart Object › Interpolation sets a placed smart object's resampling, beyond the reference application, #12802; Shape tools keep their own Fill and Stroke colours, independent of the foreground and background, #6695; View › New Guide Layout… reopens with the layout its last OK applied, after a restart too, #12978; files dropped together open as tabs in name order, #12806) · **Target:** Adobe Photoshop 2026
 
 How PhotoCraft's direct manipulation compares with Photoshop 2026 (27.11.0): the toolbox, the
 handles and modifier keys of each gesture, nudging, snapping, numeric precision, navigation,
@@ -316,6 +316,7 @@ floating windows.
 | 2026-10-24 | minor | Path Selection selects path components and has the Path Operations menu; the menu and `+` / `-` change the selected components' operation (`path.setOperation`); the Pen carries on an open shape layer or vector mask path from its endpoint (#1397 feedback); row stays partial until the Shape tools have the menu; no percentage changed |
 | 2026-10-25 | minor | Every preference takes effect: 12 of 178 do nothing, the scorecard's count (it still said 46 of 149) |
 | 2026-10-25 | minor | Art History Brush is in the History group of the Y flyout (partial, TOOL-213-20, #1610) |
+| 2026-10-24 | minor | Curves: an Auto button below the Curves panel sets the shown channel's curve as the reference application's default auto does: black stays at (0, 0), white moves to input 228 (or the image's own white when it reaches white), and three fitted midtone points lift the midtones (#9229). The reference application puts Auto at the right of the channel row; the framework Curves panel has no slot there yet. Scores unchanged. |
 | 2026-10-24 | minor | Shape tools keep their own Fill and Stroke colours, as in Photoshop: picking one in the options bar leaves the foreground and background colours alone, and changing those leaves the tool's paint alone (#6695). Scores unchanged. |
 | 2026-10-24 | minor | Hue/Saturation: dragging between a colour range's handles moves them as Photoshop 2025 does: the fully-on span moves all four, each fade its own two (#9252). Scores unchanged. |
 | 2026-10-24 | minor | Color panel: Hue Cube and Brightness Cube show Photoshop's out-of-gamut ⚠ and the nearest printable colour under the chips when the field is at least 53 pt tall, as the slider modes did; a click takes it (#8672). No percentage changed |
