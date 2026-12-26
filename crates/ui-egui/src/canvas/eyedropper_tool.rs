@@ -353,16 +353,17 @@ impl<'a> PcEyedropper<'a> {
         self.samplers.as_ref().is_some_and(|s| s.hit(cx, pos).is_some())
     }
 
-    /// Where a sample at `pointer` off the image reads, for the Eyedropper tool itself without Alt (#11755): inside
-    /// the image area the pasteboard's colour as drawn under the pointer, a dot of its pattern, the page's shadow or its
-    /// border line included (#27102; armed here for the sample function), outside it (the scroll bars, the
-    /// rulers, another panel) the window as drawn, which the caller samples: returns whether it may. Alt's background
-    /// pick and the painting tools' Alt stand-in outside the image are not measured, so they keep picking nothing there.
+    /// Where a sample at `pointer` off the image reads (#11755): inside the image area the pasteboard's colour as drawn
+    /// under the pointer, a dot of its pattern, the page's shadow or its border line included (#27102; armed here for
+    /// the sample function), also for the painting tools' Alt stand-in (#32951); outside it (the scroll bars, the
+    /// rulers, another panel) the window as drawn, which the caller samples: returns whether it may, for the
+    /// Eyedropper tool itself only. With Alt the Eyedropper's colour goes to the background (#28261, #32951). A shape
+    /// tool's stand-in off the image and a painting tool's outside the image area are not measured, so they keep
+    /// picking nothing there.
     fn arm_pasteboard(&self, pointer: &ToolPointer, cx: &ToolContext<'_>) -> bool {
-        let eyedropper = !self.stand_in && !pointer.mods.alt;
         let inside = self.inner.image_area(cx).is_some_and(|area| area.contains(pointer.pos));
-        self.on_pasteboard.set(cx.space().filter(|_| eyedropper && inside).map(|space| (space, pointer.pos)));
-        eyedropper && !inside
+        self.on_pasteboard.set(cx.space().filter(|_| inside && !self.shape_fill).map(|space| (space, pointer.pos)));
+        !self.stand_in && !inside
     }
 
     /// The colour the window shows at `pointer` while it is off the image and outside the image area (#11755), through
@@ -631,7 +632,7 @@ impl<'a> PcEyedropper<'a> {
                 match app.run("view.colorSamplers.add", json!({"x": x, "y": y})) {
                     // As the Color Sampler tool's click: a new point with no marker or Info row
                     // would look like nothing happened (#24864).
-                    Ok(_) => app.ui.analysis.hide_color_samplers = false,
+                    Ok(_) => crate::analysis::canvas::reveal_samplers(app),
                     Err(e) => {
                         // Only the limit is a plain report; any other refusal (a failed Pen draft left in
                         // another document) stays an error, also when the document is full.
@@ -789,7 +790,7 @@ impl CanvasTool for PcEyedropper<'_> {
             self.inner.release(pointer, cx);
             self.apply();
             if outside && let Some(c) = self.sample_window(pointer, cx) {
-                self.set_color(c, false, None);
+                self.set_color(c, pointer.mods.alt, None);
             }
         }
         self.keep_ring();
@@ -877,6 +878,10 @@ mod brush_alt_precise_cursor_tests;
 #[cfg(test)]
 #[path = "../eyedropper_outside_document_tests.rs"]
 mod eyedropper_outside_document_tests;
+
+#[cfg(test)]
+#[path = "eyedropper_alt_outside_tests.rs"]
+mod eyedropper_alt_outside_tests;
 
 #[cfg(test)]
 #[path = "../pasteboard_sample_as_drawn_tests.rs"]

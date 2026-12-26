@@ -64,8 +64,8 @@ fn plain_selected_line_click_deselects_once_and_undo_restores_both_lines() {
     }
 }
 
-/// A lone selected line at 100% zoom is a hard rectangle, whose hit test is shifted one pixel
-/// (#18123); the click on it still deselects.
+/// A click on a lone selected line at 100% zoom, where a hard rectangle's hit test is shifted one
+/// pixel (#18123), deselects.
 #[test]
 fn a_lone_selected_line_at_100_percent_deselects() {
     for tool in [Tool::SingleRowMarquee, Tool::SingleColumnMarquee] {
@@ -75,7 +75,7 @@ fn a_lone_selected_line_at_100_percent_deselects() {
         let i = app.session.active_index().unwrap();
         app.ui.views[i].zoom = 1.0;
         crate::canvas::testing::shown(&mut app);
-        assert_eq!(app.current_zoom(), 1.0, "{tool:?}: the shifted hit test applies");
+        assert_eq!(app.current_zoom(), 1.0, "{tool:?}: the zoom with the shifted hit test");
         let before = history(&app).0;
         click(&mut app, tool, 70.5, Modifiers::NONE);
         assert!(app.session.active().unwrap().doc.selection.is_none(), "{tool:?}: deselected");
@@ -149,6 +149,39 @@ fn a_plain_drag_from_inside_still_moves_both_lines() {
         let got = app.session.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
         let expected = if tool == Tool::SingleRowMarquee { Rect::new(0, 60, W as i32, 101) } else { Rect::new(60, 0, 101, H as i32) };
         assert_eq!(got, expected, "{tool:?}: both lines moved by 30px");
+    }
+}
+
+/// #33023: at 100% zoom a drag from a lone selected line moves it in both directions; a press one
+/// pixel beside it places a new line.
+#[test]
+fn a_drag_from_a_lone_line_at_100_percent_moves_it() {
+    for tool in [Tool::SingleRowMarquee, Tool::SingleColumnMarquee] {
+        for (press, moves) in [(69.5, false), (70.5, true), (71.5, false)] {
+            let mut app = app(tool);
+            app.run("select.rect", line(tool, 70, "replace")).unwrap();
+            crate::canvas::testing::shown(&mut app);
+            let i = app.session.active_index().unwrap();
+            app.ui.views[i].zoom = 1.0;
+            crate::canvas::testing::shown(&mut app);
+            let before = history(&app).0;
+            let [x, y] = point(tool, press);
+            tool_event(&mut app, ToolEvent::Down { x, y, pressure: 1.0 }, Modifiers::NONE);
+            tool_event(&mut app, ToolEvent::Move { x: x + 30.0, y: y + 20.0, pressure: 1.0 }, Modifiers::NONE);
+            tool_event(&mut app, ToolEvent::Up { x: x + 30.0, y: y + 20.0 }, Modifiers::NONE);
+            assert_eq!(app.current_zoom(), 1.0);
+            let got = app.session.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+            let row = tool == Tool::SingleRowMarquee;
+            let (label, start) = match (moves, row) {
+                (true, true) => ("Move Selection", (30, 90)),
+                (true, false) => ("Move Selection", (100, 20)),
+                (false, true) => ("Single Row Marquee", (0, (press + 20.0) as i32)),
+                (false, false) => ("Single Column Marquee", ((press + 30.0) as i32, 0)),
+            };
+            assert_eq!((got.x0, got.y0), start, "{tool:?}, press at {press}");
+            assert_eq!(if row { got.height() } else { got.width() }, 1, "{tool:?}: still one line");
+            assert_eq!(history(&app), (before + 1, Some(label.into())), "{tool:?}, press at {press}");
+        }
     }
 }
 
