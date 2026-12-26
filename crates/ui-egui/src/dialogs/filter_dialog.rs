@@ -109,7 +109,7 @@ const GAUSSIAN_BLUR_RADIUS_DECIMALS: u32 = 1;
 const FEATHER_RADIUS_DECIMALS: usize = 1;
 
 const HDR_TONING: &str = "image.adjustments.hdrToning";
-const SHADOWS_HIGHLIGHTS: &str = "image.adjustments.shadowsHighlights";
+const SHADOWS_HIGHLIGHTS: &str = super::shadows_highlights_dialog::COMMAND;
 /// The decimals and arrow step of Shadows/Highlights' Black Clip and White Clip, in percent.
 const SHADOWS_HIGHLIGHTS_CLIP_DECIMALS: u32 = 3;
 const SHADOWS_HIGHLIGHTS_CLIP_STEP: f64 = 0.001;
@@ -1001,6 +1001,64 @@ fn reset_values(params: &[Param], opening: &DialogFields) -> DialogFields {
     reset
 }
 
+// Explicit defaults belong to the dialog, independently of OK, Cancel and the older last-OK memory.
+const SHADOWS_DEFAULTS: &str = "photocraft.shadows_highlights_defaults";
+/// Set among the values while the Reset target differs from the opening, so Reset stays available when the rows are back
+/// at their opening values. `params_of` drops `__` keys, so no command sees it.
+const SHADOWS_RESET_MARK: &str = "__shadowsResetChanged";
+
+/// The settings of `fields` that Save as defaults keeps and an opening takes back: those the dialog library remembers,
+/// and Color and Midtone, whose custom rows it leaves out.
+fn shadows_settings(params: &[Param], fields: &DialogFields) -> DialogFields {
+    let mut values = ParamDialog::remembered(params, fields);
+    super::shadows_highlights_dialog::copy_signed(fields, &mut values);
+    values
+}
+
+fn apply_shadows_defaults(ctx: &egui::Context, params: &[Param], fields: &mut DialogFields) {
+    if let Some(saved) = MemoryStage::peek_saved::<Option<DialogFields>>(ctx, &SaveKey::new(SHADOWS_DEFAULTS)) {
+        for (key, value) in shadows_settings(params, &saved).iter() {
+            fields.set(key, value.clone());
+        }
+    }
+}
+
+/// Only the ten schema rows participate. In particular, the editing target stays with this opening. A save or clear takes
+/// [`SHADOWS_RESET_MARK`] from `reset_target` in the same edit: the build never writes the values, which the dialog's Undo
+/// history would record as an edit of its own.
+fn shadows_defaults_row(params: Vec<Param>, reset_target: impl Fn(&egui::Context) -> DialogFields + Send + Sync + 'static) -> Param {
+    use craft::ui::buttons::Button;
+    use craft::ui::runtime::memory::set_saved_value;
+
+    Param::custom("__shadowsDefaults", Label::Empty, move |ui, fields, _| {
+        let shift = ui.input(|i| i.modifiers.shift);
+        let label = if shift { tl!("Reset defaults") } else { tl!("Save as defaults") };
+        let button = Button::new(label).show(ui);
+        if button.clicked() {
+            let saved = if shift {
+                for param in &params {
+                    if let Some(value) = param.kind.default_value() {
+                        fields.set(param.key.clone(), value);
+                    }
+                }
+                None
+            } else {
+                Some(shadows_settings(&params, fields))
+            };
+            set_saved_value(ui.ctx(), &SaveKey::new(SHADOWS_DEFAULTS), saved);
+            match reset_target(ui.ctx()).get(SHADOWS_RESET_MARK) {
+                Some(mark) => fields.set(SHADOWS_RESET_MARK, mark.clone()),
+                None => {
+                    fields.remove(SHADOWS_RESET_MARK);
+                }
+            }
+        }
+        button.response
+    })
+    .full_width()
+    .not_remembered()
+}
+
 /// Fade's Opacity and Mode, what its Reset decides on.
 type FadeKey = (Option<f64>, Option<FieldValue>);
 
@@ -1516,29 +1574,36 @@ fn color_settings_greying(params: &[Param], fields: &DialogFields) -> Vec<Param>
     params.iter().map(|p| if all_off && matches!(p.key.as_str(), "askOnPaste" | "askOnMissing") { p.clone().disabled() } else { p.clone() }).collect()
 }
 
+enum ShadowsDefaults {
+    Saved,
+    Factory,
+}
+
 /// Opens `command`'s schema dialog using the current settings and editing target. The dialog's key
 /// is the command; Match Color captures its destination document and layer.
 pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
+    open_checked(app, command, None, ShadowsDefaults::Saved)
+}
+
+/// Recorded steps overlay only their explicit values, so omissions must keep the schema defaults.
+pub(crate) fn open_recorded_shadows(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    open_checked(app, SHADOWS_HIGHLIGHTS, None, ShadowsDefaults::Factory)
+}
+
+/// [`open`] for a recorded step that names its `layer`: Convert to Frame's Width and Height read
+/// `%` of that layer, which the step converts, rather than of the active one (#20578).
+pub(crate) fn open_for_layer(app: &mut PhotocraftApp, command: &str, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
+    open_checked(app, command, layer, ShadowsDefaults::Saved)
+}
+
+fn open_checked(app: &mut PhotocraftApp, command: &str, layer: Option<photocraft_doc::LayerId>, defaults: ShadowsDefaults) -> Result<DialogId, String> {
     // Render's drawings on a locked layer: an alert explains the lock instead of opening the dialog. The error
     // stays English for automation; the status bar translates it (`translated_refusal`).
     if let Some(message) = crate::enable_rules::locked_dialog_refusal(app, command) {
         crate::dialogs::alerts::alert(app, message);
         return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
     }
-    open_as(app, command, previews(command), None)
-}
-
-/// [`open`] for a recorded step that names its `layer`: Convert to Frame's Width and Height read
-/// `%` of that layer, which the step converts, rather than of the active one (#20578).
-pub(crate) fn open_for_layer(app: &mut PhotocraftApp, command: &str, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
-    if layer.is_none() {
-        return open(app, command);
-    }
-    if let Some(message) = crate::enable_rules::locked_dialog_refusal(app, command) {
-        crate::dialogs::alerts::alert(app, message);
-        return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
-    }
-    open_as(app, command, previews(command), layer)
+    open_as(app, command, previews(command), layer, defaults)
 }
 
 /// Edit-menu Define Brush Preset reports an empty source before asking for a name.
@@ -1561,10 +1626,16 @@ pub(crate) fn open_define_brush_preset(app: &mut PhotocraftApp) -> Result<Dialog
 /// canvas still places a preview that changes the document's size (#1436); its tests reach that path through here.
 #[doc(hidden)]
 pub fn open_previewing(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
-    open_as(app, command, true, None)
+    open_as(app, command, true, None, ShadowsDefaults::Saved)
 }
 
-fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
+fn open_as(
+    app: &mut PhotocraftApp,
+    command: &str,
+    preview: bool,
+    layer: Option<photocraft_doc::LayerId>,
+    defaults: ShadowsDefaults,
+) -> Result<DialogId, String> {
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
     let mut params = params(app, command, spec.params);
     if command == "layer.frame.convert" && layer.is_some() {
@@ -1644,11 +1715,39 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
     {
         fields.set("opacity", opacity);
     }
+    if command == SHADOWS_HIGHLIGHTS {
+        let ctx = app.ctx().clone();
+        let mut fields = reset.clone();
+        let saved_defaults = matches!(defaults, ShadowsDefaults::Saved);
+        if saved_defaults {
+            apply_shadows_defaults(&ctx, &params, &mut fields);
+        }
+        // Alt+Reset follows saves and clears made while this very dialog is open. A recorded step keeps the factory
+        // baseline, like its opening.
+        let reset_target = {
+            let (reset, params, opened) = (reset.clone(), params.clone(), fields.clone());
+            move |ctx: &egui::Context| {
+                let mut target = reset.clone();
+                if saved_defaults {
+                    apply_shadows_defaults(ctx, &params, &mut target);
+                }
+                if target != opened {
+                    target.set(SHADOWS_RESET_MARK, FieldValue::Bool(true));
+                }
+                target
+            }
+        };
+        // Show More is a view preference. Save and Shift+Reset touch only the ten adjustment values.
+        let mut rows = params.clone();
+        let settings = params.into_iter().filter(|p| SHADOWS_HIGHLIGHTS_SETTINGS.contains(&p.key.as_str())).collect();
+        rows.push(shadows_defaults_row(settings, reset_target.clone()));
+        let build = builder(app, command, title, rows, reset, preview, false);
+        return Ok(crate::dialogs::params::open_param_unsaved(app, command, fields, captured, move |fields| build(fields).reset_to(reset_target(&ctx))));
+    }
     let build = builder(app, command, title, params, reset, preview, false);
     let own_duotone = command == DUOTONE && document_duotone_type(app).is_some();
-    let id = if own_duotone || assign_memory.is_some() || matches!(command, HDR_TONING | SHADOWS_HIGHLIGHTS | SCALE_EFFECTS) {
-        // Assign Profile owns its per-model pick. HDR Toning (#14737), Shadows/Highlights (#26565)
-        // and Scale Effects (#14994) reopen at their defaults even if an older version saved values.
+    let id = if own_duotone || assign_memory.is_some() || matches!(command, HDR_TONING | SCALE_EFFECTS) {
+        // Assign Profile owns its per-model pick. HDR Toning (#14737) and Scale Effects (#14994) reopen at their defaults.
         // On a Duotone document the document's own type wins over the last confirmed one (#29005).
         crate::dialogs::params::open_param_unsaved(app, command, fields, captured, build)
     } else {
@@ -3254,6 +3353,10 @@ mod hdr_toning_reopen_tests;
 
 #[cfg(test)]
 mod shadows_highlights_reopen_tests;
+
+#[cfg(test)]
+#[path = "shadows_highlights_defaults_tests.rs"]
+mod shadows_highlights_defaults_tests;
 
 #[cfg(test)]
 mod shadows_highlights_shh_buttons_tests;
