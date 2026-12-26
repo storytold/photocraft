@@ -193,8 +193,8 @@ impl LensMap {
             k2: pk2,
             p1: pp1,
             p2: pp2,
-            ca_r: if lc.correct_ca { prof.ca_red } else { 0.0 } - lc.red_cyan * 4e-5,
-            ca_b: if lc.correct_ca { prof.ca_blue } else { 0.0 } - lc.blue_yellow * 4e-5,
+            ca_r: if lc.correct_ca { prof.ca_red } else { 0.0 } + lc.red_cyan * 4e-5,
+            ca_b: if lc.correct_ca { prof.ca_blue } else { 0.0 } + lc.blue_yellow * 4e-5,
             vig_profile: if lc.correct_vignette { prof.vignette } else { [0.0; 3] },
             vig_amount: lc.vignette_amount / 100.0,
             vig_mid: lc.vignette_midpoint.clamp(0.0, 100.0) / 100.0,
@@ -253,7 +253,13 @@ pub fn auto_scale(lc: &LensCorrection, frame: Rect) -> f64 {
         // since rotation or perspective with distortion can put the extreme between sparse
         // points.
         let (x0, y0, x1, y1) = (frame.x0 as f64 + 0.5, frame.y0 as f64 + 0.5, frame.x1 as f64 - 0.5, frame.y1 as f64 - 0.5);
-        let inside = |x: f64, y: f64| m.sample(x, y).is_some_and(|s| (x0..=x1).contains(&s.p[0]) && (y0..=y1).contains(&s.p[1]));
+        let in_frame = |p: [f64; 2]| (x0..=x1).contains(&p[0]) && (y0..=y1).contains(&p[1]);
+        // Keep the profile-only scale based on green. Manual fringe adjustments can
+        // pull a colour channel inside that border, so check all three in that case.
+        let manual_fringe = lc.red_cyan != 0.0 || lc.blue_yellow != 0.0;
+        let inside = |x: f64, y: f64| {
+            m.sample(x, y).is_some_and(|s| in_frame(s.p) && (!manual_fringe || (in_frame(s.pr) && in_frame(s.pb))))
+        };
         (0..frame.width()).all(|i| {
             let x = x0 + i as f64;
             inside(x, y0) && inside(x, y1)
@@ -494,6 +500,10 @@ pub fn correct(src: &Surface, frame: Rect, lc: &LensCorrection) -> Surface {
 }
 
 #[cfg(test)]
+#[path = "lens_fringe_direction_tests.rs"]
+mod lens_fringe_direction_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use photocraft_color::SampleType;
@@ -557,8 +567,8 @@ mod tests {
         assert!(m.sample(1.0, 1.0).unwrap().gain > 2.0);
         let d = LensMap::new(&LensCorrection { vignette_amount: -100.0, ..Default::default() }, frame);
         assert!(d.sample(1.0, 1.0).unwrap().gain < 0.5);
-        // Lateral CA scales red outward relative to green.
-        let ca = LensMap::new(&LensCorrection { red_cyan: -100.0, ..Default::default() }, frame).sample(10.0, 10.0).unwrap();
+        // Positive Red/Cyan samples farther out to shrink red relative to green.
+        let ca = LensMap::new(&LensCorrection { red_cyan: 100.0, ..Default::default() }, frame).sample(10.0, 10.0).unwrap();
         assert!(ca.pr[0] < ca.p[0]);
         // Vertical perspective −: the top edge samples a narrower source span (widens the top).
         let v = LensMap::new(&LensCorrection { vertical: -50.0, ..Default::default() }, frame);
