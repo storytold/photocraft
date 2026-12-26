@@ -2,27 +2,73 @@
 
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
-use serde_json::json;
+use photocraft_doc::text_styles::ParagraphStyleDef;
+use serde_json::{Value, json};
 
-use crate::character_styles_buttons_tests::{bottom_buttons, harness, panel};
+use crate::character_styles_buttons_tests::{AppHarness, bottom_buttons, click, harness, panel, pick};
 
 const BUTTONS: [&str; 4] = ["Clear Override", "Update the paragraph style with the text's overrides", "Create a paragraph style", "Delete the paragraph style"];
+
+/// The panel over text in the style "Loud" that is centred, which the style is not.
+fn centred() -> AppHarness {
+    let mut h = harness("paragraphStyles");
+    h.state_mut().run("type.setStyle", json!({"align": "center"})).unwrap();
+    h.run_steps(8);
+    h
+}
+
+fn styles(h: &AppHarness) -> &[ParagraphStyleDef] {
+    &h.state().session.active().unwrap().doc.text_styles.paragraph
+}
+
+/// Whether the text overrides its style.
+fn overridden(h: &mut AppHarness) -> bool {
+    h.state_mut().run("type.paragraphStyle.list", json!({})).unwrap()["current"]["paragraphOverride"] == json!(true)
+}
 
 #[test]
 fn the_paragraph_styles_panel_has_four_bottom_buttons_greyed_without_a_document() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let mut h = harness("paragraphStyles");
+    let mut h = centred();
     assert_eq!(bottom_buttons(&h), BUTTONS);
-    // The panel still holds this selection after the document is closed.
     panel(&h).query_all_by_role(Role::ListItem).last().expect("the style Loud").click();
     h.run_steps(8);
     let greyed = |h: &_| BUTTONS.map(|name| panel(h).get_by_role_and_label(Role::Button, name).accesskit_node().is_disabled());
-    assert_eq!(greyed(&h)[2..], [false, false], "New and Delete with a style selected");
+    assert_eq!(greyed(&h), [false; 4], "with a document and a style selected");
 
     // Without a document the Home screen would hide the panel.
     h.state_mut().session.prefs.edit(|prefs| prefs.general.auto_show_home_screen = false);
     h.state_mut().run("file.close", json!({"save": false})).unwrap();
     h.run_steps(8);
     assert!(h.state().session.active().is_none());
+    assert!(h.state().ui.type_panels.style_selection[1].lead.is_some(), "the panel still holds the closed document's selection");
     assert_eq!(greyed(&h), [true; 4]);
+}
+
+#[test]
+fn clear_override_and_redefine_run_the_paragraph_commands() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = centred();
+    assert!(overridden(&mut h));
+    click(&mut h, BUTTONS[0]);
+    assert!(!overridden(&mut h), "Clear Override");
+    assert_eq!(styles(&h)[0].para_attrs.get("align"), None, "the style keeps its alignment");
+
+    let mut h = centred();
+    click(&mut h, BUTTONS[1]);
+    assert!(!overridden(&mut h), "Redefine");
+    assert_eq!(styles(&h)[0].para_attrs.get("align").and_then(Value::as_str), Some("Center"), "the style takes the text's alignment");
+}
+
+#[test]
+fn both_menus_still_open_style_options_and_duplicate_a_paragraph_style() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    for row in [false, true] {
+        let mut h = centred();
+        pick(&mut h, row, "Style Options…");
+        assert!(h.state().ui.type_panels.options.is_some(), "row menu: {row}");
+        let mut h = centred();
+        pick(&mut h, row, "Duplicate Style");
+        assert_eq!(styles(&h).len(), 2, "row menu: {row}");
+    }
 }

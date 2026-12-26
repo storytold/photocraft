@@ -101,7 +101,8 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         .target(has_target)
         .text_selected(text_selected)
         .four_button_footer(true)
-        // The Character Styles panel keeps New enabled without a document (#31556 covers the paragraph styles only).
+        // The Character Styles panel keeps New, and Delete with a style still selected, enabled without a document: #31556
+        // covers the paragraph styles only.
         .no_document(paragraph && app.session.active().is_none())
         .empty(tl!("No document"))
         .show(ui);

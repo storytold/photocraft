@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 use crate::input::shortcut_dispatch::tests::app_harness;
 
-type AppHarness = Harness<'static, Box<PhotocraftApp>>;
+pub(crate) type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
 const CLEAR: &str = "Clear Override";
 const REDEFINE: &str = "Update the character style with the text's overrides";
@@ -52,7 +52,7 @@ pub(crate) fn bottom_buttons(h: &AppHarness) -> Vec<String> {
     buttons.iter().map(|button| button.accesskit_node().label().unwrap_or_default()).collect()
 }
 
-fn click(h: &mut AppHarness, button: &str) {
+pub(crate) fn click(h: &mut AppHarness, button: &str) {
     panel(h).get_by_role_and_label(Role::Button, button).click();
     h.run_steps(8);
 }
@@ -69,7 +69,7 @@ fn overridden(h: &mut AppHarness) -> bool {
 }
 
 /// Picks `item` in the panel menu, or with `row` in the menu a right-click on the row of "Loud" opens.
-fn pick(h: &mut AppHarness, row: bool, item: &str) {
+pub(crate) fn pick(h: &mut AppHarness, row: bool, item: &str) {
     if row {
         panel(h).get_by_role_and_label(Role::ListItem, "Loud, overridden").click_secondary();
     } else {
