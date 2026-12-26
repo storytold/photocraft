@@ -372,7 +372,6 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Layer"], "---", None, "---"),
     (&["Layer", "Layer Mask"], "Reveal All", None, "layer.layerMask.revealAll"),
     (&["Layer", "Layer Mask"], "Hide All", None, "layer.layerMask.hideAll"),
-    (&["Layer", "Layer Mask"], "---", None, "---"),
     (&["Layer", "Layer Mask"], "Reveal Selection", None, "layer.layerMask.revealSelection"),
     (&["Layer", "Layer Mask"], "Hide Selection", None, "layer.layerMask.hideSelection"),
     (&["Layer", "Layer Mask"], "From Transparency", None, "layer.layerMask.fromTransparency"),
