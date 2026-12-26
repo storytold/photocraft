@@ -29,7 +29,7 @@ impl Kind {
         if self.paragraph() { "paragraph" } else { "character" }
     }
 
-    /// The panel that shows the style's list.
+    /// The panel that lists the style.
     pub(crate) fn panel(self) -> &'static str {
         if self.paragraph() { "paragraphStyles" } else { "characterStyles" }
     }

@@ -8,13 +8,11 @@ use std::borrow::Cow;
 use craft::behavior::{DisplayOrder, EditEvent, ItemSource};
 use craft::text::ui::DocUnit;
 use craft::text::ui::character::{StyleAttribute, TextStyleOptions};
-use craft::theme::variant::Tone;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id};
 use craft::ui::layout_components::Stack;
 use craft::ui::list::ListRow;
-use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::form_dialogs::{FormDialog, SectionList};
 use craft::ui::runtime::env::Label;
 use photocraft_doc::text_styles::{ParagraphStyleDef, StyleAttrs};
@@ -59,10 +57,11 @@ pub(crate) enum Page {
 }
 
 impl Page {
-    /// The pages of a style of `kind`. A paragraph style's OpenType Features (#29170), Composition (#29171) and
-    /// Justification (#29173) have no settings here yet, so they are not listed.
+    /// The pages of a style of `kind`. A paragraph style's Composition (#29171) and Justification (#29173) have no
+    /// settings here yet, so they are not listed.
     fn all(kind: Kind) -> &'static [Page] {
-        if kind.paragraph() { &[Page::Basic, Page::Advanced, Page::Indents, Page::Hyphenation] } else { &[Page::Basic, Page::Advanced, Page::OpenType] }
+        const PAGES: [Page; 5] = [Page::Basic, Page::Advanced, Page::OpenType, Page::Indents, Page::Hyphenation];
+        if kind.paragraph() { &PAGES } else { &[Page::Basic, Page::Advanced, Page::OpenType] }
     }
 
     fn title(self) -> &'static str {
@@ -82,15 +81,19 @@ impl Page {
                 StyleAttribute::Font,
                 StyleAttribute::Size,
                 StyleAttribute::Leading,
+                StyleAttribute::Kerning,
                 StyleAttribute::Tracking,
+                StyleAttribute::Case,
+                StyleAttribute::Position,
                 StyleAttribute::Color,
                 StyleAttribute::FauxBold,
                 StyleAttribute::FauxItalic,
                 StyleAttribute::Underline,
                 StyleAttribute::Strikethrough,
+                StyleAttribute::UprightRoman,
             ],
-            Page::Advanced => &[StyleAttribute::BaselineShift],
-            Page::OpenType => &[],
+            Page::Advanced => &[StyleAttribute::VerticalScale, StyleAttribute::HorizontalScale, StyleAttribute::BaselineShift, StyleAttribute::Language],
+            Page::OpenType => &[StyleAttribute::OpenType],
             Page::Indents => &[
                 StyleAttribute::Align,
                 StyleAttribute::StartIndent,
@@ -102,6 +105,19 @@ impl Page {
             Page::Hyphenation => &[StyleAttribute::Hyphenate],
         }
     }
+}
+
+/// The choices of `page`'s Language row, none for a page without one: the Character panel's, then the language the
+/// style holds, by its tag, when a command or a file set one that is not among them.
+fn languages(page: Page, held: Option<&str>) -> Vec<(String, String)> {
+    if !page.rows().contains(&StyleAttribute::Language) {
+        return Vec::new();
+    }
+    let mut entries = crate::type_tool::language_entries();
+    if let Some(tag) = held.filter(|tag| !tag.is_empty() && !entries.iter().any(|(listed, _)| listed == tag)) {
+        entries.push((tag.to_owned(), tag.to_owned()));
+    }
+    entries
 }
 
 /// The page list's rows.
@@ -197,11 +213,19 @@ fn edit(styles: &TextStyles, kind: Kind, pending: &mut ParagraphStyleDef, params
         && let Some(opening) = styles.para_style(pending.id)
     {
         let resolved = &entry(styles, kind, opening)["resolved"];
-        next.char_attrs.retain(|key, value| opening.char_attrs.contains_key(key) || resolved["character"].get(key) != Some(value));
-        next.para_attrs.retain(|key, value| opening.para_attrs.contains_key(key) || resolved["paragraph"].get(key) != Some(value));
+        next.char_attrs.retain(|key, value| opening.char_attrs.contains_key(key) || !same(resolved["character"].get(key), value));
+        next.para_attrs.retain(|key, value| opening.para_attrs.contains_key(key) || !same(resolved["paragraph"].get(key), value));
     }
     *pending = next;
     Ok(())
+}
+
+/// Whether a style that results in `resolved` already has `value`. A resolved number has been through the model's `f32`.
+fn same(resolved: Option<&Value>, value: &Value) -> bool {
+    match (resolved.and_then(Value::as_f64), value.as_f64()) {
+        (Some(a), Some(b)) => a as f32 == b as f32,
+        _ => resolved == Some(value),
+    }
 }
 
 /// Takes `name` as the pending name; an empty one leaves it, as the command does.
@@ -296,7 +320,7 @@ impl StackDialog for TextStyleOptionsDialog {
             .shaped(|dialog| {
                 dialog.id(dialog_id(key(kind))).resizable(true).overlay(|overlay| {
                     // design: allow[literal-size/vec2](the options dialogs' opening and minimum sizes in points: every page fits)
-                    overlay.size(egui::vec2(760.0, 480.0)).min_size(egui::vec2(640.0, 480.0))
+                    overlay.size(egui::vec2(760.0, 580.0)).min_size(egui::vec2(640.0, 580.0))
                 })
             })
             .show(ui, |ui, _, pending| {
@@ -320,8 +344,11 @@ impl StackDialog for TextStyleOptionsDialog {
                             let (values, char_style) = option_values(&entry, kind.paragraph(), shown_page.rows());
                             let (families, faces) =
                                 (crate::type_tool::families_unless_scanning(), crate::type_tool::styles_unless_scanning(&char_style.font_family));
-                            let mut editor =
-                                TextStyleOptions::new(title.clone(), &values, shown_page.rows(), &families, &faces).unit(*unit).page(shown_page.title());
+                            let languages = languages(shown_page, char_style.language.as_deref());
+                            let mut editor = TextStyleOptions::new(title.clone(), &values, shown_page.rows(), &families, &faces)
+                                .unit(*unit)
+                                .page(shown_page.title())
+                                .languages(&languages);
                             if kind.paragraph() {
                                 // Basic Paragraph (0) keeps its name.
                                 editor = editor.unchecked().renamable(pending.id != 0);
@@ -335,9 +362,6 @@ impl StackDialog for TextStyleOptionsDialog {
                                 if let EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } = event {
                                     edits.extend(edit_of(&entry, kind.paragraph(), after));
                                 }
-                            }
-                            if shown_page.rows().is_empty() {
-                                Notice::new(Tone::Info, tl!("There are no OpenType settings here yet.")).layout(NoticeLayout::Centred).show(ui);
                             }
                         },
                     );

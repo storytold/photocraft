@@ -30,14 +30,14 @@ fn a_double_click_opens_the_dialog_on_its_pages_and_new_does_not() {
     let at = row(&h, "Strong");
     pointer(&mut h, at, Modifiers::NONE, 2);
     assert!(is_open(&h) && has(&h, "Paragraph Style Options"));
-    let tops: Vec<f32> = ["Basic Character Formats", "Advanced Character Formats", "Indents and Spacing", "Hyphenation"]
+    let tops: Vec<f32> = ["Basic Character Formats", "Advanced Character Formats", "OpenType Features", "Indents and Spacing", "Hyphenation"]
         .map(|page| {
             let named = |n: &egui_kittest::Node<'_>| n.accesskit_node().label().as_deref() == Some(page);
             h.query_all_by_role(Role::ListItem).chain(h.query_all_by_role(Role::ListBoxOption)).find(named).expect(page).rect().top()
         })
         .to_vec();
     assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "{tops:?}");
-    assert!(set(&mut h, "page", json!("openType")).is_err(), "a page without settings is not there");
+    assert!(set(&mut h, "page", json!("composition")).is_err(), "a page without settings is not there");
     set(&mut h, "page", json!("indents")).unwrap();
     let labels = ["Alignment", "Indent left margin", "Indent right margin", "Indent first line", "Add space before paragraph", "Add space after paragraph"];
     let named = |n: &egui_kittest::Node<'_>, name: &str| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':').eq_ignore_ascii_case(name));
