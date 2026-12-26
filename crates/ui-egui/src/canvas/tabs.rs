@@ -417,8 +417,20 @@ pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, consolid
 /// mask is targeted, "(Layer 1, Quick Mask/8)" in Quick Mask mode and "(Layer 1, Red/8)" or "(Layer 1, Alpha 1/8)"
 /// when a single colour or alpha channel is; "(Layer 1, Red/8...)" names the first of several targeted colour channels
 /// (#28561). The Background layer is named only with the composite targeted in a document with other layers,
-/// "(Background, RGB/8)". The tab's modified mark shows unsaved changes, so the text carries none.
+/// "(Background, RGB/8)". "[scaled]" follows while Pixel Aspect Ratio Correction stretches the view (#27921). The tab's
+/// modified mark shows unsaved changes, so the text carries none.
 pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
+    let scaled = if app.ui.view.display_aspect() == 1.0 { String::new() } else { format!(" {}", tl!("[scaled]")) };
+    title_with(app, i, zoom, &scaled)
+}
+
+/// [`tab_title_at`] without "[scaled]", for a place that does not show the stretched view: Print's label.
+pub(crate) fn unscaled_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
+    title_with(app, i, zoom, "")
+}
+
+/// The title of [`tab_title_at`] with `scaled` after the mode part, before a save's progress.
+fn title_with(app: &PhotocraftApp, i: usize, zoom: f32, scaled: &str) -> String {
     use photocraft_engine::channel_cmds::ChannelTarget;
     let zoom = super::tools::display_zoom(app, i).map_or(zoom, |zoom| zoom * 100.0);
     let Some(st) = app.session.documents().get(i) else { return String::new() };
@@ -464,7 +476,7 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     } else {
         String::new()
     };
-    format!("{} @ {}% ({layer}{mode}{mark}{preview}){saving}", titled_name(app, st), fmt_zoom(zoom))
+    format!("{} @ {}% ({layer}{mode}{mark}{preview}){scaled}{saving}", titled_name(app, st), fmt_zoom(zoom))
 }
 
 /// Whether the tab marks `st`'s profile as other than the working space: a tagged 8- or 16-bit RGB document whose
@@ -574,6 +586,10 @@ pub(super) fn move_target_after_filter(visible: &[usize], from: usize, to: usize
         None => document_count.saturating_sub(1),
     }
 }
+
+#[cfg(test)]
+#[path = "../canvas_scaled_title_tests.rs"]
+mod canvas_scaled_title_tests;
 
 #[cfg(test)]
 #[path = "../file_info_copyright_title_tests.rs"]
