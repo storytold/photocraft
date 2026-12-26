@@ -19,6 +19,8 @@ mod mixer_alt_click_empty_tests;
 
 const CMD: &str = "paint.mixerBrush";
 const MAX_TILES: usize = 256;
+/// The most dabs the live preview renders. Lower in this crate's unit tests, where 250,000 dabs take seconds.
+const MAX_PREVIEW_DABS: usize = if cfg!(test) { 20_000 } else { 250_000 };
 /// The largest tip the live preview renders; larger valid tips render on release.
 const PREVIEW_SIZE: f32 = 1024.0;
 const TILE: i32 = 256;
@@ -102,8 +104,8 @@ impl Core {
     /// Apply a batch against evolving working pixels and return its damage bounds.
     /// Dab, footprint and tile budgets apply only to live previews; the release replays without them.
     fn apply(&mut self, dabs: &[Dab]) -> Result<Rect> {
-        if self.preview_limits && self.count.saturating_add(dabs.len()) > 250_000 {
-            return Err(bad(CMD, "stroke exceeds 250000 dabs; start another stroke"));
+        if self.preview_limits && self.count.saturating_add(dabs.len()) > MAX_PREVIEW_DABS {
+            return Err(bad(CMD, format!("stroke exceeds {MAX_PREVIEW_DABS} dabs; start another stroke")));
         }
         let mut damage = Rect::EMPTY;
         for dab in dabs {

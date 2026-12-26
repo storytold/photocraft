@@ -677,6 +677,9 @@ pub struct SmartObject {
     /// The smart filter mask (one per smart object, as in Photoshop): where the
     /// filter stack's result shows over the unfiltered content.
     pub filter_mask: Option<LayerMask>,
+    /// The filter mask was deleted from these smart filters, rather than never painted (a mask is stored only once it
+    /// is painted). Erase to History reads it from its source. Not saved: a reopened document reads as never painted.
+    pub filter_mask_deleted: bool,
     /// Edit › Transform › Warp on the smart object, in source-image coordinates; applied before
     /// `transform` when re-rendering from the source, so warping stays lossless.
     pub warp: Option<photocraft_geom::warp::Warp>,
@@ -712,12 +715,19 @@ impl SmartObject {
             psd_raw: None,
             filters_enabled: true,
             filter_mask: None,
+            filter_mask_deleted: false,
             warp: None,
             stack_mode: None,
             interpolation: None,
             drawn_interpolation: None,
             perspective: None,
         }
+    }
+
+    /// Drops the filter mask, noting the deletion while the object still has the smart filters it belonged to.
+    pub fn drop_filter_mask(&mut self) {
+        let had = self.filter_mask.take().is_some();
+        self.filter_mask_deleted = !self.smart_filters.is_empty() && (had || self.filter_mask_deleted);
     }
 
     /// Resampling used to render the placement: the explicit choice, else the preference it was last drawn with,
@@ -1217,6 +1227,10 @@ pub struct Document {
     /// artboard. The render still lays their effects out as inside one (see
     /// [`Document::in_artboard`]). Empty in a document being edited.
     pub from_artboard: Vec<LayerId>,
+    /// The id a layer was first made under, for each id that Layer from Background or Background from Layer has since
+    /// put it under, so the layer's age can still be told (ids only grow). Part of the document because another
+    /// state of its history can hold a different layer under the same id. Not saved.
+    pub first_ids: std::collections::HashMap<LayerId, LayerId>,
 }
 
 /// The encoder settings a document's file was opened or saved with: what File › Save and the
@@ -1296,6 +1310,7 @@ impl Document {
             timeline: None,
             file_encoding: FileEncoding::default(),
             from_artboard: Vec::new(),
+            first_ids: Default::default(),
         }
     }
 

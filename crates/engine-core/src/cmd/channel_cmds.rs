@@ -67,6 +67,51 @@ fn has_channels(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
     if s.active().is_some_and(|d| !d.doc.channels.is_empty()) { Ok(()) } else { Err("the document has no alpha channels".into()) }
 }
+/// The channels of a Multichannel document are its image, so it keeps one; the Quick Mask does not count (#28412).
+const LAST_CHANNEL: &str = "a Multichannel document keeps at least one channel";
+fn is_last_channel(doc: &Document) -> bool {
+    doc.mode == ColorMode::Multichannel && doc.channels.len() == 1
+}
+fn refuse_last_channel(s: &Session) -> std::result::Result<(), String> {
+    if s.active().is_some_and(|d| is_last_channel(&d.doc)) { Err(LAST_CHANNEL.into()) } else { Ok(()) }
+}
+fn can_delete_channel(s: &Session) -> std::result::Result<(), String> {
+    has_channels(s)?;
+    refuse_last_channel(s)
+}
+fn can_merge_spot(s: &Session) -> std::result::Result<(), String> {
+    has_spot(s)?;
+    refuse_last_channel(s)
+}
+/// What a call of Delete Channel or Merge Spot Channel needs before the command's own checks. The last-channel rule
+/// is [`refuse_last_channel_call`], which reads the `channel` the call asks for first, so that a bad one gets its own error.
+pub(crate) fn removal_call_enabled(s: &Session, id: &str) -> Option<std::result::Result<(), String>> {
+    match id {
+        "channel.delete" => Some(has_channels(s)),
+        "channel.mergeSpot" => Some(has_spot(s)),
+        _ => None,
+    }
+}
+/// The last-channel refusal of a call of Delete Channel or Merge Spot Channel with params, judged in `Session::admit`
+/// so that it comes before a floating selection drops (a refusal inside the command would come after the drop). The
+/// call's `channel` is read as the command reads it: one that names no channel of the document keeps its own error.
+pub(crate) fn refuse_last_channel_call(s: &Session, id: &str, params: &Value) -> Result<()> {
+    if !matches!(id, "channel.delete" | "channel.mergeSpot") {
+        return Ok(());
+    }
+    let Some(st) = s.active() else { return Ok(()) };
+    if !is_last_channel(&st.doc) {
+        return Ok(());
+    }
+    if params.get("channel").is_some() {
+        refs::alpha_index(&st.doc, params, "channel", id)?;
+    } else if id == "channel.delete" && !matches!(st.channel_view.target, ChannelTarget::Alpha(_)) {
+        // Delete Channel fails on the missing `channel`, not on the last channel. Refuse it here, as the command does,
+        // so that the call stops before a floating selection drops for it.
+        return Err(refs::bad(id, "missing `channel`"));
+    }
+    Err(refs::bad(id, LAST_CHANNEL))
+}
 fn has_selection(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
     if s.active().is_some_and(|d| d.doc.selection.is_some()) { Ok(()) } else { Err("no selection".into()) }
@@ -157,6 +202,9 @@ mod tone_target;
 mod view;
 
 #[cfg(test)]
+mod alpha_names_tests;
+
+#[cfg(test)]
 mod channel_limit_tests;
 #[cfg(test)]
 mod mode_change_view_tests;
@@ -188,18 +236,21 @@ pub use targeting::color_restriction;
 pub use targeting::edits_channel;
 pub use targeting::inject_target;
 pub use targeting::is_channel_target;
+pub use targeting::remove_fills_pixels;
 pub use targeting::restrict_to_color;
 pub use targeting::target_layer_mask;
 pub use targeting::target_of;
 pub use targeting::target_surface;
 pub use targeting::uses_multichannel_shortcuts;
 pub(crate) use targeting::{EVERY_INK, EVERY_INK_COMMAND, ink_fan_out};
-pub use targeting::{FILL_KEY_IDS, follows_filter_mask, follows_target, follows_vector_mask_target, gray_target, read_target_surface};
+pub use targeting::{
+    FILL_KEY_IDS, INK_FILTERS, follows_filter_mask, follows_target, follows_vector_mask_target, gray_target, ink_filter_refusal, read_target_surface,
+};
 use targeting::{SLOT_KEY, target_cmd, target_slot};
 pub use targeting::{can_extend_target, joint_alpha_of_stroke};
 pub(crate) use targeting::{
-    channel_surface_for_filter, clear_channel, clear_color_channel, cut_color_channel, filter_mask_layer, filters_target_a_channel, mask_target_enabled,
-    routed, targeted_channel,
+    channel_surface_for_filter, clear_channel, clear_color_channel, cut_color_channel, filter_mask_layer, filters_every_ink, filters_target_a_channel,
+    mask_target_enabled, routed, targeted_channel,
 };
 pub use targeting::{invert_region, is_spot_target};
 pub use tone_target::{ToneTarget, resolve_tone_target};
@@ -275,7 +326,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             duplicate_channel
         ),
-        spec!("channel.delete", "Delete Channel", [], None, r##"{"channel":index|name?=targeted}"##, has_channels, delete_channel),
+        spec!("channel.delete", "Delete Channel", [], None, r##"{"channel":index|name?=targeted}"##, can_delete_channel, delete_channel),
         spec!("channel.rename", "Rename Channel", [], None, r##"{"channel":index|name,"name":str}"##, has_channels, rename_channel),
         spec!("channel.move", "Reorder Channel", [], None, r##"{"channel":index|name,"to":index}"##, has_channels, move_channel),
         spec!(
@@ -316,7 +367,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             options
         ),
-        spec!("channel.mergeSpot", "Merge Spot Channel", [], None, r##"{"channel":index|name?=targeted or first spot}"##, has_spot, merge_spot),
+        spec!("channel.mergeSpot", "Merge Spot Channel", [], None, r##"{"channel":index|name?=targeted or first spot}"##, can_merge_spot, merge_spot),
         spec!("channel.split", "Split Channels", [], None, r##"{"closeOriginal":bool=true}"##, can_split, split),
         spec!(
             "channel.merge",

@@ -296,6 +296,22 @@ fn sample_all_layers_on_a_smart_object_samples_the_composite_and_still_adds_a_la
     }
 }
 
+/// Sample All Layers with nothing visible near the stroke: the Smart Object stroke adds its edits
+/// layer all the same, unlike a Create new layer stroke on an ordinary layer (#32979).
+#[test]
+fn sample_all_layers_on_a_smart_object_adds_a_layer_with_nothing_in_reach() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 64, "depth": 8, "mode": "rgb", "background": "transparent"})).unwrap();
+    s.execute("select.rect", json!({"x": 180, "y": 28, "width": 6, "height": 6})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#101010"})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let steps = past(&s);
+    let r = s.execute("paint.remove", json!({"points": STROKE, "size": 16, "sampleAllLayers": true})).unwrap();
+    assert!(r["layer"].is_u64(), "no new layer: {r}");
+    assert_eq!(past(&s), steps + 1, "one history state");
+}
+
 /// A linked Smart Object (File › Place Linked) keeps a rendered cache like an embedded one, so its
 /// stroke takes the same path and the link itself is left alone.
 #[test]

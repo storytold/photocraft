@@ -20,6 +20,8 @@ use crate::PhotocraftApp;
 pub(crate) struct LayerBox {
     start: [f64; 2],
     end: [f64; 2],
+    /// The view's zoom at the press, so that the layers and the size shown agree when it changes during the drag.
+    zoom: f32,
     /// Where the button went down. Space moves `start` away from it.
     press: [f64; 2],
     /// The pointer left the press point at some step, so the release is not a click there.
@@ -28,9 +30,11 @@ pub(crate) struct LayerBox {
     add: bool,
     /// The actual Move tool skips Position locks. Temporary Move keeps ordinary rectangle picks.
     move_auto_select: bool,
-    /// An empty plain marquee from a locked-only hit clears the selection.
+    /// An empty plain marquee from a locked-only hit clears the selection. One from beside the artboards does too
+    /// ([`began_beside_boards`]).
     clear_on_empty: bool,
-    /// The layer selection the drag began with: what ⇧ adds to, and what a box that touches nothing leaves.
+    /// The layer selection the drag began with: what ⇧ adds to, and what a box that touches nothing leaves
+    /// unless it clears the selection.
     before: Option<LayersBefore>,
 }
 
@@ -43,14 +47,26 @@ struct LayersBefore {
     anchor: Option<LayerId>,
 }
 
+impl LayerBox {
+    /// What the box takes in: one pixel past the pointer's travel on each side, as the reference
+    /// application measures and picks at 100 % and 200 % (#28544). Other zooms and a drag along one axis only
+    /// were not measured.
+    fn reach(&self) -> Rect {
+        let rect = Rect::from_points(Point::new(self.start[0], self.start[1]), Point::new(self.end[0], self.end[1]));
+        let measured = (self.zoom == 1.0 || self.zoom == 2.0) && rect.width() > 0.0 && rect.height() > 0.0;
+        if measured { rect.inflate(1.0, 1.0) } else { rect }
+    }
+}
+
 /// Start the marquee at `p` after an empty or locked-only hit. With `move_auto_select`, the
 /// real Move tool skips effective Position as well as All locks. Set `clear_on_empty` for its
 /// locked-only press so an empty replacement marquee clears the selection.
-/// Temporary Move keeps ordinary lock filtering.
-pub(crate) fn begin(app: &mut PhotocraftApp, p: [f64; 2], add: bool, move_auto_select: bool, clear_on_empty: bool) {
+/// Temporary Move keeps ordinary lock filtering. `zoom` is the zoom of the view that was pressed (the front view is
+/// still the one before it during the press), kept for the whole drag.
+pub(crate) fn begin(app: &mut PhotocraftApp, p: [f64; 2], zoom: f32, add: bool, move_auto_select: bool, clear_on_empty: bool) {
     let before =
         app.session.active().map(|st| LayersBefore { doc: st.doc.id, selected: st.selection().to_vec(), active: st.active_layer, anchor: st.layer_anchor });
-    app.layer_box = Some(LayerBox { start: p, end: p, press: p, left: false, add, move_auto_select, clear_on_empty, before });
+    app.layer_box = Some(LayerBox { start: p, end: p, press: p, left: false, zoom, add, move_auto_select, clear_on_empty, before });
 }
 
 /// No visible layer has pixels at document point `p` (locked ones included).
@@ -97,6 +113,19 @@ pub(crate) fn drag_to(app: &mut PhotocraftApp, p: [f64; 2], reposition: bool) ->
     true
 }
 
+fn outside(rect: photocraft_geom::Rect, [x, y]: [f64; 2]) -> bool {
+    x < f64::from(rect.x0) || y < f64::from(rect.y0) || x >= f64::from(rect.x1) || y >= f64::from(rect.y1)
+}
+
+/// Whether the button went down for `b` beside every artboard of a document that has some, with Auto-Select on.
+fn began_beside_boards(app: &PhotocraftApp, b: &LayerBox) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    b.move_auto_select
+        && app.ui.tool_options.move_auto_select
+        && st.doc.has_artboards()
+        && st.doc.layers.iter().filter_map(|layer| layer.artboard()).all(|board| outside(board.rect, b.press))
+}
+
 /// Selects the layers the box `b` touches, starting over from the layer selection at the press, so a box that
 /// shrank drops layers again. A box without an area touches none, and neither does one drawn in a document that is
 /// no longer the active one.
@@ -107,10 +136,13 @@ fn select(app: &mut PhotocraftApp, b: &LayerBox) -> Result<(), String> {
     if w == 0.0 || h == 0.0 {
         return Ok(());
     }
+    // Beside the artboards a box that touches no layer leaves none selected (#28547), as a click does.
+    let clear_on_empty = b.clear_on_empty || began_beside_boards(app, b);
+    let reach = b.reach();
     let params = json!({
-        "x": b.start[0], "y": b.start[1], "width": w, "height": h,
+        "x": reach.x0, "y": reach.y0, "width": reach.width(), "height": reach.height(),
         "target": app.ui.tool_options.move_target, "mode": if b.add { "add" } else { "replace" },
-        "moveAutoSelect": b.move_auto_select, "clearOnEmpty": b.clear_on_empty,
+        "moveAutoSelect": b.move_auto_select, "clearOnEmpty": clear_on_empty,
     });
     app.run("layer.selectInRect", params).map(|_| ())
 }
@@ -148,16 +180,8 @@ pub(crate) fn release(app: &mut PhotocraftApp, p: [f64; 2], reposition: bool) ->
         // empty canvas between artboards. Wait for release so a drag still uses the marquee. A box that Space
         // moved without a size is no click, wherever it ends up (#28545).
         if let Some(st) = app.session.active() {
-            let at = b.press;
-            let outside = |rect: photocraft_geom::Rect| {
-                at[0] < f64::from(rect.x0) || at[1] < f64::from(rect.y0) || at[0] >= f64::from(rect.x1) || at[1] >= f64::from(rect.y1)
-            };
-            let between_boards = b.move_auto_select
-                && app.ui.tool_options.move_auto_select
-                && !b.clear_on_empty
-                && st.doc.has_artboards()
-                && st.doc.layers.iter().filter_map(|layer| layer.artboard()).all(|board| outside(board.rect));
-            if outside(st.doc.bounds()) || between_boards {
+            let between_boards = !b.clear_on_empty && began_beside_boards(app, &b);
+            if outside(st.doc.bounds(), b.press) || between_boards {
                 let _ = app.run("select.deselectLayers", json!({}));
             }
         }
@@ -178,8 +202,7 @@ pub(crate) fn cancel(app: &mut PhotocraftApp) {
 /// The width and height of the marquee being dragged, in document pixels, as the readout beside the pointer and the
 /// Info panel show them (#28548).
 pub(crate) fn size(app: &PhotocraftApp) -> Option<[f64; 2]> {
-    let b = app.layer_box.as_ref()?;
-    let rect = Rect::from_points(Point::new(b.start[0], b.start[1]), Point::new(b.end[0], b.end[1]));
+    let rect = app.layer_box.as_ref()?.reach();
     Some([rect.width(), rect.height()])
 }
 
@@ -197,6 +220,14 @@ pub(crate) fn show(app: &PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect) {
     let rect = Rect::from_points(Point::new(b.start[0], b.start[1]), Point::new(b.end[0], b.end[1]));
     Marquee::rect(tl!("Layer marquee"), rect).show_at(ui, canvas);
 }
+
+#[cfg(test)]
+#[path = "move_marquee_empty_artboard_tests.rs"]
+mod move_marquee_empty_artboard_tests;
+
+#[cfg(test)]
+#[path = "move_marquee_reach_tests.rs"]
+mod move_marquee_reach_tests;
 
 #[cfg(test)]
 mod tests {

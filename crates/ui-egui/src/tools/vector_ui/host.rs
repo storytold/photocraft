@@ -18,7 +18,7 @@ use serde_json::json;
 use super::freeform::{Admit, FreeformPenTool, freeform_locked_shape};
 use super::path_ops::{PathSelectionEvent, PathSelectionPass, PathSelectionTool};
 use super::pen::{self, pen_path};
-use super::pen_resume::{current_doc, draft_before_finish, remember_finish};
+use super::pen_resume::{current_doc, draft_before_finish, pen_resume_on_undo, remember_finish};
 use super::{PenPath, PhotocraftApp, VectorOwner, cancel_stale_pen, capture_pen_owner};
 use crate::canvas::document_display::CanvasHost;
 use crate::canvas::tools::{FamilyTool, ToolScope};
@@ -409,8 +409,8 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
     if let Some((points, straight, owner, target)) = state.freeform.take_finished()
         && target.is_none_or(|t| t.valid(app))
     {
-        if let Some(subpath) = state.freeform.take_continuation() {
-            pen::freeform_finish_continued(app, &points, &straight, owner, Some(subpath));
+        if let Some(end) = state.freeform.take_continuation() {
+            pen::freeform_finish_continued(app, &points, &straight, owner, Some(end));
         } else {
             pen::freeform_finish_owned(app, &points, &straight, owner);
         }
@@ -450,12 +450,12 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                     state.path_selection.owned_by(owner);
                 }
             }
-            PathSelectionEvent::Release { start, end, snap, shift, owner, duplicate } => {
+            PathSelectionEvent::Release { start, end, snap, shift, locked, owner, duplicate } => {
                 // Nor does its release move the whole path, as Path Selection's own does; a click still selects.
                 let nothing_pressed =
                     crate::direct_select::lender(app.ui.tool) && !app.ui.direct_selection.lent && super::path_ops::path_selection_offset(start, end).is_some();
                 if !nothing_pressed && owner.is_none_or(|o| o.valid(app)) {
-                    super::path_ops::path_selection_finish_snapped(app, start, end, snap, shift, duplicate);
+                    super::path_ops::path_selection_finish_snapped(app, start, end, snap, shift, locked, duplicate);
                 }
             }
         }
@@ -471,7 +471,8 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
 
 /// Gives back the open draft's last anchor (Edit › Undo while a draft is open). A resumed path's own anchors are not
 /// the draft's to take back: undoing past the ones added since drawing resumed drops the draft and leaves the path as it
-/// was (#6593). `false` with no draft.
+/// was (#6593). The anchors a save put into the document are still the draft's: Undo takes the save's step back first,
+/// which gives the Pen the path as it was at the save (#33131). `false` with no draft.
 pub(crate) fn remove_last(app: &mut PhotocraftApp) -> bool {
     if cancel_stale_pen(app) || !super::cancel_stale(app) {
         return false;
@@ -503,7 +504,22 @@ pub(crate) fn remove_last(app: &mut PhotocraftApp) -> bool {
         }
         return undone;
     }
-    if pen.resumes.as_ref().is_some_and(|r| pen.draft.knots.len() <= r.was.knots.len()) {
+    if pen.saved {
+        if pen::in_document(app, pen) {
+            let draft = app.ui.pen.take();
+            match pen_resume_on_undo(app) {
+                Ok(true) if app.ui.pen.is_some() => return remove_last(app),
+                Ok(_) => drop_draft(app),
+                Err(e) => {
+                    // History refused (the save still runs): the Pen keeps its path.
+                    app.ui.pen = draft;
+                    app.ui.status = e;
+                    app.ui.status_error = true;
+                }
+            }
+            return true;
+        }
+    } else if pen.resumes.as_ref().is_some_and(|r| pen.draft.knots.len() <= r.was.knots.len()) {
         drop_draft(app);
         return true;
     }
@@ -597,6 +613,26 @@ pub(crate) fn drop_draft(app: &mut PhotocraftApp) {
     release_draft(app);
 }
 
+/// Drops a draft whose anchors are gone: what a save put of it into the document goes too, by taking back the save's
+/// step (#33131).
+fn drop_removed(app: &mut PhotocraftApp) {
+    while app.ui.pen.as_ref().is_some_and(|p| p.saved) {
+        drop_draft(app);
+        match pen_resume_on_undo(app) {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(e) => {
+                // The draft is gone, but the finish it left is remembered: Undo once History is free takes the path back.
+                app.ui.status =
+                    crate::i18n::fmt(tl!("{error} The path a save wrote stays in the document: Edit › Undo, once it can, takes it back."), &[("error", &e)]);
+                app.ui.status_error = true;
+                break;
+            }
+        }
+    }
+    drop_draft(app);
+}
+
 /// Ends the Pen's open run once the app has finished or dropped the draft itself (a commit, a menu command, a stale
 /// owner): the Pen keeps the draft it is drawing until its run ends, so the next press would otherwise carry on the
 /// ended draft. Inside a pass the app holds stand-in tools and this does nothing; there the Pen reported the end
@@ -620,14 +656,14 @@ fn edit_draft(app: &mut PhotocraftApp, edit: EditEvent<EditSubpath>) -> bool {
         EditEvent::Commit { after, .. } => {
             // An empty commit removes the path a resumed draft held: nothing is left to commit.
             if after.knots.is_empty() {
-                drop_draft(app);
+                drop_removed(app);
                 return false;
             }
             set_draft(app, after);
             true
         }
         EditEvent::Cancel { .. } => {
-            drop_draft(app);
+            drop_removed(app);
             false
         }
         _ => false,
@@ -722,7 +758,7 @@ fn submit(app: &mut PhotocraftApp) {
     let work_path = |app: &PhotocraftApp| app.session.active().and_then(|st| st.doc.work_path.clone());
     let curvature = app.ui.pen.as_ref().is_some_and(|p| p.curvature);
     // A live Work Path (#12890) already holds the finished path: ↩ adds no step, so the change to compare with is none.
-    let live = app.ui.pen.as_ref().is_some_and(|p| p.live_path);
+    let live = app.ui.pen.as_ref().is_some_and(|p| p.live_path || p.saved);
     let before = work_path(app);
     if pen::pen_commit(app, false) && !curvature && (live || work_path(app) != before) {
         pen::deselect_finished_work_path(app);
