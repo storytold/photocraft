@@ -179,7 +179,8 @@ pub struct PuppetSession {
     pub layer: LayerId,
     /// Command to commit with (`edit.puppetWarp` or `layer.smartObjects.puppetWarp`).
     command: String,
-    /// The document without the layer: what the canvas shows under the preview.
+    /// The document without the pixels being warped (the layer, or its selected pixels): what the canvas shows under
+    /// the preview.
     pub preview_doc: Arc<Document>,
     /// The layer's opacity times its fill.
     opacity: f32,
@@ -187,7 +188,7 @@ pub struct PuppetSession {
     bounds: Rect,
     /// The pins, selection, options and undo steps.
     pub warp: PinWarpSession,
-    solver: PuppetPinSolver,
+    pub(crate) solver: PuppetPinSolver,
     textures: PreviewTextures,
     /// The text of the last refused edit, shown by the bar until the next edit.
     notice: Option<String>,
@@ -461,15 +462,33 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str) -> Res
     if app.ui.transform.is_some() {
         return Err("finish Free Transform first".into());
     }
-    let (layer, surface, _) = crate::distort_ui::active_pixels(app)?;
+    let (layer, mut surface, smart) = crate::distort_ui::active_pixels(app)?;
+    // A targeted mask is what the commit warps then, not the layer's pixels.
+    let lifts = !smart && crate::canvas::paint_target(app) != "mask";
     let st = app.session.active().ok_or("no document")?;
     let l = st.doc.layer(layer).ok_or("no layer")?;
+    // With a selection the commit moves the selected pixels only, so the mesh is theirs and the preview keeps the rest
+    // of the layer in place (#29674). The Background shows the vacated area transparent, as the commit leaves it.
+    let mut preview_doc = None;
+    if let Some(selection) = st.doc.selection.as_ref().filter(|_| lifts) {
+        let (lifted, rest) = photocraft_engine::transform_cmds::split_selected(&surface, selection).map_err(|e| e.to_string())?;
+        if lifted.content_bounds().is_empty() {
+            return Err("Could not use Puppet Warp because the selected area is empty.".into());
+        }
+        surface = lifted;
+        let mut doc = (*st.doc).clone();
+        photocraft_engine::extra_cmds::background_to_layer(&mut doc, layer);
+        if let Some(pixels) = doc.layer_mut(layer).and_then(|l| l.surface_mut()) {
+            *pixels = rest;
+        }
+        preview_doc = Some(Arc::new(doc));
+    }
     let bounds = surface.content_bounds();
     if bounds.is_empty() {
         return Err("Could not use Puppet Warp: the layer is empty".into());
     }
     let opacity = l.opacity * l.fill_opacity;
-    let preview_doc = crate::distort_ui::without_layer(&st.doc, layer);
+    let preview_doc = preview_doc.unwrap_or_else(|| crate::distort_ui::without_layer(&st.doc, layer));
     let image = crate::distort_ui::surface_image(&surface, bounds, 2048);
     let document = st.doc.id;
     let key = app.ui.alloc_id();
