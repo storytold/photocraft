@@ -500,6 +500,8 @@ mod quick_mask_history_name_tests;
 mod reduce_noise_empty_layer_tests;
 #[cfg(test)]
 mod smart_object_interpolation_preference_tests;
+#[cfg(test)]
+mod vanishing_point_selection_tests;
 
 #[cfg(test)]
 mod crystallize_last_size_tests;

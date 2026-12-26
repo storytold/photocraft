@@ -5,7 +5,7 @@
 //! shows ([`PcVanishingSource`]), the clone strokes painted onto a copy of the layer ([`Preview`]), and the answer to
 //! OK, which runs `filter.vanishingPoint` with the workspace's command so the whole session is one history step.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use web_time::Instant;
 
@@ -26,7 +26,8 @@ use egui::{Color32, ColorImage};
 use photocraft_algo::vanishing::{Edge, PlaneCheck as AlgoCheck, Scene, VpPlane, clone_dabs_from, clone_source};
 use photocraft_doc::{DocId, Document, Layer, LayerContent, LayerId};
 use photocraft_engine::jobs::{JobEvent, JobId, JobOutcome};
-use photocraft_engine::vp_cmds::{MAX_CLONE_DABS, MAX_CLONE_STROKES, VP, copy_changed, over, paste_onto, visible_image};
+use photocraft_engine::layer_place::{Place, insert_new};
+use photocraft_engine::vp_cmds::{MAX_CLONE_DABS, MAX_CLONE_STROKES, VP, copy_changed, keep_unselected, over, paste_onto, visible_image};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
@@ -118,6 +119,31 @@ impl RasterSource for SharedPicture {
     }
 }
 
+/// A clear picture as large as the paste: the workspace places and drags the paste by it while the preview shows the
+/// paste itself, cut to the selection.
+struct ClearPicture {
+    size: PixelSize,
+    revision: u64,
+}
+
+impl RasterSource for ClearPicture {
+    fn size(&self) -> PixelSize {
+        self.size
+    }
+
+    fn revision(&self) -> Revision {
+        Revision::new(self.revision)
+    }
+
+    fn damage(&self, _: Revision) -> Option<PixelRect> {
+        None
+    }
+
+    fn read(&self, _: PixelRect, _: u32, out: &mut ColorImage) {
+        out.pixels.fill(Color32::TRANSPARENT);
+    }
+}
+
 /// The workspace as the dialog host keeps it.
 type Hosted = HostedWorkspace<VanishingPointWorkspace>;
 
@@ -131,6 +157,14 @@ pub(crate) struct VpApp {
     pub(crate) dialog: DialogId,
     /// What the workspace shows.
     pub(crate) source: Arc<PcVanishingSource>,
+    /// The session as the picture was last brought up to date with it: an undo or redo changes the session and reports
+    /// no event, so `take` compares against this.
+    seen: VanishingPointSession,
+    /// The plane selected as the picture was last brought up to date with it: a click on another plane moves the paste
+    /// to it and reports no event.
+    selected: Option<usize>,
+    /// Whether a plane or paste drag is running, as the last event of either said.
+    gesture: bool,
 }
 
 /// The clipboard image the paste lands as, with its content bounds.
@@ -155,11 +189,27 @@ struct PaintContext {
     paste: Option<(usize, [f64; 2], f64)>,
 }
 
-impl PaintContext {
-    /// The context the workspace's OK would answer with, so the preview paints what OK will.
+/// What the workspace's command takes besides the session: New Layer, whether the paste is on and the selected plane.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Bar {
+    new_layer: bool,
+    /// Paste is on and the clipboard holds an image.
+    paste_on: bool,
+    selected: Option<usize>,
+}
+
+impl Bar {
     fn of(workspace: &VanishingPointWorkspace, has_paste: bool) -> Self {
-        let command = workspace.command(has_paste);
-        PaintContext { new_layer: command.new_layer, paste: command.paste.first().map(|p| (p.plane, p.at, p.width)) }
+        let settings = workspace.settings();
+        Bar { new_layer: settings.new_layer, paste_on: settings.paste && has_paste, selected: workspace.editor().selected() }
+    }
+
+    /// The context the workspace's OK would answer with for `session`, so the preview paints what OK will: the paste
+    /// goes on the selected plane, else the first.
+    fn context(&self, session: &VanishingPointSession) -> PaintContext {
+        let planes = session.planes.len();
+        let plane = self.selected.filter(|i| *i < planes).or((planes > 0).then_some(0));
+        PaintContext { new_layer: self.new_layer, paste: plane.filter(|_| self.paste_on).map(|plane| (plane, session.paste.at, session.paste.width)) }
     }
 }
 
@@ -168,6 +218,8 @@ impl PaintContext {
 struct Key {
     planes: Vec<VanishingPlane>,
     context: PaintContext,
+    /// New Layer without strokes: the picture is the document in layer order, not the strokes' working image.
+    layered: bool,
 }
 
 /// The clone strokes painted onto the target layer so far.
@@ -175,8 +227,13 @@ struct StampState {
     key: Key,
     /// On a new layer: the visible image the strokes sample, with the strokes so far.
     work: Option<Surface>,
+    /// On a new layer without strokes: the document as OK leaves it, the new layer directly above the opened one.
+    layered: Option<Surface>,
     /// The sampled image before the current stroke, retained across batches.
     source: Option<(usize, Surface)>,
+    /// With a selection: the sampled image with the whole current stroke on it. The dabs of its batches build up here,
+    /// so a soft selection edge mixes the stroke in once, as OK does.
+    stroke: Option<Surface>,
     /// The target layer's pixels as painted so far.
     out: Surface,
     /// The strokes painted, the last one possibly in part.
@@ -221,10 +278,13 @@ struct Preview {
     inputs: Inputs,
     scene: PcVanishingScene,
     state: Mutex<Option<StampState>>,
-    /// The bar's choices as the app last saw them; the job paints with them.
-    latest: Mutex<PaintContext>,
+    /// The bar's choices as the app last saw them; the paint takes its context from them and the session it paints.
+    latest: Mutex<Bar>,
     picture: OnceLock<SharedPicture>,
     shown: AtomicBool,
+    /// Counts the repaints and hides the app ran itself after a change of the session. A preview job that started
+    /// before one paints an older session and must not publish it.
+    epoch: AtomicU64,
 }
 
 impl Preview {
@@ -233,22 +293,54 @@ impl Preview {
         state.take().is_some()
     }
 
-    /// Paints `session`'s strokes with the context the app last saw.
-    fn paint_latest(&self, session: &VanishingPointSession) -> bool {
-        let context = *locked(&self.latest);
-        self.paint(session, context)
+    /// Drops the picture of a paste without strokes while the paste or a plane is dragged: the workspace's own overlay
+    /// follows the pointer, and the paste is cut to the selection again when the drag ends.
+    /// True when the picture went.
+    fn hide_dragged_paste(&self, session: &VanishingPointSession) -> bool {
+        if !session.strokes.is_empty() {
+            return false;
+        }
+        self.epoch.fetch_add(1, Ordering::AcqRel);
+        self.hide(&mut locked(&self.state))
+    }
+
+    /// Paints `session`'s strokes with the context that belongs to it: the bar's choices the app last saw, and the
+    /// session's own paste. A job gives the epoch it started in, and paints nothing when the app has repainted since
+    /// (checked under the state lock, so a hide cannot be undone by it).
+    fn paint_latest(&self, session: &VanishingPointSession, epoch: Option<u64>) -> bool {
+        let context = locked(&self.latest).context(session);
+        self.paint(session, context, epoch)
+    }
+
+    /// The document with `out` as the new layer OK inserts directly above the opened layer, flattened. The layer goes in
+    /// empty, as OK's does: `Place::AutoEditable` picks the artboard from the content a layer already has.
+    fn in_layer_order(&self, out: &Surface) -> Surface {
+        let mut doc = (*self.inputs.base).clone();
+        let layer = Layer::raster(doc.next_layer_name("Vanishing Point"), doc.pixel_format());
+        let id = insert_new(&mut doc, Some(self.inputs.layer), layer, Place::AutoEditable);
+        if let Some(surface) = doc.layer_mut(id).and_then(Layer::surface_mut) {
+            *surface = out.clone();
+        }
+        visible_image(&doc)
     }
 
     /// Paints what the picture does not show yet: the strokes after the ones painted, or everything when the planes,
     /// the paste or New Layer changed or the strokes are not a continuation. True when the picture changed.
-    fn paint(&self, session: &VanishingPointSession, context: PaintContext) -> bool {
+    fn paint(&self, session: &VanishingPointSession, context: PaintContext, epoch: Option<u64>) -> bool {
         let mut guard = locked(&self.state);
-        if session.strokes.is_empty() {
+        if epoch.is_some_and(|epoch| epoch != self.epoch.load(Ordering::Acquire)) {
+            return false;
+        }
+        // A paste alone is the workspace's own overlay, except with a selection, which cuts it.
+        let cut_paste = self.inputs.base.selection.is_some() && self.inputs.clip.is_some() && context.paste.is_some();
+        if session.strokes.is_empty() && !cut_paste {
             return self.hide(&mut guard);
         }
         let Some(sc) = self.scene.algo(&session.planes) else { return self.hide(&mut guard) };
         let canvas = self.inputs.canvas;
-        let key = Key { planes: session.planes.clone(), context };
+        let selection = self.inputs.base.selection.as_ref();
+        let layered = context.new_layer && session.strokes.is_empty();
+        let key = Key { planes: session.planes.clone(), context, layered };
         let stale = guard.as_ref().is_none_or(|s| s.key != key || !extends(&s.painted, &session.strokes));
         let mut area = Rect::EMPTY;
         if stale {
@@ -258,14 +350,19 @@ impl Preview {
             if let (Some((i, at, width)), Some(c)) = (context.paste, self.inputs.clip.as_ref())
                 && session.planes.get(i).is_some_and(|p| self.scene.check_plane(p) != PlaneCheck::Invalid)
             {
-                let _ = paste_onto(&sc, &mut out, i, &c.surface, c.rect, at, width);
+                // A paste alone that fails is not shown as the unchanged layer: that would hide the overlay. The next change retries.
+                if paste_onto(&sc, &mut out, i, &c.surface, c.rect, at, width, selection).is_err() && session.strokes.is_empty() {
+                    return self.hide(&mut guard);
+                }
             }
-            let work = context.new_layer.then(|| {
+            // Strokes sample the visible image; a paste alone shows as OK composes it, under the layers above.
+            let work = (context.new_layer && !layered).then(|| {
                 let mut w = visible_image(&self.inputs.base);
                 over(&mut w, &out);
                 w
             });
-            *guard = Some(StampState { key, work, source: None, out, painted: Vec::new() });
+            let layered = layered.then(|| self.in_layer_order(&out));
+            *guard = Some(StampState { key, work, layered, source: None, stroke: None, out, painted: Vec::new() });
         }
         let Some(st) = guard.as_mut() else { return false };
         let first = st.painted.len().saturating_sub(1);
@@ -277,20 +374,31 @@ impl Preview {
                 continue;
             }
             if st.source.as_ref().is_none_or(|(stroke, _)| *stroke != si) {
-                st.source = Some((si, st.work.as_ref().unwrap_or(&st.out).clone()));
+                let source = st.work.as_ref().unwrap_or(&st.out).clone();
+                st.stroke = selection.map(|_| source.clone());
+                st.source = Some((si, source));
             }
             let Some((_, source)) = st.source.as_ref() else { continue };
             let opacity = c.opacity as f32;
+            let mut dabs = |surface: &mut Surface| match st.stroke.as_mut() {
+                Some(stroke) => {
+                    let (_, a) = clone_dabs_from(&sc, stroke, source, c.source, *anchor, points, c.size, c.hardness, opacity, Some(canvas));
+                    let a = a.intersect(&canvas);
+                    keep_unselected(surface, stroke, source, a, selection);
+                    a
+                }
+                None => clone_dabs_from(&sc, surface, source, c.source, *anchor, points, c.size, c.hardness, opacity, Some(canvas)).1,
+            };
             let changed = match st.work.as_mut() {
                 Some(work) => {
                     let before = work.clone();
-                    let (_, a) = clone_dabs_from(&sc, work, source, c.source, *anchor, points, c.size, c.hardness, opacity, Some(canvas));
+                    let a = dabs(work);
                     // As OK does: only the canvas (the dabs' boxes can span far off it).
                     let a = a.intersect(&canvas);
                     copy_changed(&mut st.out, &before, work, a);
                     a
                 }
-                None => clone_dabs_from(&sc, &mut st.out, source, c.source, *anchor, points, c.size, c.hardness, opacity, Some(canvas)).1,
+                None => dabs(&mut st.out),
             };
             area = union(area, changed);
         }
@@ -303,7 +411,7 @@ impl Preview {
                 None => st.painted.push(c.clone()),
             }
         }
-        let shown = st.work.as_ref().unwrap_or(&st.out);
+        let shown = st.layered.as_ref().or(st.work.as_ref()).unwrap_or(&st.out);
         let changed = if stale {
             let image = surface_image(shown, canvas, usize::MAX);
             match self.picture.get() {
@@ -337,6 +445,7 @@ pub(crate) struct PcVanishingSource {
     scene: PcVanishingScene,
     image: SharedPicture,
     paste: Option<SharedPicture>,
+    clear_paste: Option<ClearPicture>,
     preview: Arc<Preview>,
 }
 
@@ -344,15 +453,17 @@ impl PcVanishingSource {
     fn new(base: Arc<Document>, layer: LayerId, surface: &Surface, canvas: Rect, clip: Option<Clip>) -> Self {
         let scene = PcVanishingScene::new(canvas);
         let paste = clip.as_ref().map(|c| SharedPicture::new(surface_image(&c.surface, c.rect, 1024)));
+        let clear_paste = paste.as_ref().map(|p| ClearPicture { size: p.size(), revision: fresh_revision() });
         let preview = Arc::new(Preview {
             inputs: Inputs { base, layer, canvas, clip },
             scene,
             state: Mutex::new(None),
-            latest: Mutex::new(PaintContext::default()),
+            latest: Mutex::new(Bar::default()),
             picture: OnceLock::new(),
             shown: AtomicBool::new(false),
+            epoch: AtomicU64::new(0),
         });
-        PcVanishingSource { scene, image: SharedPicture::new(surface_image(surface, canvas, usize::MAX)), paste, preview }
+        PcVanishingSource { scene, image: SharedPicture::new(surface_image(surface, canvas, usize::MAX)), paste, clear_paste, preview }
     }
 
     /// Whether the clipboard holds an image the paste can use.
@@ -366,8 +477,9 @@ impl VanishingPointSource for PcVanishingSource {
         &self.scene
     }
 
+    /// The layer, or the painted preview while it shows: without strokes the workspace asks only for this picture.
     fn image(&self) -> &dyn RasterSource {
-        &self.image
+        self.stamp_preview().unwrap_or(&self.image)
     }
 
     fn stamp_preview(&self) -> Option<&dyn RasterSource> {
@@ -378,18 +490,22 @@ impl VanishingPointSource for PcVanishingSource {
     }
 
     fn paste(&self) -> Option<&dyn RasterSource> {
+        if self.preview.shown.load(Ordering::Acquire) {
+            return self.clear_paste.as_ref().map(|p| p as &dyn RasterSource);
+        }
         self.paste.as_ref().map(|p| p as &dyn RasterSource)
     }
 
     fn preview_job(&self, request: &VanishingPreviewRequest) -> Job<PreviewDone, String> {
         let preview = self.preview.clone();
         let session = request.session.clone();
+        let epoch = preview.epoch.load(Ordering::Acquire);
         Job::new(move |_, cancel| {
             let start = Instant::now();
             if cancel.is_cancelled() {
                 return Err("cancelled".to_string());
             }
-            preview.paint_latest(&session);
+            preview.paint_latest(&session, Some(epoch));
             Ok(PreviewDone::new(start.elapsed()).backend("CPU"))
         })
     }
@@ -573,6 +689,7 @@ fn open_on(
     let source = Arc::new(PcVanishingSource::new(base, layer, &surface, canvas, clip));
     let restored = restore.is_some();
     let (session, mut settings) = restore.unwrap_or_default();
+    let seen = session.clone();
     settings.paste = source.has_paste();
 
     let open = VanishingPointOpen::new([canvas.width(), canvas.height()], name, StampLimits::new(MAX_CLONE_STROKES, MAX_CLONE_DABS))
@@ -582,12 +699,17 @@ fn open_on(
         .checkerboard(crate::canvas::document_display::checkerboard(app).unwrap_or_default());
     let dynamic: Arc<dyn VanishingPointSource> = source.clone();
     let dialog = app.framework.dialogs.open(HostedWorkspace::new(VanishingPointWorkspace::new(open), dynamic).held_ok());
-    // Given back strokes show at once, as they did before OK.
-    if restored && let Some(hosted) = app.framework.dialogs.get_by_id::<Hosted>(dialog) {
-        *locked(&source.preview.latest) = PaintContext::of(hosted.workspace(), source.has_paste());
-        source.preview.paint_latest(hosted.workspace().session());
+    let mut selected = None;
+    if let Some(hosted) = app.framework.dialogs.get_by_id::<Hosted>(dialog) {
+        let bar = Bar::of(hosted.workspace(), source.has_paste());
+        *locked(&source.preview.latest) = bar;
+        selected = bar.selected;
+        // Given back strokes show at once, as they did before OK.
+        if restored {
+            source.preview.paint_latest(hosted.workspace().session(), None);
+        }
     }
-    app.vanishing = Some(VpApp { document, layer, dialog, source });
+    app.vanishing = Some(VpApp { document, layer, dialog, source, seen, selected, gesture: false });
     app.ui.status = tl!("Vanishing Point: click four corners to create a plane").into();
     Ok(())
 }
@@ -626,7 +748,7 @@ fn apply(app: &mut PhotocraftApp, layer: LayerId, clip: Option<&Clip>, command: 
 
 /// The workspace's pump (a `TAKERS` row): paints the strokes the workspace reported, shows its refusals, answers a held
 /// OK, and drops the app's side once the workspace closed.
-pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(vp) = app.vanishing.as_ref() else { return };
     let (id, layer, source) = (vp.dialog, vp.layer, vp.source.clone());
     let Some(hosted) = app.framework.dialogs.get_mut_by_id::<Hosted>(id) else {
@@ -638,7 +760,14 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     let events = hosted.take_events();
     let ok = hosted.take_ok();
     let (mut paint, mut refresh, mut refused) = (false, false, Vec::new());
+    let (mut dragging, mut changed) = (false, false);
+    let mut gesture = None;
     for event in events {
+        match &event {
+            VanishingPointEvent::Planes(e) => (dragging, gesture) = (in_flight(e), Some(in_flight(e))),
+            VanishingPointEvent::Paste(e) => (dragging, gesture) = (in_flight(e), Some(in_flight(e))),
+            _ => {}
+        }
         match event {
             VanishingPointEvent::Refused(message) => refused.push(message),
             VanishingPointEvent::Settings(_) => (paint, refresh) = (true, true),
@@ -648,11 +777,42 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
             _ => {}
         }
     }
-    if paint {
-        if refresh {
-            *locked(&source.preview.latest) = PaintContext::of(hosted.workspace(), source.has_paste());
+    // An undo or redo inside the workspace changes the session, and a click on another plane moves the paste to it,
+    // without an event: the picture follows both. While a plane or the paste is dragged the session moves with the
+    // pointer, and the drop paints it.
+    let bar = Bar::of(hosted.workspace(), source.has_paste());
+    if let Some(vp) = app.vanishing.as_mut() {
+        vp.gesture = gesture.unwrap_or(vp.gesture);
+        if !vp.gesture {
+            let session = hosted.workspace().session();
+            if vp.selected != bar.selected {
+                // Only a paste follows the selected plane.
+                refresh = true;
+                paint |= bar.paste_on;
+            }
+            // With strokes left, the preview job the workspace starts for the new session paints it, off the UI thread;
+            // its epoch stays. Without strokes there is no job: the hide, or the paste alone, is painted here.
+            if vp.seen != *session && session.strokes.is_empty() {
+                (paint, refresh) = (true, true);
+            }
+            vp.seen = session.clone();
+            vp.selected = bar.selected;
         }
-        source.preview.paint_latest(hosted.workspace().session());
+    }
+    if refresh {
+        *locked(&source.preview.latest) = bar;
+    }
+    if paint {
+        // A job that started before this paints an older session.
+        source.preview.epoch.fetch_add(1, Ordering::AcqRel);
+        changed = source.preview.paint_latest(hosted.workspace().session(), None);
+    }
+    if dragging {
+        changed |= source.preview.hide_dragged_paste(hosted.workspace().session());
+    }
+    // The workspace was drawn before this: without input after a drop, nothing else would show the new picture.
+    if changed {
+        ctx.request_repaint();
     }
     for message in refused {
         app.ui.status = message.text.as_str().to_string();
