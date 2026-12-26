@@ -1,0 +1,127 @@
+//! View › Pixel Aspect Ratio's list is keyed by factor, not by name (#27908).
+
+use serde_json::{Value, json};
+
+use crate::PhotocraftApp;
+
+const PAR: &str = "view.pixelAspectRatio.";
+const ANAMORPHIC: &str = "view.pixelAspectRatio.anamorphic2To1";
+
+fn app() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
+    app.sync_views();
+    app
+}
+
+fn invoke(app: &mut PhotocraftApp, item: &str, params: Value) {
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(app, &ctx, &format!("{PAR}{item}"), params).unwrap_or_else(|e| panic!("{item}: {e}"));
+}
+
+fn save(app: &mut PhotocraftApp, name: &str, ratio: f64) {
+    invoke(app, "custom", json!({"name": name, "ratio": ratio}));
+}
+
+/// The submenu's ratios as `(menu id, label)`, from Square on.
+fn list(app: &PhotocraftApp) -> Vec<(String, String)> {
+    let rows = crate::menus::menu_rows(app).into_iter().filter(|r| r.path == ["View", "Pixel Aspect Ratio"]);
+    rows.skip_while(|r| !r.command.id.ends_with(".square")).map(|r| (r.command.id, r.label)).collect()
+}
+
+fn labels(app: &PhotocraftApp) -> Vec<String> {
+    list(app).into_iter().map(|(_, label)| label).collect()
+}
+
+/// The labels of the submenu's checked rows.
+fn checked(app: &PhotocraftApp) -> Vec<String> {
+    let rows = crate::menus::menu_rows(app).into_iter();
+    rows.filter(|r| r.path == ["View", "Pixel Aspect Ratio"] && r.kind.checked() == Some(true)).map(|r| r.label).collect()
+}
+
+/// A new app with the preferences `app` leaves behind.
+fn restart(app: &PhotocraftApp) -> Box<PhotocraftApp> {
+    let saved = app.session.prefs().clone();
+    let mut next = self::app();
+    next.session.prefs.edit(|p| *p = saved);
+    crate::workspace_ui::load(&mut next);
+    next
+}
+
+#[test]
+fn a_listed_factor_renames_its_entry_and_a_new_one_goes_to_the_end() {
+    let mut app = app();
+    let factory = list(&app);
+    let slot = factory.iter().position(|(id, _)| id == ANAMORPHIC).unwrap();
+
+    // A factory entry takes the name in its place, and shows it untranslated.
+    save(&mut app, "Untitled", 2.0);
+    let mut want = factory.clone();
+    want[slot].1 = "Untitled (2)".into();
+    assert_eq!(list(&app), want);
+    assert_eq!(checked(&app), ["Untitled (2)"]);
+    assert_eq!(crate::workspace_ui::shown_par_label(&app, ANAMORPHIC, "Untitled (2)", "Anamorph 2:1 (2)".into()), "Untitled (2)");
+
+    // New factors go to the end, whatever their name; a saved one is renamed in its place.
+    save(&mut app, "Untitled", 0.1);
+    save(&mut app, "Untitled", 3.0);
+    save(&mut app, "Cinema", 1.25);
+    save(&mut app, "Wide", 3.0);
+    assert_eq!(labels(&app)[factory.len()..], ["Untitled (0.1)", "Wide (3)", "Cinema (1.25)"]);
+    assert_eq!(checked(&app), ["Wide (3)"]);
+
+    // Factor 1 adds an entry, and Square keeps the check.
+    save(&mut app, "One", 1.0);
+    assert_eq!(labels(&app).last().unwrap(), "One (1)");
+    assert_eq!(checked(&app), [factory[0].1.as_str()]);
+
+    // Reset gives the factory names back; Append keeps the saved ratios no factory entry gives.
+    invoke(&mut app, "reset", json!({"mode": "append"}));
+    assert_eq!(list(&app)[..factory.len()], factory);
+    assert_eq!(labels(&app)[factory.len()..], ["Untitled (0.1)", "Wide (3)", "Cinema (1.25)"]);
+    save(&mut app, "Untitled", 2.0);
+    invoke(&mut app, "reset", json!({"mode": "replace"}));
+    assert_eq!(list(&app), factory);
+}
+
+#[test]
+fn entries_that_share_a_name_are_chosen_and_deleted_on_their_own_and_kept() {
+    let mut app = app();
+    let factory = list(&app).len();
+    for ratio in [2.0, 0.1, 3.0, 4.0] {
+        save(&mut app, "Untitled", ratio);
+    }
+    let mut app = restart(&app);
+    let before = list(&app);
+    assert_eq!(labels(&app)[factory..], ["Untitled (0.1)", "Untitled (3)", "Untitled (4)"]);
+    assert_eq!(before[factory].0, format!("{PAR}saved.Untitled"), "the first one's id is its name");
+    for (id, label) in before.iter().filter(|(_, label)| label.starts_with("Untitled")) {
+        invoke(&mut app, id.strip_prefix(PAR).unwrap(), json!({}));
+        assert_eq!(checked(&app), [label.as_str()], "{id}");
+    }
+
+    // Deleting one, the first included, leaves the others with their ids, also after a restart.
+    invoke(&mut app, "delete", json!({"preset": "saved.Untitled"}));
+    invoke(&mut app, "delete", json!({"preset": "anamorphic2To1"}));
+    let kept: Vec<_> = before.iter().filter(|(_, label)| label != "Untitled (0.1)" && label != "Untitled (2)").cloned().collect();
+    assert_eq!(list(&app), kept);
+    assert_eq!(list(&restart(&app)), kept);
+}
+
+/// Earlier versions listed a factor once per name.
+#[test]
+fn a_list_with_one_factor_twice_still_loads() {
+    let mut app = app();
+    let factory = list(&app).len();
+    let section = json!({"deleted": ["hdv1080"], "saved": [{"name": "Two", "ratio": 2.0}, {"name": "A", "ratio": 3.0}, {"name": "B", "ratio": 3.0}]});
+    app.session.prefs.edit(|p| {
+        p.sections.insert(photocraft_engine::prefs::PIXEL_ASPECT_RATIOS_SECTION.into(), section);
+    });
+    let mut app = restart(&app);
+    assert_eq!(labels(&app)[factory - 1..], ["Two (2)", "A (3)", "B (3)"]);
+    save(&mut app, "B", 3.0);
+    assert_eq!(checked(&app), ["B (3)"]);
+    save(&mut app, "C", 3.0);
+    assert_eq!(labels(&app)[factory - 1..], ["Two (2)", "C (3)", "B (3)"]);
+    assert_eq!(checked(&app), ["C (3)"]);
+}
