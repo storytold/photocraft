@@ -191,6 +191,9 @@ fn can_layer_via_cut(s: &Session) -> std::result::Result<(), String> {
     layer_new_mode_enabled(s)?;
     has_pixels(s)?;
     let d = s.active().ok_or("no document open")?;
+    if d.selected_layers().len() > 1 {
+        return Err("select a single layer to use Layer Via Cut".into());
+    }
     let path = d.active_layer.and_then(|id| d.doc.path_of(id)).unwrap_or_default();
     let groups = path.split_last().map_or(&[][..], |(_, groups)| groups);
     if d.doc.locks_at(groups).all { Err("the layer is in a locked group".into()) } else { Ok(()) }
@@ -1907,3 +1910,7 @@ mod edit_paste_special_history_tests;
 #[cfg(test)]
 #[path = "layer_via_appearance_tests.rs"]
 mod layer_via_appearance_tests;
+
+#[cfg(test)]
+#[path = "layer_via_cut_multi_tests.rs"]
+mod layer_via_cut_multi_tests;
