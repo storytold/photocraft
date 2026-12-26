@@ -294,16 +294,19 @@ pub(crate) fn take_open_alerts(app: &mut PhotocraftApp, _ctx: &egui::Context) {
 impl PhotocraftApp {
     /// Open `bytes` read from the file at `path`: the document is named after the file, keeps
     /// `path` for File › Save unless it is a derivative preview, and `path` goes to the top of Open Recent. Returns the import
-    /// warnings (also shown to the user).
+    /// warnings (also shown to the user). Nothing tells which file the bytes came from, so a raw's settings and marks are
+    /// not saved beside `path`: [`Self::open_path`] reads the file itself and knows.
     pub fn open_file(&mut self, path: &str, bytes: &[u8]) -> Result<Vec<String>, String> {
-        self.open_file_placed(path, bytes, None, None)
+        self.open_file_placed(path, bytes, None, None, None)
     }
 
-    /// [`Self::open_file`] for a file dropped on a tab slot or opened as one of a set.
+    /// [`Self::open_file`] for a file dropped on a tab slot or opened as one of a set. `file` is the one `bytes` were
+    /// read from, as that read had it open, never what `path` leads to later.
     pub(crate) fn open_file_placed(
         &mut self,
         path: &str,
         bytes: &[u8],
+        file: Option<photocraft_io::OpenedFile>,
         slot: Option<usize>,
         order: Option<crate::jobs_ui::OpenOrder>,
     ) -> Result<Vec<String>, String> {
@@ -315,10 +318,10 @@ impl PhotocraftApp {
         let fonts = photocraft_engine::document_fonts::activate(std::path::Path::new(path));
         if self.background_jobs {
             // The path and Open Recent are recorded when the background open finishes.
-            crate::jobs_ui::start_open(self, &display_name(path), Some(path.to_string()), crate::jobs_ui::bytes(bytes), slot, order)?;
+            crate::jobs_ui::start_open(self, &display_name(path), Some(path.to_string()), crate::jobs_ui::bytes(bytes), file, slot, order)?;
             return Ok(fonts.warnings);
         }
-        self.open_bytes_placed_with(&display_name(path), bytes, Some(path), slot, order, fonts.warnings)
+        self.open_bytes_placed_with(&display_name(path), bytes, Some(path), file, slot, order, fonts.warnings)
     }
 
     /// Record that the active document was just opened from `path`: File › Save writes back to it
@@ -382,13 +385,14 @@ impl PhotocraftApp {
                 &display_name(path),
                 Some(path.to_string()),
                 photocraft_engine::jobs::OpenSource::Path(path.to_string()),
+                None,
                 slot,
                 order,
             )?;
             return Ok(Vec::new());
         }
-        let bytes = photocraft_format::read_file(std::path::Path::new(path)).map_err(|e| format!("{path}: {e}"))?;
-        self.open_file_placed(path, &bytes, slot, order)
+        let (bytes, file) = photocraft_io::OpenedFile::read(std::path::Path::new(path)).map_err(|e| format!("{path}: {e}"))?;
+        self.open_file_placed(path, &bytes, file, slot, order)
     }
 
     #[cfg(target_arch = "wasm32")]

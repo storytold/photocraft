@@ -4,7 +4,7 @@
 use craft::imaging::raw::RawDevelopSettings as CameraRaw;
 use serde_json::{Value, json};
 
-use super::tests::raw_app;
+use super::tests::{open_read, raw_app};
 use super::{PhotocraftApp, filmstrip, menu};
 
 /// Three raws in the filmstrip, the first shown.
@@ -89,8 +89,8 @@ fn the_first_edit_reaching_a_held_raw_keeps_its_sidecar_crop_for_open() {
     // Queued while sidecars are ignored, the raws hold no crop; the preference is back on before any edit.
     app.run("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
     let ctx = app.ctx().clone();
-    app.open_file(&raw_path, &dng).unwrap();
-    app.open_file(&other, &dng).unwrap();
+    open_read(&mut app, &raw_path, &dng);
+    open_read(&mut app, &other, &dng);
     app.run("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": false})).unwrap();
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
 
