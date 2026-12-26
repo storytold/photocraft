@@ -18,13 +18,21 @@ fn document(s: &mut Session, styles: &[(&str, &str)]) -> u64 {
     layer
 }
 
-/// The bytes of a file with the paragraph styles `styles`, one of them named as the base style, and a character style.
+/// The bytes of a file with the paragraph styles `styles`, one more named as the base style, and a character style of
+/// 40 pt whose attributes every paragraph style has: as another application saves character attributes, since the
+/// export writes none for a paragraph style (#31481).
 fn file(styles: &[(&str, &str)]) -> Value {
     let mut s = crate::session();
     document(&mut s, styles);
     s.execute("type.paragraphStyle.new", json!({"name": "Basic Paragraph", "attrs": {"align": "right"}, "fromSelection": false})).unwrap();
     s.execute("type.characterStyle.new", json!({"name": "Loud", "attrs": {"size": 40}, "fromSelection": false})).unwrap();
-    let bytes = photocraft_io::export(doc(&s), "psd", &Default::default()).unwrap().bytes;
+    let mut bytes = photocraft_io::export(doc(&s), "psd", &Default::default()).unwrap().bytes;
+    let key = b"/DefaultStyleSheet ";
+    let slots: Vec<usize> = bytes.windows(key.len()).enumerate().filter(|(_, w)| w == key).map(|(at, _)| at + key.len()).collect();
+    assert!(!slots.is_empty(), "the paragraph sheets name a character sheet");
+    for at in slots {
+        bytes[at] = b'1';
+    }
     json!({"data": photocraft_paint::tile::b64_encode(&bytes)})
 }
 
@@ -45,9 +53,10 @@ fn aligns(s: &Session) -> Vec<(&str, &str)> {
     doc(s).text_styles.paragraph.iter().map(|d| (d.name.as_str(), d.para_attrs["align"].as_str().unwrap())).collect()
 }
 
-fn text_align(s: &Session, layer: u64) -> TextAlign {
+/// The alignment and the size of the text in `layer`.
+fn look(s: &Session, layer: u64) -> (TextAlign, f32) {
     let LayerContent::Text(t) = &doc(s).layer(LayerId(layer)).unwrap().content else { panic!("type") };
-    t.paragraph_runs()[0].style.align
+    (t.paragraph_runs()[0].style.align, t.char_runs()[0].style.size_pt.round())
 }
 
 #[test]
@@ -60,6 +69,7 @@ fn new_names_are_appended_without_a_history_state_and_nothing_else_is_loaded() {
     let r = s.execute(LOAD, file(&[("B", "center"), ("A", "right")])).unwrap();
     assert_eq!((&r["added"], &r["replaced"], &r["skipped"]), (&json!(2), &json!(0), &json!(0)), "the base style is not counted: {r}");
     assert_eq!(aligns(&s), [("Own", "Right"), ("B", "Center"), ("A", "Right")]);
+    assert_eq!(doc(&s).text_styles.paragraph[1].char_attrs["size_pt"].as_f64().map(f64::round), Some(40.0));
     assert_eq!(steps(&s), before);
     assert!(s.active().unwrap().is_dirty());
     assert_eq!(doc(&s).text_styles.basic, basic);
@@ -75,7 +85,8 @@ fn known_names_need_a_choice_and_replace_restyles_the_text_in_one_undoable_step(
         let layer = document(&mut s, &[("Head", "right")]);
         let id = doc(&s).text_styles.paragraph[0].id;
         s.execute("type.paragraphStyle.apply", json!({"id": id, "layer": layer, "clearOverrides": true})).unwrap();
-        assert_eq!(text_align(&s, layer), TextAlign::Right);
+        let old = look(&s, layer);
+        assert_eq!(old, (TextAlign::Right, 12.0));
         let (own, before) = (doc(&s).clone(), steps(&s));
 
         let refusal = s.execute(LOAD, source.clone()).unwrap_err().to_string();
@@ -83,14 +94,14 @@ fn known_names_need_a_choice_and_replace_restyles_the_text_in_one_undoable_step(
         assert_eq!(*doc(&s), own);
 
         s.execute(LOAD, with(source.clone(), if replace { "replace" } else { "skip" })).unwrap();
-        let (name, align) = if replace { ("Center", TextAlign::Center) } else { ("Right", TextAlign::Right) };
+        let (name, new) = if replace { ("Center", (TextAlign::Center, 40.0)) } else { ("Right", old) };
         assert_eq!(aligns(&s), [("Head", name), ("New", "Right")]);
-        assert_eq!(text_align(&s, layer), align);
+        assert_eq!(look(&s, layer), new);
         assert_eq!(steps(&s) - before, usize::from(replace));
         if replace {
             s.execute("edit.undo", json!({})).unwrap();
-            assert_eq!(text_align(&s, layer), TextAlign::Right);
-            assert_eq!(aligns(&s)[0], ("Head", "Right"));
+            assert_eq!(look(&s, layer), old);
+            assert_eq!(aligns(&s), [("Head", "Right"), ("New", "Right")], "a new name is no part of the step");
         }
     }
 }
