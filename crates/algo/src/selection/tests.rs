@@ -475,6 +475,23 @@ fn polygon_area_and_aa() {
     assert!(polygon(&[(0.0, 0.0), (1.0, 1.0)], a, true).iter().all(|v| *v == 0.0));
 }
 
+#[test]
+fn hard_polygon_keeps_diagonal_pixels_when_reversed() {
+    let area = Rect::new(0, 0, 11, 11);
+    let mut triangle = [(0.0, 0.0), (11.0, 11.0), (0.0, 11.0)];
+    let forward = polygon(&triangle, area, false);
+    triangle.reverse();
+    let backward = polygon(&triangle, area, false);
+    for y in 0..11 {
+        for x in 0..11 {
+            // The right endpoint of a span is excluded, even on a pixel centre.
+            let expected = if x < y { 1.0 } else { 0.0 };
+            assert_eq!(forward[y * 11 + x], expected, "forward at ({x}, {y})");
+            assert_eq!(backward[y * 11 + x], expected, "backward at ({x}, {y})");
+        }
+    }
+}
+
 /// The previous polygon fill (every edge tested on every sub-row), kept as the oracle.
 fn old_polygon(points: &[(f32, f32)], area: Rect, anti_alias: bool) -> Vec<f32> {
     let (w, h) = (area.width() as usize, area.height() as usize);

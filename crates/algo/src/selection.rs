@@ -1723,7 +1723,17 @@ pub fn polygon_window(points: &[(f32, f32)], canvas: Rect, window: Rect, anti_al
                     continue;
                 }
                 xs.clear();
-                xs.extend(active.iter().map(|&&Edge { a, b, .. }| a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0)));
+                xs.extend(active.iter().map(|&&Edge { a, b, .. }| {
+                    if anti_alias || !(a.0.is_finite() && a.1.is_finite() && b.0.is_finite() && b.1.is_finite()) {
+                        return a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0);
+                    }
+                    // On a hard edge, rounding a centre crossing up by one ulp adds a whole
+                    // pixel. Intersect top to bottom in either winding and round only once.
+                    let (a, b) = if a.1 < b.1 { (a, b) } else { (b, a) };
+                    let dx = f64::from(b.0) - f64::from(a.0);
+                    let dy = f64::from(b.1) - f64::from(a.1);
+                    (f64::from(a.0) + (f64::from(y) - f64::from(a.1)) * dx / dy) as f32
+                }));
                 xs.sort_by(|a, b| a.total_cmp(b));
                 for span in xs.as_chunks::<2>().0 {
                     let (x0, x1) = ((span[0] - canvas.x0 as f32).max(0.0), (span[1] - canvas.x0 as f32).min(canvas.width() as f32));
