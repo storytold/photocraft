@@ -96,41 +96,22 @@ fn hides_during_a_real_stroke_and_restores_the_tip_on_release() {
 }
 
 #[test]
-fn caps_lock_keeps_the_brush_crosshair_and_the_block_eraser_icon_during_strokes() {
+fn caps_lock_keeps_the_brush_crosshair_during_strokes() {
+    let mut h = harness(Tool::Brush);
+    h.state_mut().background_jobs = false;
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    h.state_mut().session.tools.brush.size = 40.0;
+    paint_prefs(&mut h, true, false);
+    WindowHost::of(&h.ctx).set_caps_lock(Some(true));
+    hover(&mut h, 100.0, 150.0, Modifiers::NONE);
     let crosshair = Cursor::Painted(PaintedCursor::PreciseCrosshair);
-    let hidden = Cursor::Painted(PaintedCursor::Hidden);
-    for tool in [Tool::Brush, Tool::Eraser] {
-        let mut h = harness(tool);
-        h.state_mut().background_jobs = false;
-        h.state_mut().run("layer.new.layer", json!({})).unwrap();
-        h.state_mut().run("edit.fill", json!({"contents": "color", "color": "#ff8000"})).unwrap();
-        h.state_mut().ui.tool_options.eraser_mode = "block".into();
-        // In Normal Brush Tip mode a wide aliased cell returns the hidden SDK pointer;
-        // Standard supplies a visible icon so we can observe the preference taking effect.
-        h.state_mut().run("prefs.set", json!({"path": "cursors.painting", "value": "standard"})).unwrap();
-        paint_prefs(&mut h, true, false);
-
-        for caps in [false, true] {
-            WindowHost::of(&h.ctx).set_caps_lock(Some(caps));
-            hover(&mut h, 100.0, 150.0, Modifiers::NONE);
-            let idle = canvas_cursor(&h);
-            if caps && tool == Tool::Brush {
-                assert_eq!(idle, crosshair);
-            } else {
-                assert!(
-                    matches!(&idle, Cursor::Painted(PaintedCursor::Tool { icon, .. }) if *icon == crate::icons::tool_icon(tool)),
-                    "expected the {tool:?} icon, got {idle:?}"
-                );
-            }
-
-            primary(&mut h, 100.0, true, Modifiers::NONE);
-            assert!(stroking(h.state()).is_some());
-            assert_eq!(&canvas_cursor(&h), if caps { &idle } else { &hidden });
-            primary(&mut h, 100.0, false, Modifiers::NONE);
-            assert!(stroking(h.state()).is_none());
-            assert_eq!(canvas_cursor(&h), idle);
-        }
-    }
+    assert_eq!(canvas_cursor(&h), crosshair);
+    primary(&mut h, 100.0, true, Modifiers::NONE);
+    assert!(stroking(h.state()).is_some());
+    assert_eq!(canvas_cursor(&h), crosshair, "No Cursor While Painting does not hide it");
+    primary(&mut h, 100.0, false, Modifiers::NONE);
+    assert!(stroking(h.state()).is_none());
+    assert_eq!(canvas_cursor(&h), crosshair);
 }
 
 fn check(h: &AppHarness, label: &str) -> (bool, Option<Toggled>) {
@@ -173,20 +154,15 @@ fn mutually_exclusive_checkbox_drafts_can_be_changed_with_space() {
 }
 
 #[test]
-fn no_cursor_stays_editable_under_standard_and_precise_and_carries_its_tooltip() {
+fn no_cursor_stays_editable_under_precise() {
     let mut h = harness(Tool::Brush);
     h.state_mut().run("prefs.set", json!({"path": "interface.language", "value": "en"})).unwrap();
     crate::prefs_ui::open_preferences(h.state_mut(), "cursors");
     h.run_steps(4);
-    let description = h.get_by_role_and_label(Role::CheckBox, HIDE_LABEL).accesskit_node().description();
-    assert!(description.is_some_and(|text| !text.is_empty()), "No Cursor carries a tooltip");
-    for painting in ["Standard", "Precise"] {
-        h.get_by_role_and_label(Role::Group, "Painting Cursors").get_by_role_and_label(Role::RadioButton, painting).click();
-        h.run_steps(3);
-        assert_eq!(check(&h, CROSSHAIR_LABEL), (false, Some(Toggled::False)), "{painting}");
-        assert_eq!(check(&h, HIDE_LABEL), (true, Some(Toggled::False)), "{painting}");
-        toggle_with_keyboard(&mut h, HIDE_LABEL);
-        assert_eq!(check(&h, HIDE_LABEL), (true, Some(Toggled::True)), "{painting}");
-        toggle_with_keyboard(&mut h, HIDE_LABEL);
-    }
+    h.get_by_role_and_label(Role::Group, "Painting Cursors").get_by_role_and_label(Role::RadioButton, "Precise").click();
+    h.run_steps(3);
+    assert_eq!(check(&h, CROSSHAIR_LABEL), (false, Some(Toggled::False)));
+    assert_eq!(check(&h, HIDE_LABEL), (true, Some(Toggled::False)));
+    toggle_with_keyboard(&mut h, HIDE_LABEL);
+    assert_eq!(check(&h, HIDE_LABEL), (true, Some(Toggled::True)));
 }

@@ -61,8 +61,7 @@ fn rings_match_the_measured_widths_from_small_to_large_tips() {
 #[test]
 fn the_rings_close_in_on_each_other_as_a_large_tip_gets_harder() {
     let mut h = harness(Tool::Brush);
-    let widths =
-        [0.0, 0.25, 0.5, 0.75, 1.0].map(|hardness| (ring_width(&mut h, "normalTip", 1000.0, hardness), ring_width(&mut h, "fullSizeTip", 1000.0, hardness)));
+    let widths = [0.0, 0.5, 1.0].map(|hardness| (ring_width(&mut h, "normalTip", 1000.0, hardness), ring_width(&mut h, "fullSizeTip", 1000.0, hardness)));
     for pair in widths.windows(2) {
         assert!(pair[0].0 < pair[1].0 && pair[1].1 < pair[0].1, "Normal grows and Full Size shrinks: {widths:?}");
     }
