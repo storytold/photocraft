@@ -329,9 +329,10 @@ fn open_with(app: &mut PhotocraftApp, needs_selection: bool) -> Result<DialogId,
     if needs_selection && let Some(Err(why)) = photocraft_engine::commands::find(CMD).map(|c| (c.enabled)(&app.session)) {
         return Err(format!("Select and Mask needs a selection or a layer mask ({why})"));
     }
-    // A targeted layer mask is what is refined (Photoshop opens on it from the mask's thumbnail).
-    let target_mask = app.layer_mask_targeted();
+    let mask_targeted = app.layer_mask_targeted();
     let st = app.session.active().ok_or("no document")?;
+    // A selection is what is refined; a targeted layer mask supplies the start only when there is none (#31862).
+    let target_mask = mask_targeted && st.doc.selection.is_none();
     let document = st.doc.id;
     let layer = st.active_layer.filter(|id| st.doc.layer(*id).is_some()).ok_or("Select and Mask needs an active layer")?;
     let size = [st.doc.size.width, st.doc.size.height];
@@ -340,7 +341,7 @@ fn open_with(app: &mut PhotocraftApp, needs_selection: bool) -> Result<DialogId,
     let source = Arc::new(PcSelectMaskSource::of_active(app, Some(layer), target_mask).ok_or("no document")?);
     // The stored settings replace these only when their Remember Settings flag is on.
     let mut settings = SelectMaskSettings::default();
-    if mask_only || target_mask {
+    if mask_only || mask_targeted {
         settings.refine.output = OutputTo::LayerMask;
     }
     let limits = SelectMaskLimits::new(MAX_EDITS, MAX_EDIT_POINTS, MAX_STROKES, MAX_STROKE_POINTS);

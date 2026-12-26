@@ -1298,6 +1298,8 @@ mod auto_align_no_match_tests;
 pub mod filter_layer_dialog;
 pub mod pdf_options_ui;
 pub mod screen_picker;
+#[cfg(test)]
+mod select_mask_targeted_mask_tests;
 pub mod select_mask_ui;
 pub(crate) mod shadows_highlights_dialog;
 pub mod shape_dialog;
