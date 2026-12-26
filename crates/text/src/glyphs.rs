@@ -439,7 +439,12 @@ mod tests {
         let face = eng.fonts.nearest_face(crate::fonts::DEFAULT_FAMILY, 700, false).unwrap();
         let font = font_ref(&face).unwrap();
         let id = font.charmap().map('W').unwrap().to_u32();
-        assert_eq!(preview_glyph(&mut eng, &st, id, 32), Some(preview(&mut eng, &st, 'W', 32)));
+        // Shaping rounds the advance to whole font units, which moves the centred glyph by a hair; another weight or
+        // glyph is far off.
+        let far = |a: &[u8], b: &[u8]| a.len() != b.len() || a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > 8);
+        let by_id = preview_glyph(&mut eng, &st, id, 32).unwrap().1;
+        assert!(!far(&by_id, &preview(&mut eng, &st, 'W', 32).1));
+        assert!(far(&by_id, &preview(&mut eng, &CharStyle { weight: 400, ..st.clone() }, 'W', 32).1));
         assert_eq!(preview_glyph(&mut eng, &st, u32::MAX, 32), None);
 
         // The listed characters' glyphs and the unlisted ones are the whole font.
