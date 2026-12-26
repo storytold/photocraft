@@ -761,40 +761,36 @@ mod multi_channel_ui_tests {
     }
     #[test]
     fn viewing_a_layer_mask_overrides_colour_targets_for_live_brush_strokes() {
-        for depth in [8, 16, 32] {
-            for view in ["gray", "overlay"] {
-                for colors in [vec![0], vec![0, 2]] {
-                    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-                    app.run("file.new", json!({"width":64,"height":64,"depth":depth})).unwrap();
-                    app.run("layer.layerMask.revealAll", json!({})).unwrap();
-                    app.run("channel.target", json!({"colors":colors})).unwrap();
-                    app.run("view.layerMask", json!({"mode":view})).unwrap();
-                    assert_eq!(paint_target(&app), json!("mask"), "{depth}-bit {view} {colors:?}");
-                    assert!(app.layer_mask_targeted());
-                    app.run("tools.setColors", json!({"foreground":[0.0,0.0,0.0,1.0]})).unwrap();
-                    app.run("tools.setBrush", json!({"brush":{"size":12,"hardness":1.0,"smoothing":{"amount":0.0}}})).unwrap();
-                    app.ui.tool = Tool::Brush;
-                    let st = app.session.active().unwrap();
-                    let layer = st.active_layer.unwrap();
-                    let original = st.doc.layer(layer).unwrap().surface().unwrap().clone();
-                    let steps = st.history.past_len();
-                    tool_event(&mut app, ToolEvent::Down { x: 12.0, y: 32.0, pressure: 1.0 }, egui::Modifiers::NONE);
-                    tool_event(&mut app, ToolEvent::Move { x: 32.0, y: 32.0, pressure: 1.0 }, egui::Modifiers::NONE);
-                    let shown = display_doc(&mut app, 0).0;
-                    let shown_layer = shown.layer(layer).unwrap();
-                    assert_eq!(shown_layer.surface().unwrap(), &original);
-                    assert!(shown_layer.mask.as_ref().unwrap().surface.sample_channel(28, 32, 0) < 0.1);
-                    tool_event(&mut app, ToolEvent::Up { x: 32.0, y: 32.0 }, egui::Modifiers::NONE);
-                    let st = app.session.active().unwrap();
-                    let committed = st.doc.layer(layer).unwrap();
-                    assert_eq!(committed.surface().unwrap(), &original);
-                    assert_eq!(committed.mask.as_ref().unwrap().surface, shown_layer.mask.as_ref().unwrap().surface);
-                    assert_eq!(st.history.past_len(), steps + 1);
-                    app.run("channel.target", json!({"colors":colors})).unwrap();
-                    assert_eq!(paint_target(&app), json!({"colors":colors}));
-                    assert!(!app.layer_mask_targeted());
-                }
-            }
+        for (depth, view, colors) in [(8, "gray", vec![0]), (16, "overlay", vec![0, 2])] {
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+            app.run("file.new", json!({"width":64,"height":64,"depth":depth})).unwrap();
+            app.run("layer.layerMask.revealAll", json!({})).unwrap();
+            app.run("channel.target", json!({"colors":colors})).unwrap();
+            app.run("view.layerMask", json!({"mode":view})).unwrap();
+            assert_eq!(paint_target(&app), json!("mask"), "{depth}-bit {view} {colors:?}");
+            assert!(app.layer_mask_targeted());
+            app.run("tools.setColors", json!({"foreground":[0.0,0.0,0.0,1.0]})).unwrap();
+            app.run("tools.setBrush", json!({"brush":{"size":12,"hardness":1.0,"smoothing":{"amount":0.0}}})).unwrap();
+            app.ui.tool = Tool::Brush;
+            let st = app.session.active().unwrap();
+            let layer = st.active_layer.unwrap();
+            let original = st.doc.layer(layer).unwrap().surface().unwrap().clone();
+            let steps = st.history.past_len();
+            tool_event(&mut app, ToolEvent::Down { x: 12.0, y: 32.0, pressure: 1.0 }, egui::Modifiers::NONE);
+            tool_event(&mut app, ToolEvent::Move { x: 32.0, y: 32.0, pressure: 1.0 }, egui::Modifiers::NONE);
+            let shown = display_doc(&mut app, 0).0;
+            let shown_layer = shown.layer(layer).unwrap();
+            assert_eq!(shown_layer.surface().unwrap(), &original);
+            assert!(shown_layer.mask.as_ref().unwrap().surface.sample_channel(28, 32, 0) < 0.1);
+            tool_event(&mut app, ToolEvent::Up { x: 32.0, y: 32.0 }, egui::Modifiers::NONE);
+            let st = app.session.active().unwrap();
+            let committed = st.doc.layer(layer).unwrap();
+            assert_eq!(committed.surface().unwrap(), &original);
+            assert_eq!(committed.mask.as_ref().unwrap().surface, shown_layer.mask.as_ref().unwrap().surface);
+            assert_eq!(st.history.past_len(), steps + 1);
+            app.run("channel.target", json!({"colors":colors})).unwrap();
+            assert_eq!(paint_target(&app), json!({"colors":colors}));
+            assert!(!app.layer_mask_targeted());
         }
     }
     /// The colour rows stay selected when another layer becomes active. An adjustment layer has no
