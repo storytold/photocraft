@@ -261,6 +261,74 @@ fn a_flattened_copy_of_a_sparse_document_is_refused_before_it_is_flattened() {
     assert!(path.exists());
 }
 
+/// A path far past the canvas draws a mask several canvases wide (#29268), and a feather holds three.
+#[test]
+fn make_selection_that_does_not_fit_leaves_the_selection_and_history() {
+    let room = Room::new(None);
+    let mut s = new_doc();
+    let far = json!({"closed": true, "knots": [[-900, -900], [1300, -900], [1300, 1200], [-900, 1200]]});
+    s.execute("path.set", json!({"name": "work", "path": {"subpaths": [far]}})).unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    let selected = |s: &Session| s.active().unwrap().doc.selection.as_ref().map(|selection| selection.content_bounds());
+    let (before, selection) = (state(&s), selected(&s));
+    let room_for_one = headroom::RESERVE + 2200 * 2100 * 5 + MIB;
+    for (available, feather, fits) in [(SMALL, 0, false), (room_for_one, 5, false), (room_for_one, 0, true)] {
+        room.set(Some(available));
+        let made = s.execute("path.toSelection", json!({"feather": feather}));
+        assert_eq!(made.is_ok(), fits, "feather {feather}, {available} bytes: {made:?}");
+        if let Err(err) = made {
+            assert!(err.to_string().contains("Not enough memory to make the selection"), "{err}");
+            assert_eq!(state(&s), before);
+            assert_eq!(selected(&s), selection, "the selection is kept");
+        }
+    }
+}
+
+/// The moved piece drops before the command runs, so the refusal takes the drop back.
+#[test]
+fn make_selection_that_does_not_fit_leaves_a_floating_piece_floating() {
+    let room = Room::new(None);
+    let mut s = new_doc();
+    let far = json!({"closed": true, "knots": [[-900, -900], [1300, -900], [1300, 1200], [-900, 1200]]});
+    s.execute("path.set", json!({"name": "work", "path": {"subpaths": [far]}})).unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    s.execute("select.float", json!({"dx": 3})).unwrap();
+    let before = state(&s);
+    for id in ["path.toSelection", "path.addToSelection", "path.subtractFromSelection", "path.intersectWithSelection"] {
+        room.set(Some(SMALL));
+        let err = s.execute(id, json!({})).unwrap_err().to_string();
+        assert!(err.contains("Not enough memory to make the selection"), "{id}: {err}");
+        assert!(s.active().unwrap().floating.is_some(), "{id}: the piece still floats");
+        assert_eq!(state(&s), before, "{id}");
+    }
+}
+
+/// A path with no pixel on the canvas selects nothing by itself, which needs no mask, so low memory does not refuse it (#29268).
+#[test]
+fn make_selection_that_selects_nothing_is_not_refused_for_its_mask() {
+    let room = Room::new(None);
+    let mut s = new_doc();
+    let corners = |x0: i32, x1: i32| json!({"closed": true, "knots": [[x0, -900], [x1, -900], [x1, 1100], [x0, 1100]]});
+    let selected = |s: &Session| s.active().unwrap().doc.selection.is_some();
+    for (x0, x1, off_canvas) in [(500, 2000, true), (-900, 1300, false)] {
+        s.execute("path.set", json!({"name": "work", "path": {"subpaths": [corners(x0, x1)]}})).unwrap();
+        room.set(Some(SMALL));
+        for mode in ["replace", "add", "subtract", "intersect"] {
+            let made = s.execute("path.toSelection", json!({"feather": 5, "mode": mode}));
+            assert_eq!(made.is_ok(), off_canvas, "{mode}: a path across the canvas is drawn, so refused: {made:?}");
+            assert!(!selected(&s), "{mode}");
+        }
+    }
+    // A path off the canvas replaces the selection with nothing.
+    s.execute("path.set", json!({"name": "work", "path": {"subpaths": [corners(500, 2000)]}})).unwrap();
+    room.set(None);
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    room.set(Some(SMALL));
+    let made = s.execute("path.toSelection", json!({"feather": 5})).unwrap();
+    assert_eq!(made["selected"], json!(false));
+    assert!(!selected(&s));
+}
+
 #[test]
 fn everything_passes_without_a_simulation() {
     let _room = Room::new(None);
