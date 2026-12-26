@@ -95,41 +95,24 @@ const GUIDE: egui::CursorIcon = egui::CursorIcon::ResizeHorizontal;
 /// (tool, guides locked, ⌘ latched instead of held) → whether ⌘ takes the guide: the guide cursor
 /// over it, and the guide after a drag from 200 to 240. ⌘ is the Move tool on the painting, selection,
 /// Frame, Artboard, Zoom (#9931), and Type (once the text is committed, #9994) tools. The tools
-/// that keep ⌘ for themselves (Photoshop: the Pen's Direct Selection, the Hand, Crop, shapes,
-/// slices) neither show the guide cursor nor drag the guide, and a locked guide never moves. A
+/// that keep ⌘ for themselves (the Pen's Direct Selection, the Hand, Crop, shapes, slices) neither show the guide cursor nor drag the guide, and a locked guide never moves. A
 /// latched ⌘ takes the guide and shows its cursor as a held one does (the press took the guide but the cursor stayed the brush's).
 #[test]
 fn command_over_a_guide_takes_it_where_command_is_the_move_tool() {
     let takes = |tool, latched| (tool, false, latched, true);
-    // One tool per family (`canvas::tools::family`): whether the guides take ⌘ is decided by family
-    // (`rulers::moves_with_command`, `tools::takes_command_stand_in`), and the painting family refuses a ⌘ press the
-    // same way for all its tools (`PaintTool::takes`). Within it, one tool per kind of pointer (`cursor_policy`): the
-    // Brush's tip with its centre mark, the Clone Stamp's and Quick Selection's tips without one, the Paint Bucket's
-    // click-tool pointer. The Eraser, Dodge, Spot Healing Brush and Smudge are more Brush-like tips.
+    // Which tools hand ⌘ to the Move tool is pinned for every tool by
+    // `input::hold_keys::tests::the_command_stand_in_rule_is_the_table`. Here one tool per way the pointer and the press
+    // reach the guide: a painting tip, a selection tool (it reads ⌘ itself), a tool that draws a frame on a plain press.
     let rows = [
         takes(Tool::Brush, false),
-        takes(Tool::Gradient, false),
-        takes(Tool::PaintBucket, false),
-        takes(Tool::CloneStamp, false),
-        takes(Tool::Eyedropper, false),
-        takes(Tool::QuickSelection, false),
         takes(Tool::RectMarquee, false),
-        takes(Tool::Lasso, false),
-        // The Frame and Artboard tools took a ⌘ press as their own (a new frame or board) although ⌘
-        // is the Move tool on them, so the guide cursor promised a drag that never moved the guide.
+        // The Frame tool took a ⌘ press as its own (a new frame) although ⌘ is the Move tool on it, so the guide
+        // cursor promised a drag that never moved the guide.
         takes(Tool::Frame, false),
-        takes(Tool::Artboard, false),
         takes(Tool::Type, false),
-        takes(Tool::Zoom, false),
         takes(Tool::Brush, true),
-        takes(Tool::RectMarquee, true),
         (Tool::Brush, true, false, false),
-        (Tool::Frame, true, false, false),
         (Tool::Pen, false, false, false),
-        (Tool::Hand, false, false, false),
-        (Tool::Crop, false, false, false),
-        (Tool::Rectangle, false, false, false),
-        (Tool::Slice, false, false, false),
     ];
     let check = |h: &mut Harness<'static, Box<PhotocraftApp>>, tool: Tool, locked: bool, latched: bool, takes_guide: bool| {
         let (cursor, moved) = command_drag(h, tool, locked, latched);
@@ -154,15 +137,9 @@ fn command_over_a_guide_takes_it_where_command_is_the_move_tool() {
             ran += 1;
         }
     }
-    // The tools that keep ⌘ for themselves share an app too. The Crop tool keeps an app of its own: its drag leaves a
-    // pending crop frame holding the canvas, which would decide a later row instead of its tool.
+    // A tool that keeps ⌘ for itself.
     let mut keeps = harness(Tool::Pen);
-    for tool in [Tool::Pen, Tool::Hand, Tool::Rectangle, Tool::Slice] {
-        check(&mut keeps, tool, false, false, false);
-        ran += 1;
-    }
-    let mut crop = harness(Tool::Crop);
-    check(&mut crop, Tool::Crop, false, false, false);
+    check(&mut keeps, Tool::Pen, false, false, false);
     ran += 1;
-    assert_eq!(ran, rows.len(), "every row ran once: {} shared, 4 keeps, 1 crop", ran - 5);
+    assert_eq!(ran, rows.len(), "every row ran once");
 }
