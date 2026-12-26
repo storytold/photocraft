@@ -108,3 +108,24 @@ fn replace_keeps_the_original_name() {
     let r = s.execute("gradient.presets.importGrd", json!({"data": data, "group": "g", "replace": true})).unwrap();
     assert_eq!(r["group"], "g");
 }
+
+/// Not measured: a file with several groups of one name keeps today's numbering, also when the
+/// name clashes with a library group too (the numbers start at 1 for such a file).
+#[test]
+fn repeated_names_in_one_file_keep_their_numbering_beside_a_library_clash() {
+    let mut s = crate::session();
+    for name in ["Brand", "Brand 2"] {
+        s.execute("swatches.newGroup", json!({"name": name})).unwrap();
+    }
+    let r = s.execute("swatches.import", json!({"data": ase(&["Brand", "Brand", "Brand", "Brand 1"])})).unwrap();
+    assert_eq!(names(&r), ["Brand 1", "Brand 3", "Brand 4", "Brand 1 1"]);
+}
+
+/// A file whose group names are all distinct numbers a clash with the library from 2.
+#[test]
+fn distinct_names_in_one_file_number_a_library_clash_from_2() {
+    let mut s = crate::session();
+    s.execute("swatches.newGroup", json!({"name": "Brand"})).unwrap();
+    let r = s.execute("swatches.import", json!({"data": ase(&["Brand", "Paper"])})).unwrap();
+    assert_eq!(names(&r), ["Brand 2", "Paper"]);
+}

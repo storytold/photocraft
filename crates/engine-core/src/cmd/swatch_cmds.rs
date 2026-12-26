@@ -542,16 +542,21 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let mut next: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut taken: std::collections::HashSet<String> = lib.iter().flat_map(|g| g.entries.iter().map(|i| i.name.clone())).collect();
     // A file group named like a group already in the library is numbered from 2 ("e 2"), as the
-    // reference application does (#30940). A name repeated inside one file keeps the numbering
-    // from 1 ("e", "e 1"…; as `unique_group` does for New Group), and the numbering resumes per
+    // reference application does (#30940). That was measured for a file whose group names are all
+    // distinct; a file that holds several groups of one name is not measured and keeps the
+    // numbering from 1 ("e 1"…, as `unique_group` does for New Group). The numbering resumes per
     // base name.
     let library_groups: std::collections::HashSet<String> = lib.iter().map(|g| g.name.clone()).collect();
+    let distinct_in_file = {
+        let mut seen = std::collections::HashSet::new();
+        groups.iter().all(|g| seen.insert(clip(&g.name)))
+    };
     let mut group_next: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut group_taken: std::collections::HashSet<String> = lib.iter().map(|g| g.name.clone()).collect();
     for mut g in groups {
         g.name = clip(&g.name);
         if group_taken.contains(&g.name) {
-            let first = if library_groups.contains(&g.name) { 2 } else { 1 };
+            let first = if distinct_in_file && library_groups.contains(&g.name) { 2 } else { 1 };
             let from = group_next.get(&g.name).copied().unwrap_or(first);
             let (i, n) = (from..).map(|i| (i, format!("{} {i}", g.name))).find(|(_, n)| !group_taken.contains(n)).unwrap_or((from, g.name.clone()));
             group_next.insert(g.name.clone(), i + 1);
