@@ -23,7 +23,7 @@ use crate::type_cmds::{
     apply_char_props, check_text_unlocked, format_targets, has_format_target, is_auto_named, is_restored_provisional, layer_name, refresh_at, replace_text,
     style_range, typed_name, with_text_targets,
 };
-use crate::type_restyle::apply_styles_checked;
+use crate::type_restyle::{Refused, apply_styles_checked};
 use crate::{EngineError, Result, Session};
 
 /// One paragraph of Paste Lorem Ipsum filler.
@@ -1847,7 +1847,8 @@ pub fn default_style_counts(s: &Session) -> Result<DefaultStyleCounts> {
 }
 
 /// Whether Load Default Type Styles with the parameters `p` replaces styles of the active document, and so records
-/// history. A load that is refused (a missing answer, text it would make too large to draw, no free style id, a job
+/// history. A load that is refused (a missing answer, text it would make too large to draw, a type layer under Lock All
+/// that it would change, no free style id, a job
 /// running on the document), or whose Replace meets no existing name, does not.
 pub fn default_styles_load_replaces(s: &Session, p: &Value) -> bool {
     // The load's own refusals (`plan_load`) and a job running on the document, which refuses it at admission.
@@ -1855,13 +1856,14 @@ pub fn default_styles_load_replaces(s: &Session, p: &Value) -> bool {
 }
 
 /// Why Load Default Type Styles with the parameters `p` is refused for what it would do to the active document: a
-/// missing answer, text the saved styles make too large to draw, or no free style id. The session checks it before a
+/// missing answer, text the saved styles make too large to draw, a type layer under Lock All whose text a Replace would
+/// change, or no free style id. The session checks it before a
 /// floating selection drops, so a refused load leaves the piece floating.
 pub(crate) fn load_defaults_refusal(s: &Session, p: &Value) -> Result<()> {
     plan_load(s, p).map(|_| ())
 }
 
-/// Replaces on a copy of `doc`: an error when text would get too large to draw.
+/// Replaces on a copy of `doc`: an error when text would get too large to draw or a locked layer would change.
 fn try_replace(doc: &Document, saved: &TextStyles, paragraph: bool, character: bool) -> Result<()> {
     let mut tried = Document::clone(doc);
     if paragraph {
@@ -1894,7 +1896,8 @@ fn takes_styles(s: &Session, doc: &Document) -> bool {
 /// For the names the document already has, `paragraph` and `character` say what happens ([`Clash`], #28285). Without
 /// the answer for a kind that needs one, the load is refused with the counts and changes nothing (a step of a playing
 /// action, recorded before the answers or read from an ATN file, keeps the document's styles as Skip does); so it is for text a
-/// Replace makes too large to draw and for a stored state with no free style id (`plan_load`, which the session also
+/// Replace makes too large to draw, for a type layer under Lock All (its own or a group's) whose text a Replace would
+/// change, and for a stored state with no free style id (`plan_load`, which the session also
 /// asks before a floating selection drops). Replace is one history state per kind; names left alone are listed under
 /// `skipped`. When nothing is loaded, `reason` says why.
 fn load_defaults(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1960,7 +1963,8 @@ enum Planned {
 }
 
 /// Works out what Load Default Type Styles does with the parameters `p` and refuses what it cannot do, changing
-/// nothing: a wrong or missing answer (an action step without one skips), text the saved styles make too large to draw, and no free style id for the
+/// nothing: a wrong or missing answer (an action step without one skips), text the saved styles make too large to draw, a locked type layer
+/// a Replace would change, and no free style id for the
 /// styles to add (in the document or in a stored state). Every refusal of the load is here, so a caller that must know
 /// before the load runs (the session, before a floating selection drops; the editor, before an empty Type Mask ends)
 /// asks the same code.
@@ -2005,7 +2009,8 @@ fn plan_load(s: &Session, p: &Value) -> Result<Planned> {
     };
     let (replace_paragraph, replace_character) = (paragraph == Some(Clash::Replace), character == Some(Clash::Replace));
     if replace_paragraph || replace_character {
-        // Tried first: text the saved styles make too large to draw refuses the load before anything changes.
+        // Tried first: text the saved styles make too large to draw, or a layer under Lock All they would change, refuses the
+        // load before anything changes.
         try_replace(doc, &saved, replace_paragraph, replace_character)?;
     }
     if !accepted.character.is_empty() || !accepted.paragraph.is_empty() {
@@ -2050,10 +2055,17 @@ fn replace_character_styles(doc: &mut Document, saved: &TextStyles) -> Result<()
 }
 
 fn apply_replaced(doc: &mut Document, new: &TextStyles) -> Result<()> {
-    apply_styles_checked(doc, new).map(|_| ()).map_err(|(id, ink)| {
+    apply_styles_checked(doc, new).map(|_| ()).map_err(|(id, why)| {
         let name = doc.layer(id).map_or("", |l| l.name.as_str());
-        let (w, h) = (ink.width(), ink.height());
-        EngineError::Other(format!("the saved styles make the text of layer \"{name}\" too large to draw ({w} x {h} px); no type styles were loaded"))
+        match why {
+            Refused::TooLarge(ink) => {
+                let (w, h) = (ink.width(), ink.height());
+                EngineError::Other(format!("the saved styles make the text of layer \"{name}\" too large to draw ({w} x {h} px); no type styles were loaded"))
+            }
+            Refused::Locked => {
+                EngineError::Other(format!("Could not complete your request because the layer \"{name}\" is locked; no type styles were loaded"))
+            }
+        }
     })
 }
 
@@ -2350,7 +2362,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.loadDefaultTypeStyles",
             "Load Default Type Styles",
             &["Type"],
-            r##"{"paragraph":"replace"|"skip"|"cancel"?,"character":"replace"|"skip"|"cancel"?} (adds the saved styles to the document's style lists, which changes no layer and no history state. Each parameter is for the saved styles of its kind whose names the document has, and is needed only when there are some: replace gives the document's styles the saved attributes, as one history state per kind; skip keeps them; cancel loads nothing of the kind, also when the document has no such name. Without it the load is refused with the counts, except in a step of a playing action, which skips)"##,
+            r##"{"paragraph":"replace"|"skip"|"cancel"?,"character":"replace"|"skip"|"cancel"?} (adds the saved styles to the document's style lists, which changes no layer and no history state. Each parameter is for the saved styles of its kind whose names the document has, and is needed only when there are some: replace gives the document's styles the saved attributes, as one history state per kind; skip keeps them; cancel loads nothing of the kind, also when the document has no such name. Without it the load is refused with the counts, except in a step of a playing action, which skips). A replace that would change the text of a type layer under Lock All, its own or a group's, refuses the whole load"##,
             has_doc,
             load_defaults
         ),

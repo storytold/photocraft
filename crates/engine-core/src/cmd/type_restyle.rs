@@ -126,7 +126,7 @@ fn add_len(len: &mut usize, more: usize) -> bool {
 /// Replaces the styles of `doc` with `new` and re-renders every type layer that looks different then, applying `op` to
 /// `target`. Returns how many layers changed. Shared by history-backed commands and isolated preview documents.
 pub fn apply_styles(doc: &mut Document, new: &TextStyles, target: &[Target], op: Op) -> usize {
-    let redraw = |dpi, format, t: &mut TextLayer| {
+    let redraw = |_locked, dpi, format, t: &mut TextLayer| {
         refresh_at(dpi, format, t);
         Ok::<(), std::convert::Infallible>(())
     };
@@ -136,10 +136,25 @@ pub fn apply_styles(doc: &mut Document, new: &TextStyles, target: &[Target], op:
     }
 }
 
-/// [`apply_styles`] to the whole document, stopping at the first layer whose text is too large to draw: the error is
-/// that layer and its ink rectangle. `doc` is then half changed; the caller drops it.
-pub(crate) fn apply_styles_checked(doc: &mut Document, new: &TextStyles) -> Result<usize, (LayerId, Rect)> {
-    apply_with(doc, new, &[], Op::default(), refresh_checked_at)
+/// Why [`apply_styles_checked`] stopped.
+pub(crate) enum Refused {
+    /// The text of the layer is too large to draw: its ink rectangle.
+    TooLarge(Rect),
+    /// The layer is under Lock All (its own or an enclosing group's) and the styles would change its text.
+    Locked,
+}
+
+/// [`apply_styles`] to the whole document, stopping at the first layer whose text is too large to draw or that is under
+/// Lock All and would change: the error is that layer and why. A locked layer the styles leave as it is does not
+/// stop it. `doc` is then half changed; the caller drops it.
+pub(crate) fn apply_styles_checked(doc: &mut Document, new: &TextStyles) -> Result<usize, (LayerId, Refused)> {
+    let redraw = |locked, dpi, format, t: &mut TextLayer| {
+        if locked {
+            return Err(Refused::Locked);
+        }
+        refresh_checked_at(dpi, format, t).map_err(Refused::TooLarge)
+    };
+    apply_with(doc, new, &[], Op::default(), redraw)
 }
 
 fn apply_with<E>(
@@ -147,7 +162,7 @@ fn apply_with<E>(
     new: &TextStyles,
     target: &[Target],
     op: Op,
-    redraw: impl Fn(f32, PixelFormat, &mut TextLayer) -> Result<(), E>,
+    redraw: impl Fn(bool, f32, PixelFormat, &mut TextLayer) -> Result<(), E>,
 ) -> Result<usize, (LayerId, E)> {
     let old = doc.text_styles.clone();
     doc.text_styles = new.clone();
@@ -155,6 +170,7 @@ fn apply_with<E>(
     let ids: Vec<LayerId> = doc.walk().into_iter().filter(|(_, _, l)| matches!(l.content, LayerContent::Text(_))).map(|(_, _, l)| l.id).collect();
     let mut changed = 0;
     for id in ids {
+        let locked = doc.effective_locks(id).all;
         let tgt = target.iter().find(|(t, _)| *t == id);
         let Some(LayerContent::Text(t)) = doc.layer_mut(id).map(|l| &mut l.content) else { continue };
         let did = match tgt {
@@ -162,7 +178,7 @@ fn apply_with<E>(
             None => restyle(t, &old, new, Some((0, 0)), Op::default()),
         };
         if did {
-            redraw(dpi, format, t).map_err(|e| (id, e))?;
+            redraw(locked, dpi, format, t).map_err(|e| (id, e))?;
             changed += 1;
         }
     }

@@ -170,6 +170,67 @@ fn a_replace_that_cannot_be_drawn_changes_nothing() {
     assert_eq!((&s.active().unwrap().doc, past(&s)), (&doc, states));
 }
 
+/// A Replace does not change the text of a type layer under Lock All, its own or a group's: the load is refused as a
+/// whole. A locked layer that uses no replaced style does not stop it, and nor does Skip.
+#[test]
+fn a_replace_does_not_change_a_locked_layer() {
+    let lock_own = |s: &mut Session, layer: LayerId| {
+        s.edit("lock", |doc, _| {
+            doc.layer_mut(layer).unwrap().locks.all = true;
+            Ok(())
+        })
+        .unwrap();
+    };
+    let lock_group = |s: &mut Session, _: LayerId| {
+        s.execute("layer.groupLayers", json!({})).unwrap();
+        let group = s.active().unwrap().active_layer.unwrap();
+        assert!(s.active().unwrap().doc.layer(group).unwrap().is_group(), "fixture: the new group is the target");
+        s.edit("lock", |doc, _| {
+            doc.layer_mut(group).unwrap().locks.all = true;
+            Ok(())
+        })
+        .unwrap();
+    };
+    for (how, lock) in [("its own lock", &lock_own as &dyn Fn(&mut Session, LayerId)), ("its group's lock", &lock_group)] {
+        for answers in [json!({"paragraph": "replace", "character": "skip"}), json!({"paragraph": "skip", "character": "replace"})] {
+            let (mut s, layer) = session();
+            lock(&mut s, layer);
+            let (doc, states) = (s.active().unwrap().doc.clone(), past(&s));
+            assert!(!crate::type_extra_cmds::default_styles_load_replaces(&s, &answers), "{how}: an open type mask must not end for it");
+            let error = s.execute(LOAD, answers.clone()).unwrap_err().to_string();
+            assert!(error.contains("is locked"), "{how}, {answers}: {error}");
+            assert_eq!((&s.active().unwrap().doc, past(&s)), (&doc, states), "{how}, {answers}: nothing changes");
+        }
+        // Skip changes no text, so it loads under the lock.
+        let (mut s, layer) = session();
+        lock(&mut s, layer);
+        let looks = look(&s, layer);
+        s.execute(LOAD, json!({"paragraph": "skip", "character": "skip"})).unwrap();
+        assert!(has(&s, "Fresh") && has(&s, "New"), "{how}");
+        assert_eq!(look(&s, layer), looks, "{how}");
+    }
+}
+
+/// A locked layer the replaced styles leave as it is does not stop a Replace.
+#[test]
+fn a_locked_layer_that_uses_no_replaced_style_does_not_stop_a_replace() {
+    let (mut s, layer) = session();
+    let other = LayerId(s.execute("type.create", json!({"text": "Locked", "x": 10, "y": 30})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("lock", |doc, _| {
+        doc.layer_mut(other).unwrap().locks.all = true;
+        Ok(())
+    })
+    .unwrap();
+    let text_of = |s: &Session| match &s.active().unwrap().doc.layer(other).unwrap().content {
+        LayerContent::Text(t) => t.clone(),
+        _ => panic!("type"),
+    };
+    let kept = text_of(&s);
+    s.execute(LOAD, json!({"paragraph": "replace", "character": "replace"})).unwrap();
+    assert_eq!(look(&s, layer), (48.0, 30.0), "the unlocked text follows the Replace");
+    assert!(text_of(&s) == kept, "the locked layer is as it was");
+}
+
 /// A pixel layer with a floating selection, the active layer.
 fn float(s: &mut Session) {
     s.execute("layer.new.layer", json!({"name": "Paint"})).unwrap();
