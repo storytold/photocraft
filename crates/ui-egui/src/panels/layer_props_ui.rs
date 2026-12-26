@@ -42,7 +42,8 @@ pub fn transform_params(layer: u64, b: [f64; 4], w: Option<f64>, h: Option<f64>,
     if !bw.is_finite() || !bh.is_finite() || bw <= 0.0 || bh <= 0.0 {
         return None;
     }
-    let (mut nw, mut nh) = (w.unwrap_or(bw).max(1.0), h.unwrap_or(bh).max(1.0));
+    // Only a dimension the user typed is held to the 1 px minimum; an unedited one keeps its own (maybe subpixel) size.
+    let (mut nw, mut nh) = (w.map_or(bw, |v| v.max(1.0)), h.map_or(bh, |v| v.max(1.0)));
     if linked {
         if w.is_some() {
             nh = (nw * bh / bw).max(1.0);
@@ -1075,6 +1076,28 @@ mod tests {
         assert_eq!(p["quad"][2], json!([110.0, 45.0]));
         assert!(transform_params(7, [10.0, 20.0, 110.0, 70.0], Some(100.0), None, true, 0.5).is_none());
         assert!(transform_params(7, [0.0, 0.0, 0.0, 0.0], Some(5.0), None, true, 0.5).is_none());
+    }
+
+    #[test]
+    fn an_unedited_subpixel_dimension_keeps_its_size() {
+        let b = [100.0, 100.0, 200.0, 100.9];
+        let p = transform_params(7, b, Some(150.0), None, false, 0.05).unwrap();
+        assert_eq!(p["quad"], json!([[100.0, 100.0], [250.0, 100.0], [250.0, 100.9], [100.0, 100.9]]));
+        let b = [100.0, 100.0, 100.9, 200.0];
+        let p = transform_params(7, b, None, Some(150.0), false, 0.05).unwrap();
+        assert_eq!(p["quad"][2], json!([100.9, 250.0]));
+        assert!(transform_params(7, b, None, None, false, 0.05).is_none());
+    }
+
+    #[test]
+    fn a_closed_subpath_with_one_knot_has_no_outline_size() {
+        use photocraft_doc::{Knot, Path, Subpath};
+        use photocraft_geom::Point;
+        let k = Knot::smooth(Point::new(50.0, 50.0), Point::new(10.0, 50.0), Point::new(90.0, 50.0));
+        let mut sub = Subpath::polygon(&[(50.0, 50.0)]);
+        sub.knots = vec![k];
+        let b = crate::vector_ui::outline_bounds(&Path::new(vec![sub])).unwrap();
+        assert_eq!((b.width(), b.height()), (0.0, 0.0), "a lone knot draws no segment");
     }
 
     #[test]

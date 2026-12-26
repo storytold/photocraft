@@ -703,7 +703,8 @@ pub(crate) fn outline_bounds(path: &Path) -> Option<craft::behavior::kurbo::Rect
         for knot in &sub.knots {
             add(Rect::from_points(point(knot.anchor), point(knot.anchor)));
         }
-        let segments = if sub.closed { n } else { n.saturating_sub(1) };
+        // As `Subpath::segments`: a lone knot draws no segment, closed or not.
+        let segments = if sub.closed && n >= 2 { n } else { n.saturating_sub(1) };
         for i in 0..segments {
             let (a, b) = (&sub.knots[i], &sub.knots[(i + 1) % n]);
             add(CubicBez::new(point(a.anchor), point(a.out_ctrl), point(b.in_ctrl), point(b.anchor)).bounding_box());
