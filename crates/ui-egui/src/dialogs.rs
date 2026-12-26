@@ -1206,6 +1206,8 @@ pub(super) mod filter_preview_ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) mod filter_preview_worker;
 pub(crate) mod find_replace_ui;
+#[cfg(test)]
+mod flame_type_order_tests;
 pub(crate) mod format_prompts;
 pub(crate) mod full_screen_notice;
 pub mod gallery_ui;
