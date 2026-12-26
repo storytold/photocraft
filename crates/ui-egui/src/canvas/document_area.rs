@@ -290,7 +290,7 @@ pub(crate) fn canvas_is_shown(app: &PhotocraftApp, doc: photocraft_doc::DocId, w
 
 /// [`canvas_is_shown`] for one view of the document: whether the canvas showing view `view` of `doc` in floating window
 /// `window` (`None`: the main document area) is on screen now. Another view of the same document in the same place
-/// does not count.
+/// does not count, nor does a minimized floating window.
 pub(crate) fn canvas_view_is_shown(app: &PhotocraftApp, doc: photocraft_doc::DocId, window: Option<u64>, view: u32) -> bool {
     let is_it = |key: ViewKey| key.doc == doc && key.view == view;
     match window {
@@ -301,6 +301,7 @@ pub(crate) fn canvas_view_is_shown(app: &PhotocraftApp, doc: photocraft_doc::Doc
         Some(id) => {
             !super::document_windows::full_screen_shows_active(app)
                 && document_index(app, doc).is_some()
+                && !super::document_windows::is_minimized(app.ctx(), id)
                 && app
                     .ui
                     .document_windows

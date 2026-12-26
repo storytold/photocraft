@@ -78,6 +78,23 @@ fn a_flick_glide_leaves_the_document_beside_it_alone() {
 }
 
 #[test]
+fn a_flick_glide_ends_while_an_opening_file_card_hides_its_canvas() {
+    let mut window = window(false);
+    flick(&mut window, 1);
+    let job = photocraft_engine::jobs::JobId(42);
+    let tab = crate::jobs_ui::OpenTab { job, name: "opening.psd".into(), path: None, error_source: None, slot: None, order: None };
+    window.state_mut().jobs.opens.push(tab);
+    window.state_mut().jobs.focus = Some(job);
+    window.run_steps(4);
+    assert_eq!(window.state().jobs.focus, Some(job), "the card is up");
+    window.state_mut().jobs.focus = None;
+    window.run_steps(2);
+    let back = centers(&window)[1];
+    window.run_steps(30);
+    assert_eq!(centers(&window)[1], back, "the glide does not go on once the document is shown again");
+}
+
+#[test]
 fn a_flick_glide_does_not_move_the_document_of_the_next_tab() {
     let mut window = window(false);
     let before = centers(&window);

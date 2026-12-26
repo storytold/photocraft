@@ -86,13 +86,13 @@ fn retire_hand_glide(app: &PhotocraftApp, tools: &mut CanvasTools, main_hidden: 
     }
 }
 
-/// [`retire_hand_glide`] for the pass's app work, which runs also when no canvas does: the Home screen or a Batch
-/// preview in place of the documents, or only a floating document open.
+/// [`retire_hand_glide`] for the pass's app work, which runs also when no canvas does: the Home screen, a Batch
+/// preview or an opening file's card in place of the documents, or only a floating document open.
 pub(crate) fn each_pass_retire_hand_glide(app: &mut PhotocraftApp) {
     if app.canvas_tools.hand_on.is_none() {
         return;
     }
-    let main_hidden = app.home_screen_up() || crate::jobs_ui::batch_preview_key(app).is_some();
+    let main_hidden = app.home_screen_up() || crate::jobs_ui::batch_preview_key(app).is_some() || app.jobs.focus.is_some();
     let mut tools = std::mem::take(&mut app.canvas_tools);
     retire_hand_glide(app, &mut tools, main_hidden);
     app.canvas_tools = tools;
