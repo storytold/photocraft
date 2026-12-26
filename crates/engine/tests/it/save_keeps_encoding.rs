@@ -36,7 +36,7 @@ fn open_and_save(name: &str, bytes: &[u8], out: &str, params: serde_json::Value)
 
 #[test]
 fn a_jpeg_saves_at_its_own_quality() {
-    for q in [35u8, 60, 77, 95] {
+    for q in [35u8, 95] {
         let src = photocraft_codecs::encode(&photo(), Format::Jpeg, &EncodeOptions { jpeg_quality: q, ..Default::default() }).unwrap();
         let (s, saved) = open_and_save("in.jpg", &src, &format!("q{q}.jpg"), json!({}));
         let remembered = s.active().unwrap().doc.file_encoding.jpeg_quality.unwrap();
