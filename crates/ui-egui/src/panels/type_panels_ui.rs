@@ -79,18 +79,32 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         return None;
     }
     if !paragraph {
+        let was_open = options_dialog::current(app).is_some();
         let opened = u32::try_from(style).map_err(|_| "no such character style".to_string()).and_then(|style| options_dialog::open(app, style));
         return Some(opened.and_then(|dialog| {
-            let visible = crate::panel_docking::show_panel(app, "characterStyles", Some(true))?;
-            Ok(json!({ "visible": visible, "dialog": dialog.value().to_string() }))
+            match crate::panel_docking::show_panel(app, "characterStyles", Some(true)) {
+                Ok(visible) => Ok(json!({ "visible": visible, "dialog": dialog.value().to_string() })),
+                Err(error) => {
+                    // The reply names no dialog, so a dialog this call opened does not stay open behind the error.
+                    if !was_open {
+                        options_dialog::abandon(app);
+                    }
+                    Err(error)
+                }
+            }
         }));
     }
     let known = |id: &u32| app.session.active().is_some_and(|st| st.doc.text_styles.para_style(*id).is_some());
     let Some(style) = u32::try_from(style).ok().filter(known) else {
         return Some(Err("no such paragraph style".into()));
     };
-    app.ui.type_panels.options = Some((paragraph, style));
-    Some(crate::panel_docking::show_panel(app, "paragraphStyles", Some(true)).map(|visible| json!({ "visible": visible })))
+    let before = app.ui.type_panels.options.replace((paragraph, style));
+    let shown = crate::panel_docking::show_panel(app, "paragraphStyles", Some(true));
+    if shown.is_err() {
+        // A refused reveal leaves the editor as it was.
+        app.ui.type_panels.options = before;
+    }
+    Some(shown.map(|visible| json!({ "visible": visible })))
 }
 
 fn run(app: &mut PhotocraftApp, id: &str, p: Value) -> Option<Value> {

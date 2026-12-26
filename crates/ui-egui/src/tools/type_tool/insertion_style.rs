@@ -39,6 +39,30 @@ pub(super) fn shown(app: &PhotocraftApp, c: &mut photocraft_doc::text::CharStyle
     }
 }
 
+/// The style at the caret over a preview of the document (#28051): `c` is the preview's style there and `inherited` the
+/// document's. The caret's pending typing style is not the preview's to drop: each field it changed from `inherited`
+/// shows as pending where the preview left it as it was; a field the preview changed shows the preview's value.
+pub(super) fn shown_over_preview(app: &PhotocraftApp, inherited: &photocraft_doc::text::CharStyle, c: &mut photocraft_doc::text::CharStyle) {
+    if pending(app).is_none() {
+        return;
+    }
+    let mut chosen = inherited.clone();
+    shown(app, &mut chosen);
+    let (serde_json::Value::Object(inherited), serde_json::Value::Object(chosen), serde_json::Value::Object(mut shown)) =
+        (json!(inherited), json!(chosen), json!(&*c))
+    else {
+        return;
+    };
+    for (key, value) in chosen {
+        if inherited.get(&key) != Some(&value) && shown.get(&key) == inherited.get(&key) {
+            shown.insert(key, value);
+        }
+    }
+    if let Ok(style) = serde_json::from_value(serde_json::Value::Object(shown)) {
+        *c = style;
+    }
+}
+
 fn apply_toggles(style: &mut photocraft_doc::text::CharStyle, toggles: &serde_json::Map<String, serde_json::Value>) {
     if !toggles.is_empty() {
         photocraft_engine::type_cmds::apply_char_props(style, &serde_json::Value::Object(toggles.clone()));

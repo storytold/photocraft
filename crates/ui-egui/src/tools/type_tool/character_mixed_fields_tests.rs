@@ -178,6 +178,29 @@ mod pending_style_preview {
     }
 
     #[test]
+    fn a_pending_typing_size_stays_under_a_preview_that_leaves_the_size_alone() {
+        let (mut app, layers, style) = app();
+        app.ui.text_edit = Some(crate::state::TextEdit {
+            layer: layers[1],
+            document: None,
+            caret: 2,
+            anchor: 2,
+            session: "preview-keeps-pending".into(),
+            created: false,
+            mask: false,
+            mask_start_mode: None,
+        });
+        let inherited = character_values(&app).size;
+        assert!(crate::type_tool::step_bare_caret_size(&mut app, "type.increaseSize"));
+        let stepped = character_values(&app).size;
+        assert_ne!(stepped, inherited, "a size is pending");
+        let preview = pending(&mut app, style, json!({"kerning": "Optical", "size_pt": 20.0}));
+        let values = character_values_in(&app, Some(&preview));
+        assert_eq!(values.kerning, Some(Kerning::Optical), "the previewed value");
+        assert_eq!(values.size, stepped, "the pending typing size, which the preview did not change");
+    }
+
+    #[test]
     fn pending_japanese_toggle_shows_over_the_selected_layers() {
         let (mut app, _, style) = app();
         let preview = pending(&mut app, style, json!({"language": "ja-JP", "features": [{"tag": "hkna", "value": 1}]}));

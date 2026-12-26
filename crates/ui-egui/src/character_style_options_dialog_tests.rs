@@ -171,6 +171,22 @@ fn a_hide_with_options_hides_the_panel_and_opens_nothing() {
     }
 }
 
+/// A style panel's reveal that follows the dialog's opening can be refused: the dialog opened for that call then closes
+/// again with its preview and applies nothing.
+#[test]
+fn abandoning_closes_the_dialog_and_its_preview() {
+    let (mut h, layer, style) = window(false);
+    let before = state(&h, layer);
+    options_dialog::open(h.state_mut(), style).unwrap();
+    h.run_steps(SETTLE);
+    set(&mut h, "attrs", json!({"size_pt": 44.0})).unwrap();
+    options_dialog::abandon(h.state_mut());
+    h.run_steps(SETTLE);
+    assert!(!is_open(&h) && !h.state().dialog_open(), "the dialog is closed");
+    assert!(h.state().text_style_preview.is_none(), "its preview ends");
+    assert_eq!(state(&h, layer), before, "nothing was applied");
+}
+
 #[test]
 fn new_and_none_open_no_options() {
     let (mut h, ..) = window(false);

@@ -127,9 +127,12 @@ fn runs_at_target(app: &PhotocraftApp, preview: Option<&Document>) -> Option<Tar
             return (!chars.is_empty() && !paras.is_empty()).then_some((chars, paras, roman));
         }
         let (mut c, p) = styles_at_in(doc, app)?;
-        // The pending typing style was taken from the document, and a committed change drops it: a preview shows its own.
+        // The pending typing style was taken from the document. A preview shows the values it changes; the pending ones
+        // it leaves alone stay.
         if preview.is_none() {
             super::insertion_style::shown(app, &mut c);
+        } else if let Some((inherited, _)) = styles_at_in(&st.doc, app) {
+            super::insertion_style::shown_over_preview(app, &inherited, &mut c);
         }
         // At a caret the kerning is the pair before it.
         if let Some((mode, kern)) = kerning_at(app, doc) {

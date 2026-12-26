@@ -396,6 +396,14 @@ pub(crate) fn check(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
+/// Closes the open dialog, as Cancel would: nothing is applied and the preview of its pending values ends. For a caller
+/// that opened it and then failed, so the dialog does not stay open behind its error.
+pub(crate) fn abandon(app: &mut PhotocraftApp) {
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.cancel_by_id(&ctx, dialog_id(KEY));
+    take(app, &ctx);
+}
+
 /// Stores what the pass changed in the font picker, opens the colour picker the Color row asked for and runs the
 /// command of a held OK: the dialog closes once it succeeded and shows why it failed otherwise.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
