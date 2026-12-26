@@ -20,11 +20,17 @@ use crate::image::{Image, premultiply, unpremultiply};
 /// The pixels the cubic reads on both sides of the line, in the two moves together.
 const CUBIC_REACH: i32 = 4;
 
-/// From here on a pixel counts as opaque: the means of an opaque area are 1 up to rounding.
+/// From here on a pixel counts as opaque, and its alpha as 1: the means of an opaque area are 1 up to rounding. That is
+/// decided for the pixels that one result reads, never for a whole line, which is as long as the tile.
 const OPAQUE: f32 = 1.0 - 1e-6;
 
 fn opaque(pixels: &[f32], n: usize) -> bool {
     pixels.iter().skip(n - 1).step_by(n).all(|alpha| *alpha >= OPAQUE)
+}
+
+/// Gives the opaque pixels an alpha of exactly 1: all of them, or those among `clear` ones.
+fn whole_alpha(pixels: &mut [f32], n: usize, clear: bool) {
+    pixels.iter_mut().skip(n - 1).step_by(n).filter(|alpha| !clear || **alpha >= OPAQUE).for_each(|alpha| *alpha = 1.0);
 }
 
 /// The line a blur runs along, in whole pixels.
@@ -140,10 +146,12 @@ pub(crate) fn filter(src: &Image, out: Rect, ctx: &Ctx, line: Line) -> Vec<f32> 
     let mut moved = vec![0.0f32; beside.len() * n];
     for (row, at) in means.chunks_exact_mut(width * n).zip(along.clone()) {
         let clear = ctx.alpha && !opaque(row, n);
-        unpremultiply(row, n, clear);
+        if clear {
+            row.chunks_exact_mut(n).filter(|pixel| !opaque(pixel, n)).for_each(|pixel| unpremultiply(pixel, n, true));
+        }
         interpolate(row, n, Position::new(shift(at)).fraction, clear, &mut moved);
-        if ctx.alpha && !clear {
-            moved.iter_mut().skip(n - 1).step_by(n).for_each(|alpha| *alpha = 1.0);
+        if ctx.alpha {
+            whole_alpha(&mut moved, n, clear);
         }
         let index = (at - along.start) as usize;
         if line.flat {
@@ -175,6 +183,9 @@ impl Reader<'_> {
         self.straight.resize(places.len() * n, 0.0);
         let clear = self.read(line, places.start + by.whole - 1);
         interpolate(&self.pixels, n, by.fraction, clear, &mut self.straight);
+        if self.alpha {
+            whole_alpha(&mut self.straight, n, clear);
+        }
         premultiply(&mut self.straight, n, clear);
         &self.straight
     }
@@ -222,15 +233,23 @@ fn interpolate(line: &[f32], n: usize, fraction: f32, clear: bool, out: &mut [f3
     let weights @ [a, b, c, d] = [A * fraction * rest * rest, near(fraction), near(rest), A * rest * fraction * fraction];
     let low = |a: f32, b: f32| if a < b { a } else { b };
     let high = |a: f32, b: f32| if a > b { a } else { b };
-    if !clear {
+    let plain = |line: &[f32], out: &mut [f32]| {
         let neighbours = line.iter().zip(&line[n..]).zip(&line[2 * n..]).zip(&line[3 * n..]);
         for (out, (((&p, &q), &r), &s)) in out.iter_mut().zip(neighbours) {
             let value = a * p + b * q + c * r + d * s;
             *out = high(low(value, high(high(high(p, q), high(r, s)), 1.0)), low(low(low(p, q), low(r, s)), 0.0));
         }
+    };
+    if !clear {
+        plain(line, out);
         return;
     }
     for (pixel, neighbours) in out.chunks_exact_mut(n).zip(line.windows(4 * n).step_by(n)) {
+        if opaque(neighbours, n) {
+            plain(neighbours, pixel);
+            pixel[n - 1] = 1.0;
+            continue;
+        }
         let shares = [0, 1, 2, 3].map(|i| weights[i] * neighbours[(i + 1) * n - 1]);
         let coverage = shares.iter().sum::<f32>();
         if coverage <= 0.0 {

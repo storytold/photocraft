@@ -2600,12 +2600,23 @@ pub(crate) fn smart_preview_factor(doc: &Document, command: &str, params: &Value
     let Some(layer) = params.get("layer").and_then(Value::as_u64).and_then(|id| doc.layer(photocraft_doc::LayerId(id))) else { return 1 };
     let photocraft_doc::LayerContent::Smart(sm) = &layer.content else { return 1 };
     let index = params.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok());
-    let edited = index.and_then(|index| sm.smart_filters.get(index)).zip(params.get("params")).filter(|_| command == "layer.smartFilter.setParams");
+    // The edited filter counts with the values it will have: the new ones, merged into the stored ones unless they replace them.
+    let edited = params.get("params").filter(|_| command == "layer.smartFilter.setParams").and_then(|new| {
+        let mut values = sm.smart_filters.get(index?)?.params.clone();
+        match (values.as_object_mut(), new.as_object()) {
+            (Some(values), Some(new)) if params.get("replace").and_then(Value::as_bool) != Some(true) => {
+                values.extend(new.iter().map(|(key, value)| (key.clone(), value.clone())));
+            }
+            _ => values = new.clone(),
+        }
+        Some(values)
+    });
+    let values: Vec<(&str, &Value)> =
+        sm.smart_filters.iter().enumerate().map(|(i, f)| (f.command.as_str(), edited.as_ref().filter(|_| Some(i) == index).unwrap_or(&f.params))).collect();
     // A smaller factor for one filter can fit another one less well, so all are asked again until none lowers it.
     let mut factor = k;
     loop {
-        let stored = sm.smart_filters.iter().fold(factor, |k, f| preview_factor(&f.command, &f.params, k));
-        let next = edited.map_or(stored, |(f, p)| preview_factor(&f.command, p, stored));
+        let next = values.iter().fold(factor, |k, (command, params)| preview_factor(command, params, k));
         if next >= factor {
             return factor;
         }

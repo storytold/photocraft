@@ -1541,6 +1541,27 @@ fn a_motion_blur_fits_its_line_at_the_final_factor() {
     }
 }
 
+/// #31148: 12 px fit at half the size and 13 px do not, so the stored distance would bring the preview to the full size.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_edited_smart_motion_blur_counts_with_its_new_distance_only() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 48})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("edit.fill", json!({"contents": "black"})).unwrap();
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.blur.motionBlur", json!({"angle": 0.0, "distance": 13.0})).unwrap();
+    let st = app.session.active().unwrap();
+    let layer = st.active_layer.unwrap();
+    let factor = |new: Value, replace: bool| {
+        let params = json!({"layer": layer.0, "index": 0, "params": new, "replace": replace});
+        smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &params, 2)
+    };
+    assert_eq!(factor(json!({"distance": 12.0}), false), 2);
+    assert_eq!(factor(json!({"angle": 0.0, "distance": 12.0}), true), 2);
+    assert_eq!(factor(json!({"angle": 0.0}), false), 1, "the distance stays 13 px");
+}
+
 #[test]
 fn median_in_a_smart_filter_stack_keeps_the_existing_proxy_plan() {
     let mut app = new_app();

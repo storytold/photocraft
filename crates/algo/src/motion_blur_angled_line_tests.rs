@@ -164,12 +164,19 @@ fn tiles_do_not_show() {
     for (x, y) in (area.y0..area.y1).flat_map(|y| (area.x0..area.x1).map(move |x| (x, y))) {
         selection.write_pixel(x, y, &[((x + y * 3).rem_euclid(5)) as f32 / 4.0]);
     }
-    for (mode, sample, alpha) in
-        [(ColorMode::Rgb, SampleType::U8, true), (ColorMode::Cmyk, SampleType::U16, false), (ColorMode::Grayscale, SampleType::F32, true)]
-    {
+    // In the last picture nearly every pixel is opaque but for the last digits of its alpha.
+    for (mode, sample, alpha, nearly) in [
+        (ColorMode::Rgb, SampleType::U8, true, false),
+        (ColorMode::Cmyk, SampleType::U16, false, false),
+        (ColorMode::Grayscale, SampleType::F32, true, false),
+        (ColorMode::Grayscale, SampleType::F32, true, true),
+    ] {
         let mut s = Surface::new(PixelFormat::new(mode, sample, alpha));
         for (x, y) in (area.y0..area.y1).flat_map(|y| (area.x0..area.x1).map(move |x| (x, y))) {
-            let pixel: Vec<f32> = (0..s.channels() as i32).map(|c| ((x * 37 + y * 13 + c * 29).rem_euclid(256)) as f32 / 255.0).collect();
+            let mut pixel: Vec<f32> = (0..s.channels() as i32).map(|c| ((x * 37 + y * 13 + c * 29).rem_euclid(256)) as f32 / 255.0).collect();
+            if nearly && (x, y) != (40, 30) {
+                pixel[1] = 1.0 - (x + y).rem_euclid(9) as f32 * 1e-7;
+            }
             s.write_pixel(x, y, &pixel);
         }
         for (angle, distance) in [(0.0, 25.0), (30.0, 11.0), (45.0, 130.0), (-72.0, 25.0), (90.0, 4.0)] {
@@ -180,7 +187,7 @@ fn tiles_do_not_show() {
                     let split = apply_tiled(&s, &params, area, area, mask, tile, extent).to_interleaved(area);
                     assert!(
                         whole == split,
-                        "{mode:?} {sample:?}, {angle} degrees, {distance} px, tiles of {tile}, extent {extent:?}, selection {}",
+                        "{mode:?} {sample:?} {nearly}, {angle} degrees, {distance} px, tiles of {tile}, extent {extent:?}, selection {}",
                         mask.is_some()
                     );
                 }
