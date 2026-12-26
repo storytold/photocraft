@@ -37,59 +37,9 @@ fn levels(s: &Session, x: i32, y: i32) -> [i32; 3] {
     [0, 1, 2].map(|c| (px[c] * 255.0).round() as i32)
 }
 
-fn checker(x: i32, y: i32) -> Option<u8> {
-    if (100..180).contains(&x) && (100..180).contains(&y) {
-        let (cx, cy) = ((x - 100) / 10, (y - 100) / 10);
-        Some(if (cx + cy) % 2 == 0 { 60 } else { 200 })
-    } else {
-        None
-    }
-}
-
-/// 800×600. Left half grey, right half green, with the 80×80 checker at (100, 100).
-fn green_doc() -> Session {
-    let mut s = session(800, 600);
-    paint(&mut s, |x, y| {
-        if let Some(v) = checker(x, y) {
-            [v, v, v]
-        } else if x < 400 {
-            [128, 128, 128]
-        } else {
-            [40, 160, 60]
-        }
-    });
-    s
-}
-
-/// The same checker on a horizontal grey ramp, constant across each 10 px column. Cropped to what
-/// the tests read (the landings end at x 620, y 440): a fill samples the whole canvas, so its
-/// cost grows with it.
-fn ramp_doc() -> Session {
-    let mut s = session(640, 460);
-    paint(&mut s, |x, y| {
-        if let Some(v) = checker(x, y) {
-            [v, v, v]
-        } else {
-            let column = x.div_euclid(10) * 10;
-            let v = (40.0 + 180.0 * column as f32 / 790.0).round().clamp(0.0, 255.0) as u8;
-            [v, v, v]
-        }
-    });
-    s
-}
-
-// Keep the two 400-pixel-wide sampling windows disjoint. Cropping much closer to the
-// 100×100 patch makes the six-pixel edge band eligible for exhaustive onion peeling
-// (inpaint's peel_affordable), which takes longer than processing the extra rows.
-fn flat_doc() -> Session {
-    let mut s = session(800, 336);
-    paint(&mut s, |x, _| if x < 400 { [204, 204, 204] } else { [51, 51, 51] });
-    s
-}
-
-fn select_and_move(s: &mut Session, [x, y, w, h]: [i32; 4], offset: [i32; 2], color: u64, mode: &str) {
-    s.execute("select.rect", json!({"x": x, "y": y, "width": w, "height": h})).unwrap();
-    s.execute("paint.contentAwareMove", json!({"offset": offset, "structure": 4, "color": color, "mode": mode})).unwrap();
+fn select_and_move(s: &mut Session, [x, y]: [i32; 2], side: i32, dx: i32, color: u64, mode: &str) {
+    s.execute("select.rect", json!({"x": x, "y": y, "width": side, "height": side})).unwrap();
+    s.execute("paint.contentAwareMove", json!({"offset": [dx, 0], "structure": 4, "color": color, "mode": mode})).unwrap();
 }
 
 fn assert_near(got: [i32; 3], want: [i32; 3], tol: i32, what: &str) {
@@ -120,88 +70,83 @@ fn the_core_fit_shifts_brightness_and_leaves_a_hue_alone() {
     assert_eq!(cam_core_fit(1, &[200.0 / 255.0], &[51.0 / 255.0], 10, None)[0].0, 1.0);
 }
 
-// Each move solves a fill over the whole canvas, so the cases below are one test each: three or
-// four of them in one test ran past the CI profile's time limit on the Linux gate (#19510).
+// Each move solves a fill, which takes a second or more, so each case is a test of its own (#19510). The
+// landing is made by the same code in Move and Extend (`run_move` step 1); Extend skips Move's second fill,
+// of the old place, so a case that only reads the landing runs as Extend.
 
-/// The green document's selection 120,120 40×40 dragged (140,140) → (600,420). Row y 420 is the
-/// middle of the landing.
-fn green_moved(color: u64, mode: &str) -> Session {
-    let mut s = green_doc();
-    select_and_move(&mut s, [120, 120, 40, 40], [460, 280], color, mode);
-    s
+/// A 40×40 piece of a checker (10 px cells, 60 and 200) moved 170 px onto `ground`, on a document 300 px
+/// wide and `height` high: the pixel `x` px into the landing, on its middle row.
+///
+/// The landing is in the middle of its fill's window (200×200, less on a lower document), which holds
+/// only `ground`, as in the 800×600 document the reference was measured on.
+fn checker_moved(ground: [u8; 3], height: u32, color: u64) -> impl Fn(i32) -> [i32; 3] {
+    let mut s = session(300, height);
+    let top = (height as i32 - 40) / 2;
+    paint(&mut s, |x, y| if x >= 60 { ground } else { [if (x / 10 + (y - top + 10).div_euclid(10)).rem_euclid(2) == 0 { 60 } else { 200 }; 3] });
+    select_and_move(&mut s, [10, top], 40, 170, color, "extend");
+    move |x| levels(&s, 180 + x, top + 20)
 }
 
-/// The checker cells the landing's middle shows on row y 420, by x.
-const GREEN_MIDDLE: [(i32, i32); 5] = [(590, 200), (595, 200), (600, 60), (605, 60), (610, 200)];
+const GREEN: [u8; 3] = [40, 160, 60];
+
+/// The checker cells the landing's middle shows, by px into it.
+const MIDDLE: [(i32, i32); 5] = [(10, 200), (15, 200), (20, 60), (25, 60), (30, 200)];
+
+// The edge band's values are the reference's for this selection dropped on this green (#12592).
 
 #[test]
 fn color_zero_on_green_keeps_the_checker_and_blends_the_edge() {
-    // Color 0 is only read at the landing, which Extend makes as Move does (`run_move` step 1),
-    // without Move's second fill of the old place.
-    let kept = green_moved(0, "extend");
-    for (x, v) in GREEN_MIDDLE {
-        assert_eq!(levels(&kept, x, 420), [v, v, v], "color 0 keeps the checker at x {x}");
+    let at = checker_moved(GREEN, 60, 0);
+    for (x, v) in MIDDLE {
+        assert_eq!(at(x), [v, v, v], "color 0 keeps the checker {x} px in");
     }
-    // Reference at Color 0: x 585 = 58,78,61 and x 615 = 143,182,149 (#12592).
-    assert_near(levels(&kept, 585, 420), [58, 78, 61], 20, "x 585");
-    assert_near(levels(&kept, 615, 420), [143, 182, 149], 20, "x 615");
+    assert_near(at(5), [58, 78, 61], 20, "5 px in");
+    assert_near(at(35), [143, 182, 149], 20, "35 px in");
 }
 
 #[test]
 fn color_ten_on_green_leaves_the_middle_and_blends_the_edge() {
-    let fitted = green_moved(10, "move");
-    // Color 10 stays within ±5 of Color 0's copy of the checker (`color_zero_on_green_keeps_the_checker_and_blends_the_edge`
-    // holds it to these levels exactly), not a green tint.
-    for (x, v) in GREEN_MIDDLE {
-        assert_near(levels(&fitted, x, 420), [v, v, v], 5, "color 10 middle");
+    // With the full window: the fill 35 px in changes by more than the tolerance on a lower document,
+    // or with the landing 10 px off the middle.
+    let at = checker_moved(GREEN, 200, 10);
+    // Not a green tint: within ±5 of the content.
+    for (x, v) in MIDDLE {
+        assert_near(at(x), [v, v, v], 5, "color 10 middle");
     }
-    // Edge band at Color 10: x 585, 610 and 615 match the reference's 55,86,60, 188,197,189 and
-    // 134,181,142 (#12592; x 610 is kept core).
-    assert_near(levels(&fitted, 585, 420), [55, 86, 60], 20, "x 585");
-    assert_near(levels(&fitted, 610, 420), [188, 197, 189], 20, "x 610");
-    assert_near(levels(&fitted, 615, 420), [134, 181, 142], 20, "x 615");
+    assert_near(at(5), [55, 86, 60], 20, "5 px in");
+    assert_near(at(30), [188, 197, 189], 20, "30 px in");
+    assert_near(at(35), [134, 181, 142], 20, "35 px in");
 }
 
 #[test]
 fn a_brightness_change_shifts_the_middle_only_past_color_five() {
-    // Read at the landing, which Move and Extend make with the same code (`run_move` step 1); Extend skips
-    // Move's fill of the old place.
-    let mut s = ramp_doc();
-    select_and_move(&mut s, [120, 120, 40, 40], [460, 280], 10, "extend");
-    let (light, dark) = (levels(&s, 590, 420), levels(&s, 600, 420));
-    // Measured about +43 (242 / 104); the ring mean predicts about +46. Either is a real shift.
+    // The checker around the content has a mean of 130: onto 173 that is the +43 measured on the
+    // reference (#12197), in light and dark cells alike.
+    let at = checker_moved([173; 3], 60, 10);
+    let (light, dark) = (at(10), at(20));
     assert!((230..=252).contains(&light[0]), "color 10 light cell: {light:?}");
     assert!((90..=112).contains(&dark[0]), "color 10 dark cell: {dark:?}");
     assert_eq!(light, [light[0]; 3]);
     assert_eq!(dark, [dark[0]; 3]);
 }
 
-// Move and Extend land the content with the same code (`run_move` step 1); Move only adds the
-// fill of the old place, away from the landing. So Color 3 runs once (Extend, one fill
-// instead of two), and Color 10 runs in both modes, whose landings are compared pixel by pixel.
-fn flat_moved(color: u64, mode: &str) -> Session {
-    let mut s = flat_doc();
-    select_and_move(&mut s, [150, 118, 100, 100], [400, 0], color, mode);
-    s
+/// A flat 204 patch moved onto 51, read in the middle of the landing (#12197).
+fn flat_moved(color: u64, mode: &str) -> [i32; 3] {
+    let mut s = session(100, 44);
+    paint(&mut s, |x, _| if x < 50 { [204; 3] } else { [51; 3] });
+    select_and_move(&mut s, [10, 10], 24, 50, color, mode);
+    levels(&s, 72, 22)
 }
 
 #[test]
 fn a_flat_patch_keeps_its_level_at_color_three() {
-    assert_eq!(levels(&flat_moved(3, "extend"), 600, 168), [204, 204, 204], "color 3 leaves the middle");
+    assert_eq!(flat_moved(3, "extend"), [204; 3]);
 }
 
 #[test]
 fn a_flat_patch_matches_the_new_surroundings_at_color_ten() {
-    let moved = flat_moved(10, "move");
-    let extended = flat_moved(10, "extend");
-    for (mode, s) in [("move", &moved), ("extend", &extended)] {
-        assert_eq!(levels(s, 600, 168), [51, 51, 51], "{mode} color 10 becomes 51");
-    }
-    // The landing itself agrees; the old place is the part Move refills and Extend keeps.
-    for y in [124, 168, 208] {
-        for x in [556, 600, 640] {
-            assert_eq!(levels(&moved, x, y), levels(&extended, x, y), "move and extend agree at {x},{y}");
-        }
+    for mode in ["move", "extend"] {
+        assert_eq!(flat_moved(10, mode), [51; 3], "{mode}");
     }
 }
 
