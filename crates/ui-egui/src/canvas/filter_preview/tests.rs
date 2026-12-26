@@ -512,6 +512,10 @@ fn a_preview_computed_mid_drag_reaches_the_canvas_and_then_converges() {
     // The pointer moves on before the frame lands.
     let moved = first + 4.0;
     set_field(&mut app, &ctx, "radius", json!(moved));
+    // Publishing the first frame can start the next job in the same call. The
+    // canvas check below polls again, so keep that job from replacing the frame.
+    let (resume, wait) = std::sync::mpsc::channel();
+    app.filter_preview_worker.wait_before_next_job = Some(wait);
     release.send(()).expect("released");
     drive_until(&mut app, &ctx, "the mid-drag frame", |a| a.filter_preview.is_some());
 
@@ -523,6 +527,8 @@ fn a_preview_computed_mid_drag_reaches_the_canvas_and_then_converges() {
     // The display gate lets it through, so the canvas has something to draw: this is what
     // re-adding `params` to that gate would break.
     assert!(ensure_filter_preview(&mut app, 0, &ctx).is_some(), "the canvas draws the mid-drag frame");
+
+    resume.send(()).expect("release the current preview");
 
     // And the preview still converges on the value the dialog holds. `fresh` has to stay an
     // exact match for that: relaxed, the canvas would believe it already had the current

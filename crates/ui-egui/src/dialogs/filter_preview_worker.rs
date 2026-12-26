@@ -46,6 +46,8 @@ fn preview_pool() -> Option<&'static rayon::ThreadPool> {
 #[derive(Default)]
 pub(crate) struct Worker {
     running: Option<Running>,
+    #[cfg(test)]
+    pub(crate) wait_before_next_job: Option<Receiver<()>>,
     /// The latest request and when it was first seen (ms).
     latest: Option<(FilterPreviewKey, f64)>,
     first_frame: Option<(egui::ViewportId, u64)>,
@@ -71,9 +73,17 @@ impl Worker {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let job = JobCtx::new();
         let work = job.clone();
+        #[cfg(test)]
+        let wait = self.wait_before_next_job.take();
         std::thread::Builder::new()
             .name("filter-preview".into())
             .spawn(move || {
+                #[cfg(test)]
+                if let Some(wait) = wait
+                    && wait.recv_timeout(std::time::Duration::from_secs(60)).is_err()
+                {
+                    return;
+                }
                 let run = || match preview_pool() {
                     Some(pool) => pool.install(|| compute(&work)),
                     None => compute(&work),
