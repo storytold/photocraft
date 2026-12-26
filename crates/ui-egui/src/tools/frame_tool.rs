@@ -1220,11 +1220,11 @@ fn options_stroke(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> Option<Option<p
     let stroke = app.ui.frame_tool.stroke.clone();
     let mut style = stroke.clone().unwrap_or_else(|| app.ui.frame_tool.stroke_style.clone());
     let mut changed: Option<Option<photocraft_doc::ShapeStroke>> = None;
-    let bg = app.session.tools.background;
     let recent: Vec<craft::theme::Srgba> =
         crate::paint_picker::recent_colors(&app.session).into_iter().map(|c| crate::shape_paint_ui::srgba([c[0], c[1], c[2], 1.0])).collect();
     let shown = crate::shape_paint_ui::paint_of(stroke.as_ref().map(|s| &s.paint));
-    let fallback = crate::shape_paint_ui::srgba(bg);
+    // Solid turns the stroke on in its own colour, kept while it is off (#33951).
+    let fallback = stroke::color_of(&style);
     // No gradient or pattern editor is supplied, so the chip offers only No Color and Solid Color.
     let picked = PaintChip::new(tl!("Stroke Color"), Bind::given(shown), fallback)
         .tooltip(tl!("Set Frame stroke type"))
