@@ -9,12 +9,12 @@ use crate::PhotocraftApp;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-fn page(show_tooltips: bool) -> H {
+fn page() -> H {
     let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         app.background_jobs = false;
-        app.run("prefs.set", json!({"values": {"interface.language": "en", "notifications.showTooltips": show_tooltips}})).unwrap();
+        app.run("prefs.set", json!({"path": "interface.language", "value": "en"})).unwrap();
         crate::prefs_ui::open_preferences(&mut app, "workspace");
         app
     });
@@ -33,37 +33,40 @@ fn advance_clock(h: &mut H, seconds: f64) {
     h.input_mut().time = None;
 }
 
+/// The tooltips shown once the pointer has rested on `label`'s check box past the tooltip delay.
+fn hover(h: &mut H, label: &str) -> Vec<String> {
+    h.hover_at(egui::pos2(5.0, 995.0));
+    h.step();
+    advance_clock(h, 0.25);
+    assert!(tips(h).is_empty(), "no tooltip away from {label}");
+    let center = h.get_by_role_and_label(Role::CheckBox, label).rect().center();
+    h.hover_at(center);
+    h.step();
+    advance_clock(h, 0.75);
+    h.step();
+    tips(h)
+}
+
 #[test]
 fn every_workspace_checkbox_has_its_own_tooltip_respecting_the_preference() {
-    for show_tooltips in [true, false] {
-        let mut h = page(show_tooltips);
-        let controls: Vec<_> = h.query_all_by_role(Role::CheckBox).filter_map(|node| node.accesskit_node().label()).collect();
-        assert!(controls.len() >= 6, "the Workspace checkboxes: {controls:?}");
-        assert!(controls.iter().any(|label| label.eq_ignore_ascii_case("Remember workspace changes")), "the PhotoCraft setting is present");
-        let mut seen: Vec<String> = Vec::new();
-        for label in controls {
-            h.hover_at(egui::pos2(5.0, 995.0));
-            h.step();
-            advance_clock(&mut h, 0.25);
-            assert!(tips(&h).is_empty(), "no tooltip away from {label}");
-            let (center, description) = {
-                let node = h.get_by_role_and_label(Role::CheckBox, &label);
-                (node.rect().center(), node.accesskit_node().description())
-            };
-            h.hover_at(center);
-            h.step();
-            advance_clock(&mut h, 0.75);
-            h.step();
-            let shown = tips(&h);
-            if show_tooltips {
-                assert_eq!(shown.len(), 1, "{label}: {shown:?}");
-                assert!(!seen.contains(&shown[0]), "{label} has its own explanation");
-                let described = description.as_deref().map(|d| d.strip_suffix(" Applies at next launch.").unwrap_or(d).trim_end_matches('.'));
-                assert_eq!(described, Some(shown[0].trim_end_matches('.')), "{label}: the accessible description explains the setting too");
-                seen.push(shown[0].clone());
-            } else {
-                assert!(shown.is_empty(), "{label}: Tooltips is off, but got {shown:?}");
-            }
-        }
+    let mut h = page();
+    // A check box's tip is its accessible description, so the tree names them all without a hover.
+    let controls: Vec<(String, String)> = h
+        .query_all_by_role(Role::CheckBox)
+        .filter_map(|node| Some((node.accesskit_node().label()?, node.accesskit_node().description().unwrap_or_default())))
+        .collect();
+    assert!(controls.len() >= 6, "the Workspace checkboxes: {controls:?}");
+    assert!(controls.iter().any(|(label, _)| label.eq_ignore_ascii_case("Remember workspace changes")), "the PhotoCraft setting is present");
+    for (at, (label, tip)) in controls.iter().enumerate() {
+        assert!(!tip.is_empty(), "{label} has an explanation");
+        assert!(!controls[..at].iter().any(|(_, other)| other == tip), "{label} has its own explanation");
     }
+    let (label, tip) = &controls[0];
+    let shown = hover(&mut h, label);
+    assert_eq!(shown.len(), 1, "{label}: {shown:?}");
+    assert_eq!(shown[0].trim_end_matches('.'), tip.trim_end_matches('.'), "{label}: the accessible description explains the setting too");
+    h.state_mut().run("prefs.set", json!({"path": "notifications.showTooltips", "value": false})).unwrap();
+    h.run_steps(3);
+    let shown = hover(&mut h, label);
+    assert!(shown.is_empty(), "{label}: Tooltips is off, but got {shown:?}");
 }

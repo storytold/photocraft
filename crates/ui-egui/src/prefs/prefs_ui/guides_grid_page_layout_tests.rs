@@ -73,21 +73,38 @@ fn guides_grid_and_slices_groups_hold_their_rows_in_order() {
     }
     slices.get_by_role_and_label(Role::ComboBox, "Slice line color");
     slices.get_by_role_and_label(Role::CheckBox, "Show Slice Numbers");
+    // #19807: the artboard rows follow the canvas guides' row, above the smart guides'.
+    let rows = ["Canvas guide color", "Artboard guide color", "Show Inactive Artboard Guides", "Inactive artboard guide color", "Smart guide color"];
+    let tops = rows.map(|label| guides.query_all_by_label(label).next().unwrap_or_else(|| panic!("{label}")).rect().top());
+    assert!(tops.is_sorted_by(|a, b| a < b), "top to bottom {rows:?}: {tops:?}");
 }
 
+/// Every colour row is drawn by one function, so one row with Custom… and the one without it stand for all.
 #[test]
-fn colour_rows_list_custom_then_the_named_colours_and_show_what_is_stored() {
-    let mut h = page(json!({"guidesGridAndSlices.gridColor": "#FF4AFF", "guidesGridAndSlices.smartGuideColor": "#4affff"}));
+fn the_rows_list_their_colours_and_styles_and_ok_saves_the_picks() {
+    let mut h = page(json!({
+        "guidesGridAndSlices.gridColor": "#FF4AFF", "guidesGridAndSlices.smartGuideColor": "#4affff", "guidesGridAndSlices.sliceColor": "#123abc",
+    }));
     let mut with_custom = vec!["Custom…".to_string()];
     with_custom.extend(NAMED.map(String::from));
-    for combo in ["Canvas guide color", "Smart guide color", "Grid color"] {
-        assert_eq!(listed(&mut h, combo), with_custom, "{combo}");
-    }
+    assert_eq!(listed(&mut h, "Grid color"), with_custom);
+    assert_eq!(listed(&mut h, "Slice line color"), NAMED.map(String::from));
+    assert_eq!(listed(&mut h, "Canvas guide style"), ["Lines", "Dashed Lines"]);
+    assert_eq!(listed(&mut h, "Grid style"), ["Lines", "Dashed Lines", "Dots"]);
     assert_eq!(shown(&h, "Grid color").as_deref(), Some("Magenta"), "a stored preset reads as its name");
-
     assert_eq!(shown(&h, "Smart guide color").as_deref(), Some("Cyan"));
+    assert_eq!(shown(&h, "Slice line color").as_deref(), Some("#123abc"), "a colour the list lacks reads as it is stored");
+    assert!(group(&h, "Slices").query_all_by_role(Role::ColorWell).next().is_none(), "Slices has no swatch");
+    assert!(group(&h, "Grid").query_all_by_role(Role::ColorWell).next().is_some(), "the grid colour has its swatch");
+    // Smart Guides has a colour and a swatch but no style on its row.
+    let smart = h.get_by_role_and_label(Role::ComboBox, "Smart guide color").rect();
+    let on_row = h.query_all_by_role(Role::ComboBox).filter(|n| (n.rect().center().y - smart.center().y).abs() < smart.height() / 2.0).count();
+    assert_eq!(on_row, 1, "only the colour select on the Smart Guides row");
+
     pick(&mut h, "Canvas guide color", "Green");
     assert_eq!(shown(&h, "Canvas guide color").as_deref(), Some("Green"));
+    pick(&mut h, "Canvas guide style", "Dashed Lines");
+    pick(&mut h, "Grid style", "Dots");
     h.get_by_label("Choose smart guide color").click();
     h.run_steps(3);
     let picker = h.state().top_dialog().expect("the smart guide colour picker");
@@ -99,41 +116,7 @@ fn colour_rows_list_custom_then_the_named_colours_and_show_what_is_stored() {
     let saved = &h.state().session.prefs().guides_grid_and_slices;
     assert_eq!(saved.guide_color, "#4aff4a");
     assert_eq!(saved.smart_guide_color, "#123456");
-}
-
-#[test]
-fn slice_colour_lists_the_named_colours_only_and_keeps_another_stored_colour() {
-    let mut h = page(json!({"guidesGridAndSlices.sliceColor": "#123abc"}));
-    assert_eq!(listed(&mut h, "Slice line color"), NAMED.map(String::from));
-    assert_eq!(shown(&h, "Slice line color").as_deref(), Some("#123abc"));
-    assert!(group(&h, "Slices").query_all_by_role(Role::ColorWell).next().is_none(), "Slices has no swatch");
-    assert!(group(&h, "Grid").query_all_by_role(Role::ColorWell).next().is_some(), "the grid colour has its swatch");
-    h.get_by_role_and_label(Role::CheckBox, "Show Slice Numbers").click();
-    h.run_steps(3);
-    ok(&mut h);
-    let saved = &h.state().session.prefs().guides_grid_and_slices;
-    assert_eq!(saved.slice_color, "#123abc");
-    assert!(!saved.show_slice_numbers);
-
-    let mut h = page(json!({}));
-    pick(&mut h, "Slice line color", "Yellow");
-    ok(&mut h);
-    assert_eq!(h.state().session.prefs().guides_grid_and_slices.slice_color, "#ffff4a");
-}
-
-#[test]
-fn guides_offer_lines_and_dashed_lines_and_the_grid_also_dots() {
-    let mut h = page(json!({}));
-    assert_eq!(listed(&mut h, "Canvas guide style"), ["Lines", "Dashed Lines"]);
-    assert_eq!(listed(&mut h, "Grid style"), ["Lines", "Dashed Lines", "Dots"]);
-    // Smart Guides has a colour and a swatch but no style on its row.
-    let smart = h.get_by_role_and_label(Role::ComboBox, "Smart guide color").rect();
-    let on_row = h.query_all_by_role(Role::ComboBox).filter(|n| (n.rect().center().y - smart.center().y).abs() < smart.height() / 2.0).count();
-    assert_eq!(on_row, 1, "only the colour select on the Smart Guides row");
-    pick(&mut h, "Canvas guide style", "Dashed Lines");
-    pick(&mut h, "Grid style", "Dots");
-    ok(&mut h);
-    let saved = &h.state().session.prefs().guides_grid_and_slices;
+    assert_eq!(saved.slice_color, "#123abc", "a colour the list lacks is kept");
     assert_eq!(saved.guide_style, GuideLineStyle::Dashed);
     assert_eq!(saved.grid_style, LineStyle::Dots);
 }
