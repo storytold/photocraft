@@ -320,6 +320,14 @@ fn would_replace_mask(id: &str, layer: &Layer) -> bool {
         )
 }
 
+/// Layer › Vector Mask works on one layer, and Lock All leaves only the toggles of a mask that is there (#30653). The
+/// other locks grey nothing. A lock held by the layer's group was not measured, so only the layer's own counts.
+fn vector_mask_menu_blocks(selected: &[LayerId], active: Option<&Layer>, id: &str) -> bool {
+    id.starts_with("layer.vectorMask.")
+        && (selected.len() > 1
+            || active.is_some_and(|l| l.locks.all && (l.vector_mask.is_none() || !matches!(id, "layer.vectorMask.enabled" | "layer.vectorMask.linked"))))
+}
+
 /// Puppet Warp, Perspective Warp and Content-Aware Scale work on one layer: with two or more
 /// layers selected the reference greys them, including layers inside a group (#18501, #20025), a
 /// group plus a layer, and a layer with a linked partner.
@@ -547,6 +555,9 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         return sel.len() < 2 || !sel.iter().all(|lid| st.doc.layer(*lid).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))));
     }
     if several_layers_block(&st.doc, st.selected_layers(), id) || hidden_layer_blocks(app, id) {
+        return true;
+    }
+    if vector_mask_menu_blocks(st.selected_layers(), active, id) {
         return true;
     }
     // The split warps edit the open Warp box's grid: with none they are greyed, also on a smart
@@ -1062,6 +1073,10 @@ mod several_layers_distort_greyed_tests;
 #[cfg(test)]
 #[path = "../vector_mask_add_enabled_tests.rs"]
 mod vector_mask_add_enabled_tests;
+
+#[cfg(test)]
+#[path = "../vector_mask_locked_multi_tests.rs"]
+mod vector_mask_locked_multi_tests;
 
 #[cfg(test)]
 #[path = "transform_hidden_layer_enabled_tests.rs"]
