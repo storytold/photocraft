@@ -72,8 +72,8 @@ pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool) {
     (face(app), can_insert(app))
 }
 
-/// Font family and style the panel shows: its own choice, else the font at the caret or of the selection's start. The style is the engine's
-/// untranslated `fontStyle`, as in the panel's style list.
+/// Font family and style the panel shows: its own choice, else the font at the caret or the selection's start.
+/// The style is the engine's untranslated `fontStyle`, as in the panel's style list.
 fn face(app: &PhotocraftApp) -> (String, String) {
     // PLAN: assumed `TypePanelsUi.glyph_face: Option<(String, String)>` (panels-w42), the panel's own pick.
     if let Some((family, style)) = &app.ui.type_panels.glyph_face {
@@ -147,7 +147,8 @@ fn several_fonts_selected(app: &PhotocraftApp) -> bool {
 }
 
 /// Inserts `g` into the type being edited (replacing the selection), else at the end of the active type layer, in
-/// `font` (a family and style; default, and over a selection with several fonts: the font there). Returns whether it was inserted.
+/// `font` (a family and style; default, and over a selection with several fonts: the font there). Returns whether it
+/// was inserted.
 pub(crate) fn insert(app: &mut PhotocraftApp, g: &str, font: Option<(&str, &str)>) -> bool {
     let font = font.filter(|_| !several_fonts_selected(app));
     let mut p = if let Some(ed) = app.ui.text_edit.clone() {
