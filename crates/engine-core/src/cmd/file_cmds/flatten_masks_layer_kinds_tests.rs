@@ -132,3 +132,32 @@ fn the_other_cases_are_left() {
         run(s, "filter.blur.gaussianBlur", json!({"radius": 2}));
     });
 }
+
+/// The baked pixels leave out what the layer keeps: a channel it excludes and a Blend If range on its own colour apply
+/// once, from the layer, not also from the pixels.
+#[test]
+fn channel_restrictions_and_blend_if_stay_on_the_layer() {
+    let settings = [
+        ("a channel left out", json!({"channels": [false, true, true]})),
+        ("a Blend If ramp", json!({"blendIf": {"channel": "gray", "thisLayer": [0, 0, 60, 120]}})),
+    ];
+    for (what, options) in settings {
+        let mut s = document(8);
+        run(&mut s, "layer.newFillLayer.solidColor", json!({"color": "#ff0000"}));
+        mask_right_half(&mut s);
+        run(&mut s, "layer.layerStyle.blendingOptions", options);
+        let id = active(&s);
+        let before = shown(&s);
+        let reply = run(&mut s, FLATTEN, json!({}));
+        assert_eq!(reply["flattened"], 1, "{what}");
+        assert!(matches!(layer(&s, id).content, LayerContent::Raster(_)), "{what}");
+        let off = |a: &[[f32; 4]], b: &[[f32; 4]]| a.iter().zip(b).flat_map(|(p, q)| (0..4).map(move |c| (p[c] - q[c]).abs())).fold(0.0f32, f32::max);
+        assert!(off(&shown(&s), &before) <= 1.01 / 255.0, "{what}: the picture changed");
+        if what == "a channel left out" {
+            // Letting the channel blend again shows the fill's red, as it would have before the flatten.
+            run(&mut s, "layer.layerStyle.blendingOptions", json!({"channels": [true, true, true]}));
+            let red = shown(&s)[10];
+            assert!(red[0] > 0.9 && red[1] < 0.1, "{what}: {red:?}");
+        }
+    }
+}

@@ -639,14 +639,19 @@ fn has_live_effects(l: &Layer) -> bool {
 /// The layer of `doc` rendered alone (keeping what `keep` says) with the document's Global Light,
 /// patterns and canvas, as a surface in the document's format. With `apply_mask` off the layer's
 /// pixel and vector masks are left out of the render, so a caller that keeps them live on the
-/// baked raster does not mask the pixels twice.
-fn bake(doc: &Document, l: &Layer, keep_effects: bool, apply_mask: bool) -> Surface {
+/// baked raster does not mask the pixels twice. The layer's channel restrictions and Blend If are
+/// left out of the render too: the caller keeps them on the layer, so applying them here would
+/// blank an excluded channel in the pixels and apply a Blend If ramp twice. `None` when the area to
+/// render is past the compositor's limit, which would give an empty raster in place of the layer.
+fn bake(doc: &Document, l: &Layer, keep_effects: bool, apply_mask: bool) -> Option<Surface> {
     let canvas = doc.bounds();
     let mut tmp = l.clone();
     tmp.opacity = 1.0;
     tmp.blend = photocraft_color::BlendMode::Normal;
     tmp.visible = true;
     tmp.clipped = false;
+    tmp.excluded_channels = 0;
+    tmp.blend_if = Default::default();
     if !keep_effects {
         tmp.effects.items.clear();
         tmp.fill_opacity = 1.0;
@@ -658,7 +663,10 @@ fn bake(doc: &Document, l: &Layer, keep_effects: bool, apply_mask: bool) -> Surf
     // Render over the union of the canvas and the content so off-canvas pixels survive.
     let area = l.surface().map_or(canvas, |s| s.content_bounds().union(&canvas));
     let area = if keep_effects { area.inflate(256) } else { area };
-    buffer_surface(&photocraft_compose::render_layer_in(doc, &tmp, area), doc.pixel_format())
+    if u64::from(area.width()) * u64::from(area.height()) > photocraft_compose::MAX_RENDER_PIXELS {
+        return None;
+    }
+    Some(buffer_surface(&photocraft_compose::render_layer_in(doc, &tmp, area), doc.pixel_format()))
 }
 
 fn walk_ids(doc: &Document) -> Vec<LayerId> {
@@ -675,7 +683,7 @@ pub(super) fn flatten_all_effects(s: &mut Session) -> Result<Value> {
             }
             // The pixel and vector masks stay on the layer (baking must not destroy them), so the
             // pixels are baked without them and each mask then applies once to the baked raster.
-            let px = bake(doc, l, true, false);
+            let Some(px) = bake(doc, l, true, false) else { continue };
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
             l.content = LayerContent::Raster(px);
             l.effects = Default::default();
@@ -691,7 +699,8 @@ pub(super) fn flatten_all_effects(s: &mut Session) -> Result<Value> {
 
 /// Whether Flatten All Masks turns this masked layer into pixels: a pixel layer always, and a type layer, a
 /// smart object and a solid colour fill in the cases that were measured (#30012). Masks on groups and
-/// adjustment layers have no pixels to fold into.
+/// adjustment layers have no pixels to fold into. A layer whose bake area is past the compositor's
+/// limit is left too (`bake` returns `None`).
 fn folds_mask(doc: &Document, l: &Layer) -> bool {
     use photocraft_color::{ColorMode, SampleType};
     let kind = match &l.content {
@@ -718,7 +727,10 @@ pub(super) fn flatten_all_masks(s: &mut Session) -> Result<Value> {
                 skipped += 1;
                 continue;
             }
-            let px = bake(doc, l, false, true);
+            let Some(px) = bake(doc, l, false, true) else {
+                skipped += 1;
+                continue;
+            };
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
             l.content = LayerContent::Raster(px);
             l.mask = None;
