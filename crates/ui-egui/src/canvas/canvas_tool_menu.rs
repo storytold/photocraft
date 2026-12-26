@@ -1648,8 +1648,8 @@ fn red_eye_measured(app: &PhotocraftApp, doc: Option<[f64; 2]>) -> bool {
 /// Tools whose plain canvas right-click opens a menu: the selection tools' actions, the
 /// Content-Aware Move menu, the path menu, the Color Sampler's, the Red Eye tool's, the shape
 /// tools' (in Shape mode only: [`open`] checks it), the Horizontal Type tool's layer or
-/// selection menu away from text (#12042), the Vertical Type Mask tool's selection or layer
-/// menu while it edits no mask (#12091), and the Slice and Slice Select tools' menu over a slice
+/// selection menu away from text (#12042), the Type Mask tools' selection or layer
+/// menu while they edit no mask (#12091, #34023), and the Slice and Slice Select tools' menu over a slice
 /// ([`open`] opens it only on one).
 pub fn applies(tool: Tool) -> bool {
     matches!(
@@ -1669,13 +1669,13 @@ pub fn applies(tool: Tool) -> bool {
             | Tool::ColorSampler
             // The layer menu (#11772), the selection menu with an active selection (#33357).
             | Tool::Count
-            // The layer or selection menu away from text (#12042); Vertical Type and the
-            // Horizontal Type Mask tool are not measured and stay on their no-menu path.
+            // The layer or selection menu away from text (#12042); Vertical Type is
+            // not measured and stays on its no-menu path.
             | Tool::Type
             // The measured selection menu with an active selection, the layer menu without one
-            // (#12091). Only the Vertical Type Mask tool was measured; while its mask is edited
-            // the type edit menu of #12084 comes first.
+            // (#12091, #34023). While a mask is edited the type edit menu of #12084 comes first.
             | Tool::VerticalTypeMask
+            | Tool::HorizontalTypeMask
             // Sample Size and Copy Color (#11747).
             | Tool::Eyedropper
             | Tool::ContentAwareMove
@@ -1991,11 +1991,11 @@ pub fn rows(menu: &CanvasToolMenu) -> &'static [Row] {
                 SAMPLER_MENU
             } else if menu.tool == Tool::MagicWand {
                 if menu.has_selection { WAND_SELECTION_MENU } else { WAND_NO_SELECTION_MENU }
-            } else if menu.tool == Tool::VerticalTypeMask {
-                // #12091: the measured selection table when the document has an active selection -
+            } else if menu.tool.is_type_mask() {
+                // #12091, #34023: the measured selection table when the document has an active selection -
                 // the rows the Type, Red Eye and Object Selection branch shows, no Distort or
                 // Perspective - and the generic layer menu of #12042 when it has none. Which rows
-                // are greyed was not measured, so this tool adds no rule: `entry_enabled` keeps the
+                // are greyed was not measured, so these tools add no rule: `entry_enabled` keeps the
                 // menu bar's.
                 if menu.has_selection { MEASURED_SELECTION_MENU } else { COUNT_MENU }
             } else if matches!(menu.tool, Tool::RedEye | Tool::ObjectSelection | Tool::Type | Tool::Count) {
@@ -2069,10 +2069,10 @@ pub fn editing_text(app: &PhotocraftApp, tool: Tool) -> bool {
 }
 
 /// The committed type layer under document point `doc` when a right-click there with a Type tool
-/// opens the type layer menu (#7324). The Type Mask tools are left out: to them existing type is
-/// just pixels.
+/// opens the type layer menu (#7324), also with the Horizontal Type Mask tool (#34023). The
+/// Vertical Type Mask tool was not measured over type and is left out.
 pub fn type_layer_at(app: &mut PhotocraftApp, tool: Tool, doc: [f64; 2]) -> Option<photocraft_doc::LayerId> {
-    if !tool.is_type() || tool.is_type_mask() || app.ui.text_edit.is_some() || !doc.iter().all(|v| v.is_finite()) {
+    if !tool.is_type() || tool == Tool::VerticalTypeMask || app.ui.text_edit.is_some() || !doc.iter().all(|v| v.is_finite()) {
         return None;
     }
     crate::type_tool::hit_layer(app, doc[0], doc[1])
@@ -3620,6 +3620,9 @@ mod type_off_text_tests;
 
 #[cfg(test)]
 mod vertical_mask_idle_menu_tests;
+
+#[cfg(test)]
+mod horizontal_mask_idle_menu_tests;
 
 #[cfg(test)]
 mod mask_edit_menu_tests;
