@@ -46,6 +46,10 @@ fn shape(app: &PhotocraftApp) -> &ShapeLayer {
     shape
 }
 
+fn gradient() -> Fill {
+    Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], 90.0, 1.0, photocraft_doc::GradientStyle::Linear, false)
+}
+
 fn starting_stroke(app: &PhotocraftApp) {
     let options = &app.ui.tool_options;
     assert_eq!(options.stroke_width, 1.0);
@@ -241,7 +245,9 @@ fn reset_tool_resets_only_the_shape_tools_and_reset_all_recreates_both_starting_
     assert_eq!(app.ui.tool_options.shape_stroke.cap, LineCap::Round);
     for tool in SHAPE_TOOLS {
         select(&mut app, tool);
-        set(&mut app, json!({"shapeStroke": null}));
+        set(&mut app, json!({"shapeStroke": {"width": 5, "cap": "round", "join": "bevel", "dashes": [2, 1]}}));
+        app.ui.tool_options.shape_stroke_color = [0.2, 0.4, 0.6, 1.0];
+        app.ui.tool_options.shape_stroke_gradient = Some(gradient());
         reset(&mut app, false);
         starting_stroke(&app);
     }
@@ -256,11 +262,37 @@ fn reset_tool_resets_only_the_shape_tools_and_reset_all_recreates_both_starting_
 #[test]
 fn a_fresh_and_returned_pen_does_not_inherit_the_shape_tools_default() {
     let mut app = app();
-    select(&mut app, Tool::EllipseShape);
-    starting_stroke(&app);
-    select(&mut app, Tool::Pen);
-    assert_eq!(app.ui.tool_options.stroke_width, 0.0);
-    assert_eq!(app.ui.tool_options.shape_stroke_color, [1.0; 4]);
+    for pen in [Tool::Pen, Tool::FreeformPen, Tool::CurvaturePen] {
+        select(&mut app, Tool::EllipseShape);
+        starting_stroke(&app);
+        select(&mut app, pen);
+        assert_eq!(app.ui.tool_options.stroke_width, 0.0, "{pen:?}");
+        assert_eq!(app.ui.tool_options.shape_stroke_color, [1.0; 4], "{pen:?}");
+    }
+}
+
+#[test]
+fn a_changed_shape_stroke_survives_a_restart_with_an_untouched_pen() {
+    // Once with the shape tool active at quit, once put aside for the Pen.
+    for quit_with in [Tool::Rectangle, Tool::Pen] {
+        let mut first = app();
+        select(&mut first, Tool::Rectangle);
+        set(&mut first, json!({"shapeStroke": {"width": 4}}));
+        first.ui.tool_options.shape_stroke_gradient = Some(gradient());
+        select(&mut first, quit_with);
+        let ctx = first.ctx().clone();
+        crate::tool_memory::persist(&mut first, &ctx);
+        let saved = first.session.prefs().tool_options.clone();
+        let mut restored = app();
+        restored.session.prefs.edit(|prefs| prefs.tool_options = saved);
+        crate::tool_memory::restore(&mut restored);
+        select(&mut restored, Tool::Rectangle);
+        assert_eq!(restored.ui.tool_options.stroke_width, 4.0, "{quit_with:?}");
+        assert_eq!(restored.ui.tool_options.shape_stroke_color, [0.0, 0.0, 0.0, 1.0], "{quit_with:?}");
+        assert!(restored.ui.tool_options.shape_stroke_gradient.is_some(), "{quit_with:?}");
+        select(&mut restored, Tool::Pen);
+        assert_eq!(restored.ui.tool_options.stroke_width, 0.0, "{quit_with:?}");
+    }
 }
 
 #[test]
@@ -357,14 +389,18 @@ fn a_stroke_set_while_another_tool_is_active_reaches_the_next_shape() {
 
 #[test]
 fn a_legacy_explicit_zero_alone_keeps_the_ellipse_off_until_reset() {
-    for saved in [json!({"stroke_width": 0.0}), json!({"stroke_width": 0.0, "feather": "invalid"})] {
+    for saved in [
+        json!({"stroke_width": 0.0}),
+        json!({"stroke_width": 0.0, "feather": "invalid"}),
+        json!({"stroke_width": "damaged", "shape_stroke_color": [0.2, 0.4, 0.6, 1.0]}),
+    ] {
         let mut app = app();
         app.session.prefs.edit(|prefs| {
             prefs.tool_options = saved;
             prefs.selected_tool = json!(Tool::EllipseShape);
         });
         crate::tool_memory::restore(&mut app);
-        assert_eq!(app.ui.tool_options.stroke_width, 0.0, "an unrelated invalid setting must not erase the explicit off");
+        assert_eq!(app.ui.tool_options.stroke_width, 0.0, "an invalid setting must not switch the older build's stroke on");
         assert!(drag(&mut app)["stroke"].is_null());
         reset(&mut app, false);
         starting_stroke(&app);

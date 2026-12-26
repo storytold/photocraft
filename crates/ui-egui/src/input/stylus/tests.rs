@@ -270,7 +270,7 @@ fn a_pen_tip_return_restores_the_pen_tools_stroke_before_the_next_frame() {
     assert!(Stylus::sync_eraser_tool(&mut app));
     assert_eq!(app.ui.tool, Tool::Eraser);
     app.sync_views();
-    assert_ne!(app.ui.tool_options.stroke_width, 4.0, "the eraser was active for a frame");
+    assert_eq!(app.ui.tool_options.stroke_width, 1.0, "the eraser was active for a frame");
     app.stylus.feed.set(pen_end(false));
     assert!(Stylus::sync_eraser_tool(&mut app));
     assert_eq!(app.ui.tool, Tool::Pen);

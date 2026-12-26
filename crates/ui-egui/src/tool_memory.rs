@@ -724,18 +724,18 @@ pub fn restore(app: &mut PhotocraftApp) {
 /// Only whole preference records migrate the old shared stroke; a preset edits one tool's current group.
 fn upgrade_saved_stroke(value: &mut Value) {
     let Value::Object(o) = value else { return };
+    let readable = |o: &Map<String, Value>, key: &str| o.get(key).is_some_and(|v| reads_back(&Map::from_iter([(key.to_string(), v.clone())]), key));
     if o.get("shape_stroke_memory").and_then(Value::as_str) == Some("legacy-shared") {
         o.insert("shape_stroke_memory".into(), Value::Null);
-    } else if !o.contains_key("shape_stroke_memory")
-        && ToolOptions::STROKE_OPTION_KEYS
-            .iter()
-            .any(|key| o.get(*key).is_some_and(|value| reads_back(&Map::from_iter([((*key).to_string(), value.clone())]), key)))
-    {
+    } else if !o.contains_key("shape_stroke_memory") && ToolOptions::STROKE_OPTION_KEYS.iter().any(|key| readable(o, key)) {
         // Readable stroke fields without a group are an older build's one shared stroke. It left
         // out the values that were its defaults: white, 0 px.
         o.insert("shape_stroke_memory".into(), Value::Null);
-        o.entry("stroke_width").or_insert_with(|| json!(0.0));
-        o.entry("shape_stroke_color").or_insert_with(|| json!([1.0, 1.0, 1.0, 1.0]));
+        for (key, old_default) in [("stroke_width", json!(0.0)), ("shape_stroke_color", json!([1.0, 1.0, 1.0, 1.0]))] {
+            if !readable(o, key) {
+                o.insert(key.into(), old_default);
+            }
+        }
     }
 }
 

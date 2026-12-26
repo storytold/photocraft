@@ -126,7 +126,7 @@ fn a_spring_return_restores_the_stroke_before_the_next_frame() {
     h.state_mut().ui.tool_options.stroke_width = 4.0;
     down(&mut h, Key::E);
     assert_eq!(h.state().ui.tool, Tool::Eraser);
-    assert_ne!(h.state().ui.tool_options.stroke_width, 4.0, "the held tool does not use the Pen's stroke");
+    assert_eq!(h.state().ui.tool_options.stroke_width, 1.0, "the held tool does not use the Pen's stroke");
     let released_at = h.state().ui.spring.as_ref().unwrap().since + LONG_HOLD_SECS;
     let ctx = h.state().ctx().clone();
     released(h.state_mut(), 'E', released_at);
