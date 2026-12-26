@@ -711,6 +711,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     convert_profile_adjustment_alert::answer,
     convert_layers_filters_prompt::answer,
     flatten_hidden_alert::answer,
+    purge_prompt::answer,
     mode_change_vibrance::answer,
     grayscale_mode_prompt::answer,
     preset_group_prompt::answer,
@@ -1359,3 +1360,6 @@ mod convert_profile_adjustment_alert_tests;
 pub(crate) mod flatten_hidden_alert;
 #[cfg(test)]
 mod flatten_hidden_alert_tests;
+#[cfg(test)]
+mod purge_confirmation_tests;
+pub(crate) mod purge_prompt;
