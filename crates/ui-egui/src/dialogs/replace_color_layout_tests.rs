@@ -112,6 +112,21 @@ fn the_rows_stand_in_the_reference_order_and_grouping() {
     assert!(ok.bottom() <= cancel.top() && cancel.bottom() <= preview.top(), "OK, Cancel, then Preview from the top:\n{tree}");
 }
 
+/// #6281: the Selection / Image thumbnail stands between Fuzziness and the Hue row, its two views side by side under
+/// it, Selection first.
+#[test]
+fn the_thumbnail_stands_between_the_selection_settings_and_the_replacement() {
+    let (h, _) = dialog();
+    let tree = tree(&h);
+    let fuzziness = spin(&h, "Fuzziness");
+    let hue = spin(&h, "Hue");
+    let thumbnail = named(&h, "Thumbnail");
+    let [selection, image] = ["Selection", "Image"].map(|label| rect(&h, Role::RadioButton, label));
+    assert!(fuzziness.bottom() <= thumbnail.top() && thumbnail.bottom() <= selection.top(), "the thumbnail follows Fuzziness:\n{tree}");
+    assert!(selection.bottom() <= hue.top(), "the views stand above Hue:\n{tree}");
+    assert!(selection.right() <= image.left() && (selection.center().y - image.center().y).abs() < 4.0, "Selection, then Image, in a row:\n{tree}");
+}
+
 /// The swatches show colours only: no hexadecimal text stands next to Color or Result. (A swatch's accessible value
 /// still names its colour for screen readers; that is not drawn text.)
 #[test]

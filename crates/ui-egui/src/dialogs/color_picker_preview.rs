@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use craft::color_ui::ui::{ColorPickerDialog, PickedColor};
 use photocraft_doc::{DocId, Document, LayerId};
+use photocraft_engine::color_cmds::{ColorExt as _, ColorSettings};
 use photocraft_geom::Rect;
 use serde_json::Value;
 
@@ -37,6 +38,8 @@ pub(crate) struct Preview {
     shown: Option<Arc<Document>>,
     /// The command params `shown` was built with (OK commits the same edit for the same params).
     params: String,
+    /// The stamp of the Color Settings `shown` was built with.
+    settings: u64,
     /// The key of a preview the command refused at this revision, so it isn't tried every frame.
     refused: Option<u64>,
     original_area: Rect,
@@ -76,13 +79,24 @@ fn preview_params(target: &PickTarget, picked: &PickedColor, opening: Option<&Pi
 }
 
 /// `doc` with `params` applied through the real command, so the preview is exactly what OK
-/// commits. `Err` when the command refuses (the canvas then keeps showing the document).
-pub(crate) fn preview_document(doc: &Document, command: &str, params: Value) -> Result<Document, String> {
+/// commits. The throwaway session runs with the app's Color Settings (`settings`), as the real
+/// session does, since the command's colour conversion depends on them. `Err` when the command
+/// refuses (the canvas then keeps showing the document).
+pub(crate) fn preview_document(doc: &Document, settings: &ColorSettings, command: &str, params: Value) -> Result<Document, String> {
     let mut s = photocraft_engine::Session::new();
+    s.color_mut().settings = settings.clone();
     s.add_document(doc.clone(), None);
     s.execute(command, params).map_err(|e| e.to_string())?;
     let shown = s.active().ok_or("the preview has no document")?.doc.as_ref().clone();
     Ok(photocraft_engine::mode_cmds::display_document(&shown).unwrap_or(shown))
+}
+
+/// A stamp of the Color Settings a preview is built with: equal settings give equal stamps.
+fn settings_stamp(settings: &ColorSettings) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(settings).unwrap_or_default().hash(&mut hasher);
+    hasher.finish()
 }
 
 /// The layers `params` recolour: the one being edited or the fill layer (`layer`), else every
@@ -143,14 +157,17 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     let (document, revision) = (st.doc.id, st.revision);
     let layers = target_layers(&params);
     let params_text = params.to_string();
-    let key = (egui::Id::unique((document.0, revision, dialog, &params_text)).value() & (TAG - 1)) | TAG;
+    // Changing the Color Settings (Working Gray, say) doesn't revise the document, yet the command's colour conversion
+    // depends on them: a preview built with other settings is not the one OK would commit.
+    let settings = settings_stamp(&app.session.color().settings);
+    let key = (egui::Id::unique((document.0, revision, dialog, &params_text, settings)).value() & (TAG - 1)) | TAG;
 
     // A new document revision starts a new set of areas; the same one keeps them.
     let same = app.color_picker_preview.as_ref().is_some_and(|p| p.document == document && p.revision == revision);
     if !same {
         let original_area = layer_area(&st.doc, &layers);
         app.color_picker_preview =
-            Some(Preview { document, revision, key: 0, shown: None, params: String::new(), refused: None, original_area, areas: VecDeque::new() });
+            Some(Preview { document, revision, key: 0, shown: None, params: String::new(), settings: 0, refused: None, original_area, areas: VecDeque::new() });
     }
     if let Some(p) = app.color_picker_preview.as_ref() {
         if let Some(shown) = p.shown.as_ref().filter(|_| p.key == key) {
@@ -165,7 +182,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     let doc = st.doc.clone();
     #[cfg(test)]
     tests::BUILDS.with(|b| b.set(b.get() + 1));
-    let shown = match preview_document(&doc, command, params) {
+    let shown = match preview_document(&doc, &app.session.color().settings, command, params) {
         Ok(shown) => Arc::new(shown),
         Err(_) => {
             // OK reports the refusal; the preview quietly shows the document as it is.
@@ -187,6 +204,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     p.key = key;
     p.shown = Some(shown.clone());
     p.params = params_text;
+    p.settings = settings;
     Some((shown, key))
 }
 
@@ -197,7 +215,11 @@ pub(crate) fn shown_for(app: &PhotocraftApp, target: &PickTarget, picked: &Picke
     let (_, params) = preview_params(target, picked, None)?;
     let st = app.session.active()?;
     let (p, params) = (app.color_picker_preview.as_ref()?, params.to_string());
-    let same = p.document == st.doc.id && p.revision == st.revision && p.shown.is_some() && p.params == params;
+    let same = p.document == st.doc.id
+        && p.revision == st.revision
+        && p.shown.is_some()
+        && p.params == params
+        && p.settings == settings_stamp(&app.session.color().settings);
     same.then_some((p.document, p.key))
 }
 
