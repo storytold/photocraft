@@ -44,8 +44,7 @@ fn a_group_is_active() {
 }
 
 /// #33324: the press recoloured the active one of the selected layers without a word. A targeted mask and
-/// a locked layer keep their alerts, a fill layer its rasterize question, and a hidden layer
-/// among the selected ones doesn't stop the stroke.
+/// a locked layer keep their alerts, an active fill layer its rasterize question.
 #[test]
 fn several_selected_layers_until_one_is_selected() {
     let mut app = app(Tool::ColorReplacement);
@@ -79,23 +78,48 @@ fn several_selected_layers_until_one_is_selected() {
     assert_eq!(steps(&app), before + 1, "one selected layer takes the stroke");
     assert!(pixels(&app) != red, "and is recoloured");
 
-    app.run("layer.setProps", json!({"layer": top, "visible": false})).unwrap();
-    app.run("tools.setColors", json!({"foreground": "#0000ff"})).unwrap();
-    app.run("layer.select", json!({"layers": [top, target]})).unwrap();
-    app.ui.mask_target = false;
-    app.sync_views();
-    let before = steps(&app);
-    stroke(&mut app);
-    assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
-    assert_eq!(steps(&app), before + 1, "a hidden layer among the selected ones: as before");
-
     app.run("layer.newFillLayer.solidColor", json!({"color": "#00ff00"})).unwrap();
     let fill = active(&app);
+    app.run("layer.select", json!({"layers": [fill, target]})).unwrap();
+    app.ui.mask_target = false;
+    app.sync_views();
+    refused(&mut app, "Could not use the Color Replacement tool because more than one layer is selected.");
     app.run("layer.select", json!({"layers": [target, fill]})).unwrap();
     app.ui.mask_target = false;
     app.sync_views();
     stroke(&mut app);
     assert!(crate::dialogs::alerts::prompt_tagged::<crate::dialogs::rasterize_prompt::Rasterize>(&app).is_some(), "the rasterize question opens");
+}
+
+/// Which alert these cases get wasn't measured (#33324): the press still recolours the active layer.
+#[test]
+fn a_hidden_locked_group_or_adjustment_layer_is_selected_too() {
+    for (other, props) in [
+        ("layer.new.layer", json!({"visible": false})),
+        ("layer.new.layer", json!({"locks": {"all": true}})),
+        ("layer.new.group", json!({})),
+        ("layer.newAdjustmentLayer.invert", json!({})),
+    ] {
+        let mut app = app(Tool::ColorReplacement);
+        let target = active(&app);
+        app.run(other, json!({})).unwrap();
+        let mut set = props.clone();
+        set["layer"] = json!(active(&app));
+        app.run("layer.setProps", set).unwrap();
+        app.run("layer.select", json!({"layers": [active(&app), target]})).unwrap();
+        app.ui.mask_target = false;
+        app.sync_views();
+        assert_eq!(active(&app), target);
+        assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
+        let pixels = |app: &PhotocraftApp| {
+            let doc = &app.session.active().unwrap().doc;
+            doc.layer(photocraft_doc::LayerId(target)).unwrap().surface().unwrap().read_region(doc.bounds())
+        };
+        let red = pixels(&app);
+        stroke(&mut app);
+        assert!(alerts(&app).is_empty(), "{other} {props}: {:?}", alerts(&app));
+        assert!(pixels(&app) != red, "{other} {props}: recoloured");
+    }
 }
 
 /// The bit depth decides before the number of selected layers (#33324).
