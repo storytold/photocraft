@@ -257,9 +257,10 @@ impl ExportSettings {
 /// this one image (not an animation, a multi-page TIFF or a multi-size icon), and its encoder
 /// must not quantise (GIF's palette and on/off transparency); a JPEG is rewritten at its own
 /// quality (#4032). An embedded colour profile needs a format that keeps one, unless the file, read back without it, is
-/// taken in the same colours: PhotoCraft takes an untagged file in the working space of Color Settings (`color`),
-/// so that must be the document's profile. Anything else still
-/// goes through Save As, so the original is never overwritten with less than the document has.
+/// taken in the same colours: the writer must store the samples unconverted (it converts anything but sRGB and
+/// the default working gray to sRGB or sGray, [`photocraft_io::untagged_file_keeps_colors`]), and PhotoCraft takes an
+/// untagged file in the working space of Color Settings (`color`), so that must be the document's profile too. Anything
+/// else still goes through Save As, so the original is never overwritten with less than the document has.
 pub(crate) fn saves_flat_in_place(doc: &Document, path: &str, color: &photocraft_engine::color_cmds::ColorState) -> bool {
     let Some(layer) = plain_raster(doc) else { return false };
     let Some(format) = photocraft_engine::file_cmds::extension(path).and_then(|e| photocraft_formats::from_extension(&e)) else {
@@ -284,7 +285,7 @@ pub(crate) fn saves_flat_in_place(doc: &Document, path: &str, color: &photocraft
         })
         && doc.channels.is_empty()
         && matches!(doc.mode, photocraft_doc::ColorMode::Rgb | photocraft_doc::ColorMode::Grayscale)
-        && (caps.icc || color.untagged_file_keeps_colors(doc))
+        && (caps.icc || (photocraft_io::untagged_file_keeps_colors(doc) && color.untagged_file_keeps_colors(doc)))
         // Last: it may read every tile.
         && (keeps_alpha || doc.is_background(layer.id) || opaque_layer(doc, layer))
 }
