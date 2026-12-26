@@ -6,7 +6,6 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::hash::{Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -273,16 +272,23 @@ impl ThumbnailCache {
             stamp.next_generation();
         }
         if let Some(dir) = &self.kept {
+            let _writing = KEPT_WRITE.lock().unwrap_or_else(PoisonError::into_inner);
             let _ = std::fs::remove_dir_all(dir);
         }
     }
 }
 
-/// The file in `dir` that keeps the picture of the recent file at `path`. The name does not tell the path.
+/// Held while a job makes the kept folder and writes into it, and while Clear removes the folder: without it Clear could
+/// remove the folder between the two steps, and the write would make it again with the default mode, which other
+/// accounts on the machine may read.
+static KEPT_WRITE: Mutex<()> = Mutex::new(());
+
+/// The file in `dir` that keeps the picture of the recent file at `path`. The name does not tell the path. It is the
+/// FNV-1a hash (64 bits) of the path's UTF-8 bytes, whose output is fixed: a name made by one build is the name any
+/// later build makes, so an update (or a newer toolchain) does not drop what is kept.
 fn kept_file(dir: &Path, path: &str) -> PathBuf {
-    let mut hasher = std::hash::DefaultHasher::new();
-    path.hash(&mut hasher);
-    dir.join(format!("{:016x}.thumb", hasher.finish()))
+    let hash = path.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3));
+    dir.join(format!("{hash:016x}.thumb"))
 }
 
 /// Create `dir` and its missing parents. On Unix every folder made here is owner-only (`0o700`): the kept pictures
@@ -321,11 +327,13 @@ fn kept_or_made(dir: &Path, path: &str, make: impl FnOnce() -> Option<ColorImage
     let pixels = made.pixels.iter().flat_map(|p| p.to_array()).collect();
     let png = Image::from_raw(made.width() as u32, made.height() as u32, ChannelLayout::Rgba, SampleType::U8, pixels)
         .and_then(|img| photocraft_codecs::encode(&img, Format::Png, &Default::default()));
-    if let Ok(png) = png
-        && create_owner_only(dir).is_ok()
-        && let Err(e) = photocraft_format::atomic_write(&file, &[stamp, png].concat())
-    {
-        log::warn!("a recent file's picture was not kept: {e}");
+    if let Ok(png) = png {
+        let _writing = KEPT_WRITE.lock().unwrap_or_else(PoisonError::into_inner);
+        if create_owner_only(dir).is_ok()
+            && let Err(e) = photocraft_format::atomic_write(&file, &[stamp, png].concat())
+        {
+            log::warn!("a recent file's picture was not kept: {e}");
+        }
     }
     Some(made)
 }
@@ -863,6 +871,9 @@ mod tests {
             let mode = std::fs::metadata(folder).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o700, "{}", folder.display());
         }
+        // The names are fixed: they do not follow the toolchain's hasher.
+        assert_eq!(kept_file(&kept, "").file_name().unwrap(), "cbf29ce484222325.thumb");
+        assert_eq!(kept_file(&kept, "a").file_name().unwrap(), "af63dc4c8601ec8c.thumb");
         let again = kept_or_made(&kept, &path, || panic!("the photo was decoded again")).expect("the kept picture");
         assert_eq!((again.size, &again.pixels), (made.size, &made.pixels));
 
