@@ -560,7 +560,8 @@ fn delete_id(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
 }
 
 /// `workspace.restoreDefaults`: lists every deleted built-in workspace again and replies with their ids. The saved
-/// workspaces, the current one and changed layouts stay as they are.
+/// workspaces, the current one and changed layouts stay as they are, also what another instance saved that this one has
+/// not adopted.
 fn restore_defaults(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
     if !(params.is_null() || params.as_object().is_some_and(Map::is_empty)) {
         return Err(format!("`{RESTORE_DEFAULTS}` takes no parameters"));
@@ -577,7 +578,8 @@ fn restore_defaults(app: &mut PhotocraftApp, params: &Value) -> Result<Value, St
         set_extra(app, current.clone(), OPTIONS_BAR, place);
         keep_options_shown(app, current);
     }
-    store(app);
+    // No `store`: the stored set can hold saved workspaces that another instance's save merged in and this one's live
+    // set lacks, which writing the live set would drop. Nothing of the set changes here.
     Ok(json!({"restored": restored}))
 }
 
