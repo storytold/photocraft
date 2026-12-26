@@ -128,7 +128,7 @@ pub fn apply_color_replacement(
     selection: Option<&Surface>,
     lock_transparency: bool,
 ) -> Result<Rect, StrokeTooLarge> {
-    let effect = color_replacement_effect(target.clone(), rs.clone());
+    let effect = color_replacement_effect(target.clone(), rs.clone(), selection.cloned());
     // Only the Anti-alias-off branch reads a footprint's modulation map (#13160), so only that
     // route pays the second rasterising pass that builds it.
     apply_color_replacement_dab_stroke(target, stroke, selection, lock_transparency, !rs.anti_alias, effect)
@@ -136,8 +136,9 @@ pub fn apply_color_replacement(
 
 /// One Color Replacement dab's edit of a working copy, matching against `pre` (the target before
 /// the stroke). Shared by [`apply_color_replacement`] and live previews that run the dabs as they
-/// come, so both recolour the same pixels.
-pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut(&mut Region, &Footprint) {
+/// come, so both recolour the same pixels. `selection` only decides whether a dab of a connected
+/// Limits runs at all (#33306); the caller still mixes the result back through it.
+pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings, selection: Option<Surface>) -> impl FnMut(&mut Region, &Footprint) {
     let fmt = pre.format();
     let n = fmt.channels();
     // The CMYK profile of the document being recoloured, in scope where this effect is built (the
@@ -217,6 +218,13 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
             }),
             Sampling::BackgroundSwatch => [rs.background[0], rs.background[1], rs.background[2]],
         };
+        // Contiguous and Find Edges grow from the pixel under the pointer, so with that pixel outside
+        // the selection the dab replaces nothing, as the reference measures (#33306). The selection
+        // doesn't cut the connected area: from a selected pixel it reaches other selected parts
+        // through unselected ones. A partly selected centre (not measured) counts as selected.
+        if rs.limits != Limits::Discontiguous && selection.as_ref().is_some_and(|s| s.sample_channel(cx, cy, 0) <= 0.0) {
+            return;
+        }
         let r = fp.rect.intersect(&work.rect);
         if r.is_empty() {
             return;
