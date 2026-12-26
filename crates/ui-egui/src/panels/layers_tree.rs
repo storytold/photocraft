@@ -1271,7 +1271,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
             let Some(l) = tree.layer(&id) else { return Vec::new() };
             // The ten effects are check items, ticked when the layer has that effect.
             let has = |kind: &str| l.effects.items.iter().any(|e| photocraft_engine::layer_style::kind_of(e) == kind);
-            commands(crate::layer_menu_ui::effects_entries(l.effects.enabled), false, None)
+            commands(crate::layer_menu_ui::effects_entries(l.effects.enabled, tree.doc().effects_hidden), false, None)
                 .into_iter()
                 .map(|entry| {
                     let kind =

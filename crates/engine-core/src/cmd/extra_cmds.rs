@@ -925,6 +925,7 @@ fn set_all_effects(s: &mut Session, enabled: bool) -> Result<Value> {
             }
         }
         rec(&mut doc.layers, enabled);
+        doc.effects_hidden = !enabled;
         Ok(())
     })?;
     Ok(Value::Null)
