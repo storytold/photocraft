@@ -158,3 +158,48 @@ fn cancel_that_keeps_the_new_layer_follows_its_restored_method() {
     assert_eq!(layer.antialias, AntiAlias::Sharp);
     assert_eq!(app.ui.tool_options.type_aa, "sharp");
 }
+
+/// One pass of the frame logic in which Undo's key has fired: the runtime's fired commands reach `shortcuts::handle`
+/// in that pass, after the Type tool's check of its edit.
+fn undo_by_key_in_the_frame_logic(app: &mut PhotocraftApp) {
+    use craft::ui::runtime::commands::{CommandRef, EditCommands, FirePhase, FireSource, Fired};
+    app.framework.fired.push(Fired::new(CommandRef::from(EditCommands::Undo), FireSource::Key, FirePhase::Press, 0.0));
+    frame(app);
+}
+
+/// New text undone by key while it is being typed: the frame's shortcuts take its layer away and the earlier text layer
+/// is active again, which leaves the tool's method alone. A layer chosen after that is followed.
+#[test]
+fn new_text_undone_by_key_keeps_the_tools_method_and_a_later_choice_is_followed() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "depth": 32})).unwrap();
+    let [none, crisp] = [("none", 100), ("crisp", 200)].map(|(method, y)| {
+        let id = app.run("type.create", json!({"text": "Abc", "size": 24, "x": 40, "y": y})).unwrap()["layer"].as_u64().unwrap();
+        app.run("type.edit", json!({"layer": id, "antialias": method})).unwrap();
+        id
+    });
+    app.ui.tool = Tool::Type;
+    run(&mut app, "layer.select", json!({"layer": crisp}));
+    app.ui.tool_options.type_aa = "sharp".into();
+    frame(&mut app);
+
+    for choose_after in [false, true] {
+        assert_eq!(new_text(&mut app, 540.0), AntiAlias::Sharp);
+        frame(&mut app);
+        let id = app.ui.text_edit.as_ref().unwrap().layer;
+        undo_by_key_in_the_frame_logic(&mut app);
+        assert!(text_layer(&app.session.active().unwrap().doc, LayerId(id)).is_none(), "the key undid the new text");
+        assert_eq!(app.session.active().unwrap().active_layer, Some(LayerId(crisp)));
+        if choose_after {
+            run(&mut app, "layer.select", json!({"layer": none}));
+            assert_eq!(app.ui.tool_options.type_aa, "none");
+        } else {
+            frame(&mut app);
+            assert_eq!(app.ui.tool_options.type_aa, "sharp");
+        }
+        assert!(app.ui.text_edit.is_none());
+        run(&mut app, "layer.select", json!({"layer": crisp}));
+        app.ui.tool_options.type_aa = "sharp".into();
+        frame(&mut app);
+    }
+}

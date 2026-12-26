@@ -456,6 +456,9 @@ pub struct UiState {
     /// The text layer whose anti-aliasing the Type tool took last (document source, layer id) and that method.
     #[serde(skip)]
     pub type_aa_followed: Option<(u64, u64, &'static str)>,
+    /// The layer-selection marker (`Session::active_layer_changes`) taken when the new text went away under its open edit.
+    #[serde(skip)]
+    pub type_aa_gone_changes: Option<u64>,
     /// The type tool preset chosen with type layers selected, which the type controls show instead of the layers (#31404).
     #[serde(skip)]
     pub chosen_type_preset: Option<crate::type_tool::chosen_preset::ChosenTypePreset>,
@@ -846,6 +849,7 @@ impl Default for UiState {
             type_size_overrides: HashMap::new(),
             type_size_default_choice: None,
             type_aa_followed: None,
+            type_aa_gone_changes: None,
             chosen_type_preset: None,
             text_edit_return_tool: None,
             type_mask_layer_changes: None,

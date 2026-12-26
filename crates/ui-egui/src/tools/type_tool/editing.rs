@@ -917,14 +917,17 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
     // restores the selection from before it.
     let chosen = (st.active_layer, st.selected_layers.clone(), st.layer_anchor);
     let new_text_gone = ed.created && text_layer(&st.doc, layer).is_none();
+    // A selection made after the new text went away (the marker `follow_anti_alias` took) is the user's choice.
+    let chosen_since = app.ui.type_aa_gone_changes.take().is_some_and(|m| m != app.session.active_layer_changes());
     commit(app);
     let moved = app.session.active().is_some_and(|st| (st.active_layer, &st.selected_layers, st.layer_anchor) != (chosen.0, &chosen.1, chosen.2));
     if moved {
         let _ = app.session.restore_layer_selection(chosen.0, &chosen.1, chosen.2);
     }
     // The user chose this layer, also when the edit left none of its own: the tool takes its method (#28616). When the
-    // new text went away under the edit (a History step), the layer from before it is only active again.
-    if new_text_gone {
+    // new text went away under the edit (a History step) and no other layer was chosen since, the layer from before it
+    // is only active again.
+    if new_text_gone && !chosen_since {
         super::defaults::keep_anti_alias(app);
     } else {
         app.ui.type_aa_followed = None;
