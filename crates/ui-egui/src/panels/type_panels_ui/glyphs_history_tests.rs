@@ -80,12 +80,12 @@ fn a_glyph_and_typing_in_one_edit_are_one_state() {
     }
 }
 
-/// Not measured: a glyph with no edit running keeps today's name.
+/// Not measured: the command with no edit running keeps today's name. The panel inserts only during an edit (#30282).
 #[test]
-fn a_glyph_without_an_edit_keeps_insert_glyph() {
+fn the_command_without_an_edit_keeps_insert_glyph() {
     let (mut app, layer) = app_with_type();
     let before = entries(&app).len();
-    assert!(insert(&mut app, "→"));
+    app.run("type.insertText", json!({"text": "→"})).unwrap();
     assert_eq!(text(&app, layer), "Hello→");
     assert_eq!(entries(&app)[before..], ["Insert Glyph"]);
 }
