@@ -73,6 +73,9 @@ pub(crate) struct PaintStroke {
     /// The press came from a pen, by the pointer's own kind: with Windows Ink the tablet feed reads
     /// nothing, so the feed alone does not tell a pen from a mouse.
     pub(crate) pen: bool,
+    /// The brush's Build-up (Airbrush) as at the press: a tool key during the drag swaps the session
+    /// brush, but not what the stroke is, so Escape reads this and not the live brush.
+    pub(crate) build_up: bool,
     /// Where the pointer pressed, before a guide moved it (`guide_snapped`). A Pencil ⇧ constraint
     /// reads the hand's movement from here, not from the guide's.
     raw_start: [f64; 2],
@@ -108,6 +111,7 @@ impl PaintStroke {
             background_mouse_line: false,
             pointer_at: None,
             pen: false,
+            build_up: false,
             raw_start: start,
             raw_last: start,
             shift_origin: None,
@@ -641,6 +645,7 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     }
     stroke.line = from.is_some();
     stroke.pen = pointer.kind == PointerKind::Pen;
+    stroke.build_up = app.session.tools.brush.build_up;
     stroke.automated = app.automation_input && !super::tools::person_press(app.ctx());
     // A stored Clear or Behind that the target refuses paints as Normal (#17552), so it chains
     // its Auto Erase choice like a Normal stroke. Held Clear is explicit erase.
@@ -898,11 +903,15 @@ impl CanvasTool for PaintTool<'_> {
             // A mouse Eraser stroke is kept the same way (#33097); its Pencil and Block modes have no Airbrush, so a
             // setting left from Brush mode does not count. Erase to History runs as the History Brush and is discarded.
             // A mouse Color Replacement stroke is kept as the Brush's (#33310); that tool has no Airbrush either.
+            // For the Brush and History Brush, Build-up is the stroke's, latched at the press: a mid-stroke tool switch replaces
+            // the session brush.
             let mouse = app.stylus.feed.get().is_none();
             let airbrush = app.session.tools.brush.build_up;
             let keeps = |stroke: &PaintStroke| match stroke.tool {
+                // A mouse History Brush stroke is kept (#33987). Not measured, so dropped: a pen, Airbrush and Erase to History.
+                Tool::HistoryBrush => !stroke.pen && mouse && !stroke.erase && !stroke.build_up,
                 Tool::ArtHistoryBrush => true,
-                Tool::Brush => mouse && !stroke.pen && !airbrush,
+                Tool::Brush => mouse && !stroke.pen && !stroke.build_up,
                 Tool::Pencil => !stroke.pen && mouse,
                 Tool::Eraser => {
                     let no_airbrush = crate::eraser_ui::pencil_mode(app, stroke.tool) || crate::eraser_ui::block_mode(app, stroke.tool);
