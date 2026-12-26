@@ -164,6 +164,7 @@ longer used or shipped.
 | Dependency | Authors | Source | License and notices |
 |---|---|---|---|
 | `jpeg-encoder` 0.6.1, through `craft-image-codecs` | Upstream jpeg-encoder, IJG and SIMD authors named in the notices | [Published crate](https://crates.io/crates/jpeg-encoder/0.6.1) | `(MIT OR Apache-2.0) AND IJG`; complete notices in [NOTICE](NOTICE), source texts and checksums in [licenses/jpeg-encoder-0.6.1](licenses/jpeg-encoder-0.6.1) |
+| `unicode_names2` 4.0.0 (unmodified dependency), with the Unicode Character Database names it embeds | Huon Wilson, Kang Seonghoon, Valentin Lorentz, Jeong YunWon; Unicode, Inc. (data) | [Published crate](https://crates.io/crates/unicode_names2/4.0.0), [upstream](https://github.com/progval/unicode_names2) | `(MIT OR Apache-2.0) AND Unicode-DFS-2016`; notices in [NOTICE](NOTICE) |
 
 Mac Nightly metadata tests (`packaging/macos/nightly_plist_tests.py`) generate plist dictionaries and owned sentinel bytes from this repository's app-owned Info.plist template. They use no native binaries, signing credentials, external products or archives; @skylartaylor.
 

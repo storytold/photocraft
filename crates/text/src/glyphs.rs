@@ -80,33 +80,44 @@ impl FontDb {
     /// Characters mapped by the face of `family` nearest to `weight`/`italic`, ascending
     /// (controls and whitespace other than the space excluded). Empty for an unknown family.
     pub fn charmap(&mut self, family: &str, weight: u16, italic: bool) -> Vec<char> {
-        let Some(info) = self.family_info(family) else {
-            return Vec::new();
-        };
-        let fonts = info.fonts();
-        let Some(font) = fonts.iter().min_by_key(|f| {
-            let it = !matches!(f.style(), parley::fontique::FontStyle::Normal);
-            (u32::from(it != italic) * 10_000) + (f.weight().value() - f32::from(weight)).abs() as u32
-        }) else {
-            return Vec::new();
-        };
-        let Some(blob) = font.load(Some(&mut self.fcx.source_cache)) else {
-            return Vec::new();
-        };
-        let Ok(fr) = skrifa::FontRef::from_index(blob.as_ref(), font.index()) else {
-            return Vec::new();
-        };
-        let mut out: Vec<char> = fr
-            .charmap()
-            .mappings()
-            .filter(|(_, g)| g.to_u32() != 0)
-            .filter_map(|(u, _)| char::from_u32(u))
-            .filter(|c| *c == ' ' || !(c.is_control() || c.is_whitespace() || ('\u{FE00}'..='\u{FE0F}').contains(c)))
-            .collect();
-        out.sort_unstable();
-        out.dedup();
-        out
+        self.with_face(family, weight, italic, |font| {
+            let mut out: Vec<char> = font
+                .charmap()
+                .mappings()
+                .filter(|(_, g)| g.to_u32() != 0)
+                .filter_map(|(u, _)| char::from_u32(u))
+                .filter(|c| *c == ' ' || !(c.is_control() || c.is_whitespace() || ('\u{FE00}'..='\u{FE0F}').contains(c)))
+                .collect();
+            out.sort_unstable();
+            out.dedup();
+            out
+        })
+        .unwrap_or_default()
     }
+
+    /// The id of the glyph the face of [`Self::charmap_for_style`] maps `c` to. `None` when it maps none.
+    pub fn glyph_id_for_style(&mut self, style: &CharStyle, c: char) -> Option<u32> {
+        let mut style = style.clone();
+        self.select_named_face(&mut style);
+        self.with_face(&style.font_family, style.weight, style.italic, |font| font.charmap().map(c)).flatten().map(|g| g.to_u32()).filter(|g| *g != 0)
+    }
+
+    /// `read` on the face of `family` nearest to `weight`/`italic`. `None` for an unknown family or an unreadable face.
+    fn with_face<T>(&mut self, family: &str, weight: u16, italic: bool, read: impl FnOnce(&skrifa::FontRef<'_>) -> T) -> Option<T> {
+        let info = self.family_info(family)?;
+        let font = info.fonts().iter().min_by_key(|f| {
+            let it = !matches!(f.style(), FontStyle::Normal);
+            (u32::from(it != italic) * 10_000) + (f.weight().value() - f32::from(weight)).abs() as u32
+        })?;
+        let blob = font.load(Some(&mut self.fcx.source_cache))?;
+        let font = skrifa::FontRef::from_index(blob.as_ref(), font.index()).ok()?;
+        Some(read(&font))
+    }
+}
+
+/// The Unicode name of `c`. `None` where the standard gives none, as for controls and private use.
+pub fn char_name(c: char) -> Option<String> {
+    unicode_names2::name(c).map(|name| name.to_string())
 }
 
 /// The GSUB features whose substitutes are a glyph's alternates, in the order a glyph's alternates are listed:
@@ -290,6 +301,17 @@ mod tests {
         assert_eq!(latin.len(), 95);
         assert!(in_category('€', "Currency") && in_category('—', "Punctuation") && in_category('→', "Arrows"));
         assert!(!in_category('A', "Punctuation") && in_category('A', "Entire Font"));
+    }
+
+    #[test]
+    fn a_character_has_the_glyph_id_it_is_laid_out_with() {
+        let mut eng = crate::TextEngine::new();
+        let style = CharStyle { font_family: crate::fonts::DEFAULT_FAMILY.into(), ..Default::default() };
+        let layer = TextLayer { text: "%".into(), runs: vec![TextRun { len: 1, style: style.clone() }], ..Default::default() };
+        let laid_out = eng.layout(&layer, 72.0).glyphs.first().map(|g| g.id);
+        assert!(laid_out.is_some());
+        assert_eq!(eng.fonts.glyph_id_for_style(&style, '%'), laid_out);
+        assert_eq!(eng.fonts.glyph_id_for_style(&style, '\u{10FFFD}'), None);
     }
 
     #[test]
