@@ -641,8 +641,10 @@ fn has_live_effects(l: &Layer) -> bool {
 /// pixel and vector masks are left out of the render, so a caller that keeps them live on the
 /// baked raster does not mask the pixels twice. The layer's channel restrictions and Blend If are
 /// left out of the render too: the caller keeps them on the layer, so applying them here would
-/// blank an excluded channel in the pixels and apply a Blend If ramp twice. `None` when the area to
-/// render is past the compositor's limit, which would give an empty raster in place of the layer.
+/// blank an excluded channel in the pixels and apply a Blend If ramp twice. With the effects baked,
+/// Blend If does stay in the render: it judges the layer's own colours, which the effects cover. `None`
+/// when the area to render is past the compositor's limit, which would give an empty raster in place of
+/// the layer.
 fn bake(doc: &Document, l: &Layer, keep_effects: bool, apply_mask: bool) -> Option<Surface> {
     let canvas = doc.bounds();
     let mut tmp = l.clone();
@@ -651,8 +653,8 @@ fn bake(doc: &Document, l: &Layer, keep_effects: bool, apply_mask: bool) -> Opti
     tmp.visible = true;
     tmp.clipped = false;
     tmp.excluded_channels = 0;
-    tmp.blend_if = Default::default();
     if !keep_effects {
+        tmp.blend_if = Default::default();
         tmp.effects.items.clear();
         tmp.fill_opacity = 1.0;
     }
@@ -711,7 +713,8 @@ fn folds_mask(doc: &Document, l: &Layer) -> bool {
         _ => false,
     };
     let only_a_layer_mask = l.mask.as_ref().is_some_and(|m| m.enabled) && l.vector_mask.is_none() && l.effects.items.is_empty();
-    kind && only_a_layer_mask && doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8
+    // With Transparency Shapes Layer off some blend modes treat a mask and transparent pixels differently.
+    kind && only_a_layer_mask && l.advanced.transparency_shapes && doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8
 }
 
 pub(super) fn flatten_all_masks(s: &mut Session) -> Result<Value> {

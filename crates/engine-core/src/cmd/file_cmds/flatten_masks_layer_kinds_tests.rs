@@ -125,12 +125,28 @@ fn the_other_cases_are_left() {
     left("effects", 8, "smart", |s| {
         run(s, "layer.layerStyle.stroke", json!({"size": 3}));
     });
+    left("Transparency Shapes Layer off", 8, "solid", |s| {
+        run(s, "layer.layerStyle.blendingOptions", json!({"transparencyShapesLayer": false}));
+    });
     left("a disabled mask", 8, "smart", |s| {
         run(s, "layer.layerMask.enabled", json!({}));
     });
     left("a smart filter", 8, "smart", |s| {
         run(s, "filter.blur.gaussianBlur", json!({"radius": 2}));
     });
+}
+
+/// Blend If hides a layer by its own colours. Baked pixels have the colours of the effects, which must not bring it back.
+#[test]
+fn flattened_effects_stay_hidden_where_blend_if_hides_the_layer() {
+    let mut s = document(8);
+    run(&mut s, "layer.new.layer", json!({}));
+    crate::tests::fill_active(&mut s, None, "#ff0000");
+    run(&mut s, "layer.layerStyle.colorOverlay", json!({"color": "#00ff00"}));
+    run(&mut s, "layer.layerStyle.blendingOptions", json!({"blendIf": {"channel": "green", "thisLayer": [128, 128, 255, 255]}}));
+    let before = shown(&s);
+    assert_eq!(run(&mut s, "file.scripts.flattenAllLayerEffects", json!({}))["flattened"], 1);
+    assert_eq!(shown(&s), before);
 }
 
 /// The baked pixels leave out what the layer keeps: a channel it excludes and a Blend If range on its own colour apply
