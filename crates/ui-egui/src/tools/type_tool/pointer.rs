@@ -40,8 +40,8 @@ pub(crate) fn box_shape(app: &PhotocraftApp, id: LayerId) -> Option<(f32, f32, f
 /// The Type family's state between passes, kept in `CanvasTools::type_tool`.
 #[derive(Debug, Default)]
 pub(crate) struct TypeState {
-    /// Where the running press began, in document units: the corner of the box a drag makes, or the point of a
-    /// click. Set by a press that starts new text, taken by its release.
+    /// Where the running press began, in document units: the corner of the box a drag makes (its centre with ⌥,
+    /// `from_centre`), or the point of a click. Set by a press that starts new text, taken by its release.
     pub(super) press: Option<kurbo::Point>,
     /// Whether ⌥ was held at the press of the running gesture. Set with `press`, taken by its release: an Alt+drag
     /// opens the Paragraph Text Size dialog instead of making the box (#12044), the modifier read at the press.
@@ -51,7 +51,8 @@ pub(crate) struct TypeState {
     /// glyphs to the selection at its commit (#12508).
     press_shift: bool,
     /// Whether ⇧ and ⌥ were held together at the press of the running gesture. Set with `press`, taken by its
-    /// release: a Type Mask started so is not measured and keeps replacing the selection (#12508).
+    /// release: a Type Mask started so is not measured and keeps replacing the selection (#12508), and the Horizontal
+    /// Type tool's box is a square while both stay held (#29444).
     press_shift_alt: bool,
     /// The press of the running gesture began editing the type under it: its drag selects from the press to the
     /// pointer, as a drag on type already being edited does (#27103). The editor takes only presses made after it
@@ -364,7 +365,7 @@ fn from_centre(app: &PhotocraftApp, start: kurbo::Point, end: kurbo::Point, keys
 }
 
 /// The raw motion decides if there is a box. Snap only its moving corner, using the live
-/// modifiers (Control suspends snapping while held). The preview keeps the raw press point. A
+/// modifiers (Control suspends snapping while held). The raw press point stays the corner or the centre. A
 /// snapped axis saves both corners exactly. Round an unsnapped axis unless that would collapse its
 /// span to zero. A drag [`from_centre`] mirrors the moving corner over the press; ⇧ held with ⌥ since the press makes the
 /// Horizontal Type tool's box a square of twice the shorter axis.
@@ -708,8 +709,9 @@ impl TypeTool<'_> {
         let end = space.view.to_doc(cx.pointer?.pos);
         // Shift drags after committing text keep the ordinary outline.
         let snap = self.snap.as_ref().filter(|_| !self.state.shift_after_commit);
+        let mods = Mods { alt: cx.mods.alt && !self.state.shift_after_commit, ..cx.mods };
         let keys = PressKeys { alt: self.state.press_alt, shift: self.state.press_shift, shift_alt: self.state.press_shift_alt };
-        self.scope.with_app(|app| box_drag(app, start, end, keys, cx.mods, snap, space.view.zoom))
+        self.scope.with_app(|app| box_drag(app, start, end, keys, mods, snap, space.view.zoom))
     }
 }
 

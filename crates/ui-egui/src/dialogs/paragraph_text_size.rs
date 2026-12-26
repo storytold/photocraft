@@ -1,7 +1,7 @@
 //! Paragraph Text Size: Alt+drag with the Type tool sizes the new paragraph box in a hosted
 //! parameter dialog instead of committing the drag (#12044). Width and Height open in document
 //! pixels with the size of the rectangle the drag drew, decimals kept (99.5), from the press point as
-//! its centre while Alt is held and from the corner otherwise (#29444). The box keeps that
+//! its centre or its corner, as the tool's `box_drag` decides (#29444). The box keeps that
 //! rectangle's top-left, also when the size is changed here. OK runs the same `type.create` a plain
 //! drag does, so the placeholder text lands selected exactly as it does there; Cancel closes the
 //! dialog and creates nothing.
@@ -39,7 +39,7 @@ pub fn owns(key: &str) -> bool {
     key == KEY
 }
 
-/// The two rows, Width and Height in document pixels, opening at the size that was dragged. One
+/// The two rows, Width and Height in document pixels, opening at the size of the rectangle the drag drew. One
 /// decimal shows a dragged half pixel (99.5) as such; no range is measured, so the field keeps the
 /// number typed and `type.create` refuses a box it cannot make.
 fn build(w: f64, h: f64) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {

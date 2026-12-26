@@ -6,7 +6,7 @@
 //! pinned below: a plain drag still makes the mask box at once, Alt+click without a drag is still
 //! a point mask, the Horizontal Type Mask tool keeps the plain drag (not measured), a drag up, to
 //! the left, or up and to the right of its start keeps today's box (not measured), ⌥ is read at the
-//! press, and fields edited in the dialog keep the drawn box's top-left (#29444).
+//! press (let go during the drag, the dialog opens at the dragged size), and fields edited in the dialog keep the drawn box's top-left (#29444).
 //!
 //! The gestures go through the canvas pass (`canvas::testing`) the way the released Type tool does
 //! on the hosted framework, and the dialog is driven the way a control answer drives a hosted

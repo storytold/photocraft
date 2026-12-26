@@ -2,8 +2,8 @@
 //! measured (prefilled with the rectangle drawn from the press point as centre, decimals kept, OK
 //! creates the box at that rectangle's top-left and adds one History state, Cancel creates nothing and adds none), and the neighbours of that
 //! route are checked to keep today's behaviour: a plain drag still makes the box directly, Alt+click
-//! is still point text, the vertical Type tool keeps its plain drag, ⌥ is read at the press so it can
-//! come up or go down mid-drag, a second drag while the dialog is open is swallowed by that dialog,
+//! is still point text, the vertical Type tool keeps its plain drag, ⌥ at the press
+//! decides whether the dialog opens and ⌥ during the drag whether the box runs from its centre, a second drag while the dialog is open is swallowed by that dialog,
 //! the layer keeps the tool, the type options and the placeholder preference that were active when
 //! the dialog opened, and a name the dialog does not show as a field is refused.
 //!

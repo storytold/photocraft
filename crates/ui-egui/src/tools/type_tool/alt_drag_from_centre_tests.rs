@@ -8,7 +8,7 @@ use serde_json::json;
 use crate::canvas::{ToolEvent, testing, tool_event};
 use crate::{PhotocraftApp, Tool};
 
-/// The bounds of a closed outline with these corners, wherever it starts.
+/// Whether `shape` paints a closed outline with these bounds, wherever it starts.
 fn paints_box(shape: &Shape, expected: egui::Rect) -> bool {
     match shape {
         Shape::Path(path) => {
