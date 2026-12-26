@@ -1638,6 +1638,8 @@ impl PresetStoreExt for Session {
                 }
             }
         }
+        // Built-in patterns the user deleted stay deleted, as brushes' `hidden_builtins` (#31570).
+        patterns::hide_deleted_builtins(&mut self.patterns, &store.patterns, &builtins);
         // The list stays shared (`make_mut` is taken at the first write) when the store changes nothing.
         // A user may have selected a brush while the store was loading. Capture the live tip
         // after copy-on-write so its source follows the entry through the merge and sort.
