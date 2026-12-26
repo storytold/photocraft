@@ -1605,6 +1605,9 @@ mod character_styles_redefine_tests;
 mod type_options_style_wheel_tests;
 
 #[cfg(test)]
+mod paragraph_styles_redefine_enabled_tests;
+
+#[cfg(test)]
 mod options_bar_preset_picker_resize_tests;
 
 #[cfg(test)]
