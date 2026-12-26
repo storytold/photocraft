@@ -6,7 +6,7 @@
 //! arrangement serves every theme.
 
 use craft::behavior::Axis;
-use craft::behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace};
+use craft::behavior::dock::{Action, Column, DockEdge, DockPlacement, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace};
 use craft::color_ui::ui::{ColorPanelCommand, ColorPanelLayout, ColorPanelMenu, ColorPanelShown};
 use craft::ui::contract::{Scroll, ShowContainer as _};
 use craft::ui::docking::DockHeights;
@@ -524,8 +524,11 @@ const HOME_GROUPS: &[(Tabs, bool)] = &[
     (&["layers", "channels", "paths"], false),
     (&["navigator", "histogram", "info"], true),
     (&["history", "actions", "layerComps", NOTES], true),
-    (&["brushSettings", "brushes"], true),
+    (&BRUSHES, true),
 ];
+
+/// Brush Settings and Brushes, in tab order (#27467).
+const BRUSHES: [&str; 2] = ["brushSettings", "brushes"];
 
 /// The place of `panel` among `columns`: its column, group and tab.
 fn tab_place(columns: &[Vec<Vec<&'static str>>; 2], panel: &str) -> Option<(usize, usize, usize)> {
@@ -624,15 +627,32 @@ fn build(set: &PanelSet) -> Workspace<String> {
     // Brushes icon behind.
     let alone = |id: &str| {
         let group = layout.place(&id.to_owned()).and_then(|place| layout.group(&place));
-        [NOTES, "brushSettings", "brushes"].contains(&id) || group.is_some_and(|group| group.panels.iter().any(|panel| shown(panel)))
+        id == NOTES || BRUSHES.contains(&id) || group.is_some_and(|group| group.panels.iter().any(|panel| shown(panel)))
     };
-    let (single, together): (Vec<_>, Vec<_>) = PANELS.iter().map(|panel| panel.id).filter(|id| !shown(id)).partition(|id| alone(id));
+    let (mut single, together): (Vec<_>, Vec<_>) = PANELS.iter().map(|panel| panel.id).filter(|id| !shown(id)).partition(|id| alone(id));
     let close = |id: &'static str| Action::close(id.to_owned());
+    // Closed first, so no other closed panel's place hangs on them: one that did would open as a tab of Brushes.
+    single.sort_by_key(|id| !BRUSHES.contains(id));
+    let below = set.icons.last().and_then(|tabs| tabs.first()).filter(|_| !BRUSHES.iter().any(|id| shown(id)));
     let mut workspace = Workspace::new(layout.clone());
     let closed = single
         .into_iter()
         .try_for_each(|id| workspace.apply(close(id), false, |panel: &String| permissions(panel)).map(drop))
-        .and_then(|()| workspace.apply_all(together.into_iter().map(close), false, |panel: &String| permissions(panel)));
+        .and_then(|()| workspace.apply_all(together.into_iter().map(close), false, |panel: &String| permissions(panel)))
+        .and_then(|_| {
+            let (Some(icon), [settings, brushes]) = (below, BRUSHES) else { return Ok(()) };
+            // Their own place is below the icons that show.
+            workspace.forget_hidden(|panel| BRUSHES.contains(&panel.as_str()));
+            let group = DockPlacement::group(true, None);
+            [
+                Action::open_at(settings.to_owned(), (*icon).to_owned(), group),
+                Action::open_at(brushes.to_owned(), settings.to_owned(), DockPlacement::tab(None)),
+                close(brushes),
+                close(settings),
+            ]
+            .into_iter()
+            .try_for_each(|action| workspace.apply(action, false, |panel: &String| permissions(panel)).map(drop))
+        });
     // The built-in layout holds every registered panel once and each of them may close, so a refusal does not arise; the
     // full layout with every panel shown is the fallback.
     if closed.is_err() {

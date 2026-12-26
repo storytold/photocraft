@@ -102,6 +102,21 @@ fn a_panel_a_workspace_does_not_show_opens_from_the_window_menu() {
     }
 }
 
+/// Brushes and Brush Settings close one by one, and a panel closed beside them does not open as a tab of theirs.
+#[test]
+fn navigator_opens_in_its_own_group_after_brushes() {
+    for name in ["essentials", "graphicAndWeb"] {
+        for first in ["brushes", "brushSettings"] {
+            let mut app = in_workspace(name);
+            for panel in [first, "navigator"] {
+                show_panel(&mut app, panel, Some(true)).unwrap();
+            }
+            let (groups, ..) = column_of(&app, "navigator");
+            assert!(groups.contains(&["navigator", "histogram", "info"].map(str::to_owned).to_vec()), "{name}, after {first}: {groups:?}");
+        }
+    }
+}
+
 /// Brush Settings is a panel of Painting and Motion, not a window left open: F5 twice and a restart keep it, also with
 /// its column expanded. In Essentials F5 twice leaves nothing behind, and a restart closes a Brush Settings left open.
 #[test]
