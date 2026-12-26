@@ -5,11 +5,11 @@
 //!
 //! A pass applies only its own output, so a second pass of a frame applies nothing twice.
 
-use craft::behavior::EditEvent;
 use craft::behavior::kurbo::{Point, Vec2};
-use craft::behavior::{CanvasView, PointerButton};
+use craft::behavior::{EditEvent, PointerButton};
 use craft::draw::ui::pen::{BezierHit, BezierOutput, EditPath, HandleSide, KnotRef, PathEdit, PathSelection};
 use craft::keymap::Mods;
+use craft::ui::canvas::CanvasSpace;
 use egui::Pos2;
 use serde_json::{Value, json};
 
@@ -19,18 +19,33 @@ use crate::nudge_bundle::Seen;
 use crate::state::Tool;
 
 /// The pointer of one overlay pass in document pixels: where a primary press of the pass went
-/// down on this canvas, and where the pass's release went up (the latest position without one).
+/// down on this canvas, where the pass's release went up (the latest position without one), and whether
+/// the pass has a primary release.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct PassPointer {
     pub(crate) press: Option<Point>,
     pub(crate) release: Option<Point>,
+    /// Whether the pass has a primary release.
+    pub(crate) released: bool,
+    /// The press is the tool's own: on the canvas itself, not on a surface, a scroll bar or the rotation compass over it, and not a Space pan.
+    pub(crate) press_for_tool: bool,
 }
 
 impl PassPointer {
-    /// The pointer of `frame` on the canvas of `view`; a press elsewhere is none of this canvas's.
-    pub(crate) fn of(frame: &craft::ui::runtime::pointer::PointerFrame, view: &CanvasView) -> Self {
-        let press = frame.press.filter(|p| p.button == PointerButton::Primary && view.rect.contains(p.origin)).map(|p| view.to_doc(p.origin));
-        Self { press, release: frame.pick_pos.map(|p| view.to_doc(p)) }
+    /// The pointer of `frame` on the canvas `ui` shows in `space`; a press elsewhere is none of this canvas's, and
+    /// neither is one on the window chrome in `chrome` (the scroll bars and the rotation compass: they share the
+    /// canvas's layer, so the layer check cannot tell them from the canvas).
+    pub(crate) fn of(frame: &craft::ui::runtime::pointer::PointerFrame, space: &CanvasSpace, chrome: &[egui::Rect], ui: &egui::Ui) -> Self {
+        let view = &space.view;
+        let press = frame.press.filter(|p| p.button == PointerButton::Primary && view.rect.contains(p.origin));
+        let off_chrome = press.is_some_and(|p| !chrome.iter().any(|rect| rect.contains(p.origin)));
+        let on_canvas = off_chrome && press.is_some_and(|p| ui.ctx().layer_id_at(p.origin).is_none_or(|top| top == ui.layer_id()));
+        Self {
+            press: press.map(|p| view.to_doc(p.origin)),
+            release: frame.pick_pos.map(|p| view.to_doc(p)),
+            released: frame.release == Some(PointerButton::Primary),
+            press_for_tool: on_canvas && !space.space_held(),
+        }
     }
 }
 
@@ -42,6 +57,12 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
     }
     if pointer.press.is_some() {
         app.ui.direct_selection.press_at = pointer.press;
+        // The Curvature overlay takes a press only on an anchor, which it selects, or on a segment.
+        let on_anchor = tool == Tool::CurvaturePen && mods == Mods::NONE && output.select.as_ref().is_some_and(|selection| selection.anchors.len() == 1);
+        app.ui.direct_selection.pressed_anchor = on_anchor.then_some(output.edit.response.id);
+        // The press selects what it lands on, unless that is selected already: then the part under it names the path.
+        let hit = output.select.as_ref().and_then(|s| s.path).or_else(|| output.hover.as_ref().map(|h| h.path()));
+        app.ui.direct_selection.pressed = hit.filter(|_| !output.pressed_empty).and_then(|key| known(key, refs));
     }
     let mut commit = false;
     let mut dragged = false;
@@ -49,9 +70,11 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
     for event in &output.edit.events {
         match event {
             EditEvent::Begin { .. } => {
+                app.ui.direct_selection.pressed = None;
                 app.ui.direct_selection.editing = Owner::current(app);
                 app.ui.direct_selection.editing_mods = mods;
                 app.ui.direct_selection.editing_overlay = Some(output.edit.response.id);
+                app.ui.direct_selection.pressed_anchor = None;
             }
             // A gesture runs only on the document, revision and target it began on, with the modifiers it began with.
             EditEvent::Commit { .. } => {
@@ -60,7 +83,10 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
                 dragged = true;
                 named_mods = std::mem::take(&mut app.ui.direct_selection.editing_mods);
             }
-            EditEvent::Cancel { .. } => app.ui.direct_selection.editing = None,
+            EditEvent::Cancel { .. } => {
+                app.ui.direct_selection.editing = None;
+                app.ui.direct_selection.pressed_anchor = None;
+            }
             EditEvent::Set { .. } => {
                 commit = true;
                 // An arrow-key nudge: the clock its run of nudges is measured by (`nudge`).
@@ -73,11 +99,31 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
         let pointer_move = app.ui.direct_selection.press_at.zip(pointer.release).map(|(press, release)| release - press);
         change_path(app, change, refs, tool, named_mods, dragged, Release { shift: mods.shift, pointer_move });
     }
+    if pointer.released && app.ui.direct_selection.pressed_anchor.take_if(|overlay| *overlay == output.edit.response.id).is_some() && output.change.is_none() {
+        curvature_click(app, refs);
+    }
     if let Some(delete) = &output.delete
         && let Some(r) = known(delete.path, refs)
     {
         let anchors: Vec<[usize; 2]> = delete.anchors.iter().map(|k| [k.subpath, k.knot]).collect();
+        let expected = anchor_count(app, r).checked_sub(anchors.len());
         delete_anchors(app, r, &anchors, delete.segments);
+        // All of them went and nothing is left selected: the keyboard goes back to the canvas, or the overlay's focused
+        // anchor keeps taking the next Delete, which is the path's (`delete_key_edits_path`), and does nothing with it
+        // (#33084).
+        if delete.segments
+            && repeats_delete(app.ui.tool)
+            && matches!(r, PathRef::Saved(_) | PathRef::Work)
+            && app.ui.direct_selection.anchors.is_empty()
+            && expected == Some(anchor_count(app, r))
+        {
+            // The focus is on the anchor's part, not on the overlay's own id.
+            output.edit.response.ctx.memory_mut(|memory| {
+                if let Some(focused) = memory.focused() {
+                    memory.surrender_focus(focused);
+                }
+            });
+        }
     }
     if let Some((key, knot, t)) = output.insert
         && let Some(r) = known(key, refs)
@@ -94,10 +140,60 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
     if output.pressed_empty && tool == Tool::DeleteAnchorPoint && !mods.cmd {
         hide_anchors(app);
     }
+    // The overlay reports no press off the paths under Convert Point: one that reached no part of a path and did nothing.
+    let off_paths = pointer.press_for_tool && output.hover.is_none() && output.select.is_none() && output.edit.events.is_empty();
+    if off_paths && tool == Tool::ConvertPoint && !mods.cmd {
+        deselect_anchors(app);
+    }
     if output.pressed_empty && mods.cmd && app.ui.pen.is_some() {
         // A ⌘-press off the path being drawn ends it, which becomes editable, as in Photoshop; a
         // refused commit keeps the draft and says why.
         crate::vector_ui::pen_commit(app, false);
+    }
+    // A press that ends elsewhere is no click; the release also reaches the passes of the document's other canvases.
+    if pointer.released
+        && let Some((press, release)) = app.ui.direct_selection.press_at.zip(pointer.release)
+        && press.distance(release) <= crate::path_components::press_tolerance(app)
+    {
+        activate_clicked(app, press, output.clicked_empty);
+    }
+}
+
+/// A Direct Selection click on another layer's shape makes that layer the active one (#33489): on its path (`pressed`),
+/// or inside it, where the overlay reports a click off every path (`off_paths`). It waits for the release, as the
+/// overlay's parts go by the order of the paths, which the active layer changes: a drag would lose its press.
+fn activate_clicked(app: &mut PhotocraftApp, at: Point, off_paths: bool) {
+    let pressed = app.ui.direct_selection.pressed.take();
+    // The Pen path being drawn belongs to the layer it began on.
+    if app.ui.tool != Tool::DirectSelection || app.ui.pen.is_some() {
+        return;
+    }
+    let at = [at.x, at.y];
+    let id = match pressed {
+        Some(PathRef::Layer(id)) => Some(photocraft_doc::LayerId(id)),
+        // The overlay takes the clicks near an outline, so this one has to be inside the shape, not in a hole of it.
+        None if off_paths => crate::vector_ui::path_selection_pick(app, at, 0.0).filter(|id| {
+            let r = PathRef::Layer(id.0);
+            super::path_of(app, &r).is_some_and(|path| crate::path_components::lands_on(r, &path, at, 0.0))
+        }),
+        _ => None,
+    };
+    let (Some(id), Some(st)) = (id, app.session.active()) else { return };
+    let offered = app.ui.tool_options.path_select_all_layers || st.is_layer_selected(id);
+    if st.active_layer == Some(id) || !offered || !super::writable(app, &PathRef::Layer(id.0)) {
+        return;
+    }
+    let in_target = pressed.is_none() && crate::path_components::on_target(app, at, 0.0);
+    let selection = std::mem::take(&mut app.ui.direct_selection);
+    let kept = super::still_valid(app, &selection);
+    // The shape's path takes over from a path picked in the Paths panel, unless the click is inside both.
+    if !in_target {
+        app.ui.selected_path = None;
+        app.ui.selected_path_saved = false;
+    }
+    crate::vector_ui::select_picked_layer(app, id);
+    if kept {
+        app.ui.direct_selection = DirectSelection { owner: Owner::current(app), ..selection };
     }
 }
 
@@ -107,14 +203,18 @@ pub(crate) fn not_shown(app: &mut PhotocraftApp, doc: photocraft_doc::DocId) {
     if app.ui.direct_selection.editing.as_ref().is_none_or(|owner| owner.document == doc) {
         app.ui.direct_selection.editing = None;
     }
+    // Nor does a press on an anchor get its release once the active document shows no overlay.
+    if app.session.active().is_some_and(|st| st.doc.id == doc) {
+        app.ui.direct_selection.pressed_anchor = None;
+    }
 }
 
 /// Deletes anchors `[subpath, knot]` of `path`, highest index first so the lower ones stay valid.
-/// A live shape asks first (`live_shape_prompt`); the selection then keeps only the path.
+/// A live shape asks first (`live_shape_prompt`); the selection then keeps only the path, or what `rest_of_subpaths` selects.
 pub(crate) fn delete_anchors(app: &mut PhotocraftApp, path: PathRef, anchors: &[[usize; 2]], segments: bool) {
     let mut order = anchors.to_vec();
     order.sort_unstable_by(|a, b| b.cmp(a));
-    if order.is_empty() {
+    if order.is_empty() || refused(app, path) {
         return;
     }
     if path == PathRef::Pen {
@@ -129,25 +229,30 @@ pub(crate) fn delete_anchors(app: &mut PhotocraftApp, path: PathRef, anchors: &[
     if crate::dialogs::live_shape_prompt::ask(app, path, &first) {
         return;
     }
-    delete_in_order(app, path, order, segments);
+    if let Err(error) = delete_in_order(app, path, order, segments) {
+        fail(app, error);
+    }
 }
 
 /// The live-shape question's Yes for ⌫ / Delete (`first` is the deletion it asked about): every selected anchor of
-/// `path` goes, as on a path that needs no question. False when `first` is not one of several selected anchors.
-pub(crate) fn delete_selected_after_question(app: &mut PhotocraftApp, path: PathRef, first: &Value) -> bool {
+/// `path` goes, as on a path that needs no question. `None` when `first` is not one of several selected anchors;
+/// else the deletion's outcome, an `Err` when the engine refused it (some anchors may be gone by then).
+pub(crate) fn delete_selected_after_question(app: &mut PhotocraftApp, path: PathRef, first: &Value) -> Option<Result<(), String>> {
     let ds = &app.ui.direct_selection;
     let mut order = ds.anchors.clone();
     order.sort_unstable_by(|a, b| b.cmp(a));
     let asked = order.first().is_some_and(|[s, k]| first.get("subpath") == Some(&json!(s)) && first.get("knot") == Some(&json!(k)));
     if first.get("segments") != Some(&json!(true)) || order.len() < 2 || !asked || ds.target != Some(path) || !super::still_valid(app, ds) {
-        return false;
+        return None;
     }
-    delete_in_order(app, path, order, true);
-    true
+    Some(delete_in_order(app, path, order, true))
 }
 
-/// Deletes `order`, anchors of `path` sorted highest first, in one History step.
-fn delete_in_order(app: &mut PhotocraftApp, path: PathRef, mut order: Vec<[usize; 2]>, segments: bool) {
+/// Deletes `order`, anchors of `path` sorted highest first, in one History step. The first refusal stops it and is the
+/// `Err`; the anchors deleted before it stay deleted.
+fn delete_in_order(app: &mut PhotocraftApp, path: PathRef, mut order: Vec<[usize; 2]>, segments: bool) -> Result<(), String> {
+    // A subpath with every anchor selected goes in one command: one per anchor takes minutes on a traced path.
+    let whole = if segments { take_whole_subpaths(app, path, &mut order) } else { Vec::new() };
     if segments {
         follow_opened_subpaths(app, path, &mut order);
     }
@@ -157,16 +262,24 @@ fn delete_in_order(app: &mut PhotocraftApp, path: PathRef, mut order: Vec<[usize
     let follower = (app.ui.tool == Tool::DeleteAnchorPoint && matches!(path, PathRef::Saved(_)) && order.len() == 1)
         .then(|| super::path_of(app, &path).map(|before| before.subpaths.len()))
         .flatten();
+    let mut counts = vec![subpath_count(app, path)];
     let mut deleted = false;
+    let mut refused = None;
     for anchor in &order {
         let mut params = anchor_params(app, path, segments, anchor);
+        if whole.contains(&anchor[0]) {
+            params["whole"] = json!(true);
+        }
         if let Some(key) = &key {
             params["coalesce"] = json!(key);
         }
         match app.run("path.deleteAnchor", params) {
-            Ok(_) => deleted = true,
+            Ok(_) => {
+                deleted = true;
+                counts.push(subpath_count(app, path));
+            }
             Err(e) => {
-                fail(app, e);
+                refused = Some(e);
                 break;
             }
         }
@@ -187,9 +300,28 @@ fn delete_in_order(app: &mut PhotocraftApp, path: PathRef, mut order: Vec<[usize
                 owner: Owner::current(app),
                 ..Default::default()
             },
-            None => DirectSelection { target: Some(path), ..Default::default() },
+            None => segments.then(|| rest_of_subpaths(app, path, &order, &counts, refused.is_some())).flatten().unwrap_or_else(|| {
+                // A path selected with the target path keeps an owner, so the next Delete finds it still selected, with
+                // no anchor on it, and deletes it rather than the target path (#29911).
+                let together = crate::vector_ui::also_editable_paths(app).any(|(r, _)| r == path);
+                DirectSelection { target: Some(path), owner: if together { Owner::current(app) } else { None }, ..Default::default() }
+            }),
         };
     }
+    refused.map_or(Ok(()), Err)
+}
+
+/// The subpaths `order` (highest first) holds every anchor of; it keeps only the first anchor of each.
+fn take_whole_subpaths(app: &PhotocraftApp, path: PathRef, order: &mut Vec<[usize; 2]>) -> Vec<usize> {
+    let Some(current) = super::path_of(app, &path) else { return Vec::new() };
+    let count = |subpath: usize| current.subpaths.get(subpath).map_or(0, |sub| sub.knots.len());
+    let whole: Vec<usize> = order
+        .chunk_by(|a, b| a[0] == b[0])
+        .filter(|anchors| anchors.iter().rev().map(|[_, k]| *k).eq(0..count(anchors[0][0])))
+        .map(|anchors| anchors[0][0])
+        .collect();
+    order.retain(|[s, k]| *k == 0 || !whole.contains(s));
+    whole
 }
 
 /// A closed subpath that loses an anchor with its segments opens there and starts at the next anchor, which renumbers
@@ -216,6 +348,72 @@ fn hide_anchors(app: &mut PhotocraftApp) {
     }
 }
 
+/// The tools measured with Delete pressed again after it removed an anchor (#33084).
+fn repeats_delete(tool: Tool) -> bool {
+    matches!(tool, Tool::AddAnchorPoint | Tool::DirectSelection)
+}
+
+fn subpath_count(app: &PhotocraftApp, path: PathRef) -> usize {
+    super::path_of(app, &path).map_or(0, |path| path.subpaths.len())
+}
+
+fn anchor_count(app: &PhotocraftApp, path: PathRef) -> usize {
+    super::path_of(app, &path).map_or(0, |path| path.subpaths.iter().map(|sub| sub.knots.len()).fold(0, usize::saturating_add))
+}
+
+/// The selection after ⌫ / Delete removed the first anchors of `order` from `path`, highest first; `counts` is the
+/// number of subpaths before the first removal and after each one that went through. It is every anchor left in the
+/// subpaths that lost one, in both halves of one that split, with only those shown, so the next Delete removes the
+/// rest of them (#33084). When the engine `refused` the anchor after those, its subpath is selected too, also when
+/// they are all that is left of a path that can't be emptied: the refusal is why they are still there. `None` with
+/// another tool, when `counts` does not fit `order`, when nothing of these subpaths is left, and, with no refusal,
+/// when they are all that is left of a path that can't be emptied (only a saved path can).
+fn rest_of_subpaths(app: &PhotocraftApp, path: PathRef, order: &[[usize; 2]], counts: &[usize], refused: bool) -> Option<DirectSelection> {
+    let done = counts.len().saturating_sub(1);
+    if !repeats_delete(app.ui.tool) || (!refused && done != order.len()) || (refused && done >= order.len()) {
+        return None;
+    }
+    let deleted = order.get(..done)?;
+    // How many subpaths each one that lost an anchor is now: none, itself or its halves.
+    let mut parts = std::collections::BTreeMap::new();
+    for ([subpath, _], count) in deleted.iter().zip(counts.windows(2)) {
+        let &[before, after] = count else { continue };
+        let now = parts.entry(*subpath).or_insert(1usize);
+        *now = now.saturating_add(after).saturating_sub(before);
+    }
+    // The refused anchor's subpath is one of those left, and has the highest index of what is still to go.
+    if refused && let Some([subpath, _]) = order.get(done) {
+        parts.entry(*subpath).or_insert(1usize);
+    }
+    let current = super::path_of(app, &path)?;
+    let mut rest: Vec<usize> = Vec::new();
+    let mut next = 0usize;
+    for subpath in 0..*counts.first()? {
+        let edited = parts.get(&subpath).copied();
+        let end = next.saturating_add(edited.unwrap_or(1));
+        if edited.is_some() {
+            rest.extend(next..end);
+        }
+        next = end;
+    }
+    if !refused && rest.len() == current.subpaths.len() && !matches!(path, PathRef::Saved(_)) {
+        return None;
+    }
+    let anchors: Vec<[usize; 2]> =
+        rest.iter().filter_map(|s| Some((*s, current.subpaths.get(*s)?))).flat_map(|(s, sub)| (0..sub.knots.len()).map(move |k| [s, k])).collect();
+    (!anchors.is_empty()).then(|| DirectSelection { target: Some(path), anchors, shown: Some(rest), owner: Owner::current(app), ..Default::default() })
+}
+
+/// A Convert Point press on empty canvas deselects the anchors and the segment; the path stays targeted (#33113).
+fn deselect_anchors(app: &mut PhotocraftApp) {
+    let ds = &mut app.ui.direct_selection;
+    if ds.editing.is_none() && (!ds.anchors.is_empty() || ds.segment.is_some()) {
+        ds.anchors.clear();
+        ds.segment = None;
+        app.nudge_bundle.reset();
+    }
+}
+
 /// The path of `key` when this pass showed it.
 fn known(key: u64, refs: &[PathRef]) -> Option<PathRef> {
     PathRef::from_key(key).filter(|r| refs.contains(r))
@@ -235,6 +433,7 @@ fn select(app: &mut PhotocraftApp, selection: &PathSelection) {
     let editing_mods = ds.editing_mods;
     let editing_overlay = ds.editing_overlay;
     let press_at = ds.press_at;
+    let pressed = ds.pressed;
     *ds = DirectSelection {
         target,
         anchors,
@@ -245,6 +444,7 @@ fn select(app: &mut PhotocraftApp, selection: &PathSelection) {
         editing_mods,
         editing_overlay,
         press_at,
+        pressed,
         ..Default::default()
     };
 }
@@ -258,6 +458,19 @@ fn side_name(side: HandleSide) -> &'static str {
 
 fn ids(anchors: &[KnotRef]) -> Vec<[usize; 2]> {
     anchors.iter().map(|k| [k.subpath, k.knot]).collect()
+}
+
+/// The Curvature Pen's click on an anchor of the Work Path or a saved path: the reference records it as "Drag Anchor
+/// Point" though nothing moved (#12752). It goes in without `curvature`, so the curve is not solved again under a
+/// click. A layer's path was not measured and an edit would end a live shape: nothing is recorded there.
+fn curvature_click(app: &mut PhotocraftApp, refs: &[PathRef]) {
+    let ds = &app.ui.direct_selection;
+    let Some(r) = ds.target.filter(|r| refs.contains(r) && matches!(r, PathRef::Work | PathRef::Saved(_))) else { return };
+    if ds.anchors.len() != 1 {
+        return;
+    }
+    let params = json!({"anchors": ds.anchors, "move": [0.0, 0.0], "stepName": "Drag Anchor Point"});
+    command(app, r, "path.moveAnchors", params);
 }
 
 /// Did a drag move at all? A click moves nothing and commits nothing.
@@ -323,6 +536,14 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
         edit_draft(app, dragged_move, |path| change.apply(path));
         return;
     }
+    // A drag that ended where it began changes nothing, so there is nothing to refuse.
+    let still = matches!(
+        change,
+        PathEdit::MoveAnchors { by, .. } | PathEdit::DuplicateSubpath { by, .. } | PathEdit::BendSegment { by, .. } if !moved(by.x, by.y)
+    );
+    if !still && refused(app, r) {
+        return;
+    }
     // The Convert Point tool names its steps as the reference does; the Pen's ⌥ and Direct
     // Selection (Convert Point with ⌘ too) keep the commands' own names. The same flag gates
     // the ⇧ handle lock: only the tool's own gestures take it, the ⌥/⌘-modifier versions of
@@ -354,7 +575,12 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
             command_ask(app, r, tool, "path.moveAnchors", json!({"anchors": anchors, "move": [by.x, by.y], "duplicate": true, "stepName": "Drag Path"}));
         }
         PathEdit::MoveCurvature { anchors, by, .. } if moved(by.x, by.y) => {
-            command(app, r, "path.moveAnchors", json!({"anchors": ids(anchors), "move": [by.x, by.y], "curvature": true}));
+            let mut params = json!({"anchors": ids(anchors), "move": [by.x, by.y], "curvature": true});
+            // An arrow-key nudge was not measured and keeps the command's own name (#12752).
+            if dragged {
+                params["stepName"] = json!("Drag Anchor Point");
+            }
+            command(app, r, "path.moveAnchors", params);
         }
         PathEdit::MoveHandle { knot, side, to, alone, .. } => {
             // The Convert Point tool's own drags and its ⌥ forms (Direct Selection ⌥, the Pen's ⌥ on a finished path), which move
@@ -463,6 +689,9 @@ fn add_and_move(app: &mut PhotocraftApp, r: PathRef, prefix: &str, segment: Knot
 
 /// The Insert key: an anchor in the middle of the segment leaving `knot`.
 fn insert(app: &mut PhotocraftApp, r: PathRef, knot: KnotRef, t: f64) {
+    if refused(app, r) {
+        return;
+    }
     if r == PathRef::Pen {
         edit_draft(app, false, |path| path.subpaths.get_mut(knot.subpath).and_then(|sub| sub.insert_at(knot.knot, t)).is_some());
         return;
@@ -496,6 +725,16 @@ fn with_target(app: &PhotocraftApp, r: PathRef, mut params: Value) -> Value {
         p.extend(t.clone());
     }
     params
+}
+
+/// Direct Selection leaves a shape with only its own position lock set as it is (#33485): true, with the reason in the
+/// status bar, when an edit of `r` must not run. Its anchors can still be selected.
+pub(crate) fn refused(app: &mut PhotocraftApp, r: PathRef) -> bool {
+    let refused = app.ui.tool == Tool::DirectSelection && super::ignores(app, &r);
+    if refused {
+        fail(app, tl!("Could not use the Direct Selection tool because the layer is locked.").into());
+    }
+    refused
 }
 
 fn fail(app: &mut PhotocraftApp, error: String) {
@@ -604,6 +843,9 @@ mod delete_anchor_delete_key_tests;
 #[cfg(test)]
 #[path = "../anchor_tools/delete_anchor_drag_segment_tests.rs"]
 mod delete_anchor_drag_segment_tests;
+#[cfg(test)]
+#[path = "../anchor_tools/delete_anchor_enter_tests.rs"]
+mod delete_anchor_enter_tests;
 #[cfg(test)]
 #[path = "../anchor_tools/delete_anchor_escape_tests.rs"]
 mod delete_anchor_escape_tests;

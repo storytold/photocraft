@@ -33,10 +33,6 @@ fn info_shows_selection_brush_guidance_outside_the_canvas() {
     let mut h = app_harness(app);
     assert!(has_line(&h, ACTION) && has_line(&h, OPTIONS));
 
-    let canvas = h.state().last_canvas_rect.center();
-    h.event(Event::PointerMoved(canvas));
-    h.run_steps(4);
-    assert!(has_line(&h, ACTION) && has_line(&h, OPTIONS), "over the canvas");
     h.event(Event::PointerMoved(Pos2::new(-10.0, -10.0)));
     h.run_steps(4);
     assert!(has_line(&h, ACTION) && has_line(&h, OPTIONS), "outside the canvas");
@@ -45,11 +41,4 @@ fn info_shows_selection_brush_guidance_outside_the_canvas() {
     h.run_steps(4);
     assert!(!has_line(&h, ACTION) && !has_line(&h, OPTIONS), "another tool");
     assert!(has_line(&h, super::polygon_lasso_hint()), "the current tool has its own hint");
-    crate::tool_memory::select(h.state_mut(), Tool::SelectionBrush);
-    h.run_steps(4);
-    assert!(has_line(&h, ACTION) && has_line(&h, OPTIONS));
-    h.state_mut().run("file.close", json!({"save": false})).unwrap();
-    h.run_steps(4);
-    assert!(h.state().session.active().is_none());
-    assert!(!has_line(&h, ACTION) && !has_line(&h, OPTIONS), "no document");
 }

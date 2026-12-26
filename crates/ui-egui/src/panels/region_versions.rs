@@ -118,7 +118,7 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     // over the canvas the mode a marquee shows (#18124): a key held there is no input to the bar. The Selection
     // Brush's and the Brush's Enter ask the bar's Opacity field to take the keyboard (#20341, #17611).
     let focus = (app.ui.focus_selection_brush_opacity, app.ui.focus_brush_opacity);
-    let gesture = (crate::canvas::tools::in_gesture(app), super::options_bar::selection::shift_adds(app), focus);
+    let gesture = (crate::canvas::tools::in_gesture(app), super::options_bar::selection::shift_adds(app), focus, app.held_erase);
     let hidden = app.session.active().map(|st| (st.doc.id.0, app.ui.hidden_work_path.as_ref().map(|(id, _)| *id)));
     let paths = (app.ui.pen.as_ref().map(|p| p.draft.knots.len()), hidden);
     // The bar's right end: the Search button shows whether the search is open (Escape closes it without a command), and
@@ -133,6 +133,12 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     let hint = (crate::layer_style::canvas_drag_hint(app), crate::dialogs::canvas_input::drag_hint(app));
     let view = (bar_view(app), new_type_size(app));
     version(app, (view, sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar(), hint))
+}
+
+/// The version of the docked Search panel: the query, the row the arrows reached and the commands last run; the rows'
+/// labels and enabled states follow what a command changes.
+pub(crate) fn search_panel(app: &PhotocraftApp) -> u64 {
+    version(app, crate::palette::shown(app))
 }
 
 /// The version of the status bar: the readout's values (the active document's, cached by its revision, and the tool's
@@ -164,10 +170,10 @@ pub(crate) fn toolbar_footer(app: &PhotocraftApp) -> u64 {
 }
 
 /// The version of the toolbar's group view, which the dock keys the toolbar's column by: the rail's slots (in the
-/// preferences, which [`chrome`] holds with the tool), the tools its groups remember, and what the
+/// preferences, which [`chrome`] holds with the tool), the tool each slot remembers, and what the
 /// footer shows ([`toolbar_footer`]).
 pub(crate) fn toolbar(app: &PhotocraftApp) -> u64 {
-    chrome(app, (toolbar_footer(app), &app.ui.group_tools))
+    chrome(app, (toolbar_footer(app), serialized(&super::toolbar::remembered(app))))
 }
 
 /// The version of the title bar: the title it shows (the active document's name and its unsaved mark), the language
@@ -329,7 +335,10 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             let patterns = super::preset_browser::pattern_picker_key(app);
             settings(app, (brush(app), app.ui.tool, eraser_mode, bitmap, app.ui.brush_section, patterns, app.stylus.pen_seen()))
         }
-        "brushes" => settings(app, (brush(app), crate::paint_mouse::has_brush_picker(app.ui.tool), app.ui.brushes_panel.revision())),
+        "brushes" => {
+            let tool = (crate::paint_mouse::has_brush_picker(app.ui.tool), crate::paint_mouse::has_brush_preset(app));
+            settings(app, (brush(app), tool, app.ui.brushes_panel.revision()))
+        }
         // Its buttons grey with their commands.
         "adjustments" => version(app, refusals(app)),
         "histogram" => version(app, (adjustment_preview(app), histograms(app))),
@@ -452,7 +461,7 @@ pub(crate) fn finish_stroke(app: &mut PhotocraftApp, stroke: crate::canvas::pain
 /// (the toolbar and its footer: the chips draw in grey on a targeted layer mask), so it replays while commands edit the
 /// document, such as one per step of an opacity scrub.
 fn chrome(app: &PhotocraftApp, extra: impl Hash) -> u64 {
-    let targets = (app.ui.mask_target, app.ui.vector_mask_target, app.ui.filter_mask_target, &app.ui.selected_path);
+    let targets = (app.ui.mask_target, app.ui.vector_mask_target, app.ui.filter_mask_target, &app.ui.selected_path, &app.ui.also_selected_paths);
     settings(app, (app.session.active_layer_changes(), targets, app.ui.tool, extra))
 }
 
@@ -674,8 +683,8 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         (&ui.canvas_tool_menu, &ui.brush_picker),
         &ui.selected_guide,
         &ui.direct_selection,
-        &ui.hidden_work_path,
-        (&ui.analysis, ui.analysis.hide_color_samplers, &ui.slices, &ui.frame_tool, &ui.artboard_tool),
+        (&ui.hidden_work_path, ui.put_away_shape.map(|(doc, layer)| (doc.0, layer))),
+        (&ui.analysis, ui.analysis.hide_color_samplers, ui.analysis.samplers_over_extras.len(), &ui.slices, &ui.frame_tool, &ui.artboard_tool),
     ));
     let sessions = (
         crate::transform_tool::bar_key(app),
@@ -692,6 +701,8 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         crate::crop_ui::pending(app),
         app.canvas_tools.crop.tool.straighten_armed(),
     );
+    // A Zoom tool held by its key zooms in whatever its direction; a tap's release ends that and changes no tool.
+    let zoom_held = crate::spring_tools::holds(app, Tool::Zoom);
     // The words Ignore All took change which words the type edit underlines.
     let editing = (
         text_target(app),
@@ -699,6 +710,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         crate::canvas::tools::in_gesture(app),
         crop,
         task_bars,
+        zoom_held,
         crate::type_tool::ignored_words(app),
     );
     let opening = crate::jobs_ui::open_tabs(app);
@@ -855,7 +867,7 @@ mod tests {
         assert_eq!(sample, ["info", "optionsBar"], "the Sample Size the canvas menu picks");
         app.ui.tool = Tool::Eraser;
         let mode = moved(&mut app, &|app| crate::canvas::strokes::set_eraser_mode(app, "block"));
-        assert_eq!(mode, ["brushSettings", "optionsBar"], "the Eraser's Mode, which greys Brush Settings pages");
+        assert_eq!(mode, ["brushSettings", "brushes", "optionsBar"], "the Eraser's Mode, which greys Brush Settings pages and New Brush Preset");
         app.ui.tool = Tool::Type;
         let edit = |caret| crate::state::TextEdit {
             layer: 1,

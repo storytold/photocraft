@@ -99,58 +99,85 @@ fn solve_rec(w: usize, h: usize, unknown: &[bool], v: &mut [f32], depth: usize, 
     }
 }
 
+/// Sweeps that run together in [`sor`].
+const TOGETHER: usize = 3;
+
 /// SOR sweeps over the unknown pixels until the largest update drops below [`TOL`].
+///
+/// Each pixel of a sweep needs the new value of the one before it, so a single sweep mostly waits for
+/// its own last result. [`TOGETHER`] sweeps therefore run side by side, each one row behind the sweep
+/// before it: every update reads the same values as when the sweeps run one after the other. `stop`
+/// is asked before each group, the tolerance is checked on its last sweep, and `max_iter` is rounded
+/// up to whole groups.
 fn sor(w: usize, h: usize, unknown: &[bool], v: &mut [f32], max_iter: usize, omega: f32, stop: &(dyn Fn() -> bool + Sync)) {
-    // Precompute the unknown pixels and which neighbours exist.
-    let cells: Vec<(u32, u8)> = (0..w * h)
-        .filter(|&i| unknown[i])
-        .map(|i| {
-            let (x, y) = (i % w, i / w);
-            let m = u8::from(x > 0) | (u8::from(x + 1 < w) << 1) | (u8::from(y > 0) << 2) | (u8::from(y + 1 < h) << 3);
-            (i as u32, m)
-        })
-        .collect();
-    for _ in 0..max_iter {
+    // When the first sweep is at row `front`, the last one is at `front + 1 - TOGETHER`.
+    let rows_at = |front: usize| front.saturating_sub(TOGETHER - 1)..(front + 1).min(h);
+    // The columns with an unknown pixel in one of those rows, as (`front`, first, past the last).
+    let used: Vec<bool> = unknown.chunks_exact(w).map(|row| row.contains(&true)).collect();
+    let mut runs: Vec<(usize, usize, usize)> = Vec::new();
+    for front in (0..h + TOGETHER - 1).filter(|f| used[rows_at(*f)].contains(&true)) {
+        for x in (0..w).filter(|x| rows_at(front).any(|y| unknown[y * w + x])) {
+            match runs.last_mut() {
+                Some((f, _, end)) if *f == front && *end == x => *end += 1,
+                _ => runs.push((front, x, x + 1)),
+            }
+        }
+    }
+    for _ in 0..max_iter.div_ceil(TOGETHER) {
         if stop() {
             return;
         }
         let mut max_d = 0.0f32;
-        for &(i, m) in &cells {
-            let i = i as usize;
-            let (s, n) = if m == 0b1111 {
-                (v[i - 1] + v[i + 1] + v[i - w] + v[i + w], 4.0)
-            } else {
-                let mut s = 0.0;
-                let mut n = 0.0;
-                if m & 1 != 0 {
-                    s += v[i - 1];
-                    n += 1.0;
+        for &(front, x0, x1) in &runs {
+            let rows = rows_at(front);
+            let inner = rows.start > 0 && rows.end < h && x0 > 0 && x1 < w;
+            for x in x0..x1 {
+                for y in rows.clone().rev() {
+                    if unknown[y * w + x] {
+                        let d = relax(w, h, v, (x, y), inner, omega);
+                        if front - y == TOGETHER - 1 {
+                            max_d = max_d.max(d);
+                        }
+                    }
                 }
-                if m & 2 != 0 {
-                    s += v[i + 1];
-                    n += 1.0;
-                }
-                if m & 4 != 0 {
-                    s += v[i - w];
-                    n += 1.0;
-                }
-                if m & 8 != 0 {
-                    s += v[i + w];
-                    n += 1.0;
-                }
-                if n == 0.0 {
-                    continue;
-                }
-                (s, n)
-            };
-            let d = omega * (s / n - v[i]);
-            v[i] += d;
-            max_d = max_d.max(d.abs());
+            }
         }
         if max_d < TOL {
             break;
         }
     }
+}
+
+/// One SOR update of pixel (`x`, `y`); returns its size. `inner`: all four neighbours exist.
+#[inline(always)]
+fn relax(w: usize, h: usize, v: &mut [f32], (x, y): (usize, usize), inner: bool, omega: f32) -> f32 {
+    let i = y * w + x;
+    let (s, n) = if inner {
+        (v[i - 1] + v[i + 1] + v[i - w] + v[i + w], 4.0)
+    } else {
+        let (mut s, mut n) = (0.0, 0.0);
+        if x > 0 {
+            s += v[i - 1];
+            n += 1.0;
+        }
+        if x + 1 < w {
+            s += v[i + 1];
+            n += 1.0;
+        }
+        if y > 0 {
+            s += v[i - w];
+            n += 1.0;
+        }
+        if y + 1 < h {
+            s += v[i + w];
+            n += 1.0;
+        }
+        // Never 0: `solve_rec` needs a known pixel beside the unknown ones.
+        (s, n)
+    };
+    let d = omega * (s / n - v[i]);
+    v[i] += d;
+    d.abs()
 }
 
 /// Reference solver for tests: plain Gauss–Seidel from a zero start until the update is below `tol`.
@@ -235,7 +262,7 @@ pub fn membrane_fill(w: usize, h: usize, ch: usize, img: &[f32], hole: &[bool]) 
     })
 }
 
-/// [`membrane_fill`] that stops at the next SOR sweep once `ctl` is cancelled.
+/// [`membrane_fill`] that stops at the next group of SOR sweeps once `ctl` is cancelled.
 pub fn membrane_fill_with(
     w: usize,
     h: usize,
@@ -291,6 +318,27 @@ mod tests {
         assert!(err < 2e-3, "max error vs reference {err}");
         // Known pixels untouched.
         assert!(fast.iter().zip(&init).zip(&unknown).all(|((a, b), u)| *u || a == b));
+    }
+
+    #[test]
+    fn sweeps_run_together_match_sweeps_in_turn() {
+        // Holes with gaps, reaching the grid's edge or `m` pixels away from it.
+        for (w, h, m) in [(37, 29, 0), (37, 29, 1), (2, 40, 0), (40, 2, 0)] {
+            let hole = |x: usize, y: usize| x >= m && x + m < w && y >= m && y + m < h && x % 15 != 14 && !(x * 7 + y * 3).is_multiple_of(11);
+            let unknown: Vec<bool> = (0..w * h).map(|i| hole(i % w, i / w)).collect();
+            let mut in_turn: Vec<f32> = (0..w * h).map(|i| ((i * 37) % 101) as f32 / 100.0).collect();
+            let mut together = in_turn.clone();
+            sor(w, h, &unknown, &mut together, 6, FINE_OMEGA, &|| false);
+            for _ in 0..6 {
+                for (x, y) in (0..w * h).filter(|i| unknown[*i]).map(|i| (i % w, i / w)) {
+                    let next = [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)];
+                    let near: Vec<f32> = next.iter().filter(|(x, y)| *x < w && *y < h).map(|(x, y)| in_turn[y * w + x]).collect();
+                    let v = &mut in_turn[y * w + x];
+                    *v += FINE_OMEGA * (near.iter().sum::<f32>() / near.len() as f32 - *v);
+                }
+            }
+            assert_eq!(together, in_turn, "{w}x{h}, {m} from the edge");
+        }
     }
 
     #[test]

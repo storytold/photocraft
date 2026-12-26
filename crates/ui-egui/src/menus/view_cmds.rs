@@ -460,3 +460,7 @@ mod arrange_n_up_window_count_tests;
 #[cfg(test)]
 #[path = "view_show_none_tests.rs"]
 mod view_show_none_tests;
+
+#[cfg(test)]
+#[path = "view_cmds/type_anti_alias_check_tests.rs"]
+mod type_anti_alias_check_tests;

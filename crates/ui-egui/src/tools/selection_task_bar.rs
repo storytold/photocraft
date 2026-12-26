@@ -61,7 +61,7 @@ fn fill_with(app: &mut PhotocraftApp, ctx: &egui::Context, contents: &'static st
     }
     let params = crate::fill_ui::params_for(app, contents);
     if let Err(e) = crate::menus::invoke(app, ctx, crate::fill_ui::COMMAND, params) {
-        crate::notices::error(app, e);
+        crate::fill_ui::report_error(app, e);
     }
 }
 
