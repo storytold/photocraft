@@ -152,13 +152,6 @@ pub(crate) fn covered_runs(layer: &TextLayer, range: Option<[usize; 2]>) -> Vec<
     covered
 }
 
-/// Whether every run of `layer` that a command formatting `range` covers has a language ([`covered_runs`]). When one
-/// has none (or the range covers no run), the rows are not judged by language and the face is not read.
-pub fn runs_have_language(layer: &TextLayer, range: Option<[usize; 2]>) -> bool {
-    let runs = covered_runs(layer, range);
-    !runs.is_empty() && runs.iter().all(|(style, _, _)| style.language.as_deref().is_some_and(|language| !language.trim().is_empty()))
-}
-
 /// The byte position of the first character of each script the characters of `text[from..to]` have of their own, in
 /// order: where a shaper reads each script table of the text there.
 pub(crate) fn script_starts(text: &str, from: usize, to: usize) -> Vec<usize> {
