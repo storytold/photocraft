@@ -580,8 +580,11 @@ fn field_view(props: &mut FieldProps<'_>, ui: &mut egui::Ui) {
     // their own size.
     let picker = if props.size_and_hardness || props.compact.is_some() { picker } else { picker.centered_size(CHIP_POPUP_SIZE) };
     let out = with_rows(picker, compact.as_mut()).show(ui);
-    // The closed chip's tooltip, for every tool that shows the chip (#25080).
-    if !out.open {
+    // The closed chip's tooltip, for every tool that shows the chip (#25080). Only in the real run: a tooltip is an
+    // effect, and a sizing or measuring run of the bar that runs this view afresh (a tool change gives it new props)
+    // would open the tooltip's stage a second time in the pass (#32853).
+    let measuring = ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx());
+    if !out.open && !measuring {
         let mut face = out.response.clone();
         // The picker already owns a tooltip stage for its response id. Use a separate stage, but
         // keep the actual chip rect so the standard control tooltip stays next to the chip.
@@ -857,3 +860,7 @@ mod reveal_new_tests;
 #[cfg(test)]
 #[path = "../spot_healing_brush_popup_tests.rs"]
 mod spot_healing_brush_popup_tests;
+
+#[cfg(test)]
+#[path = "brush_picker/chip_tool_change_tests.rs"]
+mod chip_tool_change_tests;
