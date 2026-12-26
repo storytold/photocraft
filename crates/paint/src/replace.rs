@@ -8,6 +8,7 @@ use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 use serde::{Deserialize, Serialize};
 
 use crate::Stroke;
+use crate::bg_erase::strongest_paths;
 use crate::retouch::{Footprint, Region, StrokeTooLarge, apply_color_replacement_dab_stroke};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,7 +38,8 @@ pub enum Sampling {
 pub enum Limits {
     /// Matching pixels anywhere under the brush.
     Discontiguous,
-    /// Matching pixels connected to the brush centre.
+    /// Matching pixels connected to the brush centre, each replaced at most as strongly as the
+    /// weakest pixel on the best way to it. The pixel under the brush centre limits nothing.
     #[default]
     Contiguous,
     /// Contiguous, and sharp steps inside the tolerance stop or weaken it (in Color Replacement
@@ -187,7 +189,8 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings, selection: Op
         ToleranceControl::Off | ToleranceControl::StylusWheel => full_tol,
     };
     let match_w = move |d: f32, tol: f32| -> f32 {
-        if d > tol {
+        // A pixel without a colour (NaN in a 32-bit document) matches nothing.
+        if d.is_nan() || d > tol {
             0.0
         } else if by_edges {
             find_edges::strength(d, tol)
@@ -251,9 +254,17 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings, selection: Op
         }
         let start = (cx.clamp(r.x0, r.x1 - 1), cy.clamp(r.y0, r.y1 - 1));
         let si = (start.1 - r.y0) as usize * w + (start.0 - r.x0) as usize;
-        if by_edges {
+        if rs.limits == Limits::Contiguous {
+            // Each pixel is replaced at most as strongly as the weakest pixel on the best way to it
+            // from the tip centre (#33309), the rule the Background Eraser follows (#18063). The
+            // centre pixel keeps its own weight and limits nothing behind it.
+            let (sx, sy) = ((start.0 - r.x0) as usize, (start.1 - r.y0) as usize);
+            let centre = weight[si];
+            strongest_paths(&mut weight, w, h, sx, sy);
+            weight[si] = centre;
+        } else if by_edges {
             find_edges::limit_by_edges(&mut weight, &pre_px, w, si, tol);
-        } else if rs.limits != Limits::Discontiguous {
+        } else if rs.limits == Limits::FindEdges {
             // Keep only the region connected to the centre (4-connected flood fill).
             let mut keep = vec![false; w * h];
             if weight[si] > 0.0 {
@@ -443,6 +454,35 @@ mod tests {
             let changed = (t.rgba(34, 20)[0] - 0.2).abs() > 0.05;
             assert_eq!(changed, island_changed, "{limits:?}");
             assert!(t.rgba(20, 20)[0] > 0.3);
+        }
+    }
+
+    /// #33309: Contiguous replaces the red behind a partly matching line only as strongly as the
+    /// line. One click left of the line; blue values measured in the reference application.
+    #[test]
+    fn contiguous_replaces_behind_a_partly_matching_line_only_as_strongly_as_the_line() {
+        let fmt = PixelFormat::RGBA8;
+        let rgb = |r: f32| photocraft_raster::from_rgba(&fmt, [r / 255.0, 30.0 / 255.0, 30.0 / 255.0, 1.0]);
+        // (red of the line, y where it ends, limits, blue on the line, blue behind it). The line
+        // that ends under the tip leaves a way around it, so it limits nothing.
+        for (line, end, limits, on_line, behind) in [
+            (160.0, 40, Limits::Contiguous, 82.0, 82.0),
+            (190.0, 40, Limits::Contiguous, 175.0, 175.0),
+            (200.0, 40, Limits::Contiguous, 206.0, 206.0),
+            (210.0, 40, Limits::Contiguous, 236.0, 236.0),
+            (190.0, 25, Limits::Contiguous, 175.0, 255.0),
+            (190.0, 40, Limits::Discontiguous, 175.0, 255.0),
+        ] {
+            let mut s = Surface::new(fmt);
+            s.fill_rect(Rect::new(0, 0, 60, 40), &rgb(220.0));
+            s.fill_rect(Rect::new(28, 0, 32, end), &rgb(line));
+            let st = Stroke { points: vec![StrokePoint::new(20.0, 20.0, 1.0)], ..stroke() };
+            let rs = ReplaceSettings { limits, color: [0.0, 0.0, 1.0, 1.0], ..Default::default() };
+            apply_color_replacement(&mut s, &st, &rs, None, false).unwrap();
+            for (x, want) in [(12, 255.0), (20, 255.0), (30, on_line), (33, behind)] {
+                let blue = s.rgba(x, 20)[2] * 255.0;
+                assert!((blue - want).abs() <= 6.0, "line {line} to y {end}, {limits:?}, x {x}: blue {blue}, measured {want}");
+            }
         }
     }
 
