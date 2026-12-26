@@ -192,6 +192,11 @@ fn cut_on_a_live_shape_asks_first() {
     app.sync_views();
     app.ui.tool = Tool::DirectSelection;
     let before = shape_path(&app, id);
+    let idle = crate::menus::facts::key(&app);
+    crate::canvas::testing::click(&mut app, [300.0, 400.0], Modifiers::NONE);
+    assert!(app.ui.direct_selection.segment.is_some());
+    assert_ne!(crate::menus::facts::key(&app), idle, "the menu is read again");
+    assert!(crate::menus::is_enabled(&app, "edit.cut"), "with a segment selected Cut can be chosen, and says why it is refused");
     crate::canvas::testing::click(&mut app, [300.0, 300.0], Modifiers::NONE);
     crate::canvas::testing::click(&mut app, [300.0, 500.0], Modifiers::SHIFT);
     invoke(&mut app, "edit.cut");
@@ -202,4 +207,32 @@ fn cut_on_a_live_shape_asks_first() {
     crate::dialogs::confirm(&mut app, &ctx, question).unwrap();
     let left: Vec<[f64; 2]> = shape_path(&app, id).subpaths.iter().flat_map(|sp| sp.knots.iter().map(|k| [k.anchor.x, k.anchor.y])).collect();
     assert_eq!(left, [[100.0, 500.0], [100.0, 300.0]], "the left edge stays");
+}
+
+/// #33233: an image from another app that can't be read for now would be read, and win, at Paste: the cut is refused.
+/// With no clipboard to read at all it goes through.
+#[test]
+fn cut_is_refused_while_the_system_clipboard_cannot_be_read() {
+    for (gone, components) in [(false, 1), (true, 0)] {
+        let services = crate::Services {
+            clipboard_get_image: Some(Box::new(|| Err("clipboard is busy".into()))),
+            clipboard_unreadable: Some(Box::new(move || gone)),
+            ..Default::default()
+        };
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+        app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+        // An image another app copied earlier, which only a successful read can replace.
+        app.run("select.all", json!({})).unwrap();
+        app.session.execute("edit.copy", json!({})).unwrap();
+        app.clip_unmirrored = false;
+        app.run("select.deselect", json!({})).unwrap();
+        app.run("path.set", json!({"name": "Path 1", "path": {"subpaths": [{"closed": true, "knots": [[100, 300], [300, 300], [300, 500]]}]}})).unwrap();
+        app.sync_views();
+        app.ui.selected_path = Some("Path 1".into());
+        app.ui.tool = Tool::DirectSelection;
+        crate::canvas::testing::click(&mut app, [300.0, 300.0], Modifiers::ALT);
+        let ctx = app.ctx().clone();
+        assert_eq!(crate::menus::invoke(&mut app, &ctx, "edit.cut", json!({})).is_err(), !gone, "no clipboard at all: {gone}");
+        assert_eq!(app.session.active().unwrap().doc.paths[0].path.components().len(), components, "no clipboard at all: {gone}");
+    }
 }

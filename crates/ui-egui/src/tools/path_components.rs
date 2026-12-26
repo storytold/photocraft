@@ -314,14 +314,17 @@ pub(crate) fn copy(app: &mut PhotocraftApp) -> EngineResult<serde_json::Value> {
 }
 
 /// An image copied in another app before now is older than the components about to be copied: read it
-/// first, so Paste does not take it for a newer copy. A failed read leaves nothing to order against, but
-/// a pixel Copy job still running finishes after these components and would win Paste: wait.
+/// first, so Paste does not take it for a newer copy. A read that fails for now is an error, as the image
+/// would be read, and win, at Paste; with no clipboard to read at all there is nothing to order against.
+/// A pixel Copy job still running finishes after these components and would win Paste too: wait.
 fn settle_older_copies(app: &mut PhotocraftApp) -> EngineResult<()> {
     if let Some(why) = app.session.clipboard_busy() {
         return Err(EngineError::Other(why));
     }
-    let _ = app.import_os_clipboard();
-    Ok(())
+    match app.import_os_clipboard() {
+        Err(error) if !app.services.clipboard_unreadable.as_ref().is_some_and(|unreadable| unreadable()) => Err(EngineError::Other(error)),
+        _ => Ok(()),
+    }
 }
 
 /// Does Edit › Cut act on the path (#33233): where Copy does, and with a segment selected, which [`cut`]
