@@ -111,7 +111,7 @@ fn a_move_keeps_bicubics_sampling_and_a_flipped_reduction_its_opaque_edges() {
 }
 
 #[test]
-fn a_smart_object_keeps_its_own_method_and_reads_a_variant_as_bicubic() {
+fn a_smart_object_keeps_its_own_method_whatever_a_transform_names() {
     let mut s = lined();
     s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     s.execute("layer.smartObjects.setInterpolation", json!({"interpolation": "nearest"})).unwrap();
@@ -125,7 +125,7 @@ fn a_smart_object_keeps_its_own_method_and_reads_a_variant_as_bicubic() {
     s.execute("edit.transform", json!({"scaleX": 60, "scaleY": 60})).unwrap();
     assert_eq!(method(&s), Some(Interp::Nearest), "no method named: the preference leaves the object's own");
     s.execute("edit.transform", json!({"scaleX": 90, "scaleY": 90, "interpolation": "bicubicSharper"})).unwrap();
-    assert_eq!(method(&s), Some(Interp::Bicubic));
+    assert_eq!(method(&s), Some(Interp::Nearest), "a named method does not replace it");
 }
 
 /// The box commits a move as a rectangle and the quad it goes to, whose scale is a rounding error off 1.

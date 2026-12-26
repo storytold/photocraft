@@ -116,6 +116,7 @@ fn bar_shows_for_a_selected_type_layer_left_aligned_under_its_bounds() {
     let rect = bar(&mut h).expect("ui.inspect reports the bar");
     let layer = layer_on_screen(&mut h, id);
     assert!(rect[1] > layer[3], "below the layer: bar top {} vs layer bottom {}", rect[1], layer[3]);
+    // The turning zone reaches 38 points out, so the bar ends it below the box: a press further down is the bar's.
     assert!(rect[1] - layer[3] > 20.0, "clear of the presses that turn an edited paragraph box (#33075): {}", rect[1] - layer[3]);
     assert!(rect[1] - layer[3] < 40.0, "close under the layer: {}", rect[1] - layer[3]);
     assert!((rect[0] - layer[0]).abs() < 1.0, "left-aligned with the layer: bar left {} vs layer left {}", rect[0], layer[0]);

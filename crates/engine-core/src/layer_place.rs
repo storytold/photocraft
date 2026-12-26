@@ -53,13 +53,22 @@ pub(crate) fn new_layer_selection_anchor(doc: &Document, selected: &[LayerId]) -
     index.roots(selected).last().copied()
 }
 
+/// New Layer's anchor with no layer selected: the topmost row when it is an open plain group, which
+/// takes the layer. A topmost artboard is not measured and gives no anchor (#32063).
+pub(crate) fn open_top_group(doc: &Document) -> Option<LayerId> {
+    let top = doc.layers.last()?;
+    matches!(&top.content, LayerContent::Group(g) if g.expanded && g.artboard.is_none()).then_some(top.id)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
     /// New Layer, New Group, new adjustment and fill layers: inside the anchor when it is an open
     /// group (or an artboard the content is on), else directly above it. A locked group takes the
     /// layer too, as in Photoshop (checked with Lock All): the layer is locked through it.
     Auto,
-    /// New adjustment layers also enter a selected collapsed plain group.
+    /// A new adjustment layer with several layers selected: like [`Place::Auto`], but it also enters
+    /// a collapsed active plain group. Not measured; with that group alone selected the layer goes
+    /// above it, by [`Place::Auto`] (#28269).
     Adjustment,
     /// Canonical New Layer inside an expanded, visible, unlocked artboard: its optional neutral
     /// fill covers the document, so its centre must not disqualify that board.
