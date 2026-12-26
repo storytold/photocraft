@@ -50,11 +50,30 @@ pub(crate) fn command_of(app: &PhotocraftApp, id: DialogId) -> Option<(String, V
     Some(((*command).to_owned(), json!({})))
 }
 
+/// Whether automation may run purge `command`: judged as when sent directly, for an answer that synthetic input gives.
+fn authorized(app: &PhotocraftApp, command: &str) -> Result<(), String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.automation_input
+        && let Some(authorize) = app.services.automation_command.as_ref()
+    {
+        authorize(command, &json!({})).map_err(|error| error.to_string())?;
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (app, command);
+    Ok(())
+}
+
 /// The `PROMPTS` entry: OK runs the purge that was chosen and then keeps a ticked "Don't show again". `false` for another
 /// family's answer.
 pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     let Some(PurgeAsk(command)) = answer.take_tag::<PurgeAsk>() else { return false };
     if answer.choice != PromptChoice::Proceed {
+        return true;
+    }
+    // Injected Enter and a click on the drawn OK close the question without `dialogs::confirm`: the purge is judged here,
+    // before a held Type box drag is applied as a history step.
+    if let Err(error) = authorized(app, command) {
+        alerts::report_error(app, error);
         return true;
     }
     // As from the menu: a held Type box drag is applied first, and the History panel shows what is left.

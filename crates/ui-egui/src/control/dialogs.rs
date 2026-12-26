@@ -412,7 +412,8 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
     if let Some(command) = crate::prefs_ui::scratch_launch_command(app, id) {
         return Some(command);
     }
-    // OK on Purge's question is judged as the purge it holds back, for synthetic input as for a control answer.
+    // OK on Purge's question is judged as the purge it holds back, when `dialogs::confirm` answers it (a drawn OK and
+    // Enter are judged by the question's own answer).
     if !answers_cancel(app, id)
         && let Some(command) = crate::dialogs::purge_prompt::command_of(app, id)
     {

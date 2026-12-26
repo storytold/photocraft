@@ -97,6 +97,27 @@ fn injected_ok_is_judged_as_the_purge_before_the_question_closes() {
 }
 
 #[test]
+fn injected_enter_or_drawn_ok_is_judged_before_the_purge_runs() {
+    let mut app = launch(&Arc::new(MemoryFiles::new()));
+    menu(&mut app, "edit.purge.all");
+    let judged = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = judged.clone();
+    app.services.automation_command = Some(Box::new(move |id, _| {
+        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if id == "edit.purge.all" { Err(photocraft_engine::EngineError::Other("purge denied".into())) } else { Ok(()) }
+    }));
+    app.automation_input = true;
+    let id = alerts::prompt_tagged::<PurgeAsk>(&app).expect("the purge question is open");
+    let ctx = app.ctx().clone();
+    // The framework closes the question itself, as Enter or a click on OK does: no `dialogs::confirm`.
+    assert!(app.framework.dialogs.confirm_by_id(&ctx, id));
+    crate::dialogs::prompts_take(&mut app, &ctx);
+    assert_eq!(judged.load(std::sync::atomic::Ordering::SeqCst), 1, "judged once, before the purge runs");
+    assert!(app.ui.status.contains("purge denied") && app.ui.status_error, "{}", app.ui.status);
+    assert_eq!(held(&app), (true, 2), "nothing was purged");
+}
+
+#[test]
 fn scripts_and_purges_with_nothing_to_lose_never_ask() {
     for id in ["edit.purge.clipboard", "edit.purge.histories", "edit.purge.all"] {
         for injected in [true, false] {
