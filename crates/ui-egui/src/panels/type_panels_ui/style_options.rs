@@ -37,7 +37,8 @@ pub(crate) const ROWS_PARA: [StyleAttribute; 17] = [
 ];
 
 /// The engine's attribute key of a style attribute (`attrs`, `characterAttrs`, `paragraphAttrs`, `resolved`).
-/// An attribute this build does not know has no key (the enum is `non_exhaustive`).
+/// `OpenType` has no key of its own: its boxes are several attributes ([`feature_attrs`]). Nor has an attribute this
+/// build does not know (the enum is `non_exhaustive`).
 pub(crate) fn attribute_key(attribute: StyleAttribute) -> &'static str {
     match attribute {
         StyleAttribute::Font => "font_family",
@@ -282,9 +283,10 @@ fn change_attrs(change: &StyleOptionsChange) -> Option<Value> {
 /// The tags of the OpenType page's boxes.
 const OPENTYPE_BOXES: [&str; 10] = ["liga", "calt", "dlig", "swsh", "onum", "salt", "titl", "ornm", "ordn", "frac"];
 
-/// The `features` list of a style's own attributes.
+/// The entries of a style's own `features` list that this build can read.
 fn stored_features(attrs: &Value) -> Vec<FontFeature> {
-    attrs.get("features").and_then(|list| serde_json::from_value(list.clone()).ok()).unwrap_or_default()
+    let entries = attrs.get("features").and_then(Value::as_array);
+    entries.into_iter().flatten().filter_map(|entry| serde_json::from_value(entry.clone()).ok()).collect()
 }
 
 /// The OpenType boxes that are ticked for a style with the attributes `attrs`. A feature the style does not set is
@@ -301,17 +303,18 @@ fn ticked_features(attrs: &Value) -> Vec<&'static str> {
 }
 
 /// The attributes that switch the OpenType feature `tag` in a style with the attributes `attrs`. The command replaces
-/// `features` as a whole, so the list keeps its other entries; off is stored as 0. The first entry of a tag is the
-/// switch ([`feature_on`]).
+/// `features` as a whole, so the list keeps its other entries as they are, also one this build can't read; off is
+/// stored as 0. The first entry of a tag is the switch ([`feature_on`]).
 fn feature_attrs(attrs: &Value, tag: &str, on: bool) -> Value {
     match tag {
         "liga" => json!({ "ligatures": on }),
         "dlig" => json!({ "discretionary_ligatures": on }),
         _ => {
-            let mut features = stored_features(attrs);
-            match features.iter_mut().find(|feature| feature.tag == tag) {
-                Some(feature) => feature.value = u16::from(on),
-                None => features.push(FontFeature { tag: tag.to_owned(), value: u16::from(on) }),
+            let mut features = attrs.get("features").and_then(Value::as_array).cloned().unwrap_or_default();
+            let switch = json!(FontFeature { tag: tag.to_owned(), value: u16::from(on) });
+            match features.iter_mut().find(|feature| feature["tag"] == tag) {
+                Some(feature) => *feature = switch,
+                None => features.push(switch),
             }
             json!({ "features": features })
         }

@@ -230,7 +230,7 @@ impl StackDialog for CharacterStyleOptions {
             })
             .show(ui, |ui, _, pending| {
                 let shown_page = *page;
-                let mut edits = Vec::new();
+                let mut changes = Vec::new();
                 let picked = SectionList::new(tl!("Pages"), &Pages, shown_page).framed().body_label(shown_page.title()).show(
                     ui,
                     |row| ListRow::new(row.title()),
@@ -251,12 +251,14 @@ impl StackDialog for CharacterStyleOptions {
                         *pick_color |= out.requests.take_color().is_some();
                         for event in &out.edits {
                             if let EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } = event {
-                                edits.extend(edit_of(&entry, false, after));
+                                changes.push(after.clone());
                             }
                         }
                     },
                 );
-                for change in edits {
+                // Each change is read against the style with the ones before it: the `features` list is stored as a whole.
+                for change in changes {
+                    let Some(change) = edit_of(&entry(styles, pending), false, &change) else { continue };
                     match change {
                         Edit::Rename(name) => rename(pending, &name),
                         Edit::Set(params) => {

@@ -55,13 +55,14 @@ fn ten_boxes_are_off_in_an_empty_style_and_ticking_all_reaches_every_layer() {
 
 #[test]
 fn a_box_ticked_and_unticked_stores_off_and_the_others_store_nothing() {
-    let (mut h, _) = opentype(json!({"size": 20}));
+    let (mut h, layers) = opentype(json!({"size": 20}));
     for name in ["Standard Ligatures", "Fractions"] {
         click(&mut h, Role::CheckBox, name);
         click(&mut h, Role::CheckBox, name);
     }
     click(&mut h, Role::Button, "OK");
     assert_eq!(stored(&h), json!({"size_pt": 20.0, "ligatures": false, "features": [{"tag": "frac", "value": 0}]}));
+    assert!(layers.iter().all(|layer| !text_style(&h, *layer).ligatures), "off reaches the text, which has ligatures by default");
 }
 
 #[test]
@@ -74,4 +75,17 @@ fn a_style_shows_the_features_it_holds_and_keeps_the_tags_the_page_lacks() {
     click(&mut h, Role::Button, "OK");
     let features = json!([{"tag": "ss01", "value": 1}, {"tag": "onum", "value": 0}, {"tag": "cv01", "value": 3}, {"tag": "swsh", "value": 1}]);
     assert_eq!(stored(&h), json!({"discretionary_ligatures": true, "features": features}));
+}
+
+#[test]
+fn two_boxes_switched_in_one_pass_are_both_stored() {
+    let (mut h, _) = opentype(json!({}));
+    for name in ["Swash", "Fractions"] {
+        let node = h.query_all_by_role(Role::CheckBox).find(|n| n.accesskit_node().label().as_deref() == Some(name)).expect(name);
+        node.click_accesskit();
+    }
+    h.run_steps(2);
+    assert_eq!(ticked(&h), ["swsh", "frac"]);
+    click(&mut h, Role::Button, "OK");
+    assert_eq!(stored(&h), json!({"features": [{"tag": "swsh", "value": 1}, {"tag": "frac", "value": 1}]}));
 }
