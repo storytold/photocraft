@@ -48,9 +48,10 @@ fn working_bytes(area: Rect) -> u64 {
 }
 
 /// Reduce Lens Flare on `surf` inside `sel`, within `canvas` (RGB / Gray via RGBA, at the
-/// surface's depth), and whether it changed anything. Only the selection's bounds and the
-/// background around them are read.
-fn deflare_surface(surf: &Surface, sel: &Surface, canvas: Rect, amount: f32) -> (Surface, bool) {
+/// surface's depth), and whether it changed anything. `curve` is the document's transfer curve
+/// ([`lens_cmds::encoding_gamma`]). Only the selection's bounds and the background around them are
+/// read.
+fn deflare_surface(surf: &Surface, sel: &Surface, canvas: Rect, amount: f32, curve: f32) -> (Surface, bool) {
     let bounds = sel.content_bounds().intersect(&canvas);
     if bounds.is_empty() {
         return (surf.clone(), false);
@@ -63,7 +64,9 @@ fn deflare_surface(surf: &Surface, sel: &Surface, canvas: Rect, amount: f32) -> 
     let mut px = vec![[0.0f32; 4]; len];
     surf.read_rgba_into(area, &mut px);
     let coverage: Vec<f32> = (0..len).map(|i| sel.sample_channel(area.x0 + (i % w) as i32, area.y0 + (i / w) as i32, 0)).collect();
-    if !deflare::reduce(&mut px, &coverage, w, h, diag, amount, fmt.sample == SampleType::F32) || amount == 0.0 {
+    // 32-bit values are linear light, whatever the document's profile.
+    let gamma = if fmt.sample == SampleType::F32 { 1.0 } else { curve };
+    if !deflare::reduce(&mut px, &coverage, w, h, diag, amount, gamma) || amount == 0.0 {
         return (surf.clone(), false);
     }
     let n = fmt.channels();
@@ -110,6 +113,7 @@ fn reduce_lens_flare(s: &mut Session, p: &Value) -> Result<Value> {
         stored["layer"] = layer.clone();
     }
     let amount = strength(&stored);
+    let curve = lens_cmds::encoding_gamma(&d.doc);
     let state = Arc::new(AtomicU8::new(UNKNOWN));
     let seen = Arc::clone(&state);
     lens_cmds::run_filter(
@@ -122,7 +126,7 @@ fn reduce_lens_flare(s: &mut Session, p: &Value) -> Result<Value> {
         false,
         working_bytes(area),
         move |surf, canvas| {
-            let (out, changed) = deflare_surface(surf, &sel, canvas, amount);
+            let (out, changed) = deflare_surface(surf, &sel, canvas, amount, curve);
             seen.store(if changed { CHANGED } else { UNCHANGED }, Ordering::Relaxed);
             out
         },

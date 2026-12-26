@@ -56,7 +56,7 @@ fn a_selected_ghost_fades_and_keeps_its_texture() {
     let clean = scene(false);
     let before = encoded(&scene(true));
     let mut px = before.clone();
-    assert!(reduce(&mut px, &selection(), W, H, diag(), 1.0, false));
+    assert!(reduce(&mut px, &selection(), W, H, diag(), 1.0, 0.0));
     let (was, now) = (ghost_error(&before, &clean), ghost_error(&px, &clean));
     assert!(now < was * 0.5, "most of the ghost is gone ({was} → {now})");
     let (detail, kept) = (texture(&before), texture(&px));
@@ -68,7 +68,7 @@ fn a_higher_amount_fades_more() {
     let clean = scene(false);
     let run = |amount| {
         let mut px = encoded(&scene(true));
-        reduce(&mut px, &selection(), W, H, diag(), amount, false);
+        reduce(&mut px, &selection(), W, H, diag(), amount, 0.0);
         ghost_error(&px, &clean)
     };
     assert!(run(1.0) < run(0.4), "amount 1 removes more of the ghost than amount 0.4");
@@ -78,7 +78,7 @@ fn a_higher_amount_fades_more() {
 fn far_outside_the_selection_nothing_changes() {
     let before = encoded(&scene(true));
     let mut px = before.clone();
-    reduce(&mut px, &selection(), W, H, diag(), 1.0, false);
+    reduce(&mut px, &selection(), W, H, diag(), 1.0, 0.0);
     let feather = FEATHER * diag() * 3.0;
     for (i, (p, q)) in px.iter().zip(&before).enumerate() {
         if dist(i % W, i / W) > SEL + feather {
@@ -98,9 +98,9 @@ fn transparent_pixels_beside_the_selection_do_not_darken_it() {
         }
     }
     let mut px = before.clone();
-    reduce(&mut px, &selection(), W, H, diag(), 1.0, false);
+    reduce(&mut px, &selection(), W, H, diag(), 1.0, 0.0);
     let mut opaque = encoded(&scene(true));
-    reduce(&mut opaque, &selection(), W, H, diag(), 1.0, false);
+    reduce(&mut opaque, &selection(), W, H, diag(), 1.0, 0.0);
     let (alone, beside) = (ghost_error(&opaque, &clean), ghost_error(&px, &clean));
     assert!(beside < alone * 2.0, "the ghost fades towards the sky, not towards the transparent black ({alone} → {beside})");
 }
@@ -109,7 +109,7 @@ fn transparent_pixels_beside_the_selection_do_not_darken_it() {
 fn a_selection_with_nothing_outside_it_changes_nothing() {
     let before = encoded(&scene(true));
     let mut px = before.clone();
-    assert!(!reduce(&mut px, &vec![1.0; W * H], W, H, diag(), 1.0, false), "nothing outside the selection is reported");
+    assert!(!reduce(&mut px, &vec![1.0; W * H], W, H, diag(), 1.0, 0.0), "nothing outside the selection is reported");
     assert_eq!(px, before);
 }
 
@@ -117,7 +117,7 @@ fn a_selection_with_nothing_outside_it_changes_nothing() {
 fn a_faint_layer_without_a_flare_is_not_darkened() {
     let mut px = vec![[0.5, 0.5, 0.5, 0.4]; W * H];
     let before = px.clone();
-    reduce(&mut px, &selection(), W, H, diag(), 1.0, false);
+    reduce(&mut px, &selection(), W, H, diag(), 1.0, 0.0);
     let far = px.iter().zip(&before).map(|(p, q)| (p[0] - q[0]).abs()).fold(0.0, f32::max);
     assert!(far < 2e-3, "an even layer at 40 % opacity stays as it was ({far})");
 }
@@ -128,7 +128,7 @@ fn a_ghost_on_a_faint_layer_fades_as_on_a_solid_one() {
     let run = |opacity: f32| {
         let mut px = encoded(&scene(true));
         px.iter_mut().for_each(|p| p[3] = opacity);
-        assert!(reduce(&mut px, &selection(), W, H, diag(), 1.0, false));
+        assert!(reduce(&mut px, &selection(), W, H, diag(), 1.0, 0.0));
         ghost_error(&px, &clean)
     };
     let (solid, faint) = (run(1.0), run(0.4));
@@ -146,7 +146,7 @@ fn colour_hidden_under_transparent_pixels_does_not_change_the_result() {
                 *p = [hidden, hidden, hidden, 0.0];
             }
         }
-        assert!(reduce(&mut px, &selection(), W, H, diag(), 1.0, false));
+        assert!(reduce(&mut px, &selection(), W, H, diag(), 1.0, 0.0));
         px.into_iter().enumerate().filter(|(i, _)| !hides(*i)).map(|(_, p)| p).collect::<Vec<_>>()
     };
     assert_eq!(run(0.0), run(1.0));
@@ -157,7 +157,7 @@ fn a_small_image_keeps_the_texture_under_a_ghost() {
     // As part of an image 100 pixels across, where the glow's share of the diagonal is no blur.
     let before = encoded(&scene(true));
     let mut px = before.clone();
-    assert!(reduce(&mut px, &selection(), W, H, 100.0, 1.0, false));
+    assert!(reduce(&mut px, &selection(), W, H, 100.0, 1.0, 0.0));
     let (detail, kept) = (texture(&before), texture(&px));
     assert!(kept > detail * 0.7, "the texture under the ghost stays ({detail} → {kept})");
 }
@@ -167,7 +167,22 @@ fn a_negative_value_in_linear_light_stays() {
     // A 32-bit colour outside the gamut: red is below zero, in and beside the ghost.
     let mut px: Vec<[f32; 4]> = scene(true).iter().map(|p| [-0.05, p[1], p[2], 1.0]).collect();
     let before = px.clone();
-    assert!(reduce(&mut px, &selection(), W, H, diag(), 1.0, true));
+    assert!(reduce(&mut px, &selection(), W, H, diag(), 1.0, 1.0));
     assert!(px.iter().all(|p| p[0] == -0.05), "red had no flare to remove");
     assert!(px.iter().zip(&before).any(|(p, q)| p[1] < q[1] - 0.05), "the ghost in green still fades");
+}
+
+#[test]
+fn the_same_light_gives_the_same_result_in_every_transfer_curve() {
+    let lin = scene(true);
+    let run = |gamma: f32, encode: fn(f32) -> f32, decode: fn(f32) -> f32| {
+        let mut px: Vec<[f32; 4]> = lin.iter().map(|p| [encode(p[0]), encode(p[1]), encode(p[2]), 1.0]).collect();
+        assert!(reduce(&mut px, &selection(), W, H, diag(), 1.0, gamma), "gamma {gamma}");
+        px.into_iter().flat_map(|p| [decode(p[0]), decode(p[1]), decode(p[2])]).collect::<Vec<_>>()
+    };
+    let srgb = run(0.0, linear_to_srgb, srgb_to_linear);
+    for other in [run(1.0, |v| v, |v| v), run(1.8, |v| v.powf(1.0 / 1.8), |v| v.powf(1.8))] {
+        let far = srgb.iter().zip(&other).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(far < 2e-3, "{far}");
+    }
 }

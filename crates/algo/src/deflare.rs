@@ -83,10 +83,10 @@ fn push_pull(v: &[f32], wt: &[f32], w: usize, h: usize) -> Vec<f32> {
 
 /// Fades the flare inside `sel` (coverage 0..=1 per pixel) from straight RGBA `px` (`w` × `h`, a
 /// part of an image whose diagonal is `diag` pixels), with `amount` (0..=1) as its strength.
-/// `linear`: the values are linear light (32-bit documents); otherwise sRGB-encoded. Alpha is
+/// `gamma` is the values' transfer curve: 0 for sRGB's, else a power (1 for linear light). Alpha is
 /// untouched. Returns `false`, with `px` unchanged, when nothing is selected or no opaque pixel
 /// is left outside the selection to tell the background from the flare.
-pub fn reduce(px: &mut [[f32; 4]], sel: &[f32], w: usize, h: usize, diag: f32, amount: f32, linear: bool) -> bool {
+pub fn reduce(px: &mut [[f32; 4]], sel: &[f32], w: usize, h: usize, diag: f32, amount: f32, gamma: f32) -> bool {
     let n = w * h;
     if n == 0 || px.len() < n || sel.len() < n || !amount.is_finite() || !diag.is_finite() || diag <= 0.0 {
         return false;
@@ -101,7 +101,16 @@ pub fn reduce(px: &mut [[f32; 4]], sel: &[f32], w: usize, h: usize, diag: f32, a
     }
     let decode = |v: f32| {
         let v = if v.is_finite() { v } else { 0.0 };
-        if linear { v } else { srgb_to_linear(v.clamp(0.0, 1.0)) }
+        match gamma {
+            1.0 => v,
+            g if g > 0.0 => v.clamp(0.0, 1.0).powf(g),
+            _ => srgb_to_linear(v.clamp(0.0, 1.0)),
+        }
+    };
+    let encode = |v: f32| match gamma {
+        1.0 => v,
+        g if g > 0.0 => v.min(1.0).powf(1.0 / g),
+        _ => linear_to_srgb(v.min(1.0)),
     };
     let lin: Vec<f32> = px[..n].iter().flat_map(|p| [decode(p[0]), decode(p[1]), decode(p[2])]).collect();
     // The background: the unselected pixels lightly blurred (divided by how much of them the blur
@@ -146,7 +155,7 @@ pub fn reduce(px: &mut [[f32; 4]], sel: &[f32], w: usize, h: usize, diag: f32, a
             let v = lin[i * 3 + c];
             // Never below black, except a value that already was (32-bit colours outside the gamut).
             let out = (v - glow[i * 3 + c] * k).max(v.min(0.0));
-            p[c] = if linear { out } else { linear_to_srgb(out.min(1.0)) };
+            p[c] = encode(out);
         }
     }
     true

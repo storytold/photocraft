@@ -183,3 +183,18 @@ fn a_filter_that_needs_more_memory_than_there_is_is_refused_before_it_runs() {
     assert!(refused.contains("not enough working memory"), "{refused}");
     assert_eq!(pixels(&s), before);
 }
+
+/// The same values stand for other light in another profile, so the glow taken out differs too.
+#[test]
+fn the_flare_is_measured_in_the_documents_transfer_curve() {
+    let faded = |profile: &str| {
+        let mut s = scene(true);
+        s.execute("edit.assignProfile", json!({"profile": profile})).unwrap();
+        select_ghost(&mut s);
+        s.execute(REDUCE_LENS_FLARE, json!({"amount": 100})).unwrap();
+        active_surface(&s).read_region(Rect::new(0, 0, W, H))
+    };
+    let (srgb, prophoto) = (faded("srgb"), faded("prophoto-compat"));
+    let far = srgb.iter().zip(&prophoto).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(far > 1.5 / 255.0, "the profile's curve is used ({far})");
+}
