@@ -10,7 +10,7 @@ use craft::behavior::IconId;
 use craft::behavior::dock::{NamedWorkspace, WorkspaceChrome, WorkspaceError, WorkspaceKeeps, WorkspaceSet};
 use craft::keymap::{CommandRef, Mods};
 use craft::ui::contract::overlay::{OverlayFit, ViewportShare};
-use craft::ui::contract::{Bind, CommandSet as _, Entry};
+use craft::ui::contract::{Bind, CommandSet as _, EnterConfirms, Entry};
 use craft::ui::dialog::{ButtonPlace, DialogResult, PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::docking::{WorkspaceAsk, WorkspaceCommands, run_workspace, workspace_states};
 use craft::ui::patterns::dock::{HostedDeleteWorkspace, HostedNewWorkspace, NewWorkspace};
@@ -652,7 +652,14 @@ fn form_builder(key: &'static str, title: &'static str, params: Vec<Param>) -> i
     // narrow window it was placed by that cap, not by its width, and ran past the window's edge, taking OK and Cancel
     // along (#9950). Let it take the window's width, as it does its height.
     move |fields| {
-        ParamDialog::new(key, tl!(title), params.clone()).values(Bind::bound(fields)).layout(ParamLayout::Stacked).shaped(move |dialog| {
+        let mut form = ParamDialog::new(key, tl!(title), params.clone()).values(Bind::bound(fields)).layout(ParamLayout::Stacked);
+        if key == EXTRAS_OPTIONS {
+            // A click on a box moves the focus to it, so Space and Tab go on from there (#31973).
+            form = form.env(|values| {
+                values.set(EnterConfirms::new(true));
+            });
+        }
+        form.shaped(move |dialog| {
             let dialog = dialog.overlay(|overlay| overlay.fit(OverlayFit::ContentCapped(ViewportShare::new(1.0, 0.9))));
             // Save Pixel Aspect Ratio stands OK and Cancel beside its fields; the other forms keep them at the foot.
             if key == CUSTOM_PAR { dialog.button_place(ButtonPlace::Side) } else { dialog }
@@ -1130,6 +1137,10 @@ mod workspace_reset_captured_toolbar_tests;
 #[cfg(test)]
 #[path = "workspace_id_clash_tests.rs"]
 mod workspace_id_clash_tests;
+
+#[cfg(test)]
+#[path = "show_extras_options_click_focus_tests.rs"]
+mod show_extras_options_click_focus_tests;
 
 #[cfg(test)]
 #[path = "delete_workspace_nothing_left_tests.rs"]
