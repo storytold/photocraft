@@ -416,10 +416,11 @@ pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, consolid
 /// Photoshop's tab title: "name @ 50% (Layer 1, RGB/8)" at `zoom` percent, with "(Layer 1, Layer Mask/8)" when the
 /// mask is targeted, "(Layer 1, Quick Mask/8)" in Quick Mask mode and "(Layer 1, Red/8)" or "(Layer 1, Alpha 1/8)"
 /// when a single colour or alpha channel is; "(Layer 1, Red/8...)" names the first of several targeted colour channels
-/// (#28561), and "(Layer 1, Filter Mask/8)" a smart filter mask in an 8- or 16-bit document (#28512; a 32-bit document
-/// keeps the layer's title). The Background layer is named only with the composite targeted in a document with other
-/// layers, "(Background, RGB/8)". No layer is named while several are selected and none of these is the target. The
-/// tab's modified mark shows unsaved changes, so the text carries none.
+/// (#28561), "(Cyan/8...)" the first of a Multichannel document's inks when all are targeted, "(Ink/8)" a spot channel
+/// in a flat RGB document (#28473), and "(Layer 1, Filter Mask/8)" a smart filter mask in an 8- or 16-bit document
+/// (#28512; a 32-bit document keeps the layer's title). The Background layer is named only with the composite targeted
+/// in a document with other layers, "(Background, RGB/8)". No layer is named while several are selected and none of
+/// these is the target. The tab's modified mark shows unsaved changes, so the text carries none.
 pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     use photocraft_engine::channel_cmds::ChannelTarget;
     let zoom = super::tools::display_zoom(app, i).map_or(zoom, |zoom| zoom * 100.0);
@@ -622,6 +623,10 @@ mod tab_title_channel_target_tests;
 #[cfg(test)]
 #[path = "../tab_title_several_channels_tests.rs"]
 mod tab_title_several_channels_tests;
+
+#[cfg(test)]
+#[path = "../tab_title_ink_target_tests.rs"]
+mod tab_title_ink_target_tests;
 
 #[cfg(test)]
 #[path = "convert_profile_preview_title_tests.rs"]
