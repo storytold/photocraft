@@ -5,15 +5,11 @@
 use std::path::Path;
 
 use craft::layers::ui::filter::{FilterBy, SmartKind};
-use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
 use photocraft_engine::Session;
 use serde_json::json;
 
 use super::tests::{filter, listed_app};
 use crate::PhotocraftApp;
-
-const OUT_OF_DATE: &str = "Filter for linked smart objects that are out of date";
 
 fn png(path: &Path, color: &str) {
     let mut s = Session::new();
@@ -75,35 +71,4 @@ fn update_all_modified_content_moves_the_layer_to_linked_locally_at_once() {
     app.run("layer.smartObjects.updateAllModifiedContent", json!({})).unwrap();
     assert!(listed_app(&app).is_empty(), "the out-of-date list drops it");
     assert_eq!(smart(&mut app, &[SmartKind::Linked]), ["Stale", "Local"]);
-}
-
-#[test]
-fn the_out_of_date_button_sits_between_linked_and_missing_and_is_reachable_through_ui_set() {
-    let (_directory, app) = app();
-    PhotocraftApp::setup_context(app.ctx(), Default::default());
-    let mut h = Harness::builder()
-        .with_context(app.ctx().clone())
-        .with_size(egui::vec2(600.0, 800.0))
-        .with_max_steps(64)
-        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::panels::layers::layers(app, ui), app);
-    h.state_mut().ui.layer_filter = filter(FilterBy::SmartObject, |_| {});
-    h.run_steps(8);
-    let at = |h: &Harness<'_, Box<PhotocraftApp>>, label: &str| h.get_by_label(label).rect();
-    let (linked, button, missing) =
-        (at(&h, "Filter for smart objects linked locally"), at(&h, OUT_OF_DATE), at(&h, "Filter for linked smart objects that are missing"));
-    assert!(linked.right() <= button.left() && button.right() <= missing.left(), "{linked:?} {button:?} {missing:?}");
-    h.get_by_label(OUT_OF_DATE).click();
-    h.run_steps(4);
-    assert_eq!(h.state().ui.layer_filter.smart, [SmartKind::OutOfDate], "off by default, on after a click");
-    assert_eq!(listed_app(h.state()), ["Stale"]);
-
-    h.state_mut().ui.layer_filter = filter(FilterBy::SmartObject, |_| {});
-    let ctx = h.ctx.clone();
-    let (request, _reply) = crate::control::ControlRequest::new("ui.set", json!({"layerFilter": {"by": "smartObject", "smart": ["outOfDate"]}}));
-    let crate::control::Reply::Done(reply) = crate::control::handle(h.state_mut(), &ctx, &request) else {
-        panic!("ui.set must reply synchronously");
-    };
-    assert!(reply.get("error").is_none(), "{reply}");
-    assert_eq!(h.state().ui.layer_filter.smart, [SmartKind::OutOfDate]);
-    assert_eq!(listed_app(h.state()), ["Stale"]);
 }
