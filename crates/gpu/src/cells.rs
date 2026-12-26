@@ -15,6 +15,9 @@ const MIN_BATCH_UPLOAD_TILES: usize = CONVERT_BATCH / 2;
 /// RGB8 photo layers often arrive as cell-local groups just below the general staging threshold.
 const MIN_DIRECT_RGBA8_BATCH_UPLOAD_TILES: usize = 8;
 
+/// Resident layer pages scored as the source of a new layer's texture copy.
+const MAX_DONOR_CANDIDATES: usize = 64;
+
 fn put_converted_batch<T>(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -576,13 +579,25 @@ impl Compositor {
             // converted and uploaded every tile again.
             let shares =
                 |o: &Resident| region.tiles().filter(|c| surface.tile(*c).is_some_and(|t| o.tiles.get(c).is_some_and(|ot| Arc::ptr_eq(ot, t)))).count();
-            let donor = self
+            // Scoring walks the new surface's tiles per candidate, so only the first `MAX_DONOR_CANDIDATES`
+            // compatible residents are scored, and the search stops at one holding every tile: a document
+            // of many layers over one shared tile no longer scores every earlier layer for each new one.
+            let wanted = region.tiles().filter(|c| surface.tile(*c).is_some()).count();
+            let mut donor: Option<(usize, _)> = None;
+            for (k, o) in self
                 .residents
                 .iter()
                 .filter(|(k, o)| k.1 == key.1 && o.region == region && o.kind == kind && o.format == format && o.cmyk == cmyk && o.default_bits == default_bits)
-                .map(|(k, o)| (shares(o), *k))
-                .filter(|(n, _)| *n > 0)
-                .max_by_key(|(n, _)| *n);
+                .take(MAX_DONOR_CANDIDATES)
+            {
+                let n = shares(o);
+                if n > 0 && donor.is_none_or(|(best, _)| n > best) {
+                    donor = Some((n, *k));
+                    if n >= wanted {
+                        break;
+                    }
+                }
+            }
             if kept.is_empty()
                 && let Some((n, o)) = donor.and_then(|(n, k)| Some((n, self.residents.get_mut(&k)?)))
             {
