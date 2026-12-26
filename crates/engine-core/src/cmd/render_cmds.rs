@@ -81,7 +81,7 @@ fn flame_paths(s: &Session, p: &Value) -> Option<Vec<Vec<(f32, f32)>>> {
     let doc = &d.doc;
     let path = match p.get("path").and_then(Value::as_str) {
         Some(n) if !n.is_empty() && !n.eq_ignore_ascii_case("work") => doc.paths.iter().find(|sp| sp.name == n).map(|sp| &sp.path),
-        _ => doc.work_path.as_ref().or_else(|| doc.paths.first().map(|sp| &sp.path)),
+        _ => doc.work_path.as_ref().filter(|path| !path.is_empty()).or_else(|| doc.paths.first().map(|sp| &sp.path)),
     }?;
     let polys: Vec<Vec<(f32, f32)>> = photocraft_vector::flatten_path(path, 0.5)
         .into_iter()
