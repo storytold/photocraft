@@ -15,7 +15,7 @@ fn one_colour_channel_refuses_the_click_and_the_composite_erases() {
     // Followed from the Channels panel, and named in the params.
     for p in [json!({"x": 4, "y": 4}), json!({"x": 4, "y": 4, "target": {"colors": [1]}})] {
         let err = s.execute("paint.magicEraser", p.clone()).unwrap_err().to_string();
-        assert_eq!(err, MAGIC_ERASER_COMPOSITE_ERROR, "{p}");
+        assert_eq!(err, MAGIC_ERASER_MASK_ERROR, "{p}");
         let st = s.active().unwrap();
         assert!(std::sync::Arc::ptr_eq(&doc, &st.doc), "{p}: nothing changed");
         assert_eq!(st.history.past_len(), steps, "{p}: no History step");

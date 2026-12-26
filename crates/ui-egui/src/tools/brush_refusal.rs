@@ -102,7 +102,7 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     alert_for_press(app, tool, hidden, PressContext::Stroke)
 }
 
-/// The alert of a tool that cannot work on the edit target, whatever layer is behind it. `hidden`: that layer is hidden.
+/// The alert of a tool that cannot work on the edit target, whatever layer is behind it.
 fn target_alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     // The Color Replacement tool's target alerts come before the hidden and locked ones (#17782).
     if tool == Tool::ColorReplacement
@@ -110,11 +110,12 @@ fn target_alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String>
     {
         return Some(tl!(why).to_owned());
     }
-    // The Magic Eraser has nothing to erase in Quick Mask (#31477), whatever layer is behind it. One colour channel
-    // (#34065) comes after the hidden layer, as in the command.
+    // The Magic Eraser has nothing to erase in Quick Mask (#31477) or on an alpha channel (#34062), whatever layer is
+    // behind it, nor on a layer mask or one colour channel (#34065). On a hidden layer those two were not measured and keep
+    // the hidden alert, as in the engine.
     if tool == Tool::MagicEraser
         && let Some(why) = photocraft_engine::eraser_cmds::magic_eraser_press_refusal(&app.session, &json!({"target": crate::canvas::paint_target(app)}))
-        && !(hidden && why == photocraft_engine::eraser_cmds::MAGIC_ERASER_COMPOSITE_ERROR)
+        && !(hidden && why == photocraft_engine::eraser_cmds::MAGIC_ERASER_MASK_ERROR)
     {
         return Some(crate::eraser_ui::alert_text(why).to_owned());
     }
