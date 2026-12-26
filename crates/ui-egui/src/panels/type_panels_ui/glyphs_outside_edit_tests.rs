@@ -9,8 +9,12 @@ use serde_json::json;
 use crate::app::framework::BuildApp;
 use crate::{PhotocraftApp, Services};
 
+fn name(glyph: char) -> String {
+    format!("{glyph}, U+{:04X}", glyph as u32)
+}
+
 fn double_click(h: &mut Harness<'static, Box<PhotocraftApp>>, glyph: char) {
-    let at = h.get_by_label(&format!("{glyph}, U+{:04X}", glyph as u32)).rect().center();
+    let at = h.get_by_label(&name(glyph)).rect().center();
     h.hover_at(at);
     h.run_steps(1);
     for pressed in [true, false, true, false] {
@@ -33,7 +37,7 @@ fn a_double_click_inserts_only_during_a_text_edit() {
         .with_size(egui::vec2(420.0, 600.0))
         .with_step_dt(1.0 / 60.0)
         .with_max_steps(64)
-        .build_app(|ui, app: &mut PhotocraftApp| super::body(app, ui), app);
+        .build_app(|ui, app: &mut PhotocraftApp| crate::panels::region_versions::show_panel(app, ui, "glyphs"), app);
     h.run_steps(4);
     let text = |h: &Harness<'static, Box<PhotocraftApp>>| match &h.state().session.active().unwrap().doc.layer(LayerId(layer)).unwrap().content {
         LayerContent::Text(t) => t.text.clone(),
@@ -49,6 +53,7 @@ fn a_double_click_inserts_only_during_a_text_edit() {
         assert_eq!(text(&h), "ab", "{glyph}: the text stays");
         assert_eq!(entries(&h), before, "{glyph}: no history state");
         assert_eq!(h.state().ui.type_panels.glyph_settings.recent.first(), Some(&glyph.to_string()), "{glyph} is the most recent");
+        assert_eq!(h.query_all_by_label(&name(glyph)).count(), 2, "{glyph} shows in the grid and in the recent row");
     }
 
     let app = h.state_mut();

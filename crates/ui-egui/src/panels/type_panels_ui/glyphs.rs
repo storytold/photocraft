@@ -66,10 +66,10 @@ impl GlyphSource for PhotoGlyphs {
     }
 }
 
-/// What the panel shows of the document: the font of the type being edited or of the active type layer, and whether
-/// a text edit is open.
-pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool) {
-    (face(app), can_insert(app))
+/// What the panel shows of the app: the font of the type being edited or of the active type layer, whether a text
+/// edit is open, and the recent glyphs, which change without a command when there is no edit.
+pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool, &[String]) {
+    (face(app), can_insert(app), &app.ui.type_panels.glyph_settings.recent)
 }
 
 /// Font family and style the panel shows: its own choice, else the type selection's font.
@@ -119,7 +119,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 }
 
 /// Inserts `g` into the type being edited, replacing the selection. Without an open text edit it changes nothing.
-/// Returns whether it was inserted; a refused insert shows its reason in the status line.
+/// Returns whether it was inserted.
 pub(crate) fn insert(app: &mut PhotocraftApp, g: &str) -> bool {
     let Some(ed) = app.ui.text_edit.clone() else { return false };
     let (a, b) = (ed.caret.min(ed.anchor), ed.caret.max(ed.anchor));
