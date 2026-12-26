@@ -503,6 +503,12 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     let mut params = p.clone();
     if let Value::Object(m) = &mut params {
         m.remove("__kind");
+        // Reopening a smart filter drops an out-of-range size and shows the default instead (#27718).
+        if let FilterParams::Crystallize { cell_size, .. } = &fp
+            && let Some(size) = m.get_mut("cellSize").filter(|v| v.is_number())
+        {
+            *size = json!(*cell_size as u32);
+        }
     }
     let colors = crate::color_channels::target(s, p)?;
     if id == "filter.pixelate.crystallize" {
