@@ -154,8 +154,10 @@ fn admission_counts_what_glass_holds_around_a_cutout() {
     let bytes = |effects: Vec<GalleryEffect>| crate::working_bytes(&FilterParams::FilterGallery { effects }, area, area, 4);
     let cutout = || GalleryEffect::new(GalleryFilter::Cutout);
     let alone = bytes(vec![cutout()]);
-    let before = bytes(vec![glass_only(5.0), cutout()]);
+    // Another effect in its place, so that what every effect before a Cutout may count does not matter here.
+    let pencil = bytes(vec![GalleryEffect::new(GalleryFilter::ColoredPencil), cutout()]);
+    let extra = bytes(vec![glass_only(5.0), cutout()]) - pencil;
     let whole = 600 * 400 * HELD;
-    assert!(before - alone >= whole && before - alone <= whole + whole / 5, "{}", before - alone);
+    assert!(extra >= whole && extra <= whole + whole / 5, "{extra}");
     assert!(bytes(vec![cutout(), glass_only(5.0)]) > alone);
 }
