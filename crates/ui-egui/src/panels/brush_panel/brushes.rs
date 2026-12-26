@@ -415,7 +415,14 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     set_size(app, event);
                 }
             }
-            BrushesEvent::Picks(picks, keys) => run_picks(app, picks, &keys),
+            BrushesEvent::Picks(picks, keys) => {
+                // The bin names the selected presets, so the bare event means that none is selected (#27488).
+                let none_selected = picks.iter().any(|pick| matches!(pick, BrushPick::List(PresetEvent::Footer(PresetFooterEvent::Delete))));
+                run_picks(app, picks, &keys);
+                if none_selected {
+                    app.ui.status = tl!("Select the brush to delete first.").to_string();
+                }
+            }
             BrushesEvent::OutOfRange(alert) => crate::tools::option_cells::range_alert(app, ui, &alert),
             BrushesEvent::NotANumber => {
                 let _ = crate::dialogs::alerts::show(app, Alert::new(tl!("PhotoCraft"), tl!("The value entered is not a valid number.")));
@@ -537,8 +544,8 @@ fn set_size(app: &mut PhotocraftApp, event: &EditEvent<f64>) {
 
 /// The one mapping from the framework's picks to commands, for the Brushes panel and the Brush
 /// Preset picker. `OpenSettings` is the picker's own. A Delete on several selected presets comes as one pick for each; the
-/// user is asked once for all of them (#27161). The footer's bin names the selected presets the same way; the bare event
-/// comes when none is selected (#27488).
+/// user is asked once for all of them (#27161). The bin in the Brushes panel's footer names the selected presets the same
+/// way. The picker's bin is the bare event, whatever is picked there, and does nothing.
 pub(crate) fn run_picks(app: &mut PhotocraftApp, picks: Vec<BrushPick<BrushKey>>, rows: &[BrushKey]) {
     let deleted: Vec<BrushKey> = picks.iter().filter_map(deleted_preset).cloned().collect();
     let several = deleted.len() > 1;
@@ -550,7 +557,6 @@ pub(crate) fn run_picks(app: &mut PhotocraftApp, picks: Vec<BrushPick<BrushKey>>
             pick if several && deleted_preset(&pick).is_some() => {}
             BrushPick::Select(key) => apply_events(app, vec![PresetEvent::select(key, Mods::default())], rows),
             BrushPick::Activate(key) => apply_events(app, vec![PresetEvent::activate(key, Mods::default())], rows),
-            BrushPick::List(PresetEvent::Footer(PresetFooterEvent::Delete)) => app.ui.status = tl!("Select the brush to delete first.").to_string(),
             BrushPick::List(event) => apply_events(app, vec![event], rows),
             BrushPick::NewPreset => {
                 let _ = crate::brush_preset_dialog::open(app, None);

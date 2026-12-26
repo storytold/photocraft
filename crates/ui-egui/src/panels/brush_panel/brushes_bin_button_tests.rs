@@ -114,6 +114,17 @@ fn the_bin_deletes_nothing_and_says_why_when_no_row_is_highlighted() {
     assert_eq!(h.state().ui.status, "Select the brush to delete first.");
 }
 
+/// The picker's bin never names a preset, so asking to select one first would be wrong there.
+#[test]
+fn the_picker_does_not_ask_to_select_a_brush() {
+    let mut h = panel_over(PresetView::List, &["Alpha", "Beta"]);
+    click_row(&mut h, "Beta");
+    let before = h.state().ui.status.clone();
+    run_picks(h.state_mut(), vec![BrushPick::List(PresetEvent::Footer(PresetFooterEvent::Delete))], &[]);
+    assert_eq!(h.state().ui.status, before);
+    assert_eq!(names(&h), ["Alpha", "Beta"]);
+}
+
 #[test]
 fn the_bin_leaves_the_loaded_preset_once_a_search_cleared_the_highlight() {
     let mut h = panel_over(PresetView::List, &["Alpha", "Beta"]);
