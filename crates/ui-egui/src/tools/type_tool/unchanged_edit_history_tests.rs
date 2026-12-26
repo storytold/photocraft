@@ -188,6 +188,45 @@ fn a_recording_keeps_nothing_of_a_discarded_edit() {
     }
 }
 
+/// A History step the user made during a discarded edit goes with the edit: left alone in a recorded action it would take
+/// back whatever state the playback document is in (#33088).
+#[test]
+fn a_recording_keeps_no_history_step_the_user_made_in_a_discarded_edit() {
+    let (mut app, id) = app();
+    app.run("actions.record", json!({"name": "Rec"})).unwrap();
+    app.run("layer.renameLayer", json!({"layer": id.0, "name": "Before"})).unwrap();
+    app.run("history.stepBackward", json!({})).unwrap();
+    app.run("history.stepForward", json!({})).unwrap();
+    super::commit_tests::edit_active(&mut app);
+    crate::canvas::testing::key(&mut app, egui::Key::A, egui::Modifiers::COMMAND);
+    crate::canvas::testing::key(&mut app, egui::Key::Backspace, egui::Modifiers::NONE);
+    super::toggle_char_style(&mut app, super::CharToggle::FauxBold);
+    app.run("history.stepBackward", json!({})).unwrap();
+    crate::canvas::testing::key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(app.ui.text_edit.is_none(), "the session ended");
+    assert_eq!(text_of(&app, id), "Hello");
+    let steps = |wanted: &str| app.session.journal.iter().filter(|(id, _)| id == wanted).count();
+    assert_eq!((steps("history.stepBackward"), steps("history.stepForward")), (1, 1), "only the steps made before the edit stay");
+}
+
+/// When the action already holds part of the edit, the steps back for the states made before the recording started are
+/// dropped: played, they would take back states the action never made (#33088).
+#[test]
+fn a_taken_part_of_a_discarded_edit_keeps_only_the_steps_back_it_has_states_for() {
+    let (mut app, id) = app();
+    super::commit_tests::edit_active(&mut app);
+    crate::canvas::testing::key(&mut app, egui::Key::A, egui::Modifiers::COMMAND);
+    crate::canvas::testing::key(&mut app, egui::Key::Backspace, egui::Modifiers::NONE);
+    let action = app.run("actions.record", json!({"name": "Rec"})).unwrap()["index"].clone();
+    super::toggle_char_style(&mut app, super::CharToggle::FauxBold);
+    app.run("actions.toggle", json!({"action": action, "enabled": true})).unwrap();
+    super::mask_replace_selection_tests::click(&mut app, 380.0, 20.0, egui::Modifiers::NONE);
+    assert!(app.ui.text_edit.is_none(), "the session ended");
+    assert_eq!(text_of(&app, id), "Hello");
+    let back = app.session.journal.iter().filter(|(id, _)| id == "history.stepBackward").count();
+    assert_eq!(back, 1, "one state of the edit is in the action, the deletion before it is not: {:?}", app.session.journal);
+}
+
 /// While a background job holds the document the History cannot step: the edit stays open, neither discarded nor
 /// committed, and Escape takes it back once the job is done (#33088).
 #[test]

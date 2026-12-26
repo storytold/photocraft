@@ -126,9 +126,26 @@ fn session_entry(s: &Session, key: &str) -> Option<usize> {
     (start..s.journal.len()).rev().find(|&i| of_session(&s.journal[i].1, key) || folded == Some(i))
 }
 
-/// Keep every document's folded entry pointing at it after the journal entry at `at` went out
-/// (`inserted` false) or came in.
-fn shift_folded(s: &mut Session, at: usize, inserted: bool) {
+/// Keep every document's folded entry, and the journal ranges of the recorded script files, pointing at what they did
+/// after the journal entry at `at` went out (`inserted` false) or came in.
+fn shift_marks(s: &mut Session, at: usize, inserted: bool) {
+    for (start, end) in &mut s.recording.script_files {
+        if inserted {
+            if *start >= at {
+                *start += 1;
+            }
+            if let Some(end) = end.as_mut().filter(|end| **end > at) {
+                *end += 1;
+            }
+        } else {
+            if *start > at {
+                *start -= 1;
+            }
+            if let Some(end) = end.as_mut().filter(|end| **end > at) {
+                *end -= 1;
+            }
+        }
+    }
     for st in &mut s.docs {
         if let Some(folded) = &mut st.type_steps.folded {
             if inserted && *folded >= at {
@@ -149,7 +166,7 @@ fn take_entry(s: &mut Session, key: &str) -> Option<(usize, Entry)> {
         return None;
     }
     let entry = s.journal.remove(at);
-    shift_folded(s, at, false);
+    shift_marks(s, at, false);
     Some((at, entry))
 }
 
@@ -161,23 +178,64 @@ pub(crate) fn forget(s: &mut Session) {
     }
 }
 
-/// The Type tool took session `key`'s edit of an existing layer back whole, with History steps journaled from `mark` on
-/// (#33088): the edit's entries and those steps leave the journal, so a recording keeps neither, also one started in the
-/// middle of the edit, which would otherwise play the steps back without the change they take back. Entries from before
+/// The coalesce key of journal params `p`.
+fn coalesce_key(p: &Value) -> Option<&str> {
+    p.get("coalesce").and_then(Value::as_str)
+}
+
+/// The Type tool took session `key`'s edit of the existing text layer `layer` back whole, with the discard's own History
+/// steps journaled from `mark` on (#33088). A recording keeps no trace of the edit, also one started in the middle of
+/// it, which would otherwise play a step back without the change it takes back: the edit's entries leave the journal,
+/// and so do the History steps from its first entry on, the user's own and the discard's. The new text's entry that the
+/// edit's keystrokes folded into (made by an earlier session) gets back the text the layer has again. Entries from before
 /// the recording started stay where they are. When the recording already took part of the edit into its action (a step
-/// was changed in the Actions panel during the edit), everything stays, so the action takes that part back too.
-pub fn drop_discarded(s: &mut Session, key: &str, mark: usize) {
+/// was changed in the Actions panel during the edit), everything stays, so the action takes that part back too; of the
+/// discard's steps back only those for states the action holds stay, not those for states from before the recording.
+pub fn drop_discarded(s: &mut Session, key: &str, layer: LayerId, mark: usize) {
     let pressed = format!("{key}-");
-    let of_edit = |p: &Value| of_session(p, key) || p.get("coalesce").and_then(Value::as_str).is_some_and(|k| k.starts_with(&pressed));
+    let of_edit = |p: &Value| of_session(p, key) || coalesce_key(p).is_some_and(|k| k.starts_with(&pressed));
     let (start, began) = s.recording.target.map_or((0, 0), |(start, _)| (start, s.recording.began));
-    if s.journal.get(began..start).is_some_and(|taken| taken.iter().any(|(_, p)| of_edit(p))) {
+    let taken = s.journal.get(began..start).and_then(|taken| taken.iter().find(|(_, p)| of_edit(p)));
+    if let Some((_, first)) = taken {
+        // The states the edit made before the recording began are not in the action: their steps back would take back
+        // states it never made. A state that goes on across the beginning (the same key) is partly in it.
+        let before = &s.journal[..began.min(s.journal.len())];
+        let keys = before.iter().filter(|(_, p)| of_edit(p)).filter_map(|(_, p)| coalesce_key(p));
+        let mut last = None;
+        let mut unrecorded = 0;
+        for k in keys {
+            unrecorded += usize::from(last != Some(k));
+            last = Some(k);
+        }
+        unrecorded -= usize::from(last.is_some() && last == coalesce_key(first));
+        for at in (mark..s.journal.len()).rev() {
+            if unrecorded == 0 {
+                break;
+            }
+            if s.journal[at].0 == "history.stepBackward" {
+                s.journal.remove(at);
+                shift_marks(s, at, false);
+                unrecorded -= 1;
+            }
+        }
         return;
     }
-    for at in (start..s.journal.len()).rev() {
+    let first = s.journal.iter().position(|(_, p)| of_edit(p));
+    let from = first.map_or(mark, |first| first.max(start));
+    if let Some(at) = s.active().and_then(|st| st.type_steps.folded).filter(|&at| at >= start && s.journal.get(at).is_some_and(|(_, p)| !of_edit(p))) {
+        let text = s.active().and_then(|st| st.doc.layer(layer)).and_then(|l| match &l.content {
+            photocraft_doc::LayerContent::Text(t) => Some(t.text.clone()),
+            _ => None,
+        });
+        if let (Some(text), Some(fields)) = (text, s.journal[at].1.as_object_mut()) {
+            fields.insert("text".into(), Value::String(text));
+        }
+    }
+    for at in (from..s.journal.len()).rev() {
         let (id, p) = &s.journal[at];
-        if of_edit(p) || (at >= mark && id == "history.stepBackward") {
+        if of_edit(p) || matches!(id.as_str(), "history.stepBackward" | "history.stepForward") {
             s.journal.remove(at);
-            shift_folded(s, at, false);
+            shift_marks(s, at, false);
         }
     }
 }
@@ -254,7 +312,7 @@ fn edit_step(s: &mut Session, p: &Value) -> Result<Value> {
         Some((at, entry)) => {
             let at = at.min(s.journal.len());
             s.journal.insert(at, entry);
-            shift_folded(s, at, true);
+            shift_marks(s, at, true);
         }
         None if !popped => refold_text(s, key, folded),
         None => {}

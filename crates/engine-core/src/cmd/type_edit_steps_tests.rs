@@ -334,3 +334,37 @@ fn a_step_sets_the_folded_entry_of_a_new_text_made_without_the_key() {
     step(&mut s, "type-1", "forward");
     assert_eq!(replayed(&s), [text(&s, id)], "{:?}", s.journal);
 }
+
+/// A discarded edit leaves the new text's entry its keystrokes folded into with the text the layer has again, also when
+/// the entry was made without the session's key (#33088).
+#[test]
+fn a_discarded_edit_restores_the_folded_new_text_entry() {
+    let mut s = session();
+    s.execute("actions.record", json!({"name": "Rec"})).unwrap();
+    let id = s.execute("type.create", json!({"x": 10, "y": 50, "text": "Hello", "size": 20})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("type.edit", json!({"replace": {"start": 0, "end": 5, "text": ""}, "coalesce": "type-1"})).unwrap();
+    assert_eq!(text(&s, id), "");
+    assert_eq!(replayed(&s), [""], "the deletion folded into the new text's entry: {:?}", s.journal);
+    let mark = s.journal.len();
+    s.execute("history.stepBackward", json!({})).unwrap();
+    assert_eq!(text(&s, id), "Hello");
+    super::drop_discarded(&mut s, "type-1", LayerId(id), mark);
+    assert_eq!(replayed(&s), ["Hello"], "{:?}", s.journal);
+}
+
+/// The journal ranges of recorded script files follow the entries a discarded edit takes out before them.
+#[test]
+fn a_discarded_edit_keeps_the_script_ranges_on_their_entries() {
+    let mut s = session();
+    s.execute("actions.record", json!({"name": "Rec"})).unwrap();
+    let id = s.execute("type.create", json!({"x": 10, "y": 50, "text": "Hello", "size": 20})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("type.edit", json!({"layer": id, "antialias": "none", "coalesce": "type-1"})).unwrap();
+    assert_eq!(s.journal.len(), 3, "{:?}", s.journal);
+    s.journal.push(("swatches.add".into(), json!({})));
+    s.recording.script_files.push((3, Some(4)));
+    s.recording.script_files.push((4, None));
+    let mark = s.journal.len();
+    super::drop_discarded(&mut s, "type-1", LayerId(id), mark);
+    assert_eq!(s.journal.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["file.new", "type.create", "swatches.add"]);
+    assert_eq!(s.recording.script_files, [(2, Some(3)), (3, None)]);
+}

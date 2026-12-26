@@ -988,7 +988,7 @@ pub(super) fn emptied(app: &PhotocraftApp) -> bool {
 
 /// Ends an edit that deleted all the text of an existing layer as Escape and a click outside do in the reference
 /// application (#33088): the text and the name are as before the edit, and none of its History states stays, not even to
-/// redo; a recorded action keeps neither the edit nor the steps back ([`photocraft_engine::type_edit_steps::drop_discarded`]).
+/// redo; a recorded action keeps neither the edit nor the History steps made during it ([`photocraft_engine::type_edit_steps::drop_discarded`]).
 /// Returns false, with the edit still open, when there is nothing to take back (see [`emptied_steps`]). A step back that
 /// fails (a background job holds the document) takes nothing: the edit stays open, the status says why, and this returns
 /// true, so the caller neither commits nor cancels it.
@@ -1011,8 +1011,8 @@ pub(super) fn discard_emptied(app: &mut PhotocraftApp) -> bool {
     if let Some(st) = app.session.active_mut() {
         while st.history.row_id(st.history.past_len() + 1).is_some_and(|id| rows.contains(&id)) && st.history.remove_later(0) {}
     }
-    if let Some(key) = app.ui.text_edit.as_ref().map(|ed| ed.session.clone()) {
-        photocraft_engine::type_edit_steps::drop_discarded(&mut app.session, &key, mark);
+    if let Some((key, layer)) = app.ui.text_edit.as_ref().map(|ed| (ed.session.clone(), LayerId(ed.layer))) {
+        photocraft_engine::type_edit_steps::drop_discarded(&mut app.session, &key, layer, mark);
     }
     cancel(app);
     true
