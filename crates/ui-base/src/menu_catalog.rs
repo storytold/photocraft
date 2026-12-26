@@ -464,7 +464,6 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Layer", "Arrange"], "Bring Forward", Some("Cmd+]"), "layer.arrange.bringForward"),
     (&["Layer", "Arrange"], "Send Backward", Some("Cmd+["), "layer.arrange.sendBackward"),
     (&["Layer", "Arrange"], "Send to Back", Some("Cmd+Shift+["), "layer.arrange.sendToBack"),
-    (&["Layer", "Arrange"], "---", None, "---"),
     (&["Layer", "Arrange"], "Reverse", None, "layer.arrange.reverse"),
     (&["Layer", "Combine Shapes"], "Unite Shapes", None, "layer.combineShapes.unite"),
     (&["Layer", "Combine Shapes"], "Subtract Front Shape", None, "layer.combineShapes.subtractFrontShape"),
