@@ -4,7 +4,7 @@
 //! with `"newLayer": true` (Photoshop's advice for non-destructive Vanishing Point work).
 
 use photocraft_algo::vanishing::{Edge, PlaneCheck, Scene, VpPlane, clone_dabs, paste};
-use photocraft_doc::{Document, Layer, LayerContent, LayerId};
+use photocraft_doc::{ColorMode, Document, Layer, LayerContent, LayerId, SampleType};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
@@ -173,6 +173,15 @@ pub fn visible_image(doc: &Document) -> Surface {
 
 fn has_layer(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
+    // Greyed in RGB 32-bit, CMYK 8-bit, Lab 8-bit and Indexed Color (#32371); the other modes and
+    // depths were not measured and keep their behaviour. Bitmap is refused for every filter.
+    match (d.doc.mode, d.doc.depth) {
+        (ColorMode::Indexed, _) => return Err("Vanishing Point isn't available in Indexed Color mode".into()),
+        (ColorMode::Rgb, SampleType::F32) => return Err("Vanishing Point isn't available in 32-bit RGB documents".into()),
+        (ColorMode::Cmyk, SampleType::U8) => return Err("Vanishing Point isn't available in CMYK mode".into()),
+        (ColorMode::Lab, SampleType::U8) => return Err("Vanishing Point isn't available in Lab mode".into()),
+        _ => {}
+    }
     // Photoshop greys Vanishing Point out while a mask or channel is targeted (#10457).
     if crate::channel_cmds::filters_target_a_channel(s) {
         return Err("Vanishing Point isn't available while a mask or channel is targeted".into());
@@ -378,7 +387,7 @@ mod tests {
     #[test]
     fn rejects_hostile_clone_and_tear_off_params() {
         let mut s = crate::session();
-        s.execute("file.new", json!({"width": 200, "height": 200, "depth": 32})).unwrap();
+        s.execute("file.new", json!({"width": 200, "height": 200, "depth": 16})).unwrap();
         s.execute("layer.new.layer", json!({})).unwrap();
         let floor = json!({"corners": [[60, 60], [140, 60], [190, 190], [10, 190]]});
         let before = s.active().unwrap().doc.clone();
@@ -406,7 +415,7 @@ mod tests {
         assert!(s.execute(VP, json!({"planes": planes})).is_err());
         assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before));
         assert_eq!(s.active().unwrap().history.past_len(), steps);
-        // A clone on a torn-off wall, at 32 bits, sampling the floor.
+        // A clone on a torn-off wall, at 16 bits, sampling the floor.
         let r = s
             .execute(VP, json!({"planes": [floor, {"from": 0, "edge": "top", "angle": 90, "depth": 0.5}], "clone": [{"source": [100, 150], "points": [[100, 50], [104, 50]], "size": 8}]}))
             .unwrap();
