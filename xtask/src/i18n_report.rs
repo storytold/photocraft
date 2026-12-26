@@ -109,8 +109,11 @@ fn source_keys(root: &Path) -> Result<BTreeSet<Key>, String> {
     let catalog = fs::read_to_string(&catalog_path).map_err(|e| format!("{}: {e}", catalog_path.display()))?;
     keys.extend(menu_catalog_keys(&catalog));
 
-    let ui_commands = ui_sources.iter().find(|(path, _)| path.ends_with("menus.rs")).ok_or_else(|| "could not find crates/ui-egui/src/menus.rs".to_string())?;
-    keys.extend(ui_command_keys(&ui_commands.1));
+    let (_, shell_commands) = engine_sources
+        .iter()
+        .find(|(path, _)| path.ends_with("engine-core/src/shell_commands.rs"))
+        .ok_or_else(|| "could not find crates/engine-core/src/shell_commands.rs".to_string())?;
+    keys.extend(ui_command_keys(shell_commands));
     keys.extend(engine_command_labels(&engine_sources));
     Ok(keys)
 }
@@ -603,6 +606,21 @@ mod tests {
              \x20   [@plural] {n} layer|{n} layers\n\
              zh: none missing\n"
         );
+    }
+
+    #[test]
+    fn source_keys_include_shell_commands_referenced_by_the_ui() {
+        let root = tempfile::tempdir().unwrap();
+        let ui = root.path().join("crates/ui-egui/src");
+        let engine = root.path().join("crates/engine-core/src");
+        fs::create_dir_all(&ui).unwrap();
+        fs::create_dir_all(&engine).unwrap();
+        fs::write(ui.join("menu_catalog.rs"), "").unwrap();
+        fs::write(ui.join("menus.rs"), "pub use photocraft_engine::shell_commands::SHELL_COMMANDS as UI_COMMANDS;").unwrap();
+        fs::write(engine.join("shell_commands.rs"), r#"("view.rotateLeft", "Rotate View Left", &["View"], Some("Alt+Shift+,")),"#).unwrap();
+
+        let keys = source_keys(root.path()).unwrap();
+        assert_eq!(keys, ["Rotate View Left", "View"].into_iter().map(|source| Key { context: String::new(), source: source.into() }).collect());
     }
 
     #[test]
