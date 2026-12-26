@@ -46,6 +46,16 @@ fn the_selection_keeps_the_part_of_the_path_past_the_canvas() {
     assert_eq!(bounds(&s), Some(Rect::new(-50, 100, 200, 200)));
 }
 
+/// With nothing selected, every mode selects the path (#29296).
+#[test]
+fn every_mode_keeps_the_outside_part_when_nothing_is_selected() {
+    for mode in ["add", "subtract", "intersect"] {
+        let mut s = session(json!([rect(-50.0, 100.0, 200.0, 200.0)]));
+        select(&mut s, json!({"mode": mode}));
+        assert_eq!(bounds(&s), Some(Rect::new(-50, 100, 200, 200)), "{mode}");
+    }
+}
+
 #[test]
 fn the_feather_does_not_fade_at_the_canvas_edge() {
     let mut s = session(json!([rect(-50.0, 100.0, 200.0, 200.0)]));

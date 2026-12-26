@@ -93,6 +93,9 @@ pub struct JobId(pub u64);
 pub struct JobCtx {
     shared: Arc<Shared>,
     fast_filter_preview: bool,
+    /// Until when a render with this context waits for a plug-in its folder is still loading
+    /// ([`JobCtx::for_interface_thread`]); `None`: as long as the load runs.
+    plugin_deadline: Option<std::time::Instant>,
 }
 
 #[derive(Default)]
@@ -180,7 +183,28 @@ impl JobCtx {
     /// A context for an interactive filter's first frame. It shares cancellation with
     /// the caller. Normal command jobs and the full preview use the default context.
     pub fn for_fast_filter_preview(&self) -> Self {
-        Self { shared: self.shared.clone(), fast_filter_preview: true }
+        Self { shared: self.shared.clone(), fast_filter_preview: true, plugin_deadline: self.plugin_deadline }
+    }
+
+    /// A context for a render that runs on the interface thread with nothing to cancel it (a dialog reading the
+    /// pixels below a smart filter): it waits for a plug-in whose folder is still loading at most
+    /// [`crate::silent_path::WAIT`] in all, then treats it as missing. Commands that write the result keep the
+    /// default context, which waits for the folder.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn for_interface_thread() -> Self {
+        Self { plugin_deadline: Some(std::time::Instant::now() + crate::silent_path::WAIT), ..Self::default() }
+    }
+
+    /// The web build loads no folder in the background, so there is nothing to wait for.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn for_interface_thread() -> Self {
+        Self::default()
+    }
+
+    /// See [`Self::for_interface_thread`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn plugin_deadline(&self) -> Option<std::time::Instant> {
+        self.plugin_deadline
     }
 
     pub(crate) fn fast_filter_preview(&self) -> bool {
@@ -2221,6 +2245,9 @@ impl Session {
         // error instead of taking the app down. `edit` only commits a document after its closure
         // returns, so the documents are unchanged.
         self.live_commit = live_commit.filter(|live| live.cmd == id);
+        // Resolved now: the command can change what these names mean, as a copy that activates its destination.
+        let started =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hooks.start_params.iter().find_map(|resolve| resolve(self, id, &params)))).ok().flatten();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (spec.run)(self, &run_params)))
             .unwrap_or_else(|_| Err(EngineError::Other(format!("`{id}` failed with an internal error (logged); the document is unchanged"))));
         self.live_commit = None;
@@ -2252,6 +2279,9 @@ impl Session {
             self.note_pixel_change(doc.id, *revision);
         }
         if r.is_ok() {
+            if let Some(started) = started {
+                params = started;
+            }
             // The hooks rewrite a copy, kept once all of them have run: one that panics part way
             // leaves the params as the command ran with, never half rewritten, for the journal.
             let mut rewritten = params.clone();

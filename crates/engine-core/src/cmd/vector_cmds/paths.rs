@@ -657,13 +657,14 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.toSelection")?;
     // Validate before rasterizing or touching selection history. An unchecked feather value
-    // could silently become zero (negative/string), or expand into an excessive blur.
+    // could silently become zero (string), or expand into an excessive blur.
     let feather = match p.get("feather") {
         None => 0.0,
         Some(v) => v
             .as_f64()
-            .filter(|n| n.is_finite() && (0.0..=1000.0).contains(n))
-            .ok_or_else(|| bad("path.toSelection", "`feather` must be a finite number within 0..1000"))? as f32,
+            .filter(|n| n.is_finite() && *n <= 1000.0)
+            .ok_or_else(|| bad("path.toSelection", "`feather` must be a finite number, at most 1000"))?
+            .clamp(0.0, 250.0) as f32,
     };
     let aa = match p.get("antiAlias") {
         None => true,
@@ -680,15 +681,14 @@ pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
         (doc.bounds(), doc.selection.is_some())
     };
     let raster = vector::fill_rasterizer(&path, vector::DEFAULT_TOLERANCE);
-    // The mask is drawn, and its memory checked, only when it can change the selection: with nothing selected, Subtract
-    // and Intersect leave nothing, and a path whose bounds miss the canvas selects nothing by itself (#29268). A Replace
-    // gives nothing whatever was selected before.
-    let alone = mode == SelectionMode::Replace || !had_selection;
-    let off_canvas = raster.pixel_bounds().is_some_and(|bounds| bounds.intersect(&canvas).is_empty());
-    let nothing_to_draw = (!had_selection && matches!(mode, SelectionMode::Subtract | SelectionMode::Intersect)) || (alone && off_canvas);
+    // No mask is drawn, and no memory checked, when a path whose bounds miss the canvas is all there would be: it selects
+    // nothing by itself (#29268).
+    let alone = mode_beside(mode, had_selection) == SelectionMode::Replace;
+    let nothing_to_draw = alone && raster.pixel_bounds().is_some_and(|bounds| bounds.intersect(&canvas).is_empty());
     let made = if nothing_to_draw { None } else { Some(PathMask::new(&raster, canvas, aa, feather)?) };
     let selected = s.edit("Make Selection", |doc, _| {
-        let alone = mode == SelectionMode::Replace || doc.selection.is_none();
+        let mode = mode_beside(mode, doc.selection.is_some());
+        let alone = mode == SelectionMode::Replace;
         // A path that covers no pixel of the canvas selects nothing by itself (#29268).
         doc.selection = match &made {
             Some(made) if !(alone && !made.on_canvas) => sel::try_combine_band(doc.selection.as_ref(), &made.coverage, made.area, mode)?,
@@ -701,6 +701,12 @@ pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(doc.selection.is_some())
     })?;
     Ok(json!({ "selected": selected }))
+}
+
+/// The mode Make Selection combines with. With nothing selected there is nothing to combine with, so every mode selects the
+/// path (#29296).
+fn mode_beside(mode: SelectionMode, has_selection: bool) -> SelectionMode {
+    if has_selection { mode } else { SelectionMode::Replace }
 }
 
 /// A path drawn as a selection mask over `area`, which may reach past the canvas.
