@@ -124,9 +124,9 @@ fn save_stays_available_for_an_unchanged_document_its_file_no_longer_holds() {
     h.state_mut().opened_from(FILE);
     assert!(!enabled(h.state()));
     disk.borrow_mut().clear();
-    h.event(egui::Event::WindowFocused(false));
+    h.input_mut().focused = false;
     h.run_steps(1);
-    h.event(egui::Event::WindowFocused(true));
+    h.input_mut().focused = true;
     h.run_steps(1);
     assert!(enabled(h.state()));
     press_save(&mut h);
