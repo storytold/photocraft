@@ -6,7 +6,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
-use super::super::vertical_align_buttons_tests::new_app;
+use super::vertical_align_buttons_tests::new_app;
 use crate::PhotocraftApp;
 use crate::app::framework::BuildApp;
 use crate::state::Tool;
@@ -16,7 +16,7 @@ const FIELDS: [&str; 5] = ["Indent left margin", "Indent right margin", "Indent 
 fn panel() -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = new_app(Tool::Move);
     app.run("type.create", json!({"text": "One\nTwo\nThree", "x": 300, "y": 80})).unwrap();
-    let mut h = Harness::builder().with_size(egui::vec2(440.0, 900.0)).build_app(|ui, app| super::super::character_panel(app, ui, true), app);
+    let mut h = Harness::builder().with_size(egui::vec2(440.0, 900.0)).build_app(|ui, app| super::character_panel(app, ui, true), app);
     h.run_steps(4);
     h
 }
