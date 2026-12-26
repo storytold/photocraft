@@ -215,10 +215,13 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
     // which miss the lock in place; other menu-only ids with params (`view.snapTo.grid {"on": true}`) are their own calls.
     let bare = params.as_object().is_none_or(serde_json::Map::is_empty);
     let menu_only = photocraft_engine::commands::find(id).is_none() && (bare || (req.method == "engine.execute" && id == "edit.freeTransform"));
+    // A greyed row whose command still runs directly (Pixel Aspect Ratio Correction at square pixels, #27926) refuses
+    // only the menu click.
+    let available = if req.method == "engine.execute" { crate::menus::can_run } else { crate::menus::is_enabled };
     if ((req.method == "ui.menu.invoke" && bare) || menu_only)
         && app.session.active().is_some()
         && crate::menu_catalog::CATALOG.iter().any(|item| item.3 == id)
-        && !crate::menus::is_enabled(app, id)
+        && !available(app, id)
     {
         let reason = crate::enable_rules::refusal(app, id, &Value::Null).unwrap_or_else(|| crate::shortcut_dispatch::disabled_reason(app, id));
         return control_error(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: reason });
@@ -262,7 +265,7 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
     if req.method == "engine.execute" && photocraft_engine::commands::find(id).is_some() {
         return run_waiting_command(app, wait, |app| {
             // These bypass `menus::invoke`: apply a live Type box first unless only its view changes.
-            if id != photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND {
+            if !crate::menus::invoke::keeps_box_drag(id) {
                 crate::type_box_preview::end_drag(app);
             }
             let revealed = (id == "layer.select").then(|| crate::layer_reveal::mark(app));
@@ -492,7 +495,7 @@ impl UiSet {
         let crop = CropSet::parse(app, p)?;
         let panels = PanelSet::parse(app, p)?;
         let view = ViewSet::parse(app, p)?;
-        let theme = theme_param(app, p)?;
+        let theme = theme_param(app, ctx, p)?;
         let brush = BrushSet::parse(app, p)?;
         let selection_brush = SelectionBrushSet::parse(app, p)?;
         // The filter applies first and deselects the layers it hides: a `filterMaskTarget` it would leave
@@ -545,12 +548,13 @@ impl UiSet {
     }
 }
 
-/// `theme`: a suite theme id, shown in the mode on screen, or a name PhotoCraft took before theme
+/// `theme`: a suite theme id, shown in the mode on screen (the saved one while
+/// Preferences previews another), or a name PhotoCraft took before theme
 /// ids (`proMedium`, `Pro (Medium Gray)`, `gnome`, ...), shown in its own mode.
-fn theme_param(app: &PhotocraftApp, p: &Value) -> std::result::Result<Option<(craft::theme::ThemeId, bool)>, String> {
+fn theme_param(app: &PhotocraftApp, ctx: &egui::Context, p: &Value) -> std::result::Result<Option<(craft::theme::ThemeId, bool)>, String> {
     let Some(name) = str_param(p, "theme") else { return Ok(None) };
     let (id, dark) = photocraft_engine::prefs::theme_ids::parse(name).ok_or_else(|| format!("unknown theme `{name}`"))?;
-    Ok(Some((id, dark.unwrap_or(app.ui.theme.is_dark()))))
+    Ok(Some((id, dark.unwrap_or_else(|| crate::prefs_ui::saved_look(app, ctx).is_dark()))))
 }
 
 // -- tools: stroke, tool, gradient, eyedropper, Content-Aware Move, tile grid, layer filter, marquee --
@@ -725,7 +729,6 @@ impl ToolSet {
     }
 
     fn apply_gradient_and_trace(&self, app: &mut PhotocraftApp) {
-        let gradient_before = app.ui.tool_options.clone();
         if let Some(mode) = self.gradient_blend {
             app.ui.tool_options.gradient_blend_mode = mode;
             app.ui.tool_options.gradient_behind = false;
@@ -735,9 +738,6 @@ impl ToolSet {
         }
         if let Some(classic) = self.gradient_classic {
             app.ui.tool_options.gradient_classic = classic;
-        }
-        if self.gradient_blend.is_some() {
-            crate::gradient_ui::options_changed(app, &gradient_before);
         }
     }
 }
@@ -1189,7 +1189,7 @@ fn check_filter_mask_target(app: &PhotocraftApp) -> std::result::Result<(), Stri
         return Err("filterMaskTarget needs an active smart object with smart filters".into());
     }
     let composite = matches!(st.channel_view.target, ChannelTarget::Composite | ChannelTarget::LayerMask | ChannelTarget::VectorMask);
-    if !composite || st.doc.quick_mask.is_some() {
+    if !composite || st.channel_view.quick_mask_takes_composite(&st.doc) {
         return Err("filterMaskTarget can't be set while a single channel or Quick Mask is targeted".into());
     }
     Ok(())
@@ -1524,6 +1524,11 @@ fn input_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::RequestPaste);
         return Some(ok(json!({"text": true, "pending": true})));
     }
+    // Ctrl+Shift+Backspace and Ctrl+Shift+Delete do nothing while text is edited, as the real keys (#28596): injected keys
+    // join the pass after `raw_input_hook` has dropped those.
+    if req.method == "ui.key" && app.ui.text_edit.is_some() && !app.dialog_open() && is_ctrl_shift_delete(&req.params) {
+        return Some(ok(json!({"ignored": true})));
+    }
     let alt_tap = if req.method == "ui.key" { alt_tap(&req.params) } else { None };
     let params = match alt_tap {
         Some(Ok(params)) => params,
@@ -1595,6 +1600,15 @@ fn pastes_typed_text(app: &PhotocraftApp, ctx: &egui::Context, params: &Value) -
     let command = press.mods.cmd || (press.mods.ctrl && !cfg!(target_os = "macos"));
     let typing = ctx.text_edit_focused() || app.ui.text_edit.is_some();
     press.key == Key::V && command && !press.mods.alt && !press.mods.shift && !press.hold && typing && WindowHost::of(ctx).injected_idle()
+}
+
+/// Whether `ui.key` `params` is Ctrl+Shift+Backspace or Ctrl+Shift+Delete, without Alt, off the Mac
+/// (`type_tool::drop_ctrl_shift_deletes` for the window's keys).
+fn is_ctrl_shift_delete(params: &Value) -> bool {
+    craft::automation::synthetic::KeyPress::from_params(params).is_ok_and(|press| {
+        let ctrl = press.mods.cmd || press.mods.ctrl;
+        !cfg!(target_os = "macos") && matches!(press.key, Key::Backspace | Key::Delete) && ctrl && press.mods.shift && !press.mods.alt
+    })
 }
 
 /// What one `ui.pointer` event does.
@@ -1892,6 +1906,12 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
     if let Some(outcome) = open_pcraft_directory(app, path) {
         return outcome;
     }
+    // The version about to be read: one another app writes during the open is a change. Without a read location, the
+    // file is the one the tab would write back to.
+    #[cfg(not(target_arch = "wasm32"))]
+    let version = automation_location(app, path)
+        .or_else(|| app.services.automation_write_location.as_ref().and_then(|locate| locate(path)))
+        .and_then(|file| crate::doc_watch::version_at(&file));
     let opened = match app.services.automation_read.as_mut() {
         Some(read) => read(path),
         None => Err(EngineError::Automation { code: AutomationErrorCode::PathNotAuthorized, message: "automation read authority is not configured".into() }),
@@ -1902,6 +1922,10 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
         // Brushes/gradients go to the preset libraries: no document, no Open Recent entry.
         if !crate::preset_files_ui::is_preset_file(&name) {
             let recent = automation_location(app, path);
+            // Read through the automation read authority: nothing of the open reads its file's
+            // contents from the path, and a later version of the file is read through it too.
+            #[cfg(not(target_arch = "wasm32"))]
+            app.doc_watch.opening_for_automation(true);
             app.opened_from_listed(path, recent.as_deref());
             // The file the tab writes back to, by where it is: a root-relative request path names a
             // file in the working directory to File › Save and to the comparison of files (#21863).
@@ -1927,6 +1951,12 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
                     app.disk_stamps.remove(&doc);
                 }
                 None => {}
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            app.doc_watch.opening_for_automation(false);
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some((doc, own)) = app.session.active().and_then(|state| Some((state.doc.id, state.path.clone()?))) {
+                app.doc_watch.opened_by_automation(doc, path, recent.as_deref(), &own, &bytes, version);
             }
         }
         Ok(json!({"path": path, "name": name, "warnings": warnings}))

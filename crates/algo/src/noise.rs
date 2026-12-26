@@ -1,5 +1,6 @@
 //! Add Noise, Median, Dust & Scratches.
 
+use photocraft_color::ColorMode;
 use photocraft_geom::Rect;
 
 use crate::image::Image;
@@ -18,13 +19,13 @@ pub(crate) fn hash01(x: i32, y: i32, c: u32, seed: u32) -> f32 {
     (h >> 8) as f32 / (1u32 << 24) as f32
 }
 
-/// Amount 100 % spans ±50 % of the range (uniform); Gaussian uses the same
-/// amount as ~2σ.
+/// Amount is a share of the full range: Uniform spreads evenly over ±Amount, and Gaussian's
+/// standard deviation is Amount (#27279).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn add(src: &Image, out: Rect, ctx: &Ctx, amount: f32, dist: Distribution, mono: bool, seed: u32) -> Vec<f32> {
     let n = src.ch;
     let cc = if ctx.alpha { n - 1 } else { n };
-    let a = amount.max(0.0) / 100.0 * 0.5;
+    let a = amount.max(0.0) / 100.0;
     let mut res = src.crop(out);
     let w = out.width() as usize;
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
@@ -37,7 +38,7 @@ pub(crate) fn add(src: &Image, out: Rect, ctx: &Ctx, amount: f32, dist: Distribu
             Distribution::Gaussian => {
                 let u1 = hash01(x, y, ch * 2 + 101, seed).max(1e-7);
                 let u2 = hash01(x, y, ch * 2 + 102, seed);
-                (-2.0 * u1.ln()).sqrt() * (std::f32::consts::TAU * u2).cos() * a * 0.5
+                (-2.0 * u1.ln()).sqrt() * (std::f32::consts::TAU * u2).cos() * a
             }
         };
         // Integer storage clamps on write; float surfaces keep the value.
@@ -56,38 +57,49 @@ pub(crate) fn add(src: &Image, out: Rect, ctx: &Ctx, amount: f32, dist: Distribu
 }
 
 /// Median over a disc of `radius`. With `threshold` (Dust & Scratches) the window is instead the
-/// square of `2 * radius + 1` pixels a side, and a pixel is replaced only when it differs from the
-/// median by more than `threshold` levels.
-pub(crate) fn median(src: &Image, out: Rect, radius: f32, threshold: Option<f32>) -> Vec<f32> {
+/// square of `2 * radius + 1` pixels a side, and a pixel takes the median of every colour
+/// channel when any of them differs from its median by more than `threshold` levels, and keeps
+/// all of them otherwise. Each channel of a Multichannel image decides alone. Alpha is copied
+/// through then, and fully transparent pixels stay as they are and don't count as neighbours (#29531).
+pub(crate) fn median(src: &Image, out: Rect, radius: f32, threshold: Option<(f32, &Ctx)>) -> Vec<f32> {
     let r = radius.max(0.0).round() as i32;
     if r == 0 {
         return src.crop(out);
     }
-    let t = threshold.map(|t| t / 255.0);
     let square = threshold.is_some();
-    if r >= 2 {
-        return median_ranked::<false>(src, out, r, square, t, src.ch);
+    let alpha = threshold.is_some_and(|(_, ctx)| ctx.alpha);
+    let colours = src.ch - usize::from(alpha);
+    let window = out.inflate(r);
+    let holes = alpha && (window.y0..window.y1).any(|y| (window.x0..window.x1).any(|x| src.get(x, y, colours) <= 0.0));
+    let mut res = match (r >= 2, holes) {
+        (false, _) => median_direct(src, out, r, square, colours, holes),
+        (true, false) => median_ranked::<false>(src, out, r, square, colours),
+        (true, true) => median_ranked::<true>(src, out, r, square, colours),
+    };
+    if let Some((t, ctx)) = threshold {
+        let joint = if ctx.mode == ColorMode::Multichannel { 0 } else { colours };
+        // Samples and Threshold are rounded fractions, so an equal difference can come out a hair
+        // larger. The slack is far below one 16-bit step. Threshold 0 takes none: it replaces every
+        // differing value, however close (32-bit samples).
+        let t = if t > 0.0 { t / 255.0 + 1e-6 } else { t };
+        apply_threshold(&mut res, &src.crop(out), src.ch, joint, t);
     }
-    median_direct(src, out, r, square, t, src.ch, false)
+    res
 }
 
-/// Dust & Scratches: [`median`] with a `threshold`, over the colours only. Alpha is copied through,
-/// fully transparent pixels stay as they are and don't count as neighbours (#29531).
-pub(crate) fn dust_and_scratches(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: f32) -> Vec<f32> {
-    if !ctx.alpha {
-        return median(src, out, radius, Some(threshold));
+/// Puts `original` values back over the medians in `res` (`n` channels per pixel) where they are
+/// within `t`: the first `joint` channels of a pixel together, the others one by one.
+fn apply_threshold(res: &mut [f32], original: &[f32], n: usize, joint: usize, t: f32) {
+    let within = |o: f32, m: f32| (o - m).abs() <= t;
+    for (px, old) in res.chunks_exact_mut(n).zip(original.chunks_exact(n)) {
+        let keep_joint = px.iter().zip(old).take(joint).all(|(&m, &o)| within(o, m));
+        for (c, (m, &o)) in px.iter_mut().zip(old).enumerate() {
+            let keep = if c < joint { keep_joint } else { within(o, *m) };
+            if keep {
+                *m = o;
+            }
+        }
     }
-    let r = radius.max(0.0).round() as i32;
-    if r == 0 {
-        return src.crop(out);
-    }
-    let (t, colours) = (Some(threshold / 255.0), src.ch - 1);
-    if r == 1 {
-        return median_direct(src, out, r, true, t, colours, true);
-    }
-    let window = out.inflate(r);
-    let holes = (window.y0..window.y1).any(|y| (window.x0..window.x1).any(|x| src.get(x, y, colours) <= 0.0));
-    if holes { median_ranked::<true>(src, out, r, true, t, colours) } else { median_ranked::<false>(src, out, r, true, t, colours) }
 }
 
 /// Half-width of the median disc on each row `dy` in `-r..=r`: the largest `dx` with
@@ -121,7 +133,7 @@ fn disc_rows(r: i32) -> Vec<i32> {
 /// Filters the first `colours` channels and copies the others. With `HOLES` the channel after them
 /// is alpha, and only samples whose alpha is above 0 are in the histogram, so the middle rank
 /// follows their number.
-fn median_ranked<const HOLES: bool>(src: &Image, out: Rect, r: i32, square: bool, t: Option<f32>, colours: usize) -> Vec<f32> {
+fn median_ranked<const HOLES: bool>(src: &Image, out: Rect, r: i32, square: bool, colours: usize) -> Vec<f32> {
     let n = src.ch;
     let win = out.inflate(r);
     let (ww, wh) = (win.width() as usize, win.height() as usize);
@@ -266,7 +278,7 @@ fn median_ranked<const HOLES: bool>(src: &Image, out: Rect, r: i32, square: bool
                 } else {
                     levels[m]
                 };
-                res[(oy * ow + ox) * n + c] = median_or_original(o, mv, t);
+                res[(oy * ow + ox) * n + c] = mv;
             }
         }
     }
@@ -281,7 +293,7 @@ fn nearer_middle(original: f32, low: f32, high: f32) -> f32 {
 
 /// [`median`] by selecting the middle of every window's samples. `colours` and `holes` are as in
 /// [`median_ranked`].
-fn median_direct(src: &Image, out: Rect, r: i32, square: bool, t: Option<f32>, colours: usize, holes: bool) -> Vec<f32> {
+fn median_direct(src: &Image, out: Rect, r: i32, square: bool, colours: usize, holes: bool) -> Vec<f32> {
     let n = src.ch;
     let offs: Vec<(i32, i32)> = (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| (dx, dy))).filter(|(dx, dy)| square || dx * dx + dy * dy <= r * r + r).collect();
     let mut vals = Vec::with_capacity(offs.len());
@@ -304,18 +316,11 @@ fn median_direct(src: &Image, out: Rect, r: i32, square: bool, t: Option<f32>, c
                     Some(low) if even => nearer_middle(o, low, *m),
                     _ => *m,
                 };
-                res.push(median_or_original(o, m, t));
+                res.push(m);
             }
         }
     }
     res
-}
-
-fn median_or_original(original: f32, median: f32, threshold: Option<f32>) -> f32 {
-    match threshold {
-        Some(t) if (original - median).abs() <= t => original,
-        _ => median,
-    }
 }
 
 #[cfg(test)]
@@ -358,11 +363,9 @@ mod tests {
                 px[3] = f32::from(u8::from((x * 7 + y * 13) % 46 < x));
             }
             for (r, square) in [2, 3, 7].into_iter().flat_map(|r| [(r, false), (r, true)]) {
-                for t in [None, Some(10.0 / 255.0)] {
-                    let bits = |v: Vec<f32>| v.into_iter().map(f32::to_bits).collect::<Vec<_>>();
-                    let (fast, direct) = (median_ranked::<true>(&img, out, r, square, t, 3), median_direct(&img, out, r, square, t, 3, true));
-                    assert_eq!(bits(fast), bits(direct), "kind {kind} r {r} square {square} threshold {t:?}");
-                }
+                let bits = |v: Vec<f32>| v.into_iter().map(f32::to_bits).collect::<Vec<_>>();
+                let (fast, direct) = (median_ranked::<true>(&img, out, r, square, 3), median_direct(&img, out, r, square, 3, true));
+                assert_eq!(bits(fast), bits(direct), "kind {kind} r {r} square {square}");
             }
         }
     }
@@ -374,16 +377,10 @@ mod tests {
         let out = Rect::new(-14, -3, 30, 34);
         for kind in 0..3 {
             let img = noisy(src_rect, kind);
-            let original = img.crop(out);
             for (r, square) in [2, 3, 7, 16].into_iter().flat_map(|r| [(r, false), (r, true)]) {
-                // Thresholding changes which sample is returned, never the median selected.
-                let selected = median_direct(&img, out, r, square, None, 4, false);
-                assert_eq!(original.len(), selected.len());
-                for t in [None, Some(0.0), Some(10.0 / 255.0), Some(1.0)] {
-                    let expected: Vec<_> = original.iter().zip(&selected).map(|(&o, &m)| median_or_original(o, m, t).to_bits()).collect();
-                    let fast: Vec<_> = median_ranked::<false>(&img, out, r, square, t, 4).into_iter().map(f32::to_bits).collect();
-                    assert_eq!(fast, expected, "kind {kind} r {r} square {square} threshold {t:?}");
-                }
+                let expected: Vec<_> = median_direct(&img, out, r, square, 4, false).into_iter().map(f32::to_bits).collect();
+                let fast: Vec<_> = median_ranked::<false>(&img, out, r, square, 4).into_iter().map(f32::to_bits).collect();
+                assert_eq!(fast, expected, "kind {kind} r {r} square {square}");
             }
         }
     }
