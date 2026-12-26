@@ -113,7 +113,8 @@ fn delete_on_a_selected_segment_removes_only_that_segment() {
 #[test]
 fn delete_again_after_a_segment_removes_the_rest_of_its_subpath_and_then_the_path() {
     let square = json!({"closed": true, "op": "exclude", "knots": [[100, 300], [300, 300], [300, 500], [100, 500]]});
-    let line = json!({"closed": false, "op": "exclude", "knots": [[400, 300], [550, 300], [700, 300]]});
+    // Combine: an open subpath that excludes is not split (#13606).
+    let line = json!({"closed": false, "op": "combine", "knots": [[400, 300], [550, 300], [700, 300]]});
     let other = json!({"closed": false, "op": "exclude", "knots": [[400, 450], [700, 450]]});
     let three = json!([square, line, other]);
     for (subpaths, subpath, at) in [(&three, 0, [100.0, 400.0]), (&three, 1, [475.0, 300.0]), (&json!([square]), 0, [100.0, 400.0])] {
