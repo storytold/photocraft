@@ -334,6 +334,8 @@ mod layers_empty_group_drop_tests;
 mod layers_replace_mask_tests;
 #[cfg(test)]
 mod layers_vector_mask_drop_tests;
+#[cfg(test)]
+mod pop_out_inactive_tab_tests;
 
 #[cfg(test)]
 mod toolbar_reset_columns_tests;
