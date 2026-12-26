@@ -551,11 +551,22 @@ impl Default for Extras {
 
 /// Lock Guides belongs to each open document (#30845), kept like the Snap master: `Extras::lock_guides` is the
 /// active document's, `values` the others'. A document that opens beside another starts unlocked; one that opens
-/// while none is open takes the lock shown then, the last toggle.
+/// while none is open takes the lock shown then, the last toggle. An entry belongs to one opening of its ID: `serials`
+/// holds the admission serial each entry was made for, so a document reopened under the ID of a closed one starts
+/// fresh instead of taking the closed one's lock.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct DocumentGuideLock {
     pub(crate) active: Option<photocraft_doc::DocId>,
     pub(crate) generation: u64,
     pub(crate) values: std::collections::HashMap<photocraft_doc::DocId, bool>,
+    pub(crate) serials: std::collections::HashMap<photocraft_doc::DocId, u64>,
     pub(crate) last_toggle: bool,
+}
+
+impl DocumentGuideLock {
+    /// Whether the entry of `id` was made for the opening with this admission `serial` (`None`: no open document has
+    /// the ID).
+    pub(crate) fn tracks(&self, id: photocraft_doc::DocId, serial: Option<u64>) -> bool {
+        serial.is_some() && self.serials.get(&id).copied() == serial
+    }
 }

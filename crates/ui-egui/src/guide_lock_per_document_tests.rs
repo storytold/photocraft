@@ -173,6 +173,64 @@ fn a_lock_set_with_no_document_open_carries_into_the_next_document() {
     assert!(crate::guide_select::interactive(&app));
 }
 
+fn bare_document(name: &str) -> photocraft_doc::Document {
+    photocraft_doc::Document::new(name, photocraft_geom::Size::new(200, 100), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8)
+}
+
+/// The menu check of each open document, in tab order.
+fn checks(app: &mut PhotocraftApp) -> Vec<bool> {
+    (0..app.session.documents().len())
+        .map(|index| {
+            activate(app, index);
+            menu_checked(app)
+        })
+        .collect()
+}
+
+/// A script that closes the last document and opens another before the UI syncs: the same as a Close and a New, which
+/// keep the lock shown with no document open.
+#[test]
+fn closing_the_last_document_and_opening_another_between_syncs_keeps_the_lock() {
+    let mut app = app_without_document();
+    new_doc(&mut app);
+    toggle(&mut app);
+    drop(app.session.close(0));
+    app.session.add_document(bare_document("replacement"), None);
+    app.sync_views();
+    assert_eq!(checks(&mut app), [true], "the replacement opens locked");
+}
+
+/// A locked document closed and reopened under its saved ID, with another still open, is a new opening: unlocked.
+#[test]
+fn a_document_reopened_under_a_closed_ones_id_starts_unlocked() {
+    let mut app = app_without_document();
+    let a = new_doc(&mut app);
+    toggle(&mut app);
+    new_doc(&mut app);
+    activate(&mut app, a);
+    let saved = (*app.session.active().unwrap().doc).clone();
+    drop(app.session.close(a));
+    app.session.add_document(saved.clone(), None);
+    assert_eq!(app.session.active().unwrap().doc.id, saved.id, "the reopened document keeps the saved ID");
+    app.sync_views();
+    assert_eq!(checks(&mut app), [false, false], "neither the reopened document nor the other one is locked");
+    toggle(&mut app);
+    assert!(menu_checked(&app), "the reopened document can be locked");
+}
+
+/// Files opened in one batch with no document open: the first takes the lock shown then, those opened beside it
+/// start unlocked.
+#[test]
+fn only_the_first_of_a_batch_opened_with_no_document_takes_the_lock() {
+    let mut app = app_without_document();
+    toggle(&mut app);
+    for name in ["first", "second", "third"] {
+        app.session.add_document(bare_document(name), None);
+    }
+    app.sync_views();
+    assert_eq!(checks(&mut app), [true, false, false]);
+}
+
 /// Not measured in the reference: whether the lock lasts past a restart. As today, the remembered View items leave
 /// it out.
 #[test]

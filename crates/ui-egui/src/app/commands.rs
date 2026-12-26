@@ -865,15 +865,28 @@ impl PhotocraftApp {
         if lock.active == active && lock.generation == generation {
             return;
         }
-        let inherited = lock.active.is_none() && self.ui.extras.lock_guides;
-        if let Some(previous) = lock.active {
+        let session = &self.session;
+        let docs = session.documents();
+        // The documents still open as the opening the lock was kept for: an ID a document took again after a close is
+        // a new opening, and does not get the closed one's lock.
+        let kept: Vec<DocId> = docs.iter().map(|st| st.doc.id).filter(|&id| lock.tracks(id, session.document_serial(id))).collect();
+        // None of the tracked documents is left, so no document was open at some point since the last sync, however
+        // many were closed and opened in between. The first document opened after that takes the lock shown then;
+        // those opened beside it start unlocked.
+        let from_empty = kept.is_empty();
+        let inherited = if lock.active.is_none() { self.ui.extras.lock_guides } else { lock.last_toggle };
+        if let Some(previous) = lock.active.filter(|previous| kept.contains(previous)) {
             lock.values.insert(previous, self.ui.extras.lock_guides);
         }
-        let docs = self.session.documents();
-        lock.values.retain(|id, _| docs.iter().any(|st| st.doc.id == *id));
-        for st in docs {
-            lock.values.entry(st.doc.id).or_insert(inherited);
+        lock.values.retain(|id, _| kept.contains(id));
+        let mut fresh: Vec<DocId> =
+            session.document_opening_order().iter().copied().filter(|id| docs.iter().any(|st| st.doc.id == *id) && !kept.contains(id)).collect();
+        let unordered: Vec<DocId> = docs.iter().map(|st| st.doc.id).filter(|id| !kept.contains(id) && !fresh.contains(id)).collect();
+        fresh.extend(unordered);
+        for (n, id) in fresh.into_iter().enumerate() {
+            lock.values.insert(id, from_empty && n == 0 && inherited);
         }
+        lock.serials = docs.iter().filter_map(|st| session.document_serial(st.doc.id).map(|serial| (st.doc.id, serial))).collect();
         self.ui.extras.lock_guides = active.and_then(|id| lock.values.get(&id).copied()).unwrap_or(lock.last_toggle);
         lock.active = active;
         lock.generation = generation;
@@ -881,11 +894,12 @@ impl PhotocraftApp {
 
     pub(crate) fn document_guide_lock(&self, document: Option<DocId>) -> bool {
         let lock = &self.ui.document_guide_lock;
-        match document {
-            Some(id) if lock.active == Some(id) => self.ui.extras.lock_guides,
-            Some(id) => lock.values.get(&id).copied().unwrap_or(lock.active.is_none() && self.ui.extras.lock_guides),
-            None => lock.last_toggle,
+        let Some(id) = document else { return lock.last_toggle };
+        if !lock.tracks(id, self.session.document_serial(id)) {
+            // Not reconciled yet: a document opened while none was open takes the lock shown then.
+            return lock.active.is_none() && self.ui.extras.lock_guides;
         }
+        if lock.active == Some(id) { self.ui.extras.lock_guides } else { lock.values.get(&id).copied().unwrap_or(false) }
     }
 
     pub(crate) fn active_guide_lock(&self) -> bool {
