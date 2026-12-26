@@ -1583,13 +1583,27 @@ pub fn specs() -> Vec<CommandSpec> {
                     return delete_effect(s, p, effect);
                 }
                 let ids = crate::extra_cmds::style_targets(s, p, |l| {
+                    let blending = l.blend != BlendMode::Normal
+                        || l.opacity != 1.0
+                        || l.fill_opacity != 1.0
+                        || !l.advanced.is_default()
+                        || !l.blend_if.is_default()
+                        || l.excluded_channels != 0;
                     !l.effects.items.is_empty()
-                        || (!l.is_group() && (l.effects.psd_raw.is_some() || l.psd_blocks.iter().any(|(key, _)| matches!(key, b"lrFX" | b"lmfx"))))
+                        || (!l.is_group() && (blending || l.effects.psd_raw.is_some() || l.psd_blocks.iter().any(|(key, _)| matches!(key, b"lrFX" | b"lmfx"))))
                 })?;
                 s.edit("Clear Layer Style", |doc, _| {
                     for id in ids {
                         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
                         l.effects = photocraft_doc::Effects { enabled: true, ..Default::default() };
+                        if !l.is_group() {
+                            l.blend = BlendMode::Normal;
+                            l.opacity = 1.0;
+                            l.fill_opacity = 1.0;
+                            l.advanced = Default::default();
+                            l.blend_if = Default::default();
+                            l.excluded_channels = 0;
+                        }
                         // A legacy block kept beside the modern style would bring a cleared bevel back on export.
                         discard_preserved_style_blocks(l);
                     }
@@ -1686,3 +1700,7 @@ fn exact_stops(p: &Value) -> Option<Vec<(f32, Color)>> {
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "layer_style_clear_blending_tests.rs"]
+mod layer_style_clear_blending_tests;

@@ -109,21 +109,12 @@ threads-required = "num-test-threads"
 
 # Keep phase timings for the remaining expensive Windows GPU regressions visible. This does
 # not relax their timeout, isolate failures differently or remove any test cases.
-# Page eviction and budget borrowing redraw multi-effect documents. On the Windows
-# CPU-backed adapter it uses all GPU slots, avoiding oversubscription without skipping work.
+# These redraw multi-page effect documents, which saturate the Windows software GPU: two of the
+# four GPU slots, so that four devices do not compete for the same CPU renderer.
 [[profile.ci.overrides]]
 platform = 'cfg(target_os = "windows")'
-filter = 'package(photocraft-gpu) & test(/pages_are_evicted_under_the_budget|layer_pages_that_just_miss_borrow_the_effect_map_share/)'
-threads-required = 4
+filter = 'package(photocraft-gpu) & test(=parity::effect_maps_and_large_documents_update_in_place)'
 success-output = "immediate"
-
-[[profile.ci.overrides]]
-platform = 'cfg(target_os = "windows")'
-filter = 'package(photocraft-gpu) & test(/documents_larger_than_the_texture_limit|layer_effects_update_incrementally|pages_are_evicted_under_the_budget|the_focused_view_stays_resident_after_a_full_refresh/)'
-success-output = "immediate"
-# These multi-page effect regressions saturate the Windows software GPU. Reserve two
-# scheduling slots so four independent devices do not compete for the same CPU renderer.
-# All cases and the 60-second warning remain unchanged.
 threads-required = 2
 
 # The slowest UI GPU tests start together (priority below) and redraw the whole app per frame on
@@ -170,7 +161,7 @@ filter = '''
   (package(photocraft-ui-egui) & test(=gpu_tests::full_res_preview::adjustment_layer_drag_previews_at_full_resolution_when_low_res_is_off)) |
   (package(photocraft-ui-egui) & test(=input::hold_keys::tests::cmd_gives_the_move_tool_only_where_the_tool_does_not_take_cmd)) |
   (package(photocraft-ui-egui) & test(=guide_cursor_tests::command_over_a_guide_takes_it_where_command_is_the_move_tool)) |
-  (package(photocraft-gpu) & test(=parity::documents_larger_than_the_texture_limit)) |
+  (package(photocraft-gpu) & test(/^parity::(blending_matches_the_cpu|layer_pages_and_stack_caches_stay_exact|effect_maps_and_large_documents_update_in_place|layer_effects_match_the_cpu)$/)) |
   (package(photocraft-engine-paint) & test(=cmd::retouch_cmds::content_aware_move::tests::a_preview_within_the_full_resolution_budget_is_the_plain_solve_bit_for_bit))
 '''
 priority = 50

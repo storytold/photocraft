@@ -20,6 +20,7 @@ use photocraft_engine::prefs::Unit;
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
+use crate::canvas::rulers::GuideKinds;
 
 const COMMAND: &str = "view.newGuideLayout";
 
@@ -273,10 +274,14 @@ fn apply(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, result: &GuideLayo
     let hex = format!("#{r:02x}{g:02x}{b:02x}");
     let mut params = params(&result.options, &units);
     params["color"] = json!(hex);
+    // A layout that can't be calculated is refused by the command.
+    let placed = photocraft_engine::guide_layout::calculate(&app.session, &params).map(|layout| layout.added).unwrap_or_default();
     app.run(COMMAND, params)?;
     // The preview shows even when guides were hidden. Keep a committed layout visible too.
     app.ui.view.extras = true;
-    app.set_show_canvas_guides(true);
+    if let Some(kinds) = app.session.active().map(|st| GuideKinds::among(&st.doc, &placed)) {
+        app.reveal_guide_kinds(kinds);
+    }
     // Keep the dialog colour as the default for guides created later (global guide preference).
     app.session.prefs.edit(|prefs| prefs.guides_grid_and_slices.guide_color = hex);
     remember(app, remembered_json(&result.options, &units));
