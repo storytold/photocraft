@@ -90,8 +90,8 @@ CI on pull requests:
 - So run the checks above yourself before you mark the PR ready, and list them in the PR.
 - A maintainer starts CI with a label. `run-ci`: one run for the current commit; a later push starts nothing, and another run needs the label removed and added again. `full-ci`: every part, and again on each push while the label stays. Do not add either unless your operator asks: runners are shared with the merge batches.
 - AutoCraft's merge batches (`autocraft-train/*`, `integration-*`) always run CI, so a change is tested there before it lands.
-- `tested / CI passed` is the check that says CI ran and passed on a commit. If it is missing, that commit is untested.
-- A push to `main` skips the test jobs when the same files already passed on `main`'s head; the job `tested before the merge` links that run.
+- On a PR into `main`, `tested / CI passed` is the check that says CI ran and passed on its commit. If it is missing there, that commit is untested. PRs into other branches and pushes to `main` never have it.
+- A push to `main` may skip the test jobs when a PR's CI already passed on the same files with `main`'s head contained; the job `tested before the merge` links that run. A push that changes `.github/` or `scripts/`, or an unclear case, runs everything.
 
 Conventions and paths:
 
