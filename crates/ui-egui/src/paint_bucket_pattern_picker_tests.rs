@@ -13,6 +13,8 @@ use crate::state::Tool;
 fn bar(pattern_source: bool) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 40, "height": 40})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 1, "height": 1})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#000000"})).unwrap();
     app.run("select.rect", json!({"x": 0, "y": 0, "width": 12, "height": 8})).unwrap();
     let made = app.run("edit.definePattern", json!({"name": "Swatchy", "rect": [0, 0, 12, 8]})).unwrap()["pattern"].clone();
     app.run("pattern.presets.select", json!({"pattern": made})).unwrap();

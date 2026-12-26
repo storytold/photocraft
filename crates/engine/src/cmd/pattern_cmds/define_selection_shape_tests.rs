@@ -90,6 +90,7 @@ fn oversized_sharp_selections_report_the_pattern_size_limit() {
 fn odd_selection_masks_never_panic() {
     let mut s = new_filled_doc(64, 64);
 
+    crate::tests::fill_active(&mut s, Some(Rect::new(0, 0, 1, 1)), "#ffffff");
     // Empty mask
     std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).selection = Some(Surface::new(MASK_FORMAT));
     assert!(!s.is_enabled("edit.definePattern"));

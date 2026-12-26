@@ -959,6 +959,7 @@ mod tests {
         selection.fill_rect(Rect::new(-2, 3, 7, 9), &[1.0]);
         std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).selection = Some(selection);
         assert_eq!(default_capture_bounds(&s).unwrap(), Rect::new(0, 3, 7, 9));
+        crate::tests::fill_active(&mut s, Some(Rect::new(10, 12, 11, 13)), "#000000");
         let result = define(&mut s, &json!({"rect": [10.2, 11.8, 15.4, 17.1]})).unwrap();
         assert_eq!(result["info"]["width"], 5);
         assert_eq!(result["info"]["height"], 5);
