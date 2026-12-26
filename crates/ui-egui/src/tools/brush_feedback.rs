@@ -1,10 +1,10 @@
 //! The brush feedback the Canvas body shows after the displays: the stroke's footprint trail, the
 //! Clone Source crosshair and overlay, the smoothing string, the Object Finder highlight, the ⇧
-//! line preview and the brush-resize preview. It also shows the tip cell outline of the Pencil, or
-//! the Eraser in Pencil or Block mode, in place of a pointer the tool's cursor hid: not after the
+//! line preview and the brush-resize preview. It also shows the footprint of the Pencil, or the
+//! Eraser in Pencil or Block mode, which is not part of the tool's cursor: not after the
 //! displays but right after the tools run, before the picture ([`show_tip_cell`]). Each part reads
 //! its own state and shows nothing when its input is absent, so a pass without a stroke, marker,
-//! finder, ⇧, resize or hidden pointer costs only the checks. The module is `brush_feedback`
+//! finder, ⇧, resize or aliased tip costs only the checks. The module is `brush_feedback`
 //! because `crate::tool_feedback` is the canvas's own.
 
 use craft::behavior::geometry::Homography;
@@ -110,15 +110,35 @@ pub(crate) struct TipCellOutline {
     pub(crate) boxed: bool,
 }
 
-/// The pixel cell of the Pencil, or the Eraser in Pencil or Block mode, in the place of the pointer the tool's cursor
-/// hid this pass (`brush_cursor::cursor`): without it nothing shows where the pointer is (#21130). Called after the
-/// tools run, with the cursor they asked for; `app.tip_cell` is cleared before they run.
+/// What the canvas outlines for an aliased tip whose outline is not part of the pointer.
+#[derive(Clone, Debug)]
+pub(crate) enum TipFootprint {
+    /// The tip's cell: a square (the Block's, or a square or small Pencil tip's), or the smooth disc of a Pencil tip
+    /// whose pixels are not traced.
+    Cell(TipCellOutline),
+    /// The boundary of the pixels a click fills, in document units.
+    Pixels(kurbo::BezPath),
+}
+
+/// The footprint of the Pencil, or the Eraser in Pencil or Block mode, under the pointer: the Block's cursor hides the
+/// pointer for it (#21130), the Pencil's is only a cross on the hotspot (#27044). Called after the tools run, with the
+/// cursor they asked for: another cursor shows no footprint. `app.tip_cell` is cleared before they run.
 pub(crate) fn show_tip_cell(ui: &mut egui::Ui, app: &mut PhotocraftApp, rect: egui::Rect, cursor: Option<&Cursor>) {
     let Some(tip) = app.tip_cell.take() else { return };
-    if cursor != Some(&Cursor::Painted(PaintedCursor::Hidden)) {
+    let beside = match cursor {
+        Some(Cursor::Painted(PaintedCursor::Hidden)) => true,
+        Some(Cursor::Painted(PaintedCursor::Outline { rings, .. })) => rings.is_empty(),
+        _ => false,
+    };
+    if !beside {
         return;
     }
-    show_outline(ui, &tip, rect);
+    match tip {
+        TipFootprint::Cell(cell) => show_outline(ui, &cell, rect),
+        TipFootprint::Pixels(path) => {
+            HoverOutline::new(tl!("Tip cell"), Some(HoverShape::Path(path))).show_at(ui, rect);
+        }
+    }
 }
 
 /// Shows `tip` over the canvas body `rect`.
