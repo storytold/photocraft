@@ -400,9 +400,25 @@ fn size_field(
 
 /// The box of a shape layer's outline, `[x0, y0, x1, y1]`: a curve counts, a handle that reaches past it does not.
 fn shape_box(app: &PhotocraftApp, layer: photocraft_doc::LayerId) -> Option<[f64; 4]> {
-    let st = app.session.active()?;
-    let LayerContent::Shape(sh) = &st.doc.layer(layer)?.content else { return None };
-    crate::dialogs::shape_dialog::outline_box(&sh.path).map(|b| [b.x0, b.y0, b.x1, b.y1])
+    crate::dialogs::shape_dialog::outline_box(shape_path(app, layer)?).map(|b| [b.x0, b.y0, b.x1, b.y1])
+}
+
+/// The path of the shape layer `layer`.
+fn shape_path(app: &PhotocraftApp, layer: photocraft_doc::LayerId) -> Option<&photocraft_doc::Path> {
+    match &app.session.active()?.doc.layer(layer)?.content {
+        LayerContent::Shape(sh) => Some(&sh.path),
+        _ => None,
+    }
+}
+
+/// Whether the layer's path is the one `live` draws.
+fn draws_its_path(app: &PhotocraftApp, layer: photocraft_doc::LayerId, live: &photocraft_doc::LiveShape) -> bool {
+    shape_path(app, layer).is_some_and(|path| *path == photocraft_vector::shapes::live_path(live))
+}
+
+/// How many anchors each subpath of the layer's path has.
+fn knot_counts(app: &PhotocraftApp, layer: photocraft_doc::LayerId) -> Vec<usize> {
+    shape_path(app, layer).map(|path| path.subpaths.iter().map(|s| s.knots.len()).collect()).unwrap_or_default()
 }
 
 /// Whether `layer` is locked against shape edits: Lock All or Lock Image Pixels, its own or a group's.
@@ -477,17 +493,23 @@ pub(crate) fn path_selection_size_fields(app: &mut PhotocraftApp, ui: &mut egui:
             let Some(value) = number_proposal(event) else { continue };
             let Some(m) = box_axis_scale(bb, axis, value) else { continue };
             let key = crate::history_keys::coalesce(&format!("path-selection-size-{:?}-{}-{axis}", target.doc, target.layer.0), event);
-            // A live rectangle takes its new box, as from Properties: a transform would stretch its round corners.
+            // A rounded rectangle takes its new box, as from Properties: a transform would stretch its corners. One whose
+            // path no longer is what its live settings draw (flipped, stretched before) is scaled as it is.
             let edit = match &target.live {
-                Some(photocraft_doc::LiveShape::Rect { rect, .. }) => {
+                Some(live @ photocraft_doc::LiveShape::Rect { rect, radii }) if radii.iter().any(|r| *r > 0.0) && draws_its_path(app, target.layer, live) => {
                     let (rw, rh) = if axis == "w" { (value, rect[3]) } else { (rect[2], value) };
                     json!({"layer": target.layer.0, "rect": [rect[0], rect[1], rw, rh], "coalesce": key})
                 }
                 _ => json!({"layer": target.layer.0, "transform": m, "coalesce": key}),
             };
-            // The anchors picked with Direct Selection stay picked.
+            // The anchors picked with Direct Selection stay picked, unless corners that met or parted renumber them.
             let applied = if tool == Tool::DirectSelection {
-                crate::path_components::run_keeping_selection(app, |app| app.run("shape.edit", edit))
+                let knots = knot_counts(app, target.layer);
+                let applied = crate::path_components::run_keeping_selection(app, |app| app.run("shape.edit", edit));
+                if knot_counts(app, target.layer) != knots {
+                    crate::path_components::deselect_components(app);
+                }
+                applied
             } else {
                 app.run("shape.edit", edit).map(|_| ())
             };

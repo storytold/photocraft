@@ -106,8 +106,9 @@ fn with_a_saved_path_targeted_stroke_width_and_type_are_greyed_and_empty_and_pat
 #[test]
 fn direct_selection_keeps_every_cell_with_and_without_a_shape() {
     const GEAR: &str = "Set additional pen and path options";
+    let mode_list = |h: &H| h.query_all_by_role(egui::accesskit::Role::ComboBox).any(|n| n.accesskit_node().value().as_deref() == Some("Shape"));
     let check = |h: &H, case: &str, live: bool, ops: bool| {
-        assert!(h.query_all_by_role(egui::accesskit::Role::ComboBox).all(|n| n.accesskit_node().value().as_deref() != Some("Shape")), "{case}: no mode list");
+        assert!(!mode_list(h), "{case}: no mode list");
         let stroke = [WIDTH, STYLE].map(|l| bar_node(h, l));
         let size = [bar_field(h, W), bar_node(h, LINK), bar_field(h, HT)];
         let menus = [PATH_OPS, "Path alignment", "Path arrangement", ALIGN, GEAR].map(|l| bar_node(h, l));
@@ -116,19 +117,24 @@ fn direct_selection_keeps_every_cell_with_and_without_a_shape() {
             let (a, b) = (pair[0].rect(), pair[1].rect());
             assert!(a.right() <= b.left() && (a.center().y - b.center().y).abs() < 12.0, "{case}: {a:?} left of {b:?}");
         }
-        for node in size.iter().chain([&stroke[0], &menus[3]]) {
+        for node in size.iter().chain([&stroke[0], &stroke[1], &menus[3]]) {
             assert_eq!(node.accesskit_node().is_disabled(), !live, "{case}: {:?}", node.accesskit_node().label());
         }
+        assert!(live || bar_node(h, "Fill:").accesskit_node().is_disabled(), "{case}: Fill greyed");
         assert_eq!(menus[0].accesskit_node().is_disabled(), !ops, "{case}: Path operations");
         assert!(!menus[4].accesskit_node().is_disabled(), "{case}: the gear always applies");
         assert!(h.query_by_label("Constrain Path Dragging").is_none(), "{case}: not built for this tool (#13214)");
     };
     let mut h = harness(Tool::DirectSelection);
     check(&h, "no shape", false, false);
-    assert!(bar_node(&h, "Fill:").accesskit_node().is_disabled(), "no shape: Fill greyed");
     shape(&mut h);
     check(&h, "live shape", true, true);
     assert_eq!((shown(&h, W), shown(&h, HT)), (30.0, 20.0), "the shape's size");
+    h.state_mut().ui.tool = Tool::PathSelection;
+    h.run_steps(4);
+    assert!(mode_list(&h), "Path Selection's bar has the mode list, so the check above finds one");
+    h.state_mut().ui.tool = Tool::DirectSelection;
+    h.run_steps(4);
 
     let id = h.state().session.active().unwrap().active_layer.unwrap();
     // The left side bulges: its handles reach 40 px out, the curve less.
@@ -145,6 +151,28 @@ fn direct_selection_keeps_every_cell_with_and_without_a_shape() {
     h.state_mut().ui.selected_path = Some("Path 1".into());
     h.run_steps(4);
     check(&h, "saved path targeted", false, true);
+}
+
+/// #33507: a W typed on a rounded rectangle keeps its corner radius and the anchor picked on it.
+#[test]
+fn typing_w_keeps_the_corner_radius_and_the_picked_anchor() {
+    use crate::canvas::{ToolEvent, tool_event};
+    let mut h = harness(Tool::DirectSelection);
+    h.state_mut().run("shape.create", json!({"kind": "roundedRect", "rect": [10, 10, 60, 40], "radii": 10, "fill": "#2050c0"})).unwrap();
+    h.run_steps(4);
+    tool_event(h.state_mut(), ToolEvent::Down { x: 10.0, y: 20.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    tool_event(h.state_mut(), ToolEvent::Up { x: 10.0, y: 20.0 }, egui::Modifiers::NONE);
+    let picked = h.state().ui.direct_selection.anchors.clone();
+    assert_eq!(picked.len(), 1, "one anchor picked");
+    type_into(&mut h, W, "120");
+    let Some(live @ photocraft_doc::LiveShape::Rect { rect, radii }) = live_shape(&h) else { panic!("still a live rectangle") };
+    assert_eq!((rect, radii), ([10.0, 10.0, 120.0, 40.0], [10.0; 4]));
+    let app = h.state();
+    let st = app.session.active().unwrap();
+    let photocraft_doc::LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a shape layer") };
+    assert_eq!(sh.path, photocraft_vector::shapes::live_path(&live), "the corners stay round");
+    assert_eq!(app.ui.direct_selection.anchors, picked);
+    assert!(crate::direct_select::still_valid(app, &app.ui.direct_selection), "and still picked");
 }
 
 // ---------------------------------------------------------------------------------------------
