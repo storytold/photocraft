@@ -1655,8 +1655,8 @@ pub fn contract_octagon(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     morphology::contract_octagon(m, w, h, (r as usize).min(w + h))
 }
 
-/// Smooth: removes specks and rounds corners (box average of radius `round(r)`, edges
-/// replicated, then re-thresholded). Parallel and independent of the radius (#211).
+/// Smooth: removes specks and rounds corners (the median of the box of radius `round(r)`, edges
+/// replicated); soft edges stay soft. Parallel, and the cost hardly depends on the radius (#211).
 pub fn smooth(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     crate::selection_blur::smooth(m, w, h, r)
 }
