@@ -324,7 +324,7 @@ mod tests {
     fn sweeps_run_together_match_sweeps_in_turn() {
         // Holes with gaps, reaching the grid's edge or `m` pixels away from it.
         for (w, h, m) in [(37, 29, 0), (37, 29, 1), (2, 40, 0), (40, 2, 0)] {
-            let hole = |x: usize, y: usize| x >= m && x + m < w && y >= m && y + m < h && !(15..21).contains(&x) && !(x * 7 + y * 3).is_multiple_of(11);
+            let hole = |x: usize, y: usize| x >= m && x + m < w && y >= m && y + m < h && x % 15 != 14 && !(x * 7 + y * 3).is_multiple_of(11);
             let unknown: Vec<bool> = (0..w * h).map(|i| hole(i % w, i / w)).collect();
             let mut in_turn: Vec<f32> = (0..w * h).map(|i| ((i * 37) % 101) as f32 / 100.0).collect();
             let mut together = in_turn.clone();
