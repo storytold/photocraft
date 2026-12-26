@@ -144,7 +144,7 @@ fn an_end_drag_only_changes_the_length() {
         // Past the other end the line stops at 1 px.
         (plain(from, to), true, [0.0, 0.0], false, plain(from, [400.0 + u[0], 300.0 + u[1]])),
     ] {
-        let got = line_end_dragged(&live, moves_to, at, alt).expect("the end moves");
+        let (got, _) = line_end_dragged(&live, moves_to, at, alt).expect("the end moves");
         let numbers = |l: &LiveShape| match l {
             LiveShape::Line { from, to, weight } => vec![from[0], from[1], to[0], to[1], *weight],
             LiveShape::ArrowLine { from, to, weight, width, length, .. } => vec![from[0], from[1], to[0], to[1], *weight, *width, *length],

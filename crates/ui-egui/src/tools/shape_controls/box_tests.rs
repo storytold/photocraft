@@ -273,4 +273,12 @@ fn a_line_end_drag_keeps_the_line_live_and_its_weight() {
     assert_eq!(past(&app), steps + 2);
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(line(&app), first);
+    // The first drag's step as an Action keeps it, played on another line, lengthens that one from its own start.
+    let (command, params) = app.session.journal.iter().find(|(id, _)| id == "shape.edit").cloned().expect("the drag is journaled");
+    app.run("shape.create", json!({"kind": "line", "from": [100, 100], "to": [100, 200], "weight": 4})).unwrap();
+    app.run(&command, params).unwrap();
+    let st = app.session.active().unwrap();
+    let LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a shape layer") };
+    let Some(LiveShape::Line { from, to, .. }) = sh.live else { panic!("a live line, not {:?}", sh.live) };
+    assert!(from == [100.0, 100.0] && to[0] == 100.0 && to[1] > 200.0, "{from:?} {to:?}");
 }

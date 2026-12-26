@@ -274,21 +274,12 @@ fn drag_line_end(
     snapped: &[SnapLine],
 ) {
     let at = end_on_line(app, look, drag.at, snapped);
-    let Some(line) = photocraft_engine::vector_cmds::line_end_dragged(live, drag.end == LineEnd::To, [at.x, at.y], drag.mods.alt) else { return };
+    let Some((line, resize)) = photocraft_engine::vector_cmds::line_end_dragged(live, drag.end == LineEnd::To, [at.x, at.y], drag.mods.alt) else { return };
     match drag.phase {
         GesturePhase::Cancel => {}
         GesturePhase::Commit => {
-            let mut params = json!({"layer": layer, "stepName": photocraft_engine::transform_cmds::TRANSFORM_PATH});
-            match line {
-                LiveShape::Line { from, to, .. } => (params["from"], params["to"]) = (json!(from), json!(to)),
-                LiveShape::ArrowLine { from, to, start, end, length, .. } => {
-                    (params["from"], params["to"]) = (json!(from), json!(to));
-                    if start || end {
-                        params["arrowLength"] = json!(length);
-                    }
-                }
-                _ => return,
-            }
+            // The change of length, not the new ends: a recorded drag resizes the line it plays on.
+            let params = json!({"layer": layer, "stepName": photocraft_engine::transform_cmds::TRANSFORM_PATH, "scaleLength": resize});
             run_or_report(app, "shape.edit", params);
         }
         _ => {
