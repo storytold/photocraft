@@ -498,6 +498,10 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     if matches!(id, "type.convertToParagraphText" | "type.convertToPointText") && editing_here(app) {
         return true;
     }
+    // An adjustment layer on its own has nothing to export (#30550). With several layers selected the entry stays.
+    if id == "layer.quickExportAsPng" && st.selected_layers().len() == 1 && active.is_some_and(|l| matches!(l.content, LayerContent::Adjustment(_))) {
+        return true;
+    }
     // Combine Shapes needs two or more selected shape layers and nothing else (#18450).
     if id.starts_with("layer.combineShapes.") && id != "layer.combineShapes.mergeShapeComponents" {
         let sel = st.selected_layers();
@@ -972,6 +976,10 @@ mod quick_mask_menus_greyed_tests;
 #[cfg(test)]
 #[path = "quick_mask_select_menu_tests.rs"]
 mod quick_mask_select_menu_tests;
+
+#[cfg(test)]
+#[path = "quick_export_adjustment_tests.rs"]
+mod quick_export_adjustment_tests;
 
 #[cfg(test)]
 #[path = "select_menu_multichannel_tests.rs"]
