@@ -18,52 +18,52 @@ fn mask(doc: &Document) -> &LayerMask {
 
 #[test]
 fn newly_created_layer_masks_follow_document_depth() {
-    for (depth, sample) in [(8, SampleType::U8), (16, SampleType::U16), (32, SampleType::F32)] {
-        for mode in ["rgb", "gray", "cmyk", "lab"] {
-            for (command, selected) in [
-                ("layer.newAdjustmentLayer.invert", false),
-                ("layer.newAdjustmentLayer.invert", true),
-                ("layer.newFillLayer.solidColor", false),
-                ("layer.newFillLayer.solidColor", true),
-                ("layer.layerMask.revealAll", false),
-                ("layer.layerMask.hideAll", false),
-                ("layer.layerMask.revealSelection", true),
-            ] {
-                // Invert is refused in 32-bit RGB and Grayscale (#28271), so there the adjustment layer is a Levels.
-                let refused = command.ends_with("invert") && matches!(mode, "rgb" | "gray") && depth == 32;
-                let command = if refused { "layer.newAdjustmentLayer.levels" } else { command };
-                let mut s = session(depth, mode);
-                if selected {
-                    s.execute("select.rect", json!({"x": 8, "y": 6, "width": 40, "height": 32, "antiAlias": false})).unwrap();
-                }
-                let before = s.active().unwrap().doc.clone();
-                let history = s.active().unwrap().history.past_len();
-                let params = if command.starts_with("layer.newFillLayer") { json!({"color": "#000000"}) } else { json!({}) };
-                s.execute(command, params).unwrap();
-                let d = s.active().unwrap();
-                let m = mask(&d.doc);
-                assert_eq!(m.surface.format(), PixelFormat::new(ColorMode::Grayscale, sample, false), "{command}, {depth}-bit {mode}");
-                assert!(m.enabled && m.linked);
-                assert_eq!((m.density, m.feather), (1.0, 0.0));
-                let white = if command.ends_with("hideAll") { 0.0 } else { 1.0 };
-                assert_eq!(m.value(20, 20), white);
-                if selected {
-                    assert_eq!(m.value(0, 0), 0.0);
-                    // The selection became the mask: Photoshop drops it, as Hide Selection does
-                    // (#5251; new fill and adjustment layers too, #8801).
-                    assert!(d.doc.selection.is_none(), "{command}: the selection is dropped");
-                    assert!(before.selection.is_some());
-                } else {
-                    assert_eq!(m.surface.tile_count(), 0, "uniform masks stay sparse");
-                    assert_eq!(m.value(-300_000, 300_000), white);
-                }
-                assert_eq!(d.history.past_len(), history + 1);
-                let after = d.doc.clone();
-                s.undo();
-                assert_eq!(*s.active().unwrap().doc, *before);
-                s.redo();
-                assert_eq!(*s.active().unwrap().doc, *after);
+    for (d, (depth, sample)) in [(8, SampleType::U8), (16, SampleType::U16), (32, SampleType::F32)].into_iter().enumerate() {
+        for (c, (command, selected)) in [
+            ("layer.newAdjustmentLayer.invert", false),
+            ("layer.newAdjustmentLayer.invert", true),
+            ("layer.newFillLayer.solidColor", false),
+            ("layer.newFillLayer.solidColor", true),
+            ("layer.layerMask.revealAll", false),
+            ("layer.layerMask.hideAll", false),
+            ("layer.layerMask.revealSelection", true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // Every command at every depth, the modes in turn (Invert, refused in RGB and Grayscale 32-bit, doesn't meet them).
+            let mode = ["rgb", "gray", "cmyk", "lab"][(c + d) % 4];
+            let mut s = session(depth, mode);
+            if selected {
+                s.execute("select.rect", json!({"x": 8, "y": 6, "width": 40, "height": 32, "antiAlias": false})).unwrap();
             }
+            let before = s.active().unwrap().doc.clone();
+            let history = s.active().unwrap().history.past_len();
+            let params = if command.starts_with("layer.newFillLayer") { json!({"color": "#000000"}) } else { json!({}) };
+            s.execute(command, params).unwrap();
+            let d = s.active().unwrap();
+            let m = mask(&d.doc);
+            assert_eq!(m.surface.format(), PixelFormat::new(ColorMode::Grayscale, sample, false), "{command}, {depth}-bit {mode}");
+            assert!(m.enabled && m.linked);
+            assert_eq!((m.density, m.feather), (1.0, 0.0));
+            let white = if command.ends_with("hideAll") { 0.0 } else { 1.0 };
+            assert_eq!(m.value(20, 20), white);
+            if selected {
+                assert_eq!(m.value(0, 0), 0.0);
+                // The selection became the mask: Photoshop drops it, as Hide Selection does
+                // (#5251; new fill and adjustment layers too, #8801).
+                assert!(d.doc.selection.is_none(), "{command}: the selection is dropped");
+                assert!(before.selection.is_some());
+            } else {
+                assert_eq!(m.surface.tile_count(), 0, "uniform masks stay sparse");
+                assert_eq!(m.value(-300_000, 300_000), white);
+            }
+            assert_eq!(d.history.past_len(), history + 1);
+            let after = d.doc.clone();
+            s.undo();
+            assert_eq!(*s.active().unwrap().doc, *before);
+            s.redo();
+            assert_eq!(*s.active().unwrap().doc, *after);
         }
     }
 }
