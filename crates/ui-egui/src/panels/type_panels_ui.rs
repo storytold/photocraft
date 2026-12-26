@@ -36,6 +36,8 @@ pub struct TypePanelsUi {
     /// The Glyphs panel's category, zoom and recent glyphs. Saved with the UI state because PhotoCraft's runtime
     /// has no craft-host `Host` to hold a setting.
     pub glyph_settings: craft::font_manager::glyphs::GlyphsPanelSettings,
+    /// The order of the Glyphs panel's grid, whatever font it shows.
+    pub glyph_sort: glyphs::GlyphSort,
     /// The text style colour picker's target while it is open.
     #[serde(skip)]
     pub(crate) color_target: Option<color_picker::Target>,
