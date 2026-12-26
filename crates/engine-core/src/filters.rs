@@ -272,7 +272,13 @@ pub(crate) fn apply_filter_to_surface_in(
     } else {
         distort_frame(id, &fp, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()))
     };
-    algo::try_apply_in_with(surf, &fp, area, frame, selection, canvas.union(&content), &ctl).map(Some).map_err(filter_error)
+    let extent = canvas.union(&content);
+    // The whole layer is read at once here, so one pixel far off the canvas could ask for any amount.
+    let _working = turns_rows(&fp)
+        .then(|| photocraft_raster::memory::try_reserve_operation(algo::working_bytes_in(&fp, area, frame, surf.format().channels(), extent)))
+        .transpose()
+        .map_err(EngineError::Other)?;
+    algo::try_apply_in_with(surf, &fp, area, frame, selection, extent, &ctl).map(Some).map_err(filter_error)
 }
 
 /// The analysis of an Image menu Auto command a Levels smart filter can hold (#28028).
