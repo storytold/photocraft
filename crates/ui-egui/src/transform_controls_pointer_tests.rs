@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::canvas::testing::{key, move_to, press, release};
-use crate::state::Tool;
+use crate::state::{Tool, ToolOptions};
 
 /// Sends a control request and returns its reply, through the canvas driver's control channel (`testing::control`).
 pub(crate) fn call(app: &mut PhotocraftApp, method: &str, params: Value) -> Value {
@@ -784,4 +784,20 @@ fn free_transform_of_a_selection_never_snaps_back_to_it() {
     release(&mut app, [53.0, 50.0], m);
     let q = quad(&app);
     assert!((q[0][0] - (quad0[0][0] + 3.0)).abs() < 1e-3, "{q:?}");
+}
+
+/// Show Transform Controls is on with fresh settings, and a saved "off" survives a reload.
+#[test]
+fn move_show_transform_defaults_on_and_a_saved_off_stays_off() {
+    let app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    assert!(app.ui.tool_options.move_show_transform, "fresh settings show the Move tool's box");
+    assert!(ToolOptions::default().move_show_transform);
+    // A saved file that predates the option (key missing) also shows the box.
+    let missing: ToolOptions = serde_json::from_value(json!({"move_auto_select": true})).unwrap();
+    assert!(missing.move_show_transform);
+    // A saved "off" is read back as off, and stays off through a serialise round trip.
+    let saved: ToolOptions = serde_json::from_value(json!({"move_show_transform": false})).unwrap();
+    assert!(!saved.move_show_transform);
+    let reloaded: ToolOptions = serde_json::from_value(serde_json::to_value(&saved).unwrap()).unwrap();
+    assert!(!reloaded.move_show_transform);
 }

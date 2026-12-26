@@ -735,7 +735,8 @@ pub struct ToolOptions {
     pub move_auto_select: bool,
     #[serde(default = "default_move_target")]
     pub move_target: String,
-    #[serde(default)]
+    /// Show Transform Controls is on by default (Reset Tool turns it on again); a saved "off" is kept.
+    #[serde(default = "yes")]
     pub move_show_transform: bool,
     /// Path Selection's Select: All Layers (true, today's picking) or Active Layers (#13272). Reset Tool keeps it.
     #[serde(default = "yes")]
@@ -1264,7 +1265,7 @@ impl Default for ToolOptions {
             slice_height: 1.0,
             move_auto_select: true,
             move_target: default_move_target(),
-            move_show_transform: false,
+            move_show_transform: true,
             path_select_all_layers: true,
             move_show_hover_bounds: true,
             move_expand_group_on_click: true,
