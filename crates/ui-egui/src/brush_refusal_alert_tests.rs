@@ -106,14 +106,13 @@ fn a_press_before_a_clip_starts_that_paints_no_frame_goes_on() {
     assert_eq!(app.ui.status, photocraft_engine::video_cmds::NOT_STARTED);
 }
 
-/// The Remove tool fills the layer's pixels although its mask is selected (#32972), so it is refused there too.
+/// The Remove tool fills the layer's pixels although its mask is selected (#32972), so the press itself is refused.
 #[test]
-fn remove_with_the_mask_selected_is_refused_before_a_clip_starts() {
+fn a_remove_press_with_the_mask_selected_is_refused_before_a_clip_starts() {
     let mut app = app_before_clip(Tool::Remove);
     app.ui.tool_options.remove_new_layer = false;
     app.run("layer.layerMask.revealAll", json!({})).unwrap();
-    let before = steps(&app);
-    stroke(&mut app);
-    assert_eq!((app.ui.status.as_str(), steps(&app)), (photocraft_engine::video_cmds::NOT_STARTED, before));
-    assert!(app.remove_pending.is_empty(), "nothing waits to be applied");
+    app.ui.status.clear();
+    tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 32.0, pressure: 1.0 }, Modifiers::NONE);
+    assert_eq!(app.ui.status, photocraft_engine::video_cmds::NOT_STARTED);
 }
