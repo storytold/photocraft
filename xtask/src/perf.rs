@@ -721,18 +721,18 @@ pub fn baseline_from_runs(old: Option<&Value>, runs: &[Value], rules: &BaselineR
     let mut failed = serde_json::Map::new();
     for r in &runs {
         for (k, v) in r.get("scenarios").and_then(Value::as_object).into_iter().flatten() {
-            if v.get("p50_ms").is_some_and(|x| !x.is_null()) {
-                per.entry(k.clone()).or_default().push(Stats::from_json(v));
-            } else if let Some(e) = v.get("status").and_then(Value::as_str).and_then(|s| s.strip_prefix(MISSING_PREFIX)) {
-                // A crashed row (a crash the bench found): kept so the scorecard says so.
+            if let Some(e) = v.get("status").and_then(Value::as_str).and_then(|s| s.strip_prefix(MISSING_PREFIX)) {
+                // A row can report a p50 while missing the metric its budget requires.
                 failed.insert(k.clone(), json!(e));
+            } else if v.get("p50_ms").is_some_and(|x| !x.is_null()) {
+                per.entry(k.clone()).or_default().push(Stats::from_json(v));
             }
         }
     }
     let mut scenarios = serde_json::Map::new();
     for (k, st) in &per {
-        // A row that crashed in any run stays failed, and one missing from some runs is left
-        // out: no partial aggregate under a full run count.
+        // A crash or missing metric in any run stays failed. Leave out rows absent from
+        // some runs: no partial aggregate under a full run count.
         if failed.contains_key(k) || st.len() != runs.len() {
             continue;
         }
@@ -1395,6 +1395,25 @@ not_measurable = "needs a frame harness"
         assert_eq!(m["failed"]["P1"], json!("bench crashed"));
         assert_eq!(m["scenarios"]["P2"]["p50_ms"], json!(5.0));
         assert!(m["failed"].get("P2").is_none());
+    }
+
+    #[test]
+    fn baseline_keeps_a_missing_budget_metric_even_when_the_row_has_a_p50() {
+        let budgets = parse_budgets(TOML).unwrap();
+        let mut runs: Vec<Value> = (1..=3).map(|d| run_of(&format!("2026-10-2{d}"), 1.0, &[("P1", 3.0), ("P2", 5.0)])).collect();
+        // An older bench reports the median and max, but the budget requires p95.
+        let stats = row_stats(&json!({"median_ms": 4.0, "max_ms": 9.0}));
+        let status = verdict(&budgets.scenario[0], &stats, None, &budgets.settings, 15.0, true);
+        assert!(matches!(status, Status::Missing(_)));
+        runs[1]["scenarios"]["P1"] = stats.to_json();
+        runs[1]["scenarios"]["P1"]["status"] = json!(status.label());
+        runs[1]["scenarios"]["P2"]["status"] = json!(Status::Regressed.label());
+
+        let baseline = baseline_from_runs(None, &runs, &rules(3, false)).unwrap();
+        let outcomes = outcomes_from_baseline(&budgets, Some(&baseline));
+        assert_eq!(outcomes[0].status, status);
+        assert!(outcomes[0].stats.is_none(), "no partial p95 from the other runs");
+        assert_eq!(outcomes[1].stats.as_ref().map(|s| s.n), Some(15));
     }
 
     #[test]
