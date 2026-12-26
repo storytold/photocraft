@@ -442,6 +442,24 @@ fn last_filter_on_a_type_layer_needs_a_filter_to_repeat() {
     assert_eq!(app.session.journal.iter().filter(|(id, _)| id == "filter.blur.blurMore").count(), 2);
 }
 
+/// Flame, Picture Frame and Tree draw on pixels only: Last Filter repeating one on a type layer offers Rasterize but
+/// not Convert to Smart Object, which would convert the layer and then refuse the repeat. A filter that runs as a smart
+/// filter keeps both.
+#[test]
+fn last_filter_repeating_a_drawing_filter_offers_no_smart_object() {
+    for (filter, smart) in
+        [("filter.render.flame", false), ("filter.render.pictureFrame", false), ("filter.render.tree", false), ("filter.blur.blurMore", true)]
+    {
+        let mut app = app_with(Kind::Type);
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.fill", json!({"color": "#00ff00"})).unwrap();
+        app.run(filter, json!({})).unwrap();
+        let text = app.session.active().unwrap().doc.layers.iter().find(|l| matches!(l.content, LayerContent::Text(_))).unwrap().id;
+        app.run("layer.select", json!({"layer": text.0})).unwrap();
+        assert_eq!(filter_needs(&app, "filter.lastFilter"), Some((text, smart)), "{filter}");
+    }
+}
+
 /// Every Filter menu item live on a pixel layer is live on a type layer and gets there through the
 /// prompt (Flame, Tree, Picture Frame already run on a type layer: they render on a new layer).
 #[test]

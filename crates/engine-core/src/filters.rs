@@ -800,11 +800,21 @@ pub fn specs() -> Vec<CommandSpec> {
 /// Last Filter repeats them too (#30312, #31609, #32289).
 const DRAWING_FILTERS: [&str; 3] = ["filter.render.flame", "filter.render.pictureFrame", "filter.render.tree"];
 
+/// Whether `id` is a filter that draws on a layer instead of changing its pixels, and so can only be repeated on a
+/// pixel layer (Last Filter on a Type layer cannot turn it into a Smart Object first).
+pub fn is_drawing_filter(id: &str) -> bool {
+    DRAWING_FILTERS.contains(&id)
+}
+
 /// Whether Last Filter may repeat `id` on the layer that `params` name, or on the active one. A drawing filter adds a
-/// layer of its own where it finds no pixels to draw on, and a repeat must not.
+/// layer of its own where it finds no pixels to draw on, and a repeat must not. It draws on the layer's pixels only,
+/// so a mask or channel target, named by the call or by the Channels panel, is refused rather than ignored.
 fn draws_on_this_layer(s: &Session, id: &str, params: &Value) -> std::result::Result<(), String> {
-    if !DRAWING_FILTERS.contains(&id) {
+    if !is_drawing_filter(id) {
         return Ok(());
+    }
+    if crate::channel_cmds::target_of(&crate::channel_cmds::inject_target(s, id, params.clone())) != crate::channel_cmds::Target::Pixels {
+        return Err("this filter draws on layer pixels, not on a mask or channel".into());
     }
     let layer = crate::commands::layer_param(s, params).map_err(|e| e.to_string())?;
     match s.active().and_then(|state| state.doc.layer(layer)) {

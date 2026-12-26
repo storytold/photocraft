@@ -128,3 +128,23 @@ fn an_action_holds_the_filter_with_its_values_and_a_later_filter_takes_its_place
         assert_eq!(crate::filters::last_filter(&s).unwrap().0, "filter.stylize.solarize");
     }
 }
+
+#[test]
+fn a_mask_or_channel_target_is_refused_not_ignored() {
+    for (id, params) in filters() {
+        let mut s = session();
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+        s.execute(id, params).unwrap();
+        let (doc, before) = (s.active().unwrap().doc.clone(), steps(&s));
+        // The caller names the mask.
+        assert!(s.execute(LAST, json!({"target": "mask"})).is_err(), "{id}: the target of the call");
+        // The Channels panel targets it.
+        s.execute("channel.target", json!({"channel": "mask"})).unwrap();
+        assert!(!s.is_enabled(LAST), "{id}: the targeted mask");
+        assert!(s.execute(LAST, json!({})).is_err(), "{id}: the targeted mask");
+        assert!(Arc::ptr_eq(&s.active().unwrap().doc, &doc) && steps(&s) == before, "{id}: nothing changes");
+        // The layer's pixels again.
+        s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+        assert!(s.is_enabled(LAST), "{id}: the pixels");
+    }
+}
