@@ -2146,3 +2146,6 @@ mod vanishing_point_settings_kept_tests;
 
 #[cfg(test)]
 mod guide_layout_preview_color_tests;
+
+#[cfg(test)]
+mod new_artboard_size_fields_tests;
