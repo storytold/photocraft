@@ -17,7 +17,7 @@ use craft::ui::canvas_controls::brush::{BrushCursor, BrushCursorOptions, BrushTi
 use photocraft_engine::display_color::CanvasDisplay;
 use photocraft_engine::prefs::{BrushTipOutlineWeight, PaintingCursor as PaintingPref};
 use photocraft_paint::brush::{BrushSettings, Control, TipShape};
-use photocraft_paint::dynamics::{StepInput, apply_pose, control_angle};
+use photocraft_paint::dynamics::{StepInput, apply_pose, control_angle, pen_projection};
 
 use crate::PhotocraftApp;
 use crate::canvas::channel_view::Overlay;
@@ -156,6 +156,19 @@ fn painted_brush(app: &PhotocraftApp, tool: Tool) -> &BrushSettings {
     borrowed.unwrap_or(&app.session.tools.brush)
 }
 
+/// The brush the tip's pose is worked out from: the session brush, with the tip, roundness and size of a stylus eraser's
+/// borrowed tip (`Stylus::eraser_tip_params`), whose projection the stroke decides from them. Its shape dynamics stay the
+/// session brush's, as they do in the stroke.
+pub(crate) fn posed_brush(app: &PhotocraftApp, tool: Tool) -> std::borrow::Cow<'_, BrushSettings> {
+    use std::borrow::Cow;
+    let session = &*app.session.tools.brush;
+    let painted = painted_brush(app, tool);
+    if std::ptr::eq(painted, session) {
+        return Cow::Borrowed(session);
+    }
+    Cow::Owned(BrushSettings { tip: painted.tip.clone(), roundness: painted.roundness, size: painted.size, ..session.clone() })
+}
+
 /// The sample format of the surface a stroke paints into: the layer, or the mask or channel targeted instead.
 fn target_format(app: &PhotocraftApp) -> Option<photocraft_color::PixelFormat> {
     let st = app.session.active()?;
@@ -292,7 +305,7 @@ fn build(brush: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -
 }
 
 /// The tip's axes for the pen's pose, in document space before the view: the brush angle from the shape dynamics
-/// (pen tilt or barrel rotation), plus the barrel rotation and the tilt's shortening under Brush Projection. Upright
+/// (pen tilt or barrel rotation), plus the barrel rotation and the tip's projection along the tilt under Brush Projection. Upright
 /// without shape dynamics or a pen.
 pub(crate) fn pose(brush: &BrushSettings, pen: Option<PointerSample>) -> TipPose {
     let sd = &brush.shape_dynamics;
@@ -316,7 +329,14 @@ pub(crate) fn pose(brush: &BrushSettings, pen: Option<PointerSample>) -> TipPose
     if sd.brush_projection {
         angle += point.rotation;
     }
-    TipPose::pen(f64::from(angle), sd.brush_projection.then_some([point.tilt_x, point.tilt_y]))
+    // The factor the painted dab has, along the lean (the engine's angle is y up). The ring is the nominal size, so
+    // the cap on its length is the nominal size's too, whatever the pressure.
+    let (lean, scale) = pen_projection(brush, &point, brush.size);
+    let (sin, cos) = f64::from(lean).sin_cos();
+    let along = Vec2::new(cos, -sin);
+    let project = |axis: Vec2| axis + along * (axis.dot(along) * (f64::from(scale) - 1.0));
+    let turned = TipPose::pen(f64::from(angle), None);
+    TipPose::new(project(turned.x_axis), project(turned.y_axis))
 }
 
 /// Preferences › Cursors › Painting Cursors as the framework names it.
@@ -618,12 +638,13 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroke: Opti
     }
     let tone = ring_tone(app, cx, painting);
     let Some((_, tip)) = &app.brush_tip else { return arrow };
-    let brush = &app.session.tools.brush;
-    let cursor = BrushCursor::new(tip).pose(pose(brush, cx.pointer.as_ref().map(|p| p.sample))).centre(centre).painting(painting).icon(icon).tone(tone).cursor(
-        cx,
-        &options,
-        &space.view,
-    );
+    let brush = posed_brush(app, tool);
+    let cursor =
+        BrushCursor::new(tip).pose(pose(&brush, cx.pointer.as_ref().map(|p| p.sample))).centre(centre).painting(painting).icon(icon).tone(tone).cursor(
+            cx,
+            &options,
+            &space.view,
+        );
     // Quick Selection's sign goes on its ring only, in place of the centre mark: the icon and crosshair the other Painting Cursors settings, Caps
     // Lock or a small tip give were not measured and stay as they are.
     let held = stroke.filter(|_| tool == Tool::QuickSelection).unwrap_or(Mods { alt: option, shift: cx.mods.shift || app.ui.shell.latched.shift, ..cx.mods });
