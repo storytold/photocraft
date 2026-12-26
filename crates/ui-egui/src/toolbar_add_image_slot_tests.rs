@@ -219,13 +219,12 @@ fn the_button_is_the_footer_s_last_item_in_both_column_layouts() {
         let add = add_button_rect(&h);
         let screen = screen_rect(&h);
         let mask = h.get_by_role_and_label(Role::Button, "Edit in Quick Mask Mode").rect();
-        // The footer wraps to the rail's columns, so the new button is the last row in one column and the odd one
-        // out on its own row below the pair in two columns; either way it is below Screen Mode.
-        assert!(add.center().y > screen.center().y, "{columns} columns: the button is below Screen Mode: add {add:?}, screen {screen:?}");
+        // The new button is the last row in one column and ends the last row, after Screen Mode, in two.
         assert!(add.center().y > mask.center().y, "{columns} columns: it is the footer's last item: add {add:?}, mask {mask:?}, screen {screen:?}");
         if columns > 1 {
-            assert_eq!(mask.center().y, screen.center().y, "{columns} columns: the first two buttons share a row: mask {mask:?}, screen {screen:?}");
+            assert!(add.min.x >= screen.max.x, "{columns} columns: the button is beside Screen Mode: add {add:?}, screen {screen:?}");
         } else {
+            assert!(add.center().y > screen.center().y, "{columns} columns: the button is below Screen Mode: add {add:?}, screen {screen:?}");
             for neighbor in [mask, screen] {
                 assert!((add.center().x - neighbor.center().x).abs() <= 0.5, "the buttons share the single-column center: {add:?} vs {neighbor:?}");
             }
@@ -340,8 +339,21 @@ fn the_two_column_rail_footer_wraps_its_buttons_into_the_panel() {
     for (name, button) in [("Quick Mask", mask), ("Screen Mode", screen), ("Add or generate images", add)] {
         assert!(rail.contains(button.center()) && button.max.x <= rail.max.x + 0.5, "{name} stays inside the two-column rail: {button:?} in {rail:?}");
     }
-    assert_eq!(mask.center().y, screen.center().y, "the first two buttons share the wrapped row: {mask:?} {screen:?}");
-    assert!(add.center().y > screen.center().y, "the new button is the odd one out below them: {add:?} vs {screen:?}");
+
+    // #32153: Quick Mask alone at the start, then Screen Mode and the new button, in line with the tool columns.
+    let same = |a: f32, b: f32| (a - b).abs() <= 0.5;
+    let tool = |name: &str| h.get_by(|node| node.label().is_some_and(|label| label.starts_with(name))).rect().center().x;
+    let (left, right) = (tool("Hand Tool"), tool("Zoom Tool"));
+    assert!(left < right, "Hand and Zoom are the last tools of the two columns: {left} {right}");
+    assert!(same(mask.center().x, left) && same(screen.center().x, left), "Quick Mask and Screen Mode are in the left column: {mask:?} {screen:?} at {left}");
+    assert!(same(add.center().x, right), "the new button is in the right column: {add:?} at {right}");
+    assert!(mask.max.y <= screen.min.y && same(screen.center().y, add.center().y), "Quick Mask has its own row above the pair: {mask:?} {screen:?} {add:?}");
+
+    // Without Quick Mask the pair moves up into its row.
+    h.state_mut().session.edit_prefs(|prefs| prefs.toolbar.show_quick_mask = false);
+    h.run_steps(4);
+    let (up, beside) = (screen_rect(&h), add_button_rect(&h));
+    assert!(same(up.center().y, mask.center().y) && same(beside.center().y, up.center().y), "no empty row is left: {up:?} {beside:?}, was {mask:?}");
 }
 
 #[test]

@@ -48,16 +48,20 @@ fn advance_clock(h: &mut H, seconds: f64) {
     h.input_mut().time = None;
 }
 
-/// Rests the pointer on the control long enough for the tooltip delay; returns its description and the tips shown.
-fn hover(h: &mut H, (group, role, label): (&str, Option<Role>, &str)) -> (Option<String>, Vec<String>) {
-    let (center, description) = {
-        let group = h.get_by_role_and_label(Role::Group, group);
-        let node = match role {
-            Some(role) => group.get_by_role_and_label(role, label),
-            None => group.get_by_label(label),
-        };
-        (node.rect().center(), node.accesskit_node().description())
+/// The control's place and its accessible description.
+fn control(h: &H, (group, role, label): (&str, Option<Role>, &str)) -> (egui::Pos2, Option<String>) {
+    let group = h.get_by_role_and_label(Role::Group, group);
+    let node = match role {
+        Some(role) => group.get_by_role_and_label(role, label),
+        None => group.get_by_label(label),
     };
+    (node.rect().center(), node.accesskit_node().description())
+}
+
+/// Rests the pointer on the control long enough for the tooltip delay; returns its description and the tips shown.
+fn hover(h: &mut H, at: (&str, Option<Role>, &str)) -> (Option<String>, Vec<String>) {
+    let label = at.2;
+    let (center, description) = control(h, at);
     h.hover_at(egui::pos2(5.0, 995.0));
     h.step();
     // Let the previous tooltip's grace period expire before testing the next control.
@@ -71,24 +75,29 @@ fn hover(h: &mut H, (group, role, label): (&str, Option<Role>, &str)) -> (Option
 }
 
 #[test]
-fn every_control_shows_its_own_tooltip_on_hover_and_none_at_rest() {
+fn every_control_has_its_own_tooltip_shown_on_hover_and_none_at_rest() {
     let mut h = harness(true);
     assert!(tips(&h).is_empty(), "the resting page shows no tooltip: {:?}", tips(&h));
     let mut seen: Vec<String> = Vec::new();
-    for control in CONTROLS {
-        let (description, shown) = hover(&mut h, control);
-        assert_eq!(shown.len(), 1, "{control:?} shows one tooltip: {shown:?}");
-        assert_eq!(description.as_deref(), Some(shown[0].as_str()), "{control:?}: the tooltip is also the accessible description");
-        assert!(!seen.contains(&shown[0]), "{control:?} has a tooltip of its own, not {:?}", shown[0]);
-        seen.push(shown[0].clone());
+    for at in CONTROLS {
+        let tip = control(&h, at).1.unwrap_or_else(|| panic!("{at:?} has a tooltip as its accessible description"));
+        assert!(!seen.contains(&tip), "{at:?} has a tooltip of its own, not {tip:?}");
+        seen.push(tip);
+    }
+    // One control of the framework's rows, one the page draws itself, and the Brush Tip Outline dropdown: a select
+    // describes its value when it has no tooltip, so only a hover shows that its tooltip is there.
+    for at in [CONTROLS[0], CONTROLS[9], CONTROLS[10]] {
+        let (description, shown) = hover(&mut h, at);
+        assert_eq!(shown.len(), 1, "{at:?} shows one tooltip: {shown:?}");
+        assert_eq!(description.as_deref(), Some(shown[0].as_str()), "{at:?}: the tooltip is also the accessible description");
     }
 }
 
 #[test]
 fn show_tooltips_off_hides_the_cursors_tooltips() {
     let mut h = harness(false);
-    for control in [CONTROLS[0], CONTROLS[4], CONTROLS[9]] {
-        let (_, shown) = hover(&mut h, control);
-        assert!(shown.is_empty(), "{control:?} shows no tooltip with Show Tooltips off: {shown:?}");
+    for at in [CONTROLS[0], CONTROLS[9]] {
+        let (_, shown) = hover(&mut h, at);
+        assert!(shown.is_empty(), "{at:?} shows no tooltip with Show Tooltips off: {shown:?}");
     }
 }

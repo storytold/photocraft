@@ -454,4 +454,6 @@ mod tests;
 #[cfg(test)]
 mod type_box_tests;
 #[cfg(test)]
+mod vertical_hyphenation_tests;
+#[cfg(test)]
 mod vertical_tests;
