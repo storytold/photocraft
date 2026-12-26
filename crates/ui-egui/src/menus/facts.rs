@@ -157,6 +157,8 @@ struct UiRuleFacts<'a> {
     /// View › Show: Target Path needs a path targeted (the Paths panel's pick moves no document revision) and Mesh and
     /// Selection Edges follow the pin warp session.
     path_targeted: bool,
+    /// Layer › Vector Mask › Current Path: a work or saved path is selected or drawn (#30657).
+    current_path: bool,
     pin_warp: bool,
 }
 
@@ -317,6 +319,7 @@ impl<'a> RuleFacts<'a> {
                 batch_action: crate::actions::selected_action(app).is_some(),
                 components_selected: crate::path_components::copies(app),
                 path_targeted: crate::view_cmds::active_path_targeted(app),
+                current_path: crate::vector_ui::current_path_params(app).is_some(),
                 pin_warp: app.distort.puppet.is_some(),
             },
         }

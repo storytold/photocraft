@@ -49,29 +49,34 @@ pub fn selected_document_path(app: &PhotocraftApp) -> Option<String> {
     listed.then(|| sel.to_string())
 }
 
-/// The params with which Layer › Vector Mask › Current Path names its path (#30657): the Work Path while the Pen draws
-/// it, else the work or saved path selected in the Paths panel. `None` greys the entry. A layer's own path is none,
-/// also when a saved path is called "layer" too.
+/// The params with which Layer › Vector Mask › Current Path names its path (#30657): the work or saved path selected
+/// in the Paths panel, else the Work Path the Pen is drawing. `None` greys the entry. A layer's own path is none, also
+/// when a saved path is called "layer" too.
 pub(crate) fn current_path_params(app: &PhotocraftApp) -> Option<Value> {
-    if app.ui.pen.as_ref().is_some_and(|pen| pen.live_path) {
-        return Some(json!({"name": "work"}));
-    }
-    match selected_document_path(app)? {
-        name if name != "layer" => Some(json!({ "name": name })),
-        name => app.ui.selected_path_saved.then(|| json!({"name": name, "saved": true})),
-    }
+    let selected = selected_document_path(app).and_then(|name| match name.as_str() {
+        "layer" => app.ui.selected_path_saved.then(|| json!({"name": name, "saved": true})),
+        _ => Some(json!({ "name": name })),
+    });
+    let drawn = || {
+        let live = app.ui.pen.as_ref().is_some_and(|pen| pen.live_path && pen.owner.as_ref().is_some_and(|owner| owner.valid(app)));
+        (live && app.session.active()?.doc.work_path.is_some()).then(|| json!({"name": "work"}))
+    };
+    selected.or_else(drawn)
 }
 
 /// `params` with the path of [`current_path_params`], unless the caller names one or gives a path.
 pub(crate) fn with_current_path(app: &PhotocraftApp, params: Value) -> Value {
-    if params.get("name").is_some() || params.get("path").is_some() {
+    if params.get("path").is_some() || params.get("name").is_some_and(|name| !name.is_null()) {
         return params;
     }
-    let Some(Value::Object(mut named)) = current_path_params(app) else { return params };
-    if let Value::Object(given) = params {
-        named.extend(given);
-    }
-    Value::Object(named)
+    let Some(Value::Object(named)) = current_path_params(app) else { return params };
+    let mut all = match params {
+        Value::Object(given) => given,
+        Value::Null => serde_json::Map::new(),
+        other => return other,
+    };
+    all.extend(named);
+    Value::Object(all)
 }
 
 /// New fill and adjustment layers take the path selected in the Paths panel as their vector mask,
