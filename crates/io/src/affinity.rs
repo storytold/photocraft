@@ -577,18 +577,38 @@ impl Builder<'_> {
             Pixels::Rgba8(v) => Some((img.width, img.height, v.clone())),
             Pixels::Cmyka8(v) => Some((img.width, img.height, Pixels::cmyka8_to_rgba8(v))),
             Pixels::Encoded(bytes) => {
+                const OUT_OF_BUDGET: &str = "the document's embedded images need more pixel memory than the import allows; the rest were left out";
+                // The decoded size is admitted before the decoder runs, and the decoder is limited
+                // to what is left: a compact document that repeats large images would otherwise
+                // pay for a full decode of each one after the allowance is spent.
+                let left = self.pixel_budget / 4;
+                if let Ok((w, h)) = photocraft_codecs::probe_size(bytes)
+                    && u64::from(w).saturating_mul(u64::from(h)) > left
+                {
+                    self.warn(OUT_OF_BUDGET);
+                    return None;
+                }
+                let max_pixels = MAX_PIXELS.min(left);
+                if max_pixels == 0 {
+                    self.warn(OUT_OF_BUDGET);
+                    return None;
+                }
                 let opts = photocraft_codecs::DecodeOptions {
-                    limits: photocraft_codecs::Limits { max_width: 65_535, max_height: 65_535, max_pixels: MAX_PIXELS, max_alloc: 512 << 20 },
+                    limits: photocraft_codecs::Limits { max_width: 65_535, max_height: 65_535, max_pixels, max_alloc: 512 << 20 },
                     ..Default::default()
                 };
                 match photocraft_codecs::decode_with(bytes, &opts) {
                     Ok(d) => {
                         let (w, h) = d.dimensions();
                         if !charge(&mut self.pixel_budget, u64::from(w).saturating_mul(u64::from(h)).saturating_mul(4)) {
-                            self.warn("the document's embedded images need more pixel memory than the import allows; the rest were left out");
+                            self.warn(OUT_OF_BUDGET);
                             return None;
                         }
                         Some((w, h, d.to_rgba8()))
+                    }
+                    Err(_) if max_pixels < MAX_PIXELS => {
+                        self.warn(OUT_OF_BUDGET);
+                        None
                     }
                     Err(_) => {
                         self.warn("an embedded image that could not be decoded was left out");
@@ -778,6 +798,18 @@ mod tests {
         b.pixel_budget = 256 * 256 * 4; // one whole tile per image
         b.document(&d).unwrap();
         assert_eq!(b.doc.layers.len(), 1, "the image past the budget must not import");
+        assert!(b.warnings.iter().any(|w| w.contains("pixel memory")), "{:?}", b.warnings);
+    }
+
+    #[test]
+    fn an_exhausted_pixel_budget_stops_decoding_before_it_starts() {
+        // Bytes no decoder reads: with nothing left the image is refused as over budget, not
+        // handed to a decoder that would fail (or pay for a full decode) first.
+        let d = affinity_document(vec![(8, 8, Pixels::Encoded(vec![1, 2, 3, 4]))]);
+        let mut b = Builder::new("budget", &d).unwrap();
+        b.pixel_budget = 3;
+        b.document(&d).unwrap();
+        assert!(b.doc.layers.is_empty());
         assert!(b.warnings.iter().any(|w| w.contains("pixel memory")), "{:?}", b.warnings);
     }
 
