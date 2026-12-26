@@ -4,8 +4,9 @@
 //! With Path Selection or a shape tool active and shape layers selected, the union of their path
 //! bounds shows as a `TransformBox` (no rotate zone, no reference point, no inside move); right after a
 //! shape tool added a component to a layer, that component's bounds alone (`AddedComponent`). A drag
-//! scales every selected shape with one `edit.transform`, which keeps live shapes live, as one
-//! History step named "Transform Path"; no Free Transform session opens. The `CornerWidgets` come
+//! scales every selected shape with one `edit.transform`, which keeps live shapes live, or the added
+//! component with one `path.transform` of its anchors, as one History step named "Transform Path"; no
+//! Free Transform session opens. The `CornerWidgets` come
 //! after the box in the canvas body, so a widget wins a press where both reach.
 //!
 //! Neither control keeps a drag in PhotoCraft: the box's id salt carries the document, its revision
@@ -143,16 +144,22 @@ fn forget_left_component(app: &mut PhotocraftApp) {
 /// The subpaths of `path`, the path of layer `id`, that the shape tools' box goes round instead of the whole path. An
 /// undo of the drag that added them, or an edit that adds or removes subpaths, gives the whole path its box back. A
 /// component with no width or height (a level line without weight) has no box to scale, so the whole path keeps its own.
-/// So does a layer with its position locked: `edit.transform` refuses that drag, `path.transform` would not.
+/// So does a layer with its position or its pixels locked: `edit.transform` refuses the first and scales the second,
+/// `path.transform` does the opposite. The Custom Shape tool's box is the one of the layer it placed.
 fn boxed_component(app: &PhotocraftApp, id: LayerId, path: &Path) -> Option<Range<usize>> {
     let st = app.session.active()?;
     let added = app.ui.added_component.as_ref()?;
+    let locks = st.doc.effective_locks(id);
     let holds = crate::vector_ui::is_shape_tool(app.ui.tool)
+        && app.ui.tool != Tool::CustomShape
         && (st.doc.id, st.selected_layers()) == (added.doc, &[id][..])
         && added.layer == id
-        && !st.doc.effective_locks(id).position
+        && !(locks.position || locks.pixels)
         && added.subpaths.end == path.subpaths.len();
-    let (x0, y0, x1, y1) = component_bounds(path, added.subpaths.clone()).filter(|_| holds)?;
+    if !holds {
+        return None;
+    }
+    let (x0, y0, x1, y1) = component_bounds(path, added.subpaths.clone())?;
     (x1 > x0 && y1 > y0).then(|| added.subpaths.clone())
 }
 
@@ -339,12 +346,17 @@ fn centre_mark(tool: Tool) -> bool {
 fn commit_box(app: &mut PhotocraftApp, layers: &[u64], anchors: Option<Vec<[usize; 2]>>, bounds: [f64; 4], after: &BoxState) {
     let Some((scale, reference)) = box_scale(bounds, bounds_of(after)) else { return };
     if let (Some(anchors), Some(layer)) = (anchors, layers.first()) {
-        let [sx, sy] = scale;
+        // Scaled about the box's centre and moved, not a `matrix`: its offsets grow with the distance from the
+        // document's corner and can pass the command's limit.
+        let moved = |axis: usize| (reference[axis] - (bounds[axis] + bounds[axis + 2]) / 2.0) * (1.0 - scale[axis]);
         let params = json!({
             "name": "layer",
             "layer": layer,
             "anchors": anchors,
-            "matrix": [sx, 0.0, 0.0, sy, reference[0] * (1.0 - sx), reference[1] * (1.0 - sy)],
+            "scaleX": scale[0],
+            "scaleY": scale[1],
+            "translateX": moved(0),
+            "translateY": moved(1),
             "stepName": photocraft_engine::transform_cmds::TRANSFORM_PATH,
         });
         run_or_report(app, "path.transform", params);

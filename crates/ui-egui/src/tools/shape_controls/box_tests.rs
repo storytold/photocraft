@@ -169,10 +169,10 @@ fn the_box_goes_round_the_component_a_drag_added_and_scales_it_alone() {
         photocraft_doc::Path { subpaths: vec![sh.path.subpaths[i].clone()], ..Default::default() }.control_bounds().unwrap()
     };
     near(component(&app, 1), [450.0, 480.0, 550.0, 580.0]);
-    // The circle's right edge handle: inside the box round both, where a press would draw a new shape.
-    drag(&mut app, [550.0, 530.0], [600.0, 530.0]);
+    // The circle's top right corner handle: inside the box round both, where a press would draw a new shape.
+    drag(&mut app, [550.0, 480.0], [580.0, 500.0]);
     near(component(&app, 0), [400.0, 300.0, 600.0, 400.0]);
-    near(component(&app, 1), [450.0, 480.0, 600.0, 580.0]);
+    near(component(&app, 1), [450.0, 500.0, 580.0, 580.0]);
     assert_eq!(last_step(&app).as_deref(), Some("Transform Path"));
     // Another layer selected and this one again: the box is round both, and its bottom edge scales both.
     app.run("layer.new.layer", json!({})).unwrap();
@@ -191,6 +191,7 @@ fn a_level_line_without_weight_leaves_the_box_round_the_whole_shape() {
     let id = app.session.active().unwrap().active_layer.unwrap().0;
     app.run("shape.create", json!({"kind": "line", "from": [100, 500], "to": [300, 500], "weight": 0, "addTo": id, "op": "combine"})).unwrap();
     app.ui.added_component = super::AddedComponent::last_in(&app, id, 1);
+    assert!(app.ui.added_component.is_some());
     app.ui.panels.context_task_bar = false;
     app.ui.tool = Tool::Line;
     app.run("view.actualPixels", json!({})).unwrap();
@@ -218,15 +219,18 @@ fn app_with_added_component() -> (Box<PhotocraftApp>, u64) {
 }
 
 #[test]
-fn a_position_lock_refuses_the_added_components_box_too() {
-    let (mut app, id) = app_with_added_component();
-    app.run("layer.setProps", json!({"layer": id, "locks": {"position": true}})).unwrap();
-    testing::frame(&mut app);
-    let before = bounds(&app, id);
-    // The bottom edge handle: the added component's at x 500, which is the whole layer's too.
-    drag(&mut app, [500.0, 540.0], [500.0, 500.0]);
-    near(bounds(&app, id), [before.0, before.1, before.2, before.3]);
-    assert_ne!(last_step(&app).as_deref(), Some("Transform Path"));
+fn a_lock_does_to_the_added_components_box_what_it_does_to_the_layers() {
+    // Lock Position refuses the drag; Lock Image Pixels lets the box round the whole layer scale, not one component.
+    for (lock, bottom, step) in [("position", 540.0, false), ("pixels", 420.0, true)] {
+        let (mut app, id) = app_with_added_component();
+        app.run("layer.setProps", json!({"layer": id, "locks": {lock: true}})).unwrap();
+        testing::frame(&mut app);
+        let steps = past(&app);
+        // The bottom edge handle of both boxes.
+        drag(&mut app, [500.0, 540.0], [500.0, 420.0]);
+        near(bounds(&app, id), [400.0, 300.0, 600.0, bottom]);
+        assert_eq!(past(&app), steps + usize::from(step), "{lock}");
+    }
 }
 
 #[test]
