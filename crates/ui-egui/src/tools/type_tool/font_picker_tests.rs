@@ -29,6 +29,17 @@ fn bar_harness(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> 
     })
 }
 
+/// Runs `h` until it settles, waiting in real time between rounds of passes. Two open family lists read their rows'
+/// samples on background threads; on a busy machine a round of passes can end before the reads do, so a fixed count of
+/// passes is not a bound on settling.
+fn settle(h: &mut Harness<'static, Box<PhotocraftApp>>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while h.run_ok().is_none() {
+        assert!(std::time::Instant::now() < deadline, "the harness did not settle within 60 s");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 fn field<'a>(h: &'a Harness<'static, Box<PhotocraftApp>>) -> egui_kittest::Node<'a> {
     h.query_all_by_label("Font family").next().expect("the family field")
 }
@@ -340,12 +351,12 @@ fn hiding_a_panel_ends_only_the_font_preview_it_owns() {
         // Move the keyboard lead in the panel's font list so shifting the dock when the options bar
         // hides does not move a hovered row out from under the pointer.
         panel_field(&h).click();
-        h.run();
+        settle(&mut h);
         h.key_press(egui::Key::ArrowDown);
-        h.run();
+        settle(&mut h);
         if shown_font(&mut h) == "Inter" {
             h.key_press(egui::Key::ArrowDown);
-            h.run();
+            settle(&mut h);
         }
         let previewed = shown_font(&mut h);
         assert_ne!(previewed, "Inter", "{panel_id}: keyboard lead in panel previews another font");
