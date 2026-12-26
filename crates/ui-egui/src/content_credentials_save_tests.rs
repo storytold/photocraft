@@ -155,6 +155,21 @@ fn the_credentials_stay_while_a_save_waits_on_its_format_options() {
     assert!(app.session.active().unwrap().doc.content_credentials);
 }
 
+/// An action step plays engine commands directly, so a recorded switch is refused too while a save waits on its options.
+#[test]
+fn a_played_action_cannot_switch_the_credentials_while_a_save_waits_on_its_format_options() {
+    use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
+    let mut app = app();
+    let step = ActionStep::new("file.setContentCredentials", json!({"enabled": false}));
+    app.session.actions_mut().list.push(Action::new("Off", vec![step])).unwrap();
+    crate::tiff_options_ui::park(&mut app, "a.tif".into(), true, "file.saveAs").unwrap();
+    let _ = app.run("actions.play", json!({"action": "Off"}));
+    assert!(app.session.active().unwrap().doc.content_credentials, "refused while the options wait");
+    app.parked_save = None;
+    app.run("actions.play", json!({"action": "Off"})).unwrap();
+    assert!(!app.session.active().unwrap().doc.content_credentials, "played once nothing waits");
+}
+
 /// File › Save writes a flat file straight back only while it holds the document: switching the credentials on
 /// ends that, and Save asks for a name instead.
 #[test]
