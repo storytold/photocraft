@@ -308,6 +308,7 @@ impl PhotocraftApp {
                 if self.session.clipboard.is_some() {
                     photocraft_engine::path_edit_cmds::pixels_clipboard_clearing(&mut self.session);
                     *self.session.clipboard = None;
+                    self.os_clip_ours = None;
                 }
                 self.clip_external = false;
                 self.clip_unmirrored = true;
