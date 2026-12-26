@@ -51,7 +51,7 @@ class Selector(unittest.TestCase):
         self.assertFalse(legs_out['windows'])
 
     def test_the_windows_paths_keep_selecting_windows(self):
-        for path in ['apps/photocraft/src/main.rs', 'crates/ui-egui/src/canvas.rs',
+        for path in ['apps/photocraft/src/main.rs', 'crates/ui-egui/src/canvas.rs', 'crates/ui-base/src/i18n.rs',
                      'crates/gpu/build.rs', 'Cargo.lock', 'craft-i18n.rev',
                      '.config/nextest.toml', 'xtask/src/main.rs',
                      'scripts/ci-test-shard.sh', '.github/workflows/ci.yml']:
