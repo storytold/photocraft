@@ -737,7 +737,8 @@ fn a_close_queued_during_save_keeps_the_document_after_failure_or_cancel() {
         } else {
             assert!(app.ui.status.contains("Canceled"), "the save was explicitly canceled");
         }
-        // A later save should not replay the old Close.
+        // A later save should not replay the old Close. (Escape closing the question is checked with the window, in
+        // `escape_closes_the_unsaved_changes_question_left_by_a_close_queued_during_save`.)
         app.discard = None;
         let retry = Gates { write: Arc::new(AtomicBool::new(true)), ..Gates::default() };
         start_save(&mut app, path, retry.save(None), clean);
@@ -745,6 +746,29 @@ fn a_close_queued_during_save_keeps_the_document_after_failure_or_cancel() {
         tick_until(&mut app, |app| !app.saving());
         assert_eq!(retry.written(), [path]);
         assert_eq!(app.session.documents().len(), 1);
+    }
+}
+
+/// The unsaved-changes question a held Close leaves behind after its save failed or was cancelled is a window, and
+/// Escape closes it.
+#[test]
+fn escape_closes_the_unsaved_changes_question_left_by_a_close_queued_during_save() {
+    for fail in [Some("disk full"), None] {
+        let mut h = app_harness();
+        let gates = Gates { write: Arc::new(AtomicBool::new(true)), ..Gates::default() };
+        start_save(h.state_mut(), "/tmp/photocraft-test/save-before-escaped-close.psd", gates.save(fail), false);
+        invoke(h.state_mut(), "file.close");
+        if fail.is_some() {
+            gates.encode.store(true, Ordering::Relaxed);
+        } else {
+            h.key_press(egui::Key::Escape);
+        }
+        step_until(&mut h, |app| !app.saving());
+        assert!(h.state().discard.is_some(), "the dirty document asks what to do with its unsaved changes");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        assert!(h.state().discard.is_none(), "Escape closes the question");
+        assert_eq!(h.state().session.documents().len(), 1, "Escape keeps the document");
     }
 }
 
