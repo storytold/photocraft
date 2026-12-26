@@ -156,6 +156,11 @@ pub(crate) struct VpApp {
     pub(crate) dialog: DialogId,
     /// What the workspace shows.
     pub(crate) source: Arc<PcVanishingSource>,
+    /// The session as the picture was last brought up to date with it: an undo or redo changes the session and reports
+    /// no event, so `take` compares against this.
+    seen: VanishingPointSession,
+    /// Whether a plane or paste drag is running, as the last event of either said.
+    gesture: bool,
 }
 
 /// The clipboard image the paste lands as, with its content bounds.
@@ -283,8 +288,6 @@ impl Preview {
         if session.strokes.is_empty() && !cut_paste {
             return self.hide(&mut guard);
         }
-        // Without strokes the paste shows on the layer, as the overlay does, so a drag does not swap what is behind it.
-        let context = PaintContext { new_layer: context.new_layer && !session.strokes.is_empty(), ..context };
         let Some(sc) = self.scene.algo(&session.planes) else { return self.hide(&mut guard) };
         let canvas = self.inputs.canvas;
         let selection = self.inputs.base.selection.as_ref();
@@ -633,6 +636,7 @@ fn open_on(
     let source = Arc::new(PcVanishingSource::new(base, layer, &surface, canvas, clip));
     let restored = restore.is_some();
     let (session, mut settings) = restore.unwrap_or_default();
+    let seen = session.clone();
     settings.paste = source.has_paste();
 
     let open = VanishingPointOpen::new([canvas.width(), canvas.height()], name, StampLimits::new(MAX_CLONE_STROKES, MAX_CLONE_DABS))
@@ -647,7 +651,7 @@ fn open_on(
         *locked(&source.preview.latest) = PaintContext::of(hosted.workspace(), source.has_paste());
         source.preview.paint_latest(hosted.workspace().session());
     }
-    app.vanishing = Some(VpApp { document, layer, dialog, source });
+    app.vanishing = Some(VpApp { document, layer, dialog, source, seen, gesture: false });
     app.ui.status = tl!("Vanishing Point: click four corners to create a plane").into();
     Ok(())
 }
@@ -699,10 +703,11 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let ok = hosted.take_ok();
     let (mut paint, mut refresh, mut refused) = (false, false, Vec::new());
     let (mut dragging, mut changed) = (false, false);
+    let mut gesture = None;
     for event in events {
         match &event {
-            VanishingPointEvent::Planes(e) => dragging = in_flight(e),
-            VanishingPointEvent::Paste(e) => dragging = in_flight(e),
+            VanishingPointEvent::Planes(e) => (dragging, gesture) = (in_flight(e), Some(in_flight(e))),
+            VanishingPointEvent::Paste(e) => (dragging, gesture) = (in_flight(e), Some(in_flight(e))),
             _ => {}
         }
         match event {
@@ -712,6 +717,16 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             VanishingPointEvent::Paste(e) if !in_flight(&e) => (paint, refresh) = (true, true),
             VanishingPointEvent::Stamp(_) => paint = true,
             _ => {}
+        }
+    }
+    // An undo or redo inside the workspace changes the session and reports no event: the picture follows it too. While
+    // a plane or the paste is dragged the session moves with the pointer, and the drop paints it.
+    if let Some(vp) = app.vanishing.as_mut() {
+        vp.gesture = gesture.unwrap_or(vp.gesture);
+        let session = hosted.workspace().session();
+        if !vp.gesture && vp.seen != *session {
+            vp.seen = session.clone();
+            (paint, refresh) = (true, true);
         }
     }
     if paint {
