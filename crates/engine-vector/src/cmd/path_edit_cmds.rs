@@ -447,7 +447,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "path.mergeShapeComponents",
             "Merge Shape Components",
-            r#""tolerance":px=0.1 (bakes the components' path operations into plain combined outlines, traced from the exact coverage),"stepName":"Combine Path Components"? (History step name; Path Selection sends it; default "Merge Shape Components"; any other value is refused)"#.into(),
+            r#""tolerance":px=0.1 (bakes the components' path operations into plain combined outlines that keep the curves and their anchors; tolerance = how closely curves too complex for that are traced from their coverage),"stepName":"Combine Path Components"? (History step name; Path Selection sends it; default "Merge Shape Components"; any other value is refused)"#.into(),
             merge_components,
         ),
         CommandSpec {

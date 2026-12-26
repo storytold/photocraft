@@ -962,7 +962,7 @@ pub(super) fn shape_rasterize(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "layer": id.0 }))
 }
 
-/// Traces the exact coverage of the shape's path back into plain outlines.
+/// Bakes the shape's path operations into plain outlines.
 pub(super) fn merge_components(s: &mut Session, p: &Value) -> Result<Value> {
     let tol = f64p(p, "tolerance").unwrap_or(0.1).clamp(0.05, 10.0);
     if let Some(ids) = combine_targets(s, p, &["layer"])? {
@@ -973,7 +973,7 @@ pub(super) fn merge_components(s: &mut Session, p: &Value) -> Result<Value> {
     shape_info(s, id)
 }
 
-/// Bakes `sh`'s path operations into plain combined outlines, traced from the exact coverage.
+/// Bakes `sh`'s path operations into plain combined outlines.
 fn bake_components(sh: &mut ShapeLayer, tol: f64) -> Result<()> {
     sh.path = bake_path(&sh.path, tol)?;
     sh.live = None;
@@ -981,14 +981,18 @@ fn bake_components(sh: &mut ShapeLayer, tol: f64) -> Result<()> {
     Ok(())
 }
 
-/// `path` with its path operations baked into plain combined outlines, traced from the exact
-/// coverage within `tol` px (Merge Shape Components). An empty area gives an empty path; an
+/// `path` with its path operations baked into plain combined outlines that keep the curves and their
+/// anchors (Merge Shape Components, #33964). Only a path too degenerate or complex to combine that way
+/// is traced from its coverage, within `tol` px. An empty area gives an empty path; an
 /// inverted path (a vector mask's) stays inverted around the merged area. An open subpath is
-/// refused: tracing its fill would close it, or drop a straight one or a lone anchor (a dot under
+/// refused: merging its fill would close it, or drop a straight one or a lone anchor (a dot under
 /// a round or square cap), losing the stroked geometry.
 pub fn bake_path(path: &Path, tol: f64) -> Result<Path> {
     if path.subpaths.iter().any(|sp| !sp.closed && !sp.knots.is_empty()) {
         return Err(EngineError::Other("Merge Shape Components needs closed paths: close or delete the open subpaths first".into()));
+    }
+    if let Some(merged) = vector::combine::combined_outlines(path) {
+        return Ok(merged);
     }
     // Trace at 4× resolution so the fitted outline follows the anti-aliased edge closely.
     const K: f64 = 4.0;

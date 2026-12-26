@@ -7610,6 +7610,8 @@ dependencies = [
 name = "photocraft-vector"
 version = "0.24.6"
 dependencies = [
+ "craft-geom",
+ "craft-pathops",
  "photocraft-color",
  "photocraft-doc",
  "photocraft-geom",
