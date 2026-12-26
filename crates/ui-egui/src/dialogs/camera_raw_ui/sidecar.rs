@@ -104,12 +104,16 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
     let sidecar = sidecar_path(path);
     let name = crate::file_open::display_name(&sidecar);
     match existing_sidecar_is_ours(&sidecar) {
-        Some(false) => {
+        Err(error) => {
+            crate::notices::error(app, crate::i18n::fmt(tl!("Could not write {name}: {error}"), &[("name", &name), ("error", &error.to_string())]));
+            return Stored::Failed;
+        }
+        Ok(Some(false)) => {
             let kept = crate::i18n::fmt(tl!("Kept {name}: written by another application"), &[("name", &name)]);
             crate::notices::post(app, kept, Vec::new(), craft::theme::variant::Tone::Neutral, None);
             return Stored::Skipped;
         }
-        None if params.is_identity() && raw.marks.is_empty() => return Stored::Defaults,
+        Ok(None) if params.is_identity() && raw.marks.is_empty() => return Stored::Defaults,
         _ => {}
     }
     // The crop it opened with stays in the file, though the dialog has no control for it; the rating and label go
@@ -123,12 +127,17 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
     Stored::Written(name)
 }
 
-/// `None` when there is no sidecar at `sidecar`, else whether PhotoCraft wrote it. One that
-/// can't be read or is too large to be ours counts as another application's.
+/// `Ok(None)` when there is no sidecar at `sidecar`, else whether PhotoCraft wrote it. One that
+/// can't be read or is too large to be ours counts as another application's. A lookup that fails
+/// for any reason but "not found" is an error: what is at the path is unknown.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn existing_sidecar_is_ours(sidecar: &str) -> Option<bool> {
-    std::fs::symlink_metadata(sidecar).ok()?;
-    Some(read_bounded(sidecar).is_some_and(|b| photocraft_io::camera_raw_xmp::is_photocraft_xmp(&b)))
+pub(super) fn existing_sidecar_is_ours(sidecar: &str) -> std::io::Result<Option<bool>> {
+    match std::fs::symlink_metadata(sidecar) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    Ok(Some(read_bounded(sidecar).is_some_and(|b| photocraft_io::camera_raw_xmp::is_photocraft_xmp(&b))))
 }
 
 /// The bytes of the regular file at `path` when it holds at most
@@ -143,8 +152,8 @@ pub(super) fn read_bounded(path: &str) -> Option<Vec<u8>> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn existing_sidecar_is_ours(_: &str) -> Option<bool> {
-    None
+fn existing_sidecar_is_ours(_: &str) -> std::io::Result<Option<bool>> {
+    Ok(None)
 }
 
 /// Save Settings…: the dialog's settings as a Camera Raw `.xmp` settings file.
