@@ -111,7 +111,7 @@ fn the_menu_lists_the_reference_entries_and_the_keyboard_chooses_a_feature_set()
 }
 
 /// #31541: the composer rows set every paragraph of the selected type layer in one history state, and the check follows
-/// the layer; without a type layer both are greyed.
+/// the layers; without a type layer, for a locked one and during a text edit both are greyed.
 #[test]
 fn the_composer_rows_set_the_selected_type_layer_and_show_its_composer() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
@@ -129,15 +129,32 @@ fn the_composer_rows_set_the_selected_type_layer_and_show_its_composer() {
 
     h.state_mut().run("type.create", json!({"box": [2, 2, 60, 40], "text": "One two\nThree", "size": 8})).unwrap();
     h.run_steps(2);
-    let states = |h: &AppHarness| h.state().session.active().unwrap().history.entries().len();
-    let before = states(&h);
+    let states = |h: &AppHarness| h.state().session.active().unwrap().history.entries().to_vec();
+    let before = states(&h).len();
     crate::menus::invoke(h.state_mut(), &ctx, "paragraphMenu.everyLineComposer", json!({})).unwrap();
     h.run_steps(2);
-    assert_eq!(states(&h), before + 1);
+    assert_eq!(states(&h).len(), before + 1);
+    assert_eq!(states(&h).last().unwrap(), "Set Paragraph Style");
     assert_eq!(rows(&h), [(true, false), (true, true)]);
     let target = super::super::target_text(h.state()).unwrap();
     assert!(target.paragraph_runs().iter().all(|p| p.style.every_line_composer), "both paragraphs changed");
     crate::menus::invoke(h.state_mut(), &ctx, "paragraphMenu.singleLineComposer", json!({})).unwrap();
     h.run_steps(2);
     assert_eq!(rows(&h), [(true, true), (true, false)]);
+
+    let first = h.state().session.active().unwrap().active_layer.unwrap().0;
+    let changes = [
+        ("type.setStyle", json!({"layer": first, "range": [0, 1], "everyLineComposer": true}), [(true, false), (true, false)], "paragraphs that differ"),
+        ("type.create", json!({"x": 2, "y": 20, "text": "New", "size": 8}), [(true, true), (true, false)], "another layer"),
+        ("layer.lockLayers", json!({"all": true}), [(false, true), (false, false)], "a locked layer"),
+        ("layer.lockLayers", json!({"all": false}), [(true, true), (true, false)], "unlocked again"),
+    ];
+    for (command, params, want, case) in changes {
+        h.state_mut().run(command, params).unwrap();
+        h.run_steps(2);
+        assert_eq!(rows(&h), want, "{case}");
+    }
+    crate::type_tool::edit_active(h.state_mut(), &ctx).unwrap();
+    h.run_steps(2);
+    assert_eq!(rows(&h), [(false, true), (false, false)], "a text edit");
 }

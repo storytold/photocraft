@@ -3,10 +3,9 @@
 //!
 //! Default, East Asian and Middle Eastern Features are the commands of Type › Language Options, with its check: one
 //! choice for the whole app, not one per layer. Single-line and Every-line Composer set every paragraph of the selected
-//! type layers and show theirs (#31541); during a text edit and without a type layer they are greyed. The other rows
-//! have no command yet: they are greyed, and of each either-or pair the one that PhotoCraft's text layout follows is
-//! checked. A row becomes live by leaving [`GREYED`] and
-//! getting its state and, in the registry entry, its run.
+//! type layers and show theirs (#31541); during a text edit, for a locked layer and without a type layer they are greyed.
+//! The other rows have no command yet: they are greyed, and of each either-or pair the one that PhotoCraft's text layout
+//! follows is checked. A row becomes live by leaving [`GREYED`] and getting its state and its case in [`run_fired`].
 
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandSet as _, CommandState};
@@ -89,26 +88,37 @@ pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
     ]
 }
 
-/// The two composer rows: whether they can be chosen, and the composer that every targeted paragraph has (`None` when
-/// they differ, which checks neither row). New type is single-line.
+/// The two composer rows: whether they can be chosen, and the composer that every paragraph of the targeted layers has
+/// (`None` when they differ, which checks neither row). New type is single-line.
 fn composer(app: &PhotocraftApp) -> (bool, Option<bool>) {
-    let mut paragraphs = super::defaults::formatting_targets(app).into_iter().flat_map(|(t, _)| t.paragraph_runs()).map(|run| run.style.every_line_composer);
-    let first = paragraphs.next().unwrap_or(false);
-    let shown = paragraphs.all(|every| every == first).then_some(first);
-    // Which paragraphs the choice reaches during a text edit is not measured in the reference application.
-    (app.ui.text_edit.is_none() && super::defaults::formatting_params(app).is_some(), shown)
+    // Read in place, as this runs every frame: a layer without paragraph runs is single-line.
+    let targets = super::defaults::formatting_targets(app);
+    let mut every = targets.iter().flat_map(|(t, _)| {
+        let plain = t.paragraphs.is_empty().then_some(false);
+        t.paragraphs.iter().map(|run| run.style.every_line_composer).chain(plain)
+    });
+    let first = every.next().unwrap_or(false);
+    let shown = every.all(|on| on == first).then_some(first);
+    // Which paragraphs the choice reaches during a text edit is not measured in the reference application. One locked
+    // layer refuses the change for the whole selection.
+    let enabled = app.ui.text_edit.is_none()
+        && app.session.active().is_some_and(|st| {
+            let mut layers = st.selected_layers().iter().filter(|id| super::text_layer(&st.doc, **id).is_some()).peekable();
+            layers.peek().is_some() && layers.all(|id| !st.doc.effective_locks(*id).all)
+        });
+    (enabled, shown)
 }
 
-/// Runs a fired command of the Paragraph menu; false for another set's command.
+/// Runs a fired composer row; false for the rows without a command and for another set's command.
 pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
-    let Some(command) = P::from_ref(command) else { return false };
-    let every = match command {
-        P::SingleLineComposer => false,
-        P::EveryLineComposer => true,
-        // The greyed rows have no command yet.
-        _ => return true,
+    let every = match P::from_ref(command) {
+        Some(P::SingleLineComposer) => false,
+        Some(P::EveryLineComposer) => true,
+        _ => return false,
     };
-    if composer(app).0 {
+    let (enabled, shown) = composer(app);
+    // The checked row again changes nothing, so it adds no history state.
+    if enabled && shown != Some(every) {
         super::defaults::apply(app, serde_json::json!({ "everyLineComposer": every }), None);
     }
     true

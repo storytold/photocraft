@@ -30,12 +30,20 @@ fn the_composer_is_set_for_every_paragraph_in_one_step_and_changes_the_breaks() 
     assert_eq!(states(&s).len(), before + 1);
     assert_eq!(states(&s).last().unwrap(), "Set Paragraph Style");
 
-    s.execute("type.setStyle", json!({"everyLineComposer": "single"})).unwrap_err();
+    for wrong in [json!("single"), Value::Null] {
+        s.execute("type.setStyle", json!({"everyLineComposer": wrong})).unwrap_err();
+    }
     assert_eq!(states(&s).len(), before + 1, "a refused value changes nothing");
 
     // One paragraph alone, then all back to today's breaks.
     let (composers, _) = shown(&s.execute("type.setStyle", json!({"layer": made["layer"], "range": [0, 1], "everyLineComposer": false})).unwrap());
-    assert_eq!((composers.first(), composers.last()), (Some(&false), Some(&true)), "{composers:?}");
+    assert_eq!(composers, [false, true, true]);
+    // The choice survives a PSD.
+    let psd = photocraft_io::export(&s.active().unwrap().doc, "psd", &Default::default()).unwrap().bytes;
+    let reopened = photocraft_io::import("composer.psd", &psd).unwrap().document;
+    let mut layers = reopened.layers.iter().filter_map(|l| if let photocraft_doc::LayerContent::Text(t) = &l.content { Some(t) } else { None });
+    let kept: Vec<bool> = layers.next().unwrap().paragraph_runs().iter().map(|p| p.style.every_line_composer).collect();
+    assert_eq!(kept, [false, true, true], "after saving and opening");
     let (_, back) = shown(&s.execute("type.setStyle", json!({"everyLineComposer": false})).unwrap());
     assert_eq!(back, single);
 }
