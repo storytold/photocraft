@@ -220,3 +220,89 @@ fn confirming_warp_text_is_one_undoable_step() {
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(warp(app), before);
 }
+
+/// #32434: with Lock Position on a selected type layer the entry stays enabled and answers with an alert, not the
+/// dialog. The run is refused with the same words.
+#[test]
+fn a_position_locked_layer_answers_with_an_alert_instead_of_the_dialog() {
+    let mut app = app_with_type();
+    app.run("layer.lockLayers", json!({"position": true})).unwrap();
+    let history = steps(&app);
+    assert!(crate::menus::is_enabled(&app, "type.warpText"));
+    let ctx = app.ctx().clone();
+    let error = crate::menus::invoke(&mut app, &ctx, "type.warpText", json!({})).unwrap_err();
+    let open: Vec<_> = app.framework.dialogs.open_dialogs();
+    assert_eq!(open.len(), 1, "one dialog, the alert");
+    let message = open[0].fields.as_ref().and_then(|f| f.get("message")?.as_str().map(str::to_owned)).expect("the alert's text");
+    assert!(message.contains("locked"), "{message}");
+    assert_eq!(error, message);
+    assert!(app.run("type.warpText", flag()).unwrap_err().to_string().contains(&message));
+    assert_eq!((warp(&app), steps(&app)), (None, history));
+}
+
+/// Not measured, so as before: a warp while the text is being edited opens and applies.
+#[test]
+fn a_position_locked_layer_is_still_warped_while_its_text_is_edited() {
+    let mut app = app_with_type();
+    app.run("layer.lockLayers", json!({"position": true})).unwrap();
+    let ctx = app.ctx().clone();
+    crate::type_tool::edit_active(&mut app, &ctx).unwrap();
+    let (id, _) = open(&mut app);
+    set(&mut app, id, "style", json!("arc"));
+    confirm(&mut app, id);
+    assert!(warp(&app).is_some());
+}
+
+/// #32434: a played step is judged by its own layer, not by the position-locked one that is selected.
+#[test]
+fn a_played_step_is_judged_by_its_own_layer() {
+    use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
+    let mut app = app_with_type();
+    let free = app.session.active().unwrap().active_layer.unwrap();
+    app.run("type.create", json!({"x": 20, "y": 60, "text": "Locked", "size": 24})).unwrap();
+    app.run("layer.lockLayers", json!({"position": true})).unwrap();
+    let mut own = flag();
+    own["layer"] = json!(free.0);
+    for (name, step) in [("Own", own), ("Selected", flag())] {
+        let mut action = Action::new(name, vec![ActionStep::new("type.warpText", step)]);
+        action.dialogs.insert(0);
+        app.session.actions_mut().list.push(action).unwrap();
+    }
+
+    app.run("actions.play", json!({"action": "Own"})).unwrap();
+    let id = app.framework.dialogs.stack().top().expect("the step's editor opens");
+    confirm(&mut app, id);
+    assert!(warp_of(&app.session.active().unwrap().doc, free).is_some());
+    assert_eq!(warp(&app), None, "the selected layer stays as it is");
+
+    let _ = app.run("actions.play", json!({"action": "Selected"}));
+    let id = app.framework.dialogs.stack().top().expect("the alert");
+    assert!(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_none_or(|dialog| !dialog.fields().contains("bend")), "no Warp Text dialog");
+    assert_eq!(warp(&app), None);
+}
+
+/// #32434: a step with a `range` and no layer changes the active layer only, so another selected layer's lock is not asked.
+#[test]
+fn a_played_range_step_is_judged_by_the_active_layer() {
+    use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
+    let mut app = app_with_type();
+    let free = app.session.active().unwrap().active_layer.unwrap();
+    app.run("type.create", json!({"x": 20, "y": 60, "text": "Locked", "size": 24})).unwrap();
+    let locked = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.lockLayers", json!({"position": true})).unwrap();
+    app.run("layer.select", json!({"layer": free.0})).unwrap();
+    app.run("layer.select", json!({"layer": locked.0, "mode": "toggle"})).unwrap();
+    app.session.active_mut().unwrap().set_active_layer(Some(free));
+    assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
+    let mut step = flag();
+    step["range"] = json!([0, 1]);
+    let mut action = Action::new("Range", vec![ActionStep::new("type.warpText", step)]);
+    action.dialogs.insert(0);
+    app.session.actions_mut().list.push(action).unwrap();
+    app.run("actions.play", json!({"action": "Range"})).unwrap();
+    let id = app.framework.dialogs.stack().top().expect("a dialog");
+    assert!(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_some_and(|dialog| dialog.fields().contains("bend")), "the step's editor");
+    confirm(&mut app, id);
+    let doc = &app.session.active().unwrap().doc;
+    assert!(warp_of(doc, free).is_some() && warp_of(doc, locked).is_none());
+}

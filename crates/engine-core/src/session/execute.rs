@@ -97,8 +97,8 @@ impl Session {
     /// refused command leaves it floating) and again after: a hidden layer the Edit commands and
     /// filters would change, the precondition (on a named layer for commands that take one), a job
     /// running on the document, a hidden target of the painting tools and Move, a refusal
-    /// that would otherwise come after the drop (Black & White, Shadows/Highlights, a Levels
-    /// pick in CMYK or Lab), then the
+    /// that would otherwise come after the drop (such as Black & White, a Levels pick in CMYK
+    /// or Lab, or Warp Text on a locked position), then the
     /// engine crates' `admit` hooks (the Magic Eraser's colour-mode alert). The run params (the Channels panel's target filled in) when it
     /// may run.
     pub(crate) fn admit(&mut self, id: &str, spec: &commands::CommandSpec, params: &Value) -> Result<Value> {
@@ -166,6 +166,13 @@ impl Session {
         // Content-Aware Fill on a locked layer likewise (#23469).
         if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
             crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
+        }
+        // Warp Text on a layer with a locked position likewise (#32434).
+        if id == "type.warpText"
+            && crate::float_cmds::drops_for(self, id)
+            && let Some(why) = crate::type_extra_cmds::warp_text_refusal(self, &run_params)
+        {
+            return Err(EngineError::Other(why.into()));
         }
         // Auto Tone with an algorithm it doesn't know, or one the document's mode can't use, likewise (#28043).
         if id == "image.autoTone" {

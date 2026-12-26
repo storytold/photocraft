@@ -935,6 +935,24 @@ fn detach_from_path(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ---------- warp ----------
 
+/// Why Warp Text refuses the layers `p` targets: one of them has its position locked (#32434). The dialog's alert and
+/// the command say the same. A position lock held by an enclosing group and a warp of the text being edited aren't
+/// measured and pass. Lock All alone passes too: the run refuses it on its own.
+pub fn warp_text_refusal(s: &Session, p: &Value) -> Option<&'static str> {
+    let ids = format_targets(s, p).ok()?;
+    let doc = &s.active()?.doc;
+    if !ids.iter().any(|id| Some(*id) != s.edited_text_layer && doc.layer(*id).is_some_and(|l| l.locks.position)) {
+        return None;
+    }
+    Some(if ids.len() > 1 { WARP_TEXT_ONE_LOCKED } else { WARP_TEXT_LOCKED })
+}
+
+/// [`warp_text_refusal`] for a single layer.
+pub const WARP_TEXT_LOCKED: &str = "Warp Text can't change this layer because the layer is locked.";
+
+/// [`warp_text_refusal`] for several layers.
+pub const WARP_TEXT_ONE_LOCKED: &str = "Warp Text can't change these layers because one of the layers is locked.";
+
 fn warp_text(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "type.warpText";
     let style = p.get("style").and_then(Value::as_str).unwrap_or("arc");
@@ -949,6 +967,9 @@ fn warp_text(s: &mut Session, p: &Value) -> Result<Value> {
         horizontal: p.get("orientation").and_then(Value::as_str) != Some("vertical"),
     });
     let out = json!({"warp": warp});
+    if let Some(message) = warp_text_refusal(s, p) {
+        return Err(EngineError::Other(message.into()));
+    }
     with_text_targets(s, p, "Warp Text", |t, _| {
         t.warp = warp.clone();
         Ok(())
@@ -2190,6 +2211,10 @@ mod type_convert_paragraph_box_tests;
 #[cfg(test)]
 #[path = "type_convert_locked_layer_tests.rs"]
 mod type_convert_locked_layer_tests;
+
+#[cfg(test)]
+#[path = "warp_text_position_lock_tests.rs"]
+mod warp_text_position_lock_tests;
 
 #[cfg(test)]
 #[path = "type_convert_selected_layers_tests.rs"]

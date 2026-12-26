@@ -199,6 +199,8 @@ fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> R
         Ok(crate::menus::view_cmds::dialogs::layer_comps_recorded_editor(app, &label_of(command), values))
     } else if crate::sizing::is_sizing(command) {
         crate::sizing::open_with(app, command, values).ok_or_else(|| tl!("No document.").into())
+    } else if command == "type.warpText" {
+        crate::filter_dialog::open_recorded_warp_text(app, values)
     } else if crate::filter_dialog::has_dialog(command)
         || crate::adjust_dialog::has_dialog(command)
         || (command == crate::equalize_ui::COMMAND && crate::equalize_ui::asks(app))

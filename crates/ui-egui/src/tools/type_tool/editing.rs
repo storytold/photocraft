@@ -997,6 +997,12 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
     }
 }
 
+/// Tells the engine which layer of the active document has its text open for editing.
+pub(crate) fn tell_edited_layer(app: &mut PhotocraftApp) {
+    let edit = app.ui.text_edit.as_ref().filter(|ed| edit_home(app, ed).is_some_and(|home| app.session.active_index() == Some(home)));
+    app.session.edited_text_layer = edit.map(|ed| LayerId(ed.layer));
+}
+
 /// End an empty Type Mask session before engine command `id` runs (#12089). Its hidden working
 /// layer is undone only while the session's step is the latest, so a command that records a step
 /// of its own would leave the layer and its "New Type Layer" state behind. The reference
@@ -1008,6 +1014,7 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
 /// which record no step (#27923). A mask with text keeps today's behaviour. The command also learns
 /// here which layer is the mask's working layer.
 pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) {
+    tell_edited_layer(app);
     let mask = app.ui.text_edit.as_ref().filter(|ed| ed.mask);
     app.session.type_mask_layer = mask.filter(|ed| edit_home(app, ed).is_some_and(|home| app.session.active_index() == Some(home))).map(|ed| LayerId(ed.layer));
     let Some(ed) = mask else { return };
