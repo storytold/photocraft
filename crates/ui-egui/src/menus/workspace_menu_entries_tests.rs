@@ -107,3 +107,12 @@ fn a_saved_workspace_named_workspace_keeps_the_generic_reset_label() {
     crate::workspace_ui::save(&mut app, "Workspace").unwrap();
     assert_eq!(reset(&app), "Reset Workspace");
 }
+
+/// A saved workspace with an ordinary name gets the generic label too, not `Reset {name}`; with "Workspace" the two
+/// read the same, so only a name like this one tells them apart.
+#[test]
+fn a_saved_workspace_with_an_ordinary_name_keeps_the_generic_reset_label() {
+    let mut app = new_app();
+    crate::workspace_ui::save(&mut app, "My Layout").unwrap();
+    assert_eq!(reset(&app), "Reset Workspace");
+}
