@@ -12,10 +12,13 @@ pub(crate) fn focus_editor(ctx: &egui::Context) {
 
 const FOCUS_WANTED: &str = "photocraft.type-editor-focus-wanted";
 
-/// Moves the keyboard to the editor just shown when a session start asked for it ([`focus_editor`]).
+/// Moves the keyboard to the editor just shown when something asked for it ([`focus_editor`]). The Commit and Cancel
+/// chords reach the editor only once it has been drawn with the keyboard, so another frame is asked for: with a still
+/// pointer none would come before the next key, and that key would be lost (#33032).
 pub(super) fn take_editor_focus(ctx: &egui::Context) {
     if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(FOCUS_WANTED))).is_some() {
         let _ = focus::request(ctx, FocusTarget::Doc(super::controls::TYPE_EDITOR));
+        ctx.request_repaint();
     }
 }
 
@@ -394,6 +397,22 @@ pub(crate) fn toggle_hyphenate(app: &mut PhotocraftApp) {
     }
     let on = !(any && all);
     set_style(app, &ed, (a, b), json!({ "hyphenate": on }), true);
+}
+
+/// ⇧⌘L/C/R/J/F: aligns every paragraph of the edited layer, wherever the caret or the selection is, as measured in the
+/// reference application (#28586); the alignment buttons change only the caret's paragraph. It shares the typing
+/// session's history state, and a pending typing style at the caret outlives it.
+pub(super) fn align_paragraphs(app: &mut PhotocraftApp, align: craft::text::ui::character::TextAlign) {
+    let Some(align) = super::values::align_name(align) else { return };
+    let Some(ed) = app.ui.text_edit.clone() else { return };
+    let Some(chars) = app.session.active().and_then(|s| text_layer(&s.doc, LayerId(ed.layer))).map(|t| t.text.chars().count()) else { return };
+    let kept = super::insertion_style::pending(app).cloned();
+    let props = json!({ "align": align });
+    set_style(app, &ed, (0, chars), props.clone(), false);
+    name_edit_history(app);
+    if let Some(kept) = kept {
+        super::insertion_style::rebase(app, kept, &props);
+    }
 }
 
 /// Preferences ▸ Type ▸ Automatic detection of Bulleted and Numbered lists while typing (#17396). When the space just
