@@ -38,8 +38,11 @@ installs the missing families that the suite's font store lists (Google Fonts,
 Noto, and index URLs the user added), then redraws the type layers that use
 them. It downloads only while the user has font downloads turned on in the font
 manager, and it never turns them on itself: with them off it fails and installs
-nothing. `"families": [...]` limits it to the families named (ignoring case; it
-needs `download`, and `download` does not go with `map`). The reply lists the
+nothing. A missing face of an installed family (listed as the family and the
+face, such as "Montserrat Black") is installed with its family.
+`"families": [...]` limits it to the families named (ignoring case; a missing
+face goes by its family or its listed name; it needs `download`, and `download`
+does not go with `map`). The reply lists the
 families it `installed`, the ones the store does not list (`unavailable`), any
 that `failed`, the names asked for that the document does not miss (`ignored`)
 and the index sources that could not be loaded (`sourceProblems`; a family from

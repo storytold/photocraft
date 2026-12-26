@@ -4,7 +4,7 @@
 //! `FakeStore`) takes the place of the network.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use craft_font_manager::index::Index;
 use craft_font_manager::store::{Call, FakeStore, Installer};
@@ -92,6 +92,7 @@ fn history_len(s: &Session) -> usize {
 
 #[test]
 fn download_installs_the_missing_families_the_store_lists_and_nothing_else() {
+    let _installs = catalog_installs();
     let (store, dir) = store("listed", true);
     let mut s = session_with(&[LISTED, UNLISTED, INSTALLED], &store);
     let missing = s.execute("type.resolveMissingFonts", json!({})).unwrap()["missing"].clone();
@@ -126,6 +127,7 @@ fn download_never_turns_font_downloads_on() {
 
 #[test]
 fn families_limits_the_download_to_the_ones_named() {
+    let _installs = catalog_installs();
     let (store, dir) = store("families", true);
     let mut s = session_with(&[LISTED, ALSO_LISTED], &store);
 
@@ -140,6 +142,7 @@ fn families_limits_the_download_to_the_ones_named() {
 
 #[test]
 fn families_match_the_missing_ones_ignoring_case() {
+    let _installs = catalog_installs();
     let (store, dir) = store("case", true);
     let mut s = session_with(&[LISTED], &store);
 
@@ -166,6 +169,7 @@ fn a_request_that_matches_nothing_says_so() {
 
 #[test]
 fn null_map_and_families_are_the_same_as_leaving_them_out() {
+    let _installs = catalog_installs();
     let (store, dir) = store("null", true);
     let mut s = session_with(&[LISTED], &store);
 
@@ -216,6 +220,18 @@ fn an_index_that_could_not_be_loaded_is_named_in_the_reply() {
 /// A family the stand-in store installs, that the installed-font catalog also gains (what the
 /// suite's store does by rescanning it), so the command's registration and redraw run.
 const FRESH: &str = "Zetbrains Down";
+
+/// Held for the whole of each test whose download succeeds, whichever store it installs through.
+/// The installed-font catalog and the shared text engine are the process's, and every successful
+/// download registers what the catalog gained (once per catalog change): with plain `cargo test`,
+/// one test's registration would otherwise take the fonts another just installed through
+/// [`CatalogStore`], and that one's layer is not redrawn.
+static CATALOG_INSTALLS: Mutex<()> = Mutex::new(());
+
+/// Takes [`CATALOG_INSTALLS`] (a test that failed while holding it leaves it usable).
+fn catalog_installs() -> std::sync::MutexGuard<'static, ()> {
+    CATALOG_INSTALLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// [`FakeStore`] whose installs also add the files to the installed-font catalog.
 struct CatalogStore {
@@ -305,6 +321,7 @@ fn layer_bounds(s: &Session) -> [i32; 4] {
 
 #[test]
 fn an_installed_family_is_registered_and_its_type_layers_are_redrawn() {
+    let _installs = catalog_installs();
     let dir = std::env::temp_dir().join(format!("photocraft-7532-{}-registered", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let files: HashMap<String, Vec<u8>> = [(file_path(FRESH), renamed_font(FRESH))].into();
@@ -365,5 +382,72 @@ fn map_and_download_are_not_combined() {
 
     assert!(both.is_err());
     assert!(store.calls().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #26999: a missing face is reported by family and face, and the store lists it by its family.
+#[test]
+fn a_missing_face_of_an_installed_family_is_installed_with_its_family() {
+    const FAMILY: &str = "Store Gap Probe";
+    let _installs = catalog_installs();
+    let face = |source: &[u8], ps: &str| super::tests::renamed_face(source, FAMILY, ps);
+    let dir = std::env::temp_dir().join(format!("photocraft-26999-{}-face", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let files: HashMap<String, Vec<u8>> = [(file_path(FAMILY), face(&photocraft_text::fonts::JETBRAINS_MONO_REGULAR, "StoreGapProbe-Black"))].into();
+    let fake = FakeStore::new(&dir, files).with_index(index_of(&[FAMILY]));
+    fake.allow_downloads(true).expect("the stand-in takes the setting");
+    let store = Arc::new(CatalogStore { inner: Arc::new(fake), dir: dir.clone() });
+    {
+        let mut engine = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        engine.fonts.load_system_fonts();
+        engine.register_font_data(face(&photocraft_text::fonts::INTER_REGULAR, "StoreGapProbe-Regular"));
+    }
+    let mut s = crate::session();
+    s.font_store = Some(Arc::clone(&store) as Arc<dyn Installer>);
+    s.execute("file.new", json!({"width": 300, "height": 200})).unwrap();
+    let black = json!({"x": 20, "y": 40, "text": "Ab", "size": 24, "font": FAMILY, "weight": 900, "postscriptName": "StoreGapProbe-Black"});
+    s.execute("type.create", black).unwrap();
+    assert_eq!(s.execute("type.resolveMissingFonts", json!({})).unwrap()["missing"], json!(["Store Gap Probe Black"]));
+    let before = layer_bounds(&s);
+
+    let out = s.execute("type.resolveMissingFonts", json!({"download": true})).unwrap();
+
+    assert_eq!(installs(&store.inner), [FAMILY]);
+    assert_eq!((&out["installed"], &out["unavailable"]), (&json!([FAMILY]), &json!([])));
+    assert_eq!(out["missing"], json!([]), "the face is no longer missing");
+    assert_ne!(layer_bounds(&s), before, "the layer is drawn in the installed face");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn families_names_a_missing_face_by_its_family_or_as_it_is_listed() {
+    // A family of its own, so no font installed on the machine has the faces.
+    const FAMILY: &str = "Listed Gap Probe";
+    const BLACK: &str = "Listed Gap Probe Black";
+    let _installs = catalog_installs();
+    let dir = std::env::temp_dir().join(format!("photocraft-26999-{}-families", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let files: HashMap<String, Vec<u8>> = [LISTED, FAMILY].iter().map(|f| (file_path(f), b"font".to_vec())).collect();
+    let store = FakeStore::new(&dir, files).with_index(index_of(&[LISTED, FAMILY]));
+    store.allow_downloads(true).expect("the stand-in takes the setting");
+    let store = Arc::new(store);
+    let regular = super::tests::renamed_face(&photocraft_text::fonts::INTER_REGULAR, FAMILY, "ListedGapProbe-Regular");
+    photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).register_font_data(regular);
+    let mut s = session_with(&[LISTED], &store);
+    for (y, ps, italic) in [(100, "ListedGapProbe-Black", false), (150, "ListedGapProbe-BlackItalic", true)] {
+        let face = json!({"x": 20, "y": y, "text": "Ab", "size": 24, "font": FAMILY, "weight": 900, "italic": italic, "postscriptName": ps});
+        s.execute("type.create", face).unwrap();
+    }
+    let missing = s.execute("type.resolveMissingFonts", json!({})).unwrap()["missing"].clone();
+    assert!(missing.as_array().unwrap().len() == 3 && missing.as_array().unwrap().contains(&json!(BLACK)), "{missing}");
+
+    for name in [FAMILY, BLACK] {
+        let earlier = installs(&store).len();
+        let out = s.execute("type.resolveMissingFonts", json!({"download": true, "families": [name]})).unwrap();
+        assert_eq!(installs(&store)[earlier..], [FAMILY], "{name}: the family is installed once and nothing else is");
+        assert_eq!((&out["installed"], &out["ignored"]), (&json!([FAMILY]), &json!([])), "{name}");
+        // The stand-in's files are no fonts, so the faces stay missing, as the reports named them.
+        assert_eq!(out["missing"], missing, "{name}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
