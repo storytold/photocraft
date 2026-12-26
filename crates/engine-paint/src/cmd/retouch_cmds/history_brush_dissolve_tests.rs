@@ -1,6 +1,5 @@
-//! #17839: History Brush in Dissolve mode scatters whole source pixels in Indexed Color and Bitmap
-//! documents instead of blending smoothly, with probability following tip coverage × opacity.
-//! Other blend modes and other colour modes keep today's behaviour.
+//! #17839, #33992: History Brush in Dissolve mode scatters whole source pixels instead of blending
+//! smoothly, with probability following tip coverage × opacity.
 
 use photocraft_color::{Color, ColorMode, SampleType};
 use photocraft_doc::{ColorTable, Document, Size};
@@ -25,6 +24,18 @@ fn indexed_session() -> Session {
     let mut doc = Document::with_background("t", Size::new(80, 80), ColorMode::Indexed, SampleType::U8, Color::rgb(grey, grey, grey));
     doc.color_table = Some(ColorTable { colors: vec![[128, 128, 128], [255, 0, 0]], transparent: None });
     s.add_document(doc, None);
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    s
+}
+
+/// An 80 × 80 document whose initial snapshot (0) is grey `(128,128,128)` and whose current state
+/// is red (its grey in Grayscale).
+fn filled_session(mode: ColorMode, depth: SampleType) -> Session {
+    let mut s = crate::session();
+    let grey = 128.0 / 255.0;
+    s.add_document(Document::with_background("t", Size::new(80, 80), mode, depth, Color::rgb(grey, grey, grey)), None);
     s.execute("select.all", json!({})).unwrap();
     s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
     s.execute("select.deselect", json!({})).unwrap();
@@ -104,34 +115,37 @@ fn bitmap_dissolve_scatters_only_black_and_white_following_coverage_times_opacit
 }
 
 #[test]
-fn normal_mode_is_threshold_and_rgb_dissolve_keeps_todays_behaviour() {
-    // Normal mode in Bitmap is Threshold on main (#17837): a 50 % stroke copies the source pixel
-    // whole rather than blending it.
+fn bitmap_normal_mode_is_threshold() {
+    // Normal mode in Bitmap is Threshold (#17837): a 50 % stroke copies the source pixel whole
+    // rather than blending it.
     let mut s = bitmap_session();
     s.execute("paint.historyBrush", json!({"points": [[CENTRE, CENTRE]], "size": 40, "hardness": 0, "opacity": 50, "mode": "Normal", "snapshot": 0})).unwrap();
     let mid = rgba8(&s, CENTRE, CENTRE)[0];
     assert_eq!(mid, 0, "Bitmap Normal mode copies the source whole (Threshold): got {mid}");
+}
 
-    // RGB Dissolve keeps today's behaviour (unmeasured).
-    let mut rgb = crate::session();
-    let doc = Document::with_background("t", Size::new(80, 80), ColorMode::Rgb, SampleType::U8, Color::BLACK);
-    rgb.add_document(doc, None);
-    rgb.execute("select.all", json!({})).unwrap();
-    rgb.execute("edit.fill", json!({"contents": "color", "color": "#ffffff"})).unwrap();
-    rgb.execute("select.deselect", json!({})).unwrap();
-    rgb.execute("paint.historyBrush", json!({"points": [[CENTRE, CENTRE]], "size": 40, "hardness": 0, "opacity": 50, "mode": "Dissolve", "snapshot": 0}))
-        .unwrap();
-    let rgb_mid = rgba8(&rgb, CENTRE, CENTRE)[0];
-    assert!(rgb_mid > 10 && rgb_mid < 245, "RGB Dissolve keeps today's behaviour: got {rgb_mid}");
+/// #33992: outside Indexed Color and Bitmap a Dissolve dab blended evenly, as Normal does.
+#[test]
+fn rgb_and_grayscale_dissolve_scatters_whole_source_pixels() {
+    for (name, mode, depth) in [("RGB/8", ColorMode::Rgb, SampleType::U8), ("Grayscale/16", ColorMode::Grayscale, SampleType::U16)] {
+        let mut s = filled_session(mode, depth);
+        let before = rgba8(&s, CENTRE, CENTRE);
+        s.execute("paint.historyBrush", json!({"points": [[CENTRE, CENTRE]], "size": 40, "hardness": 100, "opacity": 50, "mode": "Dissolve", "snapshot": 0}))
+            .unwrap();
+        let (changed, total) = count_scattered(&s, before, [128, 128, 128, 255], name);
+        let share = changed as f64 / total as f64;
+        assert!((0.42..=0.58).contains(&share), "{name}: {changed}/{total} ({share:.3}) at 50 % with a hard tip");
+    }
 }
 
 /// The live stroke (what the canvas draws, and offers on release) scatters exactly as the command
-/// does without live pixels, in Indexed Color and Bitmap documents.
+/// does without live pixels.
 #[test]
 fn live_stroke_matches_the_direct_command() {
     use super::super::{LiveRetouch, LiveRetouchExt};
     let p = json!({"points": [[CENTRE - 6, CENTRE], [CENTRE + 6, CENTRE]], "size": 40, "hardness": 0, "opacity": 50, "mode": "Dissolve", "snapshot": 0});
-    for (name, make) in [("Indexed", indexed_session as fn() -> Session), ("Bitmap", bitmap_session)] {
+    let rgb = || filled_session(ColorMode::Rgb, SampleType::U8);
+    for (name, make) in [("Indexed", indexed_session as fn() -> Session), ("Bitmap", bitmap_session), ("RGB", rgb)] {
         let mut direct = make();
         direct.execute("paint.historyBrush", p.clone()).unwrap();
 
