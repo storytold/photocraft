@@ -33,9 +33,25 @@ fn a_flare_at_230_percent_is_as_bright_as_measured() {
     assert!(far.iter().zip([185.0, 159.0, 172.0]).all(|(got, want)| (got - want).abs() < 8.0), "{far:?} at (250, 150)");
 }
 
+/// The other lenses in the same picture: two flood like the Zoom lens, the Movie Prime lens brightens evenly.
+#[test]
+fn the_other_lenses_are_as_bright_as_measured_between_200_and_300_percent() {
+    let measured = [
+        (LensType::Prime35, [(215.0, 213.32), (230.0, 232.90), (250.0, 248.83), (275.0, 254.85)]),
+        (LensType::Prime105, [(215.0, 250.26), (230.0, 254.60), (250.0, 255.0), (275.0, 255.0)]),
+        (LensType::MoviePrime, [(215.0, 77.89), (230.0, 94.81), (250.0, 119.27), (275.0, 149.97)]),
+    ];
+    for (lens, means) in measured {
+        for (brightness, want) in means {
+            let got = mean(&flare(lens, brightness));
+            assert!((got - want).abs() < 2.5, "{lens:?} at {brightness} %: {got}, not {want}");
+        }
+    }
+}
+
 #[test]
 fn the_measured_levels_stay() {
-    for (brightness, want) in [(100.0, 16.81), (130.0, 41.98), (300.0, 255.0)] {
+    for (brightness, want) in [(100.0, 16.81), (130.0, 41.98), (200.0, 184.85), (300.0, 255.0)] {
         let got = mean(&flare(LensType::Zoom, brightness));
         assert!((got - want).abs() < 1.5, "{brightness} %: {got}, not {want}");
     }
