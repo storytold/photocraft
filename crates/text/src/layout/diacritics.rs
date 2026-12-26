@@ -1,14 +1,15 @@
 //! The diacritic positions of a character style (#32331): how far the marks of Arabic and Hebrew text move from where
 //! the font puts them. Measured in the reference application, in thousandths of an em:
 //!
-//! - The horizontal position moves every such mark along the line, to the right for a positive value.
+//! - The horizontal position moves such a mark along the line, to the right for a positive value.
 //! - The vertical position moves an Arabic vowel mark away from its letter by what it is above 100: a mark above the
 //!   letter up, a mark below it down. Hebrew points (but U+FB1E), the hamza marks and most of the older Quranic annotation signs keep
 //!   their height; [`mark`] lists which.
 //! - A mark follows the style of its own character, not its letter's. A glyph that joins marks follows the first.
 //! - A glyph that joins a mark above with one below keeps its height.
-//! - Marks of other scripts stay, and so do the Arabic ones not measured (U+0898 to U+089F, U+08CA to U+08D2).
+//! - Marks of other scripts stay, and so do U+08D3 and the Arabic ones not measured (U+0898 to U+089F, U+08CA to U+08D2).
 
+use icu_properties::{CodePointMapData, props::CanonicalCombiningClass};
 use parley::Run;
 use photocraft_doc::text::{CharStyle, DIACRITIC_Y_DEFAULT};
 use skrifa::raw::TableProvider;
@@ -31,7 +32,7 @@ pub(super) enum Mark {
     Still,
 }
 
-/// How `ch` follows the diacritic positions; `None` for what they leave alone.
+/// How `ch` follows the diacritic positions; `None` when it is no mark.
 fn mark(ch: char) -> Option<Mark> {
     Some(match u32::from(ch) {
         0x061A | 0x064D | 0x0650 | 0x0656 | 0x065C | 0x065F => Mark::Below,
@@ -40,7 +41,7 @@ fn mark(ch: char) -> Option<Mark> {
         0x0616..=0x0619 | 0x064B..=0x0653 | 0x0657..=0x065E | 0x0670 | 0x06E4 => Mark::Above,
         0x0610..=0x0615 | 0x0654 | 0x0655 | 0x06D6..=0x06DC | 0x06DF..=0x06E3 | 0x06E7 | 0x06E8 | 0x06EA..=0x06ED => Mark::Across,
         0x0591..=0x05BD | 0x05BF | 0x05C1 | 0x05C2 | 0x05C4 | 0x05C5 | 0x05C7 => Mark::Across,
-        0x0300..=0x036F | 0x0898..=0x089F | 0x08CA..=0x08D3 => Mark::Still,
+        _ if shaping_class(ch) != 0 => Mark::Still,
         _ => return None,
     })
 }
@@ -84,8 +85,18 @@ pub(super) fn offset(kind: Mark, style: &CharStyle, size_px: f32) -> (f32, f32) 
 /// A character of the text: its byte offset, the character and the index of its style.
 type StyledChar = (usize, char, usize);
 
-/// A mark in the text: its character, how it moves and the index of its style.
-type StyledMark = (char, Mark, usize);
+/// A mark the shaper draws after a letter.
+struct DrawnMark {
+    ch: char,
+    kind: Mark,
+    /// The index of its style.
+    style: usize,
+    /// Which letter it belongs to, counted in the text.
+    letter: usize,
+}
+
+/// Has no glyph and is no letter: it only keeps marks apart.
+const GRAPHEME_JOINER: char = '\u{34F}';
 
 /// The mark each glyph of `run` draws and the index of that mark's style, in the order the visual clusters give the
 /// glyphs. Empty when no style of the run moves its marks. `text_of` gives the shaped text of a range and `style_of` the
@@ -130,37 +141,64 @@ pub(super) fn glyph_marks<'t>(
         .collect()
 }
 
-/// The marks of `chars` (in text order) that have a glyph, in the order the shaper draws them: after each letter the
-/// hamza and the small letters drawn like it, then shadda, the vowels and the others. A mark the letter is composed with
-/// (`has`: the font has that letter) is part of the letter.
-fn drawn_marks(chars: &[StyledChar], has: impl Fn(char) -> bool) -> Vec<StyledMark> {
-    let mut marks: Vec<(usize, u8, StyledMark)> = Vec::new();
-    let (mut letters, mut letter) = (0, None);
-    for &(_, ch, style) in chars {
-        let Some(kind) = mark(ch) else {
-            (letters, letter) = (letters + 1, Some(ch));
-            continue;
-        };
-        if letter.and_then(|l| composed(l, ch)).is_some_and(&has) {
-            letter = None;
-            continue;
-        }
-        let rank = match ch {
-            '\u{654}' | '\u{655}' | '\u{658}' | '\u{6DC}' | '\u{6E3}' | '\u{6E7}' | '\u{6E8}' | '\u{8D3}' | '\u{8F3}' => 0,
-            '\u{651}' => 1,
-            '\u{64B}'..='\u{652}' | '\u{670}' => 2,
-            _ => 3,
-        };
-        marks.push((letters, rank, (ch, kind, style)));
+/// The class the shaper sorts the marks after a letter by, 0 for a character that is no such mark: Unicode's combining
+/// class, with the Hebrew points in the order fonts expect and shadda before the vowels.
+fn shaping_class(ch: char) -> u8 {
+    const HEBREW: [u8; 17] = [22, 15, 16, 17, 23, 18, 19, 20, 21, 14, 24, 12, 25, 13, 10, 11, 26];
+    match CodePointMapData::<CanonicalCombiningClass>::new().get(ch).0 {
+        class @ 10..=26 => HEBREW.get(usize::from(class) - 10).copied().unwrap_or(class),
+        class @ 27..=32 => class + 1,
+        33 => 27,
+        class => class,
     }
-    marks.sort_by_key(|&(letter, rank, _)| (letter, rank));
-    marks.into_iter().map(|(.., m)| m).collect()
+}
+
+/// The marks the shaper moves before the vowels when they come first in their class: the hamza and the small letters
+/// drawn like it.
+const MOVED_FORWARD: [char; 14] =
+    ['\u{654}', '\u{655}', '\u{658}', '\u{6DC}', '\u{6E3}', '\u{6E7}', '\u{6E8}', '\u{8CA}', '\u{8CB}', '\u{8CD}', '\u{8CE}', '\u{8CF}', '\u{8D3}', '\u{8F3}'];
+
+/// The marks of `chars` (in text order) that have a glyph, in the order the shaper draws them. A mark the letter is
+/// composed with (`has`: the font has that letter) is part of the letter.
+fn drawn_marks(chars: &[StyledChar], has: impl Fn(char) -> bool) -> Vec<DrawnMark> {
+    let mut drawn = Vec::new();
+    // Each part but the first starts with its letter.
+    for (letter, part) in chars.chunk_by(|_, &(_, ch, _)| ch == GRAPHEME_JOINER || mark(ch).is_some()).enumerate() {
+        let mut marks: Vec<(u8, DrawnMark)> = part
+            .iter()
+            .filter(|&&(_, ch, _)| ch != GRAPHEME_JOINER)
+            .filter_map(|&(_, ch, style)| Some((shaping_class(ch), DrawnMark { ch, kind: mark(ch)?, style, letter })))
+            .collect();
+        marks.sort_by_key(|&(class, _)| class);
+        let mut front = 0;
+        for (class, moved_class) in [(220, 22), (230, 26)] {
+            let from = marks.partition_point(|m| m.0 < class);
+            let moved = marks.iter().skip(from).take_while(|(c, m)| *c == class && MOVED_FORWARD.contains(&m.ch)).count();
+            if let Some(range) = marks.get_mut(front..from + moved) {
+                range.rotate_left(from - front);
+                range.iter_mut().take(moved).for_each(|m| m.0 = moved_class);
+            }
+            front += moved;
+        }
+        // A mark of the same class before it keeps a mark from being composed with the letter.
+        let mut base = part.first().map(|&(_, ch, _)| ch);
+        let mut before = 0;
+        for (class, m) in marks {
+            if before < class && base.and_then(|l| composed(l, m.ch)).is_some_and(&has) {
+                base = None;
+            } else {
+                before = class;
+                drawn.push(m);
+            }
+        }
+    }
+    drawn
 }
 
 /// Which of `marks` (in the shaper's order) each of `glyphs` (in visual order) draws. A glyph the font maps a mark's
 /// character to is that mark. Fonts also draw marks with other glyphs, and dots of letters with mark glyphs: those come
 /// before the letter's marks in the text, so the rest pair up from the end.
-fn assign(font: &FontRef<'_>, glyphs: &[u32], mut marks: Vec<StyledMark>, only_marks: bool, rtl: bool) -> Vec<Option<(Mark, usize)>> {
+fn assign(font: &FontRef<'_>, glyphs: &[u32], mut marks: Vec<DrawnMark>, only_marks: bool, rtl: bool) -> Vec<Option<(Mark, usize)>> {
     let classes = font.gdef().ok().and_then(|t| t.glyph_class_def()).and_then(|c| c.ok());
     let is_mark = |id: u32| only_marks || classes.as_ref().is_some_and(|c| u16::try_from(id).is_ok_and(|id| c.get(GlyphId16::new(id)) == 3));
     let charmap = font.charmap();
@@ -171,10 +209,10 @@ fn assign(font: &FontRef<'_>, glyphs: &[u32], mut marks: Vec<StyledMark>, only_m
         slots.reverse();
     }
     for (slot, &id) in slots {
-        match marks.iter().position(|&(ch, ..)| charmap.map(ch) == Some(GlyphId::new(id))) {
+        match marks.iter().position(|m| charmap.map(m.ch) == Some(GlyphId::new(id))) {
             Some(i) => {
-                let (_, kind, style) = marks.remove(i);
-                *slot = Some((kind, style));
+                let m = marks.remove(i);
+                *slot = Some((m.kind, m.style));
             }
             None if is_mark(id) => rest.push(slot),
             None => {}
@@ -184,23 +222,31 @@ fn assign(font: &FontRef<'_>, glyphs: &[u32], mut marks: Vec<StyledMark>, only_m
     out
 }
 
-/// Gives `slots` the `marks` left over, both in text order. With fewer slots than marks some glyphs join marks: shadda
-/// with the mark after it, else the first two. One that joins marks of different kinds moves along the line only.
-fn pair_from_the_end(slots: Vec<&mut Option<(Mark, usize)>>, mut marks: Vec<StyledMark>) {
+/// Gives `slots` the `marks` left over, both in text order. With fewer slots than letters with marks, a ligature has the
+/// marks of the first letters. With fewer slots than marks some glyphs join marks: shadda with the mark after it, else
+/// the first two. One that joins marks of different kinds moves along the line only.
+fn pair_from_the_end(slots: Vec<&mut Option<(Mark, usize)>>, mut marks: Vec<DrawnMark>) {
+    if let Some(last) = slots.len().checked_sub(1) {
+        let mut letters: Vec<usize> = marks.iter().map(|m| m.letter).collect();
+        letters.dedup();
+        if let Some(&first) = letters.iter().rev().nth(last) {
+            marks.retain(|m| m.letter >= first);
+        }
+    }
     while marks.len() > slots.len().max(1) {
-        let shadda = marks.iter().position(|m| m.0 == '\u{651}').filter(|i| i + 1 < marks.len());
+        let shadda = marks.iter().position(|m| m.ch == '\u{651}').filter(|i| i + 1 < marks.len());
         let first = shadda.unwrap_or(0);
-        let (ch, kind, _) = marks.remove(first + 1);
+        let next = marks.remove(first + 1);
         if let Some(joined) = marks.get_mut(first) {
-            joined.0 = ch;
-            if joined.1 != kind {
-                joined.1 = Mark::Across;
+            joined.ch = next.ch;
+            if joined.kind != next.kind {
+                joined.kind = Mark::Across;
             }
         }
     }
     let extra = slots.len().saturating_sub(marks.len());
-    for (slot, (_, kind, style)) in slots.into_iter().skip(extra).zip(marks) {
-        *slot = Some((kind, style));
+    for (slot, m) in slots.into_iter().skip(extra).zip(marks) {
+        *slot = Some((m.kind, m.style));
     }
 }
 
@@ -259,29 +305,36 @@ mod tests {
         }
     }
 
-    /// #32331: which mark each mark glyph draws, whatever the installed fonts: a shadda is drawn before the vowel typed
-    /// before it, a glyph that joins marks above and below keeps its height, a hamza the letter is composed with has no
-    /// glyph, and a mark that stays does not pass its glyph on.
+    /// #32331: which mark each mark glyph draws and whose style it follows, whatever the installed fonts: the marks come in
+    /// the shaper's order, a glyph that joins marks above and below keeps its height, a mark the letter is composed with
+    /// has no glyph, and neither has one a ligature draws.
     #[test]
     fn mark_glyphs_pair_with_the_marks_they_draw() {
         let pair = |text: &str, glyphs: usize| {
+            // The style index is the character's place in the text.
             let chars: Vec<_> = text.chars().enumerate().map(|(i, ch)| (i, ch, i)).collect();
             let mut out = vec![None; glyphs];
             pair_from_the_end(out.iter_mut().collect(), drawn_marks(&chars, |_| true));
-            out.into_iter().map(|m| m.map(|(kind, _)| kind)).collect::<Vec<_>>()
+            out
         };
         use Mark::{Above, Across, Below, Still};
         for (text, expected) in [
-            ("\u{628}\u{650}\u{651}", vec![Some(Above), Some(Below)]),
-            ("\u{628}\u{651}\u{650}", vec![Some(Across)]),
-            ("\u{628}\u{651}\u{64E}", vec![Some(Above)]),
-            ("\u{628}\u{610}\u{651}\u{650}", vec![Some(Across), Some(Across)]),
-            ("\u{628}\u{610}\u{64E}", vec![Some(Above), Some(Across)]),
-            ("\u{628}\u{654}\u{64E}", vec![Some(Across)]),
-            ("\u{627}\u{654}\u{64E}", vec![Some(Above)]),
-            ("\u{628}\u{64E}\u{301}", vec![Some(Above), Some(Still)]),
-            ("\u{628}\u{64E}", vec![None, Some(Above)]),
-            ("\u{5D1}\u{5B8}", vec![Some(Across)]),
+            ("\u{628}\u{650}\u{651}", vec![Some((Above, 2)), Some((Below, 1))]),
+            ("\u{628}\u{670}\u{650}", vec![Some((Below, 2)), Some((Above, 1))]),
+            ("\u{628}\u{651}\u{650}", vec![Some((Across, 1))]),
+            ("\u{628}\u{651}\u{64E}", vec![Some((Above, 1))]),
+            ("\u{628}\u{610}\u{651}\u{650}", vec![Some((Across, 2)), Some((Across, 1))]),
+            ("\u{628}\u{610}\u{64E}", vec![Some((Above, 2)), Some((Across, 1))]),
+            ("\u{628}\u{64E}\u{654}", vec![Some((Across, 2)), Some((Above, 1))]),
+            ("\u{628}\u{657}\u{654}", vec![Some((Above, 1)), Some((Across, 2))]),
+            ("\u{628}\u{654}\u{64E}", vec![Some((Across, 1))]),
+            ("\u{627}\u{654}\u{64E}", vec![Some((Above, 2))]),
+            ("\u{627}\u{610}\u{653}", vec![Some((Across, 1)), Some((Above, 2))]),
+            ("\u{628}\u{64E}\u{301}", vec![Some((Above, 1)), Some((Still, 2))]),
+            ("\u{628}\u{64E}\u{34F}", vec![Some((Above, 1))]),
+            ("\u{644}\u{651}\u{670}\u{647}\u{650}", vec![Some((Below, 4))]),
+            ("\u{628}\u{64E}", vec![None, Some((Above, 1))]),
+            ("\u{5D1}\u{5B8}", vec![Some((Across, 1))]),
         ] {
             assert_eq!(pair(text, expected.len()), expected, "{}", text.escape_unicode());
         }

@@ -276,9 +276,12 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
         }
         let sets = (0..20).filter(|n| feature(&format!("ss{:02}", n + 1)) == Some(true)).fold(0i64, |m, n| m | 1 << n);
         style.set(TXT2_STYLISTIC_SETS, E::Int(sets));
+        // A run without the positions may take them from a style sheet of the file, so it gets only changed ones.
         let (diacritic_x, diacritic_y) = stored_diacritics(s.diacritic_x, s.diacritic_y);
-        style.set(TXT2_DIACRITIC_X, real(diacritic_x));
-        style.set(TXT2_DIACRITIC_Y, real(diacritic_y));
+        if txt2_diacritics(style) != (diacritic_x, diacritic_y) {
+            style.set(TXT2_DIACRITIC_X, real(diacritic_x));
+            style.set(TXT2_DIACRITIC_Y, real(diacritic_y));
+        }
         style.set("11", E::Int(txt2_mode(s)));
         run.set("1", E::Int(n));
         out.push(run);
@@ -670,7 +673,7 @@ fn txt2_only_opentype(style: &CharStyle) -> bool {
 /// Whether `style` carries a setting other than the auto-kern mode that lives only in `Txt2`: an OpenType one or a
 /// diacritic position.
 fn txt2_only_setting(style: &CharStyle) -> bool {
-    txt2_only_opentype(style) || style.diacritic_x != 0.0 || style.diacritic_y != photocraft_doc::text::DIACRITIC_Y_DEFAULT
+    txt2_only_opentype(style) || stored_diacritics(style.diacritic_x, style.diacritic_y) != (0.0, photocraft_doc::text::DIACRITIC_Y_DEFAULT)
 }
 
 /// Whether the document `Txt2` block is needed for `objects`: a non-Metrics auto-kern mode

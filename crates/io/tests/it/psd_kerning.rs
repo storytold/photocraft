@@ -385,6 +385,13 @@ fn diacritic_positions_round_trip_through_psd() {
         }
         doc.layers.push(Layer::new("marks", LayerContent::Text(t)));
         let bytes = photocraft_io::export(&doc, "k.psd", &Default::default()).unwrap().bytes;
+        // The keys the reference application reads them from.
+        let file = craft_psd::PsdFile::from_bytes(&bytes).unwrap();
+        let txt2 = file.global_blocks.iter().find(|b| &b.key == b"Txt2").and_then(|b| photocraft_text::psd::parse_txt2(&b.data)).unwrap();
+        let first = |v: &E, path: &[&str]| v.path(path).and_then(E::as_array).and_then(|a| a.first()).cloned();
+        let run = first(&txt2, &["1", "1"]).and_then(|object| first(&object, &["0", "6", "0"])).expect("style run");
+        let stored = |key: &str| run.path(&["0", "0", "6", key]).and_then(E::as_f64);
+        assert_eq!((stored("72"), stored("87")), (Some(-250.0), Some(999.0)), "opened file: {opened}");
         let back = photocraft_io::import("k.psd", &bytes).unwrap().document;
         let LayerContent::Text(t) = &back.layers[0].content else { panic!("not text") };
         let positions: Vec<_> = t.char_runs().iter().map(|r| (r.len, r.style.diacritic_x, r.style.diacritic_y)).collect();

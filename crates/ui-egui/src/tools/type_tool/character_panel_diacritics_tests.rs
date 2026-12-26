@@ -36,6 +36,8 @@ fn middle_eastern_features_show_two_positions_that_restyle_the_selected_layer() 
         crate::menus::invoke(&mut app.borrow_mut(), &egui::Context::default(), &id, json!({})).unwrap();
     };
     for features in ["defaultFeatures", "eastAsianFeatures"] {
+        choose("middleEasternFeatures");
+        f.settle();
         choose(features);
         f.settle();
         assert!(f.by_label(X).is_none() && f.by_label(Y).is_none(), "{features} hides both");
