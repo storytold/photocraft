@@ -76,17 +76,6 @@ fn preserves_roundness(p: &Value) -> bool {
     p.get("preserve").and_then(Value::as_str) == Some("roundness")
 }
 
-/// Whether any of the boolean `flags` is on in `p` (present, not null and not `false`).
-fn flag_set(p: &Value, flags: &[&str]) -> bool {
-    flags.iter().any(|f| p.get(*f).is_some_and(|v| !v.is_null() && *v != Value::Bool(false)))
-}
-
-/// Select > Modify with "Apply effect at canvas bounds": the descriptor has no field for it, so such a
-/// step is not exported (it would replay without the option).
-fn applies_at_canvas_bounds(p: &Value) -> bool {
-    flag_set(p, &["applyAtCanvasBounds"])
-}
-
 /// Settings a mapped event has no field for, by command: `(param, the value the event plays as)`.
 /// The exported event has nowhere to put these, so a step that sets one cannot be written: it
 /// would import as a different edit, silently. Such a step is refused, the way [`pixel_target`]
@@ -1155,7 +1144,13 @@ pub(super) const EVENTS: &[Event] = &[
     },
     // Selection.
     ev!("Invs", "inverse", "Inverse", "select.inverse", &[]),
-    ev!("Fthr", "feather", "Feather", "select.modify.feather", &[F("Rds ", "radius", Kind::Px)], unless applies_at_canvas_bounds),
+    ev!(
+        "Fthr",
+        "feather",
+        "Feather",
+        "select.modify.feather",
+        &[F("Rds ", "radius", Kind::Px), F("selectionModifyEffectAtCanvasBounds", "applyAtCanvasBounds", Kind::Bool)]
+    ),
     ev!(
         "Expn",
         "expand",
@@ -1170,7 +1165,13 @@ pub(super) const EVENTS: &[Event] = &[
         "select.modify.contract",
         &[F("By  ", "radius", Kind::Px), F("selectionModifyEffectAtCanvasBounds", "applyAtCanvasBounds", Kind::Bool)]
     ),
-    ev!("Smth", "smoothness", "Smooth", "select.modify.smooth", &[F("Rds ", "radius", Kind::Px)], unless applies_at_canvas_bounds),
+    ev!(
+        "Smth",
+        "smoothness",
+        "Smooth",
+        "select.modify.smooth",
+        &[F("Rds ", "radius", Kind::Px), F("selectionModifyEffectAtCanvasBounds", "applyAtCanvasBounds", Kind::Bool)]
+    ),
     ev!("Brdr", "border", "Border", "select.modify.border", &[F("Wdth", "radius", Kind::Px)]),
     ev!("Grow", "grow", "Grow", "select.grow", &[F("Tlrn", "tolerance", Kind::Long)]),
     ev!("Smlr", "similar", "Similar", "select.similar", &[F("Tlrn", "tolerance", Kind::Long)]),
