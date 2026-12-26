@@ -25,7 +25,13 @@ fn ntsc_colors_with_unexpected_settings_stays_verbatim() {
         .with("hasoptions", Value::Boolean(true))
         .with("filterID", Value::Integer(FILTER_ID));
     let with_settings = item.clone().with("Fltr", Value::Descriptor(Descriptor::new("NTSC").with("Amnt", Value::Integer(7))));
-    for item in [with_settings, item] {
+    // A flag that is not a Boolean cannot be told from "has settings", so it is kept too.
+    let unreadable_flag = Descriptor::new("filterFX")
+        .with("blendOptions", blend_options(&filter))
+        .with("enab", Value::Boolean(true))
+        .with("hasoptions", Value::Integer(1))
+        .with("filterID", Value::Integer(FILTER_ID));
+    for item in [with_settings, item, unreadable_flag] {
         let kept = filter_from_item(&item);
         assert_eq!(kept.command, UNSUPPORTED_FILTER);
         assert_eq!(item_for_filter(&kept).unwrap().to_bytes(), item.to_bytes());
