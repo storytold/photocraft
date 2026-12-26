@@ -859,6 +859,7 @@ fn halo_ext(p: &FilterParams) -> Halo {
         FilterParams::OilPaint { stylization, scale, .. } => r(oil::reach(*stylization, *scale)),
         FilterParams::Tiles { .. } => Halo::Bounds,
         FilterParams::TraceContour { .. } => r(1.0),
+        FilterParams::Wind { method: WindMethod::Stagger, .. } => Halo::Bounds,
         FilterParams::Wind { method, .. } => r(stylize2::wind_reach(*method)),
         FilterParams::Displace { .. } | FilterParams::Shear { .. } | FilterParams::ZigZag { .. } | FilterParams::SpinBlur { .. } => Halo::Bounds,
         // Generators and per-pixel renders only need the bounds geometry (always in the context).
@@ -1921,6 +1922,10 @@ const RESULT_BUDGET: usize = 256 << 20;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod wind_stagger_tests;
+
 /// The current upstream sampler through the identical source/selection/tile pipeline.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
