@@ -396,6 +396,8 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
                 "style": o.art_history_style,
                 "area": o.art_history_area,
                 "tolerance": o.art_history_tolerance,
+                // Every press paints its own random strokes; recorded, it repeats them (#31194).
+                "seed": photocraft_engine::filters_ext::fresh_seed(),
                 "opacity": app.session.tools.brush.opacity * 100.0,
                 // The tip's Spacing sets the distance of the dabs (#31192): it goes with the
                 // stroke, so a recorded step replays with the spacing it was drawn with, however
@@ -647,7 +649,7 @@ const ART_HISTORY_FAST_MAX: usize = 2500;
 /// `ART_HISTORY_FAST_MS` of the press's time from then on, around wherever the pointer is, moving
 /// or still, until release (#18332): how many depends on the time, not on how many moves arrive.
 /// The R2 low-discrepancy sequence, one for the whole press, spreads them evenly over the circle
-/// at any hold length, and the same press replays the same.
+/// at any hold length, and the same press gives the same points (its strokes follow its `seed`).
 ///
 /// The engine refuses a stroke of more than `MAX_DABS` points (its `MAX_POINTS` is the same) or
 /// dabs, one per `spacing_px` of the path, or whose dabs cover more than `MAX_COVERAGE`, so the
@@ -1546,6 +1548,10 @@ mod remove_pending_controls_tests;
 #[cfg(test)]
 #[path = "art_history_hold_tests.rs"]
 mod art_history_hold_tests;
+
+#[cfg(test)]
+#[path = "art_history_random_strokes_tests.rs"]
+mod art_history_random_strokes_tests;
 
 #[cfg(test)]
 #[path = "art_history_move_rate_tests.rs"]
