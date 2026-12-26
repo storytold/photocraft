@@ -1,4 +1,5 @@
-//! #32315: Type › Anti-Alias on a single type layer under Lock All shows the Type tool's alert and changes nothing.
+//! #32315, #32345: Type › Anti-Alias and Type › OpenType on a single type layer under Lock All show the Type tool's
+//! alert and change nothing.
 
 use serde_json::{Value, json};
 
@@ -17,9 +18,14 @@ fn active(app: &PhotocraftApp) -> u64 {
 
 #[test]
 fn only_a_single_layer_under_its_own_lock_all_gets_the_alert() {
-    for (case, applies, alert) in
-        [("locked", false, true), ("locked, pixel layer selected too", false, false), ("group locked", false, false), ("position", true, false)]
-    {
+    let anti_alias = "type.antiAlias.none";
+    for (case, id, applies, alert) in [
+        ("locked", anti_alias, false, true),
+        ("locked, OpenType", "type.openType.fractions", false, true),
+        ("locked, pixel layer selected too", anti_alias, false, false),
+        ("group locked", anti_alias, false, false),
+        ("position", anti_alias, true, false),
+    ] {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         let mut run = |id: &str, params: Value| {
             app.run(id, params).unwrap_or_else(|e| panic!("{case}: {id}: {e}"));
@@ -40,7 +46,7 @@ fn only_a_single_layer_under_its_own_lock_all_gets_the_alert() {
         let st = app.session.active().unwrap();
         let (doc, steps) = (st.doc.clone(), st.history.past_len());
         let ctx = app.ctx().clone();
-        let result = invoke(&mut app, &ctx, "type.antiAlias.none", json!({}));
+        let result = invoke(&mut app, &ctx, id, json!({}));
         assert_eq!(result.is_ok(), applies, "{case}: {result:?}");
         let expected: &[&str] = if alert { &["Could not use the type tool because the layer is locked."] } else { &[] };
         assert_eq!(alerts(&app), expected, "{case}");

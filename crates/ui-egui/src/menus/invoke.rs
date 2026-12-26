@@ -1340,7 +1340,9 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                     target[key] = value.clone();
                 }
             }
-            let locked = id.starts_with("type.antiAlias.") && params.as_object().is_none_or(|object| object.is_empty()) && only_locked_type_layer_selected(app);
+            let locked = (id.starts_with("type.antiAlias.") || id.starts_with("type.openType."))
+                && params.as_object().is_none_or(|object| object.is_empty())
+                && only_locked_type_layer_selected(app);
             let result = app.run(id, target);
             if locked && result.is_err() {
                 crate::dialogs::alerts::alert(app, tl!("Could not use the type tool because the layer is locked."));
@@ -1385,9 +1387,9 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
     }
 }
 
-/// Whether a type layer under its own Lock All is the whole layer selection, which Type › Anti-Alias answers with an
-/// alert (#32315). Several selected layers, a lock held by a group and a running text edit are not measured and keep
-/// the status text alone.
+/// Whether a type layer under its own Lock All is the whole layer selection, which Type › Anti-Alias and Type › OpenType
+/// answer with an alert (#32315, #32345). Several selected layers, a lock held by a group and a running text edit are
+/// not measured and keep the status text alone.
 fn only_locked_type_layer_selected(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active().filter(|_| app.ui.text_edit.is_none()) else { return false };
     let [id] = st.selected_layers() else { return false };
