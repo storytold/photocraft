@@ -606,7 +606,7 @@ pub(crate) fn release_draft(app: &mut PhotocraftApp) {
 }
 
 /// Keeps the draft the Pen reports. Drawing on deselects an anchor Auto Add put on the draft, and a shorter draft loses
-/// the selection of the removed anchors. Returns whether the draft was committed (the pen ended it with anchors).
+/// the selection of the removed anchor while the later selected anchors keep their place (one index lower). Returns whether the draft was committed (the pen ended it with anchors).
 fn edit_draft(app: &mut PhotocraftApp, edit: EditEvent<EditSubpath>) -> bool {
     match edit {
         EditEvent::Begin { .. } => {
@@ -645,13 +645,21 @@ fn set_draft(app: &mut PhotocraftApp, value: EditSubpath) {
         return;
     }
     let grew = n > pen.draft.knots.len();
+    // The anchor a draft one shorter lost: the first place the anchor points differ, else the last one. A middle one
+    // (Delete on a clicked anchor) moves every later index down by one.
+    let removed = (n + 1 == pen.draft.knots.len()).then(|| {
+        let old = &pen.draft.knots;
+        (0..n).find(|&i| old[i].anchor != value.knots[i].anchor).unwrap_or(n)
+    });
+    let lost_several = n + 1 < pen.draft.knots.len();
     let first = pen.draft.knots.is_empty();
-    // Only the first anchor changing under a path of three or more is the press that closes it with a drag. The
-    // Curvature Pen's close reflows every anchor's handles: the open draft is the one before the closing update.
+    // Only the first anchor changing under a path of three or more is the press that closes the plain Pen's path with a
+    // drag. The Curvature Pen's close reflows every anchor's handles: the open draft is the one before the closing
+    // update. Its first anchor can also move alone (an arrow key on it): that is an edit, not a close.
     if n != pen.draft.knots.len() {
         pen.before_close = None;
     } else if pen.before_close.is_none() && n >= 3 {
-        let first_dragged = value.knots[1..] == pen.draft.knots[1..] && value.knots[0] != pen.draft.knots[0];
+        let first_dragged = !pen.curvature && value.knots[1..] == pen.draft.knots[1..] && value.knots[0] != pen.draft.knots[0];
         let closing_curve = pen.curvature && value.closed && !pen.draft.closed;
         if first_dragged || closing_curve {
             pen.before_close = Some(pen.draft.clone());
@@ -662,6 +670,18 @@ fn set_draft(app: &mut PhotocraftApp, value: EditSubpath) {
     if selection_on_draft {
         let ds = &mut app.ui.direct_selection;
         if grew {
+            ds.anchors.clear();
+            ds.segment = None;
+        } else if let Some(r) = removed {
+            // The selected anchors after the removed one are the same anchors one place lower; the removed one and a
+            // segment that ended on it are gone.
+            ds.anchors.retain(|a| a[1] != r);
+            for a in ds.anchors.iter_mut().filter(|a| a[1] > r) {
+                a[1] -= 1;
+            }
+            ds.segment = ds.segment.filter(|s| s[1] != r && s[1] + 1 != r).map(|[c, k]| if k > r { [c, k - 1] } else { [c, k] });
+        } else if lost_several {
+            // More than one anchor went (a draft replaced): no index tells which anchors stayed.
             ds.anchors.clear();
             ds.segment = None;
         } else {
