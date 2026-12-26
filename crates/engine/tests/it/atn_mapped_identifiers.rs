@@ -267,6 +267,7 @@ fn recorded_image_points_use_current_resolution_and_keep_style_scaling() {
                         position: StrokePosition::Outside,
                         paint: FxPaint::Color(Color::rgb(0.0, 0.0, 1.0)),
                         overprint: false,
+                        fill: Default::default(),
                     })],
                     ..Default::default()
                 };
@@ -306,6 +307,48 @@ fn recorded_mode_uses_a_class_and_retains_layers_with_false_flags() {
     assert_eq!(s.active().unwrap().doc.layers.len(), 2);
 }
 
+/// A Grayscale step that flattens is saved with Flatten on, and the saved action flattens again.
+#[test]
+fn a_flattening_grayscale_step_saves_and_replays_its_flatten() {
+    let action = Action::new("Recorded", vec![ActionStep::new("image.mode.grayscale", json!({"flatten": true}))]);
+    let written = saved(&action).descriptor.unwrap();
+    assert_eq!(written.get("Fltt"), Some(&D::Boolean(true)));
+    let mut s = sized_document(4, 2, 72);
+    s.execute("layer.new.layer", json!({"name":"Second"})).unwrap();
+    replay_saved(&mut s, &action);
+    let doc = &s.active().unwrap().doc;
+    assert_eq!(doc.mode, photocraft_doc::ColorMode::Grayscale);
+    assert!(doc.layers.len() < 2, "the replayed step must flatten the layers");
+
+    let recorded_flatten = recorded(AtnEvent::Code(*b"CnvM"), written);
+    assert_eq!(recorded_flatten.steps, action.steps);
+}
+
+/// A document that is already Grayscale still flattens for a flattening step, and keeps its layers
+/// for a step that does not flatten; the step must not report success while leaving the layers.
+#[test]
+fn a_flattening_grayscale_step_flattens_a_document_that_is_already_grayscale() {
+    let layered_grayscale = || {
+        let mut s = sized_document(4, 2, 72);
+        s.execute("image.mode.grayscale", json!({})).unwrap();
+        s.execute("layer.new.layer", json!({"name":"Second"})).unwrap();
+        assert!(s.active().unwrap().doc.layers.len() >= 2);
+        s
+    };
+    let flattening = Action::new("Recorded", vec![ActionStep::new("image.mode.grayscale", json!({"flatten": true}))]);
+    let mut s = layered_grayscale();
+    replay_saved(&mut s, &flattening);
+    let doc = &s.active().unwrap().doc;
+    assert_eq!(doc.mode, photocraft_doc::ColorMode::Grayscale);
+    assert!(doc.layers.len() < 2, "an already Grayscale document must still flatten");
+
+    let keeping = Action::new("Recorded", vec![ActionStep::new("image.mode.grayscale", json!({}))]);
+    let mut s = layered_grayscale();
+    let before = s.active().unwrap().doc.layers.len();
+    replay_saved(&mut s, &keeping);
+    assert_eq!(s.active().unwrap().doc.layers.len(), before, "without Flatten the same-mode step stays a no-op");
+}
+
 /// Unsupported dimension combinations and destructive mode choices must not become different edits.
 #[test]
 fn unrepresented_units_and_mode_choices_stay_verbatim() {
@@ -313,7 +356,8 @@ fn unrepresented_units_and_mode_choices_stay_verbatim() {
     let mode = || Descriptor::new("null").with("T   ", D::Class(class("Grys")));
     let canvas = || Descriptor::new("null").with("Wdth", D::UnitFloat { unit: *b"#Prc", value: 200.0 });
     for (event, d) in [
-        (*b"CnvM", mode().with("Fltt", D::Boolean(true))),
+        // Grayscale's Flatten maps since #23494; no other mode command flattens.
+        (*b"CnvM", Descriptor::new("null").with("T   ", D::Class(class("CMYM"))).with("Fltt", D::Boolean(true))),
         (*b"CnvM", mode().with("Rstr", D::Boolean(true))),
         (*b"CnvM", mode().with("Rstr", D::Integer(0))),
         (*b"CnvS", canvas().with("Hght", D::UnitFloat { unit: *b"#Pxl", value: 40.0 })),
@@ -412,10 +456,10 @@ fn review_10702_transparency_names_resolve_at_playback() {
     }
 }
 
-/// A group's transparency loads the whole canvas, as ⌘-clicking its thumbnail always did (the
-/// group's combined transparency is not composited yet), rather than failing.
+/// A recorded step that loads a group's transparency changes neither the selection nor the history (a group has no
+/// pixels of its own, #17050) and doesn't fail, so the action plays on to its next step.
 #[test]
-fn group_transparency_sources_load_the_canvas() {
+fn group_transparency_sources_load_nothing_and_the_action_plays_on() {
     use photocraft_doc::LayerId;
     use photocraft_geom::Rect;
 
@@ -445,17 +489,23 @@ fn group_transparency_sources_load_the_canvas() {
             ]),
         );
         let action = recorded(AtnEvent::Code(*b"setd"), descriptor.clone());
+        let steps = s.active().unwrap().history.past_len();
         let ActionStep { command: id, params } = &action.steps[0];
         let result = s.execute(id, params.clone());
-        let doc = &s.active().unwrap().doc;
-        let alpha = doc.selection.as_ref().map(|mask| mask.read_region(doc.bounds())).unwrap_or(vec![1.0; 2]);
+        let selected = |s: &Session| s.active().unwrap().doc.selection.as_ref().map(|mask| mask.read_region(Rect::from_xywh(0, 0, 2, 1)));
         assert!(result.is_ok(), "group {name:?} returned {result:?}");
-        assert_eq!(alpha, vec![1.0, 1.0], "group {name:?}");
-        // ⌘-click on the group's thumbnail (by id) loads the same.
+        assert_eq!(selected(&s), Some(vec![1.0, 0.0]), "group {name:?}: the selection stays");
+        assert_eq!(s.active().unwrap().history.past_len(), steps, "group {name:?}: no history step");
+        let mut longer = action.clone();
+        longer.steps.push(ActionStep::new("select.inverse", json!({})));
+        s.actions_mut().list = ActionList::from_file(ActionsFile::new(vec![longer], Vec::new()));
+        let played = s.execute("actions.play", json!({"action":"Recorded"})).unwrap();
+        assert_eq!(played["ran"], 2, "group {name:?}: {played}");
+        assert_eq!(selected(&s), Some(vec![0.0, 1.0]), "group {name:?}: the next step ran on the selection as it was");
+        // Named by id, and with nothing selected: still no selection.
         s.execute("select.deselect", json!({})).unwrap();
         s.execute("select.loadSelection", json!({"channel":"transparency","layer":group.0})).unwrap();
-        let doc = &s.active().unwrap().doc;
-        assert_eq!(doc.selection.as_ref().map(|mask| mask.read_region(doc.bounds())).unwrap_or(vec![1.0; 2]), vec![1.0, 1.0]);
+        assert_eq!(selected(&s), None, "group {name:?} by id");
         assert_eq!(saved(&action).descriptor, Some(descriptor));
 
         // The group's explicit mask remains a valid source.

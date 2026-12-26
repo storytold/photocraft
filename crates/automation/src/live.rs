@@ -9,12 +9,17 @@
 //! the app, or report an error that says what to do. A session that went headless stays headless
 //! for the rest of the MCP session, so documents don't move under the agent.
 //!
+//! The command's roots bound the window too (AGENTS.md rule 18): the open window is used only while
+//! the agent folders it keeps agents to lie inside them, its read folder inside a read root and its
+//! write folder inside the write root. Otherwise the session works headless inside the roots, and
+//! stays there.
+//!
 //! The lookup itself is the framework's, shared by every Craft app
 //! (`craft::automation::agents::Live`); this module supplies PhotoCraft's parts: its saved
 //! preferences, its window client ([`BridgeClient`]) and its headless session ([`Headless`]).
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use craft::automation::agents::{self, Consent, HeadlessFolders, Route, Window};
@@ -41,7 +46,8 @@ pub struct LiveConfig {
     /// Overrides the app's preference (`--when-closed`).
     pub when_closed: Option<WhenAppClosed>,
     /// The folders a headless session may use (`--automation-read-root`, repeatable, and
-    /// `--automation-write-root`); while agents may use the app, they override its folders.
+    /// `--automation-write-root`); while agents may use the app, they override its folders. They
+    /// also bound the open window: it is used only while its agent folders lie inside them.
     pub read_roots: Vec<PathBuf>,
     pub write_root: Option<PathBuf>,
     /// Starts the app; `None` when this install can't (Flatpak sandbox, no app beside the CLI).
@@ -90,12 +96,19 @@ impl From<Route<Arc<BridgeClient>, Arc<Mutex<Headless>>>> for Target {
 }
 
 type Shared = agents::Live<Arc<BridgeClient>, Arc<Mutex<Headless>>>;
+type HeadlessFn = Arc<dyn Fn(&HeadlessFolders) -> Result<Arc<Mutex<Headless>>, String> + Send + Sync>;
 
 pub struct Live {
     shared: Arc<Shared>,
     /// The app's settings folder and default agent folder, for [`Self::window_folders`].
     config_dir: PathBuf,
     default_folder: Option<PathBuf>,
+    /// The command's roots, which the window's agent folders must lie inside.
+    roots: HeadlessFolders,
+    headless: HeadlessFn,
+    /// The headless session inside the roots, once the window's folders weren't: kept for the rest
+    /// of the MCP session, as every headless session is.
+    confined: Mutex<Option<Arc<Mutex<Headless>>>>,
 }
 
 impl Live {
@@ -106,7 +119,7 @@ impl Live {
             Consent::new(allowed(&integrations), integrations.agents)
         };
         let connect = |w: &Window| BridgeClient::new(w.addr(), w.token.clone()).map(Arc::new).map_err(|e| e.to_string());
-        let headless = move |folders: &HeadlessFolders| {
+        let headless: HeadlessFn = Arc::new(move |folders: &HeadlessFolders| {
             let workspace =
                 AuthorizedWorkspace::with_read_roots(folders.read.iter().map(PathBuf::as_path), folders.write.as_deref()).map_err(|e| e.to_string())?;
             let mut session = Headless::with_workspace(workspace);
@@ -114,15 +127,19 @@ impl Live {
                 prepare(&mut session);
             }
             Ok(Arc::new(Mutex::new(session)))
-        };
-        let mut shared = agents::LiveConfig::new(APP_NAME, config_dir.clone(), consent, connect, headless);
+        });
+        let make = headless.clone();
+        let mut shared = agents::LiveConfig::new(APP_NAME, config_dir.clone(), consent, connect, move |f: &HeadlessFolders| make(f));
         shared.when_closed = when_closed;
-        shared.read_roots = read_roots;
-        shared.write_root = write_root;
+        shared.read_roots.clone_from(&read_roots);
+        shared.write_root.clone_from(&write_root);
         shared.launch = launch;
         shared.launch_timeout = launch_timeout;
         shared.default_folder = default_folder.clone();
-        Live { shared: Arc::new(agents::Live::new(shared)), config_dir, default_folder }
+        // `HeadlessFolders` is non-exhaustive: filled field by field.
+        let mut roots = HeadlessFolders::default();
+        (roots.read, roots.write) = (read_roots, write_root);
+        Live { shared: Arc::new(agents::Live::new(shared)), config_dir, default_folder, roots, headless, confined: Mutex::new(None) }
     }
 
     /// The folders the open window lets agents use: its saved agent folders, the default agent
@@ -135,17 +152,80 @@ impl Live {
             .map_err(|e| format!("task failed: {e}"))
     }
 
+    /// The folders `agent_folders` names: those the window in use applies, and the saved ones
+    /// ([`Self::window_folders`]) while no window is in use. A window in use that can't say is an
+    /// error: the saved folders may not be the ones it applies.
+    pub(crate) async fn agent_folders(&self) -> Result<craft::control::agents::AgentFolders, String> {
+        match self.current() {
+            Some(Target::Bridge(window)) => {
+                self.applied_folders(&window).await.ok_or_else(|| format!("{APP_NAME} didn't say which agent folders it uses; try again"))
+            }
+            _ => self.window_folders().await,
+        }
+    }
+
+    /// Whether the session went headless because the window's agent folders lay outside the
+    /// command's roots.
+    pub(crate) fn confined(&self) -> bool {
+        self.confined.lock().unwrap_or_else(PoisonError::into_inner).is_some()
+    }
+
     pub(crate) fn current(&self) -> Option<Target> {
+        if let Some(session) = self.confined.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+            return Some(Target::Headless(session.clone()));
+        }
         self.shared.current().map(Target::from)
+    }
+
+    /// The folders the open window applies to agent requests right now: its agent settings as it
+    /// holds them (`agents.settings`), saved or not, and the default agent folder for an empty
+    /// one. `None` when the window can't say, which counts as outside any roots.
+    async fn applied_folders(&self, window: &BridgeClient) -> Option<craft::control::agents::AgentFolders> {
+        let settings = window.call_read("agents.settings", serde_json::json!({})).await.ok()?;
+        let settings: craft::automation::agents::AgentSettings = serde_json::from_value(settings).ok()?;
+        let default = self.default_folder.clone();
+        tokio::task::spawn_blocking(move || settings.folders_with(default.as_deref())).await.ok()
     }
 
     /// Find the app (or apply the closed-app choice) before a tool call. The error is the tool's
     /// result: it tells the agent, and through it the user, what to do. The lookup blocks (file
     /// reads, a loopback probe, polling while the app starts), so it runs off the async runtime.
+    /// A window whose agent folders don't lie inside the command's roots isn't used: the session
+    /// goes headless inside the roots and stays there. The window is checked by the folders it
+    /// applies (`agents.settings`), which an unsaved Preferences change can have moved away from
+    /// the saved ones.
     pub(crate) async fn resolve(&self) -> Result<(), String> {
+        if self.confined() {
+            return Ok(());
+        }
         let shared = self.shared.clone();
-        tokio::task::spawn_blocking(move || shared.resolve().map(|_| ())).await.map_err(|e| format!("task failed: {e}"))?
+        let route = tokio::task::spawn_blocking(move || shared.resolve()).await.map_err(|e| format!("task failed: {e}"))??;
+        let Route::Window(window) = route else { return Ok(()) };
+        if self.applied_folders(&window).await.is_some_and(|folders| inside(&folders, &self.roots)) {
+            return Ok(());
+        }
+        let (headless, roots) = (self.headless.clone(), self.roots.clone());
+        let session = tokio::task::spawn_blocking(move || headless(&roots))
+            .await
+            .map_err(|e| format!("task failed: {e}"))?
+            .map_err(|e| format!("{APP_NAME}'s agent folders lie outside the automation roots, and the roots can't be used: {e}"))?;
+        self.confined.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(session);
+        Ok(())
     }
+}
+
+/// Whether the window's agent `folders` lie inside the command's `roots`: its read folder inside a
+/// read root, its write folder inside the write root. A direction without a folder grants nothing,
+/// so it is inside any roots; a folder that can't be resolved (missing, unreadable) is not. Links
+/// are followed, so a link inside a root that leads out of it doesn't count as inside.
+fn inside(folders: &craft::control::agents::AgentFolders, roots: &HeadlessFolders) -> bool {
+    let within = |folder: &Path, root: &Path| match (std::fs::canonicalize(folder), std::fs::canonicalize(root)) {
+        (Ok(folder), Ok(root)) => folder.starts_with(root),
+        _ => false,
+    };
+    let read = folders.read.as_deref().is_none_or(|f| roots.read.iter().any(|root| within(f, root)));
+    let write = folders.write.as_deref().is_none_or(|f| roots.write.as_deref().is_some_and(|root| within(f, root)));
+    read && write
 }
 
 /// How to start the desktop app that ships with the CLI at `cli` (detached, with no standard

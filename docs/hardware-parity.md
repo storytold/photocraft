@@ -1,16 +1,16 @@
 # Hardware parity
 
-> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-11-08 · **Change:** minor (Graphics Adapter choice on Linux, #1885; Camera Raw's preview develops its per-pixel stages on the GPU; GPU, Wayland (tilt and eraser end via Xwayland) and monitor-profile rows refreshed against main; Windows: flipping the pen to its eraser end selects the Eraser with Windows Ink on, #2285, not yet confirmed on a pen with an eraser end; previously minor: optional WinTab backend on Windows: pressure and the eraser end; tilt on devices with orientation axes; rotation only with a pen and driver that report twist, with Windows Ink off) · **Target:** Adobe Photoshop 2026
+> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-06 · **Change:** minor (native Wayland pen input through tablet-v2, #639; previously minor: Graphics Adapter choice on Linux, #1885; Camera Raw's preview develops its per-pixel stages on the GPU; GPU, Wayland (tilt and eraser end via Xwayland) and monitor-profile rows refreshed against main; Windows: flipping the pen to its eraser end selects the Eraser with Windows Ink on, #2285, not yet confirmed on a pen with an eraser end; previously minor: optional WinTab backend on Windows: pressure and the eraser end; tilt on devices with orientation axes; rotation only with a pen and driver that report twist, with Windows Ink off) · **Target:** Adobe Photoshop 2026
 
 Each hardware feature Photoshop 2026 (27.11.0) uses, per platform, against PhotoCraft. Photoshop
 side: its bundle (Metal and OpenCL paths, "Precise Color Management for HDR Display" and EDR
 strings, Touch Bar resources, pen pressure/tilt strings) and Adobe's GPU FAQ. PhotoCraft side:
-`crates/tablet`, `crates/ui-egui/src/stylus.rs`, `apps/photocraft/src/gpu_startup.rs`,
+craft-libs `crates/tablet`, `apps/photocraft/src/tablet.rs`, `crates/ui-egui/src/stylus.rs`, `apps/photocraft/src/gpu_startup.rs`,
 `engine/src/display_color.rs`, `apps/photocraft/src/monitor_profile.rs`.
 
 **Summary (estimated):** ~50% ready. GPU compositing and colour-managed display are solid; pen
-input is uneven by platform (the default Windows Ink path lacks tilt and rotation, Wayland is
-broken; the opt-in WinTab path on Windows supplies tilt only on devices that report orientation
+input is uneven by platform (the default Windows Ink path lacks tilt and rotation, the native
+Wayland pen is confirmed on hardware only on KDE, for moves, clicks and pressure; the opt-in WinTab path on Windows supplies tilt only on devices that report orientation
 axes, and rotation only when the pen and driver report twist) and there is no HDR
 output. Remaining: 80–150 h (gap G12). Human: tablets (Wacom, XP-Pen, Huion) on each OS and an
 HDR display to verify.
@@ -32,10 +32,10 @@ HDR display to verify.
 
 | Feature | Photoshop | macOS | Windows | Linux X11 | Linux Wayland | Web |
 |---|---|---|---|---|---|---|
-| Pressure | yes | yes (AppKit monitor) | yes (WM_POINTER), jumpy (#2046) | yes (XInput2) | via Xwayland only; GNOME 50 pen doesn't click (#2622); KDE fixed in 0.6.0 (#2297, #1070) | yes |
-| Tilt | yes | yes | **no** (WinTab: with orientation axes, opt-in) | yes | via Xwayland only (native Wayland: no) | yes |
-| Barrel rotation | yes | yes (not applied to tip angle, #1301) | no (WinTab: with a twist-reporting pen and driver, opt-in) | partial | no | yes (twist) |
-| Eraser end | yes | yes | yes with Windows Ink, not yet confirmed on hardware (#2285); WinTab: yes (opt-in) | partial | partial, via Xwayland only (native Wayland: no) | partial |
+| Pressure | yes | yes (AppKit monitor) | yes (WM_POINTER), jumpy (#2046) | yes (XInput2) | yes (tablet-v2 on winit's connection, #639); confirmed with a pen on KDE Plasma (Flatpak), not yet on GNOME | yes |
+| Tilt | yes | yes | **no** (WinTab: with orientation axes, opt-in) | yes | implemented (tablet-v2), not yet confirmed on hardware | yes |
+| Barrel rotation | yes | yes (not applied to tip angle, #1301) | no (WinTab: with a twist-reporting pen and driver, opt-in) | partial | implemented (tablet-v2, when the pen reports it), not yet confirmed on hardware | yes (twist) |
+| Eraser end | yes | yes | yes with Windows Ink, not yet confirmed on hardware (#2285); WinTab: yes (opt-in) | partial | implemented (tablet-v2 tool type), not yet confirmed on hardware | partial |
 | WinTab driver mode | yes | – | yes (opt-in; Windows Ink off) | – | – | – |
 | Pressure curve | Windows Ink / driver | global curve in Preferences (#2195) | same | same | same | same |
 
@@ -66,11 +66,13 @@ rotation; its eraser end comes from the pointer hooks (#2285).
 | Touch screens (Windows) | yes | basic pointer only | partial |
 | 3D mouse, MIDI, Surface Dial | Surface Dial on Windows | no | missing (low value) |
 | Scanners (WIA / TWAIN) | WIA menu (Windows) | menu item live; no driver integration | partial |
+| Haptic mice (e.g. MX Master 4) | reports six haptic events: progress bar, slider limit, rotation snap, document drop target, layer reorder target, tool group flyout; how each feels was not measured | Windows: `craft-haptics` drives the mouse's standard HID Simple Haptic Controller directly (no plug-in), honoring Settings › Mouse › Haptic signals and Preferences › Enhanced Controls › Enable Haptic Feedback. Pulses (Step) when a Shift rotation of the view or of a transform box snaps to an angle, a dragged layer reaches a new position in the Layers panel (while Preview on Canvas When Reordering Layers is on, the default), a tool group's flyout opens, and a progress bar appears or goes away. Missing: the slider limit (sliders are craft-libs widgets, #12755) and the document drop target. The device path was confirmed on an MX Master 4 with an MX Keys on a Bolt receiver, before these moments; not tried on Bluetooth or another make | partial |
 
 ## Revision history
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-24 | minor | Haptic mice on Windows through `craft-haptics`: pulses at rotation snaps, new layer positions, tool flyouts and progress bars; Enable Haptic Feedback preference |
 | 2026-11-12 | minor | GPU filters: RAW Develop's preview, Detail (#6916 step 4) |
 | 2026-11-06 | minor | Windows eraser end: the pointer hooks read `PEN_FLAG_INVERTED` and the Eraser switch follows it (Windows Ink on; #2285) |
 | 2026-11-05 | minor | Optional WinTab driver mode on Windows: pressure and eraser; tilt with orientation axes; rotation with a twist-reporting pen, with Windows Ink off |
@@ -82,3 +84,4 @@ rotation; its eraser end comes from the pointer hooks (#2285).
 | 2026-10-17 | minor | GPU filters: Camera Raw's preview, Dehaze, Clarity and Texture (#6916 step 3) |
 | 2026-10-19 | minor | Graphics Adapter choice on Linux (#1885) |
 | 2026-11-08 | minor | Linux Wayland: tilt and the eraser end work through Xwayland, like pressure; native Wayland still has no pen |
+| 2026-12-06 | minor | Linux Wayland: native pen input (tablet-v2 on winit's connection): pressure, tilt, rotation, eraser end and barrel buttons; the window no longer switches to Xwayland for a pen (#639) |

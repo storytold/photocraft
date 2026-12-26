@@ -1,6 +1,6 @@
 //! #14649: the Opacity row that Edit › Fill and Edit › Stroke share takes whole percents from 1 to 100. A typed value
 //! past them is clamped, once the field is left, with the range alert titled after the dialog; letters restore the
-//! previous value without one. A typed fraction (the reference drops the dot) is left to craft-libs. A 0% remembered
+//! previous value without one. Typed fractions and separators have their own tests. A 0% remembered
 //! before the row started at 1 reopens at 1%.
 
 use craft::ui::dialog::DialogId;
@@ -96,7 +96,9 @@ fn check(open: fn(&mut PhotocraftApp), command: &str, title: &str) {
             continue;
         }
         let message = alert(&h).unwrap_or_else(|| panic!("{title}: {typed} raises the range alert"));
-        assert!(message.contains("integer between 1") && message.contains("100"), "{title}: {message}");
+        // The bounds are plain numbers; the % stays beside the field (#16899).
+        assert_eq!(message, "An integer between 1 and 100 is required. Closest value inserted.", "{title}: typed {typed}");
+        assert!(opacity(&h).accesskit_node().value().is_some_and(|text| text.contains('%')), "{title}: the field keeps its %");
         let windows = titles(&h);
         assert!(windows.len() == 2 && windows.iter().all(|t| t.as_deref() == Some(title)), "{title}: the dialog and its alert: {windows:?}");
         dismiss(&mut h, command);

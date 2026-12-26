@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use craft_psd::ImageResource;
 use craft_psd::descriptor::{Descriptor, UnicodeString, Value, VersionedDescriptor};
+use craft_psd::resources::{decode_resource_name, encode_resource_name};
 use photocraft_doc::{Color, CountGroup, Document, MeasurementScale, Note};
 
 pub const MEASUREMENT_SCALE: u16 = 1074;
@@ -71,10 +72,16 @@ fn decode_text(data: &[u8]) -> String {
     } else {
         data.iter().map(|&c| c as char).collect()
     };
-    s.trim_end_matches('\0').replace("\r\n", "\n").replace('\r', "\n")
+    app_newlines(s.trim_end_matches('\0'))
 }
 
-fn normalized_text(s: &str) -> impl Iterator<Item = char> + '_ {
+/// Text read from a file with the app's line breaks: CRLF and CR become LF.
+pub(crate) fn app_newlines(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// Text with the line breaks a PSD or PDF note holds: LF and CRLF become CR.
+pub(crate) fn normalized_text(s: &str) -> impl Iterator<Item = char> + '_ {
     let mut previous_cr = false;
     s.chars().filter_map(move |c| {
         let skip = previous_cr && c == '\n';
@@ -129,6 +136,11 @@ pub fn parse_anno(data: &[u8]) -> Option<Vec<Note>> {
     Some(parse_entries(data)?.into_iter().filter_map(|e| if let Entry::Text(n) = e { Some(n) } else { None }).collect())
 }
 
+/// The popup written for a note that stores none: 240 × 140 pixels, at the icon + (20, 20).
+pub(crate) fn default_popup([x, y]: [f64; 2]) -> [f64; 4] {
+    [x + 20.0, y + 20.0, x + 260.0, y + 160.0]
+}
+
 fn write_note(n: &Note) -> craft_psd::Result<Vec<u8>> {
     let limits = craft_psd::annotations::Limits::default();
     // Bound temporary text normalization before the shared fallible writer allocates.
@@ -136,7 +148,7 @@ fn write_note(n: &Note) -> craft_psd::Result<Vec<u8>> {
         return Err(craft_psd::PsdError::LimitExceeded("annotation text"));
     }
     let (x, y) = (n.position[0].round() as i32, n.position[1].round() as i32);
-    let pp = if n.popup == [0.0; 4] { [n.position[0] + 20.0, n.position[1] + 20.0, n.position[0] + 260.0, n.position[1] + 160.0] } else { n.popup };
+    let pp = if n.popup == [0.0; 4] { default_popup(n.position) } else { n.popup };
     let rgb = n.color.to_rgb();
     let author = pascal_bytes(&n.author);
     let modified = pascal_bytes(&n.modified);
@@ -183,6 +195,18 @@ pub fn write_anno(notes: &[Note], raw_extra: &[Vec<u8>]) -> craft_psd::Result<Ve
     }
     let refs: Vec<&[u8]> = owned.iter().chain(raw_extra).map(Vec::as_slice).collect();
     craft_psd::annotations::write(&refs, limits)
+}
+
+/// Whether `doc` with `more` notes added still fits the `Anno` block a PSD save writes (4096
+/// records, 16 MiB), counting the records kept beside its notes.
+pub fn check_note_limits(doc: &Document, more: &[Note]) -> Result<(), crate::IoError> {
+    let kept = doc.metadata.psd_global_blocks.iter().find(|(_, k, _)| *k == ANNO).and_then(|(_, _, d)| parse_entries(d));
+    let extra: Vec<Vec<u8>> = kept.unwrap_or_default().into_iter().filter_map(|e| if let Entry::Raw(r) = e { Some(r) } else { None }).collect();
+    let notes: Vec<Note> = doc.notes.iter().chain(more).cloned().collect();
+    write_anno(&notes, &extra).map(drop).map_err(|e| match e {
+        craft_psd::PsdError::OutOfMemory(what) => crate::IoError::OutOfMemory(what.to_string()),
+        _ => crate::IoError::OverLimit("with the document's own notes, these would be more than a PSD can hold (4096 notes, 16 MiB of note data)".into()),
+    })
 }
 
 /// The document's notes from its raw global blocks (empty when there is no `Anno` block).
@@ -305,6 +329,47 @@ pub fn fresh_scale_resource(doc: &Document) -> Option<Vec<u8>> {
         return None;
     }
     (!doc.measurement.scale.is_default()).then(|| write_scale_resource(&doc.measurement.scale))
+}
+
+/// The TIFF's scale resource, kept opaque when its descriptor cannot be read.
+pub(crate) fn tiff_scale_resource(bytes: Option<&[u8]>) -> Option<ImageResource> {
+    craft_psd::tiff::resources_from_bytes(bytes?).ok()?.0.into_iter().find(|r| r.id == MEASUREMENT_SCALE)
+}
+
+/// Apply the TIFF's scale and retain its original resource for the PSD writer's keep rules.
+pub(crate) fn import_scale_resource(doc: &mut Document, resource: Option<ImageResource>) {
+    let Some(resource) = resource else { return };
+    if let Some(scale) = scale_from_resource(&resource.data) {
+        doc.measurement.scale = scale;
+    }
+    doc.metadata.psd_resources.retain(|(id, _, _)| *id != MEASUREMENT_SCALE);
+    // Image-resource names are legacy Pascal bytes, separate from the descriptor's UTF-16 logical units.
+    // MacRoman is reversible for every byte; lossy UTF-8 would collapse distinct names to the replacement character.
+    let name = decode_resource_name(&resource.name);
+    doc.metadata.psd_resources.push((MEASUREMENT_SCALE, name, Arc::new(resource.data)));
+}
+
+/// Merge the scale into TIFF metadata without replacing channel or other image resources.
+/// An unchanged default scale adds no resource or resource tag.
+pub(crate) fn write_tiff_scale(doc: &Document, bytes: &mut Option<Vec<u8>>) -> Result<(), crate::IoError> {
+    let scale = fresh_scale_resource(doc).map(|data| ImageResource::new(MEASUREMENT_SCALE, data)).or_else(|| {
+        doc.metadata.psd_resources.iter().find(|(id, _, _)| *id == MEASUREMENT_SCALE).filter(|_| keep_raw_scale(doc)).map(|(id, name, data)| {
+            let mut resource = ImageResource::new(*id, data.to_vec());
+            resource.name = encode_resource_name(name);
+            resource
+        })
+    });
+    let mut resources = match bytes.as_deref().filter(|b| !b.is_empty()) {
+        Some(data) => craft_psd::tiff::resources_from_bytes(data)?.0,
+        None => Vec::new(),
+    };
+    if scale.is_none() && !resources.iter().any(|r| r.id == MEASUREMENT_SCALE) {
+        return Ok(());
+    }
+    resources.retain(|r| r.id != MEASUREMENT_SCALE);
+    resources.extend(scale);
+    *bytes = if resources.is_empty() { None } else { Some(craft_psd::tiff::resources_to_bytes(&resources)?) };
+    Ok(())
 }
 
 /// Decode the measured resource as a whole so unknown or damaged groups stay opaque.
@@ -511,6 +576,26 @@ mod tests {
     }
 
     #[test]
+    fn a_text_length_past_the_entry_end_is_unreadable() {
+        // One txtA entry whose declared length ends before its text: the text would be read
+        // from the bytes after it (another entry's), as many times as there are such entries.
+        let mut entry = b"txtA".to_vec();
+        entry.extend_from_slice(&[1, 0x1C, 0, 1]);
+        entry.extend_from_slice(&[0; 32]); // icon + popup
+        entry.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0]); // space + colour
+        entry.extend_from_slice(&[0, 0, 0, 0, 0, 0]); // author, name, modified (empty, padded)
+        entry.extend_from_slice(&[0, 0, 0, 0]);
+        entry.extend_from_slice(b"txtC");
+        entry.extend_from_slice(&64u32.to_be_bytes()); // 64 bytes of text, none in the entry
+        let len = (entry.len() + 4) as u32;
+        let mut b = vec![0, 2, 0, 1, 0, 0, 0, 1];
+        b.extend_from_slice(&len.to_be_bytes());
+        b.extend_from_slice(&entry);
+        b.extend_from_slice(&[b'A'; 64]);
+        assert!(parse_entries(&b).is_none());
+    }
+
+    #[test]
     fn scale_resource_roundtrip_and_keep_rules() {
         let s = MeasurementScale { pixel_length: 150.0, logical_length: 2.0, units: "mm".into() };
         assert_eq!(scale_from_resource(&write_scale_resource(&s)), Some(s.clone()));
@@ -525,6 +610,86 @@ mod tests {
         assert!(keep_resource(&d, COUNT_INFO));
         d.measurement.count_groups.push(photocraft_doc::CountGroup { points: vec![[1.0, 1.0]], ..Default::default() });
         assert!(!keep_resource(&d, COUNT_INFO));
+    }
+}
+
+#[cfg(test)]
+mod tiff_scale_tests {
+    use super::*;
+
+    #[test]
+    fn merging_tiff_scale_preserves_existing_resources_and_removes_a_stale_scale() {
+        let mut doc = Document::new("Scale", photocraft_doc::Size::new(3, 2), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8);
+        let mut other = ImageResource::new(4000, vec![1, 2, 3]);
+        other.name = b"Unknown".to_vec();
+        let original = craft_psd::tiff::resources_to_bytes(&[other.clone()]).unwrap();
+        let mut bytes = Some(original.clone());
+        write_tiff_scale(&doc, &mut bytes).unwrap();
+        assert_eq!(bytes.as_ref(), Some(&original), "default scale must leave existing bytes alone");
+        doc.measurement.scale = MeasurementScale { pixel_length: 100.0, logical_length: 2.0, units: "cm".into() };
+        write_tiff_scale(&doc, &mut bytes).unwrap();
+        write_tiff_scale(&doc, &mut bytes).unwrap();
+        let resources = craft_psd::tiff::resources_from_bytes(bytes.as_deref().unwrap()).unwrap().0;
+        assert_eq!(resources.iter().filter(|r| r.id == MEASUREMENT_SCALE).count(), 1);
+        let preserved = resources.iter().find(|r| r.id == other.id).unwrap();
+        assert_eq!(preserved.name, other.name);
+        assert_eq!(preserved.data, other.data);
+        doc.measurement.scale = MeasurementScale::default();
+        write_tiff_scale(&doc, &mut bytes).unwrap();
+        assert_eq!(bytes, Some(original));
+    }
+
+    #[test]
+    fn retained_tiff_scale_pascal_names_roundtrip_every_byte_without_utf8_guessing() {
+        let scale = MeasurementScale { pixel_length: 100.0, logical_length: 2.0, units: "cm".into() };
+        let names = [
+            Vec::new(),
+            b"Scale".to_vec(),
+            vec![0xe9],
+            vec![0xff],
+            vec![0x8e],             // MacRoman e-acute, not a malformed Unicode descriptor string.
+            vec![0xc3, 0xa9],       // Valid UTF-8-looking bytes are still a legacy Pascal name.
+            vec![0xef, 0xbb, 0xbf], // A BOM-looking prefix is also three ordinary name bytes.
+            (0x80..=0xff).collect(),
+            (0..=0xfe).collect(), // The maximum Pascal name length, including control bytes.
+        ];
+        let mut decoded_names = std::collections::HashSet::new();
+        for name in names {
+            for data in [write_scale_resource(&scale), vec![0, 0, 0, 16, 1]] {
+                let mut resource = ImageResource::new(MEASUREMENT_SCALE, data.clone());
+                resource.name = name.clone();
+                let original = craft_psd::tiff::resources_to_bytes(&[resource]).unwrap();
+                let mut bytes = original.clone();
+                for _ in 0..3 {
+                    let mut doc = Document::new("Scale", photocraft_doc::Size::new(3, 2), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8);
+                    import_scale_resource(&mut doc, tiff_scale_resource(Some(&bytes)));
+                    let stored = &doc.metadata.psd_resources[0].1;
+                    if name == [0x8e] {
+                        assert_eq!(stored, "é");
+                    }
+                    if name == b"Scale" {
+                        assert_eq!(stored, "Scale");
+                    }
+                    if name == [0xe9] || name == [0xff] {
+                        decoded_names.insert(stored.clone());
+                    }
+                    let mut written = None;
+                    write_tiff_scale(&doc, &mut written).unwrap();
+                    bytes = written.expect("a retained scale resource");
+                    assert_eq!(bytes, original, "the Pascal name, padding and opaque descriptor remain byte-exact: {name:?}");
+                }
+            }
+        }
+        assert_eq!(decoded_names.len(), 2, "distinct non-UTF-8 names do not collapse together");
+    }
+
+    #[test]
+    fn merging_tiff_scale_refuses_a_damaged_resource_bundle_without_replacing_it() {
+        let mut doc = Document::new("Scale", photocraft_doc::Size::new(3, 2), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8);
+        doc.measurement.scale = MeasurementScale { pixel_length: 100.0, logical_length: 2.0, units: "cm".into() };
+        let mut bytes = Some(vec![0xff; 3]);
+        assert!(write_tiff_scale(&doc, &mut bytes).is_err());
+        assert_eq!(bytes, Some(vec![0xff; 3]));
     }
 }
 

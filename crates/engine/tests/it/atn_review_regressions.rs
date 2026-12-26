@@ -710,7 +710,9 @@ fn batch_unqualified_export_keeps_cross_set_resolution() {
     }
 }
 
-/// Rebinding the imported set follows local children, but a foreign destination-set reference stays foreign.
+/// Rebinding the imported set follows local children, but a foreign destination-set reference stays foreign. A
+/// child whose name the destination set already holds keeps it (#26172), so the reference reaches the first action
+/// of that name there, the one the set held before the load, as the reference application does.
 #[test]
 fn batch_load_override_preserves_original_set_identity_and_foreign_references() {
     let dir = tempfile::tempdir().unwrap();
@@ -730,14 +732,15 @@ fn batch_load_override_preserves_original_set_identity_and_foreign_references() 
         let parent = s.actions().list.actions().iter().find(|a| a.name == loaded["actions"][0].as_str().unwrap()).unwrap();
         let batch = parent.steps[0].params.clone();
         assert_eq!(batch["set"], "Destination");
-        assert_eq!(batch["action"], if foreign { json!("Child") } else { loaded["actions"][1].clone() });
+        assert_eq!(batch["action"], "Child");
+        assert_eq!(loaded["actions"][1], "Child", "the loaded child keeps its name");
         let saved = atn_cmds::import(&atn_cmds::export("Destination", &[parent], &[], false).unwrap().0).unwrap();
         assert_eq!(saved.actions[0].steps[0].params["set"], batch["set"]);
         assert_eq!(saved.actions[0].steps[0].params["action"], batch["action"]);
         let result = s.execute("file.automate.batch", batch).unwrap();
         assert_eq!(result["files"].as_array().unwrap().len(), 1, "{result}");
         let doc = photocraft_io::import("out.png", &std::fs::read(result["files"][0].as_str().unwrap()).unwrap()).unwrap().document;
-        assert_eq!(doc.size, photocraft_doc::Size::new(if foreign { 5 } else { 3 }, 1));
+        assert_eq!(doc.size, photocraft_doc::Size::new(if collision { 5 } else { 3 }, 1));
     }
 }
 

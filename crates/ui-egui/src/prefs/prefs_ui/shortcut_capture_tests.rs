@@ -26,12 +26,15 @@ pub(super) fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     harness_with(photocraft_engine::Session::new())
 }
 
-/// A key tap: press and release, so the next press isn't a held key's repeat.
+/// A key tap: the press and release share an input time even though the harness runs a frame per event.
 pub(super) fn tap(h: &mut Harness<'_, Box<PhotocraftApp>>, key: Key, modifiers: Modifiers) {
+    let tap_time = h.ctx.input(|input| input.time) + 1.0 / 60.0;
+    let previous_time = h.input_mut().time.replace(tap_time);
     h.event(Event::ModifiersChanged(modifiers));
     h.event(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
     h.event(Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers });
     h.run_steps(2);
+    h.input_mut().time = previous_time;
 }
 
 /// Opens the dialog, gives `command` the key `text` as the dialog's own edit does (taking it from
@@ -110,7 +113,9 @@ fn closing_keyboard_shortcuts_while_recording_restores_app_hotkeys() {
 fn toolbar_shortcut_overrides_remove_old_keys_and_skip_removed_group_members() {
     use crate::state::Tool;
     let mut h = harness();
-    h.state_mut().run("edit.keyboardShortcuts", json!({"set": {"tools.select.move": "F6", "tools.select.pencil": ""}, "allowUnknown": true})).unwrap();
+    h.state_mut()
+        .run("edit.keyboardShortcuts", json!({"set": {"tools.select.move": "F6", "tools.select.pencil": ""}, "allowUnknown": true, "checkMenuKeys": false}))
+        .unwrap();
     h.run_steps(2);
     h.state_mut().ui.tool = Tool::Zoom;
     tap(&mut h, Key::V, Modifiers::NONE);
@@ -193,4 +198,158 @@ fn a_user_shortcut_wins_over_a_default_it_was_not_moved_from() {
     tap(&mut h, Key::F7, Modifiers::NONE);
     let log = crate::shortcut_dispatch::take_log(&ctx);
     assert_eq!(log.last().map(|i| i.0.as_str()), Some("select.modify.feather"), "{log:?}");
+}
+
+/// CodeRabbit on #14859: Use Legacy Channel Shortcuts is part of the dialog's pending state. It
+/// takes effect with OK, and Cancel leaves the stored choice as it was.
+#[test]
+fn the_legacy_channel_checkbox_is_applied_by_ok_and_discarded_by_cancel() {
+    for confirm in [false, true] {
+        let mut h = harness();
+        let ctx = h.ctx.clone();
+        crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
+        h.run_steps(3);
+        assert!(!h.state().session.prefs().use_legacy_channel_shortcuts);
+        h.get_by_label("Use Legacy Channel Shortcuts").click();
+        h.run_steps(3);
+        assert!(!h.state().session.prefs().use_legacy_channel_shortcuts, "ticking alone changes nothing yet");
+        if confirm {
+            press_ok(h.state_mut(), &ctx);
+        } else {
+            assert!(super::shortcuts::cancel(h.state_mut()), "the dialog was open");
+        }
+        h.run_steps(2);
+        assert!(!crate::prefs_ui::shortcuts_open(h.state()), "the dialog closed");
+        assert_eq!(h.state().session.prefs().use_legacy_channel_shortcuts, confirm, "OK applies it, Cancel doesn't");
+    }
+}
+
+/// #15534: Keyboard Shortcuts and Menus lays out both tabs with their full names and switches
+/// between them without clipping or overflowing.
+#[test]
+fn shortcuts_dialog_shows_full_keyboard_shortcuts_and_menus_tabs() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{Queryable as _, by};
+
+    let mut h = harness();
+    h.ctx.set_pixels_per_point(1.25);
+    crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
+    h.run_steps(5);
+
+    let shortcuts = h.get_by_role_and_label(Role::Tab, "Keyboard Shortcuts").rect();
+    let menus = h.get_by_role_and_label(Role::Tab, "Menus").rect();
+    assert!(shortcuts.width() > 0.0 && menus.width() > 0.0);
+    assert!(shortcuts.right() <= menus.left(), "tabs sit side by side: {shortcuts:?} vs {menus:?}");
+    assert!(h.query_by_label("More tabs").is_none(), "two tabs fit without an overflow menu");
+    assert!(h.query_by_label("Toolbar").is_none(), "Toolbar is customized in its own dialog (#14616)");
+
+    h.get_by_role_and_label(Role::Tab, "Menus").click();
+    h.run_steps(3);
+    let session = h.state().prefs_rt.shortcuts.as_ref().unwrap();
+    assert_eq!(session.state.snapshot(&session.keymap).unwrap().tab, "menus");
+    assert!(h.query_all(by().label("Show All Menu Items")).next().is_some());
+
+    h.get_by_role_and_label(Role::Tab, "Keyboard Shortcuts").click();
+    h.run_steps(3);
+    let session = h.state().prefs_rt.shortcuts.as_ref().unwrap();
+    assert_eq!(session.state.snapshot(&session.keymap).unwrap().tab, "shortcuts");
+}
+
+#[test]
+fn assigning_b_to_blur_keeps_brush_tools_and_cycles_all_of_them() {
+    use crate::panels::tool_commands::ToolCommand;
+    use crate::state::Tool;
+
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
+    let assigned = rebind(h.state_mut(), &CommandRef::new("tools.select.blur"), Binding::parse("B").unwrap(), Policy::Steal).unwrap();
+    assert!(assigned.taken_from.is_empty(), "assigning B to Blur must not steal B from brush tools: {:?}", assigned.taken_from);
+    {
+        let session = h.state().prefs_rt.shortcuts.as_ref().expect("the dialog is open");
+        // A workspace's own B only shadows the toolbar's while the workspace is open: that is no clash.
+        let mut clashes = session.keymap.conflicts_with(&CommandRef::new("tools.select.blur"));
+        clashes.retain(|conflict| conflict.kind == craft::keymap::ConflictKind::Clash);
+        assert!(clashes.is_empty(), "no clash when Blur shares B: {clashes:?}");
+    }
+    press_ok(h.state_mut(), &ctx);
+    h.run_steps(2);
+
+    // All five tools keep B after OK.
+    let b_holders = holders(h.state(), "B");
+    for id in ["tools.select.brush", "tools.select.pencil", "tools.select.colorReplacement", "tools.select.mixerBrush", "tools.select.blur"] {
+        assert!(b_holders.iter().any(|h| h == id), "{id} missing from B holders: {b_holders:?}");
+    }
+    // Runtime keymap resolves B as Blur's shown shortcut too (so the toolbar tooltip shows (B)).
+    let resolved = craft::ui::runtime::commands::resolve(&ctx, ToolCommand::Blur);
+    assert_eq!(resolved.chord_text.as_deref(), Some("B"), "Blur tooltip shows B");
+
+    // Shift+B cycles through all brush tools and Blur in toolbar order, then wraps back to Brush.
+    h.state_mut().ui.tool = Tool::Brush;
+    h.run_steps(1);
+    let mut visited = Vec::new();
+    for _ in 0..5 {
+        tap(&mut h, Key::B, Modifiers::SHIFT);
+        visited.push(h.state().ui.tool);
+    }
+    assert_eq!(visited, vec![Tool::Pencil, Tool::ColorReplacement, Tool::MixerBrush, Tool::Blur, Tool::Brush]);
+
+    // Switching away from Blur and pressing plain B returns to Blur (remembered in the B group).
+    for _ in 0..4 {
+        tap(&mut h, Key::B, Modifiers::SHIFT);
+    }
+    assert_eq!(h.state().ui.tool, Tool::Blur);
+    tap(&mut h, Key::V, Modifiers::NONE);
+    assert_eq!(h.state().ui.tool, Tool::Move);
+    tap(&mut h, Key::B, Modifiers::NONE);
+    assert_eq!(h.state().ui.tool, Tool::Blur, "plain B returns to the last-used tool in the shared B group");
+
+    // With Use Shift Key for Tool Switch off, plain B cycles all five tools including Blur without springing.
+    h.state_mut().session.edit_prefs(|p| p.tools.use_shift_key_for_tool_switch = false);
+    h.state_mut().ui.tool = Tool::Blur;
+    h.run_steps(1);
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.event(Event::Key { key: Key::B, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+    assert!(h.state().ui.spring.is_none(), "pressing the shared group's own key from Blur must not spring");
+    h.event(Event::Key { key: Key::B, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+
+    let mut plain_visited = Vec::new();
+    for _ in 0..5 {
+        tap(&mut h, Key::B, Modifiers::NONE);
+        plain_visited.push(h.state().ui.tool);
+    }
+    assert_eq!(plain_visited, vec![Tool::Pencil, Tool::ColorReplacement, Tool::MixerBrush, Tool::Blur, Tool::Brush]);
+
+    // A non-tool command taking B still removes B from Blur as well as the brush tools.
+    edit_and_ok(&mut h, "edit.search", "B");
+    assert_eq!(holders(h.state(), "B"), ["edit.search"]);
+}
+
+#[test]
+fn sharing_a_non_default_letter_between_two_tools_cycles_with_plain_key() {
+    use crate::state::Tool;
+
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
+    // N leaves the Toggle Preview Mode key for Blur; Sharpen then shares it.
+    rebind(h.state_mut(), &CommandRef::new("tools.select.blur"), Binding::parse("N").unwrap(), Policy::Steal).unwrap();
+    let second = rebind(h.state_mut(), &CommandRef::new("tools.select.sharpen"), Binding::parse("N").unwrap(), Policy::Steal).unwrap();
+    assert!(second.taken_from.is_empty(), "Blur keeps N: {:?}", second.taken_from);
+    press_ok(h.state_mut(), &ctx);
+    h.run_steps(2);
+
+    assert_eq!(holders(h.state(), "N"), ["tools.select.blur", "tools.select.sharpen"]);
+    h.state_mut().session.edit_prefs(|p| p.tools.use_shift_key_for_tool_switch = false);
+    h.state_mut().ui.tool = Tool::Move;
+    h.run_steps(1);
+    tap(&mut h, Key::N, Modifiers::NONE);
+    assert_eq!(h.state().ui.tool, Tool::Blur);
+    tap(&mut h, Key::N, Modifiers::NONE);
+    assert_eq!(h.state().ui.tool, Tool::Sharpen);
+    tap(&mut h, Key::N, Modifiers::NONE);
+    assert_eq!(h.state().ui.tool, Tool::Blur);
 }

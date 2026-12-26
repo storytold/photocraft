@@ -38,9 +38,9 @@ pub struct SliceUi {
     /// the items it is given, so the gesture's value is fed back until it ends.
     #[serde(skip)]
     pub preview: Option<(usize, DocRect)>,
-    /// The open Slice Options dialog and the slice it is for.
+    /// The open Slice Options dialog, the slice it is for and the options it opened with.
     #[serde(skip)]
-    pub options: Option<(DialogId, SliceTarget)>,
+    pub options: Option<(DialogId, SliceTarget, SliceOptions)>,
     /// The open Divide Slice dialog and the slice it is for.
     #[serde(skip)]
     pub divide: Option<(DialogId, SliceTarget)>,
@@ -85,8 +85,12 @@ fn origin_of(origin: SliceOrigin) -> ItemOrigin {
 /// The resolved slices of the active document, with the dragged slice at its proposed rectangle.
 fn items(app: &PhotocraftApp) -> Vec<SliceItem> {
     let Some(st) = app.session.active() else { return Vec::new() };
-    let preview = app.ui.slices.preview;
-    slices::resolve(&st.doc)
+    items_of(&st.doc, app.ui.slices.preview)
+}
+
+/// The resolved slices of `doc`, with the slice of `preview` at its proposed rectangle.
+fn items_of(doc: &photocraft_doc::Document, preview: Option<(usize, DocRect)>) -> Vec<SliceItem> {
+    slices::resolve(doc)
         .iter()
         .map(|r| {
             let rect = match preview {
@@ -125,7 +129,18 @@ fn store(app: &mut PhotocraftApp, s: SliceToolSettings) {
 
 /// The slice colour from Preferences › Guides, Grid & Slices.
 pub fn slice_color(app: &PhotocraftApp) -> Srgba {
-    hex(&app.session.prefs().guides_grid_and_slices.slice_color, Srgba::rgb(f32::from(0x38_u8) / 255.0, f32::from(0xb5_u8) / 255.0, 1.0))
+    let preview = crate::prefs_ui::overlay_preview(app);
+    let settings = preview.as_ref().unwrap_or(&app.session.prefs().guides_grid_and_slices);
+    outline_color(&settings.slice_color)
+}
+
+fn outline_color(color: &str) -> Srgba {
+    hex(color, Srgba::rgb(f32::from(0x4a_u8) / 255.0, f32::from(0x84_u8) / 255.0, 1.0))
+}
+
+/// The inverse of a slice colour, (255-r, 255-g, 255-b); the selected user slice's frame is drawn in it.
+fn inverse(c: Srgba) -> Srgba {
+    Srgba::rgb(1.0 - c.r, 1.0 - c.g, 1.0 - c.b)
 }
 
 fn hex(s: &str, fallback: Srgba) -> Srgba {
@@ -165,27 +180,41 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SliceTool, _response: &
 // ---------- the overlay ----------
 
 /// Slice outlines and numbered badges (View › Show › Slices; always while a slice tool is on) over
-/// the document at `at`. Its events, and in Select mode its picks, moves and resizes, go to [`apply`].
-pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect) {
-    let tool = app.ui.tool;
-    let tool_on = is_slice_tool(tool);
-    let Some(has_slices) = app.session.active().map(|d| !d.doc.slices.is_empty()) else { return };
-    if !(tool_on || (app.ui.view.shows(app.ui.view.show.slices) && has_slices)) {
+/// document `idx`, shown at `at`, with that document's own View › Show › Slices. Its events, and in
+/// Select mode its picks, moves and resizes, go to [`apply`]; they act on the active document, so only
+/// its canvas takes them. Another document on screen (a tiled pane, a floating window) shows its own
+/// slices, passively.
+pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect, idx: usize) {
+    let Some(id) = app.session.documents().get(idx).map(|st| st.doc.id) else { return };
+    if !(is_slice_tool(app.ui.tool) || app.ui.view.shows(app.document_show(Some(id)).slices)) {
         return;
     }
-    let items = items(app);
-    let numbers = app.session.prefs().guides_grid_and_slices.show_slice_numbers;
+    let Some(doc) = app.session.documents().get(idx).map(|st| st.doc.clone()) else { return };
+    let own = app.session.active_index() == Some(idx);
+    let tool = app.ui.tool;
+    let tool_on = own && is_slice_tool(tool);
+    let has_slices = !doc.slices.is_empty();
+    let items = items_of(&doc, app.ui.slices.preview.filter(|_| own));
+    let preview = crate::prefs_ui::overlay_preview(app);
+    let settings = preview.as_ref().unwrap_or(&app.session.prefs().guides_grid_and_slices);
+    let color = outline_color(&settings.slice_color);
     let mut overlay = SliceOverlay::new("Slices", &items)
-        .pick(tool == Tool::SliceSelect)
-        .hide_auto(!tool_on || app.ui.slices.hide_auto)
-        .numbers(numbers)
-        .color(slice_color(app))
+        .pick(tool_on && tool == Tool::SliceSelect)
+        // In the passive overlay, show the whole-canvas auto slice only when no stored slices exist.
+        .hide_auto(if tool_on { app.ui.slices.hide_auto } else { has_slices })
+        .numbers(settings.show_slice_numbers)
+        .color(color)
+        .dotted_user_lines(true)
+        .selected_user_color(inverse(color))
         .locked(app.session.file_menu.slices_locked)
         .rules(SliceRules::PHOTOSHOP);
     if let Some(n) = app.ui.slices.selected.filter(|_| tool_on) {
         overlay = overlay.selected_slice(n);
     }
     let events = overlay.show_at(ui, at).events;
+    if !own {
+        return;
+    }
     for event in events {
         apply(app, event);
     }
@@ -275,13 +304,114 @@ fn report(app: &mut PhotocraftApp, error: String) {
 
 /// The selected slice as a command target.
 fn selected_target(app: &PhotocraftApp) -> Option<SliceTarget> {
-    let n = app.ui.slices.selected?;
+    target_of(app, app.ui.slices.selected?)
+}
+
+/// The command target for display number `n`: a stored slice by id, or an auto slice by its number.
+fn target_of(app: &PhotocraftApp, n: usize) -> Option<SliceTarget> {
     let r = resolved(app, n)?;
     Some(r.id.map_or(SliceTarget::Auto(n), SliceTarget::Stored))
 }
 
 fn resolved(app: &PhotocraftApp, number: usize) -> Option<ResolvedSlice> {
     slices::resolve(&app.session.active()?.doc).into_iter().find(|r| r.number == number)
+}
+
+/// The display number of the slice under document point `at`: the topmost stored slice, else the topmost auto slice.
+/// Edges are inclusive on the low side and exclusive on the high side, as the Slice tool picks. `None` off the canvas,
+/// for a point that is not finite, or on an auto slice while Hide Auto Slices is on.
+pub(crate) fn slice_at(app: &PhotocraftApp, at: [f64; 2]) -> Option<u32> {
+    if !at.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let doc = &app.session.active()?.doc;
+    let resolved = slices::resolve(doc);
+    let contains = |r: &ResolvedSlice| {
+        let rect = r.rect;
+        f64::from(rect.x0) <= at[0] && at[0] < f64::from(rect.x1) && f64::from(rect.y0) <= at[1] && at[1] < f64::from(rect.y1)
+    };
+    let stored = resolved.iter().rev().filter(|r| r.origin != SliceOrigin::Auto).find(|r| contains(r));
+    let hit = stored.or_else(|| resolved.iter().rev().find(|r| contains(r)))?;
+    if app.ui.slices.hide_auto && hit.origin == SliceOrigin::Auto {
+        return None;
+    }
+    u32::try_from(hit.number).ok()
+}
+
+/// The centre of the selected slice's resolved rectangle, in document pixels. `None` with no slice selected or when the
+/// selected number no longer resolves. Resolved pieces do not overlap, so [`slice_at`] finds the selected slice there.
+pub(crate) fn selected_center(app: &PhotocraftApp) -> Option<[f64; 2]> {
+    let rect = resolved(app, app.ui.slices.selected?)?.rect;
+    Some([(f64::from(rect.x0) + f64::from(rect.x1)) / 2.0, (f64::from(rect.y0) + f64::from(rect.y1)) / 2.0])
+}
+
+/// Is display number `number` a layer-based slice? The slice menu does not open on those: the reference application's
+/// states there were not measured (#26582).
+pub(crate) fn is_layer_slice(app: &PhotocraftApp, number: u32) -> bool {
+    usize::try_from(number).ok().and_then(|n| resolved(app, n)).is_some_and(|r| r.origin == SliceOrigin::Layer)
+}
+
+/// Selects display number `number` for the Slice tools: the options bar's selection and the framework `SliceTool`.
+/// `false` when that number does not resolve, and the selection is left as it was.
+pub(crate) fn select_for_menu(app: &mut PhotocraftApp, number: u32) -> bool {
+    let Ok(n) = usize::try_from(number) else { return false };
+    if resolved(app, n).is_none() {
+        return false;
+    }
+    app.ui.slices.selected = Some(n);
+    app.canvas_tools.slice.selected(Some(n));
+    true
+}
+
+/// Selects the stored slice `id` by the first number it resolves to now; nothing for `None` or a slice that shows nowhere.
+pub(crate) fn select_stored(app: &mut PhotocraftApp, id: Option<u64>) {
+    let number =
+        app.session.active().and_then(|st| slices::resolve(&st.doc).into_iter().find(|r| r.id.is_some() && r.id.map(u64::from) == id)).map(|r| r.number);
+    app.ui.slices.selected = number;
+    app.canvas_tools.slice.selected(number);
+}
+
+/// The engine command and params a slice-menu row runs on display number `number`, which goes by its stored id, or as
+/// `{"number": n}` for an auto slice.
+pub(crate) fn menu_call(app: &PhotocraftApp, number: u32, row: &str) -> (String, Value) {
+    let target = usize::try_from(number).ok().and_then(|n| target_of(app, n));
+    if row == "slice.combine" {
+        // The slice tools select one slice at a time, so the engine's check greys the row.
+        let ids: Vec<u32> = target.into_iter().filter_map(|t| if let SliceTarget::Stored(id) = t { Some(id) } else { None }).collect();
+        return (row.into(), json!({"slices": ids}));
+    }
+    let mut params = target.map_or_else(|| json!({}), SliceTarget::params);
+    let Some(direction) = crate::canvas_tool_menu::slice_direction(row) else { return (row.into(), params) };
+    params["direction"] = json!(direction);
+    ("slice.arrange".into(), params)
+}
+
+/// Whether a slice-menu row is live for display number `number`, by the options bar's predicate: Promote for an auto
+/// or layer-based slice, Delete for a stored slice, Options and Divide whenever one is selected. Combine Slices asks the
+/// engine about the selected slice, and a stacking row is live for a user slice with another one on that side. Lock Slices
+/// greys every row. A number that does not resolve, or a command this menu does not offer, is off.
+pub(crate) fn row_enabled(app: &PhotocraftApp, number: Option<u32>, row: &str) -> bool {
+    let Some(number) = number else { return false };
+    let Some(slice) = usize::try_from(number).ok().and_then(|n| resolved(app, n)) else { return false };
+    let locked = app.session.file_menu.slices_locked;
+    if let Some(direction) = crate::canvas_tool_menu::slice_direction(row) {
+        let up = matches!(direction, "front" | "forward");
+        let users = app.session.active().into_iter().flat_map(|st| &st.doc.slices.list).filter(|sl| sl.origin == SliceOrigin::User);
+        let end = if up { users.last() } else { users.into_iter().next() };
+        return !locked && slice.origin == SliceOrigin::User && end.is_some_and(|sl| Some(sl.id) != slice.id);
+    }
+    let command = match row {
+        "slice.combine" => {
+            let (id, params) = menu_call(app, number, row);
+            return app.session.is_enabled_with(&id, &params);
+        }
+        "slice.promote" => SliceCommand::Promote,
+        "slice.divide" => SliceCommand::Divide,
+        "slice.set" => SliceCommand::Options,
+        "slice.delete" => SliceCommand::Delete,
+        _ => return false,
+    };
+    command.enabled(Some(origin_of(slice.origin)), locked, app.session.active().is_some())
 }
 
 /// Runs a slice command of the bar, the keyboard or a double click.
@@ -395,8 +525,8 @@ pub(crate) fn open_options(app: &mut PhotocraftApp) -> Result<DialogId, String> 
     if kind == SliceKind::HtmlText {
         kinds.push(SliceKind::HtmlText);
     }
-    let id = app.framework.dialogs.open(SliceOptionsDialog::new(options).kinds(&kinds));
-    app.ui.slices.options = Some((id, target));
+    let id = app.framework.dialogs.open(SliceOptionsDialog::new(options.clone()).kinds(&kinds));
+    app.ui.slices.options = Some((id, target, options));
     Ok(id)
 }
 
@@ -416,7 +546,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
 }
 
 fn take_options(app: &mut PhotocraftApp) {
-    let Some((id, target)) = app.ui.slices.options else { return };
+    let Some(&(id, target, _)) = app.ui.slices.options.as_ref() else { return };
     if let Some(request) = app.framework.dialogs.get_mut_by_id::<SliceOptionsDialog>(id).and_then(|dialog| dialog.take_color_request()) {
         crate::color_picker_ui::open_for_request(app, id, request);
     }
@@ -426,6 +556,10 @@ fn take_options(app: &mut PhotocraftApp) {
         dialog.answer_color(&key, color);
     }
     match app.framework.dialogs.take_by_id::<SliceOptionsDialog>(id) {
+        // OK with nothing changed is no edit: no history step, and an auto slice stays one.
+        Some(DialogResult::Ok(options)) if app.ui.slices.options.as_ref().is_some_and(|(_, _, opened)| *opened == options) => {
+            app.ui.slices.options = None;
+        }
         Some(DialogResult::Ok(options)) => {
             app.ui.slices.options = None;
             let mut params = target.params();
@@ -461,21 +595,39 @@ fn take_options(app: &mut PhotocraftApp) {
     }
 }
 
+/// The width and height `slice.divide` cuts for `target`: a stored slice's own rectangle, which its visible pieces can
+/// be smaller than, or an auto slice's resolved one (the stored one when its number now names a stored slice). No limit for a slice that is gone, which the command reports.
+fn target_size(app: &PhotocraftApp, target: SliceTarget) -> (u32, u32) {
+    let rect = match target {
+        SliceTarget::Stored(id) => app.session.active().and_then(|st| st.doc.slices.get(id)).map(|slice| slice.rect),
+        // A number can name a piece of a stored slice by the time the dialog closes: the command cuts the stored rectangle.
+        SliceTarget::Auto(n) => resolved(app, n).and_then(|slice| match slice.id {
+            Some(id) => app.session.active().and_then(|st| st.doc.slices.get(id)).map(|stored| stored.rect),
+            None => Some(slice.rect),
+        }),
+    };
+    rect.map_or((u32::MAX, u32::MAX), |rect| (rect.width(), rect.height()))
+}
+
 fn take_divide(app: &mut PhotocraftApp) {
     let Some((id, target)) = app.ui.slices.divide else { return };
     match app.framework.dialogs.take_by_id::<DivideSlicesDialog>(id) {
         Some(DialogResult::Ok(divide)) => {
             app.ui.slices.divide = None;
             let mut params = target.params();
-            for (by, count, size) in [(divide.rows, "horizontal", "horizontalSize"), (divide.columns, "vertical", "verticalSize")] {
+            let (width, height) = target_size(app, target);
+            for (by, count, size, length) in [(divide.rows, "horizontal", "horizontalSize", height), (divide.columns, "vertical", "verticalSize", width)] {
                 match by {
-                    Some(DivideBy::Count(n)) => params[count] = json!(n),
+                    // The command refuses more parts than the slice has pixels: ask for 1 px parts at most.
+                    Some(DivideBy::Count(n)) => params[count] = json!(n.min(length)),
                     Some(DivideBy::Size(px)) => params[size] = json!(px),
                     _ => {}
                 }
             }
-            if let Err(e) = app.run("slice.divide", params) {
-                report(app, e);
+            match app.run("slice.divide", params) {
+                // The first piece takes over the divided slice's number: leave none of the pieces selected.
+                Ok(_) => app.ui.slices.selected = None,
+                Err(e) => report(app, e),
             }
         }
         Some(DialogResult::Cancel) => app.ui.slices.divide = None,
@@ -486,4 +638,20 @@ fn take_divide(app: &mut PhotocraftApp) {
 }
 
 #[cfg(test)]
+mod divide_selection_tests;
+
+#[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod select_context_menu_tests;
+
+#[cfg(test)]
+mod divide_cap_tests;
+
+#[cfg(test)]
+#[path = "slice_auto_slice_overlay_tests.rs"]
+mod slice_auto_slice_overlay_tests;
+
+#[cfg(test)]
+mod options_unchanged_tests;

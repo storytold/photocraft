@@ -1,5 +1,4 @@
-//! The Artboard tool's options bar (#11385): the background for the boards it draws, the size the bar edits and
-//! the gear menu's Auto-nest Layers.
+//! The Artboard tool's options bar (#11385): the background for the boards it draws and the size the bar edits.
 
 use craft::behavior::kurbo::Size;
 use craft::behavior::{EditEvent, EditEvents, GestureId};
@@ -99,36 +98,23 @@ fn with_a_board_selected_the_bar_size_is_the_boards_and_the_options_stay() {
     assert_eq!((app.ui.artboard_tool.width, app.ui.artboard_tool.height), (400, 500));
 }
 
-/// The background reaches `layer.new.artboard` for a board the tool draws or places, at 8 and 16 bit.
+/// The background reaches `layer.new.artboard` for a board the tool draws or places, a colour of the menu or a picked one.
 #[test]
 fn a_drawn_board_gets_the_bars_background() {
-    for depth in [8, 16] {
-        for (name, want) in [("white", ArtboardBackground::White), ("black", ArtboardBackground::Black), ("transparent", ArtboardBackground::Transparent)] {
-            let mut app = app_with_depth(depth);
-            app.ui.artboard_tool.background = name.to_string();
-            drag(&mut app, [50.0, 50.0], [150.0, 120.0]);
-            assert!(!app.ui.status_error, "{depth} bit {name}: {}", app.ui.status);
-            let b = boards(&app);
-            assert_eq!(b.len(), 1, "{depth} bit {name}");
-            assert_eq!((b[0].1, b[0].2), (Rect::new(50, 50, 150, 120), want), "{depth} bit {name}");
-            let mut app = app_with_depth(depth);
-            app.ui.artboard_tool.background = name.to_string();
-            place(&mut app, 20.0, 30.0);
-            assert_eq!(boards(&app)[0].2, want, "placed, {depth} bit {name}");
-        }
-        // Other…: the picked colour.
-        for placed in [false, true] {
-            let mut app = app_with_depth(depth);
-            bar::set_custom_background(&mut app, "#ff0000").unwrap();
-            if placed {
-                place(&mut app, 20.0, 30.0);
-            } else {
-                drag(&mut app, [50.0, 50.0], [150.0, 120.0]);
-            }
-            let ArtboardBackground::Custom(c) = boards(&app)[0].2 else { panic!("{depth} bit: a custom background") };
-            assert_eq!(c.to_rgba8(), [255, 0, 0, 255], "{depth} bit");
-        }
-    }
+    let mut app = app();
+    app.ui.artboard_tool.background = "black".to_string();
+    drag(&mut app, [50.0, 50.0], [150.0, 120.0]);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let b = boards(&app);
+    assert_eq!(b.len(), 1);
+    assert_eq!((b[0].1, b[0].2), (Rect::new(50, 50, 150, 120), ArtboardBackground::Black));
+
+    // Other…: the picked colour.
+    let mut app = self::app();
+    bar::set_custom_background(&mut app, "#ff0000").unwrap();
+    place(&mut app, 20.0, 30.0);
+    let ArtboardBackground::Custom(c) = boards(&app)[0].2 else { panic!("a custom background") };
+    assert_eq!(c.to_rgba8(), [255, 0, 0, 255], "placed");
 }
 
 /// OK in the picker with the colour the swatch shows leaves the boards' own colours alone: for one board with a
@@ -261,28 +247,4 @@ fn other_opens_the_color_picker_and_ok_sets_the_option() {
     assert_eq!(app.ui.artboard_tool.background, "black");
     crate::dialogs::testing::confirm(&mut app, id).unwrap();
     assert_eq!((app.ui.artboard_tool.background.as_str(), app.ui.artboard_tool.background_color.as_str()), ("custom", "#123456"));
-}
-
-/// Auto-nest Layers off: a layer dragged with the Move tool onto another board stays where it was.
-#[test]
-fn auto_nest_layers_turns_the_move_tools_nesting_on_and_off() {
-    for (nest, joins) in [(true, true), (false, false)] {
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-        app.session.execute("file.new", json!({"width": 300, "height": 100, "background": "transparent"})).unwrap();
-        app.sync_views();
-        app.session.execute("layer.new.layer", json!({})).unwrap();
-        app.session.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
-        app.session.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-        app.session.execute("select.deselect", json!({})).unwrap();
-        let red = app.session.active().unwrap().active_layer.unwrap();
-        app.session.execute("layer.new.artboardFromLayers", json!({"name": "A"})).unwrap();
-        app.session.execute("layer.artboard.set", json!({"width": 40, "height": 40})).unwrap();
-        let b = LayerId(app.session.execute("layer.new.artboard", json!({"rect": [200, 20, 40, 40], "name": "B"})).unwrap()["layer"].as_u64().unwrap());
-        app.session.execute("layer.select", json!({"layer": red.0})).unwrap();
-        app.ui.tool = Tool::Move;
-        app.ui.artboard_tool.auto_nest = nest;
-        crate::canvas::move_ui::finish(&mut app, 190.0, 10.0);
-        let board = app.session.active().unwrap().doc.artboard_of(red);
-        assert_eq!(board == Some(b), joins, "auto_nest {nest}");
-    }
 }

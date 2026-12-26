@@ -34,7 +34,9 @@ pub fn brush_tool_mode(tool: Tool, mode: BlendMode) -> BlendMode {
 }
 
 /// A painting tool's options-bar Mode menu in order, `None` being Clear (after Dissolve, on the
-/// tools Photoshop offers it on). `None` for a tool without a blend mode control.
+/// tools Photoshop offers it on). `None` for a tool without a blend mode control. The Art History
+/// Brush's list is here so its options bar can draw it; the keys below find no rows of its own in
+/// the Shift+right-click menu, so they keep picking nothing for it (#18329).
 pub fn tool_modes(tool: Tool) -> Option<Vec<Option<BlendMode>>> {
     let layer = || BlendMode::LAYER_MODES.iter().copied().map(Some).collect::<Vec<_>>();
     Some(match tool {
@@ -44,7 +46,7 @@ pub fn tool_modes(tool: Tool) -> Option<Vec<Option<BlendMode>>> {
             modes.insert(at, None);
             modes
         }
-        Tool::Gradient | Tool::CloneStamp | Tool::PatternStamp | Tool::HistoryBrush => layer(),
+        Tool::Gradient | Tool::CloneStamp | Tool::PatternStamp | Tool::HistoryBrush | Tool::ArtHistoryBrush => layer(),
         Tool::Healing => HEALING_MODES.iter().copied().map(Some).collect(),
         _ => return None,
     })
@@ -69,7 +71,7 @@ fn target(tool: Tool) -> Target {
         return Target::Tool;
     }
     match tool {
-        Tool::SpotHealing | Tool::Blur | Tool::Sharpen | Tool::Smudge | Tool::ArtHistoryBrush => Target::Nothing,
+        Tool::SpotHealing | Tool::Blur | Tool::Sharpen | Tool::Smudge => Target::Nothing,
         // Its ⇧⌥ letters set the active layer's mode and leave the tool's own Mode (#11928).
         Tool::ColorReplacement => Target::LayerLetters(&[BlendMode::Normal, BlendMode::Multiply, BlendMode::Hue, BlendMode::Luminosity]),
         // Photoshop's ⇧⌥S/M/H pick the Dodge and Burn Range and ⇧⌥D/S the Sponge's mode: never
@@ -97,6 +99,17 @@ pub fn tool_mode(app: &mut PhotocraftApp) -> Option<BlendMode> {
     }
 }
 
+/// Whether the Pencil shows Normal in place of a stored Behind or Clear on a target where the Normal key was measured
+/// to change nothing: an Indexed or Bitmap document, an alpha channel, Quick Mask (#28571). The Background, a layer
+/// mask, locked transparent pixels and a 32-bit RGB document were not measured; there the key still picks Normal. Quick
+/// Mask and the other measured targets win over a lock on the layer: the stored mode is kept there too.
+fn pencil_normal_is_forced(app: &PhotocraftApp) -> bool {
+    matches!(brush_mode_menu::stored(app, Tool::Pencil), Some(Item::Behind | Item::Clear))
+        && (brush_mode_menu::threshold_label(app)
+            || app.session.active().is_some_and(|st| st.doc.quick_mask.is_some())
+            || crate::panels::color::alpha_target(app))
+}
+
 /// Sets the active tool's mode; `None` is Clear.
 fn set_tool_mode(app: &mut PhotocraftApp, mode: Option<BlendMode>) {
     match app.ui.tool {
@@ -107,6 +120,10 @@ fn set_tool_mode(app: &mut PhotocraftApp, mode: Option<BlendMode>) {
             return;
         }
         Tool::PaintBucket => {
+            // Normal is already shown here; a letter pick preserves Clear/Behind just like the two menus.
+            if mode == Some(BlendMode::Normal) && crate::panels::options_bar::fill::bucket_background_normal(app) {
+                return;
+            }
             // Like the Brush's, any other mode (Clear too) leaves Behind (#12531).
             app.ui.tool_options.bucket_behind = false;
             app.ui.tool_options.bucket_clear = mode.is_none();
@@ -115,6 +132,8 @@ fn set_tool_mode(app: &mut PhotocraftApp, mode: Option<BlendMode>) {
             }
             return;
         }
+        // Normal is already shown: the stored Behind or Clear comes back with the pixel layer (#28571).
+        Tool::Pencil if mode == Some(BlendMode::Normal) && pencil_normal_is_forced(app) => return,
         Tool::Brush => app.ui.tool_options.brush_clear = mode.is_none(),
         Tool::Pencil => app.ui.tool_options.pencil_clear = mode.is_none(),
         _ => {}
@@ -139,7 +158,7 @@ fn set_tool_mode(app: &mut PhotocraftApp, mode: Option<BlendMode>) {
     }
 }
 
-/// Selects Behind on the Brush, Pencil or Pattern Stamp, through the menu's own engine call.
+/// Selects Behind on the Brush, Pencil or either stamp, through the menu's own engine call.
 fn set_behind(app: &mut PhotocraftApp) {
     let tool = app.ui.tool;
     if app.session.active().is_none() {
@@ -157,10 +176,9 @@ fn set_behind(app: &mut PhotocraftApp) {
 }
 
 pub(crate) fn set_gradient_mode(app: &mut PhotocraftApp, mode: BlendMode) {
-    let before = app.ui.tool_options.clone();
     app.ui.tool_options.gradient_blend_mode = mode;
-    // Live mode: a selected gradient fill layer follows, as with the dropdown.
-    crate::gradient_ui::options_changed(app, &before);
+    // Any blend mode leaves Behind (#12011), as the Paint Bucket's does.
+    app.ui.tool_options.gradient_behind = false;
 }
 
 /// Sets `mode` on every selected layer that can take it, in one undo step: the locked Background
@@ -181,11 +199,12 @@ fn set_layers_mode(app: &mut PhotocraftApp, mode: BlendMode) {
 }
 
 /// The entries of the active tool's own Mode menu, in the menu's order; Behind and Clear only where the menu offers
-/// them and the active layer takes them.
+/// them. What the menu greys stays listed: the keys pass over it ([`brush_mode_menu::enabled`]), so a step from a
+/// greyed current mode goes on from its place in the list (#11815).
 fn tool_entries(app: &PhotocraftApp) -> Vec<BlendKeyEntry<Item>> {
     brush_mode_menu::items(app.ui.tool)
         .into_iter()
-        .filter(|item| matches!(item, Item::Blend(_) | Item::Behind | Item::Clear) && brush_mode_menu::enabled(app, *item))
+        .filter(|item| matches!(item, Item::Blend(_) | Item::Behind | Item::Clear))
         .map(|item| match item {
             Item::Blend(m) => crate::panels::blend_entry(item, m),
             Item::Behind => BlendKeyEntry::behind(item),
@@ -214,7 +233,20 @@ pub(crate) fn fired(app: &mut PhotocraftApp, f: &Fired) -> bool {
             }
             let entries = tool_entries(app);
             let current = brush_mode_menu::current(app, app.ui.tool);
-            let keys = BlendKeys::new(&entries);
+            let pencil_refuses_special_modes = app.ui.tool == Tool::Pencil && brush_mode_menu::pencil_shows_normal(app);
+            // Use the Classic dropdown's document table (#17530); Live gradients retain their existing shortcuts.
+            // Indexed has no restrictions in this table and keeps its separate Threshold/Dissolve gate below.
+            let gradient_greyed = app
+                .session
+                .active()
+                .filter(|_| app.ui.tool == Tool::Gradient && app.ui.tool_options.gradient_classic)
+                .map_or(&[][..], |st| photocraft_engine::new_layer::greyed_modes(&st.doc));
+            let enabled = |item: &Item| {
+                !(pencil_refuses_special_modes && matches!(item, Item::Behind | Item::Clear))
+                    && !matches!(item, Item::Blend(mode) if gradient_greyed.contains(mode))
+                    && brush_mode_menu::enabled(app, *item)
+            };
+            let keys = BlendKeys::new(&entries).enabled(&enabled);
             let pick = match &current {
                 Some(c) => keys.current(c),
                 None => keys,
@@ -237,7 +269,10 @@ pub(crate) fn fired(app: &mut PhotocraftApp, f: &Fired) -> bool {
             }
             let entries = layer_entries(layer.is_group());
             let current = layer.blend;
-            if let Some(pick) = BlendKeys::new(&entries).current(&current).fired(f) {
+            // The modes the panel's list greys are passed over too (#31444).
+            let greyed = photocraft_engine::new_layer::greyed_modes(&st.doc);
+            let enabled = |mode: &BlendMode| !greyed.contains(mode);
+            if let Some(pick) = BlendKeys::new(&entries).enabled(&enabled).current(&current).fired(f) {
                 set_layers_mode(app, pick.into_key());
             }
         }
@@ -245,7 +280,9 @@ pub(crate) fn fired(app: &mut PhotocraftApp, f: &Fired) -> bool {
             // Only one selected layer was measured; several keep today's (nothing).
             let one = app.session.active().is_some_and(|st| st.selected_layers().len() == 1);
             let entries: Vec<_> = modes.iter().map(|m| crate::panels::blend_entry(*m, *m)).collect();
-            if let Some(BlendKeyPick::Lettered(m)) = BlendKeys::new(&entries).fired(f)
+            let greyed = app.session.active().map_or(&[][..], |st| photocraft_engine::new_layer::greyed_modes(&st.doc));
+            let enabled = |mode: &BlendMode| !greyed.contains(mode);
+            if let Some(BlendKeyPick::Lettered(m)) = BlendKeys::new(&entries).enabled(&enabled).fired(f)
                 && one
             {
                 set_layers_mode(app, m);
@@ -272,3 +309,7 @@ mod brush_behind_key_tests;
 #[cfg(test)]
 #[path = "../brush_blend_keys_behind_tests.rs"]
 mod brush_blend_keys_behind_tests;
+
+#[cfg(test)]
+#[path = "../pencil_normal_key_keeps_stored_mode_tests.rs"]
+mod pencil_normal_key_keeps_stored_mode_tests;

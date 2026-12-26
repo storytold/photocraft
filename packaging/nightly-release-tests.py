@@ -98,13 +98,14 @@ def job_conditions(jobs):
     return found
 
 
-NIGHTLY_PLATFORMS = ("windows-x86_64", "linux-x86_64", "macos-aarch64")
+NIGHTLY_PLATFORMS = ("windows-x86_64", "linux-x86_64", "macos-aarch64", "macos-x86_64")
 # Each platform's one trust field in policy v3, and the public stable identity it must name.
 NIGHTLY_TRUST = {
     "windows-x86_64": ("publisher_subject",
                        "CN=Learning Machines Inc, O=Learning Machines Inc, L=Atlanta, S=Georgia, C=US"),
     "linux-x86_64": ("fingerprint", "2B76741B414AAD6CD33E631213A005C0B9D7C3ED"),
     "macos-aarch64": ("apple_team_id", "DJ6XS33FX8"),
+    "macos-x86_64": ("apple_team_id", "DJ6XS33FX8"),
 }
 LINUX_KEY = ROOT / ".github/nightly-linux-signing-key.asc"
 
@@ -179,6 +180,8 @@ def producer_platforms(source):
         raise ValueError("platforms must be distinct known nightly targets")
     if "windows-x86_64" not in platforms:
         raise ValueError("the Windows row stays in the producer")
+    if ("macos-aarch64" in platforms) != ("macos-x86_64" in platforms):
+        raise ValueError("the producer must build both macOS architectures together")
     return platforms
 
 
@@ -392,19 +395,31 @@ class DispatchBoundary(unittest.TestCase):
 
 
 class TrustedSourcePreparation(unittest.TestCase):
-    def test_sonar_classifies_only_the_exact_packaging_fixture_runners(self):
+    def test_sonar_classifies_only_the_exact_test_runners(self):
         source = (ROOT / "sonar-project.properties").read_text()
         self.assertEqual(re.findall(r"(?m)^sonar.sources=(.*)$", source), ["."])
-        self.assertEqual(re.findall(r"(?m)^sonar.tests=(.*)$", source), ["packaging"])
+        self.assertEqual(re.findall(r"(?m)^sonar.tests=(.*)$", source), ["packaging,tests/regression"])
         inclusions = re.findall(r"(?m)^sonar.test.inclusions=(.*)$", source)
         self.assertEqual(len(inclusions), 1)
         entries = inclusions[0].split(",")
-        expected = {"packaging/nightly-tests.py", "packaging/nightly-archive-tests.py",
-                    "packaging/macos/nightly_plist_tests.py", "packaging/macos/nightly_sign_tests.py",
-                    "packaging/windows/nightly-package-tests.ps1",
-                    "packaging/windows/nightly-signing-tests.ps1", "packaging/nightly-release-tests.py"}
-        self.assertEqual(set(entries), expected, "classify exact fixtures, never production helpers or wildcard scope")
-        self.assertEqual(len(entries), len(expected), "duplicate fixture classification")
+        expected = {
+            "packaging/macos/nightly_plist_tests.py",
+            "packaging/macos/nightly_sign_tests.py",
+            "packaging/nightly-archive-tests.py",
+            "packaging/nightly-release-tests.py",
+            "packaging/nightly-tests.py",
+            "packaging/windows/nightly-package-tests.ps1",
+            "packaging/windows/nightly-signing-tests.ps1",
+            "tests/regression/automation_release.py",
+            "tests/regression/autosave_recovery.py",
+            "tests/regression/brush_pressure.py",
+            "tests/regression/document_smoke.py",
+            "tests/regression/editor_release.py",
+            "tests/regression/psd_live_shape.py",
+            "tests/regression/workspace_release.py",
+        }
+        self.assertEqual(set(entries), expected, "use explicit paths to packaging fixtures and release tests")
+        self.assertEqual(len(entries), len(expected), "duplicate test classification")
 
     def test_policy_example_keeps_explicit_v3_and_no_actor_authority(self):
         policy = json.loads((ROOT / "docs/nightly-signing-policy.example.json").read_text())
@@ -444,17 +459,14 @@ class TrustedSourcePreparation(unittest.TestCase):
                          "details_url", "issue_types", "accepted_conditions", "required_conditions", "debt"})
         self.assertTrue(all(value is None for value in candidate["sonar"].values()), "real identity/debt is unresolved")
 
-    def test_scheduled_dispatch_transport_remains_explicitly_off(self):
-        for name in ("nightly-dispatch.yml",):
-            source = (ROOT / ".github/workflows" / name).read_text()
-            jobs = source.split("\njobs:\n", 1)[1]
-            headers = re.findall(r"(?m)^  (?![\s#])[^\n]+", jobs)
-            conditions = job_conditions(jobs)
-            with self.subTest(workflow=name):
-                self.assertTrue(headers)
-                self.assertEqual(len(conditions), len(headers), "every job needs a literal-off condition")
-                for _, expression in conditions:
-                    self.assertTrue(literal_off(expression), "nightly activation requires reviewed test update")
+    def test_scheduled_dispatch_watches_producer_on_main(self):
+        producer = (ROOT / ".github/workflows/nightly.yml").read_text()
+        producer_name = re.findall(r"(?m)^name: (.+)$", producer)
+        self.assertEqual(len(producer_name), 1)
+        source = DISPATCHER.read_text()
+        self.assertIn(f"    workflows: [{producer_name[0]}]\n", source)
+        self.assertIn("    types: [completed]\n", source)
+        self.assertIn("    branches: [main]\n", source)
 
     def test_one_producer_and_one_signer_job_carry_every_platform(self):
         for name, job in (("nightly.yml", "unsigned"), ("nightly-sign.yml", "release")):
@@ -467,7 +479,7 @@ class TrustedSourcePreparation(unittest.TestCase):
 
     def test_malformed_or_narrowed_platform_lists_are_rejected(self):
         source = (ROOT / ".github/workflows/nightly.yml").read_text()
-        current = "platforms: '[\"windows-x86_64\",\"linux-x86_64\",\"macos-aarch64\"]'"
+        current = "platforms: '[\"windows-x86_64\",\"linux-x86_64\",\"macos-aarch64\",\"macos-x86_64\"]'"
         self.assertIn(current, source)
         for new in ("platforms: '[\"linux-x86_64\"]'",
                     "platforms: '[\"linux-x86_64\",\"macos-aarch64\"]'",
@@ -496,7 +508,9 @@ class TrustedSourcePreparation(unittest.TestCase):
                 (_, expression), = job_conditions(jobs)
                 self.assertTrue(expression.endswith("|| true"))
                 self.assertFalse(literal_off(expression))
-        for name, workflow in (("nightly.yml", "nightly.yml"), ("nightly-sign.yml", "nightly-sign.yml")):
+        for name, workflow in (("nightly.yml", "nightly.yml"),
+                               ("nightly-dispatch.yml", "nightly-dispatch.yml"),
+                               ("nightly-sign.yml", "nightly-sign.yml")):
             source = (ROOT / ".github/workflows" / workflow).read_text()
             expected = NightlyEnabledCallers.GUARDS[name]
             guard = re.search(r"(?m)^    if: >-\n(?:      [^\n]*\n)+", source)[0]
@@ -514,16 +528,19 @@ class TrustedSourcePreparation(unittest.TestCase):
         self.assertTrue(literal_off("${{ false }}"))
         self.assertTrue(literal_off("false && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')"))
 
-    def test_no_nightly_schedule_is_registered(self):
-        for name, event in (("nightly.yml", "workflow_dispatch"),
-                            ("nightly-dispatch.yml", "workflow_run"),
-                            ("nightly-sign.yml", "workflow_dispatch")):
+    def test_nightly_workflow_triggers_and_schedule(self):
+        for name, expected in (("nightly.yml", ["  schedule:", "  workflow_dispatch:"]),
+                               ("nightly-dispatch.yml", ["  workflow_run:"]),
+                               ("nightly-sign.yml", ["  workflow_dispatch:"])):
             source = (ROOT / ".github/workflows" / name).read_text()
             events = source.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
             triggers = [line for line in events.splitlines() if line.startswith("  ")
                         and not line.startswith("   ") and line.strip() and not line.lstrip().startswith("#")]
             with self.subTest(workflow=name):
-                self.assertEqual(triggers, [f"  {event}:"], "schedule/activation needs explicit review")
+                self.assertEqual(triggers, expected, "schedule/activation needs explicit review")
+                if name == "nightly.yml":
+                    crons = re.findall(r"(?m)^    - cron: '([^']+)'$", events)
+                    self.assertEqual(crons, ["0 5 * * *"], "nightly schedule must run once daily at 05:00 UTC")
 
     def test_signer_serialization_contract_is_enforced(self):
         assert_nightly_serialization((ROOT / ".github/workflows/nightly-sign.yml").read_text())
@@ -583,7 +600,7 @@ class TrustedSourcePreparation(unittest.TestCase):
 
 
 class NightlyTrustAnchors(unittest.TestCase):
-    """The public stable identities each platform's signed nightly must carry (all three platforms)."""
+    """The public stable identities each platform's signed nightly must carry (all four platforms)."""
 
     def setUp(self):
         self.policy = json.loads((ROOT / "docs/nightly-signing-policy.example.json").read_text())
@@ -641,6 +658,7 @@ class NightlyEnabledCallers(unittest.TestCase):
         "nightly.yml": "github.repository == 'storytold/photocraft' && github.ref == 'refs/heads/main' && "
                        "github.ref_type == 'branch' && (github.event_name == 'schedule' || "
                        "github.event_name == 'workflow_dispatch')",
+        "nightly-dispatch.yml": "github.repository == 'storytold/photocraft' && github.event_name == 'workflow_run'",
         "nightly-sign.yml": "github.repository == 'storytold/photocraft' && github.event_name == 'workflow_dispatch' && "
                             "github.ref == 'refs/heads/nightly-signer' && github.ref_type == 'branch'",
     }
@@ -659,7 +677,8 @@ class NightlyEnabledCallers(unittest.TestCase):
         source = (ROOT / ".github/workflows/nightly.yml").read_text()
         policy = json.loads(INSTALLED_POLICY.read_text())
         self.assertEqual(reviewed_manual_actors(source, policy), RELEASE_MANAGERS)
-        self.assertEqual(policy["automatic_signer_actors"], [], "no automatic signer without a schedule")
+        self.assertEqual(policy["automatic_signer_actors"], ["github-actions[bot]"],
+                         "scheduled dispatch runs as github-actions[bot]")
 
     def test_an_actor_outside_the_release_managers_is_refused(self):
         source = (ROOT / ".github/workflows/nightly.yml").read_text()
@@ -682,7 +701,7 @@ class NightlyEnabledCallers(unittest.TestCase):
 
 # Mirrors the storytold release-managers team (id 19837241) minus echelon-robot, which only has
 # read access to photocraft. Update by PR, in the caller and the policy, when the team changes.
-RELEASE_MANAGERS = ["bflatastic", "dylanmtaylor", "echelon", "FredApps", "skylartaylor"]
+RELEASE_MANAGERS = ["aiongg", "bflatastic", "dylanmtaylor", "echelon", "FredApps", "skylartaylor"]
 
 
 def reviewed_manual_actors(caller_source, policy):
@@ -707,6 +726,28 @@ INSTALLED_POLICY = ROOT / ".github/nightly-signing-policy.json"
 
 def caller_pin(name):
     return re.findall(r"(?m)^      tooling-revision: (\S+)$", (ROOT / ".github/workflows" / name).read_text())[0]
+
+
+def producer_web_packages(source):
+    """Accept the producer's canonical literal input syntax; reject ambiguous keys."""
+    lines = source.splitlines()
+    inputs = [i for i, line in enumerate(lines) if line == "    with:"]
+    if len(inputs) != 1:
+        raise ValueError("producer must have one literal with: block")
+    values = {}
+    for line in lines[inputs[0] + 1:]:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if len(line) - len(line.lstrip(" ")) <= 4:
+            break
+        entry = re.fullmatch(r"      ([a-z][a-z0-9-]*): (.+)", line)
+        if not entry or entry[1] in values:
+            raise ValueError("producer inputs must use distinct plain keys")
+        values[entry[1]] = entry[2]
+    setting = values.get("web-packages", "false")
+    if setting not in ("true", "false"):
+        raise ValueError("web-packages must use a literal true or false")
+    return setting == "true"
 
 
 class NightlyInstalledPolicy(unittest.TestCase):
@@ -744,8 +785,23 @@ class NightlyInstalledPolicy(unittest.TestCase):
     def test_platforms_equal_the_reviewed_example_and_producer(self):
         example = json.loads((ROOT / "docs/nightly-signing-policy.example.json").read_text())
         self.assertEqual(self.policy["platforms"], example["platforms"])
-        built = producer_platforms((ROOT / ".github/workflows/nightly.yml").read_text())
+        producer = (ROOT / ".github/workflows/nightly.yml").read_text()
+        built = producer_platforms(producer)
         self.assertEqual(set(self.policy["platforms"]), set(built))
+        signer_formats = self.policy["platforms"].get("linux-x86_64", {}).get("package_formats", [])
+        self.assertEqual(producer_web_packages(producer), "web" in signer_formats,
+                         "producer and reviewed signer policy must opt into web together")
+
+    def test_producer_web_setting_rejects_noncanonical_keys(self):
+        caller = "    with:\n      app-name: photocraft\n"
+        self.assertFalse(producer_web_packages(caller))
+        self.assertFalse(producer_web_packages(caller + "      web-packages: false\n"))
+        self.assertTrue(producer_web_packages(caller + "      web-packages: true\n"))
+        for spelling in ('"web-packages"', "'web-packages'"):
+            with self.subTest(spelling=spelling), self.assertRaisesRegex(ValueError, "plain keys"):
+                producer_web_packages(caller + f"      {spelling}: true\n")
+        with self.assertRaisesRegex(ValueError, "plain keys"):
+            producer_web_packages("    with:\n     web-packages: true\n")
 
     def test_bounds(self):
         self.assertIs(type(self.policy["max_age_seconds"]), int)

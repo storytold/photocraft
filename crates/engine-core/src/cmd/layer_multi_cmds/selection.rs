@@ -343,9 +343,13 @@ pub fn select(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"selected": selected(s).iter().map(|l| l.0).collect::<Vec<_>>()}))
 }
 
+/// Select › All Layers: every layer but the Background, or those of them the Layers panel lists while its filter is on
+/// ([`Session::listed_layers`], #27747).
 pub(super) fn select_all_layers(s: &mut Session) -> Result<Value> {
+    let listed = s.listed_layers.take();
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let ids: Vec<LayerId> = d.doc.walk().into_iter().filter(|(_, _, l)| !d.doc.is_background(l.id)).map(|(_, _, l)| l.id).collect();
+    let takes = |id: LayerId| !d.doc.is_background(id) && listed.as_ref().is_none_or(|listed| listed.contains(&id));
+    let ids: Vec<LayerId> = d.doc.walk().into_iter().map(|(_, _, l)| l.id).filter(|id| takes(*id)).collect();
     if ids.is_empty() {
         return Err(EngineError::Other("there are no layers to select".into()));
     }
@@ -357,16 +361,16 @@ pub(super) fn select_all_layers(s: &mut Session) -> Result<Value> {
 
 /// Select › Find Layers (#10884): as in Photoshop it filters the Layers panel by Name and leaves the
 /// layer selection alone. The reply's `layerFilter` is the Name filter the app applies (`name` only
-/// when one is given) and `selected` lists the layers it matches: part of the name, trimmed and
-/// ignoring case, as the panel matches: every layer for a blank name, which the panel doesn't filter
-/// by (none without a name).
+/// when one is given) and `selected` lists the layers it matches: part of the name, ignoring
+/// case and with the spaces around it (#27829), as the panel matches: every layer for a blank name,
+/// which the panel doesn't filter by (none without a name).
 pub(super) fn find_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let name = match p.get("name") {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_str().ok_or_else(|| bad("select.findLayers", "`name` must be a string"))?),
     };
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let needle = name.map(|n| n.trim().to_lowercase());
+    let needle = name.map(|n| if n.trim().is_empty() { String::new() } else { n.to_lowercase() });
     let ids: Vec<u64> = match &needle {
         Some(n) => d.doc.walk().into_iter().filter(|(_, _, l)| l.name.to_lowercase().contains(n.as_str())).map(|(_, _, l)| l.id.0).collect(),
         None => Vec::new(),

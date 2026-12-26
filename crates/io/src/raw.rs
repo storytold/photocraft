@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use craft_cms::{Builtin, Intent, Profile, Transform};
 use photocraft_codecs::{self as codecs, ChannelLayout, Format, Image, SampleType};
 pub use photocraft_raw::Demosaic;
-use photocraft_raw::{CameraLook, DevelopOptions, Limits, PreviewColorSpace, RawError, Reference, Sensor, WhiteBalance};
+use photocraft_raw::{CameraLook, DevelopOptions, Limits, PreviewColorSpace, RawError, RawFormat, Reference, Sensor, WhiteBalance};
 pub use photocraft_raw::{EXTENSIONS, Tone, retone};
 
 use crate::flat::image_to_document;
@@ -86,7 +86,7 @@ pub fn import_raw_tuned(name: &str, bytes: &[u8], tuning: &RawTuning) -> Result<
     import_raw_tuned_inner(name, bytes, tuning, None)
 }
 
-/// [`import_raw_tuned`] from what the open already learned about `bytes` ([`take_kept_decode`],
+/// [`import_raw_tuned`] from what the open already learned about `bytes` ([`preview_decode`],
 /// [`RawDecode::new`]): the same pixels without decoding the file and fitting its look again.
 /// A `decode` of another file is ignored.
 pub fn import_raw_tuned_from(name: &str, bytes: &[u8], tuning: &RawTuning, decode: &RawDecode) -> Result<(ImportResult, bool), IoError> {
@@ -94,7 +94,7 @@ pub fn import_raw_tuned_from(name: &str, bytes: &[u8], tuning: &RawTuning, decod
 }
 
 fn import_raw_tuned_inner(name: &str, bytes: &[u8], tuning: &RawTuning, decode: Option<&RawDecode>) -> Result<(ImportResult, bool), IoError> {
-    let format = photocraft_raw::identify(bytes).map(|f| f.name()).unwrap_or("camera raw");
+    let format = photocraft_raw::identify(bytes);
     let exposure = f64::from(tuning.exposure);
     if !exposure.is_finite() || !(-10.0..=10.0).contains(&exposure) {
         return Err(IoError::Raw(RawError::Malformed(format!("exposure {} EV is out of range", tuning.exposure))));
@@ -197,17 +197,22 @@ impl std::fmt::Debug for RawDecode {
 impl RawDecode {
     /// Decodes `bytes` and fits its look, as a default open does.
     pub fn new(bytes: &[u8]) -> Result<RawDecode, IoError> {
-        let sensor = decode_sensor(bytes, &limits())?;
-        let look = default_look(bytes, &sensor);
-        Ok(RawDecode::from_parts(bytes, sensor, look))
+        RawDecode::fingerprinted(bytes, Fingerprint::of(bytes))
     }
 
-    fn from_parts(bytes: &[u8], sensor: Sensor, look: Option<CameraLook>) -> RawDecode {
+    /// [`Self::new`] for a caller that already has the fingerprint of `bytes`.
+    fn fingerprinted(bytes: &[u8], fingerprint: Fingerprint) -> Result<RawDecode, IoError> {
+        let sensor = decode_sensor(bytes, &limits())?;
+        let look = default_look(bytes, &sensor);
+        Ok(RawDecode::from_parts(fingerprint, sensor, look))
+    }
+
+    fn from_parts(fingerprint: Fingerprint, sensor: Sensor, look: Option<CameraLook>) -> RawDecode {
         let tone_curve = match &look {
             Some(look) => look.tone.as_ref().map(look_knots).unwrap_or_default(),
             None => sensor.tone_curve.clone(),
         };
-        RawDecode { fingerprint: Fingerprint::of(bytes), sensor, look, tone_curve }
+        RawDecode { fingerprint, sensor, look, tone_curve }
     }
 
     /// The tone curve a default develop uses, as [`tone_curve`] returns it.
@@ -276,10 +281,50 @@ fn kept() -> std::sync::MutexGuard<'static, Vec<Arc<RawDecode>>> {
 /// Hands over (removes) the decode a default open of exactly `bytes` kept for its dialog, if it
 /// is still there. Whoever takes it owns the sensor data: dropping it frees it.
 pub fn take_kept_decode(bytes: &[u8]) -> Option<Arc<RawDecode>> {
-    let want = Fingerprint::of(bytes);
+    take_kept(Fingerprint::of(bytes))
+}
+
+fn take_kept(want: Fingerprint) -> Option<Arc<RawDecode>> {
     let mut kept = kept();
     let at = kept.iter().position(|d| d.fingerprint == want)?;
     Some(kept.remove(at))
+}
+
+/// The tone curves of the last raws opened for their dialog: a filmstrip raw whose decode is no longer
+/// kept still previews with its curve (2 KB, the sensor data is up to 90 MB) without decoding the file.
+static KEPT_CURVES: Mutex<Vec<(Fingerprint, Vec<[f32; 2]>)>> = Mutex::new(Vec::new());
+
+const KEPT_CURVES_MAX: usize = 256;
+
+fn kept_curves() -> std::sync::MutexGuard<'static, Vec<(Fingerprint, Vec<[f32; 2]>)>> {
+    KEPT_CURVES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn kept_curve(want: Fingerprint) -> Option<Vec<[f32; 2]>> {
+    kept_curves().iter().find(|(of, _)| *of == want).map(|(_, curve)| curve.clone())
+}
+
+/// What [`preview_decode`] found for a file.
+pub struct PreviewDecode {
+    /// The file's tone curve ([`RawDecode::tone_curve`]).
+    pub tone_curve: Vec<[f32; 2]>,
+    /// The decode for Open's re-develop, if the open kept it or it was made now.
+    pub decoded: Option<Arc<RawDecode>>,
+}
+
+/// What the dialog's preview of `bytes` needs. It is the decode the open kept (removed, as by
+/// [`take_kept_decode`]); else the curve the open kept, with no decode; else a decode made now.
+/// The whole file is fingerprinted once for all three: the caller is the UI thread.
+pub fn preview_decode(bytes: &[u8]) -> Result<PreviewDecode, IoError> {
+    let want = Fingerprint::of(bytes);
+    let decode = match take_kept(want) {
+        Some(decode) => decode,
+        None => match kept_curve(want) {
+            Some(tone_curve) => return Ok(PreviewDecode { tone_curve, decoded: None }),
+            None => Arc::new(RawDecode::fingerprinted(bytes, want)?),
+        },
+    };
+    Ok(PreviewDecode { tone_curve: decode.tone_curve.clone(), decoded: Some(decode) })
 }
 
 /// A fitted look's tone curve as knots for [`photocraft_raw::retone`] (which reads them
@@ -319,22 +364,75 @@ fn wb_gains(temperature: f32, tint: f32) -> [f64; 3] {
     photocraft_algo::camera_raw::white_balance_gains(temperature.clamp(-100.0, 100.0), tint.clamp(-100.0, 100.0)).map(f64::from)
 }
 
+/// The raw's own EXIF (camera, lens, exposure, date), for File Info's Camera Data, for the
+/// upright image of `size` opened from it: a TIFF-based raw's own directories, or what
+/// `craft-metadata` reads from a CR3's CMT boxes or a RAF's camera JPEG. That carries the
+/// camera's orientation and its sensor's or preview's size: they are set to upright and `size`.
+fn camera_exif(bytes: &[u8], size: (u32, u32)) -> Option<Vec<u8>> {
+    if let Some(exif) = codecs::raw_exif(bytes) {
+        return Some(exif);
+    }
+    if !matches!(photocraft_raw::identify(bytes), Some(RawFormat::Cr3 | RawFormat::Raf)) {
+        return None;
+    }
+    let exif = craft_metadata::embedded(bytes).exif?;
+    let upright = craft_metadata::edit::upright_exif(&exif);
+    Some(craft_metadata::edit::exif_with_pixel_size(&upright, size).into_owned())
+}
+
 /// A developed raw as a 16-bit ProPhoto document, with a note saying how it was developed.
-fn developed_document(name: &str, bytes: &[u8], format: &str, dev: photocraft_raw::Developed, summary: &str) -> Result<ImportResult, IoError> {
+fn developed_document(name: &str, bytes: &[u8], format: Option<RawFormat>, dev: photocraft_raw::Developed, summary: &str) -> Result<ImportResult, IoError> {
     let mut img = Image::from_u16(dev.width, dev.height, ChannelLayout::Rgb, &dev.rgb)?;
-    // The raw's own EXIF (camera, lens, exposure, date), for File Info's Camera Data. It carries
-    // no orientation: the developed image is already upright.
-    img.meta.exif = codecs::raw_exif(bytes);
+    img.meta.exif = camera_exif(bytes, (dev.width, dev.height));
     let mut r = image_to_document(name, &img)?;
     r.document.icc_profile = Some(Arc::new(craft_cms::Builtin::ProPhotoCompat.profile().to_bytes().to_vec()));
     let camera = camera_name(dev.info.make.as_deref(), dev.info.model.as_deref());
     r.warnings.push(format!(
-        "{format}{} {summary} into 16-bit {}",
+        "{}{} {summary} into 16-bit {}",
+        format.map_or("camera raw", RawFormat::name),
         if camera.is_empty() { String::new() } else { format!(" from {camera}") },
         photocraft_raw::OUTPUT_SPACE
     ));
     r.warnings.extend(dev.warnings);
+    keep_dng_metadata(format, bytes, &mut r);
     Ok(r)
+}
+
+/// Keep the descriptive packets beside Exif. Read the two IFD0 values by
+/// reference so opening a DNG never copies or decodes the entire raw as metadata.
+fn keep_dng_metadata(format: Option<RawFormat>, bytes: &[u8], result: &mut ImportResult) {
+    if format != Some(RawFormat::Dng) {
+        return;
+    }
+    let Ok((tiff, first)) = craft_tiff::classic::Tiff::new(bytes) else { return };
+    let Ok((ifd, _)) = tiff.read_ifd(first, 0) else { return };
+    // Match the shared extended XMP reader's budget for retained metadata packets.
+    const MAX_PACKET_BYTES: usize = 16 * 1024 * 1024;
+    const PSD_IPTC_RESOURCE: u16 = 1028;
+    let mut packet = |tag, name| {
+        let entry = ifd.get(tag)?;
+        let Ok(data) = tiff.value_bytes(entry) else {
+            result.warnings.push(format!("DNG {name} metadata could not be read"));
+            return None;
+        };
+        if data.len() > MAX_PACKET_BYTES {
+            result.warnings.push(format!("DNG {name} metadata exceeds the 16 MiB packet limit"));
+            return None;
+        }
+        (!data.is_empty()).then_some(data)
+    };
+    let xmp = packet(craft_tiff::tags::XMP, "XMP");
+    if let Some(iptc) = packet(craft_tiff::tags::IPTC_NAA, "IPTC") {
+        // The tag holds an opaque IIM byte stream, including in files with a LONG entry.
+        result.document.metadata.psd_resources.push((PSD_IPTC_RESOURCE, String::new(), Arc::new(iptc.to_vec())));
+    }
+    if let Some(xmp) = xmp {
+        match std::str::from_utf8(xmp).map(|x| x.trim_end_matches('\0')) {
+            Ok(xmp) if !xmp.is_empty() => result.document.metadata.xmp = Some(Arc::from(xmp)),
+            Ok(_) => {}
+            Err(_) => result.warnings.push("DNG XMP metadata is not UTF-8".into()),
+        }
+    }
 }
 
 /// Develops a raw file with the default settings.
@@ -348,7 +446,7 @@ pub fn import_raw_demosaic(name: &str, bytes: &[u8], demosaic: Demosaic) -> Resu
 }
 
 /// [`import_raw_demosaic`] that also keeps the sensor data and the fitted look for the file's
-/// Camera Raw dialog ([`take_kept_decode`]).
+/// Camera Raw dialog ([`preview_decode`]).
 pub fn import_raw_demosaic_keeping(name: &str, bytes: &[u8], demosaic: Demosaic) -> Result<ImportResult, IoError> {
     import_raw_with_inner(name, bytes, &DevelopOptions { limits: limits(), demosaic, ..Default::default() }, true)
 }
@@ -430,9 +528,14 @@ fn preview_image(raw: &[u8], jpeg: &[u8], limits: &photocraft_raw::Limits) -> Re
     Ok(img)
 }
 
-/// A preview opened in place of the raw, with `note` saying why first among the warnings.
-fn preview_document(name: &str, img: &Image, note: String) -> Result<ImportResult, IoError> {
-    let mut r = image_to_document(name, img)?;
+/// A preview opened in place of the raw, with `note` saying why first among the warnings. The
+/// raw's own camera data wins over the preview's EXIF, which may hold little more than the
+/// orientation the preview has already been turned by.
+fn preview_document(name: &str, raw: &[u8], mut img: Image, note: String) -> Result<ImportResult, IoError> {
+    if let Some(exif) = camera_exif(raw, img.dimensions()) {
+        img.meta.exif = Some(exif);
+    }
+    let mut r = image_to_document(name, &img)?;
     r.warnings.insert(0, note);
     Ok(r)
 }
@@ -458,18 +561,27 @@ pub fn import_raw_with(name: &str, bytes: &[u8], opts: &DevelopOptions) -> Resul
 }
 
 fn import_raw_with_inner(name: &str, bytes: &[u8], opts: &DevelopOptions, keep: bool) -> Result<ImportResult, IoError> {
-    let format = photocraft_raw::identify(bytes).map(|f| f.name()).unwrap_or("camera raw");
+    let raw_format = photocraft_raw::identify(bytes);
+    let format = raw_format.map_or("camera raw", RawFormat::name);
     match develop_fitted(bytes, opts, keep) {
         Ok((dev, kept_parts)) => {
             if let Some((sensor, look)) = kept_parts {
+                let decode = Arc::new(RawDecode::from_parts(Fingerprint::of(bytes), sensor, look));
+                let mut curves = kept_curves();
+                curves.retain(|(of, _)| *of != decode.fingerprint);
+                if curves.len() == KEPT_CURVES_MAX {
+                    curves.remove(0);
+                }
+                curves.push((decode.fingerprint, decode.tone_curve.clone()));
+                drop(curves);
                 let mut kept = kept();
                 if kept.len() == KEPT_MAX {
                     kept.remove(0);
                 }
-                kept.push(Arc::new(RawDecode::from_parts(bytes, sensor, look)));
+                kept.push(decode);
             }
             let summary = format!("{DEVELOPED_NOTE} ({} demosaic, as-shot white balance)", opts.demosaic.id());
-            developed_document(name, bytes, format, dev, &summary)
+            developed_document(name, bytes, raw_format, dev, &summary)
         }
         Err(RawError::Unsupported(reason)) => {
             let jpeg = photocraft_raw::embedded_jpeg_preview(bytes).map(|jpeg| (jpeg,));
@@ -494,19 +606,21 @@ fn import_raw_with_inner(name: &str, bytes: &[u8], opts: &DevelopOptions, keep: 
             let note = format!(
                 "{format}: {reason} is not supported yet; opened the camera's embedded {w}x{h} {kind} preview instead ({depth}, not the raw sensor data)"
             );
-            preview_document(name, &img, note)
+            let mut result = preview_document(name, bytes, img, note)?;
+            keep_dng_metadata(raw_format, bytes, &mut result);
+            Ok(result)
         }
         // A damaged DNG can still carry a valid JPEG, but opening that thumbnail as if it were
         // the photograph hides a corrupt raw source. Keep preview fallback for other camera
         // formats whose independent preview is the established recovery path.
-        Err(RawError::Malformed(reason)) if format == "DNG" => Err(IoError::Raw(RawError::Malformed(reason))),
+        Err(RawError::Malformed(reason)) if raw_format == Some(RawFormat::Dng) => Err(IoError::Raw(RawError::Malformed(reason))),
         Err(RawError::Malformed(reason)) => match photocraft_raw::embedded_jpeg_preview(bytes).map(|jpeg| preview_image(bytes, &jpeg, &opts.limits)) {
             Some(Ok(img)) => {
                 let (w, h) = img.dimensions();
                 let note = format!(
                     "{format}: the raw sensor data is damaged ({reason}); opened the camera's embedded {w}x{h} JPEG preview instead (8-bit, not the raw sensor data)"
                 );
-                preview_document(name, &img, note)
+                preview_document(name, bytes, img, note)
             }
             _ => Err(IoError::Raw(RawError::Malformed(reason))),
         },

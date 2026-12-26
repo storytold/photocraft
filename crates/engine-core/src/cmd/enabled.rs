@@ -14,6 +14,9 @@ pub(super) fn has_layer(s: &Session) -> std::result::Result<(), String> {
 }
 
 pub(super) fn has_pixel_layer(s: &Session) -> std::result::Result<(), String> {
+    if let Some(why) = crate::ink_background_refusal(s) {
+        return Err(why.into());
+    }
     let l = crate::active_layer_of(s)?;
     if matches!(l.content, LayerContent::Raster(_)) {
         Ok(())
@@ -30,6 +33,22 @@ pub fn has_pixel_or_channel(s: &Session) -> std::result::Result<(), String> {
     has_pixel_layer(s)
 }
 
+/// Why Edit › Fill or Stroke Path (`id`) with `p` (its target filled in) can't run while several
+/// layers are selected (#29335): each paints the pixels of one layer, so the others would silently
+/// stay as they are. A call that names its `"layer"` paints that one whatever else is selected, and
+/// a targeted mask, alpha channel or Quick Mask is one surface; those stay available.
+pub(crate) fn fill_several_layers_refusal(s: &Session, id: &str, p: &Value) -> Option<&'static str> {
+    let why = match id {
+        "edit.fill" => "several layers selected; select one layer to fill it",
+        "path.stroke" => "several layers selected; select one layer to stroke the path",
+        _ => return None,
+    };
+    if crate::distort_cmds::names_layer(p) || crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return None;
+    }
+    (s.active()?.selected_layers().len() > 1).then_some(why)
+}
+
 /// Surface a paint command writes to: the layer's pixels, its mask with `"target":"mask"`, or a
 /// smart object's filter mask with `"target":"filterMask"`.
 pub fn paint_surface<'a>(doc: &'a mut Document, id: LayerId, p: &Value) -> Result<&'a mut photocraft_raster::Surface> {
@@ -44,28 +63,41 @@ pub fn paint_surface<'a>(doc: &'a mut Document, id: LayerId, p: &Value) -> Resul
     let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
     if is_mask_target(p) {
         l.mask.as_mut().map(|m| &mut m.surface).ok_or_else(|| EngineError::Other("layer has no mask".into()))
+    } else if l.generative.is_some() {
+        // Its pixels are one of its variations: painted, they would no longer be (#17243).
+        Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()))
     } else {
         l.surface_mut().ok_or_else(|| EngineError::Other("not a pixel layer".into()))
     }
 }
 
-pub(crate) fn check_all_unlocked(doc: &Document, id: LayerId) -> Result<()> {
-    let locks = doc.effective_locks(id);
+/// The refusal of an edit to a layer that has no lock of its own but sits in a group or artboard
+/// with Lock all: the group is locked, so the layer is not named (#20890).
+pub const GROUP_LOCKED: &str = "Could not complete your request because its group is locked";
+
+/// The refusal of an edit to the layer `id` that `refuses` (given a set of locks): the layer's own
+/// locks name the layer; a Lock all inherited from a group names the group. Other inherited locks
+/// keep the layer's message.
+fn locked_refusal(doc: &Document, id: LayerId, refuses: impl Fn(photocraft_doc::Locks) -> bool) -> Result<()> {
     let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-    if locks.all {
-        return Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)));
+    let locks = doc.effective_locks(id);
+    if !refuses(locks) {
+        return Ok(());
     }
-    Ok(())
+    if !refuses(l.locks) && locks.all {
+        return Err(EngineError::Other(GROUP_LOCKED.into()));
+    }
+    Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)))
+}
+
+/// Refuse a layer with Lock All, its own or a group's; Lock Image Pixels alone passes.
+pub fn check_all_unlocked(doc: &Document, id: LayerId) -> Result<()> {
+    locked_refusal(doc, id, |locks| locks.all)
 }
 
 /// Refuse a layer whose pixels are locked (directly or through a group), with Photoshop's message.
 pub fn check_pixels_unlocked(doc: &Document, id: LayerId) -> Result<()> {
-    let locks = doc.effective_locks(id);
-    let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-    if locks.pixels || locks.all {
-        return Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)));
-    }
-    Ok(())
+    locked_refusal(doc, id, |locks| locks.pixels || locks.all)
 }
 
 /// The params target a grayscale mask of the layer: its layer mask (`"mask"`) or, on a smart
