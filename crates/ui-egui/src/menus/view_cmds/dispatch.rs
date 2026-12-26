@@ -585,7 +585,7 @@ fn opentype_offered(app: &PhotocraftApp, id: &str) -> Option<bool> {
 
 /// The layer that was selected first, when it is a type layer. `None` while text is edited, and for a range (Shift-click
 /// or the keyboard), which has no click order: its anchor is another layer than the active one.
-fn first_selected_type_layer(app: &PhotocraftApp) -> Option<&photocraft_doc::text::TextLayer> {
+fn first_selected_type_layer(app: &PhotocraftApp) -> Option<&photocraft_doc::TextLayer> {
     if app.ui.text_edit.is_some() {
         return None;
     }
