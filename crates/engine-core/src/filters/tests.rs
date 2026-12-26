@@ -984,7 +984,7 @@ fn stagger_turns_the_layers_pixels_past_the_canvas() {
     let places = |row: &[Vec<f32>]| -> Vec<usize> { row.iter().enumerate().filter(|(_, px)| px[0] > 0.5).map(|(x, _)| x).collect() };
     for case in ["pixels", "smart object", "mask"] {
         let mut s = wide_rows(&bar);
-        let mut target = Value::Null;
+        let mut target = json!("pixels");
         if case == "smart object" {
             s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
         } else if case == "mask" {
@@ -1007,7 +1007,7 @@ fn stagger_turns_the_layers_pixels_past_the_canvas() {
             s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
         }
         s.execute("select.rect", json!({"x": 40, "y": 0, "width": 120, "height": 8})).unwrap();
-        let row = staggered(&mut s, Value::Null);
+        let row = staggered(&mut s, json!("pixels"));
         assert!(row.iter().all(|px| px[3] > 0.5), "smart: {smart}, nothing turns clear");
         let white = places(&row);
         if smart {
@@ -1032,7 +1032,7 @@ fn stagger_judges_a_colour_only_edit_by_the_stored_colours_it_changes() {
 
     let mut s = wide_rows(&[(110, [0.0; 4]), (40, [1.0, 0.0, 0.0, 1.0]), (250, [0.0; 4])]);
     s.execute("layer.lockLayers", json!({"transparency": true})).unwrap();
-    let row = staggered(&mut s, Value::Null);
+    let row = staggered(&mut s, json!("pixels"));
     let shape: Vec<_> = row.iter().enumerate().filter(|(_, px)| px[3] > 0.5).collect();
     assert_eq!((shape.len(), shape[0].0), (40, 110), "the locked transparency stays");
     assert!(shape.iter().all(|(_, px)| px[0] < 0.1), "clear pixels' stored black turned in");
