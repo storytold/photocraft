@@ -186,6 +186,6 @@ fn deleting_a_whole_subpath_is_one_delete_selection_step() {
     let history = &s.active().unwrap().history;
     assert_eq!((history.past_len(), history.undo_label()), (steps + 1, Some("Delete Selection")));
     let e = s.execute("path.deleteAnchor", json!({"subpath": 0, "knot": 0, "whole": true})).unwrap_err();
-    assert!(e.to_string().contains("only anchor"), "{e}");
+    assert!(e.to_string().contains("every anchor of the path"), "{e}");
     assert_eq!(doc(s).work_path.as_ref().unwrap().subpaths, before.subpaths[1..], "refused: the subpath keeps its anchors");
 }

@@ -258,6 +258,12 @@ fn delete_anchor(s: &mut Session, p: &Value) -> Result<Value> {
     let mut r = edit_path(s, CMD, p, "Delete Anchor Point", |path| {
         // Every anchor of the subpath goes: as one after the other, down to this one, but in one edit (#33084).
         let mut k = k;
+        // A path that can't be empty refuses the subpath that holds all its anchors, before it is cut down, so the
+        // refusal does not name a single anchor.
+        let total = path.subpaths.iter().map(|sp| sp.knots.len()).fold(0, usize::saturating_add);
+        if whole && !saved && path.subpaths.get(k[0]).is_some_and(|sp| k[1] < sp.knots.len() && sp.knots.len() > 1 && sp.knots.len() == total) {
+            return Err("can't delete every anchor of the path; delete the path instead".into());
+        }
         if whole && let Some(sp) = path.subpaths.get_mut(k[0]).filter(|sp| k[1] < sp.knots.len()) {
             sp.knots.truncate(1);
             k[1] = 0;
@@ -442,7 +448,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "path.deleteAnchor",
             "Delete Anchor Point",
-            r#""subpath":i,"knot":j,"segments":bool=false,"whole":bool=false (its neighbours are joined, keeping their handles; segments = ⌫/Delete on a selected anchor: its two segments go too, so a closed subpath opens there and an open one splits; whole = ⌫/Delete with every anchor of the subpath selected: the subpath goes; a subpath's last anchor removes the subpath; the path's only anchor empties a saved path and is refused elsewhere) (the result also has subpathRemoved:bool)"#.into(),
+            r#""subpath":i,"knot":j,"segments":bool=false,"whole":bool=false (its neighbours are joined, keeping their handles; segments = ⌫/Delete on a selected anchor: its two segments go too, so a closed subpath opens there and an open one splits; whole = ⌫/Delete with every anchor of the subpath selected: the subpath goes; a subpath's last anchor removes the subpath; the path's only anchor, or with whole its only subpath, empties a saved path and is refused elsewhere) (the result also has subpathRemoved:bool)"#.into(),
             delete_anchor,
         ),
         spec(
