@@ -168,26 +168,77 @@ fn alt_drag_first_label(app: &mut PhotocraftApp, first: u64) {
     tool_event(app, ToolEvent::Up { x: x + 40.0, y: y + 40.0 }, Modifiers::ALT);
 }
 
-/// With the history full, an ⌥-drag of two selected boards is still one "Move" step: one Undo takes the copies away.
+/// With the history full, an ⌥-drag of two selected boards is still one "Move" step: one Undo takes the copies away,
+/// also with room for one past state only. The history's limit is the same afterwards.
 #[test]
 fn an_alt_drag_of_two_boards_is_one_step_with_the_history_full() {
-    let (mut app, ids) = two_selected_boards();
-    let steps = {
-        let st = app.session.active_mut().unwrap();
-        st.history.max_states = st.history.past_len() + 1;
-        st.history.past_len()
-    };
-    alt_drag_first_label(&mut app, ids[0]);
-    let st = app.session.active().unwrap();
-    let copies = st.selected_layers().to_vec();
-    assert_eq!(copies.len(), 2);
-    assert!(copies.iter().all(|copy| !ids.contains(&copy.0)), "the copies are selected");
-    // The copy's step and the move's each dropped the oldest state; folding them leaves one of those gone.
-    assert_eq!((st.history.past_len(), st.history.undo_label()), (steps - 1, Some("Move")));
-    app.run("edit.undo", json!({})).unwrap();
-    let doc = &app.session.active().unwrap().doc;
-    assert!(copies.iter().all(|copy| doc.layer(*copy).is_none()), "one Undo takes both copies away");
-    assert!(ids.iter().all(|id| doc.layer(LayerId(*id)).is_some()));
+    for cap in [None, Some(2)] {
+        let (mut app, ids) = two_selected_boards();
+        let limit = {
+            let st = app.session.active_mut().unwrap();
+            let limit = cap.unwrap_or(st.history.past_len() + 1);
+            st.history.max_states = limit;
+            limit
+        };
+        alt_drag_first_label(&mut app, ids[0]);
+        let st = app.session.active().unwrap();
+        let copies = st.selected_layers().to_vec();
+        assert_eq!(copies.len(), 2, "limit {limit}");
+        assert!(copies.iter().all(|copy| !ids.contains(&copy.0)), "the copies are selected, limit {limit}");
+        // The Move step took the oldest state with it: the history is full again.
+        assert_eq!((st.history.past_len(), st.history.undo_label(), st.history.max_states), (limit - 1, Some("Move"), limit));
+        app.run("edit.undo", json!({})).unwrap();
+        let doc = &app.session.active().unwrap().doc;
+        assert!(copies.iter().all(|copy| doc.layer(*copy).is_none()), "one Undo takes both copies away, limit {limit}");
+        assert!(ids.iter().all(|id| doc.layer(LayerId(*id)).is_some()));
+    }
+}
+
+/// A layer linked to a selected board but not selected stays where it is when the boards are dragged or copied, as it
+/// does when one board is dragged alone.
+#[test]
+fn dragging_selected_boards_leaves_an_unselected_linked_layer() {
+    for alt in [false, true] {
+        // The loose layer comes first, so that it is not made inside a board.
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 800, "height": 600, "background": "transparent"})).unwrap();
+        let other = LayerId(app.run("layer.new.layer", json!({"name": "Linked"})).unwrap()["layer"].as_u64().unwrap());
+        app.run("select.rect", json!({"x": 600, "y": 400, "width": 50, "height": 50})).unwrap();
+        app.run("edit.fill", json!({"color": "#c02020"})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+        let ids = [[50, 50, 200, 200], [400, 120, 100, 100]].map(|rect| {
+            let params = json!({"rect": rect});
+            app.run("layer.new.artboard", params).unwrap()["layer"].as_u64().unwrap()
+        });
+        assert!(app.session.active().unwrap().doc.layers.iter().any(|layer| layer.id == other), "the layer is on the top level");
+        app.run("layer.select", json!({"layers": [ids[0], other.0]})).unwrap();
+        app.run("layer.linkLayers", json!({})).unwrap();
+        app.run("layer.select", json!({"layers": ids})).unwrap();
+        app.sync_views();
+        app.ui.extras.snap = false;
+        app.ui.view.show.smart_guides = false;
+        app.ui.tool = Tool::Artboard;
+        testing::shown(&mut app);
+        let at = |app: &PhotocraftApp| app.session.active().unwrap().doc.layer(other).unwrap().clone();
+        let before = at(&app);
+        let boards = |app: &PhotocraftApp| ids.map(|id| app.session.active().unwrap().doc.layer(LayerId(id)).unwrap().artboard().unwrap().rect);
+        let rects = boards(&app);
+        let modifiers = if alt { Modifiers::ALT } else { Modifiers::NONE };
+        let zoom = testing::view(&app).unwrap().zoom;
+        let (x, y) = (f64::from(rects[0].x0) + 8.0 / zoom, f64::from(rects[0].y0) - 10.0 / zoom);
+        tool_event(&mut app, ToolEvent::Down { x, y, pressure: 1.0 }, modifiers);
+        tool_event(&mut app, ToolEvent::Move { x: x + 20.0, y: y + 20.0, pressure: 1.0 }, modifiers);
+        tool_event(&mut app, ToolEvent::Move { x: x + 40.0, y: y + 40.0, pressure: 1.0 }, modifiers);
+        tool_event(&mut app, ToolEvent::Up { x: x + 40.0, y: y + 40.0 }, modifiers);
+        if !alt {
+            assert_eq!(boards(&app), rects.map(|r| r.translate(40, 40)), "the boards moved");
+        }
+        let after = at(&app);
+        let bounds = |layer: &photocraft_doc::Layer| layer.surface().unwrap().content_bounds();
+        assert!(bounds(&before).width() > 0, "the linked layer has pixels");
+        assert_eq!(bounds(&after), bounds(&before), "alt {alt}");
+        assert_eq!(after.link_group, before.link_group, "alt {alt}");
+    }
 }
 
 /// Boards that can't move are not copied either: the failed ⌥-drag leaves no Duplicate in the history or for an Action

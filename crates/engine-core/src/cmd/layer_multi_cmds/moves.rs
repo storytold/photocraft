@@ -189,12 +189,19 @@ fn shift_mask_alone(l: &mut Layer, aim: MoveAim, dx: i32, dy: i32, wrap: Option<
 /// Splits a move of `roots` aimed at `aim`: the roots whose mask moves alone, and the layers that
 /// move whole ([`move_targets`] of the other roots).
 pub fn split_move(doc: &Document, roots: &[LayerId], aim: impl Into<MoveAim>) -> (Vec<LayerId>, Vec<LayerId>) {
-    let aim = aim.into();
-    let (alone, rest): (Vec<LayerId>, Vec<LayerId>) = roots.iter().partition(|id| doc.layer(**id).is_some_and(|l| moves_mask_alone(l, aim)));
-    (alone, move_targets(doc, &rest))
+    split_move_linked(doc, roots, aim, true)
 }
 
-/// `layer.translate`: the explicit layer, or every selected layer, plus their linked layers.
+/// [`split_move`] that takes the layers linked to the roots along only with `links`: without it the layers that move
+/// whole are the roots themselves, less those whose group is also moving.
+fn split_move_linked(doc: &Document, roots: &[LayerId], aim: impl Into<MoveAim>, links: bool) -> (Vec<LayerId>, Vec<LayerId>) {
+    let aim = aim.into();
+    let (alone, rest): (Vec<LayerId>, Vec<LayerId>) = roots.iter().partition(|id| doc.layer(**id).is_some_and(|l| moves_mask_alone(l, aim)));
+    let whole = if links { move_targets(doc, &rest) } else { top_level(doc, &rest) };
+    (alone, whole)
+}
+
+/// `layer.translate`: the explicit layer, or every selected layer, plus their linked layers (not with `"links": false`).
 /// With `"target":"mask"` or `"vectorMask"` a layer whose mask of that kind is unlinked moves it
 /// alone.
 pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
@@ -226,6 +233,11 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
     let carry = flag("selection")?;
     let nest = flag("nest")?;
     let wrap = flag("wrap")?;
+    // Linked layers follow unless `links` is false.
+    let links = match p.get("links") {
+        None | Some(Value::Null) => true,
+        Some(v) => v.as_bool().ok_or_else(|| bad("layer.translate", "`links` must be a boolean"))?,
+    };
     if dx == 0 && dy == 0 {
         return Ok(Value::Null);
     }
@@ -244,7 +256,7 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let before = st.doc.clone();
     // The inks move with a Multichannel Background only while all of them are targeted: it stays locked otherwise.
-    if let Some(id) = split_move(&before, &roots, aim).1.into_iter().find(|&id| moves_inks(&before, id) && !background_moves(st, id)) {
+    if let Some(id) = split_move_linked(&before, &roots, aim, links).1.into_iter().find(|&id| moves_inks(&before, id) && !background_moves(st, id)) {
         let name = before.layer(id).map_or("", |l| l.name.as_str());
         return Err(EngineError::Other(format!("layer \"{name}\" is position-locked")));
     }
@@ -252,16 +264,16 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
     // A whole number of canvases changes nothing only when every target is raster samples.
     // Text, shapes and the rest keep the raw delta, so they still move.
     // A carried selection that doesn't wrap moves by that delta too.
-    if tile.is_some_and(|tile| wrapped_delta(dx, dy, tile) == (0, 0) && targets_only_wrap(&before, &roots, aim))
-        && (!carry || carried_selection_wraps(&before, &roots, aim))
+    if tile.is_some_and(|tile| wrapped_delta(dx, dy, tile) == (0, 0) && targets_only_wrap(&before, &roots, aim, links))
+        && (!carry || carried_selection_wraps(&before, &roots, aim, links))
     {
         return Ok(Value::Null);
     }
     // Read before anything moves: auto-nesting can put a dragged layer into a dragged board.
-    let sel_wraps = carry && tile.is_some() && carried_selection_wraps(&before, &roots, aim);
+    let sel_wraps = carry && tile.is_some() && carried_selection_wraps(&before, &roots, aim, links);
     let mut shift = (0, 0);
     let nested = s.edit("Move", |doc, _| {
-        let (alone, mut ids) = split_move(doc, &roots, aim);
+        let (alone, mut ids) = split_move_linked(doc, &roots, aim, links);
         if ids.is_empty() && alone.is_empty() {
             return Err(EngineError::NoLayer(roots[0]));
         }
@@ -765,8 +777,8 @@ fn shift_shown(doc: &Document, l: &mut Layer, dx: i32, dy: i32, wrap: Option<pho
 /// raster samples (or a mask moved alone) folding back onto themselves. A group counts only when
 /// every descendant does. Text, shapes, smart objects, artboards and effect reference points do
 /// not. A linked vector mask on a wrapping layer folds with it.
-fn targets_only_wrap(doc: &Document, roots: &[LayerId], aim: MoveAim) -> bool {
-    let (alone, ids) = split_move(doc, roots, aim);
+fn targets_only_wrap(doc: &Document, roots: &[LayerId], aim: MoveAim, links: bool) -> bool {
+    let (alone, ids) = split_move_linked(doc, roots, aim, links);
     if ids.is_empty() && alone.is_empty() {
         return false;
     }
@@ -778,8 +790,8 @@ fn targets_only_wrap(doc: &Document, roots: &[LayerId], aim: MoveAim) -> bool {
 /// it folded. A layer carried by a moving group (selected or linked) moves as part of that group,
 /// and one that only comes along through a link doesn't decide either: the canvas shows the
 /// selection following what was dragged (#21860). A mask moved alone counts as before.
-fn carried_selection_wraps(doc: &Document, roots: &[LayerId], aim: MoveAim) -> bool {
-    let (alone, targets) = split_move(doc, roots, aim);
+fn carried_selection_wraps(doc: &Document, roots: &[LayerId], aim: MoveAim, links: bool) -> bool {
+    let (alone, targets) = split_move_linked(doc, roots, aim, links);
     targets.iter().filter(|id| roots.contains(id) && !alone.contains(id)).chain(&alone).any(|id| doc.layer(*id).is_some_and(|l| subtree_wraps_only(l, 0)))
 }
 

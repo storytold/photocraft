@@ -459,7 +459,9 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
 
 /// Moves the selected layers whole, whatever mask is targeted, in one "Move" step.
 fn move_selected(app: &mut PhotocraftApp, dx: i64, dy: i64) -> Result<Value, String> {
-    app.run("layer.translate", json!({"dx": dx, "dy": dy, "target": "layer"}))
+    // The gesture's layers only: a layer linked to a selected board but not selected stays where it is, as it does
+    // when one board is dragged alone.
+    app.run("layer.translate", json!({"dx": dx, "dy": dy, "target": "layer", "links": false}))
 }
 
 /// An ⌥-drag of a board's label by `dx`, `dy`: a copy of the board `one` (its id and edges) and its contents lands at the
@@ -467,9 +469,21 @@ fn move_selected(app: &mut PhotocraftApp, dx: i64, dy: i64) -> Result<Value, Str
 /// copies are selected, and the copy and its move are one history state named "Move", as with the Move tool's ⌥-drag
 /// (#25457).
 fn copy_boards(app: &mut PhotocraftApp, one: Option<(LayerId, [i64; 4])>, dx: i64, dy: i64) -> Result<Value, String> {
-    if app.session.active().is_none() {
-        return Ok(json!({}));
+    let Some(st) = app.session.active_mut() else { return Ok(json!({})) };
+    // The copy's state is the one the fold keeps: with the history full the move's step would drop it with the oldest
+    // state (and with a limit of two the fold would then leave no state to undo to). One more state is held until
+    // the fold has left the two steps as one, which leaves the history within its limit.
+    let limit = st.history.max_states;
+    st.history.max_states = limit.saturating_add(1);
+    let result = copy_and_move(app, one, dx, dy);
+    if let Some(st) = app.session.active_mut() {
+        st.history.max_states = limit;
     }
+    result
+}
+
+/// [`copy_boards`] without the history's limit: the copy, its move, and the fold of both into the one "Move" state.
+fn copy_and_move(app: &mut PhotocraftApp, one: Option<(LayerId, [i64; 4])>, dx: i64, dy: i64) -> Result<Value, String> {
     let journal = app.session.journal.len();
     let copied = match one {
         Some((id, _)) => app.run("layer.duplicate", json!({"layer": id.0, "inPlace": true})),
