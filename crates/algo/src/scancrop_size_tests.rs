@@ -75,6 +75,15 @@ fn a_large_scan_loses_nothing_either() {
     check(3100, 2300, ([400.5, 300.5], 801.0, 601.0, 0.0, 90.0), 0.0);
 }
 
+/// Photos are often laid a millimetre or two from the edge of the glass.
+#[test]
+fn a_photo_a_little_away_from_the_edge_loses_nothing() {
+    for gap in 9..25 {
+        check(3100, 2300, ([gap as f64 + 200.0, 1000.0], 400.0, 300.0, 0.0, 90.0), 0.0);
+        check(3100, 2300, ([1000.0, 2300.0 - gap as f64 - 150.0], 400.0, 300.0, 0.0, 90.0), 0.0);
+    }
+}
+
 /// A dark line along the edge of the scan is not part of a photo that touches it, and dust beside a photo on a large scan
 /// is not either.
 #[test]
@@ -111,6 +120,18 @@ fn a_dark_band_along_the_edge_stays_out_of_a_photo_that_touches_it() {
             assert_eq!(find(w, h, &px), clean, "{band} px on {w} x {h}");
         }
     }
+}
+
+/// The light half of a photo can be single dots beside a solid one.
+#[test]
+fn single_dots_beside_a_solid_half_belong_to_the_photo() {
+    let mut px = scan(800, 600, &[([250.0, 175.0], 100.0, 150.0, 0.0, 30.0)]);
+    for (x, y) in (100..250).step_by(3).flat_map(|y| (100..200).step_by(3).map(move |x| (x, y))) {
+        px[y * 800 + x] = [0.1, 0.1, 0.1, 1.0];
+    }
+    let found = find(800, 600, &px);
+    let [f] = &found[..] else { panic!("{found:?}") };
+    assert_eq!((f.width, f.height), (200.0, 150.0), "{f:?}");
 }
 
 /// A photo printed in dots: no two dots touch, and the light side of the photo still belongs to it.

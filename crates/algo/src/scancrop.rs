@@ -132,9 +132,13 @@ fn edge_pixels(
     let on_edge = |&&(x, y): &&(usize, usize)| around(x, y, sw, sh).filter(|cell| cells.contains(cell)).count() < 9;
     let edge: Vec<(usize, usize)> = cells.iter().filter(on_edge).copied().collect();
     let pixels = || edge.iter().flat_map(|&(x, y)| (y * k..(y * k + k).min(h)).flat_map(move |v| (x * k..(x * k + k).min(w)).map(move |u| (u, v))));
-    // Noise makes single pixels.
-    let clustered = |&(x, y): &(usize, usize)| is_photo(x, y) && around(x, y, w, h).filter(|&(x, y)| is_photo(x, y)).count() > 2;
-    let mut points: Vec<(usize, usize)> = pixels().filter(clustered).collect();
+    // Noise makes a single pixel here and there, a print in dots many of them side by side.
+    let single = |x: usize, y: usize| is_photo(x, y) && around(x, y, w, h).filter(|&(x, y)| is_photo(x, y)).count() <= 2;
+    let printed = |x: usize, y: usize| {
+        (y.saturating_sub(4)..(y + 5).min(h)).flat_map(|y| (x.saturating_sub(4)..(x + 5).min(w)).map(move |x| (x, y))).filter(|&(x, y)| single(x, y)).count()
+            > 3
+    };
+    let mut points: Vec<(usize, usize)> = pixels().filter(|&(x, y)| is_photo(x, y) && (!single(x, y) || printed(x, y))).collect();
     if points.is_empty() {
         points = pixels().filter(|&(x, y)| is_photo(x, y)).collect();
     }
@@ -232,9 +236,9 @@ pub fn find_photos(w: usize, h: usize, rgba: &[[f32; 4]]) -> Vec<FoundPhoto> {
     let distance = |p: &[f32]| (p.iter().zip(&bg).map(|(v, b)| (v - b).powi(2)).sum::<f32>() / 3.0).sqrt();
     let dist: Vec<f32> = small.iter().map(|p| distance(p)).collect();
     let thr = otsu(&dist).max(0.04);
-    let mask: Vec<bool> = dist.iter().map(|d| *d > thr).collect();
+    let dark: Vec<bool> = dist.iter().map(|d| *d > thr).collect();
     let r = ((sw.max(sh) / 200) as i64).max(1);
-    let grown = morph(sw, sh, &mask, r, true, false);
+    let grown = morph(sw, sh, &dark, r, true, false);
     let opened = |m: &[bool]| morph(sw, sh, &morph(sw, sh, m, 1, false, false), 1, true, false);
     // A photo may go on beyond the scan's edge: shrinking back must not take it off there. A dark line along the edge,
     // such as the shadow of the lid, does go: a cell at the edge stays only where the photo goes on straight inwards.
@@ -243,8 +247,12 @@ pub fn find_photos(w: usize, h: usize, rgba: &[[f32; 4]]) -> Vec<FoundPhoto> {
     let inwards = |v: usize, len: usize| if len > 2 * r as usize { v.clamp(r as usize, len - 1 - r as usize) } else { v };
     let goes_on = |x: usize, y: usize| inner[inwards(y, sh) * sw + inwards(x, sw)];
     let mask: Vec<bool> = (0..sw * sh).map(|i| whole[i] && goes_on(i % sw, i / sw)).collect();
-    // The widest line that goes has two cells more than `r`.
-    let in_line = |x: usize, y: usize| x.min(sw - 1 - x).min(y.min(sh - 1 - y)) < r as usize + 2 && !goes_on(x, y);
+    // The widest line that goes has two cells more than `r`. It is dark all the way to the edge, unlike the gap beside a photo.
+    let to_edge = |out: usize, cell: &dyn Fn(usize) -> usize| out < r as usize + 2 && (1..=out).all(|i| dark[cell(i)]);
+    let in_line = |x: usize, y: usize| {
+        let at = y * sw + x;
+        !goes_on(x, y) && (to_edge(x, &|i| at - i) || to_edge(sw - 1 - x, &|i| at + i) || to_edge(y, &|i| at - i * sw) || to_edge(sh - 1 - y, &|i| at + i * sw))
+    };
     // Connected components (8-connected).
     let mut label = vec![u32::MAX; sw * sh];
     let mut comps: Vec<Vec<usize>> = Vec::new();
