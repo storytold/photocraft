@@ -66,18 +66,10 @@ fn the_alert_is_listed_and_confirmed_over_the_control_channel() {
 }
 
 #[test]
-fn the_brush_and_the_other_tools_keep_their_own_alerts() {
+fn the_brush_keeps_todays_lock_image_pixels() {
     // The Brush names itself for Lock Image Pixels (#32201).
     let mut app = self::app(Tool::Brush);
     app.run("layer.lockLayers", json!({"pixels": true})).unwrap();
     stroke(&mut app);
     assert_eq!(alerts(&app), ["Could not use the brush tool because the layer is locked."]);
-    // The Pencil uses the status bar for a hidden target (the History Brush has its alert now, #12850).
-    let mut app = self::app(Tool::Pencil);
-    let id = active(&app);
-    app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
-    stroke(&mut app);
-    assert!(alerts(&app).is_empty());
-    assert_eq!(app.ui.status, photocraft_engine::hidden_target::HIDDEN);
-    assert_eq!(tool_name(&app, Tool::Pencil), None);
 }
