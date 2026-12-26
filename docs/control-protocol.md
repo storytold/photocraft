@@ -681,6 +681,11 @@ Layer `bounds` are the layer's pixels as stored: layer effects (a drop shadow, a
 clipping base are not applied, so they are not the visible extent. `layer.list` gives a group the union of its
 children's bounds; `layer.setPosition` places a layer by these bounds.
 
+`type.create` and `type.setStyle` choose the type size themselves with `fitWidth` (point text: the largest size at
+which `bounds` is at most that many pixels wide) or `fitBox: true` (paragraph text: the largest size at which every
+line is inside the box and no word is broken). `maxSize` and `minSize` limit it. The result's `fit` holds the `size`
+chosen and `fits`, which is `false`, with a warning, for text too large even at `minSize`. One size is set for the whole text.
+
 An `index` targets that one call: `doc.place`, `doc.exportLayers`, `doc.exportDataSets`,
 `doc.importDataSets`, `doc.save`, `doc.inspect` and `doc.render` act on the document at `index`
 without making it the active one, so the next call without `index` still runs on the document

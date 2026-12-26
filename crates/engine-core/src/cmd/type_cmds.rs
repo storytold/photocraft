@@ -135,6 +135,9 @@ pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
             None => Ok(()),
         };
     }
+    if id != "type.createSelection" {
+        fit::parse(p).map_err(|m| bad(id, m))?;
+    }
     check_auto_leading(p).map_err(|m| bad(id, m))
 }
 
@@ -1564,11 +1567,17 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Type Layer",
             menu: &["Layer", "New"],
             shortcut: None,
-            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
+            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), "fitWidth":px? (point text, instead of "size": as large as fits, the drawn letters at most this wide) or "fitBox":bool? (paragraph text, instead of "size": as large as fits the box with no word broken), "maxSize":pt=1296 and "minSize":pt=1 (limits of either), …character keys: "font","size":pt=12,"color",…} → layer, bounds, "fit":{"size":pt chosen,"width":px (fitWidth),"fits":bool (false: too large even at minSize, the size it then has)}"##,
             enabled: type_create_enabled,
             journal: true,
             run: |s, p| {
                 let mut t = new_text_layer(s, p, "type.create")?;
+                let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+                let (dpi, sample) = (doc.resolution_dpi, doc.pixel_format().sample);
+                let fitted = match fit::parse(p).map_err(|m| bad("type.create", m))? {
+                    Some(fit) => Some(fit.apply(&mut t, dpi, sample).map_err(|m| bad("type.create", m))?),
+                    None => None,
+                };
                 let given = p.get("name").and_then(Value::as_str).map(str::to_string);
                 let name = given.clone().unwrap_or_else(|| layer_name(&t.text));
                 // The reference application names new vertical text after its tool (#12058).
@@ -1607,6 +1616,9 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                 }
                 if let Some(d) = s.active() {
+                    if let Some(fitted) = fitted {
+                        fitted.report(&d.doc, id, &mut out);
+                    }
                     cut_text::report(&d.doc, id, None, &mut out);
                 }
                 Ok(out)
@@ -1836,7 +1848,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: Box::leak(
-                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":0..500 %,"direction":"auto|ltr|rtl","hyphenate":bool,"list":"none|bullet|numbered"|{{"bullet":text,"start":n=1,"tier":n=0}}|{{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}}|null (a marker drawn before each paragraph, not part of its text; numbered paragraphs that follow each other count up)}}"##)
+                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy/maxSize/minSize include each layer's transform scale), "fitWidth":px? (point text, instead of "size": as large as fits, the drawn letters at most this wide) or "fitBox":bool? (paragraph text, instead of "size": as large as fits the box with no word broken), "maxSize":pt=1296 and "minSize":pt=1 (limits of either; one layer, whole text; the result's "fit" names the size chosen), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":0..500 %,"direction":"auto|ltr|rtl","hyphenate":bool,"list":"none|bullet|numbered"|{{"bullet":text,"start":n=1,"tier":n=0}}|{{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}}|null (a marker drawn before each paragraph, not part of its text; numbered paragraphs that follow each other count up)}}"##)
                     .into_boxed_str(),
             ),
             enabled: has_doc,
@@ -1855,6 +1867,18 @@ pub fn specs() -> Vec<CommandSpec> {
                     let id = ids.first().ok_or_else(|| EngineError::Other("select a type layer".into()))?;
                     return info(s, &json!({ "layer": id.0 }));
                 }
+                let fit = fit::parse(p).map_err(|m| bad("type.setStyle", m))?;
+                if fit.is_some() {
+                    if p.get("range").is_some_and(|v| !v.is_null()) {
+                        return Err(bad("type.setStyle", "fitWidth and fitBox size the whole text; leave out range"));
+                    }
+                    if format_targets(s, p)?.len() > 1 {
+                        return Err(bad("type.setStyle", "fitWidth and fitBox size one layer at a time; name it with layer"));
+                    }
+                }
+                let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+                let (dpi, sample) = (doc.resolution_dpi, doc.pixel_format().sample);
+                let mut fitted = None;
                 let ids = with_text_targets(s, p, style_label(p), |t, (a, b)| {
                     let props = shown_style_params(t, p)?;
                     check_size_tracking(&props).map_err(|m| bad("type.setStyle", m))?;
@@ -1871,10 +1895,16 @@ pub fn specs() -> Vec<CommandSpec> {
                             apply_para_props(st, p);
                         });
                     }
+                    if let Some(fit) = &fit {
+                        fitted = Some(fit.apply(t, dpi, sample).map_err(|m| bad("type.setStyle", m))?);
+                    }
                     Ok(())
                 })?;
                 let id = ids.first().ok_or_else(|| EngineError::Other("select a type layer".into()))?;
                 let mut out = info(s, &json!({ "layer": id.0 }))?;
+                if let Some((fitted, d)) = fitted.zip(s.active()) {
+                    fitted.report(&d.doc, *id, &mut out);
+                }
                 // The result describes the first layer; the box of any other can be too small as well.
                 if let Some(d) = s.active() {
                     for other in ids.iter().skip(1) {
@@ -2168,6 +2198,11 @@ mod cut_text;
 #[cfg(test)]
 #[path = "type_cut_text_tests.rs"]
 mod cut_text_tests;
+#[path = "type_fit.rs"]
+pub(crate) mod fit;
+#[cfg(test)]
+#[path = "type_fit_tests.rs"]
+mod fit_tests;
 #[cfg(test)]
 #[path = "type_rotate_roman_tests.rs"]
 mod rotate_roman_tests;

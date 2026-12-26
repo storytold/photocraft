@@ -168,6 +168,8 @@ pub struct TextLayout {
     /// Dynamic Text Block: what each of [`Self::styles`] was scaled by to fit its line. Empty for
     /// ordinary type.
     pub(crate) fitted: Vec<f32>,
+    /// A line of box or area text ends inside a word that is wider than the line.
+    pub(crate) breaks_word: bool,
 }
 
 impl TextLayout {
@@ -503,6 +505,7 @@ impl Layouter {
                 flow.stop = true;
                 break;
             };
+            out.breaks_word |= line.break_reason() == parley::BreakReason::Emergency;
             para.place_line(&mut self.optical, out, &line, &frame);
         }
         if area_full {
