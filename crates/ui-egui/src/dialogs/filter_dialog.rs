@@ -53,8 +53,8 @@ const CONVERT_DITHER_ENABLED: &str = "__convertDitherEnabled";
 const CONVERT_FLATTEN_ENABLED: &str = "__convertFlattenEnabled";
 #[cfg(test)]
 pub(crate) const MATCH_COLOR_DESTINATION: &str = "__matchColorDestination";
-/// The key of the document id Lens Blur captures at open (see [`validate_lens_blur_document`]).
-const LENS_BLUR_DOCUMENT: &str = "lensBlurDocument";
+/// The key of the document id a dialog with a depth map captures at open (see [`validate_depth_channel_document`]).
+const DEPTH_MAP_DOCUMENT: &str = "depthMapDocument";
 
 /// Round Corners' radius is required by the command (no default), so the dialog opens at 10 px: at the
 /// range's 1 px minimum the first preview would show almost no rounding (#9820).
@@ -150,8 +150,8 @@ fn range_unit(command: &str, p: Param) -> Param {
 
 /// [`is_pixel_param`] for `key` of `command`. Some commands use those names for relative values:
 /// Tree's and Picture Frame's `size` (a fraction of the canvas, an ornament scale) and Lens
-/// Correction's perspective `horizontal` / `vertical` (-100..100), and Lighting Effects' light
-/// `radius` (a fraction of the canvas). Scaled by the proxy factor,
+/// Correction's perspective `horizontal` / `vertical` (-100..100), Lighting Effects' light
+/// `radius` (a fraction of the canvas), and how near Place Lamps' lamp is (`height`). Scaled by the proxy factor,
 /// their preview drew a quarter-size tree and a quarter of the perspective (#2063).
 fn is_pixel_param_of(command: &str, key: &str) -> bool {
     is_pixel_param(key)
@@ -160,6 +160,7 @@ fn is_pixel_param_of(command: &str, key: &str) -> bool {
             ("filter.render.tree" | "filter.render.pictureFrame", "size")
                 | ("filter.lensCorrection", "horizontal" | "vertical")
                 | ("filter.render.lightingEffects", "radius")
+                | (rows::PLACE_LAMPS, "height")
         )
 }
 
@@ -820,8 +821,11 @@ pub(crate) fn fields(app: &PhotocraftApp, command: &str, params: &[Param]) -> Di
     if let Some(target) = captured_target(app, command, false) {
         fields.set("target", FieldValue::Json(target));
     }
-    if command == rows::LENS_BLUR {
-        rows::lens_blur_channels(app, &mut fields);
+    if rows::reads_depth_map(command) {
+        rows::depth_map_channels(app, &mut fields);
+    }
+    if command == rows::PLACE_LAMPS {
+        rows::first_depth_map(app, &mut fields);
     }
     if command == crate::bitmap_dialog::COMMAND {
         crate::bitmap_dialog::defaults(app, &mut fields);
@@ -1549,9 +1553,9 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
     let params = if command == super::define_brush_dialog::COMMAND { brush_name_row(app, &fields, params) } else { params };
     let captured = if command == MATCH_COLOR {
         json!(app.session.active().map(|st| (st.doc.id, st.active_layer)))
-    } else if command == rows::LENS_BLUR {
+    } else if rows::reads_depth_map(command) {
         // The Depth Map Source lists this document's alpha channels by index.
-        json!({ LENS_BLUR_DOCUMENT: app.session.active().map(|st| st.doc.id) })
+        json!({ DEPTH_MAP_DOCUMENT: app.session.active().map(|st| st.doc.id) })
     } else {
         Value::Null
     };
@@ -1907,9 +1911,9 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
             map.insert("matte".into(), color);
         }
     }
-    // Lens Blur's Source menu names an alpha channel `channel:N` (by index: two channels may share a name); the command
+    // A Depth Map Source menu names an alpha channel `channel:N` (by index: two channels may share a name); the command
     // takes the `channel` source and the channel's index.
-    if command == rows::LENS_BLUR
+    if rows::reads_depth_map(command)
         && let Some(index) = map.get("depthMap").and_then(Value::as_str).and_then(rows::channel_of_choice)
     {
         map.insert("depthMap".into(), json!("channel"));
@@ -2001,22 +2005,22 @@ pub(crate) fn validate_match_color_destination(app: &PhotocraftApp, command: &st
     Ok(())
 }
 
-/// Lens Blur's Depth Map Source names an alpha channel by its index in the document the dialog opened on (`captured`):
+/// The Depth Map Source of Lens Blur and Place Lamps names an alpha channel by its index in the document the dialog opened on (`captured`):
 /// if another document became active since (the control channel can switch it under the dialog), that index would pick
 /// a channel of the other document, so preview and OK refuse it. The other sources do not name a channel.
 /// `depth_map` is the `depthMap` param as [`command_params`] makes it.
-pub(crate) fn validate_lens_blur_document(app: &PhotocraftApp, command: &str, captured: &Value, depth_map: Option<&str>) -> Result<(), String> {
-    if command != rows::LENS_BLUR || depth_map != Some("channel") {
+pub(crate) fn validate_depth_channel_document(app: &PhotocraftApp, command: &str, captured: &Value, depth_map: Option<&str>) -> Result<(), String> {
+    if !rows::reads_depth_map(command) || depth_map != Some("channel") {
         return Ok(());
     }
     // Only the dialog `open` made captures its document; a Smart Filter edit captures its own target and is checked there.
-    let Some(opened) = captured.get(LENS_BLUR_DOCUMENT) else { return Ok(()) };
+    let Some(opened) = captured.get(DEPTH_MAP_DOCUMENT) else { return Ok(()) };
     let opened = opened.as_u64();
     let active = app.session.active().map(|st| st.doc.id.0);
-    if opened.is_some() && opened == active { Ok(()) } else { Err("the Lens Blur depth map channel belongs to another document".into()) }
+    if opened.is_some() && opened == active { Ok(()) } else { Err("the depth map channel belongs to another document".into()) }
 }
 
-/// The held-OK check: Match Color's destination and Lens Blur's depth channel document captured at open still hold.
+/// The held-OK check: Match Color's destination and the depth channel's document captured at open still hold.
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
     let destination = crate::dialogs::params::captured(app, &result.key);
     let fields = fields_map(&result.fields);
@@ -2026,7 +2030,7 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     if result.key == super::calculations_ui::COMMAND {
         crate::view_cmds::dialogs::resolve_calculations_sources(app, &destination, &mut params).map_err(Label::from)?;
     }
-    validate_lens_blur_document(app, &result.key, &destination, params.get("depthMap").and_then(Value::as_str)).map_err(Label::from)?;
+    validate_depth_channel_document(app, &result.key, &destination, params.get("depthMap").and_then(Value::as_str)).map_err(Label::from)?;
     validate_match_color_source_layer(app, &result.key, &fields).map_err(Label::from)
 }
 

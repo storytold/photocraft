@@ -11,6 +11,7 @@ use super::*;
 
 const COLOR_LOOKUP: &str = "image.adjustments.colorLookup";
 const LENS_BLUR: &str = "filter.blur.lensBlur";
+const PLACE_LAMPS: &str = "filter.render.placeLamps";
 const REPLACE_COLOR: &str = "image.adjustments.replaceColor";
 
 fn new_app() -> Box<PhotocraftApp> {
@@ -1474,6 +1475,7 @@ fn proxy_previews_scale_only_lengths() {
     }
     // Tree's and Picture Frame's sizes are relative, not pixels (and not shown as "px").
     assert!(!is_pixel_param_of("filter.render.tree", "size") && !is_pixel_param_of("filter.render.pictureFrame", "size"));
+    assert!(!is_pixel_param_of(PLACE_LAMPS, "height"), "a lamp's height isn't pixels");
     assert!(is_pixel_param_of("filter.stylize.extrude", "size"));
 }
 
@@ -2513,6 +2515,31 @@ fn lens_blur_alpha_channel_source_runs() {
     assert_eq!((&params["depthMap"], params.get("depthChannel")), (&json!("transparency"), None));
 }
 
+/// Place Lamps reads its depth as Lens Blur does, and as it can't work without one, its menu opens on what the document
+/// most likely has it in: its first alpha channel, else the layer's mask.
+#[test]
+fn place_lamps_opens_on_the_depth_map_the_document_has() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let opens_on = |app: &mut PhotocraftApp| {
+        let id = open(app, PLACE_LAMPS).unwrap();
+        let depth = fields_of(app, id).text("depthMap").map(str::to_owned);
+        cancel(app, id);
+        depth.unwrap()
+    };
+    assert_eq!(opens_on(&mut app), "none");
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    assert_eq!(opens_on(&mut app), "layerMask");
+    app.run("channel.newSpot", json!({"name": "Ink"})).unwrap();
+    assert_eq!(opens_on(&mut app), "layerMask", "a spot ink is no depth map");
+    app.run("channel.new", json!({"name": "Depth"})).unwrap();
+    assert_eq!(opens_on(&mut app), "channel:1");
+    let id = open(&mut app, PLACE_LAMPS).unwrap();
+    let params = command_params(PLACE_LAMPS, &fields_of(&app, id));
+    assert_eq!((&params["depthMap"], &params["depthChannel"]), (&json!("channel"), &json!(1)), "{params}");
+}
+
 /// A Lens Blur depth channel is an index into the document the dialog opened on. This test switches the active session
 /// document directly while the dialog stays open. Preview and OK refuse the channel on the other document, and OK
 /// applies it after switching back to the original document.
@@ -2541,7 +2568,7 @@ fn lens_blur_refuses_a_depth_channel_after_the_document_changed() {
     assert_eq!(app.session.documents().iter().map(|st| st.history.past_len()).collect::<Vec<_>>(), steps, "nothing was blurred");
     // Sources that name no channel are not bound to a document.
     let opened = crate::dialogs::params::captured(&app, LENS_BLUR);
-    assert!(validate_lens_blur_document(&app, LENS_BLUR, &opened, Some("transparency")).is_ok());
+    assert!(validate_depth_channel_document(&app, LENS_BLUR, &opened, Some("transparency")).is_ok());
 
     assert!(app.session.set_active(0));
     assert!(ok(&mut app, id), "on the document it opened on, the channel is accepted");

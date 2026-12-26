@@ -37,6 +37,7 @@ use crate::PhotocraftApp;
 const DE_INTERLACE: &str = "filter.video.deInterlace";
 const INDEXED_COLOR: &str = "image.mode.indexedColor";
 pub(crate) const LENS_BLUR: &str = "filter.blur.lensBlur";
+pub(crate) const PLACE_LAMPS: &str = photocraft_engine::lamp_cmds::PLACE_LAMPS;
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
 const COLOR_LOOKUP: &str = "image.adjustments.colorLookup";
 pub(crate) const REPLACE_COLOR: &str = "image.adjustments.replaceColor";
@@ -44,6 +45,8 @@ pub(crate) const RADIAL_BLUR: &str = "filter.blur.radialBlur";
 const HDR_TONING: &str = "image.adjustments.hdrToning";
 /// The note HDR Toning shows in place of options for Highlight Compression and Equalize Histogram (#14725).
 const HDR_NO_OPTIONS: &str = "__hdrNoOptions";
+/// The note Place Lamps shows while no depth map is chosen, when its lamp lights nothing.
+const LAMPS_NEED_DEPTH: &str = "__lampsNeedDepth";
 
 /// Where Indexed Color's custom matte colour is kept; `matte` is `custom` while it applies.
 pub(crate) const MATTE_COLOR: &str = "matteColor";
@@ -64,7 +67,8 @@ const LUT_PICKED: &str = "lutPicked";
 pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut Vec<Param>) {
     match command {
         INDEXED_COLOR => indexed_color(app, params),
-        LENS_BLUR => lens_blur(app, params),
+        LENS_BLUR => depth_map(app, params),
+        PLACE_LAMPS => place_lamps(app, params),
         MATCH_COLOR => match_color(app, params),
         COLOR_LOOKUP => color_lookup(app, params),
         REPLACE_COLOR => replace_color(app, params),
@@ -197,14 +201,19 @@ pub(crate) fn indexed_matte_seed(colors: &MatteColors, value: &str) -> Option<[f
     }
 }
 
-// --- Lens Blur -------------------------------------------------------------------------------------------------
+// --- Depth maps: Lens Blur, Place Lamps ------------------------------------------------------------------------
+
+/// Whether `command`'s dialog has a Depth Map Source menu.
+pub(crate) fn reads_depth_map(command: &str) -> bool {
+    matches!(command, LENS_BLUR | PLACE_LAMPS)
+}
 
 /// The active document's channel names, in index order.
 fn channel_names(app: &PhotocraftApp) -> Vec<String> {
     app.session.active().map(|d| d.doc.channels.iter().map(|c| c.name.clone()).collect()).unwrap_or_default()
 }
 
-/// Lens Blur's Source menu entry for the alpha channel at `index`. By index, not name: two
+/// The Source menu entry for the alpha channel at `index`. By index, not name: two
 /// channels may share a name, and each must be choosable.
 pub(crate) fn channel_choice(index: usize) -> String {
     format!("channel:{index}")
@@ -225,9 +234,9 @@ pub(crate) fn channel_index(v: &Value, names: &[String]) -> Option<usize> {
     }
 }
 
-/// Lens Blur's Depth Map Source lists the document's alpha channels after None, Transparency
+/// The Depth Map Source lists the document's alpha channels after None, Transparency
 /// and Layer Mask, as in Photoshop (#7400).
-fn lens_blur(app: &PhotocraftApp, params: &mut [Param]) {
+fn depth_map(app: &PhotocraftApp, params: &mut [Param]) {
     let names = channel_names(app);
     if let Some(depth_map) = row(params, "depthMap") {
         if let ParamKind::Choice { options, default, .. } = &mut depth_map.kind {
@@ -240,9 +249,9 @@ fn lens_blur(app: &PhotocraftApp, params: &mut [Param]) {
     }
 }
 
-/// Opens Lens Blur's values on the menu's own ids: a `channel` source with its `depthChannel` (an index or a
+/// Opens the values on the menu's own ids: a `channel` source with its `depthChannel` (an index or a
 /// name) becomes `channel:N`; one without a channel this document has (references aren't remembered) is None.
-pub(crate) fn lens_blur_channels(app: &PhotocraftApp, fields: &mut DialogFields) {
+pub(crate) fn depth_map_channels(app: &PhotocraftApp, fields: &mut DialogFields) {
     let names = channel_names(app);
     let depth = fields.remove("depthChannel").and_then(|v| serde_json::to_value(v).ok());
     let source = fields.text("depthMap").map(str::to_owned);
@@ -256,6 +265,45 @@ pub(crate) fn lens_blur_channels(app: &PhotocraftApp, fields: &mut DialogFields)
     } else if source.as_deref().is_some_and(|s| s == "channel" || channel_of_choice(s).is_some()) {
         fields.set("depthMap", "none");
     }
+}
+
+/// Opens Place Lamps, which needs a depth map, on the one the document most likely has: its first alpha channel that is
+/// no spot ink, else the active layer's mask.
+pub(crate) fn first_depth_map(app: &PhotocraftApp, fields: &mut DialogFields) {
+    let Some(d) = app.session.active().filter(|_| fields.text("depthMap").is_none_or(|map| map == "none")) else { return };
+    if let Some(index) = d.doc.channels.iter().position(|channel| channel.spot.is_none()) {
+        fields.set("depthMap", channel_choice(index));
+    } else if d.active_layer.and_then(|id| d.doc.layer(id)).is_some_and(|layer| layer.mask.is_some()) {
+        fields.set("depthMap", "layerMask");
+    }
+}
+
+/// Place Lamps' rows in plain words.
+fn place_lamps(app: &PhotocraftApp, params: &mut Vec<Param>) {
+    depth_map(app, params);
+    let labels = [
+        ("invert", tl!("Invert Depth Map")),
+        ("x", tl!("Lamp Across")),
+        ("y", tl!("Lamp Down")),
+        ("height", tl!("Lamp Toward Camera")),
+        ("color", tl!("Lamp Color")),
+        ("intensity", tl!("Brightness")),
+        ("diffusion", tl!("Soft Shadows")),
+        ("ambient", tl!("Keep Photo's Light")),
+    ];
+    for (key, label) in labels {
+        if let Some(p) = row(params, key) {
+            p.label = Label::from(label);
+        }
+    }
+    for key in ["x", "y", "height"] {
+        if let Some(p) = row(params, key) {
+            *p = p.clone().decimals(2);
+        }
+    }
+    let note = Param::custom(LAMPS_NEED_DEPTH, Label::Empty, |ui, _, _| ui.label(tl!("Choose a channel or mask that is white where things are near")));
+    let after = params.iter().position(|p| p.key == "depthMap").map_or(0, |at| at + 1);
+    params.insert(after, note.visible_when("depthMap", "none").not_remembered());
 }
 
 // --- Installed profiles ----------------------------------------------------------------------------------------

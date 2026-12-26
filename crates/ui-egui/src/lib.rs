@@ -1509,6 +1509,9 @@ mod blur_pins_click_tests;
 mod blur_pins_move_controls_tests;
 
 #[cfg(test)]
+mod lamp_drag_tests;
+
+#[cfg(test)]
 mod filter_preview_locator_tests;
 
 #[cfg(test)]

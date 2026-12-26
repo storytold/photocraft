@@ -690,6 +690,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Filter", "Render"], "Fibers…", None, "filter.render.fibers"),
     (&["Filter", "Render"], "Lens Flare…", None, "filter.render.lensFlare"),
     (&["Filter", "Render"], "Lighting Effects…", None, "filter.render.lightingEffects"),
+    (&["Filter", "Render"], "Place Lamps…", None, "filter.render.placeLamps"),
     (&["Filter", "Sharpen"], "Sharpen", None, "filter.sharpen.sharpen"),
     (&["Filter", "Sharpen"], "Sharpen Edges", None, "filter.sharpen.sharpenEdges"),
     (&["Filter", "Sharpen"], "Sharpen More", None, "filter.sharpen.sharpenMore"),
