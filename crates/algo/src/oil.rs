@@ -52,6 +52,14 @@ pub(crate) fn oil_paint(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec) -> Ve
     if spec.lighting { paint::<true>(src, out, ctx, spec) } else { paint::<false>(src, out, ctx, spec) }
 }
 
+/// Adds the light of the relief to a colour, the same amount to each channel (#31305): `slope` rises towards the light
+/// and is 0 without shine. The light grows with the brightness of the colour, up to twice it or down to black.
+fn light_equally(color: &mut [f32], slope: f32) {
+    let brightness = color.iter().sum::<f32>() / color.len() as f32;
+    let light = brightness * slope / (1.0 + slope * slope).sqrt();
+    color.iter_mut().for_each(|v| *v += light);
+}
+
 // Select lighting once per tile so the unlit stroke walk needs only colour samples.
 fn paint<const LIGHTING: bool>(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec) -> Vec<f32> {
     let n = src.ch;
@@ -177,13 +185,16 @@ fn paint<const LIGHTING: bool>(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec
     };
     let amp = spec.bristle_detail.clamp(0.0, 10.0) / 10.0;
     let shine = spec.shine.clamp(0.0, 10.0) / 10.0;
+    let rgb = ctx.mode == ColorMode::Rgb;
+    // How much the colours and the bristles rise. The RGB values are fitted to the relief measured for #31305.
+    let (color_height, bristle_height) = if rgb { (4.0, 7.5 + 4.5 * amp) } else { (2.0, 6.0 * amp) };
     let sub = ctx.mode == ColorMode::Cmyk;
     let lab = ctx.mode == ColorMode::Lab;
     let height = |rx: usize, ry: usize| -> f32 {
         let o = (ry * rw + rx) * n;
         let l = col[o..o + cc].iter().sum::<f32>() / cc as f32;
         let l = if sub { 1.0 - l } else { l };
-        l * 2.0 + bristle[ry * rw + rx] * amp * 6.0
+        l * color_height + bristle[ry * rw + rx] * bristle_height
     };
     let flat_spec = half[2].powf(40.0);
     let mut res = Vec::with_capacity(out.width() as usize * out.height() as usize * n);
@@ -202,6 +213,11 @@ fn paint<const LIGHTING: bool>(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec
             if LIGHTING {
                 let hx = height((rx + 1).min(rw - 1), ry) - height(rx.saturating_sub(1), ry);
                 let hy = height(rx, (ry + 1).min(rh - 1)) - height(rx, ry.saturating_sub(1));
+                if rgb {
+                    light_equally(&mut px[..cc], -(hx * lc - hy * ls) * shine);
+                    res.extend_from_slice(&px[..n]);
+                    continue;
+                }
                 let nv = [-hx * 0.5, -hy * 0.5, 1.0];
                 let m = (nv[0] * nv[0] + nv[1] * nv[1] + 1.0).sqrt();
                 let ndl = (nv[0] * light[0] + nv[1] * light[1] + nv[2] * light[2]) / m;

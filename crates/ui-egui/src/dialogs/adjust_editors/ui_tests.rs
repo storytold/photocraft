@@ -44,16 +44,16 @@ mod vibrance_use_legacy_ui_tests;
 mod vibrance_white_balance_ui_tests;
 
 /// Whether the engine refuses the adjustment layer `kind` in a document of `mode` (the spelling `file.new` takes) at
-/// `depth`. Vibrance is made in 8- and 16-bit RGB only (#26728); Invert and Threshold are refused in RGB 32-bit.
+/// `depth`. Vibrance is made in 8- and 16-bit RGB only (#26728); Invert, Threshold and Gradient Map are refused in RGB 32-bit.
 /// Hue/Saturation is refused in Grayscale below 32-bit (#25661).
 fn refused_layer(mode: &str, depth: u32, kind: &str) -> bool {
     matches!(
         (mode, kind),
-        ("gray", "photoFilter" | "colorBalance" | "channelMixer")
+        ("gray", "photoFilter" | "colorBalance" | "channelMixer" | "colorLookup")
             | ("lab", "channelMixer")
             | ("cmyk" | "lab", "exposure")
-            | ("gray" | "cmyk" | "lab", "vibrance")
-    ) || (matches!(kind, "invert" | "threshold") && mode == "rgb" && depth == 32)
+            | ("gray" | "cmyk" | "lab", "vibrance" | "blackWhite")
+    ) || (matches!(kind, "invert" | "threshold" | "gradientMap") && mode == "rgb" && depth == 32)
         || (kind == "vibrance" && depth == 32)
         || (kind == "hueSaturation" && mode == "gray" && depth != 32)
 }
