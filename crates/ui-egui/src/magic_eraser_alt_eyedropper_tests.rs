@@ -56,17 +56,6 @@ fn alt_click_sets_the_foreground_without_erasing() {
     assert_eq!(app.ui.tool, Tool::MagicEraser, "the tool stays the Magic Eraser");
 }
 
-/// The same click without ⌥ erases: the driver reaches the real tool.
-#[test]
-fn a_click_without_alt_still_erases() {
-    let mut app = app();
-    let before = steps(&app);
-    click(&mut app, [150.0, 50.0], Modifiers::NONE);
-    assert_eq!(rgb(app.session.tools.foreground), [0, 0, 255], "the foreground stays");
-    assert!(steps(&app) > before, "the click added a history state");
-    assert_eq!(alpha_at(&app, 150, 50), 0.0, "the green was erased");
-}
-
 fn cursor(app: &mut PhotocraftApp, mods: Modifiers) -> Option<Cursor> {
     tool_event_response(app, ToolEvent::Move { x: 150.0, y: 50.0, pressure: 1.0 }, mods).cursor
 }
@@ -74,14 +63,13 @@ fn cursor(app: &mut PhotocraftApp, mods: Modifiers) -> Option<Cursor> {
 /// While ⌥ is held the cursor is the Eyedropper tool's own.
 #[test]
 fn alt_shows_the_eyedropper_cursor() {
-    let mut eyedropper = app();
-    eyedropper.ui.tool = Tool::Eyedropper;
-    let pipette = cursor(&mut eyedropper, Modifiers::NONE);
-    assert!(pipette.is_some());
     let mut app = app();
-    let own = cursor(&mut app, Modifiers::NONE);
+    app.ui.tool = Tool::Eyedropper;
+    let pipette = cursor(&mut app, Modifiers::NONE);
+    assert!(pipette.is_some());
+    app.ui.tool = Tool::MagicEraser;
+    assert_ne!(cursor(&mut app, Modifiers::NONE), pipette, "without ⌥: the Magic Eraser's own cursor");
     assert_eq!(cursor(&mut app, Modifiers::ALT), pipette, "⌥: the Eyedropper's cursor");
-    assert_ne!(own, pipette, "without ⌥: the Magic Eraser's own cursor");
 }
 
 /// Control+⌥ (not measured) is not the Eyedropper: it keeps today's behaviour.

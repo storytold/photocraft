@@ -11,9 +11,10 @@ use crate::state::Tool;
 
 #[test]
 fn painted_tool_pointers_have_only_black_white_and_grey_pixels() {
+    let mut h = harness(Tool::Move);
+    WindowHost::of(&h.ctx).set_caps_lock(Some(false));
     for tool in [Tool::Move, Tool::HistoryBrush, Tool::ObjectSelection, Tool::Zoom] {
-        let mut h = harness(tool);
-        WindowHost::of(&h.ctx).set_caps_lock(Some(false));
+        h.state_mut().ui.tool = tool;
         hover(&mut h, 100.0, 150.0, Modifiers::NONE);
         let cursor = h.state().canvas_tools.last_response.as_ref().and_then(|response| response.cursor.clone());
         let Some(Cursor::Painted(painted)) = cursor else { panic!("{tool:?}: a painted pointer over the canvas, got {cursor:?}") };

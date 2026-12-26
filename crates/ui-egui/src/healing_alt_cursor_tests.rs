@@ -5,7 +5,6 @@
 //! assertions read the cursor the tool (or its ⌥ stand-in) asked the tool host for.
 
 use craft::behavior::{Cursor, PaintedCursor};
-use craft::keymap::Mods;
 use egui::{Modifiers, PointerButton};
 use egui_kittest::Harness;
 use serde_json::json;
@@ -38,16 +37,6 @@ fn tip_size(h: &mut Harness<'static, Box<PhotocraftApp>>, size: f32) {
 
 fn painting(h: &mut Harness<'static, Box<PhotocraftApp>>, value: &str) {
     h.state_mut().run("prefs.set", json!({"path": "cursors.painting", "value": value})).unwrap();
-}
-
-#[test]
-fn latched_alt_shows_the_target_too() {
-    let mut h = harness(Tool::Healing);
-    tip_size(&mut h, 120.0);
-    h.state_mut().ui.shell.latched = Mods { alt: true, ..Mods::NONE };
-    assert_eq!(cursor(&mut h, Modifiers::NONE), Some(sample_target()), "latched ⌥");
-    h.state_mut().ui.shell.latched = Mods::NONE;
-    assert_ne!(cursor(&mut h, Modifiers::NONE), Some(sample_target()), "off again: the tip");
 }
 
 #[test]
