@@ -312,6 +312,24 @@ fn video_frames_to_layers_uses_the_footage_limit_for_a_single_page_layered_tiff(
 }
 
 #[test]
+fn radiance_frames_load_in_filename_order() {
+    let dir = tmpdir("radiance");
+    // One RGBE pixel per frame. Widths below eight use the flat Radiance encoding.
+    for (name, pixel) in [("02.HDR", [0, 128, 0, 129]), ("01.hdr", [128, 0, 0, 129])] {
+        let mut bytes = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 1\n".to_vec();
+        bytes.extend_from_slice(&pixel);
+        std::fs::write(format!("{dir}/{name}"), bytes).unwrap();
+    }
+    std::fs::write(format!("{dir}/notes.txt"), "not a frame").unwrap();
+    let fmt = photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::F32, true);
+    let frames = load_frames(&dir, fmt, &photocraft_io::ImportOptions::default()).unwrap().frames;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(frames.len(), 2);
+    assert!(frames[0].pixel(0, 0)[0] > frames[0].pixel(0, 0)[1]);
+    assert!(frames[1].pixel(0, 0)[1] > frames[1].pixel(0, 0)[0]);
+}
+
+#[test]
 fn new_video_layer_from_image_sequence() {
     let dir = tmpdir("seq");
     write_png(&format!("{dir}/f01.png"), 16, 12, "#ff0000");
