@@ -141,7 +141,7 @@ fn edit_rgba(s: &mut Session, label: &str, grow: i32, f: impl FnOnce(&mut Vec<[f
     let id = layer_param(s, &Value::Null)?;
     s.edit(label, |doc, _| {
         let bounds = doc.bounds();
-        let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
+        let surf = super::enabled::matting_surface(doc, id)?;
         let r = surf.content_bounds().inflate(grow).intersect(&bounds.inflate(grow));
         if r.is_empty() {
             return Ok(Value::Null);
@@ -449,7 +449,7 @@ fn color_decontaminate(s: &mut Session, p: &Value) -> Result<Value> {
         // A mask with a Feather or Density of its own was not measured: it counts as none here.
         let plain = |m: &&photocraft_doc::LayerMask| m.enabled && m.feather <= 0.0 && m.density >= 1.0;
         let mask = doc.layer(id).and_then(|l| l.mask.as_ref()).filter(plain).map(|m| m.surface.clone());
-        let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
+        let surf = super::enabled::matting_surface(doc, id)?;
         let r = surf.content_bounds();
         if r.is_empty() || !surf.format().alpha {
             return Ok(());
@@ -1536,6 +1536,10 @@ pub mod blend_into_scene;
 #[cfg(test)]
 #[path = "color_decontaminate_mask_tests.rs"]
 mod color_decontaminate_mask_tests;
+
+#[cfg(test)]
+#[path = "matting_locks_tests.rs"]
+mod matting_locks_tests;
 #[cfg(test)]
 #[path = "layer_mask_from_transparency_history_tests.rs"]
 mod layer_mask_from_transparency_history_tests;
