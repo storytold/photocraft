@@ -436,7 +436,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Layer", "Video Layers"], "Replace Footage…", None, "layer.videoLayers.replaceFootage"),
     (&["Layer", "Video Layers"], "Interpret Footage…", None, "layer.videoLayers.interpretFootage"),
     (&["Layer", "Video Layers"], "---", None, "---"),
-    (&["Layer", "Video Layers"], "Show Altered Video", None, "layer.videoLayers.showAlteredVideo"),
+    (&["Layer", "Video Layers"], "Hide Altered Video", None, "layer.videoLayers.showAlteredVideo"),
     (&["Layer", "Video Layers"], "---", None, "---"),
     (&["Layer", "Video Layers"], "Restore Frame", None, "layer.videoLayers.restoreFrame"),
     (&["Layer", "Video Layers"], "Restore All Frames", None, "layer.videoLayers.restoreAllFrames"),

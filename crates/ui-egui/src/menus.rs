@@ -220,6 +220,9 @@ mod open_recent_numbering_tests;
 mod dynamic_text_menu_tests;
 
 #[cfg(test)]
+mod altered_video_label_tests;
+
+#[cfg(test)]
 mod layer_style_check_marks_tests;
 
 #[cfg(test)]

@@ -178,6 +178,17 @@ fn name_vector_mask_rows(app: &PhotocraftApp, rows: &mut [Row]) {
     }
 }
 
+/// Layer › Video Layers › Hide Altered Video reads Show Altered Video while the active video layer hides its altered
+/// frames (#30676).
+fn name_altered_video_row(app: &PhotocraftApp, rows: &mut [Row]) {
+    let layer = app.session.active().and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id)));
+    if layer.and_then(|l| l.video.as_ref()).is_some_and(|video| !video.show_altered)
+        && let Some(item) = find(rows, "layer.videoLayers.showAlteredVideo")
+    {
+        item.label = tl_en!("Show Altered Video").into();
+    }
+}
+
 /// Edit › Free Transform reads Free Transform Path while it would transform a Work Path or saved path (#19685). Any
 /// anchor Direct Selection has selected, even one that spans no area and so still transforms the whole path today, is
 /// the Free Transform Points case (#13209, #19684), and the paths of shape layers and vector masks keep the plain
@@ -311,6 +322,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
         item.label = crate::layer_menu_ui::mask_toggle_label(mask.enabled).into();
     }
     name_vector_mask_rows(app, &mut rows);
+    name_altered_video_row(app, &mut rows);
     // Layer › Merge Layers reads Merge Group with just a group selected, as in Photoshop (#3832).
     if let Some(st) = app.session.active()
         && st.selected_layers().len() <= 1
