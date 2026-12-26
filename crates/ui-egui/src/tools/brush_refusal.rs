@@ -335,8 +335,8 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
 
 /// The Color Replacement tool's colour-mode and 32-bit alert (#27160), the command's own words, then the one for several
 /// selected layers (#33324), measured with two pixel layers. Which alert wins on a hidden, locked or group layer wasn't
-/// measured: those keep theirs, and the several-layers alert opens only where the tool would otherwise paint the
-/// layer's pixels.
+/// measured: those keep theirs, and a type, shape, fill or Smart Object layer keeps the rasterize question. The
+/// several-layers alert opens only where the tool would otherwise paint the layer's pixels.
 fn color_replacement_alert(app: &PhotocraftApp, name: &str, target: &serde_json::Value) -> Option<String> {
     if layer_refusal(app, Tool::ColorReplacement).is_some() {
         return None;
@@ -345,7 +345,8 @@ fn color_replacement_alert(app: &PhotocraftApp, name: &str, target: &serde_json:
     if let Some(why) = photocraft_engine::brush_cmds::color_replacement_mode_refusal(&st.doc) {
         return Some(tl!(why).to_owned());
     }
-    (*target == json!("pixels") && st.selected_layers().len() > 1).then(|| crate::i18n::fmt(tl!(SEVERAL_LAYERS), &[("tool", name)]))
+    let paints = *target == json!("pixels") && crate::dialogs::rasterize_prompt::needed(app).is_none();
+    (paints && st.selected_layers().len() > 1).then(|| crate::i18n::fmt(tl!(SEVERAL_LAYERS), &[("tool", name)]))
 }
 
 /// The Remove tool's alerts: a shown group with Sample All Layers off (#13090), an Indexed Color image

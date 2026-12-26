@@ -44,7 +44,7 @@ fn a_group_is_active() {
 }
 
 /// #33324: the press recoloured the active one of the selected layers without a word. A targeted mask and
-/// a locked layer keep their alerts.
+/// a locked layer keep their alerts, a fill layer its rasterize question.
 #[test]
 fn several_selected_layers_until_one_is_selected() {
     let mut app = app(Tool::ColorReplacement);
@@ -77,6 +77,14 @@ fn several_selected_layers_until_one_is_selected() {
     assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
     assert_eq!(steps(&app), before + 1, "one selected layer takes the stroke");
     assert!(pixels(&app) != red, "and is recoloured");
+
+    app.run("layer.newFillLayer.solidColor", json!({"color": "#00ff00"})).unwrap();
+    let fill = active(&app);
+    app.run("layer.select", json!({"layers": [target, fill]})).unwrap();
+    app.ui.mask_target = false;
+    app.sync_views();
+    stroke(&mut app);
+    assert!(crate::dialogs::alerts::prompt_tagged::<crate::dialogs::rasterize_prompt::Rasterize>(&app).is_some(), "the rasterize question opens");
 }
 
 #[test]
