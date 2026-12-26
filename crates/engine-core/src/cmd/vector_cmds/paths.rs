@@ -711,7 +711,8 @@ pub(super) fn select_to_work_path(s: &mut Session, p: &Value) -> Result<Value> {
     let path = vector::trace::trace_mask(&mask, area, 0.0, tol);
     let knots: usize = path.subpaths.iter().map(|s| s.knots.len()).sum();
     let subpaths = path.subpaths.len();
-    s.edit("Make Work Path", |doc, _| {
+    s.edit("Make Path", |doc, _| {
+        doc.selection = None;
         doc.work_path = Some(path);
         Ok(())
     })?;
