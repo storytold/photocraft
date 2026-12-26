@@ -849,6 +849,15 @@ fn diagonal_median(src: &Win, (x, y): (i32, i32), d: (i32, i32), half: i32, line
     line.each_mut().map(|values| *values.select_nth_unstable_by(half as usize, f32::total_cmp).1)
 }
 
+/// Whether the pixel is part of a thin line: along a row or a column its colour goes on for `half` pixels to both sides, with
+/// little change next to its distance from the `median` along the stroke. The tip of a corner goes on to one side only.
+fn on_line(src: &Win, (x, y): (i32, i32), median: Px, half: i32) -> bool {
+    let own = src.at(x, y);
+    let far = |a: Px, b: Px| (0..3).map(|c| (a[c] - b[c]).abs()).sum::<f32>();
+    let little = far(own, median) / 8.0;
+    little > 0.0 && [(1, 0), (0, 1)].iter().any(|(dx, dy)| (1..=half).flat_map(|t| [t, -t]).all(|t| far(src.at(x + dx * t, y + dy * t), own) < little))
+}
+
 /// Brush Strokes filters.
 fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
     let g = |k: &str| e.get(k);
@@ -878,7 +887,11 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
             for i in 0..win.c.len() {
                 let at = win.xy(i);
                 let k = smoothstep(split - 0.05, split + 0.05, lum(&src.c[i]));
-                let mut stroke = |d| diagonal_median(&src, at, d, half, &mut line);
+                // The median alone would take away everything thinner than half a stroke (thin lines were not measured).
+                let mut stroke = |d| {
+                    let median = diagonal_median(&src, at, d, half, &mut line);
+                    if on_line(&src, at, median, half) { src.c[i] } else { median }
+                };
                 win.c[i] = if k <= 0.0 {
                     stroke((1, 1))
                 } else if k >= 1.0 {

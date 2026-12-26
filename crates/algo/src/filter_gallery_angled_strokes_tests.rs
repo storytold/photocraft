@@ -92,6 +92,21 @@ fn borders_stay_straight_and_corners_are_cut() {
     assert!(cuts[0] > 0 && cuts.is_sorted_by(|a, b| 4 * a < *b), "longer strokes cut more: {cuts:?}");
 }
 
+/// Not measured. Before, strokes carried the colour of a thin line along, so it could be seen.
+#[test]
+fn a_thin_line_stays_visible() {
+    for width in [1, 3, 7] {
+        for (ink, paper) in [(0u8, 255u8), (255, 0)] {
+            let line = |v: i32| if (60..60 + width).contains(&v) { [ink; 3] } else { [paper; 3] };
+            let (flat, steep) = (painted(|_, y| line(y), &[], 64), painted(|x, _| line(x), &[], 64));
+            for along in 0..SIDE {
+                let [a, b] = [at(&flat, along, 60), at(&steep, 60, along)].map(|px| (px[0] - f32::from(paper)).abs());
+                assert!(a > 128.0 && b > 128.0, "{width} px of {ink} on {paper}, at {along}: {a} and {b}");
+            }
+        }
+    }
+}
+
 #[test]
 fn only_the_lowest_direction_balance_paints_one_direction() {
     let [low, middle, high] = [0.0, 50.0, 100.0].map(|balance| painted(checker, &[("directionBalance", balance)], 64));
