@@ -1,7 +1,7 @@
 //! The filter dialogs' rows that need the app: what the schema parser cannot build from a spec string.
 //!
 //! [`custom_rows`] turns the parsed rows of one command into the rows the dialog shows: Indexed Color's matte and
-//! colour count, Lens Blur's depth sources, the installed profiles, Color Lookup's LUT picker, Match Color's
+//! colour count, Lens Blur's shape menu and depth sources, the installed profiles, Color Lookup's LUT picker, Match Color's
 //! source document and layer, Replace Color's droppers and Result, Radial Blur's centre and the Blur Gallery's
 //! blur row.
 //!
@@ -228,6 +228,13 @@ pub(crate) fn channel_index(v: &Value, names: &[String]) -> Option<usize> {
 /// Lens Blur's Depth Map Source lists the document's alpha channels after None, Transparency
 /// and Layer Mask, as in Photoshop (#7400).
 fn lens_blur(app: &PhotocraftApp, params: &mut [Param]) {
+    // The Iris Shape menu as the reference lists it: by side count, each name with its count; Hexagon stays the default.
+    relist(params, "shape", lens_blur_shapes(), &[]);
+    if let Some(shape) = row(params, "shape")
+        && let ParamKind::Choice { default, .. } = &mut shape.kind
+    {
+        *default = Some("hexagon".into());
+    }
     let names = channel_names(app);
     if let Some(depth_map) = row(params, "depthMap") {
         if let ParamKind::Choice { options, default, .. } = &mut depth_map.kind {
@@ -238,6 +245,18 @@ fn lens_blur(app: &PhotocraftApp, params: &mut [Param]) {
         }
         *depth_map = depth_map.clone().not_remembered();
     }
+}
+
+/// Lens Blur's Shape menu entries, from Triangle (3) to Octagon (8).
+fn lens_blur_shapes() -> Vec<(String, Label)> {
+    menu([
+        ("triangle", Label::from(tl!("Triangle (3)"))),
+        ("square", Label::from(tl!("Square (4)"))),
+        ("pentagon", Label::from(tl!("Pentagon (5)"))),
+        ("hexagon", Label::from(tl!("Hexagon (6)"))),
+        ("heptagon", Label::from(tl!("Heptagon (7)"))),
+        ("octagon", Label::from(tl!("Octagon (8)"))),
+    ])
 }
 
 /// Opens Lens Blur's values on the menu's own ids: a `channel` source with its `depthChannel` (an index or a
