@@ -176,3 +176,52 @@ fn undoing_clear_all_after_an_undone_deletion_selects_nothing() {
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!((notes(&app), app.ui.analysis.note_selected), (1, None), "Clear All's undo selects nothing");
 }
+
+/// Deletes note `index` without the alert.
+fn delete_quietly(app: &mut PhotocraftApp, index: usize) {
+    app.session.edit_prefs(|prefs| {
+        prefs.dialogs.insert(note_alerts::DELETE_NOTE_PREF.into(), json!({"skip": true}));
+    });
+    note_alerts::ask_delete_note(app, index);
+}
+
+#[test]
+fn undoing_several_deletions_in_a_row_selects_nothing_after_the_first() {
+    let mut app = app_with_notes();
+    delete_quietly(&mut app, 0);
+    delete_quietly(&mut app, 0);
+    assert_eq!(notes(&app), 1);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!((notes(&app), app.ui.analysis.note_selected), (2, Some(0)), "the first undo selects the restored note");
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!((notes(&app), app.ui.analysis.note_selected), (3, None), "the second, straight after, selects nothing");
+    // Redo and undo again: the deletion is undone on its own, so its note is selected.
+    app.run("edit.redo", json!({})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!((notes(&app), app.ui.analysis.note_selected), (3, Some(0)));
+}
+
+#[test]
+fn undoing_a_step_named_like_the_deletion_keeps_the_selection() {
+    let mut app = app_with_notes();
+    delete_quietly(&mut app, 2);
+    // A snapshot of the two notes, named like the deletion's History step.
+    let snapshot = app.run("history.newSnapshot", json!({"name": "Delete Note"})).unwrap()["snapshot"].clone();
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!((notes(&app), app.ui.analysis.note_selected), (3, Some(2)));
+    app.run("history.selectSnapshot", json!({"snapshot": snapshot})).unwrap();
+    assert_eq!(notes(&app), 2);
+    app.ui.analysis.note_selected = Some(0);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!((notes(&app), app.ui.analysis.note_selected), (3, Some(0)), "the snapshot's undo is not the deletion's");
+}
+
+#[test]
+fn legacy_undo_of_a_deletion_selects_the_restored_note() {
+    let mut app = app_with_notes();
+    app.session.edit_prefs(|prefs| prefs.legacy_undo_keys = true);
+    delete_quietly(&mut app, 1);
+    assert_eq!((notes(&app), app.ui.analysis.note_selected), (2, None));
+    app.run("edit.toggleLastState", json!({})).unwrap();
+    assert_eq!((notes(&app), app.ui.analysis.note_selected), (3, Some(1)));
+}
