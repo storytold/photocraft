@@ -1,6 +1,8 @@
 //! Glyphs panel support: the characters a face maps (its `cmap`), Photoshop's "Show" categories,
 //! and small glyph previews.
 
+use std::collections::HashMap;
+
 use parley::fontique::{FontStyle, FontWeight, FontWidth};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::TextLayer;
@@ -80,33 +82,46 @@ impl FontDb {
     /// Characters mapped by the face of `family` nearest to `weight`/`italic`, ascending
     /// (controls and whitespace other than the space excluded). Empty for an unknown family.
     pub fn charmap(&mut self, family: &str, weight: u16, italic: bool) -> Vec<char> {
-        let Some(info) = self.family_info(family) else {
-            return Vec::new();
-        };
-        let fonts = info.fonts();
-        let Some(font) = fonts.iter().min_by_key(|f| {
-            let it = !matches!(f.style(), parley::fontique::FontStyle::Normal);
-            (u32::from(it != italic) * 10_000) + (f.weight().value() - f32::from(weight)).abs() as u32
-        }) else {
-            return Vec::new();
-        };
-        let Some(blob) = font.load(Some(&mut self.fcx.source_cache)) else {
-            return Vec::new();
-        };
-        let Ok(fr) = skrifa::FontRef::from_index(blob.as_ref(), font.index()) else {
-            return Vec::new();
-        };
-        let mut out: Vec<char> = fr
-            .charmap()
-            .mappings()
-            .filter(|(_, g)| g.to_u32() != 0)
-            .filter_map(|(u, _)| char::from_u32(u))
-            .filter(|c| *c == ' ' || !(c.is_control() || c.is_whitespace() || ('\u{FE00}'..='\u{FE0F}').contains(c)))
-            .collect();
-        out.sort_unstable();
-        out.dedup();
-        out
+        self.with_face(family, weight, italic, |font| {
+            let mut out: Vec<char> = mapped_chars(font)
+                .map(|(c, _)| c)
+                .filter(|c| *c == ' ' || !(c.is_control() || c.is_whitespace() || ('\u{FE00}'..='\u{FE0F}').contains(c)))
+                .collect();
+            out.sort_unstable();
+            out.dedup();
+            out
+        })
+        .unwrap_or_default()
     }
+
+    /// The glyph id of every character the face of [`Self::charmap_for_style`] maps.
+    pub fn glyph_ids_for_style(&mut self, style: &CharStyle) -> HashMap<char, u32> {
+        let mut style = style.clone();
+        self.select_named_face(&mut style);
+        self.with_face(&style.font_family, style.weight, style.italic, |font| mapped_chars(font).collect()).unwrap_or_default()
+    }
+
+    /// `read` on the face of `family` nearest to `weight`/`italic`. `None` for an unknown family or an unreadable face.
+    fn with_face<T>(&mut self, family: &str, weight: u16, italic: bool, read: impl FnOnce(&skrifa::FontRef<'_>) -> T) -> Option<T> {
+        let info = self.family_info(family)?;
+        let font = info.fonts().iter().min_by_key(|f| {
+            let it = !matches!(f.style(), FontStyle::Normal);
+            (u32::from(it != italic) * 10_000) + (f.weight().value() - f32::from(weight)).abs() as u32
+        })?;
+        let blob = font.load(Some(&mut self.fcx.source_cache))?;
+        let font = skrifa::FontRef::from_index(blob.as_ref(), font.index()).ok()?;
+        Some(read(&font))
+    }
+}
+
+/// The characters `font` maps to a glyph other than glyph 0, with that glyph's id.
+fn mapped_chars<'a>(font: &skrifa::FontRef<'a>) -> impl Iterator<Item = (char, u32)> + use<'a> {
+    font.charmap().mappings().filter(|(_, g)| g.to_u32() != 0).filter_map(|(u, g)| Some((char::from_u32(u)?, g.to_u32())))
+}
+
+/// The Unicode name of `c`. `None` where the standard gives none, as for controls and private use.
+pub fn char_name(c: char) -> Option<String> {
+    unicode_names2::name(c).map(|name| name.to_string())
 }
 
 /// The GSUB features whose substitutes are a glyph's alternates, in the order a glyph's alternates are listed:

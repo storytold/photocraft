@@ -1,8 +1,11 @@
 //! The Glyphs panel body: the framework's `GlyphsPanel` over PhotoCraft's text engine.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
-use craft::font_manager::glyphs::{CATEGORIES, GlyphCell, GlyphSource, GlyphsPanel};
+use craft::font_manager::glyphs::{CATEGORIES, CellInfo, GlyphCell, GlyphSource, GlyphsPanel, RecentGlyph};
 use craft::ui::contract::Bind;
 use serde_json::json;
 
@@ -33,6 +36,34 @@ fn in_category(c: char, category: &str) -> bool {
     }
 }
 
+/// A face's glyph id per character.
+type GlyphIds = Rc<HashMap<char, u32>>;
+
+/// The faces [`glyph_ids`] keeps: the panel's own and those of the recent glyphs, at most 25 of them.
+const KEPT_FACES: usize = 32;
+
+/// The glyph ids of `family`'s face `style`, read once per face until the fonts change: the panel asks for every shown
+/// cell in every frame.
+fn glyph_ids(family: &str, style: &str, revision: u64) -> GlyphIds {
+    thread_local! {
+        static FACES: RefCell<(u64, HashMap<(String, String), GlyphIds>)> = RefCell::default();
+    }
+    let key = (family.to_owned(), style.to_owned());
+    let kept = FACES.with_borrow(|(at, faces)| (*at == revision).then(|| faces.get(&key).cloned()).flatten());
+    kept.unwrap_or_else(|| {
+        let st = char_style_for(family, style);
+        let ids = Rc::new(photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.glyph_ids_for_style(&st));
+        FACES.with_borrow_mut(|(at, faces)| {
+            if *at != revision || faces.len() >= KEPT_FACES {
+                faces.clear();
+            }
+            *at = revision;
+            faces.insert(key, Rc::clone(&ids));
+        });
+        ids
+    })
+}
+
 impl GlyphSource for PhotoGlyphs {
     /// The face's mapped characters in the category; the engine lists no unencoded glyphs.
     fn cells(&self, family: &str, style: &str, category: &str) -> Vec<GlyphCell> {
@@ -55,6 +86,20 @@ impl GlyphSource for PhotoGlyphs {
         Some(egui::ColorImage::from_rgba_unmultiplied([n as usize, n as usize], &pixels))
     }
 
+    /// The glyph id and the character's Unicode name, which the panel's tooltips show (#30330).
+    fn describe(&self, family: &str, style: &str, cell: GlyphCell) -> CellInfo {
+        let mut info = CellInfo::default();
+        match cell {
+            GlyphCell::Char(c) => {
+                info.gid = glyph_ids(family, style, self.revision()).get(&c).copied();
+                info.name = photocraft_text::glyphs::char_name(c);
+            }
+            GlyphCell::Glyph(id) => info.gid = Some(id),
+            _ => {}
+        }
+        info
+    }
+
     fn ready(&self) -> bool {
         photocraft_text::try_shared().is_some()
     }
@@ -66,10 +111,10 @@ impl GlyphSource for PhotoGlyphs {
     }
 }
 
-/// What the panel shows of the document: the font of the type being edited or of the active type layer, and whether
-/// a glyph has somewhere to go.
-pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool) {
-    (face(app), can_insert(app))
+/// What the panel shows of the app: the font of the type being edited or of the active type layer, whether a glyph has
+/// somewhere to go, and the recent glyphs, which change without a command when it has nowhere to go.
+pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool, &[RecentGlyph]) {
+    (face(app), can_insert(app), &app.ui.type_panels.glyph_settings.recent)
 }
 
 /// Font family and style the panel shows: its own choice, else the type selection's font.
@@ -141,6 +186,10 @@ pub(crate) fn insert(app: &mut PhotocraftApp, g: &str) -> bool {
     }
     true
 }
+
+#[cfg(test)]
+#[path = "glyphs_tooltips_tests.rs"]
+mod tooltips_tests;
 
 #[cfg(test)]
 mod tests {
