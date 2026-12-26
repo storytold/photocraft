@@ -109,7 +109,15 @@ fn select_active_layers_edits_only_the_selected_layers_shapes() {
     let layer = |id: u64| crate::direct_select::PathRef::Layer(id);
 
     assert_eq!(click(&mut app, 180.0), Some(layer(active)), "All Layers: the active shape");
-    assert_eq!(click(&mut app, 20.0), Some(layer(inactive)), "All Layers: another layer's shape");
+    // A drag there and back: a click would make that layer the active one (#33489).
+    tool_event(&mut app, ToolEvent::Down { x: 40.0, y: 20.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    for at in [60.0, 40.0] {
+        tool_event(&mut app, ToolEvent::Move { x: at, y: at - 20.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    }
+    tool_event(&mut app, ToolEvent::Up { x: 40.0, y: 20.0 }, egui::Modifiers::NONE);
+    let ds = &app.ui.direct_selection;
+    assert!(ds.target == Some(layer(inactive)) && !ds.anchors.is_empty(), "All Layers: another layer's shape");
+    assert!(crate::direct_select::still_valid(&app, ds), "its anchors are selected");
 
     app.ui.tool_options.path_select_all_layers = false;
     assert!(!crate::direct_select::still_valid(&app, &app.ui.direct_selection), "its anchors are not selected any more");

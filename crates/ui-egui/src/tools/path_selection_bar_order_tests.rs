@@ -396,7 +396,7 @@ fn a_diagonal_arrow_greys_w_and_h_so_its_arrow_settings_stay() {
     assert_eq!(live_shape(&h), before, "the arrow stays live and unchanged");
 
     let mut h = harness(Tool::PathSelection);
-    let flat = json!({"kind": "line", "from": [20, 40], "to": [100, 40], "weight": 4, "arrowEnd": true, "arrowWidth": 5, "arrowLength": 10});
+    let flat = json!({"kind": "line", "from": [20, 40], "to": [100, 40], "weight": 4, "arrowEnd": true, "arrowWidth": 5, "arrowLength": 5});
     h.state_mut().run("shape.create", flat).unwrap();
     h.run_steps(4);
     assert!(!bar_field(&h, W).accesskit_node().is_disabled(), "horizontal arrow: W live");
