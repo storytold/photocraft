@@ -145,3 +145,63 @@ fn other_modes_and_locked_transparency_keep_compositing() {
     assert!(close(layer_rgba(&doc, &s, 40, 8), RED, 0.01));
     assert!(layer_rgba(&doc, &s, 8, 8)[3] < 0.01);
 }
+
+/// #33979: below full Opacity or Flow the special eight blend modes scale the source colour before
+/// the blend. Expected: the reference application's pixels for a grey and a green source over orange.
+#[test]
+fn special_blend_modes_scale_the_source_by_opacity_and_flow() {
+    for depth in [8u64, 16] {
+        special_blend_modes_match_the_reference(depth);
+    }
+}
+
+fn special_blend_modes_match_the_reference(depth: u64) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": W, "height": H, "depth": depth, "mode": "rgb"})).unwrap();
+    for (left, right) in [([128, 128, 128], [40, 160, 60]), ([200, 100, 50], [200, 100, 50])] {
+        s.edit("setup", |doc, active| {
+            let b = doc.bounds();
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            let fmt = surf.format();
+            let data: Vec<f32> = (b.y0..b.y1)
+                .flat_map(|_| b.x0..b.x1)
+                .flat_map(|x| {
+                    let [r, g, b] = if x < W / 2 { left } else { right }.map(|v: u8| f32::from(v) / 255.0);
+                    photocraft_raster::from_rgba(&fmt, [r, g, b, 1.0])
+                })
+                .collect();
+            surf.write_region(b, &data);
+            Ok(())
+        })
+        .unwrap();
+    }
+    for (mode, grey, green) in [
+        ("colorBurn", [177, 34, 0], [144, 55, 0]),
+        ("linearBurn", [124, 24, 0], [71, 43, 0]),
+        ("colorDodge", [255, 143, 72], [221, 160, 58]),
+        ("linearDodge", [255, 177, 127], [224, 196, 86]),
+        ("vividLight", [200, 100, 50], [161, 118, 0]),
+        ("linearLight", [200, 100, 50], [94, 138, 0]),
+        ("hardMix", [255, 59, 0], [178, 106, 0]),
+        // At 16 bit Difference fades the finished blend.
+        if depth == 16 { ("difference", [123, 57, 67], [176, 76, 26]) } else { ("difference", [123, 23, 27], [176, 4, 14]) },
+        // Not one of the eight: the finished blend, faded (computed values).
+        ("multiply", [140, 70, 35], [99, 78, 27]),
+    ] {
+        for strength in ["opacity", "flow"] {
+            let mut p = json!({"points": [[W / 2, 8]], "size": 40, "hardness": 100, "state": 2, "mode": mode});
+            p[strength] = json!(60);
+            let live = super::super::LiveRetouch::begin(&s, "paint.historyBrush", &p).unwrap();
+            let shown = [14, 34].map(|x| layer_rgba(&live.doc, &s, x, 8));
+            s.execute("paint.historyBrush", p).unwrap();
+            let doc = s.active().unwrap().doc.clone();
+            for (x, want, shown) in [(14, grey, shown[0]), (34, green, shown[1])] {
+                let got = layer_rgba(&doc, &s, x, 8);
+                let [r, g, b] = want.map(|v: u8| f32::from(v) / 255.0);
+                assert!(close(got, [r, g, b, 1.0], 3.1 / 255.0), "{depth}-bit {mode}, {strength} 60 %, x {x}: {:?}, not {want:?}", got.map(|v| v * 255.0));
+                assert!(close(shown, got, 1e-6), "{depth}-bit {mode}, {strength} 60 %, x {x}: the live stroke shows {shown:?}, not {got:?}");
+            }
+            s.execute("edit.undo", json!({})).unwrap();
+        }
+    }
+}
