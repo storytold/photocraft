@@ -1,5 +1,5 @@
-//! #28495: In Block mode a step through History forgets the last point, so the next ⇧-click marks only its own square.
-//! The Pencil follows the same rule (#33044).
+//! #28495: After a step back through History the Eraser forgets the last point, so the next ⇧-click makes a lone mark.
+//! Every Eraser mode (#33103) and the Pencil (#33044) follow this rule.
 
 use craft::automation::actions::ActionStep;
 use egui::{Key, Modifiers};
@@ -211,10 +211,17 @@ fn an_action_with_an_undo_ends_the_line_also_as_a_single_state() {
     }
 }
 
+/// #33103: Brush and Pencil mode follow Block mode's rule.
 #[test]
-fn undo_leaves_the_other_modes_line() {
+fn undo_ends_the_other_modes_line() {
     for mode in ["brush", "pencil"] {
-        assert!(joins(mode, undo), "{mode}");
+        assert!(joins(mode, |_| {}), "{mode}: nothing between the clicks");
+        assert!(!joins(mode, undo), "{mode}: undone, no click left");
+        let last_undone = |app: &mut PhotocraftApp| {
+            testing::click(app, OTHER, Modifiers::NONE);
+            undo(app);
+        };
+        assert!(!joins(mode, last_undone), "{mode}: only the last of two clicks undone");
     }
 }
 

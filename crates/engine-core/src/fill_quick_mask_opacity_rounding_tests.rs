@@ -31,7 +31,14 @@ fn fill(surf: &mut Surface, color: [f32; 4], mode: BlendMode, opacity: f32) {
 }
 
 fn fill_target(surf: &mut Surface, color: [f32; 4], mode: BlendMode, opacity: f32, mask_target: bool) {
-    blend_into(surf, AREA, &Source::Color(color), None, Blend { mode, opacity, keep_alpha: false, restore: false, threshold: false, mask_target }).unwrap();
+    blend_into(
+        surf,
+        AREA,
+        &Source::Color(color),
+        None,
+        Blend { mode, opacity, keep_alpha: false, restore: false, threshold: false, mask_target, opacity_steps: false },
+    )
+    .unwrap();
 }
 
 /// Channel 0 at (`x`, `y`) as an 8-bit level.
@@ -99,7 +106,8 @@ fn a_partial_selection_times_a_high_opacity_that_makes_half_coverage_keeps_round
     let mut sel = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
     sel.fill_rect(AREA, &[128.0 / 255.0]);
     let mut q = quick_mask();
-    let b = Blend { mode: BlendMode::Normal, opacity: 0.996_093_75, keep_alpha: false, restore: false, threshold: false, mask_target: true };
+    let b =
+        Blend { mode: BlendMode::Normal, opacity: 0.996_093_75, keep_alpha: false, restore: false, threshold: false, mask_target: true, opacity_steps: false };
     blend_into(&mut q, AREA, &Source::Color(gray(0)), Some(&sel), b).unwrap();
     assert_eq!(level(&q, 100, 50), 128, "inside, over 255");
 }

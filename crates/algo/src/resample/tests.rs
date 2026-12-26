@@ -381,6 +381,23 @@ fn translate_and_crop() {
     assert_eq!(c.content_bounds(), Rect::new(0, 0, 10, 10));
 }
 
+/// Two far patches stay two patches: the crop stores nothing for the empty space between them.
+#[test]
+fn a_crop_keeps_a_sparse_surface_sparse() {
+    let mut s = Surface::new(PixelFormat::GRAY8);
+    for at in [0, 20_000] {
+        s.fill_rect(Rect::from_xywh(at, at, 300, 300), &[1.0]);
+    }
+    let keep = Rect::new(10, 10, 20_100, 20_100);
+    let c = crop_surface(&s, keep);
+    assert_eq!(c.content_bounds(), keep);
+    assert!(c.tile_count() <= s.tile_count(), "{} tiles from {}", c.tile_count(), s.tile_count());
+    for (x, y) in [(9, 9), (10, 10), (280, 280), (5000, 5000), (20_099, 20_099), (20_100, 20_100)] {
+        let inside = x >= keep.x0 && x < keep.x1;
+        assert_eq!(c.pixel(x, y)[0], if inside { s.pixel(x, y)[0] } else { 0.0 }, "at {x}, {y}");
+    }
+}
+
 /// #1114: nearest neighbor reduction must sample single source pixels, never average.
 #[test]
 fn nearest_neighbor_reduction_does_not_average() {
