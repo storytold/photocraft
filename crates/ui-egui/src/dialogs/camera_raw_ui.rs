@@ -412,7 +412,11 @@ impl PcRawSource {
         let (base, screen, settings) = (self.proxy_base(), self.screen.clone(), request.settings.clone());
         let (running, developed, picture) = (self.running.clone(), self.developed.clone(), self.after.picture.clone());
         let (display, gray, ctx) = (self.display.clone(), self.gray, self.ctx.clone());
-        Some(Box::new(move |stop| {
+        let latest = self.generation.clone();
+        Some(Box::new(move |stopped| {
+            // Newer settings end this pass even where they need no refinement, which would not stop the worker.
+            let stop = || stopped() || latest.load(Ordering::Relaxed) != generation;
+            let stop: &dyn Fn() -> bool = &stop;
             let current = |slot: &Option<Arc<Developed>>| slot.as_ref().is_some_and(|d| d.generation == generation);
             let slot = || developed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             // The proxy of these settings shows first.
