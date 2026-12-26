@@ -239,6 +239,10 @@ pub(crate) const QUICK_MASK_NO_PIXELS_PREF: &str = "quickMask.noPixelsSelected";
 /// entering with a selection, warns "No pixels are selected." with OK and "Don't show again", as the reference
 /// application does (#17492). The command channel's `engine.execute` doesn't come here and stays non-modal.
 pub(crate) fn run_quick_mask(app: &mut PhotocraftApp, params: serde_json::Value) -> Result<serde_json::Value, String> {
+    // The button runs this without the menus' check, and Quick Mask would drop waiting Remove strokes.
+    if crate::retouch_ui::wait::blocks(app, QUICK_MASK) {
+        return Err(tl!("Apply or reset the Remove strokes first").into());
+    }
     let reply = app.run(QUICK_MASK, params)?;
     if reply.get("noPixels").and_then(serde_json::Value::as_bool) == Some(true) {
         let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), QUICK_MASK_NO_PIXELS_PREF);

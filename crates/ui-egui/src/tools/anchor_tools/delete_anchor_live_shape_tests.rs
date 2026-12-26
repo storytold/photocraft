@@ -185,3 +185,25 @@ fn add_anchor_point_on_a_live_shape_converts_it_without_the_question() {
     assert_eq!(info(&mut app, shape)["live"], Value::Null);
     assert_eq!(steps(&app), n + 1);
 }
+
+/// Yes on every anchor of a live shape selected is refused by the engine (a shape keeps an anchor): the refusal shows,
+/// nothing changes, and a ticked "Don't show again" is not kept for it.
+#[test]
+fn yes_to_deleting_every_anchor_of_a_live_shape_is_refused_and_keeps_the_question() {
+    let (mut app, shape) = live(Tool::DirectSelection);
+    for (i, at) in [[450.0, 100.0], [650.0, 100.0], [650.0, 250.0], [450.0, 250.0]].into_iter().enumerate() {
+        let mods = if i == 0 { egui::Modifiers::NONE } else { egui::Modifiers::SHIFT };
+        crate::canvas::testing::click(&mut app, at, mods);
+    }
+    let anchors = app.ui.direct_selection.anchors.clone();
+    assert_eq!(anchors.len(), 4, "every corner is selected");
+    let (before, n) = (info(&mut app, shape), steps(&app));
+    crate::direct_select::edits::delete_anchors(&mut app, crate::direct_select::PathRef::Layer(shape), &anchors, true);
+    let id = question(&app).expect("the question");
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, "skip", json!(true)).unwrap();
+    confirm(&mut app, id);
+    assert!(app.ui.status_error, "the refusal is shown: {}", app.ui.status);
+    assert_eq!((info(&mut app, shape), steps(&app)), (before, n), "nothing changed");
+    assert!(!alerts::dismissed(&app, crate::dialogs::live_shape_prompt::PREF), "the refused answer keeps the question");
+}

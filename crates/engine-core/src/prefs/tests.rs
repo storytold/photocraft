@@ -928,7 +928,8 @@ fn linux_only_preferences_show_only_on_linux() {
 #[test]
 fn windows_only_preferences_show_only_on_windows() {
     assert_eq!(is_hidden("general.colorPicker"), !cfg!(target_os = "windows"));
-    assert!(WINDOWS_ONLY.iter().all(|p| choices(p).is_some()), "every Windows-only preference is a real one");
+    let defaults = Preferences::default().to_json();
+    assert!(WINDOWS_ONLY.iter().all(|p| get_path(&defaults, p).is_some()), "every Windows-only preference is a real one");
 }
 
 #[test]
