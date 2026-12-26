@@ -7,6 +7,7 @@
 use photocraft_algo::{
     self as algo, Distribution, FilterParams, PolarMode, Preserve, RadialMethod, RadialQuality, RippleSize, SpherizeMode, UndefinedAreas, WaveType,
 };
+use photocraft_color::{ColorMode, PixelFormat};
 use photocraft_doc::{Layer, LayerContent, SmartFilter};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
@@ -535,6 +536,13 @@ pub(crate) fn box_blur_empty_refusal(s: &Session, p: &Value) -> Result<()> {
     Ok(())
 }
 
+/// `s` with its samples read as colour mode `mode`, which must have as many components. Nothing is converted.
+fn with_mode(s: &Surface, mode: ColorMode) -> Surface {
+    let mut out = Surface::with_default(PixelFormat { mode, ..s.format() }, &s.default_pixel());
+    out.put_tiles(s.tiles().map(|(c, t)| (*c, t.clone())));
+    out
+}
+
 pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
     if id == "filter.distort.displace" {
         crate::smart_cmds::mockup::validate_filter_edit(&Value::Null, p, false)?;
@@ -683,7 +691,13 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 let before = surf.clone();
                 // Displace frames the layer's pixels past the canvas here too, as on all channels.
                 let frame = distort_frame(&id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()));
-                *surf = filter(surf, &fp, area, frame, selection.as_ref(), extent)?;
+                *surf = if matches!(fp, FilterParams::TraceContour { .. }) && before.format().mode == ColorMode::Lab {
+                    // On all channels it traces the lightness only (#32264); a targeted a or b is traced itself.
+                    let planes = filter(&with_mode(&before, ColorMode::Rgb), &fp, area, frame, selection.as_ref(), extent)?;
+                    with_mode(&planes, ColorMode::Lab)
+                } else {
+                    filter(surf, &fp, area, frame, selection.as_ref(), extent)?
+                };
                 crate::color_channels::restrict_surface_in(&before, surf, colors, extent)?;
                 return Ok(fp);
             }
