@@ -96,20 +96,30 @@ fn masked(l: &Layer, bounds: Rect) -> Rect {
     if bounds.is_empty() || m.surface.default_pixel().first().copied() != Some(0.0) {
         return bounds;
     }
-    let mut revealed = Rect::EMPTY;
-    for (c, _) in m.surface.tiles() {
-        let r = c.rect().intersect(&bounds);
+    let gray8 = m.surface.format() == photocraft_doc::PixelFormat::GRAY8;
+    let ts = photocraft_geom::TILE_SIZE as usize;
+    let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    let mut take = |x: i32, y: i32| (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x.saturating_add(1)), y1.max(y.saturating_add(1)));
+    for (c, tile) in m.surface.tiles() {
+        let origin = c.rect();
+        let r = origin.intersect(&bounds);
+        // 8-bit masks (the usual case) are read straight from the tile's bytes.
+        let bytes = if gray8 { Some(tile.bytes()) } else { None };
         for y in r.y0..r.y1 {
             for x in r.x0..r.x1 {
-                let v = m.surface.sample_channel(x, y, 0);
+                let v = match &bytes {
+                    Some(b) => b.get((y - origin.y0) as usize * ts + (x - origin.x0) as usize).map_or(0.0, |&v| f32::from(v) / 255.0),
+                    None => m.surface.sample_channel(x, y, 0),
+                };
                 if v >= 1.0 {
-                    revealed = revealed.union(&Rect::new(x, y, x.saturating_add(1), y.saturating_add(1)));
+                    take(x, y);
                 } else if v > 0.0 {
                     return bounds;
                 }
             }
         }
     }
+    let revealed = if x0 < x1 { Rect::new(x0, y0, x1, y1) } else { Rect::EMPTY };
     // A mask that hides everything leaves the bounds alone, so the slice doesn't collapse to nothing.
     if revealed.is_empty() { bounds } else { revealed }
 }
