@@ -260,6 +260,7 @@ impl PhotocraftApp {
             hist_job: None,
             hist_uncached: None,
             hist_sel_key: None,
+            hist_layer: None,
             gpu: None,
             window_device: None,
             window_lost: false,
