@@ -725,7 +725,7 @@ impl LiveRetouch {
         } else if history && !behind {
             // As the commit paints it (`heal::history_brush`): the source state replaces the pixels,
             // scattered whole in Dissolve mode.
-            if super::heal::history_brush_scatters(self.mode, &self.params) {
+            if super::heal::history_brush_scatters(self.mode, &self.params, self.pre.mode) {
                 let mix =
                     photocraft_paint::retouch::CoverageMix { rect: r, cov, opacity: self.opacity, selection: self.sel.as_ref(), lock_transparency: self.lock };
                 photocraft_paint::retouch::restore_coverage_dissolve(surf, &mix, &paint, self.brush.seed)

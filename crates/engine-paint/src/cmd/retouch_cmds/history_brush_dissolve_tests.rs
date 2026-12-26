@@ -127,7 +127,12 @@ fn bitmap_normal_mode_is_threshold() {
 /// #33992: outside Indexed Color and Bitmap a Dissolve dab blended evenly, as Normal does.
 #[test]
 fn rgb_and_grayscale_dissolve_scatters_whole_source_pixels() {
-    for (name, mode, depth) in [("RGB/8", ColorMode::Rgb, SampleType::U8), ("Grayscale/16", ColorMode::Grayscale, SampleType::U16)] {
+    for (name, mode, depth) in [
+        ("RGB/8", ColorMode::Rgb, SampleType::U8),
+        ("RGB/16", ColorMode::Rgb, SampleType::U16),
+        ("Grayscale/8", ColorMode::Grayscale, SampleType::U8),
+        ("Grayscale/16", ColorMode::Grayscale, SampleType::U16),
+    ] {
         let mut s = filled_session(mode, depth);
         let before = rgba8(&s, CENTRE, CENTRE);
         s.execute("paint.historyBrush", json!({"points": [[CENTRE, CENTRE]], "size": 40, "hardness": 100, "opacity": 50, "mode": "Dissolve", "snapshot": 0}))
@@ -145,7 +150,8 @@ fn live_stroke_matches_the_direct_command() {
     use super::super::{LiveRetouch, LiveRetouchExt};
     let p = json!({"points": [[CENTRE - 6, CENTRE], [CENTRE + 6, CENTRE]], "size": 40, "hardness": 0, "opacity": 50, "mode": "Dissolve", "snapshot": 0});
     let rgb = || filled_session(ColorMode::Rgb, SampleType::U8);
-    for (name, make) in [("Indexed", indexed_session as fn() -> Session), ("Bitmap", bitmap_session), ("RGB", rgb)] {
+    let gray16 = || filled_session(ColorMode::Grayscale, SampleType::U16);
+    for (name, make) in [("Indexed", indexed_session as fn() -> Session), ("Bitmap", bitmap_session), ("RGB", rgb), ("Grayscale/16", gray16)] {
         let mut direct = make();
         direct.execute("paint.historyBrush", p.clone()).unwrap();
 
