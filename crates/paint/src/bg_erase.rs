@@ -370,7 +370,7 @@ fn keep_connected(weight: &mut [f32], w: usize, h: usize, sx: usize, sy: usize) 
 /// Like [`keep_connected`], but each kept weight becomes the strength of the strongest path to it:
 /// the largest, over all such paths, of the smallest weight on the path, its own included. The
 /// start pixel itself is not a barrier: it becomes infinite, so it caps nothing.
-fn strongest_paths(weight: &mut [f32], w: usize, h: usize, sx: usize, sy: usize) {
+pub(crate) fn strongest_paths(weight: &mut [f32], w: usize, h: usize, sx: usize, sy: usize) {
     use std::collections::BinaryHeap;
     let n = w * h;
     let mut best = vec![0.0f32; n];
