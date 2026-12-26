@@ -1773,19 +1773,28 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
     // 5% of the width in from the left and of the height up from the bottom (#16547).
     let (margin_x, margin_y) = ((w * 0.05).round().max(2.0), (h * 0.05).round().max(2.0));
     // `fontSize` is in points; `type.create` renders it at resolution/72 px per point, so lay out
-    // the bar and label in those pixels (at 300 ppi, 12 pt is 50 px) (#5754).
+    // the caption in those pixels (at 300 ppi, 12 pt is 50 px) (#5754).
     let dpi = f64::from(d.resolution_dpi);
     let font_px = font_size * if dpi.is_finite() && dpi > 0.0 { dpi / 72.0 } else { 1.0 };
-    // At least 4 px tall (as the reference draws it for a 4 pt caption), at most a quarter of the
-    // image: in an image under 16 px tall the cap wins over the 4 px floor (#16547).
-    let bar_h = (font_px / 4.0).round().max(4.0).min(h / 4.0);
-    // The block under the bar: the reference leaves 9 px below the bar of a 4 px caption (#16547).
-    let text_h = if show_text { font_px * 2.25 } else { 0.0 };
-    // Keep the bar on the canvas when the text under it doesn't fit; the label is clipped instead (#932).
-    let bar_y = if text_top { h - margin_y - bar_h } else { h - margin_y - bar_h - text_h }.max(0.0);
-    // Likewise pull a bar nearly as wide as the image in from the right edge (#932).
-    let bar_x = margin_x.min(w - px);
-    let bar = Rect::new(bar_x.round() as i32, bar_y.round() as i32, (bar_x + px).round() as i32, (bar_y + bar_h).round() as i32);
+    // The bar's height and the gaps around the caption follow the resolution, not the font size, as measured at 72,
+    // 150 and 300 ppi (#25871). At most a quarter of the image: in an image under 16 px tall the cap wins (#16547).
+    let bar_h = by_resolution(dpi, [4.0, 5.0, 9.0]).round().min((h / 4.0).floor()).max(1.0);
+    // The bottom margin: the caption's baseline (Bottom), or the bar's bottom edge (Top, no caption).
+    let base = h - margin_y;
+    let under = show_text && !text_top;
+    // Under the bar, the caption's baseline is on the margin and the bar ends a caption size plus a gap above it
+    // (#25871). Keep the bar on the canvas when that does not fit; the caption stays on the margin (#932).
+    let bar_bottom = if under { base - font_px - by_resolution(dpi, [5.0, 5.0, 10.0]) } else { base };
+    let bar_y = (bar_bottom - bar_h).round().max(0.0);
+    // Pull a bar nearly as wide as the image in from the right edge (#932).
+    let bar_x = margin_x.min(w - px).floor().max(0.0);
+    // A fractional length ends in a partly covered pixel, not a whole one (#25871).
+    let end = bar_x + px;
+    let bar = Rect::new(bar_x as i32, bar_y as i32, end.floor() as i32, (bar_y + bar_h) as i32);
+    // Only when that coverage is stored as a nonzero alpha in the document's sample type: otherwise the column would be
+    // invisible and `barRect` would report a bar one transparent column wider than the one drawn.
+    let tail = stores_alpha(fmt_sample(&d), end.fract()).then(|| (Rect::new(bar.x1, bar.y0, bar.x1 + 1, bar.y1), end.fract() as f32));
+    let bar_rect = [bar.x0, bar.y0, tail.map_or(bar.x1, |(r, _)| r.x1), bar.y1];
     let label = format!("{} {}", trim_num(length), sc.units);
     compound(s, "Place Measurement Scale Marker", |s| {
         let fmt = doc(s)?.pixel_format();
@@ -1806,6 +1815,9 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
             let mut l = Layer::raster("Marker Graphic", fmt);
             if let Some(surf) = l.surface_mut() {
                 surf.fill_rect(bar, &photocraft_raster::from_rgba(&fmt, [rgb[0], rgb[1], rgb[2], 1.0]));
+                if let Some((rect, coverage)) = tail {
+                    surf.fill_rect(rect, &photocraft_raster::from_rgba(&fmt, [rgb[0], rgb[1], rgb[2], coverage]));
+                }
             }
             let id = l.id;
             let group = Layer::group(SCALE_MARKER_GROUP, vec![l]);
@@ -1818,13 +1830,9 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
         })?;
         let mut text_layer = Value::Null;
         if show_text {
-            // Under the bar the baseline sits in the room reserved above (`text_h`), a quarter of the
-            // caption size above the bottom margin, as it did before that room grew (#16547).
-            // When that room does not fit and the bar was pulled up to the top, the baseline goes no lower than
-            // where the measured placement puts it in a full-size image (a quarter caption above the bottom
-            // margin), and never above the old place just under the bar, so the caption stays on the canvas.
-            let under = (f64::from(bar.y1) + font_px * 2.0).min((h - margin_y - font_px * 0.25).max(f64::from(bar.y1) + font_px));
-            let baseline = if text_top { f64::from(bar.y0) - font_px * 0.3 } else { under };
+            // Under the bar the baseline is on the bottom margin; over it, a resolution-dependent gap above the
+            // bar (#25871).
+            let baseline = if text_top { f64::from(bar.y0) - by_resolution(dpi, [5.0, 4.375, 9.75]) } else { base };
             let mut tp = json!({"x": bar.x0, "y": baseline, "text": label, "size": font_size, "color": [rgb[0], rgb[1], rgb[2], 1.0], "name": label});
             if let Some(f) = &font {
                 tp["font"] = json!(f);
@@ -1835,10 +1843,38 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
         // `type.create` made active is inside it).
         s.select_layer(group_id)?;
         let group = Some(group_id.0);
-        Ok(
-            json!({"group": group, "bar": bar_id.0, "text": text_layer, "barRect": [bar.x0, bar.y0, bar.x1, bar.y1], "pixels": px, "label": label, "removed": removed}),
-        )
+        Ok(json!({"group": group, "bar": bar_id.0, "text": text_layer, "barRect": bar_rect, "pixels": px, "label": label, "removed": removed}))
     })
+}
+
+/// A layout length measured at 72, 150 and 300 ppi (`at`), for resolution `dpi`: the measured value at those three,
+/// a straight line between them, the 72 ppi value below and the 150-300 ppi line continued above (#25871). Only the
+/// three points are measured.
+fn by_resolution(dpi: f64, at: [f64; 3]) -> f64 {
+    const DPI: [f64; 3] = [72.0, 150.0, 300.0];
+    if !(dpi.is_finite() && dpi > DPI[0]) {
+        return at[0];
+    }
+    let i = usize::from(dpi > DPI[1]);
+    let t = (dpi - DPI[i]) / (DPI[i + 1] - DPI[i]);
+    at[i] + (at[i + 1] - at[i]) * t
+}
+
+/// The sample type the marker's pixels are stored in.
+fn fmt_sample(d: &Document) -> SampleType {
+    d.pixel_format().sample
+}
+
+/// Whether coverage `v` is stored as a nonzero alpha: the same arithmetic as `write_sample` in 8 and 16 bits, on the
+/// `f32` the tail is filled with. A 32-bit float keeps every fraction, but one under a millionth of a pixel is rounding
+/// noise of the length, not coverage (#25871).
+fn stores_alpha(sample: SampleType, v: f64) -> bool {
+    let v = (v as f32).clamp(0.0, 1.0);
+    match sample {
+        SampleType::U8 => (v * 255.0 + 0.5) as u8 > 0,
+        SampleType::U16 => (v * 65535.0 + 0.5) as u16 > 0,
+        SampleType::F32 => v > 1e-6,
+    }
 }
 
 fn trim_num(v: f64) -> String {
@@ -2007,6 +2043,8 @@ mod scale_history_names_tests;
 mod scale_marker_bar_tests;
 #[cfg(test)]
 mod scale_marker_existing_tests;
+#[cfg(test)]
+mod scale_marker_layout_tests;
 #[cfg(test)]
 mod scale_marker_names_tests;
 #[cfg(test)]

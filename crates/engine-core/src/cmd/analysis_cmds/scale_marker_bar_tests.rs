@@ -22,11 +22,11 @@ fn bar_matches_the_measured_size_and_position() {
 }
 
 #[test]
-fn bar_is_never_thinner_than_the_caption_scales_it() {
-    // Only the 4 px floor is measured; a large caption keeps growing the bar as before.
+fn a_larger_caption_does_not_thicken_the_bar() {
+    // The bar's height follows the resolution, not the caption's size (#25871).
     let thin = marker(json!({"fontSize": 4, "displayText": false}));
-    let thick = marker(json!({"fontSize": 40, "displayText": false}));
-    assert!(thick[3] - thick[1] > thin[3] - thin[1]);
+    let large = marker(json!({"fontSize": 40, "displayText": false}));
+    assert_eq!(large[3] - large[1], thin[3] - thin[1]);
 }
 
 #[test]
@@ -43,10 +43,10 @@ fn bar_never_exceeds_a_quarter_of_a_short_image() {
 
 #[test]
 fn a_caption_under_a_clamped_bar_stays_on_the_canvas() {
-    // 100 x 100 px at 300 ppi with a 12 pt caption (50 px): the room under the bar does not fit, the bar goes to
-    // the top, and the caption's baseline stays inside the image instead of 13 px below it.
+    // 100 x 40 px at 300 ppi with a 12 pt caption (50 px): the room under the bar does not fit, the bar goes to
+    // the top, and the caption's baseline stays inside the image. (A 100 px tall image fits the bar since #25871.)
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 100, "height": 100, "resolution": 300, "background": "white"})).unwrap();
+    s.execute("file.new", json!({"width": 100, "height": 40, "resolution": 300, "background": "white"})).unwrap();
     s.execute("image.analysis.setMeasurementScale", json!({"preset": "custom", "pixelLength": 20, "logicalLength": 5, "units": "mm"})).unwrap();
     let r = s.execute("image.analysis.placeScaleMarker", json!({"length": 5, "fontSize": 12, "color": "black"})).unwrap();
     let rect: Vec<i64> = r["barRect"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect();
@@ -57,5 +57,5 @@ fn a_caption_under_a_clamped_bar_stays_on_the_canvas() {
     let photocraft_doc::LayerContent::Text(t) = &layer.content else { panic!("the caption is text") };
     let baseline = t.transform.m[5];
     assert!(baseline > rect[3] as f64, "the caption is under the bar: {baseline}");
-    assert!(baseline <= 100.0, "the caption's baseline is on the 100 px canvas: {baseline}");
+    assert!(baseline <= 40.0, "the caption's baseline is on the 40 px canvas: {baseline}");
 }
