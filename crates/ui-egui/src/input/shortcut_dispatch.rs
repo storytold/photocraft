@@ -398,8 +398,9 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
             def.has_alt_variant = true;
         }
     }
-    // Window › Arrange's layout entries show their layout (#16889); the menu rows draw their command's icon.
-    for &(id, icon) in crate::menu_catalog::ARRANGE_ICONS {
+    // Window › Arrange's layout entries show their layout (#16889) and Layer › Distribute's what they do (#30490); the
+    // menu rows draw their command's icon.
+    for &(id, icon) in crate::menu_catalog::ARRANGE_ICONS.iter().chain(crate::menu_catalog::DISTRIBUTE_ICONS) {
         if let Some(&at) = index.get(id) {
             rows[at].icon = Some(icon.into());
         }
