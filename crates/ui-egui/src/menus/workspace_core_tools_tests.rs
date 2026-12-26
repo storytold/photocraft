@@ -54,8 +54,8 @@ fn core_tools_shows_its_toolbar_and_essentials_gets_the_users_back() {
     choose(&mut app, "coreTools");
     assert_eq!(layout(&app), edited, "choosing the current workspace again changes nothing");
     let mut app = restarted(&app);
-    choose(&mut app, "painting");
-    assert_eq!(layout(&app), mine, "Painting shares the toolbar of Essentials");
+    choose(&mut app, "pixelArt");
+    assert_eq!(layout(&app), mine, "Pixel Art shares the toolbar of Essentials");
     choose(&mut app, "essentials");
     assert_eq!(layout(&app), mine);
     choose(&mut app, "coreTools");

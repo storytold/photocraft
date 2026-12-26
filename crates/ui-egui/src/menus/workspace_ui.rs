@@ -92,6 +92,111 @@ const CORE_TOOLS_TOOLBAR: &[&[&str]] = &[
     &["Zoom"],
 ];
 
+/// The toolbar slots of Graphic and Web.
+const GRAPHIC_AND_WEB_TOOLBAR: &[&[&str]] = &[
+    &["Move"],
+    &["Artboard"],
+    &["RectMarquee"],
+    &["SelectionBrush", "Lasso"],
+    &["ObjectSelection", "QuickSelection", "MagicWand"],
+    &["Crop", "Slice", "SliceSelect"],
+    &["Eyedropper", "ColorSampler", "Ruler"],
+    &["Brush", "Pencil"],
+    &["Eraser"],
+    &["Gradient"],
+    &["Type", "VerticalType"],
+    &["Pen", "FreeformPen", "CurvaturePen", "AddAnchorPoint", "DeleteAnchorPoint", "ConvertPoint"],
+    &["PathSelection", "DirectSelection"],
+    &["Rectangle"],
+    &["AdjustmentBrush"],
+    &["EllipseShape"],
+    &["CustomShape"],
+    &["Hand"],
+    &["Zoom"],
+];
+
+/// The toolbar slots of Motion, with Outline Fill beside Paint Bucket.
+const MOTION_TOOLBAR: &[&[&str]] = &[
+    &["Move"],
+    &["RectMarquee", "EllipseMarquee"],
+    &["SelectionBrush", "Lasso", "PolygonLasso", "MagneticLasso"],
+    &["ObjectSelection", "QuickSelection", "MagicWand"],
+    &["Crop", "PerspectiveCrop"],
+    &["Eyedropper", "ColorSampler", "Ruler"],
+    &["SpotHealing", "Remove", "Healing", "Patch", "ContentAwareMove", "RedEye"],
+    &["Brush", "Pencil", "ColorReplacement", "MixerBrush"],
+    &["CloneStamp", "PatternStamp"],
+    &["HistoryBrush", "ArtHistoryBrush"],
+    &["Eraser", "BackgroundEraser", "MagicEraser"],
+    &["Gradient", "PaintBucket", "OutlineFill"],
+    &["Blur", "Sharpen", "Smudge"],
+    &["Dodge", "Burn", "Sponge"],
+    &["AdjustmentBrush"],
+    &["Type", "VerticalType"],
+    &["Pen", "FreeformPen", "CurvaturePen", "AddAnchorPoint", "DeleteAnchorPoint", "ConvertPoint"],
+    &["PathSelection", "DirectSelection"],
+    &["Rectangle", "EllipseShape", "Triangle", "Polygon", "Star", "Line", "CustomShape"],
+    &["Hand", "RotateView"],
+    &["Zoom"],
+];
+
+/// The toolbar slots of Painting, with Outline Fill beside Paint Bucket.
+const PAINTING_TOOLBAR: &[&[&str]] = &[
+    &["Move", "Artboard"],
+    &["RectMarquee", "EllipseMarquee"],
+    &["SelectionBrush", "Lasso", "PolygonLasso"],
+    &["ObjectSelection", "QuickSelection", "MagicWand"],
+    &["Crop"],
+    &["Eyedropper", "ColorSampler"],
+    &["Brush"],
+    &["Pencil"],
+    &["ColorReplacement"],
+    &["MixerBrush"],
+    &["CloneStamp", "PatternStamp"],
+    &["HistoryBrush", "ArtHistoryBrush"],
+    &["Eraser", "BackgroundEraser", "MagicEraser"],
+    &["Gradient", "PaintBucket", "OutlineFill"],
+    &["AdjustmentBrush"],
+    &["Blur"],
+    &["Smudge"],
+    &["Sponge"],
+    &["Type", "VerticalType"],
+    &["Pen", "FreeformPen", "CurvaturePen", "AddAnchorPoint", "DeleteAnchorPoint", "ConvertPoint"],
+    &["PathSelection", "DirectSelection"],
+    &["Rectangle", "EllipseShape", "Triangle", "Polygon", "Star", "Line", "CustomShape"],
+    &["Hand", "RotateView"],
+    &["Zoom"],
+];
+
+/// The toolbar slots of Photography.
+const PHOTOGRAPHY_TOOLBAR: &[&[&str]] = &[
+    &["Move", "Artboard"],
+    &["RectMarquee", "EllipseMarquee"],
+    &["SelectionBrush", "Lasso", "PolygonLasso", "MagneticLasso"],
+    &["ObjectSelection", "QuickSelection", "MagicWand"],
+    &["Crop", "PerspectiveCrop"],
+    &["Eyedropper", "ColorSampler"],
+    &["SpotHealing"],
+    &["Remove"],
+    &["Healing"],
+    &["Patch"],
+    &["ContentAwareMove"],
+    &["Brush", "Pencil"],
+    &["CloneStamp", "PatternStamp"],
+    &["HistoryBrush", "ArtHistoryBrush"],
+    &["AdjustmentBrush"],
+    &["Eraser", "BackgroundEraser", "MagicEraser"],
+    &["Gradient"],
+    &["Blur", "Smudge"],
+    &["Sharpen"],
+    &["Dodge", "Burn", "Sponge"],
+    &["Type", "VerticalType"],
+    &["Pen", "FreeformPen", "AddAnchorPoint", "DeleteAnchorPoint", "ConvertPoint"],
+    &["PathSelection", "DirectSelection"],
+    &["Hand", "RotateView"],
+    &["Zoom"],
+];
+
 /// The entry of `Preferences::workspace_extras` that holds the toolbar all workspaces without one of their own share,
 /// while a workspace with its own toolbar is in use. Saved workspaces have lowercase ids, so none has this one.
 const SHARED_TOOLBAR: &str = "sharedToolbar";
@@ -279,6 +384,11 @@ fn rename_taken_saved(set: &mut WorkspaceSet<String>) -> bool {
 fn restore_own_toolbar(app: &mut PhotocraftApp) {
     let id = app.workspaces.set.current.clone();
     let Some(own) = own_toolbar(&id) else { return };
+    // No toolbar waits: the preferences are from a build in which this workspace used the shared toolbar.
+    if !app.session.prefs().workspace_extras.contains_key(SHARED_TOOLBAR) {
+        let shared = serde_json::to_value(&app.session.prefs().toolbar).unwrap_or_default();
+        app.session.prefs.edit(|p| p.workspace_extras.insert(SHARED_TOOLBAR.to_owned(), shared));
+    }
     if app.session.prefs().toolbar != ToolbarCustomization::default() {
         return;
     }
@@ -492,6 +602,10 @@ fn restore_extras(app: &mut PhotocraftApp, id: &str) {
 fn own_toolbar(id: &str) -> Option<ToolbarCustomization> {
     let slots = match id {
         "coreTools" => CORE_TOOLS_TOOLBAR,
+        "photography" => PHOTOGRAPHY_TOOLBAR,
+        "painting" => PAINTING_TOOLBAR,
+        "graphicAndWeb" => GRAPHIC_AND_WEB_TOOLBAR,
+        "motion" => MOTION_TOOLBAR,
         _ => return None,
     };
     let names = |tools: &[&str]| -> Vec<String> { tools.iter().map(|tool| (*tool).to_owned()).collect() };
@@ -593,7 +707,7 @@ fn save_keeping(app: &mut PhotocraftApp, name: &str, keeps: WorkspaceKeeps) -> R
             p.workspace_extras.insert(id.clone(), Value::Object(extras));
         }
     });
-    // A workspace saved from Core Tools without its toolbar uses the shared one.
+    // A workspace saved without its toolbar, from a built-in with its own, uses the shared one.
     switch_toolbar(app, &left, &id);
     store(app);
     Ok(id)
@@ -1268,6 +1382,10 @@ mod workspace_reset_captured_toolbar_tests;
 #[cfg(test)]
 #[path = "workspace_core_tools_tests.rs"]
 mod workspace_core_tools_tests;
+
+#[cfg(test)]
+#[path = "workspace_toolbars_tests.rs"]
+mod workspace_toolbars_tests;
 
 #[cfg(test)]
 #[path = "workspace_id_clash_tests.rs"]
