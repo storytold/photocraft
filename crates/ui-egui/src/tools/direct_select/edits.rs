@@ -78,8 +78,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
     {
         let anchors: Vec<[usize; 2]> = delete.anchors.iter().map(|k| [k.subpath, k.knot]).collect();
         if app.ui.tool == Tool::CurvaturePen && delete.segments {
-            let ctx = output.edit.response.ctx.clone();
-            curvature_delete(app, &ctx, r, &anchors);
+            curvature_delete(app, r, &anchors);
         } else {
             delete_anchors(app, r, &anchors, delete.segments);
         }
@@ -115,9 +114,10 @@ pub(crate) fn not_shown(app: &mut PhotocraftApp, doc: photocraft_doc::DocId) {
 }
 
 /// The overlay's own ⌫ / Delete with the Curvature Pen: the selected anchors go one by one, but with every anchor of
-/// the path selected the path goes as a whole, as the app's key route does for the same selection (the last anchor of
-/// a path is refused, which would leave a one-anchor path and an error).
-fn curvature_delete(app: &mut PhotocraftApp, ctx: &egui::Context, path: PathRef, anchors: &[[usize; 2]]) {
+/// the path selected the path goes as a whole (the last anchor of a path is refused, which would leave a one-anchor
+/// path and an error). A shape layer goes by its own ID: never the other selected layers, a targeted mask or a pixel
+/// selection's Clear, which the generic Delete key would pick instead.
+fn curvature_delete(app: &mut PhotocraftApp, path: PathRef, anchors: &[[usize; 2]]) {
     use crate::vector_ui::CurvatureDelete;
     match crate::vector_ui::curvature_delete_of(app, path, anchors) {
         CurvatureDelete::Anchors(path, anchors) => delete_anchors(app, path, &anchors, true),
@@ -131,11 +131,14 @@ fn curvature_delete(app: &mut PhotocraftApp, ctx: &egui::Context, path: PathRef,
                 fail(app, e);
             }
         }
-        // The key's own route for the active layer: the layer goes, in one step.
-        CurvatureDelete::Whole(_) => {
-            let id = crate::input::shortcut_dispatch::delete_key_command(app, "edit.clear".into());
-            crate::shortcut_dispatch::dispatch(app, ctx, &id);
+        // The active shape layer whose path this is, in one step.
+        CurvatureDelete::Whole(PathRef::Layer(id)) => {
+            if let Err(e) = app.run("layer.delete", json!({"layer": id})) {
+                fail(app, e);
+            }
         }
+        // `curvature_delete_of` makes no other path whole.
+        CurvatureDelete::Whole(_) => {}
         CurvatureDelete::Refused(why) => fail(app, why.into()),
     }
 }

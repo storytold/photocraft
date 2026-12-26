@@ -144,6 +144,26 @@ fn overlay_delete_with_every_anchor_selected_deletes_the_path_whole() {
     }
 }
 
+/// A pixel selection does not turn the overlay's whole-shape Delete into Clear, which a shape layer refuses: the
+/// shape layer goes, by its own ID, and the other layers stay.
+#[test]
+fn overlay_delete_of_every_anchor_with_a_pixel_selection_deletes_only_the_shape_layer() {
+    let mut app = app();
+    crate::vector_ui::make_shape(&mut app).unwrap();
+    let shape = app.session.active().unwrap().active_layer.unwrap();
+    let others = layer_names(&app).len() - 1;
+    app.run("select.rect", json!({"x": 100, "y": 100, "width": 100, "height": 100})).unwrap();
+    click(&mut app, [400.0, 300.0]);
+    testing::key(&mut app, egui::Key::A, Modifiers::COMMAND);
+    assert_eq!(app.ui.direct_selection.anchors.len(), 3, "⌘A selects every anchor");
+    assert!(app.session.active().unwrap().doc.selection.is_some(), "a pixel selection exists");
+    press(&mut app, egui::Key::Delete);
+    let st = app.session.active().unwrap();
+    assert!(!app.ui.status_error, "no error: {}", app.ui.status);
+    assert!(st.doc.layer(shape).is_none(), "the shape layer is deleted");
+    assert_eq!(layer_names(&app).len(), others, "no other layer goes");
+}
+
 #[test]
 fn without_a_selected_anchor_delete_removes_the_work_path_not_the_layer() {
     for key in [egui::Key::Delete, egui::Key::Backspace] {
