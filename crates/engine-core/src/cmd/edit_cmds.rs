@@ -537,7 +537,7 @@ fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl Copy
             }
         };
         if clip.bounds.is_empty() {
-            return Err(EngineError::Other(empty_area.unwrap_or("Could not copy: the selected area is empty").into()));
+            return Err(EngineError::Other("Could not copy: the selected area is empty".into()));
         }
         let board = match pick {
             BoardPick::Known(board) => board,

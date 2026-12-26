@@ -43,11 +43,12 @@ fn take_alert(app: &mut PhotocraftApp) -> Option<String> {
     fields["message"].as_str().map(str::to_owned)
 }
 
-/// The clipboard's pixels, the layer's pixels, the selection and the number of history steps.
-fn state(app: &PhotocraftApp) -> (Surface, Surface, Option<Surface>, usize) {
+/// The clipboard's pixels and bounds, the layer's pixels, the selection and the number of history steps.
+fn state(app: &PhotocraftApp) -> (Surface, Rect, Surface, Option<Surface>, usize) {
     let st = app.session.active().unwrap();
     let pixels = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().clone();
-    (app.session.clipboard.as_ref().unwrap().surface.clone(), pixels, st.doc.selection.clone(), st.history.past_len())
+    let clip = app.session.clipboard.as_ref().unwrap();
+    (clip.surface.clone(), clip.bounds, pixels, st.doc.selection.clone(), st.history.past_len())
 }
 
 #[test]
@@ -70,7 +71,12 @@ fn copy_and_cut_of_an_empty_area_alert_with_their_own_name_and_change_nothing() 
     let Reply::Done(reply) = crate::control::handle(&mut app, &ctx, &request) else { panic!("an immediate reply") };
     assert!(reply["error"].as_str().is_some_and(|e| e.contains("Cut")), "{reply}");
     assert_eq!(take_alert(&mut app), None);
-    // One visible pixel in the selection is enough, however faint the pixel and the selection are.
+    // One visible pixel among transparent ones is enough.
+    app.run("select.rect", json!({"x": 7, "y": 7, "width": 20, "height": 20})).unwrap();
+    pick(&mut app, "edit.cut").unwrap();
+    assert_eq!(take_alert(&mut app), None);
+    assert_eq!(state(&app).2.pixel(7, 7)[3], 0.0, "the pixel was cut");
+    // So is a faint pixel under a faint selection, though their product rounds to nothing in 8 bits.
     app.session
         .edit("faint", |doc, active| {
             let area = Rect::new(0, 40, 8, 48);
@@ -87,19 +93,24 @@ fn copy_and_cut_of_an_empty_area_alert_with_their_own_name_and_change_nothing() 
 
 #[test]
 fn a_copy_that_runs_as_a_job_ends_with_the_same_alert() {
-    // Past the engine's inline limit (a 4K UHD frame).
-    let mut app = app([4000, 3000]);
-    app.run("select.rect", json!({"x": 0, "y": 10, "width": 4000, "height": 2990})).unwrap();
-    app.background_jobs = true;
-    let before = state(&app);
-    let started = pick(&mut app, "edit.copy").unwrap();
-    assert_eq!(started["pending"], json!(true), "{started}");
-    let (ctx, start) = (app.ctx().clone(), std::time::Instant::now());
-    while app.session.has_jobs() && start.elapsed() < std::time::Duration::from_secs(10) {
-        crate::jobs_ui::tick(&mut app, &ctx);
-        std::thread::sleep(std::time::Duration::from_millis(5));
+    // Past the engine's inline limit (a 4K UHD frame). Picked in the app, then run by a script.
+    for scripted in [false, true] {
+        let mut app = app([4000, 3000]);
+        app.run("select.rect", json!({"x": 0, "y": 10, "width": 4000, "height": 2990})).unwrap();
+        app.background_jobs = true;
+        let before = state(&app);
+        app.programmatic_playback = scripted;
+        let started = pick(&mut app, "edit.copy").unwrap();
+        app.programmatic_playback = false;
+        assert_eq!(started["pending"], json!(true), "{started}");
+        let (ctx, start) = (app.ctx().clone(), std::time::Instant::now());
+        while app.session.has_jobs() && start.elapsed() < std::time::Duration::from_secs(10) {
+            crate::jobs_ui::tick(&mut app, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(app.ui.status_error && app.ui.status.starts_with("Copy found"), "{}", app.ui.status);
+        let alert = take_alert(&mut app);
+        assert_eq!(alert, (!scripted).then(|| app.ui.status.clone()), "scripted: {scripted}");
+        assert!(state(&app) == before);
     }
-    let alert = take_alert(&mut app).expect("the job's end opens the alert");
-    assert!(alert.contains("Copy") && alert.contains("empty"), "{alert}");
-    assert!(state(&app) == before);
 }
