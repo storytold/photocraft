@@ -73,9 +73,6 @@ struct EffectState<'a> {
     l: Slot,
     clip: Rect,
     sb: Rect,
-    /// The frame a gradient stroke with Align with Layer off spans: the layer's effects frame as
-    /// the CPU lays it out (`photocraft_compose::effects_frame`, the canvas for a reveal-all group).
-    unaligned: Rect,
     /// The Gradient Overlay box (`photocraft_compose::gradient_overlay_frame_in`).
     gb: Rect,
     anchor: (f64, f64),
@@ -1346,8 +1343,10 @@ impl<'a> Planner<'a> {
         let canvas = self.cx.canvas;
         use photocraft_compose::effects::{DropShadowOffset, distant_drop_shadow, drop_shadow_halo};
         let region = bounds::effect_region(layer, canvas);
-        let sb = photocraft_compose::paint_bounds(layer).unwrap_or_else(|| bounds::layer_bounds(layer, canvas));
         let source = photocraft_compose::advanced::effects_source(layer);
+        // The frame the CPU lays effects out in: the canvas for a reveal-all group, unless that
+        // mask hides the effects (`source` is then without it).
+        let sb = photocraft_compose::effects_frame(&source, canvas);
         let mut distant_shadows = vec![None; items.len()];
         let mut shadow_bounds = Rect::EMPTY;
         let mut source_bounds = None;
@@ -1470,7 +1469,6 @@ impl<'a> Planner<'a> {
             l: lay_src,
             clip,
             sb,
-            unaligned: photocraft_compose::effects_frame(layer, canvas),
             gb,
             anchor,
             outline,
@@ -1742,7 +1740,7 @@ impl<'a> Planner<'a> {
     /// effects frame, as the CPU compositor lays them out.
     fn stroke_frame(&self, work: &EffectState<'a>, st: &photocraft_doc::StrokeFx) -> Rect {
         if matches!(&st.paint, FxPaint::Gradient(g) if !g.align) {
-            return work.unaligned;
+            return work.sb;
         }
         self.fx.get(work.fx).and_then(|f| photocraft_compose::stroke_frame(self.cx.doc, &f.layer, st)).unwrap_or(work.sb)
     }

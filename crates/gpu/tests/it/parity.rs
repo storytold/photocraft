@@ -2563,6 +2563,43 @@ fn unaligned_gradient_stroke_on_a_reveal_all_group_spans_the_canvas() {
     fx_check(&mut g, &d, "unaligned gradient stroke on a reveal-all group");
 }
 
+/// The other effects of a reveal-all group are laid out over the canvas too: a Gradient Overlay,
+/// with Align with Layer on or off, and a linked pattern tiled from the frame's corner (#28185).
+/// With Layer Mask Hides Effects the mask is left out of the frame on both.
+#[test]
+fn overlays_on_a_reveal_all_group_are_laid_out_over_the_canvas() {
+    let Some(mut g) = gpu() else { return };
+    let pat = checker_pattern();
+    let overlay = |align| Effect::GradientOverlay {
+        common: FxCommon::new(BlendMode::Normal, 1.0),
+        gradient: Gradient { align, ..gradient() },
+        dither: false,
+        interpolation: None,
+    };
+    let pattern = Effect::PatternOverlay {
+        common: FxCommon::new(BlendMode::Normal, 1.0),
+        name: pat.name.clone(),
+        id: pat.id.clone(),
+        scale: 1.0,
+        angle: 0.0,
+        link: true,
+        phase: (0.0, 0.0),
+    };
+    for (what, effect) in [("aligned gradient overlay", overlay(true)), ("unaligned gradient overlay", overlay(false)), ("linked pattern overlay", pattern)] {
+        let mut d = fx_doc(96, 80, SampleType::U8);
+        d.patterns.push(pat.clone());
+        let mut group = Layer::group("group", vec![blob("child", d.pixel_format(), 46.0, 40.0, 14.0, [0.9, 0.4, 0.2])]);
+        group.blend = BlendMode::Normal;
+        group.mask = Some(LayerMask::reveal_all());
+        group.effects.items = vec![effect];
+        d.layers.push(group);
+        for hides in [false, true] {
+            d.layers[1].advanced.layer_mask_hides_effects = hides;
+            fx_check(&mut g, &d, &format!("{what} on a reveal-all group, mask hides effects: {hides}"));
+        }
+    }
+}
+
 /// A Normal inside or center stroke replaces the layer beneath it instead of blending with it
 /// (#6513): opaque red under a 50 % green stroke ends as green at 50 % alpha, on the GPU as on
 /// the CPU (`effects.rs`: `layer * (1 - coverage) + stroke * opacity * coverage`).
