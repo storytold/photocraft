@@ -135,14 +135,16 @@ fn can_split(s: &Session) -> std::result::Result<(), String> {
         Ok(())
     }
 }
-/// Merge Channels needs a document per colour channel: three at least (RGB and Lab; CMYK four).
+/// Merge Channels needs two documents, the fewest Multichannel takes (#32100). In 32 bit, which has
+/// no Multichannel, a document per colour channel: three at least (RGB and Lab; CMYK four).
 /// The active document has to be a source itself (#32099).
 fn can_merge(s: &Session) -> std::result::Result<(), String> {
     let active = s.active().ok_or("no document open")?;
     if let Some(why) = merge_misfit(&active.doc, &active.doc) {
         return Err(format!("the active document {why}"));
     }
-    if mergeable(s).len() >= 3 { Ok(()) } else { Err("Merge Channels needs at least three open grayscale documents of the same size".into()) }
+    let (fewest, words) = if active.doc.depth == photocraft_color::SampleType::F32 { (3, "three") } else { (spot::MULTICHANNEL_FEWEST, "two") };
+    if mergeable(s).len() >= fewest { Ok(()) } else { Err(format!("Merge Channels needs at least {words} open grayscale documents of the same size")) }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -384,7 +386,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Merge Channels…",
             [],
             None,
-            r##"{"mode":"rgb|cmyk|lab"="rgb","documents":[index,…]?=open flat grayscale docs of the active size and depth,"name":str?}"##,
+            r##"{"mode":"rgb|cmyk|lab|multichannel"="rgb","documents":[index,…]?=open flat grayscale docs of the active size and depth (multichannel: all of them, at least two; one channel "Alpha N" each; not in 32 bit),"name":str?}"##,
             can_merge,
             merge
         ),
