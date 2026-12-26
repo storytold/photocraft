@@ -7,8 +7,8 @@ use super::import::{
     pair_runs, parse_txt2, postscript_for, real,
 };
 use super::{
-    AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, Orientation, ParagraphStyle, TextAlign, TextLayer, TextShape,
-    TySh, UnicodeString, dnum, ed, engine_data, enum_value, enumv, parse_tysh, write_tysh,
+    AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, LeadingReference, Orientation, ParagraphStyle, TextAlign,
+    TextLayer, TextShape, TySh, UnicodeString, dnum, ed, engine_data, enum_value, enumv, parse_tysh, write_tysh,
 };
 use photocraft_doc::text::{DynamicLayout, DynamicText};
 
@@ -98,7 +98,7 @@ pub(crate) fn paragraph_properties(p: &ParagraphStyle, k: f32) -> E {
         ("SpaceAfter".into(), real(p.space_after_pt / k)),
         ("AutoHyphenate".into(), E::Bool(p.hyphenate)),
         ("AutoLeading".into(), real(p.auto_leading)),
-        ("LeadingType".into(), E::Int(0)),
+        ("LeadingType".into(), E::Int(i64::from(p.leading_reference == LeadingReference::TopToTop))),
     ])
 }
 
@@ -1160,15 +1160,10 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
     let mut pruns = Vec::new();
     let mut plens = Vec::new();
     for (p, (old, n)) in paras.iter().zip(para_at) {
-        // Spacing, hyphenation zones, composer, kinsoku and `LeadingType` aren't in the model:
-        // the paragraph the text came from keeps them.
+        // Spacing, hyphenation zones, composer and kinsoku aren't in the model: the paragraph the
+        // text came from keeps them.
         let old = old.and_then(|i| old_props.get(i)).and_then(Option::as_ref);
-        let mut props = paragraph_properties(&p.style, k);
-        // `LeadingType` 0 is only our default for a paragraph that has none.
-        if let (E::Dict(items), Some(_)) = (&mut props, old.and_then(|o| o.get("LeadingType"))) {
-            items.retain(|(key, _)| key != "LeadingType");
-        }
-        let props = over(old, props, &[]);
+        let props = over(old, paragraph_properties(&p.style, k), &[]);
         pruns.push(E::Dict(vec![("ParagraphSheet".into(), E::Dict(vec![("DefaultStyleSheet".into(), E::Int(0)), ("Properties".into(), props)]))]));
         plens.push(E::Int(n));
     }

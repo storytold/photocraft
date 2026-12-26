@@ -21,7 +21,7 @@ use std::ops::Range;
 
 use parley::{FontData, FontFamily, FontFeatures, FontStyle, FontVariations, FontWeight, Layout, LayoutContext, PositionedLayoutItem, StyleProperty};
 use photocraft_doc::TextLayer;
-use photocraft_doc::text::{Caps, CharStyle, FontBaseline, Kerning, Orientation, ParagraphStyle, TextShape};
+use photocraft_doc::text::{Caps, CharStyle, FontBaseline, Kerning, LeadingReference, Orientation, ParagraphStyle, TextShape};
 use skrifa::raw::types::Tag;
 
 use crate::fonts::FontDb;
@@ -415,6 +415,7 @@ impl Layouter {
             // Box and area text wrap, align within their lines and hide what doesn't fit.
             wraps: is_box || area.is_some(),
             box_rect,
+            top_to_top: paras.iter().any(|p| p.style.leading_reference == LeadingReference::TopToTop),
             path_range: crate::warp::path_range_length(&t.shape).map(|n| n.min(f32::MAX as f64) as f32),
             on_path: matches!(t.shape, TextShape::Path { .. }),
             area,
@@ -527,6 +528,8 @@ struct Env<'a> {
     /// Box and area text wrap, align within their lines and hide what doesn't fit.
     wraps: bool,
     box_rect: (f32, f32, f32, f32),
+    /// Whether a paragraph has Top-to-Top leading, so lines need their tops.
+    top_to_top: bool,
     /// Available explicit path span in text-space pixels, capped by the curve's capacity.
     /// `None` keeps legacy alignment around the start anchor (an alignment span of zero).
     path_range: Option<f32>,
@@ -559,6 +562,8 @@ impl Env<'_> {
 #[derive(Default)]
 struct Flow {
     prev_baseline: Option<f32>,
+    /// The metrics of the line `prev_baseline` belongs to.
+    prev_metrics: area::LineMetrics,
     pending_space: f32,
     stop: bool,
 }

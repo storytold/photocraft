@@ -14,7 +14,7 @@ use craft_psd::text::envelope;
 use photocraft_color::{Color, ColorMode};
 use photocraft_doc::TextLayer;
 use photocraft_doc::text::{
-    AntiAlias, Caps, CharStyle, FontBaseline, Kerning, Orientation, ParagraphRun, ParagraphStyle, TextAlign, TextRun, TextShape, TextWarp,
+    AntiAlias, Caps, CharStyle, FontBaseline, Kerning, LeadingReference, Orientation, ParagraphRun, ParagraphStyle, TextAlign, TextRun, TextShape, TextWarp,
 };
 use photocraft_geom::{Affine, Point};
 

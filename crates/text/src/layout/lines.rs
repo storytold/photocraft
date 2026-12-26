@@ -866,7 +866,8 @@ impl Para<'_> {
     /// Where line `index` of `nlines` goes, advancing `flow` past it; `None` if a box clips it.
     pub(super) fn frame_line(&self, line: &Line<'_>, index: usize, nlines: usize, rtl: bool, slot: Option<Slot>, flow: &mut Flow) -> Option<LineFrame> {
         let env = self.env;
-        let LineMetrics { ascent, descent, leading } = line_metrics(line, env.styles, &self.ps, env.k, self.first_style(), env.vertical);
+        let m = line_metrics(line, env.styles, &self.ps, env.k, self.first_style(), env);
+        let LineMetrics { ascent, descent, .. } = m;
         let (box_x, box_y, box_w, box_h) = env.box_rect;
         let baseline = match (slot, flow.prev_baseline) {
             (Some(s), _) => s.baseline,
@@ -877,7 +878,7 @@ impl Para<'_> {
             // font's hhea ascent. See `first_line_height` for a font without a 'd'.
             (None, None) if env.is_box => box_y + first_ascent(line).unwrap_or(ascent),
             (None, None) => 0.0,
-            (None, Some(b)) => b + leading + flow.pending_space,
+            (None, Some(b)) => b + self.line_step(m, flow) + flow.pending_space,
         };
         flow.pending_space = 0.0;
         // Photoshop keeps a horizontal line whose baseline is inside the box and lets
@@ -892,6 +893,7 @@ impl Para<'_> {
             return None;
         }
         flow.prev_baseline = Some(baseline);
+        flow.prev_metrics = m;
         Some(LineFrame { index, last: index + 1 == nlines, rtl, slot, baseline, ascent, descent })
     }
 
