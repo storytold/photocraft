@@ -112,5 +112,6 @@ fn a_typed_fraction_leaves_a_whole_percent() {
     let mark = MARK.get();
     type_amount(&mut h, &format!("33{mark}4"));
     assert_eq!(amount(&h), 33.0);
+    assert!(alerts(&h).is_empty(), "{:?}", alerts(&h));
     assert!(!shown(&h).contains(['.', ',']), "{}", shown(&h));
 }
