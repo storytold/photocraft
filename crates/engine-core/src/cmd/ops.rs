@@ -272,8 +272,13 @@ pub(super) fn move_mask(s: &mut Session, p: &Value) -> Result<Value> {
     let bad = |m: &str| EngineError::BadParams { cmd: "layer.layerMask.moveTo".into(), msg: m.into() };
     let from = layer_param(s, p)?;
     let to = mask_destination(s, p, "layer.layerMask.moveTo")?;
-    let copy = p.get("copy").and_then(Value::as_bool).unwrap_or(false);
-    let replace = p.get("replace").and_then(Value::as_bool).unwrap_or(false);
+    // As `layer.vectorMask.moveTo` reads them: a non-boolean is refused, not taken for
+    // `false` — `"copy": "true"` would otherwise move the mask and delete the original.
+    let flag = |key: &str| {
+        p.get(key).map(|value| value.as_bool().ok_or_else(|| bad(&format!("`{key}` must be a boolean")))).transpose().map(|value| value.unwrap_or(false))
+    };
+    let copy = flag("copy")?;
+    let replace = flag("replace")?;
     if from == to {
         return Err(bad("the mask is already on that layer"));
     }
@@ -673,6 +678,36 @@ mod tests {
             assert!(mask_of(&s, c).is_none(), "{case}: c has no mask again");
             assert!(s.active().unwrap().doc == doc, "{case}: the document is as before");
         }
+    }
+
+    /// A non-boolean `copy`/`replace` is refused, as `layer.vectorMask.moveTo` refuses it:
+    /// taken for `false`, `"copy": "true"` would move the mask and delete the original
+    /// instead of copying it, and report success.
+    #[test]
+    fn a_non_boolean_copy_or_replace_is_refused_and_the_mask_stays() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+        let a = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+        let b = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+        let mask_of = |s: &Session, id: u64| s.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).unwrap().mask.clone();
+        let doc = s.active().unwrap().doc.clone();
+        let history = s.active().unwrap().history.entries().len();
+        for params in [
+            json!({"layer": a, "to": b, "copy": "true"}),
+            json!({"layer": a, "to": b, "copy": 1}),
+            json!({"layer": a, "to": b, "replace": "yes"}),
+            json!({"layer": a, "to": b, "replace": null}),
+        ] {
+            let err = s.execute("layer.layerMask.moveTo", params.clone()).unwrap_err().to_string();
+            assert!(err.contains("must be a boolean"), "{params}: {err}");
+            assert!(mask_of(&s, a).is_some() && mask_of(&s, b).is_none(), "{params}: nothing moved");
+            assert!(s.active().unwrap().doc == doc, "{params}: the document is unchanged");
+            assert_eq!(s.active().unwrap().history.entries().len(), history, "{params}: no history step");
+        }
+        // A real boolean still copies.
+        s.execute("layer.layerMask.moveTo", json!({"layer": a, "to": b, "copy": true})).unwrap();
+        assert!(mask_of(&s, a).is_some() && mask_of(&s, b).is_some());
     }
 }
 
