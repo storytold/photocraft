@@ -5,6 +5,7 @@ use super::{
     SmartObject, SmartSource, Surface, Value, encode_source, json, layer_param, other, source_box, translate_surface,
 };
 use photocraft_algo::transform::Interp;
+use photocraft_doc::Fill;
 
 /// Rounds float noise off a composed transform (scale 0.1 then 10 should be exactly 1), so
 /// repeated transforms land back on exact, lossless placements.
@@ -403,6 +404,15 @@ fn extend_conversion_shapes(layer: &mut Layer, doc: &Document) -> Result<()> {
     Ok(())
 }
 
+/// Whether a visible Fill layer laid out from the canvas (a gradient or a pattern, not a solid
+/// colour) is among `layers` or inside their visible groups.
+fn holds_canvas_laid_fill(layers: &[Layer]) -> bool {
+    layers
+        .iter()
+        .filter(|l| l.visible)
+        .any(|l| matches!(l.content, LayerContent::Fill(Fill::Gradient { .. } | Fill::Pattern { .. })) || l.children().is_some_and(holds_canvas_laid_fill))
+}
+
 fn any_layer(l: &Layer, f: &dyn Fn(&Layer) -> bool) -> bool {
     f(l) || l.children().is_some_and(|c| c.iter().any(|c| any_layer(c, f)))
 }
@@ -506,7 +516,8 @@ fn render_smart_contents(doc: &Document, name: &str, mut layers: Vec<Layer>) -> 
     // A filter layer lays its grid from the canvas origin and repeats the canvas's edges. Contents
     // grown past the canvas would have another origin and other edges, so they would render other
     // pixels than the picture being converted: vectors under a filter stay on the canvas.
-    let extend = !photocraft_compose::filter_layer::holds_filter(&layers);
+    // A gradient or pattern Fill layer is laid out from the canvas too, so it would stretch or move.
+    let extend = !photocraft_compose::filter_layer::holds_filter(&layers) && !holds_canvas_laid_fill(&layers);
     let mut has_fx = false;
     // What the conversion covered before shapes and fills were grown: the canvas and the pixels the
     // layers already hold. It is never refused here, so a layer converts as it always did.

@@ -1215,6 +1215,7 @@ fn auto_adjust_gray(s: &mut Session, label: &str, p: &Value) -> Result<Value> {
 fn auto_adjust_colors(s: &mut Session, label: &str, kind: &str, id: LayerId, colors: crate::color_channels::ColorChannels) -> Result<Value> {
     s.edit(label, |doc, _| {
         let (bounds, area, sel) = (doc.bounds(), auto_area(doc), doc.selection.clone());
+        let icc = crate::adjust_cmds::tone_profile(doc).cloned();
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
         let mut planes = Vec::new();
         let mut all = [0u64; 256];
@@ -1227,7 +1228,7 @@ fn auto_adjust_colors(s: &mut Session, label: &str, kind: &str, id: LayerId, col
         for (k, own) in &planes {
             let ends = clip_points(if kind == "contrast" { &all } else { own }, AUTO_CLIP);
             let one = crate::color_channels::ColorChannels::from_indices([*k], k + 1)?;
-            crate::color_channels::adjust(surf, one, &stretch(ends), sel.as_ref(), extent)?;
+            crate::color_channels::adjust(surf, one, &stretch(ends), sel.as_ref(), extent, icc.as_ref())?;
         }
         Ok(Value::Null)
     })

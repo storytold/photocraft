@@ -736,6 +736,48 @@ fn off_canvas_solid_fill_vector_mask_survives_conversion() {
     assert_eq!(max_diff(&flat(&s), &expected), 0.0);
 }
 
+/// A gradient or pattern Fill layer is laid out from the canvas: contents grown past it would stretch
+/// the gradient or move the pattern once they render again, so they stay on the canvas.
+#[test]
+fn canvas_laid_fills_keep_their_layout_in_the_converted_contents() {
+    let path = json!({"subpaths": [{"closed": true, "knots": [[32, 8], [96, 8], [96, 40], [32, 40]]}]});
+    let gradient = json!({"from": "#000000", "to": "#ffffff", "angle": 0});
+    let mut masked = gradient.clone();
+    masked["path"] = path;
+    for (fill, params, shape_at, group) in [
+        ("layer.newFillLayer.gradient", masked, None, false),
+        ("layer.newFillLayer.gradient", gradient.clone(), Some([44, 8]), false),
+        ("layer.newFillLayer.gradient", gradient, Some([44, 8]), true),
+        ("layer.newFillLayer.pattern", json!({"pattern": "Bricks"}), Some([-13, -7]), false),
+    ] {
+        let mut s = session(8);
+        s.execute(fill, params).unwrap();
+        if group {
+            s.execute("layer.groupLayers", json!({})).unwrap();
+        }
+        let below = s.active().unwrap().active_layer.unwrap();
+        if let Some([x, y]) = shape_at {
+            s.execute("shape.create", json!({"kind": "rect", "rect": [x, y, 40, 24], "fill": "#e53532"})).unwrap();
+            let shape = s.active().unwrap().active_layer.unwrap();
+            assert_ne!(shape, below);
+            crate::layer_multi_cmds::set_selection(&mut s, vec![below, shape], Some(shape), None).unwrap();
+        }
+        let before = flat(&s);
+        convert(&mut s);
+        let case = format!("{fill}, shape at {shape_at:?}, grouped: {group}");
+        assert!(max_diff(&flat(&s), &before) <= 1.0 / 255.0 + 1e-6, "the picture is unchanged: {case}");
+        let sm = active_smart(&s);
+        let SmartSource::Embedded { file_name, bytes } = &sm.source else { panic!("not embedded") };
+        let inner = decode_source(file_name, bytes).unwrap();
+        let cache = sm.cache.as_ref().unwrap();
+        let bounds = cache.content_bounds();
+        assert_eq!(inner.size, bounds.size(), "{case}");
+        let cold = photocraft_compose::render(&inner, inner.bounds());
+        let placed = photocraft_compose::surface_to_buffer(cache, bounds);
+        assert!(max_diff(&cold.px, &placed.px) <= 1.0 / 255.0 + 1e-6, "the contents render as they were converted: {case}");
+    }
+}
+
 /// A fill whose mask reaches far past the canvas, further than the dense budget holds, still converts:
 /// the contents are clipped at the canvas as before instead of the conversion being refused.
 #[test]
