@@ -56,6 +56,23 @@ fn an_older_pcraft_gets_its_points_from_the_kept_records() {
     assert!(reopened(&d, "psd", &ExportOptions::default()).is_empty(), "cleared points stay cleared");
 }
 
+/// An older `.pcraft` whose kept records cannot be read opens without points, warns, and keeps them.
+#[test]
+fn an_older_pcraft_with_unreadable_records_warns() {
+    let bad = vec![0, 0, 0, 3, 255, 255, 255, 255, 1];
+    let mut old = doc(ColorMode::Rgb);
+    old.color_samplers.clear();
+    old.metadata.psd_resources.push((COLOR_SAMPLERS, String::new(), Arc::new(bad.clone())));
+    let bytes = export(&old, "s.pcraft", &ExportOptions::default()).unwrap().bytes;
+    let r = import("s.pcraft", &bytes).unwrap();
+    assert!(r.document.color_samplers.is_empty());
+    assert!(r.warnings.iter().any(|w| w.contains("color sampler")), "{:?}", r.warnings);
+    assert!(r.document.metadata.psd_resources.iter().any(|(id, _, data)| *id == COLOR_SAMPLERS && **data == bad), "kept unchanged");
+    // Readable records, or a document with points of its own, give no warning.
+    let readable = import("s.pcraft", &export(&doc(ColorMode::Rgb), "s.pcraft", &ExportOptions::default()).unwrap().bytes).unwrap();
+    assert!(readable.warnings.iter().all(|w| !w.contains("color sampler")), "{:?}", readable.warnings);
+}
+
 /// What a PSD holding `resources` opens with, and the warnings.
 fn opened(resources: Vec<(u16, Vec<u8>)>) -> (Document, Vec<String>) {
     let mut d = doc(ColorMode::Rgb);

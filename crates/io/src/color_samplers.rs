@@ -22,7 +22,16 @@ pub(crate) fn import(resources: &[ImageResource], doc: &mut Document) -> Option<
         doc.metadata.psd_resources.retain(|(id, _, _)| !IDS.contains(id));
         return None;
     }
-    IDS.into_iter().flat_map(of).next().map(|_| "the color sampler points could not be read; the file opened without them".into())
+    IDS.into_iter().flat_map(of).next().map(|_| UNREADABLE.into())
+}
+
+const UNREADABLE: &str = "the color sampler points could not be read; the file opened without them";
+
+/// The warning for a document that opened without points while still holding sampler records
+/// nobody could read (an older `.pcraft` that kept them from a PSD). A readable record has
+/// become the document's points by then, so what is left with no points is unreadable.
+pub(crate) fn unread_warning(doc: &Document) -> Option<String> {
+    (doc.color_samplers.is_empty() && doc.metadata.psd_resources.iter().any(|(id, _, _)| IDS.contains(id))).then(|| UNREADABLE.into())
 }
 
 /// The document's points as resources; none without points.
