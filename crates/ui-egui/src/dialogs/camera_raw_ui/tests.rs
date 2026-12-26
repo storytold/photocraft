@@ -1341,6 +1341,43 @@ fn a_rating_only_sidecar_is_left_alone() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A partial Open keeps the raw that failed and the raws not selected, each with its settings,
+/// until a retry opens every selected raw.
+#[test]
+fn a_partial_open_keeps_the_failed_and_unselected_recipes_until_retry() {
+    let (mut app, dng) = raw_app();
+    let ctx = app.ctx().clone();
+    for name in ["one.dng", "two.dng", "three.dng"] {
+        app.open_bytes(name, &dng).unwrap();
+    }
+    let ids: Vec<_> = app.raw_shelf.iter().map(|h| h.raw.document).collect();
+    let unselected = cr!(exposure: 0.5);
+    app.raw_shelf[2].kept = Some((unselected.clone(), CameraRaw::default()));
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    super::sync_tests::ui(&mut app, &ctx, json!({"set": {"exposure": 0.75}})).unwrap();
+    super::sync_tests::ui(&mut app, &ctx, json!({"set": {"select": [1]}})).unwrap();
+    let edited = shown(&app);
+    // The shown raw can no longer be developed; its filmstrip entry keeps the good file for the retry.
+    let shown_raw = app.raw.as_mut().and_then(|s| s.raw_open.as_mut()).expect("a raw is shown");
+    shown_raw.bytes = Some(std::sync::Arc::new(b"not a raw file".to_vec()));
+    shown_raw.decoded = None;
+    let r = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    assert_eq!(r["opened"].as_array().map(Vec::len), Some(1), "two opens: {r}");
+    assert_eq!(app.raw_shelf.iter().map(|h| h.raw.document).collect::<Vec<_>>(), vec![ids[0], ids[2]]);
+    assert_eq!(app.raw_shelf[0].kept.as_ref().map(|(p, _)| p), Some(&edited));
+    assert_eq!(app.raw_shelf[1].kept.as_ref().map(|(p, _)| p), Some(&unselected));
+    assert!(document_index(&app, ids[2]).is_some(), "the unselected raw stays open");
+
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    assert_eq!(shown(&app), edited);
+    let r = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    assert_eq!(r["redeveloped"], json!(true), "the retried exposure is developed: {r}");
+    assert!(app.raw_shelf.is_empty());
+    assert_eq!(app.session.documents().len(), 2);
+    assert!(document_index(&app, ids[1]).is_some(), "the raw opened the first time is not opened again");
+    assert!(document_index(&app, ids[2]).is_none(), "the unselected raw closes once every selected raw opens");
+}
+
 /// #9985: the crop of a Lightroom sidecar crops the opened raw (with the dialog's Open and
 /// without the dialog), and neither its edges nor the raw's file name are named as unsupported.
 /// A straightened crop isn't applied and is named. PhotoCraft's own sidecar keeps the crop.
@@ -1545,6 +1582,25 @@ fn two_raws_opened_back_to_back_both_finish_their_open() {
     }
 }
 
+/// Invalid input forces a lookup error even on a writable test machine.
+#[test]
+fn done_keeps_edits_when_sidecar_lookup_fails() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("lookup", None);
+    let ctx = app.ctx().clone();
+    let invalid = format!("{raw_path}\0.cr2");
+    assert_ne!(std::fs::symlink_metadata(sidecar_path(&invalid)).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    open_dialog_at(&mut app, &ctx, &dng, &invalid);
+    let docs = app.session.documents().len();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20}}})).unwrap().unwrap();
+    let result = done(&mut app, &ctx);
+    assert!(written.lock().unwrap().is_empty(), "lookup failure must not reach the writer");
+    assert!(result.is_err() && app.ui.status_error, "{result:?}");
+    assert_eq!(app.raw.as_ref().map(|_| shown(&app).contrast), Some(20.0));
+    assert_eq!(app.session.documents().len(), docs);
+    assert_eq!(std::fs::read(raw_path).unwrap(), dng);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A sidecar is read only from a regular file of at most `MAX_XMP_BYTES`: a folder, or a file
 /// one byte larger, is not read (a pipe or device named like one would never end).
 #[test]
@@ -1561,9 +1617,9 @@ fn sidecars_are_read_from_small_regular_files_only() {
     assert_eq!(read_bounded(&s(larger.clone())), None);
     assert_eq!(read_bounded(&s(dir.join("folder.xmp"))), None);
     assert_eq!(read_bounded(&s(dir.join("missing.xmp"))), None);
-    assert_eq!(existing_sidecar_is_ours(&s(dir.join("folder.xmp"))), Some(false), "something is there: never written over");
-    assert_eq!(existing_sidecar_is_ours(&s(larger)), Some(false));
-    assert_eq!(existing_sidecar_is_ours(&s(dir.join("missing.xmp"))), None);
+    assert_eq!(existing_sidecar_is_ours(&s(dir.join("folder.xmp"))).unwrap(), Some(false), "something is there: never written over");
+    assert_eq!(existing_sidecar_is_ours(&s(larger)).unwrap(), Some(false));
+    assert_eq!(existing_sidecar_is_ours(&s(dir.join("missing.xmp"))).unwrap(), None);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1635,6 +1691,91 @@ fn save_and_load_settings_round_trip_through_xmp_files() {
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"loadSettings": true}})).unwrap().unwrap();
     deliver(&mut app);
     assert_eq!(shown(&app).clarity, 25.0);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn done_does_not_republish_an_identical_packet_but_writes_a_later_edit() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("same-packet", None);
+    let ctx = app.ctx().clone();
+    // The finish reply can precede removal of the hosted dialog by a frame.
+    // Wait for ordinary retirement, without dismissing or clearing it ourselves.
+    let settle = |app: &mut PhotocraftApp| {
+        for _ in 0..12 {
+            frame(app);
+            if app.raw.is_none() && hosted(app).is_none() {
+                return;
+            }
+        }
+        panic!("Done did not retire the previous RAW workspace");
+    };
+    let sidecar = sidecar_path(&raw_path);
+    let stamp = |path: &str| (std::fs::read(path).unwrap(), std::fs::metadata(path).unwrap().modified().unwrap());
+    let original = stamp(&raw_path);
+    open_dialog_at(&mut app, &ctx, &dng, &raw_path);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20}}})).unwrap().unwrap();
+    done(&mut app, &ctx).unwrap();
+    settle(&mut app);
+    let packet = written.lock().unwrap().pop().unwrap().1;
+    std::fs::write(&sidecar, &packet).unwrap();
+    let existing = stamp(&sidecar);
+    open_dialog_at(&mut app, &ctx, &dng, &raw_path);
+    let reply = done(&mut app, &ctx).unwrap();
+    assert_eq!(reply["saved"], json!([]));
+    assert!(written.lock().unwrap().is_empty());
+    assert!(!app.ui.status_error);
+    settle(&mut app);
+    assert_eq!(stamp(&sidecar), existing);
+    open_dialog_at(&mut app, &ctx, &dng, &raw_path);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 35}}})).unwrap().unwrap();
+    done(&mut app, &ctx).unwrap();
+    settle(&mut app);
+    let changes = written.lock().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_ne!(changes[0].1, packet);
+    let mut decoded = CameraRaw::default();
+    photocraft_io::camera_raw_xmp::load(&mut decoded, &changes[0].1).unwrap();
+    assert_eq!(decoded.contrast, 35.0);
+    assert_eq!(stamp(&raw_path), original);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An unchanged sidecar beside a raw that can't keep one is not a failed save: the first raw's
+/// settings are on disk.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn done_with_an_unchanged_and_a_skipped_raw_reports_no_error() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("unchanged-skip", None);
+    let ctx = app.ctx().clone();
+    open_dialog_at(&mut app, &ctx, &dng, &raw_path);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20}}})).unwrap().unwrap();
+    done(&mut app, &ctx).unwrap();
+    // The finish reply can precede removal of the hosted dialog by a frame.
+    for _ in 0..12 {
+        frame(&mut app);
+        if app.raw.is_none() && hosted(&app).is_none() {
+            break;
+        }
+    }
+    assert!(app.raw.is_none() && hosted(&app).is_none(), "Done did not retire the previous RAW workspace");
+    let packet = written.lock().unwrap().pop().unwrap().1;
+    std::fs::write(sidecar_path(&raw_path), &packet).unwrap();
+    let foreign = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+    std::fs::write(&foreign, &dng).unwrap();
+    std::fs::write(sidecar_path(&foreign), LIGHTROOM_SIDECAR).unwrap();
+
+    app.open_file(&raw_path, &dng).unwrap();
+    app.open_file(&foreign, &dng).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    let reply = done(&mut app, &ctx).unwrap();
+
+    assert_eq!((reply["done"].clone(), reply["saved"].clone()), (json!(true), json!([])), "{reply}");
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert_eq!(app.ui.status, tl!("RAW Develop settings are already saved"));
+    assert!(written.lock().unwrap().is_empty());
+    assert_eq!(std::fs::read(sidecar_path(&raw_path)).unwrap(), packet);
+    assert_eq!(std::fs::read_to_string(sidecar_path(&foreign)).unwrap(), LIGHTROOM_SIDECAR);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Done keeps the settings in the raw's sidecar and opens nothing,
@@ -1936,3 +2077,62 @@ mod sidecar_choice_tests;
 
 #[path = "raw_ratings_tests.rs"]
 mod raw_ratings_tests;
+
+/// Invalid input forces a lookup error even on a writable test machine.
+#[test]
+fn done_keeps_a_rating_when_sidecar_lookup_fails() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("lookup-rating", None);
+    let ctx = app.ctx().clone();
+    let invalid = format!("{raw_path}\0.cr2");
+    assert_ne!(std::fs::symlink_metadata(sidecar_path(&invalid)).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    open_dialog_at(&mut app, &ctx, &dng, &invalid);
+    let docs = app.session.documents().len();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 4}}})).unwrap().unwrap();
+    let result = done(&mut app, &ctx);
+    assert!(written.lock().unwrap().is_empty(), "lookup failure must not reach the writer");
+    assert!(result.is_err() && app.ui.status_error, "{result:?}");
+    assert!(app.raw.is_some(), "lookup refusal must retain the rating-only review");
+    assert_eq!(describe(&app)["photos"][0]["rating"], json!(4));
+    assert_eq!(app.session.documents().len(), docs);
+    assert_eq!(std::fs::read(raw_path).unwrap(), dng);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_identical_packet_does_not_hide_a_skipped_rating_edit() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("mixed-skip-rating", None);
+    let ctx = app.ctx().clone();
+    open_dialog_at(&mut app, &ctx, &dng, &raw_path);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20}}})).unwrap().unwrap();
+    done(&mut app, &ctx).unwrap();
+    // The finish reply can precede removal of the hosted dialog by a frame.
+    for _ in 0..12 {
+        frame(&mut app);
+        if app.raw.is_none() && hosted(&app).is_none() {
+            break;
+        }
+    }
+    assert!(app.raw.is_none() && hosted(&app).is_none(), "Done did not retire the previous RAW workspace");
+    let packet = written.lock().unwrap().pop().unwrap().1;
+    std::fs::write(sidecar_path(&raw_path), &packet).unwrap();
+    let foreign = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+    std::fs::write(&foreign, &dng).unwrap();
+    std::fs::write(sidecar_path(&foreign), LIGHTROOM_SIDECAR).unwrap();
+
+    app.open_file(&raw_path, &dng).unwrap();
+    app.open_file(&foreign, &dng).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 1).unwrap();
+    let docs = app.session.documents().len();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 2}}})).unwrap().unwrap();
+    assert_eq!(describe(&app)["photos"][1]["rating"], json!(2));
+    let result = done(&mut app, &ctx);
+    assert!(written.lock().unwrap().is_empty());
+    assert_eq!(std::fs::read(sidecar_path(&raw_path)).unwrap(), packet);
+    assert_eq!(std::fs::read_to_string(sidecar_path(&foreign)).unwrap(), LIGHTROOM_SIDECAR);
+    assert!(result.is_err() && app.ui.status_error, "{result:?}: {}", app.ui.status);
+    assert!(app.raw.is_some());
+    assert_eq!(app.session.documents().len(), docs);
+    assert_eq!(describe(&app)["photos"][1]["rating"], json!(2));
+    let _ = std::fs::remove_dir_all(&dir);
+}

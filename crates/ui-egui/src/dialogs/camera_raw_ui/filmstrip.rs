@@ -395,7 +395,7 @@ fn default_auto_settings(app: &PhotocraftApp, raw: &RawOpen) -> Option<CameraRaw
 /// Open with raws in the filmstrip: the shown one as the dialog has it, then every other selected
 /// raw with its own settings. `selected` holds the selected filmstrip places and how many tiles the
 /// filmstrip has; a raw queued after the dialog opened has no tile and opens as well. The raws not
-/// selected close, as Cancel closes them, once a raw has opened; when none opens, every raw stays at
+/// selected close, as Cancel closes them, once every selected open is accepted; when none opens, every raw stays at
 /// its place in the filmstrip, so the dialog's tiles still name them. One reply for one raw, `{"opened": [...]}` for several. A
 /// raw leaves the filmstrip once it has opened or its background develop has started: one that
 /// fails stays or comes back there with its settings, so the dialog returns for it (or Cancel still
@@ -450,8 +450,9 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
             return Err(e);
         }
         crate::notices::error(app, e);
+    } else {
+        close_raws(app, &dropped);
     }
-    close_raws(app, &dropped);
     let opened: Vec<Value> = opened.into_iter().map(|tagged| untag_document(app, tagged)).collect();
     Ok(json!({"opened": opened}))
 }
@@ -568,7 +569,7 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
             .filter(|(raw, _, _)| !raw.trash)
             .map(|(raw, p, edited)| {
                 let result = store_sidecar(app, raw, p);
-                skipped_edits |= *edited && result == Stored::Skipped;
+                skipped_edits |= (*edited || marks_changed(raw)) && result == Stored::Skipped;
                 result
             })
             .collect()
@@ -582,12 +583,14 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
     }
     app.ui.status = if !saved.is_empty() {
         crate::i18n::fmt(tl!("Saved RAW Develop settings to {file}"), &[("file", &saved.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "))])
+    } else if stored.contains(&Stored::Unchanged) {
+        tl!("RAW Develop settings are already saved").to_string()
     } else if stored.iter().all(|s| *s == Stored::Defaults) {
         tl!("Nothing to save: these raws are at their default settings").to_string()
     } else {
         tl!("No settings saved: these raws can't keep a sidecar here").to_string()
     };
-    app.ui.status_error = saved.is_empty() && stored.contains(&Stored::Skipped);
+    app.ui.status_error = saved.is_empty() && !stored.contains(&Stored::Unchanged) && stored.contains(&Stored::Skipped);
     let mut saved: Vec<String> = saved.into_iter().cloned().collect();
     app.raw_shelf.clear();
     let marked: Vec<RawOpen> = raws.iter().filter(|(raw, _, _)| raw.trash).map(|(raw, _, _)| raw.clone()).collect();
@@ -600,7 +603,7 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
         match super::sidecar::store_sidecar(app, &raw, p) {
             Stored::Written(name) => saved.push(name),
             Stored::Failed => stay_open.push(raw.document),
-            Stored::Defaults | Stored::Skipped => {}
+            Stored::Defaults | Stored::Unchanged | Stored::Skipped => {}
         }
     }
     for (raw, _, _) in raws.iter().filter(|(raw, _, _)| !stay_open.contains(&raw.document)) {
@@ -644,6 +647,13 @@ fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<
         }
     }
     (moved, kept)
+}
+
+/// Whether the rating or label differs from what the raw opened with, clearing included. Labels are
+/// compared as the filmstrip shows them, so one it has no swatch for does not count as a change.
+fn marks_changed(raw: &RawOpen) -> bool {
+    let shown = |marks: &photocraft_io::camera_raw_xmp::Marks| (marks.rating.min(5), marks.label.as_deref().and_then(RawLabel::from_xmp));
+    shown(&raw.marks) != shown(&raw.read_marks)
 }
 
 fn has_done_edits(raw: &RawOpen, settings: Option<(&CameraRaw, &CameraRaw)>) -> bool {
