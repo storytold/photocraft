@@ -291,8 +291,9 @@ fn an_ended_type_mask_keeps_the_redo_of_a_selection_made_meanwhile() {
 #[test]
 fn a_type_mask_started_after_stepping_back_in_non_linear_history_is_taken_back_cleanly() {
     let has_text = |doc: &photocraft_doc::Document| doc.walk().iter().any(|(_, _, l)| matches!(l.content, photocraft_doc::LayerContent::Text(_)));
-    for cancelled in [true, false] {
-        let what = format!("cancelled={cancelled}");
+    // The mask has a step of its own (a character toggle) or not; with one, the toggle may be undone before the end.
+    for (cancelled, toggle, undo_toggle) in [(true, false, false), (false, false, false), (true, true, false), (true, true, true), (false, true, false)] {
+        let what = format!("cancelled={cancelled}, toggle={toggle}, undo_toggle={undo_toggle}");
         let mut app = new_app(Tool::HorizontalTypeMask);
         app.session.active_mut().unwrap().history.non_linear = true;
         let (size, layers) = {
@@ -303,6 +304,12 @@ fn a_type_mask_started_after_stepping_back_in_non_linear_history_is_taken_back_c
         app.run("history.stepBackward", json!({})).unwrap();
         assert_eq!(app.session.active().unwrap().doc.size, size, "{what}: stepped back over Canvas Size");
         type_mask(&mut app, false);
+        if toggle {
+            toggle_bold(&mut app);
+        }
+        if undo_toggle {
+            app.run("edit.undo", json!({})).unwrap();
+        }
         if cancelled {
             cancel(&mut app);
         } else {

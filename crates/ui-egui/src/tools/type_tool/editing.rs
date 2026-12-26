@@ -1079,6 +1079,23 @@ fn rollback_first_step(app: &mut PhotocraftApp, start: Option<&photocraft_doc::D
     moved && app.session.rollback()
 }
 
+/// The mask's first step was taken back with Undo steps, not by [`rollback_first_step`] (a step of its
+/// own came after it, so it was no longer the latest record), and the state listed before it is not
+/// the document the mask started from: return to the nearest earlier state that is, as a click on it
+/// in the History panel does. The states stepped back over stay to redo. Does nothing when the
+/// working layer is still there, the document is the start already, or no state holds the start (the
+/// state limit dropped it).
+fn select_start_state(app: &mut PhotocraftApp, start: Option<&photocraft_doc::Document>, layer: LayerId) {
+    let Some(start) = start else { return };
+    let row = app.session.active().filter(|st| st.doc.layer(layer).is_none() && *st.doc != *start).and_then(|st| {
+        let h = &st.history;
+        (0..h.past_len()).rev().find(|&i| h.state(i).is_some_and(|doc| *doc == *start))
+    });
+    if let Some(row) = row {
+        let _ = app.run("history.selectState", json!({"state": row}));
+    }
+}
+
 /// Undo the session's history step, if it is still the latest. A Type Mask session can own more
 /// than one: its ⇧⌘ character toggles are steps of their own ([`session_step_key`]) after the
 /// "New Type Layer" step that made the working layer (#12089). They go newest first, back to the
@@ -1106,8 +1123,9 @@ fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit, start: Option<&std::sync
         if !stepped_back && !latest_step_matches(app, &ed.session) {
             return;
         }
-        // The steps to take back, and whether the last of them is the one that made the working layer.
-        let (steps, first_is_last) = app.session.active().map_or((0, false), |st| {
+        // The steps to take back, whether the last of them is the one that made the working layer, and
+        // whether the state listed before that one is not the document the mask started from.
+        let (steps, first_is_last, listed_before_differs) = app.session.active().map_or((0, false, false), |st| {
             let h = &st.history;
             let doc_at = |i: usize| if i == h.past_len() { Some(st.doc.clone()) } else { h.state(i) };
             let mut steps = 0;
@@ -1123,23 +1141,31 @@ fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit, start: Option<&std::sync
                 }
                 if made {
                     // The step that made the working layer: the session's first.
-                    return (steps + 1, true);
+                    let differs = start.as_ref().is_some_and(|start| !std::sync::Arc::ptr_eq(start, &before_doc) && **start != *before_doc);
+                    return (steps + 1, true, differs);
                 }
                 if before_doc.layer(layer) == after_doc.layer(layer) {
                     break;
                 }
                 steps += 1;
             }
-            (steps, false)
+            (steps, false, false)
         });
+        let mut completed = true;
+        let mut rolled_back = false;
         for i in 0..steps {
             if first_is_last && i + 1 == steps && rollback_first_step(app, start.as_deref()) {
+                rolled_back = true;
                 continue;
             }
             // Not Undo: with the legacy undo shortcuts a second Undo is a redo.
             if app.run("history.stepBackward", json!({})).is_err() {
+                completed = false;
                 break;
             }
+        }
+        if completed && !rolled_back && first_is_last && listed_before_differs {
+            select_start_state(app, start.as_deref(), layer);
         }
         forget(app);
         return;
