@@ -96,6 +96,13 @@ struct EditDrag {
 type HoverKey = (u64, u64, [u64; 2], u32, bool, u64);
 
 impl TypeState {
+    /// Whether a mouse drag is selecting in the text being edited: the text editor's own, or the drag of the press
+    /// that began the edit.
+    pub(crate) fn drag_selects(&self, app: &PhotocraftApp) -> bool {
+        let Some(ed) = app.ui.text_edit.as_ref() else { return false };
+        self.selecting.as_ref().is_some_and(|drag| drag.session == ed.session) || self.glyph_flyout.dragging_in(&ed.session)
+    }
+
     pub(crate) fn take_context(&mut self) -> Option<(egui::Pos2, Mods)> {
         self.context.take()
     }

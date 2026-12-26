@@ -43,6 +43,11 @@ pub(crate) struct FlyoutState {
 }
 
 impl FlyoutState {
+    /// Whether the text of the edit `session` was being dragged over in the last pass.
+    pub(super) fn dragging_in(&self, session: &str) -> bool {
+        self.dragging.as_deref() == Some(session)
+    }
+
     /// The Type tool's own drag, of the press that began the edit `session`, ended: the next pass of the text
     /// editor takes it as the end of its drag, if it still runs that edit (#27103). Kept here, so a move and a release
     /// that came in one pass count too.
