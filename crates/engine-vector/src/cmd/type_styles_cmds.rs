@@ -460,7 +460,7 @@ const DELETED_PARAGRAPH_STYLE_IN_USE: &str = "Apply named Paragraph Style";
 
 /// Deletes a paragraph style with `edit` as one history state, or as part of the text edit whose key the command
 /// carries. For a style `in_use` the state before it loses the style too, so one Undo doesn't bring the style back, as
-/// in the reference application (#31560). The states further back keep the style, and the text that uses it.
+/// in the reference application (#31560). A state with other content keeps the style, and the text that uses it.
 fn delete_paragraph_style(s: &mut Session, in_use: bool, edit: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<()>) -> Result<()> {
     let in_text_edit = s.coalesce_request.as_ref().is_some_and(|key| key.starts_with("type-"));
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();

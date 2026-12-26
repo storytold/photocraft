@@ -131,7 +131,7 @@ fn none_and_paragraph_styles_keep_the_names_they_had_in_an_edit() {
     }
 }
 
-/// #31560: Delete in the Paragraph Styles panel, between two pieces of typing.
+/// #31560: Delete in the Paragraph Styles panel, as the first step of a text edit.
 #[test]
 fn cancel_takes_back_an_edit_that_deleted_a_paragraph_style() {
     let mut h = harness(true);
@@ -144,12 +144,12 @@ fn cancel_takes_back_an_edit_that_deleted_a_paragraph_style() {
     };
     let before = kept(&h);
     edit(&mut h, layer, 0, 5);
-    type_x(&mut h, 10, 11);
     h.state_mut().ui.type_panels.style_selection[1] = craft::behavior::Selection::single(u64::from(style));
     h.run_steps(4);
     click(&mut h, "Delete style");
     assert!(h.state().session.active().unwrap().doc.text_styles.paragraph.is_empty(), "deleted");
     type_x(&mut h, 0, 1);
+    assert_eq!(entries(&h)[before.2.len()..], ["Edit Type Layer"], "one state for the whole edit");
     crate::type_tool::cancel(h.state_mut());
     let after = kept(&h);
     assert_eq!((&after.0, &after.2), (&before.0, &before.2));

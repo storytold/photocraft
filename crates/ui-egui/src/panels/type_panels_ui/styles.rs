@@ -68,7 +68,9 @@ fn delete_paragraph_style(app: &mut PhotocraftApp, id: u64) {
     if let Some(ed) = crate::type_tool::active_edit(app) {
         p["coalesce"] = json!(ed.session);
     }
-    super::run(app, "type.paragraphStyle.delete", p);
+    if super::run(app, "type.paragraphStyle.delete", p).is_some() {
+        crate::type_tool::name_edit_history(app);
+    }
 }
 
 /// The styles panel of one kind, with the Style Options editor of the open style under it.

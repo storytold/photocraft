@@ -100,3 +100,15 @@ fn deleting_a_style_in_use_adds_one_state_and_undo_does_not_bring_it_back() {
     }
     same_look(&s);
 }
+
+#[test]
+fn a_new_style_in_a_text_edit_is_part_of_the_edits_state() {
+    let (mut s, layer, _) = session();
+    let (before, list) = (entries(&s).len(), s.active().unwrap().doc.text_styles.clone());
+    s.execute("type.paragraphStyle.new", json!({"layer": layer, "range": [0, 3], "coalesce": "type-1"})).unwrap();
+    let typed = json!({"layer": layer, "replace": {"start": 0, "end": 0, "text": "a"}, "coalesce": "type-1"});
+    s.execute("type.edit", typed).unwrap();
+    assert_eq!(entries(&s).len(), before + 1, "one state for the whole edit");
+    assert!(s.undo());
+    assert_eq!(s.active().unwrap().doc.text_styles, list, "the style went with the edit");
+}
