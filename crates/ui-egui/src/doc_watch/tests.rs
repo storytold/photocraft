@@ -69,10 +69,30 @@ fn a_clean_document_reloads_in_place() {
     assert!(width(&app) > 16, "the new version is shown");
     assert_eq!((st.doc.id, st.path.as_deref()), (id, Some(file.as_str())), "in the same tab");
     assert!(!st.is_dirty() && asking(&app).is_none());
+    assert_eq!(st.history.undo_label(), Some("Update From File"));
     assert!(app.ui.status.contains("changed on disk"), "the status bar says why: {}", app.ui.status);
     // As File › Revert: one step, which Undo takes back.
     assert!(app.session.undo());
     assert_eq!(width(&app), 16);
+    app.session.execute("file.revert", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Revert"));
+}
+
+#[test]
+fn a_reload_names_the_step_in_the_tab_that_changed() {
+    let (mut app, _dir, file) = app();
+    let watched = app.session.active().unwrap().doc.id;
+    app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let front = app.session.active().unwrap().doc.id;
+    let history = app.session.active().unwrap().history.entries();
+    write_elsewhere(&file, &png(40, 12));
+    frames(&mut app);
+    let active = app.session.active().unwrap();
+    assert_eq!(active.doc.id, front);
+    assert_eq!(active.history.entries(), history);
+    let reloaded = app.session.documents().iter().find(|st| st.doc.id == watched).unwrap();
+    assert_eq!(reloaded.history.undo_label(), Some("Update From File"));
+    assert!(!reloaded.is_dirty());
 }
 
 // The watcher goes on after a reload: the next version another app writes is found too, and
@@ -233,6 +253,7 @@ fn a_document_automation_opened_reloads_through_the_read_authority() {
     write_elsewhere(&file, &png(80, 12));
     frames(&mut app);
     assert_eq!(width(&app), 40, "the authority's bytes, not the path's");
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Update From File"));
     assert!(!app.session.active().unwrap().is_dirty());
     // And again, after a reload.
     *authority.borrow_mut() = Ok(png(64, 12));
