@@ -146,3 +146,19 @@ fn a_smart_filter_keeps_the_colour_under_transparent_pixels_outside_the_selectio
     let out = crate::filters::apply_filter_to_surface(CLEAR_HAZE, &json!({"amount": 100}), &surface, canvas, Some(&selection), canvas).unwrap().unwrap();
     assert_eq!(out.read_region(hidden), surface.read_region(hidden));
 }
+
+/// The menu offers to rasterize a type layer when the refusal names it, so in a CMYK document the
+/// refusal is about the mode.
+#[test]
+fn a_type_layer_in_a_cmyk_document_is_refused_for_the_mode() {
+    let mut s = hazy();
+    s.execute("type.create", json!({"text": "A", "x": 10, "y": 30})).unwrap();
+    let why = |s: &Session| s.disabled_reason_with(CLEAR_HAZE, &json!({})).unwrap();
+    assert!(why(&s).contains("Type layer"), "{}", why(&s));
+    s.edit("mode", |doc, _| {
+        doc.mode = photocraft_doc::ColorMode::Cmyk;
+        Ok(())
+    })
+    .unwrap();
+    assert!(why(&s).contains("needs an RGB or Grayscale document"), "{}", why(&s));
+}

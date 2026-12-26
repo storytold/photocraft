@@ -85,8 +85,9 @@ fn clear_haze(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// A pixel layer or smart object in an RGB or Grayscale document, the modes RAW Develop takes.
 fn enabled(s: &Session) -> std::result::Result<(), String> {
-    crate::filters::has_filterable_layer(s)?;
-    lens_cmds::raw_mode(s)
+    // The mode first: rasterizing a type layer would not help in a document the filter can't edit.
+    lens_cmds::raw_mode(s)?;
+    crate::filters::has_filterable_layer(s)
 }
 
 pub fn specs() -> Vec<CommandSpec> {
