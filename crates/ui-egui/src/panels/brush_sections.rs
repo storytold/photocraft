@@ -263,6 +263,11 @@ fn dual_tip(b: &BrushSettings) -> Option<Tip<'_>> {
     d.enabled.then_some((&d.tip, d.size, d.hardness, d.angle, d.roundness, d.spacing))
 }
 
+/// `tip` as the brush's own tip can have it: a Dual Brush tip can be smaller than the least size the brush accepts.
+fn as_primary_tip((shape, size, hardness, angle, roundness, spacing): Tip<'_>) -> Tip<'_> {
+    (shape, size.max(photocraft_engine::brush_defs::MIN_BRUSH_SIZE), hardness, angle, roundness, spacing)
+}
+
 /// The numbers that tell two tips apart. Hardness applies to a computed round tip only, so sampled tips leave it out.
 fn tip_numbers((shape, size, hardness, angle, roundness, spacing): Tip<'_>) -> [u32; 5] {
     let hardness = if matches!(shape, TipShape::Round) { hardness } else { 0.0 };
@@ -456,7 +461,11 @@ impl Pane<'_> {
             let rows = source.rows(ui.ctx(), &Env::of(ui));
             let entry = |tip: Tip<'_>, dual: bool| {
                 let mut keys = rows.iter().map(|row| row.key).filter(|key| key.dual == dual);
-                keys.find(|key| key.tip_in(&tools.presets).is_some_and(|other| same_entry(other, tip)))
+                // A picked Dual Brush tip came into the brush at the least size, so it is matched at that size.
+                keys.find(|key| {
+                    let other = key.tip_in(&tools.presets);
+                    other.is_some_and(|other| same_entry(if dual { as_primary_tip(other) } else { other }, tip))
+                })
             };
             // A Dual Brush tip belongs to no preset that could be current, so it is found by the brush.
             entry(main_tip(b), true).or_else(|| entry(main_tip(&current_key(tools)?.preset_in(&tools.presets)?.brush), false))
@@ -674,9 +683,7 @@ impl Pane<'_> {
                 let nth = tools.presets.iter().take(key.preset).filter(|q| q.name.eq_ignore_ascii_case(&p.name)).count();
                 self.out.picked = Some(BrushKey::preset(&p.name, nth));
             }
-            let (shape, size, hardness, angle, roundness, spacing) = tip;
-            // A Dual Brush tip can be smaller than the least size the brush accepts.
-            let size = size.max(photocraft_engine::brush_defs::MIN_BRUSH_SIZE);
+            let (shape, size, hardness, angle, roundness, spacing) = as_primary_tip(tip);
             (b.tip, b.tip_name, b.size, b.hardness, b.angle, b.roundness, b.spacing) =
                 (shape.clone().into(), tip_name, size, hardness, angle, roundness, spacing);
             return;
