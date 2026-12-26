@@ -1383,7 +1383,7 @@ impl Session {
         expected_fingerprint: Option<SourceFingerprint>,
         background: bool,
     ) -> Result<Started> {
-        self.start_open_inner(name, source, confirm_damage, true, approved_estimate, expected_fingerprint, background)
+        self.start_open_inner(name, source, None, confirm_damage, true, approved_estimate, expected_fingerprint, background)
     }
 
     /// Open a file in the background: read (for a path) and decode on a worker, with progress
@@ -1396,7 +1396,7 @@ impl Session {
     /// result is `{held, name, warnings, color}` (`color` the question): take it with
     /// [`Session::take_held_open`] once answered.
     pub fn start_open(&mut self, name: &str, source: OpenSource) -> Result<Started> {
-        self.start_open_inner(name, source, false, false, None, None, true)
+        self.start_open_inner(name, source, None, false, false, None, None, true)
     }
 
     /// Interactive opening: hold a damaged PSD until the user answers a damage
@@ -1409,7 +1409,14 @@ impl Session {
     /// Interactive open with an explicit background/inline choice: damaged PSD content and
     /// high-memory preflights wait for the user instead of opening non-interactively.
     pub fn start_open_for_user_with_background(&mut self, name: &str, source: OpenSource, background: bool) -> Result<Started> {
-        self.start_open_inner(name, source, true, false, None, None, background)
+        self.start_open_read_for_user(name, source, None, background)
+    }
+
+    /// [`Self::start_open_for_user_with_background`] for bytes read from a file: `file` is the one that read had open
+    /// ([`photocraft_io::OpenedFile::read`]), and goes with this open to its document when the bytes are a raw
+    /// ([`Self::take_opened_file`]). A path's own read finds its file, and `file` is not used.
+    pub fn start_open_read_for_user(&mut self, name: &str, source: OpenSource, file: Option<photocraft_io::OpenedFile>, background: bool) -> Result<Started> {
+        self.start_open_inner(name, source, file, true, false, None, None, background)
     }
 
     /// Place a file's bytes in the background, like `file.placeEmbedded` (`linked`: `file.placeLinked`
@@ -1438,6 +1445,7 @@ impl Session {
         &mut self,
         name: &str,
         source: OpenSource,
+        file: Option<photocraft_io::OpenedFile>,
         confirm_damage: bool,
         approve_high_memory: bool,
         approved_estimate: Option<u64>,
@@ -1489,7 +1497,11 @@ impl Session {
                         ctx.progress(0.02, "Decoding");
                         let res = ctx.stage(0.02, 0.95, "Decoding", |ctl| photocraft_io::import_for_open_with(&name_w, &bytes, &opts, ctl));
                         match res {
-                            Ok(imported) => WorkResult::Decoded(Box::new(imported), Default::default(), None),
+                            // The file is the one these very bytes were read from, or none.
+                            Ok(imported) => {
+                                let file = file.filter(|file| photocraft_io::raw::is_raw(&bytes) && file.held(&bytes));
+                                WorkResult::Decoded(Box::new(imported), Default::default(), file)
+                            }
                             Err(photocraft_io::IoError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram }) if confirm_damage => {
                                 // The buffer cannot change while it is decoded, so the identity
                                 // captured before reading is still exact.

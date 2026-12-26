@@ -317,12 +317,20 @@ pub struct OpenedFile {
 }
 
 impl OpenedFile {
-    /// The file `path` leads to now, when it holds `bytes`: for bytes read from it earlier, which another file may have
-    /// taken the place of since. `None` when it holds anything else, or changes while it is read.
-    pub fn holding(path: &std::path::Path, bytes: &[u8]) -> Option<Self> {
-        let content = *blake3::hash(bytes).as_bytes();
-        let (identity, now) = Self::digest(path).ok()??;
-        (now == content).then_some(Self { identity, content })
+    /// The bytes of the file at `path` and which file gave them, both from one handle: a file put at `path` later is not
+    /// taken for it. No file is given when it can't be identified or changes while it is read.
+    pub fn read(path: &std::path::Path) -> std::io::Result<(Vec<u8>, Option<Self>)> {
+        let (mut file, len) = photocraft_format::read::open_regular_file(path)?;
+        let identity = FileIdentity::of_handle(&file).ok();
+        let bytes = photocraft_format::read::read_all(&mut file, len)?;
+        let identity = identity.filter(|before| FileIdentity::of_handle(&file).is_ok_and(|after| after == *before));
+        let opened = identity.map(|identity| Self { identity, content: *blake3::hash(&bytes).as_bytes() });
+        Ok((bytes, opened))
+    }
+
+    /// Whether `bytes` are what this file held when it was read.
+    pub fn held(&self, bytes: &[u8]) -> bool {
+        self.content == *blake3::hash(bytes).as_bytes()
     }
 
     /// Whether the file `path` leads to now is this one with the same content. Where its identity can't tell, the file is
@@ -1833,7 +1841,9 @@ mod tests {
     fn a_file_rewritten_in_place_is_told_by_its_content() {
         let path = std::env::temp_dir().join(format!("photocraft-opened-file-{}", std::process::id()));
         std::fs::write(&path, b"the photograph").unwrap();
-        let opened = super::OpenedFile::holding(&path, b"the photograph").unwrap();
+        let (bytes, opened) = super::OpenedFile::read(&path).unwrap();
+        let opened = opened.unwrap();
+        assert!(bytes == b"the photograph" && opened.held(&bytes) && !opened.held(b"another photo!"));
         assert!(opened.is_at(&path).unwrap());
         let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
         for (bytes, same) in [(b"another photo!", false), (b"the photograph", true)] {
