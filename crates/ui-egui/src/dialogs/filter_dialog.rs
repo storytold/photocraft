@@ -123,6 +123,11 @@ fn is_pixel_param(key: &str) -> bool {
     )
 }
 
+/// Defringe's Width names its range on hover, without a unit, as the reference application does (#30577).
+fn defringe_width_tooltip(command: &str, p: Param) -> Param {
+    if command == "layer.matting.defringe" && p.key == "width" { p.tooltip(tl!("Minimum: 1, Maximum: 200")) } else { p }
+}
+
 /// A range field's unit, with the precision and step of the rows that set them with it. Unsharp Mask uses tenths of a
 /// pixel, including the 0.1 px minimum. A plain "px" label instead of the pixel unit kind keeps the field at the default
 /// precision, so it shows what the preview and Apply use: the pixel kind would show whole pixels.
@@ -677,6 +682,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                     _ => p,
                 };
             }
+            p = defringe_width_tooltip(command, p);
             name_feather_row(command, &mut p);
             if p.key == "seed" && matches!(p.kind, ParamKind::Int { .. }) {
                 p = p.randomize();
@@ -3195,6 +3201,10 @@ mod duotone_reopen_tests;
 
 #[cfg(test)]
 mod hdr_toning_reopen_tests;
+
+#[cfg(test)]
+#[path = "defringe_width_tooltip_tests.rs"]
+mod defringe_width_tooltip_tests;
 
 #[cfg(test)]
 mod shadows_highlights_reopen_tests;
