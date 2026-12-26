@@ -1264,6 +1264,26 @@ fn toggle_opentype(s: &mut Session, p: &Value, tag: &'static str) -> Result<Valu
     Ok(json!({"feature": tag, "on": on}))
 }
 
+/// Type › OpenType › Oldstyle: proportional old-style figures on text with the normal figures, and back (#32339). Text
+/// that has other figures set keeps them, and only its old-style shapes change. The result's `numerals` is the figure
+/// style the edit starts with afterwards, `null` for a mix the Numerals submenu has no entry for.
+fn toggle_oldstyle(s: &mut Session, p: &Value) -> Result<Value> {
+    let (t, start_char) = representative_start(s, p)?;
+    let cur = t.is_some_and(|t| feature_on_at(t, start_char, "onum"));
+    let on = p.get("on").and_then(Value::as_bool).unwrap_or(!cur);
+    with_opentype_targets(s, p, |t, (a, b)| {
+        style_range(t, a.min(b), a.max(b), &|st| match (numerals_style_of(st), on) {
+            (Some(NumeralsStyle::Default), true) => apply_numerals(st, NumeralsStyle::ProportionalOldstyle),
+            (Some(NumeralsStyle::ProportionalOldstyle), false) => apply_numerals(st, NumeralsStyle::Default),
+            _ => set_feature(st, "onum", on),
+        });
+        Ok(())
+    })?;
+    let (t, start_char) = representative_start(s, p)?;
+    let numerals = t.and_then(|t| numerals_style_at(t, start_char)).map(NumeralsStyle::id);
+    Ok(json!({"feature": "onum", "on": on, "numerals": numerals}))
+}
+
 /// The tag of the Kana row: the font's horizontal kana alternates (#18312).
 pub const KANA_FEATURE_TAG: &str = "hkna";
 
@@ -2010,7 +2030,7 @@ pub fn specs() -> Vec<CommandSpec> {
             s, p, "dlig"
         )),
         spec!("type.openType.swash", "Swash", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(s, p, "swsh")),
-        spec!("type.openType.oldstyle", "Oldstyle", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(s, p, "onum")),
+        spec!("type.openType.oldstyle", "Oldstyle", &["Type", "OpenType"], OT, has_format_target, toggle_oldstyle),
         spec!("type.openType.stylisticAlternates", "Stylistic Alternates", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(s, p, "salt")),
         spec!("type.openType.titlingAlternates", "Titling Alternates", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(s, p, "titl")),
         spec!("type.openType.ornaments", "Ornaments", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(s, p, "ornm")),
@@ -2222,6 +2242,10 @@ mod type_reset_character_tests;
 #[cfg(test)]
 #[path = "type_opentype_justification_alternates_tests.rs"]
 mod type_opentype_justification_alternates_tests;
+
+#[cfg(test)]
+#[path = "type_opentype_oldstyle_tests.rs"]
+mod type_opentype_oldstyle_tests;
 
 #[cfg(test)]
 #[path = "type_update_all_layers_tests.rs"]
