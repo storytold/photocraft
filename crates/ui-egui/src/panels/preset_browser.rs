@@ -308,6 +308,8 @@ type RowItems<'a> = Box<dyn Fn(&PresetKey) -> Vec<Entry<String>> + 'a>;
 /// How one panel's browser differs from the common one.
 #[derive(Default)]
 struct Look<'a> {
+    /// The active layer has no style to save. Other preset panels keep New available.
+    disable_new: bool,
     /// The most height the presets take before they scroll; else the available height.
     room_height: Option<f32>,
     /// The shape of a grid tile.
@@ -357,6 +359,7 @@ fn show(
     let mut footer = PresetFooterOptions::new()
         .new_group(!look.flat)
         .can_delete(can_delete)
+        .can_create(!look.disable_new)
         .slider(look.list_style.is_none())
         .new_icon(IconId::new(crate::icons::FOOTER_NEW));
     if let Some(leading) = look.leading {
@@ -867,7 +870,19 @@ pub fn styles_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let library = StyleLibrary::held(app);
     let source = panel_source(PanelInputs::new(&app.ui.presets_ui, STYLES, folders, library), style_thumb);
     let zone = canvas_zone(app);
-    let look = Look { room_height: Some(STYLES_HEIGHT), ..Look::default() };
+    let layer = app.session.active().and_then(|st| st.doc.layer(st.active_layer?));
+    let disable_new = layer.is_none_or(|layer| {
+        // Hidden effects and non-default blending options can still be saved as a style.
+        let default_blend = if layer.is_group() { photocraft_doc::BlendMode::PassThrough } else { photocraft_doc::BlendMode::Normal };
+        layer.effects.items.is_empty()
+            && layer.blend == default_blend
+            && layer.opacity == 1.0
+            && layer.fill_opacity == 1.0
+            && layer.excluded_channels == 0
+            && layer.advanced == Default::default()
+            && layer.blend_if.is_default()
+    });
+    let look = Look { room_height: Some(STYLES_HEIGHT), disable_new, ..Look::default() };
     let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, STYLES, &source, look);
     apply(app, ui.ctx(), STYLES, &names, &keys, events);
 }
@@ -3160,6 +3175,10 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
     }
     picked
 }
+
+#[cfg(test)]
+#[path = "styles_panel_new_enabled_tests.rs"]
+mod styles_panel_new_enabled_tests;
 
 #[cfg(test)]
 mod tests;
