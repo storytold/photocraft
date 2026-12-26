@@ -780,6 +780,7 @@ pub fn specs() -> Vec<CommandSpec> {
             run: |s, p| {
                 let (id, mut params) = last_filter(s).ok_or_else(|| EngineError::Other("no filter applied yet".into()))?;
                 draws_on_this_layer(s, &id, p).map_err(EngineError::Other)?;
+                repeat_lock_refusal(s, p)?;
                 if let Some(target) = p.get("target") {
                     if params.is_null() {
                         params = json!({});
@@ -808,7 +809,7 @@ pub fn is_drawing_filter(id: &str) -> bool {
 
 /// The refusal of a mask or channel target in `params` (the target a call runs with, the Channels panel's filled in):
 /// a drawing filter draws on the layer's pixels only.
-pub(crate) fn drawing_target_refusal(params: &Value) -> std::result::Result<(), String> {
+fn drawing_target_refusal(params: &Value) -> std::result::Result<(), String> {
     if crate::channel_cmds::target_of(params) == crate::channel_cmds::Target::Pixels {
         Ok(())
     } else {
@@ -818,7 +819,7 @@ pub(crate) fn drawing_target_refusal(params: &Value) -> std::result::Result<(), 
 
 /// The refusal of a hidden `layer` (or one in a hidden group) for the repeat of `id`. Measured for Picture Frame. The
 /// other two keep drawing on a hidden layer, as they do from their own menu entries.
-pub(crate) fn drawing_hidden_refusal(s: &Session, id: &str, layer: photocraft_doc::LayerId) -> std::result::Result<(), String> {
+fn drawing_hidden_refusal(s: &Session, id: &str, layer: photocraft_doc::LayerId) -> std::result::Result<(), String> {
     if id == "filter.render.pictureFrame" && s.active().is_some_and(|state| !crate::hidden_target::shown(&state.doc, layer)) {
         return Err(crate::hidden_target::HIDDEN.into());
     }
@@ -828,17 +829,45 @@ pub(crate) fn drawing_hidden_refusal(s: &Session, id: &str, layer: photocraft_do
 /// Whether Last Filter may repeat `id` on the layer that `params` name, or on the active one. A drawing filter adds a
 /// layer of its own where it finds no pixels to draw on, and a repeat must not. It draws on the layer's pixels only,
 /// so a mask or channel target, named by the call or by the Channels panel, is refused rather than ignored.
-pub(crate) fn draws_on_this_layer(s: &Session, id: &str, params: &Value) -> std::result::Result<(), String> {
+fn draws_on_this_layer(s: &Session, id: &str, params: &Value) -> std::result::Result<(), String> {
     if !is_drawing_filter(id) {
         return Ok(());
     }
     drawing_target_refusal(&crate::channel_cmds::inject_target(s, id, params.clone()))?;
     let layer = crate::commands::layer_param(s, params).map_err(|e| e.to_string())?;
     drawing_hidden_refusal(s, id, layer)?;
+    if let Some(why) = crate::ink_background_refusal(s).filter(|_| s.active().is_some_and(|state| state.active_layer == Some(layer))) {
+        return Err(why.into());
+    }
     match s.active().and_then(|state| state.doc.layer(layer)) {
         Some(layer) if matches!(layer.content, LayerContent::Raster(_)) && layer.generative.is_none() => Ok(()),
         _ => Err("this filter draws on a pixel layer only".into()),
     }
+}
+
+/// The precondition of Last Filter repeating the drawing filter `id` with `params` (their target filled in): judged on
+/// the layer they name, where the repeat runs, else on the active one.
+pub(crate) fn drawing_repeat_enabled(s: &Session, id: &str, params: &Value) -> std::result::Result<(), String> {
+    let active = s.active().ok_or("no document open")?.active_layer;
+    drawing_target_refusal(params)?;
+    let layer = crate::commands::layer_param(s, params).map_err(|e| e.to_string())?;
+    drawing_hidden_refusal(s, id, layer)?;
+    // Only the active layer is refused in the words of the plain filters. The shell offers to rasterize the active Type
+    // layer on them, which must not happen for a repeat on another layer.
+    if active == Some(layer) {
+        pixel_layer_filterable(s)?;
+    }
+    draws_on_this_layer(s, id, params)
+}
+
+/// Why Last Filter with `params` must not repeat a drawing filter on a layer with locked pixels. The filter's command
+/// refuses it too, but only after a floating selection has dropped. Last Filter stays live there, as the filter does.
+pub(crate) fn repeat_lock_refusal(s: &Session, params: &Value) -> Result<()> {
+    if !last_filter(s).is_some_and(|(filter, _)| is_drawing_filter(&filter)) {
+        return Ok(());
+    }
+    let layer = crate::commands::layer_param(s, params)?;
+    crate::commands::check_pixels_unlocked(&s.active().ok_or(EngineError::NoDocument)?.doc, layer)
 }
 
 /// The most recent filter command in the session journal, retargeted at the active layer: dialogs
@@ -858,13 +887,13 @@ pub fn last_filter(s: &Session) -> Option<(String, Value)> {
 /// The `redirect` hook: Last Filter runs as the filter it repeats, journaled, recorded in an
 /// action, faded and run as a job like that filter, so a recorded step replays the same filter
 /// anywhere (#3089), as Transform Again records its transform (#1440). The `target` and `layer` it
-/// was called with carry over. With no filter yet, or one that can't draw on the layer, it runs itself and fails its
-/// precondition.
+/// was called with carry over. With no filter yet, or one that can't draw on the layer (its pixels locked included), it
+/// runs itself and is refused.
 pub(crate) fn repeat_last_filter(s: &Session, id: &str, params: &Value) -> Option<(String, Value)> {
     if id != "filter.lastFilter" {
         return None;
     }
-    let (filter, mut p) = last_filter(s).filter(|(f, _)| f != id && draws_on_this_layer(s, f, params).is_ok())?;
+    let (filter, mut p) = last_filter(s).filter(|(f, _)| f != id && draws_on_this_layer(s, f, params).is_ok() && repeat_lock_refusal(s, params).is_ok())?;
     for key in ["target", "layer"] {
         if let Some(value) = params.get(key) {
             if p.is_null() {

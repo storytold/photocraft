@@ -169,8 +169,8 @@ fn refuses_masks(id: &str) -> bool {
 /// edits a targeted layer mask (`"target":"mask"`) needs the layer to have a mask, whatever its
 /// content, plus an RGB or Grayscale document for the Camera Raw Filter; and Liquify and Camera
 /// Raw on an alpha channel or the Quick Mask need that channel, not a pixel layer; Last Filter repeating a drawing
-/// filter refuses any mask or channel or a hidden layer (Picture Frame), and judges a call that names the pixels on the
-/// layer, not on the panel's target. None when the
+/// filter refuses any mask or channel or a hidden layer (Picture Frame), and is judged on the layer the call names
+/// (else the active one), on its pixels when the call names them, whatever the panel targets. None when the
 /// command's own precondition applies. Channel Mixer and Hue/Saturation check every target but the
 /// filter mask itself, a layer mask included (#14406, #14749).
 pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
@@ -219,27 +219,14 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     {
         return Some(r);
     }
-    // Last Filter repeating a drawing filter (Flame, Picture Frame, Tree) draws on pixels only: a mask or channel target
-    // refuses it before anything else is checked, so the Type-layer refusal of `has_filterable_layer` cannot lead to a
-    // rasterize prompt for a repeat that is then refused.
+    // Last Filter repeating a drawing filter (Flame, Picture Frame, Tree) draws on the pixels of the layer the call
+    // names, else of the active one, so it is judged there. The command's own check would judge the active layer and
+    // fill the panel's target in over pixels the call names.
     if id == "filter.lastFilter"
         && let Some((filter, _)) = crate::filters::last_filter(s)
         && crate::filters::is_drawing_filter(&filter)
     {
-        if let Err(why) = crate::filters::drawing_target_refusal(p) {
-            return Some(Err(why));
-        }
-        // A hidden layer likewise refuses it before the Type-layer refusal can lead to a rasterize prompt.
-        if let Ok(layer) = crate::commands::layer_param(s, p)
-            && let Err(why) = crate::filters::drawing_hidden_refusal(s, &filter, layer)
-        {
-            return Some(Err(why));
-        }
-        // A call that names the layer's pixels is judged on them, whatever the Channels panel targets: the command's own
-        // check would fill the panel's target in again and refuse it.
-        if p.get("target").is_some() {
-            return Some(crate::filters::pixel_layer_filterable(s).and_then(|()| crate::filters::draws_on_this_layer(s, &filter, p)));
-        }
+        return Some(crate::filters::drawing_repeat_enabled(s, &filter, p));
     }
     match target_of(p) {
         // Photoshop greys these out on a targeted mask or channel, so a target named in the params

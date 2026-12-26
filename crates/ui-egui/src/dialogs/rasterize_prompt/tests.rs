@@ -491,9 +491,17 @@ fn last_filter_repeating_a_drawing_filter_asks_nothing_it_would_refuse() {
         app.run("channel.new", json!({"name": "Alpha 1", "fill": "black"})).unwrap();
         app.run("channel.target", json!({"channel": "composite"})).unwrap();
         app.run(filter, json!({})).unwrap();
-        let text = app.session.active().unwrap().doc.layers.iter().find(|l| matches!(l.content, LayerContent::Text(_))).unwrap().id;
+        let drawn = app.session.active().unwrap().active_layer.unwrap();
+        app.run("layer.new.group", json!({})).unwrap();
+        let group = app.session.active().unwrap().active_layer.unwrap();
+        let text = app.session.active().unwrap().doc.walk().into_iter().find(|(_, _, l)| matches!(l.content, LayerContent::Text(_))).unwrap().2.id;
         app.run("layer.select", json!({"layer": text.0})).unwrap();
         let last = "filter.lastFilter";
+        // The repeat would run on the layer the call names, so the text is not rasterized for it.
+        for named in [drawn, group] {
+            assert!(filter_needs(&app, last, &json!({"layer": named.0})).is_none(), "{filter}: another layer named");
+        }
+        assert!(filter_needs(&app, last, &json!({"layer": text.0})).is_some(), "{filter}: the type layer named asks");
         assert!(filter_needs(&app, last, &Value::Null).is_some(), "{filter}: the pixels ask");
         assert!(filter_needs(&app, last, &json!({"target": "pixels"})).is_some(), "{filter}: the pixels named ask");
         assert!(filter_needs(&app, last, &json!({"target": {"channel": 0}})).is_none(), "{filter}: the channel named");

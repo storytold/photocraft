@@ -193,6 +193,74 @@ fn a_hidden_type_layer_is_refused_before_it_is_rasterized() {
 }
 
 #[test]
+fn the_layer_a_call_names_is_judged_not_the_active_one() {
+    for (id, params) in filters() {
+        let mut s = session();
+        s.execute(id, params).unwrap();
+        let pixel = active(&s);
+        s.execute("type.create", json!({"x": 10, "y": 40, "text": "Hello"})).unwrap();
+        let text = active(&s);
+        // Pixels named while a Type layer is active: the repeat runs there.
+        for named in [json!({"layer": pixel.0}), json!({"layer": pixel.0, "target": "pixels"})] {
+            assert!(s.is_enabled_with(LAST, &named), "{id}: {named}");
+            s.execute(LAST, named).unwrap();
+        }
+        // A group named while a Type layer is active: not refused in the words that offer to rasterize the Type layer.
+        s.execute("layer.new.group", json!({})).unwrap();
+        let group = active(&s);
+        s.execute("layer.select", json!({"layer": text.0})).unwrap();
+        for named in [json!({"layer": group.0}), json!({"layer": group.0, "target": "pixels"})] {
+            let why = s.disabled_reason_with(LAST, &named).unwrap_or_default();
+            assert!(!why.is_empty() && !why.contains("active layer is a Type layer"), "{id}: {named}: {why}");
+        }
+        // A group named while pixels are active: greyed as it is refused.
+        s.execute("layer.select", json!({"layer": pixel.0})).unwrap();
+        assert!(!s.is_enabled_with(LAST, &json!({"layer": group.0})), "{id}");
+        assert!(s.execute(LAST, json!({"layer": group.0})).is_err(), "{id}");
+    }
+}
+
+#[test]
+fn a_refused_repeat_leaves_a_floating_selection_floating() {
+    for (id, params) in filters() {
+        // Locked pixels and a group, each as the active layer and as one the call names.
+        for (kind, named) in [("locked", false), ("locked", true), ("group", true)] {
+            let mut s = session();
+            paint(&mut s);
+            s.execute(id, params.clone()).unwrap();
+            let first = active(&s);
+            let refused = if kind == "group" {
+                s.execute("layer.new.group", json!({})).unwrap();
+                active(&s)
+            } else {
+                s.edit("lock", |doc, _| {
+                    doc.layer_mut(first).unwrap().locks.pixels = true;
+                    Ok(())
+                })
+                .unwrap();
+                first
+            };
+            let mut call = json!({});
+            let mut floated = first;
+            if named {
+                // Another layer floats, so only the named one can refuse.
+                s.execute("layer.new.layer", json!({})).unwrap();
+                paint(&mut s);
+                floated = active(&s);
+                call = json!({"layer": refused.0});
+            }
+            s.execute("layer.select", json!({"layer": floated.0})).unwrap();
+            s.execute("select.rect", json!({"x": 5, "y": 5, "width": 20, "height": 20})).unwrap();
+            s.execute("select.float", json!({"dx": 5})).unwrap();
+            let (doc, before) = (s.active().unwrap().doc.clone(), steps(&s));
+            assert!(s.execute(LAST, call).is_err(), "{id}, {kind}, named {named}");
+            assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "{id}, {kind}, named {named}: still floating");
+            assert!(Arc::ptr_eq(&s.active().unwrap().doc, &doc) && steps(&s) == before, "{id}, {kind}, named {named}: nothing changes");
+        }
+    }
+}
+
+#[test]
 fn a_call_naming_the_pixels_repeats_while_the_panel_targets_a_mask_or_channel() {
     for (id, params) in filters() {
         for panel in ["mask", "Alpha 1"] {
