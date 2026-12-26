@@ -60,8 +60,8 @@ fn an_alt_drag_of_an_anchor_copies_its_subpath_as_duplicate_paths() {
     let after = square(&app);
     assert_eq!((after.len(), &after[0]), (2, &before[0]), "the square stays");
     for (copy, source) in after[1].knots.iter().zip(&before[0].knots) {
-        let by = copy.anchor - source.anchor;
-        assert!((by.x - 20.0).abs() < 0.5 && (by.y - 30.0).abs() < 0.5, "{by:?}");
+        let (x, y) = (copy.anchor.x - source.anchor.x, copy.anchor.y - source.anchor.y);
+        assert!((x - 20.0).abs() < 0.5 && (y - 30.0).abs() < 0.5, "moved by {x}, {y}");
     }
     assert_eq!(app.ui.direct_selection.anchors, vec![[1, 0], [1, 1], [1, 2], [1, 3]], "the copy is selected");
     app.run("edit.undo", json!({})).unwrap();
