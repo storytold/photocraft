@@ -15,6 +15,9 @@
 //! Object. `ui.dialog.set` with `"choice": "alternate"` picks the conversion (the control adapter's `smartObject`);
 //! on a painting tool's question the same Alternate is Learn More (the adapter's `learnMore`).
 //!
+//! The pin warp (`edit.puppetWarp`) chosen on a type layer asks too, with OK and Cancel (#29675): the layer is
+//! rasterized, then the warp's session opens on it.
+//!
 //! The Classic gradient asks nothing on a type layer or a Smart Object: it shows the reference's
 //! alert and paints nothing (#12016). The Smart Object's alert also has Learn More, which opens the
 //! user guide's page about painting on a Smart Object (#12584). A painting tool's question about a type
@@ -23,6 +26,7 @@
 use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
 use std::sync::Mutex;
 
+use photocraft_engine::distort_cmds::PUPPET;
 use serde_json::{Value, json};
 
 use super::alerts;
@@ -41,7 +45,7 @@ pub enum Kind {
 }
 
 /// What the prompt asked about: rasterize `layer` (a `kind` layer); with `filter`, then run that
-/// filter and its params on it; with `patch`, then run `paint.patch` with those params (#12121); with
+/// filter (or the pin warp, #29675) and its params on it; with `patch`, then run `paint.patch` with those params (#12121); with
 /// `cam`, then drop the selection as the Content-Aware Move drag had worked out (#12187).
 // Whether Convert is offered is fixed when the prompt opens (the button exists or not), so the tag does not carry it.
 pub(crate) struct Rasterize {
@@ -444,6 +448,52 @@ pub fn intercept_filter(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
     Some(Ok(json!({"dialog": dialog.value()})))
 }
 
+/// The active type layer when `id` is the pin warp and only needs it rasterized (#29675): nothing is selected, and the
+/// layer itself is the target, shown and free of locks. A hidden or locked type layer, one whose mask or path is
+/// targeted and one whose text is being edited were not measured and stay greyed, as the engine greys them. Waiting
+/// Remove strokes, a pending crop and a running job grey it too, so OK's re-check refuses them before anything is written.
+pub fn pin_warp_needs(app: &PhotocraftApp, id: &str) -> Option<photocraft_doc::LayerId> {
+    if id != PUPPET || app.ui.transform.is_some() || app.ui.text_edit.is_some() || app.distort.puppet.is_some() || app.distort.perspective.is_some() {
+        return None;
+    }
+    let (Kind::Type, layer) = target(app)? else { return None };
+    if app.vector_mask_targeted() || app.ui.selected_path.is_some() {
+        return None;
+    }
+    let doc = &app.session.active()?.doc;
+    let shown = doc.path_of(layer).is_some_and(|path| doc.shown_at(&path));
+    // The engine names the layer's kind before a running job, and a pending crop greys the item by itself.
+    // Waiting Remove strokes grey the item and make the invoke refuse it, so OK must not rasterize first.
+    if app.session.job_conflict_reason(id).is_some()
+        || crate::crop_ui::blocks(app, id)
+        || crate::perspective_crop_ui::blocks_menu(app, id)
+        || crate::retouch_ui::wait::blocks(app, id)
+    {
+        return None;
+    }
+    if doc.selection.is_some() || !shown || doc.effective_locks(layer) != photocraft_doc::Locks::default() {
+        return None;
+    }
+    // Any other reason (several layers selected) keeps the item grey.
+    app.session.disabled_reason(id)?.contains("active layer is a Type layer").then_some(layer)
+}
+
+/// The pin warp chosen on a type layer: open the prompt instead and return its answer to the caller. A call with
+/// params (pins, or a control call for an open session) is not the menu's and goes on to the engine, which refuses it.
+pub fn intercept_pin_warp(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    if !(params.is_null() || params.as_object().is_some_and(|given| given.is_empty())) {
+        return None;
+    }
+    let layer = pin_warp_needs(app, id)?;
+    let prompt = StandardPrompt::custom(tl!(Kind::Type.message()).to_owned())
+        .title(tl!("PhotoCraft").to_owned())
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .tag(Rasterize { kind: Kind::Type, doc: active_doc(app), layer: layer.0, filter: Some((id.to_owned(), json!({}))), patch: None, cam: None });
+    let opened = alerts::open_prompt(app, prompt);
+    Some(opened.map(|dialog| json!({"dialog": dialog.value()})).map_err(|_| "answer the open question first".to_owned()))
+}
+
 /// The `PROMPTS` entry: Proceed rasterizes, Alternate converts to a Smart Object (the filter prompt)
 /// or opens the help page (a painting tool's Learn More, #28508), Cancel does nothing. The filter of
 /// a filter prompt runs at once, as the menu would, now that the layer can take it. A patch prompt's
@@ -587,10 +637,63 @@ fn rasterize_then_move(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64
     Ok(json!({ "rasterized": rasterized, "painted": painted }))
 }
 
+/// OK on the pin warp's prompt (#29675): rasterize the layer, then open the warp's session on it. The menu's rule is
+/// asked again first, as the active layer, the selection or a lock may have changed since, and text the warp has no mesh
+/// for (no opaque pixels) is refused before anything is written, so it stays editable.
+fn rasterize_then_pin_warp(app: &mut PhotocraftApp, ctx: &egui::Context, params: Value, layer: u64) -> Result<Value, String> {
+    if pin_warp_needs(app, PUPPET).map(|id| id.0) != Some(layer) {
+        return Err(
+            "nothing was rasterized: the layer, the selection or the target changed, or a job, a crop, waiting Remove strokes or another edit is open".into()
+        );
+    }
+    if let Some(doc) = app.session.active().map(|st| &st.doc)
+        && let Some(photocraft_doc::LayerContent::Text(text)) = doc.layer(photocraft_doc::LayerId(layer)).map(|l| &l.content)
+    {
+        match &text.cache {
+            Some(pixels) => crate::puppet_ui::check_pixels(ctx, pixels)?,
+            // Not rendered yet: the pixels the rasterize command would make.
+            None => {
+                let mut text = text.clone();
+                photocraft_engine::type_cmds::refresh(doc, &mut text);
+                if let Some(pixels) = &text.cache {
+                    crate::puppet_ui::check_pixels(ctx, pixels)?;
+                }
+            }
+        }
+    }
+    let toggle_greyed = app.session.active().is_some_and(|st| st.history.undo_or_redo_last());
+    let rasterized = app.run(Kind::Type.command(), json!({ "layer": layer }))?;
+    let session = match crate::menus::invoke(app, ctx, PUPPET, params) {
+        Ok(session) => session,
+        Err(err) => {
+            // A refusal the re-check above cannot see (an automation policy, say) must not leave the text rasterized
+            // with no session: the rasterize step is taken back, so the layer stays editable text.
+            if app.distort.puppet.is_none() {
+                let before = app.ui.status.clone();
+                let before_error = app.ui.status_error;
+                // Taking back the rasterize step is not an Edit › Undo: Toggle Last State stays as it was.
+                if app.session.step_back()
+                    && toggle_greyed
+                    && let Some(st) = app.session.active_mut()
+                {
+                    st.history.note_undo_or_redo();
+                }
+                app.ui.status = before;
+                app.ui.status_error = before_error;
+            }
+            return Err(err);
+        }
+    };
+    Ok(json!({ "rasterized": rasterized, "session": session }))
+}
+
 /// The filter prompt's answer: convert (`smart`) or rasterize the layer, then run the filter.
 fn convert_for_filter(app: &mut PhotocraftApp, ctx: &egui::Context, smart: bool, filter: &str, params: Value, doc: u64, layer: u64) -> Result<Value, String> {
     if let Some(why) = stale_document(app, doc) {
         return Err(why);
+    }
+    if filter == PUPPET {
+        return rasterize_then_pin_warp(app, ctx, params, layer);
     }
     let command = if smart { "layer.smartObjects.convertToSmartObject" } else { Kind::Type.command() };
     let converted = app.run(command, json!({ "layer": layer }))?;
@@ -605,6 +708,10 @@ mod gradient_rasterize_alert_tests;
 mod learn_more_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "../puppet_type_layer_tests.rs"]
+mod puppet_type_layer_tests;
 
 #[cfg(test)]
 #[path = "../cam_rasterize_prompt_tests.rs"]
