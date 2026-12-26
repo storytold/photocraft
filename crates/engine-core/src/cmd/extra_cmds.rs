@@ -40,14 +40,27 @@ fn has_pixels(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-fn has_mask(s: &Session) -> std::result::Result<(), String> {
+pub(super) fn has_mask(s: &Session) -> std::result::Result<(), String> {
     active_layer(s)?.mask.as_ref().map(|_| ()).ok_or_else(|| "the active layer has no layer mask".into())
 }
 
 fn has_clip_and_selection(s: &Session) -> std::result::Result<(), String> {
+    paste_into_ready(s, &crate::channel_cmds::inject_target(s, "edit.pasteSpecial.pasteInto", Value::Null))
+}
+
+/// Paste Into and Paste Outside need a clipboard, a selection and an active layer that is shown
+/// (#29687). A paste into the mask or channel `p` or the Channels panel targets adds no layer and
+/// needs none.
+pub(crate) fn paste_into_ready(s: &Session, p: &Value) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
     crate::edit_cmds::clip_ready(s)?;
-    d.doc.selection.as_ref().map(|_| ()).ok_or_else(|| "Paste Into needs a selection".into())
+    d.doc.selection.as_ref().ok_or("Paste Into needs a selection")?;
+    let pixels = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
+    if !pixels || crate::color_channels::target(s, p).map_err(|e| e.to_string())?.is_some() {
+        return Ok(());
+    }
+    let layer = d.active_layer.and_then(|id| d.doc.layer(id)).ok_or("no active layer")?;
+    if layer.visible { Ok(()) } else { Err("the active layer is hidden".into()) }
 }
 
 fn has_background(s: &Session) -> std::result::Result<(), String> {
@@ -225,6 +238,7 @@ fn stroke(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit("Stroke", |doc, _| {
         let canvas = doc.bounds();
         let (w, h) = (canvas.width() as usize, canvas.height() as usize);
+        let from_layer = doc.selection.is_none();
         let edge = match &doc.selection {
             Some(m) => sel::mask_from_surface(Some(m), canvas),
             None => {
@@ -254,22 +268,27 @@ fn stroke(s: &mut Session, p: &Value) -> Result<Value> {
         // outside, a pixel is stroked when its centre is less than width + 1 from a selected
         // pixel's; inside, less than width + ½ from an unselected pixel's (fitted to Photoshop's
         // strokes of a 14 px circle: 6 px Outside; 3, 5 and 6 px Inside). Both give whole
-        // pixels on straight edges. Soft selections keep soft edges.
+        // pixels on straight edges. Soft selections keep soft edges; a layer's own partly
+        // transparent edge is weighted by its alpha (#26654).
         let hard = padded.iter().all(|v| *v <= 0.0 || *v >= 1.0);
-        let in_r = if hard && in_px > 0 { in_px as f32 - 0.5 } else { in_px as f32 };
-        let mut outer = sel::expand(&padded, pw, ph, out_px as f32);
-        let mut inner = sel::contract(&padded, pw, ph, in_r);
-        if hard {
-            outer.iter_mut().for_each(|v| *v = if *v > 0.0 { 1.0 } else { 0.0 });
-            inner.iter_mut().for_each(|v| *v = if *v >= 1.0 { 1.0 } else { 0.0 });
-        }
-        let band: Vec<f32> = outer
-            .chunks_exact(pw)
-            .zip(inner.chunks_exact(pw))
-            .skip(pad)
-            .take(h)
-            .flat_map(|(o, i)| o.iter().zip(i).skip(pad).take(w).map(|(o, i)| (o - i).clamp(0.0, 1.0)))
-            .collect();
+        let band: Vec<f32> = if from_layer && !hard {
+            stroke_band::layer_edge_band(&padded, pad, (w, h), out_px, in_px)
+        } else {
+            let in_r = if hard && in_px > 0 { in_px as f32 - 0.5 } else { in_px as f32 };
+            let mut outer = sel::expand(&padded, pw, ph, out_px as f32);
+            let mut inner = sel::contract(&padded, pw, ph, in_r);
+            if hard {
+                outer.iter_mut().for_each(|v| *v = if *v > 0.0 { 1.0 } else { 0.0 });
+                inner.iter_mut().for_each(|v| *v = if *v >= 1.0 { 1.0 } else { 0.0 });
+            }
+            outer
+                .chunks_exact(pw)
+                .zip(inner.chunks_exact(pw))
+                .skip(pad)
+                .take(h)
+                .flat_map(|(o, i)| o.iter().zip(i).skip(pad).take(w).map(|(o, i)| (o - i).clamp(0.0, 1.0)))
+                .collect()
+        };
         let band = sel::mask_to_surface(&band, canvas);
         let (surf, lock) = crate::channel_cmds::target_surface(doc, Some(id), target)?;
         let area = band.content_bounds().intersect(&canvas);
@@ -363,10 +382,14 @@ fn targeted_vector_mask(s: &Session, p: &Value) -> Result<Option<(LayerId, [f64;
 /// What Edit › Transform's rotations and flips say when the Background is one of several selected layers (#28315).
 pub const ROTATE_LOCKED: &str = "Could not rotate because the layer is locked.";
 pub const FLIP_LOCKED: &str = "Could not flip because the layer is locked.";
+/// What Rotate 180° and Flip Horizontal say when a selected layer is linked to the Background (#28317).
+pub const ROTATE_LINKED_LOCKED: &str = "Could not rotate because linked layers are locked.";
+pub const FLIP_LINKED_LOCKED: &str = "Could not flip because linked layers are locked.";
 
 /// The `admit` hook that refuses a rotation or flip of several selected layers with the Background among them
-/// (#28315). `edit.transform` doesn't: [`transform_preset`] hands it a list. Refused here, before a floating
-/// selection drops, so that nothing changes. A named layer or a target that turns by itself runs.
+/// (#28315), and Rotate 180° and Flip Horizontal of a layer linked to it (#28317). `edit.transform` doesn't:
+/// [`transform_preset`] hands it a list. Refused here, before a floating selection drops, so that nothing changes.
+/// A named layer or a target that turns by itself runs.
 pub(crate) fn admit_transform_preset(s: &Session, id: &str, p: &Value) -> Result<()> {
     if !crate::transform_cmds::PRESETS.contains(&id) {
         return Ok(());
@@ -377,12 +400,20 @@ pub(crate) fn admit_transform_preset(s: &Session, id: &str, p: &Value) -> Result
     if crate::commands::explicit_layer(s, p)?.is_some()
         || !matches!(targeted_vector_mask(s, p), Ok(None))
         || !matches!(crate::transform_cmds::selection_lone_target(d, None, p), Ok(None))
-        || crate::transform_cmds::background_among(&d.doc, &crate::transform_cmds::selection_targets(d)).is_none()
     {
         return Ok(());
     }
-    let flip = matches!(id, "edit.transform.flipHorizontal" | "edit.transform.flipVertical");
-    Err(EngineError::Other(if flip { FLIP_LOCKED } else { ROTATE_LOCKED }.into()))
+    let ids = crate::transform_cmds::selection_targets(d);
+    let background = crate::transform_cmds::background_among(&d.doc, &ids).is_some();
+    // The other three entries were not measured with a linked Background and still turn the layer alone.
+    let message = match id {
+        "edit.transform.flipHorizontal" | "edit.transform.flipVertical" if background => FLIP_LOCKED,
+        _ if background => ROTATE_LOCKED,
+        "edit.transform.rotate180" if crate::transform_cmds::linked_background(&d.doc, &ids).is_some() => ROTATE_LINKED_LOCKED,
+        "edit.transform.flipHorizontal" if crate::transform_cmds::linked_background(&d.doc, &ids).is_some() => FLIP_LINKED_LOCKED,
+        _ => return Ok(()),
+    };
+    Err(EngineError::Other(message.into()))
 }
 
 /// Flips and turns about the centre of the box Free Transform would open: with a selection
@@ -521,7 +552,7 @@ fn paste_into(s: &mut Session, p: &Value, outside: bool) -> Result<Value> {
     if let Some(g) = group {
         crate::commands::check_all_unlocked(&d.doc, g)?;
     }
-    // Whole copied layers (#29650) are pasted by `paste_layers`, which names its step "Paste"; that name stays.
+    // Whole copied layers are pasted by `paste_layers`, which names some of them "Duplicate Layer" (#29650).
     let whole_layers =
         s.clipboard.as_ref().is_some_and(|clip| clip.layers.is_some()) && s.active().is_some_and(|d| crate::layer_copy_cmds::layered(d.doc.mode));
     let key = step_key(s, "pasteInto");
@@ -541,9 +572,9 @@ fn paste_into(s: &mut Session, p: &Value, outside: bool) -> Result<Value> {
     // the masked paste draws is recomposited (#2901).
     r2?;
     // The one step keeps the name of its first edit, the paste's: name it after the command (#29685),
-    // unless whole layers were pasted.
-    if !whole_layers && let Some(st) = s.active_mut() {
-        st.history.set_current_label(label);
+    // but whole layers "Paste": which name the reference gives them here is not measured (#29650).
+    if let Some(st) = s.active_mut() {
+        st.history.set_current_label(if whole_layers { "Paste" } else { label });
     }
     Ok(r)
 }
@@ -1033,7 +1064,7 @@ fn set_visible(s: &mut Session, p: &Value, visible: bool) -> Result<Value> {
         return crate::layer_multi_cmds::set_visible_selected(s, visible);
     }
     let id = layer_param(s, p)?;
-    s.edit_visibility(if visible { "Show Layer" } else { "Layer Visibility" }, |doc, _| {
+    s.edit_visibility("Layer Visibility", |doc, _| {
         doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.visible = visible;
         Ok(())
     })?;
@@ -1092,12 +1123,12 @@ fn show_only(s: &mut Session, p: &Value) -> Result<Value> {
         let snapshot = saved.map_or_else(|| walk.iter().map(|(_, _, l)| (l.id, l.visible)).collect(), |(_, v)| v.clone());
         // Layers inside the shown layer keep their visibility.
         let rows = walk.iter().filter(|(p, _, _)| p.len() <= path.len() || !p.starts_with(&path)).map(|(p, _, _)| (p.clone(), path.starts_with(p))).collect();
-        ("Show Only This Layer", rows, Some((id, snapshot)))
+        ("Layer Visibility", rows, Some((id, snapshot)))
     } else {
         let before: Option<std::collections::HashMap<LayerId, bool>> = saved.map(|(_, v)| v.iter().copied().collect());
         // Layers added since the snapshot keep their current visibility.
         let rows = walk.iter().map(|(p, _, l)| (p.clone(), before.as_ref().is_none_or(|b| b.get(&l.id).copied().unwrap_or(l.visible)))).collect();
-        ("Show Layers", rows, None)
+        ("Layer Visibility", rows, None)
     };
     s.edit_visibility(label, |doc, _| {
         for (p, visible) in &rows {
@@ -1113,8 +1144,43 @@ fn show_only(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "shownAlone": solo }))
 }
 
+/// Refuses a canvas `render_layer` cannot fill. Past the compositor's pixel cap it returns an
+/// empty buffer, which used to reach the region length assert (#25729); below the cap it returns
+/// a full buffer, so every size the compositor still renders keeps rasterizing.
+fn check_content_area(canvas: photocraft_geom::Rect) -> Result<()> {
+    crate::allocation::check_dense_within(canvas, 16, 16 * photocraft_compose::MAX_RENDER_PIXELS, "Rasterize Layer")
+}
+
+/// A solid or gradient fill layer's content in a CMYK document, in the inks the compositor draws:
+/// the layer's cached rendering while it is current, else the fill through the document's own
+/// profile, laid out in the layer's frame. A trip through RGB would give the built-in conversion's
+/// inks. `None` for anything else, and past the compositor's per-render limit.
+fn cmyk_fill_content(doc: &Document, l: &Layer) -> Option<photocraft_raster::Surface> {
+    let LayerContent::Fill(f) = &l.content else { return None };
+    let canvas = doc.bounds();
+    if doc.mode != photocraft_color::ColorMode::Cmyk
+        || matches!(f, photocraft_doc::Fill::Pattern { .. })
+        || u64::from(canvas.width()) * u64::from(canvas.height()) > photocraft_compose::MAX_RENDER_PIXELS
+    {
+        return None;
+    }
+    let surface = match &l.fill_cache {
+        Some(c) if c.fill == *f => {
+            let mut s = photocraft_raster::Surface::new(c.surface.format());
+            s.write_region(canvas, &c.surface.read_region(canvas));
+            s.prune();
+            s
+        }
+        _ => photocraft_color::convert::with_cmyk_space(photocraft_compose::cmyk_space(doc).as_ref(), || {
+            photocraft_compose::gradient_fill::render_cmyk_fill(f, canvas, photocraft_compose::fill_frame(l, canvas), doc.depth)
+        })?,
+    };
+    let fmt = doc.pixel_format();
+    Some(if surface.format() == fmt { surface } else { surface.convert(fmt) })
+}
+
 /// Pixels of a fill or smart-object layer's content alone (no mask, effects or opacity).
-fn content_pixels(doc: &Document, l: &Layer) -> photocraft_raster::Surface {
+fn content_pixels(doc: &Document, l: &Layer) -> Result<photocraft_raster::Surface> {
     let mut tmp = l.clone();
     tmp.mask = None;
     tmp.vector_mask = None;
@@ -1124,10 +1190,14 @@ fn content_pixels(doc: &Document, l: &Layer) -> photocraft_raster::Surface {
     tmp.blend = photocraft_color::BlendMode::Normal;
     tmp.clipped = false;
     tmp.visible = true;
+    if let Some(s) = cmyk_fill_content(doc, l) {
+        return Ok(s);
+    }
     let canvas = doc.bounds();
-    let buf = photocraft_compose::render_layer_in(doc, &tmp, canvas);
     let fmt = doc.pixel_format();
     let n = fmt.channels();
+    check_content_area(canvas)?;
+    let buf = photocraft_compose::render_layer_in(doc, &tmp, canvas);
     let mut data = vec![0.0f32; buf.px.len() * n];
     let cmyk = photocraft_compose::cmyk_space(doc);
     photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
@@ -1136,9 +1206,11 @@ fn content_pixels(doc: &Document, l: &Layer) -> photocraft_raster::Surface {
         }
     });
     let mut s = photocraft_raster::Surface::new(fmt);
-    s.write_region(canvas, &data);
+    if !buf.rect.is_empty() {
+        s.write_region(buf.rect, &data);
+    }
     s.prune();
-    s
+    Ok(s)
 }
 
 pub fn kind_of(s: &Session, id: LayerId) -> Option<&'static str> {
@@ -1207,7 +1279,7 @@ fn rasterize_content(s: &mut Session, id: LayerId, only: Option<&str>, key: &str
                 let surface = match &mut snap.content {
                     LayerContent::Smart(sm) => match sm.cache.take() {
                         Some(c) => c,
-                        None => content_pixels(&snapshot, &snap),
+                        None => content_pixels(&snapshot, &snap)?,
                     },
                     _ => return Err(EngineError::Other(format!("layer {} is not a smart object", id.0))),
                 };
@@ -1224,7 +1296,7 @@ fn rasterize_content(s: &mut Session, id: LayerId, only: Option<&str>, key: &str
             s.coalesce_request = Some(key.to_string());
             let r = s.edit("Rasterize Fill Content", |doc, _| {
                 let snap = doc.layer(id).cloned().ok_or(EngineError::NoLayer(id))?;
-                let px = content_pixels(doc, &snap);
+                let px = content_pixels(doc, &snap)?;
                 let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
                 l.content = LayerContent::Raster(px);
                 l.frame = None;
@@ -1322,6 +1394,23 @@ pub(crate) fn rasterize_all(s: &mut Session) -> Result<Value> {
         Ok(n)
     })?;
     Ok(json!({"rasterized": n}))
+}
+
+/// The scale, in percent, that keeps the printed size of something copied at `from` ppi in a document at `to` ppi.
+fn size_percent(from: f32, to: f32) -> f64 {
+    let percent = f64::from(to) / f64::from(from) * 100.0;
+    // Files store the resolution rounded (72 ppi can come back as 72.009): that is no other resolution.
+    let same = (percent - 100.0).abs() < 0.02;
+    if percent.is_finite() && percent > 0.0 && !same { percent } else { 100.0 }
+}
+
+/// Scale the sizes. A style without any, such as a Color Overlay, keeps its original PSD block.
+fn scale_pasted(fx: &mut photocraft_doc::Effects, percent: f64) {
+    let copied = fx.clone();
+    crate::image_cmds::scale_effects_rounded(fx, percent);
+    if fx.items == copied.items {
+        *fx = copied;
+    }
 }
 
 // ---------- registry ----------
@@ -1471,7 +1560,19 @@ pub fn specs() -> Vec<CommandSpec> {
                 excluded_channels: l.excluded_channels,
                 mode: d.doc.mode,
                 patterns,
+                resolution_dpi: d.doc.resolution_dpi,
             };
+            // Only the session clipboard changes. Share the document across this history step
+            // so undo leaves the copied style available and preserves a clean file.
+            crate::actions_cmds::before_action_edit(s);
+            let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+            let from = st.history.row_id(st.history.past_len());
+            st.history.set_current_layers(st.layer_target());
+            st.history.record("Copy Style", st.doc.clone(), st.layer_target());
+            st.trim_history();
+            st.coalesce = None;
+            crate::symmetry_cmds::state_made(st, from, st.symmetry.clone());
+            st.bump_view_revision(!st.is_dirty());
             *s.style_clipboard = Some(style);
             Ok(Value::Null)
         }),
@@ -1513,13 +1614,14 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                 }
                 let mut fx = style.effects;
-                s.edit("Paste Layer Style", |doc, _| {
+                s.edit("Paste Style", |doc, _| {
                     // A style copied from a document in another mode takes this one's colours.
                     let mode = doc.mode;
                     fx.items = std::mem::take(&mut fx.items).into_iter().map(|e| e.in_mode(mode)).collect();
                     // Pasted in Photoshop's canonical kind order whatever order the clipboard held
                     // (drop shadow last); same-kind instances keep their relative order.
                     photocraft_doc::sort_effects_canonical(&mut fx.items);
+                    scale_pasted(&mut fx, size_percent(style.resolution_dpi, doc.resolution_dpi));
                     // Blend If's Gray range carries over to any mode; its channel ranges and the
                     // channel restrictions only to the mode they were set in.
                     let same_mode = style.mode == mode;
@@ -1675,17 +1777,40 @@ mod layer_from_background_modes_tests;
 #[cfg(test)]
 #[path = "layer_from_background_visible_tests.rs"]
 mod layer_from_background_visible_tests;
+mod stroke_band;
+#[cfg(test)]
+#[path = "extra_cmds/stroke_edge_alpha_tests.rs"]
+mod stroke_edge_alpha_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path = "visibility_history_tests.rs"]
+mod visibility_history_tests;
 
 #[cfg(test)]
 #[path = "layer_from_background_history_tests.rs"]
 mod layer_from_background_history_tests;
 
 #[cfg(test)]
+#[path = "copy_paste_style_history_tests.rs"]
+mod copy_paste_style_history_tests;
+
+#[cfg(test)]
+#[path = "edit_paste_into_active_layer_tests.rs"]
+mod edit_paste_into_active_layer_tests;
+
+#[cfg(test)]
 #[path = "layer_from_background_dialog_tests.rs"]
 mod layer_from_background_dialog_tests;
 
 #[cfg(test)]
+#[path = "layer_show_only_history_name_tests.rs"]
+mod layer_show_only_history_name_tests;
+
+#[cfg(test)]
 #[path = "layer_from_background_greyed_mode_tests.rs"]
 mod layer_from_background_greyed_mode_tests;
+
+#[cfg(test)]
+#[path = "paste_style_resolution_tests.rs"]
+mod paste_style_resolution_tests;

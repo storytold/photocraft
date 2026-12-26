@@ -104,6 +104,38 @@ fn blend_hover_during_background_redraw_restores_committed_pixels() {
     assert_visible_pixels(&mut app, &[bounds]);
 }
 
+/// A pan while the hovered mode's reduced first picture is still to land draws what it exposes,
+/// also after another mode was hovered in between and waited for that picture.
+#[test]
+fn blend_hover_draws_what_a_pan_exposes_before_the_first_picture_lands() {
+    let _guard = photocraft_testkit::gpu_lock();
+    let Some(rs) = render_state() else { return };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.set_wgpu(rs);
+    app.background_jobs = true;
+    let gpu = app.gpu.clone().unwrap();
+    gpu.set_defer_px(100_000);
+    gpu.set_redraw_block(256);
+    app.run("file.new", json!({"width":1024,"height":768,"background":"#336699"})).unwrap();
+    let layer = app.run("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    app.run("edit.fill", json!({"color":"#cc8844"})).unwrap();
+    app.run("layer.layerStyle.stroke", json!({"size": 2, "color": "#ff0000", "position": "inside"})).unwrap();
+    app.run("layer.layerStyle.bevelEmboss", json!({"style": "stroke", "size": 6, "depth": 200})).unwrap();
+    let ctx = app.ctx().clone();
+    let (visible, panned) = (DRect::new(0, 0, 512, 768), DRect::new(512, 0, 1024, 768));
+    assert!(ensure_gpu(&mut app, &ctx, 0, visible, None, 0.4));
+    settle_redraw(&mut app);
+    // Nothing polls the redraw below, so its first picture stays to land.
+    for mode in [BlendMode::Multiply, BlendMode::Screen, BlendMode::Multiply] {
+        crate::blend_preview::hover(&mut app, &[photocraft_doc::LayerId(layer)], Some(mode));
+        assert!(ensure_gpu(&mut app, &ctx, 0, visible, None, 0.4));
+        assert!(!app.redraws.is_empty(), "fixture must draw the preview in the background");
+    }
+    assert!(ensure_gpu(&mut app, &ctx, 0, panned, None, 0.4));
+    settle_redraw(&mut app);
+    assert_visible_pixels(&mut app, &[visible, panned]);
+}
+
 fn settle_redraw(app: &mut PhotocraftApp) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let gpu = app.gpu.clone().unwrap();

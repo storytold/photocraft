@@ -37,6 +37,7 @@ pub(crate) enum Command {
     Batch(BatchArgs),
     Droplet(DropletArgs),
     Commands(CommandsArgs),
+    PerfReport(PerfReportArgs),
     Mcp(McpArgs),
     Serve(ServeArgs),
 }
@@ -51,7 +52,23 @@ impl Command {
             Self::Batch(args) => args.scratch.directory.as_deref(),
             Self::Serve(args) => args.scratch.directory.as_deref(),
             Self::Mcp(args) => args.scratch_dir.as_deref(),
-            Self::Droplet(_) | Self::Commands(_) => None,
+            Self::Droplet(_) | Self::Commands(_) | Self::PerfReport(_) => None,
+        }
+    }
+
+    /// `--no-system-fonts` was given.
+    pub(crate) fn no_system_fonts(&self) -> bool {
+        match self {
+            Self::Convert(ConvertArgs { fonts, .. })
+            | Self::Info(InfoArgs { fonts, .. })
+            | Self::Run(RunArgs { fonts, .. })
+            | Self::Batch(BatchArgs { fonts, .. })
+            | Self::Droplet(DropletArgs { fonts, .. })
+            | Self::Mcp(McpArgs { fonts, .. })
+            | Self::Serve(ServeArgs { fonts, .. }) => fonts.no_system_fonts,
+            // A command that takes no font flag (`commands`, and any added later) never turns
+            // the installed fonts off.
+            _ => false,
         }
     }
 }
@@ -61,6 +78,15 @@ pub(crate) struct ScratchArgs {
     /// Use this local directory to spill pixel tiles for the lifetime of the command
     #[arg(long = "scratch-dir", value_name = "DIR")]
     directory: Option<PathBuf>,
+}
+
+// For every subcommand that opens or draws documents itself.
+#[derive(Args)]
+pub(crate) struct FontArgs {
+    /// Draw text with the bundled fonts only, not those installed on this computer
+    /// (PHOTOCRAFT_NO_SYSTEM_FONTS=1 does the same)
+    #[arg(long)]
+    pub(crate) no_system_fonts: bool,
 }
 
 // How an image is written: shared by `convert`, `run` and `batch`.
@@ -116,9 +142,9 @@ pub(crate) struct ExportArgs {
     /// real image
     #[arg(long)]
     pub(crate) no_maximize_compatibility: bool,
-    /// Flat export metadata: all (default) keeps XMP, text and EXIF; none omits XMP and text;
-    /// scrub also omits EXIF and any resolution stored in EXIF. ICC profiles follow the usual rules.
-    /// Scrub requires a flat raster output; PSD, PSB and .pcraft otherwise keep their XMP.
+    /// Flat export metadata: all (default) keeps XMP, text and EXIF; none omits XMP, text and a
+    /// PDF's notes; scrub also omits EXIF and any resolution stored in EXIF. ICC profiles follow
+    /// the usual rules. Scrub requires a flat raster output; PSD, PSB and .pcraft otherwise keep their XMP.
     #[arg(long, value_name = "all|none|scrub", value_parser = metadata)]
     pub(crate) metadata: Option<ExportMetadata>,
 }
@@ -157,6 +183,8 @@ pub(crate) struct ConvertArgs {
     pub(crate) export: ExportArgs,
     #[command(flatten)]
     pub(crate) scratch: ScratchArgs,
+    #[command(flatten)]
+    pub(crate) fonts: FontArgs,
 }
 
 /// Print the document as JSON (size, mode, depth, layer tree)
@@ -174,6 +202,8 @@ pub(crate) struct InfoArgs {
     pub(crate) detail: bool,
     #[command(flatten)]
     pub(crate) scratch: ScratchArgs,
+    #[command(flatten)]
+    pub(crate) fonts: FontArgs,
 }
 
 /// Open a file (or start a new document), run engine commands in order, save the result
@@ -215,6 +245,8 @@ pub(crate) struct RunArgs {
     pub(crate) steps: Vec<Step>,
     #[command(flatten)]
     pub(crate) scratch: ScratchArgs,
+    #[command(flatten)]
+    pub(crate) fonts: FontArgs,
 }
 
 /// One `--cmd` or `--params` of `run`, in command-line order.
@@ -282,6 +314,8 @@ pub(crate) struct BatchArgs {
     pub(crate) export: ExportArgs,
     #[command(flatten)]
     pub(crate) scratch: ScratchArgs,
+    #[command(flatten)]
+    pub(crate) fonts: FontArgs,
 }
 
 /// Run a droplet (File › Automate › Create Droplet) on images and folders
@@ -296,6 +330,23 @@ pub(crate) struct DropletArgs {
     /// Override the output folder. Omit for Save and Close droplets.
     #[arg(long, value_name = "DIR")]
     pub(crate) out: Option<PathBuf>,
+    #[command(flatten)]
+    pub(crate) fonts: FontArgs,
+}
+
+/// Time a fixed set of operations on this computer and write an anonymous performance report
+///
+/// The report is a JSON file with the times, the processor, memory and system, and the installed
+/// plug-ins. It holds no names and no paths, and nothing is sent anywhere. The desktop app's
+/// Help > Performance Report also times the window and lists your changed settings.
+#[derive(Args)]
+pub(crate) struct PerfReportArgs {
+    /// Write the report to this file; without it, it goes to standard output
+    #[arg(long, value_name = "FILE")]
+    pub(crate) out: Option<PathBuf>,
+    /// Small pictures and one run each: a check that everything works, not a measurement
+    #[arg(long)]
+    pub(crate) quick: bool,
 }
 
 /// Summarize the engine commands by group, list a group, or show the parameters of command IDs
@@ -351,6 +402,8 @@ pub(crate) struct McpArgs {
     pub(crate) control: ControlArgs,
     #[command(flatten)]
     pub(crate) automation: AutomationArgs,
+    #[command(flatten)]
+    pub(crate) fonts: FontArgs,
 }
 
 /// Keep one headless session open and answer JSON lines on stdio, or on 127.0.0.1:<PORT>
@@ -377,6 +430,8 @@ pub(crate) struct ServeArgs {
     pub(crate) automation: AutomationArgs,
     #[command(flatten)]
     pub(crate) scratch: ScratchArgs,
+    #[command(flatten)]
+    pub(crate) fonts: FontArgs,
 }
 
 /// Why a value was refused: clap prints it after the flag and its value (exit 2).
@@ -423,6 +478,10 @@ enum ServerOptionError {
     /// Explicit GPU flags require headless MCP mode, not bridge mode.
     #[error("configure rendering on the desktop app; --gpu and --no-gpu require headless MCP mode")]
     BridgeGpu,
+    /// The app a bridge reaches, or the open window an `mcp` without `--headless` may hand the
+    /// work to, has its own fonts.
+    #[error("--no-system-fonts requires headless MCP mode; for the desktop app, start it with PHOTOCRAFT_NO_SYSTEM_FONTS=1")]
+    BridgeFonts,
     /// A token flag without the bridge or port that reads it would be ignored (#8035).
     #[error("{flag} requires {transport}")]
     NeedsTransport { flag: &'static str, transport: &'static str },
@@ -446,7 +505,7 @@ impl ServerOptionError {
     fn into_clap(self, cmd: &mut clap::Command) -> clap::Error {
         let kind = match self {
             Self::BridgeVar(_) | Self::GpuVar(_) => ErrorKind::ValueValidation,
-            Self::BridgeRoots | Self::BridgeGpu | Self::HeadlessBridge(_) | Self::BridgeWhenClosed => ErrorKind::ArgumentConflict,
+            Self::BridgeRoots | Self::BridgeGpu | Self::BridgeFonts | Self::HeadlessBridge(_) | Self::BridgeWhenClosed => ErrorKind::ArgumentConflict,
             Self::NeedsTransport { .. } | Self::McpNeedsRoots | Self::HeadlessNeedsRoots => ErrorKind::MissingRequiredArgument,
         };
         cmd.error(kind, self)
@@ -633,6 +692,10 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
                 if a.bridge.is_some() && (m.value_source("gpu") == Some(ValueSource::CommandLine) || m.value_source("no_gpu") == Some(ValueSource::CommandLine))
                 {
                     return Err(ServerOptionError::BridgeGpu.into_clap(sub));
+                }
+                // Without `--headless`, the open window serves the session when agents may use it.
+                if !a.headless && a.fonts.no_system_fonts && (a.bridge.is_some() || craft::automation::agents::mcp_flag()) {
+                    return Err(ServerOptionError::BridgeFonts.into_clap(sub));
                 }
                 check_server(sub, m, a.bridge.is_some(), "--bridge")?;
                 if a.bridge.is_some() && a.when_closed.is_some() {

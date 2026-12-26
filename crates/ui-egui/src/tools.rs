@@ -1,5 +1,7 @@
 pub mod adjustment_brush;
 pub(super) mod align_bar;
+#[cfg(test)]
+mod align_panel_tests;
 pub mod analysis;
 pub mod artboard_tool;
 pub mod bg_eraser_popup;
@@ -127,6 +129,8 @@ mod note_import_show_tests;
 #[cfg(test)]
 mod object_finder_overlay_tests;
 #[cfg(test)]
+mod object_selection_gear_heading_tests;
+#[cfg(test)]
 mod object_selection_gear_tests;
 #[cfg(test)]
 mod object_selection_mode_tests;
@@ -138,6 +142,8 @@ mod path_selection_ctrl_direct_tests;
 mod path_selection_select_mode_tests;
 #[cfg(test)]
 mod path_selection_shape_over_saved_path_tests;
+#[cfg(test)]
+mod pen_ctrl_alt_path_selection_tests;
 #[cfg(test)]
 mod symmetry_unsupported_alert_tests;
 
