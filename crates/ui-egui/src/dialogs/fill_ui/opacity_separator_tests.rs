@@ -134,6 +134,15 @@ fn fill_and_stroke_opacity_ignore_the_other_separator_in_both_regions() {
 
 /// A normal full app frame with a host for `locale`: the app's own number format reaches both dialogs through the
 /// shared Blending rows.
+///
+/// Scope of the number-region route: there is no in-app preference for it. The region enters only at startup, from
+/// the operating system's regional format, through the shared framework i18n (`Region::system()`); changing the
+/// interface-language preference changes the words, not the separators. A test process cannot change its OS
+/// region (read once, then cached), so `use_number_region` substitutes exactly that startup value, through the
+/// same `I18n::set_region` the startup catalogues are built with. Everything after it — `frame_input` carrying
+/// the host, the real `menus::invoke` command opening the dialog, and the typed reading — is the production
+/// path. The startup segment itself (OS region → framework i18n) is covered by launching the built app under a
+/// comma-region system locale and under a point-region one, not by a unit test.
 fn app_frame(command: &str, locale: &str) -> H {
     let command = command.to_owned();
     let locale = locale.to_owned();
