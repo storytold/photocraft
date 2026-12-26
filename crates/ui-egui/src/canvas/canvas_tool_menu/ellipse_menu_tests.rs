@@ -337,7 +337,9 @@ fn path_mode_opens_no_menu_while_a_pen_path_is_drawn() {
         app.ui.tool_options.shape_mode = VectorMode::Path;
         assert!(open_here(&mut app, tool, [10.0, 10.0]), "{tool:?}, Work Path {with_path}");
         app.ui.canvas_tool_menu = None;
-        pen_clicks(&mut app, &[(5.0, 5.0), (25.0, 5.0)]);
+        // Off the Work Path, where the Pen would add an anchor to it instead.
+        pen_clicks(&mut app, &[(4.0, 28.0), (14.0, 28.0)]);
+        assert!(super::pen_pending(&app), "the Pen's path is being drawn");
         app.ui.tool = tool;
         assert!(!open_here(&mut app, tool, [10.0, 10.0]), "{tool:?}, Work Path {with_path}: a Pen path is being drawn");
     }
