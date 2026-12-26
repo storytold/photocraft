@@ -421,7 +421,7 @@ fn embed_all_linked(s: &mut Session, _p: &Value) -> Result<Value> {
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
-fn has_smart_filters(s: &Session) -> std::result::Result<(), String> {
+pub(crate) fn has_smart_filters(s: &Session) -> std::result::Result<(), String> {
     if active_smart(s)?.smart_filters.is_empty() { Err("the smart object has no smart filters".into()) } else { Ok(()) }
 }
 /// Delete Filter Mask with `ifPresent` needs only a smart object.
@@ -430,6 +430,28 @@ pub(crate) fn smart_layer_active(s: &Session) -> std::result::Result<(), String>
 }
 fn has_filter_mask(s: &Session) -> std::result::Result<(), String> {
     active_smart(s)?.filter_mask.as_ref().map(|_| ()).ok_or_else(|| "the smart object has no filter mask".into())
+}
+/// Layer › Smart Filter works on one smart object: its entries, and calls that name no layer, are refused with several
+/// layers selected (#30609). A call that names its layer goes by [`named_smart_filter_check`] instead.
+fn one_layer_selected(s: &Session) -> std::result::Result<(), String> {
+    if s.active().is_some_and(|d| d.selected_layers().len() > 1) { Err("several layers are selected: select one smart object".into()) } else { Ok(()) }
+}
+fn menu_has_smart_filters(s: &Session) -> std::result::Result<(), String> {
+    has_smart_filters(s)?;
+    one_layer_selected(s)
+}
+fn menu_has_filter_mask(s: &Session) -> std::result::Result<(), String> {
+    has_filter_mask(s)?;
+    one_layer_selected(s)
+}
+/// What a Layer › Smart Filter command that names its layer asks of it, whatever else is selected; `None` for the
+/// other commands.
+pub(crate) fn named_smart_filter_check(s: &Session, id: &str) -> Option<std::result::Result<(), String>> {
+    match id {
+        "layer.smartFilter.disableSmartFilters" | "layer.smartFilter.blendingOptions" | "layer.smartFilter.clearSmartFilters" => Some(has_smart_filters(s)),
+        "layer.smartFilter.deleteFilterMask" | "layer.smartFilter.disableFilterMask" => Some(has_filter_mask(s)),
+        _ => None,
+    }
 }
 fn convertible(s: &Session) -> std::result::Result<(), String> {
     let mode = s.active().ok_or("no document open")?.doc.mode;
@@ -726,7 +748,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Disable Smart Filters",
             SF,
             r##"{"layer":id?,"enabled":bool? (default: toggle)}"##,
-            has_smart_filters,
+            menu_has_smart_filters,
             |s, p| {
                 edit_filters(s, p, "Disable Smart Filters", |sm| {
                     sm.filters_enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(!sm.filters_enabled);
@@ -739,7 +761,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Delete Filter Mask",
             SF,
             r##"{"layer":id?,"ifPresent":bool=false (true: a smart object without a filter mask is left as it is, as a Photoshop action's step needs where Photoshop added the mask by default)}"##,
-            has_filter_mask,
+            menu_has_filter_mask,
             |s, p| {
                 if p.get("ifPresent").and_then(Value::as_bool) == Some(true) {
                     let id = layer_param(s, p)?;
@@ -758,7 +780,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Disable Filter Mask",
             SF,
             r##"{"layer":id?,"enabled":bool? (default: toggle)}"##,
-            has_filter_mask,
+            menu_has_filter_mask,
             |s, p| {
                 edit_filters(s, p, "Disable Filter Mask", |sm| {
                     if let Some(m) = &mut sm.filter_mask {
@@ -772,11 +794,11 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartFilter.blendingOptions",
             "Blending Options…",
             SF,
-            r##"{"layer":id?,"index":u32? (0 = bottom; default top),"blend":str?,"opacity":0..1?}"##,
-            has_smart_filters,
+            r##"{"layer":id?,"index":u32? (0 = bottom; default top),"blend":str?,"opacity":0..1?,"activeLayer":bool=false (true: a call that names no `layer` edits the active layer, whatever else is selected, as a Photoshop action's step that targets the active layer needs)}"##,
+            menu_has_smart_filters,
             blending_options
         ),
-        spec!("layer.smartFilter.clearSmartFilters", "Clear Smart Filters", SF, r##"{"layer":id?}"##, has_smart_filters, |s, p| {
+        spec!("layer.smartFilter.clearSmartFilters", "Clear Smart Filters", SF, r##"{"layer":id?}"##, menu_has_smart_filters, |s, p| {
             edit_filters(s, p, "Clear Smart Filters", |sm| {
                 sm.smart_filters.clear();
                 sm.filter_mask = None;
@@ -841,6 +863,8 @@ mod psd_embedded_kind_tests;
 mod psd_library_link_tests;
 #[cfg(test)]
 mod reset_transform_enabled_tests;
+#[cfg(test)]
+mod several_layers_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

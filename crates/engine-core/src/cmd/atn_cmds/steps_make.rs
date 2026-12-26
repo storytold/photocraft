@@ -1297,7 +1297,7 @@ pub(super) fn set_from(d: &Descriptor) -> Mapped {
                 return unsupported;
             }
             let Some(opts) = get_obj(d, "filterFX").and_then(|f| get_obj(f, "blendOptions")) else { return unsupported };
-            let mut p = json!({"index": index});
+            let mut p = json!({"index": index, "activeLayer": true});
             if let Some(o) = get_num(opts, "Opct") {
                 p["opacity"] = json!(o / 100.0);
             }
