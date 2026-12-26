@@ -43,45 +43,34 @@ fn precise_and_caps_lock_give_the_crosshair(h: &mut Harness<'static, Box<Photocr
 }
 
 #[test]
-fn patch_and_content_aware_move_show_the_arrow_with_their_icon() {
-    for tool in [Tool::Patch, Tool::ContentAwareMove] {
-        let mut h = harness(tool);
-        let own = arrow_with(tool);
-        assert_eq!(cursor_at(&mut h, AT, Modifiers::NONE), own, "{tool:?}: the arrow with the tool's icon");
+fn patch_content_aware_move_artboard_and_crop_show_their_icon() {
+    let mut h = harness(Tool::Patch);
+    let tools = [
+        (Tool::Patch, arrow_with(Tool::Patch)),
+        (Tool::ContentAwareMove, arrow_with(Tool::ContentAwareMove)),
+        (Tool::Artboard, crosshair_with(Tool::Artboard)),
+        // Inside the untouched default frame.
+        (Tool::Crop, crosshair_with(Tool::Crop)),
+    ];
+    for (tool, own) in tools {
+        h.state_mut().ui.tool = tool;
+        h.run_steps(2);
+        assert_eq!(cursor_at(&mut h, AT, Modifiers::NONE), own, "{tool:?}: its own pointer with the tool's icon");
         precise_and_caps_lock_give_the_crosshair(&mut h, &own);
     }
-}
 
-#[test]
-fn patch_and_content_aware_move_keep_the_selection_cursors() {
-    for tool in [Tool::Patch, Tool::ContentAwareMove] {
-        let mut h = harness(tool);
-        h.state_mut().run("select.rect", json!({"x": 60, "y": 110, "width": 80, "height": 80})).unwrap();
+    h.state_mut().ui.tool = Tool::Patch;
+    h.state_mut().run("select.rect", json!({"x": 60, "y": 110, "width": 80, "height": 80})).unwrap();
+    for (tool, over_selection) in [
+        // #12130: Patch's arrow badge over the selection it would drag.
+        (Tool::Patch, Some(PaintedCursor::badged(CursorIcon::Crosshair, CursorBadge::Arrow).into())),
+        (Tool::ContentAwareMove, CROSSHAIR),
+    ] {
+        h.state_mut().ui.tool = tool;
         h.run_steps(2);
-        let over = cursor_at(&mut h, AT, Modifiers::NONE);
-        match tool {
-            // #12130: Patch's arrow badge over the selection it would drag.
-            Tool::Patch => assert_eq!(over, Some(PaintedCursor::badged(CursorIcon::Crosshair, CursorBadge::Arrow).into()), "Patch over the selection"),
-            _ => assert_eq!(over, CROSSHAIR, "Content-Aware Move over the selection keeps the plain crosshair"),
-        }
+        assert_eq!(cursor_at(&mut h, AT, Modifiers::NONE), over_selection, "{tool:?} over the selection");
         let add = cursor_at(&mut h, AT, Modifiers::SHIFT);
         assert_eq!(add, Some(PaintedCursor::badged(CursorIcon::Crosshair, CursorBadge::Add).into()), "{tool:?}: Shift adds, with its badge");
         assert_eq!(cursor_at(&mut h, [300.0, 50.0], Modifiers::NONE), arrow_with(tool), "{tool:?}: outside the selection, its own pointer");
     }
-}
-
-#[test]
-fn artboard_shows_the_crosshair_with_its_icon() {
-    let mut h = harness(Tool::Artboard);
-    let own = crosshair_with(Tool::Artboard);
-    assert_eq!(cursor_at(&mut h, AT, Modifiers::NONE), own, "the crosshair with the board icon");
-    precise_and_caps_lock_give_the_crosshair(&mut h, &own);
-}
-
-#[test]
-fn crop_shows_the_crosshair_with_its_icon_in_the_untouched_frame() {
-    let mut h = harness(Tool::Crop);
-    let own = crosshair_with(Tool::Crop);
-    assert_eq!(cursor_at(&mut h, AT, Modifiers::NONE), own, "inside the default frame: the crosshair with the crop icon");
-    precise_and_caps_lock_give_the_crosshair(&mut h, &own);
 }

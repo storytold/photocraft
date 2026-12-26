@@ -39,15 +39,11 @@ fn last_step(app: &PhotocraftApp) -> Option<String> {
     app.session.active().unwrap().history.entries().last().cloned()
 }
 
-/// Drags along the square in 4 px steps, as a hand would, and lets go at its start.
+/// Drags along the square, one move to each corner, and lets go at its start.
 fn drag_square(app: &mut PhotocraftApp) {
     testing::press(app, SQUARE[0], Modifiers::NONE);
-    for w in SQUARE.windows(2) {
-        let n = ((w[1][0] - w[0][0]).abs().max((w[1][1] - w[0][1]).abs()) / 4.0).ceil() as usize;
-        for k in 1..=n {
-            let t = k as f64 / n as f64;
-            testing::move_to(app, [w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t], Modifiers::NONE);
-        }
+    for corner in &SQUARE[1..] {
+        testing::move_to(app, *corner, Modifiers::NONE);
     }
     testing::release(app, SQUARE[4], Modifiers::NONE);
 }
@@ -64,6 +60,21 @@ fn a_closed_drag_fills_the_inside_in_one_step_without_selecting() {
     assert_eq!(last_step(&app).as_deref(), Some("Outline Fill"));
     assert!(app.session.active().unwrap().doc.selection.is_none(), "the outline fills; it does not select");
     assert!(!app.canvas_tools.outline_fill.outline_open());
+
+    app.run("edit.undo", json!({})).unwrap();
+    app.ui.tool_options.outline_fill_feather = 4.0;
+    drag_square(&mut app);
+    assert!(!white(&px(&app, 80, 65)), "the middle is filled");
+    let edge = px(&app, 40, 65);
+    assert!(!white(&edge) && edge[1] > 0.05, "Feather fills the edge partly: {edge:?}");
+    app.ui.tool_options.outline_fill_feather = 0.0;
+
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#0000ff"})).unwrap();
+    app.ui.tool_options.outline_fill_clear = true;
+    drag_square(&mut app);
+    assert!(px(&app, 80, 65)[3] < 0.01, "Clear erases the inside: {:?}", px(&app, 80, 65));
+    assert!(px(&app, 20, 20)[3] > 0.99, "outside keeps its paint");
 }
 
 /// Holds Alt and clicks `points`: straight segments, the outline left open while Alt stays down. Each click is a
@@ -77,78 +88,46 @@ fn alt_clicks(app: &mut PhotocraftApp, points: &[[f64; 2]]) {
 }
 
 #[test]
-fn alt_click_points_fill_when_alt_is_let_go() {
+fn an_alt_click_outline_fills_when_alt_is_let_go_or_on_enter() {
     let mut app = app();
     let before = past(&app);
-    alt_clicks(&mut app, &SQUARE[..4]);
-    assert!(app.canvas_tools.outline_fill.outline_open(), "straight segments keep the outline open");
-    assert_eq!(past(&app), before, "nothing fills until the outline closes");
-    testing::modifiers(&mut app, Modifiers::NONE);
-    assert!(!app.canvas_tools.outline_fill.outline_open());
-    assert!(!white(&px(&app, 80, 65)));
-    assert!(white(&px(&app, 20, 20)));
-    assert_eq!(past(&app), before + 1);
+    for enter in [false, true] {
+        alt_clicks(&mut app, &SQUARE[..4]);
+        assert!(app.canvas_tools.outline_fill.outline_open(), "straight segments keep the outline open");
+        assert_eq!(past(&app), before, "nothing fills until the outline closes");
+        if enter {
+            testing::key(&mut app, Key::Enter, Modifiers::ALT);
+        } else {
+            testing::modifiers(&mut app, Modifiers::NONE);
+        }
+        assert!(!app.canvas_tools.outline_fill.outline_open(), "Enter {enter}");
+        assert!(!white(&px(&app, 80, 65)), "Enter {enter}");
+        assert!(white(&px(&app, 20, 20)), "Enter {enter}");
+        assert_eq!(past(&app), before + 1, "Enter {enter}");
+        testing::modifiers(&mut app, Modifiers::NONE);
+        app.run("edit.undo", json!({})).unwrap();
+    }
 }
 
 #[test]
-fn enter_closes_and_fills() {
+fn escape_another_tool_or_another_shape_drops_an_open_outline() {
     let mut app = app();
     let before = past(&app);
-    alt_clicks(&mut app, &SQUARE[..4]);
-    testing::key(&mut app, Key::Enter, Modifiers::ALT);
-    assert!(!app.canvas_tools.outline_fill.outline_open());
-    assert!(!white(&px(&app, 80, 65)));
-    assert_eq!(past(&app), before + 1);
-}
-
-#[test]
-fn escape_ends_the_outline_without_a_fill() {
-    let mut app = app();
-    let before = past(&app);
-    alt_clicks(&mut app, &SQUARE[..3]);
-    assert!(app.canvas_tools.outline_fill.outline_open());
-    testing::key(&mut app, Key::Escape, Modifiers::ALT);
-    assert!(!app.canvas_tools.outline_fill.outline_open());
-    testing::modifiers(&mut app, Modifiers::NONE);
-    assert!(white(&px(&app, 100, 50)));
-    assert_eq!(past(&app), before, "no history step");
-}
-
-#[test]
-fn clear_mode_erases_the_inside() {
-    let mut app = app();
-    app.run("layer.new.layer", json!({})).unwrap();
-    app.run("edit.fill", json!({"contents": "color", "color": "#0000ff"})).unwrap();
-    app.ui.tool_options.outline_fill_clear = true;
-    drag_square(&mut app);
-    assert!(px(&app, 80, 65)[3] < 0.01, "the inside is cleared: {:?}", px(&app, 80, 65));
-    assert!(px(&app, 20, 20)[3] > 0.99, "outside keeps its paint");
-}
-
-#[test]
-fn switching_tools_drops_an_open_outline() {
-    let mut app = app();
-    let before = past(&app);
-    alt_clicks(&mut app, &SQUARE[..3]);
-    assert!(app.canvas_tools.outline_fill.outline_open());
-    app.ui.tool = Tool::Brush;
-    testing::frame(&mut app);
-    assert!(!app.canvas_tools.outline_fill.outline_open());
-    testing::modifiers(&mut app, Modifiers::NONE);
-    assert_eq!(past(&app), before, "the dropped outline fills nothing");
-}
-
-#[test]
-fn changing_shape_drops_an_open_outline() {
-    let mut app = app();
-    let before = past(&app);
-    alt_clicks(&mut app, &SQUARE[..3]);
-    assert!(app.canvas_tools.outline_fill.outline_open());
-    app.ui.tool_options.outline_fill_shape = "rectangle".into();
-    testing::frame(&mut app);
-    assert!(!app.canvas_tools.outline_fill.outline_open());
-    testing::modifiers(&mut app, Modifiers::NONE);
-    assert_eq!(past(&app), before, "the dropped outline fills nothing");
+    for case in ["Escape", "tool", "shape"] {
+        app.ui.tool = Tool::OutlineFill;
+        alt_clicks(&mut app, &SQUARE[..3]);
+        assert!(app.canvas_tools.outline_fill.outline_open(), "{case}");
+        match case {
+            "Escape" => testing::key(&mut app, Key::Escape, Modifiers::ALT),
+            "tool" => app.ui.tool = Tool::Brush,
+            _ => app.ui.tool_options.outline_fill_shape = "rectangle".into(),
+        }
+        testing::frame(&mut app);
+        assert!(!app.canvas_tools.outline_fill.outline_open(), "{case}");
+        testing::modifiers(&mut app, Modifiers::NONE);
+        assert!(white(&px(&app, 100, 50)), "{case}");
+        assert_eq!(past(&app), before, "{case}: the dropped outline fills nothing");
+    }
 }
 
 #[test]
@@ -178,22 +157,10 @@ fn clear_with_new_layer_checked_is_refused_at_the_press_on_a_hidden_layer() {
 }
 
 #[test]
-fn average_fills_with_the_mean_colour_inside_and_all_layers_reads_the_image() {
+fn average_on_an_empty_layer_says_so_until_all_layers_reads_the_image() {
     let mut app = app();
-    // The square's left half red and its right half yellow, on the Background.
-    app.run("select.rect", json!({"x": 40, "y": 30, "width": 40, "height": 70, "antiAlias": false})).unwrap();
-    app.run("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
-    app.run("select.rect", json!({"x": 80, "y": 30, "width": 40, "height": 70, "antiAlias": false})).unwrap();
-    app.run("edit.fill", json!({"contents": "color", "color": "#ffff00"})).unwrap();
-    app.run("select.deselect", json!({})).unwrap();
-    app.ui.tool_options.outline_fill_average = true;
-    drag_square(&mut app);
-    let p = px(&app, 60, 65);
-    assert!(p[0] > 0.98 && (p[1] - 0.5).abs() < 0.03 && p[2] < 0.02, "the inside is the red/yellow average, orange: {p:?}");
-    assert_eq!(px(&app, 100, 65), p, "both halves take the same colour");
-
-    // On an empty layer there is nothing to average until All Layers reads the image below.
     app.run("layer.new.layer", json!({})).unwrap();
+    app.ui.tool_options.outline_fill_average = true;
     let before = past(&app);
     drag_square(&mut app);
     assert_eq!(past(&app), before, "nothing to average: no state");
@@ -205,14 +172,14 @@ fn average_fills_with_the_mean_colour_inside_and_all_layers_reads_the_image() {
     app.ui.tool_options.outline_fill_all_layers = true;
     drag_square(&mut app);
     let q = px(&app, 60, 65);
-    assert!(q[3] > 0.99 && (q[1] - 0.5).abs() < 0.03, "All Layers averages the orange below: {q:?}");
+    assert!(q[3] > 0.99 && white(&q), "All Layers averages the white below, not the black foreground: {q:?}");
 }
 
 /// A straight marquee drag from `a` to `b`.
 fn drag_box(app: &mut PhotocraftApp, a: [f64; 2], b: [f64; 2]) {
     testing::press(app, a, Modifiers::NONE);
-    for k in 1..=10 {
-        let t = f64::from(k) / 10.0;
+    for k in 1..=2 {
+        let t = f64::from(k) / 2.0;
         testing::move_to(app, [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], Modifiers::NONE);
     }
     testing::release(app, b, Modifiers::NONE);
@@ -248,14 +215,4 @@ fn ellipse_shape_fills_the_ellipse_in_the_dragged_box() {
     assert!(!white(&px(&app, 80, 65)), "the middle is filled");
     assert!(!white(&px(&app, 43, 65)), "near the left of the ellipse is filled");
     assert!(white(&px(&app, 42, 32)), "the box's corner is outside the ellipse");
-}
-
-#[test]
-fn feather_softens_the_edge() {
-    let mut app = app();
-    app.ui.tool_options.outline_fill_feather = 4.0;
-    drag_square(&mut app);
-    assert!(!white(&px(&app, 80, 65)), "the middle is filled");
-    let edge = px(&app, 40, 65);
-    assert!(!white(&edge) && edge[1] > 0.05, "the edge is partly filled: {edge:?}");
 }

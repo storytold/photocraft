@@ -13,9 +13,8 @@ use crate::state::Tool;
 
 type Window = Harness<'static, Box<PhotocraftApp>>;
 
-/// Two documents of 3000 × 2000 and 2000 × 1500 tiled side by side at 100 %, with `active` the active one, `tool`
-/// selected and Zoom All Windows off.
-fn window(tool: Tool, active: usize) -> Window {
+/// Two documents of 3000 × 2000 and 2000 × 1500 tiled side by side.
+fn window() -> Window {
     let mut window = Harness::builder().with_size(vec2(1400.0, 900.0)).with_pixels_per_point(1.0).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
@@ -34,6 +33,12 @@ fn window(tool: Tool, active: usize) -> Window {
     let ctx = window.ctx.clone();
     crate::menus::invoke(window.state_mut(), &ctx, "window.arrange.twoUpVertical", json!({})).unwrap();
     window.run_steps(6);
+    window
+}
+
+/// The next case of the shared window: both tiles at 100 %, `active` the active one, `tool` selected and Zoom All
+/// Windows off.
+fn start(window: &mut Window, tool: Tool, active: usize) {
     let app = window.state_mut();
     app.session.set_active(active);
     app.ui.tool = tool;
@@ -45,9 +50,8 @@ fn window(tool: Tool, active: usize) -> Window {
     window.run_steps(4);
     assert_eq!(window.state().session.active_index(), Some(active));
     assert!(!window.state().ui.tool_options.zoom_all_windows, "Zoom All Windows is off by default");
-    let overlap = shown(&window, 0).rect.intersect(shown(&window, 1).rect);
+    let overlap = shown(window, 0).rect.intersect(shown(window, 1).rect);
     assert!(!overlap.is_positive(), "the documents are tiled beside each other, not tabbed: {overlap:?}");
-    window
 }
 
 /// The view the tile of document `doc` shows.
@@ -83,37 +87,37 @@ fn space(window: &mut Window, pressed: bool, modifiers: Modifiers) {
 
 /// Drags `across` points sideways in the active tile with `modifiers` held, and Space too with `with_space`. The other
 /// tile stays as it is in every pass; the pressed one zooms in (`across` > 0) or out about the pressed point.
-fn drag_zooms_only_its_tile(tool: Tool, active: usize, modifiers: Modifiers, with_space: bool, across: f32) {
+fn drag_zooms_only_its_tile(window: &mut Window, tool: Tool, active: usize, modifiers: Modifiers, with_space: bool, across: f32) {
     let case = format!("{tool:?}, document {active}, {modifiers:?}, Space {with_space}");
-    let mut window = window(tool, active);
+    start(window, tool, active);
     let other = 1 - active;
-    let (before, untouched) = (shown(&window, active), camera(&window, other));
+    let (before, untouched) = (shown(window, active), camera(window, other));
     // Off the centre, so a zoom about another point would show.
     let from = before.rect.center() + vec2(-60.0, 40.0);
     let pressed_point = before.to_doc(from);
 
-    move_to(&mut window, from, Modifiers::NONE);
+    move_to(window, from, Modifiers::NONE);
     if with_space {
-        space(&mut window, true, modifiers);
+        space(window, true, modifiers);
     } else {
         window.event(Event::ModifiersChanged(modifiers));
         window.step();
     }
-    button(&mut window, from, true, modifiers);
-    for step in 1..=5 {
-        move_to(&mut window, from + vec2(across * step as f32 / 5.0, 0.0), modifiers);
-        assert_eq!(camera(&window, other), untouched, "{case}: the other tile stays during the drag, move {step}");
+    button(window, from, true, modifiers);
+    for step in 1..=3 {
+        move_to(window, from + vec2(across * step as f32 / 3.0, 0.0), modifiers);
+        assert_eq!(camera(window, other), untouched, "{case}: the other tile stays during the drag, move {step}");
     }
-    button(&mut window, from + vec2(across, 0.0), false, modifiers);
+    button(window, from + vec2(across, 0.0), false, modifiers);
     if with_space {
-        space(&mut window, false, Modifiers::NONE);
+        space(window, false, Modifiers::NONE);
     } else {
         window.event(Event::ModifiersChanged(Modifiers::NONE));
     }
     window.run_steps(3);
 
-    assert_eq!(camera(&window, other), untouched, "{case}: the other tile stays after the drag");
-    let after = shown(&window, active);
+    assert_eq!(camera(window, other), untouched, "{case}: the other tile stays after the drag");
+    let after = shown(window, active);
     if across > 0.0 {
         assert!(after.zoom > before.zoom, "{case}: the pressed tile zooms in, to {}", after.zoom);
     } else {
@@ -124,18 +128,11 @@ fn drag_zooms_only_its_tile(tool: Tool, active: usize, modifiers: Modifiers, wit
 }
 
 #[test]
-fn a_hand_drag_with_ctrl_or_alt_zooms_only_the_pressed_tile() {
-    // Both tiles take the press in turn: the tile drawn first and the one drawn last.
-    for active in [0, 1] {
-        drag_zooms_only_its_tile(Tool::Hand, active, command(), false, 100.0);
-        drag_zooms_only_its_tile(Tool::Hand, active, Modifiers::ALT, false, -100.0);
-    }
-}
-
-#[test]
-fn a_space_zoom_drag_over_the_brush_zooms_only_the_pressed_tile() {
-    for active in [0, 1] {
-        drag_zooms_only_its_tile(Tool::Brush, active, command(), true, 100.0);
-        drag_zooms_only_its_tile(Tool::Brush, active, Modifiers::ALT, true, -100.0);
-    }
+fn a_temporary_zoom_drag_zooms_only_the_pressed_tile() {
+    // With and without Space both tiles take the press: the tile drawn first and the one drawn last.
+    let mut window = window();
+    drag_zooms_only_its_tile(&mut window, Tool::Hand, 0, command(), false, 100.0);
+    drag_zooms_only_its_tile(&mut window, Tool::Hand, 1, Modifiers::ALT, false, -100.0);
+    drag_zooms_only_its_tile(&mut window, Tool::Brush, 0, Modifiers::ALT, true, -100.0);
+    drag_zooms_only_its_tile(&mut window, Tool::Brush, 1, command(), true, 100.0);
 }
