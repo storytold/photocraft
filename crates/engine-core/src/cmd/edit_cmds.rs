@@ -1267,9 +1267,11 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::Other("the active layer has no pixels".into()))?;
     let h = histograms(surf, auto_area(&d.doc));
-    // RGB8 Auto Tone clips 41 of 20,000 samples at each end. Use that
-    // measured fraction for the per-channel histograms.
-    let clip = if kind == "tone" && d.doc.mode == ColorMode::Rgb && d.doc.depth == photocraft_color::SampleType::U8 {
+    // The measured limit is 41 outliers per end for 20,000 samples. Keep
+    // the existing clip for other sample counts until the scaling is known.
+    let clip = if kind == "tone" && d.doc.mode == ColorMode::Rgb && d.doc.depth == photocraft_color::SampleType::U8
+        && h[0].iter().sum::<u64>() == 20_000
+    {
         0.00205
     } else {
         AUTO_CLIP
