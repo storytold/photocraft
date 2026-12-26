@@ -38,6 +38,7 @@ pub struct TypeInsertionStyle {
     #[serde(default)]
     pub baseline_shift_explicit: bool,
     /// The character toggles chosen at the caret (faux bold, caps, ...) and settings reset there, as `type.edit` run keys with their values.
+    /// After Paste Text Attributes also the other keys of the copied style, except its font, size and baseline shift.
     #[serde(default)]
     pub toggles: serde_json::Map<String, serde_json::Value>,
 }
