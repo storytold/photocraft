@@ -1,4 +1,5 @@
-//! #28495: In Block mode a step through History forgets the last point, so the next ⇧-click marks only its own square.
+//! #28495: After a step back through History the Eraser forgets the last point, so the next ⇧-click makes a lone mark.
+//! Every Eraser mode (#33103) and the Pencil (#33044) follow this rule.
 
 use craft::automation::actions::ActionStep;
 use egui::{Key, Modifiers};
@@ -11,7 +12,8 @@ use crate::state::Tool;
 
 // Click inside the named pixels, away from the even-sized Block tip's nearest-corner tie.
 const FIRST: [f64; 2] = [100.75, 300.75];
-const OTHER: [f64; 2] = [200.75, 200.75];
+// Between the two, so a line from it would show in the row the tests read.
+const OTHER: [f64; 2] = [200.75, 300.75];
 const SECOND: [f64; 2] = [300.75, 300.75];
 
 fn document(mode: &str) -> Box<PhotocraftApp> {
@@ -209,9 +211,46 @@ fn an_action_with_an_undo_ends_the_line_also_as_a_single_state() {
     }
 }
 
+/// #33103: Brush and Pencil mode follow Block mode's rule.
 #[test]
-fn undo_leaves_the_other_modes_line() {
+fn undo_ends_the_other_modes_line() {
     for mode in ["brush", "pencil"] {
-        assert!(joins(mode, undo), "{mode}");
+        assert!(joins(mode, |_| {}), "{mode}: nothing between the clicks");
+        assert!(!joins(mode, undo), "{mode}: undone, no click left");
+        let last_undone = |app: &mut PhotocraftApp| {
+            testing::click(app, OTHER, Modifiers::NONE);
+            undo(app);
+        };
+        assert!(!joins(mode, last_undone), "{mode}: only the last of two clicks undone");
     }
+}
+
+/// #33044: the Pencil's line ends with an Undo too, whether or not an earlier click is left.
+#[test]
+fn undo_ends_the_pencils_line() {
+    let joins = |between: &dyn Fn(&mut PhotocraftApp)| {
+        let mut app = document("block");
+        crate::tool_memory::select(&mut app, Tool::Pencil);
+        testing::click(&mut app, FIRST, Modifiers::NONE);
+        between(&mut app);
+        testing::click(&mut app, SECOND, Modifiers::SHIFT);
+        let st = app.session.active().unwrap();
+        let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        // The layers are red and white; the Pencil draws in black.
+        let drawn = |x| surface.rgba(x, 300)[0] < 0.1;
+        assert!(drawn(300), "the ⇧-click paints");
+        drawn(200)
+    };
+    assert!(joins(&|_| {}), "nothing between the clicks");
+    let other_layer = |app: &mut PhotocraftApp| {
+        let background = app.session.active().unwrap().doc.background().unwrap().id.0;
+        app.run("layer.select", json!({"layer": background})).unwrap();
+    };
+    assert!(joins(&other_layer), "another layer selected");
+    assert!(!joins(&undo), "undone, no click left");
+    let last_undone = |app: &mut PhotocraftApp| {
+        testing::click(app, OTHER, Modifiers::NONE);
+        undo(app);
+    };
+    assert!(!joins(&last_undone), "only the last of two clicks undone");
 }

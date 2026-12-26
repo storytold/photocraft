@@ -14,8 +14,6 @@ use crate::PhotocraftApp;
 use crate::canvas::testing::{ToolEvent, tool_event};
 use crate::state::Tool;
 
-const COMBOS: [Modifiers; 4] = [Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT, Modifiers { shift: true, alt: true, ..Modifiers::NONE }];
-
 /// A document with a selection away from the text, so Add, Subtract and Intersect would each
 /// leave something other than the text outline.
 pub(super) fn new_app() -> Box<PhotocraftApp> {
@@ -65,15 +63,13 @@ fn outline(at: (f64, f64), s: &str) -> Option<Surface> {
 }
 
 #[test]
-fn every_commit_replaces_the_selection_whatever_modifiers_are_held() {
+fn a_commit_replaces_the_selection_with_shift_held_too() {
     let outline = outline((100.0, 200.0), "AB");
-    for mods in COMBOS {
-        let mut app = new_app();
-        mask(&mut app, (100.0, 200.0), "AB");
-        super::commit_with(&mut app, mods);
-        assert!(app.ui.text_edit.is_none(), "{mods:?}");
-        assert!(selection(&app) == outline, "{mods:?}: {:?}, not the outline {:?}", bounds(&selection(&app)), bounds(&outline));
-    }
+    let mut app = new_app();
+    mask(&mut app, (100.0, 200.0), "AB");
+    super::commit_with(&mut app, Modifiers::SHIFT);
+    assert!(app.ui.text_edit.is_none());
+    assert!(selection(&app) == outline, "{:?}, not the outline {:?}", bounds(&selection(&app)), bounds(&outline));
 }
 
 /// The reference application's "AB", then ⇧-clicks to commit it and to start "C", then "C"

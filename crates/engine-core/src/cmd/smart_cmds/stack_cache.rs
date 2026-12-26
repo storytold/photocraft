@@ -47,12 +47,19 @@ pub(super) fn placed_key(bytes: &[u8], fmt: PixelFormat, sm: &SmartObject, canva
     *h.finalize().as_bytes()
 }
 
-/// The stage after applying `f` to stage `below`.
-pub(super) fn filter_key(below: &StageKey, f: &SmartFilter, mask: Option<&photocraft_doc::LayerMask>) -> StageKey {
+/// The stage after applying `f` to stage `below`. `rgb_document` is whether the document is in RGB
+/// mode (or there is none): Indexed and Multichannel documents share the RGB pixel format, so
+/// their placed stages are the same, but Custom divides and rounds differently in them.
+pub(super) fn filter_key(below: &StageKey, f: &SmartFilter, mask: Option<&photocraft_doc::LayerMask>, rgb_document: bool) -> StageKey {
     let mut h = blake3::Hasher::new();
     h.update(below);
+    h.update(&[u8::from(rgb_document)]);
     h.update(format!("{}\0{}\0{:?}\0", f.command, f.params, f.blend).as_bytes());
     h.update(&f.opacity.to_bits().to_le_bytes());
+    // A plug-in that is not installed leaves the pixels as they are; its folder may answer after this render.
+    if f.command == crate::plugin_cmds::RUN {
+        h.update(&photocraft_plugins::registry::revision().to_le_bytes());
+    }
     // Equalize's histogram depends on coverage; downstream stages inherit this key.
     if f.command == "image.adjustments.equalize"
         && let Some(mask) = mask.filter(|m| m.enabled)
