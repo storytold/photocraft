@@ -795,6 +795,11 @@ fn seed(app: &PhotocraftApp, kind: &str, recorded: &Value, smart: Option<&(usize
         if kind == "gradientMap" && supplied.get("source").is_some_and(Value::is_object) {
             p.remove("stops");
         }
+        // A legacy-only `relative` flag must not lose to the seeded default `method`:
+        // `method` wins only when the caller actually supplied it.
+        if kind == "selectiveColor" && supplied.get("relative").is_some_and(|v| !v.is_null()) && supplied.get("method").is_none_or(Value::is_null) {
+            p.remove("method");
+        }
         params.extend(p);
     }
     params.extend(supplied);

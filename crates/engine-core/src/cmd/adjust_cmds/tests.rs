@@ -272,6 +272,29 @@ fn selective_color_rejects_a_misspelled_channel_before_editing() {
     assert_eq!(rgba(&s, 1, 1), rgba(&legacy, 1, 1));
 }
 
+/// The params document `relative` as the legacy spelling of `method`, with `method` winning
+/// when both are set; the reader used to apply `relative` last, so a call naming both ran
+/// with the opposite method from the one documented.
+#[test]
+fn selective_color_method_wins_over_the_legacy_relative_flag() {
+    let relative_of = |p: Value| match selective_from_params(&p, None).unwrap() {
+        Adjustment::SelectiveColor { relative, .. } => relative,
+        other => panic!("{other:?}"),
+    };
+    // Each spelling on its own still picks its method.
+    assert!(relative_of(json!({"method": "relative"})));
+    assert!(!relative_of(json!({"method": "absolute"})));
+    assert!(relative_of(json!({"relative": true})));
+    assert!(!relative_of(json!({"relative": false})));
+    // Both set, disagreeing: `method` decides, either way round.
+    assert!(!relative_of(json!({"method": "absolute", "relative": true, "reds": [0, 40, 0, 60]})));
+    assert!(relative_of(json!({"method": "relative", "relative": false, "reds": [0, 40, 0, 60]})));
+    // The overridden flag is still checked: a wrong-typed `relative` is an error, not
+    // silently dropped just because `method` would have won.
+    assert!(selective_from_params(&json!({"method": "absolute", "relative": "yes"}), None).is_err());
+    assert!(selective_from_params(&json!({"method": "sideways", "relative": true}), None).is_err());
+}
+
 #[test]
 fn photo_filter_layers_remember_only_the_last_preserve_luminosity_edit() {
     fn create(s: &mut Session, params: Value) -> ([f32; 3], f32, bool) {

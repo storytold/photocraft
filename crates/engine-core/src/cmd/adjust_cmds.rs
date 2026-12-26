@@ -66,22 +66,23 @@ fn percent(cmd: &str, key: &str, v: &Value) -> Result<f32> {
 
 /// Selective Color from params. Accepts per-range arrays (`"reds":[c,m,y,k]` in percent) and the
 /// dialog's single-range form (`"colors":"reds","cyan":…,"magenta":…,"yellow":…,"black":…`);
-/// `"method":"relative|absolute"`. Unspecified ranges keep `base`'s values; a key of the wrong
-/// type is an error.
+/// `"method":"relative|absolute"`, or the legacy `"relative":bool` for the same choice — when
+/// both are given, `method` wins, as the command's params document. Unspecified ranges keep
+/// `base`'s values; a key of the wrong type is an error, even one `method` overrides.
 pub fn selective_from_params(p: &Value, base: Option<&Adjustment>) -> Result<Adjustment> {
     const CMD: &str = "selectiveColor";
     let (mut relative, mut adj) = match base {
         Some(Adjustment::SelectiveColor { relative, adjustments }) => (*relative, *adjustments),
         _ => (true, [[0.0; 4]; 9]),
     };
+    if let Some(b) = opt_bool(CMD, p, "relative")? {
+        relative = b;
+    }
     match opt_str(CMD, p, "method")? {
         None => {}
         Some("relative") => relative = true,
         Some("absolute") => relative = false,
         Some(m) => return Err(bad(CMD, format!("`method` must be \"relative\" or \"absolute\", not `{m}`"))),
-    }
-    if let Some(b) = opt_bool(CMD, p, "relative")? {
-        relative = b;
     }
     for (row, key) in adj.iter_mut().zip(RANGES) {
         let Some(v) = given(p, key) else { continue };
