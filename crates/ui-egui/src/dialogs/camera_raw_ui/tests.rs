@@ -865,6 +865,37 @@ fn raws_still_opening_in_the_background_join_the_filmstrip() {
     assert_eq!(tiles, app.session.documents().len(), "one tile per raw opened");
 }
 
+#[test]
+fn raw_paths_with_other_extensions_join_the_same_filmstrip() {
+    let (mut app, dng) = raw_app();
+    let ctx = app.ctx().clone();
+    app.background_jobs = true;
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("one.dng");
+    std::fs::write(&first, &dng).unwrap();
+    let land = |app: &mut PhotocraftApp| {
+        for id in app.session.jobs().iter().map(|j| j.id).collect::<Vec<_>>() {
+            app.session.wait_job(id).unwrap();
+        }
+        crate::jobs_ui::tick(app, &ctx);
+    };
+    app.open_path(first.to_str().unwrap()).unwrap();
+    land(&mut app);
+    assert_eq!(app.raw_shelf.len(), 1);
+
+    for name in ["two.raw", "three.SRW", "four.png"] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, &dng).unwrap();
+        app.open_path(path.to_str().unwrap()).unwrap();
+    }
+    take(&mut app, &ctx);
+    assert!(app.raw.is_none(), "the filmstrip waits for path opens even with unrecognized extensions");
+    land(&mut app);
+    take(&mut app, &ctx);
+    let tiles = app.framework.dialogs.get::<HostedWorkspace<RawDevelopWorkspace>>().expect("RAW Develop is open").workspace().items().len();
+    assert_eq!(tiles, 4, "all four opened RAWs join the filmstrip");
+}
+
 /// A raw whose Open fails stays in the filmstrip with its settings, and the dialog comes back
 /// for it; the raws that opened leave it.
 #[test]
