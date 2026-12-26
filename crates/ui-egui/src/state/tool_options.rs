@@ -644,7 +644,7 @@ pub struct ToolOptions {
     /// tab) instead of the foreground / background colour; `None` = the colour.
     pub shape_fill_gradient: Option<photocraft_doc::Fill>,
     pub shape_stroke_gradient: Option<photocraft_doc::Fill>,
-    /// The fresh/reset Ellipse and Rectangle stroke, isolated from the other tools' legacy shared style.
+    /// The shape tools' fresh/reset stroke, isolated from the other tools' style.
     /// Legacy preference records explicitly restore shared stroke memory; other missing keys use the factory value.
     pub(crate) shape_stroke_memory: Option<stroke_memory::StrokeMemory>,
     pub corner_radius: f32,

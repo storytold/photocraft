@@ -134,12 +134,13 @@ fn the_stroke_width_changes_when_the_field_commits() {
 fn cancelled_stroke_width_does_not_replace_the_first_ellipse_stroke() {
     for tool in [Tool::Line, Tool::Pen] {
         let mut h = bar(tool, |app| app.ui.tool_options.vector_mode = craft::draw::ui::VectorMode::Shape);
+        let before = h.state().ui.tool_options.stroke_width;
         focus(&mut h, "Stroke width");
         type_text(&mut h, "4");
         press(&mut h, Key::ArrowUp);
-        assert_eq!(h.state().ui.tool_options.stroke_width, 0.0, "{tool:?}: the pending text hasn't committed");
+        assert_eq!(h.state().ui.tool_options.stroke_width, before, "{tool:?}: the pending text hasn't committed");
         press(&mut h, Key::Escape);
-        assert_eq!(h.state().ui.tool_options.stroke_width, 0.0, "{tool:?}: Escape keeps the existing width");
+        assert_eq!(h.state().ui.tool_options.stroke_width, before, "{tool:?}: Escape keeps the existing width");
         crate::tool_memory::select(h.state_mut(), Tool::EllipseShape);
         assert_eq!(h.state().ui.tool_options.stroke_width, 1.0, "{tool:?}: the cancelled width isn't an explicit stroke");
     }

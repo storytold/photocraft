@@ -1,4 +1,4 @@
-//! #13228: original synthetic host/control inputs cover the Ellipse/Rectangle starting stroke and legacy isolation.
+//! #13228, #31020: original synthetic host/control inputs cover the shape tools' starting stroke and legacy isolation.
 #![cfg(not(target_arch = "wasm32"))]
 
 use craft::draw::ui::VectorMode;
@@ -116,7 +116,7 @@ fn picker_cancel_and_tool_less_stroke_patch_share_one_control_drain() {
 fn explicit_default_no_color_survives_first_pair_selection_and_restart() {
     for paint_actor in [false, true] {
         let mut first = app();
-        select(&mut first, Tool::Line);
+        select(&mut first, Tool::Pen);
         if paint_actor {
             crate::shape_options::set_tool_paint(&mut first, true, crate::shape_paint_ui::PaintChange::None).unwrap();
         } else {
@@ -194,8 +194,8 @@ fn a_legacy_stroke_switched_off_stays_off_after_serializing_saved_preferences() 
 }
 
 #[test]
-fn fresh_ellipse_and_linked_rectangle_controls_and_native_shape_info_use_black_one_pixel_strokes() {
-    for tool in [Tool::EllipseShape, Tool::Rectangle] {
+fn every_fresh_shape_tool_shows_and_draws_a_black_one_pixel_stroke() {
+    for tool in [Tool::EllipseShape, Tool::Rectangle, Tool::Line, Tool::Triangle, Tool::Polygon, Tool::Star, Tool::CustomShape] {
         let mut app = app();
         app.session.tools.foreground = [1.0, 0.0, 0.0, 1.0];
         app.session.tools.background = [0.0, 0.0, 1.0, 1.0];
@@ -231,7 +231,7 @@ fn combined_switch_and_explicit_no_color_remains_off_across_rectangle_and_other_
     assert!(drag(&mut app)["stroke"].is_null());
     select(&mut app, Tool::EllipseShape);
     set(&mut app, json!({"shapeStroke": {"width": 4, "cap": "round", "join": "bevel", "dashes": [2, 1]}}));
-    select(&mut app, Tool::Line);
+    select(&mut app, Tool::Pen);
     assert_eq!(app.ui.tool_options.stroke_width, 0.0);
     select(&mut app, Tool::Rectangle);
     assert_eq!(app.ui.tool_options.stroke_width, 4.0);
@@ -240,7 +240,7 @@ fn combined_switch_and_explicit_no_color_remains_off_across_rectangle_and_other_
 }
 
 #[test]
-fn reset_tool_resets_only_the_pair_and_reset_all_recreates_both_starting_groups() {
+fn reset_tool_resets_only_the_shape_tools_and_reset_all_recreates_both_starting_groups() {
     let mut app = app();
     select(&mut app, Tool::Pen);
     set(&mut app, json!({"shapeStroke": {"width": 6, "cap": "round"}}));
@@ -248,34 +248,30 @@ fn reset_tool_resets_only_the_pair_and_reset_all_recreates_both_starting_groups(
     reset(&mut app, false);
     default_pair(&app);
     assert_eq!(drag(&mut app)["stroke"]["width"], 1.0);
-    select(&mut app, Tool::Line);
+    select(&mut app, Tool::Pen);
     assert_eq!(app.ui.tool_options.stroke_width, 6.0, "Ellipse Reset Tool preserved the other group's custom style");
     assert_eq!(app.ui.tool_options.shape_stroke.cap, LineCap::Round);
+    // Line stands for the shape tools #31020 added to the group.
+    select(&mut app, Tool::Line);
+    set(&mut app, json!({"shapeStroke": null}));
     reset(&mut app, false);
-    assert_eq!(app.ui.tool_options.stroke_width, 0.0);
-    select(&mut app, Tool::EllipseShape);
     default_pair(&app);
     set(&mut app, json!({"shapeStroke": null}));
     reset(&mut app, true);
     default_pair(&app);
-    select(&mut app, Tool::Star);
+    select(&mut app, Tool::Pen);
     assert_eq!(app.ui.tool_options.stroke_width, 0.0);
     assert_eq!(app.ui.tool_options.shape_stroke_color, [1.0; 4]);
 }
 
 #[test]
-fn fresh_and_returned_pen_line_and_star_do_not_inherit_the_ellipse_default() {
-    for tool in [Tool::Pen, Tool::Line, Tool::Star] {
-        let mut app = app();
-        select(&mut app, Tool::EllipseShape);
-        default_pair(&app);
-        select(&mut app, tool);
-        assert_eq!(app.ui.tool_options.stroke_width, 0.0, "{tool:?}");
-        assert_eq!(app.ui.tool_options.shape_stroke_color, [1.0; 4]);
-        if tool != Tool::Pen {
-            assert!(drag(&mut app)["stroke"].is_null(), "{tool:?}: the native host retains the previous no-stroke default");
-        }
-    }
+fn a_fresh_and_returned_pen_does_not_inherit_the_shape_tools_default() {
+    let mut app = app();
+    select(&mut app, Tool::EllipseShape);
+    default_pair(&app);
+    select(&mut app, Tool::Pen);
+    assert_eq!(app.ui.tool_options.stroke_width, 0.0);
+    assert_eq!(app.ui.tool_options.shape_stroke_color, [1.0; 4]);
 }
 
 #[test]
@@ -321,12 +317,12 @@ fn legacy_explicit_custom_strokes_and_zero_width_are_not_replaced_on_restore() {
         } else {
             assert_eq!(info["stroke"]["width"], f64::from(width));
         }
-        select(&mut app, Tool::Star);
+        select(&mut app, Tool::Pen);
         assert_eq!(app.ui.tool_options.stroke_width, width, "legacy records retain their established shared style");
         select(&mut app, Tool::EllipseShape);
         reset(&mut app, false);
         default_pair(&app);
-        select(&mut app, Tool::Star);
+        select(&mut app, Tool::Pen);
         assert_eq!(app.ui.tool_options.stroke_width, width, "resetting a legacy Ellipse preserves the other tools' previous style");
     }
 }
@@ -397,7 +393,7 @@ fn frame_sync_of_temporary_tool_changes_preserves_both_stroke_groups() {
     app.ui.tool = Tool::Rectangle;
     testing::frame(&mut app);
     assert_eq!(app.ui.tool_options.stroke_width, 4.0);
-    app.ui.tool = Tool::Star;
+    app.ui.tool = Tool::Pen;
     testing::frame(&mut app);
     assert_eq!(app.ui.tool_options.stroke_width, 0.0);
 }
@@ -408,7 +404,7 @@ fn a_cancelled_width_drag_keeps_the_first_ellipse_default() {
     use craft::draw::ui::shape::ShapeChange;
 
     let mut app = app();
-    select(&mut app, Tool::Line);
+    select(&mut app, Tool::Pen);
     let id = GestureId::new(1);
     let before = Mixed::Same(ShapeChange::StrokeWidth(0.0));
     for event in [EditEvent::update(id, ShapeChange::StrokeWidth(4.0)), EditEvent::cancel(id, CancelReason::Dismissed, Some(before))] {

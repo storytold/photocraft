@@ -1,4 +1,4 @@
-//! The Ellipse/Rectangle starting stroke without changing the other shape tools or the Pen's shared style.
+//! The shape tools' starting stroke (#13228, #31020) without changing the Pen's style.
 
 use super::{Deserialize, PlainData, Serialize, Tool, ToolOptions};
 
@@ -19,7 +19,7 @@ impl Default for Stroke {
 }
 
 impl Stroke {
-    fn ellipse() -> Self {
+    fn shape_tools() -> Self {
         Self { width: 1.0, color: [0.0, 0.0, 0.0, 1.0], ..Self::default() }
     }
 
@@ -54,20 +54,21 @@ impl Stroke {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, PlainData)]
 #[serde(default)]
 pub(crate) struct StrokeMemory {
-    pair_active: bool,
-    fresh_pair: bool,
+    shapes_active: bool,
+    fresh_shapes: bool,
     other_explicit: bool,
     inactive: Stroke,
 }
 
 impl Default for StrokeMemory {
     fn default() -> Self {
-        Self { pair_active: false, fresh_pair: true, other_explicit: false, inactive: Stroke::ellipse() }
+        Self { shapes_active: false, fresh_shapes: true, other_explicit: false, inactive: Stroke::shape_tools() }
     }
 }
 
-fn pair(tool: Tool) -> bool {
-    matches!(tool, Tool::EllipseShape | Tool::Rectangle)
+/// The tools that share the black 1 px starting stroke.
+fn is_shape_tool(tool: Tool) -> bool {
+    matches!(tool, Tool::Rectangle | Tool::EllipseShape | Tool::Triangle | Tool::Polygon | Tool::Star | Tool::Line | Tool::CustomShape)
 }
 
 impl ToolOptions {
@@ -80,14 +81,14 @@ impl ToolOptions {
     /// Record an edit even when its value equals the old factory default (notably No Color).
     pub(crate) fn shape_stroke_edited(&mut self) {
         if let Some(memory) = &mut self.shape_stroke_memory
-            && !memory.pair_active
+            && !memory.shapes_active
         {
             memory.other_explicit = true;
         }
     }
 
     pub(crate) fn needs_shape_stroke_sync(&self, tool: Tool) -> bool {
-        self.shape_stroke_memory.as_ref().is_some_and(|memory| memory.pair_active != pair(tool))
+        self.shape_stroke_memory.as_ref().is_some_and(|memory| memory.shapes_active != is_shape_tool(tool))
     }
 
     pub(crate) fn sanitize_shape_stroke_memory(&mut self) {
@@ -99,11 +100,11 @@ impl ToolOptions {
     /// Switch the real options-bar/inspection/paint fields together; a legacy record deliberately keeps sharing them.
     pub(crate) fn sync_shape_stroke(&mut self, tool: Tool) {
         let Some(mut memory) = self.shape_stroke_memory.take() else { return };
-        let next_pair = pair(tool);
-        if next_pair != memory.pair_active {
+        let next_shapes = is_shape_tool(tool);
+        if next_shapes != memory.shapes_active {
             let live = Stroke::of(self);
-            if next_pair && memory.fresh_pair {
-                memory.fresh_pair = false;
+            if next_shapes && memory.fresh_shapes {
+                memory.fresh_shapes = false;
                 // A custom stroke supplied before the first tool selection is intentional, not an untouched default.
                 if memory.other_explicit || live != Stroke::default() {
                     memory.inactive = live.clone();
@@ -111,26 +112,24 @@ impl ToolOptions {
             }
             let next = std::mem::replace(&mut memory.inactive, live);
             next.apply(self);
-            memory.pair_active = next_pair;
+            memory.shapes_active = next_shapes;
         }
         self.shape_stroke_memory = Some(memory);
     }
 
-    /// A reset of the pair starts its own defaults even when settings came from a legacy shared-stroke record.
-    /// Preserve that legacy stroke for the unmeasured tools before the reset changes any live fields.
+    /// A reset of a shape tool starts the group's defaults even when settings came from a legacy shared-stroke record.
+    /// Preserve that legacy stroke for the other tools before the reset changes any live fields.
     pub(crate) fn prepare_shape_stroke_reset(&mut self, tool: Tool) {
-        if pair(tool) && self.shape_stroke_memory.is_none() {
-            self.shape_stroke_memory = Some(StrokeMemory { pair_active: true, fresh_pair: false, other_explicit: false, inactive: Stroke::of(self) });
+        if is_shape_tool(tool) && self.shape_stroke_memory.is_none() {
+            self.shape_stroke_memory = Some(StrokeMemory { shapes_active: true, fresh_shapes: false, other_explicit: false, inactive: Stroke::of(self) });
         } else {
             self.sync_shape_stroke(tool);
         }
     }
 
     pub(crate) fn finish_shape_stroke_reset(&mut self, tool: Tool) {
-        if pair(tool) {
-            Stroke::ellipse().apply(self);
-        } else if let Some(memory) = &mut self.shape_stroke_memory {
-            memory.other_explicit = false;
+        if is_shape_tool(tool) {
+            Stroke::shape_tools().apply(self);
         }
     }
 }
