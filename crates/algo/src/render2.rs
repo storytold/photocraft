@@ -586,10 +586,14 @@ fn draw_flame(out: &mut Vec<Prim>, spine: &Spine, width: f32, spec: &FlameSpec, 
     }
 }
 
+/// The most vertices a section that wraps round a loop may hold.
+const MAX_SECTION_VERTICES: usize = 4096;
+
 /// The section of `spine` from arc length `s` for a length `l`, keeping the vertices in between.
 /// An open path stops at its end. A `closed` loop wraps past its end back to its start
-/// (by the arc length's remainder after dividing by the loop's length), for at most 64 laps
-/// and 4096 vertices, so a section keeps its full length.
+/// (by the arc length's remainder after dividing by the loop's length) for at most 64 laps, so
+/// a section keeps its full length. Once the section holds [`MAX_SECTION_VERTICES`] vertices,
+/// the later laps add no more and it ends at the last vertex kept.
 fn path_section(spine: &Spine, s: f32, l: f32, closed: bool) -> Spine {
     let total = spine.len();
     let (x, y) = spine.at(s).0;
@@ -602,12 +606,20 @@ fn path_section(spine: &Spine, s: f32, l: f32, closed: bool) -> Spine {
         let lap_end = (end - base).min(total);
         let first = spine.cum.partition_point(|&d| d <= lap_from);
         let last = spine.cum.partition_point(|&d| d < lap_end);
+        // After the first lap, keep to the vertex budget and stop at the last vertex kept
+        // rather than drawing across the ones left out.
+        let room = if lap == 0 { usize::MAX } else { MAX_SECTION_VERTICES.saturating_sub(pts.len()) };
+        let inner = last.saturating_sub(first);
+        if inner + 1 > room {
+            pts.extend_from_slice(&spine.pts[first..first + room.min(inner)]);
+            break;
+        }
         if first < last {
             pts.extend_from_slice(&spine.pts[first..last]);
         }
         pts.push(spine.at(lap_end).0);
         lap += 1;
-        if !closed || end - base <= total || lap >= 64 || pts.len() >= 4096 {
+        if !closed || end - base <= total || lap >= 64 || pts.len() >= MAX_SECTION_VERTICES {
             break;
         }
     }
@@ -667,6 +679,11 @@ pub fn flame(spec: &FlameSpec, paths: &[Vec<(f32, f32)>]) -> Vec<Prim> {
                         break;
                     }
                     let s = k as f32 * step;
+                    // Without interval adjustment a loop gets a start at its end, the same
+                    // place as its first; a wrapping Along Path flame there would repeat it.
+                    if closed && spec.flame_type == FlameType::MultipleFlamesAlongPath && k > 0 && total - s < 0.5 * step.min(1.0) {
+                        continue;
+                    }
                     let ((x, y), (dx, dy)) = spine.at(s);
                     let var = if spec.flame_type == FlameType::MultipleFlamesVariousLength { 0.7 } else { 0.0 };
                     let l = pick_len(&mut rng, var);
@@ -1616,6 +1633,32 @@ mod tests {
         // A section longer than a lap still ends after the length asked for.
         let long = path_section(&square, 540.0, 700.0, true);
         assert!((long.len() - 700.0).abs() < 0.1, "{}", long.len());
+    }
+
+    #[test]
+    fn a_wrapping_flame_section_keeps_to_the_vertex_budget() {
+        let n = 3000;
+        let mut ring: Vec<(f32, f32)> = (0..n)
+            .map(|k| {
+                let a = k as f32 / n as f32 * std::f32::consts::TAU;
+                (200.0 + 50.0 * a.cos(), 200.0 + 50.0 * a.sin())
+            })
+            .collect();
+        ring.push(ring[0]);
+        let section = path_section(&Spine::new(ring), 0.0, 700.0, true);
+        assert!(section.pts.len() <= MAX_SECTION_VERTICES, "{}", section.pts.len());
+        assert!(section.pts.len() > n, "{}", section.pts.len());
+    }
+
+    #[test]
+    fn a_loop_without_interval_adjustment_has_no_repeat_flame_at_its_end() {
+        let square = vec![(100.0, 50.0), (250.0, 50.0), (250.0, 200.0), (100.0, 200.0), (100.0, 50.0)];
+        let spec = |interval| FlameSpec { flame_type: FlameType::MultipleFlamesAlongPath, interval, adjust_interval_for_loops: false, ..Default::default() };
+        // A start at 600 (the loop's end) is the first start again, so it draws nothing more.
+        assert_eq!(flame(&spec(600.0), std::slice::from_ref(&square)), flame(&spec(1000.0), std::slice::from_ref(&square)));
+        // A start before the end is kept: 650 round, a start at 600.
+        let long = vec![(100.0, 50.0), (250.0, 50.0), (250.0, 250.0), (100.0, 250.0), (100.0, 50.0)];
+        assert_ne!(flame(&spec(600.0), std::slice::from_ref(&long)), flame(&spec(1000.0), std::slice::from_ref(&long)));
     }
 
     #[test]
