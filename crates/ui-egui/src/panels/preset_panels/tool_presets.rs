@@ -11,8 +11,9 @@ use crate::state::Tool;
 
 /// Options a tool preset neither stores nor applies, though Reset Tool resets them: the
 /// Gradient / Classic gradient mode sits outside the reference application's tool presets (#17494),
-/// and so does Path Selection's Constrain Path Dragging (#13279).
-const NOT_IN_PRESETS: &[&str] = &["gradient_classic", "path_constrain_dragging"];
+/// and so does Path Selection's Constrain Path Dragging (#13279). The internal stroke-group memory
+/// belongs to preferences, not to any one tool's preset.
+const NOT_IN_PRESETS: &[&str] = &["gradient_classic", "path_constrain_dragging", "shape_stroke_memory"];
 
 /// Resize Windows to Fit lives in Preferences › Zoom Resizes Windows, not in [`crate::state::ToolOptions`].
 /// A Zoom preset still stores and restores it under this key (#18192).
@@ -553,7 +554,10 @@ mod tests {
         assert_eq!(stored["selection_feather"], json!({"rectMarquee": 5.0}));
         assert!(stored.keys().all(|k| !k.starts_with("crop") && !k.starts_with("move")), "{stored:?}");
         let mut flipped = serde_json::to_value(&app.ui.tool_options).unwrap();
+        // Exercise unrelated user options without constructing a contradictory active-group flag.
+        let group = flipped.as_object_mut().unwrap().remove("shape_stroke_memory").unwrap();
         flip_bools(&mut flipped);
+        flipped["shape_stroke_memory"] = group;
         flipped["selection_feather"] = json!({"rectMarquee": 1.0, "lasso": 2.0});
         *app.ui.tool_options = serde_json::from_value(flipped.clone()).unwrap();
         select(&mut app, &name);

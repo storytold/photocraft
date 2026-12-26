@@ -62,9 +62,17 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
     if app.ui.tool != tool {
         crate::move_hover::tool_switched(app);
     }
-    app.ui.tool = tool;
+    set_tool_and_sync_stroke(app, tool);
     crate::dialogs::canvas_input::tool_chosen(app);
     ended_by_tool(app);
+}
+
+/// Change the active tool and its stroke as one operation, without making a temporary switch permanent.
+pub(crate) fn set_tool_and_sync_stroke(app: &mut PhotocraftApp, tool: Tool) {
+    app.ui.tool = tool;
+    if app.ui.tool_options.needs_shape_stroke_sync(tool) {
+        app.ui.tool_options.sync_shape_stroke(tool);
+    }
 }
 
 /// A switch to `tool` that stands (the toolbar, a menu, a tapped tool letter, a letter with ⇧ or ⌥)
@@ -113,7 +121,17 @@ fn changed(o: &ToolOptions) -> Value {
     };
     forget_reference_point(&mut now);
     forget_reference_point(&mut def);
-    let diff: Map<String, Value> = now.into_iter().filter(|(k, v)| def.get(k) != Some(v)).collect();
+    let mut diff: Map<String, Value> = now.into_iter().filter(|(k, v)| def.get(k) != Some(v)).collect();
+    // A null is dropped by the settings writer. Give the legacy shared state a durable marker.
+    if o.shape_stroke_memory.is_none() {
+        diff.insert("shape_stroke_memory".into(), json!("legacy-shared"));
+    } else if ToolOptions::STROKE_OPTION_KEYS.iter().any(|key| diff.contains_key(*key))
+        && !diff.contains_key("shape_stroke_memory")
+        && let Some(memory) = def.remove("shape_stroke_memory")
+    {
+        // A current saved stroke with default group memory must not look like a pre-group record.
+        diff.insert("shape_stroke_memory".into(), memory);
+    }
     if diff.is_empty() { Value::Null } else { Value::Object(diff) }
 }
 
@@ -675,6 +693,7 @@ pub fn restore(app: &mut PhotocraftApp) {
     app.prefs_rt.group_tools = Some(app.ui.group_tools.clone());
     let mut saved = app.session.prefs().tool_options.clone();
     if !saved.is_null() {
+        upgrade_saved_stroke(&mut saved);
         upgrade(&mut saved);
         if let Some(saved) = saved.as_object_mut() {
             forget_reference_point(saved);
@@ -699,9 +718,28 @@ pub fn restore(app: &mut PhotocraftApp) {
             log::warn!("Preferences: the remembered tool options are not an object; using the defaults");
         }
     }
+    app.ui.tool_options.sync_shape_stroke(app.ui.tool);
     app.prefs_rt.tool_options = Some((*app.ui.tool_options).clone());
     restore_colors(app);
     restore_brushes(app);
+}
+
+/// Only whole preference records migrate the old shared stroke; a preset edits one tool's current group.
+fn upgrade_saved_stroke(value: &mut Value) {
+    let Value::Object(o) = value else { return };
+    let readable = |o: &Map<String, Value>, key: &str| o.get(key).is_some_and(|v| reads_back(&Map::from_iter([(key.to_string(), v.clone())]), key));
+    if o.get("shape_stroke_memory").and_then(Value::as_str) == Some("legacy-shared") {
+        o.insert("shape_stroke_memory".into(), Value::Null);
+    } else if !o.contains_key("shape_stroke_memory") && ToolOptions::STROKE_OPTION_KEYS.iter().any(|key| readable(o, key)) {
+        // Readable stroke fields without a group are an older build's one shared stroke. It left
+        // out the values that were its defaults: white, 0 px.
+        o.insert("shape_stroke_memory".into(), Value::Null);
+        for (key, old_default) in [("stroke_width", json!(0.0)), ("shape_stroke_color", json!([1.0, 1.0, 1.0, 1.0]))] {
+            if !readable(o, key) {
+                o.insert(key.into(), old_default);
+            }
+        }
+    }
 }
 
 /// Moves the options an older build saved under their old keys into the sections that replaced
@@ -1048,6 +1086,7 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     if o.shape_stroke.stroke(3.0, photocraft_doc::Fill::Solid(photocraft_doc::Color::BLACK)).validate().is_err() {
         o.shape_stroke = d.shape_stroke;
     }
+    o.sanitize_shape_stroke_memory();
 }
 
 /// Does `opts` deserialize, with field `k` coming back as a value? A number out of an `f32`'s

@@ -11,6 +11,8 @@ use craft::ui::contract::PlainData;
 use super::tool::Tool;
 use super::{Deserialize, Serialize};
 
+mod stroke_memory;
+
 /// Object Selection › gear › Object Finder Mode (#12857).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PlainData)]
 pub enum ObjectFinderMode {
@@ -642,6 +644,9 @@ pub struct ToolOptions {
     /// tab) instead of the foreground / background colour; `None` = the colour.
     pub shape_fill_gradient: Option<photocraft_doc::Fill>,
     pub shape_stroke_gradient: Option<photocraft_doc::Fill>,
+    /// The stroke of the group (the Pen tools, or all other tools) that is not active.
+    /// `None`: settings from a build with one stroke for all tools, kept until a shape tool is reset.
+    pub(crate) shape_stroke_memory: Option<stroke_memory::StrokeMemory>,
     pub corner_radius: f32,
     /// The unit the Shape bar's stroke width shows, picked from its units menu or named by a typed length (#16812);
     /// the width itself stays in pixels.
@@ -1221,13 +1226,14 @@ impl Default for ToolOptions {
             shape_mode: VectorMode::Shape,
             shape_fill: true,
             shape_fill_color: [0.0, 0.0, 0.0, 1.0],
-            stroke_width: 0.0,
-            shape_stroke_color: [1.0, 1.0, 1.0, 1.0],
+            stroke_width: 1.0,
+            shape_stroke_color: [0.0, 0.0, 0.0, 1.0],
             shape_fill_cmyk: None,
             shape_stroke_cmyk: None,
             shape_stroke: Default::default(),
             shape_fill_gradient: None,
             shape_stroke_gradient: None,
+            shape_stroke_memory: Some(Default::default()),
             corner_radius: 0.0,
             shape_stroke_width_unit: UnitKind::Pixels,
             shape_radius_unit: UnitKind::Pixels,

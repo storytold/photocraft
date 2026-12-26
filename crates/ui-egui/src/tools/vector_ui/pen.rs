@@ -1228,7 +1228,7 @@ fn set_role_inks(app: &mut PhotocraftApp, inks: [Option<[f32; 4]>; 2]) {
 
 /// Make Shape on a Pen draft (#10934), as one History step: a draft begun in Shape mode is
 /// committed (it is a shape already, and a resumed subpath keeps its layer's other subpaths);
-/// otherwise a new shape layer, with the shape tools' fill and stroke, of what the commit would
+/// otherwise a new shape layer, with the shape tools' fill and the Pen's stroke, of what the commit would
 /// have made, worked out as the commit does, with the settings drawing began with.
 pub(super) fn make_shape_from_draft(app: &mut PhotocraftApp, pen: &PenPath) -> Result<Value, String> {
     let owner = pen.owner.clone();

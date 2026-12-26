@@ -293,7 +293,7 @@ impl Stylus {
         match app.stylus.take_end_flip(platform_end) {
             Some(true) if app.ui.tool != Tool::Eraser => {
                 app.stylus.tool_before_eraser = Some(app.ui.tool);
-                app.ui.tool = Tool::Eraser;
+                crate::tool_memory::set_tool_and_sync_stroke(app, Tool::Eraser);
                 // A tool switch forgets the Shift-click stroke anchor (#17669).
                 app.last_stroke_end = None;
                 // A tool switch like any other: Add New Artboard's placing mode ends (#11386).
@@ -302,7 +302,7 @@ impl Stylus {
             }
             Some(false) => match app.stylus.tool_before_eraser.take() {
                 Some(t) if app.ui.tool == Tool::Eraser => {
-                    app.ui.tool = t;
+                    crate::tool_memory::set_tool_and_sync_stroke(app, t);
                     app.last_stroke_end = None;
                     true
                 }

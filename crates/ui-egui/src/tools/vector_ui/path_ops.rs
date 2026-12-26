@@ -95,7 +95,7 @@ pub fn path_to_selection(app: &mut PhotocraftApp, params: Value) -> Result<Value
 
 /// The Pen options bar's Make Shape (Path mode, #10934): a new shape layer from the path being
 /// drawn, or else from the Work Path or saved path that is the target path, with the shape tools'
-/// fill and stroke, as one History step. A path being drawn is not committed: the shape takes what
+/// fill and the Pen's own stroke, as one History step. A path being drawn is not committed: the shape takes what
 /// the commit would have made (with a vector mask targeted, only the drawn path, and the mask
 /// stays), see [`super::pen::make_shape_from_draft`]. A shape layer's own path or vector mask
 /// isn't copied. The Work Path becomes the shape's path, so it is no longer selected in the Paths
