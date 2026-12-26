@@ -76,116 +76,58 @@ pub(super) fn drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2], mods: 
     testing::release(app, to, mods);
 }
 
+/// Measured: a ⇧-drag from a corner by (+60,+25) gives the handles (+60,0) and (−60,0) in one history step. ⇧ counts at
+/// the release. The vertical band, where the reference's component was not measured, keeps today's handles.
 #[test]
-fn shift_drag_from_a_corner_lands_its_handles_on_the_horizontal_step_keeping_the_x_component() {
-    // Measured: a ⇧-drag from the corner (300,300) by (+60,+25) gives handles (360,300) and
-    // (240,300) in one history step.
+fn shift_at_the_release_puts_a_corner_drags_handles_on_the_horizontal_step() {
+    const OFF: Modifiers = Modifiers::NONE;
+    const ON: Modifiers = Modifiers::SHIFT;
     let mut app = app(Tool::ConvertPoint);
-    let before = work(&app);
-    let n = steps(&app);
-    drag(&mut app, [300.0, 300.0], [360.0, 325.0], Modifiers::SHIFT);
-    let k = knot(&app, 0, 1);
-    assert!(close(k.anchor, p(300.0, 300.0)), "the anchor stays: {k:?}");
-    assert!(close(k.out_ctrl, p(360.0, 300.0)), "out on the horizontal step, x kept: {k:?}");
-    assert!(close(k.in_ctrl, p(240.0, 300.0)), "the in handle mirrors it: {k:?}");
-    assert!(k.smooth, "the drag makes a smooth point: {k:?}");
-    assert_eq!(steps(&app), n + 1, "one history step for the drag, ⇧ or not");
-    assert!(app.session.undo());
-    assert_eq!(work(&app), before);
+    // One corner of the square per drag: the pull, ⇧ at the press and at the release, and where the out handle ends.
+    for (k, by, start, end, out) in [
+        (1, [60.0, 25.0], ON, ON, [60.0, 0.0]),
+        (0, [60.0, 25.0], OFF, ON, [60.0, 0.0]),
+        (2, [60.0, 25.0], ON, OFF, [60.0, 25.0]),
+        (3, [10.0, 80.0], ON, ON, [10.0, 80.0]),
+    ] {
+        let (before, n) = (work(&app), steps(&app));
+        let at = knot(&app, 0, k).anchor;
+        let to = [at.x + by[0], at.y + by[1]];
+        testing::press(&mut app, [at.x, at.y], start);
+        testing::move_to(&mut app, [at.x + by[0] / 2.0, at.y + by[1] / 2.0], start);
+        testing::move_to(&mut app, to, end);
+        testing::release(&mut app, to, end);
+        let made = knot(&app, 0, k);
+        assert!(close(made.anchor, at), "corner {k}: the anchor stays: {made:?}");
+        assert!(close(made.out_ctrl, p(at.x + out[0], at.y + out[1])), "corner {k}: the out handle: {made:?}");
+        assert!(close(made.in_ctrl, p(at.x - out[0], at.y - out[1])), "corner {k}: the in handle mirrors it: {made:?}");
+        assert!(made.smooth, "corner {k}: the drag makes a smooth point: {made:?}");
+        assert_eq!(steps(&app), n + 1, "corner {k}: one history step");
+        if k == 1 {
+            assert!(app.session.undo());
+            assert_eq!(work(&app), before);
+        }
+    }
 }
 
+/// Measured, both handle rows of the table: a ⇧-drag of a handle's end lands on the nearest 45° ray about the anchor
+/// with the pointer's x kept, (−78,+140) on (−78,+78) and (+60,+25) on (+60,+60). The second is grabbed 2 px right and
+/// 1 px below its end: the lock works on the handle as the pointer moved it, not on the release point.
 #[test]
 fn shift_drag_of_a_handle_end_lands_on_the_diagonal_step_keeping_the_x_component() {
-    // Measured: the S-curve's end anchor (700,450), its in-handle dragged to (622,590), ends at
-    // (622,528) on the 135° ray (x kept at −78); the opposite handle stays.
     let mut app = app(Tool::ConvertPoint);
-    testing::click(&mut app, [700.0, 450.0], Modifiers::COMMAND);
-    assert_eq!(app.ui.direct_selection.anchors, vec![[1, 1]], "⌘-click shows the handles");
-    let n = steps(&app);
-    drag(&mut app, [600.0, 550.0], [622.0, 590.0], Modifiers::SHIFT);
-    let k = knot(&app, 1, 1);
-    assert!(close(k.in_ctrl, p(622.0, 528.0)), "the handle ends on the 135° ray, x kept: {k:?}");
-    assert!(close(k.out_ctrl, p(700.0, 450.0)), "the opposite handle is unchanged: {k:?}");
-    assert!(close(knot(&app, 1, 0).out_ctrl, p(500.0, 350.0)), "the neighbour knot is unchanged");
-    assert_eq!(steps(&app), n + 1, "one history step for the handle drag");
-}
-
-#[test]
-fn shift_drag_of_the_tables_second_handle_row_lands_on_the_diagonal_step_keeping_the_x_component() {
-    // Measured (the table's second Shift-handle-drag row): anchor (600,100) with its in-handle
-    // (500,200), dragged to (660,125), ends at (660,160) — offset (+60,+25) takes the 45° diagonal
-    // step (+60,+60), x kept. The retracted out handle stays at the anchor.
-    let mut app = app(Tool::ConvertPoint);
-    testing::click(&mut app, [600.0, 100.0], Modifiers::COMMAND);
-    assert_eq!(app.ui.direct_selection.anchors, vec![[2, 1]], "⌘-click shows the handles");
-    let n = steps(&app);
-    drag(&mut app, [500.0, 200.0], [660.0, 125.0], Modifiers::SHIFT);
-    let k = knot(&app, 2, 1);
-    assert!(close(k.in_ctrl, p(660.0, 160.0)), "the second row's handle ends on the diagonal step, x kept: {k:?}");
-    assert!(close(k.out_ctrl, p(600.0, 100.0)), "the retracted opposite handle is unchanged: {k:?}");
-    assert_eq!(steps(&app), n + 1, "one history step for the handle drag");
-}
-
-#[test]
-fn shift_drag_grabbing_a_handle_off_its_centre_moves_it_by_the_pointers_own_move() {
-    // The second row again, the handle grabbed 2 px right and 1 px below its end: the lock works
-    // on the handle as the pointer moved it, (500,200) + (+160,−75), not on the release point.
-    let mut app = app(Tool::ConvertPoint);
-    testing::click(&mut app, [600.0, 100.0], Modifiers::COMMAND);
-    drag(&mut app, [502.0, 201.0], [662.0, 126.0], Modifiers::SHIFT);
-    let k = knot(&app, 2, 1);
-    assert!(close(k.in_ctrl, p(660.0, 160.0)), "the handle moves by the pointer's move, then locks: {k:?}");
-}
-
-#[test]
-fn shift_going_down_mid_drag_constrains_from_then_on() {
-    let mut app = app(Tool::ConvertPoint);
-    testing::press(&mut app, [300.0, 300.0], Modifiers::NONE);
-    let mid = [330.0, 312.5];
-    testing::move_to(&mut app, mid, Modifiers::NONE);
-    testing::move_to(&mut app, [360.0, 325.0], Modifiers::SHIFT);
-    testing::release(&mut app, [360.0, 325.0], Modifiers::SHIFT);
-    let k = knot(&app, 0, 1);
-    assert!(close(k.out_ctrl, p(360.0, 300.0)), "⇧ pressed during the drag constrains it: {k:?}");
-    assert!(close(k.in_ctrl, p(240.0, 300.0)), "and its mirror: {k:?}");
-}
-
-#[test]
-fn shift_released_mid_drag_gives_todays_result() {
-    let mut app = app(Tool::ConvertPoint);
-    testing::press(&mut app, [300.0, 300.0], Modifiers::SHIFT);
-    let mid = [330.0, 312.5];
-    testing::move_to(&mut app, mid, Modifiers::SHIFT);
-    testing::move_to(&mut app, [360.0, 325.0], Modifiers::NONE);
-    testing::release(&mut app, [360.0, 325.0], Modifiers::NONE);
-    let k = knot(&app, 0, 1);
-    assert!(close(k.out_ctrl, p(360.0, 325.0)), "⇧ off at the release: the drag stays as today: {k:?}");
-    assert!(close(k.in_ctrl, p(240.0, 275.0)), "and its mirror: {k:?}");
-}
-
-#[test]
-fn a_shift_free_convert_drag_keeps_todays_handles() {
-    let mut app = app(Tool::ConvertPoint);
-    let n = steps(&app);
-    drag(&mut app, [300.0, 300.0], [360.0, 325.0], Modifiers::NONE);
-    let k = knot(&app, 0, 1);
-    assert!(close(k.anchor, p(300.0, 300.0)), "the anchor stays: {k:?}");
-    assert!(close(k.out_ctrl, p(360.0, 325.0)), "without ⇧ the handles follow the pointer: {k:?}");
-    assert!(close(k.in_ctrl, p(240.0, 275.0)), "and its mirror: {k:?}");
-    assert!(k.smooth, "the drag makes a smooth point: {k:?}");
-    assert_eq!(steps(&app), n + 1);
-}
-
-#[test]
-fn a_shift_convert_drag_in_the_unmeasured_vertical_band_keeps_todays_handles() {
-    // The reference keeps the x component at the measured angles, but which component it keeps
-    // when the step would be vertical was *not measured* (#12739): that drag keeps today's
-    // unconstrained result.
-    let mut app = app(Tool::ConvertPoint);
-    drag(&mut app, [300.0, 300.0], [310.0, 400.0], Modifiers::SHIFT);
-    let k = knot(&app, 0, 1);
-    assert!(close(k.out_ctrl, p(310.0, 400.0)), "a near-vertical ⇧-drag stays today's: {k:?}");
-    assert!(close(k.in_ctrl, p(290.0, 200.0)), "and its mirror: {k:?}");
+    for (s, from, to, end) in [(1, [600.0, 550.0], [622.0, 590.0], p(622.0, 528.0)), (2, [502.0, 201.0], [662.0, 126.0], p(660.0, 160.0))] {
+        let (anchor, neighbour) = (knot(&app, s, 1).anchor, knot(&app, s, 0));
+        testing::click(&mut app, [anchor.x, anchor.y], Modifiers::COMMAND);
+        assert_eq!(app.ui.direct_selection.anchors, vec![[s, 1]], "⌘-click shows the handles");
+        let n = steps(&app);
+        drag(&mut app, from, to, Modifiers::SHIFT);
+        let k = knot(&app, s, 1);
+        assert!(close(k.in_ctrl, end), "the handle ends on the diagonal, x kept: {k:?}");
+        assert!(close(k.out_ctrl, anchor), "the opposite handle is unchanged: {k:?}");
+        assert_eq!(knot(&app, s, 0), neighbour, "the neighbour knot is unchanged");
+        assert_eq!(steps(&app), n + 1, "one history step for the handle drag");
+    }
 }
 
 #[test]

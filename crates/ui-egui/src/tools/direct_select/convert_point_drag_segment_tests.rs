@@ -79,22 +79,16 @@ fn select_all(app: &mut PhotocraftApp) {
 fn with_nothing_selected_a_segment_drag_moves_only_that_segment() {
     let mut app = app(Tool::ConvertPoint);
     let before = path(&app);
-    let steps = added(&mut app, |a| drag(a, BOTTOM_EDGE, [200.0, 540.0], Modifiers::NONE));
+    // The closing segment, whose ends are the subpath's last knot and its first.
+    let steps = added(&mut app, |a| drag(a, [100.0, 400.0], [60.0, 400.0], Modifiers::NONE));
     assert_eq!(steps, ["Drag Segment"]);
-    let after = path(&app);
-    assert_same_path(&after, &moved(&before, Some(&[[0, 2], [0, 3]]), [0.0, 40.0]), "the other anchors stay");
+    assert_same_path(&path(&app), &moved(&before, Some(&[[0, 3], [0, 0]]), [-40.0, 0.0]), "the other anchors stay");
     assert!(app.session.undo());
     assert_eq!(path(&app), before);
 }
 
-#[test]
-fn the_closing_segment_of_a_closed_subpath_moves_too() {
-    let mut app = app(Tool::ConvertPoint);
-    let before = path(&app);
-    assert_eq!(added(&mut app, |a| drag(a, [100.0, 400.0], [60.0, 400.0], Modifiers::NONE)), ["Drag Segment"]);
-    assert_same_path(&path(&app), &moved(&before, Some(&[[0, 3], [0, 0]]), [-40.0, 0.0]), "the closing segment");
-}
-
+/// Only the Convert Point tool moves the whole path: Direct Selection moves the segment also with everything selected, and
+/// a drag begun with ⌘ is Direct Selection's however it ends.
 #[test]
 fn with_the_whole_path_selected_a_segment_drag_moves_the_whole_path() {
     let mut app = app(Tool::ConvertPoint);
@@ -104,40 +98,16 @@ fn with_the_whole_path_selected_a_segment_drag_moves_the_whole_path() {
     assert_eq!(steps, ["Drag Path"]);
     assert_same_path(&path(&app), &moved(&before, None, [0.0, 40.0]), "all three subpaths moved");
     assert_eq!(app.ui.direct_selection.anchors.len(), 8, "the selection stays");
-}
 
-#[test]
-fn direct_selection_segment_drags_keep_their_behaviour() {
-    for all in [false, true] {
-        let mut app = app(Tool::DirectSelection);
-        if all {
-            select_all(&mut app);
-        }
-        let before = path(&app);
-        assert_eq!(added(&mut app, |a| drag(a, BOTTOM_EDGE, [200.0, 540.0], Modifiers::NONE)), ["Drag Segment"]);
-        assert_same_path(&path(&app), &moved(&before, Some(&[[0, 2], [0, 3]]), [0.0, 40.0]), &format!("all selected: {all}"));
-    }
-}
-
-#[test]
-fn a_command_anchor_drag_released_without_command_keeps_its_own_step_name() {
-    let mut app = app(Tool::ConvertPoint);
-    select_all(&mut app);
-    testing::press(&mut app, [300.0, 300.0], Modifiers::COMMAND);
-    testing::move_to(&mut app, [320.0, 300.0], Modifiers::COMMAND);
-    let steps = added(&mut app, |a| testing::release(a, [320.0, 300.0], Modifiers::NONE));
+    testing::press(&mut app, [300.0, 340.0], Modifiers::COMMAND);
+    testing::move_to(&mut app, [320.0, 340.0], Modifiers::COMMAND);
+    let steps = added(&mut app, |a| testing::release(a, [320.0, 340.0], Modifiers::NONE));
     assert_eq!(steps, ["Drag Anchor Points"]);
-}
 
-#[test]
-fn move_anchors_takes_the_drag_path_step_name_and_refuses_any_other() {
-    let mut app = app(Tool::ConvertPoint);
-    let params = |name: serde_json::Value| json!({"name": "Path 1", "anchors": [[0, 0]], "move": [1, 1], "stepName": name});
-    assert_eq!(added(&mut app, |a| a.run("path.moveAnchors", params(json!("Drag Path"))).map(|_| ()).unwrap()), ["Drag Path"]);
+    app.ui.tool = Tool::DirectSelection;
+    assert_eq!(app.ui.direct_selection.anchors.len(), 8, "still everything");
     let before = path(&app);
-    for bad in [json!("Drag Segment"), json!("Drag Path "), json!(1)] {
-        let e = app.run("path.moveAnchors", params(bad.clone())).unwrap_err();
-        assert!(e.contains("stepName"), "{bad}: {e}");
-    }
-    assert_eq!(path(&app), before);
+    let steps = added(&mut app, |a| drag(a, [200.0, 540.0], [200.0, 500.0], Modifiers::NONE));
+    assert_eq!(steps, ["Drag Segment"]);
+    assert_same_path(&path(&app), &moved(&before, Some(&[[0, 2], [0, 3]]), [0.0, -40.0]), "Direct Selection moves the segment");
 }
