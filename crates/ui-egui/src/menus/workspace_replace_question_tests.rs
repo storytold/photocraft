@@ -46,8 +46,7 @@ fn a_taken_name_replaces_the_workspace_only_after_yes() {
     });
     save(h.state_mut(), "mmm").unwrap();
     let before = h.state().workspaces.set.saved[0].layout.layout().clone();
-    control(&mut h, "ui.menu.invoke", json!({"id": "window.workspace.essentials"}));
-    control(&mut h, "ui.menu.invoke", json!({"id": "window.panel.history"}));
+    control(&mut h, "ui.menu.invoke", json!({"id": "window.workspace.painting"}));
     let opened = control(&mut h, "ui.menu.invoke", json!({"id": "window.workspace.newWorkspace"}));
     let dialog = opened["result"]["dialog"].clone();
     for (field, value) in [("name", json!("MMM")), ("toolbar", json!(true))] {
