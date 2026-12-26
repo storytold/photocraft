@@ -962,20 +962,23 @@ fn delete_where(s: &mut Session, label: &str, find: fn(&Document) -> Vec<LayerId
 }
 
 /// The layers Delete Hidden Layers removes: those whose own eye is off, and those clipped to one of them, which don't
-/// show either (#30499). A clipped layer with Lock All stays, and `delete_where` releases it.
+/// show either (#30499). A visible clipped layer with Lock All on it, around it or inside it stays, and `delete_where`
+/// releases it.
 fn hidden_layers(doc: &Document) -> Vec<LayerId> {
+    fn holds_lock(l: &Layer) -> bool {
+        l.locks.all || l.children().is_some_and(|c| c.iter().any(holds_lock))
+    }
     fn rec(ls: &[Layer], locked: bool, out: &mut Vec<LayerId>) {
         let mut base_hidden = false;
         for l in ls {
             if !l.clipped {
                 base_hidden = !l.visible;
             }
-            let locked = locked || l.locks.all;
-            if !l.visible || (l.clipped && base_hidden && !locked) {
+            if !l.visible || (l.clipped && base_hidden && !locked && !holds_lock(l)) {
                 out.push(l.id);
             }
             if let Some(children) = l.children() {
-                rec(children, locked, out);
+                rec(children, locked || l.locks.all, out);
             }
         }
     }

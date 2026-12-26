@@ -69,11 +69,28 @@ fn merging_clipped_layers_keeps_the_result_clipped() {
 #[test]
 fn deleting_a_hidden_base_releases_its_locked_clipped_layers() {
     let (mut s, [b, c1, c2]) = stack();
-    // Without Lock All they go with the base (#30499).
+    let lock = json!({"all": true});
+    // Without Lock All they go with the base (#30499). C1 is locked, C2 is a locked layer in a clipped group.
+    s.execute("layer.select", json!({"layer": c2})).unwrap();
+    let group = s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.setProps", json!({"layer": group, "clipped": true})).unwrap();
     for layer in [c1, c2] {
-        s.execute("layer.setProps", json!({"layer": layer, "locks": {"all": true}})).unwrap();
+        s.execute("layer.setProps", json!({"layer": layer, "locks": lock})).unwrap();
     }
     s.execute("layer.setProps", json!({"layer": b, "visible": false})).unwrap();
     s.execute("layer.delete.hiddenLayers", json!({})).unwrap();
-    assert!(!clipped(&s, c1) && !clipped(&s, c2), "they don't clip to the layer below the deleted base");
+    assert!(!clipped(&s, c1) && !clipped(&s, group), "they don't clip to the layer below the deleted base");
+    assert!(s.active().unwrap().doc.layer(photocraft_doc::LayerId(c2)).is_some());
+
+    // The whole stack in a locked group.
+    let (mut s, [b, c1, c2]) = stack();
+    s.execute("layer.setProps", json!({"layer": b, "visible": false})).unwrap();
+    s.execute("layer.select", json!({"layer": b})).unwrap();
+    for layer in [c1, c2] {
+        s.execute("layer.select", json!({"layer": layer, "mode": "add"})).unwrap();
+    }
+    let group = s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.setProps", json!({"layer": group, "locks": lock})).unwrap();
+    s.execute("layer.delete.hiddenLayers", json!({})).unwrap();
+    assert!(!clipped(&s, c1) && !clipped(&s, c2));
 }
