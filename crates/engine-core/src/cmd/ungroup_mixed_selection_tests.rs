@@ -33,3 +33,22 @@ fn ungroup_keeps_the_other_selected_layer_with_either_active() {
         assert_eq!(d.selected_layers(), [group, top]);
     }
 }
+
+#[test]
+fn removing_an_empty_group_keeps_the_selected_sibling() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+    let sibling = s.active().unwrap().active_layer.unwrap();
+    let group = s.edit("setup", |doc, _| {
+        let empty = Layer::group("Empty", Vec::new());
+        let group = empty.id;
+        doc.layers.push(empty);
+        doc.layers.push(Layer::raster("Unrelated", doc.pixel_format()));
+        Ok(group)
+    }).unwrap();
+    crate::layer_multi_cmds::reselect(&mut s, vec![sibling, group], Some(sibling));
+    s.execute("layer.ungroupLayers", json!({})).unwrap();
+    let d = s.active().unwrap();
+    assert!(d.doc.layer(group).is_none());
+    assert_eq!(d.selected_layers(), [sibling]);
+}

@@ -1048,7 +1048,7 @@ fn ungroup(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(ids)
     })?;
     // Keep the topmost former child active, and retain unrelated selected layers.
-    if let Some(top) = former.last().copied() {
+    if let Some(top) = former.last().or_else(|| others.last()).copied() {
         former.extend(others);
         crate::layer_multi_cmds::reselect(s, former, Some(top));
     }
