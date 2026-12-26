@@ -43,7 +43,7 @@ craft-xml = { workspace = true }
 craft-psd = { workspace = true }
 photocraft-format = { workspace = true }
 photocraft-plugins = { workspace = true }
-base64 = "0.22"
+base64 = "0.23"
 # Decodes Variable Data Set files saved as Mac OS Roman (#13935).
 encoding_rs = { workspace = true }
 blake3 = { version = "1.8", default-features = false, features = ["pure"] }
