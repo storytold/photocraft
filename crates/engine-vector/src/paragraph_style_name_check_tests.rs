@@ -43,7 +43,7 @@ fn an_empty_or_used_name_is_refused_and_nothing_changes() {
     }
     refused(&mut s, SET, json!({"id": 0, "name": "Other", "attrs": {"size": 36}}), "Other");
     // What else the commands refuse leaves a floating selection alone too.
-    refused(&mut s, RENAME, json!({"id": ids[0]}), "name");
+    refused(&mut s, RENAME, json!({"id": ids[0]}), "missing `name`");
     refused(&mut s, RENAME, json!({"id": 0, "name": "Free"}), "Basic Paragraph");
     refused(&mut s, SET, json!({"id": 999, "name": "Free"}), "999");
 }
