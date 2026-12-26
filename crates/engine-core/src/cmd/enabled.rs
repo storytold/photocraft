@@ -73,10 +73,7 @@ pub(crate) fn matting_surface(doc: &mut Document, id: LayerId) -> Result<&mut ph
     let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
     if let Some((_, parent)) = path.split_last() {
         let inherited = doc.locks_at(parent);
-        if inherited.all {
-            return Err(EngineError::Other(GROUP_LOCKED.into()));
-        }
-        if inherited.pixels {
+        if inherited.all || inherited.pixels {
             check_pixels_unlocked(doc, id)?;
         }
     }
