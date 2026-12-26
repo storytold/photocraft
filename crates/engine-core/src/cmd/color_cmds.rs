@@ -449,7 +449,8 @@ pub struct ColorState {
     display_cache: Mutex<HashMap<DisplayKey, Arc<Transform>>>,
     working_cmyk: Mutex<Option<WorkingCmyk>>,
     /// What keeps a silent file of the RGB, CMYK and Gray working space being asked again while the setting names it.
-    held: [Mutex<Option<crate::silent_path::Hold>>; 3],
+    /// Each with the path it was taken for.
+    held: [Mutex<Option<(String, crate::silent_path::Hold)>>; 3],
     pub(crate) display: crate::display_color::DisplayCaches,
     /// View › 32-bit Preview Options per document.
     pub hdr: HashMap<DocId, crate::proof_sim::HdrPreview>,
@@ -511,9 +512,20 @@ impl ColorState {
         };
         if let Some(held) = held {
             // The retries follow the setting: a path this working space named before is let go.
-            *held.lock().unwrap_or_else(|e| e.into_inner()) = hold;
+            *held.lock().unwrap_or_else(|e| e.into_inner()) = hold.map(|hold| (spec.to_owned(), hold));
         }
         answered
+    }
+
+    /// Lets go of the silent files no working space names any more. Call it after `settings` was replaced (preference
+    /// reset, update or load, Color Settings): the retries of a path stop without anything being asked.
+    pub(crate) fn release_unnamed_holds(&self) {
+        for (held, space) in self.held.iter().zip([ColorSpace::Rgb, ColorSpace::Cmyk, ColorSpace::Gray]) {
+            let mut held = held.lock().unwrap_or_else(|e| e.into_inner());
+            if held.as_ref().is_some_and(|(path, _)| self.settings.working_spec(space) != Some(path.as_str())) {
+                *held = None;
+            }
+        }
     }
 
     /// The [`FileStamp`] of the working space `spec` of `space` when it names an ICC file (as `resolve_profile` reads it)
@@ -1748,6 +1760,8 @@ fn assign_profile(s: &mut Session, p: &Value) -> Result<Value> {
     let bytes = if spec == "none" {
         None
     } else {
+        // A working-space alias waits for a slow profile file, so the stand-in is never written as the tag.
+        s.color().await_working(Some(spec), doc.mode);
         let prof = s.color().resolve(spec, Some(doc), None)?;
         if prof.color_space != mode_space(doc.mode) {
             return Err(EngineError::Other(format!("profile `{}` is {:?}; the document is {:?}", prof.description, prof.color_space, doc.mode)));
@@ -2269,6 +2283,7 @@ fn color_settings(s: &mut Session, p: &Value) -> Result<Value> {
         photocraft_compose::psblend::set_text_gamma(next.text_gamma());
         photocraft_compose::multichannel::set_spot_dot_gain(next.spot_dot_gain);
         s.color_mut().settings = next;
+        s.color().release_unnamed_holds();
         // Persisted with the preferences.
         s.prefs.edit(|_| ());
     }

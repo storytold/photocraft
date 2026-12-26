@@ -62,9 +62,10 @@ fn command_key(k: &str) -> bool {
 
 /// Proxy factor for a live preview of `plugin.run` with `p` on a document reduced `k` times: the
 /// plug-in's [`photocraft_plugins::Manifest::preview_factor`] (its `"unit": "px"` parameters set
-/// the limit, not the built-in filters' parameter names). `k` when the plug-in isn't installed.
+/// the limit, not the built-in filters' parameter names). `k` when the plug-in isn't installed; a folder still loading
+/// is not waited for here (this runs on the interface thread).
 pub fn preview_factor(p: &Value, k: u32) -> u32 {
-    let Ok(plugin) = plugin_by_id(RUN, p) else { return k };
+    let Some(plugin) = installed_plugin(p) else { return k };
     match plugin_params(p) {
         Value::Object(params) => plugin.manifest().preview_factor(&params, k),
         // `null` means the defaults (see `Manifest::resolve_params`).
@@ -76,13 +77,14 @@ pub fn preview_factor(p: &Value, k: u32) -> u32 {
 /// Rewrites `plugin.run` params `p` for a live preview on a copy of the document reduced `k`
 /// times: the plug-in's pixel-sized parameters (`"unit": "px"`, under `params` or at the top
 /// level, as [`plugin_params`] reads them) are divided by `k`, so the preview shows the lengths OK
-/// applies (#7524). Nothing changes when the plug-in isn't installed (the run then fails as usual)
-/// or for values of the wrong type (the run rejects them).
+/// applies (#7524). Nothing changes when the plug-in isn't installed (the run then fails as usual;
+/// a folder still loading is not waited for here, as this runs on the interface thread) or for
+/// values of the wrong type (the run rejects them).
 pub fn scale_for_preview(p: &mut Value, k: u32) {
     if k <= 1 {
         return;
     }
-    let Ok(plugin) = plugin_by_id(RUN, p) else { return };
+    let Some(plugin) = installed_plugin(p) else { return };
     let nested = p.get("params").is_some();
     let mut params = match plugin_params(p) {
         Value::Object(params) => params,
@@ -103,6 +105,13 @@ fn plugin_by_id(cmd: &str, p: &Value) -> Result<std::sync::Arc<Plugin>> {
     let id = p.get("id").and_then(Value::as_str).ok_or_else(|| bad(cmd, "missing `id` (see plugin.list)"))?;
     await_plugin(id, &crate::jobs::JobCtx::new())?;
     registry::get(id).ok_or_else(|| err(photocraft_plugins::Error::NotFound(id.into())))
+}
+
+/// [`plugin_by_id`] for a metadata query that runs on the interface thread before a cancellable worker starts (the
+/// preview's scaling): it never waits for a folder that is still loading, so a plug-in that isn't installed yet counts
+/// as missing, as the query's callers expect.
+fn installed_plugin(p: &Value) -> Option<std::sync::Arc<Plugin>> {
+    registry::get(p.get("id").and_then(Value::as_str)?)
 }
 
 /// The plug-in parameters of `plugin.run` params `p`, every one resolved against the manifest.

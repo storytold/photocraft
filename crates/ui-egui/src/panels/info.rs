@@ -904,8 +904,8 @@ mod info_temporary_hand_hint_tests;
 mod info_type_hint_tests;
 
 /// The Info panel's Color Sampler readouts and the (document, revision, Sample Size, working CMYK, the points while a
-/// drag carries one) they were composited for.
-pub(crate) type SamplerReadouts = ((photocraft_doc::DocId, u64, u32, String, Option<Vec<u64>>), std::sync::Arc<Vec<Value>>);
+/// drag carries one, whether the working CMYK file answered) they were composited for.
+pub(crate) type SamplerReadouts = ((photocraft_doc::DocId, u64, u32, String, u64, Option<Vec<u64>>), std::sync::Arc<Vec<Value>>);
 
 /// The Color Sampler readouts of the active document, composited once per revision (#4528):
 /// adding, moving or deleting a sampler and every pixel edit bump the revision, so between them
@@ -920,7 +920,8 @@ pub(crate) fn sampler_readouts(app: &mut PhotocraftApp) -> std::sync::Arc<Vec<Va
     // A drag that carries a point shows its colour before the release places it (#14734).
     let points = crate::analysis::canvas::live_samplers(app);
     let carried = (points != st.color_samplers).then(|| points.iter().flatten().map(|v| v.to_bits()).collect::<Vec<_>>());
-    let key = (st.doc.id, st.revision, size, working, carried);
+    // Read before the readouts resolve the profile: when its file answers late, the key changes and they are redone.
+    let key = (st.doc.id, st.revision, size, working, app.session.color().working_space_revision(), carried);
     if let Some((k, v)) = &app.info_samplers
         && *k == key
     {
