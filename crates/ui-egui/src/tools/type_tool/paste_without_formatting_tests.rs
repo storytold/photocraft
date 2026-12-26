@@ -249,6 +249,20 @@ fn paste_without_formatting_rejects_overflowing_variations_atomically() {
 }
 
 #[test]
+fn paste_without_formatting_replaces_features_of_a_pasted_style_run_and_merges_others() {
+    let mut app = app(None);
+    let id = create(&mut app, "World");
+    app.run("type.setStyle", json!({"layer":id,"range":[0,5],"features":{"onum":1}})).unwrap();
+    assert_eq!(style_at(&app, id, 0).features.len(), 1);
+    let plain = json!({"layer":id,"start":5,"end":5,"text":"X","runs":[{"start":5,"end":6,"features":{}}]});
+    app.session.execute(PASTE_PLAIN, plain).unwrap();
+    assert_eq!(style_at(&app, id, 5).features.len(), 1, "a run without a pasted style merges its keys");
+    let pasted = json!({"layer":id,"start":6,"end":6,"text":"Y","runs":[{"start":6,"end":7,"features":{},"pastedStyle":{"features":[]}}]});
+    app.session.execute(PASTE_PLAIN, pasted).unwrap();
+    assert!(style_at(&app, id, 6).features.is_empty(), "a pasted style without features clears the inherited ones");
+}
+
+#[test]
 fn paste_without_formatting_range_ignores_stale_pending_caret_style() {
     let mut app = app(Some("X"));
     let id = create(&mut app, "World");

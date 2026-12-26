@@ -1623,7 +1623,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Paste without Formatting",
             menu: &["Edit", "Paste Special"],
             shortcut: None,
-            params: r#"{"layer":id?,"start":char,"end":char,"text":str,"coalesce":str? (active text-edit session),"runs":[{"start":char,"end":char,…character keys}]? (pending caret style, restricted to inserted text)}"#,
+            params: r#"{"layer":id?,"start":char,"end":char,"text":str,"coalesce":str? (active text-edit session),"runs":[{"start":char,"end":char,…character keys,"pastedStyle":{"features":[…]?,"variations":[…]?}?}]? (pending caret style, restricted to inserted text; a run with "pastedStyle" replaces the features and variations it lists instead of merging them)}"#,
             enabled: has_doc,
             journal: true,
             run: |s, p| {
@@ -1666,7 +1666,20 @@ pub fn specs() -> Vec<CommandSpec> {
                     replace_text(t, a, b, text);
                     for (a, b, run) in styled_runs {
                         let (a, b) = (byte_at(&t.text, a), byte_at(&t.text, b));
-                        style_range(t, a, b, &|style| { apply_char_props(style, run); });
+                        // A run that carries a pasted style replaces the features and axes it lists as a whole (none
+                        // listed clears them), as typing with that style does; other runs merge single keys.
+                        let pasted = run.get("pastedStyle");
+                        let replace_features = pasted.and_then(|style| style.get("features")).is_some_and(Value::is_array);
+                        let replace_variations = pasted.and_then(|style| style.get("variations")).is_some_and(Value::is_array);
+                        style_range(t, a, b, &|style| {
+                            if replace_features {
+                                style.features.clear();
+                            }
+                            if replace_variations {
+                                style.variations.clear();
+                            }
+                            apply_char_props(style, run);
+                        });
                     }
                     Ok(caret)
                 })?;

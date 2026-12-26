@@ -32,6 +32,8 @@ pub(super) fn shown(app: &PhotocraftApp, c: &mut photocraft_doc::text::CharStyle
         let (size, shift) = (c.size_pt, c.baseline_shift_pt);
         if !p.show_run_font {
             c.clone_from(&p.style);
+        } else {
+            keep_pasted_parts(c, p);
         }
         c.size_pt = if p.size_explicit { p.style.size_pt } else { size };
         c.baseline_shift_pt = if p.baseline_shift_explicit { p.style.baseline_shift_pt } else { shift };
@@ -454,7 +456,8 @@ fn pending_run(p: &TypeInsertionStyle, start: usize, end: usize) -> serde_json::
         pasted["variations"] = json!(p.style.variations);
         pasted["features"] = json!(p.style.features);
         pasted["rotateRoman"] = json!(p.style.rotate_roman);
-        // For Paste without Formatting, whose runs take single keys only.
+        // For Paste without Formatting, whose runs take single keys only; it clears the target's features and axes
+        // first when the run carries `pastedStyle`.
         run["features"] = p.style.features.iter().map(|f| (f.tag.clone(), json!(f.value))).collect::<serde_json::Map<_, _>>().into();
         run["rotateRoman"] = json!(p.style.rotate_roman);
     }
