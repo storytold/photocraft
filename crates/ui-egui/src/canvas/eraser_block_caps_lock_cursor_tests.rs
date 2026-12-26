@@ -1,5 +1,6 @@
-//! #17697: Caps Lock leaves the Eraser's Block square as it is; Brush and Pencil mode, the Pencil and the Brush keep
-//! the precise crosshair.
+//! #17697: Caps Lock leaves the Eraser's Block square as it is; under Precise the Pencil and the Block keep the
+//! crosshair with it. The crosshair it gives the Pencil and the Brush is in `pencil_cursor_cross_tests` and
+//! `no_cursor_while_painting_tests`.
 
 use craft::behavior::{Cursor, PaintedCursor};
 use craft::ui::runtime::windows::WindowHost;
@@ -13,15 +14,7 @@ use crate::state::Tool;
 
 /// The tool cursor over the canvas with Caps Lock off, then on.
 fn cursors(tool: Tool, eraser_mode: &str) -> (Cursor, Cursor) {
-    cursors_with(tool, eraser_mode, None)
-}
-
-/// [`cursors`] with `painting` as the Painting Cursors preference when given.
-fn cursors_with(tool: Tool, eraser_mode: &str, painting: Option<&str>) -> (Cursor, Cursor) {
     let mut h = harness(tool);
-    if let Some(value) = painting {
-        h.state_mut().run("prefs.set", json!({"path": "cursors.painting", "value": value})).unwrap();
-    }
     h.state_mut().ui.tool_options.eraser_mode = eraser_mode.into();
     // A tip wide enough to draw its outline rather than the small-tip crosshair.
     h.state_mut().session.tools.brush.size = 40.0;
@@ -46,35 +39,17 @@ fn caps_lock_keeps_the_block_square() {
     assert_eq!(on, off, "Caps Lock leaves the Block square unchanged");
 }
 
-#[test]
-fn caps_lock_still_gives_the_crosshair_elsewhere() {
-    for (tool, mode) in [(Tool::Eraser, "pencil"), (Tool::Pencil, "brush"), (Tool::Brush, "brush"), (Tool::Eraser, "brush")] {
-        let (off, on) = cursors(tool, mode);
-        assert_ne!(off, Cursor::Painted(PaintedCursor::PreciseCrosshair), "{tool:?} in {mode} mode: no crosshair with Caps Lock off");
-        assert_eq!(on, Cursor::Painted(PaintedCursor::PreciseCrosshair), "{tool:?} in {mode} mode: Caps Lock gives the precise crosshair");
-    }
-}
-
-/// The Normal Brush Tip swap that Precise gets from Caps Lock (#16830) hides the pointer for a pixel tip as wide as
-/// the crosshair: the Pencil and the Eraser's Pencil mode keep the crosshair.
-#[test]
-fn precise_with_caps_lock_keeps_the_crosshair_for_the_pencil() {
-    for (tool, mode) in [(Tool::Pencil, "brush"), (Tool::Eraser, "pencil")] {
-        let (off, on) = cursors_with(tool, mode, Some("precise"));
-        assert_eq!(off, Cursor::Painted(PaintedCursor::PreciseCrosshair), "{tool:?} in {mode} mode: Precise is the crosshair");
-        assert_eq!(on, Cursor::Painted(PaintedCursor::PreciseCrosshair), "{tool:?} in {mode} mode: Precise + Caps Lock keeps the crosshair");
-    }
-}
-
 /// Under Precise + Caps Lock, the Shift line preview draws the brush footprint exactly when the cursor shows no tip:
 /// the Pencil (#20729) and the Eraser's Block mode (#20727) keep the crosshair and need it; the round Brush shows
 /// the ring and must not get a second footprint over it (#20723).
 #[test]
 fn precise_caps_lock_line_preview_footprint_only_without_a_tip() {
-    for (tool, mode) in [(Tool::Pencil, "brush"), (Tool::Eraser, "pencil"), (Tool::Eraser, "block"), (Tool::Brush, "brush")] {
-        let mut h = harness(tool);
-        h.state_mut().run("prefs.set", json!({"path": "cursors.painting", "value": "precise"})).unwrap();
-        h.state_mut().ui.tool_options.eraser_mode = mode.into();
+    let mut h = harness(Tool::Pencil);
+    h.state_mut().run("prefs.set", json!({"path": "cursors.painting", "value": "precise"})).unwrap();
+    h.state_mut().ui.tool_options.eraser_mode = "block".into();
+    for tool in [Tool::Pencil, Tool::Eraser, Tool::Brush] {
+        h.state_mut().ui.tool = tool;
+        h.run_steps(1);
         h.state_mut().session.tools.brush.size = 40.0;
         WindowHost::of(&h.ctx).set_caps_lock(Some(true));
         hover(&mut h, 90.0, 150.0, Modifiers::NONE);
@@ -84,6 +59,8 @@ fn precise_caps_lock_line_preview_footprint_only_without_a_tip() {
         let cursor = app.canvas_tools.last_response.as_ref().and_then(|response| response.cursor.clone()).expect("the tool cursor over the canvas");
         let no_tip = cursor == Cursor::Painted(PaintedCursor::PreciseCrosshair);
         let footprint = crate::stroke_constraint::line_preview_footprint(app, tool);
-        assert_eq!(footprint, no_tip, "{tool:?} in {mode} mode: footprint shown iff the cursor shows no tip ({cursor:?})");
+        let ring = matches!(cursor, Cursor::Painted(PaintedCursor::Circle { .. }));
+        assert_eq!((no_tip, ring), (tool != Tool::Brush, tool == Tool::Brush), "{tool:?}: only the Brush swaps the crosshair for its ring ({cursor:?})");
+        assert_eq!(footprint, no_tip, "{tool:?}: footprint shown iff the cursor shows no tip ({cursor:?})");
     }
 }

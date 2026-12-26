@@ -24,6 +24,7 @@ use photocraft_doc::{DocId, LayerContent, LayerId};
 use photocraft_geom::warp::{Warp, WarpStyle};
 
 use super::in_place::InPlaceSource;
+use super::options_bar::hides_interpolation_menu;
 use super::preview::StackSource;
 use super::{ClipSource, OpenPreview, begin, cancel, commit, warp};
 use crate::PhotocraftApp;
@@ -353,7 +354,7 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
     let mut preview = TransformPreview::new("Free Transform preview", textures)
         .map(map)
         .opacity(opacity)
-        .nearest(t.session.interpolation() == Interpolation::NearestNeighbor)
+        .nearest(preview_nearest(app, t))
         .clip(canvas)
         .dragging(dragging(ui.ctx(), t));
     if let Some(display) = display.as_ref() {
@@ -365,6 +366,13 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
     preview.show_at(ui, rect);
     show_above(pv, ui, rect);
     mark.take_after(ui.ctx())
+}
+
+/// Whether the preview shows the moving pixels with hard edges: Nearest Neighbor, except where a smart object's bar
+/// has no Interpolation menu (Free Transform, Skew, Distort, Perspective and the Warp phase), whose preview is the same
+/// for every method (#28340). Scale and Rotate show the menu, so their preview follows it.
+pub(super) fn preview_nearest(app: &PhotocraftApp, t: &FreeTransform) -> bool {
+    t.session.interpolation() == Interpolation::NearestNeighbor && !hides_interpolation_menu(app, t)
 }
 
 /// The mesh and frame of the warp held under a box mode, which moves with the box (#12493).
@@ -450,7 +458,7 @@ pub(crate) fn navigator_shapes(app: &PhotocraftApp, ctx: &egui::Context, rect: e
             (PreviewMap::quad(texture_quad(t, pv)), live.unwrap_or(&pv.textures))
         }
     };
-    let nearest = t.session.interpolation() == Interpolation::NearestNeighbor;
+    let nearest = preview_nearest(app, t);
     let choice = PreviewTextures::choose(scale, map.source_scale(textures.size()), nearest);
     let styled_source: Option<&dyn StyledSource> = match (&stack, &clip) {
         (Some(stack), _) => Some(stack),
@@ -807,7 +815,9 @@ fn gesture_open<T>(events: &EditEvents<T>) -> bool {
 /// The document columns the open session's layer keeps once committed, when the commit drops edge
 /// columns: a turned, skewed or distorted box with smooth interpolation keeps those from its rounded
 /// leftmost to its rounded rightmost corner (#17885). `None` when it keeps every column it covers:
-/// an axis-aligned box, Nearest Neighbor, a smart object (rendered from its source).
+/// an axis-aligned box, Nearest Neighbor, a smart object over its source (a placed box, rendered from its source).
+/// A smart object with no placed box (its source can't be read, or its stored warp gives it none) is warped from its
+/// cached pixels with the method the commit sends, so it follows the session's interpolation like a pixel layer.
 pub(crate) fn committed_columns(app: &PhotocraftApp) -> Option<(f64, f64)> {
     let (t, pv) = (app.ui.transform.as_ref()?, app.transform_preview.as_ref()?);
     if t.placed.is_some() || t.session.interpolation() == Interpolation::NearestNeighbor {
@@ -823,6 +833,14 @@ pub(crate) fn committed_columns(app: &PhotocraftApp) -> Option<(f64, f64)> {
     (!axis_aligned && left < right).then_some((left, right))
 }
 
+/// The document area the moving texture covers when it is not the box's own frame.
+pub(super) fn texture_area(pv: &OpenPreview) -> Option<Rect> {
+    pv.texture_frame.or_else(|| {
+        let r = pv.several.as_ref().filter(|sv| sv.rect != sv.frame).map(|sv| sv.rect).or(pv.texture_rect)?;
+        Some(Rect::new(f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)))
+    })
+}
+
 pub(super) fn texture_quad(t: &FreeTransform, pv: &OpenPreview) -> [Point; 4] {
     let quad = t.session.quad();
     // A smart object's box is over its source: the texture is the layer's pixels over the document
@@ -831,11 +849,7 @@ pub(super) fn texture_quad(t: &FreeTransform, pv: &OpenPreview) -> [Point; 4] {
         let b = p.frame;
         return [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)].map(|(x, y)| m.apply(Point::new(x, y)));
     }
-    let bounds = pv.texture_frame.or_else(|| {
-        let r = pv.several.as_ref().filter(|sv| sv.rect != sv.frame).map(|sv| sv.rect).or(pv.texture_rect)?;
-        Some(Rect::new(f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)))
-    });
-    let Some(r) = bounds else { return quad };
+    let Some(r) = texture_area(pv) else { return quad };
     let Some(h) = t.session.homography() else { return quad };
     [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(|(x, y)| h.apply(Point::new(x, y)))
 }

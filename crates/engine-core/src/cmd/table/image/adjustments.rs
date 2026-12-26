@@ -1,4 +1,4 @@
-use photocraft_color::ColorMode;
+use photocraft_color::{ColorMode, SampleType};
 
 use crate::cmd::{CommandSpec, NEW_LAYER_PATH, Value, adjust_mode, destructive_adjust, doc_mode, has_doc, is_mask_target, new_adjustment};
 
@@ -137,6 +137,20 @@ pub fn specs() -> Vec<CommandSpec> {
                         _ => Ok(()),
                     }
                 },
+                // Black & White is made in RGB only (#25553, #26584): greyed and refused in CMYK, Grayscale, Lab, Indexed
+                // Color, Bitmap and Multichannel. Duotone keeps today's behaviour (not measured).
+                "blackWhite" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Cmyk => Err("not available in CMYK mode".into()),
+                        ColorMode::Grayscale => Err("not available in Grayscale mode".into()),
+                        ColorMode::Lab => Err("not available in Lab mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
+                        _ => Ok(()),
+                    }
+                },
                 // Color Balance needs colour channels: greyed in Grayscale, refused in Indexed, Bitmap and Multichannel (#25598).
                 "colorBalance" => |s| {
                     has_doc(s)?;
@@ -198,6 +212,28 @@ pub fn specs() -> Vec<CommandSpec> {
                         ColorMode::Lab => Err("not available in Lab mode".into()),
                         ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
                         ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        _ => Ok(()),
+                    }
+                },
+                // Color Lookup is greyed and refused in Grayscale, Indexed, Multichannel and Bitmap (#25615).
+                "colorLookup" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Grayscale => Err("not available in Grayscale mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        _ => Ok(()),
+                    }
+                },
+                "gradientMap" => |s| {
+                    has_doc(s)?;
+                    let depth = s.active().map(|d| d.doc.depth);
+                    match doc_mode(s) {
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
+                        ColorMode::Rgb if depth == Some(SampleType::F32) => Err("not available in 32-bit RGB documents".into()),
                         _ => Ok(()),
                     }
                 },
@@ -432,7 +468,7 @@ pub fn specs() -> Vec<CommandSpec> {
     }
     // RAW Develop as an adjustment layer (#1755): the RAW Develop Filter's settings, kept with the layer. It has no
     // Image › Adjustments twin; the destructive form is `filter.cameraRaw`.
-    const RAW_DEVELOP: &str = r##"{"temperature":-100..100=0,"tint":-100..100=0,"exposure":-5..5=0,"contrast":-100..100=0,"highlights":-100..100=0,"shadows":-100..100=0,"whites":-100..100=0,"blacks":-100..100=0,"texture":-100..100=0,"clarity":-100..100=0,"dehaze":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=0,"curveHighlights":-100..100=0,"curveLights":-100..100=0,"curveDarks":-100..100=0,"curveShadows":-100..100=0,"curveSplits":[25,50,75],"pointCurve":[[in,out]],"pointCurveRed":[[in,out]],"pointCurveGreen":[[in,out]],"pointCurveBlue":[[in,out]],"hslHue":[8],"hslSat":[8],"hslLum":[8],"gradeShadows":{"hue":deg,"sat":0..100,"lum":-100..100},"gradeMidtones":{},"gradeHighlights":{},"gradeGlobal":{},"gradeBlending":0..100=50,"gradeBalance":-100..100=0,"shadowTint":-100..100=0,"calibrationHue":[red,green,blue] -100..100,"calibrationSat":[red,green,blue] -100..100,"sharpenAmount":0..150=0,"sharpenRadius":0.5..3=1,"sharpenDetail":0..100=25,"sharpenMasking":0..100=0,"noiseLuminance":0..100=0,"noiseLuminanceDetail":0..100=50,"noiseColor":0..100=0,"noiseColorDetail":0..100=50,"grainAmount":0..100=0,"grainSize":0..100=25,"grainRoughness":0..100=50,"vignetteAmount":-100..100=0,"vignetteMidpoint":0..100=50,"vignetteRoundness":-100..100=0,"vignetteFeather":0..100=50,"vignetteHighlights":0..100=0,"vignetteStyle":"highlightPriority|colorPriority|paintOverlay"} (the RAW Develop Filter's settings; Dehaze, Shadows, Highlights, Whites, Blacks, Texture, Clarity, Sharpening and Noise Reduction are kept but not applied yet, and the result warns)"##;
+    const RAW_DEVELOP: &str = r##"{"temperature":-100..100=0,"tint":-100..100=0,"exposure":-5..5=0,"contrast":-100..100=0,"highlights":-100..100=0,"shadows":-100..100=0,"whites":-100..100=0,"blacks":-100..100=0,"texture":-100..100=0,"clarity":-100..100=0,"dehaze":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=0,"curveHighlights":-100..100=0,"curveLights":-100..100=0,"curveDarks":-100..100=0,"curveShadows":-100..100=0,"curveSplits":[25,50,75],"pointCurve":[[in,out]],"pointCurveRed":[[in,out]],"pointCurveGreen":[[in,out]],"pointCurveBlue":[[in,out]],"hslHue":[8] -100..100,"hslSat":[8] -100..100,"hslLum":[8] -100..100,"gradeShadows":{"hue":deg,"sat":0..100,"lum":-100..100},"gradeMidtones":{},"gradeHighlights":{},"gradeGlobal":{},"gradeBlending":0..100=50,"gradeBalance":-100..100=0,"shadowTint":-100..100=0,"calibrationHue":[red,green,blue] -100..100,"calibrationSat":[red,green,blue] -100..100,"sharpenAmount":0..150=0,"sharpenRadius":0.5..3=1,"sharpenDetail":0..100=25,"sharpenMasking":0..100=0,"noiseLuminance":0..100=0,"noiseLuminanceDetail":0..100=50,"noiseColor":0..100=0,"noiseColorDetail":0..100=50,"grainAmount":0..100=0,"grainSize":0..100=25,"grainRoughness":0..100=50,"vignetteAmount":-100..100=0,"vignetteMidpoint":0..100=50,"vignetteRoundness":-100..100=0,"vignetteFeather":0..100=50,"vignetteHighlights":0..100=0,"vignetteStyle":"highlightPriority|colorPriority|paintOverlay"} (the RAW Develop Filter's settings; Dehaze, Shadows, Highlights, Whites, Blacks, Texture, Clarity, Sharpening and Noise Reduction are kept but not applied yet, and the result warns)"##;
     v.push(CommandSpec {
         id: "layer.newAdjustmentLayer.rawDevelop",
         label: "RAW Develop…",
@@ -520,6 +556,18 @@ mod channel_mixer_layer_modes_tests;
 #[cfg(test)]
 #[path = "../../exposure_layer_mode_refusal_tests.rs"]
 mod exposure_layer_mode_refusal_tests;
+
+#[cfg(test)]
+#[path = "../../color_lookup_layer_enabled_modes_tests.rs"]
+mod color_lookup_layer_enabled_modes_tests;
+
+#[cfg(test)]
+#[path = "gradient_map_layer_modes_tests.rs"]
+mod gradient_map_layer_modes_tests;
+
+#[cfg(test)]
+#[path = "../../black_white_layer_modes_tests.rs"]
+mod black_white_layer_modes_tests;
 
 #[cfg(test)]
 #[path = "../../levels_layer_bitmap_tests.rs"]

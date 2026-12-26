@@ -1,4 +1,4 @@
-//! Copy and Paste of path components (#7321). With Path Selection, Edit › Copy copies the selected
+//! Copy, Cut and Paste of path components (#7321, #33233). With Path Selection, Edit › Copy copies the selected
 //! components, and Edit › Paste adds them to the targeted path in place, as in the reference
 //! application: pasted on a shape layer, they become more components of its path instead of a new
 //! layer. The copy is kept beside the pixel clipboard with that clipboard's revision, so the app
@@ -7,7 +7,9 @@
 use photocraft_doc::{LayerContent, Path, PathOp};
 use serde_json::{Value, json};
 
-use super::edit_path;
+use photocraft_vector::edit;
+
+use super::{anchor_list, edit_path};
 use crate::vector_cmds::{bad, is_work, layer_id, path_json};
 use crate::{Result, Session};
 
@@ -26,7 +28,8 @@ fn target_name<'a>(cmd: &str, p: &'a Value) -> Result<&'a str> {
 fn source(s: &Session, cmd: &str, p: &Value) -> Result<Path> {
     let name = target_name(cmd, p)?;
     let st = s.active().ok_or_else(|| bad(cmd, "no active document"))?;
-    let path = if name == "layer" {
+    // A saved path called "layer" comes with `saved` (#21546).
+    let path = if crate::vector_cmds::names_layer(p) {
         let l = st.doc.layer(layer_id(s, p)?).ok_or_else(|| bad(cmd, "no such layer"))?;
         match &l.content {
             LayerContent::Shape(sh) => Some(&sh.path),
@@ -53,10 +56,17 @@ fn copy_components(s: &mut Session, p: &Value) -> Result<Value> {
             *v = true;
         }
     }
+    let components = keep_copy(s, &path, &picked);
+    Ok(json!({ "components": components }))
+}
+
+/// Makes the `picked` components of `path` (one flag each, in order) the copy Paste adds; how many there are.
+fn keep_copy(s: &mut Session, path: &Path, picked: &[bool]) -> usize {
+    let components = path.components();
     // The whole-path fill rule and invert flag stay with the source: a Work Path made from the
     // copy starts with the defaults, and a path pasted into keeps its own.
     let mut copy = Path::new(Vec::new());
-    for (range, _) in components.iter().zip(&picked).filter(|(_, v)| **v) {
+    for (range, _) in components.iter().zip(picked).filter(|(_, v)| **v) {
         let start = copy.subpaths.len();
         copy.subpaths.extend(path.subpaths.get(range.clone()).unwrap_or_default().iter().cloned());
         // A component pasted after others keeps the operation it draws with: the first component
@@ -71,7 +81,55 @@ fn copy_components(s: &mut Session, p: &Value) -> Result<Value> {
     let count = picked.iter().filter(|v| **v).count();
     s.path_clipboard = Some((copy, s.clipboard.revision()));
     s.path_clipboard_overtaken = false;
-    Ok(json!({ "components": count }))
+    count
+}
+
+/// Edit > Cut with anchors selected (#33233): the components that have one are copied, as Copy takes them, and
+/// the anchors go with their segments, as with Delete; one History step.
+fn cut_anchors(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "path.cutAnchors";
+    const STEP: &str = "Cut Path";
+    let anchors = anchor_list(CMD, p)?;
+    let before = source(s, CMD, p)?;
+    let mut after = before.clone();
+    let left = edit::delete_anchors_and_segments(&mut after, &anchors).map_err(|e| bad(CMD, e))?;
+    let on_layer = crate::vector_cmds::names_layer(p);
+    if on_layer {
+        let id = layer_id(s, p)?;
+        let locks = s.active().ok_or_else(|| bad(CMD, "no active document"))?.doc.effective_locks(id);
+        if locks.all || locks.pixels {
+            return Err(bad(CMD, "layer has no editable shape path or vector mask"));
+        }
+        if after.is_empty() {
+            return Err(bad(CMD, "cannot remove the last component of a shape path or vector mask"));
+        }
+    }
+    let mut r = if after.is_empty() && !on_layer && is_work(Some(target_name(CMD, p)?)) {
+        // Nothing is left of the Work Path: it goes, as with Path Selection's Delete. A saved path stays listed, empty.
+        let delete = crate::commands::find("path.delete").ok_or_else(|| bad(CMD, "the Work Path cannot be removed"))?;
+        (delete.run)(s, &json!({ "name": "work" }))?;
+        if let Some(st) = s.active_mut() {
+            st.history.set_current_label(STEP);
+        }
+        json!({ "name": "work", "path": path_json(&after) })
+    } else {
+        edit_path(s, CMD, p, STEP, |path| {
+            path.subpaths = after.subpaths;
+            Ok(())
+        })?
+    };
+    let mut cut = vec![false; before.subpaths.len()];
+    for [subpath, _] in &anchors {
+        if let Some(v) = cut.get_mut(*subpath) {
+            *v = true;
+        }
+    }
+    let picked: Vec<bool> = before.components().into_iter().map(|c| cut.get(c).is_some_and(|c| c.contains(&true))).collect();
+    keep_copy(s, &before, &picked);
+    if let Some(o) = r.as_object_mut() {
+        o.insert("anchors".into(), json!(left));
+    }
+    Ok(r)
 }
 
 fn paste_components(s: &mut Session, p: &Value) -> Result<Value> {
@@ -80,7 +138,7 @@ fn paste_components(s: &mut Session, p: &Value) -> Result<Value> {
     let copy =
         s.path_clipboard.as_ref().map(|(path, _)| path.clone()).filter(|c| !c.subpaths.is_empty()).ok_or_else(|| bad(CMD, "no path components copied"))?;
     let heads: Vec<usize> = copy.components().into_iter().map(|r| r.start).collect();
-    if name == "layer" {
+    if crate::vector_cmds::names_layer(p) {
         let id = layer_id(s, p)?;
         let st = s.active().ok_or_else(|| bad(CMD, "no active document"))?;
         let layer = st.doc.layer(id).ok_or_else(|| bad(CMD, "no such layer"))?;
@@ -128,7 +186,7 @@ pub fn pixels_clipboard_clearing(s: &mut Session) {
     }
 }
 
-pub(super) fn specs() -> [crate::commands::CommandSpec; 2] {
+pub(super) fn specs() -> [crate::commands::CommandSpec; 3] {
     use crate::commands::CommandSpec;
     [
         CommandSpec {
@@ -136,9 +194,19 @@ pub(super) fn specs() -> [crate::commands::CommandSpec; 2] {
             label: "Copy",
             menu: &[],
             shortcut: None,
-            params: r#"{"name":str|"work"|"layer"="work" (a saved path, the Work Path, or a shape path or vector mask),"layer":id? (with "layer"),"subpaths":[i,…] (the first subpath of each component to copy)} → {components} (Path Selection's Copy: the components, with their operations, are kept for path.pasteComponents)"#,
+            params: r#"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work" (a saved path, the Work Path, or a shape path or vector mask),"layer":id? (with "layer"),"subpaths":[i,…] (the first subpath of each component to copy)} → {components} (Path Selection's Copy: the components, with their operations, are kept for path.pasteComponents)"#,
             enabled: crate::vector_cmds::has_doc,
             run: copy_components,
+            journal: true,
+        },
+        CommandSpec {
+            id: "path.cutAnchors",
+            label: "Cut Path",
+            menu: &[],
+            shortcut: None,
+            params: r#"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work" (a saved path, the Work Path, or a shape path or vector mask),"layer":id? (with "layer"),"anchors":[[subpath,knot],…]} → {name,path,anchors} (Cut with path anchors selected: the components they are on are kept for path.pasteComponents, and the anchors go with their segments, one History step; a saved path may end up empty, a Work Path with nothing left goes, a shape path or vector mask keeps at least one anchor; anchors lists those left of the subpaths that were cut)"#,
+            enabled: crate::vector_cmds::has_doc,
+            run: cut_anchors,
             journal: true,
         },
         CommandSpec {
@@ -146,7 +214,7 @@ pub(super) fn specs() -> [crate::commands::CommandSpec; 2] {
             label: "Paste",
             menu: &[],
             shortcut: None,
-            params: r#"{"name":str|"work"|"layer"="work" (a saved path, the Work Path (made when there is none), or a shape path or vector mask),"layer":id? (with "layer")} → {name,path,subpaths} (Path Selection's Paste: the copied components are added in place after the path's own, one History step; subpaths lists the first subpath of each pasted component)"#,
+            params: r#"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work" (a saved path, the Work Path (made when there is none), or a shape path or vector mask),"layer":id? (with "layer")} → {name,path,subpaths} (Path Selection's Paste: the copied components are added in place after the path's own, one History step; subpaths lists the first subpath of each pasted component)"#,
             enabled: crate::vector_cmds::has_doc,
             run: paste_components,
             journal: true,

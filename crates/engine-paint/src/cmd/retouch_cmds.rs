@@ -41,6 +41,7 @@ pub(crate) use patch::admit_refusal as patch_admit_refusal;
 pub use patch::check as patch_check;
 pub use patch::preview as patch_preview;
 pub use patch::{EMPTY_AREA as PATCH_EMPTY_AREA, INDEXED as PATCH_INDEXED, LOCKED as PATCH_LOCKED};
+pub(crate) use remove::refuse_indexed as remove_indexed_refusal;
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
@@ -542,7 +543,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: brush_params!(
-                r#","strokes":[[[x,y,pressure?],…]|{"points":[…],"size"?,"hardness"?,"spacing"?,"pressureSize"?:bool,"subtract"?},…]? (several strokes removed together, as one job and one undo step, each with its own size, hardness, spacing and pressure-size choice when given; "subtract":bool=false on an entry takes its footprint back out of the hole, as the options bar's Subtract from brushed area and an Alt-drag send it (#12543); else "points"),"closeLoops":bool=true (a stroke around an object removes what it encloses),"sampleAllLayers":bool=false,"newLayer":bool=false (the fill goes to a new layer above the target, which stays as it was; always on for a Smart Object layer) → {"damage","layer"? (a new edits layer; with "smartObject":true when it holds edits taken from a Smart Object layer, which kept its own pixels)} (a background job)"#
+                r#","strokes":[[[x,y,pressure?],…]|{"points":[…],"size"?,"hardness"?,"spacing"?,"pressureSize"?:bool,"subtract"?},…]? (several strokes removed together, as one job and one undo step, each with its own size, hardness, spacing and pressure-size choice when given; "subtract":bool=false on an entry takes its footprint back out of the hole, as the options bar's Subtract from brushed area and an Alt-drag send it (#12543); else "points"),"closeLoops":bool=true (a stroke around an object removes what it encloses),"sampleAllLayers":bool=false,"newLayer":bool=false (the fill goes to a new layer above the target, which stays as it was, and comes from the visible picture where the target is see-through; always on for a Smart Object layer) → {"damage","layer"? (a new edits layer; with "smartObject":true when it holds edits taken from a Smart Object layer, which kept its own pixels)} (a background job)"#
             ),
             enabled: remove::enabled,
             run: remove::remove,
@@ -683,6 +684,12 @@ mod dodge_airbrush_tests;
 
 #[cfg(test)]
 mod burn_airbrush_tests;
+
+#[cfg(test)]
+mod burn_build_up_tests;
+
+#[cfg(test)]
+mod dodge_build_up_tests;
 
 #[cfg(test)]
 #[path = "../eraser_block_history_smoothing_tests.rs"]

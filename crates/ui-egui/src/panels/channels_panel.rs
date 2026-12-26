@@ -201,6 +201,8 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<ChannelRow<Row>> {
             row.targeted = selected;
             // In Quick Mask the footer greys Save Selection and lets Delete leave Quick Mask (#19852).
             row.quick_mask_footer = key == Row::QuickMask;
+            // `channel.delete` refuses the only channel of a Multichannel document, so the trash is greyed for it (#28412).
+            row.refuse_footer_delete = multichannel && doc.channels.len() == 1 && matches!(key, Row::Alpha(_));
             // In an RGB document without alpha channels the Quick Mask row shows the number after the colour rows,
             // Ctrl+6 (#17800). Other modes and alpha channels before it were not measured: no number there.
             if key == Row::QuickMask && doc.mode == photocraft_doc::ColorMode::Rgb && doc.channels.is_empty() {
@@ -425,7 +427,7 @@ fn apply_footer(app: &mut PhotocraftApp, ctx: &egui::Context, button: ChannelsFo
             report(app, asked)
         }
         ChannelsFooterButton::New => {
-            let _ = app.run("channel.new", json!({}));
+            let _ = app.run("channel.new", crate::channel_options_ui::last_new_channel_params(ctx));
         }
         ChannelsFooterButton::SaveSelection if mods.alt => {
             let asked = crate::channel_options_ui::open_save_selection(app);
@@ -726,6 +728,10 @@ mod channels_multichannel_rows_tests;
 #[cfg(test)]
 #[path = "channels_multichannel_thumbnail_tests.rs"]
 mod channels_multichannel_thumbnail_tests;
+
+#[cfg(test)]
+#[path = "new_channel_last_choice_tests.rs"]
+mod new_channel_last_choice_tests;
 
 #[cfg(test)]
 #[path = "channels_footer_modifiers_tests.rs"]
