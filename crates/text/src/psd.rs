@@ -24,6 +24,8 @@ use crate::fonts::guess_from_postscript;
 mod build;
 mod edit;
 mod import;
+mod numbering;
+mod own_blocks;
 
 #[cfg(test)]
 mod dynamic_text_keys_tests;
@@ -40,6 +42,8 @@ pub use import::{
     restore_dynamic_text, text_layer_from_tysh,
 };
 pub(crate) use import::{arr_f, char_style, para_style, postscript_for, utf16_to_byte_lengths};
+pub use numbering::first_new_text_index;
+pub use own_blocks::{complete_own_tysh, is_incomplete_own_txt2};
 
 /// Parsed `TySh` contents.
 #[derive(Clone, Debug, PartialEq)]

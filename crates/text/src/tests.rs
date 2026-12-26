@@ -2238,7 +2238,8 @@ fn new_text_layer_gets_a_txt2_object_and_frame() {
 #[test]
 fn txt2_frame_padding_is_bounded() {
     use crate::engine_data::Value as E;
-    let objects = "<< >> ".repeat(70_000);
+    // One with a text: a list of nothing but empty objects counts as none.
+    let objects = "<< >> ".repeat(70_000) + "<< /0 << /0 (A) >> >> ";
     let prev = format!("\n\n/98 << /0 7 >> /0 << /8 << /0 [ ] >> >> /1 << /1 [ {objects}] >> ");
     let t = runs_of("AV", &[(2, CharStyle::default())]);
     let out = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &t)], Some(prev.as_bytes()))).unwrap();

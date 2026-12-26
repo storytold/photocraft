@@ -229,16 +229,24 @@ fn export_supported_document(
         })
         .collect();
     let previous = (!text_layers.is_empty()).then(|| preserved.iter().find(|(_, key, _)| key == b"Txt2").map(|(_, _, data)| data.to_vec())).flatten();
+    // An incomplete block of an earlier version is not built on: a complete one is written from
+    // the layers, or none when they need none.
+    let own = previous.as_deref().is_some_and(photocraft_text::psd::is_incomplete_own_txt2);
+    let previous = previous.filter(|_| !own);
     // A fresh document of ordinary (Metrics) text with no Txt2-only OpenType settings has nothing
     // to put in `Txt2`, and Photoshop never writes its empty `<< /0 << >> >>` stub — readers such
     // as Photopea reject it (#3514). Keep the block when the file had one (round-trip its pen
     // positions/extras), a layer is Optical (#1348), or a layer carries stylistic sets / other
     // Txt2-only features (#10308).
-    // A restyle that would lose a style's fill colour is refused: the file's own block stays as it
-    // was, and the export says so.
+    // A restyle that would lose a style's fill colour is refused, and a block that can't be read
+    // can't be changed: the file's own block stays as it was, and the export says so.
     let txt2 = (previous.is_some() || photocraft_text::psd::needs_txt2(&text_layers)).then(|| {
         photocraft_text::psd::build_txt2_at(&text_layers, previous.as_deref(), ex.dpi).unwrap_or_else(|e| {
-            ex.warnings.push(format!("type styles were not updated in the file's text block: {e}"));
+            let lost = match e {
+                photocraft_text::psd::Txt2Error::FillColourDropped => "type styles were",
+                photocraft_text::psd::Txt2Error::Unreadable => "any new or edited text, type styles, kerning and type on a path were",
+            };
+            ex.warnings.push(format!("{lost} not updated in the file's text block: {e}"));
             previous.clone().unwrap_or_default()
         })
     });
@@ -249,7 +257,7 @@ fn export_supported_document(
     for (sig, key, data) in preserved {
         // With no type layers left the opened file's `Txt2` describes text that is gone (fonts and
         // layout caches, often most of the file): Photoshop drops it, and so does the save (#9563).
-        if key == *b"Txt2" && (txt2.is_some() || text_layers.is_empty()) {
+        if key == *b"Txt2" && (txt2.is_some() || own || text_layers.is_empty()) {
             continue;
         }
         // A kept layer block (one the import could not read, #2700) describes layers the
@@ -571,6 +579,33 @@ fn index_layer_ids_and_text(doc: &Document, ex: &mut Ex<'_>) {
             used_txt.insert(next_txt);
             ex.text_index.insert(id, next_txt);
         }
+    }
+    close_text_index_gaps(doc, ex);
+}
+
+/// Renumbers the type layers whose `Txt2` object this save adds so that no number among them is
+/// left out (the layer that had it was deleted, or the layer came from another document): the
+/// block would hold an empty object there, and Photoshop 2020 refuses such a file, as the author of
+/// #29964 reports. Their order stays.
+fn close_text_index_gaps(doc: &Document, ex: &mut Ex<'_>) {
+    let mut layers: Vec<(i32, photocraft_doc::LayerId, &photocraft_doc::TextLayer)> = doc
+        .walk()
+        .into_iter()
+        .filter_map(|(_, _, l)| match &l.content {
+            LayerContent::Text(t) => ex.text_index.get(&l.id).map(|i| (*i, l.id, t)),
+            _ => None,
+        })
+        .collect();
+    layers.sort_by_key(|(i, ..)| *i);
+    // Every layer numbered 0, 1, 2, … leaves no hole; most documents stop here.
+    if layers.iter().zip(0..).all(|((i, ..), n)| *i == n) {
+        return;
+    }
+    let previous = doc.metadata.psd_global_blocks.iter().find(|(_, key, _)| key == b"Txt2").map(|(_, _, d)| d.as_slice());
+    let numbered: Vec<_> = layers.iter().map(|(i, _, t)| (*i, *t)).collect();
+    let Some(first) = photocraft_text::psd::first_new_text_index(&numbered, previous) else { return };
+    for ((_, id, _), n) in layers.iter().filter(|(i, ..)| *i >= first).zip(first..) {
+        ex.text_index.insert(*id, n);
     }
 }
 

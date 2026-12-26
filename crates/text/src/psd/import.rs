@@ -157,6 +157,13 @@ pub(super) fn object_frame(object: &E, named: bool) -> Option<usize> {
     usize::try_from(rendered.or_else(view)?).ok()
 }
 
+/// The numbers of all frames the text object `object` names: a view can run through several.
+pub(super) fn object_frames(object: &E) -> std::collections::HashSet<usize> {
+    let views = object.path(&["1", "0"]).and_then(E::as_array).unwrap_or(&[]);
+    let named = views.iter().filter_map(|v| usize::try_from(v.get("0")?.as_i64()?).ok());
+    named.chain(object_frame(object, true)).collect()
+}
+
 /// The `TySh` of `tysh` and the `Txt2` frame of its text object (`named`: see [`object_frame`]),
 /// when that object still holds `layer`'s text (an edit elsewhere leaves `Txt2` stale).
 fn layer_frame<'a>(layer: &TextLayer, tysh: &[u8], txt2: &'a E, named: bool) -> Option<(TySh, &'a E)> {
@@ -563,6 +570,12 @@ fn descriptor_rect(text: &Descriptor, key: &str) -> Option<[f64; 4]> {
     let D::Descriptor(rect) = text.get(key)? else { return None };
     let bounds = [dnum(rect.get("Left"))?, dnum(rect.get("Top "))?, dnum(rect.get("Rght"))?, dnum(rect.get("Btom"))?];
     (bounds.iter().all(|v| v.is_finite()) && bounds[2] > bounds[0] && bounds[3] > bounds[1]).then_some(bounds)
+}
+
+/// Whether the two rectangles of the `TySh` text descriptor `text` are the same, as
+/// [`super::build_tysh`] writes them: other writers put the ink box in `boundingBox`.
+pub(super) fn bounds_are_ours(text: &Descriptor) -> bool {
+    descriptor_rect(text, "bounds").is_some_and(|b| descriptor_rect(text, "boundingBox") == Some(b))
 }
 
 pub(super) const MAX_ENGINE_RUNS: usize = 65_536;

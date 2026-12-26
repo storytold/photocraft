@@ -476,6 +476,84 @@ fn box_frame(x: f64, y: f64, w: f64, h: f64) -> E {
     E::Dict(vec![("0".into(), E::Dict(vec![("1".into(), E::Dict(vec![("0".into(), E::Array(pts))])), ("2".into(), data)]))])
 }
 
+/// The frame list entry of a new type layer of `shape`: a text box's rectangle, or the point-text
+/// frame ([`update_frame`] turns that into a path frame for type on a path). Area type saves as a
+/// text box over its path's bounds, as its EngineData does.
+fn new_frame(shape: &TextShape) -> E {
+    match shape {
+        TextShape::Box { x, y, width, height } => box_frame(f64::from(*x), f64::from(*y), f64::from(*width), f64::from(*height)),
+        TextShape::Area { path } => match crate::area::path_bounds(path) {
+            Some((x0, y0, x1, y1)) => box_frame(x0, y0, x1 - x0, y1 - y0),
+            None => point_frame(),
+        },
+        TextShape::Point | TextShape::Path { .. } => point_frame(),
+    }
+}
+
+/// Whether two outlines are the same but for the last digits, which a box can lose in a file.
+fn same_outline(a: &[f64], b: &[f64]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() <= SAME)
+}
+
+/// Whether `points` is a rectangle along the axes, drawn as [`box_frame`] draws it.
+fn is_rectangle(points: &[f64]) -> bool {
+    let extent = |from: usize| {
+        let all = || points.iter().skip(from).step_by(2).copied();
+        Some((all().reduce(f64::min)?, all().reduce(f64::max)?))
+    };
+    let (Some((x0, x1)), Some((y0, y1))) = (extent(0), extent(1)) else { return false };
+    same_outline(points, &outline(&box_frame(x0, y0, x1 - x0, y1 - y0)))
+}
+
+/// The coordinates of the frame entry `entry`'s outline, none for point type.
+fn outline(entry: &E) -> Vec<f64> {
+    entry.path(&["0", "1", "0"]).and_then(numbers).unwrap_or_default()
+}
+
+/// Makes `entry` the frame of a type layer of `shape` that is new in the file, whatever it was: a
+/// frame no object named, left behind by a deleted layer, has that layer's place and size.
+pub(crate) fn set_new_frame(entry: &mut E, shape: &TextShape) {
+    *entry = new_frame(shape);
+    update_frame(entry, shape);
+}
+
+/// [`update_frame`] for an entry PhotoCraft wrote (one just added, or in a block of its own): a
+/// text box gets its own rectangle too.
+pub(crate) fn update_own_frame(entry: &mut E, shape: &TextShape) {
+    if matches!(shape, TextShape::Box { .. } | TextShape::Area { .. }) && entry.get("0").map_or(0, frame_kind) != PATH_FRAME {
+        let fresh = new_frame(shape);
+        if !same_outline(&outline(entry), &outline(&fresh)) {
+            *entry = fresh;
+        }
+    } else {
+        update_frame(entry, shape);
+    }
+}
+
+/// Brings the entry `entry` of a file's own block up to date with a text box that was made or
+/// resized since the file was opened (`edited`), and says whether it did.
+///
+/// Only a frame that shows just that is written anew: a box's rectangle, or the plain frame of
+/// point type, neither with a matrix (`/2 /2`). Any other frame stays as it is: with a matrix its
+/// rectangle isn't in the space of the layer's box, and text can run inside another shape, which
+/// the layer's box doesn't tell.
+pub(crate) fn update_file_box(entry: &mut E, shape: &TextShape, edited: impl FnOnce() -> bool) -> bool {
+    if !matches!(shape, TextShape::Box { .. } | TextShape::Area { .. }) || entry.path(&["0", "2", "2"]).is_some() {
+        return false;
+    }
+    let is_box = entry.get("0").map_or(0, frame_kind) == BOX_FRAME;
+    let fresh = new_frame(shape);
+    let plain = if is_box { is_rectangle(&outline(entry)) } else { *entry == point_frame() };
+    if !plain || same_outline(&outline(entry), &outline(&fresh)) || !edited() {
+        return false;
+    }
+    match (entry.get_mut("0"), fresh.path(&["0", "1"])) {
+        (Some(frame), Some(points)) if is_box => frame.set("1", points.clone()),
+        _ => *entry = fresh,
+    }
+    true
+}
+
 /// Brings the frame list entry `entry` (`<< /0 frame >>`) of a type layer up to date with its
 /// `shape`: type on a path gets a path frame for its path (left byte for byte when it already
 /// holds that path, e.g. Photoshop's own after an unedited save), and a layer no longer on a path
@@ -519,15 +597,7 @@ pub(crate) fn update_frame(entry: &mut E, shape: &TextShape) {
         TextShape::Point if kind == BOX_FRAME => *entry = point_frame(),
         // Leave unreadable path frames unchanged. They were not imported as detached paths.
         _ if kind != PATH_FRAME || frame.is_none_or(|f| read(f).is_err()) => {}
-        TextShape::Box { x, y, width, height } => *entry = box_frame(f64::from(*x), f64::from(*y), f64::from(*width), f64::from(*height)),
-        TextShape::Point => *entry = point_frame(),
-        // Area type saves as a text box over its path's bounds, as its EngineData does.
-        TextShape::Area { path } => {
-            *entry = match crate::area::path_bounds(path) {
-                Some((x0, y0, x1, y1)) => box_frame(x0, y0, x1 - x0, y1 - y0),
-                None => point_frame(),
-            }
-        }
+        TextShape::Box { .. } | TextShape::Point | TextShape::Area { .. } => *entry = new_frame(shape),
     }
 }
 

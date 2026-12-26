@@ -1,6 +1,8 @@
 //! Shared test helpers: document generators and structural comparison.
 #![allow(dead_code)]
 
+pub mod psd_check;
+
 use std::sync::Arc;
 
 use photocraft_color::{BlendMode, Color, ColorMode, PixelFormat, SampleType};

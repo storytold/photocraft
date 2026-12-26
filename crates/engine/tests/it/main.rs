@@ -235,6 +235,7 @@ mod place_steps_measure;
 mod precheck;
 mod prefs_usage;
 mod psd_kept_merged_history;
+mod psd_text_frames;
 #[path = "../../src/quick_mask_exit_only_channel_eye_tests.rs"]
 mod quick_mask_exit_only_channel_eye_tests;
 mod quick_mask_swatch_pair_fill;

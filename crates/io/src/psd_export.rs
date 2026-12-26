@@ -704,7 +704,9 @@ impl Ex<'_> {
     fn type_tysh(&self, l: &Layer, t: &photocraft_doc::TextLayer) -> Option<std::sync::Arc<Vec<u8>>> {
         // Text layers without PSD data (created here) get a generated TySh.
         let generated = t.psd_raw.is_none().then(|| photocraft_text::psd::build_tysh(t, self.dpi, None)).flatten().map(std::sync::Arc::new);
-        let src = t.psd_raw.as_ref().or(generated.as_ref())?;
+        // A layer an earlier version made may lack sizes Photoshop needs (`complete_own_tysh`).
+        let completed = t.psd_raw.as_deref().and_then(|d| photocraft_text::psd::complete_own_tysh(d)).map(std::sync::Arc::new);
+        let src = completed.as_ref().or(t.psd_raw.as_ref()).or(generated.as_ref())?;
         // Character/paragraph style sheets from the document's styles.
         let styled = crate::text_styles_map::export_tysh(src, t, &self.text_styles, self.dpi).map(std::sync::Arc::new);
         // `TextIndex` names the layer's object in the document's `Txt2` (where the
