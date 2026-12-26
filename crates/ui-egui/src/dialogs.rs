@@ -542,6 +542,12 @@ pub(crate) mod params {
                 let message = contact_sheet_ui::value_message(&env, &(-999.0..=999.0));
                 range = Some(craft::ui::dialog::Alert::new(tl!("Displace"), message));
             }
+            // Spherize keeps the percent sign in the field, but not in the limits.
+            if key.as_deref() == Some("filter.distort.spherize") && range.is_some() {
+                let env = craft::ui::runtime::env::Env::of_root(ctx);
+                let message = contact_sheet_ui::value_message(&env, &(-100.0..=100.0));
+                range = Some(craft::ui::dialog::Alert::new(tl!("Spherize"), message));
+            }
             if let Some(alert) = range {
                 let _ = alerts::show(app, alert);
             }
