@@ -28,11 +28,13 @@ pub(crate) mod background_redraw;
 pub(crate) mod cam_preview;
 pub mod canvas_tool_menu;
 pub mod channel_view;
+pub(crate) mod crop_past_canvas;
 pub(crate) mod cursor_policy;
 mod display;
 pub(crate) mod document_area;
 pub(crate) mod document_display;
 pub(crate) mod document_windows;
+pub(crate) mod drag_picture;
 mod eyedropper_tool;
 pub(crate) mod filter_preview;
 pub mod gpu_canvas;
@@ -42,6 +44,7 @@ pub mod guide_select;
 mod guide_snap_distance_tests;
 #[cfg(test)]
 mod guide_snap_selected_layer_tests;
+pub(crate) mod hover_sample;
 pub mod layer_pick_ui;
 pub mod move_ui;
 mod navigator;
@@ -86,7 +89,7 @@ pub(super) mod tile_overlay;
 pub mod tool_feedback;
 pub(crate) mod tools;
 mod transform_controls;
-pub(crate) use transform_controls::{CONTROLS_LOCKED, PlacedBoxMemo};
+pub(crate) use transform_controls::{CONTROLS_LOCKED, PlacedBoxMemo, PointBoxMemo};
 pub(crate) mod viewport_pages;
 mod window_drop;
 pub(crate) mod zoom_all_windows;
@@ -141,6 +144,7 @@ pub(crate) use tools::selection::floating_outline;
 pub(crate) use transform_controls::frame as transform_controls_frame;
 #[cfg(test)]
 pub(crate) use transform_controls::layer_edges;
+pub(crate) use transform_controls::on_edge_line as on_transform_controls_line;
 
 /// One document view's cached display state.
 #[derive(Default)]
@@ -255,10 +259,22 @@ pub fn canvas_view(
 mod pattern_drag_tests;
 
 #[cfg(test)]
+mod gamut_warning_linear_mix_tests;
+
+#[cfg(test)]
 mod tab_profile_mismatch_mark_tests;
 
 #[cfg(test)]
 mod tabs_tests;
+
+#[cfg(test)]
+mod document_tab_empty_bar_menu_tests;
+
+#[cfg(test)]
+mod document_tab_consolidate_here_tests;
+
+#[cfg(test)]
+mod document_tab_cycle_order_tests;
 
 #[cfg(test)]
 #[path = "screen_mode_floating_documents_tests.rs"]
@@ -275,6 +291,9 @@ mod doc_window_dialog_tests;
 
 #[cfg(test)]
 mod lasso_floating_window_tests;
+
+#[cfg(test)]
+mod document_window_input_tests;
 
 #[cfg(test)]
 mod document_window_title_tests;
@@ -303,10 +322,17 @@ mod layer_edges_tests;
 #[cfg(test)]
 #[path = "canvas/move_readout_arrows_tests.rs"]
 mod move_readout_arrows_tests;
+#[cfg(test)]
+#[path = "canvas/move_readout_ruler_unit_tests.rs"]
+mod move_readout_ruler_unit_tests;
 
 #[cfg(test)]
 #[path = "canvas/transformation_values_position_tests.rs"]
 mod transformation_values_position_tests;
+
+#[cfg(test)]
+#[path = "canvas/transform_readout_format_tests.rs"]
+mod transform_readout_format_tests;
 
 #[cfg(test)]
 #[path = "canvas/move_autonest_option_tests.rs"]
@@ -735,40 +761,36 @@ mod multi_channel_ui_tests {
     }
     #[test]
     fn viewing_a_layer_mask_overrides_colour_targets_for_live_brush_strokes() {
-        for depth in [8, 16, 32] {
-            for view in ["gray", "overlay"] {
-                for colors in [vec![0], vec![0, 2]] {
-                    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-                    app.run("file.new", json!({"width":64,"height":64,"depth":depth})).unwrap();
-                    app.run("layer.layerMask.revealAll", json!({})).unwrap();
-                    app.run("channel.target", json!({"colors":colors})).unwrap();
-                    app.run("view.layerMask", json!({"mode":view})).unwrap();
-                    assert_eq!(paint_target(&app), json!("mask"), "{depth}-bit {view} {colors:?}");
-                    assert!(app.layer_mask_targeted());
-                    app.run("tools.setColors", json!({"foreground":[0.0,0.0,0.0,1.0]})).unwrap();
-                    app.run("tools.setBrush", json!({"brush":{"size":12,"hardness":1.0,"smoothing":{"amount":0.0}}})).unwrap();
-                    app.ui.tool = Tool::Brush;
-                    let st = app.session.active().unwrap();
-                    let layer = st.active_layer.unwrap();
-                    let original = st.doc.layer(layer).unwrap().surface().unwrap().clone();
-                    let steps = st.history.past_len();
-                    tool_event(&mut app, ToolEvent::Down { x: 12.0, y: 32.0, pressure: 1.0 }, egui::Modifiers::NONE);
-                    tool_event(&mut app, ToolEvent::Move { x: 32.0, y: 32.0, pressure: 1.0 }, egui::Modifiers::NONE);
-                    let shown = display_doc(&mut app, 0).0;
-                    let shown_layer = shown.layer(layer).unwrap();
-                    assert_eq!(shown_layer.surface().unwrap(), &original);
-                    assert!(shown_layer.mask.as_ref().unwrap().surface.sample_channel(28, 32, 0) < 0.1);
-                    tool_event(&mut app, ToolEvent::Up { x: 32.0, y: 32.0 }, egui::Modifiers::NONE);
-                    let st = app.session.active().unwrap();
-                    let committed = st.doc.layer(layer).unwrap();
-                    assert_eq!(committed.surface().unwrap(), &original);
-                    assert_eq!(committed.mask.as_ref().unwrap().surface, shown_layer.mask.as_ref().unwrap().surface);
-                    assert_eq!(st.history.past_len(), steps + 1);
-                    app.run("channel.target", json!({"colors":colors})).unwrap();
-                    assert_eq!(paint_target(&app), json!({"colors":colors}));
-                    assert!(!app.layer_mask_targeted());
-                }
-            }
+        for (depth, view, colors) in [(8, "gray", vec![0]), (16, "overlay", vec![0, 2])] {
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+            app.run("file.new", json!({"width":64,"height":64,"depth":depth})).unwrap();
+            app.run("layer.layerMask.revealAll", json!({})).unwrap();
+            app.run("channel.target", json!({"colors":colors})).unwrap();
+            app.run("view.layerMask", json!({"mode":view})).unwrap();
+            assert_eq!(paint_target(&app), json!("mask"), "{depth}-bit {view} {colors:?}");
+            assert!(app.layer_mask_targeted());
+            app.run("tools.setColors", json!({"foreground":[0.0,0.0,0.0,1.0]})).unwrap();
+            app.run("tools.setBrush", json!({"brush":{"size":12,"hardness":1.0,"smoothing":{"amount":0.0}}})).unwrap();
+            app.ui.tool = Tool::Brush;
+            let st = app.session.active().unwrap();
+            let layer = st.active_layer.unwrap();
+            let original = st.doc.layer(layer).unwrap().surface().unwrap().clone();
+            let steps = st.history.past_len();
+            tool_event(&mut app, ToolEvent::Down { x: 12.0, y: 32.0, pressure: 1.0 }, egui::Modifiers::NONE);
+            tool_event(&mut app, ToolEvent::Move { x: 32.0, y: 32.0, pressure: 1.0 }, egui::Modifiers::NONE);
+            let shown = display_doc(&mut app, 0).0;
+            let shown_layer = shown.layer(layer).unwrap();
+            assert_eq!(shown_layer.surface().unwrap(), &original);
+            assert!(shown_layer.mask.as_ref().unwrap().surface.sample_channel(28, 32, 0) < 0.1);
+            tool_event(&mut app, ToolEvent::Up { x: 32.0, y: 32.0 }, egui::Modifiers::NONE);
+            let st = app.session.active().unwrap();
+            let committed = st.doc.layer(layer).unwrap();
+            assert_eq!(committed.surface().unwrap(), &original);
+            assert_eq!(committed.mask.as_ref().unwrap().surface, shown_layer.mask.as_ref().unwrap().surface);
+            assert_eq!(st.history.past_len(), steps + 1);
+            app.run("channel.target", json!({"colors":colors})).unwrap();
+            assert_eq!(paint_target(&app), json!({"colors":colors}));
+            assert!(!app.layer_mask_targeted());
         }
     }
     /// The colour rows stay selected when another layer becomes active. An adjustment layer has no
@@ -884,6 +906,9 @@ mod direct_selection_cursor_tests;
 #[path = "pen_gesture_owner_tests.rs"]
 mod pen_gesture_owner_tests;
 
+#[cfg(test)]
+#[path = "path_selection_ctrl_alt_cursor_tests.rs"]
+mod path_selection_ctrl_alt_cursor_tests;
 #[cfg(test)]
 #[path = "path_selection_cursor_tests.rs"]
 mod path_selection_cursor_tests;

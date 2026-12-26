@@ -103,11 +103,12 @@ impl<'a> UniformAreas<'a> {
     }
 }
 
-/// Whether an adjusted pixel depends only on its input colour, including on a uniform backdrop.
+/// Whether an adjusted pixel depends only on its input colour, including on a uniform backdrop. Dithered
+/// kinds, RAW Develop and Grain vary with the position; Clarity and Dehaze read other pixels.
 fn per_pixel(a: &Adjustment) -> bool {
     match a {
         Adjustment::RawDevelop { .. } | Adjustment::GradientMap { dither: true, .. } | Adjustment::ColorLookup { dither: true, .. } => false,
         Adjustment::Grain { amount, .. } => !amount.is_finite() || *amount <= 0.0,
-        _ => true,
+        _ => crate::adjust::spatial_reach(a) == 0,
     }
 }

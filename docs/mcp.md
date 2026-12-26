@@ -139,7 +139,7 @@ flags on `photocraft-cli mcp --bridge` are rejected. Explicit `--control-token` 
 `--control-token-file` flags require `--bridge` (or `PHOTOCRAFT_CONTROL_PORT`) and are mutually
 exclusive. Bridge credentials can also come from `PHOTOCRAFT_CONTROL_TOKEN` or `PHOTOCRAFT_CONTROL_TOKEN_FILE`.
 
-MCP and `serve` switches such as `--headless`, `--gpu`, `--no-gpu` and `--help`/`-h` take no
+MCP and `serve` switches such as `--headless`, `--gpu`, `--no-gpu`, `--no-system-fonts` and `--help`/`-h` take no
 value. Value options take one non-empty value each; `--automation-read-root` may repeat to
 add ordered read directories, while other launch options cannot be repeated. Missing values, stray positional arguments and options for the wrong mode are
 usage errors (exit 2), reported on stderr before the server starts; stdout stays available for

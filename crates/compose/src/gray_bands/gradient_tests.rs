@@ -61,10 +61,11 @@ fn prepared_projection_requires_exact_layer_identity_and_unique_sorted_entries()
     assert!(!supports_with_gradients(&doc, &[prepared(id), prepared(id)]));
     assert!(!supports_with_gradients(&doc, &[prepared(LayerId(id.0 + 1)), prepared(id)]));
     doc.layers.push(Layer::new(
-        "Unsupported pattern",
+        "Pattern fill",
         LayerContent::Fill(Fill::Pattern { name: "Missing".into(), id: String::new(), scale: 100.0, angle: 0.0, link: true, phase: (0.0, 0.0) }),
     ));
-    assert!(!supports_gradient_sources(&doc));
+    assert!(supports_gradient_sources(&doc));
+    assert!(supports_with_gradients(&doc, &[prepared(id)]));
 }
 
 #[test]

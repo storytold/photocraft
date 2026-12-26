@@ -4,14 +4,15 @@ use std::ops::Range;
 
 use craft::behavior::kurbo::Point;
 use craft::text::ui::editor::{
-    CaretAffinity, CaretLine, CaretStop, EditKind, HostLine, HostRun, StyleKey, TabKeys, TextEditorHost, TextReplacement, TextSelection,
+    AltDeleteKeys, CaretAffinity, CaretLine, CaretStop, EditKind, HostLine, HostRun, StyleKey, TabKeys, TextEditorHost, TextReplacement, TextSelection,
+    word_boundary,
 };
 use photocraft_doc::LayerId;
 use photocraft_doc::text::ParagraphStyle;
 use photocraft_engine::type_cmds::leading_step_base;
 use photocraft_text::warp::{Placement, Warp};
 
-use super::editing::{kern_pair, selected_styles, start_list, step_char_metric, toggle_char_style, toggle_hyphenate};
+use super::editing::{align_paragraphs, kern_pair, selected_styles, start_list, step_char_metric, toggle_char_style, toggle_hyphenate};
 use super::layout::{deform, doc_point, doc_point_on_line, hit_at, is_vertical, layout};
 use super::{Affine, Arc, PhotocraftApp, TextLayer, TextLayout, byte_of, byte_range, insertion_style, text_layer};
 
@@ -37,7 +38,7 @@ impl<'a> LayerHost<'a> {
         let Some(clip) = &self.app.ui.styled_text_clipboard else { return };
         let Some(clipboard) = self.app.services.type_clipboard.as_mut() else { return };
         let queued = ctx.output(|out| matches!(out.commands.last(), Some(egui::OutputCommand::CopyText(text)) if text == &clip.text));
-        if queued && !self.app.automation_input && clipboard.copy(&clip.text) {
+        if queued && clipboard.copy(&clip.text) {
             ctx.output_mut(|out| out.commands.pop());
             // The shell no longer sees CopyText, so invalidate the Paste menu here.
             crate::menus::clipboard_text_may_be_newer(self.app);
@@ -217,6 +218,20 @@ fn next_word_start(text: &str, offset: usize) -> Option<usize> {
     Some(offset + suffix.chars().count() + 1)
 }
 
+/// The characters a word delete takes from the caret at `at` to the word stop at `stop`: a paragraph break is a stop of
+/// its own, so the delete ends before one, or takes only the break the caret is beside.
+fn word_delete_range(text: &str, at: usize, stop: usize) -> Range<usize> {
+    let is_break = |c: char| matches!(c, '\n' | '\r');
+    let (before, after) = text.split_at(byte_of(text, at));
+    if stop > at {
+        let to_break = after.chars().position(is_break).map_or(stop, |n| at + n.max(1));
+        at..stop.min(to_break)
+    } else {
+        let to_break = before.chars().rev().position(is_break).map_or(stop, |n| at - n.max(1));
+        stop.max(to_break)..at
+    }
+}
+
 /// Whether this line contains a complete nonempty paragraph, including in clipped or wrapped text.
 fn whole_paragraph_line(text: &str, range: &Range<usize>) -> bool {
     !range.is_empty()
@@ -228,6 +243,22 @@ impl TabKeys for LayerHost<'_> {
     fn tab(&mut self, _: TextSelection, _: bool) -> Option<TextSelection> {
         // Use the editor's default text actions: Tab inserts a character and Shift+Tab does nothing.
         None
+    }
+}
+
+impl AltDeleteKeys for LayerHost<'_> {
+    fn alt_delete(&mut self, selection: TextSelection, forward: bool) -> Option<TextSelection> {
+        let at = selection.caret;
+        // With text selected the keys do nothing here.
+        if !selection.range().is_empty() {
+            return None;
+        }
+        let stop = self.caret_stop(at, CaretStop::Word, forward).unwrap_or_else(|| word_boundary(self.text(), at, forward));
+        let range = word_delete_range(self.text(), at, stop);
+        if range.is_empty() {
+            return None;
+        }
+        self.replace(range, "", EditKind::Deleted).map(|done| done.selection)
     }
 }
 
@@ -243,6 +274,11 @@ impl TextEditorHost for LayerHost<'_> {
 
     fn tab_keys(&mut self) -> Option<&mut dyn TabKeys> {
         Some(self)
+    }
+
+    fn alt_delete_keys(&mut self) -> Option<&mut dyn AltDeleteKeys> {
+        // On the Mac they stay the shared editor's word deletes.
+        if self.app.ctx().os() == egui::os::OperatingSystem::Mac { None } else { Some(self) }
     }
 
     fn text(&self) -> &str {
@@ -285,14 +321,14 @@ impl TextEditorHost for LayerHost<'_> {
         let upstream = (affinity == CaretAffinity::Upstream).then(|| wrap_line(&g.l, byte)).flatten();
         let pending_shift = insertion_style::pending(self.app)
             .filter(|p| p.layer == self.layer.0 && p.caret == offset && p.baseline_shift_explicit)
-            .map(|p| g.l.typing_shift(byte, p.style.baseline_shift_pt, p.size_explicit.then_some(p.style.size_pt)));
+            .map(|p| g.l.typing_shift(byte, upstream.is_some(), p.style.baseline_shift_pt, p.size_explicit.then_some(p.style.size_pt)));
         let shift = || pending_shift.unwrap_or_else(|| g.l.caret_shift(byte));
         let (x, top, bot, line) = if g.l.lines.is_empty() {
             let shift = pending_shift.unwrap_or(0.0);
             (0.0, -(12.0 * g.l.px_per_pt.max(1.0)) - shift, 3.0 - shift, None)
         } else if let Some(ln) = upstream.and_then(|i| g.l.lines.get(i)) {
             // At a soft wrap the offset ends this line and starts the next: an upstream caret is at this one's end.
-            let baseline = ln.baseline - shift();
+            let baseline = ln.baseline - pending_shift.unwrap_or_else(|| g.l.range_shift(byte.saturating_sub(1)..byte));
             (ln.x1, baseline - ln.ascent, baseline + ln.descent, upstream)
         } else {
             let (x, top, bot) = g.l.caret_with_shift(byte, shift());
@@ -453,6 +489,7 @@ impl TextEditorHost for LayerHost<'_> {
         match key {
             StyleKey::Toggle(which) => toggle_char_style(self.app, which),
             StyleKey::Hyphenate => toggle_hyphenate(self.app),
+            StyleKey::Align(align) => align_paragraphs(self.app, align),
             StyleKey::Leading(v) => {
                 let by = self.point_metric_step(selection, v, uniform_leading);
                 step_char_metric(self.app, "leadingBy", by);
@@ -515,6 +552,10 @@ pub(crate) fn type_text(app: &mut PhotocraftApp, s: &str) {
 mod leading_baseline_step_tests;
 
 #[cfg(all(test, not(target_os = "macos")))]
+#[path = "alt_delete_word_tests.rs"]
+mod alt_delete_word_tests;
+
+#[cfg(all(test, not(target_os = "macos")))]
 #[path = "ctrl_right_word_tests.rs"]
 mod ctrl_right_word_tests;
 
@@ -525,3 +566,7 @@ mod page_keys_caret_tests;
 #[cfg(all(test, not(target_os = "macos")))]
 #[path = "ctrl_up_down_paragraph_tests.rs"]
 mod ctrl_up_down_paragraph_tests;
+
+#[cfg(test)]
+#[path = "edit_alignment_keys_tests.rs"]
+mod edit_alignment_keys_tests;

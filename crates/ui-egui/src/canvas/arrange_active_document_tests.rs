@@ -36,6 +36,8 @@ struct Host {
     keyboard: Option<ViewportId>,
     /// The app's ids of the windows it asked the system to focus, in the order it asked.
     raised: Vec<u64>,
+    /// The system shows a window, and hands it the keyboard, only after the window's first pass, as Windows does.
+    shows_after_first_pass: bool,
     time: f64,
 }
 
@@ -72,15 +74,18 @@ impl Host {
     fn render(host: &RefCell<Self>, ctx: &egui::Context, mut viewport: egui::ImmediateViewport<'_>) {
         let id = viewport.ids.this;
         let size = viewport.builder.inner_size.unwrap_or(vec2(420.0, 340.0));
+        let new = !host.borrow().windows.iter().any(|(seen, _, _)| *seen == id);
         let time = {
             let mut host = host.borrow_mut();
             host.time += 1.0 / 60.0;
-            if !host.windows.iter().any(|(seen, _, _)| *seen == id) {
+            if new {
                 let app_window = crate::canvas::document_windows::window_of_viewport(id).unwrap_or(host.windows.len() as u64);
                 // The system opens the window where the app asked for it.
                 let place = Rect::from_min_size(viewport.builder.position.unwrap_or(Pos2::new(30.0, 120.0)), size);
                 host.windows.push((id, app_window, place));
-                host.keyboard = Some(id);
+                if !host.shows_after_first_pass {
+                    host.keyboard = Some(id);
+                }
             }
             host.time
         };
@@ -95,7 +100,11 @@ impl Host {
         };
         let mut full = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
         full.textures_delta.clear();
-        host.borrow_mut().follow(&full);
+        let mut host = host.borrow_mut();
+        host.follow(&full);
+        if new && host.shows_after_first_pass {
+            host.keyboard = Some(id);
+        }
     }
 
     /// The viewport of the app's document window `window`, or `None` when the system never saw one.
@@ -190,11 +199,80 @@ fn float_all_in_windows_keeps_the_active_document_and_puts_its_window_in_front()
     arrange(&mut h, &host, "floatAllInWindows", json!({})).unwrap();
     assert_eq!(h.state().ui.document_windows.floating.len(), SIZES.len(), "every document has a window of its own");
     assert_eq!(h.state().session.active_index(), Some(before), "the document that was active when the command ran is still active");
-    assert_eq!(shown(&h, h.state().ui.document_windows.floating[0].0.id), Some(active_id), "the app lists the active document's window first");
+    let last = h.state().ui.document_windows.floating.last().map(|(group, _)| group.id).expect("the documents float");
+    assert_eq!(shown(&h, last), Some(active_id), "the active document's window ends the cascade");
 
     steps(&mut h, &host, 6);
     assert_eq!(h.state().session.active_index(), Some(before), "and it is still active after the frames that follow");
     assert_eq!(keyboard_document(&h, &host), Some(active_id), "and the window system holds the keyboard in that document's window");
+}
+
+/// The names of the floating windows' documents in the order of the cascade, which starts at the document area's
+/// top-left corner.
+fn cascade(h: &Harness<'static, App>) -> Vec<String> {
+    let mut floating = h.state().ui.document_windows.floating.clone();
+    floating.sort_by(|(_, a), (_, b)| a.min.y.total_cmp(&b.min.y));
+    let docs = h.state().session.documents();
+    floating.iter().filter_map(|(group, _)| docs.iter().find(|st| Some(st.doc.id) == group.shown.map(|key| key.doc))).map(|st| st.doc.name.clone()).collect()
+}
+
+/// #28371: Windows shows a window, and gives it the keyboard, only after the window's first pass, when the app has
+/// seen it without the keyboard already. The active document still stays active with its window in front, at the end
+/// of the cascade and behind none of the others.
+#[test]
+fn float_all_keeps_the_active_document_when_the_windows_take_the_keyboard_late() {
+    for active in [0, 2] {
+        let (mut h, host) = desktop(SIZES.len(), active);
+        host.borrow_mut().shows_after_first_pass = true;
+        let active_id = h.state().session.documents()[active].doc.id;
+        arrange(&mut h, &host, "floatAllInWindows", json!({})).unwrap();
+        steps(&mut h, &host, 6);
+        assert_eq!(h.state().session.active_index(), Some(active), "document {active} is still active");
+        assert_eq!(keyboard_document(&h, &host), Some(active_id), "and its window holds the keyboard");
+        let mut want: Vec<String> = (0..SIZES.len()).filter(|i| *i != active).map(|i| format!("doc {i}")).collect();
+        want.push(format!("doc {active}"));
+        assert_eq!(cascade(&h), want, "the others cascade in their order and the active document's window comes last");
+    }
+}
+
+/// #28371: the active document's window stands already, so every window Float All in Windows opens takes the keyboard
+/// after it. The document still stays active and the app brings its window back in front; a window the user brings
+/// forward afterwards makes its document active.
+#[test]
+fn float_all_keeps_the_active_document_whose_window_stood_already() {
+    let (mut h, host) = desktop(SIZES.len(), 0);
+    host.borrow_mut().shows_after_first_pass = true;
+    let active_id = h.state().session.documents()[0].doc.id;
+    arrange(&mut h, &host, "floatInWindow", json!({})).unwrap();
+    arrange(&mut h, &host, "floatAllInWindows", json!({})).unwrap();
+    steps(&mut h, &host, 6);
+    assert_eq!(h.state().session.active_index(), Some(0), "the document is still active");
+    assert_eq!(keyboard_document(&h, &host), Some(active_id), "and its window holds the keyboard");
+
+    let other = h.state().session.documents()[1].doc.id;
+    let viewport = host.borrow().viewport_of(window_holding(&h, other));
+    host.borrow_mut().keyboard = viewport;
+    steps(&mut h, &host, 4);
+    assert_eq!(h.state().session.active_index(), Some(1), "the window the user brings forward is followed again");
+}
+
+/// Float All in Windows with every document in a window already opens none: the app asks for no focus, and a window
+/// the user brings forward right after it makes its document active.
+#[test]
+fn float_all_that_opens_no_window_leaves_the_keyboard_to_the_user() {
+    let (mut h, host) = desktop(SIZES.len(), 0);
+    arrange(&mut h, &host, "floatAllInWindows", json!({})).unwrap();
+    steps(&mut h, &host, 6);
+    host.borrow_mut().raised.clear();
+
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
+    let other = h.state().session.documents()[1].doc.id;
+    let viewport = host.borrow().viewport_of(window_holding(&h, other));
+    host.borrow_mut().keyboard = viewport;
+    steps(&mut h, &host, 6);
+    assert!(host.borrow().raised.is_empty(), "the app asks the system to focus no window");
+    assert_eq!(h.state().session.active_index(), Some(1), "the document of the window the user brought forward is active");
 }
 
 /// The windows of the documents that were not active are not ones the app asks the system to focus: each such
@@ -218,10 +296,8 @@ fn float_all_in_windows_asks_the_system_to_focus_only_the_active_documents_windo
 fn a_document_window_the_user_brings_forward_makes_its_document_active() {
     let (mut h, host) = desktop(SIZES.len(), 0);
     arrange(&mut h, &host, "floatAllInWindows", json!({})).unwrap();
-    let (first, second) = {
-        let windows = &h.state().ui.document_windows.floating;
-        (windows[0].0.id, windows[1].0.id)
-    };
+    let docs: Vec<DocId> = h.state().session.documents().iter().map(|st| st.doc.id).collect();
+    let (first, second) = (window_holding(&h, docs[0]), window_holding(&h, docs[1]));
     let second_id = shown(&h, second).expect("the second window shows a document");
     let second_doc = h.state().session.documents().iter().position(|st| st.doc.id == second_id).expect("it is an open document");
 

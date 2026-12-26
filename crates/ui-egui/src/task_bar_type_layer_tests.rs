@@ -4,7 +4,7 @@
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_doc::LayerId;
 use photocraft_doc::text::CharStyle;
 use serde_json::json;
@@ -81,6 +81,22 @@ fn style(h: &AppHarness, id: LayerId) -> CharStyle {
 
 fn history(h: &AppHarness) -> usize {
     h.state().session.active().unwrap().history.past_len()
+}
+
+/// The name of the newest history step.
+fn last_step(h: &AppHarness) -> String {
+    h.state().session.active().unwrap().history.entries().last().cloned().unwrap_or_default()
+}
+
+/// The labels of the open menu's rows, top to bottom.
+fn menu_items(h: &AppHarness) -> Vec<String> {
+    let mut rows: Vec<(f32, String)> = [Role::MenuItem, Role::MenuItemCheckBox]
+        .into_iter()
+        .flat_map(|role| h.query_all_by_role(role))
+        .filter_map(|n| Some((n.rect().min.y, n.accesskit_node().label()?)))
+        .collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    rows.into_iter().map(|(_, label)| label).collect()
 }
 
 /// Clicks the number field named `name`, selects its text, types `text` and presses Enter.
@@ -172,12 +188,40 @@ fn an_out_of_range_size_is_clamped_with_an_alert_in_one_step() {
     assert!((f64::from(after) - photocraft_engine::type_cmds::TYPE_SIZE_MAX_PT).abs() < 0.01, "held at the largest size: {after}");
     assert!(h.state().dialog_open(), "the range alert opens");
     assert_eq!(history(&h), steps + 1, "one history step");
+    assert_eq!(last_step(&h), "Set Character Style");
+}
 
+/// #25606: a size of 0 becomes the smallest size, 0.01 pt, with the alert that names the range.
+#[test]
+fn a_size_of_zero_becomes_a_hundredth_of_a_point_with_the_alert() {
     let (mut h, id) = harness(Tool::Move);
+    let steps = history(&h);
     type_into(&mut h, "Size", "0");
     let after = style(&h, id).size_pt;
-    assert!((f64::from(after) - photocraft_engine::type_cmds::TYPE_SIZE_MIN_PT).abs() < 0.01, "held at the smallest size: {after}");
-    assert!(h.state().dialog_open(), "the range alert opens");
+    assert!((after - 0.01).abs() < 1e-4, "raised to 0.01 pt: {after}");
+    assert_eq!((history(&h), last_step(&h).as_str()), (steps + 1, "Set Character Style"), "one named history step");
+    let dialogs = h.state().framework.dialogs.open_dialogs();
+    let alerts: Vec<&str> = dialogs.iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str()).collect();
+    assert_eq!(alerts.len(), 1, "one alert: {alerts:?}");
+    // The decimal mark follows the region, so only the digits are compared.
+    assert!(alerts[0].contains("01 pt and 1") && alerts[0].ends_with("is required. Closest value inserted."), "{alerts:?}");
+}
+
+/// #25606: More Properties comes first in the bar's More menu, then the bar's own rows. It shows the Properties panel
+/// and never hides it.
+#[test]
+fn the_more_menu_starts_with_more_properties_which_shows_the_panel() {
+    let (mut h, _) = harness(Tool::Move);
+    crate::panel_docking::show_panel(h.state_mut(), "properties", Some(false)).unwrap();
+    h.run_steps(2);
+    for pick in ["from closed", "already in front"] {
+        h.get_by_label("More options").click();
+        h.run_steps(4);
+        assert_eq!(menu_items(&h), ["More Properties", "Hide bar", "Reset bar position", "Pin bar position"], "{pick}");
+        h.get_by_role_and_label(Role::MenuItem, "More Properties").click();
+        h.run_steps(4);
+        assert!(crate::panel_docking::is_front(h.state(), "properties"), "{pick}: the Properties panel shows");
+    }
 }
 
 #[test]
@@ -192,7 +236,7 @@ fn more_options_toggles_and_fields_change_the_layer() {
         h.get_by_label(name).click();
         h.run_steps(4);
         assert!(on(&style(&h, id)), "{name} turns on");
-        assert_eq!(history(&h), steps + 1, "{name}: one history step");
+        assert_eq!((history(&h), last_step(&h).as_str()), (steps + 1, "Set Character Style"), "{name}: one named history step");
     }
 
     assert_eq!(style(&h, id).leading_pt, None, "Leading starts at Auto");

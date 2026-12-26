@@ -1,7 +1,8 @@
 use super::*;
 
-const KINDS: [&str; 16] = [
+const KINDS: [&str; 18] = [
     "invert",
+    "light",
     "brightnessContrast",
     "threshold",
     "posterize",
@@ -16,6 +17,7 @@ const KINDS: [&str; 16] = [
     "channelMixer",
     "gradientMap",
     "selectiveColor",
+    "clarityDehaze",
     "grain",
 ];
 
@@ -38,6 +40,8 @@ pub(crate) fn sample(kind: &str) -> Value {
         "channelMixer" => json!({"red": [80, 30, -10, 5], "blue": [0, 10, 90, 0]}),
         "gradientMap" => json!({"stops": [[0, "#000000"], [0.5, "#ff0000"], [1, [1, 1, 1]]], "reverse": true, "dither": true}),
         "selectiveColor" => json!({"method": "absolute", "reds": [10, 0, -20, 5]}),
+        "light" => json!({"exposure": 1.25, "contrast": 25, "highlights": -40, "shadows": 60, "whites": 10, "blacks": -10}),
+        "clarityDehaze" => json!({"clarity": 35, "dehaze": -20}),
         "grain" => json!({"amount": 60, "size": 10, "roughness": 80}),
         _ => json!({}),
     }
@@ -553,4 +557,15 @@ fn color_of_rejects_plus_signs_in_hex() {
     }
     let ok = color_of("photoFilter", "color", &json!("#ff8000")).unwrap();
     assert_eq!(ok, [1.0, 128.0 / 255.0, 0.0]);
+}
+
+/// A PSD can hold fractional Light settings: editing one leaves the others as they were, while a setting that is
+/// given a new value is still a whole number.
+#[test]
+fn editing_one_light_setting_keeps_the_fractions_of_the_others() {
+    let imported = Adjustment::Light { exposure: 0.35, contrast: 12.5, highlights: -3.25, shadows: 40.5, whites: 7.75, blacks: -0.5 };
+    let edited = from_params("light", &json!({"exposure": 1.0}), Some(&imported), ColorMode::Rgb).unwrap();
+    assert_eq!(edited, Adjustment::Light { exposure: 1.0, contrast: 12.5, highlights: -3.25, shadows: 40.5, whites: 7.75, blacks: -0.5 });
+    let given_back = from_params("light", &json!({"contrast": 12.5, "shadows": 30.4}), Some(&imported), ColorMode::Rgb).unwrap();
+    assert_eq!(given_back, Adjustment::Light { exposure: 0.35, contrast: 12.5, highlights: -3.25, shadows: 30.0, whites: 7.75, blacks: -0.5 });
 }

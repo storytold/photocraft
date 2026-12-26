@@ -10,10 +10,10 @@ use crate::{PhotocraftApp, Services};
 /// Move to New Window by its id.
 #[test]
 fn each_row_names_its_command_and_the_clicked_tabs_document() {
-    let items = tab_context_items(DocId(7), 1, 3, 3, true);
+    let items = tab_context_items(DocId(7), 1, 3, true, true);
     let menu = crate::menus::menu_rows(&PhotocraftApp::new(photocraft_engine::Session::new(), Services::default()));
     let want = [
-        ("Consolidate All to Here", "window.arrange.consolidateAllToTabs", json!({})),
+        ("Consolidate All to Here", "window.arrange.consolidateAllToTabs", json!({"keepFrontTab": true})),
         ("Close", "file.close", json!({"document": 1})),
         ("Close All", "file.closeAll", json!({})),
         ("Close Others", "file.closeOthers", json!({"document": 1})),
@@ -43,7 +43,7 @@ fn the_tab_menu_closes_the_clicked_document() {
         let index = app.session.documents().iter().position(|st| st.doc.name == name).unwrap();
         let id = app.session.documents()[index].doc.id;
         let count = app.session.documents().len();
-        let (_, command, params, _) = tab_context_items(id, index, count, count, false).into_iter().find(|(l, ..)| *l == label).unwrap();
+        let (_, command, params, _) = tab_context_items(id, index, count, count > 1, false).into_iter().find(|(l, ..)| *l == label).unwrap();
         crate::menus::invoke(app, &ctx, command, params).unwrap();
     };
     // Close on a tab that is not the active one (C is).

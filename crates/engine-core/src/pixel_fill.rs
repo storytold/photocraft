@@ -2,9 +2,10 @@
 //! Edit › Stroke, pastes into masks and channels, a floating selection and the painting tools share.
 
 use photocraft_color::{BlendMode, ColorMode, SampleType};
+use photocraft_compose::psblend;
 use photocraft_doc::Document;
-use photocraft_geom::{Rect, TILE_SIZE};
-use photocraft_raster::{Surface, from_rgba_into, to_rgba};
+use photocraft_geom::{Rect, TILE_SIZE, TileCoord};
+use photocraft_raster::{Surface, Tile, from_rgba_into, to_rgba};
 
 use crate::{EngineError, Result};
 
@@ -208,6 +209,9 @@ pub enum Source<'a> {
         rgba: [f32; 4],
         cmyk: [f32; 4],
     },
+    /// An opaque colour (straight RGBA) that fully covered pixels of an 8-bit Lab target store as
+    /// [`photocraft_color::lab8`] has it: Edit › Fill at 100 % in Normal mode (#28550).
+    Lab8([f32; 4]),
     /// Straight RGBA per pixel of `rect` (row-major).
     Pixels(Rect, Vec<[f32; 4]>),
     /// Another surface's pixels, as straight RGBA. [`blend_into`] reads them a tile at a time,
@@ -219,7 +223,7 @@ impl Source<'_> {
     /// The straight RGBA the pixel at (`x`, `y`) gets before blending.
     pub fn at(&self, x: i32, y: i32) -> [f32; 4] {
         match self {
-            Source::Color(c) => *c,
+            Source::Color(c) | Source::Lab8(c) => *c,
             Source::Cmyk { rgba, .. } => *rgba,
             Source::Pixels(r, px) => {
                 if !r.contains(x, y) {
@@ -239,9 +243,14 @@ pub fn encode_color(fmt: &photocraft_color::PixelFormat, source: &Source, enc: &
     let (rgba, cmyk) = match source {
         Source::Color(c) if c[3] >= 1.0 => (*c, None),
         Source::Cmyk { rgba, cmyk } => (*rgba, Some(*cmyk)),
+        Source::Lab8(c) => (*c, None),
         _ => return None,
     };
     let n = from_rgba_into(fmt, rgba, enc);
+    if matches!(source, Source::Lab8(_)) && (fmt.mode, fmt.sample) == (ColorMode::Lab, SampleType::U8) {
+        let levels = photocraft_color::lab8::stored_samples([enc[0], enc[1], enc[2]]);
+        enc[..3].copy_from_slice(&levels);
+    }
     if let Some(k) = cmyk
         && fmt.mode == photocraft_color::ColorMode::Cmyk
     {
@@ -268,7 +277,7 @@ pub fn composite_over(surf: &mut Surface, src: &Surface, area: Rect, limit: Opti
         area,
         &Source::Surface(src),
         limit,
-        Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false, mask_target: false },
+        Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false, mask_target: false, opacity_steps: false },
     )
 }
 
@@ -283,7 +292,7 @@ pub(crate) fn composite_over_area_buffer(surf: &mut Surface, src: &Surface, area
         area,
         &Source::Pixels(area, px),
         limit,
-        Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false, mask_target: false },
+        Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false, mask_target: false, opacity_steps: false },
     )
 }
 
@@ -295,7 +304,7 @@ pub fn fill_color(surf: &mut Surface, area: Rect, color: [f32; 4], sel: Option<&
         area,
         &Source::Color(color),
         sel,
-        Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false, mask_target: false },
+        Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false, mask_target: false, opacity_steps: false },
     )
 }
 
@@ -322,7 +331,7 @@ pub fn blend_color_mask(
         area,
         &source,
         Some(coverage),
-        Blend { mode, opacity, keep_alpha: preserve_transparency, restore: false, threshold: false, mask_target: false },
+        Blend { mode, opacity, keep_alpha: preserve_transparency, restore: false, threshold: false, mask_target: false, opacity_steps: false },
     )
 }
 
@@ -341,6 +350,16 @@ pub struct Blend {
     /// The target is a mask or channel (Quick Mask, alpha channel, layer or filter mask), not layer
     /// pixels. Only there does an exact 8-bit half at 50 % coverage round down (#17486).
     pub mask_target: bool,
+    /// Fully selected pixels take the opacity rounded to a step of 1/255 (a 16- or 32-bit RGB
+    /// document's Quick Mask, #28218). Partly selected ones were not measured and take it exactly.
+    pub opacity_steps: bool,
+}
+
+impl Blend {
+    /// The opacity of a fully selected pixel.
+    fn full_opacity(&self) -> f32 {
+        if self.opacity_steps { (self.opacity * 255.0).round() / 255.0 } else { self.opacity }
+    }
 }
 
 /// `d` moved towards `c` by `k`, in premultiplied space (straight RGBA in and out).
@@ -357,7 +376,25 @@ pub fn lerp(d: [f32; 4], c: [f32; 4], k: f32) -> [f32; 4] {
 /// in the blend mode.
 /// Works tile by tile in parallel on the encoded pixels (no full-surface f32 round trip).
 pub fn blend_into(surf: &mut Surface, area: Rect, source: &Source, sel: Option<&Surface>, b: Blend) -> Result<()> {
+    blend_tiles_into(surf, area, source, sel, TileBlend { blend: b, float_quick_mask: false })
+}
+
+/// [`blend_into`] for the Quick Mask of a 32-bit RGB document, where Subtract keeps results below zero (#28221).
+/// Every other mode, and pixels that are only partly covered (not measured), blend as [`blend_into`] does.
+pub fn blend_into_float_quick_mask(surf: &mut Surface, area: Rect, source: &Source, sel: Option<&Surface>, b: Blend) -> Result<()> {
+    blend_tiles_into(surf, area, source, sel, TileBlend { blend: b, float_quick_mask: true })
+}
+
+/// A [`Blend`] and whether it goes into the Quick Mask of a 32-bit RGB document.
+#[derive(Clone, Copy)]
+struct TileBlend {
+    blend: Blend,
+    float_quick_mask: bool,
+}
+
+fn blend_tiles_into(surf: &mut Surface, area: Rect, source: &Source, sel: Option<&Surface>, how: TileBlend) -> Result<()> {
     use rayon::prelude::*;
+    let b = how.blend;
     let fmt = surf.format();
     // An opaque colour in Normal mode at 100 % that may replace alpha: fully covered tiles become
     // one shared solid tile (copy-on-write), which costs nothing per pixel.
@@ -372,7 +409,9 @@ pub fn blend_into(surf: &mut Surface, area: Rect, source: &Source, sel: Option<&
         .try_take_tiles(area)
         .map_err(|e| EngineError::Other(format!("not enough memory while preparing pixel tiles ({e}); the document was not changed")))?;
     let done = std::sync::Mutex::new(done);
-    tiles.into_par_iter().try_for_each(|(tc, tile)| -> Result<()> {
+    // The document's CMYK profile is active per thread, so each tile enters it again (#28531).
+    let cmyk = photocraft_color::convert::active_cmyk_space();
+    let work = |(tc, tile): (TileCoord, std::sync::Arc<Tile>)| -> Result<()> {
         let tr = tc.rect().intersect(&area);
         let mask = sel.map(|m| Mask::of(m, tc));
         if let Some(s) = &solid
@@ -405,10 +444,11 @@ pub fn blend_into(surf: &mut Surface, area: Rect, source: &Source, sel: Option<&
             }
             other => other,
         };
-        blend_tile(&mut tile.bytes_mut(), &fmt, tc.rect(), tr, source, mask.as_ref(), b);
+        blend_tile(&mut tile.bytes_mut(), &fmt, tc.rect(), tr, source, mask.as_ref(), how);
         done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((tc, std::sync::Arc::new(tile)));
         Ok(())
-    })?;
+    };
+    tiles.into_par_iter().try_for_each(|t| photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || work(t)))?;
     let done = done.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
     surf.put_tiles(done);
     Ok(())
@@ -437,7 +477,9 @@ pub fn alpha_paint_into(surf: &mut Surface, area: Rect, source: &Source, sel: Op
         .try_take_tiles(area)
         .map_err(|e| EngineError::Other(format!("not enough memory while preparing pixel tiles ({e}); the document was not changed")))?;
     let done = std::sync::Mutex::new(done);
-    tiles.into_par_iter().try_for_each(|(tc, tile)| -> Result<()> {
+    // The document's CMYK profile is active per thread, so each tile enters it again (#28531).
+    let cmyk = photocraft_color::convert::active_cmyk_space();
+    let work = |(tc, tile): (TileCoord, std::sync::Arc<Tile>)| -> Result<()> {
         let tr = tc.rect().intersect(&area);
         let mask = sel.map(|m| Mask::of(m, tc));
         if mask.as_ref().is_some_and(|m| m.empty(tr)) {
@@ -461,7 +503,8 @@ pub fn alpha_paint_into(surf: &mut Surface, area: Rect, source: &Source, sel: Op
         alpha_paint_tile(&mut tile.bytes_mut(), &fmt, tc.rect(), tr, source, mask.as_ref(), (paint, opacity));
         done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((tc, std::sync::Arc::new(tile)));
         Ok(())
-    })?;
+    };
+    tiles.into_par_iter().try_for_each(|t| photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || work(t)))?;
     let done = done.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
     surf.put_tiles(done);
     Ok(())
@@ -531,6 +574,28 @@ fn alpha_paint_tile(
             photocraft_raster::encode_pixel(fmt, &px[..n], pb);
         }
     }
+}
+
+/// One colour at 100 % in Normal mode over an 8-bit Lab target, whose covered pixels store it by a rule of their own
+/// (#28550). Partial opacity and the other modes were not measured.
+pub fn lab8_source(surf: &Surface, source: &Source, mode: BlendMode, opacity: f32) -> Option<Source<'static>> {
+    let fmt = surf.format();
+    if (fmt.mode, fmt.sample) != (ColorMode::Lab, SampleType::U8) || mode != BlendMode::Normal || opacity < 1.0 {
+        return None;
+    }
+    match source {
+        Source::Color(c) | Source::Cmyk { rgba: c, .. } if c[3] >= 1.0 => Some(Source::Lab8(*c)),
+        _ => None,
+    }
+}
+
+/// `c`'s colour as its nearest entry of `table`, keeping `c`'s alpha: Dissolve takes it as its odds,
+/// and the per-pixel table step maps what a partly transparent colour blends to.
+pub fn table_color(table: &photocraft_doc::ColorTable, c: [f32; 4]) -> [f32; 4] {
+    let mut px = [[c[0], c[1], c[2], 1.0]];
+    photocraft_algo::quantize::quantize(&mut px, 1, &table.colors, photocraft_algo::quantize::Dither::None, 0.0, table.transparent.map(usize::from));
+    let [[r, g, b, _]] = px;
+    [r, g, b, c[3]]
 }
 
 /// Map the pixels of `r` that differ from `pre` to their nearest entry of `table`, with no dither,
@@ -669,6 +734,12 @@ impl<'a> Mask<'a> {
         let i = if bytes.len() == bpp { 0 } else { ((y - self.origin.y0) as usize * TILE_SIZE as usize + (x - self.origin.x0) as usize) * bpp };
         bytes.get(i..i + bpp).map_or(0.0, |px| photocraft_color::read_sample(px, self.fmt.sample, 0))
     }
+    /// The coverage at `x`, `y` times `opacity`; a fully selected pixel uses `full_opacity`
+    /// instead (the same product, so a coverage above 1.0 keeps scaling the opacity).
+    fn weight(&self, x: i32, y: i32, opacity: f32, full_opacity: f32) -> f32 {
+        let coverage = self.at(x, y);
+        if coverage >= 1.0 { coverage * full_opacity } else { coverage * opacity }
+    }
     /// Fully selected over `r`?
     pub fn full(&self, r: Rect) -> bool {
         (r.y0..r.y1).all(|y| (r.x0..r.x1).all(|x| self.at(x, y) >= 1.0))
@@ -680,11 +751,21 @@ impl<'a> Mask<'a> {
 }
 
 /// Blend into one tile's encoded pixels (`bytes`, the tile at `origin`) over `tr`.
-pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin: Rect, tr: Rect, source: &Source, mask: Option<&Mask>, b: Blend) {
-    let Blend { mode, opacity, keep_alpha, restore, threshold, mask_target } = b;
+fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin: Rect, tr: Rect, source: &Source, mask: Option<&Mask>, how: TileBlend) {
+    let TileBlend { blend: b, float_quick_mask } = how;
+    let Blend { mode, opacity, keep_alpha, restore, threshold, mask_target, .. } = b;
+    let full_opacity = b.full_opacity();
     let n = fmt.channels();
     let bpp = fmt.bytes_per_pixel();
     let blend = if mode == BlendMode::Dissolve { BlendMode::Normal } else { mode };
+    let mix = RgbMix {
+        blend,
+        // A 32-bit target fades the finished blend in these modes too, as measured (#27894).
+        inside_blend: psblend::fill_is_special(blend) && fmt.sample != SampleType::F32,
+        below_zero: float_quick_mask && blend == BlendMode::Subtract && fmt.sample == SampleType::F32,
+        keep: keep_alpha || !fmt.alpha,
+        restore,
+    };
     let mut px = [0.0f32; 8];
     let mut enc = [0.0f32; 8];
     // An opaque colour at full coverage in Normal mode just replaces the colour (and the alpha
@@ -699,10 +780,11 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
         }
         _ => None,
     };
+    let lab = LabMix::of(fmt, source, mode);
     for y in tr.y0..tr.y1 {
         let row = (y - origin.y0) as usize * TILE_SIZE as usize;
         for x in tr.x0..tr.x1 {
-            let mut k = mask.map_or(1.0, |m| m.at(x, y)) * opacity;
+            let mut k = mask.map_or(full_opacity, |m| m.weight(x, y, opacity, full_opacity));
             if threshold {
                 k = if k >= 0.5 { 1.0 } else { 0.0 };
             }
@@ -746,6 +828,12 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
                 photocraft_raster::encode_pixel(fmt, &enc[..n.min(8)], pb);
                 continue;
             }
+            if let Some(lab) = &lab
+                && lab.mix(&mut px, (x, y), k, keep_alpha, restore)
+            {
+                photocraft_raster::encode_pixel(fmt, &px[..n.min(8)], pb);
+                continue;
+            }
             let d = to_rgba(fmt, &px[..n.min(8)]);
             let mut c = source.at(x, y);
             if mode == BlendMode::Dissolve {
@@ -756,19 +844,7 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
                     continue;
                 }
             }
-            let keep = keep_alpha || !fmt.alpha;
-            let mut o = if restore && blend == BlendMode::Normal {
-                lerp(d, c, k)
-            } else if keep {
-                // Alpha kept: source atop, so a half-transparent pixel takes the new colour by the
-                // source alpha alone (#5783).
-                photocraft_color::blend::composite_atop(blend, d, c, k)
-            } else {
-                photocraft_color::blend::composite(blend, d, c, k)
-            };
-            if keep {
-                o[3] = d[3];
-            }
+            let o = mix.mix(d, c, k);
             let m = from_rgba_into(fmt, o, &mut enc);
             // An 8-bit mask or channel target (Quick Mask, alpha channel, mask) filled at 50 %
             // opacity and mixed at 50 % coverage takes an exact half between two levels down, as the reference application
@@ -783,6 +859,111 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
     }
 }
 
+/// How a tile's pixels blend in RGB.
+struct RgbMix {
+    blend: BlendMode,
+    /// The mode takes coverage and opacity inside the blend.
+    inside_blend: bool,
+    /// Subtract keeps results below zero (#28221).
+    below_zero: bool,
+    /// The pixel's alpha stays.
+    keep: bool,
+    restore: bool,
+}
+
+impl RgbMix {
+    /// The source `c` over the pixel `d` at coverage `k`.
+    fn mix(&self, d: [f32; 4], c: [f32; 4], k: f32) -> [f32; 4] {
+        let mut o = if self.below_zero && k >= 1.0 && c[3] >= 1.0 {
+            // The plain difference, bounded so that repeated fills cannot reach infinity.
+            let sub = |i: usize| (d[i] - c[i]).clamp(-f32::MAX, f32::MAX);
+            [sub(0), sub(1), sub(2), d[3]]
+        } else if k < 1.0 && self.inside_blend {
+            // These modes take coverage and opacity inside the blend, as a layer's Fill, instead
+            // of fading the finished blend (#27894). Alpha kept is source atop: the colour an
+            // opaque pixel gets.
+            let backdrop = if self.keep { [d[0], d[1], d[2], 1.0] } else { d };
+            psblend::composite_fill(self.blend, backdrop, c, 1.0, k, 1.0)
+        } else if self.restore && self.blend == BlendMode::Normal {
+            lerp(d, c, k)
+        } else if self.keep {
+            // Alpha kept: source atop, so a half-transparent pixel takes the new colour by the
+            // source alpha alone (#5783).
+            photocraft_color::blend::composite_atop(self.blend, d, c, k)
+        } else {
+            photocraft_color::blend::composite(self.blend, d, c, k)
+        };
+        if self.keep {
+            o[3] = d[3];
+        }
+        o
+    }
+}
+
+/// Normal mode in a Lab target: pixels mix on L, a and b, as the layers do (#27909).
+struct LabMix<'a> {
+    fmt: &'a photocraft_color::PixelFormat,
+    source: &'a Source<'a>,
+    /// The source's Lab samples when it is one opaque colour.
+    flat: Option<[f32; 8]>,
+}
+
+impl<'a> LabMix<'a> {
+    /// `None` for another colour model or blend mode.
+    fn of(fmt: &'a photocraft_color::PixelFormat, source: &'a Source<'a>, mode: BlendMode) -> Option<Self> {
+        if fmt.mode != ColorMode::Lab || mode != BlendMode::Normal {
+            return None;
+        }
+        let mut enc = [0.0f32; 8];
+        // A partly covered pixel mixes with the colour itself, not with the level a covered one stores (#28550).
+        let flat = match source {
+            Source::Lab8(c) => encode_color(fmt, &Source::Color(*c), &mut enc),
+            source => encode_color(fmt, source, &mut enc),
+        }
+        .map(|_| enc);
+        Some(LabMix { fmt, source, flat })
+    }
+
+    /// Mixes the source at `at` into the samples `px` at coverage `k`. `false`, with `px` untouched, when the mix has
+    /// no alpha ([`normal_mix`]).
+    fn mix(&self, px: &mut [f32; 8], at: (i32, i32), k: f32, keep_alpha: bool, restore: bool) -> bool {
+        let (lab, source_alpha) = match self.flat {
+            Some(lab) => (lab, 1.0),
+            None => {
+                let c = self.source.at(at.0, at.1);
+                let mut lab = [0.0f32; 8];
+                from_rgba_into(self.fmt, c, &mut lab);
+                (lab, c[3])
+            }
+        };
+        let alpha = if self.fmt.alpha { px[3] } else { 1.0 };
+        let Some((weight, out_alpha)) = normal_mix(alpha, source_alpha, k, keep_alpha || !self.fmt.alpha, restore) else {
+            return false;
+        };
+        for (d, s) in px.iter_mut().zip(lab).take(3) {
+            *d = *d * (1.0 - weight) + s * weight;
+        }
+        if self.fmt.alpha {
+            px[3] = out_alpha;
+        }
+        true
+    }
+}
+
+/// The source's share of a Normal mix's colour, and the mix's alpha: a source of `source_alpha` at coverage `k` over
+/// a pixel of `alpha`. `keep` leaves the alpha (source atop) and `restore` moves the pixel towards the source,
+/// transparency included ([`lerp`]). `None` when the mix has no alpha, so no colour either: the caller's RGB path
+/// clears it, also under a kept alpha.
+fn normal_mix(alpha: f32, source_alpha: f32, k: f32, keep: bool, restore: bool) -> Option<(f32, f32)> {
+    let painted = source_alpha * k;
+    let mixed = if restore { alpha * (1.0 - k) + painted } else { painted + alpha * (1.0 - painted) };
+    if mixed <= 0.0 {
+        return None;
+    }
+    let weight = if keep && !restore { painted } else { painted / mixed };
+    Some((weight, if keep { alpha } else { mixed }))
+}
+
 /// `v` (0..1) on the 8-bit grid with an exact half rounded down (within float noise: the blend's
 /// rounding error is a few 1e-5 of a level, far under the 5e-4 a near-half colour can sit above one).
 fn half_down_u8(v: f32) -> f32 {
@@ -794,3 +975,11 @@ const HALF_NOISE: f32 = 1e-4;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "fill_quick_mask_subtract_32_bit_tests.rs"]
+mod fill_quick_mask_subtract_32_bit_tests;
+
+#[cfg(test)]
+#[path = "fill_quick_mask_opacity_steps_tests.rs"]
+mod fill_quick_mask_opacity_steps_tests;

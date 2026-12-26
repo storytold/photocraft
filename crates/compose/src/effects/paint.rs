@@ -315,14 +315,50 @@ pub fn ranged_lut(contour: &Contour, range: f32) -> Option<Vec<f32>> {
     )
 }
 
-/// The bevel Contour element's height transfer: the contour alone. Unlike a glow's, its Range is
-/// not a `v / range` stretch: that flattened a Linear contour at the default 50 % to a bevel half
-/// as wide as Photoshop's (a real 18 px smooth inner bevel at 136 % depth: top-edge highlight gone
-/// 15 px in, Photoshop's still 0.19 at 16 px), and dropping it lowers the bad pixels of every
-/// contour oracle (bevel-inner-contour-ramp-peak 25.9 → 21.8 %, -double-ring-aa-r70 25.2 → 21.0 %,
-/// bevel-pillow-chisel-hard-gloss-and-contour 11.4 → 7.2 %). What Range does instead is still open.
-pub fn bevel_contour_lut(c: &photocraft_doc::BevelContour) -> Vec<f32> {
-    contour_lut(&c.contour).unwrap_or_else(|| (0..4096).map(|k| k as f32 / 4095.0).collect())
+/// The bevel Contour element's height transfer over `BevelContour::range` (#25685), or `None`
+/// without a Contour. Measured on the reference application over every technique and style:
+///
+/// The Contour runs over one height profile that crosses the layer's edge halfway: an Outer
+/// Bevel climbs its lower half, an Inner Bevel its upper half. Range `r` is the share of that
+/// profile the Contour covers, counted from the bevel's far end: `0..=r` for an Outer Bevel (level
+/// above it) and `1 - r..=1` for an Inner Bevel (below it the curve continues at its first slope).
+/// Emboss and Pillow Emboss cover both halves and ignore Range.
+///
+/// A Smooth height map is that profile already; a chisel's `0..=1` ramp is one half of it, so it is
+/// placed on its half here and the result scaled back by 2. An Inner table starts at 0, so nothing
+/// outside the shape is raised.
+pub fn bevel_contour_lut(b: &photocraft_doc::Bevel) -> Option<Vec<f32>> {
+    use photocraft_doc::{BevelStyle, BevelTechnique};
+    const N: usize = 4096;
+    const STEPS: f32 = (N - 1) as f32;
+    const MIN_RANGE: f32 = 1.0 / 255.0;
+    const MAX_SLOPE: f32 = 64.0;
+
+    let c = b.contour.as_ref()?;
+    let base = contour_lut(&c.contour);
+    let range = if c.range.is_finite() { c.range.clamp(MIN_RANGE, 1.0) } else { 1.0 };
+    let emboss = matches!(b.style, BevelStyle::Emboss | BevelStyle::PillowEmboss);
+    let half = b.technique != BevelTechnique::Smooth;
+    if emboss || (range >= 0.999 && (!half || base.is_none())) {
+        return Some(base.unwrap_or_else(|| (0..N).map(|k| k as f32 / STEPS).collect()));
+    }
+    let outer = b.style == BevelStyle::OuterBevel;
+    let (y0, slope0) = match base.as_deref() {
+        Some([a, b, ..]) => (*a, ((*b - *a) * STEPS).clamp(-MAX_SLOPE, MAX_SLOPE)),
+        _ => (0.0, 1.0),
+    };
+    let eval = |v: f32| -> f32 {
+        let w = match (half, outer) {
+            (false, _) => v,
+            (true, true) => v / 2.0,
+            (true, false) => 0.5 + v / 2.0,
+        };
+        let u = if outer { w / range } else { 1.0 - (1.0 - w) / range };
+        let y = if u < 0.0 { y0 + slope0 * u } else { base.as_deref().map_or(u.min(1.0), |l| lut_at(l, u)) };
+        if half { 2.0 * y } else { y }
+    };
+    let start = if outer { 0.0 } else { eval(0.0) };
+    Some((0..N).map(|k| eval(k as f32 / STEPS) - start).collect())
 }
 
 pub(super) fn apply_lut(m: Map, l: Option<Vec<f32>>) -> Map {
@@ -779,6 +815,12 @@ pub fn spread_split(size: f32, spread: f32) -> (f32, f32) {
     ((size * spread).round(), size * (1.0 - spread))
 }
 
+/// A Softer Outer Glow uses the Size 1 taps when one pixel remains after whole-pixel spread
+/// (#14950, #26289), even if the fractional blur width from `spread_split` differs from 1.
+pub fn outer_glow_size_one_remainder(size: f32, spread: f32) -> bool {
+    size - spread_split(size, spread).0 == 1.0
+}
+
 pub(super) fn shadow_map(shape: &Map, s: &Shadow, light: &GlobalLight, inner: bool, origin: (i32, i32)) -> Map {
     let angle = if s.use_global_light { light.angle } else { s.angle };
     shadow_map_shifted(shape, s, offset(angle, s.distance), inner, origin)
@@ -966,13 +1008,9 @@ pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -
             let (r, bw) = spread_split(g.size, g.spread);
             let src = soft_source();
             let mut m = dilate(&src, r);
-            if !inner && g.size == 1.0 && g.spread == 0.0 {
-                // #14950: a Size 1 outer glow with Spread 0. At that width the box blur is the
-                // identity (`box_width` floors it at 1 px), so the glow stays the hard layer alpha
-                // and no coverage ever reaches past the edge. The reference application puts half a
-                // glow on the first pixel outside every edge: `SIZE_ONE_TAPS`, whose ¼ coverage the
-                // Range 50 % LUT doubles to ½. Inner glows (#14924) and a spread or choked Size 1
-                // keep today's map.
+            if !inner && outer_glow_size_one_remainder(g.size, g.spread) {
+                // #14950, #26289: the one-pixel falloff applies the Size 1 taps to the spread shape.
+                // The default Range 50 % approximately doubles their quarter-strength edge.
                 size_one_blur(&mut m);
             } else {
                 blur(&mut m, bw);
@@ -1160,16 +1198,18 @@ pub(super) fn paint_pattern(
 ) {
     let Some(tile) = patterns.get(id, name) else { return };
     let w = big.width() as usize;
-    paint(
-        dst,
-        m,
-        |i| {
-            let (x, y) = (f64::from(big.x0 + (i % w) as i32) + 0.5, f64::from(big.y0 + (i / w) as i32) + 0.5);
-            tile.sample_area(&place, x, y)
-        },
-        blend,
-        opacity,
-    );
+    patterns.with_projection_space(|| {
+        paint(
+            dst,
+            m,
+            |i| {
+                let (x, y) = (f64::from(big.x0 + (i % w) as i32) + 0.5, f64::from(big.y0 + (i / w) as i32) + 0.5);
+                patterns.project_pixel(tile.sample_area(&place, x, y))
+            },
+            blend,
+            opacity,
+        );
+    });
 }
 
 #[allow(clippy::too_many_arguments)]

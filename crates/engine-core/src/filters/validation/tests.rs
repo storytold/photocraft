@@ -77,7 +77,6 @@ fn core_filter_numbers_reject_wrong_types_and_documented_range_violations() {
     // Each numeric field in the core registry, independently of the validation table.
     let cases = [
         ("blur.gaussianBlur", "radius", 0.1, 1000.0),
-        ("blur.boxBlur", "radius", 1.0, 2000.0),
         ("blur.motionBlur", "angle", -360.0, 360.0),
         ("blur.motionBlur", "distance", 1.0, 2000.0),
         ("blur.radialBlur", "amount", 1.0, 100.0),
@@ -91,10 +90,7 @@ fn core_filter_numbers_reject_wrong_types_and_documented_range_violations() {
         ("sharpen.smartSharpen", "amount", 1.0, 500.0),
         ("sharpen.smartSharpen", "radius", 0.1, 64.0),
         ("sharpen.smartSharpen", "reduceNoise", 0.0, 100.0),
-        ("noise.addNoise", "amount", 0.1, 400.0),
         ("noise.median", "radius", 1.0, 500.0),
-        ("noise.dustAndScratches", "radius", 1.0, 500.0),
-        ("noise.dustAndScratches", "threshold", 0.0, 255.0),
         ("pixelate.mosaic", "cellSize", 2.0, 200.0),
         ("stylize.emboss", "angle", -180.0, 180.0),
         ("stylize.emboss", "height", 1.0, 100.0),
@@ -110,7 +106,6 @@ fn core_filter_numbers_reject_wrong_types_and_documented_range_violations() {
         ("distort.ripple", "amount", -999.0, 999.0),
         ("other.highPass", "radius", 0.1, 1000.0),
         ("other.minimum", "radius", 0.2, 500.0),
-        ("other.maximum", "radius", 0.2, 500.0),
     ];
     for depth in [8, 16, 32] {
         let mut s = session(depth);

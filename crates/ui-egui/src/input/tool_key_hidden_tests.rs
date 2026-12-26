@@ -102,3 +102,33 @@ fn a_letter_with_every_tool_hidden_and_a_hidden_tools_own_key_do_nothing() {
         assert_eq!(after(&mut h, Key::F6, Modifiers::NONE), f6, "F6, off: {off}");
     }
 }
+
+fn further(h: &mut H, tool: Tool, keys: &[&str]) {
+    h.state_mut().run("edit.keyboardShortcuts", json!({"alternates": {crate::tool_shortcuts::id(tool): keys}, "checkMenuKeys": false})).unwrap();
+    h.run_steps(2);
+}
+
+/// K is Frame's main key and Move's further key: with Frame hidden, K still selects Move (#21295).
+#[test]
+fn a_visible_tool_keeps_the_further_letter_it_shares_with_a_hidden_tool() {
+    let mut h = harness();
+    further(&mut h, Tool::Move, &["K"]);
+    hide(&mut h, &["Frame"], true);
+    use_tool(&mut h, Tool::Brush);
+    h.state_mut().ui.group_tools.clear();
+    assert_eq!(after(&mut h, Key::K, Modifiers::NONE), Tool::Move);
+}
+
+/// X only Brush has, and F10 is no letter while Brush shares B: both are bound apart from Brush's own command (#21295).
+#[test]
+fn a_hidden_tools_further_keys_do_nothing() {
+    let mut h = harness();
+    further(&mut h, Tool::Brush, &["X", "F10"]);
+    for (off, want) in [(false, Tool::Brush), (true, Tool::Move)] {
+        hide(&mut h, &["Brush"], off);
+        for key in [Key::X, Key::F10] {
+            use_tool(&mut h, Tool::Move);
+            assert_eq!(after(&mut h, key, Modifiers::NONE), want, "{key:?}, off: {off}");
+        }
+    }
+}

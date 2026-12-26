@@ -261,7 +261,76 @@ fn bake_cube_keeps_the_adjustment_table_on_a_canvas_too_small_for_the_lattice() 
     assert!(bake_cube_stack(41, "t", &doc).is_err(), "the stack bake refuses a canvas this small");
     let cube = bake_cube(&doc, 41, "t").expect("the earlier table");
     let adjustments: Vec<&Layer> = doc.layers.iter().filter(|l| l.visible && matches!(l.content, LayerContent::Adjustment(_))).collect();
-    assert_eq!(cube, bake_cube_layers(41, "t", &adjustments, doc.depth), "the adjustment-only table");
+    assert_eq!(cube, bake_cube_layers(41, "t", &adjustments, doc.depth, true), "the adjustment-only table");
+}
+
+/// #22746: Clarity and dehaze reads other pixels, which a table of colours can't express.
+#[test]
+fn a_visible_clarity_and_dehaze_layer_is_refused() {
+    let (mut s, invert) = session();
+    s.execute("layer.newAdjustmentLayer.clarityDehaze", json!({"clarity": 80})).unwrap();
+    let clarity = s.active().unwrap().active_layer.unwrap();
+    let mut export = |p: serde_json::Value| s.execute("file.export.colorLookupTables", p);
+    assert!(export(json!({"size": 7})).is_err(), "the whole stack");
+    assert!(export(json!({"size": 7, "layers": [clarity.0]})).is_err(), "the layer itself");
+    assert!(export(json!({"size": 7, "layers": [invert.0]})).is_ok(), "another layer alone");
+    edit(&mut s, |d| d.layer_mut(clarity).unwrap().visible = false);
+    assert!(s.execute("file.export.colorLookupTables", json!({"size": 7})).is_ok(), "hidden");
+}
+
+/// A Light layer's Contrast, Highlights, Shadows and Whites follow the image (#6543); Exposure alone maps each
+/// colour by itself.
+#[test]
+fn a_light_layer_is_refused_unless_it_maps_colours_alone() {
+    let (mut s, _) = session();
+    s.execute("layer.newAdjustmentLayer.light", json!({"shadows": 40})).unwrap();
+    let e = s.execute("file.export.colorLookupTables", json!({"size": 7})).unwrap_err().to_string();
+    assert!(e.contains("Light 1"), "{e}");
+    s.execute("layer.setAdjustment", json!({"shadows": 0, "exposure": 1})).unwrap();
+    s.execute("file.export.colorLookupTables", json!({"size": 7})).unwrap();
+}
+
+/// The table holds a Light layer's Exposure as the document shows it, in the stack's export and the layer's own.
+#[test]
+fn a_light_layers_exposure_is_in_the_table() {
+    let (mut s, invert) = session();
+    edit(&mut s, |d| {
+        d.remove(invert);
+        let grey = photocraft_raster::from_rgba(&d.layers[0].surface().unwrap().format(), [51.0 / 255.0, 102.0 / 255.0, 153.0 / 255.0, 1.0]);
+        d.layers[0].surface_mut().unwrap().fill_rect(Rect::new(0, 0, 200, 150), &grey);
+    });
+    s.execute("layer.newAdjustmentLayer.light", json!({"exposure": 1})).unwrap();
+    let light = s.active().unwrap().active_layer.unwrap();
+    let shown = photocraft_compose::flatten(&s.active().unwrap().doc).get(50, 50);
+    // With 11 points the colour 0.2, 0.4, 0.6 is an entry; the document shows it in whole 8-bit levels.
+    for params in [json!({"size": 11}), json!({"size": 11, "layers": [light.0]})] {
+        let r = s.execute("file.export.colorLookupTables", params.clone()).unwrap();
+        let entry = parse(r["cube"].as_str().unwrap())[6 * 121 + 4 * 11 + 2];
+        assert!(entry.iter().zip(shown).all(|(a, b)| (a - b).abs() < 1.0 / 255.0), "{params}: {entry:?}, shown {shown:?}");
+    }
+}
+
+/// A 32-bit document does not hold Light: it shows the layer as Brightness/Contrast with the layer's Contrast, so
+/// the table does too (Exposure and the image-following settings left out), and nothing in it reads the neighbours.
+#[test]
+fn a_light_layer_in_a_32_bit_document_is_baked_as_the_document_shows_it() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 150, "depth": 32})).unwrap();
+    let light = Layer::new(
+        "Light 1",
+        LayerContent::Adjustment(photocraft_doc::Adjustment::Light { exposure: 2.0, contrast: 0.0, highlights: 0.0, shadows: 40.0, whites: 0.0, blacks: 0.0 }),
+    );
+    let id = light.id;
+    edit(&mut s, |d| d.layers.push(light));
+    assert!(s.active().unwrap().doc.depth == photocraft_color::SampleType::F32);
+    for params in [json!({"size": 7}), json!({"size": 7, "layers": [id.0]})] {
+        let r = s.execute("file.export.colorLookupTables", params.clone()).unwrap();
+        let e = parse(r["cube"].as_str().unwrap());
+        assert_eq!(e.len(), 343, "{params}");
+        for (r, g, b) in [(0, 0, 0), (6, 0, 3), (2, 5, 1), (3, 3, 3), (6, 6, 6)] {
+            assert!(near(at(&e, r, g, b), input(r, g, b)), "{params}: ({r},{g},{b}): {:?}", at(&e, r, g, b));
+        }
+    }
 }
 
 /// Grain follows the pixel position, so a table with it would be speckled: both exports leave it out and say so.

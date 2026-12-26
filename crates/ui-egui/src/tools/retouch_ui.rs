@@ -146,10 +146,10 @@ fn history_brush_params_with(app: &PhotocraftApp, erase_to_history: bool) -> Val
     });
     // The whole brush too (tip shape, sampled tip, dynamics, smoothing), so the commit and any
     // replay paint with the brush the stroke was pressed with. Stored tips go as references
-    // (`remembered_settings`, as each tool's remembered brush); only with a sampled tip or pattern
+    // (`recorded_settings`, as each tool's remembered brush); only with a sampled tip or pattern
     // too big for that, not yet in the preset store, does the brush go in full. `square` is
     // written out even when off.
-    let mut whole = photocraft_engine::brush_cmds::remembered_settings(brush).or_else(|| serde_json::to_value(brush).ok()).unwrap_or(Value::Null);
+    let mut whole = photocraft_engine::brush_cmds::recorded_settings(brush);
     if let Some(o) = whole.as_object_mut() {
         o.insert("square".into(), json!(brush.square));
         p["brush"] = whole;
@@ -294,10 +294,23 @@ pub(crate) fn clone_stamp_without_source(app: &mut PhotocraftApp, tool: Tool) ->
 /// Burn stroke whose brush has Airbrush build-up on carries each point's time as well, in the
 /// `[x, y, pressure, tiltX, tiltY, rotation, timeMs]` shape `paint.stroke` uses, so the dabs a
 /// pointer held still keeps laying are part of the stroke its command replays (#12682). The live
-/// preview is fed the same times, so its pixels and the command's agree.
+/// preview is fed the same times, so its pixels and the command's agree. A Color Replacement stroke
+/// carries the pen's tilt, or with Use Tablet Pressure off that it has no pen data (Brush Pose fills
+/// it in), which its preview and its command both read (#16714).
 pub(crate) fn dab_points(app: &PhotocraftApp, tool: Tool, points: &[[f64; 3]]) -> Value {
     if (matches!(tool, Tool::Dodge | Tool::Burn) && app.session.tools.brush.build_up) || (tool == Tool::Smudge && !app.session.tools.brush.spacing_enabled) {
         json!(app.stylus.stroke_points(points))
+    } else if tool == Tool::ColorReplacement {
+        let tilted = |(i, p): (usize, &[f64; 3])| {
+            let sp = app.stylus.stroke_point(i, p);
+            match (sp.pressure_present, sp.tilt_x == 0.0 && sp.tilt_y == 0.0) {
+                (true, true) => json!(p),
+                (true, false) => json!([p[0], p[1], p[2], sp.tilt_x, sp.tilt_y]),
+                // No rotation or time, a full wheel, and the marker for missing pen data.
+                (false, _) => json!([p[0], p[1], p[2], sp.tilt_x, sp.tilt_y, 0.0, 0.0, 1.0, 0.0]),
+            }
+        };
+        points.iter().enumerate().map(tilted).collect()
     } else {
         json!(points)
     }
@@ -314,8 +327,10 @@ pub(crate) fn remove_stays_pending(o: &crate::state::ToolOptions, mods: Mods) ->
     !o.remove_after_each_stroke || o.remove_subtract || mods.alt
 }
 
-/// [`finish_stroke`], with a History Brush stroke's options as they were at the press.
+/// [`finish_stroke`], with a History Brush stroke's options as they were at the press, or params added to an Art History
+/// Brush stroke's.
 pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], mods: Mods, line: bool, history: Option<Value>) -> bool {
+    let art_history_extra = history.clone().filter(|_| tool == Tool::ArtHistoryBrush);
     let o = app.ui.tool_options.clone();
     let pts = if tool == Tool::ArtHistoryBrush { json!(art_history_points(app, points, &o)) } else { dab_points(app, tool, points) };
     // Which Remove stroke writes its fill to a new layer above a Smart Object (#12555), settled
@@ -334,7 +349,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
                 );
                 return true;
             }
-            ("paint.spotHealing", json!({"type": o.spot_type, "sampleAllLayers": o.sample_all.spot_healing}))
+            ("paint.spotHealing", json!({"type": o.spot_type, "mode": o.spot_mode, "sampleAllLayers": o.sample_all.spot_healing}))
         }
         Tool::Remove => {
             // The bar's Subtract from brushed area, or Alt held during the drag (#12543), takes the
@@ -382,6 +397,10 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
                 "area": o.art_history_area,
                 "tolerance": o.art_history_tolerance,
                 "opacity": app.session.tools.brush.opacity * 100.0,
+                // The tip's Spacing sets the distance of the dabs (#31192): it goes with the
+                // stroke, so a recorded step replays with the spacing it was drawn with, however
+                // the brush changes afterwards.
+                "spacing": app.session.tools.brush.spacing * 100.0,
                 // The bar's Mode list (#18329): the engine paints it or refuses it with a message.
                 "mode": app.session.tools.brush.mode.label(),
                 "pressureOpacity": app.session.tools.brush.pressure_opacity,
@@ -413,12 +432,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
             // ("Move Selection"), leaving the bar New; a stroke outside replaces the selection
             // below. A drag that starts inside and ends outside was not measured and keeps
             // today's Add stroke.
-            let inside = !xy.is_empty()
-                && o.quick_selection_mode == crate::state::QuickSelectionMode::New
-                && !mods.shift
-                && !mods.alt
-                && selected
-                && patch_drags_selection(app, xy[0], mods);
+            let inside = !xy.is_empty() && quick_selection_moves_outline(app, xy[0], mods);
             if inside {
                 let (start, end) = (xy[0], xy[xy.len() - 1]);
                 // A click never leaves the press point; a drag that comes back to it moves by zero.
@@ -461,7 +475,10 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
     alt_finger_painting(tool, mods.alt, &mut p);
     alt_swap(tool, mods.alt, &mut p);
     // The layer mask, an alpha channel or the Quick Mask when targeted, as the Brush paints.
-    p["target"] = crate::canvas::paint_target(app);
+    p["target"] = if tool == Tool::Remove { remove_paint_target(app) } else { crate::canvas::paint_target(app) };
+    if let (Some(p), Some(Value::Object(extra))) = (p.as_object_mut(), art_history_extra) {
+        p.extend(extra);
+    }
     p["points"] = if p["brush"]["buildUp"].as_bool() == Some(true) && photocraft_engine::retouch_cmds::history_eraser_takes_time(&app.session, &p, cmd) {
         json!(app.stylus.stroke_points(points))
     } else {
@@ -473,11 +490,9 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
     let result = app.run(cmd, p);
     app.retouch_from_live = matches!(&result, Ok(r) if r.get("fromLive").and_then(Value::as_bool) == Some(true));
     match result {
-        Ok(r) if matches!(tool, Tool::Healing | Tool::CloneStamp) => {
-            // Aligned: keep the offset for later strokes; non-aligned: every stroke restarts at the source.
-            let aligned = if tool == Tool::Healing { o.healing_aligned } else { o.clone_aligned };
-            app.ui.clone_offset = r.get("offset").and_then(|v| serde_json::from_value(v.clone()).ok()).filter(|_| aligned);
-        }
+        // Healing still being computed: `crate::jobs_ui` ends the stroke when it lands.
+        Ok(r) if crate::jobs_ui::pending_job(&r).is_some() => {}
+        Ok(r) if matches!(tool, Tool::Healing | Tool::CloneStamp) => remember_clone_offset(app, &r),
         Ok(r) if tool == Tool::PatternStamp => {
             app.ui.pattern_stamp_phase = r.get("phase").and_then(|v| serde_json::from_value(v.clone()).ok()).filter(|_| o.pattern_stamp_aligned);
         }
@@ -525,6 +540,12 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
         }
     }
     true
+}
+
+/// Aligned: keep the offset for later strokes; non-aligned: every stroke restarts at the source.
+pub(crate) fn remember_clone_offset(app: &mut PhotocraftApp, result: &Value) {
+    let aligned = result.get("aligned").and_then(Value::as_bool) == Some(true);
+    app.ui.clone_offset = result.get("offset").and_then(|v| serde_json::from_value(v.clone()).ok()).filter(|_| aligned);
 }
 
 /// Whether `e` is the History Brush's refusal of a source state of another colour mode or bit
@@ -731,6 +752,16 @@ fn remove_params(o: &crate::state::ToolOptions, composite: bool, smart_object: b
     json!({"sampleAllLayers": o.sample_all.remove, "newLayer": (o.remove_new_layer || smart_object) && composite})
 }
 
+/// What a Remove stroke fills: the paint target, except that a pixel layer's selected mask stays as it is and the
+/// layer's pixels are filled (#32972).
+pub(crate) fn remove_paint_target(app: &PhotocraftApp) -> Value {
+    let target = crate::canvas::paint_target(app);
+    if crate::brush_refusal::mask_target(&target) && photocraft_engine::channel_cmds::remove_fills_pixels(&app.session, &json!({})) {
+        return json!("pixels");
+    }
+    target
+}
+
 /// Whether the Remove tool's stroke lands on a Smart Object layer, which keeps its own pixels while
 /// the fill goes to a new layer above it (#12555).
 fn remove_on_smart_object(app: &PhotocraftApp) -> bool {
@@ -764,18 +795,22 @@ pub(crate) fn notice_edits_layer(app: &mut PhotocraftApp) {
 }
 
 /// The selection a queued Remove stroke was drawn against. A later selection must not
-/// redirect the queued strokes to a different layer or colour component.
+/// redirect the queued strokes to a different layer or colour component, nor may showing or
+/// hiding the mask move them between the layer's pixels and its mask (#32972).
 #[derive(Clone, PartialEq)]
 pub(crate) struct RemoveTarget {
     doc: photocraft_doc::DocId,
     layer: Option<photocraft_doc::LayerId>,
     channel: photocraft_engine::channel_cmds::ChannelTarget,
     paint: Value,
+    /// What the strokes would fill ([`remove_paint_target`]): it can change while `paint` stays.
+    fill: Value,
 }
 
 fn remove_target(app: &PhotocraftApp) -> Option<RemoveTarget> {
     let st = app.session.active()?;
-    Some(RemoveTarget { doc: st.doc.id, layer: st.active_layer, channel: st.channel_view.target, paint: crate::canvas::paint_target(app) })
+    let (paint, fill) = (crate::canvas::paint_target(app), remove_paint_target(app));
+    Some(RemoveTarget { doc: st.doc.id, layer: st.active_layer, channel: st.channel_view.target, paint, fill })
 }
 
 /// [`remove_pending_stroke`] with the stroke adding its footprint: the bar's Add to brushed area.
@@ -875,7 +910,7 @@ pub fn remove_pending_commit(app: &mut PhotocraftApp) -> bool {
     let smart_object = remove_on_smart_object(app);
     let mut p = remove_params(&app.ui.tool_options, crate::canvas::paint_target(app).as_str() == Some("pixels"), smart_object);
     p["strokes"] = json!(strokes);
-    p["target"] = crate::canvas::paint_target(app);
+    p["target"] = remove_paint_target(app);
     app.ui.status.clear();
     match app.run("paint.remove", p) {
         // Inline (the web build, and the tests): the notice. With background jobs on, the run ends
@@ -947,6 +982,15 @@ pub fn patch_drags_selection(app: &PhotocraftApp, at: [f64; 2], mods: Mods) -> b
     }
     let Some(sel) = app.session.active().and_then(|st| st.doc.selection.as_ref()) else { return false };
     sel.sample_channel(at[0].floor() as i32, at[1].floor() as i32, 0) > 0.0
+}
+
+/// Whether a Quick Selection press at `at` takes the selection's outline instead of painting: mode
+/// New, inside the selection, without ⇧ or ⌥ (#12925). The release and the pointer both ask it, so
+/// the pointer shows what the press does (#28278). Color modes the tool refuses move nothing.
+pub(crate) fn quick_selection_moves_outline(app: &PhotocraftApp, at: [f64; 2], mods: Mods) -> bool {
+    app.ui.tool_options.quick_selection_mode == crate::state::QuickSelectionMode::New
+        && app.session.active().is_some_and(|st| photocraft_engine::smartselect_cmds::quick_mode_refusal(st.doc.mode).is_none())
+        && patch_drags_selection(app, at, mods)
 }
 
 /// The Patch or Content-Aware Move press.
@@ -1493,3 +1537,7 @@ mod art_history_hold_tests;
 #[cfg(test)]
 #[path = "art_history_move_rate_tests.rs"]
 mod art_history_move_rate_tests;
+
+#[cfg(test)]
+#[path = "healing_job_tests.rs"]
+mod healing_job_tests;

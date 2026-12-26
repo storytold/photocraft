@@ -59,9 +59,11 @@ fn identity_app() -> (Box<PhotocraftApp>, RawOpen, Control) {
         developed_with: Default::default(),
         demosaic: Default::default(),
         decoded: None,
+        curve: None,
         crop: None,
         initial_auto: None,
         marks: Default::default(),
+        read_marks: Default::default(),
         trash: false,
         original_from_sidecar: false,
     };
@@ -99,6 +101,21 @@ fn completion_identity_reports_the_live_replacement_after_id_collision() {
     assert_ne!(replacement, control.doc.id);
     assert_eq!(result["docId"], replacement.0, "the callback needs the session's actual replacement identity");
     control.assert_untouched(&app);
+}
+
+/// #27775: the replacement takes the opening place of the raw it replaces, which Ctrl+Tab follows, even with the
+/// raw's tab dragged elsewhere.
+#[test]
+fn a_redeveloped_raw_keeps_its_opening_place() {
+    let (mut app, raw, control) = identity_app();
+    app.session.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+    let last = app.session.active().unwrap().doc.id;
+    app.session.move_document(1, 0).unwrap();
+    let imported = photocraft_io::import("synthetic.dng", &synthetic_raw()).unwrap();
+    let result = replace_raw_document(&mut app.session, raw.document, imported, false).unwrap();
+    let replacement = photocraft_doc::DocId(result["docId"].as_u64().unwrap());
+    assert_eq!(app.session.document_opening_order(), [control.doc.id, replacement, last]);
+    assert_eq!(app.session.documents()[0].doc.id, replacement, "and the raw's tab");
 }
 
 #[test]
@@ -180,4 +197,15 @@ fn queue_identity_rejects_a_missing_document_without_replacing_the_pending_revie
     assert_eq!((&queued.name, &queued.path, &queued.bytes), (&pending.name, &pending.path, &pending.bytes));
     assert_eq!(app.session.active().unwrap().doc.id, control.doc.id);
     control.assert_untouched(&app);
+}
+
+/// The interactive open's develop step is part of opening, not the user's last filter (#27219).
+#[test]
+fn developing_while_opening_does_not_become_the_last_filter() {
+    let (mut app, raw, _) = identity_app();
+    let (params, result, replacement) = completed_redevelop(&mut app, &raw);
+    finish_redevelop(&mut app, &params, &raw, &result, &Default::default()).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.id, replacement);
+    assert!(app.session.journal.iter().any(|(id, _)| id == "filter.cameraRaw"), "the remaining settings were applied");
+    assert!(!app.session.is_enabled("filter.lastFilter"), "{:?}", app.session.journal);
 }
