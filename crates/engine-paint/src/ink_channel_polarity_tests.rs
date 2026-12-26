@@ -311,7 +311,7 @@ fn a_stroke_turns_only_the_tiles_it_covers_and_paints_as_on_the_whole_tone() {
         let committed = &s.active().unwrap().doc;
         for (what, ink, alpha) in [("live", &ink.doc, &alpha.doc), ("committed", committed, committed)] {
             let (ink, alpha) = (&ink.channels[0].surface, &alpha.channels[1].surface);
-            assert!(ink.changed_rect(&original).is_some(), "{cmd} {extra}: the {what} stroke paints");
+            assert!(ink.changed_rect(&original).is_some_and(|r| !r.is_empty()), "{cmd} {extra}: the {what} stroke paints");
             for (c, tile) in ink.tiles() {
                 let same = tile.bytes().iter().zip(alpha.tile(*c).unwrap().bytes().iter()).all(|(ink, tone)| *ink == !*tone);
                 assert!(same, "{cmd} {extra}: {what} tile {c:?}");

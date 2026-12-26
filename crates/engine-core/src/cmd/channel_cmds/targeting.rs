@@ -158,6 +158,15 @@ impl InkTone {
         (&self.before, &mut self.painted)
     }
 
+    /// An error when the tone the tool started from could not be read back over `area` since `generation`
+    /// ([`read_error_generation`](photocraft_raster::spill::read_error_generation)): the tool then painted over
+    /// placeholder pixels, so what it painted must be dropped.
+    pub fn check_read(&self, area: Rect, generation: u64) -> Result<()> {
+        photocraft_raster::spill::check_since(generation)
+            .and_then(|()| self.before.region_health(area))
+            .map_err(|e| photocraft_raster::AllocationError::ScratchRead(e).into())
+    }
+
     /// Writes the painted tone over `area` into `to`, a copy of the channel, as ink. Only tiles the tool wrote are
     /// touched. A 32-bit sample it left alone goes back as it was stored: turning it over twice can move it by a
     /// rounding step.
