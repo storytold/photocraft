@@ -66,14 +66,18 @@ fn params() -> Vec<Value> {
 fn precheck_agrees_with_execute() {
     let mut disagreements = Vec::new();
     for id in PRECHECKED {
-        for p in params() {
-            for name in STATES {
-                // A fresh session for each call: execute changes it.
-                let mut s = state(name);
+        for name in STATES {
+            // A call that ran changed the session, so the next one gets a fresh one; a refused call
+            // leaves it as it was.
+            let mut s = state(name);
+            for p in params() {
                 let pre = s.precheck(id, &p).is_ok();
                 let ran = s.execute(id, p.clone()).is_ok();
                 if pre != ran {
                     disagreements.push(format!("{id} {p} on {name}: precheck {pre}, execute {ran}"));
+                }
+                if ran {
+                    s = state(name);
                 }
             }
         }
