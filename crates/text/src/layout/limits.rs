@@ -69,20 +69,35 @@ pub(super) struct Char {
 struct Give {
     /// Shaped px, which the breaker counts.
     advance: f32,
-    /// Its width at the minimum spacing (px, horizontal scale included).
+    /// Its width at the desired spacing (px, horizontal scale included).
+    natural: f32,
+    /// Its width at the minimum spacing.
     least: f32,
     /// The letter spacing in `least`, which a line's last character doesn't give.
     letter: f32,
+    /// Whether it can start the line's text; the list marker, spaces and zero-width characters before that keep their
+    /// width.
+    visible: bool,
+}
+
+/// The width of the line that is `text` at the minimum spacing after each of its characters, and without what the
+/// character's own letter spacing gives.
+fn least_widths(text: &[Give]) -> impl Iterator<Item = (f32, f32)> + '_ {
+    let (mut least, mut started) = (0.0f32, false);
+    text.iter().map(move |c| {
+        started |= c.visible;
+        least += if started { c.least } else { c.natural };
+        (least, if started { least - c.letter } else { least })
+    })
 }
 
 /// The advance at which to break the line that starts `text` so that it holds what is at most `width` wide at the
 /// minimum spacing: `room` when that is no more than fits as it is.
 fn squeezed_room(text: &[Give], room: f32, width: f32) -> f32 {
-    let (mut end, mut least) = (0.0f32, 0.0f32);
-    for c in text {
+    let mut end = 0.0f32;
+    for (c, (_, least)) in text.iter().zip(least_widths(text)) {
         let next = end + c.advance;
-        least += c.least;
-        if least - c.letter > width {
+        if least > width {
             // Between the last character that fits and the first that doesn't.
             return if end > room { (end + next) / 2.0 } else { room };
         }
@@ -93,7 +108,8 @@ fn squeezed_room(text: &[Give], room: f32, width: f32) -> f32 {
 
 /// Whether `text` holds only characters without a width, whatever letter spacing the shaper gave them.
 pub(super) fn zero_width(text: &str) -> bool {
-    !text.is_empty() && text.chars().all(|c| super::lines::invisible_joiner(c) || matches!(c, '\u{200B}' | '\u{FEFF}'))
+    let zero = |c| matches!(c, '\u{AD}' | '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
+    !text.is_empty() && text.chars().all(zero)
 }
 
 impl Para<'_> {
@@ -110,24 +126,22 @@ impl Para<'_> {
     /// The characters of `line`, a line of the paragraph's text.
     fn gives(&self, line: &parley::Line<'_, RunBrush>) -> Vec<Give> {
         let mut out = Vec::new();
-        // The list marker and spaces before the line's text keep their width.
-        let mut inked = false;
         for run in line.runs() {
             let scales = cluster_scales(&run, self.env.styles);
             let mut clusters = run.visual_clusters().zip(scales).peekable();
             while let Some((c, scale)) = clusters.next() {
                 let (range, space, advance) = (c.text_range(), c.is_space_or_nbsp(), c.advance());
                 let joined = clusters.peek().is_some_and(|(next, _)| next.is_ligature_continuation());
-                inked |= !space && range.start >= self.lead() && c.glyphs().next().is_some();
+                let visible = !space && range.start >= self.lead() && c.glyphs().next().is_some() && !zero_width(self.text_of(range.clone()));
                 let hyphen = self.is_soft_hyphen(&range);
-                let [word, letter, glyph] = if !inked || self.is_hidden_soft_hyphen(&range) {
+                let [word, letter, glyph] = if self.is_hidden_soft_hyphen(&range) {
                     [0.0; 3]
                 } else {
                     self.changes(&self.least, &Char { start: range.start, end: range.end, space, joined, advance })
                 };
                 // The hyphen that ends a line is its last character.
                 let letter = if hyphen { 0.0 } else { letter * scale };
-                out.push(Give { advance, least: (advance + word + glyph) * scale + letter, letter });
+                out.push(Give { advance, natural: advance * scale, least: (advance + word + glyph) * scale + letter, letter, visible });
             }
         }
         out
@@ -155,7 +169,7 @@ impl Para<'_> {
 
     /// The width of `line`, which ends without a space, at the minimum spacing (px, horizontal scale included).
     pub(super) fn least_width(&self, line: &parley::Line<'_, RunBrush>) -> f32 {
-        self.gives(line).iter().map(|c| c.least).sum()
+        least_widths(&self.gives(line)).last().map_or(0.0, |(least, _)| least)
     }
 
     /// Breaks `layout`, broken only at its forced line breaks, into lines `max` wide (each line in `tight` that much

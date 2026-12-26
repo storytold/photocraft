@@ -857,7 +857,10 @@ impl Para<'_> {
     fn fit_to_limits(&self, line: &Line<'_>, f: &LineFrame, slots: &[KernSlot], kern_px: &mut [f32], hangs: &[bool], fills: bool) -> Fitted {
         let kept = Fitted::default();
         // The line's own text, without its list marker.
-        let visible = |s: &KernSlot| s.ink && s.start >= self.lead() && !zero_width(self.text_of(s.text_range.clone()));
+        let visible = |s: &KernSlot| {
+            let hyphen = || self.is_soft_hyphen(&s.text_range) && !self.is_hidden_soft_hyphen(&s.text_range);
+            s.ink && s.start >= self.lead() && (!zero_width(self.text_of(s.text_range.clone())) || hyphen())
+        };
         let (Some(first), Some(last)) = (slots.iter().position(visible), slots.iter().rposition(visible)) else { return kept };
         let is_space = |j: usize, s: &KernSlot| s.space && j > first && j < last;
         let inside = || slots.iter().enumerate().filter(|&(j, _)| hangs.get(j) == Some(&false));
@@ -872,13 +875,16 @@ impl Para<'_> {
         let kerning: f32 = inside().filter_map(|(j, _)| kern_px.get(j)).sum();
         let room = self.justify_avail(f);
         let change = room - natural - kerning;
-        // Line breaking doesn't count kerning: it can take a line past its room, or bring one that was to be squeezed
-        // back inside it, which parley then left unjustified.
+        // Line breaking doesn't count kerning. It can bring a line that was to be squeezed back inside its room, which
+        // parley then left unjustified; a line that only kerning takes past its room stays as it is.
         let too_wide = natural > room + 0.01;
-        let squeezed = change < -0.01;
+        let squeezed = too_wide && change < 0.0;
         let reach = if squeezed { self.least } else { self.most };
-        let keeps =
-            if squeezed { !self.env.is_box || reach.is_zero() } else { !fills || spaces == 0 || (!too_wide && reach.letter == 0.0 && reach.glyph == 0.0) };
+        let keeps = if squeezed {
+            !self.env.is_box || reach.is_zero()
+        } else {
+            !fills || spaces == 0 || change < 0.0 || (!too_wide && reach.letter == 0.0 && reach.glyph == 0.0)
+        };
         if keeps || !change.is_finite() {
             return kept;
         }
@@ -904,7 +910,12 @@ impl Para<'_> {
             return kept;
         }
         let (used, left) = split(change, total);
-        let rest = if spaces > 0 { left / spaces as f32 } else { 0.0 };
+        // What much kerning adds can't make a word space narrower than nothing.
+        let narrowest = inside()
+            .filter(|(j, s)| is_space(*j, s))
+            .filter_map(|(j, s)| limits.get(j).map(|l| s.advance - widened(s) + l.iter().zip(used).map(|(limit, used)| limit * used).sum::<f32>()))
+            .fold(f32::INFINITY, f32::min);
+        let rest = if spaces > 0 { (left / spaces as f32).max(-narrowest.max(0.0)) } else { 0.0 };
         for (j, (s, (kern, limit))) in slots.iter().zip(kern_px.iter_mut().zip(&limits)).enumerate() {
             *kern += limit.iter().zip(used).map(|(limit, used)| limit * used).sum::<f32>();
             if hangs.get(j) == Some(&false) {

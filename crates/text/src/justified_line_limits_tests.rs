@@ -186,12 +186,17 @@ fn other_text_ignores_the_minimum_and_maximum() {
         ("a right-to-left word", &hebrew, Orientation::Horizontal, TextAlign::JustifyLeft),
         ("vertical", TEXT, Orientation::Vertical, TextAlign::JustifyLeft),
         ("not justified", TEXT, Orientation::Horizontal, TextAlign::Left),
-        ("Dynamic Text", TEXT, Orientation::Horizontal, TextAlign::JustifyLeft),
+        ("Dynamic Text on a circle", TEXT, Orientation::Horizontal, TextAlign::JustifyLeft),
+        ("Dynamic Text as a block", TEXT, Orientation::Horizontal, TextAlign::JustifyLeft),
     ];
     for (name, text, orientation, align) in cases {
         for width in [300.0, 337.0, 371.0] {
             let places = |style: ParagraphStyle| {
-                let dynamic = (name == "Dynamic Text").then(|| DynamicText::new(DynamicLayout::Circle));
+                let dynamic = match name {
+                    "Dynamic Text on a circle" => Some(DynamicText::new(DynamicLayout::Circle)),
+                    "Dynamic Text as a block" => Some(DynamicText::new(DynamicLayout::Block)),
+                    _ => None,
+                };
                 let layer = TextLayer { orientation, dynamic, ..layer(text, width, ParagraphStyle { align, ..style }) };
                 let layer = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width, height: width }, ..layer };
                 let l = TextEngine::new().layout(&layer, 72.0);
@@ -234,16 +239,37 @@ fn drawing_applies_the_width_of_the_glyphs() {
     assert!((offset(&wide) - scale * offset(&own)).abs() < 0.1, "the accent is {} from its letter, not {scale} x {}", offset(&wide), offset(&own));
 }
 
-/// Text in a shape is not squeezed: a lower minimum moves no word.
+/// Text in a shape is not squeezed: a lower minimum moves nothing. It stretches its letters up to their maximum.
 #[test]
-fn text_in_a_shape_keeps_its_line_breaks() {
-    let lines = |least: f32, width: f64| {
+fn text_in_a_shape_is_stretched_but_not_squeezed() {
+    let lay = |style: ParagraphStyle, width: f64| {
         let path = Path { subpaths: vec![Subpath::polygon(&[(0.0, 0.0), (width, 0.0), (width, 400.0), (0.0, 400.0)])], ..Default::default() };
-        let layer = TextLayer { shape: TextShape::Area { path }, ..layer(TEXT, 0.0, style([least, 1.0, 1.0], [0.0; 3], [1.0; 3])) };
-        TextEngine::new().layout(&layer, 72.0).lines.iter().map(|l| l.range.clone()).collect::<Vec<_>>()
+        TextEngine::new().layout(&TextLayer { shape: TextShape::Area { path }, ..layer(TEXT, 0.0, style) }, 72.0)
     };
+    let places = |l: &TextLayout| l.clusters.iter().map(|c| (c.line, c.x)).collect::<Vec<_>>();
+    let mut widened = 0;
     for width in (240..440).step_by(20).map(f64::from) {
-        assert_eq!(lines(0.0, width), lines(1.0, width), "at {width}");
+        let plain = lay(style([1.0; 3], [0.0; 3], [1.0; 3]), width);
+        assert_eq!(places(&lay(style([0.0, 1.0, 1.0], [-0.1, 0.0, 0.0], [0.5, 1.0, 1.0]), width)), places(&plain), "at {width}");
+        let wide = lay(style([1.0; 3], [0.0, 0.0, 0.5], [1.0; 3]), width);
+        widened += usize::from(wide.clusters[0].advance > plain.clusters[0].advance + 0.01);
+    }
+    assert!(widened > 0, "no first line stretches its letters");
+}
+
+/// A zero-width space inside a word takes no letter spacing of the stretch, tracked or not, and does not count as the
+/// line's last letter.
+#[test]
+fn zero_width_characters_take_no_letter_share() {
+    for desired in [0.0, 0.1] {
+        let text = TEXT.replacen("paragraph", "para\u{200b}graph", 1).replacen("over", "over\u{200e}", 1);
+        let spacing = || style([1.0; 3], [desired, desired, 0.5], [1.0; 3]);
+        let plain = lay(&text, 4000.0, spacing());
+        let l = lay(&text, end(&plain, &text, 0) * 0.5, spacing());
+        let grown = |i: usize| l.clusters[i].advance - plain.clusters[i].advance;
+        let at = l.clusters.iter().position(|c| &text[c.range.clone()] == "\u{200b}").expect("a cluster of its own");
+        assert!(grown(0) > 0.05, "the first line stretches its letters: {}", grown(0));
+        assert!((grown(at - 1) + grown(at) - grown(0)).abs() < 0.02, "{} and {} at the space, {} elsewhere", grown(at - 1), grown(at), grown(0));
     }
 }
 
@@ -269,11 +295,13 @@ fn a_squeezed_line_can_end_at_a_hyphen() {
     }
     let text = "The old international communication of hyphenation in many old books";
     let space = lay(text, 4000.0, ParagraphStyle::default()).clusters[3].advance;
-    let found = (200..400).step_by(3).map(|w| w as f32).any(|width| {
-        let l = lay(text, width, ParagraphStyle { hyphenate: true, ..style([0.2, 1.0, 1.0], [0.0; 3], [1.0; 3]) });
-        assert!((l.lines[0].x1 - width).abs() < 0.1, "at {width}: {:?}", l.lines[0]);
-        let inside = text[l.lines[0].range.end..].starts_with(char::is_alphabetic) && !text[..l.lines[0].range.end].ends_with(' ');
-        inside && l.clusters[3].advance < space - 0.5
-    });
-    assert!(found, "no squeezed line ends at a hyphen");
+    for (name, word, glyph) in [("words", [0.2, 1.0, 1.0], [1.0; 3]), ("glyphs", [1.0; 3], [0.5, 1.0, 1.0])] {
+        let found = (200..400).step_by(3).map(|w| w as f32).any(|width| {
+            let l = lay(text, width, ParagraphStyle { hyphenate: true, ..style(word, [0.0; 3], glyph) });
+            assert!((l.lines[0].x1 - width).abs() < 0.1, "{name} at {width}: {:?}", l.lines[0]);
+            let inside = text[l.lines[0].range.end..].starts_with(char::is_alphabetic) && !text[..l.lines[0].range.end].ends_with(' ');
+            inside && l.clusters[3].advance < space - 0.5
+        });
+        assert!(found, "{name}: no squeezed line ends at a hyphen");
+    }
 }

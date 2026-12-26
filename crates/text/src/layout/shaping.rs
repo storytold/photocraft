@@ -627,7 +627,8 @@ impl<'a> Para<'a> {
         let squeezes = self.squeezes(layout);
         layout.lines().enumerate().find_map(|(li, line)| {
             let end = self.hyphen_end(&line, slots.get(li), squeezes).filter(|e| !e.fits)?;
-            let width = end.width?;
+            // A squeezed line needs less room for its hyphen.
+            let width = end.width? * if squeezes { 1.0 + self.least.glyph } else { 1.0 };
             (tight_room(tight, li) < width).then_some((li, (end.at, width)))
         })
     }
