@@ -590,7 +590,7 @@ fn check_target(doc: &Document, id: LayerId, label: &str) -> Result<()> {
 /// and can be cancelled; its result applies as one undo step. `finish` makes the command's result
 /// from the target and the milliseconds the filter itself took (on the worker for a job).
 #[allow(clippy::too_many_arguments)]
-fn run_filter(
+pub(crate) fn run_filter(
     s: &mut Session,
     cmd: &str,
     label: &str,

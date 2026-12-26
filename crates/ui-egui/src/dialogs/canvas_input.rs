@@ -57,6 +57,8 @@ pub(crate) enum DialogPick {
     PatternOverlayDrag,
     /// A drag on the image moves the Pattern Fill phase (`pattern_fill_ui`'s gesture).
     PatternPhase,
+    /// A press or a drag on the image places the lamp of Place Lamps (`lamp_drag`).
+    Lamp,
     /// A click on the image moves a filter preview's view to the point.
     Locator,
     /// Type › Match Font… is open: a drag moves or resizes its box (`match_font_ui`).
@@ -120,6 +122,9 @@ pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
     // The phase drag belongs to the Pattern Fill dialog while it is the top: a dialog opened above it takes the canvas.
     if dialogs.get_by_id::<PatternFillDialog>(top).is_some() && super::pattern_fill_ui::drag_target(app).is_some() {
         return Some(DialogPick::PatternPhase);
+    }
+    if super::lamp_drag::armed(app) {
+        return Some(DialogPick::Lamp);
     }
     super::filter_preview_ui::locator(app).is_some().then_some(DialogPick::Locator)
 }
@@ -518,9 +523,12 @@ pub(crate) fn cursor(app: &PhotocraftApp, pick: DialogPick) -> Cursor {
             pipette(badge)
         }
         DialogPick::CurvesPoint => pipette(None),
-        DialogPick::ShadowDrag | DialogPick::SatinDrag | DialogPick::GradientDrag | DialogPick::PatternOverlayDrag | DialogPick::PatternPhase => {
-            Cursor::System(CursorIcon::Move)
-        }
+        DialogPick::ShadowDrag
+        | DialogPick::SatinDrag
+        | DialogPick::GradientDrag
+        | DialogPick::PatternOverlayDrag
+        | DialogPick::PatternPhase
+        | DialogPick::Lamp => Cursor::System(CursorIcon::Move),
         DialogPick::Locator => Cursor::Painted(PaintedCursor::Locator),
         // `match_font_ui::cursor` gives the box's own pointer where the pointer is known.
         DialogPick::MatchFontBox => Cursor::System(CursorIcon::Default),

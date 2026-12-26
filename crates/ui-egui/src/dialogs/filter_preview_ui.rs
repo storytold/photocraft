@@ -136,14 +136,14 @@ fn picture(app: &PhotocraftApp, ctx: &egui::Context, id: DialogId, composite: Op
 
 /// The top dialog, when it has the preview pane: the image under it is then the preview's locator (another dialog
 /// opened over it takes the input). Not while the image is something else of the dialog's: the Blur Gallery's pins
-/// (`blur_pins`) or a dropper armed on the canvas.
+/// (`blur_pins`), Place Lamps' lamp (`lamp_drag`) or a dropper armed on the canvas.
 pub(crate) fn locator(app: &PhotocraftApp) -> Option<DialogId> {
     if app.dialog_dropper.is_some() {
         return None;
     }
     let id = app.framework.dialogs.stack().top()?;
     let key = app.framework.dialogs.get_by_id::<HostedParamDialog>(id)?.key()?;
-    (shows(key) && !crate::blur_pins::handles(key)).then_some(id)
+    (shows(key) && !crate::blur_pins::handles(key) && key != photocraft_engine::lamp_cmds::PLACE_LAMPS).then_some(id)
 }
 
 /// Centre the top dialog's preview pane on document point `point`, clamped to the image, as a click on the image

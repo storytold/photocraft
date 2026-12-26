@@ -1223,6 +1223,7 @@ mod image_size_resolution_unit_tests;
 #[cfg(test)]
 mod indexed_color_lists_tests;
 pub mod jpeg_options_ui;
+pub(crate) mod lamp_drag;
 pub mod layer_from_background_ui;
 pub mod layer_picker;
 pub mod layer_style;

@@ -769,6 +769,7 @@ filter.lensCorrection
 filter.adaptiveWideAngle
 filter.cameraRaw
 file.automate.lensCorrection
+filter.render.placeLamps
 filter.vanishingPoint
 select.saveSelection
 select.loadSelection

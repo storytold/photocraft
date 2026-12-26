@@ -94,3 +94,11 @@ Help › Performance Report… times PhotoCraft on the user's computer and write
 description of what it makes.
 
 No trademark list or register was searched for these words. This is a naming record, not a legal determination.
+
+## Place Lamps (filter.render.placeLamps)
+
+Filter › Render › Place Lamps… lights a photo with a lamp placed in it, which casts shadows. The name says what the
+person does. "Relight" stays with PhotoCraft's own filter of that name.
+
+Check of 2026-12-23, by web search only: "Place Lamps" was not found as another product's feature name. No trademark
+list or register was searched for these words. This is a naming record, not a legal determination.
