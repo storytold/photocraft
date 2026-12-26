@@ -378,7 +378,7 @@ fn dash_polyline_budgeted(pl: &Polyline, pattern: &[f64], offset: f64, steps_lef
         pat.extend(copy);
     }
     let total: f64 = pat.iter().sum();
-    if !total.is_finite() || total <= 1e-9 || pl.pts.len() < 2 {
+    if !total.is_finite() || total <= 1e-9 || pl.pts.is_empty() {
         return Vec::new();
     }
     // Only a closed polyline needs a copy (with its first point repeated at the end).
@@ -404,6 +404,13 @@ fn dash_polyline_budgeted(pl: &Polyline, pattern: &[f64], offset: f64, steps_lef
             left -= skip;
             skip = 0.0;
         }
+    }
+    // A zero-length gap at the start is already over: the next on phase begins at the first
+    // point, even on a one-point path that never enters the walk below. A zero-length on
+    // phase is not skipped: it is the cap dot.
+    while !idx.is_multiple_of(2) && left <= 1e-12 {
+        idx = (idx + 1) % pat.len();
+        left = pat[idx];
     }
     let mut out = Vec::new();
     let mut cur: Option<Polyline> = if idx.is_multiple_of(2) { Some(Polyline { pts: vec![pts[0]], knot: vec![true], closed: false }) } else { None };
@@ -450,8 +457,38 @@ fn dash_polyline_budgeted(pl: &Polyline, pattern: &[f64], offset: f64, steps_lef
         }
         // The vertex at `b` is a join inside a dash: keep it (already pushed when reached).
     }
+    // A zero-length phase that ends exactly at the path's end is already over, as at the
+    // start: advance through any consecutive zero-length phases so each zero-length dash
+    // there still dots. The walk can strand either state at the end, because it exits
+    // before consuming the phases that follow: a zero-length gap just entered (`cur` is
+    // `None`, as in [4, 0, 0, 0, 0, 2] on 4 px) or a zero-length dash just entered (`cur`
+    // is its single point, as in [0, 4, 0, 0, 0, 2] on 4 px, where the gap before it
+    // consumed the last step). Emit that pending dot before advancing, or the
+    // final-piece check below would see the nonzero phase the advance stops at and drop
+    // it. At most one pattern cycle is examined, so this always terminates; the first
+    // nonzero phase stops it (a nonzero dash starting at the end draws nothing).
+    if left <= 1e-12 && (cur.is_none() || (idx.is_multiple_of(2) && pat[idx] <= 1e-12 && cur.as_ref().is_some_and(|c| c.pts.len() == 1))) {
+        if let Some(c) = cur.take() {
+            out.push(c);
+        }
+        let end = pts[pts.len() - 1];
+        for _ in 0..pat.len() {
+            idx = (idx + 1) % pat.len();
+            left = pat[idx];
+            if left > 1e-12 {
+                break;
+            }
+            if idx.is_multiple_of(2) {
+                out.push(Polyline { pts: vec![end], knot: vec![true], closed: false });
+            }
+        }
+    }
+    // A one-point final piece is kept only when it is a zero-length dash at the path's end
+    // (its cap is the dot such a dash draws, as at every other dash start) or a path with no
+    // length in an on phase. A nonzero dash that merely starts at the end, because a gap ends
+    // there, draws nothing past the end and must not gain a spurious dot.
     if let Some(c) = cur.take()
-        && c.pts.len() > 1
+        && (c.pts.len() > 1 || pat[idx] <= 1e-12 || pts.windows(2).all(|w| len(sub(w[1], w[0])) <= 1e-12))
     {
         out.push(c);
     }
@@ -495,6 +532,77 @@ mod tests {
         assert!((d[3].pts.last().unwrap().0 - 10.0).abs() < 1e-9);
         let o = dash_polyline(&pl, &[2.0, 1.0], 1.0);
         assert!((o[0].pts.last().unwrap().0 - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_zero_length_dash_at_the_paths_end_keeps_its_dot() {
+        // Dots every 12 px on a 120 px line land on both ends: 11, not 10.
+        let pl = line(&[(0.0, 0.0), (120.0, 0.0)], false);
+        let d = dash_polyline(&pl, &[0.0, 12.0], 0.0);
+        assert_eq!(d.len(), 11);
+        assert_eq!(d.last().map(|p| p.pts.as_slice()), Some([(120.0, 0.0)].as_slice()));
+        let d = dash_polyline(&line(&[(0.0, 0.0), (100.0, 0.0)], false), &[0.0, 10.0], 0.0);
+        assert_eq!(d.len(), 11);
+        assert_eq!(d.last().map(|p| p.pts.as_slice()), Some([(100.0, 0.0)].as_slice()));
+        // A nonzero dash that merely starts at the end, because a gap ends there, draws
+        // nothing past the end: no spurious endpoint dot.
+        let d = dash_polyline(&line(&[(0.0, 0.0), (12.0, 0.0)], false), &[8.0, 4.0], 0.0);
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].pts, [(0.0, 0.0), (8.0, 0.0)]);
+        // The zero-length segment must be the one at the end, not just somewhere in the
+        // pattern: [4, 2, 0, 2] dots at 6, but at 8 a nonzero dash starts and is dropped.
+        let d = dash_polyline(&line(&[(0.0, 0.0), (6.0, 0.0)], false), &[4.0, 2.0, 0.0, 2.0], 0.0);
+        assert_eq!(d.len(), 2);
+        assert_eq!(d[1].pts, [(6.0, 0.0)]);
+        let d = dash_polyline(&line(&[(0.0, 0.0), (8.0, 0.0)], false), &[4.0, 2.0, 0.0, 2.0], 0.0);
+        assert_eq!(d.len(), 2);
+        assert_eq!(d[1].pts, [(6.0, 0.0), (6.0, 0.0)]);
+        // A zero-length gap ending at the end does not hide the dash after it, zero or not.
+        let d = dash_polyline(&line(&[(0.0, 0.0), (4.0, 0.0)], false), &[4.0, 0.0, 0.0, 2.0], 0.0);
+        assert_eq!(d.len(), 2);
+        assert_eq!(d[1].pts, [(4.0, 0.0)]);
+        assert_eq!(dash_polyline(&line(&[(0.0, 0.0), (4.0, 0.0)], false), &[4.0, 0.0, 8.0, 2.0], 0.0).len(), 1);
+    }
+
+    #[test]
+    fn consecutive_zero_length_dashes_at_the_paths_end_each_dot() {
+        // Consecutive zero-length phases at the end each dot: two zero dashes separated
+        // by zero gaps are two cap dots, not one.
+        let d = dash_polyline(&line(&[(0.0, 0.0), (4.0, 0.0)], false), &[4.0, 0.0, 0.0, 0.0, 0.0, 2.0], 0.0);
+        assert_eq!(d.len(), 3);
+        assert_eq!(d[1].pts, [(4.0, 0.0)]);
+        assert_eq!(d[2].pts, [(4.0, 0.0)]);
+        // The same two endpoint dots when the gap before them, not a dash, consumed the
+        // last step and stranded the first zero-length dash as the current piece.
+        let d = dash_polyline(&line(&[(0.0, 0.0), (4.0, 0.0)], false), &[0.0, 4.0, 0.0, 0.0, 0.0, 2.0], 0.0);
+        assert_eq!(d.len(), 3);
+        assert_eq!(d[0].pts, [(0.0, 0.0), (0.0, 0.0)]);
+        assert_eq!(d[1].pts, [(4.0, 0.0)]);
+        assert_eq!(d[2].pts, [(4.0, 0.0)]);
+        // Advancing past that stranded dot still stops at a nonzero dash: it starts at
+        // the end and draws nothing, so no second endpoint dot.
+        let d = dash_polyline(&line(&[(0.0, 0.0), (4.0, 0.0)], false), &[0.0, 4.0, 0.0, 0.0, 8.0, 2.0], 0.0);
+        assert_eq!(d.len(), 2);
+        assert_eq!(d[1].pts, [(4.0, 0.0)]);
+        // The advance wraps the pattern: [0, 2, 0, 0] dots twice at 2 px, once per cycle.
+        let d = dash_polyline(&line(&[(0.0, 0.0), (2.0, 0.0)], false), &[0.0, 2.0, 0.0, 0.0], 0.0);
+        assert_eq!(d.len(), 3);
+        assert_eq!(d[1].pts, [(2.0, 0.0)]);
+        assert_eq!(d[2].pts, [(2.0, 0.0)]);
+        // A one-point path dots in an on phase and not in a gap, as an undashed one does.
+        let dot = line(&[(5.0, 5.0)], false);
+        assert_eq!(dash_polyline(&dot, &[0.0, 12.0], 0.0).len(), 1);
+        assert_eq!(dash_polyline(&dot, &[8.0, 4.0], 0.0).len(), 1);
+        assert!(dash_polyline(&dot, &[0.0, 12.0], 6.0).is_empty());
+        // A zero-length gap ending at the point does not hide the on phase after it.
+        assert_eq!(dash_polyline(&dot, &[1.0, 0.0, 1.0, 1.0], 1.0).len(), 1);
+        // Consecutive zero-length dashes at the point each dot, as at a path's end.
+        assert_eq!(dash_polyline(&dot, &[0.0, 0.0, 0.0, 2.0], 0.0).len(), 2);
+        // The kept piece really draws: a round cap on it is a disc at the end point.
+        let pl = line(&[(0.0, 0.0), (120.0, 0.0)], false);
+        let st = StrokeStyle { width: 4.0, cap: LineCap::Round, dashes: vec![0.0, 12.0], ..Default::default() };
+        let polys = stroke_polygons(std::slice::from_ref(&pl), &st, 0.1);
+        assert!(polys.iter().any(|p| p.iter().any(|q| q.0 > 121.9)), "a dot centred on (120, 0)");
     }
 
     #[test]
@@ -585,6 +693,8 @@ mod tests {
         let d = dash_polyline(&pl, &[4.0, 2.0, 1.0, 3.0], -10.0);
         assert_eq!(
             d.iter().map(|p| (p.pts.first().unwrap().0, p.pts.last().unwrap().0)).collect::<Vec<_>>(),
+            // No (30.0, 30.0) piece: the gap ends at the path's end and the next dash is
+            // nonzero, so it starts there but draws nothing.
             [(0.0, 4.0), (6.0, 7.0), (10.0, 14.0), (16.0, 17.0), (20.0, 24.0), (26.0, 27.0)]
         );
     }
