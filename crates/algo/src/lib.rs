@@ -727,7 +727,8 @@ impl FilterParams {
     }
 
     /// Whether the filter places and sizes its pattern by the canvas even with a selection
-    /// (Clouds, Fibers), or limits its working area to the canvas (Average). The output
+    /// (Clouds, Fibers), limits its working area to the canvas (Average), or asks whether all of
+    /// the canvas is selected (Lens Blur without a depth map). The output
     /// area is still clipped to the selection; Average also weights its mean by that coverage.
     pub fn sizes_by_canvas(&self) -> bool {
         matches!(
@@ -745,6 +746,7 @@ impl FilterParams {
                 | FilterParams::ChannelNoise(_)
                 | FilterParams::Convolution(_)
                 | FilterParams::Average
+                | FilterParams::LensBlur { depth: DepthSource::None, .. }
         )
     }
 

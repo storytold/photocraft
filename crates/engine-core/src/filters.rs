@@ -256,6 +256,8 @@ pub(crate) fn apply_filter_to_surface_in(
     }
     let sel_bounds = selection.map(photocraft_raster::Surface::content_bounds);
     let content = surf.content_bounds();
+    // Lens Blur asks whether all of the canvas is selected.
+    let bounds = if matches!(fp, FilterParams::LensBlur { .. }) { canvas } else { bounds };
     let area = pixel_filter_area(surf, &fp, content, bounds, sel_bounds);
     let frame = if id == "filter.distort.displace" && params["__mockupSurface"] == true {
         crate::smart_cmds::mockup::sampling_frame(params, bounds)

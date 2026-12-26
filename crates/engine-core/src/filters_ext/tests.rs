@@ -276,6 +276,34 @@ fn displace_map_zero_follows_its_depth() {
     }
 }
 
+/// #30684: what lies beside a selection does not get into it, on a layer and on the pixels of a smart object.
+#[test]
+fn lens_blur_mixes_only_what_is_selected() {
+    let mut s = session();
+    s.edit("halves", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surf.fill_rect(Rect::new(0, 0, 24, 32), &[0.0, 0.0, 0.0, 1.0]);
+        surf.fill_rect(Rect::new(24, 0, 48, 32), &[1.0; 4]);
+        Ok(())
+    })
+    .unwrap();
+    let before = pixels(&s);
+    let blur = json!({"radius": 6});
+    for x in [0, 24] {
+        s.execute("select.rect", json!({"x": x, "y": 0, "width": 24, "height": 32})).unwrap();
+        s.execute("filter.blur.lensBlur", blur.clone()).unwrap();
+        assert_eq!(pixels(&s), before, "the half from {x} on");
+        let d = s.active().unwrap();
+        let (surf, selection) = (d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap(), d.doc.selection.as_ref());
+        let half = selection.unwrap().content_bounds();
+        let out = crate::filters::apply_filter_to_surface("filter.blur.lensBlur", &blur, surf, half, selection, d.doc.bounds()).unwrap().unwrap();
+        assert_eq!(out.read_region(d.doc.bounds()), before, "the half from {x} on, by its bounds");
+    }
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("filter.blur.lensBlur", blur).unwrap();
+    assert_ne!(pixels(&s), before, "the edge between the halves blurs with both selected");
+}
+
 #[test]
 fn lens_blur_uses_the_layer_mask_as_depth() {
     let mut s = session();
