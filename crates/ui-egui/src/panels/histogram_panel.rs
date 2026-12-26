@@ -333,9 +333,9 @@ fn max_cache_level(app: &PhotocraftApp) -> u32 {
     app.session.prefs().performance.cache_levels.clamp(1, tone::MAX_CACHE_LEVEL)
 }
 
-/// The source the panel counts: Compact View shows no Source menu and represents the entire image.
+/// The source the panel counts: the one chosen in the larger views, which Compact View keeps (it only has no Source menu).
 fn source_choice(opts: &ScopeSettings) -> HistSourceChoice {
-    if opts.view == ScopeView::Compact { HistSourceChoice::EntireImage } else { HistSourceChoice::from_key(&opts.source) }
+    HistSourceChoice::from_key(&opts.source)
 }
 
 /// The key of the document's histogram the panel wants now, with the space and source it counts.

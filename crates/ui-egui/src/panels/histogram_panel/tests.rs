@@ -303,21 +303,26 @@ fn uncapped_counts_keep_their_proxy_and_a_cap_reduces_by_powers_of_two() {
     assert_eq!(pixels(&capped), 1500 * 750, "level 3 is a 4x proxy");
 }
 
-/// Photoshop opens the panel in Compact View, which shows no Source menu and represents the
-/// entire image whatever Source the Expanded View was left at.
+/// Photoshop opens the panel in Compact View, which shows no Source menu but keeps the Source the
+/// Expanded View was left at (#30369): the default counts the entire image, a chosen Source counts as in Expanded View.
 #[test]
-fn compact_view_is_the_default_and_counts_the_entire_image() {
+fn compact_view_is_the_default_and_counts_the_chosen_source() {
     assert_eq!(ScopePanelState::default().settings.view, ScopeView::Compact);
     let mut app = black_over_white_background_selected();
-    app.ui.histogram.settings.source = HistSourceChoice::SelectedLayer.key().into();
     settle(&mut app);
     let i = inspect(&app);
     assert_eq!(i["source"], "entireImage");
     assert_eq!(i["stats"]["median"], 0, "the black layer over the Background, not the Background alone");
+    app.ui.histogram.settings.source = HistSourceChoice::SelectedLayer.key().into();
+    settle(&mut app);
+    let i = inspect(&app);
+    assert_eq!(i["source"], "selectedLayer", "Compact View keeps the Source");
+    assert_eq!(i["stats"]["median"], 255, "the Background alone");
+    assert_eq!(i["sourceShown"], false, "Compact View shows no Source menu");
     app.ui.histogram.settings.view = ScopeView::Expanded;
     settle(&mut app);
     assert_eq!(inspect(&app)["source"], "selectedLayer");
-    assert_eq!(inspect_stats(&app)["median"], 255, "Expanded View counts the chosen Source");
+    assert_eq!(inspect_stats(&app)["median"], 255, "Expanded View counts the same Source");
 }
 
 /// `current` says whether the shown histogram is the one the panel wants: a Source change makes
