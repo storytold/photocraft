@@ -3053,7 +3053,7 @@ fn pasted_char_style_json(style: &photocraft_doc::text::CharStyle) -> serde_json
         FontBaseline::Subscript => "subscript",
         FontBaseline::Normal => "normal",
     });
-    for key in ["size", "tracking", "leading", "baselineShift", "horizontalScale", "verticalScale", "kerning"] {
+    for key in ["size", "tracking", "tsume", "leading", "baselineShift", "horizontalScale", "verticalScale", "kerning"] {
         let Some(value) = obj.get(key).cloned() else { continue };
         let probe = json!({ key: value });
         let refused = photocraft_engine::type_cmds::check_size_tracking(&probe).is_err() || photocraft_engine::type_cmds::check_kerning(&probe).is_err();

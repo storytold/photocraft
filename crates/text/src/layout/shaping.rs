@@ -389,7 +389,9 @@ pub(super) struct Para<'a> {
     /// Runs intersecting the paragraph: `si0..si_end`.
     si0: usize,
     si_end: usize,
-    roman: Vec<(Range<usize>, f32, f32, usize)>,
+    pub(super) roman: Vec<(Range<usize>, f32, f32, usize)>,
+    /// The characters tsume tightens, by offset, as the paragraph's last first shaping has them (see `tsume`).
+    pub(super) tightened: RefCell<Vec<super::tsume::Tightened>>,
     fallback: Vec<String>,
     pub(super) indent_start: f32,
     indent_end: f32,
@@ -475,6 +477,7 @@ impl<'a> Para<'a> {
             si0,
             si_end,
             roman: Vec::new(),
+            tightened: RefCell::default(),
             fallback,
             indent_start,
             indent_end,
@@ -623,6 +626,11 @@ impl<'a> Para<'a> {
                 line.runs()
                     .any(|run| run.visual_clusters().any(|c| (c.is_ligature_continuation() || c.is_ligature_start()) && self.is_soft_hyphen(&c.text_range())))
             })
+    }
+
+    /// Whether a style of the paragraph sets tsume.
+    fn has_tsume(&self) -> bool {
+        self.env.styles.get(self.si0..self.si_end).is_some_and(|s| s.iter().any(|st| super::tsume::share(st.tsume) > 0.0))
     }
 
     /// Whether a run of the paragraph has letter spacing: tracking, or faux bold's widening. The
@@ -856,18 +864,21 @@ impl<'a> Para<'a> {
         // Only the layout returned counts the points found without room for their hyphen and the
         // re-breaks spent on them: those of a layout thrown away are given back.
         let start = self.tight_state();
-        let tsume = self.env.styles.get(self.si0..self.si_end).is_some_and(|styles| styles.iter().any(|s| super::tsume::share(s.tsume) > 0.0));
-        if !self.roman.is_empty() || tsume {
+        let tsume = self.has_tsume();
+        if tsume {
+            // Without a width every character is on a line, also one an area shape has no room for.
+            layout.break_all_lines(None);
+            self.measure_tsume(&layout);
+            spacing.tsume = self.tsume_spacing();
+        } else if !self.roman.is_empty() {
             let _ = self.break_lines(&mut layout, flow);
             self.restore_tight_state(&start);
+        }
+        if !self.roman.is_empty() || tsume {
             let advances = cluster_advances(&layout, &self.roman);
             spacing.roman = self.roman.iter().zip(&advances).map(|((_, track, em, _), a)| a.map_or(*track, |a| em + track - (a - track))).collect();
-            // Tsume takes its share of the blank the first shaping shows beside each character.
-            for (range, cut) in if tsume { self.tsume_cuts(&layout) } else { Vec::new() } {
-                match self.roman.binary_search_by_key(&range.start, |r| r.0.start).ok().and_then(|i| spacing.roman.get_mut(i)) {
-                    Some(roman) => *roman -= cut,
-                    None => spacing.tsume.push((range.clone(), self.spacing_at(range.start) - cut)),
-                }
+            for (roman, (range, ..)) in spacing.roman.iter_mut().zip(&self.roman) {
+                *roman -= self.tightened_at(range.start).map_or(0.0, |t| t.cut);
             }
             layout = self.shape(lcx, fcx, &vec![wide; self.tabs.len()], &spacing);
         }
@@ -951,7 +962,7 @@ impl<'a> Para<'a> {
 struct Spacing {
     /// Of each of the paragraph's upright roman characters (`Para::roman`).
     roman: Vec<f32>,
-    /// Of the other characters tsume takes blank from.
+    /// Of the words tsume tightens.
     tsume: Vec<(Range<usize>, f32)>,
 }
 

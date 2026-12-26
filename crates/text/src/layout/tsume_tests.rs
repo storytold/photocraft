@@ -35,6 +35,15 @@ fn tsume_takes_its_share_of_the_blank_beside_each_character() {
     assert!((ink(&full, 0).0 - full.clusters[0].x).abs() < 0.05, "the ink starts where the line does");
     assert!((full.clusters[2].advance - none.clusters[2].advance).abs() < 0.05, "a space keeps its width");
 
+    // Faux bold's heavier ink leaves less blank to take from.
+    let mut bold = |tsume| {
+        let mut l = layer("H", tsume);
+        l.runs[0].style.faux_bold = true;
+        e.layout(&l, 72.0).clusters[0].advance
+    };
+    let (plain_cut, bold_cut) = (none.clusters[0].advance - full.clusters[0].advance, bold(0.0) - bold(1.0));
+    assert!(bold_cut > 0.0 && bold_cut < plain_cut, "{bold_cut} is less than {plain_cut}");
+
     let width = none.clusters[0].advance * 4.5;
     let mut lines = |tsume| {
         let shape = TextShape::Box { x: 0.0, y: 0.0, width, height: 900.0 };
@@ -43,4 +52,30 @@ fn tsume_takes_its_share_of_the_blank_beside_each_character() {
         layout.lines[0].range.len()
     };
     assert!(lines(1.0) > lines(0.0), "a tightened line holds more characters");
+}
+
+/// Tsume keeps the font's own kerning and ligatures: a trace of it leaves every glyph where it was.
+#[test]
+fn a_trace_of_tsume_leaves_the_shaping_alone() {
+    let mut e = TextEngine::new();
+    let [none, trace] = [0.0, 0.001].map(|tsume| e.layout(&layer("AVATAR To office", tsume), 72.0));
+    let ids = |l: &TextLayout| l.glyphs.iter().map(|g| g.id).collect::<Vec<_>>();
+    assert_eq!(ids(&none), ids(&trace));
+    for (a, b) in none.glyphs.iter().zip(&trace.glyphs) {
+        assert!((a.x - b.x).abs() < 0.5, "{} moved to {}", a.x, b.x);
+    }
+}
+
+/// In a column the blank goes along it; across it the characters stay where they are.
+#[test]
+fn tsume_tightens_a_column_along_its_length_only() {
+    let mut e = TextEngine::new();
+    let [none, full] = [0.0, 1.0].map(|tsume| {
+        let l = TextLayer { orientation: photocraft_doc::text::Orientation::Vertical, ..layer("HH", tsume) };
+        e.layout(&l, 72.0)
+    });
+    let step = |l: &TextLayout| l.glyphs[1].y - l.glyphs[0].y;
+    assert!(step(&full) > 0.0 && step(&full) < step(&none), "{} is less than {}", step(&full), step(&none));
+    assert!(full.glyphs[0].y < none.glyphs[0].y, "the ink starts where the column does");
+    assert!((none.glyphs[0].x - full.glyphs[0].x).abs() < 0.05, "{} moved to {}", none.glyphs[0].x, full.glyphs[0].x);
 }

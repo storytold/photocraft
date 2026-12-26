@@ -427,8 +427,7 @@ fn apply_char_values(s: &mut CharStyle, p: &Value) -> bool {
         hit(true);
     }
     if let Some(v) = f32p(p, "tsume") {
-        // Whole percent, as the reference application keeps it (#32330).
-        s.tsume = v.clamp(0.0, 100.0).round() / 100.0;
+        s.tsume = v.clamp(0.0, 100.0) / 100.0;
         hit(true);
     }
     match p.get("leading") {

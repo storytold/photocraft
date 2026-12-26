@@ -39,12 +39,23 @@ struct KernSlot {
     advance: f32,
     /// What horizontal scale adds to the shaped advance (px; negative below 100%).
     growth: f32,
-    /// What tsume took from before its ink (px, horizontal scale included): how far its glyphs move back.
-    trim: f32,
+    /// What tsume does to it (px, horizontal scale included).
+    tsume: SlotTsume,
     /// A tab, shaped as a space; it advances to the next tab stop.
     tab: bool,
     /// Vertical type, upright glyph (its outline doesn't run along the column).
     upright: bool,
+}
+
+/// A character tightened by tsume, against the word spacing it was shaped with (see `tsume`).
+#[derive(Clone, Copy, Debug, Default)]
+struct SlotTsume {
+    /// What its shaped advance lacks of the one it is to have.
+    kern: f32,
+    /// What tsume took off its advance.
+    cut: f32,
+    /// How far its glyphs move back.
+    before: f32,
 }
 
 /// Where a line sits in its paragraph and on the page.
@@ -103,6 +114,8 @@ struct LineState {
     cursors: Vec<KernCursor>,
     seen_runs: Vec<usize>,
     vinfo: Vec<VGlyph>,
+    /// How far tsume moves each glyph back.
+    trims: Vec<f32>,
     /// Horizontal-scale growth and kerning along the line.
     extra: f32,
     owners: Owners,
@@ -169,7 +182,6 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
         }
         line_runs.push(run.index());
         let scales = cluster_scales(run, env.styles);
-        let bearings = para.tsume_bearings(run);
         let hidden = (!env.wraps).then(|| hidden_clusters(run, para));
         for (c, &hs) in run.visual_clusters().zip(&scales) {
             let mut gl = c.glyphs();
@@ -198,7 +210,12 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
                 space: c.is_space_or_nbsp() && para.tabs.binary_search(&c.text_range().start).is_err(),
                 advance: c.advance() * hs,
                 growth: c.advance() * (hs - 1.0),
-                trim: bearings.as_ref().map_or(0.0, |face| para.tsume_trim(face, &c).before * hs),
+                tsume: para.tightened_at(c.text_range().start).map_or(SlotTsume::default(), |t| SlotTsume {
+                    kern: (t.advance - c.advance()) * hs,
+                    cut: t.cut * hs,
+                    // With whole-pixel spacing the glyphs stay on whole pixels too.
+                    before: env.whole_pixel.map_or(t.before * hs, |px| round_to(t.before * hs, px)),
+                }),
                 tab: para.tabs.binary_search(&c.text_range().start).is_ok(),
             });
         }
@@ -540,9 +557,10 @@ fn justify_spaces(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), own
 fn rotate_to_text_space(glyphs: &mut [PlacedGlyph], vinfo: &[VGlyph], baseline: f32) {
     for (g, v) in glyphs.iter_mut().zip(vinfo) {
         let (u, cross) = (g.x, g.y);
-        g.line_center = Some(u + v.advance / 2.0);
+        g.line_center = Some(u + v.trim + v.advance / 2.0);
         if v.upright {
-            g.x = -baseline - v.advance * 0.5;
+            // Tsume tightens the column, not the character's width across it.
+            g.x = -baseline - (v.advance + v.cut) * 0.5;
             g.y = u + v.origin;
             g.orient = GlyphOrient::Upright;
         } else {
@@ -905,6 +923,9 @@ impl Para<'_> {
         let m = *line.metrics();
         let slots = collect_kern_slots(line, self);
         let mut kern_px = self.kerning(optical, &slots);
+        for (kern, slot) in kern_px.iter_mut().zip(&slots) {
+            *kern += slot.tsume.kern;
+        }
         let hangs = hanging_slots(&slots);
         let justified = matches!(self.ps.align, TextAlign::JustifyLeft | TextAlign::JustifyCenter | TextAlign::JustifyRight | TextAlign::JustifyAll);
         let (mut exact_kern, mut unjustified) = (None, None);
@@ -946,8 +967,15 @@ impl Para<'_> {
         let dx = x0 - lead - m.offset;
         let lc = LineCtx { dx, baseline: f.baseline, slots: &slots, kern_px: &kern_px, line_index: out.lines.len() };
         let (g0, c0, d0) = (out.glyphs.len(), out.clusters.len(), out.decorations.len());
-        let mut state =
-            LineState { cursors: kern_cursors(line, &slots), seen_runs: Vec::new(), vinfo: Vec::new(), extra: 0.0, owners: Owners::default(), content_x: None };
+        let mut state = LineState {
+            cursors: kern_cursors(line, &slots),
+            seen_runs: Vec::new(),
+            vinfo: Vec::new(),
+            trims: Vec::new(),
+            extra: 0.0,
+            owners: Owners::default(),
+            content_x: None,
+        };
         for item in line.items() {
             if let PositionedLayoutItem::GlyphRun(gr) = item {
                 self.emit_run(out, &lc, &mut state, &gr);
@@ -957,8 +985,13 @@ impl Para<'_> {
         let emitted = state.extra;
         let added = |extra: f32| if (extra - emitted).is_finite() { extra - emitted } else { 0.0 };
         if env.vertical {
-            let left = |at: usize| 1.0 - super::tsume::share(env.styles[env.style_at(at)].tsume);
-            state.extra -= squeeze_punctuation(env.text, &mut out.clusters[c0..], &mut out.glyphs[g0..], env.whole_pixel, &left);
+            let tsume: Vec<(f32, f32)> = (state.owners.clusters.iter().zip(&out.clusters[c0..]))
+                .map(|(&slot, c)| (slots.get(slot).map_or(0.0, |s| s.tsume.cut), super::tsume::share(env.styles[env.style_at(c.range.start)].tsume)))
+                .collect();
+            state.extra -= squeeze_punctuation(env.text, &mut out.clusters[c0..], &mut out.glyphs[g0..], env.whole_pixel, &tsume);
+        }
+        for (glyph, trim) in out.glyphs[g0..].iter_mut().zip(&state.trims) {
+            glyph.x -= trim;
         }
         let extra_before = state.extra;
         let slack = self.justify_avail(f) - (width + added(state.extra));
@@ -1139,7 +1172,7 @@ impl Para<'_> {
             let source_range = cursor.as_deref().and_then(|c| c.glyph_range.get(c.emitted)).cloned().unwrap_or_default();
             // Read before `before_glyph` moves the cursor; recorded only if the glyph is drawn.
             let mut slot = cursor.as_deref().and_then(|c| c.glyph_slot.get(c.emitted)).copied();
-            let trim = slot.and_then(|slot| lc.slots.get(slot)).map_or(0.0, |s| s.trim);
+            let tsume = slot.and_then(|slot| lc.slots.get(slot)).map_or(SlotTsume::default(), |s| s.tsume);
             if let Some(c) = cursor.as_deref_mut() {
                 c.before_glyph(lc.kern_px, &mut state.extra);
             }
@@ -1176,7 +1209,7 @@ impl Para<'_> {
             out.glyphs.push(PlacedGlyph {
                 face,
                 id,
-                x: lc.dx + pen + g.x + state.extra - trim,
+                x: lc.dx + pen + g.x + state.extra,
                 y: lc.baseline + g.y,
                 style: gr.style().brush.0,
                 orient: GlyphOrient::Horizontal,
@@ -1184,11 +1217,14 @@ impl Para<'_> {
             });
             out.glyph_ranges.push(range);
             state.owners.glyphs.push(slot);
+            state.trims.push(tsume.before);
             if let Some(v) = &vm {
                 let upright = class == 1 || (class == 2 && !plain.contains(&g.id));
                 state.vinfo.push(VGlyph {
                     upright,
-                    advance: g.advance * hs,
+                    advance: g.advance * hs + tsume.kern,
+                    cut: tsume.cut,
+                    trim: tsume.before,
                     origin: if upright { v.origin(g.id) } else { 0.0 },
                     // Rotated text is centred on the column: its baseline sits
                     // (ascent − descent) / 2 from the centre line.

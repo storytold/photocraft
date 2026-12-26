@@ -675,7 +675,7 @@ fn character_step(change: &CharacterChange) -> Option<Step> {
             }));
         }
         CharacterChange::Tracking(v) => json!({"tracking": v}),
-        CharacterChange::Tsume(v) => json!({"tsume": v}),
+        CharacterChange::Tsume(v) => json!({"tsume": v.round()}),
         CharacterChange::VerticalScale(v) => json!({"verticalScale": v}),
         CharacterChange::HorizontalScale(v) => json!({"horizontalScale": v}),
         CharacterChange::BaselineShift(v) => json!({"baselineShift": v}),
