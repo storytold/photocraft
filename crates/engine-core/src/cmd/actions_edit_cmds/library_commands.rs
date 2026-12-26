@@ -173,7 +173,8 @@ const DEFAULT_LIBRARY: [DefaultSet; 6] = [
             ("To CMYK", &["image.mode.cmyk"]),
             ("To Lab", &["image.mode.lab"]),
             ("Round Trip Through Lab", &["image.mode.lab", "image.mode.rgb"]),
-            ("Round Trip Through Grayscale", &["image.mode.grayscale", "image.mode.rgb"]),
+            // Composite first: Grayscale with one channel active would keep only that channel (#29064).
+            ("Round Trip Through Grayscale", &["channel.target", "image.mode.grayscale", "image.mode.rgb"]),
         ],
     ),
     (
