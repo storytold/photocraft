@@ -1,10 +1,10 @@
 use super::shortcuts::normalize_shortcut;
 use super::{
     AppearanceMode, Ask, BrushTipOutlineWeight, CacheTileSize, CanvasBorder, CanvasColor, CheckerColors, CheckerSize, ColorPicker, ColumnUnit, ControlColor,
-    ExportLocation, ExportMetadata, FontPreview, GpuBackend, GuideLineStyle, Interpolation, LineStyle, LinuxDisplayServer, LogDestination, LogDetail,
-    OtherCursor, PaintingCursor, PathOptionsColor, PlaybackPerformance, PointSize, PresetResolutionUnit, PressureCurve, QuickExportFormat, RawColorSpace,
-    RawDemosaic, RawDepth, RawResolutionUnit, RawSharpen, RawSharpenAmount, RenderingMode, RightClickPaint, TabletInput, TextEngine, TransformationValues,
-    TypeUnit, UiDensity, UiFontSize, UiScale, Unit, UnitsAndRulers, Value, WhenAppClosed,
+    ExportLocation, ExportMetadata, FontPreview, GpuBackend, GuideLineStyle, HighlightColor, Interpolation, LineStyle, LinuxDisplayServer, LogDestination,
+    LogDetail, OtherCursor, PaintingCursor, PathOptionsColor, PlaybackPerformance, PointSize, PresetResolutionUnit, PressureCurve, QuickExportFormat,
+    RawColorSpace, RawDemosaic, RawDepth, RawResolutionUnit, RawSharpen, RawSharpenAmount, RenderingMode, RightClickPaint, TabletInput, TextEngine,
+    TransformationValues, TypeUnit, UiDensity, UiFontSize, UiScale, Unit, UnitsAndRulers, Value, WhenAppClosed,
 };
 
 /// Preferences dialog sections in Photoshop's order: (id, title).
@@ -138,6 +138,7 @@ pub fn choices(path: &str) -> Option<&'static [&'static str]> {
         "general.imageInterpolation" => Interpolation::NAMES,
         "interface.appearanceMode" => AppearanceMode::NAMES,
         "interface.density" => UiDensity::NAMES,
+        "interface.highlightColor" => HighlightColor::NAMES,
         "interface.canvasColor" | "interface.fullScreenWithMenusCanvasColor" | "interface.fullScreenCanvasColor" | "interface.artboardsCanvasColor" => {
             CanvasColor::NAMES
         }
@@ -200,7 +201,7 @@ pub fn range(path: &str) -> Option<(f64, f64)> {
         "export.jpegQuality" | "export.webpQuality" => (1.0, 100.0),
         "performance.memoryUsageMb" => (256.0, 1_048_576.0),
         "performance.gpuMemoryMb" => (0.0, 1_048_576.0),
-        "performance.memoryUsagePercent" => (1.0, 95.0),
+        "performance.memoryUsagePercent" => (1.0, 100.0),
         "performance.historyStates" => (1.0, 1000.0),
         "performance.cacheLevels" => (1.0, 8.0),
         "performance.effectCacheMb" => (f64::from(super::EFFECT_CACHE_MIN_MB), f64::from(super::effect_cache_max_mb(super::SMALL_ADDRESS_SPACE))),

@@ -486,12 +486,13 @@ pub struct PhotocraftApp {
     /// Whether the main window was maximized when it was last seen in Standard Screen Mode: a launch after a quit in a
     /// full-screen mode opens the window as it was before that mode (`services.save_window`, #19901).
     standard_maximized: bool,
-    /// History as the last stroke left it, which ends a Block Eraser's ⇧-click line once it moves (#28495).
+    /// History as the last stroke left it, which ends the Eraser's and the Pencil's ⇧-click line once it moves (#28495, #33044).
     last_stroke_history: Option<canvas::strokes::StrokeHistory>,
     /// Whether Tab shows the bars and panels in Full Screen Mode, as the shell's last pass had it (`view_cmds::chrome_hiding`).
     full_screen_bars: bool,
     last_pencil_auto_erase: Option<canvas::strokes::PencilAutoEraseEndpoint>,
     /// Position and pen pressure at the last stroke's endpoint: ⇧-click interpolates from them (#178, #2827).
+    /// Its pen tilt is `Stylus::stroke_end_tilt`.
     last_stroke_end: Option<(DocId, [f64; 3])>,
     /// Erase to History as the Block Eraser last had it, with Alt's reversal; `None` for other tools and modes
     /// (`eraser_ui::track_history_option`).
@@ -1563,6 +1564,8 @@ mod options_bar_label_drag_focus_tests;
 #[cfg(test)]
 mod options_bar_scrub_modifier_mid_drag_tests;
 #[cfg(test)]
+mod options_bar_size_stroke_rounding_tests;
+#[cfg(test)]
 mod options_bar_strict_field_invalid_entry_tests;
 #[cfg(test)]
 mod options_fields_apply_on_commit_tests;
@@ -1651,10 +1654,15 @@ mod guide_lock_deselect_tests;
 mod canvas_menu_tests;
 
 #[cfg(test)]
+mod clone_source_scale_range_tests;
+
+#[cfg(test)]
 mod nudge_bundle_tests;
 
 #[cfg(test)]
 mod caps_lock_tests;
+#[cfg(test)]
+mod character_styles_new_empty_tests;
 
 #[cfg(test)]
 mod clone_source_angle_range_tests;
