@@ -29,6 +29,9 @@ pub struct Run {
     current: Option<DocId>,
     /// The tab that was active when the run started, shown again at the end.
     active: Option<DocId>,
+    /// `active` when another run (an Opened Files Batch waiting on a question) was only visiting it as this one
+    /// started: it stays uncounted at the end.
+    active_visited: Option<DocId>,
     /// The journal's length when the current save started: a save that wrote journals a step.
     journal: usize,
     /// The current document's revision when its save started, the one the save writes: the job
@@ -77,6 +80,7 @@ pub(crate) fn start(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<Valu
             queue,
             current: None,
             active,
+            active_visited: app.session.visited_active(),
             journal: 0,
             revision: 0,
             wrote: false,
@@ -223,7 +227,7 @@ fn note_saves(app: &mut PhotocraftApp) {
 fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) {
     let Some(i) = index_of(app, doc).filter(|&i| app.session.documents()[i].is_dirty()) else { return };
     let (name, revision) = (app.session.documents()[i].doc.name.clone(), app.session.documents()[i].revision);
-    app.session.set_active(i);
+    app.session.visit(i);
     if let Some(run) = app.save_all.as_mut() {
         run.journal = app.session.journal.len();
         run.revision = revision;
@@ -250,7 +254,7 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) {
     }
 }
 
-/// Ends the run: shows the tab that was active before it, and says what was saved and what not.
+/// Ends the run: shows the tab that was active before it (or, if that one closed, the last used one), and says what was saved and what not.
 /// The report is of the documents open now: any that has unsaved changes again is named, whether
 /// a later save took its file (#6597, also from a document that had nothing to save) or it was
 /// edited meanwhile; one saved since its own save in the run failed, and a closed one, are left
@@ -258,9 +262,8 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) {
 /// revision it wrote.
 fn finish(app: &mut PhotocraftApp) {
     let Some(mut run) = app.save_all.take() else { return };
-    if let Some(i) = run.active.and_then(|doc| index_of(app, doc)) {
-        app.session.set_active(i);
-    }
+    // Once that tab has closed, the one used most recently: the run's own visits don't count as use.
+    app.session.return_from_visits(run.active, run.active_visited);
     // A document closed since its save was written, so it counts.
     let kept = |app: &PhotocraftApp, (doc, revision): (DocId, Option<u64>)| {
         index_of(app, doc).map(|i| &app.session.documents()[i]).is_none_or(|st| revision.map_or(!st.is_dirty(), |r| st.revision == r))
