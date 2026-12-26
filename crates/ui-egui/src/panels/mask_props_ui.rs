@@ -7,11 +7,13 @@ use craft::ui::contract::{Bind, Props as _, Show, ShowContainer};
 use craft::ui::form::SliderField;
 use craft::ui::runtime::env::{UnitKind, with_env};
 use craft::ui::sections::Section;
+use craft::ui::text::RangeAlert;
 use craft::ui::value_drag::SliderScale;
 use photocraft_doc::{Layer, LayerContent};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::option_cells::{invalid_entry_alert, range_alert};
 
 /// Image › Adjustments › Invert, which inverts a targeted layer mask in place (#780).
 const INVERT: &str = "image.adjustments.invert";
@@ -79,6 +81,7 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
     let Some(document) = app.session.active().map(|s| s.doc.id.0) else { return };
     let layer_id = layer.id.0;
     let mut edits: Vec<Value> = Vec::new();
+    let mut alerts: Vec<(RangeAlert, bool)> = Vec::new();
     with_env(
         ui,
         |set| set.id_salt = Some(egui::Id::unique((document, layer.id, section.key))),
@@ -86,11 +89,34 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
             Section::new(section.title).show(ui, |ui, _| {
                 // Feather's track is curved like Photoshop's, so a few px can be dragged to (#6545).
                 let rows = [
-                    ("density", tl!("Density"), f64::from(density) * 100.0, 100.0, 100.0, UnitKind::Percent, SliderScale::Linear),
-                    ("feather", tl!("Feather"), f64::from(feather), 1000.0, 0.0, UnitKind::Pixels, SliderScale::Power(3.0)),
+                    (
+                        "density",
+                        tl!("Density"),
+                        tl!("Set the density of the mask"),
+                        f64::from(density) * 100.0,
+                        100.0,
+                        100.0,
+                        UnitKind::Percent,
+                        SliderScale::Linear,
+                    ),
+                    ("feather", tl!("Feather"), tl!("Set the feather of the mask"), f64::from(feather), 1000.0, 0.0, UnitKind::Pixels, SliderScale::Power(3.0)),
                 ];
-                for (field, label, value, max, reset, unit, scale) in rows {
-                    let out = SliderField::new(label, Bind::given(value).reset(reset), 0.0..=max).scale(scale).unit_kind(unit).show(ui);
+                for (field, label, tip, value, max, reset, unit, scale) in rows {
+                    let out = SliderField::new(label, Bind::given(value).reset(reset), 0.0..=max)
+                        .controls_tooltip(tip)
+                        .scale(scale)
+                        .unit_kind(unit)
+                        .invalid_entries()
+                        .show(ui);
+                    // A typed value past the range was clamped to its closest end and still lands below; text that is no
+                    // number leaves the old value, so its pass adds no edit. Each says so once (#31690).
+                    if let Some(alert) = out.out_of_range.clone() {
+                        alerts.push((alert, false));
+                    }
+                    if let Some(alert) = out.invalid_entry.clone() {
+                        alerts.push((alert, true));
+                        continue;
+                    }
                     for event in &out.events {
                         // A cancel lands on the value from before the drag, written into the same undo step.
                         let Some(value) = event.landed() else { continue };
@@ -114,6 +140,13 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
             });
         },
     );
+    for (alert, invalid) in alerts {
+        if invalid {
+            invalid_entry_alert(app, ui, &alert);
+        } else {
+            range_alert(app, ui, &alert);
+        }
+    }
     for params in edits {
         if let Err(error) = app.run(section.command, params) {
             app.ui.status = error;
