@@ -4,7 +4,7 @@ use photocraft_color::{Color, ColorMode, SampleType};
 use photocraft_doc::{Fill, Layer, LayerContent};
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, check_pixels_unlocked, cmyk_param, layer_param};
+use crate::commands::{CommandSpec, check_all_unlocked, cmyk_param, layer_param};
 use crate::{EngineError, Result, Session};
 
 pub const SET: &str = "layer.fill.solidColor.set";
@@ -71,8 +71,11 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         color = Color { mode: ColorMode::Cmyk, c: k, alpha: color.alpha };
     }
     if color != original {
-        check_pixels_unlocked(&st.doc, id)?;
-        if st.doc.effective_locks(id).transparency && color.alpha != original.alpha {
+        // A fill layer has no pixels of its own for Lock Image Pixels to hold (#27159).
+        check_all_unlocked(&st.doc, id)?;
+        // It includes Lock Transparent Pixels, though, so either one keeps the fill's opacity.
+        let locks = st.doc.effective_locks(id);
+        if (locks.transparency || locks.pixels) && color.alpha != original.alpha {
             return Err(bad("the layer's transparency is locked"));
         }
         s.edit("Modify Color Fill Layer", |doc, _| {
@@ -272,6 +275,9 @@ mod tests {
             assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc));
         }
         s.execute(SET, json!({"color": "#abcdef"})).unwrap();
+        // Lock Image Pixels alone doesn't refuse another colour (#27159).
+        s.execute("layer.setProps", json!({"locks": {"transparency": false, "pixels": true}})).unwrap();
+        s.execute(SET, json!({"color": "#fedcba"})).unwrap();
     }
 
     #[test]
