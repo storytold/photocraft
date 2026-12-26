@@ -70,12 +70,21 @@ impl PhotocraftMcp {
         let (mut to_service, service_in) = tokio::io::duplex(1 << 20);
         let (service_out, from_service) = tokio::io::duplex(1 << 20);
         let (errors, mut error_rx) = tokio::sync::mpsc::channel::<String>(16);
+        // Raised when the writer ends. Replies can no longer reach the client then, so the
+        // reader must stop accepting requests instead of running edits nobody can see.
+        let reply_path_closed = std::sync::Arc::new(tokio::sync::Notify::new());
+        let reader_stop = reply_path_closed.clone();
         let reader = tokio::spawn(async move {
             let mut lines = BufReader::new(input);
             loop {
                 // EOF may never arrive if a dead client leaves a pipe open. Count time
                 // between incoming requests, not time since the process launched.
-                let line = match timeout(idle, bounded_line(&mut lines, MAX_REQUEST_BYTES)).await {
+                let read = tokio::select! {
+                    biased;
+                    _ = reader_stop.notified() => break,
+                    read = timeout(idle, bounded_line(&mut lines, MAX_REQUEST_BYTES)) => read,
+                };
+                let line = match read {
                     Ok(Ok(Some(line))) => line,
                     Ok(Ok(None)) | Err(_) => break,
                     Ok(Err(error)) => return Err(error),
@@ -111,27 +120,32 @@ impl PhotocraftMcp {
             to_service.shutdown().await
         });
         let writer = tokio::spawn(async move {
-            let mut output = output;
-            let mut replies = BufReader::new(from_service).lines();
-            loop {
-                let line = tokio::select! {
-                    biased;
-                    Some(error) = error_rx.recv() => error,
-                    reply = replies.next_line() => match reply? { Some(line) => line, None => break },
-                };
-                // A client that stops reading stdout leaves this write blocked on a full pipe.
-                // Give up after the idle deadline so the session can end; the reply is dropped.
-                let written = timeout(idle, async {
-                    output.write_all(format!("{line}\n").as_bytes()).await?;
-                    output.flush().await
-                })
-                .await;
-                match written {
-                    Ok(result) => result?,
-                    Err(_) => break,
+            let outcome = async {
+                let mut output = output;
+                let mut replies = BufReader::new(from_service).lines();
+                loop {
+                    let line = tokio::select! {
+                        biased;
+                        Some(error) = error_rx.recv() => error,
+                        reply = replies.next_line() => match reply? { Some(line) => line, None => break },
+                    };
+                    // A client that stops reading stdout leaves this write blocked on a full pipe.
+                    // Give up after the idle deadline so the session can end; the reply is dropped.
+                    let written = timeout(idle, async {
+                        output.write_all(format!("{line}\n").as_bytes()).await?;
+                        output.flush().await
+                    })
+                    .await;
+                    match written {
+                        Ok(result) => result?,
+                        Err(_) => break,
+                    }
                 }
+                Ok::<_, std::io::Error>(())
             }
-            Ok::<_, std::io::Error>(())
+            .await;
+            reply_path_closed.notify_one();
+            outcome
         });
         let result = match self.serve((service_in, service_out)).await {
             Ok(running) => running.waiting().await.map(|_| ()).map_err(|e| AutomationError::Other(e.to_string())),
@@ -189,6 +203,34 @@ mod idle_tests {
         client.write_all(format!("{init}\n").as_bytes()).await.unwrap();
         let exit = timeout(Duration::from_secs(3), server).await;
         assert!(matches!(&exit, Ok(Ok(Ok(())))), "MCP server hung on unread output after inactivity: {exit:?}");
+    }
+
+    #[tokio::test]
+    async fn requests_stop_once_the_reply_path_is_given_up() {
+        // Output is never read, so the writer gives up after the deadline. Requests that keep
+        // arriving (each one resetting the read deadline) must not keep the session running.
+        let (mut client, input) = tokio::io::duplex(4096);
+        let (output, _unread) = tokio::io::duplex(16);
+        let mut server = tokio::spawn(PhotocraftMcp::headless().serve_io_with_idle(input, output, Duration::from_millis(300)));
+        let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+            "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}
+        }});
+        client.write_all(format!("{init}\n").as_bytes()).await.unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let mut id = 2;
+        let exit = loop {
+            tokio::select! {
+                exit = &mut server => break Some(exit),
+                _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+            if tokio::time::Instant::now() >= deadline {
+                break None;
+            }
+            // The client end closes once the server stops reading; later writes may fail.
+            let _ = client.write_all(format!("{}\n", json!({"jsonrpc":"2.0","id":id,"method":"ping"})).as_bytes()).await;
+            id += 1;
+        };
+        assert!(matches!(&exit, Some(Ok(Ok(())))), "server kept accepting requests after its reply path ended: {exit:?}");
     }
 
     #[tokio::test]
