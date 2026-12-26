@@ -9,9 +9,12 @@
 //! How Photoshop links a run to a named sheet isn't in Adobe's published PSD spec. We read both
 //! a `Parent` index and a `Name` on the run's sheet, and write `Parent` (plus the run's fully
 //! resolved attributes, so the text looks the same whatever a reader makes of the reference).
-//! Named sheets are written with fully resolved attributes too. Unverified against Photoshop.
+//! Named paragraph sheets are written with fully resolved attributes too; named character sheets
+//! hold only what the style sets, and name the attributes in an entry of our own ([`SET_ATTRS`]).
+//! How the reference application writes them was not measured.
 
 use photocraft_doc::text::{CharStyle, ParagraphStyle};
+use photocraft_doc::text_styles::{CharacterStyleDef, StyleAttrs, char_attrs};
 use photocraft_doc::{TextLayer, TextStyles};
 
 use crate::engine_data::Value as E;
@@ -25,6 +28,9 @@ pub struct PsdStyleSheets {
     pub normal_para: ParagraphStyle,
     /// Named character sheets other than the normal one: (set index, name, resolved style).
     pub char_sheets: Vec<(usize, String, CharStyle)>,
+    /// Per entry of `char_sheets`: the attributes the style sets, when the sheet says so (see
+    /// [`set_attrs`]).
+    pub char_attrs: Vec<Option<StyleAttrs>>,
     /// Named paragraph sheets: (set index, name, paragraph style, character style of its
     /// `DefaultStyleSheet` when that isn't the normal sheet).
     pub para_sheets: Vec<(usize, String, ParagraphStyle, Option<CharStyle>)>,
@@ -74,6 +80,86 @@ fn fill_missing(sheet: &mut E, key: &str, resolved: E) {
     }
 }
 
+/// The attributes of a character style that the `StyleSheetData` entry `key` holds.
+fn attrs_of(key: &str) -> &'static [&'static str] {
+    match key {
+        "Font" => &["font_family", "postscript_name", "weight", "italic"],
+        "FontSize" => &["size_pt"],
+        "FauxBold" => &["faux_bold"],
+        "FauxItalic" => &["faux_italic"],
+        "AutoLeading" | "Leading" => &["leading_pt"],
+        "HorizontalScale" => &["horizontal_scale"],
+        "VerticalScale" => &["vertical_scale"],
+        "Tracking" => &["tracking"],
+        "AutoKerning" => &["kerning"],
+        "Kerning" => &["kern"],
+        "BaselineShift" => &["baseline_shift_pt"],
+        "FontCaps" => &["caps"],
+        "FontBaseline" => &["baseline"],
+        "BaselineDirection" => &["rotate_roman"],
+        "Underline" => &["underline"],
+        "Strikethrough" => &["strikethrough"],
+        "Ligatures" => &["ligatures"],
+        "DLigatures" => &["discretionary_ligatures"],
+        "FillColor" => &["color"],
+        k if crate::psd::OPENTYPE_KEYS.iter().any(|(key, _)| *key == k) => &["features"],
+        _ => &[],
+    }
+}
+
+/// Our own entry of a named character sheet: the names of the attributes the style sets. The data
+/// alone does not tell them: one font name holds family, weight and slant, whichever are set.
+const SET_ATTRS: &str = "PhotoCraftSetAttributes";
+
+/// The attributes the character style of the named `sheet` sets, as [`SET_ATTRS`] names them.
+/// `None` for a sheet without that entry: one of another application (what it means by a value
+/// equal to the normal sheet's isn't known) or of a version before #27571, which wrote every value.
+fn set_attrs(sheet: &E, fonts: &[String], k: f32) -> Option<StyleAttrs> {
+    let named = sheet.get(SET_ATTRS).and_then(E::as_array)?;
+    let read = char_attrs(&char_style(&[], sheet.get("StyleSheetData")?, fonts, k));
+    Some(named.iter().filter_map(E::as_str).filter_map(|a| read.get_key_value(a)).map(|(a, v)| (a.clone(), v.clone())).collect())
+}
+
+/// The named sheet of the character style `def`, whose resolved attributes are `style`; its font is
+/// added to `fonts` when it sets one. Only what the style sets: a filled-in default would read as
+/// set by it (#27571).
+fn named_char_sheet(def: &CharacterStyleDef, mut style: CharStyle, fonts: &mut Vec<String>, k: f32) -> E {
+    let sets = |key: &str| attrs_of(key).iter().any(|a| def.attrs.contains_key(*a));
+    let mut font = 0;
+    if sets("Font") {
+        // An inherited face name is not the face of the style's own family, weight or slant.
+        if !def.attrs.contains_key("postscript_name") {
+            style.postscript_name = None;
+        }
+        let ps = postscript_for(&style);
+        font = fonts.iter().position(|f| *f == ps).unwrap_or_else(|| {
+            fonts.push(ps);
+            fonts.len() - 1
+        });
+    }
+    let mut data = style_sheet_data(&style, font, k);
+    if let E::Dict(entries) = &mut data {
+        entries.retain(|(key, _)| sets(key));
+    }
+    let held = |attr: &str| matches!(&data, E::Dict(entries) if entries.iter().any(|(key, _)| attrs_of(key).contains(&attr)));
+    let read = char_attrs(&char_style(&[], &data, fonts, k));
+    // An attribute without an entry can be named too when it reads as the value the style sets.
+    // Optical kerning has no value in a sheet: left out, as naming it would set another mode.
+    // The face name is left to the reader, which derives the font from it.
+    let set = def.attrs.iter().filter(|(attr, v)| match attr.as_str() {
+        "postscript_name" => false,
+        "kerning" => read.get(*attr) == Some(*v),
+        _ => held(attr) || read.get(*attr) == Some(*v),
+    });
+    let set = set.map(|(attr, _)| E::String(attr.clone())).collect();
+    E::Dict(vec![
+        ("Name".into(), E::String(def.name.clone())),
+        ("Parent".into(), E::Int(0)),
+        ("StyleSheetData".into(), data),
+        (SET_ATTRS.into(), E::Array(set)),
+    ])
+}
+
 /// Reads the style sheets of a `TySh` block. None when it has no engine data.
 pub fn read_style_sheets(tysh: &[u8], dpi: f32) -> Option<PsdStyleSheets> {
     let t = parse_tysh(tysh)?;
@@ -98,6 +184,7 @@ pub fn read_style_sheets(tysh: &[u8], dpi: f32) -> Option<PsdStyleSheets> {
         let name = s.get("Name").and_then(E::as_str).unwrap_or("").to_string();
         let data = s.get("StyleSheetData").unwrap_or(&empty);
         out.char_sheets.push((i, name, char_style(&[base_data], data, &fonts, k)));
+        out.char_attrs.push(set_attrs(s, &fonts, k));
     }
     for (i, s) in pset.iter().enumerate() {
         if i == normal_p {
@@ -153,25 +240,10 @@ pub fn write_style_sheets(tysh: &[u8], layer: &TextLayer, styles: &TextStyles, d
         let normal_p = rd.get("TheNormalParagraphSheet").and_then(E::as_i64).and_then(sheet_index).unwrap_or(0);
         let keep_c = rd.get("StyleSheetSet").and_then(E::as_array).and_then(|a| a.get(normal_c).or(a.first())).cloned();
         let keep_p = rd.get("ParagraphSheetSet").and_then(E::as_array).and_then(|a| a.get(normal_p).or(a.first())).cloned();
-        let mut font_index = |s: &CharStyle| {
-            let ps = postscript_for(s);
-            match fonts.iter().position(|f| *f == ps) {
-                Some(i) => i,
-                None => {
-                    fonts.push(ps);
-                    fonts.len() - 1
-                }
-            }
-        };
         let mut sset: Vec<E> = keep_c.into_iter().collect();
         for d in &styles.character {
             let st = styles.resolve_char(None, Some(d.id), crate::fonts::DEFAULT_FAMILY);
-            let fi = font_index(&st);
-            sset.push(E::Dict(vec![
-                ("Name".into(), E::String(d.name.clone())),
-                ("Parent".into(), E::Int(0)),
-                ("StyleSheetData".into(), style_sheet_data(&st, fi, k)),
-            ]));
+            sset.push(named_char_sheet(d, st, &mut fonts, k));
         }
         let mut pset: Vec<E> = keep_p.into_iter().collect();
         for d in &styles.paragraph {
@@ -254,7 +326,7 @@ pub fn write_style_sheets(tysh: &[u8], layer: &TextLayer, styles: &TextStyles, d
 mod tests {
     use super::*;
     use photocraft_doc::text::{TextAlign, TextRun};
-    use photocraft_doc::text_styles::{CharacterStyleDef, ParagraphStyleDef, diff_attrs};
+    use photocraft_doc::text_styles::{ParagraphStyleDef, diff_attrs};
 
     #[test]
     fn a_negative_sheet_index_is_not_a_slot_and_infinite_dpi_uses_72() {

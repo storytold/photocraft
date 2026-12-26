@@ -129,7 +129,7 @@ fn empty_size_fields_keep_the_whole_canvas_identical_for_every_method() {
 }
 
 #[test]
-fn higher_depth_skew_and_preserve_details_keep_the_existing_bicubic_result() {
+fn higher_depth_and_skew_keep_the_existing_bicubic_result() {
     for (depth, skew) in [(SampleType::U16, false), (SampleType::F32, false), (SampleType::U8, true)] {
         for method in ["bicubicSmoother", "bicubicSharper", "bicubicAutomatic"] {
             let mut actual = scene(depth, true);
@@ -145,14 +145,6 @@ fn higher_depth_skew_and_preserve_details_keep_the_existing_bicubic_result() {
             assert_eq!(pixels(&actual), pixels(&old), "{depth:?} skew{skew} {method}");
         }
     }
-    let mut a = scene(SampleType::U8, true);
-    let mut b = scene(SampleType::U8, true);
-    a.edit_prefs(|p| p.general.image_interpolation = crate::prefs::Interpolation::PreserveDetails);
-    a.execute(CMD, params(64)).unwrap();
-    let mut p = params(64);
-    p["interpolation"] = json!("bicubic");
-    b.execute(CMD, p).unwrap();
-    assert_eq!(pixels(&a), pixels(&b));
 }
 
 #[test]

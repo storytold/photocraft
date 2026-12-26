@@ -72,9 +72,9 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
             Stack::new().show(ui, |ui, _| {
                 if clicked(&Button::new(tl!("Create Video Timeline")).enabled(refused.is_none()).show(ui)) {
-                    act = Some(("timeline.create", json!({ "duration": 30, "fps": 30.0 })));
+                    act = Some(("timeline.create", json!({ "duration": 150, "fps": 30.0 })));
                 }
-                let note = refused.as_deref().map_or(tl!("30 frames @ 30 fps"), |why| tl!(why)).to_owned();
+                let note = refused.as_deref().map_or(tl!("150 frames @ 30 fps"), |why| tl!(why)).to_owned();
                 Text::new(note).shade(Shade::Muted).show(ui);
             });
         });

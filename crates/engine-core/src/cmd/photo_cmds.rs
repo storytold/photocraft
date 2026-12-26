@@ -1454,7 +1454,7 @@ fn open_photomerge_result(s: &mut Session, doc: Document, unblended: Option<Docu
     };
     let all: Vec<photocraft_doc::LayerId> = doc.layers.iter().map(|l| l.id).collect();
     let bottom = doc.layers.first().map(|l| l.id);
-    let idx = s.add_document(doc, None);
+    let idx = s.add_unsaved_document(doc);
     if let Some(st) = s.active_mut() {
         st.history.set_current_label(label);
         // The first snapshot (History Options › Automatically Create First Snapshot) is the
@@ -1756,7 +1756,7 @@ fn merge_to_hdr(s: &mut Session, p: &Value) -> Result<Value> {
     bg.locks.transparency = true;
     bg.locks.position = true;
     doc.layers.push(bg);
-    let idx = s.add_document(doc, None);
+    let idx = s.add_unsaved_document(doc);
     let ev0 = exposures[order[0]];
     Ok(json!({
         "document": idx,
@@ -1892,7 +1892,7 @@ fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
         })?;
     }
     for (nd, pw, ph, f) in copies {
-        let idx = s.add_document(nd, None);
+        let idx = s.add_unsaved_document(nd);
         out.push(json!({"document": idx, "width": pw, "height": ph, "angle": f.angle, "center": f.center}));
     }
     Ok(json!({"photos": out}))
