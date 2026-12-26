@@ -49,3 +49,87 @@ pub(in crate::tools) fn refused(app: &mut PhotocraftApp, want: &str) {
     crate::dialogs::confirm(app, &ctx, id).unwrap();
     assert!(alerts(app).is_empty(), "OK closes the alert");
 }
+
+/// The shared alerts of the painting tools, each tool in turn on one document in one state after another: hidden comes
+/// before the lock, a group before its own lock, and the other locks still paint, one History step a stroke. The tools
+/// that are not listed have tests of their own. Each tool is pressed on the hidden layer and strokes the unlocked one;
+/// a press costs far more than asking `alert`, which decides the text in every state. Some 30 strokes still take more
+/// than half a second.
+#[test]
+fn each_tool_names_itself_on_a_hidden_a_locked_and_a_group_layer() {
+    // The tool, its name, and whether Lock Image Pixels alone refuses it.
+    const TOOLS: [(Tool, &str, bool); 16] = [
+        (Tool::Brush, "brush tool", true),
+        (Tool::Blur, "blur tool", true),
+        (Tool::Sharpen, "sharpen tool", true),
+        (Tool::Sponge, "sponge tool", true),
+        (Tool::Smudge, "smudge tool", true),
+        (Tool::Dodge, "dodge tool", true),
+        (Tool::Burn, "burn tool", true),
+        (Tool::RedEye, "red eye removal tool", true),
+        (Tool::ArtHistoryBrush, "art history brush", true),
+        (Tool::ColorReplacement, "Color Replacement tool", true),
+        (Tool::Healing, "healing brush", false),
+        (Tool::CloneStamp, "clone stamp tool", false),
+        (Tool::SpotHealing, "spot healing brush", false),
+        (Tool::MixerBrush, "Mixer Brush tool", false),
+        (Tool::PaintBucket, "paint bucket", true),
+        (Tool::MagicEraser, "magic eraser", true),
+    ];
+    let mut app = app(Tool::Healing);
+    let layer = active(&app);
+    // The two tools with a source refuse a group as that source.
+    for tool in [Tool::Healing, Tool::CloneStamp] {
+        app.ui.tool = tool;
+        tool_event(&mut app, ToolEvent::Down { x: 50.0, y: 32.0, pressure: 1.0 }, Modifiers::ALT);
+        tool_event(&mut app, ToolEvent::Up { x: 50.0, y: 32.0 }, Modifiers::ALT);
+    }
+    let named = |name: &str, why: &str| format!("Could not use the {name} because {why}");
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    app.run("layer.setProps", json!({"layer": layer, "visible": false})).unwrap();
+    for (tool, name, _) in TOOLS {
+        eprintln!("{name}");
+        app.ui.tool = tool;
+        app.ui.status_error = false;
+        refused(&mut app, &named(name, "the target layer is hidden."));
+        assert!(!app.ui.status_error, "{name}: no status-bar error as well: {:?}", app.ui.status);
+    }
+    app.run("layer.setProps", json!({"layer": layer, "visible": true})).unwrap();
+    for (tool, name, _) in TOOLS {
+        app.ui.tool = tool;
+        assert_eq!(alert(&app, tool, false), Some(named(name, "the layer is locked.")));
+    }
+    app.run("layer.lockLayers", json!({"all": false, "pixels": true, "position": true})).unwrap();
+    for (tool, name, pixel_lock) in TOOLS {
+        app.ui.tool = tool;
+        let want = pixel_lock.then(|| named(name, "the layer is locked."));
+        assert_eq!(alert(&app, tool, false), want, "{name}: Lock Image Pixels");
+    }
+    app.run("layer.lockLayers", json!({"pixels": false, "transparency": true, "position": true, "artboard": true})).unwrap();
+    let locks = app.session.active().unwrap().doc.layer(photocraft_doc::LayerId(layer)).unwrap().locks;
+    assert!(locks.transparency && locks.position && locks.artboard && !locks.pixels && !locks.all, "{locks:?}");
+    for (tool, name, _) in TOOLS {
+        // The Art History Brush's own rules for its source and Lock Transparent Pixels are tested beside it.
+        if tool == Tool::ArtHistoryBrush {
+            assert_eq!(alert(&app, tool, false), None, "{name}: the other locks");
+            continue;
+        }
+        app.ui.tool = tool;
+        let before = steps(&app);
+        stroke(&mut app);
+        assert!(alerts(&app).is_empty(), "{name}: {:?}", alerts(&app));
+        assert_eq!(steps(&app), before + 1, "{name}: the stroke was applied");
+        app.run("edit.undo", json!({})).unwrap();
+    }
+    let on_a_group = |tool: Tool| match tool {
+        Tool::Healing | Tool::CloneStamp => "the source is a group.",
+        Tool::ColorReplacement => "the target is a group.",
+        _ => "the pixels in a group cannot be edited without merging the group.",
+    };
+    app.run("layer.new.group", json!({})).unwrap();
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    for (tool, name, _) in TOOLS {
+        app.ui.tool = tool;
+        assert_eq!(alert(&app, tool, false), Some(named(name, on_a_group(tool))));
+    }
+}

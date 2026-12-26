@@ -16,112 +16,30 @@ fn set_source(app: &mut PhotocraftApp, x: f64, y: f64) {
     tool_event(app, ToolEvent::Up { x, y }, Modifiers::ALT);
 }
 
+/// Pattern mode reads no source, and the stroke reads the active Clone Source slot: neither an earlier Alt-click nor
+/// another slot's source makes the alert name one. A hidden group keeps the status bar.
 #[test]
-fn a_hidden_target_layer() {
-    let mut app = app(Tool::Healing);
-    set_source(&mut app, 50.0, 32.0);
-    let id = active(&app);
-    app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
-    refused(&mut app, "Could not use the healing brush because the target layer is hidden.");
-    assert!(app.ui.status.is_empty() || !app.ui.status_error, "no status-bar error as well: {:?}", app.ui.status);
-}
-
-#[test]
-fn lock_all() {
-    let mut app = app(Tool::Healing);
-    set_source(&mut app, 50.0, 32.0);
-    app.run("layer.lockLayers", json!({"all": true})).unwrap();
-    refused(&mut app, "Could not use the healing brush because the layer is locked.");
-}
-
-#[test]
-fn an_alt_click_on_a_hidden_or_locked_layer_only_sets_the_source() {
-    for lock in [false, true] {
-        let mut app = app(Tool::Healing);
-        let id = active(&app);
-        if lock {
-            app.run("layer.lockLayers", json!({"all": true})).unwrap();
-        } else {
-            app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
-        }
-        let before = steps(&app);
-        set_source(&mut app, 50.0, 32.0);
-        assert!(alerts(&app).is_empty(), "lock {lock}: {:?}", alerts(&app));
-        assert_eq!(app.ui.clone_source, Some([50.0, 32.0]), "lock {lock}: the source is set");
-        assert_eq!(steps(&app), before, "lock {lock}: no history step");
-    }
-}
-
-#[test]
-fn lock_image_pixels_and_lock_position_keep_todays_behaviour() {
-    for lock in ["pixels", "position"] {
-        let mut app = app(Tool::Healing);
-        set_source(&mut app, 50.0, 32.0);
-        app.run("layer.lockLayers", json!({ lock: true })).unwrap();
-        stroke(&mut app);
-        assert!(alerts(&app).is_empty(), "{lock}: {:?}", alerts(&app));
-    }
-}
-
-#[test]
-fn a_group_is_named_as_the_source() {
-    let mut app = app(Tool::Healing);
-    set_source(&mut app, 50.0, 32.0);
-    app.run("layer.new.group", json!({})).unwrap();
-    refused(&mut app, "Could not use the healing brush because the source is a group.");
-}
-
-/// Pattern mode reads no source, so an earlier Alt-click must not make the alert name one.
-#[test]
-fn a_group_in_pattern_mode_is_not_named_as_the_source() {
+fn a_group_is_named_as_the_source_only_when_the_stroke_reads_one() {
+    const NO_SOURCE: &str = "Could not use the Healing Brush Tool because the target layer is a group.";
     let mut app = app(Tool::Healing);
     set_source(&mut app, 50.0, 32.0);
     app.run("layer.new.group", json!({})).unwrap();
     app.ui.tool_options.healing_source = "pattern".into();
-    refused(&mut app, "Could not use the Healing Brush Tool because the target layer is a group.");
-}
-
-/// The stroke reads the active Clone Source slot, so an empty one is no source, whatever another slot holds.
-#[test]
-fn a_group_with_an_empty_clone_source_slot_is_not_named_as_the_source() {
-    let mut app = app(Tool::Healing);
-    set_source(&mut app, 50.0, 32.0);
-    app.run("layer.new.group", json!({})).unwrap();
+    refused(&mut app, NO_SOURCE);
+    app.ui.tool_options.healing_source = "sampled".into();
+    refused(&mut app, "Could not use the healing brush because the source is a group.");
     app.run("cloneSource.select", json!({"index": 1})).unwrap();
-    refused(&mut app, "Could not use the Healing Brush Tool because the target layer is a group.");
-}
+    refused(&mut app, NO_SOURCE);
 
-#[test]
-fn a_hidden_group_keeps_the_status_bar_error() {
-    let mut app = app(Tool::Healing);
-    set_source(&mut app, 50.0, 32.0);
-    app.run("layer.new.group", json!({})).unwrap();
+    app.run("cloneSource.select", json!({"index": 0})).unwrap();
+    refused(&mut app, "Could not use the healing brush because the source is a group.");
     let group = active(&app);
     app.run("layer.setProps", json!({"layer": group, "visible": false})).unwrap();
-    stroke(&mut app);
-    assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
-    assert_eq!(app.ui.status, photocraft_engine::hidden_target::HIDDEN);
-}
-
-#[test]
-fn an_unlocked_visible_layer_still_heals() {
-    let mut app = app(Tool::Healing);
-    set_source(&mut app, 50.0, 32.0);
     let before = steps(&app);
     stroke(&mut app);
+    assert_eq!(steps(&app), before, "no History step");
     assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
-    assert_eq!(steps(&app), before + 1, "one Healing Brush state");
-}
-
-#[test]
-fn the_clone_stamp_has_its_own_wording() {
-    // Its own alerts since #12608.
-    let mut app = app(Tool::CloneStamp);
-    set_source(&mut app, 50.0, 32.0);
-    let id = active(&app);
-    app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
-    stroke(&mut app);
-    assert_eq!(alerts(&app), ["Could not use the clone stamp tool because the target layer is hidden."]);
+    assert_eq!(app.ui.status, photocraft_engine::hidden_target::HIDDEN);
 }
 
 /// Through the real canvas: a press reaches the tool through the host's preflight, which is where
@@ -133,7 +51,7 @@ mod canvas {
 
     use crate::alt_click_tests::{click, harness, two_colours};
     use crate::state::Tool;
-    use crate::tools::brush_refusal::brush_refusal_alert_tests::alerts;
+    use crate::tools::brush_refusal::brush_refusal_alert_tests::{alerts, steps};
 
     #[test]
     fn an_alt_click_on_a_hidden_or_locked_layer_sets_the_source_and_a_click_is_refused() {
@@ -146,7 +64,9 @@ mod canvas {
             } else {
                 h.state_mut().run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
             }
+            let before = steps(h.state());
             click(&mut h, 150.0, 50.0, Modifiers::ALT);
+            assert_eq!(steps(h.state()), before, "lock {lock}: no History step");
             assert!(h.state().session.presets().clone.active().source.is_some(), "lock {lock}: the source is set");
             assert!(alerts(h.state()).is_empty(), "lock {lock}: no alert: {:?}", alerts(h.state()));
             // A plain click is still refused.

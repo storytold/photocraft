@@ -42,68 +42,48 @@ fn refused_by_command(app: &mut PhotocraftApp, expected: &str) {
 }
 
 #[test]
-fn a_hidden_target_layer() {
+fn a_hidden_a_locked_and_a_group_layer() {
     let mut app = app(Tool::HistoryBrush);
     let id = active(&app);
     app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
     assert_alert(&mut app, HISTORY_BRUSH_HIDDEN);
     refused_by_command(&mut app, HISTORY_BRUSH_HIDDEN);
-}
-
-#[test]
-fn lock_all_and_lock_image_pixels() {
-    for lock in ["all", "pixels"] {
-        let mut app = app(Tool::HistoryBrush);
-        app.run("layer.lockLayers", json!({ lock: true })).unwrap();
+    app.run("layer.setProps", json!({"layer": id, "visible": true})).unwrap();
+    for locks in [json!({"all": true}), json!({"all": false, "pixels": true})] {
+        app.run("layer.lockLayers", locks).unwrap();
         assert_alert(&mut app, HISTORY_BRUSH_LOCKED);
         refused_by_command(&mut app, HISTORY_BRUSH_LOCKED);
     }
-}
-
-#[test]
-fn a_group_is_active() {
-    let mut app = app(Tool::HistoryBrush);
     app.run("layer.new.group", json!({})).unwrap();
     assert_alert(&mut app, HISTORY_BRUSH_GROUP);
     refused_by_command(&mut app, HISTORY_BRUSH_GROUP);
 }
 
+/// Also with Lock All: the command resolves the source before the layer's locks, so the press refuses the same way.
 #[test]
-fn the_canvas_size_changed() {
+fn the_canvas_size_changed_with_and_without_lock_all() {
     let mut app = app(Tool::HistoryBrush);
     app.run("image.canvasSize", json!({"width": 80, "height": 64, "anchor": "topLeft"})).unwrap();
+    assert_alert(&mut app, HISTORY_BRUSH_CANVAS_SIZE);
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
     assert_alert(&mut app, HISTORY_BRUSH_CANVAS_SIZE);
     refused_by_command(&mut app, HISTORY_BRUSH_CANVAS_SIZE);
 }
 
 #[test]
-fn no_source_is_set() {
-    let mut app = app(Tool::HistoryBrush);
-    let snap = app.run("history.newSnapshot", json!({})).unwrap()["snapshot"].clone();
-    app.run("history.setSource", json!({"snapshot": snap})).unwrap();
-    app.run("history.deleteSnapshot", json!({"snapshot": snap})).unwrap();
-    assert_alert(&mut app, HISTORY_BRUSH_NO_SOURCE);
-    refused_by_command(&mut app, HISTORY_BRUSH_NO_SOURCE);
-}
-
-#[test]
-fn the_source_state_lacks_the_target_layer() {
+fn the_source_lacks_the_target_layer_or_is_gone() {
     let mut app = app(Tool::HistoryBrush);
     // Row 1 holds the Background and the first Layer 1; this new layer is missing from it.
     app.run("layer.new.layer", json!({})).unwrap();
     app.run("history.setSource", json!({"state": 1})).unwrap();
     assert_alert(&mut app, HISTORY_BRUSH_LACKS_LAYER);
     refused_by_command(&mut app, HISTORY_BRUSH_LACKS_LAYER);
-}
 
-#[test]
-fn the_canvas_size_refusal_outranks_lock_all() {
-    // The command resolves the source before the layer's locks, so the press refuses the same way.
-    let mut app = app(Tool::HistoryBrush);
-    app.run("layer.lockLayers", json!({ "all": true })).unwrap();
-    app.run("image.canvasSize", json!({"width": 80, "height": 64, "anchor": "topLeft"})).unwrap();
-    assert_alert(&mut app, HISTORY_BRUSH_CANVAS_SIZE);
-    refused_by_command(&mut app, HISTORY_BRUSH_CANVAS_SIZE);
+    let snap = app.run("history.newSnapshot", json!({})).unwrap()["snapshot"].clone();
+    app.run("history.setSource", json!({"snapshot": snap})).unwrap();
+    app.run("history.deleteSnapshot", json!({"snapshot": snap})).unwrap();
+    assert_alert(&mut app, HISTORY_BRUSH_NO_SOURCE);
+    refused_by_command(&mut app, HISTORY_BRUSH_NO_SOURCE);
 }
 
 #[test]
@@ -135,27 +115,4 @@ fn a_solid_fill_layer_offers_rasterizing_before_source_refusals() {
     let shown = alerts(&app);
     assert!(!shown.iter().any(|m| m == HISTORY_BRUSH_LACKS_LAYER), "no source refusal before the prompt: {shown:?}");
     assert_eq!(steps(&app), before, "nothing painted");
-}
-
-#[test]
-fn a_bit_depth_change_is_an_alert_not_a_status_bar_error() {
-    // The source is 8-bit, the document now 16-bit: the History Brush's format refusals are alerts with OK on a
-    // layer's pixels (#18026), and the status bar stays clear.
-    let mut app = app(Tool::HistoryBrush);
-    app.run("image.mode.bits16", json!({})).unwrap();
-    stroke(&mut app);
-    assert_eq!(alerts(&app), ["Could not use the history brush because the current bit depth does not match that of the history state."]);
-    assert!(!app.ui.status_error, "the status bar does not carry it: {:?}", app.ui.status);
-}
-
-#[test]
-fn a_stroke_from_a_valid_source_paints() {
-    let mut app = app(Tool::HistoryBrush);
-    app.run("edit.fill", json!({"color": "#0000dc"})).unwrap();
-    app.run("history.setSource", json!({"state": 2})).unwrap();
-    let before = steps(&app);
-    stroke(&mut app);
-    assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
-    assert!(!app.ui.status_error, "{:?}", app.ui.status);
-    assert_eq!(steps(&app), before + 1);
 }

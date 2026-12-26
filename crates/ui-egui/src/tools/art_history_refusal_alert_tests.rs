@@ -18,52 +18,20 @@ fn art_history() -> Box<PhotocraftApp> {
 }
 
 #[test]
-fn a_hidden_target_layer() {
+fn the_source_lacks_the_target_layer_is_gone_or_has_another_canvas_size() {
     let mut app = art_history();
-    let id = active(&app);
-    app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
-    refused(&mut app, "Could not use the art history brush because the target layer is hidden.");
-    assert!(app.ui.status.is_empty() || !app.ui.status_error, "no status-bar error as well: {:?}", app.ui.status);
-}
+    app.run("layer.new.layer", json!({})).unwrap();
+    refused(&mut app, "Could not use the art history brush because the history state lacks a corresponding layer.");
 
-#[test]
-fn lock_all_and_lock_image_pixels() {
-    for lock in ["all", "pixels"] {
-        let mut app = art_history();
-        app.run("layer.lockLayers", json!({ lock: true })).unwrap();
-        refused(&mut app, "Could not use the art history brush because the layer is locked.");
-    }
-}
-
-#[test]
-fn a_group_is_active() {
-    let mut app = art_history();
-    app.run("layer.new.group", json!({})).unwrap();
-    refused(&mut app, "Could not use the art history brush because the pixels in a group cannot be edited without merging the group.");
-}
-
-#[test]
-fn the_canvas_size_changed() {
-    let mut app = art_history();
-    app.run("image.canvasSize", json!({"width": 80, "height": 64, "anchor": "topLeft"})).unwrap();
-    refused(&mut app, "Could not use the art history brush because the current canvas size does not match that of the history state.");
-    assert!(app.ui.status.is_empty() || !app.ui.status_error, "no status-bar error as well: {:?}", app.ui.status);
-}
-
-#[test]
-fn no_source_is_set() {
-    let mut app = app(Tool::ArtHistoryBrush);
     let snap = app.run("history.newSnapshot", json!({})).unwrap()["snapshot"].clone();
     app.run("history.setSource", json!({"snapshot": snap})).unwrap();
     app.run("history.deleteSnapshot", json!({"snapshot": snap})).unwrap();
     refused(&mut app, "Could not use the art history brush because no history state has been designated as the source for painting.");
-}
 
-#[test]
-fn the_source_state_lacks_the_target_layer() {
-    let mut app = art_history();
-    app.run("layer.new.layer", json!({})).unwrap();
-    refused(&mut app, "Could not use the art history brush because the history state lacks a corresponding layer.");
+    app.run("history.setSource", json!({"state": steps(&app)})).unwrap();
+    app.run("image.canvasSize", json!({"width": 80, "height": 64, "anchor": "topLeft"})).unwrap();
+    refused(&mut app, "Could not use the art history brush because the current canvas size does not match that of the history state.");
+    assert!(app.ui.status.is_empty() || !app.ui.status_error, "no status-bar error as well: {:?}", app.ui.status);
 }
 
 #[test]
@@ -130,61 +98,41 @@ fn a_release_time_refusal_of_a_mask_target_keeps_the_status_bar() {
     assert!(app.ui.status_error && app.ui.status == BITS32, "{:?}", app.ui.status);
 }
 
-/// #18505: in a layered 16-bit RGB document a click with the tool on a hidden pixel target, Lock All
-/// or an empty group shows the 16-bit alert, as `paint.artHistoryBrush` does. Lock Image Pixels
-/// alone and a Grayscale document (not measured) keep today's alerts.
+/// #18505: in a layered 16-bit RGB document the 16-bit alert comes before the layer's own, as in `paint.artHistoryBrush`,
+/// whose tests hold the cases; the ones not measured, here Lock Image Pixels alone, keep today's alerts.
 #[test]
-fn layered_16_bit_hidden_lock_all_and_group_show_the_16_bit_alert() {
+fn in_a_layered_16_bit_document_the_16_bit_alert_comes_first() {
     const BITS16: &str =
         "Could not use the art history brush because it does not work with 16 bit per channel images (convert image to 8 bit per channel to edit).";
-    let sixteen = || {
-        let mut app = art_history();
-        app.run("image.mode.bits16", json!({})).unwrap();
-        app
-    };
-    let mut app = sixteen();
+    let mut app = art_history();
+    app.run("image.mode.bits16", json!({})).unwrap();
     let id = active(&app);
     app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
     refused(&mut app, BITS16);
-
-    let mut app = sixteen();
+    app.run("layer.setProps", json!({"layer": id, "visible": true})).unwrap();
     app.run("layer.lockLayers", json!({"all": true})).unwrap();
     refused(&mut app, BITS16);
-
-    let mut app = sixteen();
-    app.run("layer.new.group", json!({})).unwrap();
-    refused(&mut app, BITS16);
-
-    let mut app = sixteen();
-    app.run("layer.lockLayers", json!({"pixels": true})).unwrap();
-    refused(&mut app, "Could not use the art history brush because the layer is locked.");
-
-    // Not measured: Grayscale keeps its own alert.
-    let mut app = art_history();
-    app.run("image.mode.grayscale", json!({})).unwrap();
-    app.run("image.mode.bits16", json!({})).unwrap();
-    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    app.run("layer.lockLayers", json!({"all": false, "pixels": true})).unwrap();
     refused(&mut app, "Could not use the art history brush because the layer is locked.");
 }
 
 /// A disabled mask keeps the status bar (#18337 measured enabled layer masks only), hidden or Lock All.
 #[test]
 fn a_disabled_mask_keeps_the_status_bar() {
-    for hide in [true, false] {
-        let mut app = art_history();
-        let id = active(&app);
-        target_the_mask(&mut app);
-        app.run("layer.layerMask.enabled", json!({"layer": id, "enabled": false})).unwrap();
-        app.run("history.setSource", json!({"state": steps(&app)})).unwrap();
-        if hide {
-            app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
-        } else {
-            app.run("layer.lockLayers", json!({"all": true})).unwrap();
-        }
+    let mut app = art_history();
+    let id = active(&app);
+    target_the_mask(&mut app);
+    app.run("layer.layerMask.enabled", json!({"layer": id, "enabled": false})).unwrap();
+    app.run("history.setSource", json!({"state": steps(&app)})).unwrap();
+    for (case, command, params) in
+        [("Lock All", "layer.lockLayers", json!({"all": true})), ("hidden", "layer.setProps", json!({"layer": id, "visible": false, "locks": {"all": false}}))]
+    {
+        app.run(command, params).unwrap();
+        app.ui.status_error = false;
         let before = steps(&app);
         stroke(&mut app);
-        assert!(alerts(&app).is_empty(), "hidden {hide}: {:?}", alerts(&app));
+        assert!(alerts(&app).is_empty(), "{case}: {:?}", alerts(&app));
         assert_eq!(steps(&app), before);
-        assert!(app.ui.status_error, "hidden {hide}: {:?}", app.ui.status);
+        assert!(app.ui.status_error, "{case}: {:?}", app.ui.status);
     }
 }

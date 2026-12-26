@@ -52,14 +52,20 @@ fn brush_on_a_fully_locked_layer_mask_opens_one_alert_per_attempt() -> Result<()
 
 #[test]
 fn pixel_transparency_and_position_locks_allow_brushing_the_mask() -> Result<(), String> {
-    for lock in ["pixels", "transparency", "position"] {
-        let mut app = scene(lock)?;
-        let before = steps(&app);
-        assert_eq!(mask_level(&app)?, 1.0);
-        click(&mut app);
-        assert!(alerts(&app).is_empty(), "{lock} must not show an alert");
-        assert_eq!(mask_level(&app)?, 0.0, "{lock} must not block painting the mask");
-        assert_eq!(steps(&app), before + 1);
-    }
+    let mut app = scene("transparency")?;
+    app.run("layer.lockLayers", json!({"position": true}))?;
+    let before = steps(&app);
+    assert_eq!(mask_level(&app)?, 1.0);
+    click(&mut app);
+    assert!(alerts(&app).is_empty(), "no alert: {:?}", alerts(&app));
+    assert_eq!(mask_level(&app)?, 0.0, "the mask is painted");
+    assert_eq!(steps(&app), before + 1);
+    app.run("layer.lockLayers", json!({"pixels": true}))?;
+    app.run("tools.setColors", json!({"foreground": "#ffffff"}))?;
+    let before = steps(&app);
+    click(&mut app);
+    assert!(alerts(&app).is_empty(), "Lock Image Pixels leaves the mask alone: {:?}", alerts(&app));
+    assert_eq!(mask_level(&app)?, 1.0, "the mask is painted white again");
+    assert_eq!(steps(&app), before + 1);
     Ok(())
 }
