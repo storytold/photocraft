@@ -827,13 +827,13 @@ fn hdr_toning(params: &mut Vec<Param>) {
 
 // --- Radial Blur -----------------------------------------------------------------------------------------------
 
-/// Radial Blur's centre is one point row, shown for the zoom method. `centerX` and `centerY` stay the command's
-/// keys; the family splits the point back into them.
+/// Radial Blur's centre is one point row, shown for both methods (Spin and Zoom). `centerX` and `centerY` stay the
+/// command's keys; the family splits the point back into them.
 fn radial_blur(params: &mut Vec<Param>) {
     let at = params.iter().position(|p| p.key == "centerX").unwrap_or(params.len());
     params.retain(|p| !matches!(p.key.as_str(), "centerX" | "centerY"));
     // Point rows store percentages. The command uses fractions, with the same midpoint.
-    let centre = Param::new("center", Label::from(tl!("Center")), ParamKind::point([50.0, 50.0])).visible_when("method", "zoom");
+    let centre = Param::new("center", Label::from(tl!("Center")), ParamKind::point([50.0, 50.0]));
     params.insert(at.min(params.len()), centre);
 }
 
