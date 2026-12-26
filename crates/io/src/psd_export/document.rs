@@ -220,12 +220,20 @@ fn export_supported_document(
     // A rebuild is refused when a restyle would lose a style's fill colour, or a paragraph run is
     // too large to give each of its paragraphs its hyphenation settings: the file's own block
     // stays, and the export says so. It keeps no paragraph hyphenation settings, though, but for
-    // capitalized words that the layers still say: the block holds the last save's, and a reopen
+    // capitalized words that the layers still say (a run too large to split by them is warned
+    // about): the block holds the last save's, and a reopen
     // trusts a block whose text matches over EngineData, which has the current ones.
     let txt2 = (previous.is_some() || photocraft_text::psd::needs_txt2(&text_layers)).then(|| {
         photocraft_text::psd::build_txt2_at(&text_layers, previous.as_deref(), ex.dpi).unwrap_or_else(|e| {
             ex.warnings.push(format!("type styles were not updated in the file's text block: {e}"));
-            previous.as_deref().map(|p| photocraft_text::psd::without_txt2_hyphenation(p, &text_layers)).unwrap_or_default()
+            let Some(previous) = previous.as_deref() else { return Vec::new() };
+            let (kept, lost) = photocraft_text::psd::without_txt2_hyphenation(previous, &text_layers);
+            if lost {
+                ex.warnings.push(
+                    "a paragraph run of the file's text block is too large to keep each paragraph's hyphenate-capitalized-words setting; they reopen on".into(),
+                );
+            }
+            kept
         })
     });
     // Only add a names-only block to layered PSD/PSB saves with Maximize Compatibility on.

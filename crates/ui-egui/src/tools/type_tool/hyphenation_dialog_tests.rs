@@ -1,5 +1,9 @@
 //! The Hyphenation dialog (#29152) through its panel menu row and its control-channel fields.
 
+use egui::accesskit::Role;
+use egui::{Event, Key, Modifiers, Pos2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_doc::LayerId;
 use serde_json::{Value, json};
 
@@ -160,4 +164,112 @@ fn values_the_fields_show_differently_are_mixed_and_stay_as_stored_unless_edited
     set(&mut app, dialog, "hyphenationZone", json!(4)).unwrap();
     ok(&mut app, dialog);
     assert_eq!(limits(&app), [(2, 48.0), (0, 48.0)], "an edited value is stored");
+}
+
+// The controls as they are drawn: each has an accessible name that starts with its label and a tooltip, the arrow keys
+// step a number (Shift by more), and a drag on a number's label scrubs it and stops at its limits.
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+/// The dialog open on a type layer that hyphenates, so its rows are not greyed.
+fn shown() -> (H, DialogId) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    let made = app.run("type.create", json!({"text": "First\nSecond", "x": 40, "y": 80})).unwrap();
+    app.run("type.setStyle", json!({"layer": made["layer"].as_u64().unwrap(), "hyphenate": true})).unwrap();
+    let id = open(&mut app).unwrap();
+    let h = Harness::builder()
+        .with_size(egui::vec2(1200.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_context(app.ctx().clone())
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
+    let mut h = h;
+    h.run_steps(4);
+    (h, id)
+}
+
+fn number(h: &H, id: DialogId, key: &str) -> f64 {
+    h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).and_then(|form| form.fields().number(key)).expect("the field has a number")
+}
+
+fn named<'a>(h: &'a H, role: Role, label: &str) -> egui_kittest::Node<'a> {
+    h.query_all_by_role(role)
+        .find(|node| node.accesskit_node().label().is_some_and(|name| name.starts_with(label)))
+        .unwrap_or_else(|| panic!("{role:?} {label}"))
+}
+
+fn tips_at(h: &mut H, at: Pos2) -> Vec<String> {
+    h.hover_at(at);
+    h.run_steps(45);
+    h.query_all_by_role(Role::Tooltip).filter_map(|node| node.accesskit_node().label()).collect()
+}
+
+fn drag(h: &mut H, from: Pos2, to: Pos2) {
+    h.event(Event::PointerMoved(from));
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    for step in 1..=6 {
+        h.event(Event::PointerMoved(from + (to - from) * (step as f32 / 6.0)));
+        h.run_steps(1);
+    }
+    h.event(Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(3);
+}
+
+#[test]
+fn every_control_has_an_accessible_name_and_a_tooltip() {
+    let (mut h, _) = shown();
+    let mut want: Vec<(Role, String, String)> = LIMITS.iter().map(|l| (Role::SpinButton, (l.label)().to_string(), (l.tip)().to_string())).collect();
+    want.extend([
+        (Role::CheckBox, "Hyphenation".into(), "Let long words break at the end of a line".into()),
+        (Role::CheckBox, "Hyphenate Capitalized Words".into(), "Also split words that start with a capital letter".into()),
+    ]);
+    for (role, label, tip) in want {
+        let at = named(&h, role, label.trim_end_matches(':')).rect().center();
+        let tips = tips_at(&mut h, at);
+        assert!(tips.contains(&tip), "{label}: {tips:?}");
+    }
+}
+
+#[test]
+fn the_greyed_preview_box_explains_itself() {
+    let (mut h, _) = shown();
+    let at = named(&h, Role::CheckBox, "Preview").rect().center();
+    let tips = tips_at(&mut h, at);
+    assert!(tips.iter().any(|t| t == "Available while text is edited"), "{tips:?}");
+}
+
+#[test]
+fn the_arrow_keys_step_a_number_and_shift_steps_it_by_more() {
+    let (mut h, id) = shown();
+    named(&h, Role::SpinButton, "After First").click();
+    h.run_steps(2);
+    let start = number(&h, id, "hyphenateAfterFirst");
+    h.key_press(Key::ArrowUp);
+    h.run_steps(3);
+    let up = number(&h, id, "hyphenateAfterFirst");
+    assert_eq!(up, start + 1.0);
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    assert_eq!(number(&h, id, "hyphenateAfterFirst"), start);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowUp);
+    h.run_steps(3);
+    let big = number(&h, id, "hyphenateAfterFirst");
+    assert!(big > up && big <= 15.0, "Shift steps further than one: {big}");
+}
+
+#[test]
+fn dragging_a_label_scrubs_its_number_by_whole_steps_and_stops_at_the_limits() {
+    let (mut h, id) = shown();
+    let label = named(&h, Role::Label, "Words Longer Than").rect().center();
+    let start = number(&h, id, "hyphenateWordSize");
+    drag(&mut h, label, label + egui::vec2(30.0, 0.0));
+    let up = number(&h, id, "hyphenateWordSize");
+    assert!(up > start && up.fract() == 0.0, "a drag right raises it by whole steps: {start} to {up}");
+    drag(&mut h, label, label + egui::vec2(900.0, 0.0));
+    assert_eq!(number(&h, id, "hyphenateWordSize"), 25.0, "it stops at the upper limit");
+    drag(&mut h, label, label - egui::vec2(900.0, 0.0));
+    assert_eq!(number(&h, id, "hyphenateWordSize"), 2.0, "it stops at the lower limit");
 }
