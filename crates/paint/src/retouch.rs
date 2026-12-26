@@ -326,8 +326,9 @@ pub fn apply_coverage(
 /// [`apply_coverage`] for the History Brush (#14701): in Normal mode the paint image *replaces*
 /// the pixels at the per-pixel weight (a premultiplied mix, alpha included), so a transparent
 /// source pixel clears what is there instead of leaving it under the restored pixels. The special
-/// eight blend modes scale the source by the weight before the blend, as the Brush does (#33979).
-/// Other modes, locked transparency and targets without alpha composite as [`apply_coverage`] does.
+/// eight blend modes scale the source by the weight before the blend, as the Brush does (#33979),
+/// except on 32-bit targets. Everything else, Normal mode under locked transparency or without
+/// alpha included, composites as [`apply_coverage`] does.
 #[allow(clippy::too_many_arguments)]
 pub fn restore_coverage(
     target: &mut Surface,
@@ -992,6 +993,30 @@ mod tests {
                 apply_coverage(&mut s, r, &[1.0; 16], 0.5, None, true, &paint, mode);
                 let p = s.rgba(1, 1);
                 assert!((p[0] - 0.5).abs() < 0.01 && (p[3] - 0.5).abs() < 0.01, "{fmt:?} {mode:?} {p:?}");
+            }
+        }
+    }
+
+    /// #33979: only the History Brush scales the source in the special eight modes, under locked
+    /// transparency too; 32-bit targets and the other retouch tools fade the finished blend.
+    #[test]
+    fn special_modes_scale_the_source_only_for_the_history_brush_below_32_bit() {
+        let r = Rect::new(0, 0, 4, 4);
+        let mut paint = Region::new(r, 4);
+        paint.data.chunks_mut(4).for_each(|p| p.copy_from_slice(&[0.5, 0.5, 0.5, 1.0]));
+        for (fmt, history, want) in [
+            (PixelFormat::RGBA8, true, 0.1), // |0.2 - 0.6 x 0.5|
+            (PixelFormat::RGBA16, true, 0.1),
+            (PixelFormat::RGBA32F, true, 0.26), // 0.4 x 0.2 + 0.6 x |0.2 - 0.5|
+            (PixelFormat::RGBA8, false, 0.26),
+        ] {
+            for (lock, alpha) in [(false, 1.0), (true, 0.5)] {
+                let mut s = Surface::new(fmt);
+                s.fill_rect(r, &[0.2, 0.2, 0.2, alpha]);
+                let composite = if history { restore_coverage } else { apply_coverage };
+                composite(&mut s, r, &[1.0; 16], 0.6, None, lock, &paint, BlendMode::Difference);
+                let p = s.rgba(1, 1);
+                assert!((p[0] - want).abs() < 0.01 && (p[3] - alpha).abs() < 0.01, "{fmt:?}, history {history}, lock {lock}: {p:?}");
             }
         }
     }

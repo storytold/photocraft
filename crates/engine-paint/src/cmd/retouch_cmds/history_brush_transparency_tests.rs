@@ -178,7 +178,7 @@ fn special_blend_modes_scale_the_source_by_opacity_and_flow() {
         ("linearLight", [200, 100, 50], [94, 138, 0]),
         ("hardMix", [255, 59, 0], [178, 106, 0]),
         ("difference", [123, 23, 27], [176, 4, 14]),
-        // Not one of the eight: the finished blend is faded.
+        // Not one of the eight, not measured: the finished blend, faded.
         ("multiply", [140, 70, 35], [99, 78, 27]),
     ] {
         for strength in ["opacity", "flow"] {
