@@ -375,6 +375,9 @@ type InfoSampleKey = (DocId, i32, i32, u64, u32, u32);
 /// layout by layer id.
 pub(crate) type TypeLayouts = ((u64, u64, u64), HashMap<u64, std::sync::Arc<photocraft_text::TextLayout>>);
 
+/// A copy converted for the OS clipboard: width, height, RGBA8 bytes and the hash of its pixels.
+type ConvertedClip = (u32, u32, Vec<u8>, u64);
+
 pub struct PhotocraftApp {
     pub session: Session,
     pub ui: UiState,
@@ -782,7 +785,7 @@ pub struct PhotocraftApp {
     clip_unmirrored: bool,
     /// The session clipboard's RGBA8 pixels and their hash, being converted on a worker for the OS
     /// clipboard (see `export_os_clipboard`); `None` when no conversion is running.
-    os_clip_export: Option<std::sync::mpsc::Receiver<(u32, u32, Vec<u8>, u64)>>,
+    os_clip_export: Option<std::sync::mpsc::Receiver<ConvertedClip>>,
     /// A newer copy arrived while `os_clip_export` was converting: when that conversion lands it
     /// is dropped and the current clip exported instead, so at most one conversion runs.
     os_clip_export_again: bool,
