@@ -74,6 +74,18 @@ fn escape_commits_a_type_mask_as_command_return_does() {
     assert_eq!(after, snapshot(&returned), "the same as ⌘↩");
 }
 
+/// #34017: with no text being edited, the next Escape leaves the committed mask and the history alone.
+#[test]
+fn escape_after_a_committed_type_mask_keeps_the_selection() {
+    let mut app = new_app(Tool::HorizontalTypeMask, true);
+    type_new(&mut app, "AB");
+    let app = escape(app);
+    assert!(app.ui.text_edit.is_none(), "the first Escape commits the mask");
+    let committed = snapshot(&app);
+    assert!(committed.selection.is_some(), "the mask is the selection");
+    assert_eq!(snapshot(&escape(app)), committed);
+}
+
 /// Escape commits the empty mask, and committing an empty mask undoes its session: the selection
 /// and the history are as before.
 #[test]
