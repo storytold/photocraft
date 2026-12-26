@@ -440,7 +440,7 @@ mod tests {
     /// the active area. An OpcodeList2 area is already active-relative and stays put.
     #[test]
     fn a_leftover_opcode_list1_area_moves_to_active_area_coordinates() {
-        let area = |top, bottom, row_pitch| craft_raw::Area { top, left: 0, bottom, right: 64, plane: 0, planes: 1, row_pitch, col_pitch: 1 };
+        let area = |top, bottom, row_pitch| craft_raw::opcodes::Area { top, left: 0, bottom, right: 64, plane: 0, planes: 1, row_pitch, col_pitch: 1 };
         let poly = |top, bottom, row_pitch| craft_raw::Opcode::MapPolynomial { area: area(top, bottom, row_pitch), coefficients: vec![0.0, 2.0] };
         let mut image = raw_image();
         image.active_area = craft_raw::Rect { x: 16, y: 16, width: 32, height: 32 };
