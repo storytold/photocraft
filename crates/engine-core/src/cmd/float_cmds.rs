@@ -457,6 +457,9 @@ pub fn drop_floating(s: &mut Session) -> Result<Value> {
         st.floating = Some(f);
     }
     placed?;
+    // The piece moved a layer's pixels or mask, so its layer-based slice follows, also for a caller that drops it
+    // outside `Session::dispatch` and then reads or saves the slices.
+    crate::slice_cmds::refresh(s);
     Ok(json!({"dropped": true, "offset": [dx, dy]}))
 }
 

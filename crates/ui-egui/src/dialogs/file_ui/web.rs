@@ -313,7 +313,10 @@ pub fn open_web(app: &mut PhotocraftApp) -> Option<DialogId> {
         return Some(id);
     }
     let ctx = app.ctx().clone();
-    let doc = app.session.active()?.doc.clone();
+    let st = app.session.active()?;
+    let doc = st.doc.clone();
+    // The export reads `numbers` as slices of this one (a floating piece dropped), so the preview numbers its slices too.
+    let sliced = photocraft_engine::slice_cmds::export_document(st);
     let mut seed = app.session.prefs().dialogs.get(WEB_COMMAND).cloned().unwrap_or_else(|| json!({}));
     if let Some(m) = seed.as_object_mut() {
         for key in ["path", "dir", "folder", "width", "height", "percent", "colorTable", "colorTableEdits", "numbers"] {
@@ -327,10 +330,10 @@ pub fn open_web(app: &mut PhotocraftApp) -> Option<DialogId> {
         .iter()
         .filter_map(|name| web_cmds::preset_settings(name).map(|st| WebPreset::new(name.to_string(), options_of(&st.to_params()))))
         .collect();
-    let slices = if doc.slices.is_empty() {
+    let slices = if sliced.slices.is_empty() {
         Vec::new()
     } else {
-        photocraft_doc::slices::resolve(&doc)
+        photocraft_doc::slices::resolve(&sliced)
             .iter()
             .map(|r| {
                 WebSlice::new(

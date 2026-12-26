@@ -163,3 +163,24 @@ fn listing_and_save_for_web_refit_the_slice_before_reading_it() {
     crate::web_cmds::save_for_web_with_writer(&mut s, &json!({"dir": "out", "slices": "user"}), &mut |_, _| Ok(())).unwrap();
     assert_eq!(slice_rect(&s), Rect::new(50, 50, 100, 90));
 }
+
+/// Save for Web drops a floating piece itself: the slice it writes is the one of the moved mask.
+#[test]
+fn save_for_web_writes_the_slice_of_a_floating_mask_move() {
+    let (mut s, _) = session_with_layer();
+    add_mask(&mut s, MASK_RECT);
+    s.execute("layer.newLayerBasedSlice", json!({})).unwrap();
+    let [x, y, width, height] = MASK_RECT;
+    s.execute("select.rect", json!({"x": x, "y": y, "width": width, "height": height})).unwrap();
+    s.execute("select.float", json!({"target": "mask", "copy": true, "dx": 20})).unwrap();
+    let mut widths = Vec::new();
+    let params = json!({"dir": "out", "slices": "user", "format": "png24"});
+    crate::web_cmds::save_for_web_with_writer(&mut s, &params, &mut |_, png| {
+        // The width in a PNG's header.
+        widths.push(u32::from_be_bytes(png[16..20].try_into().unwrap()));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(widths, [70]);
+    assert_eq!(slice_rect(&s), Rect::new(50, 50, 120, 90));
+}

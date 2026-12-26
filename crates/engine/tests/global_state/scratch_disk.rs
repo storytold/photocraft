@@ -218,3 +218,60 @@ fn an_unreadable_layer_slice_is_kept_and_listed_with_a_warning() {
     spill::configure(None, 0).unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A layer-based slice is measured again once the scratch disk gives a failed tile back, also a tile the measurement
+/// itself skips (the middle one of a painted 3 x 3 block), and a tile of a disabled mask doesn't keep it from being
+/// measured at all.
+#[test]
+fn a_layer_slice_retries_skipped_tiles_and_ignores_an_unmeasured_mask() {
+    spill::use_test_volume_space();
+    let _scratch = crate::lock(&crate::PROCESS);
+    let dir = std::env::temp_dir().join(format!("photocraft-engine-slice-retry-{}", std::process::id()));
+    let mut session = Session::new();
+    session.execute("file.new", serde_json::json!({"width": 768, "height": 768})).unwrap();
+    session
+        .edit("Paint", |d, active| {
+            let mut layer = Layer::raster("art", d.pixel_format());
+            layer.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 768, 768), &[1.0; 4]);
+            *active = Some(d.insert_above(None, layer));
+            Ok(())
+        })
+        .unwrap();
+    session.execute("select.rect", serde_json::json!({"x": 0, "y": 0, "width": 50, "height": 40})).unwrap();
+    session.execute("layer.layerMask.revealSelection", serde_json::json!({})).unwrap();
+    session.execute("layer.newLayerBasedSlice", serde_json::json!({})).unwrap();
+    session
+        .edit("Disable", |d, active| {
+            d.layer_mut(active.unwrap()).unwrap().mask.as_mut().unwrap().enabled = false;
+            Ok(())
+        })
+        .unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let layer = doc.layer(session.active().unwrap().active_layer().unwrap()).unwrap();
+    let middle = layer.surface().unwrap().tile(TileCoord::new(1, 1)).unwrap();
+    let masked = layer.mask.as_ref().unwrap().surface.tiles().next().unwrap().1;
+
+    spill::configure_for_tests(&dir, 1).unwrap();
+    spill::evict_all_for_tests();
+    let mut file = spill::scratch_handle_for_tests().unwrap();
+    let mut good = Vec::new();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.read_to_end(&mut good).unwrap();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&vec![0; good.len()]).unwrap();
+    file.sync_all().unwrap();
+    assert!(middle.try_bytes().is_err() && masked.try_bytes().is_err());
+
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&good).unwrap();
+    file.sync_all().unwrap();
+    // The mask's tile stays marked as failed: nothing reads a disabled mask.
+    let listed = session.execute("slice.list", serde_json::json!({})).unwrap();
+    assert!(!listed["warnings"].to_string().contains("out of date"), "{listed}");
+    assert!(middle.scratch_health().is_ok(), "the skipped tile was tried again");
+    assert!(masked.scratch_health().is_err(), "the disabled mask was not read");
+
+    drop((session, doc, file));
+    spill::configure(None, 0).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
