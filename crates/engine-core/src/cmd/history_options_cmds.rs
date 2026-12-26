@@ -138,8 +138,9 @@ fn options(s: &mut Session, p: &Value) -> Result<Value> {
 /// History panel › Delete in non-linear history: delete state `i` (numbered as the History panel
 /// lists them, `current` = the current state's index, the later dimmed states after it) and
 /// nothing else. Deleting the current state steps back to the one before it; the later states
-/// stay.
-pub(crate) fn delete_state(s: &mut Session, i: usize, current: usize) -> Result<()> {
+/// stay. Returns the history Undo puts back (#30343): the list with the state still in it and the
+/// same current document, or `None` when there is none to hold.
+pub(crate) fn delete_state(s: &mut Session, i: usize, current: usize) -> Result<Option<photocraft_ops::History>> {
     if i == 0 {
         return Err(EngineError::BadParams { cmd: "history.deleteState".into(), msg: "the oldest state can't be deleted".into() });
     }
@@ -151,6 +152,8 @@ pub(crate) fn delete_state(s: &mut Session, i: usize, current: usize) -> Result<
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     st.coalesce = None;
     if i != current {
+        // The document doesn't change: Undo puts the list back as it is now.
+        let held = st.history.clone();
         let removed = match i.checked_sub(current.saturating_add(1)) {
             Some(j) => st.history.remove_later(j),
             None => st.history.remove(i),
@@ -160,8 +163,12 @@ pub(crate) fn delete_state(s: &mut Session, i: usize, current: usize) -> Result<
         }
         // The document is unchanged: a view-only change that keeps a clean document clean.
         st.bump_view_revision(!st.is_dirty());
-        return Ok(());
+        return Ok(Some(held));
     }
+    // The document steps back to the state before: Undo puts the list back as if Undo had made
+    // that step, with the deleted state as the next later state.
+    let mut held = st.history.clone();
+    let held = held.undo(st.doc.clone()).map(|_| held);
     // The step that made the current state: the layers whose visibility it changed get it back.
     let changed = st.history.current_visibility().to_vec();
     let samplers = st.history.current_color_sampler_change().cloned();
@@ -181,7 +188,7 @@ pub(crate) fn delete_state(s: &mut Session, i: usize, current: usize) -> Result<
     crate::restore_target(st, layers);
     crate::symmetry_cmds::restore_state_symmetry(st);
     st.finish_history_move(view_only, keep_clean, damage);
-    Ok(())
+    Ok(held)
 }
 
 fn always(_: &Session) -> std::result::Result<(), String> {

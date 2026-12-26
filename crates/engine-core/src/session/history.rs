@@ -1,4 +1,4 @@
-use photocraft_ops::{History, LegacyToggle};
+use photocraft_ops::{DeletedRows, History, LegacyToggle};
 
 use super::documents::fix_active;
 use super::{Arc, DocState, Document, LayerId, LayerTarget, Session, channel_cmds};
@@ -20,6 +20,10 @@ impl Session {
     /// The move [`Self::undo`] makes, for Step Backward, Toggle Last State and an app's own recovery that takes back a
     /// step it just made: Toggle Last State stays available after it (#29663).
     pub fn step_back(&mut self) -> bool {
+        // Right after a History panel deletion, Undo takes it back (#30343).
+        if self.active().is_some_and(|st| st.history.is_deleted()) {
+            return self.history_move(Self::undo_delete);
+        }
         let anchor = self.step_run_anchor();
         let taken = self.history_move(|s| s.undo_step(History::undo));
         self.continue_step_run(anchor, taken);
@@ -79,7 +83,9 @@ impl Session {
     /// Toggle Last State does. No History state is recorded. Returns whether the state changed.
     pub(crate) fn legacy_toggle(&mut self) -> bool {
         let Some(st) = self.active() else { return false };
+        let deleted = st.history.is_deleted();
         match st.history.legacy_toggle() {
+            LegacyToggle::UndoClear if deleted => self.history_move(Self::undo_delete),
             LegacyToggle::UndoClear => self.history_move(|s| s.undo_step(History::undo)),
             LegacyToggle::Restore => self.history_move(|s| s.redo_step(History::restore_held)),
             LegacyToggle::Revert { anchor } => {
@@ -118,6 +124,47 @@ impl Session {
             }
             moved
         })
+    }
+
+    /// Undo of a History panel deletion (#30343): a deleted snapshot comes back where it stood, with
+    /// its name and content; deleted states come back with the deleted state current (the first of
+    /// them when several went), the states after it as later states.
+    fn undo_delete(&mut self) -> bool {
+        // A background job is computing from the current state: it must not move under it.
+        if self.active_job().is_some() {
+            return false;
+        }
+        let Some(st) = self.active_mut() else { return false };
+        let Some(deleted) = st.history.take_deleted() else { return false };
+        match deleted.rows {
+            DeletedRows::Snapshot { index, id, name, doc, layers } => {
+                let snapshots = st.snapshots_mut();
+                let at = index.min(snapshots.len());
+                snapshots.insert(at, crate::history_cmds::Snapshot { id, name, doc, layers });
+                // The document is unchanged: a view-only change that keeps a clean document clean.
+                st.bump_view_revision(!st.is_dirty());
+                true
+            }
+            DeletedRows::States { history, state } => {
+                st.coalesce = None;
+                // The held history has the same current document, with the deleted states in the list again.
+                st.history.restore_deleted(*history);
+                st.bump_view_revision(!st.is_dirty());
+                let rows = st.history.row_ids().count();
+                for _ in 0..rows {
+                    let Some((at, to)) = self.active().map(|st| (st.history.past_len(), st.history.row_of(state))) else { break };
+                    let stepped = match to.map(|to| to.cmp(&at)) {
+                        Some(std::cmp::Ordering::Less) => self.undo_step(History::undo),
+                        Some(std::cmp::Ordering::Greater) => self.redo_step(History::redo),
+                        Some(std::cmp::Ordering::Equal) | None => break,
+                    };
+                    if !stepped {
+                        break;
+                    }
+                }
+                true
+            }
+        }
     }
 
     /// A history step taken outside `dispatch` brings back the Layer Mask Display Options the state
