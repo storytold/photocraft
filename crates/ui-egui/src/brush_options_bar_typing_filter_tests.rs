@@ -1,7 +1,7 @@
-//! #17610: the Brush's Opacity and Flow fields take only digits, `-` and `%` as typed, as in the
-//! reference application: a letter or `.` never reaches the field, so "a7b" gives 7 and "5.5" 55,
-//! "-1.5%" reads as -15 and keeps 1 % with the range alert, and "abc" leaves the value with no
-//! alert. Smoothing and the other tools' bars keep today's typing.
+//! #17610: the Brush's Opacity and Flow fields take only digits, `-`, `%` and the region's decimal
+//! separator (#28391) as typed, as in the reference application: a letter or the other separator never
+//! reaches the field, so "a7b" gives 7 and, with a decimal point, "5,5" 55, "-1.5%" keeps 1 % with the
+//! range alert, and "abc" leaves the value with no alert. Smoothing and the other tools' bars keep today's typing.
 
 use egui::accesskit::Role;
 use egui::vec2;
@@ -17,6 +17,7 @@ use crate::state::Tool;
 fn bar(tool: Tool, start: f32) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 80, "height": 80})).unwrap();
+    app.use_en_us_number_region_in_raw_ui();
     app.ui.tool = tool;
     crate::paint_mouse::sync_tool_brush(&mut app);
     app.run("tools.setBrush", json!({"brush": {"opacity": start, "flow": start, "smoothing": {"enabled": true, "amount": 0.5}}})).unwrap();
@@ -70,9 +71,9 @@ fn near(a: f32, b: f32) -> bool {
 }
 
 #[test]
-fn letters_and_the_decimal_point_never_reach_opacity_or_flow() {
+fn letters_and_the_other_separator_never_reach_opacity_or_flow() {
     // (start, typed, kept, alerts)
-    let rows: [(f32, &str, f32, usize); 4] = [(0.01, "a7b", 0.07, 0), (0.07, "5.5", 0.55, 0), (1.0, "-1.5%", 0.01, 1), (0.42, "abc", 0.42, 0)];
+    let rows: [(f32, &str, f32, usize); 4] = [(0.01, "a7b", 0.07, 0), (0.07, "5,5", 0.55, 0), (1.0, "-1.5%", 0.01, 1), (0.42, "abc", 0.42, 0)];
     for (field, read) in [("Opacity", opacity as Read), ("Flow", flow)] {
         for (start, typed, kept, alerted) in rows {
             let mut h = bar(Tool::Brush, start);

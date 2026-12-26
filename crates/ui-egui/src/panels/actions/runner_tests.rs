@@ -2656,3 +2656,47 @@ fn a_recorded_folder_copy_keeps_the_layers_the_command_keeps() {
     assert_eq!((seen[1].1, seen[2]), (false, (layers, true)));
     assert_eq!(app.session.active().unwrap().doc.layers.len(), layers, "the open document keeps its layers");
 }
+
+/// #31830: a preset step whose shape was deleted still plays, and the end of the Play says so, also when the step is
+/// in a called action and another action of the set plays after it.
+#[test]
+fn a_played_preset_step_reports_its_missing_shape_at_the_end() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("tool.presets.new", json!({"name": "Old", "tool": "customShape", "options": {"customShape": {"name": "Gone"}}})).unwrap();
+    let first = app.session.actions().list.actions().len();
+    add_action(&mut app, new_action("Parent", vec![("actions.play".into(), json!({"action": "Child"}))]));
+    add_action(&mut app, new_action("Last", vec![("tools.swapColors".into(), json!({}))]));
+    add_action(&mut app, new_action("Child", vec![("tool.presets.select".into(), json!({"preset": "Old"}))]));
+
+    let played = runner::play_targets(&mut app, &[first, first + 1], 0, 0).unwrap().unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    report_play(&mut app, &played);
+    assert!(app.ui.status.contains("Gone"), "{:?}, {played}", app.ui.status);
+
+    let played = runner::play_targets(&mut app, &[first + 1], 0, 0).unwrap().unwrap();
+    report_play(&mut app, &played);
+    assert!(!app.ui.status.contains("Gone"), "the next Play reports only its own steps: {:?}", app.ui.status);
+}
+
+/// #31830: of two paused actions, only the one that played the preset reports its missing shape, whichever goes on first.
+#[test]
+fn a_paused_action_keeps_its_own_missing_shape_report() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.run("tool.presets.new", json!({"name": "Old", "tool": "customShape", "options": {"customShape": {"name": "Gone"}}})).unwrap();
+    let blur = |id: &str| (id.to_owned(), json!({"radius": 1}));
+    let mut plain = new_action("Plain", vec![blur("filter.blur.gaussianBlur")]);
+    plain.dialogs.insert(0);
+    add_action(&mut app, plain);
+    let mut preset = new_action("Preset", vec![("tool.presets.select".into(), json!({"preset": "Old"})), blur("filter.blur.boxBlur")]);
+    preset.dialogs.insert(1);
+    add_action(&mut app, preset);
+
+    let [plain, preset] = ["Plain", "Preset"].map(|name| play(&mut app, &json!({"action": name})).unwrap()["paused"]["dialog"].as_u64().unwrap());
+    answer_ok(&mut app, plain).unwrap();
+    assert!(!app.ui.status.contains("Gone"), "{:?}", app.ui.status);
+    // The helper returns a warning in the status bar as an error.
+    let shown = answer_ok(&mut app, preset).unwrap_err();
+    assert!(shown.contains("Gone"), "{shown}");
+}
