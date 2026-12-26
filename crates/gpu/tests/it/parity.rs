@@ -4121,13 +4121,25 @@ fn pattern_fill_layers() {
 
 fn quarter_turn_pattern_fills_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
-    let pat = checker_pattern();
-    for angle in [90.0, -90.0] {
-        let mut d = base_doc(22, 22);
-        d.patterns.push(pat.clone());
-        let fill = Fill::Pattern { name: pat.name.clone(), id: pat.id.clone(), scale: 1.0, angle, link: false, phase: (0.0, 0.0) };
-        d.layers.push(Layer::new("Pattern Fill", LayerContent::Fill(fill)));
-        check(&mut g, &d, &format!("pattern fill angle {angle}"));
+    // #26332: which texel a quarter turn reads depends on whether each tile side is even or odd,
+    // so every parity pair is here, with a colour of its own in every texel.
+    let distinct = |w: u32, h: u32| {
+        let mut s = photocraft_raster::Surface::new(PixelFormat::RGBA8);
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                s.write_pixel(x, y, &[(x + 1) as f32 / 32.0, (y + 1) as f32 / 32.0, 0.5, 1.0]);
+            }
+        }
+        Pattern::new(format!("distinct {w} x {h}"), s, w, h)
+    };
+    for pat in [checker_pattern(), distinct(8, 6), distinct(8, 5), distinct(7, 6), distinct(7, 5)] {
+        for angle in [90.0, -90.0] {
+            let mut d = base_doc(22, 22);
+            d.patterns.push(pat.clone());
+            let fill = Fill::Pattern { name: pat.name.clone(), id: pat.id.clone(), scale: 1.0, angle, link: false, phase: (0.0, 0.0) };
+            d.layers.push(Layer::new("Pattern Fill", LayerContent::Fill(fill)));
+            check(&mut g, &d, &format!("{} pattern fill angle {angle}", pat.name));
+        }
     }
 }
 
