@@ -336,6 +336,30 @@ pub fn thumbnail(s: &Session, style: &StylePreset, size: u32) -> Vec<u8> {
     let m = (size as f32 * 0.2).round();
     let (x0, x1) = (m, size as f32 - m);
     let r = size as f32 * 0.12;
+    if style.effects.is_empty() {
+        // A style that adds nothing (Default Style (None), or one saved with blending options only):
+        // a white tile crossed by a red line from its bottom-left to its top-right corner, so it
+        // reads as "no style" by its shape. A thin grey edge keeps the tile visible on light panels.
+        let half_line = (size as f32 * 0.03).max(0.75);
+        let mut px = Vec::with_capacity((size * size * 4) as usize);
+        for y in 0..size {
+            for x in 0..size {
+                let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+                let qx = (cx - (x0 + x1) / 2.0).abs() - ((x1 - x0) / 2.0 - r);
+                let qy = (cy - (x0 + x1) / 2.0).abs() - ((x1 - x0) / 2.0 - r);
+                let d = (qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0)) - r;
+                let a = (0.5 - d).clamp(0.0, 1.0);
+                let edge = (1.5 + d).clamp(0.0, 1.0);
+                let line = (half_line + 0.5 - (cx + cy - (x0 + x1)).abs() / std::f32::consts::SQRT_2).clamp(0.0, 1.0);
+                let mix = |white: f32, grey: f32, red: f32| {
+                    let v = white + (grey - white) * edge;
+                    ((v + (red - v) * line) * 255.0).round().clamp(0.0, 255.0) as u8
+                };
+                px.extend_from_slice(&[mix(1.0, 0.6, 0.85), mix(1.0, 0.6, 0.1), mix(1.0, 0.6, 0.1), (a * 255.0).round() as u8]);
+            }
+        }
+        return px;
+    }
     if let Some(surf) = l.surface_mut() {
         let mut px = Vec::with_capacity((size * size * 4) as usize);
         for y in 0..size {
