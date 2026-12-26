@@ -105,6 +105,22 @@ fn ctrl_with_a_shown_type_path_shows_the_hollow_arrow_off_it() {
     assert_eq!(cursor(&mut h, [250.0, 200.0], Modifiers::COMMAND), HOLLOW, "off the path");
 }
 
+/// A trace of straight segments stays open when another tool is picked with ⌥ still held, and the Pen draws none of it.
+#[test]
+fn ctrl_after_leaving_an_open_freeform_trace_shows_the_hollow_arrow() {
+    let mut h = pen(Tool::FreeformPen);
+    cursor(&mut h, [60.0, 60.0], Modifiers::ALT);
+    button(&mut h, [60.0, 60.0], true, Modifiers::ALT);
+    button(&mut h, [60.0, 60.0], false, Modifiers::ALT);
+    assert!(h.state().canvas_tools.vector.freeform.draft.is_open(), "the trace is open");
+    crate::tool_memory::select(h.state_mut(), Tool::Pen);
+    let line = json!({"subpaths": [{"closed": false, "knots": [[60, 60], [160, 60]]}]});
+    h.state_mut().run("path.set", json!({"name": "work", "path": line})).unwrap();
+    h.state_mut().ui.selected_path = Some("work".into());
+    h.run_steps(3);
+    assert_eq!(cursor(&mut h, EMPTY, Modifiers::COMMAND), HOLLOW);
+}
+
 /// Not measured, so as before: Ctrl while a path is being drawn.
 #[test]
 fn ctrl_on_a_path_being_drawn_shows_no_hollow_arrow() {
