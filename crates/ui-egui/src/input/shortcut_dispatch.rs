@@ -1081,6 +1081,20 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
         if f.target.is_some() || held_by_perspective_crop(app, f) || held_by_stroke(app, f) {
             continue;
         }
+        if app.distort.perspective.is_some() && f.source == FireSource::Key {
+            let id = bridge_of(&f.command).map_or(f.command.id.as_str(), |(id, _)| id);
+            let letter = crate::tool_shortcuts::pick_letter(id).or_else(|| {
+                let tool = crate::tool_shortcuts::tool(id)
+                    .or_else(|| crate::panels::tool_commands::ToolCommand::from_ref(&f.command).map(crate::panels::tool_commands::tool_of))?;
+                crate::tool_shortcuts::fired_letter(app, tool)
+            });
+            if let Some(letter @ ('L' | 'W')) = letter {
+                if f.phase == FirePhase::Press {
+                    crate::perspective_ui::mode_key(app, letter);
+                }
+                continue;
+            }
+        }
         if preset_browser_menu_command_is_handled(f) {
             continue;
         }
