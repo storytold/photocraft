@@ -119,11 +119,18 @@ fn same_document_paste_centres_on_the_active_selection() {
         }
         assert_eq!(paste(&mut s), expected, "copied {copy:?}, selected {select:?}");
     }
-    // Without a selection a same-document copy that fits keeps its place.
+    // Without a selection the painted pixels go to the middle of the canvas (#29661), here copied
+    // with a larger selection.
     s.execute("layer.select", json!({"layer": layer})).unwrap();
-    rect(&mut s, [50, 50, 40, 20]);
+    rect(&mut s, [30, 30, 100, 100]);
     s.execute("edit.copy", json!({})).unwrap();
     s.execute("select.deselect", json!({})).unwrap();
+    assert_eq!(paste(&mut s), Rect::from_xywh(180, 140, 40, 20));
+    // A layer copied whole too, unless a selection is active: then it keeps its place.
+    s.execute("layer.select", json!({"layer": layer})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    assert_eq!(paste(&mut s), Rect::from_xywh(180, 140, 40, 20));
+    rect(&mut s, [200, 150, 60, 40]);
     assert_eq!(paste(&mut s), Rect::from_xywh(50, 50, 40, 20));
 }
 

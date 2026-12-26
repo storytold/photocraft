@@ -1058,8 +1058,9 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
                 return crate::path_components::paste(app);
             }
             read.map_err(EngineError::Other)?;
-            // The engine centres on an active selection first. Without one, a visible in-app
-            // copy keeps its origin and anything else is centred in the view.
+            // The engine centres on an active selection first. Without one, a copy from this document
+            // goes to the middle of the canvas while the whole canvas shows (#29661). In a view of a
+            // part of it, a visible copy keeps its origin; anything else is centred in the view.
             app.clip_read_for_paste = true;
             let external = app.clip_external;
             let visible = !external
@@ -1071,8 +1072,10 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
                         photocraft_geom::Rect::new((v.center[0] - hw) as i32, (v.center[1] - hh) as i32, (v.center[0] + hw) as i32, (v.center[1] + hh) as i32);
                     !clip.bounds.intersect(&r).is_empty()
                 });
-            let p = match app.session.active_index() {
-                Some(i) if !visible => json!({"viewportCenter": app.ui.views[i].center}),
+            let kept = if visible && !whole_canvas_shows(app) { own_copy_centre(app) } else { None };
+            let p = match (app.session.active_index(), kept) {
+                (Some(i), _) if !visible => json!({"viewportCenter": app.ui.views[i].center}),
+                (_, Some(centre)) => json!({"viewportCenter": centre}),
                 _ => json!({}),
             };
             app.run_typed("edit.paste", p)
@@ -1405,6 +1408,25 @@ fn type_command_target(app: &PhotocraftApp) -> Option<Value> {
         params["coalesce"] = json!(session);
     }
     Some(params)
+}
+
+/// Whether the active document's canvas shows all of the document. A corner may lie half a point
+/// outside, as a view fitted to the canvas rounds.
+fn whole_canvas_shows(app: &PhotocraftApp) -> bool {
+    let Some((view, doc)) = app.session.active_index().and_then(|i| app.ui.views.get(i)).zip(app.session.active().map(|st| &st.doc)) else { return false };
+    let rect = crate::canvas::active_view(app).map_or(app.last_canvas_rect, |shown| shown.rect);
+    let shown = view.canvas_view(rect, app.canvas_ppp(), app.ui.view.flip_horizontal, app.ui.view.display_aspect());
+    let (w, h) = (f64::from(doc.size.width), f64::from(doc.size.height));
+    [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].into_iter().all(|corner| rect.expand(0.5).contains(shown.to_screen(corner.into())))
+}
+
+/// The middle of a copy made in the active document that lies on its canvas: pasted there, it keeps
+/// its place.
+fn own_copy_centre(app: &PhotocraftApp) -> Option<[f64; 2]> {
+    let (doc, clip) = (&app.session.active()?.doc, app.session.clipboard.as_ref()?);
+    let b = clip.bounds;
+    let mid = |a: i32, b: i32| (f64::from(a) + f64::from(b)) / 2.0;
+    (clip.source == Some(doc.id) && b.intersect(&doc.bounds()) == b).then(|| [mid(b.x0, b.x1), mid(b.y0, b.y1)])
 }
 
 /// Insert clipboard text into the open type edit (#18254). Reads text now when the craft clipboard or the OS

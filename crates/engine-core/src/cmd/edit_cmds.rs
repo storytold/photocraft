@@ -696,8 +696,8 @@ pub(crate) fn clear_coverage(doc: &mut Document, id: LayerId, area: Rect, sel: O
 }
 
 /// Paste as a new layer (or into the targeted mask or channel: [`paste_to_target`]). A new raster layer is centred
-/// on the active selection, also when it was copied in this document (#21540). Explicit placement, an artboard
-/// shift and Paste in Place take priority.
+/// on the active selection, also when it was copied in this document (#21540), and without a selection on the
+/// canvas ([`canvas_centre_offset`]). Explicit placement, an artboard shift and Paste in Place take priority.
 fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     if !in_place && s.active().is_none() {
         return Err(EngineError::NoDocument);
@@ -739,7 +739,8 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     } else {
         None
     };
-    let (dx, dy) = shift.map(|(dx, dy, _)| (dx, dy)).unwrap_or_else(|| {
+    let centred = || if in_place { None } else { canvas_centre_offset(&clip, &d.doc, p) };
+    let (dx, dy) = shift.map(|(dx, dy, _)| (dx, dy)).or_else(centred).unwrap_or_else(|| {
         let painted = clip.source == Some(d.doc.id);
         paste_offset(&clip, d.doc.id, canvas, p, in_place, selection, painted)
     });
@@ -854,6 +855,28 @@ pub(crate) fn channel_paste_offset(clip: &Clip, doc: &Document, p: &Value, in_pl
         None
     };
     paste_offset(clip, doc.id, doc.bounds(), p, in_place, selection, true)
+}
+
+/// The move that puts a new layer copied in this document on the middle of the canvas (#29661): its
+/// painted pixels, not the larger area they were copied with, an odd remainder going to the left and
+/// top. `None` leaves the placement to [`paste_offset`]: with an active selection, a given centre,
+/// artboards, or a copy that does not lie on the canvas.
+fn canvas_centre_offset(clip: &Clip, doc: &Document, p: &Value) -> Option<(i32, i32)> {
+    let canvas = doc.bounds();
+    let placed = p.get("center").is_some() || p.get("viewportCenter").is_some();
+    if placed || clip.source != Some(doc.id) || clip.bounds.intersect(&canvas) != clip.bounds || doc.has_artboards() {
+        return None;
+    }
+    if doc.selection.as_ref().is_some_and(|m| !m.content_bounds().is_empty()) {
+        return None;
+    }
+    let painted = clip.surface.covered_bounds();
+    let b = if painted.is_empty() { clip.bounds } else { painted };
+    let shift = |b0: i32, b1: i32, c0: i32, c1: i32| {
+        let twice = i64::from(c0) + i64::from(c1) - i64::from(b0) - i64::from(b1);
+        i32::try_from(twice.div_euclid(2)).ok()
+    };
+    Some((shift(b.x0, b.x1, canvas.x0, canvas.x1)?, shift(b.y0, b.y1, canvas.y0, canvas.y1)?))
 }
 
 /// How far a paste moves the clipboard pixels: not at all in place (or when they lie on the
@@ -1755,7 +1778,7 @@ pub fn specs() -> Vec<CommandSpec> {
             &["Edit"],
             Some("Cmd+V"),
             concat!(
-                r#"{"as":"pixels|path|shape"? (explicit mode: active layered document/composite only; SVG canvas is centred, Path/Shape require retained vector source),"center":[x,y]? (finite explicit coordinates within ±10 million; default centres on the active selection, else keeps the original position when it fits the source document),"viewportCenter":[x,y]? (fallback view center if there is no selection placement),"clampToCanvas":bool=true (legacy mode only; keep the paste on the canvas, or at its top-left when larger),"#,
+                r#"{"as":"pixels|path|shape"? (explicit mode: active layered document/composite only; SVG canvas is centred, Path/Shape require retained vector source),"center":[x,y]? (finite explicit coordinates within ±10 million; default centres on the active selection, else on the canvas; in a document with artboards, a copy that fits keeps its original position),"viewportCenter":[x,y]? (fallback view center if there is no selection placement),"clampToCanvas":bool=true (legacy mode only; keep the paste on the canvas, or at its top-left when larger),"#,
                 paste_target!(),
                 "}"
             ),
