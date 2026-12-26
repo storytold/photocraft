@@ -30,6 +30,7 @@ pub(crate) fn attribute_key(attribute: StyleAttribute) -> &'static str {
         StyleAttribute::SpaceBefore => "space_before_pt",
         StyleAttribute::SpaceAfter => "space_after_pt",
         StyleAttribute::Hyphenate => "hyphenate",
+        StyleAttribute::Composer => "every_line_composer",
         _ => "",
     }
 }
@@ -44,6 +45,7 @@ fn is_paragraph_attribute(attribute: StyleAttribute) -> bool {
             | StyleAttribute::SpaceBefore
             | StyleAttribute::SpaceAfter
             | StyleAttribute::Hyphenate
+            | StyleAttribute::Composer
     )
 }
 
@@ -176,6 +178,7 @@ pub(crate) fn paragraph_values(style: &ParagraphStyle) -> ParagraphValues {
     values.space_before = Some(style.space_before_pt);
     values.space_after = Some(style.space_after_pt);
     values.hyphenate = Some(style.hyphenate);
+    values.every_line_composer = Some(style.every_line_composer);
     values
 }
 
@@ -204,6 +207,7 @@ fn change_attrs(change: &StyleOptionsChange) -> Option<Value> {
             ParagraphChange::SpaceBefore(v) => json!({ "space_before_pt": v }),
             ParagraphChange::SpaceAfter(v) => json!({ "space_after_pt": v }),
             ParagraphChange::Hyphenate(v) => json!({ "hyphenate": v }),
+            ParagraphChange::EveryLineComposer(v) => json!({ "every_line_composer": v }),
             _ => return None,
         },
         _ => return None,

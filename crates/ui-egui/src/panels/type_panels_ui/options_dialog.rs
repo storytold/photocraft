@@ -55,14 +55,19 @@ pub(crate) enum Page {
     Advanced,
     OpenType,
     Indents,
+    Composition,
     Hyphenation,
 }
 
 impl Page {
-    /// The pages of a style of `kind`. A paragraph style's OpenType Features (#29170), Composition (#29171) and
-    /// Justification (#29173) have no settings here yet, so they are not listed.
+    /// The pages of a style of `kind`. A paragraph style's OpenType Features (#29170) and Justification (#29173)
+    /// have no settings here yet, so they are not listed.
     fn all(kind: Kind) -> &'static [Page] {
-        if kind.paragraph() { &[Page::Basic, Page::Advanced, Page::Indents, Page::Hyphenation] } else { &[Page::Basic, Page::Advanced, Page::OpenType] }
+        if kind.paragraph() {
+            &[Page::Basic, Page::Advanced, Page::Indents, Page::Composition, Page::Hyphenation]
+        } else {
+            &[Page::Basic, Page::Advanced, Page::OpenType]
+        }
     }
 
     fn title(self) -> &'static str {
@@ -71,6 +76,7 @@ impl Page {
             Page::Advanced => tl!("Advanced Character Formats"),
             Page::OpenType => tl!("OpenType Features"),
             Page::Indents => tl!("Indents and Spacing"),
+            Page::Composition => tl!("Composition"),
             Page::Hyphenation => tl!("Hyphenation"),
         }
     }
@@ -99,6 +105,7 @@ impl Page {
                 StyleAttribute::SpaceBefore,
                 StyleAttribute::SpaceAfter,
             ],
+            Page::Composition => &[StyleAttribute::Composer],
             Page::Hyphenation => &[StyleAttribute::Hyphenate],
         }
     }

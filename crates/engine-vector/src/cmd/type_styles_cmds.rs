@@ -1149,6 +1149,10 @@ mod character_styles_history_names_tests;
 mod tests;
 
 #[cfg(test)]
+#[path = "../paragraph_style_composition_tests.rs"]
+mod paragraph_style_composition_tests;
+
+#[cfg(test)]
 #[path = "../paragraph_style_set_invalid_values_tests.rs"]
 mod paragraph_style_set_invalid_values_tests;
 
