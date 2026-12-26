@@ -740,6 +740,11 @@ pub(super) fn paste_from(d: &Descriptor) -> Mapped {
 }
 
 pub(super) fn paste_to(id: &str, p: &Value) -> Option<Descriptor> {
+    // The descriptor has no field for where the copy lands: a paste that keeps its origin (the Edit menu's, in a
+    // view of a part of the canvas) would replay centred, so it is not exported as a plain Paste.
+    if p.get("keepPosition").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
     let mut d = desc("null");
     if let Some(mode) = p.get("as") {
         if id != "edit.paste"
