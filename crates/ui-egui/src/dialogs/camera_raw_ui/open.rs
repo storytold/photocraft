@@ -620,6 +620,7 @@ pub(super) fn cancel(app: &mut PhotocraftApp) {
     if let (Target::OpenRaw, Some(raw)) = (d.target, &d.raw_open) {
         let mut opening: Vec<_> = std::mem::take(&mut app.raw_shelf).into_iter().map(|h| h.raw.document).collect();
         opening.push(raw.document);
+        cancel_raws_still_opening(app);
         for id in opening {
             if let Some(index) = document_index(app, id) {
                 app.session.close(index);
@@ -628,6 +629,20 @@ pub(super) fn cancel(app: &mut PhotocraftApp) {
         app.sync_views();
         app.ui.status = crate::i18n::fmt(tl!("Canceled opening {name}"), &[("name", &raw.name)]);
         app.ui.status_error = false;
+    }
+}
+
+/// Stops the background opens of raws (a raw path, or a pathless raw whose bytes `jobs_ui::start_open` kept): landing
+/// after a Cancel they would bring the dialog back.
+fn cancel_raws_still_opening(app: &mut PhotocraftApp) {
+    let raw_path = |path: &str| {
+        std::path::Path::new(path).extension().is_some_and(|ext| photocraft_io::raw::EXTENSIONS.contains(&ext.to_string_lossy().to_ascii_lowercase().as_str()))
+    };
+    app.jobs.pending_opens.retain(|open| !raw_path(&open.path));
+    for open in &app.jobs.opens {
+        if app.jobs.open_bytes.contains_key(&open.job) || open.path.as_deref().is_some_and(raw_path) {
+            app.session.cancel_job(open.job);
+        }
     }
 }
 

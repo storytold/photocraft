@@ -8,7 +8,7 @@
 use super::open::{Target, commit_open_raw, open_raw_with, return_on_failure};
 use super::sidecar::read_configured_sidecar;
 use super::{
-    CameraRaw, FrameworkDemosaic, PhotocraftApp, ProxyBase, ProxyJob, RawOpen, Rect, Value, from_framework, hosted, image, json, to_framework,
+    CameraRaw, FrameworkDemosaic, PhotocraftApp, ProxyBase, ProxyJob, RawOpen, Rect, Value, from_framework, hosted, hosted_mut, image, json, to_framework,
     workspace_demosaic,
 };
 use craft::imaging::ui::raw_develop::{RawFilmItem, RawFilmMeta, RawLabel};
@@ -174,6 +174,24 @@ pub(super) fn sync_marks(app: &mut PhotocraftApp) {
         if let Some(item) = items.get(index) {
             mark(shown, item);
         }
+    }
+}
+
+/// Gives each raw that was queued after the open-time dialog opened its tile, after the others: the shelf's order.
+pub(super) fn join_late(app: &mut PhotocraftApp) {
+    if app.raw.as_ref().is_none_or(|session| session.target != Target::OpenRaw) {
+        return;
+    }
+    let Some(tiles) = hosted(app).map(|shown| shown.workspace().filmstrip().len()) else { return };
+    let late: Vec<_> = app
+        .raw_shelf
+        .iter()
+        .skip(tiles)
+        .map(|held| (with_settings(app, held, film_item(app, &held.raw)), super::save_images::name_input(app, &held.raw)))
+        .collect();
+    let Some(shown) = hosted_mut(app) else { return };
+    for (item, input) in late {
+        shown.workspace_mut().push_item(item, input);
     }
 }
 

@@ -840,8 +840,8 @@ fn several_raws_share_the_dialog_and_keep_their_own_settings() {
     assert_eq!(app.session.documents().len(), 3);
 }
 
-/// #23540: with background jobs on, raws opened together land one at a time. The dialog waits for a raw still
-/// opening, so its filmstrip holds every one of them.
+/// #23540: with background jobs on, raws opened together land one at a time. The dialog opens with the first, the
+/// others join its filmstrip as they land, and Cancel also stops the ones still opening.
 #[test]
 fn raws_still_opening_in_the_background_join_the_filmstrip() {
     let (mut app, dng) = raw_app();
@@ -856,13 +856,23 @@ fn raws_still_opening_in_the_background_join_the_filmstrip() {
     app.open_bytes("one.dng", &dng).unwrap();
     land(&mut app);
     assert_eq!(app.raw_shelf.len(), 1, "the first raw is queued");
+    let first = app.raw_shelf[0].raw.document;
     app.open_bytes("two.dng", &dng).unwrap();
     take(&mut app, &ctx);
-    assert!(app.raw.is_none(), "the dialog waits while the second raw opens");
+    let shown = |app: &PhotocraftApp| app.raw.as_ref().map(|session| session.document);
+    assert_eq!(shown(&app), Some(first), "the dialog does not wait for the second raw");
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": 1.0}}})).unwrap().unwrap();
     land(&mut app);
     take(&mut app, &ctx);
     let tiles = app.framework.dialogs.get::<HostedWorkspace<RawDevelopWorkspace>>().expect("RAW Develop is open").workspace().items().len();
     assert_eq!(tiles, app.session.documents().len(), "one tile per raw opened");
+    assert_eq!((shown(&app), settings(&app).map(|s| s.exposure)), (Some(first), Some(1.0)), "the raw shown stays, with its edit");
+
+    app.open_bytes("three.dng", &dng).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"cancel": true}})).unwrap().unwrap();
+    land(&mut app);
+    take(&mut app, &ctx);
+    assert!(app.raw.is_none() && app.session.documents().is_empty(), "the raw still opening does not bring the dialog back");
 }
 
 /// A raw whose Open fails stays in the filmstrip with its settings, and the dialog comes back

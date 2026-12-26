@@ -29,7 +29,7 @@ pub(super) fn formats() -> Vec<SaveFormat> {
 }
 
 /// What the file names read from `raw`: its file name, the name of its folder and its capture date.
-fn name_input(app: &PhotocraftApp, raw: &RawOpen) -> NameInput {
+pub(super) fn name_input(app: &PhotocraftApp, raw: &RawOpen) -> NameInput {
     let mut input = NameInput::new(raw.name.clone());
     if let Some(path) = raw.path.as_deref() {
         let parent = std::path::Path::new(path).parent().and_then(|dir| dir.file_name()).map(|name| name.to_string_lossy().into_owned());
