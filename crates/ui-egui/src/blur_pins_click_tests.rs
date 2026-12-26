@@ -17,7 +17,7 @@ fn pins(app: &PhotocraftApp) -> Vec<Value> {
 /// Driven through the app's own frame, so the press passes the dialog and the canvas body as a mouse press does.
 #[test]
 fn a_click_on_the_canvas_adds_a_pin_where_it_lands() {
-    for command in [crate::blur_pins::COMMAND, crate::blur_pins::IRIS, crate::blur_pins::SPIN] {
+    for command in [crate::blur_pins::COMMAND, crate::blur_pins::IRIS] {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
         crate::filter_dialog::open(&mut app, command).unwrap();

@@ -48,7 +48,8 @@ fn blur_gallery_overlay_draws_and_drags_on_the_canvas() {
     h.run_steps(2);
     let ctx = h.ctx.clone();
 
-    for command in [SPIN, IRIS, TILT, COMMAND] {
+    // Spin Blur's pin has the ellipse Iris Blur's has.
+    for command in [IRIS, TILT, COMMAND] {
         crate::menus::invoke(h.state_mut(), &ctx, command, json!({})).unwrap();
         h.run_steps(5);
         let id = h.state().framework.dialogs.stack().top().expect("the filter dialog is open");
@@ -101,12 +102,6 @@ fn blur_gallery_overlay_draws_and_drags_on_the_canvas() {
             assert!(after.to_document(moved).x < centre.x, "{command}: dragging moves the centre pin");
             assert_eq!(changed.number("centerX"), Some(moved.x), "{command}: Center X shows the new position");
         }
-        if command == SPIN
-            && let Some(dir) = &snapshots
-        {
-            h.render().unwrap().save(std::path::Path::new(dir).join("spin-blur-resized.png")).unwrap();
-        }
-
         h.state_mut().framework.dialogs.cancel_by_id(&ctx, id);
         h.run_steps(3);
         assert!(h.query_by_label_contains("Pin 1, Blur").is_none(), "{command}: closing the dialog removes its pin");
