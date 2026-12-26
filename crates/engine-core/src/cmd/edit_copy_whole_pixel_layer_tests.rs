@@ -76,7 +76,9 @@ fn a_locked_layer_pastes_with_its_lock() {
     s.execute("layer.setProps", json!({"locks": {"all": true}})).unwrap();
     s.execute("edit.copy", json!({})).unwrap();
     s.execute("edit.paste", json!({})).unwrap();
-    assert!(active(&s).name == "Blue" && active(&s).locks.all, "the layer with its lock");
+    assert_eq!(names(&s), ["Background", "Blue", "Blue"]);
+    assert!(active(&s).locks.all, "the copy keeps the lock");
+    assert_eq!(s.active().unwrap().active_layer, s.active().unwrap().doc.layers.last().map(|l| l.id), "the copy is active");
 }
 
 /// Paste Into and Paste Outside leave the clipboard's revision alone.

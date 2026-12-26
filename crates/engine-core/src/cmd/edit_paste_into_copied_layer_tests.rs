@@ -29,6 +29,12 @@ fn counts(s: &Session) -> (usize, usize) {
     (st.doc.walk().len(), st.history.past_len())
 }
 
+/// The active layer's mask over the canvas.
+fn mask(s: &Session) -> Vec<f32> {
+    let st = s.active().unwrap();
+    st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().unwrap().surface.read_region(Rect::new(0, 0, 60, 40))
+}
+
 #[test]
 fn a_layer_copied_whole_is_refused_until_pixels_are_copied() {
     for text in [false, true] {
@@ -74,15 +80,30 @@ fn merged_pixels_unmeasured_layers_and_a_mask_target_still_paste() {
         s.execute(command, json!({})).unwrap();
         assert_eq!(counts(&s).0, layers + 2, "two layers: {command}");
 
-        // A whole pixel layer into the layer's mask, targeted in the Channels panel as the menu reads it.
+        // A whole pixel layer into the layer's mask, targeted in the Channels panel as the menu reads it or named.
+        for named in [false, true] {
+            let mut s = session(false);
+            s.execute("edit.copy", json!({})).unwrap();
+            s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+            select(&mut s);
+            if !named {
+                s.execute("channel.target", json!({"channel": "mask"})).unwrap();
+                assert!(s.is_enabled(command), "{command} with the mask targeted");
+            }
+            let (before, (layers, steps)) = (mask(&s), counts(&s));
+            s.execute(command, if named { json!({"target": "mask"}) } else { json!({}) }).unwrap();
+            assert_eq!(counts(&s), (layers, steps + 1), "{command} into the mask, named {named}");
+            assert_ne!(mask(&s), before, "{command} changed the mask, named {named}");
+        }
+
+        // And into one colour channel.
         let mut s = session(false);
         s.execute("edit.copy", json!({})).unwrap();
-        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
-        s.execute("channel.target", json!({"channel": "mask"})).unwrap();
+        s.execute("channel.target", json!({"channel": 1})).unwrap();
         select(&mut s);
-        assert!(s.is_enabled(command), "{command} with the mask targeted");
-        let (layers, steps) = counts(&s);
+        assert!(s.is_enabled(command), "{command} with a colour channel targeted");
+        let layers = counts(&s).0;
         s.execute(command, json!({})).unwrap();
-        assert_eq!(counts(&s), (layers, steps + 1), "{command} into the mask");
+        assert_eq!(counts(&s).0, layers, "{command} into a colour channel");
     }
 }
