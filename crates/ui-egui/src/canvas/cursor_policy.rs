@@ -173,7 +173,8 @@ pub(crate) fn slice_knife_layer_locked(app: &PhotocraftApp) -> bool {
 /// and gets no plus); Precise Other Cursors (or Caps Lock, `precise`) the crosshair. `mods` and `at` are the
 /// press's while a drag runs, so the arrow does not flicker under an ⌥-drag: the components move
 /// away from the pointer only on release. Lent to a shape, pen or anchor tool by its keys
-/// (`direct_select::lends_path_selection`) it is the solid arrow everywhere (#25464, #25463).
+/// (`direct_select::lends_path_selection`) it is the solid arrow everywhere (#25464, #25463), as it is lent to Direct
+/// Selection over a component (#13213).
 pub(crate) fn path_selection_cursor(app: &PhotocraftApp, mods: Mods, at: Option<[f64; 2]>, precise: bool) -> Cursor {
     if precise {
         return Cursor::Painted(PaintedCursor::Crosshair);
