@@ -976,8 +976,8 @@ const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 const WHITE: [f32; 4] = [1.0; 4];
 
 /// #32458: Stagger turns the rows of the whole layer or mask, their pixels past the canvas too. The
-/// dark run after the white bar is 190 px long, 90 px of it on the canvas. A selection on a pixel
-/// layer keeps the turn inside its bounds.
+/// dark run after the white bar is 190 px long, 90 px of it on the canvas. A selection keeps the turn
+/// inside its bounds on a pixel layer; a smart filter turns the whole layer and shows it through.
 #[test]
 fn stagger_turns_the_layers_pixels_past_the_canvas() {
     let bar = [(190, BLACK), (20, WHITE), (190, BLACK)];
@@ -988,10 +988,9 @@ fn stagger_turns_the_layers_pixels_past_the_canvas() {
         if case == "smart object" {
             s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
         } else if case == "mask" {
-            s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+            s.execute("layer.layerMask.hideAll", json!({})).unwrap();
             s.edit("mask", |doc, active| {
                 let surface = &mut doc.layer_mut(active.unwrap()).unwrap().mask.as_mut().unwrap().surface;
-                surface.fill_rect(photocraft_geom::Rect::new(-100, 0, 300, 8), &[0.0]);
                 surface.fill_rect(photocraft_geom::Rect::new(90, 0, 110, 8), &[1.0]);
                 Ok(())
             })
@@ -1002,11 +1001,20 @@ fn stagger_turns_the_layers_pixels_past_the_canvas() {
         assert_eq!(white.len(), 20, "{case}: {white:?}");
         assert!(white[0] > 190 + 100, "{case} moved by the whole layer's dark run: {white:?}");
     }
-    let mut s = wide_rows(&bar);
-    s.execute("select.rect", json!({"x": 40, "y": 0, "width": 120, "height": 8})).unwrap();
-    let white = places(&staggered(&mut s, Value::Null));
-    assert_eq!(white.len(), 20, "{white:?}");
-    assert!(white[0] > 190 && white[19] < 260, "inside the selection: {white:?}");
+    for smart in [false, true] {
+        let mut s = wide_rows(&bar);
+        if smart {
+            s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        }
+        s.execute("select.rect", json!({"x": 40, "y": 0, "width": 120, "height": 8})).unwrap();
+        let white = places(&staggered(&mut s, Value::Null));
+        if smart {
+            assert!(white.is_empty(), "the bar left the selection: {white:?}");
+        } else {
+            assert_eq!(white.len(), 20, "{white:?}");
+            assert!(white[0] > 190 && white[19] < 260, "inside the selection: {white:?}");
+        }
+    }
 }
 
 /// #32458: a colour-only edit goes by the stored values of the channels it changes: with red

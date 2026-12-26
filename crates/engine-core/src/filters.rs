@@ -348,7 +348,11 @@ fn turns_rows(params: &FilterParams) -> bool {
 
 /// `surf` with the colours a colour-only edit goes by: as stored, clear pixels' too, all opaque and
 /// with the channels it leaves alone at zero. Stagger judges the brightness of these (measured, #32458).
-fn stored_colors(surf: &photocraft_raster::Surface, colors: crate::color_channels::ColorChannels) -> photocraft_raster::Surface {
+fn stored_colors(
+    surf: &photocraft_raster::Surface,
+    colors: crate::color_channels::ColorChannels,
+    ctx: &crate::jobs::JobCtx,
+) -> Result<photocraft_raster::Surface> {
     let format = surf.format();
     let count = surf.channels() - usize::from(format.alpha);
     let fix = |pixel: &mut [f32]| {
@@ -364,11 +368,12 @@ fn stored_colors(surf: &photocraft_raster::Surface, colors: crate::color_channel
     fix(&mut default);
     let mut out = photocraft_raster::Surface::with_default(format, &default);
     for (at, _) in surf.tiles() {
+        ctx.check()?;
         let mut region = surf.read_region(at.rect());
         region.chunks_exact_mut(surf.channels()).for_each(fix);
         out.write_region(at.rect(), &region);
     }
-    out
+    Ok(out)
 }
 
 /// The frame of filter `id` on pixels covering `content`: without a selection, Displace frames the
@@ -660,12 +665,14 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             let bounds = if fp.sizes_by_canvas() { doc_bounds } else { sel_bounds.filter(|b| !b.is_empty()).unwrap_or(doc_bounds) };
             // Neighbourhood filters repeat edge pixels at the canvas edge (or past it, where the
             // layer has off-canvas pixels) instead of fading in transparency, as Photoshop does.
+            // Stagger turns the rows of a whole layer mask, as wide as its layer (measured, #32458).
+            let whole_mask =
+                turns_rows(&fp) && sel_bounds.is_none_or(|b| b.is_empty()) && crate::channel_cmds::target_of(&p) == crate::channel_cmds::Target::Mask;
+            let masked = doc.layer(layer).and_then(|l| l.surface()).filter(|_| whole_mask).map(photocraft_raster::Surface::content_bounds);
             if let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, Some(layer), &p)? {
                 prepare_kernel(&mut fp)?;
-                let content = doc_bounds.union(&surf.content_bounds());
-                // Stagger turns the rows of the whole mask, past the canvas too (measured, #32458).
-                let whole = turns_rows(&fp) && sel_bounds.is_none_or(|b| b.is_empty());
-                let frame = if whole { content } else { bounds };
+                let content = doc_bounds.union(&surf.content_bounds()).union(&masked.unwrap_or(doc_bounds));
+                let frame = if whole_mask { content } else { bounds };
                 let area = algo::output_area(&fp, content, frame, sel_bounds);
                 *surf = filter(surf, &fp, area, frame, selection.as_ref(), algo::separable::edge_extent(doc_bounds, content))?;
                 return Ok(fp.clone());
@@ -758,7 +765,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                     let noisy = filter(&with_mode(surf, photocraft_color::ColorMode::Rgb), &fp, area, frame, selection.as_ref(), extent)?;
                     *surf = with_mode(&noisy, photocraft_color::ColorMode::Lab);
                 } else if turns_rows(&fp) {
-                    let stored = stored_colors(surf, colors);
+                    let stored = stored_colors(surf, colors, ctx)?;
                     // Lab goes by L; without L among the targets, by the targeted a or b.
                     *surf = if lab && !colors.contains(0) {
                         let turned = filter(&with_mode(&stored, photocraft_color::ColorMode::Rgb), &fp, area, frame, selection.as_ref(), extent)?;

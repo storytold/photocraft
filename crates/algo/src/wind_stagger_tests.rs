@@ -79,8 +79,8 @@ fn stagger_turns_a_row_by_the_dark_run_after_a_drop() {
         }
         // The same levels in another order are as bright: nothing turns.
         for k in 1..60u8 {
-            let [a, b, c] = [k, 3 * k, 4 * k + 7].map(|v| f32::from(v) / 255.0);
-            let equal = [vec![[a, b, c, 1.0]; 50], vec![[c, a, b, 1.0]; 50], vec![[b, c, a, 1.0]; 50]].concat();
+            let [a, b, c, alpha] = [k, 3 * k, 4 * k + 7, 255 - k % 2 * 4 * k].map(|v| f32::from(v) / 255.0);
+            let equal = [vec![[a, b, c, alpha]; 50], vec![[c, a, b, alpha]; 50], vec![[b, c, a, alpha]; 50]].concat();
             assert!(stagger(&equal, from_right).iter().all(|out| *out == equal), "{k}");
         }
     }
