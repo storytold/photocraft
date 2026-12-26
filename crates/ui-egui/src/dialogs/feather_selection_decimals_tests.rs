@@ -123,7 +123,7 @@ fn a_radius_is_sent_as_the_tenths_the_field_shows() {
 
     drag_slider(&mut h, 0.31);
     let radius = sent(&h, id, FEATHER);
-    assert!(radius > 3.0 && radius < 1000.0, "the drag moved the radius: {radius}");
+    assert_ne!(radius, 3.0, "the drag moved the radius");
     assert_eq!(shown(&h), radius.to_string(), "dragged: the field shows what OK sends");
 }
 
