@@ -1,5 +1,5 @@
-//! #19854: a Multichannel document's tab names its first active ink, "(Cyan/8)", not the mode;
-//! Quick Mask keeps "(Quick Mask/8)".
+//! #19854: a Multichannel document's tab names its first active ink, not the mode: "(Cyan/8...)" with every
+//! ink targeted (#28473), "(Cyan/8)" with one; Quick Mask keeps "(Quick Mask/8)".
 
 use serde_json::json;
 
@@ -29,7 +29,7 @@ fn quick_mask(app: &mut PhotocraftApp, on: bool) {
 fn the_tab_names_the_first_ink_after_the_conversion() {
     for (from, depth) in [("rgb", 8), ("rgb", 16), ("cmyk", 8)] {
         let app = multichannel(from, depth);
-        assert_eq!(title(&app), format!("oracle @ 100% (Cyan/{depth})"), "{from} {depth}");
+        assert_eq!(title(&app), format!("oracle @ 100% (Cyan/{depth}...)"), "{from} {depth}");
     }
 }
 
@@ -38,7 +38,7 @@ fn an_alpha_channel_behind_the_inks_does_not_change_the_name() {
     let mut app = multichannel("rgb", 8);
     app.run("channel.new", json!({})).unwrap();
     app.run("channel.target", json!({"channel": "composite"})).unwrap();
-    assert_eq!(title(&app), "oracle @ 100% (Cyan/8)");
+    assert_eq!(title(&app), "oracle @ 100% (Cyan/8...)");
 }
 
 #[test]
@@ -55,7 +55,7 @@ fn quick_mask_keeps_its_title() {
         quick_mask(&mut app, true);
         assert_eq!(title(&app), format!("oracle @ 100% (Quick Mask/{depth})"));
         quick_mask(&mut app, false);
-        assert_eq!(title(&app), format!("oracle @ 100% (Cyan/{depth})"), "leaving Quick Mask names the ink again");
+        assert_eq!(title(&app), format!("oracle @ 100% (Cyan/{depth}...)"), "leaving Quick Mask names the ink again");
     }
 }
 
