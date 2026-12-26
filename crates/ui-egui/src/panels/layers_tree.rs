@@ -9,11 +9,11 @@ use std::sync::Arc;
 use craft::behavior::IconId;
 use craft::imaging::ui::adjust::AdjustmentKind;
 use craft::layers::ui::filter::{EffectKind, FilterBy, FilterKind, LayerAttribute, LayerFilter, SmartKind, SmartSource};
-use craft::layers::ui::panel::MenuTarget;
+use craft::layers::ui::panel::{LayerMove, LayerPosition, MenuTarget};
 use craft::layers::ui::thumbs::{LayerThumb, LayerThumbKind, ThumbContents};
 use craft::layers::ui::tree::{
-    LayerInfo, LayerKind, LayerLocks, LayerPart, LayerProperties, LayerRowKey, LayerSelection, LayerTree, LayersFooterState, MaskInfo, SubRow, SubRowGroup,
-    SubRows, ThumbBadge,
+    BlendIcon, LayerInfo, LayerKind, LayerLocks, LayerPart, LayerProperties, LayerRowKey, LayerSelection, LayerTree, LayersFooterState, MaskInfo, SubRow,
+    SubRowGroup, SubRows, ThumbBadge,
 };
 use craft::theme::LabelColor as UiLabel;
 use craft::ui::contract::{Entry, MemoProps, PlainData, ReorderMove, Tracked};
@@ -38,9 +38,10 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 
 const SOLID_COLOR: &str = "layer.newFillLayer.solidColor";
+const GRADIENT_FILL: &str = "layer.newFillLayer.gradient";
 
 /// The fill layers the footer's new-adjustment menu lists under its adjustments.
-const FOOTER_FILLS: [&str; 3] = [SOLID_COLOR, "layer.newFillLayer.gradient", "layer.newFillLayer.pattern"];
+const FOOTER_FILLS: [&str; 3] = [SOLID_COLOR, GRADIENT_FILL, "layer.newFillLayer.pattern"];
 
 /// The adjustment layers the footer's new-adjustment menu lists, each as its command id, label and icon: the
 /// Adjustments panel's kinds, Clarity and Dehaze and Grain. A RAW Develop layer is made by command only until the RAW
@@ -54,14 +55,14 @@ fn footer_adjustments() -> impl Iterator<Item = (&'static str, &'static str, Ico
     })
 }
 
-/// The footer's new-adjustment menu commands the active document refuses, which the menu greys, each with the
-/// command's reason when it gives one (#26481).
-fn footer_refused(app: &PhotocraftApp) -> Vec<(&'static str, Option<String>)> {
+/// The footer's new-adjustment menu commands the active document refuses, which the menu greys, each with why
+/// (#26481).
+fn footer_refused(app: &PhotocraftApp) -> Vec<(&'static str, String)> {
     footer_adjustments()
         .map(|(id, ..)| id)
         .chain(FOOTER_FILLS)
         .filter(|id| !crate::menus::is_enabled(app, id))
-        .map(|id| (id, app.session.disabled_reason(id)))
+        .map(|id| (id, crate::shortcut_dispatch::disabled_reason(app, id)))
         .collect()
 }
 
@@ -131,7 +132,7 @@ struct LayersFacts<'a> {
     vector_mask_target: bool,
     new_layer_enabled: bool,
     /// The footer menu's commands the active document refuses ([`footer_refused`]).
-    footer_refused: Vec<(&'static str, Option<String>)>,
+    footer_refused: Vec<(&'static str, String)>,
     link_enabled: bool,
     #[memo_props(hash = "a plain model id")]
     hovered: Option<LayerId>,
@@ -142,9 +143,13 @@ struct LayersFacts<'a> {
     out_of_date: craft::ui::contract::Revision,
     /// The shared text engine's fonts, `None` while the installed-font scan runs (the missing-font warnings).
     fonts: Option<u64>,
+    /// Preferences › Interface › Show Simplified Right Click And Flyout Menus.
+    simplified_menus: bool,
     foreign_drag: bool,
     picked: Option<crate::smart_ui::FilterDrag>,
     no_thumbnails: bool,
+    /// [`PhotoLayers::pixel_stretch`].
+    pixel_stretch: u32,
     /// The Layer Style dialog's live preview document, by address (it is replaced, never changed in place): the
     /// panel's Opacity, Fill and blending badge follow it (#14861).
     live: Option<usize>,
@@ -188,9 +193,11 @@ pub(crate) fn model(
         missing: app.session.missing_links_revision(),
         out_of_date: app.session.out_of_date_links_revision(),
         fonts,
+        simplified_menus: app.session.prefs().interface.simplified_layer_menus,
         foreign_drag,
         picked,
         no_thumbnails: no_thumbnails(app),
+        pixel_stretch: app.ui.view.display_aspect().to_bits(),
         live: crate::layer_style::live_document(app, st.doc.id).map(|d| Arc::as_ptr(&d) as usize),
     };
     craft::ui::runtime::derived::derived(app.ctx(), model_id(), &facts, || Some(Tracked::new(PhotoLayers::new(app, st, filter, foreign_drag, picked))))
@@ -250,7 +257,7 @@ pub(crate) struct PhotoLayers {
     mask_shown_alone: bool,
     new_layer_enabled: bool,
     /// The footer menu's commands the active document refuses ([`footer_refused`]).
-    footer_refused: Vec<(&'static str, Option<String>)>,
+    footer_refused: Vec<(&'static str, String)>,
     link_enabled: bool,
     hovered: Option<LayerId>,
     /// A Type Mask session's working text, which the panel never lists.
@@ -269,12 +276,16 @@ pub(crate) struct PhotoLayers {
     psd_library: HashSet<String>,
     /// The type layers that use a font that is not installed; none while the installed-font scan runs.
     missing_fonts: HashSet<LayerId>,
+    /// Preferences › Interface › Show Simplified Right Click And Flyout Menus.
+    simplified_menus: bool,
     /// A layer drag from another document (a transfer) is under way: rows take no drop.
     foreign_drag: bool,
     /// The Smart Filter row selected on its own, as stored ([`crate::smart_ui::selected`]).
     picked: Option<crate::smart_ui::FilterDrag>,
     /// The rows show no thumbnails: each layer's kind glyph stands in for its thumbnail (#23461).
     no_thumbnails: bool,
+    /// The bits of the view's horizontal pixel stretch (`ViewOptions::display_aspect`), which pixel layers' thumbnails take.
+    pixel_stretch: u32,
     /// The Layer Style dialog's live preview of the document while Preview is on: the panel's Opacity, Fill and
     /// blending badge follow it before OK (#14861).
     #[plain_data(assume = "the document is replaced, never changed in place, while an Arc to it is shared")]
@@ -323,9 +334,11 @@ impl PhotoLayers {
             psd_embedded,
             psd_library,
             missing_fonts,
+            simplified_menus: app.session.prefs().interface.simplified_layer_menus,
             foreign_drag,
             picked,
             no_thumbnails: no_thumbnails(app),
+            pixel_stretch: app.ui.view.display_aspect().to_bits(),
             live: crate::layer_style::live_document(app, st.doc.id),
         }
     }
@@ -343,16 +356,47 @@ impl PhotoLayers {
         self.doc.layer(*id)
     }
 
+    /// The layer whose blend mode, Opacity, Fill and locks the panel shows: the topmost selected one, whichever was
+    /// clicked last (#31406).
+    fn shown_layer(&self) -> Option<&Layer> {
+        // The selection runs bottom to top, except that a group comes before the layers in it and stands above them.
+        let mut shown = *self.selected.last()?;
+        let mut at = self.parent(&shown);
+        while let Some(group) = at {
+            if self.selected.contains(&group) {
+                shown = group;
+            }
+            at = self.parent(&group);
+        }
+        self.layer(&shown)
+    }
+
     /// The layers a property edit changes: every selected layer with the active one among them,
     /// the Background left out of a several-layer change (#5856), else the active one.
     pub(crate) fn targets(&self) -> Vec<LayerId> {
         let Some(active) = self.active_layer else { return Vec::new() };
         let selection = self.selected.clone();
         if selection.len() > 1 && selection.contains(&active) {
-            selection.iter().copied().filter(|id| *id == active || !self.doc().is_background(*id)).collect()
+            selection.iter().copied().filter(|id| !self.doc().is_background(*id)).collect()
         } else {
             vec![active]
         }
+    }
+
+    /// The locks no target takes, whose buttons are greyed (#32061): the pixel locks where no target holds pixels of its
+    /// own, and Lock position on groups. Artboards and frames keep every lock.
+    fn locks_not_applicable(&self) -> LayerLocks {
+        let (mut pixels, mut position) = (false, false);
+        for l in self.targets().iter().filter_map(|id| self.layer(id)) {
+            let board = l.artboard().is_some() || l.frame.is_some();
+            pixels |= board || matches!(l.content, LayerContent::Raster(_));
+            position |= board || !l.is_group();
+        }
+        let mut locks = LayerLocks::default();
+        locks.transparency = !pixels;
+        locks.pixels = !pixels;
+        locks.position = !position;
+        locks
     }
 
     /// The selected Smart Filter row, while its smart object is the active layer and its row is
@@ -414,6 +458,31 @@ fn smart_filter_count(doc: &Document, id: &LayerId) -> usize {
 /// lists the last filter first); the same conversion turns an index back into its row.
 pub(crate) fn filter_index(doc: &Document, id: &LayerId, row: usize) -> Option<usize> {
     smart_filter_count(doc, id).checked_sub(1)?.checked_sub(row)
+}
+
+/// The blend list in the current language, with its separators: `group` adds Pass Through first, and a `current` mode
+/// the list lacks is added last.
+fn listed_blend_modes(group: bool, current: &str) -> Vec<Entry<String>> {
+    static CACHE: crate::i18n::LangCache<(bool, BlendMode), Vec<Entry<String>>> = crate::i18n::LangCache::new();
+    let current = BlendMode::from_key(current).or_else(|| blend_of(current)).unwrap_or(BlendMode::Normal);
+    let current = if current.has_psd_equivalent() { BlendMode::Normal } else { current };
+    CACHE.get_or_build((group, current), || {
+        // `blend_entry` makes the layer's own extra mode (Reflect, Negation...) head a group of its own.
+        let modes: Vec<BlendKeyEntry<BlendMode>> = super::layers::blend_options(group, current).into_iter().map(|(m, _)| super::blend_entry(m, m)).collect();
+        blend_entries(&modes, |mode| Label::from(tl!(mode.key.label()).to_string()))
+            .into_iter()
+            .map(|entry| match entry.value() {
+                Some(mode) => {
+                    let keyed = Entry::new(mode.key().to_string(), entry.label().clone());
+                    match entry.icon_spec() {
+                        Some(icon) => keyed.icon(icon.clone()),
+                        None => keyed,
+                    }
+                }
+                None => Entry::separator(),
+            })
+            .collect()
+    })
 }
 
 impl LayerTree for PhotoLayers {
@@ -497,6 +566,11 @@ impl LayerTree for PhotoLayers {
         info.linked = l.link_group.is_some();
         info.blend_key = l.blend.key().to_string();
         info.blend_label = (!matches!(l.blend, BlendMode::Normal | BlendMode::PassThrough)).then(|| tl!(l.blend.label()).to_string());
+        // The mode's group glyph sits before the label and stays when a narrow panel drops it (#18374).
+        info.blend_icon = info.blend_label.is_some().then(|| {
+            let group = super::BlendGroup::of(l.blend);
+            BlendIcon::new(group.icon(), group.name())
+        });
         info.effect_kinds = l.effects.items.iter().filter(|e| e.enabled()).filter_map(effect_kind).collect();
         let blended = self.live_layer(l);
         info.advanced_blending = blended.excluded_channels != 0 || blended.advanced != Default::default() || !blended.blend_if.is_default();
@@ -636,7 +710,7 @@ impl LayerTree for PhotoLayers {
     }
 
     fn properties(&self) -> Option<LayerProperties> {
-        let l = self.active_layer.and_then(|id| self.layer(&id))?;
+        let l = self.shown_layer()?;
         let mut p = LayerProperties::new(l.blend.key().to_string());
         // Pass Through is a group's mode: offered only when every target is a group.
         p.group = self.targets().iter().all(|id| self.layer(id).is_some_and(Layer::is_group));
@@ -646,28 +720,32 @@ impl LayerTree for PhotoLayers {
         p.locks = self.info(&l.id).locks;
         // A Background's blend and opacity are fixed; while its mask is shown alone in black and
         // white the three fields are not editable either (Photoshop, #19801). The overlay view and
-        // a filter mask's view leave them live.
-        p.editable = !self.doc().is_background(l.id) && !self.mask_shown_alone;
+        // a filter mask's view leave them live. The layer's own Lock All greys them too, a partial lock does not
+        // (#31168).
+        p.editable = !self.doc().is_background(l.id) && !self.mask_shown_alone && !l.locks.all;
         // An Indexed Color document takes no layer locks: the Lock row is greyed (#17606).
         p.locks_enabled = self.doc().mode != ColorMode::Indexed;
+        p.locks_not_applicable = self.locks_not_applicable();
         Some(p)
     }
 
+    /// The active layer's modes: those the document's colour mode and depth can't use stay listed, greyed, by the New
+    /// Layer dialog's rule. The language cache is shared across documents, so only this document's copy is greyed.
     fn blend_modes(&self, group: bool, current: &str) -> Vec<Entry<String>> {
-        static CACHE: crate::i18n::LangCache<(bool, BlendMode), Vec<Entry<String>>> = crate::i18n::LangCache::new();
-        let current = BlendMode::from_key(current).or_else(|| blend_of(current)).unwrap_or(BlendMode::Normal);
-        let current = if current.has_psd_equivalent() { BlendMode::Normal } else { current };
-        CACHE.get_or_build((group, current), || {
-            let modes: Vec<BlendKeyEntry<BlendMode>> =
-                super::layers::blend_options(group, current).into_iter().map(|(m, _)| super::blend_entry(m, m)).collect();
-            blend_entries(&modes, |mode| Label::from(tl!(mode.key.label()).to_string()))
-                .into_iter()
-                .map(|entry| match entry.value() {
-                    Some(mode) => Entry::new(mode.key().to_string(), entry.label().clone()),
-                    None => Entry::separator(),
-                })
-                .collect()
-        })
+        let greyed = photocraft_engine::new_layer::greyed_modes(self.doc());
+        listed_blend_modes(group, current)
+            .into_iter()
+            .map(|entry| match entry.value() {
+                Some(key) if greyed.iter().any(|mode| mode.key() == key) => entry.enabled(false),
+                _ => entry,
+            })
+            .collect()
+    }
+
+    /// Every mode stays live in the Mode filter: a layer keeps a mode its document no longer offers, after a mode change
+    /// or in an opened file.
+    fn filter_blend_modes(&self, current: &str) -> Vec<Entry<String>> {
+        listed_blend_modes(false, current)
     }
 
     fn footer(&self) -> LayersFooterState {
@@ -683,7 +761,14 @@ impl LayerTree for PhotoLayers {
         footer.delete_enabled = active.is_some();
         footer.new_layer_enabled = self.new_layer_enabled;
         footer.link_enabled = self.link_enabled;
-        footer.mask_label = crate::layer_menu_ui::mask_button_command(active, self.doc().selection.is_some(), false).map(|_| {
+        // Both buttons are for one layer without Lock All (#31405). The mask commands refuse a Lock All of a group around
+        // the layer as well; the effect commands read the layer's own lock only. The row menu keeps its own rule: a mask
+        // for every selected layer.
+        let several = self.selected.len() > 1;
+        footer.style_enabled = !several && !active.is_some_and(|l| l.locks.all);
+        let masks = !several && !active.is_some_and(|l| self.doc().effective_locks(l.id).all);
+        let mask_command = crate::layer_menu_ui::mask_button_command(active, self.doc().selection.is_some(), false);
+        footer.mask_label = mask_command.filter(|_| masks).map(|_| {
             if active.is_some_and(|l| l.mask.is_some()) {
                 tl!("Add vector mask").to_string()
             } else {
@@ -701,7 +786,7 @@ impl LayerTree for PhotoLayers {
             adjustments.push(Entry::emphasized_separator());
             adjustments.extend([
                 Entry::new(SOLID_COLOR.to_string(), tl!("Solid Color…").to_string()).icon(IconSpec::svg(IconId::new("circle_filled"))),
-                Entry::new("layer.newFillLayer.gradient".to_string(), tl!("Gradient…").to_string()).icon(IconSpec::svg(IconId::new("gradient"))),
+                Entry::new(GRADIENT_FILL.to_string(), tl!("Gradient…").to_string()).icon(IconSpec::svg(IconId::new("gradient"))),
                 Entry::new("layer.newFillLayer.pattern".to_string(), tl!("Pattern…").to_string()).icon(IconSpec::svg(IconId::new("grid"))),
             ]);
             let mut styles = vec![Entry::new(String::new(), tl!("Blending Options…").to_string()), Entry::separator()];
@@ -713,8 +798,7 @@ impl LayerTree for PhotoLayers {
         footer.adjustment_menu = adjustments
             .into_iter()
             .map(|entry| match entry.value().and_then(|id| self.footer_refused.iter().find(|(refused, _)| refused == id)) {
-                Some((_, Some(why))) => entry.disabled_reason(tl!(why).to_string()),
-                Some((_, None)) => entry.enabled(false),
+                Some((_, why)) => entry.disabled_reason(tl!(why).to_string()),
                 None => entry,
             })
             .collect();
@@ -735,7 +819,6 @@ impl LayerTree for PhotoLayers {
         if self.foreign_drag {
             return false;
         }
-        let doc = self.doc();
         let layers: Vec<LayerId> = mv.keys.iter().filter_map(|k| if let LayerRowKey::Layer(id) = k { Some(*id) } else { None }).collect();
         if let Some(LayerRowKey::Layer(parent)) = &mv.parent
             && self.layer(parent).is_some_and(|l| l.frame.is_some())
@@ -743,16 +826,13 @@ impl LayerTree for PhotoLayers {
             // Into a frame: one pixel layer or smart object becomes its content.
             return matches!(layers.as_slice(), [one] if self.layer(one).is_some_and(|l| matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_))));
         }
-        // Nothing moves the Background off the bottom or lands below it; Alt still copies it above.
-        let Some(bg) = doc.layers.first().filter(|b| doc.is_background(b.id)).map(|b| b.id) else { return true };
-        if !mv.copy && layers.contains(&bg) {
-            return false;
-        }
-        if mv.parent.is_none() {
-            let siblings = self.children(None).into_iter().filter(|id| !layers.contains(id)).count();
-            return mv.to < siblings || (mv.copy && layers.contains(&bg));
-        }
-        true
+        // Nothing moves the Background off the bottom; Alt still copies it above.
+        mv.copy || !layers.iter().any(|id| self.doc().is_background(*id))
+    }
+
+    /// No layer lands below the Background.
+    fn accepts_layer_move(&self, movement: &LayerMove<LayerId>) -> bool {
+        movement.position != LayerPosition::After || !self.doc().is_background(movement.target)
     }
 
     fn accepts_mask_drop(&self, from: &LayerId, part: LayerPart, to: &LayerId) -> bool {
@@ -784,10 +864,22 @@ impl LayerTree for PhotoLayers {
     }
 
     fn label_color_menu_title(&self, target: &MenuTarget<LayerId>) -> Option<Label> {
-        // The group menus call it Color, as the reference does; the other layer menus keep Label Color.
+        // The group menus and the short pixel layer menu call it Color, as the reference does; the others keep Label Color.
         let MenuKind::Layer(id) = menu_kind(self, target) else { return None };
         let l = self.layer(&id)?;
-        crate::layer_menu_ui::group_row_menu(l, target.on_selection, selection_has_group(self)).then(|| tl!("Color").to_string().into())
+        let color = simplified_row(self, target, id).is_some() || crate::layer_menu_ui::group_row_menu(l, target.on_selection, selection_has_group(self));
+        color.then(|| tl!("Color").to_string().into())
+    }
+
+    /// The hovered row's own blend mode, Opacity and Fill, whichever layer is active (#32059); a Layer Style dialog's
+    /// live preview counts, as it does in the panel's fields.
+    fn row_tip(&self, id: &LayerId) -> Option<Label> {
+        let l = self.live_layer(self.layer(id)?);
+        let percent = |share: f32| format!("{:.0}", f64::from(share) * 100.0);
+        let mode = crate::i18n::fmt(tl!("Blend mode: {mode}"), &[("mode", tl!(l.blend.label()))]);
+        let opacity = crate::i18n::fmt(tl!("Opacity: {opacity}%"), &[("opacity", &percent(l.opacity))]);
+        let fill = crate::i18n::fmt(tl!("Fill: {fill}%"), &[("fill", &percent(l.fill_opacity))]);
+        Some(Label::from(format!("{mode}\n{opacity}\n{fill}")))
     }
 
     fn hovered(&self) -> Option<LayerId> {
@@ -820,8 +912,16 @@ impl LayerTree for PhotoLayers {
             // The masks show the whole canvas.
             _ => doc.bounds(),
         };
-        Some(crate::app::thumb_aspect_of(shown))
+        let stretch = self.layer(&key.layer).map_or(1.0, |l| thumb_stretch(l, key, f32::from_bits(self.pixel_stretch)));
+        Some(crate::app::thumb_aspect_of(shown, stretch))
     }
+}
+
+/// The horizontal stretch of the thumbnail `key` of `layer` under the view's pixel stretch `view`: a pixel layer's own
+/// picture of the whole document takes it (#27931); masks, other layer kinds and Layer Bounds stay square-pixelled.
+fn thumb_stretch(layer: &Layer, key: &LayerThumb<LayerId>, view: f32) -> f32 {
+    let pixels = key.kind == LayerThumbKind::Pixels && key.contents != ThumbContents::LayerBounds && matches!(layer.content, LayerContent::Raster(_));
+    if pixels { view } else { 1.0 }
 }
 
 /// Whether the Layers panel shows no thumbnails (No Thumbnails).
@@ -832,6 +932,11 @@ fn no_thumbnails(app: &PhotocraftApp) -> bool {
 /// Whether a plain group is among the selected layers: a multi-selection's row menu is then a group menu (#17357).
 fn selection_has_group(tree: &PhotoLayers) -> bool {
     tree.selected.iter().filter_map(|id| tree.layer(id)).any(crate::layer_menu_ui::plain_group)
+}
+
+/// The short menu of a right-click on the name of the single layer `id` ([`crate::layer_menu_ui::simplified_entries`]).
+fn simplified_row(tree: &PhotoLayers, target: &MenuTarget<LayerId>, id: LayerId) -> Option<Vec<crate::layer_menu_ui::Entry>> {
+    if target.part.is_some() || target.on_selection { None } else { crate::layer_menu_ui::simplified_entries(tree.simplified_menus, tree.doc(), id) }
 }
 
 /// Which menu a right-click at a target opens.
@@ -915,9 +1020,9 @@ fn arrow_entries(doc: &Document, group: LayerId) -> Option<[Entry<String>; 2]> {
     Some([Entry::new(GROUP_THIS.to_string(), this.to_string()), Entry::new(GROUP_OTHERS.to_string(), others.to_string())])
 }
 
-/// The vector mask thumbnail menu's first entry: what a pick does to the mask.
-fn vector_mask_toggle_label(enabled: bool) -> &'static str {
-    if enabled { tl!("Disable Vector Mask") } else { tl!("Enable Vector Mask") }
+/// What a pick does to a vector mask, in the thumbnail's menu and in Layer › Vector Mask. English: each menu translates it.
+pub(crate) fn vector_mask_toggle_label(enabled: bool) -> &'static str {
+    if enabled { tl_en!("Disable Vector Mask") } else { tl_en!("Enable Vector Mask") }
 }
 
 /// The four thumbnail sizes, in menu order.
@@ -1099,7 +1204,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                 Entry::new("layer.layerStyle.blendingOptions".to_string(), tl!("Blending Options…").to_string())
                     .enabled(!background && crate::menus::is_enabled(app, "layer.layerStyle.blendingOptions")),
                 Entry::new("layer.layerContentOptions".to_string(), tl!("Edit Adjustment…").to_string())
-                    .enabled(matches!(l.content, LayerContent::Adjustment(_)) && crate::menus::is_enabled(app, "layer.layerContentOptions")),
+                    .enabled(matches!(l.content, LayerContent::Adjustment(_)) && super::layers_events::edits_adjustment(app)),
                 Entry::separator(),
                 Entry::new(SELECT_PIXELS.to_string(), tl!("Select Pixels").to_string()).enabled(!background && !group),
                 Entry::separator(),
@@ -1155,7 +1260,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
             let Some(mask) = tree.layer(&id).and_then(|l| l.vector_mask.as_ref()) else { return Vec::new() };
             let entry = |command: &str, label: &str| Entry::new(format!("{VECTOR_MASK}{command}"), label.to_string());
             vec![
-                entry("layer.vectorMask.enabled", vector_mask_toggle_label(mask.enabled)),
+                entry("layer.vectorMask.enabled", tl!(vector_mask_toggle_label(mask.enabled))),
                 Entry::separator(),
                 entry("layer.vectorMask.delete", tl!("Delete Vector Mask")),
                 // Greyed while the mask is disabled, as in the reference.
@@ -1188,6 +1293,12 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
             // the measured short Background menus (#18165) keep their rows.
             let name_layer =
                 target.part.is_none() && !target.on_selection && !short_background && !crate::layer_menu_ui::group_row_menu(l, target.on_selection, with_group);
+            if let Some(entries) = simplified_row(tree, target, id) {
+                let mut out = commands(entries, false, Some(l));
+                // The panel's Color submenu follows, set off as in the reference.
+                out.push(Entry::separator());
+                return out.into_iter().map(|entry| shortcut_row(app, entry)).collect();
+            }
             let mut out = commands(
                 crate::layer_menu_ui::row_entries(l, target.on_selection, has_selection, background, clip_base, mode, with_group),
                 target.on_selection,
@@ -1233,7 +1344,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                 && let Some(blending) = blending
             {
                 let command = "layer.layerContentOptions";
-                let edit = Entry::new(command.to_string(), tl!("Edit Adjustment…").to_string()).enabled(crate::menus::is_enabled(app, command));
+                let edit = Entry::new(command.to_string(), tl!("Edit Adjustment…").to_string()).enabled(super::layers_events::edits_adjustment(app));
                 rows.splice(blending + 1..blending + 1, [shortcut_row(app, edit), replace_adjustment_row(app, adjustment)]);
             }
             return rows;
@@ -1280,11 +1391,15 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
 /// glyph, for the local contrast it adds (#22746).
 pub(super) const CLARITY_DEHAZE_ICON: &str = "contrast";
 
+/// Light's glyph (#6543).
+pub(super) const LIGHT_ICON: &str = "sun";
+
 /// The glyph of the `layer.newAdjustmentLayer.{key}` command in the footer's menu: the panel kind's, or the app's own
 /// for Clarity and Dehaze and Grain; none for a kind the menu leaves out.
 fn adjustment_key_icon(key: &str) -> Option<IconId> {
     match AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key) {
         Some(kind) => Some(kind.icon()),
+        None if key == "light" => Some(IconId::new(LIGHT_ICON)),
         None if key == "clarityDehaze" => Some(IconId::new(CLARITY_DEHAZE_ICON)),
         None if key == "grain" => Some(GRAIN_GLYPH),
         None => None,
@@ -1296,6 +1411,7 @@ fn adjustment_key_icon(key: &str) -> Option<IconId> {
 /// kept as imported.
 fn adjustment_icon(adj: &Adjustment) -> Option<IconId> {
     match adj {
+        Adjustment::Light { .. } => Some(IconId::new(LIGHT_ICON)),
         Adjustment::ClarityDehaze { .. } => Some(IconId::new(CLARITY_DEHAZE_ICON)),
         Adjustment::RawDevelop { .. } => Some(IconId::new("camera")),
         Adjustment::Grain { .. } => Some(GRAIN_GLYPH),
@@ -1323,7 +1439,11 @@ pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
         Adjustment::Threshold { .. } => AdjustmentKind::Threshold,
         Adjustment::GradientMap { .. } => AdjustmentKind::GradientMap,
         Adjustment::SelectiveColor { .. } => AdjustmentKind::SelectiveColor,
-        Adjustment::ClarityDehaze { .. } | Adjustment::Grain { .. } | Adjustment::RawDevelop { .. } | Adjustment::Unsupported { .. } => return None,
+        Adjustment::Light { .. }
+        | Adjustment::ClarityDehaze { .. }
+        | Adjustment::Grain { .. }
+        | Adjustment::RawDevelop { .. }
+        | Adjustment::Unsupported { .. } => return None,
     })
 }
 
@@ -1423,10 +1543,10 @@ impl LayerThumbDisplay {
         Some(Self { canvas: canvas? })
     }
 
-    fn render(&self, surface: &Surface, frame: Rect, request: &ThumbRequest, paper: &ThumbPaper) -> egui::ColorImage {
+    fn render(&self, surface: &Surface, frame: Rect, stretch: f32, request: &ThumbRequest, paper: &ThumbPaper) -> egui::ColorImage {
         let format = surface.format();
         let mut pixel = [0.0; 4];
-        let (w, h, px) = reduced(frame, request.side, |x, y| {
+        let (w, h, px) = reduced(frame, request.side, stretch, |x, y| {
             surface.read_pixel(x, y, &mut pixel[..format.channels()]);
             photocraft_raster::to_rgba(&format, &pixel)
         });
@@ -1519,11 +1639,13 @@ const THUMB_SAMPLES: u32 = 4;
 /// Document area `frame` reduced to a picture `side` pixels on its longer side, at `thumb_image`'s size: each texel
 /// the premultiplied average of up to [`THUMB_SAMPLES`]² pixels spread evenly over its part of the frame, so fine
 /// detail stays legible instead of aliasing to whichever pixel sits at the texel's centre (#12055); a texel spanning
-/// one pixel or less reads the one at its centre. `read` gives the straight RGBA of the pixel at document `(x, y)`; the result is straight RGBA, by rows.
-fn reduced(frame: Rect, side: u32, mut read: impl FnMut(i32, i32) -> [f32; 4]) -> (usize, usize, Vec<[f32; 4]>) {
+/// one pixel or less reads the one at its centre. `stretch` scales the picture's width against its height (the view's
+/// pixel aspect). `read` gives the straight RGBA of the pixel at document `(x, y)`; the result is straight RGBA, by rows.
+fn reduced(frame: Rect, side: u32, stretch: f32, mut read: impl FnMut(i32, i32) -> [f32; 4]) -> (usize, usize, Vec<[f32; 4]>) {
     let (fw, fh) = (i64::from(frame.width().max(1)), i64::from(frame.height().max(1)));
-    let scale = f64::from(side.max(1)) / fw.max(fh) as f64;
-    let (w, h) = (((fw as f64 * scale).round() as i64).max(1), ((fh as f64 * scale).round() as i64).max(1));
+    let wide = fw as f64 * f64::from(stretch);
+    let scale = f64::from(side.max(1)) / wide.max(fh as f64);
+    let (w, h) = (((wide * scale).round() as i64).max(1), ((fh as f64 * scale).round() as i64).max(1));
     // Samples per texel along each axis: the pixels a texel spans, at most THUMB_SAMPLES.
     let n = ((fw + w - 1) / w).max((fh + h - 1) / h).clamp(1, i64::from(THUMB_SAMPLES));
     // The document coordinates of the samples along an axis `len` pixels long from `origin`, `n` per texel of `count`.
@@ -1565,8 +1687,8 @@ fn reduced(frame: Rect, side: u32, mut read: impl FnMut(i32, i32) -> [f32; 4]) -
 }
 
 /// [`reduced`] as a picture.
-fn reduced_image(frame: Rect, side: u32, read: impl FnMut(i32, i32) -> [f32; 4]) -> egui::ColorImage {
-    let (w, h, px) = reduced(frame, side, read);
+fn reduced_image(frame: Rect, side: u32, stretch: f32, read: impl FnMut(i32, i32) -> [f32; 4]) -> egui::ColorImage {
+    let (w, h, px) = reduced(frame, side, stretch, read);
     let pixels = px.into_iter().map(|c| {
         let [r, g, b, a] = rgba8(c);
         egui::Color32::from_rgba_unmultiplied(r, g, b, a)
@@ -1606,7 +1728,8 @@ impl ThumbSource<LayerThumb<LayerId>> for PhotoThumbs<'_> {
             return revision;
         }
         let display = l.surface().and_then(|surface| self.display_for(surface)).map(|display| display.canvas.key);
-        Revision::of(&(revision.get(), display, self.paper.revision(), request.pixels_per_point.to_bits()))
+        let stretch = thumb_stretch(l, key, self.app.ui.view.display_aspect()).to_bits();
+        Revision::of(&(revision.get(), display, self.paper.revision(), request.pixels_per_point.to_bits(), stretch))
     }
 
     fn render(&self, key: &LayerThumb<LayerId>, request: &ThumbRequest) -> ThumbRender {
@@ -1630,7 +1753,7 @@ impl PhotoThumbs<'_> {
         let size = |r: photocraft_geom::Rect| craft::behavior::PixelSize::new(r.width().max(1), r.height().max(1));
         let gray = |surface: &photocraft_raster::Surface| {
             let mut v = [0.0f32; 1];
-            reduced_image(canvas, request.side, |x, y| {
+            reduced_image(canvas, request.side, 1.0, |x, y| {
                 surface.read_pixel(x, y, &mut v);
                 let g = v[0].clamp(0.0, 1.0);
                 [g, g, g, 1.0]
@@ -1675,12 +1798,13 @@ impl PhotoThumbs<'_> {
                         Some(place) if key.kind == LayerThumbKind::FrameContent => place,
                         _ => crate::app::layer_thumb_frame(l, area, key.contents == ThumbContents::LayerBounds),
                     };
+                    let stretch = thumb_stretch(l, key, self.app.ui.view.display_aspect());
                     if let Some(display) = self.display_for(surface) {
-                        return ThumbRender::Ready(display.render(surface, frame, request, &self.paper));
+                        return ThumbRender::Ready(display.render(surface, frame, stretch, request, &self.paper));
                     }
                     let n = surface.channels();
                     let mut px = [0.0f32; 8];
-                    ThumbRender::Ready(reduced_image(frame, request.side, |x, y| {
+                    ThumbRender::Ready(reduced_image(frame, request.side, stretch, |x, y| {
                         let Some(px) = px.get_mut(..n) else { return [0.0; 4] };
                         surface.read_pixel(x, y, px);
                         photocraft_raster::to_rgba(&surface.format(), px)
@@ -1731,6 +1855,10 @@ mod layers_row_menu_copy_css_svg_tests;
 #[cfg(test)]
 #[path = "layers_row_menu_type_entries_tests.rs"]
 mod layers_row_menu_type_entries_tests;
+
+#[cfg(test)]
+#[path = "layers_several_selected_values_tests.rs"]
+mod layers_several_selected_values_tests;
 
 #[cfg(test)]
 #[path = "layers_row_menu_fits_tests.rs"]
@@ -1784,8 +1912,23 @@ mod layers_row_menu_adjustment_entries_tests;
 mod layers_indexed_lock_row_tests;
 
 #[cfg(test)]
+#[path = "layers_lock_all_greyed_fields_tests.rs"]
+mod layers_lock_all_greyed_fields_tests;
+
+#[cfg(test)]
+#[path = "layers_footer_fx_mask_greyed_tests.rs"]
+mod layers_footer_fx_mask_greyed_tests;
+
+#[cfg(test)]
+#[path = "layers_blend_list_greyed_tests.rs"]
+mod layers_blend_list_greyed_tests;
+
+#[cfg(test)]
 #[path = "layers_inherited_lock_icon_tests.rs"]
 mod layers_inherited_lock_icon_tests;
+#[cfg(test)]
+#[path = "layers_row_tip_tests.rs"]
+mod layers_row_tip_tests;
 
 #[cfg(test)]
 #[path = "../layers_thumbnail_transparency_grid_tests.rs"]
