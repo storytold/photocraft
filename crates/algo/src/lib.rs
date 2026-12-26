@@ -1605,6 +1605,7 @@ fn apply_tiled_with_impl(
             TileData::Samples(data)
         }
     };
+    let usm = sharpen::exact::rgba8::Plan::new(surface, params, prepare_fast_paths && selection.is_none());
     let run = |t: &Rect| -> (Rect, TileData) {
         // Cancelled: skip the remaining tiles of the group (the result is discarded).
         if ctl.cancelled() {
@@ -1636,6 +1637,10 @@ fn apply_tiled_with_impl(
             }
             tick();
             return (*t, finish(data));
+        }
+        if let Some(bytes) = usm.as_ref().and_then(|plan| plan.tile(surface, *t, extent, ctl)) {
+            tick();
+            return (*t, TileData::Encoded(bytes));
         }
         let owned;
         let src = match (&shared, halo) {
