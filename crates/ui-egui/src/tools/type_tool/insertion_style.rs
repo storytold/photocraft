@@ -161,8 +161,9 @@ pub(super) fn toggle(app: &mut PhotocraftApp, flipped: impl FnOnce(&photocraft_d
 fn drop_if_inherited(app: &mut PhotocraftApp) {
     let Some(mut next) = app.ui.type_insertion_style.take() else { return };
     if let Some((inherited, _)) = styles_at(app) {
-        if (next.style.size_pt - inherited.size_pt).abs() <= inherited.size_pt * 1e-5 {
+        if (next.style.size_pt - inherited.size_pt).abs() <= (inherited.size_pt * 1e-5).min(1e-3) {
             next.style.size_pt = inherited.size_pt;
+            next.size_explicit = false;
         }
         if next.style == inherited {
             return;
