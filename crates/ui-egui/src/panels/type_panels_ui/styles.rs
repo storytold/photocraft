@@ -100,6 +100,18 @@ pub(crate) fn run_fired(_app: &mut PhotocraftApp, _ctx: &egui::Context, _command
     false
 }
 
+/// Deletes the paragraph style `id`. During a text edit it is part of the edit's state, so Cancel takes it back with
+/// the rest (#31560).
+fn delete_paragraph_style(app: &mut PhotocraftApp, id: u64) {
+    let mut p = json!({ "id": id });
+    if let Some(ed) = crate::type_tool::active_edit(app) {
+        p["coalesce"] = json!(ed.session);
+    }
+    if super::run(app, "type.paragraphStyle.delete", p).is_some() {
+        crate::type_tool::name_edit_history(app);
+    }
+}
+
 /// Whether the runs, each a length and a value, that reach into `start..end` all have the same value.
 fn alike<T: PartialEq>(runs: impl IntoIterator<Item = (usize, T)>, start: usize, end: usize) -> bool {
     let (mut at, mut last) = (0, None::<T>);
@@ -278,7 +290,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         Some(TextStyleAction::Delete(id)) if !paragraph => delete_character_styles_prompt::request(app, &[id]),
         Some(TextStyleAction::DeleteHighlighted) if !paragraph => delete_character_styles_prompt::request(app, &highlighted),
         Some(TextStyleAction::Delete(id)) => {
-            super::run(app, &format!("{prefix}.delete"), json!({ "id": id }));
+            delete_paragraph_style(app, id);
             app.ui.type_panels.options = None;
         }
         Some(TextStyleAction::Options(id)) if !paragraph => {
@@ -295,7 +307,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         }
         Some(TextStyleAction::DeleteHighlighted) => {
             for id in highlighted.iter().filter(|id| **id != 0) {
-                super::run(app, &format!("{prefix}.delete"), json!({ "id": id }));
+                delete_paragraph_style(app, *id);
             }
             app.ui.type_panels.options = None;
         }
