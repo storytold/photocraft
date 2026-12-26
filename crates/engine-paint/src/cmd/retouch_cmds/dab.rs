@@ -358,22 +358,77 @@ fn linear_midtones(v: f32, e: f32, burn: bool) -> f32 {
     if burn { v - d } else { v + d }
 }
 
-/// The Grayscale and layer-mask reference was measured at Exposure 50 % only (#12675, #12689);
-/// other exposures keep the RGB curve.
+/// The single-channel reference was measured at Exposure 50 % only (#12675, #12689, #33247). Other
+/// exposures keep the RGB curve in 8-bit Grayscale and on layer masks; see [`single_channel_burn`]
+/// for Burn on the other targets, where Dodge keeps the RGB curve at every exposure.
 const MEASURED_SINGLE_CHANNEL_EXPOSURE: f32 = 0.5;
 
 /// The 32-bit reference was measured at Exposure 50 % only (#12687, #12674); other exposures keep the
 /// gamma curve.
 const MEASURED_LINEAR_EXPOSURE: f32 = 0.5;
 
+/// What a Dodge or Burn stroke tones, as far as the reference's measured curves tell targets apart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum ToneTarget {
+    Pixels,
+    LayerMask,
+    /// An alpha channel or the Quick Mask.
+    AlphaOrQuickMask,
+    /// One colour channel of an RGB document.
+    OneColorChannel,
+    /// A target that wasn't measured (a filter mask, a spot channel or an ink): it keeps the RGB curve.
+    Other,
+}
+
+impl ToneTarget {
+    fn of(s: &Session, p: &Value) -> Result<Self> {
+        use crate::channel_cmds::{Target, is_spot_target, target_of};
+        let doc = s.active().map(|st| &st.doc);
+        Ok(match target_of(p) {
+            Target::Pixels => {
+                let one = crate::color_channels::target(s, p)?.is_some_and(|c| c.len() == 1);
+                if one && doc.is_some_and(|d| d.mode == ColorMode::Rgb) { Self::OneColorChannel } else { Self::Pixels }
+            }
+            Target::Mask => Self::LayerMask,
+            Target::Alpha(_) if doc.is_some_and(|d| is_spot_target(d, p)) => Self::Other,
+            Target::Alpha(_) | Target::QuickMask => Self::AlphaOrQuickMask,
+            Target::FilterMask => Self::Other,
+        })
+    }
+
+    /// Dodge and Burn were both measured here at 50 % (#12675, #12689).
+    fn measured_for_both(self, fmt: PixelFormat) -> bool {
+        matches!((self, fmt.mode, fmt.sample), (Self::Pixels | Self::LayerMask, ColorMode::Grayscale, SampleType::U8))
+    }
+
+    /// Only Burn was measured here (#33247).
+    fn measured_for_burn(self, fmt: PixelFormat) -> bool {
+        matches!(
+            (self, fmt.mode, fmt.sample),
+            (Self::Pixels, ColorMode::Grayscale, SampleType::U16)
+                | (Self::AlphaOrQuickMask, ColorMode::Grayscale, SampleType::U8)
+                | (Self::OneColorChannel, ColorMode::Rgb, SampleType::U8)
+        )
+    }
+}
+
+/// [`single_channel_midtones`] for a Burn at any exposure `e`: measured at 50 %, and growing linearly
+/// with Exposure as the reference's RGB Burn with Protect Tones off does (#12659). The reference has no
+/// Protect Tones on these targets: they give its results with it off.
+fn single_channel_burn(c: [f32; 3], e: f32) -> [f32; 3] {
+    c.map(|v| v + (single_channel_midtones(v, true) - v) * (e / MEASURED_SINGLE_CHANNEL_EXPOSURE))
+}
+
 /// How far a held tone stroke may take a pixel, from its original colour ([`tone_stroke`]).
 type ToneLimit = Box<dyn Fn([f32; 3]) -> [f32; 3] + Send + Sync>;
 
 /// What one Burn dab at 100 % Exposure does to a colour in `fmt`: the limit of Burn's held airbrush
-/// build-up (#12665). At 100 % the measured-exposure curves of [`DabTool::effect`] don't apply, so
-/// this is the curve that effect itself uses there.
-fn full_exposure_burn(fmt: PixelFormat, range: ToneRange, protect: bool) -> ToneLimit {
-    if fmt.sample == SampleType::F32 {
+/// build-up (#12665). It is the curve [`DabTool::effect`] itself uses at 100 %, where the curves
+/// that are used at their measured exposure only don't apply.
+fn full_exposure_burn(fmt: PixelFormat, range: ToneRange, protect: bool, target: ToneTarget) -> ToneLimit {
+    if protect && range == ToneRange::Midtones && target.measured_for_burn(fmt) {
+        Box::new(move |c| single_channel_burn(c, 1.0))
+    } else if fmt.sample == SampleType::F32 {
         Box::new(move |c| dodge_burn_float(c, 1.0, range, true, protect))
     } else {
         Box::new(move |c| dodge_burn(c, 1.0, range, true, protect))
@@ -438,7 +493,7 @@ fn tone_range(p: &Value, cmd: &str) -> Result<ToneRange> {
 /// turned into its per-dab effect, for the commit and the live preview alike.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum DabTool {
-    Tone { burn: bool, range: ToneRange, exposure: f32, protect: bool, single: bool, alt_swap: bool },
+    Tone { burn: bool, range: ToneRange, exposure: f32, protect: bool, target: ToneTarget, alt_swap: bool },
     Sponge { saturate: bool, vibrance: bool, flow: f32, single: bool },
     Focus { sharpen: bool, strength: f32, protect: bool, canvas: Rect, mode: BlendMode, cmyk: DocCmyk },
     Smudge { strength: f32, finger: Option<[f32; 4]>, max_size: f32, mode: BlendMode },
@@ -513,10 +568,7 @@ impl DabTool {
                     range: tone_range(p, cmd)?,
                     exposure: num(p, "exposure", 50.0).clamp(1.0, 100.0) / 100.0,
                     protect: flag(p, "protectTones", true),
-                    // The layer's pixels or its layer mask: there a Grayscale surface takes the
-                    // reference's single-channel curve. An alpha channel, the Quick Mask and a
-                    // filter mask weren't measured.
-                    single: matches!(crate::channel_cmds::target_of(p), crate::channel_cmds::Target::Pixels | crate::channel_cmds::Target::Mask),
+                    target: ToneTarget::of(s, p)?,
                     // A stroke the other tool swapped to with ⌥ held (#12676).
                     alt_swap: flag(p, "altSwap", false),
                 };
@@ -581,17 +633,22 @@ impl DabTool {
     pub(super) fn effect(&self, fmt: PixelFormat, spacing: f32, airbrush: bool) -> DabEffect {
         let sp = spacing;
         let limit = match *self {
-            Self::Tone { burn: true, range, protect, .. } if airbrush => Some(full_exposure_burn(fmt, range, protect)),
+            Self::Tone { burn: true, range, protect, target, .. } if airbrush => Some(full_exposure_burn(fmt, range, protect, target)),
             _ => None,
         };
         match self.clone() {
             // An 8-bit Grayscale document or layer mask has its own default curve in the reference
-            // (#12675, #12689). Other depths, ranges, exposures, Protect Tones off and the other
-            // single-channel targets weren't measured and keep the RGB curve.
-            Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, single: true, .. }
-                if fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8 && (exposure - MEASURED_SINGLE_CHANNEL_EXPOSURE).abs() < 1e-4 =>
+            // (#12675, #12689). Other ranges, exposures and Protect Tones off weren't measured and
+            // keep the RGB curve.
+            Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, target, .. }
+                if target.measured_for_both(fmt) && (exposure - MEASURED_SINGLE_CHANNEL_EXPOSURE).abs() < 1e-4 =>
             {
                 tone_stroke(fmt, airbrush, limit, None, move |c| c.map(|v| single_channel_midtones(v, burn)))
+            }
+            // Burn takes that curve on the other single-channel targets too (#33247). Dodge, other
+            // ranges and Protect Tones off weren't measured there and keep the RGB curve.
+            Self::Tone { burn: true, range: ToneRange::Midtones, exposure, protect: true, target, .. } if target.measured_for_burn(fmt) => {
+                tone_stroke(fmt, airbrush, limit, None, move |c| single_channel_burn(c, exposure))
             }
             // A 32-bit RGB document holds linear values, which the reference's default Dodge and Burn
             // tone with their own curve. Grayscale, the other ranges, Protect Tones off and the other

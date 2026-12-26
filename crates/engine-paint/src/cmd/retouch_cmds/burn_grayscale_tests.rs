@@ -1,6 +1,7 @@
-//! Burn in an 8-bit Grayscale document and on a layer mask uses the reference's single-channel
-//! curve (#12675); RGB documents and the cases the reference wasn't measured in keep the RGB
-//! curve. The helpers are shared with `dodge_grayscale_tests`.
+//! Burn uses the reference's single-channel curve in 8- and 16-bit Grayscale documents and, in 8
+//! bits, on a layer mask, an alpha channel, the Quick Mask and one colour channel (#12675, #33247); RGB
+//! documents and the cases the reference wasn't measured in keep the RGB curve. The helpers are
+//! shared with `dodge_grayscale_tests`.
 
 use super::LiveDab;
 use crate::Session;
@@ -96,14 +97,16 @@ pub(super) fn rgb_curve(e: f32, range: ToneRange, burn: bool, protect: bool) -> 
     GREYS.iter().map(|&g| dodge_burn([f32::from(g) / 255.0; 3], e, range, burn, protect)[0] * 255.0).collect()
 }
 
-/// The cases the reference wasn't measured in keep the RGB curve: 16- and 32-bit Grayscale, a
-/// mask in a 16- or 32-bit document, the other ranges and exposures, Protect Tones off, an alpha
-/// channel and the Quick Mask.
+/// The cases neither tool was measured in keep the RGB curve: 32-bit Grayscale, a mask in a 16- or
+/// 32-bit document, the other ranges and Protect Tones off, and in 8-bit Grayscale the other
+/// exposures. So does Dodge in 16-bit Grayscale.
 pub(super) fn keeps_rgb_curve_where_not_measured(cmd: &str, burn: bool) {
     let mid = |e, protect| rgb_curve(e, ToneRange::Midtones, burn, protect);
     for depth in [16, 32] {
         let tol = if depth == 16 { 0.05 } else { 0.01 };
-        assert_near(&click_each(&mut doc("gray", depth), cmd, &json!({})), &mid(0.5, true), tol, &format!("{cmd} gray {depth}-bit"));
+        if depth == 32 || !burn {
+            assert_near(&click_each(&mut doc("gray", depth), cmd, &json!({})), &mid(0.5, true), tol, &format!("{cmd} gray {depth}-bit"));
+        }
         assert_near(&click_each(&mut masked(depth), cmd, &json!({"target": "mask"})), &mid(0.5, true), tol, &format!("{cmd} mask {depth}-bit"));
     }
     let cases = [
@@ -118,8 +121,11 @@ pub(super) fn keeps_rgb_curve_where_not_measured(cmd: &str, burn: bool) {
         let want: Vec<f32> = want.iter().map(|v| v.round()).collect();
         assert_near(&click_each(&mut doc("gray", 8), cmd, &extra), &want, 0.51, &format!("{cmd} gray 8-bit {extra}"));
     }
-    let want: Vec<f32> = mid(0.5, true).iter().map(|v| v.round()).collect();
-    let mut s = doc("gray", 8);
+}
+
+/// An 8-bit RGB document whose first alpha channel holds the `GREYS` bands.
+pub(super) fn alpha_channel() -> Session {
+    let mut s = doc("rgb", 8);
     s.execute("channel.new", json!({})).unwrap();
     s.edit("bands", |doc, _| {
         let b = doc.bounds();
@@ -127,8 +133,12 @@ pub(super) fn keeps_rgb_curve_where_not_measured(cmd: &str, burn: bool) {
         Ok(())
     })
     .unwrap();
-    assert_near(&click_each(&mut s, cmd, &json!({"target": {"channel": 0}})), &want, 0.51, &format!("{cmd} alpha channel"));
-    let mut s = doc("gray", 8);
+    s
+}
+
+/// An 8-bit RGB document in Quick Mask mode, the mask holding the `GREYS` bands.
+pub(super) fn quick_mask() -> Session {
+    let mut s = doc("rgb", 8);
     s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
     s.edit("bands", |doc, _| {
         let b = doc.bounds();
@@ -136,7 +146,7 @@ pub(super) fn keeps_rgb_curve_where_not_measured(cmd: &str, burn: bool) {
         Ok(())
     })
     .unwrap();
-    assert_near(&click_each(&mut s, cmd, &json!({"target": "quickMask"})), &want, 0.51, &format!("{cmd} Quick Mask"));
+    s
 }
 
 /// The live stroke shows the same single-channel result its commit lays down, on a short drag
@@ -193,6 +203,40 @@ fn burn_on_a_layer_mask_matches_grayscale() {
     assert_near(&got, &REFERENCE, 2.0, "Burn, layer mask");
     let h = &s.active().unwrap().history;
     assert_eq!((h.past_len(), h.undo_label()), (before + GREYS.len(), Some("Burn Tool")));
+}
+
+/// #33247: measured in the reference, 128 gives 115 on an alpha channel, in Quick Mask and on one
+/// colour channel, and 32 / 128 / 224 give 26 / 116 / 218 in 16-bit Grayscale: the 8-bit results.
+#[test]
+fn burn_on_the_other_single_channel_targets_matches_grayscale() {
+    let got = click_each(&mut doc("gray", 16), "paint.burn", &json!({}));
+    assert_near(&[got[0], got[2], got[5]], &[26.0, 116.0, 218.0], 2.0, "Burn, 16-bit Grayscale");
+    let got = click_each(&mut alpha_channel(), "paint.burn", &json!({"target": {"channel": 0}}));
+    assert_near(&got, &REFERENCE, 2.0, "Burn, alpha channel");
+    let got = click_each(&mut quick_mask(), "paint.burn", &json!({"target": "quickMask"}));
+    assert_near(&got, &REFERENCE, 2.0, "Burn, Quick Mask");
+}
+
+/// #33247: with only the Red channel targeted in the Channels panel, red takes the measured result
+/// whatever the other channels hold, and they stay. More Exposure burns a light colour's red further.
+#[test]
+fn burn_on_one_colour_channel_does_not_depend_on_the_others() {
+    let click = |rgb: [u8; 3], exposure: u32| {
+        let mut s = crate::session();
+        let c = rgb.map(|v| f32::from(v) / 255.0);
+        s.execute("file.new", json!({"width": 60, "height": 60, "background": "backgroundColor", "backgroundColor": c})).unwrap();
+        s.execute("channel.target", json!({"channel": "Red"})).unwrap();
+        s.execute("paint.burn", json!({"points": [[30, 30]], "size": 40, "hardness": 100, "exposure": exposure})).unwrap();
+        let d = s.active().unwrap();
+        let px = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().rgba(30, 30);
+        [px[0], px[1], px[2]].map(|v| v * 255.0)
+    };
+    for (from, want) in [([128, 128, 128], [115.0, 128.0, 128.0]), ([200, 40, 40], [192.0, 40.0, 40.0]), ([255, 0, 0], [255.0, 0.0, 0.0])] {
+        assert_near(&click(from, 50), &want, 2.0, &format!("Burn, Red of {from:?}"));
+    }
+    let light = [128, 255, 255];
+    let (less, half, full) = (click(light, 49)[0], click(light, 50)[0], click(light, 100)[0]);
+    assert!(full < half && half <= less, "Red of a light colour: 49 / 50 / 100 % give {less} / {half} / {full}");
 }
 
 #[test]
