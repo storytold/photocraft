@@ -993,10 +993,70 @@ pub(crate) fn threshold_enabled_with(s: &Session, p: &Value) -> Option<std::resu
     Some(if refused { Err(THRESHOLD_UNAVAILABLE.into()) } else { has_adjustable(s) })
 }
 
+/// Whether the command targets a layer's own pixels in every colour channel.
+fn targets_whole_pixels(s: &Session, p: &Value) -> bool {
+    crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels && matches!(crate::color_channels::target(s, p), Ok(None))
+}
+
+pub(crate) fn desaturate(s: &mut Session, p: &Value) -> Result<Value> {
+    use photocraft_color::{ColorMode, SampleType};
+    let rgb8 = s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::U8 && d.doc.selection.is_none());
+    if !rgb8 || !targets_whole_pixels(s, p) {
+        return crate::cmd::destructive_adjust(s, "Desaturate", super::table::image::image_menu::desaturate_adjustment(), p);
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    s.edit("Desaturate", |doc, _| {
+        let surface = crate::commands::paint_surface(doc, id, p)?;
+        desaturate_surface(surface, ColorMode::Rgb)
+    })?;
+    Ok(Value::Null)
+}
+
+/// Whole-layer Desaturate and its smart-filter rendering must agree at the byte midpoint.
+fn desaturate_surface(surface: &mut Surface, mode: photocraft_color::ColorMode) -> Result<()> {
+    use photocraft_color::{ColorMode, SampleType};
+    let format = surface.format();
+    if format.mode != ColorMode::Rgb || format.sample != SampleType::U8 {
+        return crate::pixels::adjust_surface(surface, &super::table::image::image_menu::desaturate_adjustment(), None, mode)
+            .map_err(EngineError::Other);
+    }
+    let default = surface.default_bytes();
+    let neutral = default[0] == default[1] && default[1] == default[2];
+    let bounds = surface.content_bounds();
+    let mut tiles: Vec<_> = surface.tiles().map(|(coord, _)| *coord).filter(|coord| !coord.rect().intersect(&bounds).is_empty()).collect();
+    // A coloured default needs the gaps filled, but only inside the original bounds.
+    if !neutral {
+        crate::pixels::check_adjustment_tile_budget(bounds, tiles.len(), &format).map_err(EngineError::Other)?;
+        tiles = bounds.tiles().collect();
+    }
+    for coord in tiles {
+        let tile = surface.try_tile_mut(coord).map_err(|e| EngineError::Other(e.to_string()))?;
+        let rect = coord.rect();
+        let area = rect.intersect(&bounds);
+        let stride = photocraft_geom::TILE_SIZE as usize * format.bytes_per_pixel();
+        let offset = (area.x0 - rect.x0) as usize * format.bytes_per_pixel();
+        let length = area.width() as usize * format.bytes_per_pixel();
+        for row in tile.bytes_mut().chunks_exact_mut(stride).skip((area.y0 - rect.y0) as usize).take(area.height() as usize) {
+            for pixel in row[offset..offset + length].chunks_exact_mut(format.bytes_per_pixel()) {
+                let gray = desaturated_byte(pixel[0], pixel[1], pixel[2]);
+                pixel[..3].fill(gray);
+            }
+        }
+    }
+    Ok(())
+}
+
+// Integer division rounds an odd sum down, independently of Hue/Saturation.
+fn desaturated_byte(red: u8, green: u8, blue: u8) -> u8 {
+    let low = red.min(green).min(blue);
+    let high = red.max(green).max(blue);
+    ((u16::from(low) + u16::from(high)) / 2) as u8
+}
+
 /// Whether Threshold with `p` works on a layer's own pixels in every colour channel, the target
 /// its refusals were measured on.
 fn threshold_edits_whole_pixels(s: &Session, p: &Value) -> bool {
-    crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels && matches!(crate::color_channels::target(s, p), Ok(None))
+    targets_whole_pixels(s, p)
 }
 
 /// Why Threshold with `p` (its target filled in) must stop before it edits anything (#26665):
@@ -1154,7 +1214,7 @@ pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_
         })?;
     } else if kind == "desaturate" {
         let mode = surf.format().mode;
-        if crate::pixels::adjust_surface(&mut out, &super::table::image::image_menu::desaturate_adjustment(), None, mode).is_err() {
+        if desaturate_surface(&mut out, mode).is_err() {
             return Ok(None);
         }
     } else if kind == "equalize" {
@@ -1760,6 +1820,10 @@ fn black_white_auto(s: &mut Session, p: &Value) -> Result<Value> {
 mod hdr_toning_enabled_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "desaturate_rounding_tests.rs"]
+mod desaturate_rounding_tests;
 
 #[cfg(test)]
 mod selective_color_rounding_tests;
