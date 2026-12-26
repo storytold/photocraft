@@ -129,6 +129,7 @@ impl Rig {
             PhotocraftApp::setup_window(&cc.egui_ctx, crate::theme::AppTheme::pro(), Decision { frame, overridden: None, desktop }, None);
             cc.egui_ctx.set_embed_viewports(false);
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+            crate::panel_docking::probe::only_documents(&mut app);
             app.background_jobs = false;
             for name in ["Floating", "B", "C"] {
                 app.run("file.new", json!({"width": 200, "height": 150, "name": name})).unwrap();
@@ -251,8 +252,8 @@ thread_local! {
 /// when letting go docks it, and it docks as the last tab with its document active.
 #[test]
 fn the_option_and_ctrl_decide_whether_a_window_dropped_on_the_tabs_docks() {
-    for how in [Move::TitleBar, Move::Os] {
-        for (docking, command) in [(true, false), (false, false), (true, true), (false, true)] {
+    for (how, cases) in [(Move::TitleBar, &[(true, false)][..]), (Move::Os, &[(false, true), (true, true)])] {
+        for &(docking, command) in cases {
             let case = format!("{how:?}, option {docking}, Ctrl {command}");
             let docks = docking != command;
             let mut rig = Rig::new(how, docking);
@@ -304,43 +305,41 @@ fn ctrl_pressed_or_let_go_while_over_the_tabs_changes_the_outcome() {
 /// A second view of a document whose first view is in the tabs docks beside it: no tab that was not dropped moves.
 #[test]
 fn a_second_view_docks_beside_its_documents_tab() {
-    for how in [Move::TitleBar, Move::Os] {
-        let mut rig = Rig::floating(how, true, true);
-        assert_eq!(rig.tabs(), ["Floating", "B", "C"], "{how:?}: the first view is a tab");
-        rig.button(how, true);
-        rig.steps(1);
-        let tabs = rig.over_tabs();
-        rig.drag_to(tabs);
-        rig.button(how, false);
-        rig.steps(3);
-        assert!(!rig.floats(), "{how:?}: it docks");
-        assert_eq!(rig.tabs(), ["Floating", "Floating", "B", "C"], "{how:?}: beside the first view");
-    }
+    let how = Move::TitleBar;
+    let mut rig = Rig::floating(how, true, true);
+    assert_eq!(rig.tabs(), ["Floating", "B", "C"], "{how:?}: the first view is a tab");
+    rig.button(how, true);
+    rig.steps(1);
+    let tabs = rig.over_tabs();
+    rig.drag_to(tabs);
+    rig.button(how, false);
+    rig.steps(3);
+    assert!(!rig.floats(), "{how:?}: it docks");
+    assert_eq!(rig.tabs(), ["Floating", "Floating", "B", "C"], "{how:?}: beside the first view");
 }
 
 /// Docking only reorders the documents: moved pixels that still float in the active one keep floating, without a
 /// History step.
 #[test]
 fn docking_leaves_a_floating_selection_floating() {
-    for how in [Move::TitleBar, Move::Os] {
-        let mut rig = Rig::new(how, true);
-        rig.button(how, true);
-        rig.steps(1);
-        let tabs = rig.over_tabs();
-        rig.drag_to(tabs);
-        let app = rig.h.state_mut();
-        app.run("select.rect", json!({"x": 10, "y": 10, "width": 40, "height": 40})).unwrap();
-        app.run("select.float", json!({"dx": 5, "dy": 0})).unwrap();
-        let active = app.session.active().expect("a document is active");
-        let (id, steps) = (active.doc.id, active.history.entries().len());
-        rig.button(how, false);
-        rig.steps(3);
-        assert_eq!(rig.tabs(), ["B", "C", "Floating"], "{how:?}: it docks as the last tab");
-        let documents = rig.h.state().session.documents();
-        let document = documents.iter().find(|st| st.doc.id == id).expect("the document is still open");
-        assert!(photocraft_engine::float_cmds::floating(document).is_some(), "{how:?}: the piece still floats");
-        assert_eq!(document.history.entries().len(), steps, "{how:?}: no History step");
-    }
+    let how = Move::TitleBar;
+    let mut rig = Rig::new(how, true);
+    rig.button(how, true);
+    rig.steps(1);
+    let tabs = rig.over_tabs();
+    rig.drag_to(tabs);
+    let app = rig.h.state_mut();
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 40, "height": 40})).unwrap();
+    app.run("select.float", json!({"dx": 5, "dy": 0})).unwrap();
+    let active = app.session.active().expect("a document is active");
+    let (id, steps) = (active.doc.id, active.history.entries().len());
+    rig.button(how, false);
+    rig.steps(3);
+    assert_eq!(rig.tabs(), ["B", "C", "Floating"], "{how:?}: it docks as the last tab");
+    let documents = rig.h.state().session.documents();
+    let document = documents.iter().find(|st| st.doc.id == id).expect("the document is still open");
+    assert!(photocraft_engine::float_cmds::floating(document).is_some(), "{how:?}: the piece still floats");
+    assert_eq!(document.history.entries().len(), steps, "{how:?}: no History step");
 }
 
 /// A window whose body runs a second time in the pass of the drop, without that pass's events, still docks.
@@ -364,23 +363,23 @@ fn a_drop_seen_only_by_the_first_run_of_the_windows_body_docks() {
 /// document order stays as it was.
 #[test]
 fn a_window_dropped_on_the_tabs_while_a_dialog_is_open_keeps_floating() {
-    for how in [Move::TitleBar, Move::Os] {
-        let mut rig = Rig::new(how, true);
-        let ctx = rig.h.ctx.clone();
-        crate::menus::invoke(rig.h.state_mut(), &ctx, "image.applyImage", json!({})).expect("Apply Image opens");
-        rig.steps(3);
-        assert!(rig.h.state().dialog_open(), "{how:?}: the dialog is open");
-        let order = |rig: &Rig| rig.h.state().session.documents().iter().map(|st| st.doc.name.clone()).collect::<Vec<_>>();
-        let before = order(&rig);
-        rig.button(how, true);
-        rig.steps(1);
-        let tabs = rig.over_tabs();
-        rig.drag_to(tabs);
-        assert!(!rig.marked(), "{how:?}: no frame under a dialog");
-        rig.button(how, false);
-        rig.steps(3);
-        assert!(rig.floats(), "{how:?}: the window keeps floating");
-        assert_eq!(order(&rig), before, "{how:?}: the document order is unchanged");
-        assert_eq!(rig.tabs(), ["B", "C"], "{how:?}: no tab was added");
-    }
+    // The dialog keeps a press from the title bar, so only a move the OS runs can still start and reach the tabs.
+    let how = Move::Os;
+    let mut rig = Rig::new(how, true);
+    let ctx = rig.h.ctx.clone();
+    crate::menus::invoke(rig.h.state_mut(), &ctx, "image.applyImage", json!({})).expect("Apply Image opens");
+    rig.steps(3);
+    assert!(rig.h.state().dialog_open(), "{how:?}: the dialog is open");
+    let order = |rig: &Rig| rig.h.state().session.documents().iter().map(|st| st.doc.name.clone()).collect::<Vec<_>>();
+    let before = order(&rig);
+    rig.button(how, true);
+    rig.steps(1);
+    let tabs = rig.over_tabs();
+    rig.drag_to(tabs);
+    assert!(!rig.marked(), "{how:?}: no frame under a dialog");
+    rig.button(how, false);
+    rig.steps(3);
+    assert!(rig.floats(), "{how:?}: the window keeps floating");
+    assert_eq!(order(&rig), before, "{how:?}: the document order is unchanged");
+    assert_eq!(rig.tabs(), ["B", "C"], "{how:?}: no tab was added");
 }

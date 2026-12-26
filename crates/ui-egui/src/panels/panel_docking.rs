@@ -1814,6 +1814,12 @@ pub(crate) mod probe {
 
     pub(crate) use super::body;
 
+    /// Leaves only the documents in the dock of an app that has not drawn yet, for tests that look at no other panel:
+    /// drawing the panels is most of what an app's first pass costs.
+    pub(crate) fn only_documents(app: &mut PhotocraftApp) {
+        app.ui.docking = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![registry::CANVAS.to_owned()], 0)), Vec::new())));
+    }
+
     /// The panels of the tab group holding `panel`, in tab order.
     pub(crate) fn group_of(app: &PhotocraftApp, panel: &str) -> Vec<String> {
         group_members(app.ui.docking.layout(), &panel.to_owned())

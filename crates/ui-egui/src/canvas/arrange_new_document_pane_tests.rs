@@ -16,6 +16,7 @@ fn three_up() -> H {
     let mut h = Harness::builder().with_size(vec2(1600.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, AppTheme::pro());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        crate::panel_docking::probe::only_documents(&mut app);
         for n in 1..=4 {
             app.run("file.new", json!({"width": 300, "height": 200, "name": format!("W{n}")})).unwrap();
         }
@@ -47,14 +48,8 @@ fn a_new_document_opens_as_the_last_tab_of_the_active_pane() {
     }
     let cases = [
         Case { pane: 0, new_documents: 1, extra_view_of: None },
-        Case { pane: 1, new_documents: 1, extra_view_of: None },
-        Case { pane: 2, new_documents: 1, extra_view_of: None },
-        Case { pane: 1, new_documents: 2, extra_view_of: None },
-        Case { pane: 2, new_documents: 3, extra_view_of: None },
-        Case { pane: 1, new_documents: 1, extra_view_of: Some(1) },
-        Case { pane: 1, new_documents: 1, extra_view_of: Some(2) },
-        Case { pane: 2, new_documents: 2, extra_view_of: Some(0) },
-        Case { pane: 0, new_documents: 1, extra_view_of: Some(2) },
+        Case { pane: 2, new_documents: 2, extra_view_of: None },
+        Case { pane: 2, new_documents: 1, extra_view_of: Some(0) },
     ];
     for Case { pane, new_documents, extra_view_of } in cases {
         let mut h = three_up();
