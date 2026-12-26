@@ -1499,6 +1499,9 @@ mod smart_filter_rows_tests;
 mod blur_pins_tests;
 
 #[cfg(test)]
+mod tilt_shift_reopen_tests;
+
+#[cfg(test)]
 mod transform_interpolation_depth_tests;
 
 #[cfg(test)]
