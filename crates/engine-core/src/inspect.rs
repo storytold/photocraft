@@ -8,6 +8,11 @@ use serde_json::{Value, json};
 use crate::{DocState, Session};
 
 pub fn session(s: &Session) -> Value {
+    let rgb = |[r, g, b, _]: [f32; 4]| [r, g, b];
+    let [foreground_lab, background_lab] = match crate::selection_cmds::working_rgb_to_lab(s, [rgb(s.tools.foreground), rgb(s.tools.background)]) {
+        Some([f, b]) => [Some(f), Some(b)],
+        None => [None, None],
+    };
     json!({
         "active": s.active_index(),
         "documents": s.documents().iter().enumerate().map(|(i, d)| json!({
@@ -21,6 +26,13 @@ pub fn session(s: &Session) -> Value {
         })).collect::<Vec<_>>(),
         "foreground": s.tools.foreground,
         "background": s.tools.background,
+        // The tool colours in CIE Lab D50 (L 0–100, a and b −128–127), from the working RGB, so
+        // automation reads the engine's conversion instead of doing its own colour math. Not
+        // `tools.setColors`' `foregroundLab`, which is the model a colour was picked as.
+        "colorsLab": {
+            "foreground": foreground_lab,
+            "background": background_lab,
+        },
         // History panel › History Options… (`history.options`).
         "historyOptions": crate::history_options_cmds::current(s),
     })
@@ -294,6 +306,42 @@ mod tests {
         assert_eq!(effects["items"][0]["kind"], "Drop Shadow");
         assert_eq!(effects["data"], serde_json::to_value(&lyr.effects.items).unwrap());
         assert!(effects["data"][0]["DropShadow"]["distance"].is_number(), "{effects}");
+    }
+
+    #[test]
+    fn the_tool_colours_lab_follows_the_working_rgb() {
+        let mut s = crate::session();
+        s.execute("tools.setColors", json!({"foreground": [0.0, 1.0, 0.0], "background": "#ffffff"})).unwrap();
+        let lab = |s: &mut Session, role: &str| -> [f64; 3] {
+            let v = s.execute("session.inspect", json!({})).unwrap();
+            std::array::from_fn(|i| v["colorsLab"][role][i].as_f64().unwrap_or_else(|| panic!("{role} Lab: {v}")))
+        };
+        s.execute("edit.colorSettings", json!({"workingRgb": "srgb"})).unwrap();
+        let (green_srgb, white) = (lab(&mut s, "foreground"), lab(&mut s, "background"));
+        assert!(white[0] > green_srgb[0] && white[1].abs() < 1.0 && white[2].abs() < 1.0, "white {white:?} is neutral and lighter than green {green_srgb:?}");
+        s.execute("edit.colorSettings", json!({"workingRgb": "adobe-rgb-compat"})).unwrap();
+        let green_adobe = lab(&mut s, "foreground");
+        // The same RGB triple is a more saturated green in the wider working space.
+        assert!(green_adobe[1] < green_srgb[1] - 10.0, "Adobe RGB green {green_adobe:?} is greener than sRGB green {green_srgb:?}");
+    }
+
+    #[test]
+    fn an_automation_gate_gets_no_tool_colours_lab_from_a_profile_file_working_rgb() {
+        use crate::color_cmds::ColorExt;
+        let mut s = crate::session();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("working.icc");
+        std::fs::write(&path, s.color().working(photocraft_doc::ColorMode::Rgb).to_bytes().as_slice()).unwrap();
+        s.execute("edit.colorSettings", json!({"workingRgb": path.to_string_lossy()})).unwrap();
+        // The desktop reads its own Color Settings file.
+        let open = s.execute("session.inspect", json!({})).unwrap();
+        assert!(open["colorsLab"]["foreground"].is_array() && open["colorsLab"]["background"].is_array(), "{open}");
+        // An automation caller's capabilities don't cover that path, so nothing is converted.
+        s.authorize = Some(|_, _| Ok(()));
+        let gated = s.execute("session.inspect", json!({})).unwrap();
+        s.authorize = None;
+        assert!(gated["colorsLab"]["foreground"].is_null() && gated["colorsLab"]["background"].is_null(), "{gated}");
+        assert_eq!(gated["foreground"], open["foreground"], "the RGB tool colours are still reported");
     }
 
     #[test]
