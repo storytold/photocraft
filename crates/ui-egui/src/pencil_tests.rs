@@ -162,7 +162,9 @@ fn even_sizes_paint_from_the_pixel_under_the_pointer() {
     for size in [2, 4] {
         let half = size / 2;
         let rows: Vec<i32> = (20 - half..20 + half).collect();
-        for (fx, fy) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+        // A pointer on a pixel edge, or short of it by the rounding of a window's position at a fractional display scale
+        // (30 - 5e-5 is about three times that error at 125 %), is in the pixel after the edge.
+        for (fx, fy) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75), (0.0, 0.0), (-5e-5, -5e-5)] {
             let mut app = app();
             app.run("tools.setBrush", json!({"brush": {"size": size}})).unwrap();
             drag(&mut app, &[(30.0 + fx, 20.0 + fy)], Modifiers::NONE);
