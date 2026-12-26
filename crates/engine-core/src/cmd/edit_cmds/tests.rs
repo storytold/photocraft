@@ -126,24 +126,23 @@ fn same_document_paste_centres_on_the_active_selection() {
     s.execute("edit.copy", json!({})).unwrap();
     s.execute("select.deselect", json!({})).unwrap();
     assert_eq!(paste(&mut s), Rect::from_xywh(180, 140, 40, 20));
-    // A layer copied whole too, unless a selection is active: then it keeps its place.
-    s.execute("layer.select", json!({"layer": layer})).unwrap();
+    // Measured: 75 x 27 px at 62,224 land at 162,136.
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("paint", |doc, a| {
+        doc.layer_mut(a.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::from_xywh(62, 224, 75, 27), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
     s.execute("edit.copy", json!({})).unwrap();
-    assert_eq!(paste(&mut s), Rect::from_xywh(180, 140, 40, 20));
+    assert_eq!(paste(&mut s), Rect::from_xywh(162, 136, 75, 27));
+    // A layer copied whole (a smart object) counts with what hangs over the canvas edge. With a
+    // selection active it keeps its place.
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute("edit.transform", json!({"matrix": [1, 0, 0, 1, -182, 0]})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    assert_eq!(paste(&mut s), Rect::from_xywh(162, 136, 75, 27));
     rect(&mut s, [200, 150, 60, 40]);
-    assert_eq!(paste(&mut s), Rect::from_xywh(50, 50, 40, 20));
-    // Measured: 75 x 27 px at 62,224 land at 162,136. A layer over the canvas edge counts whole.
-    for (at, expected) in [([62, 224], [162, 136]), ([-20, 224], [162, 136])] {
-        s.execute("layer.new.layer", json!({})).unwrap();
-        s.edit("paint", |doc, a| {
-            let r = Rect::from_xywh(at[0], at[1], 75, 27);
-            doc.layer_mut(a.unwrap()).unwrap().surface_mut().unwrap().fill_rect(r, &[1.0, 0.0, 0.0, 1.0]);
-            Ok(())
-        })
-        .unwrap();
-        s.execute("edit.copy", json!({})).unwrap();
-        assert_eq!(paste(&mut s), Rect::from_xywh(expected[0], expected[1], 75, 27), "from {at:?}");
-    }
+    assert_eq!(paste(&mut s), Rect::from_xywh(-20, 136, 75, 27));
 }
 
 #[test]
