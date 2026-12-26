@@ -492,12 +492,12 @@ fn flow_starts_on_pressure(tool: Tool) -> bool {
     matches!(tool, Tool::Burn | Tool::Dodge | Tool::Sponge | Tool::Smudge | Tool::Blur | Tool::Sharpen | Tool::MixerBrush)
 }
 
-/// Turns Transfer on with its Flow following pen pressure down to nothing. Dynamics that a Transfer switched off still
+/// Turns Transfer on with its Flow following pen pressure evenly down to nothing. Dynamics that a Transfer switched off still
 /// holds don't come on with it.
 fn link_flow_to_pressure(brush: &mut BrushSettings) {
     use photocraft_engine::paint::brush::{Control, Dynamic, Transfer};
     let transfer = if brush.transfer.enabled { brush.transfer.clone() } else { Transfer::default() };
-    let flow = Dynamic { control: Control::PenPressure, minimum: 0.0, ..transfer.flow };
+    let flow = Dynamic { control: Control::PenPressure, minimum: 0.0, curve: Dynamic::default().curve, ..transfer.flow };
     brush.transfer = Transfer { enabled: true, flow, ..transfer };
 }
 
@@ -514,6 +514,8 @@ fn own_pressure_links(tool: Tool, brush: &mut BrushSettings) {
             brush.shape_dynamics = Default::default();
         }
         set_size_control(brush, PEN_PRESSURE);
+        // The other tool's curve may belong to a control that was off.
+        brush.shape_dynamics.size.curve = photocraft_engine::paint::brush::Dynamic::default().curve;
         for strength in [&mut brush.transfer.opacity, &mut brush.transfer.flow] {
             if strength.control == Control::PenPressure {
                 strength.control = Control::Off;

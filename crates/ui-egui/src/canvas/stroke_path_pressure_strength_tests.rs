@@ -99,7 +99,7 @@ fn the_pattern_stamp_gets_thinner_and_keeps_its_strength() {
 fn a_first_use_has_the_tools_own_links_whatever_was_used_before() {
     let links = |b: &photocraft_engine::BrushSettings| {
         let size = b.shape_dynamics.enabled && b.shape_dynamics.size.control == Control::PenPressure;
-        let strength = b.transfer.enabled && (b.transfer.flow.control == Control::PenPressure || b.transfer.opacity.control == Control::PenPressure);
+        let strength = b.transfer.enabled && b.transfer.flow.control == Control::PenPressure;
         (size, strength)
     };
     for before in [Tool::Brush, Tool::Eraser, Tool::Pencil, Tool::Healing, Tool::CloneStamp, Tool::MixerBrush, Tool::Dodge, Tool::PatternStamp] {
@@ -135,6 +135,13 @@ fn a_changed_brush_leaves_the_start_link_of_its_tool_behind() {
     assert_eq!((healing.transfer.flow.jitter, healing.transfer.flow.control), (0.4, Control::Off), "also that of Flow");
     let healing = after(Tool::PatternStamp, json!({"shapeDynamics": {"angle": {"jitter": 0.3}}}), Tool::SpotHealing);
     assert_eq!((healing.shape_dynamics.angle.jitter, healing.shape_dynamics.size.control), (0.3, Control::Off), "and of the angle");
+    // A curve that did nothing in the other brush would take all effect away here.
+    let nothing = json!({"control": "off", "curve": [[0, 0], [1, 0]]});
+    let blur = after(Tool::Brush, json!({"transfer": {"enabled": true, "flow": nothing}}), Tool::Blur);
+    assert_eq!((blur.transfer.flow.control, blur.transfer.flow.curve), (Control::PenPressure, fresh_brush(Tool::Blur, &blur).transfer.flow.curve));
+    let stamp = after(Tool::CloneStamp, json!({"shapeDynamics": {"enabled": true, "size": nothing}}), Tool::PatternStamp);
+    let size = &stamp.shape_dynamics.size;
+    assert_eq!((size.control, &size.curve), (Control::PenPressure, &fresh_brush(Tool::PatternStamp, &stamp).shape_dynamics.size.curve));
     let mixer = after(Tool::Brush, json!({"pressureSize": true}), Tool::MixerBrush);
     assert!(!mixer.pressure_size, "the Mixer Brush starts at its full size");
 }
