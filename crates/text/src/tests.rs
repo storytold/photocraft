@@ -4981,9 +4981,9 @@ fn scaled_rtl_line_with_trailing_space_keeps_its_alignment() {
 fn justified_lines_reach_the_box_edge_beside_scaled_text() {
     let mut e = TextEngine::new();
     let base = CharStyle { font_family: "Inter".into(), size_pt: 20.0, ..Default::default() };
-    let latin = "aa bb cc dd ee ff gg hh ii jj kk ll mm nn oo pp qq rr ss tt";
+    let latin = ["aa bb cc dd ee ff gg hh ii jj kk ll mm nn oo pp qq rr ss tt"; 2].join(" ");
     let hebrew = ["שלום"; 20].join(" ");
-    for (direction, text) in [(TextDirection::Ltr, latin), (TextDirection::Rtl, hebrew.as_str())] {
+    for (direction, text) in [(TextDirection::Ltr, latin.as_str()), (TextDirection::Rtl, hebrew.as_str())] {
         let last = text.char_indices().rev().nth(1).map_or(0, |(i, _)| i);
         let runs =
             vec![TextRun { len: last, style: base.clone() }, TextRun { len: text.len() - last, style: CharStyle { horizontal_scale: 1.5, ..base.clone() } }];
