@@ -1,8 +1,9 @@
 use super::sampling::{AllLayers, sample_all_layers};
 use super::{
-    BlendMode, BrushSettings, Document, EngineError, Footprint, IndexedParallelIterator, LayerId, ParallelIterator, ParallelSliceMut, PixelFormat, PointBounds,
-    Rect, Region, Result, Session, Smudge, Stroke, StrokePoint, Surface, ToneRange, Value, alpha_index, apply_dab_stroke, bad, damage_json, dodge_burn, flag,
-    from_rgba_into, has_pixel_layer, json, local_sharpen, num, parse_blend, parse_brush_timed, reject_huge_stroke, run_stroke, sponge, string, to_rgba,
+    BlendMode, BrushSettings, Document, EngineError, Footprint, IndexedParallelIterator, IntoParallelRefMutIterator, LayerId, ParallelIterator,
+    ParallelSliceMut, PixelFormat, PointBounds, Rect, Region, Result, Session, Smudge, Stroke, StrokePoint, Surface, ToneRange, Value, alpha_index,
+    apply_dab_stroke, bad, damage_json, dodge_burn, flag, from_rgba_into, has_pixel_layer, json, local_sharpen, num, parse_blend, parse_brush_timed,
+    reject_huge_stroke, run_stroke, sponge, string, to_rgba,
 };
 // `smudge_mode_tests` builds a stroke through the entry point that takes no times.
 #[cfg(test)]
@@ -103,29 +104,50 @@ impl ProtectDetailShares {
     }
 }
 
+/// Whether a dab over `r` is big enough to tone its rows on all cores: for a small one waking the
+/// threads costs more than they save.
+fn worth_threads(r: Rect) -> bool {
+    r.width() as usize * r.height() as usize >= 128 * 128
+}
+
 /// Apply an RGB colour transform `f(rgb, strength)` to each covered pixel of a dab (through straight
 /// RGBA, so it works for Gray/CMYK/Lab too; untouched pixels are never round-tripped).
-fn color_dab(fmt: &PixelFormat, work: &mut Region, fp: &Footprint, strength: impl Fn(f32) -> f32, f: impl Fn([f32; 3], f32) -> [f32; 3]) {
+fn color_dab(fmt: &PixelFormat, work: &mut Region, fp: &Footprint, strength: impl Fn(f32) -> f32 + Sync, f: impl Fn([f32; 3], f32) -> [f32; 3] + Sync) {
     let r = fp.rect.intersect(&work.rect);
-    let n = fmt.channels();
-    let mut enc = [0.0f32; 8];
-    for y in r.y0..r.y1 {
+    if r.is_empty() {
+        return;
+    }
+    let (n, a) = (fmt.channels(), alpha_index(fmt));
+    let (x0, stride) = (work.rect.x0, work.width() * n);
+    let top = (r.y0 - work.rect.y0) as usize * stride;
+    let rows = &mut work.data[top..top + r.height() as usize * stride];
+    let row = |(row, line): (usize, &mut [f32])| {
+        let mut enc = [0.0f32; 8];
         for x in r.x0..r.x1 {
-            let k = strength(fp.at(x, y));
+            let k = strength(fp.at(x, r.y0 + row as i32));
             if k <= 0.0 {
                 continue;
             }
-            let px = work.px_mut(x, y);
+            let i = (x - x0) as usize * n;
+            let px = &mut line[i..i + n];
             let rgba = to_rgba(fmt, px);
             let o = f([rgba[0], rgba[1], rgba[2]], k);
             from_rgba_into(fmt, [o[0], o[1], o[2], rgba[3]], &mut enc);
-            let a = alpha_index(fmt);
             for c in 0..n {
                 if Some(c) != a {
                     px[c] = enc[c];
                 }
             }
         }
+    };
+    // The CMYK profile is thread-local: each task enters the caller's, so a row converts the same
+    // on whichever worker it lands (and not through a profile another task left active there).
+    let cmyk = photocraft_color::convert::active_cmyk_space();
+    let row = |item: (usize, &mut [f32])| photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || row(item));
+    if worth_threads(r) {
+        rows.par_chunks_mut(stride).enumerate().for_each(row);
+    } else {
+        rows.chunks_mut(stride).enumerate().for_each(row);
     }
 }
 
@@ -164,131 +186,215 @@ fn lab_chroma_dab(work: &mut Region, fp: &Footprint, spacing: f32) {
     }
 }
 
-/// Dodge and Burn: a stroke tones each pixel once, from its original colour, mixed in by the
-/// stroke's coverage there (`toned` is the full-exposure colour). Dabs build up coverage as in a
-/// brush stroke, capped at full coverage, so Exposure caps a stroke the way Opacity caps a paint
-/// stroke: overlapping dabs and passes within one stroke don't compound the tone curve, and a
-/// new stroke builds on the last.
-///
-/// `airbrush` is the brush's Airbrush build-up, which the Dodge and Burn bars offer (#12682,
-/// #12665). With it on a dab the airbrush's clock lays ([`photocraft_paint::Dab::timed`], a pointer
-/// held still) that finds the pixel already at the stroke's full coverage still deposits: it tones
-/// the pixel as it now stands, mixed by that dab's own coverage, so the toning keeps building while
-/// the pointer is held and stops at `limit` (or, without one, the tone curve's own), and a dab that
-/// only grazes the pixel - the edge of a soft tip over a spot another stroke filled - deposits only
-/// that much. The dabs spacing lays along a drag, and the doubled first dab of a click, stay under
-/// the cap as with Airbrush off: in the reference a quick drag and a click tone the same with the
-/// toggle on or off. The cap itself is untouched - a pixel the stroke has not filled yet accumulates
-/// coverage exactly as before - so the only dabs that get a second pass are timed ones the cap would
-/// otherwise have thrown away. With build-up off the stroke is the capped one pass it always was.
-///
-/// `limit` gives, for a pixel's original colour, the furthest the held build-up may take it: Burn's
-/// stops at what one dab at 100 % Exposure does (#12665). A pixel already past it gets nothing more.
-/// `held` is the curve those timed dabs apply, when it isn't `toned`: a curve with a fixed point
-/// the limit's curve doesn't have would stall the hold short of the limit there.
-fn tone_stroke(
-    fmt: PixelFormat,
-    airbrush: bool,
-    limit: Option<ToneLimit>,
-    held: Option<ToneLimit>,
-    toned: impl Fn([f32; 3]) -> [f32; 3] + Send + 'static,
-) -> DabEffect {
-    /// Side of the cells that remember, per touched pixel, the coverage applied so far and the
-    /// original pixel (copied from the working pixels the first time a dab reaches it). Dense
-    /// cells rather than a map per pixel: a map lookup per covered pixel made long strokes with
-    /// large brushes over ten times slower.
-    const CELL: i32 = 64;
-    struct Cell {
-        cov: Vec<f32>,
-        orig: Vec<f32>,
+/// Side of the cells in which a Dodge or Burn stroke remembers what it did to each touched pixel.
+/// Dense cells rather than a map per pixel: a map lookup per covered pixel made long strokes with
+/// large brushes over ten times slower.
+const TONE_CELL: i32 = 64;
+
+/// Write the colour `c` to the pixel `px`, leaving any alpha channel as it is.
+fn put_colour(fmt: &PixelFormat, px: &mut [f32], c: [f32; 3]) {
+    let a = alpha_index(fmt);
+    let mut enc = [0.0f32; 8];
+    from_rgba_into(fmt, [c[0], c[1], c[2], a.and_then(|a| px.get(a).copied()).unwrap_or(1.0)], &mut enc);
+    for (i, (p, v)) in px.iter_mut().zip(enc).enumerate() {
+        if Some(i) != a {
+            *p = v;
+        }
     }
-    let mut cells: std::collections::HashMap<(i32, i32), Cell> = std::collections::HashMap::new();
-    let a = alpha_index(&fmt);
+}
+
+/// How far one full dab moves a channel from `o` towards the furthest the stroke may take it, and
+/// that furthest value: `toned` is the channel after one dab, `limit` the stroke's limit. Where one
+/// dab already does as much as the limit or more, or goes the other way, the dab is the limit.
+/// An infinite channel of a float document has no such step and stays as it is; it leaves the others
+/// without a limit, so there too the dab is the limit.
+fn build_up_step(o: f32, toned: f32, limit: f32) -> (f32, f32) {
+    let (d, full) = (toned - o, limit - o);
+    if !d.is_finite() {
+        (o, 0.0)
+    } else if !full.is_finite() {
+        (toned, 1.0)
+    } else if d == 0.0 {
+        (limit, 0.0)
+    } else if d * full > 0.0 && d.abs() < full.abs() {
+        (limit, d / full)
+    } else {
+        (toned, 1.0)
+    }
+}
+
+/// Dodge and Burn (#12681, #12664): Exposure is what each dab does, so the dabs that overlap within
+/// one stroke build up. A pixel's first dab gives `toned`, and every dab moves it the same fraction
+/// of the way that is left to `limit`, both worked out from its colour when the stroke began. So a
+/// drag tones more than a click, going back and forth ends at the limit (what one dab at 100 %
+/// Exposure does), and at 100 % a drag is one dab wherever the tip covers the pixel fully. A new
+/// stroke starts again from the pixels as they are then.
+///
+/// The dabs the airbrush's clock lays while the pointer is held still ([`photocraft_paint::Dab::timed`],
+/// #12665) build up in the same way. Any other dab on the centre of the one before (the second dab
+/// an airbrush press starts with, the stamps of Scattering's Count with Scatter 0) only adds the
+/// coverage the stroke doesn't have there yet, so where the tip covers a pixel fully a click tones
+/// the same with Airbrush on or off.
+///
+/// `later`, when given, is the curve that sets the share of the dabs after a pixel's first, where it
+/// is more than `toned` gives: `toned` may leave a channel (almost) alone that the limit moves, and
+/// the stroke would not get to the limit there. `least` is a lower bound of that share, for a
+/// channel near 0 that only the limit's gamut compression lifts.
+///
+/// `past_limit` is Dodge with Airbrush on (#12682): there a dab of the airbrush's clock on a pixel the
+/// stroke already touched tones the pixel as it stands, so a held pointer goes on past the limit. The
+/// limit moves along, so the dabs of a drag that follow don't undo it.
+fn build_up_stroke(
+    fmt: PixelFormat,
+    limit: BoxedTone,
+    later: Option<BoxedTone>,
+    least: f32,
+    past_limit: bool,
+    toned: impl Fn([f32; 3]) -> [f32; 3] + Send + Sync + 'static,
+) -> DabEffect {
+    /// A touched pixel. The colour is kept here, not read back from the working pixels, so a CMYK or
+    /// Lab pixel doesn't drift by a conversion per dab.
+    #[derive(Clone, Copy)]
+    struct Px {
+        /// The stroke's coverage, or -1 when no dab has touched the pixel yet.
+        cov: f32,
+        now: [f32; 3],
+        limit: [f32; 3],
+        step: [f32; 3],
+    }
+    /// A row of cells (its y in cells, first working row, cells by x) and the working rows it covers.
+    type Band<'a> = (i32, i32, Vec<(i32, Vec<Px>)>, &'a mut [f32]);
+    const UNTOUCHED: Px = Px { cov: -1.0, now: [0.0; 3], limit: [0.0; 3], step: [0.0; 3] };
+    let mut cells: std::collections::HashMap<(i32, i32), Vec<Px>> = std::collections::HashMap::new();
+    // Closer to the limit than this is at the limit, so later dabs have nothing to do there: less
+    // than a 16-bit level, and nothing in a float document, which stores finer steps.
+    let done = if fmt.sample == SampleType::F32 { 0.0 } else { 1e-5 };
     let n = fmt.channels();
+    // The previous call's centre, dab index, rect and whether it was a repeat.
+    let mut last: Option<(photocraft_geom::Point, usize, Rect, bool)> = None;
     Box::new(move |work, fp| {
+        // A call on the same dab (index and centre) as the one before that covers none of its pixels
+        // is another piece of that dab laid apart (the large-dab rows tests do): it is a repeat of
+        // the centre just as that piece was. A whole dab on the same centre always overlaps the one
+        // before it.
+        let piece = last.is_some_and(|(c, i, r, _)| c == fp.dab.center && i == fp.index && r.intersect(&fp.rect).is_empty());
+        let repeat = match last {
+            Some((_, _, _, repeat)) if piece => repeat,
+            Some((c, ..)) => c == fp.dab.center && !fp.dab.timed,
+            None => false,
+        };
+        last = Some((fp.dab.center, fp.index, fp.rect, repeat));
         let r = fp.rect.intersect(&work.rect);
         if r.is_empty() {
             return;
         }
-        let mut enc = [0.0f32; 8];
-        for cy in r.y0.div_euclid(CELL)..=(r.y1 - 1).div_euclid(CELL) {
-            for cx in r.x0.div_euclid(CELL)..=(r.x1 - 1).div_euclid(CELL) {
-                let cr = Rect::new(cx * CELL, cy * CELL, cx * CELL + CELL, cy * CELL + CELL);
+        let (x0, stride) = (work.rect.x0, work.width() * n);
+        let len = (TONE_CELL * TONE_CELL) as usize;
+        // One row of cells and the working rows it covers per task: a pixel reads and writes only
+        // its own place in both. The cells are out of the map meanwhile.
+        let mut rest = &mut work.data[(r.y0 - work.rect.y0) as usize * stride..];
+        let mut bands = Vec::new();
+        for cy in r.y0.div_euclid(TONE_CELL)..=(r.y1 - 1).div_euclid(TONE_CELL) {
+            let y0 = r.y0.max(cy * TONE_CELL);
+            let (lines, tail) = rest.split_at_mut((r.y1.min(cy * TONE_CELL + TONE_CELL) - y0) as usize * stride);
+            rest = tail;
+            let row: Vec<_> = (r.x0.div_euclid(TONE_CELL)..=(r.x1 - 1).div_euclid(TONE_CELL))
+                .map(|cx| (cx, cells.remove(&(cx, cy)).unwrap_or_else(|| vec![UNTOUCHED; len])))
+                .collect();
+            bands.push((cy, y0, row, lines));
+        }
+        let tone_band = |(cy, y0, row, lines): &mut Band| {
+            for (cx, cell) in row {
+                let cr = Rect::new(*cx * TONE_CELL, *cy * TONE_CELL, *cx * TONE_CELL + TONE_CELL, *cy * TONE_CELL + TONE_CELL);
                 let part = r.intersect(&cr);
-                if part.is_empty() {
-                    continue;
-                }
-                let len = (CELL * CELL) as usize;
-                // Coverage -1: not touched yet, so `orig` isn't filled in for that pixel.
-                let cell = cells.entry((cx, cy)).or_insert_with(|| Cell { cov: vec![-1.0; len], orig: vec![0.0; len * n] });
                 for y in part.y0..part.y1 {
                     for x in part.x0..part.x1 {
                         let add = fp.at(x, y).clamp(0.0, 1.0);
                         if add <= 0.0 {
                             continue;
                         }
-                        let i = ((y - cr.y0) * CELL + (x - cr.x0)) as usize;
-                        let (Some(prev), Some(src)) = (cell.cov.get_mut(i), cell.orig.get_mut(i * n..i * n + n)) else { continue };
-                        if *prev < 0.0 {
-                            // First touch: the working pixel is still the original.
-                            src.copy_from_slice(work.px(x, y));
-                            *prev = 0.0;
+                        let Some(p) = cell.get_mut(((y - cr.y0) * TONE_CELL + (x - cr.x0)) as usize) else { continue };
+                        let at = (y - *y0) as usize * stride + (x - x0) as usize * n;
+                        let px = &mut lines[at..at + n];
+                        let mut step = p.step;
+                        let first = p.cov < 0.0;
+                        if first {
+                            let o = to_rgba(&fmt, px);
+                            let o = [o[0], o[1], o[2]];
+                            let (t, l) = (toned(o), limit(o));
+                            let next = later.as_ref().map(|later| later(o));
+                            *p = Px { cov: 0.0, now: o, ..UNTOUCHED };
+                            for c in 0..3 {
+                                (p.limit[c], step[c]) = build_up_step(o[c], t[c], l[c]);
+                                p.step[c] = next.map_or(step[c], |next| build_up_step(o[c], next[c], l[c]).1.max(step[c])).max(least);
+                            }
                         }
-                        // Dabs build up the stroke's coverage as a brush stroke's do (flow), up
-                        // to full coverage; the tone is applied once, from the original. `add` stays
-                        // the dab's own coverage: a soft edge that lands on a pixel the stroke has
-                        // already filled is still only a soft edge.
-                        let k = *prev + add * (1.0 - *prev);
-                        if k <= *prev {
-                            // The stroke already has this pixel at full coverage, so this dab adds
-                            // nothing - unless the brush's Airbrush is on and its clock laid this
-                            // dab, and then it still deposits: a fresh pass over the pixel as it now
-                            // stands, mixed by this dab's own coverage, which is the held build-up
-                            // that goes past the stroke's limit (#12682). Otherwise this is the cap,
-                            // exactly where it always stopped.
-                            if !(airbrush && fp.dab.timed) {
+                        let cov = p.cov;
+                        p.cov += add * (1.0 - cov);
+                        let from = p.now;
+                        let held = (past_limit && fp.dab.timed && !first).then(|| toned(from));
+                        for c in 0..3 {
+                            if let Some(t) = held {
+                                let (d, left) = ((t[c] - from[c]) * add, p.limit[c] - from[c]);
+                                // Not a number for an infinite channel, which stays as it is.
+                                if d.is_finite() && d != 0.0 {
+                                    p.now[c] = from[c] + d;
+                                    if d * left <= 0.0 || d.abs() > left.abs() {
+                                        p.limit[c] = p.now[c];
+                                    }
+                                }
                                 continue;
                             }
-                            // f32 can stall `k` just short of 1 (repeated 0.25 coverage stops at
-                            // 0.99999988): mark the pixel full now, so a later dab with more
-                            // coverage can't tone it again from the original and drop the build-up.
-                            *prev = 1.0;
-                            let o = to_rgba(&fmt, work.px(x, y));
-                            let t = match &held {
-                                Some(held) => held([o[0], o[1], o[2]]),
-                                None => toned([o[0], o[1], o[2]]),
-                            };
-                            let mut m = [o[0] + (t[0] - o[0]) * add, o[1] + (t[1] - o[1]) * add, o[2] + (t[2] - o[2]) * add];
-                            if let Some(limit) = &limit {
-                                // Each channel stays between its original and the limit, and never
-                                // goes back from where the stroke already took it.
-                                let s = to_rgba(&fmt, src);
-                                let l = limit([s[0], s[1], s[2]]);
-                                for c in 0..3 {
-                                    let (lo, hi) = (l[c].min(s[c]).min(o[c]), l[c].max(s[c]).max(o[c]));
-                                    m[c] = m[c].clamp(lo, hi);
-                                }
+                            // Also keeps an infinite channel of a float document as it is.
+                            if from[c] == p.limit[c] {
+                                continue;
                             }
-                            from_rgba_into(&fmt, [m[0], m[1], m[2], o[3]], &mut enc);
-                            let px = work.px_mut(x, y);
-                            for c in 0..n {
-                                if Some(c) != a {
-                                    px[c] = enc[c];
-                                }
-                            }
-                            continue;
-                        }
-                        *prev = k;
-                        let o = to_rgba(&fmt, src);
-                        let t = toned([o[0], o[1], o[2]]);
-                        let m = [o[0] + (t[0] - o[0]) * k, o[1] + (t[1] - o[1]) * k, o[2] + (t[2] - o[2]) * k];
-                        from_rgba_into(&fmt, [m[0], m[1], m[2], o[3]], &mut enc);
-                        let px = work.px_mut(x, y);
-                        for c in 0..n {
-                            if Some(c) != a {
-                                px[c] = enc[c];
+                            let share = if repeat { step[c] * (p.cov - cov) / (1.0 - step[c] * cov).max(1e-6) } else { step[c] * add };
+                            p.now[c] = from[c] + (p.limit[c] - from[c]) * share;
+                            if share >= 1.0 || (p.limit[c] - p.now[c]).abs() < done {
+                                p.now[c] = p.limit[c];
                             }
                         }
+                        if p.now != from {
+                            put_colour(&fmt, px, p.now);
+                        }
+                    }
+                }
+            }
+        };
+        // The CMYK profile is thread-local: each band enters the caller's, so a row converts the
+        // same on whichever worker it lands (and not through a profile another task left active).
+        let cmyk = photocraft_color::convert::active_cmyk_space();
+        let tone_band = |band: &mut Band| photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || tone_band(band));
+        if worth_threads(r) {
+            bands.par_iter_mut().for_each(tone_band);
+        } else {
+            bands.iter_mut().for_each(tone_band);
+        }
+        for (cy, _, row, _) in bands {
+            cells.extend(row.into_iter().map(|(cx, cell)| ((cx, cy), cell)));
+        }
+    })
+}
+
+/// `effect` for the target of `p`: a spot channel or Multichannel ink stores ink (1 = solid), so Dodge
+/// and Burn get its tone, or Burn would take ink away and lighten it (#33245). A pixel the dab leaves
+/// alone keeps its stored value exactly.
+fn on_target_tone(tool: &DabTool, doc: &Document, p: &Value, mut effect: DabEffect) -> DabEffect {
+    if !matches!(tool, DabTool::Tone { .. }) || !crate::channel_cmds::is_spot_target(doc, p) {
+        return effect;
+    }
+    Box::new(move |work, fp| {
+        let mut before = work.crop(fp.rect);
+        before.data.iter_mut().for_each(|v| *v = 1.0 - *v);
+        let mut tone = before.clone();
+        effect(&mut tone, fp);
+        let r = tone.rect;
+        for y in r.y0..r.y1 {
+            for x in r.x0..r.x1 {
+                for ((ink, new), old) in work.px_mut(x, y).iter_mut().zip(tone.px(x, y)).zip(before.px(x, y)) {
+                    if new != old {
+                        *ink = 1.0 - new;
                     }
                 }
             }
@@ -322,17 +428,18 @@ const MEASURED_SINGLE_CHANNEL_EXPOSURE: f32 = 0.5;
 /// gamma curve.
 const MEASURED_LINEAR_EXPOSURE: f32 = 0.5;
 
-/// How far a held tone stroke may take a pixel, from its original colour ([`tone_stroke`]).
-type ToneLimit = Box<dyn Fn([f32; 3]) -> [f32; 3] + Send>;
+/// A tone curve of [`build_up_stroke`]: the limit of a stroke, or what sets the share of its later dabs.
+type BoxedTone = Box<dyn Fn([f32; 3]) -> [f32; 3] + Send + Sync>;
 
-/// What one Burn dab at 100 % Exposure does to a colour in `fmt`: the limit of Burn's held airbrush
-/// build-up (#12665). At 100 % the measured-exposure curves of [`DabTool::effect`] don't apply, so
-/// this is the curve that effect itself uses there.
-fn full_exposure_burn(fmt: PixelFormat, range: ToneRange, protect: bool) -> ToneLimit {
+/// What one Dodge or Burn dab at 100 % Exposure does to a colour in `fmt`: the limit of a stroke's
+/// build-up, dragged (#12681, #12664) or, for Burn, held with Airbrush on (#12665). At 100 % the
+/// measured-exposure curves of [`DabTool::effect`] don't apply (but for a ⌥-swapped Shadows Dodge, which
+/// brings its own limit), so this is the curve that effect itself uses there.
+fn full_exposure(fmt: PixelFormat, range: ToneRange, burn: bool, protect: bool) -> BoxedTone {
     if fmt.sample == SampleType::F32 {
-        Box::new(move |c| dodge_burn_float(c, 1.0, range, true, protect))
+        Box::new(move |c| dodge_burn_float(c, 1.0, range, burn, protect))
     } else {
-        Box::new(move |c| dodge_burn(c, 1.0, range, true, protect))
+        Box::new(move |c| dodge_burn(c, 1.0, range, burn, protect))
     }
 }
 
@@ -529,17 +636,13 @@ impl DabTool {
         }
     }
 
-    /// The per-dab effect on a working copy in `fmt`, for a brush of `spacing`. `airbrush` is that
-    /// brush's Airbrush build-up, which only the Dodge and Burn tone paths take (#12682, #12665):
-    /// with it on, the dabs a pointer held still keeps laying are not bound by the stroke's coverage
-    /// cap. Burn's stop at what one dab at 100 % Exposure does, the limit the reference's held Burn
-    /// reaches; Dodge's limit wasn't measured, so its build-up keeps the tone curve's own.
+    /// The per-dab effect on a working copy in `fmt`, for a brush of `spacing`. A Dodge or Burn stroke
+    /// builds up from dab to dab to what one dab at 100 % Exposure does (#12681, #12664). `airbrush`
+    /// is the brush's Airbrush build-up, which only Dodge reads (#12682): with it on, the dabs a
+    /// pointer held still keeps laying go on past that, to the tone curve's own limit. A held
+    /// Burn stops at the 100 % dab (#12665).
     pub(super) fn effect(&self, fmt: PixelFormat, spacing: f32, airbrush: bool) -> DabEffect {
         let sp = spacing;
-        let limit = match *self {
-            Self::Tone { burn: true, range, protect, .. } if airbrush => Some(full_exposure_burn(fmt, range, protect)),
-            _ => None,
-        };
         match self.clone() {
             // An 8-bit Grayscale document or layer mask has its own default curve in the reference
             // (#12675, #12689). Other depths, ranges, exposures, Protect Tones off and the other
@@ -547,24 +650,27 @@ impl DabTool {
             Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, single: true, .. }
                 if fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8 && (exposure - MEASURED_SINGLE_CHANNEL_EXPOSURE).abs() < 1e-4 =>
             {
-                tone_stroke(fmt, airbrush, limit, None, move |c| c.map(|v| single_channel_midtones(v, burn)))
+                build_up_stroke(fmt, full_exposure(fmt, ToneRange::Midtones, burn, true), None, 0.0, airbrush && !burn, move |c| {
+                    c.map(|v| single_channel_midtones(v, burn))
+                })
             }
             // A 32-bit RGB document holds linear values, which the reference's default Dodge and Burn
             // tone with their own curve. Grayscale, the other ranges, Protect Tones off and the other
             // exposures weren't measured there and keep the gamma curve, without clipping light
             // above white.
             //
-            // That curve leaves each channel at 0, at 1 and above white as it is, while Burn's held
-            // limit, the 100 % Protect Tones curve, scales them by luma: a held Burn's timed dabs
-            // take that curve at the stroke's exposure instead, so the hold reaches its limit
-            // (#12665). The first dab keeps the measured curve, and so does every dab that still
-            // raises a pixel's coverage: a soft edge takes the held curve only once the stroke has
-            // covered it fully, so it lags the centre during a hold.
+            // That curve leaves each channel at 0, at 1 and above white as it is, while the
+            // stroke's limit, the 100 % Protect Tones curve, scales them by luma: the dabs after the
+            // first take their share from that curve at the stroke's exposure where it is more, so a
+            // drag, or a held Burn, reaches the limit there too (#12681, #12664, #12665).
             Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, .. }
                 if fmt.sample == SampleType::F32 && fmt.mode == ColorMode::Rgb && (exposure - MEASURED_LINEAR_EXPOSURE).abs() < 1e-4 =>
             {
-                let held = limit.is_some().then(|| Box::new(move |c| dodge_burn_float(c, exposure, ToneRange::Midtones, burn, true)) as ToneLimit);
-                tone_stroke(fmt, airbrush, limit, held, move |c| c.map(|v| linear_midtones(v, exposure, burn)))
+                let least = if burn { 0.0 } else { exposure };
+                let later: BoxedTone = Box::new(move |c| dodge_burn_float(c, exposure, ToneRange::Midtones, burn, true));
+                build_up_stroke(fmt, full_exposure(fmt, ToneRange::Midtones, burn, true), Some(later), least, airbrush && !burn, move |c| {
+                    c.map(|v| linear_midtones(v, exposure, burn))
+                })
             }
             // A ⌥-swapped stroke with Protect Tones off tones much more strongly in the reference
             // (#12676). Measured in 8-bit RGB only, at the ranges and exposures
@@ -572,13 +678,23 @@ impl DabTool {
             Self::Tone { burn, range, exposure, protect: false, alt_swap: true, .. }
                 if fmt.mode == ColorMode::Rgb && fmt.sample == SampleType::U8 && alt_swap_tone_curve(0.5, exposure, range, burn).is_some() =>
             {
-                tone_stroke(fmt, airbrush, limit, None, move |c| c.map(|v| alt_swap_tone_curve(v, exposure, range, burn).unwrap_or(v)))
-            }
-            Self::Tone { burn, range, exposure, protect, .. } if fmt.sample == SampleType::F32 => {
-                tone_stroke(fmt, airbrush, limit, None, move |c| dodge_burn_float(c, exposure, range, burn, protect))
+                // Shadows Dodge was measured at 100 % as well, and that is its stroke's limit.
+                let limit: BoxedTone = if alt_swap_tone_curve(0.5, 1.0, range, burn).is_some() {
+                    Box::new(move |c| c.map(|v| alt_swap_tone_curve(v, 1.0, range, burn).unwrap_or(v)))
+                } else {
+                    full_exposure(fmt, range, burn, false)
+                };
+                build_up_stroke(fmt, limit, None, 0.0, airbrush && !burn, move |c| c.map(|v| alt_swap_tone_curve(v, exposure, range, burn).unwrap_or(v)))
             }
             Self::Tone { burn, range, exposure, protect, .. } => {
-                tone_stroke(fmt, airbrush, limit, None, move |c| dodge_burn(c, exposure, range, burn, protect))
+                // The measured rule of Dodge with Protect Tones on: a dab goes Exposure's share of the way.
+                let least = if protect && !burn { exposure } else { 0.0 };
+                let limit = full_exposure(fmt, range, burn, protect);
+                if fmt.sample == SampleType::F32 {
+                    build_up_stroke(fmt, limit, None, least, airbrush && !burn, move |c| dodge_burn_float(c, exposure, range, burn, protect))
+                } else {
+                    build_up_stroke(fmt, limit, None, least, airbrush && !burn, move |c| dodge_burn(c, exposure, range, burn, protect))
+                }
             }
             // A grey has no saturation, so an 8-bit Grayscale document or layer mask has its own
             // response in the reference (#13034), measured at Flow 50 % with Vibrance on. Other
@@ -932,7 +1048,7 @@ pub(super) fn dab_cmd(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             return Ok(l.bounds);
         }
         let fmt = surf.format();
-        let mut effect = tool.effect(fmt, stroke.brush.spacing, airbrush);
+        let mut effect = on_target_tone(&tool, pre, p, tool.effect(fmt, stroke.brush.spacing, airbrush));
         let mut sampler = all.then(|| AllLayers::new(pre, fmt));
         apply_dab_stroke(surf, &stroke, sel, lock, tool.neighborhood().halo(), |work, fp| match &mut sampler {
             Some(all) => all.dab(work, fp, |w, f| effect(w, f)),
@@ -1073,8 +1189,21 @@ pub struct LiveDab {
     /// #12682, #12665), so its points keep the time the canvas gave them.
     airbrush: bool,
     point_bounds: PointBounds,
+    /// The rendered extent so far and the generator it is measured with, for the commands that
+    /// refuse a stroke by that extent ([`commit_admits_extent`]), so the preview does too.
+    extent: Option<(photocraft_paint::dynamics::DabGenerator, Rect)>,
     /// Keeps point timestamps (`timed_points`): Dodge Airbrush and Smudge with Spacing off.
     timed: bool,
+}
+
+/// Whether the commit of `cmd` reads the pen's tilt from its points, so its preview must too.
+fn commit_reads_tilt(cmd: &str) -> bool {
+    matches!(cmd, "paint.colorReplacement" | "paint.backgroundEraser")
+}
+
+/// Whether the commit of `cmd` refuses a stroke by its rendered extent (`reject_huge_extent`).
+fn commit_admits_extent(cmd: &str) -> bool {
+    commit_reads_tilt(cmd) || matches!(cmd, "paint.dodge" | "paint.burn" | "paint.sponge" | "paint.blur" | "paint.sharpen" | "paint.smudge")
 }
 
 impl LiveDab {
@@ -1093,8 +1222,9 @@ impl LiveDab {
         let (stroke, id) = parse_brush_timed(s, p, cmd, timed)?;
         let (tool, _) = DabTool::parse(s, cmd, p, &stroke)?;
         let (neighborhood, spacing, brush) = (tool.neighborhood(), stroke.brush.spacing, Box::new(stroke.brush.clone()));
-        let effect = tool.clone();
-        let mut live = Self::with_neighborhood(s, cmd, p, stroke, id, neighborhood, |pre| effect.effect(pre.format(), spacing, airbrush))?;
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let effect = |pre: &Surface| on_target_tone(&tool, doc, p, tool.effect(pre.format(), spacing, airbrush));
+        let mut live = Self::with_neighborhood(s, cmd, p, stroke, id, neighborhood, effect)?;
         live.tool = Some((tool, brush));
         Ok(live)
     }
@@ -1177,12 +1307,17 @@ impl LiveDab {
         // The commit's spacing rule: half a tip apart with Limits Contiguous only (#18099).
         let limits = p.get("limits").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or(photocraft_paint::replace::Limits::Contiguous);
         let half_tip = cmd == "paint.backgroundEraser" && photocraft_paint::retouch::background_eraser_half_tip(limits);
+        // The commit measures a Background Eraser stroke at the plain spacing.
+        let mut measured = generator.clone();
         let generator = match cmd {
             "paint.backgroundEraser" if half_tip => generator.for_background_eraser(),
             // The commit leaves the stroke's very end open (#12524).
             "paint.colorReplacement" => generator.for_color_replacement(),
             _ => generator,
         };
+        if cmd == "paint.colorReplacement" {
+            measured = generator.clone();
+        }
         let mut live = Self {
             doc: std::sync::Arc::new(doc),
             cmd: cmd.into(),
@@ -1210,6 +1345,7 @@ impl LiveDab {
             points: Vec::new(),
             airbrush: airbrush_build_up(cmd, &stroke.brush),
             point_bounds: PointBounds::EMPTY,
+            extent: commit_admits_extent(cmd).then_some((measured, Rect::EMPTY)),
             timed: timed_points(cmd, &stroke.brush),
         };
         live.push(&stroke.points)?;
@@ -1288,8 +1424,9 @@ impl LiveDab {
     /// Render more points; returns the rectangle that changed.
     /// Invalid coordinates reject the whole batch without changing the preview.
     /// The position and pressure of `pts` are used, and - for a Dodge or Burn stroke with Airbrush
-    /// build-up on (#12682, #12665) or Smudge with Spacing off (#23527) - their times; no stroke
-    /// takes the tilt or rotation.
+    /// build-up on (#12682, #12665) or Smudge with Spacing off (#23527) - their times. Color
+    /// Replacement and the Background Eraser also take the tilt, as their commits do; no other
+    /// stroke does, and none the rotation.
     pub fn push(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         let damage = self.push_inner(pts)?;
         if let Some(colors) = self.colors {
@@ -1299,14 +1436,35 @@ impl LiveDab {
         Ok(damage)
     }
 
+    /// `extent` grown by `pts`, or the error the commit would give for the stroke ending there.
+    pub(super) fn admit_extent(&self, pts: &[StrokePoint]) -> Result<Option<(photocraft_paint::dynamics::DabGenerator, Rect)>> {
+        let Some((generator, extent)) = &self.extent else { return Ok(None) };
+        let (mut generator, mut dabs, mut dual) = (generator.clone(), Vec::new(), Vec::new());
+        let grow = |r: Rect, dabs: &[photocraft_paint::Dab]| dabs.iter().fold(r, |r, d| r.union(&self.ctx.dab_rect(d, false)));
+        generator.push(pts, &mut dabs, &mut dual);
+        let extent = grow(*extent, &dabs);
+        dabs.clear();
+        generator.clone().finish(&mut dabs, &mut dual);
+        let whole = grow(extent, &dabs);
+        let halo = u64::from(self.neighborhood.halo().unsigned_abs()).saturating_mul(2);
+        if !whole.is_empty() {
+            let area = u64::from(whole.width()).saturating_add(halo).saturating_mul(u64::from(whole.height()).saturating_add(halo));
+            super::reject_huge_area(&self.cmd, area, super::MAX_STROKE_PIXELS)?;
+        }
+        Ok(Some((generator, extent)))
+    }
+
     fn push_inner(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         crate::brush_cmds::check_coords(pts, &self.cmd)?;
+        let keeps_tilt = commit_reads_tilt(&self.cmd);
         // Keep each point's time only for commands that parse times (`self.timed`), so live
         // previews and commits agree for every `LiveDab` caller (#12682, #23527).
         let pts: Vec<_> = pts
             .iter()
             .map(|q| StrokePoint {
                 pressure_present: q.pressure_present,
+                tilt_x: if keeps_tilt { q.tilt_x } else { 0.0 },
+                tilt_y: if keeps_tilt { q.tilt_y } else { 0.0 },
                 time: if self.timed { q.time } else { 0.0 },
                 ..StrokePoint::new(q.x, q.y, q.pressure)
             })
@@ -1316,6 +1474,7 @@ impl LiveDab {
             let mut grown = self.point_bounds;
             grown.add(&pts);
             grown.reject_huge(&self.cmd, &self.ctx.brush)?;
+            self.extent = self.admit_extent(&pts)?;
             self.point_bounds = grown;
         }
         self.points.extend_from_slice(&pts);
@@ -1453,6 +1612,10 @@ mod dodge_grayscale_tests;
 mod dodge_32bit_linear_tests;
 
 #[cfg(test)]
+#[path = "burn_multichannel_tests.rs"]
+mod burn_multichannel_tests;
+
+#[cfg(test)]
 #[path = "burn_32bit_linear_tests.rs"]
 mod burn_32bit_linear_tests;
 
@@ -1479,3 +1642,7 @@ mod blur_32bit_linear_tests;
 #[cfg(test)]
 #[path = "sharpen_mode_tests.rs"]
 mod sharpen_mode_tests;
+
+#[cfg(test)]
+#[path = "large_dab_rows_tests.rs"]
+mod large_dab_rows_tests;

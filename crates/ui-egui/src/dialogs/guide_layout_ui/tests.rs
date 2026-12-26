@@ -81,6 +81,30 @@ fn applying_a_previewed_layout_reveals_hidden_guides() {
     }
 }
 
+/// #26787: a layout shows the kinds of the guides it placed, whatever guides the document already had.
+#[test]
+fn applying_a_layout_reveals_only_the_kinds_it_placed() {
+    let margins = |target: &str| json!({"columns": 0, "rows": 0, "marginEnabled": true, "margin": 10, "target": target});
+    for (layout, canvas, artboard) in
+        [(margins("document"), true, false), (margins("selectedArtboards"), false, true), (json!({"columns": 2, "rows": 0, "margin": 0}), true, true)]
+    {
+        let mut app = app();
+        let board = app.run("layer.new.artboard", json!({"rect": [100, 100, 1000, 600]})).unwrap()["layer"].clone();
+        app.run("layer.select", json!({"layer": board})).unwrap();
+        for position in [50, 400] {
+            app.run("view.newGuide", json!({"orientation": "vertical", "position": position})).unwrap();
+        }
+        app.set_show_guide_kinds(false, false);
+        app.ui.view.guide_layout = layout.clone();
+        let mut h = harness(app);
+        let id = open_dialog(&mut h);
+        assert!(confirm(&mut h, id));
+        assert!(guides(&h).vertical.len() > 2, "{layout} placed guides");
+        let show = h.state().ui.view.show;
+        assert_eq!((show.canvas_guides, show.artboard_guides), (canvas, artboard), "{layout}");
+    }
+}
+
 #[test]
 fn cancelling_invalid_and_empty_layouts_keep_guides_hidden() {
     for action in ["cancel", "invalid", "empty"] {

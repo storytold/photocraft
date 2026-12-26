@@ -38,6 +38,8 @@ mod pattern_selection_persist_tests;
 #[cfg(test)]
 mod styles_apply_tests;
 #[cfg(test)]
+mod styles_history_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;

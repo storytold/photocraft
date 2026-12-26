@@ -1,6 +1,6 @@
 //! #17904: one type editing session ends in one history state, its typing and its size, tracking,
 //! kerning, leading and baseline keys alike, and one Undo takes the whole session back. The ⇧⌘
-//! character toggles are not measured for this and keep a state per press.
+//! character toggles are in `edit_toggle_one_state_tests.rs` (#28582).
 
 use egui::{Key, Modifiers, vec2};
 use egui_kittest::Harness;

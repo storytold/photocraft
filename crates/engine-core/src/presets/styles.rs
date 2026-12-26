@@ -286,8 +286,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Pattern overlays name their pattern; resolve to library patterns copied into the document.
     let (effects, pats) = resolve_style_effects(s, &style.effects)?;
-    let label = format!("Apply Style: {}", style.name);
-    s.edit(&label, |doc, _| {
+    s.edit("Apply Style", |doc, _| {
         for pat in &pats {
             crate::pattern_cmds::ensure_in_doc(doc, pat);
         }
