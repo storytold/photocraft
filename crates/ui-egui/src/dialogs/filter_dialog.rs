@@ -617,6 +617,13 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             p = range_unit(command, p);
             round_corners_default(command, &mut p);
             dust_and_scratches_scale(command, &mut p);
+            // Wave keeps matching distances on the Min and Max tracks even when only one range would default to log.
+            if command == "filter.distort.wave"
+                && matches!(p.key.as_str(), "generators" | "wavelengthMin" | "wavelengthMax" | "amplitudeMin" | "amplitudeMax")
+                && let ParamKind::Range { scale, .. } = &mut p.kind
+            {
+                *scale = SliderScale::Linear;
+            }
             if let ParamKind::Choice { options, .. } = &mut p.kind {
                 // The profile menus also list the profiles installed in the system, by description.
                 options.extend(rows::installed_choices(command, &p.key, &installed).into_iter().map(|(path, description)| (path, Label::from(description))));
