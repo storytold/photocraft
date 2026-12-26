@@ -170,6 +170,8 @@ mod panels_toggle_tests;
 mod paragraph_mixed_alignment_tests;
 #[cfg(test)]
 mod paragraph_panel_list_buttons_tests;
+#[cfg(test)]
+mod paragraph_panel_negative_space_tests;
 
 #[cfg(test)]
 mod hit_nearest_layer_tests;
