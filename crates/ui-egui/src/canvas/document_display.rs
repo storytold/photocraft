@@ -1180,6 +1180,8 @@ fn canvas_controls(
     if primary && app.session.active_index() == Some(host.idx) {
         crate::blur_pins::overlay(app, ui, rect);
     }
+    // The rotation compass and the task bars stay in the part the docks over the canvas leave bare.
+    let bare = if host.window.is_none() { app.dock_model.bare(rect) } else { rect };
     let doc = app.session.documents()[host.idx].doc.id;
     if let Some(shown) = crate::vector_ui::overlay::show_paths(app, ui, rect, doc, &space.view) {
         let frame = craft::ui::runtime::pointer::frame(ui.ctx());
@@ -1192,7 +1194,7 @@ fn canvas_controls(
             chrome.push(Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - bars), rect.max));
         }
         if RotateView::visible(space.view.rotation) {
-            chrome.push(RotateView::compass_rect(ui, rect));
+            chrome.push(RotateView::compass_rect(ui, bare));
         }
         // The docks over the canvas share its layer too.
         if host.window.is_none() {
@@ -1240,7 +1242,7 @@ fn canvas_controls(
     let mut shown = space.view;
     // The task bars float above everything, so they stay inside the canvas short of the scroll bars: a bar that slides
     // over a crop frame larger than the view would otherwise sit on the horizontal bar and take its presses (#16231).
-    let mut bar_area = rect;
+    let mut bar_area = bare;
     if app.ui.view.shows_scrollbars() {
         let thickness = scroll_bar_thickness(app, ui);
         bar_area.max -= egui::vec2(thickness, thickness);
@@ -1255,7 +1257,7 @@ fn canvas_controls(
     }
     if RotateView::visible(shown.rotation) {
         let mut rotation = shown.rotation;
-        RotateView::new("Rotate View", Bind::bound(&mut rotation), shown.flip_x).show_at(ui, RotateView::compass_rect(ui, rect));
+        RotateView::new("Rotate View", Bind::bound(&mut rotation), shown.flip_x).show_at(ui, RotateView::compass_rect(ui, bare));
         shown.rotation = rotation;
     }
     // One contextual task bar per window: the active document's tile carries it, not the tile drawn last, and of two

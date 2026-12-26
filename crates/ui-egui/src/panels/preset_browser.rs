@@ -2233,6 +2233,8 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
     }
     let (key, add, at) = match event {
         PresetEvent::Select { key: PresetKey::Item(key), mods, .. } | PresetEvent::Activate { key: PresetKey::Item(key), mods, .. } => (key, mods.shift, None),
+        // A dock over the canvas takes no drop: the document under it is out of sight (#32065).
+        PresetEvent::DropAt { at, .. } if app.dock_model.covers(*at) => return None,
         PresetEvent::DropAt { key: PresetKey::Item(key), at, .. } => (key, false, Some(*at)),
         _ => return None,
     };

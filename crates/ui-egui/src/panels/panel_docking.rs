@@ -472,6 +472,13 @@ impl DockModel {
         (left, right)
     }
 
+    /// The part of `canvas` between the docks over it; all of it where they leave no room.
+    pub(crate) fn bare(&self, canvas: egui::Rect) -> egui::Rect {
+        let (left, right) = self.covered_widths(canvas);
+        let bare = egui::Rect::from_min_max(canvas.min + egui::vec2(left, 0.0), canvas.max - egui::vec2(right, 0.0));
+        if bare.is_positive() { bare } else { canvas }
+    }
+
     /// The dock pass the canvas drawn now is in: a fit made in it read the rects of the pass before.
     pub(crate) fn over_canvas_pass(&self) -> u64 {
         self.over_canvas_pass
@@ -1082,7 +1089,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
             if matches!(layout.root.as_ref().and_then(|root| node_at(root, path)),
                 Some(Node::Dock { side: DockEdge::Start, columns, .. }) if columns.len() == 2));
     // A dock revealed at a window edge covers the canvas instead of taking room from it (#19876).
-    // In Full Screen Mode With Menu Bar the toolbar and the panels lie over the canvas, which fills the window (#32065).
+    // In Full Screen Mode With Menu Bar, while one document shows, they all lie over the canvas, which fills the window (#32065).
     // A docked tab's right click opens its short tab menu (#11405); the panel menu button keeps the panel's own menu,
     // which starts with Tab Group, the tabs of the panel's group (#19814).
     let docks_over = docks_over_canvas(app);

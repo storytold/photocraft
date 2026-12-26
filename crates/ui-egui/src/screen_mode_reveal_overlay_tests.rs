@@ -184,6 +184,9 @@ fn full_screen_with_menu_bar_lays_the_toolbar_and_the_dock_over_the_canvas() {
 
     let hovered = |h: &AppHarness| (h.state().hover_doc, crate::canvas::document_display::doc_point_at(h.state(), at));
     assert_eq!(hovered(&h), (None, None), "the picture under the dock is not under the pointer");
+    let ctx = h.ctx.clone();
+    let picked = crate::menus::invoke(h.state_mut(), &ctx, "layer.selectUnderCursor", Value::Null).unwrap();
+    assert!(picked["layer"].is_null(), "Select Layer Under Cursor picks nothing under the dock: {picked}");
     let model = &h.state().dock_model;
     let toolbar = model.over_canvas_rects().find(|rect| rect.left() <= 0.0).expect("the toolbar lies at the left edge");
     assert_eq!(model.covered_widths(toolbar), (toolbar.width(), 0.0), "the toolbar covers from the left, however narrow the canvas");
@@ -252,7 +255,21 @@ fn fit_on_screen_with_the_docks_over_the_canvas_keeps_the_image_between_them() {
         rest(&mut h, on_canvas(), 1.5);
         let (first, last) = wide_image(&h).0;
         assert!(((first + last) / 2.0 - bare).abs() < 1.0, "{command:?} centres the image between the docks: {first} {last}, middle {bare}");
+        if command != ViewCommands::FillScreen {
+            assert_between_the_docks(&h, "after a fit to the artboard or the layers");
+        }
     }
+}
+
+/// The rotation compass of a turned view stands beside the dock, where it can be seen and pressed (#32065).
+#[test]
+fn the_rotation_compass_stands_clear_of_the_dock_over_the_canvas() {
+    let mut h = wide_window(true);
+    run(&mut h, "ui.menu.invoke", json!({"id": "view.screenMode.fullScreenWithMenuBar"}));
+    h.state_mut().ui.views[0].rotation = 0.5;
+    rest(&mut h, on_canvas(), 0.5);
+    let compass = h.query_by_label("Rotate View").expect("a turned view shows the compass").rect();
+    assert!(h.state().dock_model.over_canvas_rects().all(|dock| !dock.intersects(compass)), "no dock lies over the compass: {compass:?}");
 }
 
 /// Documents arranged side by side keep their room between the toolbar and the dock (#32065).
@@ -266,10 +283,15 @@ fn documents_side_by_side_stay_beside_the_docks_with_the_menu_bar() {
     assert!(h.state().dock_model.over_canvas_rects().next().is_some(), "one document shows: the docks lie over it");
     run(&mut h, "ui.menu.invoke", json!({"id": "window.arrange.twoUpVertical"}));
     rest(&mut h, on_canvas(), 0.5);
-    let panes = crate::canvas::arranged_cells(h.state(), h.state().last_canvas_rect).expect("two panes show");
-    let button = h.query_all_by_label_contains("Create a new layer").next().expect("the dock shows").rect();
-    assert_eq!(panes.len(), 2);
-    assert!(panes.iter().all(|(_, pane)| pane.left() > 0.0 && pane.right() <= button.left()), "the panes lie beside the docks: {panes:?}");
+    let sides = |h: &AppHarness| {
+        let panes = crate::canvas::arranged_cells(h.state(), h.state().last_canvas_rect).expect("two panes show");
+        panes.iter().map(|(_, pane)| pane.x_range()).collect::<Vec<_>>()
+    };
+    let with_menu_bar = sides(&h);
+    assert!(h.state().dock_model.over_canvas_rects().next().is_none(), "the docks take their own room");
+    run(&mut h, "ui.menu.invoke", json!({"id": "view.screenMode.standard"}));
+    rest(&mut h, on_canvas(), 0.5);
+    assert_eq!(sides(&h), with_menu_bar, "the panes reach as far as in Standard Screen Mode");
 }
 
 /// With Overscroll off the canvas clamps the view in every pass, and a fit that stood in the pass it ran must not slide
