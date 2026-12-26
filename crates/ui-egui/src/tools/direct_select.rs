@@ -297,6 +297,32 @@ pub(crate) fn escape_hidden_path(app: &PhotocraftApp) -> Option<usize> {
     (app.ui.selected_path.as_deref() == Some(path.name.as_str())).then_some(index)
 }
 
+/// Whether `path` is the active shape layer's and Convert Point has not drawn its anchors yet: a first drag from an
+/// anchor moves it (#12743).
+pub(crate) fn shape_anchors_undrawn(app: &PhotocraftApp, path: PathRef) -> bool {
+    let (PathRef::Layer(id), Some(st)) = (path, app.session.active()) else { return false };
+    is_active_shape(app, id) && app.canvas_tools.vector.drawn_shape != Some((st.doc.id, id))
+}
+
+/// Whether layer `id` is the active one, a shape layer and the only layer selected. With several selected the drags
+/// convert each shape (#33381): the overlay can hide the anchors of one path only.
+fn is_active_shape(app: &PhotocraftApp, id: u64) -> bool {
+    app.session.active().is_some_and(|st| {
+        st.active_layer == Some(LayerId(id))
+            && st.selected_layers().len() < 2
+            && st.doc.layer(LayerId(id)).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)))
+    })
+}
+
+/// Forgets the shape whose anchors were drawn once another layer is active, or a tool other than Direct Selection and
+/// Convert Point.
+fn clear_stale_drawn_shape(app: &mut PhotocraftApp) {
+    let active = app.session.active().and_then(|st| Some((st.doc.id, st.active_layer?.0)));
+    if !owns(app.ui.tool) || app.canvas_tools.vector.drawn_shape != active {
+        app.canvas_tools.vector.drawn_shape = None;
+    }
+}
+
 /// The active shape layer whose path Escape put away with Add Anchor Point (#33102): the tool neither shows nor edits
 /// it until another tool, layer, document or path is chosen, or something on it is picked, which ⌘/Ctrl (Direct
 /// Selection while held, so it shows the path) can do.
@@ -360,6 +386,7 @@ pub(crate) fn clear_stale_escape(app: &mut PhotocraftApp) {
 /// Clear stale anchors and gestures. True when a gesture was running and is cancelled with them.
 pub(crate) fn cancel_stale(app: &mut PhotocraftApp) -> bool {
     clear_stale_escape(app);
+    clear_stale_drawn_shape(app);
     let ds = &app.ui.direct_selection;
     // A running gesture is held to the owner it began on, a selection to its own: a marquee begun with nothing
     // selected has a gesture and no selection yet.
@@ -465,7 +492,10 @@ pub(crate) fn selection(app: &PhotocraftApp, bezier: BezierTool) -> PathSelectio
     if app.ui.tool == Tool::PathSelection && bezier == BezierTool::Direct {
         return PathSelection::new(target, Vec::new(), None).shown(ds.shown.clone());
     }
-    PathSelection::new(target, ds.anchors.iter().map(knot).collect(), ds.segment.as_ref().map(knot)).shown(ds.shown.clone())
+    // The anchors a Convert Point click hid (#12743) are drawn for Direct Selection, the tool or its ⌘.
+    let hidden_by_convert = bezier == BezierTool::Direct && owns(app.ui.tool);
+    let shown = ds.shown.clone().filter(|shown| !(hidden_by_convert && shown.is_empty()));
+    PathSelection::new(target, ds.anchors.iter().map(knot).collect(), ds.segment.as_ref().map(knot)).shown(shown)
 }
 
 /// The paths the overlay edits with `bezier`, back to front, and their refs in the same order. A
@@ -709,6 +739,9 @@ mod convert_point_escape_tests;
 
 #[cfg(test)]
 mod convert_point_drag_segment_tests;
+
+#[cfg(test)]
+mod convert_point_hidden_anchor_tests;
 
 #[cfg(test)]
 mod delete_key_tests;

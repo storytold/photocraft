@@ -49,6 +49,8 @@ fn a_drag_from_the_corner_of_a_shape_that_is_not_active_changes_nothing() {
 fn a_drag_from_the_corner_of_the_active_shape_converts_it() {
     let (mut app, shape) = setup(Tool::ConvertPoint);
     select_layer(&mut app, shape);
+    // The click draws the anchors; a drag from one that is not drawn moves it (#12743).
+    drag(&mut app, CORNER, CORNER, Modifiers::NONE);
     let n = steps(&app);
     drag(&mut app, CORNER, PULLED, Modifiers::NONE);
     let knot = corner(&mut app, shape);

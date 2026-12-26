@@ -52,8 +52,11 @@ impl PassPointer {
 /// Applies the reports of one overlay pass. `refs` are the refs of the `EditPath`s the pass showed
 /// (`edit_paths`); a report names its path by key, and only a key of `refs` is applied.
 pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[PathRef], tool: Tool, mods: Mods, pointer: PassPointer) {
-    if let Some(selection) = &output.select {
-        select(app, selection);
+    if let Some(selection) = &output.select
+        && select(app, selection)
+    {
+        // The next Delete is the path's (#33113), not the last clicked anchor's.
+        surrender_focus(output);
     }
     if pointer.press.is_some() {
         app.ui.direct_selection.press_at = pointer.press;
@@ -107,12 +110,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
             && app.ui.direct_selection.anchors.is_empty()
             && expected == Some(anchor_count(app, r))
         {
-            // The focus is on the anchor's part, not on the overlay's own id.
-            output.edit.response.ctx.memory_mut(|memory| {
-                if let Some(focused) = memory.focused() {
-                    memory.surrender_focus(focused);
-                }
-            });
+            surrender_focus(output);
         }
     }
     if let Some((key, knot, t)) = output.insert
@@ -403,14 +401,48 @@ fn known(key: u64, refs: &[PathRef]) -> Option<PathRef> {
     PathRef::from_key(key).filter(|r| refs.contains(r))
 }
 
-/// The overlay's selection replaces this one and its owner; a running gesture stays.
-fn select(app: &mut PhotocraftApp, selection: &PathSelection) {
+/// A Convert Point click on empty canvas hides the anchors of `target` (#12743): a saved path's as the first Escape
+/// does, a shape layer's as they were before the tool drew them. Both outlast an undo and end with the tool. False for
+/// any other path, whose selection keeps the hidden state.
+fn hide_convert_anchors(app: &mut PhotocraftApp, target: Option<PathRef>) -> bool {
+    let escape_hidden = match target {
+        Some(PathRef::Saved(index)) => Some(index),
+        Some(PathRef::Layer(id)) if super::is_active_shape(app, id) => None,
+        _ => return false,
+    };
+    app.canvas_tools.vector.drawn_shape = None;
+    let escape_tool = escape_hidden.map(|_| Tool::ConvertPoint);
+    app.ui.direct_selection = DirectSelection { escape_hidden, escape_tool, ..Default::default() };
+    true
+}
+
+/// Gives the keyboard back to the canvas: a focused anchor of the overlay takes Delete, also with nothing selected. The
+/// focus is on the anchor's part, not on the overlay's own id.
+fn surrender_focus(output: &BezierOutput) {
+    output.edit.response.ctx.memory_mut(|memory| {
+        if let Some(focused) = memory.focused() {
+            memory.surrender_focus(focused);
+        }
+    });
+}
+
+/// The overlay's selection replaces this one and its owner; a running gesture stays. True when it hid the anchors
+/// instead ([`hide_convert_anchors`]).
+fn select(app: &mut PhotocraftApp, selection: &PathSelection) -> bool {
     let owner = Owner::current(app);
     let target = selection.path.and_then(PathRef::from_key);
     let anchors = ids(&selection.anchors);
     // Other anchors selected end a run of nudges (`nudge`), also when the first ones come back.
     if app.ui.direct_selection.target != target || app.ui.direct_selection.anchors != anchors {
         app.nudge_bundle.reset();
+    }
+    if app.ui.tool == Tool::ConvertPoint && selection.shown.as_ref().is_some_and(Vec::is_empty) && hide_convert_anchors(app, target) {
+        return true;
+    }
+    if super::owns(app.ui.tool)
+        && let Some(PathRef::Layer(id)) = target
+    {
+        app.canvas_tools.vector.drawn_shape = app.session.active().map(|st| (st.doc.id, id));
     }
     let ds = &mut app.ui.direct_selection;
     let editing = ds.editing.take();
@@ -431,6 +463,7 @@ fn select(app: &mut PhotocraftApp, selection: &PathSelection) {
         pressed,
         ..Default::default()
     };
+    false
 }
 
 fn side_name(side: HandleSide) -> &'static str {
@@ -527,7 +560,7 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
     match change {
         PathEdit::MoveAnchors { anchors, by, .. } if moved(by.x, by.y) => {
             let mut params = json!({"anchors": ids(anchors), "move": [by.x, by.y]});
-            if convert_tool {
+            if convert_tool && !(dragged && anchors.len() == 1) {
                 params["stepName"] = json!("Drag Path");
             } else if dragged && anchors.len() == 1 {
                 // One anchor is "Drag Anchor Point" in History, two or more the command's
