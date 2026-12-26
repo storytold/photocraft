@@ -203,7 +203,8 @@ pub(crate) fn find_edges(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
 /// Find Edges in an 8-bit surface (#30262). RGB and Grayscale work in whole levels, as the reference
 /// application was measured to: the Sobel gradient of the levels, its length cut to a whole level
 /// (not rounded), and 255 minus that. The samples are turned back into levels first, so a sum of
-/// fractions just below a whole level can't lose one. CMYK and Lab keep [`find_edges`].
+/// fractions just below a whole level can't lose one. CMYK and Lab keep [`find_edges`], and so do
+/// Bitmap and Duotone documents (the tile loop doesn't call this for them).
 pub(crate) fn find_edges_8bit(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     if !matches!(ctx.mode, ColorMode::Rgb | ColorMode::Grayscale) {
         return find_edges(src, out, ctx);

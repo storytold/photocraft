@@ -156,6 +156,20 @@ fn eight_bit_cmyk_keeps_rounding_the_ink() {
     assert_eq!(single(ColorMode::Cmyk, SampleType::U8, 64.0, 0), (91, 128));
 }
 
+/// Not measured: Duotone and Bitmap layers are Grayscale surfaces, but a document in those modes
+/// keeps rounding to the nearest level (255 − 22.6 → 232), as Grayscale does with no document.
+#[test]
+fn eight_bit_duotone_and_bitmap_documents_keep_rounding_to_the_nearest_level() {
+    for mode in [ColorMode::Duotone, ColorMode::Bitmap] {
+        let got = paint::in_document_mode(Some(mode), || single(ColorMode::Grayscale, SampleType::U8, 16.0, 0));
+        assert_eq!(got, (232, 223), "{mode:?}");
+    }
+    let got = paint::in_document_mode(Some(ColorMode::Grayscale), || single(ColorMode::Grayscale, SampleType::U8, 16.0, 0));
+    assert_eq!(got, (233, 223), "Grayscale document");
+    // The setting is restored afterwards.
+    assert_eq!(single(ColorMode::Grayscale, SampleType::U8, 16.0, 0), (233, 223));
+}
+
 /// Not measured: 8-bit Lab keeps the float result rounded to the nearest level (255 − 22.6 → 232).
 #[test]
 fn eight_bit_lab_keeps_rounding_to_the_nearest_level() {

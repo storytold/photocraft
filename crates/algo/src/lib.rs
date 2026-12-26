@@ -1512,6 +1512,7 @@ fn apply_tiled_with_impl(
     let ctx = Ctx { bounds, mode: fmt.mode, alpha: fmt.alpha };
     // Read here, on the calling thread: the tiles below may run on other threads.
     let rgb_document = paint::in_rgb_document();
+    let bitmap_or_duotone_document = paint::in_bitmap_or_duotone_document();
     // Prepare the immutable sample transforms once for all output tiles. If the
     // optional table allocation fails, use the existing sampler; only a real
     // cancellation returns None. Source reads keep their upstream semantics.
@@ -1674,7 +1675,10 @@ fn apply_tiled_with_impl(
                         .and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, radius, scale, ctl, sharpen::smart_combine(amount, reduce_noise)));
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
                 }
-                FilterParams::FindEdges if fmt.sample == photocraft_color::SampleType::U8 => Some(stylize::find_edges_8bit(src, *t, &ctx)),
+                // Bitmap and Duotone layers are Grayscale surfaces but were not measured: they keep `kernel`.
+                FilterParams::FindEdges if fmt.sample == photocraft_color::SampleType::U8 && !bitmap_or_duotone_document => {
+                    Some(stylize::find_edges_8bit(src, *t, &ctx))
+                }
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
                 _ => Some(kernel(params, src, *t, &ctx)),
             },
