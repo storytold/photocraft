@@ -77,6 +77,38 @@ fn quick_mask() {
     assert_eq!(pixel(&app)[3], 0.0, "erased");
 }
 
+/// #34062: the click used to erase the layer behind the targeted mask or alpha channel.
+#[test]
+fn a_layer_mask_or_an_alpha_channel_is_the_target() {
+    let mut app = app(Tool::MagicEraser);
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.ui.mask_target = true;
+    app.sync_views();
+    let doc = app.session.active().unwrap().doc.clone();
+    refused(&mut app, "Could not use the magic eraser because the target channels do not cover the composite.");
+    assert!(std::sync::Arc::ptr_eq(&doc, &app.session.active().unwrap().doc), "the layer and its mask are unchanged");
+    // On a hidden layer the hidden alert comes first, as it did.
+    let id = active(&app);
+    app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
+    refused(&mut app, "Could not use the magic eraser because the target layer is hidden.");
+    app.run("layer.setProps", json!({"layer": id, "visible": true})).unwrap();
+
+    app.ui.mask_target = false;
+    app.run("channel.new", json!({"name": "A1"})).unwrap();
+    app.run("channel.target", json!({"channel": {"alpha": 0}})).unwrap();
+    app.sync_views();
+    let doc = app.session.active().unwrap().doc.clone();
+    refused(&mut app, "Could not use the magic eraser because it does not work with alpha channels.");
+    assert!(std::sync::Arc::ptr_eq(&doc, &app.session.active().unwrap().doc), "the layer and the channel are unchanged");
+
+    // With the layer itself as the target the tool erases, its mask notwithstanding.
+    app.run("channel.target", json!({"channel": "composite"})).unwrap();
+    app.sync_views();
+    click(&mut app);
+    assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
+    assert_eq!(pixel(&app)[3], 0.0, "erased");
+}
+
 #[test]
 fn the_alert_is_listed_and_confirmed_over_the_control_channel() {
     let ctx = egui::Context::default();
