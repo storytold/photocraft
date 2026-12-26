@@ -951,3 +951,19 @@ fn close_all_qualifies_the_live_origin_after_prompting_another_tab() {
         }
     }
 }
+
+#[test]
+fn a_deferred_close_that_has_to_ask_again_keeps_the_origin_of_its_request() {
+    let mut app = app_with_docs_over(0, None);
+    app.run("file.new", json!({"width": 8, "height": 8, "name": "A"})).unwrap();
+    app.run("file.new", json!({"width": 8, "height": 8, "name": "B"})).unwrap();
+    let saved = doc_id(&app, 0);
+    make_dirty(&mut app, 0);
+    // The request was made with the first tab active and the Pencil in hand; the user has moved on since.
+    let origin = CloseOrigin { active: Some(saved), tool: crate::state::Tool::Pencil, held: false, stored: true };
+    assert_ne!(CloseOrigin::capture(&app), origin);
+    let ctx = app.ctx().clone();
+    close_saved_document(&mut app, &ctx, saved, origin);
+    assert_eq!(app.discard.as_ref().map(|prompt| prompt.origin), Some(origin));
+    assert_eq!(app.session.documents().len(), 2, "the edits made after saving are asked about first");
+}

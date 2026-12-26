@@ -312,3 +312,39 @@ fn a_close_that_waited_keeps_the_tab_and_tool_of_its_request() {
     assert_eq!(app.session.documents().len(), 1);
     assert_eq!(stored(&app, Tool::Pencil), Some(Item::Behind));
 }
+
+/// A held letter decided at its press that the Pencil is given up on a refusing target: picking a tool explicitly while
+/// the letter is down settles it, whatever tab is active by then.
+#[test]
+fn an_explicit_pick_while_a_letter_is_held_settles_the_pencil_the_press_found() {
+    let mut app = app(Item::Behind);
+    open(&mut app, "image.mode.indexedColor");
+    press_letter(&mut app, HostKey::V);
+    app.run("document.activate", json!({"document": 0})).unwrap();
+    crate::tool_memory::select(&mut app, Tool::Hand);
+    assert_eq!(back_on_the_pencil(&mut app), Some(Item::Blend(BlendMode::Normal)));
+
+    // The Pencil picked explicitly while the letter is down is the tool in hand again: the mode stays.
+    let mut app = self::app(Item::Behind);
+    open(&mut app, "image.mode.indexedColor");
+    press_letter(&mut app, HostKey::V);
+    crate::tool_memory::select(&mut app, Tool::Pencil);
+    assert_eq!(stored(&app, Tool::Pencil), Some(Item::Behind));
+}
+
+/// A close settles the Behind or Clear its request found stored, not one chosen while it waited.
+#[test]
+fn a_close_that_waited_leaves_a_mode_chosen_after_its_request() {
+    use crate::discard_ui::CloseOrigin;
+    let mut app = app(Item::Behind);
+    super::choose(&mut app, Item::Blend(BlendMode::Normal));
+    open(&mut app, "image.mode.indexedColor");
+    let origin = CloseOrigin::capture(&app);
+    assert_eq!((origin.tool, origin.stored), (Tool::Pencil, false));
+    app.run("document.activate", json!({"document": 0})).unwrap();
+    super::choose(&mut app, Item::Behind);
+    app.close_request_active = Some(origin);
+    app.run("file.close", json!({"document": 1, "save": "discard"})).unwrap();
+    assert_eq!(app.session.documents().len(), 1);
+    assert_eq!(stored(&app, Tool::Pencil), Some(Item::Behind));
+}

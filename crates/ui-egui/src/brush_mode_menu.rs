@@ -325,6 +325,30 @@ pub(crate) fn leaving_commits_normal(app: &PhotocraftApp, leaving: Tool) -> bool
         })
 }
 
+/// The Pencil `leaving` for `entering` on a switch that stands. `recorded`: a held letter's press already found the
+/// Pencil given up on a target that refuses the mode ([`crate::spring_tools::Spring::commits_pencil_normal`]); that
+/// decision stands whatever the target is by now. Otherwise the current target decides ([`commit_pencil_mode`]).
+pub(crate) fn commit_pencil_switch(app: &mut PhotocraftApp, leaving: Tool, entering: Tool, recorded: bool) {
+    if entering == Tool::Pencil {
+        return;
+    }
+    if recorded {
+        set_pencil_normal(app);
+    } else if leaving != entering {
+        commit_pencil_mode(app, leaving);
+    }
+}
+
+/// Whether the Pencil has a Behind or Clear stored (the brush [`set_pencil_normal`] would turn to Normal).
+pub(crate) fn pencil_has_stored_mode(app: &PhotocraftApp) -> bool {
+    let brush = if app.ui.brush_tool == Tool::Pencil {
+        Some(&*app.session.tools.brush)
+    } else {
+        app.ui.tool_brushes.iter().find(|(tool, _)| *tool == Tool::Pencil).map(|(_, brush)| brush)
+    };
+    app.ui.tool_options.pencil_clear || brush.is_some_and(|brush| brush.behind)
+}
+
 /// Turns a stored Pencil Behind or Clear into Normal; any other mode stays. The Pencil's brush is the session brush
 /// or, once another brush tool took that over, its own saved one.
 pub(crate) fn set_pencil_normal(app: &mut PhotocraftApp) {

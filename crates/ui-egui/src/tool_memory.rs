@@ -43,9 +43,9 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
     }
     // The tool a held letter or the pen's eraser end stands in for is the one given up.
     let leaving = given_up(app);
-    if leaving != tool {
-        crate::brush_mode_menu::commit_pencil_mode(app, leaving);
-    }
+    // A held letter's press already decided whether the Pencil's reset is due: the target now doesn't change that.
+    let recorded = app.ui.spring.as_ref().is_some_and(|s| s.commits_pencil_normal);
+    crate::brush_mode_menu::commit_pencil_switch(app, leaving, tool, recorded);
     // A held letter's or the pen eraser's tool chosen explicitly stands from now on.
     let temporary = app.ui.spring.is_some() || app.stylus.tool_before_eraser.is_some();
     app.stylus.tool_before_eraser = None;

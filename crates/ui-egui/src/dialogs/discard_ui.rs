@@ -16,9 +16,9 @@ use crate::PhotocraftApp;
 
 const EXIT: &str = "file.exit";
 
-/// What a Close request found when it was made: the active document and the tool in hand. A close that waits (for an
-/// answer, or for a running save) judges its tool-mode commit by this, not by whatever tab or tool is current when it
-/// resumes.
+/// What a Close request found when it was made: the active document, the tool in hand and whether that tool had a
+/// Behind or Clear stored. A close that waits (for an answer, or for a running save) judges its tool-mode commit by
+/// this, not by whatever tab, tool or mode is current when it resumes, and a prompt it has to open again keeps it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CloseOrigin {
     /// The active document.
@@ -27,15 +27,24 @@ pub(crate) struct CloseOrigin {
     pub tool: crate::state::Tool,
     /// Only a held tool letter picked `tool`.
     pub held: bool,
+    /// The Pencil or the Paint Bucket, whichever is `tool`, had a Behind or Clear stored. A mode chosen after the request
+    /// is not the close's to settle.
+    pub stored: bool,
 }
 
 impl CloseOrigin {
     pub(crate) fn capture(app: &PhotocraftApp) -> Self {
+        use crate::state::Tool;
         let tool = match (app.ui.tool, app.stylus.tool_before_eraser) {
-            (crate::state::Tool::Eraser, Some(crate::state::Tool::Pencil)) => crate::state::Tool::Pencil,
+            (Tool::Eraser, Some(Tool::Pencil)) => Tool::Pencil,
             (tool, _) => tool,
         };
-        Self { active: app.session.active().map(|state| state.doc.id), tool, held: crate::spring_tools::holds(app, app.ui.tool) }
+        let stored = match tool {
+            Tool::Pencil => crate::brush_mode_menu::pencil_has_stored_mode(app),
+            Tool::PaintBucket => app.ui.tool_options.bucket_clear || app.ui.tool_options.bucket_behind,
+            _ => false,
+        };
+        Self { active: app.session.active().map(|state| state.doc.id), tool, held: crate::spring_tools::holds(app, app.ui.tool), stored }
     }
 }
 
@@ -112,10 +121,9 @@ fn affected(app: &PhotocraftApp, id: &str, target: Option<usize>) -> Vec<usize> 
 /// Close All / Close Others over clean documents, some of which are being saved. Closing a tab
 /// cancels its jobs, so each saving tab is held until its save succeeds (a failed or canceled
 /// save leaves it open) and the other tabs close now. False when no affected tab is saving.
-fn close_clean_when_saved(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
+fn close_clean_when_saved(app: &mut PhotocraftApp, id: &str, params: &Value, origin: CloseOrigin) -> bool {
     let target = params.get("document").and_then(Value::as_u64).map(|i| i as usize).or(app.session.active_index());
     let ids: Vec<DocId> = affected(app, id, target).into_iter().filter_map(|i| app.session.documents().get(i)).map(|d| d.doc.id).collect();
-    let origin = CloseOrigin::capture(app);
     let saving: Vec<DocId> = ids.iter().copied().filter(|&doc| crate::jobs_ui::close_when_saved(app, doc, origin)).collect();
     if saving.is_empty() {
         return false;
@@ -179,6 +187,12 @@ pub(crate) fn view_close_refusal(app: &mut PhotocraftApp, id: &str, params: &Val
 
 /// Park `id` behind a prompt if it would discard unsaved work, or hold the Close of a clean document (alone, or in Close All / Close Others) until its running save succeeds (see [`crate::jobs_ui::close_when_saved`]). A Close of one of two views of a document closes that view here. Returns whether it did any of these: the command itself must not run then.
 pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
+    let origin = CloseOrigin::capture(app);
+    intercept_from(app, id, params, origin)
+}
+
+/// [`intercept`] for a request made earlier: the prompt it opens, or the save it waits for again, keeps `origin`.
+fn intercept_from(app: &mut PhotocraftApp, id: &str, params: &Value, origin: CloseOrigin) -> bool {
     // A pending Perspective Crop quad asks "Crop the image before closing?" before the unsaved-changes question (#18074).
     if crate::perspective_crop_ui::ask_before_close(app, id, params) {
         return true;
@@ -192,10 +206,9 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
     let (target, docs) = discarded(app, id, params);
     if docs.is_empty() {
         // Closing a tab cancels its jobs. Even a clean document can have a save in progress.
-        let origin = CloseOrigin::capture(app);
         return match id {
             "file.close" => params.get("save").is_none_or(Value::is_null) && target.is_some_and(|doc| crate::jobs_ui::close_when_saved(app, doc, origin)),
-            "file.closeAll" | "file.closeOthers" => close_clean_when_saved(app, id, params),
+            "file.closeAll" | "file.closeOthers" => close_clean_when_saved(app, id, params, origin),
             _ => false,
         };
     }
@@ -211,7 +224,7 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
         id: id.to_string(),
         params: params.clone(),
         target,
-        origin: CloseOrigin::capture(app),
+        origin,
         docs,
         asked: None,
         auto: None,
@@ -418,7 +431,7 @@ pub(crate) fn saved_document(app: &mut PhotocraftApp, ctx: &egui::Context, doc: 
 pub(crate) fn close_saved_document(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, origin: CloseOrigin) {
     let Some(i) = index_of(app, doc) else { return };
     let params = json!({"document": i});
-    if !intercept(app, "file.close", &params)
+    if !intercept_from(app, "file.close", &params, origin)
         && let Err(e) = invoke_after_prompt(app, ctx, "file.close", params, origin)
     {
         app.ui.status = e;
