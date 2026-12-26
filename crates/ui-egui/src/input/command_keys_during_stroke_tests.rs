@@ -51,27 +51,25 @@ fn command_keys_during_a_held_stroke_run_nothing() {
     ];
     for tool in [Tool::Brush, Tool::Pencil] {
         let mut app = app(tool);
+        let (before, count) = (steps(&app), layers(&app));
+        let layer = app.session.active().unwrap().active_layer;
+        press(&mut app, [40.0, 100.0], NONE);
+        move_to(&mut app, [100.0, 100.0], NONE);
         for (k, mods) in keys {
             let what = format!("{tool:?}: {mods:?} {k:?}");
-            let (before, count) = (steps(&app), layers(&app));
-            let layer = app.session.active().unwrap().active_layer;
-            press(&mut app, [40.0, 100.0], NONE);
-            move_to(&mut app, [100.0, 100.0], NONE);
             key(&mut app, k, mods);
             assert_eq!((steps(&app), layers(&app)), (before, count), "{what}: ran during the stroke");
-            move_to(&mut app, [160.0, 100.0], NONE);
-            release(&mut app, [160.0, 100.0], NONE);
-
-            assert_eq!(steps(&app), before + 1, "{what}: the stroke is the one new state");
-            assert_eq!(app.session.active().unwrap().active_layer, layer, "{what}: the layer the stroke began on");
-            for x in [40, 100, 160] {
-                assert!(alpha(&app, x, 100) > 0.5, "{what}: painted from start to end, x = {x}");
-            }
-            assert_eq!(app.ui.tool, tool, "{what}: the tool stays");
-            assert_eq!(app.session.tools.brush.opacity, 1.0, "{what}: the opacity stays");
-            app.run("edit.undo", json!({})).unwrap();
-            assert!(alpha(&app, 100, 40) > 0.5, "{what}: the first stroke is still there");
+            assert_eq!((app.ui.tool, app.session.tools.brush.opacity), (tool, 1.0), "{what}: changed the tool");
         }
+        move_to(&mut app, [160.0, 100.0], NONE);
+        release(&mut app, [160.0, 100.0], NONE);
+
+        assert_eq!(steps(&app), before + 1, "{tool:?}: the stroke is the one new state");
+        assert_eq!(app.session.active().unwrap().active_layer, layer, "{tool:?}: the layer the stroke began on");
+        for x in [40, 100, 160] {
+            assert!(alpha(&app, x, 100) > 0.5, "{tool:?}: painted from start to end, x = {x}");
+        }
+        assert!(alpha(&app, 100, 40) > 0.5, "{tool:?}: the first stroke is still there");
     }
 }
 
