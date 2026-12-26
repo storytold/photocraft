@@ -136,7 +136,8 @@ fn forget_left_component(app: &mut PhotocraftApp) {
 }
 
 /// The subpaths of `path`, the path of layer `id`, that the shape tools' box goes round instead of the whole path. An
-/// undo of the drag that added them, or an edit that adds or removes subpaths, gives the whole path its box back.
+/// undo of the drag that added them, or an edit that adds or removes subpaths, gives the whole path its box back. A
+/// component with no width or height (a level line without weight) has no box to scale, so the whole path keeps its own.
 fn boxed_component(app: &PhotocraftApp, id: LayerId, path: &Path) -> Option<Range<usize>> {
     let st = app.session.active()?;
     let added = app.ui.added_component.as_ref()?;
@@ -144,7 +145,13 @@ fn boxed_component(app: &PhotocraftApp, id: LayerId, path: &Path) -> Option<Rang
         && (st.doc.id, st.selected_layers()) == (added.doc, &[id][..])
         && added.layer == id
         && added.subpaths.end == path.subpaths.len();
-    holds.then(|| added.subpaths.clone())
+    let (x0, y0, x1, y1) = component_bounds(path, added.subpaths.clone()).filter(|_| holds)?;
+    (x1 > x0 && y1 > y0).then(|| added.subpaths.clone())
+}
+
+/// The bounds of some `subpaths` of `path`, their handles included.
+fn component_bounds(path: &Path, subpaths: Range<usize>) -> Option<(f64, f64, f64, f64)> {
+    Path { subpaths: path.subpaths.get(subpaths)?.to_vec(), ..Default::default() }.control_bounds()
 }
 
 /// The anchors of the added component the box goes round, `None` when it goes round whole layers.
@@ -157,8 +164,8 @@ fn boxed_anchors(app: &PhotocraftApp, layers: &[u64]) -> Option<Vec<[usize; 2]>>
 
 /// The selected shape layers and the box round their paths `[x0, y0, x1, y1]`. `None` unless at least
 /// one layer is selected and all are shape layers. A box with no extent along one axis counts only
-/// when `flat_ok` (a level or upright live line), or when it is an added component's (such a line without weight).
-fn selection(app: &PhotocraftApp, mut flat_ok: bool) -> Option<(Vec<u64>, [f64; 4])> {
+/// when `flat_ok` (a level or upright live line).
+fn selection(app: &PhotocraftApp, flat_ok: bool) -> Option<(Vec<u64>, [f64; 4])> {
     let st = app.session.active()?;
     let ids = st.selected_layers();
     if ids.is_empty() {
@@ -180,10 +187,7 @@ fn selection(app: &PhotocraftApp, mut flat_ok: bool) -> Option<(Vec<u64>, [f64; 
         let l = st.doc.layer(id)?;
         let LayerContent::Shape(sh) = &l.content else { return None };
         let (x0, y0, x1, y1) = match boxed_component(app, id, &sh.path) {
-            Some(subpaths) => {
-                flat_ok = true;
-                Path { subpaths: sh.path.subpaths.get(subpaths)?.to_vec(), ..Default::default() }.control_bounds()?
-            }
+            Some(subpaths) => component_bounds(&sh.path, subpaths)?,
             None => sh.path.control_bounds()?,
         };
         rect = Some(rect.map_or([x0, y0, x1, y1], |r| [r[0].min(x0), r[1].min(y0), r[2].max(x1), r[3].max(y1)]));
@@ -273,11 +277,6 @@ fn show_box(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     let line = live_line(app);
     let (Some((layers, bounds)), Some(salt)) = (selection(app, line.is_some()), salt(app)) else { return };
     let anchors = boxed_anchors(app, &layers);
-    // An added level or upright line without weight has no box to scale: it shows and takes its two ends, as a live one.
-    let line = line.or_else(|| {
-        let [x0, y0, x1, y1] = bounds;
-        (x0 == x1 || y0 == y1).then(|| LineLook::new(Point::new(x0, y0), Point::new(x1, y1)))
-    });
     let start = DocRect::new(bounds[0], bounds[1], bounds[2], bounds[3]);
     let given = BoxState::from_rect(start);
     // The corner of one shape layer follows the pointer and ⇧ keeps the proportions (`ScaleRule::Free`, #33299). The

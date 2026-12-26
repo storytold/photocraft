@@ -184,7 +184,7 @@ fn the_box_goes_round_the_component_a_drag_added_and_scales_it_alone() {
 }
 
 #[test]
-fn a_level_line_without_weight_added_to_a_shape_keeps_its_box() {
+fn a_level_line_without_weight_leaves_the_box_round_the_whole_shape() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
     app.run("shape.create", json!({"kind": "ellipse", "rect": [400, 300, 200, 100]})).unwrap();
@@ -195,12 +195,10 @@ fn a_level_line_without_weight_added_to_a_shape_keeps_its_box() {
     app.ui.tool = Tool::Line;
     app.run("view.actualPixels", json!({})).unwrap();
     testing::frame(&mut app);
-    // Both ends of the line are handles, and the ellipse stays.
-    drag(&mut app, [300.0, 500.0], [350.0, 500.0]);
+    // It has no height to scale, so the bottom edge is the whole layer's.
+    drag(&mut app, [350.0, 500.0], [350.0, 450.0]);
     assert_eq!(last_step(&app).as_deref(), Some("Transform Path"));
-    near(bounds(&app, id), [100.0, 300.0, 600.0, 500.0]);
-    drag(&mut app, [100.0, 500.0], [50.0, 500.0]);
-    near(bounds(&app, id), [50.0, 300.0, 600.0, 500.0]);
+    near(bounds(&app, id), [100.0, 300.0, 600.0, 450.0]);
 }
 
 #[test]
