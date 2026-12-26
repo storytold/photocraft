@@ -4,11 +4,11 @@ use serde_json::{Value, json};
 
 use crate::Session;
 
-/// A document with one layer, and its id.
+/// A document with one layer, which is no Background and so takes variables, and its id.
 fn document() -> (Session, u64) {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
-    let layer = s.active().unwrap().active_layer.unwrap().0;
+    let layer = s.execute("layer.new.layerFromBackground", json!({})).unwrap()["layer"].as_u64().unwrap();
     (s, layer)
 }
 

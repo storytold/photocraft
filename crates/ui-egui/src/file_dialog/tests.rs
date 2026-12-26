@@ -1770,7 +1770,7 @@ fn save_a_copy_appends_copy_unless_the_preference_says_not_to() {
 fn parameterized_import_without_a_path_keeps_the_scripted_csv_picker() {
     let (mut app, files, _) = app();
     let ctx = egui::Context::default();
-    let layer = app.session.active().unwrap().doc.layers[0].id.0;
+    let layer = app.run("type.create", json!({"x": 0, "y": 3, "text": "Old", "size": 3})).unwrap()["layer"].clone();
     app.run("image.variables.define", json!({"defs": [{"name": "headline", "layer": layer, "type": "textReplacement"}]})).unwrap();
     assert_eq!(crate::menus::invoke(&mut app, &ctx, "file.import.variableDataSets", json!({"delimiter": ","})).unwrap(), json!({"fileDialog": "open"}));
     let asked = last_request(&files);
@@ -1800,7 +1800,7 @@ fn import_variable_data_sets_menu_alerts_on_a_bad_file() {
     for &(bytes, want) in cases {
         let (mut app, files, _) = app();
         let ctx = egui::Context::default();
-        let layer = app.session.active().unwrap().doc.layers[0].id.0;
+        let layer = app.run("type.create", json!({"x": 0, "y": 3, "text": "Old", "size": 3})).unwrap()["layer"].clone();
         app.run(
             "image.variables.define",
             json!({"defs": [

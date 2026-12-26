@@ -95,6 +95,7 @@ pub(super) fn convert(s: &mut Session, legacy_request: bool) -> Result<Value> {
         });
         let params = photocraft_io::smart_map::displace_embed_map(&settings, &map).ok_or_else(|| other("Could not embed the mockup displacement map."))?;
         let id = layer.id;
+        super::placing::drop_converted_variables(doc, &[art]);
         doc.insert_above(Some(art), layer);
         let filter = SmartFilter { command: DISPLACE.into(), params, blend: BlendMode::Normal, opacity: 1.0, visible: true };
         super::filters::add_smart_filter(doc, id, filter, None)?;
