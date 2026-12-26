@@ -841,7 +841,7 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
 /// Forward, Toggle Last State and the History panel's states), which reach the session's step
 /// themselves, keep it open; ending it first would spend one of their steps. So do the commands
 /// that leave the document alone (queries, the tool colours) and Save and Load Default Type Styles,
-/// which record no step (#27923). A mask with text keeps today's behaviour. The command also learns
+/// which record no step (#27923), and `prefs.set` of Search preferences only. A mask with text keeps today's behaviour. The command also learns
 /// here which layer is the mask's working layer.
 pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) {
     let mask = app.ui.text_edit.as_ref().filter(|ed| ed.mask);
@@ -849,7 +849,12 @@ pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &
     let Some(ed) = mask else { return };
     let own = format!("{}-", ed.session);
     let key = params.get("coalesce").and_then(serde_json::Value::as_str);
-    if key.is_some_and(|k| k == ed.session || k.starts_with(own.as_str())) || steps_history(id) || leaves_document(id) || DEFAULT_TYPE_STYLES.contains(&id) {
+    if key.is_some_and(|k| k == ed.session || k.starts_with(own.as_str()))
+        || steps_history(id)
+        || leaves_document(id)
+        || DEFAULT_TYPE_STYLES.contains(&id)
+        || sets_only_search_prefs(id, params)
+    {
         return;
     }
     let Some(home) = edit_home(app, ed).and_then(|i| app.session.documents().get(i)) else { return };
@@ -857,6 +862,20 @@ pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &
     if empty {
         commit_ending(app, false);
     }
+}
+
+/// `prefs.set` that sets only Search preferences (`search.*`, the switches on the Search panel's Preferences page): it
+/// records no step and leaves the document alone, so an empty mask stays open through it. Any other path, or a mix of
+/// paths, ends the mask like any other command.
+fn sets_only_search_prefs(id: &str, params: &serde_json::Value) -> bool {
+    if id != "prefs.set" {
+        return false;
+    }
+    let search = |path: &str| path.starts_with("search.");
+    if let Some(path) = params.get("path").and_then(serde_json::Value::as_str) {
+        return params.get("values").is_none() && search(path);
+    }
+    params.get("values").and_then(serde_json::Value::as_object).is_some_and(|values| !values.is_empty() && values.keys().all(|path| search(path)))
 }
 
 /// Type › Save and Load Default Type Styles: a text edit stays open through them.

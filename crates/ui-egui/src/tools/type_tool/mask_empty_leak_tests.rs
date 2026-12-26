@@ -159,6 +159,25 @@ fn a_query_or_a_colour_pick_keeps_an_empty_mask_open() {
     }
 }
 
+/// A switch on the Search panel's Preferences page (`prefs.set` of `search.*`) keeps an empty mask open; another
+/// preference, or one mixed with it, still ends it.
+#[test]
+fn a_search_preference_keeps_an_empty_mask_open_and_another_ends_it() {
+    for (tool, paragraph) in cases() {
+        let what = format!("{tool:?}, paragraph={paragraph}");
+        let mut app = new_app(tool);
+        empty_mask(&mut app, paragraph);
+        let (layers_now, states) = (layers(&app), history(&app));
+        app.run("prefs.set", json!({"path": "search.quickSelect", "value": true})).unwrap();
+        app.run("prefs.set", json!({"values": {"search.locationCoachMarks": false, "search.quickSelect": false}})).unwrap();
+        assert!(app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask), "{what}: the mask session is still open");
+        assert_eq!(layers(&app), layers_now, "{what}: the working layer stays");
+        assert_eq!(history(&app), states, "{what}: no state changed");
+        app.run("prefs.set", json!({"values": {"search.quickSelect": true, "unitsAndRulers.rulers": "pixels"}})).unwrap();
+        assert!(app.ui.text_edit.is_none(), "{what}: a mixed set ends the mask");
+    }
+}
+
 /// `actions.play` isn't journaled but plays document edits as one "Action" state, so it ends the
 /// empty mask first like any other command that changes the document.
 #[test]
