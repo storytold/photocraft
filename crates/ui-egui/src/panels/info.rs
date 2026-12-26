@@ -39,10 +39,51 @@ const DASH: &str = "–";
 /// The Info panel's two equal halves.
 const HALVES: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
 
-/// Where the canvas keeps the number of the frame it last measured the pointer's place in: a panel that finds the
-/// current frame there draws after the canvas, so its [`hover_pixel`] is not the place of an earlier frame.
-pub(crate) fn hover_frame_id() -> egui::Id {
+/// Where the canvas keeps the viewport and the number of the frame it last measured the pointer's place in
+/// ([`note_hover_frame`]).
+fn hover_frame_id() -> egui::Id {
     egui::Id::unique("info-hover-frame")
+}
+
+/// The viewport of the canvas that measured the pointer, and the number of its frame (each viewport counts its own).
+type HoverFrame = (egui::ViewportId, u64);
+
+/// The canvas of the active document's own view measured the pointer's place in this pass.
+pub(crate) fn note_hover_frame(ctx: &egui::Context) {
+    let stamp: HoverFrame = (ctx.viewport_id(), ctx.cumulative_frame_nr());
+    ctx.data_mut(|data| data.insert_temp(hover_frame_id(), stamp));
+}
+
+/// The viewport that shows the canvas, whose input a canvas drag is made of: a floating Info panel can be an OS window
+/// of its own (the dock opens native windows on every desktop build), where the pointer, buttons and keys belong to the
+/// window with the canvas. The panel's own viewport while no canvas has measured the pointer.
+fn canvas_viewport(ctx: &egui::Context) -> egui::ViewportId {
+    ctx.data(|data| data.get_temp::<HoverFrame>(hover_frame_id())).map_or_else(|| ctx.viewport_id(), |(viewport, _)| viewport)
+}
+
+/// The modifiers held in the viewport that shows the canvas ([`canvas_viewport`]).
+fn canvas_mods(ctx: &egui::Context) -> craft::keymap::Mods {
+    use craft::ui::runtime::pointer;
+
+    match canvas_viewport(ctx) {
+        viewport if viewport == ctx.viewport_id() => pointer::mods(ctx),
+        viewport => pointer::mods_in(ctx, viewport),
+    }
+}
+
+/// Whether the canvas has measured the pointer's place already in this pass of the panel's frame, so [`hover_pixel`] is
+/// not the place of an earlier frame.
+///
+/// In the panel's own viewport that is the frame number the canvas stamped: a docked panel draws before the canvas (the
+/// dock's tree holds it) and a floating one inside the app window after it (the dock's windows follow the tree). Frame
+/// numbers are per viewport, so they say nothing across two: a panel in an OS window of its own is shown from the
+/// dock's windows, after the canvas of the same pass, and counts as drawn after it.
+fn canvas_measured_first(ctx: &egui::Context) -> bool {
+    match ctx.data(|data| data.get_temp::<HoverFrame>(hover_frame_id())) {
+        Some((viewport, frame)) if viewport == ctx.viewport_id() => frame == ctx.cumulative_frame_nr(),
+        Some(_) => true,
+        None => false,
+    }
 }
 
 /// The active document's pixel under the pointer, if the pointer is over the image.
@@ -664,22 +705,30 @@ fn show_quick_mask_info(
 /// What the Zoom and Hand tools' Info hints read from the app rather than the pointer and keys: the options bar's zoom
 /// direction, which it changes without a command, whether a canvas drag is on, whose end shows the hint for the
 /// keys held then, and whether the canvas has turned the selected Hand off, which a dialog's page, an eyedropper or the
-/// HUD Color Picker does without a command, and whether a button is pressed in this frame: the Hand's panel then runs in
-/// the press frame, which is where it reads the keys the drag keeps its line of. The Info panel's version holds it, so
-/// the panel does not replay a stale hint.
-pub(crate) fn zoom_hint_inputs(app: &PhotocraftApp) -> Option<(bool, bool, bool, bool)> {
+/// HUD Color Picker does without a command, whether a button is pressed in this frame and the keys the Hand's hint
+/// reads: the Hand's panel then runs in the press frame, which is where it reads the keys the drag keeps its line of.
+/// The press and the keys are those of the viewport that shows the canvas, which a panel in an OS window of its own does
+/// not get in its own input. The Info panel's version holds it, so the panel does not replay a stale hint.
+pub(crate) fn zoom_hint_inputs(app: &PhotocraftApp) -> Option<ZoomHintInputs> {
     use crate::state::Tool;
 
     matches!(app.ui.tool, Tool::Zoom | Tool::Hand).then(|| {
         let hand = app.ui.tool == Tool::Hand;
+        let ctx = app.ctx();
+        let canvas = canvas_viewport(ctx);
+        let mods = canvas_mods(ctx);
         (
             app.ui.tool_options.zoom_in,
             crate::canvas::tools::in_gesture(app),
             hand && hand_is_off(app),
-            hand && app.ctx().input(|input| input.pointer.any_pressed()),
+            hand && ctx.input_for(canvas, |input| input.pointer.any_pressed()),
+            hand.then_some((mods.alt, mods.cmd || mods.ctrl)),
         )
     })
 }
+
+/// [`zoom_hint_inputs`]: the zoom direction, a drag, the Hand turned off, a press, and the Hand's Alt and Ctrl.
+pub(crate) type ZoomHintInputs = (bool, bool, bool, bool, Option<(bool, bool)>);
 
 /// Whether the canvas has turned off what the selected Hand does: a dialog's pick takes the drag, a transform box holds
 /// the canvas (one still committing in the background included), or the HUD Color Picker is up.
@@ -725,12 +774,13 @@ fn zoom_in_line() -> &'static str {
 }
 
 /// The hint `tool` keeps while a mouse button is down: the one of its press frame, which reads the keys the press
-/// brings. Another button pressed meanwhile does not start over. The outer `None` means there is none to keep.
+/// brings. Another button pressed meanwhile does not start over. The outer `None` means there is none to keep. The
+/// buttons are those of the viewport that shows the canvas.
 fn pressed_hint(ui: &egui::Ui, key: egui::Id, tool: crate::state::Tool) -> Option<Option<&'static str>> {
     use egui::PointerButton::{Extra1, Extra2, Middle, Primary, Secondary};
 
     // A button down since an earlier frame: `any_pressed` is also true for a second button's press.
-    let held = ui.input(|input| {
+    let held = ui.ctx().input_for(canvas_viewport(ui.ctx()), |input| {
         [Primary, Secondary, Middle, Extra1, Extra2].into_iter().any(|button| input.pointer.button_down(button) && !input.pointer.button_pressed(button))
     });
     if !held {
@@ -772,7 +822,9 @@ fn hand_hint(app: &PhotocraftApp, ui: &egui::Ui, key: egui::Id) -> Option<&'stat
     if let Some(kept) = pressed_hint(ui, key, tool) {
         // The canvas sets the pointer's place after a docked panel has drawn, so a pointer that reached the image in
         // the frame of the press left the press frame's line measured off the image (or the reverse). The frame after
-        // it reads the place of the press: the line of the press frame's keys is kept or dropped by that.
+        // it reads the place of the press: the line of the press frame's keys is kept or dropped by that. Only a panel
+        // that drew before the canvas leaves a candidate (see `canvas_measured_first`); one drawn after it has read the
+        // place of the press already.
         let Some(line) = candidate else { return kept };
         let hint = hover_pixel(app).map(|_| line);
         if !sizing {
@@ -780,7 +832,7 @@ fn hand_hint(app: &PhotocraftApp, ui: &egui::Ui, key: egui::Id) -> Option<&'stat
         }
         return hint;
     }
-    let mods = craft::ui::runtime::pointer::mods(ui.ctx());
+    let mods = canvas_mods(ui.ctx());
     let line = (!hand_is_off(app)).then(|| {
         if mods.alt {
             zoom_can_step(app, false).then(|| tl!("Zoom out"))
@@ -793,11 +845,12 @@ fn hand_hint(app: &PhotocraftApp, ui: &egui::Ui, key: egui::Id) -> Option<&'stat
     let line = line.flatten();
     let hint = hover_pixel(app).and(line);
     if !sizing {
-        let pressed = ui.input(|input| input.pointer.any_pressed());
-        ui.ctx().data_mut(|data| {
+        let ctx = ui.ctx();
+        // A floating panel draws after the canvas and has read the place of the press already.
+        let candidate_line = line.filter(|_| ctx.input_for(canvas_viewport(ctx), |input| input.pointer.any_pressed()) && !canvas_measured_first(ctx));
+        ctx.data_mut(|data| {
             data.insert_temp::<PressedHint>(key, (tool, hint));
-            // A floating panel draws after the canvas and has read the place of the press already.
-            if let Some(line) = line.filter(|_| pressed && data.get_temp::<u64>(hover_frame_id()) != Some(frame)) {
+            if let Some(line) = candidate_line {
                 data.insert_temp::<PressCandidate>(candidate_key, (tool, line, frame));
             }
         });

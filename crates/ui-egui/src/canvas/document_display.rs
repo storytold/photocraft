@@ -647,8 +647,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
                     [at.x, at.y]
                 });
             let next = info_point(app, ui, id, primary, hovered);
-            let frame = ctx.cumulative_frame_nr();
-            ctx.data_mut(|data| data.insert_temp(crate::panels::info::hover_frame_id(), frame));
+            // Only the document's own view settles the pointer's place (`info_point`): another view of it measuring first
+            // leaves the Info panel's place to the own view's pass.
+            if primary {
+                crate::panels::info::note_hover_frame(ctx);
+            }
             if app.hover_doc != next {
                 app.hover_doc = next;
                 // The Info panel may have already drawn earlier in this frame.
