@@ -3066,6 +3066,18 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str, editing: b
     Ok(())
 }
 
+/// Paste Text Attributes from its key (#28244): what the right-click row does, and nothing while the clipboard holds
+/// no text or no copied text is known. A host that cannot tell what the clipboard holds (the web build) knows only the
+/// app's own copies.
+pub(crate) fn paste_text_attributes_key(app: &mut PhotocraftApp, ctx: &Context) -> Result<(), String> {
+    // The key asks the clipboard anew: another application may have copied while this window kept the focus.
+    crate::menus::forget_clipboard_kinds(ctx);
+    if !crate::menus::type_edit_paste_enabled(app) || app.ui.styled_text_clipboard.as_ref().is_none_or(|c| c.text.is_empty()) {
+        return Ok(());
+    }
+    choose_type(app, ctx, PASTE_TEXT_ATTRIBUTES, true)
+}
+
 /// Deletes the running edit's selected characters, one `type.edit` in the edit's history state.
 fn clear_selected_text(app: &mut PhotocraftApp) -> Result<(), String> {
     let [start, end] = crate::type_tool::selected_range(app).ok_or_else(|| tl!("No characters are selected").to_string())?;

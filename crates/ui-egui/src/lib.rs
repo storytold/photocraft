@@ -1286,6 +1286,8 @@ mod type_missing_font_edit_alert_tests;
 
 #[cfg(test)]
 mod type_manage_missing_fonts_dialog_tests;
+#[cfg(test)]
+mod type_paste_attributes_shortcut_tests;
 
 #[cfg(test)]
 mod input_tests;
