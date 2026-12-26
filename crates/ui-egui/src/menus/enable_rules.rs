@@ -467,9 +467,9 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
 }
 
 /// Layer › Delete › Layer over a selection that holds every top-level layer, or Hidden Layers with every top-level
-/// layer hidden: no layer would remain, so the reference greys the entry (#30492). The commands keep their own refusal
-/// for scripts. Artboards, Quick Mask, an open transform box and a running type edit were not measured and keep their
-/// state.
+/// layer hidden: no layer would remain, so the reference greys the entry (#30492), also for one group that holds
+/// everything, whose layers Ungroup Layers keeps. The commands keep their own refusal for scripts. Artboards, Quick
+/// Mask, an open transform box and a running type edit were not measured and keep their state.
 pub(crate) fn deletes_every_layer(app: &crate::PhotocraftApp, id: &str) -> bool {
     if !matches!(id, "layer.delete" | "layer.delete.hiddenLayers") {
         return false;
@@ -478,8 +478,12 @@ pub(crate) fn deletes_every_layer(app: &crate::PhotocraftApp, id: &str) -> bool 
     if st.doc.quick_mask.is_some() || st.doc.has_artboards() || app.ui.transform.is_some() || editing_here(app) {
         return false;
     }
-    let selected = st.selected_layers();
-    st.doc.layers.iter().all(|l| if id == "layer.delete" { selected.contains(&l.id) } else { !l.visible })
+    let layers = &st.doc.layers;
+    if id == "layer.delete.hiddenLayers" {
+        return !layers.is_empty() && layers.iter().all(|l| !l.visible);
+    }
+    let selected: std::collections::HashSet<LayerId> = st.selected_layers().iter().copied().collect();
+    !layers.is_empty() && layers.iter().all(|l| selected.contains(&l.id))
 }
 
 /// Whether the Type tool's editing session is in the active document. A session records the
