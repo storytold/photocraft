@@ -57,13 +57,16 @@ fn cmyk8_save_copy_offers_ink_preserving_formats() {
 }
 
 #[test]
-fn other_modes_and_depths_keep_every_format() {
+fn other_modes_and_depths_follow_their_own_lists() {
     let (mut app, files, _) = app();
     let ctx = app.ctx().clone();
+    // Their exact lists (#30987) are pinned in save_a_copy_other_modes_tests.rs.
     for (mode, depth) in [("rgb", 16), ("cmyk", 16), ("gray", 8), ("lab", 8)] {
         new_document(&mut app, mode, depth);
         menus::invoke(&mut app, &ctx, "file.saveACopy", json!({})).unwrap();
-        assert_eq!(formats(&files), catalogue(), "{mode}/{depth}");
+        let offered = formats(&files);
+        assert!(offered.starts_with(&["psd".to_string(), "psb".to_string(), "pcraft".to_string()]), "{mode}/{depth}: {offered:?}");
+        assert!(offered.len() < catalogue().len(), "{mode}/{depth}: {offered:?}");
         cancel(&files);
         app.poll_file_dialog();
     }

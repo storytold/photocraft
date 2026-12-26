@@ -11,6 +11,8 @@ use craft::ui::dialog::DialogId;
 
 #[path = "tests/save_a_copy_format_list_tests.rs"]
 mod save_a_copy_format_list_tests;
+#[path = "tests/save_a_copy_other_modes_tests.rs"]
+mod save_a_copy_other_modes_tests;
 
 /// The paths the app's writer was given.
 type Written = Rc<RefCell<Vec<String>>>;
