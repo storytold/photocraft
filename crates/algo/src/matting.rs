@@ -93,7 +93,10 @@ impl RefineParams {
     pub fn halo(&self) -> i32 {
         let edge = if self.uses_image() {
             let g = self.gf_radius() as i32;
-            (self.radius.ceil() as i32).max(2 * g + if self.smart_radius { g + 1 } else { 0 })
+            // Smart Radius reads the edge width around each pixel. Otherwise the colour matte
+            // (#31854) reads the known pixels within 2g + 1, each known by its distance (g to
+            // g + 1.5) from the edge.
+            (self.radius.ceil() as i32).max(2 * g + if self.smart_radius { g + 1 } else { 3 * g + 4 })
         } else {
             0
         };
@@ -379,7 +382,10 @@ fn refine_buffer_with(
         if any {
             let dist = edt(&boundary, w, h);
             let r = p.gf_radius();
-            let q = guided_filter_color(img, m, r, EPS);
+            // Smart Radius (and Quick Selection's Enhance Edge and Remove Background, built on it)
+            // keeps filtering the selection itself.
+            let snapped = (!p.smart_radius).then(|| colour_edge_matte(img, m, &bin, &dist, r));
+            let q = guided_filter_color(img, snapped.as_deref().unwrap_or(m), r, EPS);
             let widths = p.smart_radius.then(|| edge_width(img, r));
             for i in 0..w * h {
                 let reff = match &widths {
@@ -440,6 +446,73 @@ fn refine_buffer_with(
         }
     }
     a
+}
+
+/// Colour difference (RGB distance, samples in 0–1) between the colours on either side of the
+/// edge below which Radius keeps today's blur, and above which the edge follows the picture fully.
+const COLOUR_EDGE: (f32, f32) = (0.05, 0.15);
+
+/// A coarse matte for Radius (#31854): pixels within `r` of the selection edge (the unknown band
+/// of a trimap whose known parts are the pixels farther inside and outside) get the coverage
+/// their colour implies between the mean colour of the known foreground and the known background
+/// just past the band, within `2r + 1` (sampling-based matting: `α = (I − B)·(F − B) / |F − B|²`, as in Chuang et
+/// al., "A Bayesian Approach to Digital Matting", CVPR 2001, with mean samples). So when the
+/// picture has a colour edge within the radius, the guided filter is fed a mask whose edge sits
+/// on that colour edge, and keeps it there, instead of blurring the old edge. The matte only
+/// replaces the selection where the two sides' colours differ (fading in over [`COLOUR_EDGE`])
+/// and the pixel's colour lies near the line between them, so an edge across a flat area, or
+/// with no known pixels on one side, stays as it was.
+fn colour_edge_matte(img: &RgbImage, m: &[f32], bin: &[bool], dist: &[f32], r: usize) -> Vec<f32> {
+    let (w, h) = (img.w, img.h);
+    let n = w * h;
+    let band = r as f32;
+    let mut out = m.to_vec();
+    if img.px.len() != n || bin.len() != n || dist.len() != n || m.len() != n {
+        return out;
+    }
+    // Only the known pixels next to the band are sampled, so a colour edge beyond the radius
+    // never moves the edge.
+    let ring = band + 1.5;
+    let known = |fg: bool| -> Vec<f32> { (0..n).map(|i| if bin[i] == fg && dist[i] > band && dist[i] <= ring { 1.0 } else { 0.0 }).collect() };
+    let (kf, kb) = (known(true), known(false));
+    if !kf.iter().any(|v| *v > 0.0) || !kb.iter().any(|v| *v > 0.0) {
+        return out;
+    }
+    let s = 2 * r + 1;
+    let means = |k: &[f32]| -> (Vec<f32>, [Vec<f32>; 3]) {
+        let sum = |c: usize| box_mean(&img.px.iter().zip(k).map(|(q, k)| q[c] * k).collect::<Vec<_>>(), w, h, s);
+        (box_mean(k, w, h, s), [sum(0), sum(1), sum(2)])
+    };
+    let ((wf, sf), (wb, sb)) = (means(&kf), means(&kb));
+    let (lo, hi) = COLOUR_EDGE;
+    for i in 0..n {
+        if dist[i] > band || wf[i] <= 1e-6 || wb[i] <= 1e-6 {
+            continue;
+        }
+        let f = [sf[0][i] / wf[i], sf[1][i] / wf[i], sf[2][i] / wf[i]];
+        let b = [sb[0][i] / wb[i], sb[1][i] / wb[i], sb[2][i] / wb[i]];
+        let d = [f[0] - b[0], f[1] - b[1], f[2] - b[2]];
+        let dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        let len = dd.sqrt();
+        if len.is_nan() || len <= lo {
+            continue;
+        }
+        let px = img.px[i];
+        let e = [px[0] - b[0], px[1] - b[1], px[2] - b[2]];
+        let alpha = ((e[0] * d[0] + e[1] * d[1] + e[2] * d[2]) / dd).clamp(0.0, 1.0);
+        // How far the pixel's colour lies off the line from B to F, relative to their distance.
+        let off = ((e[0] - alpha * d[0]).powi(2) + (e[1] - alpha * d[1]).powi(2) + (e[2] - alpha * d[2]).powi(2)).sqrt() / len;
+        let conf = smoothstep(lo, hi, len) * (1.0 - smoothstep(0.25, 0.5, off));
+        if conf > 0.0 && alpha.is_finite() {
+            out[i] = m[i] + (alpha - m[i]) * conf;
+        }
+    }
+    out
+}
+
+fn smoothstep(lo: f32, hi: f32, x: f32) -> f32 {
+    let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
+    if t.is_finite() { t * t * (3.0 - 2.0 * t) } else { 0.0 }
 }
 
 /// Shift Edge on one coverage value: its odds times `k`. 0 and 1 stay exact.
@@ -1757,6 +1830,10 @@ mod tests {
         assert!(out.at(32, 32) > 0.99, "centre coverage {}", out.at(32, 32));
     }
 }
+
+#[cfg(test)]
+#[path = "matting_radius_edge_tests.rs"]
+mod matting_radius_edge_tests;
 
 #[cfg(test)]
 mod native_matte_tests {
