@@ -545,6 +545,22 @@ fn wide_angle_enabled(s: &Session) -> std::result::Result<(), String> {
     lens_enabled(s)
 }
 
+/// Lens Correction is also off in 32-bit RGB, CMYK, Lab and Multichannel (#30206). 32-bit Grayscale and Duotone
+/// were not measured and keep it. Adaptive Wide Angle has its own check.
+fn lens_correction_enabled(s: &Session) -> std::result::Result<(), String> {
+    // First the mode: `lens_enabled`'s reason on a type layer makes the menu offer to rasterize the layer, here for nothing.
+    if let Some(d) = s.active() {
+        match (d.doc.mode, d.doc.depth) {
+            (ColorMode::Rgb, SampleType::F32) => return Err("not available in 32-bit documents".into()),
+            (ColorMode::Cmyk, _) => return Err("not available in CMYK mode".into()),
+            (ColorMode::Lab, _) => return Err("not available in Lab mode".into()),
+            (ColorMode::Multichannel, _) => return Err("not available in Multichannel mode".into()),
+            _ => {}
+        }
+    }
+    lens_enabled(s)
+}
+
 fn raw_enabled(s: &Session) -> std::result::Result<(), String> {
     // The mode comes first: a Type layer's reason offers to rasterize it, in a document whose mode
     // the filter would refuse afterwards.
@@ -882,7 +898,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &["Filter"],
             shortcut: Some("Cmd+Shift+R"),
             params: LENS_DOC,
-            enabled: lens_enabled,
+            enabled: lens_correction_enabled,
             run: lens_correction,
             journal: true,
         },
@@ -922,6 +938,9 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "lens_batch_gray_tests.rs"]
 mod lens_batch_gray_tests;
+#[cfg(test)]
+#[path = "lens_modes_tests.rs"]
+mod lens_modes_tests;
 #[cfg(test)]
 #[path = "wide_angle_depth_tests.rs"]
 mod wide_angle_depth_tests;
@@ -963,7 +982,7 @@ mod tests {
     #[test]
     fn lcp_profiles_apply_and_smart_filters_keep_the_calibration() {
         let xml = r#"<CameraProfiles><PerspectiveModel FocalLengthX="1" FocalLengthY="1" ImageXCenter="0.5" ImageYCenter="0.3333333333333333" RadialDistortParam1="0.5"/></CameraProfiles>"#;
-        for depth in [8, 16, 32] {
+        for depth in [8, 16] {
             let mut s = session(depth);
             let before = active_px(&s, 1, 1);
             s.execute(LENS, json!({"profileXml": xml})).unwrap();
@@ -1241,7 +1260,7 @@ mod tests {
 
     #[test]
     fn lens_correction_runs_undoes_and_resolves_profiles() {
-        for depth in [8, 16, 32] {
+        for depth in [8, 16] {
             let mut s = session(depth);
             assert!(s.is_enabled(LENS));
             let before = active_px(&s, 1, 1);

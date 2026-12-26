@@ -56,7 +56,7 @@ fn rgb_sources_keep_their_depth() {
 
 #[test]
 fn other_modes_and_depths_keep_their_mode() {
-    for (mode, depth, expected) in [("grayscale", 16, (ColorMode::Grayscale, SampleType::U16)), ("cmyk", 8, (ColorMode::Cmyk, SampleType::U8))] {
+    for (mode, depth, expected) in [("grayscale", 16, (ColorMode::Grayscale, SampleType::U16)), ("grayscale", 32, (ColorMode::Grayscale, SampleType::F32))] {
         let dir = temp_dir(&format!("{mode}{depth}"));
         source(&dir, "src.psd", mode, depth);
         assert_eq!(run(&dir, "psd", "src.psd"), expected, "{mode} {depth}");

@@ -1,10 +1,10 @@
 //! Adaptive Wide Angle is greyed and refused in a 32-bit RGB document (#27519). The measured 8- and 16-bit documents keep
-//! it, and so does 32-bit Grayscale, which was not measured.
+//! it, and so does 32-bit Grayscale, which was not measured. Lens Correction in 32-bit RGB is greyed too (#30206, `lens_modes_tests`).
 
 use photocraft_raster::from_rgba;
 use serde_json::json;
 
-use super::{LENS, WIDE};
+use super::WIDE;
 use crate::{EngineError, Session};
 
 /// A document of `mode` and `depth` with a pixel layer, opaque on the left half, above its Background.
@@ -71,12 +71,4 @@ fn other_documents_keep_adaptive_wide_angle() {
         let s = session(mode, depth);
         assert_eq!(s.disabled_reason(WIDE), None, "{mode} {depth}-bit");
     }
-}
-
-#[test]
-fn lens_correction_still_runs_in_a_32_bit_document() {
-    let mut s = session("rgb", 32);
-    let before = s.active().unwrap().doc.clone();
-    s.execute(LENS, json!({"distortion": 40})).unwrap();
-    assert_ne!(s.active().unwrap().doc, before);
 }
