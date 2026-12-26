@@ -116,7 +116,8 @@ pub struct PenPath {
     pub(crate) owner: Option<PenOwner>,
     /// The last commit failed: the draft stays as it was and isn't retried on its own.
     pub(crate) commit_failed: bool,
-    /// Runtime origin of a refused Freeform release; its own tool keeps the existing anchor Undo.
+    /// Runtime origin of a refused Freeform release: a retry commits it as a Freeform stroke, and its own tool keeps
+    /// the existing anchor Undo.
     pub(crate) freeform_origin: bool,
     /// Drawing carries on from an endpoint of this open subpath of a document path (#6593): the
     /// commit replaces that subpath instead of adding one.
@@ -153,6 +154,9 @@ pub struct Resumed {
     pub index: usize,
     /// The subpath as it was when drawing resumed.
     pub was: photocraft_doc::vector::Subpath,
+    /// The commit writes the drawn knots in the opposite order: a Freeform stroke from the first anchor ran the subpath
+    /// backwards, and other contours of its shape component (holes) need it in its own direction.
+    pub turn_back: bool,
 }
 
 impl PenPath {

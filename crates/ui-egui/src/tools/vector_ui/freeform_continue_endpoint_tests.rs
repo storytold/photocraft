@@ -100,15 +100,17 @@ fn either_unselected_end_continues_the_work_path() {
     }
 }
 
+/// The active shape layer's content.
+fn shape(app: &PhotocraftApp) -> photocraft_doc::ShapeLayer {
+    let st = app.session.active().unwrap();
+    let LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("no shape layer") };
+    sh.clone()
+}
+
 /// #33954: a stroke from an end of the open shape carries it on; one from elsewhere makes its own layer.
 #[test]
 fn a_stroke_from_an_open_shapes_end_continues_it() {
     let layers = |app: &PhotocraftApp| app.session.active().unwrap().doc.layers.len();
-    let shape = |app: &PhotocraftApp| {
-        let st = app.session.active().unwrap();
-        let LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("no shape layer") };
-        sh.clone()
-    };
     let mut app = with_open_work_path();
     app.ui.tool_options.vector_mode = VectorMode::Shape;
     drag(&mut app, [100.0, 300.0], [300.0, 300.0]);
@@ -134,6 +136,45 @@ fn a_stroke_from_an_open_shapes_end_continues_it() {
     assert_eq!(layers(&app), count + 1);
     drag(&mut app, [500.0, 500.0], [600.0, 450.0]);
     assert_eq!(layers(&app), count + 2);
+}
+
+#[test]
+fn a_retried_continuation_is_still_a_freeform_stroke() {
+    let mut app = with_open_work_path();
+    app.ui.tool_options.vector_mode = VectorMode::Shape;
+    drag(&mut app, [100.0, 300.0], [300.0, 300.0]);
+    let before = shape(&app);
+    app.ui.tool_options.align_edges = !before.use_aligned_rendering;
+    app.session.authorize = Some(|id, _| if id == "shape.edit" { Err(photocraft_engine::EngineError::Other("refused".into())) } else { Ok(()) });
+    drag(&mut app, [300.0, 300.0], [300.0, 100.0]);
+    assert_eq!(shape(&app).path, before.path, "the edit was refused");
+    app.session.authorize = None;
+    let history = app.session.active().unwrap().history.past_len();
+
+    assert!(crate::vector_ui::pen_commit(&mut app, false), "{}", app.ui.status);
+    let after = shape(&app);
+    assert_eq!(after.path.subpaths[0].knots.len(), 3);
+    assert_eq!(after.use_aligned_rendering, before.use_aligned_rendering);
+    let h = &app.session.active().unwrap().history;
+    assert_eq!((h.past_len(), h.undo_label()), (history + 1, Some("Freeform Pen")));
+}
+
+#[test]
+fn a_continuation_from_the_first_anchor_leaves_a_joined_hole_open() {
+    let mut app = with_open_work_path();
+    app.ui.tool_options.vector_mode = VectorMode::Shape;
+    let path = json!({"subpaths": [
+        {"closed": false, "knots": [[100, 100], [500, 100], [500, 500], [100, 500]]},
+        {"closed": true, "op": "join", "knots": [[200, 200], [200, 400], [400, 400], [400, 200]]},
+    ]});
+    app.run("shape.create", json!({"kind": "path", "path": path, "fill": "#ff0000"})).unwrap();
+    let filled = |app: &PhotocraftApp, x, y| photocraft_vector::path_coverage(&shape(app).path, photocraft_geom::Rect::new(x, y, x + 1, y + 1))[0];
+    assert!(filled(&app, 300, 300) < 0.5, "a hole to begin with");
+
+    drag(&mut app, [100.0, 100.0], [100.0, 50.0]);
+    assert_eq!(shape(&app).path.subpaths[0].knots.len(), 5, "continued");
+    assert!(filled(&app, 300, 300) < 0.5, "the hole stays open");
+    assert!(filled(&app, 150, 300) > 0.5);
 }
 
 #[test]
