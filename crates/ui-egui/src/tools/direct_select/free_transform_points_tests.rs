@@ -217,6 +217,7 @@ fn collinear_anchors_on_two_subpaths_frame_their_components_and_move_alone() {
     assert_eq!(last_step(&app).as_deref(), Some("Transform Points"));
     assert_eq!(anchors(&path1(&app), 0), vec![[100.0, 300.0], [350.0, 300.0], [300.0, 500.0], [100.0, 500.0]], "only (300,300) moved");
     assert_eq!(anchors(&path1(&app), 1), vec![[400.0, 300.0], [700.0, 300.0]], "(400,300) maps onto itself; the line's end stayed");
+    assert!(app.ui.direct_selection.anchors.is_empty(), "the box ends the selection");
 }
 
 /// The command on its own: `path.transform` with `anchors` pivots numeric scaling on the centre of
@@ -331,8 +332,8 @@ fn a_whole_straight_path_stays_on_its_line() {
 /// stay on one (#27075).
 #[test]
 fn dragging_a_straight_paths_box_keeps_the_line_on_a_whole_pixel() {
-    // The press as fractions of the box (along the line, across it), then the pull in pixels, for the horizontal line and
-    // for the vertical one.
+    // The press as fractions of the box (along the line, across it), then the pull in pixels. The first number is the
+    // line it is on: 1 the horizontal one, 0 the vertical one.
     let drags = [
         // Inside, with a little and with no movement across.
         (1, [0.25, 0.5], [3.4, 0.3]),

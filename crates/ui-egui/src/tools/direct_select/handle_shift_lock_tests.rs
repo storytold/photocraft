@@ -26,9 +26,11 @@ fn alt_shift_locks_a_handle_drag_of_direct_selection_and_the_pen_only() {
     for (tool, start, end, locks) in [
         (Tool::DirectSelection, BOTH, BOTH, true),
         (Tool::DirectSelection, ALT, BOTH, true),
+        (Tool::DirectSelection, BOTH, ALT, false),
         (Tool::DirectSelection, ALT, ALT, false),
         (Tool::DirectSelection, Modifiers::SHIFT, Modifiers::SHIFT, false),
         (Tool::Pen, BOTH, BOTH, true),
+        (Tool::Pen, ALT, ALT, false),
         (Tool::AddAnchorPoint, BOTH, BOTH, false),
     ] {
         let what = format!("{tool:?} {start:?} {end:?}");

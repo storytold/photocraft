@@ -102,4 +102,5 @@ fn enter_commits_an_active_points_transform_instead_of_deselecting_the_path() {
     assert_eq!(anchors, [[30.0, 40.0], [110.0, 45.0], [110.0, 120.0], [30.0, 125.0]], "the two selected anchors moved");
     assert_eq!(steps(&app), n + 1);
     assert_eq!(app.ui.selected_path.as_deref(), Some("Outline"), "the path stays targeted");
+    assert!(app.ui.direct_selection.anchors.is_empty(), "the box ends the selection, as with its button");
 }

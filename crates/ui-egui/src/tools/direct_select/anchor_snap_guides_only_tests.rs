@@ -98,7 +98,8 @@ fn a_live_shapes_anchor_stays_off_layer_edges_and_its_own_centre() {
     assert!(lines.iter().all(|l| !l.kind.is_smart()), "no smart guides while the anchor moves: {lines:?}");
 }
 
-/// An anchor at 105 dragged 3 px left stops at 102: A's left edge at 100 does not pull it. A vertical guide there does.
+/// An anchor at 105 dragged 3 px left stops at 102: A's left edge at 100 does not pull it. With a vertical guide
+/// there too, an anchor dropped at 101 lands on it.
 #[test]
 fn a_guide_pulls_an_anchor_that_a_layers_edge_does_not() {
     let mut app = with_work_path(105.0);

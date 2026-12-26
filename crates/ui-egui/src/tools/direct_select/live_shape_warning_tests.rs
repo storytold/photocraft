@@ -118,6 +118,8 @@ fn a_drag_of_a_live_shapes_anchor_asks_and_only_yes_edits_it() {
     assert!(has_anchor(&mut app, shape, MOVED), "the anchor moved to (770,30): {:?}", anchors(&mut app, shape));
     let info = info(&mut app, shape);
     assert_eq!((&info["live"], &info["kind"]), (&Value::Null, &json!("path")), "the shape became a work path");
+    let [_, y, _, _]: [i64; 4] = serde_json::from_value(info["bounds"].clone()).unwrap();
+    assert!(y <= 30, "the shape is drawn again: {}", info["bounds"]);
     assert_eq!(steps(&app), n + 1, "one History step for the answered drag");
     assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Drag Anchor Point"));
     // Yes leaves the drag's own anchor selection behind, bound to the step it made, as a
@@ -131,10 +133,10 @@ fn a_drag_of_a_live_shapes_anchor_asks_and_only_yes_edits_it() {
     assert!(!has_anchor(&mut app, shape, MOVED));
 }
 
-/// The tool's other edits of a live shape ask as well: a handle, a segment, Direct Selection's ⌥-drag of a segment, which
+/// These edits of a live shape ask as well: a handle, a segment, Direct Selection's ⌥-drag of a segment, which
 /// copies the subpath (#13211), and an arrow key. The click that only selects asks nothing.
 #[test]
-fn every_other_edit_of_a_live_shape_asks_first() {
+fn handle_segment_copy_and_nudge_edits_of_a_live_shape_ask_first() {
     let (mut app, shape) = live(Tool::DirectSelection);
     let ellipse = app.run("shape.create", json!({"kind": "ellipse", "rect": [100, 350, 200, 150], "fill": "#000000"})).unwrap()["layer"].as_u64().unwrap();
     let top = [200.0, 350.0];
@@ -157,6 +159,7 @@ fn every_other_edit_of_a_live_shape_asks_first() {
         assert_eq!((info(&mut app, layer), steps(&app)), (before, n), "{what}: nothing changes before the answer");
         answer_yes(&mut app, id, false);
         assert_eq!((&info(&mut app, layer)["live"], steps(&app)), (&Value::Null, n + 1), "{what}: Yes edits in one step");
+        assert_eq!(info(&mut app, layer)["path"]["subpaths"].as_array().unwrap().len() == 2, mods.alt, "{what}: only ⌥ copies");
         assert!(app.session.undo());
     }
 
@@ -183,6 +186,7 @@ fn a_ticked_dont_show_again_skips_the_later_questions_too() {
     let id = question(&app).expect("the question");
     answer_yes(&mut app, id, true);
     assert_eq!(&info(&mut app, shape)["live"], &Value::Null, "Yes with the box applied the drag");
+    assert!(alerts::dismissed(&app, crate::dialogs::live_shape_prompt::PREF), "under the preference the Delete Anchor Point tool shares");
     // Another live shape: the answer was recorded, so the edit goes at once.
     let other = app.run("shape.create", json!({"kind": "rect", "rect": [100, 400, 100, 100], "fill": "#000000"})).unwrap()["layer"].as_u64().unwrap();
     let n = steps(&app);
@@ -192,7 +196,7 @@ fn a_ticked_dont_show_again_skips_the_later_questions_too() {
     assert_eq!(steps(&app), n + 1);
 }
 
-/// Not measured, so pinned at today's behaviour: the Insert key (`edits::insert`), and a click of the Convert Point tool
+/// Not measured, so pinned at today's behaviour: the Insert key (`edits::insert`) and a click of the Convert Point tool
 /// ask nothing. Nor does a drag once the shape is no longer live.
 #[test]
 fn other_routes_and_a_shape_that_is_not_live_are_edited_without_asking() {

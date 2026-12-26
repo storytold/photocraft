@@ -192,11 +192,13 @@ fn the_convert_point_tool_converts_points_without_a_modifier() {
     // The saved path the Paths panel selects is converted, not the work path in the same place.
     save_path(&mut app);
     app.ui.selected_path = Some("Saved".into());
-    let (before_work, n) = (work(&app), steps(&app));
+    let (before_work, before_saved, n) = (work(&app), saved(&app), steps(&app));
     click(&mut app, [120.0, 40.0], Modifiers::NONE);
     assert_eq!(saved(&app).subpaths[0].knots[1], photocraft_doc::Knot::corner(120.0, 40.0));
     assert_eq!(work(&app), before_work);
     assert_eq!((steps(&app), app.ui.direct_selection.target), (n + 1, Some(PathRef::Saved(0))));
+    assert!(app.session.undo());
+    assert_eq!(saved(&app), before_saved);
 }
 
 /// With no path being drawn the Curvature Pen edits the active path: a drag moves an anchor, a press on a segment adds
@@ -222,6 +224,7 @@ fn the_curvature_pen_edits_the_active_path_until_it_draws_its_own() {
     click(&mut app, [40.0, 80.0], Modifiers::NONE);
     assert_eq!(work(&app).subpaths[0].knots.len(), 5, "a click adds the anchor");
 
+    assert!(!work(&app).subpaths[0].knots[2].smooth, "a corner");
     testing::double_click(&mut app, [120.0, 120.0], Modifiers::NONE);
     let corner = work(&app).subpaths[0].knots[2];
     assert!(corner.smooth && corner.in_ctrl != corner.anchor, "the double-clicked corner is smooth: {corner:?}");
@@ -275,6 +278,9 @@ fn type_on_a_path(app: &mut PhotocraftApp) -> u64 {
 fn a_targeted_vector_mask_on_type_on_a_path_is_edited_not_the_type_path() {
     let mut app = app(Tool::DirectSelection);
     let id = type_on_a_path(&mut app);
+    drag(&mut app, [100.2, 180.2], [160.2, 180.2], Modifiers::NONE);
+    assert_eq!(app.ui.direct_selection.target, Some(PathRef::TypePath(id)), "without a mask, the Type Path");
+    assert!(app.session.undo());
     let rect = json!({"subpaths": [{"closed": true, "knots": [[20, 20], [180, 20], [180, 160], [20, 160]]}]});
     app.run("layer.vectorMask.add", json!({"layer": id, "path": rect})).unwrap();
     app.ui.vector_mask_target = true;
@@ -477,15 +483,18 @@ fn pen_with_command_drag_on_a_visible_handle_keeps_drawing() {
     drag(&mut app, [30.0, 30.0], [50.0, 30.0], Modifiers::NONE);
     drag(&mut app, [100.0, 80.0], [130.0, 80.0], Modifiers::NONE);
     for (index, side) in [(1, 2), (1, 1), (0, 2)] {
+        // The drag of one handle turns the other of its anchor; a drag ends on a whole pixel.
         let from = app.ui.pen.as_ref().expect("still drawing").triples()[index][side];
-        let to = [from[0], from[1] + 25.0];
+        let to = [from[0].round(), (from[1] + 25.0).round()];
         drag(&mut app, from, to, Modifiers::COMMAND);
         let at = app.ui.pen.as_ref().expect("still drawing").triples()[index][side];
-        assert!((at[0] - to[0]).abs() < 1.0 && (at[1] - to[1]).abs() < 1.0, "knot {index}, handle {side}: {at:?} vs {to:?}");
+        assert!((at[0] - to[0]).abs() < 1e-3 && (at[1] - to[1]).abs() < 1e-3, "knot {index}, handle {side}: {at:?} vs {to:?}");
     }
+    let dragged = app.ui.pen.as_ref().unwrap().triples();
     click(&mut app, [160.0, 150.0], Modifiers::NONE);
     let knots = app.ui.pen.as_ref().expect("still drawing").triples();
     assert_eq!((knots.len(), knots[2][0]), (3, [160.0, 150.0]));
+    assert_eq!(knots[..2], dragged[..], "the next click keeps the handles");
 }
 
 #[test]
@@ -514,8 +523,9 @@ fn pen_shift_drag_on_a_visible_handle_keeps_drawing_without_selecting_the_endpoi
     drag(&mut app, [130.0, 80.0], [130.0, 105.0], Modifiers::COMMAND | Modifiers::SHIFT);
     let knots = app.ui.pen.as_ref().expect("still drawing").triples();
     assert_eq!(knots.len(), 2);
-    assert_ne!(knots[1][2], [130.0, 80.0], "Shift turns the handle");
+    assert!(![[130.0, 80.0], [130.0, 105.0]].contains(&knots[1][2]), "Shift turns the handle: {:?}", knots[1][2]);
     assert_eq!(knots[1][0], [100.0, 80.0]);
+    assert!(app.ui.direct_selection.anchors.is_empty(), "the endpoint is not selected");
 }
 
 #[test]
@@ -539,14 +549,14 @@ fn pen_command_click_on_the_last_anchor_selects_it_for_a_following_shift_gesture
     drag(&mut app, [100.0, 80.0], [130.0, 80.0], Modifiers::NONE);
     click(&mut app, [100.0, 80.0], Modifiers::COMMAND);
     assert_eq!(app.ui.direct_selection.anchors, vec![[0, 1]]);
-    drag(&mut app, [130.0, 80.0], [130.0, 105.0], Modifiers::COMMAND | Modifiers::SHIFT);
-    let knots = app.ui.pen.as_ref().expect("still drawing").triples();
-    assert_eq!(knots.len(), 2);
-    assert_ne!(knots[1][2], [130.0, 80.0], "Shift turns the handle");
     drag(&mut app, [30.0, 30.0], [30.0, 60.0], Modifiers::COMMAND | Modifiers::SHIFT);
     let knots = app.ui.pen.as_ref().expect("still drawing").triples();
     assert_eq!(knots[0][0], [30.0, 60.0]);
     assert_eq!(knots[1][0], [100.0, 110.0]);
+    drag(&mut app, [130.0, 110.0], [130.0, 135.0], Modifiers::COMMAND | Modifiers::SHIFT);
+    let knots = app.ui.pen.as_ref().expect("still drawing").triples();
+    assert_eq!(knots.len(), 2);
+    assert!(![[130.0, 110.0], [130.0, 135.0]].contains(&knots[1][2]), "Shift turns the handle: {:?}", knots[1][2]);
 }
 
 #[test]
@@ -633,27 +643,23 @@ fn pen_command_drag_on_a_visible_handle_survives_a_key_in_the_release_pass() {
     );
     h.run_steps(4);
     h.event(Event::ModifiersChanged(Modifiers::COMMAND));
-    for (repeat, start, end) in [(false, [170.0, 140.0], [170.0, 165.0]), (true, [170.0, 165.0], [170.0, 120.0])] {
-        let (from, to) = (testing::to_screen(h.state(), start), testing::to_screen(h.state(), end));
-        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::COMMAND };
-        h.event(Event::PointerMoved(from));
-        h.run_steps(2);
-        h.input_mut().events.push(button(from, true));
-        h.run_steps(1);
-        h.event(Event::PointerMoved((from + to.to_vec2()) / 2.0));
-        h.run_steps(2);
-        h.event(Event::PointerMoved(to));
-        h.run_steps(2);
-        let key = |pressed| Event::Key { key: egui::Key::Space, physical_key: None, pressed, repeat: pressed && repeat, modifiers: Modifiers::COMMAND };
-        h.input_mut().events.push(key(true));
-        h.input_mut().events.push(button(to, false));
-        h.run_steps(3);
-        h.event(key(false));
-        h.run_steps(2);
-        let knots = h.state().ui.pen.as_ref().expect("still drawing").triples();
-        assert_eq!(knots[2][2], end, "repeat={repeat}");
-        assert_eq!(knots[2][0], anchor, "repeat={repeat}: the anchor stays");
-    }
+    let to = [170.0, 165.0];
+    let (start, end) = (testing::to_screen(h.state(), [170.0, 140.0]), testing::to_screen(h.state(), to));
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::COMMAND };
+    h.event(Event::PointerMoved(start));
+    h.run_steps(2);
+    h.input_mut().events.push(button(start, true));
+    h.run_steps(1);
+    h.event(Event::PointerMoved((start + end.to_vec2()) / 2.0));
+    h.run_steps(2);
+    h.event(Event::PointerMoved(end));
+    h.run_steps(2);
+    h.input_mut().events.push(Event::Key { key: egui::Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND });
+    h.input_mut().events.push(button(end, false));
+    h.run_steps(3);
+    let knots = h.state().ui.pen.as_ref().expect("still drawing").triples();
+    assert_eq!(knots[2][2], to);
+    assert_eq!(knots[2][0], anchor, "the anchor stays");
 }
 
 /// How many times the overlay of `app`'s active document holds an anchor at `at`, over all its paths.

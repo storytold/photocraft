@@ -53,15 +53,19 @@ fn open_path_operations(h: &mut Harness<'_, Box<PhotocraftApp>>) {
 }
 
 /// With a saved path targeted and nothing selected, as measured: the Path operations button with New Layer greyed and
-/// Exclude Overlapping Shapes checked, the Path-mode default (#12905), also when the Pen was last in Shape mode, which
-/// is the Pen's setting. Path Selection's Select: (#13272), which Direct Selection's picking does not read, is left out.
+/// Exclude Overlapping Shapes checked, the Path-mode default (#12905), here while the Pen is in Shape mode, which is the
+/// Pen's own setting. The button leads the bar: Path Selection's Select: (#13272), which Direct Selection's picking does
+/// not read, is left out.
 #[test]
 fn the_bar_shows_path_operations_without_new_layer_or_select() {
-    assert!(bar(app(), Tool::PathSelection).query_by_label("Select:").is_some());
+    let path_selection = bar(app(), Tool::PathSelection);
+    assert!(path_selection.query_by_label("Select:").is_some());
     let mut app = app();
     app.ui.tool_options.vector_mode = craft::draw::ui::shape::VectorMode::Shape;
     let mut h = bar(app, Tool::DirectSelection);
     assert!(h.query_by_label("Select:").is_none());
+    let x = |h: &Harness<'_, Box<PhotocraftApp>>| h.get_by_label("Path operations").rect().min.x;
+    assert!(x(&h) < x(&path_selection), "Path operations leads the bar");
     open_path_operations(&mut h);
     assert!(h.get_by_label("New Layer").accesskit_node().is_disabled(), "Direct Selection makes no shape layer");
     assert_eq!(h.get_by_label("Exclude Overlapping Shapes").accesskit_node().toggled(), Some(Toggled::True), "not the greyed New Layer");

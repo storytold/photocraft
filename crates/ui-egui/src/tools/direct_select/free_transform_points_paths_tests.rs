@@ -232,6 +232,7 @@ fn anchors_on_a_live_shape_ask_then_transform_alone() {
     commit_box(&mut app);
     assert!(question(&app).is_none(), "Don't show again was ticked: no question");
     assert_eq!(shape(&app, layer), (p, false), "the same transform at once");
+    assert_eq!((steps(&app), last_step(&app).as_deref()), (before + 1, Some("Transform Points")));
 }
 
 /// Done when: the Edit menu reads Free Transform Points and Transform Points while anchors are
@@ -347,6 +348,7 @@ fn a_command_waits_while_the_live_shape_question_is_open() {
     assert!(app.ui.transform.is_none(), "the box closed into the question");
     assert_eq!((app.session.active().unwrap().doc.layers.len(), steps(&app)), (layers, before), "no new layer, no step");
     let id = question(&app).expect("the live-shape question");
+    (app.ui.status, app.ui.status_error) = (String::new(), false);
     let err = app.run("layer.new.layer", json!({})).expect_err("and again while the question is open");
     assert_eq!(err, "Answer the open question first.");
     assert_eq!((app.ui.status.as_str(), app.ui.status_error), ("Answer the open question first.", true), "the status bar says why");

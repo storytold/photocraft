@@ -62,6 +62,11 @@ fn with_shown_handles(tool: Tool) -> Box<PhotocraftApp> {
 #[test]
 fn convert_point_handle_drags_are_corner_drag() {
     let mut app = with_shown_handles(Tool::ConvertPoint);
+    for mods in [Modifiers::SHIFT, Modifiers::ALT] {
+        assert_eq!(added(&mut app, |a| drag(a, [140.0, 40.0], [140.0, 70.0], mods)), ["Corner Drag"], "{mods:?}");
+        assert!(app.session.undo());
+        click(&mut app, [120.0, 40.0], Modifiers::COMMAND);
+    }
     assert_eq!(added(&mut app, |a| drag(a, [140.0, 40.0], [140.0, 70.0], Modifiers::NONE)), ["Corner Drag"]);
     let k = app.session.active().unwrap().doc.work_path.clone().unwrap().subpaths[0].knots[1];
     assert!(!k.smooth && k.in_ctrl == photocraft_geom::Point::new(100.0, 40.0), "the handle moved alone: {k:?}");
