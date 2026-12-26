@@ -180,9 +180,10 @@ pub fn default_for(kind: &str, mode: ColorMode) -> Result<Adjustment> {
     from_params(kind, &json!({}), None, mode)
 }
 
-/// The persistent pixel swatches used by destructive Gradient Map, even while a mask has its own colors.
+/// The persistent pixel swatches used by destructive Gradient Map, even while a mask, an alpha
+/// channel, a spot channel or an ink has its own colors.
 pub fn gradient_map_swatches(tools: &ToolState) -> [[f32; 3]; 2] {
-    let pair = if tools.mask_targeted { tools.other_colors } else { tools.outer_pair().0 };
+    let pair = if tools.mask_swatches_active() { tools.other_colors } else { tools.outer_pair().0 };
     pair.map(|[r, g, b, _]| [r, g, b])
 }
 
@@ -704,9 +705,9 @@ fn check_raw_develop_params(cmd: &str, p: &Value) -> Result<()> {
 }
 
 /// The ranges inside a RAW Develop object or array param, which the schema states but `Param::accepts` doesn't check:
-/// each grade wheel's `sat` 0..100 and `lum` -100..100, and each calibration value -100..100. Only the parts given are
-/// checked, so a partial wheel edit stays valid.
-fn check_raw_develop_parts(cmd: &str, key: &str, value: &Value) -> Result<()> {
+/// each grade wheel's `sat` 0..100 and `lum` -100..100, and each colour mixer and calibration value -100..100. Only the
+/// parts given are checked, so a partial wheel edit stays valid. `filter.cameraRaw` checks a new call with it too (#27257).
+pub(crate) fn check_raw_develop_parts(cmd: &str, key: &str, value: &Value) -> Result<()> {
     let out_of = |v: &Value, lo: f64, hi: f64| v.as_f64().is_some_and(|n| !(lo..=hi).contains(&n));
     match key {
         "gradeShadows" | "gradeMidtones" | "gradeHighlights" | "gradeGlobal" => {
@@ -716,8 +717,10 @@ fn check_raw_develop_parts(cmd: &str, key: &str, value: &Value) -> Result<()> {
                 }
             }
         }
-        "calibrationHue" | "calibrationSat" if value.as_array().is_some_and(|items| items.iter().any(|v| out_of(v, -100.0, 100.0))) => {
-            return Err(bad(cmd, format!("`{key}` values must be numbers in -100..100")));
+        "hslHue" | "hslSat" | "hslLum" | "calibrationHue" | "calibrationSat" => {
+            if let Some(i) = value.as_array().and_then(|items| items.iter().position(|v| out_of(v, -100.0, 100.0))) {
+                return Err(bad(cmd, format!("`{key}[{i}]` must be a number in -100..100")));
+            }
         }
         _ => {}
     }
