@@ -2027,3 +2027,6 @@ mod paint_bucket_transparent_seed_tests;
 
 #[cfg(test)]
 mod deinterlace_interpolation_tests;
+
+#[cfg(test)]
+mod find_edges_transparency_tests;
