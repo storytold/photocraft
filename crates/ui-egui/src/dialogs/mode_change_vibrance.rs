@@ -21,7 +21,9 @@ struct ModeChange {
 
 pub(crate) fn ask(app: &mut PhotocraftApp, command: &str) -> Option<Result<DialogId, String>> {
     let state = app.session.active()?;
-    if !mode_change_warns_about_vibrance(&state.doc, command) {
+    // Grayscale of one active channel flattens, and asks its own questions (#29064).
+    let one_channel = command == "image.mode.grayscale" && photocraft_engine::color_cmds::grayscale_keeps_one_channel(state);
+    if one_channel || !mode_change_warns_about_vibrance(&state.doc, command) {
         return None;
     }
     let prompt = StandardPrompt::custom(tl!("Changing modes will discard an adjustment layer; change mode anyway?"))
@@ -37,7 +39,7 @@ pub(crate) fn ask(app: &mut PhotocraftApp, command: &str) -> Option<Result<Dialo
 pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     let Some(change) = answer.take_tag::<ModeChange>() else { return false };
     let params = match answer.choice {
-        PromptChoice::Proceed => json!({}),
+        PromptChoice::Proceed => json!({"flatten": false}),
         PromptChoice::Alternate => json!({"flatten": true}),
         _ => return true,
     };
@@ -104,7 +106,7 @@ pub(crate) fn control_answer(app: &mut PhotocraftApp, id: DialogId, fields: &Val
             document: change.document,
             revision: change.revision.get(),
             command: change.command.clone(),
-            params: if choice == PromptChoice::Alternate { json!({"flatten": true}) } else { json!({}) },
+            params: json!({"flatten": choice == PromptChoice::Alternate}),
             asks_next: change.command == grayscale_mode_prompt::COMMAND && !alerts::dismissed(app, grayscale_mode_prompt::PREF),
             remember: None,
         }
@@ -121,9 +123,18 @@ pub(crate) fn control_answer(app: &mut PhotocraftApp, id: DialogId, fields: &Val
     // so a conversion that fails can still be answered again.
     crate::type_box_preview::end_drag(app);
     follow(app);
-    let result = convert(app, &accepted.command, accepted.params);
-    if let (Ok(_), Some(pref)) = (&result, accepted.remember) {
-        alerts::remember_skip(app, pref);
+    let result = convert(app, &accepted.command, accepted.params.clone());
+    if let Ok(reply) = &result {
+        if accepted.command == super::conditional_mode_change_dialog::COMMAND {
+            super::conditional_mode_change_dialog::remember(app, &accepted.params, reply);
+        }
+        if let Some(pref) = accepted.remember {
+            // A conversion that runs as a background job keeps the tick once it is done.
+            match crate::jobs_ui::pending_job(reply) {
+                Some(job) => app.jobs.skip_when_done.push((job, pref)),
+                None => alerts::remember_skip(app, pref),
+            }
+        }
     }
     Some(result.map(Some))
 }
@@ -218,6 +229,24 @@ mod tests {
         assert_eq!(active.doc.mode, ColorMode::Grayscale);
         assert!(active.doc.layer(adjustment).is_none());
         assert_eq!(active.history.past_len(), before + 1);
+
+        // OK keeps the layers below the discarded one (#28452).
+        let (mut third, grouped) = document("Third");
+        third.remove(grouped);
+        third.layers.pop();
+        third.layers.push(Layer::raster("Pixels", photocraft_doc::PixelFormat::RGBA8));
+        let kept: Vec<_> = third.layers.iter().map(|layer| layer.id).collect();
+        third.layers.push(Layer::new(
+            "Vibrance",
+            LayerContent::Adjustment(Adjustment::Vibrance { vibrance: 25.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: true }),
+        ));
+        h.state_mut().session.add_document(third, None);
+        choose_mode(&mut h, "image.mode.bits32");
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(4);
+        let doc = &h.state().session.active().unwrap().doc;
+        assert_eq!(doc.depth, SampleType::F32);
+        assert_eq!(doc.layers.iter().map(|layer| layer.id).collect::<Vec<_>>(), kept);
 
         assert!(h.state_mut().session.set_active(other));
         let before = h.state().session.active().unwrap().history.past_len();
