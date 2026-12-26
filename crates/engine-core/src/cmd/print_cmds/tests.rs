@@ -393,6 +393,54 @@ fn printer_commands_answer_without_a_document_and_reject_bad_settings() {
     assert!(s.execute("file.print", json!({"printer": "Anything", "printerSettings": "0102", "send": true})).is_err());
 }
 
+/// #15353: a page the GDI route cannot draw (another profile, page text, a background) goes to the spooler as a PDF
+/// with the driver settings chosen for it, and is not refused for having them. Printing is off here, so the job stops
+/// at the spooler.
+#[test]
+fn a_pdf_only_page_prints_with_driver_settings() {
+    super::disable_printing();
+    let settings = paper_devmode(9, None);
+    let base = json!({"printer": "Office", "printerSettings": settings.to_hex(), "paper": "a4", "colorHandling": "printerManages"});
+    let kept = super::pdf_driver_settings(&base, "printerManages").unwrap();
+    assert_eq!(kept, Some(craft_print::DriverSettings::new("Office", settings)));
+    assert_eq!(super::pdf_driver_settings(&json!({"printer": "Office"}), "photocraftManages").unwrap(), None);
+    for (profile, extra) in [
+        ("srgb", json!({})),
+        ("display-p3", json!({})),
+        ("srgb", json!({"labels": true})),
+        ("srgb", json!({"description": true})),
+        ("srgb", json!({"backgroundColor": "#ff8000"})),
+    ] {
+        let mut s = session("rgb", 8);
+        s.execute("edit.assignProfile", json!({"profile": profile})).unwrap();
+        s.execute("file.fileInfo", json!({"description": "Proof"})).unwrap();
+        let mut p = base.clone();
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let e = s.execute("file.print", p).unwrap_err().to_string();
+        assert!(e.contains("printing is disabled"), "{profile} {extra}: {e}");
+    }
+}
+
+/// Colours PhotoCraft manages are the printer's already, and Windows would convert a PDF's again: such a page is
+/// refused with driver settings, as they may have the driver's colour management off. Without page text it goes the GDI
+/// route, and separations keep their settings.
+#[test]
+fn a_pdf_only_page_with_managed_colours_is_refused_with_driver_settings() {
+    super::disable_printing();
+    let base = json!({"printer": "Office", "printerSettings": paper_devmode(9, None).to_hex(), "paper": "a4", "printerProfile": "display-p3"});
+    for handling in ["photocraftManages", "photoshopManages"] {
+        let e = super::pdf_driver_settings(&base, handling).unwrap_err().to_string();
+        assert!(e.contains("clear Print Settings"), "{handling}: {e}");
+        for (labels, refusal) in [(true, if cfg!(windows) { "clear Print Settings" } else { "printing is disabled" }), (false, "printing is disabled")] {
+            let mut p = base.clone();
+            p.as_object_mut().unwrap().extend(json!({"colorHandling": handling, "labels": labels}).as_object().unwrap().clone());
+            let e = session("rgb", 8).execute("file.print", p).unwrap_err().to_string();
+            assert!(e.contains(refusal), "{handling}, labels {labels}: {e}");
+        }
+    }
+    assert!(super::pdf_driver_settings(&base, "separations").unwrap().is_some());
+}
+
 /// The GDI route lists a stand-in's printers only on Windows. Elsewhere it answers `Unsupported`
 /// as the real route does, so the Print dialog shows the system's printers and paper controls.
 #[test]
@@ -597,6 +645,25 @@ fn a_vanished_remembered_printer_falls_back_to_the_default() {
     let mut q = json!({"printer": "", "paper": "a5"});
     drop_vanished_printer(&mut q, &["Studio"]);
     assert_eq!(q, json!({"printer": "", "paper": "a5"}), "the default printer stays the default");
+}
+
+/// Driver settings remembered for one printer do not go to another one a call names, where the job
+/// would be sent with settings its driver never made.
+#[test]
+fn one_copy_on_another_printer_drops_the_remembered_driver_settings() {
+    let remembered = json!({"printer": "Studio", "printerSettings": "0102", "paper": "a4", "labels": true});
+    let settings = |overrides: serde_json::Value| {
+        let (kept, fitted) = super::one_copy(remembered.clone(), &overrides, false);
+        assert_eq!(kept.get("printerSettings"), fitted.get("printerSettings"));
+        assert_eq!((&fitted["paper"], &fitted["labels"]), (&json!("a4"), &json!(true)));
+        fitted.get("printerSettings").cloned()
+    };
+    assert_eq!(settings(json!({"printer": "Office"})), None);
+    assert_eq!(settings(json!({"printer": ""})), None, "the default printer");
+    assert_eq!(settings(json!({"printer": "Office", "printerSettings": "0304"})), Some(json!("0304")));
+    for same in [json!({}), json!({"printer": "studio"}), json!({"paper": "a4"})] {
+        assert_eq!(settings(same), Some(json!("0102")));
+    }
 }
 
 #[test]

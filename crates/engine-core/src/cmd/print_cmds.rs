@@ -1392,16 +1392,7 @@ fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spool
         }));
     }
     let separations = handling == "separations";
-    let driver_settings = if native { printer_settings(p)? } else { None };
-    if !separations && driver_settings.is_some() {
-        return Err(other(
-            "the selected color profile, background or page text requires PDF printing. Save as PDF, or clear Print Settings to use PDF printing.",
-        ));
-    }
-    let driver_settings = match driver_settings {
-        Some(settings) => Some(craft_print::DriverSettings::new(printer_name(p)?, settings)),
-        None => None,
-    };
+    let driver_settings = if native { pdf_driver_settings(p, handling)? } else { None };
     let pdf = if separations { print_pdf_pages(&page, true) } else { print_pdf(&page) };
     let pdf_len = pdf.len();
     let duplex = match p.get("duplex").and_then(Value::as_str) {
@@ -1619,6 +1610,20 @@ fn printer_settings(p: &Value) -> Result<Option<craft_print::rgb::DevMode>> {
         Some(hex) => craft_print::rgb::DevMode::from_hex(hex).map(Some).map_err(|e| bad("file.print", e.to_string())),
         None => Ok(None),
     }
+}
+
+/// The driver settings for a page that prints as a PDF: `craft-print` applies them to the job on the printer they were
+/// chosen for, and the page's own paper, orientation and copies win over them. Refused for colours PhotoCraft manages:
+/// Windows converts a PDF's colours from the printer's profile again, and the settings may have the driver's own colour
+/// management off.
+fn pdf_driver_settings(p: &Value, handling: &str) -> Result<Option<craft_print::DriverSettings>> {
+    let Some(settings) = printer_settings(p)? else { return Ok(None) };
+    if matches!(handling, "photocraftManages" | "photoshopManages") {
+        return Err(other(
+            "with PhotoCraft Manages Colors, a page label, a description, a background or a CMYK printer profile can't be printed with the chosen Print Settings. Turn them off, or clear Print Settings.",
+        ));
+    }
+    Ok(Some(craft_print::DriverSettings::new(printer_name(p)?, settings)))
 }
 
 /// `dmFields` and `dmOrientation` in DEVMODEW (wingdi.h: after the 32-wchar device name and four
@@ -1921,6 +1926,15 @@ fn print_one_copy(s: &mut Session, p: &Value) -> Result<Value> {
 /// The remembered settings `q` with the caller's `overrides` for one copy: what to remember, and
 /// what to print with.
 fn one_copy(mut q: Value, overrides: &Value, cmyk: bool) -> (Value, Value) {
+    // Driver settings belong to the printer they were chosen for: another one the caller names
+    // prints with its own, not with settings labelled as if they had been chosen for it.
+    let named = |v: &Value| v.get("printer").and_then(Value::as_str).map(str::trim).unwrap_or_default().to_lowercase();
+    if overrides.get("printer").is_some()
+        && named(overrides) != named(&q)
+        && let Some(o) = q.as_object_mut()
+    {
+        o.remove("printerSettings");
+    }
     // This copy prints with the fallback, but the remembered settings keep what the user chose:
     // Print One Copy shows no UI, so a fallback they never saw must not replace their choice.
     let mut fitted = q.clone();
@@ -2602,7 +2616,7 @@ pub fn specs() -> Vec<CommandSpec> {
             CommandSpec { id: $id, label: $label, menu: $menu, shortcut: $sc, params: $params, enabled: $enabled, journal: true, run: $run }
         };
     }
-    const PRINT_PARAMS: &str = r##"{"printerSettings":hex? (Windows driver settings),"printer":name? (default printer),"copies":1..999=1,"duplex":"off|longEdge|shortEdge"? (absent keeps the printer's default),"grayscale":bool=false,"paper":"letter|legal|tabloid|a3|a4|a5|4x6|5x7"|[w,h] pt="letter","orientation":"portrait|landscape"="portrait","center":bool=true,"top":in?,"left":in?,"scale":%=100,"scaleToFit":bool=false,"printable":[x,y,w,h] pt? (the driver's printable area from the paper's top-left, as file.print.page reports it; Scale to Fit Media fits it, else the paper minus 18 pt; a native Windows print reads the driver's own instead),"colorHandling":"printerManages|photocraftManages|noColorManagement|separations"="printerManages" (separations writes one grayscale page per CMYK process ink),"printerProfile":profile? (photocraftManages),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"cornerCropMarks":bool,"centerCropMarks":bool (a line across each short mark),"registrationMarks":bool (bullseyes and two star targets),"bleed":in=0 (Functions › Bleed: corner crop marks this far inside the image edge, on the trim line),"description":bool,"labels":bool,"labelText":string? (the label's text, the document's tab title; without it name, active layer and mode/depth; " *" is added when unsaved),"backgroundColor":"#rrggbb"="#ffffff" (Functions › Background: the colour of the paper around the image; a native Windows print with another colour goes through the PDF route, or is refused when printerSettings is set; separations need white),"border":in=0 (Functions › Border: a black frame this wide, 0 to 0.15, centred on the image edge),"emulsionDown":bool=false (mirror the page left to right, for sublimation and other transfer printing),"output":pdf path? (print to PDF; then "send" defaults to false),"send":bool?,"printServer":"host[:port]|socket path"? (default: the system's CUPS; a named server is always printed to over IPP),"dryRun":bool=false (render the PDF, report the backend command, don't spool; write a PDF only at an explicit output path)} → {pdf:path|null (null without explicit output), imageRect, command:diagnostic array|null, sent, spooler:where the job went|null, backend:"lp|windows|ipp|portal"|null}"##;
+    const PRINT_PARAMS: &str = r##"{"printerSettings":hex? (Windows driver settings),"printer":name? (default printer),"copies":1..999=1,"duplex":"off|longEdge|shortEdge"? (absent keeps the printer's default),"grayscale":bool=false,"paper":"letter|legal|tabloid|a3|a4|a5|4x6|5x7"|[w,h] pt="letter","orientation":"portrait|landscape"="portrait","center":bool=true,"top":in?,"left":in?,"scale":%=100,"scaleToFit":bool=false,"printable":[x,y,w,h] pt? (the driver's printable area from the paper's top-left, as file.print.page reports it; Scale to Fit Media fits it, else the paper minus 18 pt; a native Windows print reads the driver's own instead),"colorHandling":"printerManages|photocraftManages|noColorManagement|separations"="printerManages" (separations writes one grayscale page per CMYK process ink),"printerProfile":profile? (photocraftManages),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"cornerCropMarks":bool,"centerCropMarks":bool (a line across each short mark),"registrationMarks":bool (bullseyes and two star targets),"bleed":in=0 (Functions › Bleed: corner crop marks this far inside the image edge, on the trim line),"description":bool,"labels":bool,"labelText":string? (the label's text, the document's tab title; without it name, active layer and mode/depth; " *" is added when unsaved),"backgroundColor":"#rrggbb"="#ffffff" (Functions › Background: the colour of the paper around the image; a native Windows print with another colour goes through the PDF route, or is refused when printerSettings is set and PhotoCraft manages the colours; separations need white),"border":in=0 (Functions › Border: a black frame this wide, 0 to 0.15, centred on the image edge),"emulsionDown":bool=false (mirror the page left to right, for sublimation and other transfer printing),"output":pdf path? (print to PDF; then "send" defaults to false),"send":bool?,"printServer":"host[:port]|socket path"? (default: the system's CUPS; a named server is always printed to over IPP),"dryRun":bool=false (render the PDF, report the backend command, don't spool; write a PDF only at an explicit output path)} → {pdf:path|null (null without explicit output), imageRect, command:diagnostic array|null, sent, spooler:where the job went|null, backend:"lp|windows|ipp|portal"|null}"##;
 
     vec![
         spec!("file.print", "Print…", &["File"], Some("Cmd+P"), PRINT_PARAMS, native_doc, print),
@@ -2641,7 +2655,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Print One Copy",
             &["File"],
             Some("Cmd+Alt+Shift+P"),
-            "{} (the last Print settings, one copy; a remembered printer missing from a nonempty printer list gives way to the default printer, without its driver settings (while another print is in the printer driver, it is checked only by a print that is sent to the local spooler, other than lp); any Print key overrides)",
+            "{} (the last Print settings, one copy; a remembered printer missing from a nonempty printer list gives way to the default printer, without its driver settings (while another print is in the printer driver, it is checked only by a print that is sent to the local spooler, other than lp); any Print key overrides, and another printer than the remembered one prints without the remembered driver settings)",
             native_doc,
             print_one_copy
         ),
