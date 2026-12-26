@@ -1294,6 +1294,18 @@ pub fn working_bytes_in(params: &FilterParams, area: Rect, bounds: Rect, channel
     working_bytes(params, area.intersect(&extent), bounds, channels)
 }
 
+/// Like [`working_bytes_in`], with the pixel format available to distinguish
+/// RGBA stripes from four colour channels without alpha. Pass the same selection as the filter.
+pub fn working_bytes_for_surface(params: &FilterParams, area: Rect, bounds: Rect, surface: &Surface, extent: Rect, selection: Option<&Surface>) -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    let _ = selection;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(bytes) = sharpen::prepared::working_bytes(surface, params, area.intersect(&extent), extent, selection) {
+        return bytes;
+    }
+    working_bytes_in(params, area, bounds, surface.channels(), extent)
+}
+
 /// Conservative transient allocation estimate for filter admission. Output tiles remain in
 /// the paged store; whole-image kernels must admit their float input before reading it.
 pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: usize) -> u64 {
@@ -1576,16 +1588,14 @@ fn apply_tiled_with_impl(
     };
     let (step_x, step_y) = (tile, tile);
     #[cfg(not(target_arch = "wasm32"))]
-    let sharpen = match (params, extent) {
-        (FilterParams::SmartSharpen { amount, radius, reduce_noise }, Some(extent)) => {
-            let exact_auto_tiles = quality == ApplyQuality::Exact && tile == auto_tile(params, bounds);
-            sharpen::prepared::Prepared::new(surface, area, extent, *radius, preview_scale, exact_auto_tiles, ctl)
-                .map(|plan| (plan, sharpen::smart_combine(*amount, *reduce_noise)))
+    let sharpen = extent.filter(|_| checked_sharpen).and_then(|extent| {
+        if !prepare_fast_paths || tile != auto_tile(params, bounds) {
+            return None;
         }
-        _ => None,
-    };
+        sharpen::prepared::Prepared::new(surface, area, extent, params, preview_scale, selection, ctl)
+    });
     #[cfg(not(target_arch = "wasm32"))]
-    let (step_x, step_y) = sharpen.as_ref().map_or((step_x, step_y), |(plan, _)| plan.tile_size(tile));
+    let (step_x, step_y) = sharpen.as_ref().map_or((step_x, step_y), |plan| plan.tile_size(tile));
     let tiles = output_tiles(area, step_x, step_y);
     // Tiles finished so far, for progress reported per tile (from any worker thread).
     let finished = std::sync::atomic::AtomicUsize::new(0);
@@ -1617,9 +1627,9 @@ fn apply_tiled_with_impl(
         };
         let prepared = match *params {
             #[cfg(not(target_arch = "wasm32"))]
-            FilterParams::SmartSharpen { .. } => match &sharpen {
-                Some((plan, combine)) => {
-                    let Some(tile) = plan.render(surface, *t, ctl, combine) else {
+            FilterParams::SmartSharpen { .. } | FilterParams::UnsharpMask { .. } => match &sharpen {
+                Some(plan) => {
+                    let Some(tile) = plan.render(surface, *t, ctl) else {
                         return (*t, TileData::Samples(Vec::new()));
                     };
                     Some(tile)

@@ -648,3 +648,97 @@ fn filter_halos_repeat_the_nearest_source_sample_including_corners() {
         }
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn wide_unsharp_stripes_preserve_threshold_decisions_at_the_canvas_edge() {
+    let extent = Rect::new(-10, -20, 1021, 1004);
+    let mut surface = Surface::new(PixelFormat::RGBA32F);
+    surface.fill_rect(extent, &[0.8, 0.1, 0.4, 1.0]);
+    // End on a partial stripe. Its halo spans both opaque and translucent rows.
+    let out = Rect::new(1014, 995, extent.x1, extent.y1);
+    surface.fill_rect(out, &[0.1, 0.15, 0.9, 0.5]);
+    let radius = 100.25;
+    let params = crate::FilterParams::UnsharpMask { amount: 150.0, radius, threshold: 127.5 };
+    let plan = prepared::Prepared::new(&surface, extent, extent, &params, None, None, &Interrupt::NONE).unwrap();
+    let (original, actual) = plan.render(&surface, out, &Interrupt::NONE).unwrap();
+    let src = Image::read_clamped(&surface, out.inflate(exact::halo(radius)), extent);
+    let ctx = Ctx { bounds: extent, mode: ColorMode::Rgb, alpha: true };
+    let expected = reference::unsharp(&src, out, &ctx, 150.0, radius, 127.5);
+    assert!(actual[0] < original.data[0]);
+    assert_eq!(actual[1], original.data[1]);
+    same_bits(&actual, &expected);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn integer_unsharp_matches_the_reference_across_a_threshold_jump() {
+    let extent = Rect::new(-523, -514, 502, 510);
+    let out = Rect::new(-3, -2, 4, 3);
+    let radius = 65.25;
+    let kernel = reference::gaussian_kernel(radius);
+    let ctx = Ctx { bounds: extent, mode: ColorMode::Rgb, alpha: true };
+    for fmt in [PixelFormat::RGBA8, PixelFormat::RGBA16] {
+        let mut surface = Surface::new(fmt);
+        surface.fill_rect(extent, &[0.04, 0.96, 0.5, 0.8]);
+        surface.fill_rect(out, &[0.94, 0.06, 0.45, 0.5]);
+        surface.fill_rect(Rect::new(0, 0, 1, 1), &[0.2, 0.4, 0.6, 0.0]);
+        let src = Image::read_clamped(&surface, out.inflate(exact::halo(radius)), extent);
+        let blurred = reference::conv_sep(&src, out, &kernel, &kernel, true);
+        let original = src.crop(out);
+        let jump = (original[0] - blurred[0]).abs() * 255.0;
+        for threshold in [170.0, jump - 0.01, jump + 0.01] {
+            let params = crate::FilterParams::UnsharpMask { amount: 200.0, radius, threshold };
+            let plan = prepared::Prepared::new(&surface, extent, extent, &params, None, None, &Interrupt::NONE).unwrap();
+            let (_, actual) = plan.render(&surface, out, &Interrupt::NONE).unwrap();
+            let expected = reference::unsharp_from_blur(&src, out, &ctx, 200.0, threshold, &blurred);
+            let encode = |data: &[f32]| {
+                let mut dst = Surface::new(fmt);
+                dst.write_region(out, data);
+                dst.to_interleaved(out)
+            };
+            assert_eq!(encode(&actual), encode(&expected));
+            assert_eq!(actual[0] > original[0], threshold < jump);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn wide_unsharp_reserves_bounds_only_for_integer_clipping() {
+    // Large global pools can exceed the grid cap and exercise only the exact fallback.
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(8).build().unwrap();
+    pool.install(|| {
+        let canvas = Rect::new(0, 0, 6000, 4000);
+        let estimate = |format, amount, threshold| {
+            let params = crate::FilterParams::UnsharpMask { amount, radius: 304.2, threshold };
+            crate::working_bytes_for_surface(&params, canvas, canvas, &Surface::new(format), canvas, None)
+        };
+        let exact = estimate(PixelFormat::RGBA8, 150.0, 10.0);
+        assert!(estimate(PixelFormat::RGBA8, 500.0, 213.7) > exact);
+        assert_eq!(estimate(PixelFormat::RGBA32F, 500.0, 213.7), exact);
+        assert_eq!(estimate(PixelFormat::RGBA16, 0.0, 255.0), exact);
+        let params = crate::FilterParams::UnsharpMask { amount: 500.0, radius: 304.2, threshold: 213.7 };
+        let surface = Surface::new(PixelFormat::RGBA8);
+        let selection = Surface::new(PixelFormat::GRAY8);
+        assert_eq!(crate::working_bytes_for_surface(&params, canvas, canvas, &surface, canvas, Some(&selection)), exact);
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn wide_unsharp_admission_charges_stripes_only_with_a_clamped_rgba_plan() {
+    let canvas = Rect::new(0, 0, 6000, 4000);
+    let params = crate::FilterParams::UnsharpMask { amount: 500.0, radius: 304.2, threshold: 213.7 };
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(8).build().unwrap();
+    pool.install(|| {
+        let estimate = |format, area| crate::working_bytes_for_surface(&params, area, canvas, &Surface::new(format), canvas, None);
+        let squares = crate::working_bytes_in(&params, canvas, canvas, 4, canvas);
+        let stripes = estimate(PixelFormat::RGBA8, canvas.inflate(1000));
+        assert!(stripes < squares);
+        assert!(stripes >= 8 * exact::stripe::WIDTH as u64 * canvas.height() as u64 * 4 * 4);
+        assert_eq!(estimate(PixelFormat::new(ColorMode::Cmyk, SampleType::U8, false), canvas), squares);
+        let small = Rect::new(0, 0, 512, 512);
+        assert_eq!(estimate(PixelFormat::RGBA8, small), crate::working_bytes_in(&params, small, canvas, 4, canvas));
+    });
+}

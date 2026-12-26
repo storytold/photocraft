@@ -64,11 +64,15 @@ pub(crate) fn run(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, t
     if !valid_params(amount, radius, threshold) {
         return None;
     }
+    run_with(src, out, ctx, radius, ctl, unsharp_combine(amount, threshold))
+}
+
+pub(super) fn unsharp_combine(amount: f32, threshold: f32) -> impl Fn(f32, f32) -> f32 {
     let (amount, threshold) = (amount / 100.0, threshold / 255.0);
-    run_with(src, out, ctx, radius, ctl, |original, blurred| {
+    move |original, blurred| {
         let difference = original - blurred;
         if difference.abs() + 1e-6 >= threshold { original + amount * difference } else { original }
-    })
+    }
 }
 
 pub(super) fn run_with(src: &Image, out: Rect, ctx: &Ctx, radius: f32, ctl: &Interrupt, combine: impl Fn(f32, f32) -> f32) -> Option<Vec<f32>> {

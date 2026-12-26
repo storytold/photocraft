@@ -12,14 +12,17 @@ pub(crate) struct Grid {
 
 impl Grid {
     pub(crate) fn prepare(surface: &Surface, area: Rect, extent: Rect, radius: f32, scale: i32, ctl: &Interrupt) -> Option<Self> {
-        if !exact::valid_area(extent) || !extent.contains_rect(&area) || area.width().min(area.height()) < 1024 {
-            return None;
-        }
+        Self::with_kernel(surface, area, extent, &super::kernel(radius, scale), scale, ctl)
+    }
+
+    pub(in crate::sharpen) fn cell(&self, x: i32, y: i32) -> &[f32] {
+        self.blurred.px(x.div_euclid(self.scale), y.div_euclid(self.scale))
+    }
+
+    // Use the same cap and temporary sizes for admission and execution.
+    pub(in crate::sharpen) fn samples(area: Rect, scale: i32, reach: i32, n: usize) -> Option<usize> {
         let rect = super::grid_rect(area, scale);
-        let kernel = super::kernel(radius, scale);
-        let reach = i32::try_from(kernel.len() / 2).ok()?;
         let padded = rect.inflate(reach);
-        let n = surface.channels();
         let len = (rect.width() as usize).checked_mul(n)?;
         let rows = padded.height() as usize;
         let threads = rayon::current_num_threads().min(rows);
@@ -27,9 +30,24 @@ impl Grid {
         // Two reduced planes and the largest live reads, including clamped edge copies.
         let scratch = threads.checked_mul(input_len)?.checked_mul((2 * scale * scale + 1) as usize)?;
         let samples = len.checked_mul(rows.checked_add(rect.height() as usize)?)?.checked_add(scratch)?;
-        if samples > 32 * 1024 * 1024 || !(1..=crate::fxutil::MAXC).contains(&n) || ctl.cancelled() {
+        (samples <= 32 * 1024 * 1024).then_some(samples)
+    }
+
+    pub(in crate::sharpen) fn with_kernel(surface: &Surface, area: Rect, extent: Rect, kernel: &[f32], scale: i32, ctl: &Interrupt) -> Option<Self> {
+        if !exact::valid_area(extent) || !extent.contains_rect(&area) || area.width().min(area.height()) < 1024 {
             return None;
         }
+        let rect = super::grid_rect(area, scale);
+        let reach = i32::try_from(kernel.len() / 2).ok()?;
+        let padded = rect.inflate(reach);
+        let n = surface.channels();
+        let len = (rect.width() as usize).checked_mul(n)?;
+        let rows = padded.height() as usize;
+        let input_len = (padded.width() as usize).checked_mul(n)?;
+        if !(1..=crate::fxutil::MAXC).contains(&n) || ctl.cancelled() {
+            return None;
+        }
+        Self::samples(area, scale, reach, n)?;
 
         let mut horizontal = exact::zeros(len.checked_mul(rows)?)?;
         horizontal.par_chunks_exact_mut(len).enumerate().try_for_each(|(i, dst)| {
@@ -51,14 +69,14 @@ impl Grid {
             for v in &mut reduced {
                 *v *= 1.0 / (scale * scale) as f32;
             }
-            exact::convolve_row(dst, &reduced, n, &kernel)
+            exact::convolve_row(dst, &reduced, n, kernel)
         })?;
         let mut data = exact::zeros(len.checked_mul(rect.height() as usize)?)?;
         data.par_chunks_exact_mut(len).enumerate().try_for_each(|(y, dst)| {
             if ctl.cancelled() {
                 return None;
             }
-            exact::convolve_row(dst, horizontal.get(y * len..)?, len, &kernel)
+            exact::convolve_row(dst, horizontal.get(y * len..)?, len, kernel)
         })?;
         Some(Self { blurred: Image { rect, ch: n, data }, scale })
     }
