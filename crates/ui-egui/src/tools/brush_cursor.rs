@@ -621,7 +621,7 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroke: Opti
     let brush = &app.session.tools.brush;
     // The brush the tip was built from: only a plain round one shows small up to 5 points across, a ring standing in for
     // a shaped tip does not (#28576).
-    let plain = is_plain(crate::stylus::Stylus::eraser_tip_brush(app).unwrap_or(brush));
+    let plain = is_plain(painted_brush(app, tool));
     let cursor = BrushCursor::new(tip)
         .round_brush(plain)
         .pose(pose(brush, cx.pointer.as_ref().map(|p| p.sample)))
