@@ -305,9 +305,12 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
             if let Some(bb) = current_frame(app, layer.id)
                 && let Some(mut params) = transform_params(layer.id.0, bb, w, h, linked, tolerance)
             {
-                // A pixel layer's new size is the reference's "Resize" step (#31694); type layers and several selected
-                // layers were not measured and keep "Free Transform".
-                let alone = app.session.active().is_some_and(|d| d.selected_layers().len() <= 1);
+                // A pixel layer's new size is the reference's "Resize" step (#31694); type layers and several layers
+                // (several selected, or a link group the box takes along) were not measured and keep "Free Transform".
+                let alone = app
+                    .session
+                    .active()
+                    .is_some_and(|d| d.selected_layers().len() <= 1 && photocraft_engine::transform_cmds::box_targets(&d.doc, &[layer.id]) == [layer.id]);
                 if alone && matches!(layer.content, LayerContent::Raster(_)) {
                     params["stepName"] = json!(photocraft_engine::transform_cmds::RESIZE);
                 }

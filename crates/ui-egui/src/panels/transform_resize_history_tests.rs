@@ -65,3 +65,23 @@ fn a_new_width_or_height_is_one_resize_step_and_a_new_x_stays_move() {
         assert_eq!(last_step(&h), (before + 1, Some(name.to_owned())), "{field} {text}");
     }
 }
+
+/// A pixel layer linked to another is resized with its partner in one box, which is more than the one layer measured:
+/// that step keeps its "Free Transform" name.
+#[test]
+fn a_new_width_of_a_linked_pixel_layer_keeps_free_transform() {
+    let mut h = harness();
+    let app = h.state_mut();
+    let first = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.new.layer", json!({"name": "Partner"})).unwrap();
+    app.run("select.rect", json!({"x": 400, "y": 100, "width": 100, "height": 100})).unwrap();
+    app.run("edit.fill", json!({"color": "#3366cc"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.select", json!({"layer": first.0, "mode": "add"})).unwrap();
+    app.run("layer.linkLayers", json!({})).unwrap();
+    app.run("layer.select", json!({"layer": first.0})).unwrap();
+    h.run_steps(5);
+    let (before, _) = last_step(&h);
+    type_into(&mut h, "Width", "300");
+    assert_eq!(last_step(&h), (before + 1, Some("Free Transform".to_owned())));
+}
