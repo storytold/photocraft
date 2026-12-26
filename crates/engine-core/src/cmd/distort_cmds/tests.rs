@@ -414,6 +414,31 @@ fn enabled_states() {
     assert!(empty.execute(PUPPET, json!({"pins": []})).is_err());
 }
 
+/// #29665: Puppet Warp is refused on a hidden layer for a script or agent as in the menu; an open session's commit,
+/// which names its layer, still runs.
+#[test]
+fn puppet_warp_refuses_a_hidden_active_layer_unless_the_call_names_it() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32, "height": 24})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("paint", |doc, active| {
+        let layer = doc.layer_mut(active.unwrap()).unwrap();
+        layer.surface_mut().unwrap().fill_rect(Rect::new(4, 4, 16, 12), &[1.0, 0.0, 0.0, 1.0]);
+        layer.visible = false;
+        Ok(())
+    })
+    .unwrap();
+    let st = s.active().unwrap();
+    let (before, steps, id) = (st.doc.clone(), st.history.past_len(), st.active_layer.unwrap());
+    let mut params = json!({"pins": [{"src": [8, 8], "dst": [11, 10]}], "mode": "rigid"});
+    let err = s.execute(PUPPET, params.clone()).unwrap_err();
+    assert!(err.to_string().contains("hidden"), "{err}");
+    let st = s.active().unwrap();
+    assert!(Arc::ptr_eq(&before, &st.doc) && st.history.past_len() == steps, "nothing changed");
+    params["layer"] = json!(id.0);
+    assert_eq!(s.execute(PUPPET, params).unwrap()["changed"], true);
+}
+
 #[test]
 fn background_layer_is_floated_by_geometric_warps() {
     let mut s = crate::session();
