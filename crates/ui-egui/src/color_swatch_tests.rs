@@ -107,14 +107,19 @@ fn note_and_count_colours_open_the_color_picker() {
     pick(&mut h, "Color", &title_for("Color"));
     assert!(close(h.state().ui.analysis.note_color, PICKED_RGB), "note colour {:?}", h.state().ui.analysis.note_color);
 
-    let mut h = harness(|app| {
-        app.ui.tool = Tool::Count;
-        app.run("count.newGroup", json!({})).unwrap();
-    });
-    // The Count swatch is "Count group color", its picker "Color Picker (Count Color)" (#11765).
-    pick(&mut h, "Count group color", &title_for("Count Color"));
-    let st = h.state().session.active().unwrap();
-    let m = &st.doc.measurement;
-    let g = &m.count_groups[m.active_count_group];
-    assert!(close(g.color.to_rgb(), PICKED_RGB), "count group colour {:?}", g.color.to_rgb());
+    // The Count swatch is "Count group color", its picker "Color Picker (Count Color)" (#11765). It colours the current
+    // group; with none yet, OK makes the first one (#33358).
+    for groups in [0, 2] {
+        let mut h = harness(move |app| {
+            app.ui.tool = Tool::Count;
+            for _ in 0..groups {
+                app.run("count.newGroup", json!({})).unwrap();
+            }
+        });
+        pick(&mut h, "Count group color", &title_for("Count Color"));
+        let m = &h.state().session.active().unwrap().doc.measurement;
+        let picked: Vec<bool> = m.count_groups.iter().map(|g| close(g.color.to_rgb(), PICKED_RGB)).collect();
+        let want: &[bool] = if groups == 0 { &[true] } else { &[false, true] };
+        assert_eq!(picked, want, "{groups} groups before: only the current one is recoloured");
+    }
 }

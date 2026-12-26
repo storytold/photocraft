@@ -1379,11 +1379,20 @@ fn whole_size(cmd: &str, p: &Value, key: &str, lo: u32, hi: u32) -> Result<Optio
     Ok(Some(u32::try_from(n).unwrap_or(hi)))
 }
 
+/// `count.setGroup`. In a document without a group, a colour or size makes the first one, as the first marker does.
 fn count_set_group(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "count.setGroup";
     let d = doc(s)?;
-    let g = group_index(&d, p).ok_or_else(|| bad(CMD, "no such count group"))?;
-    let mut grp = d.measurement.count_groups[g].clone();
+    let given = |key: &str| p.get(key).filter(|v| !v.is_null());
+    let styled = ["color", "markerSize", "labelSize"].iter().any(|key| given(key).is_some());
+    let first = d.measurement.count_groups.is_empty() && styled && given("group").is_none_or(|v| v.as_u64() == Some(0));
+    let (g, old) = if first {
+        (0, new_group(&d, None, None, s.prefs().count_group))
+    } else {
+        let g = group_index(&d, p).ok_or_else(|| bad(CMD, "no such count group"))?;
+        (g, d.measurement.count_groups[g].clone())
+    };
+    let mut grp = old.clone();
     if let Some(n) = p.get("name").and_then(Value::as_str) {
         grp.name = n.to_string();
     }
@@ -1400,18 +1409,18 @@ fn count_set_group(s: &mut Session, p: &Value) -> Result<Value> {
         grp.visible = v;
     }
     let activate = p.get("active").and_then(Value::as_bool) == Some(true) || p.as_object().is_some_and(|o| o.len() == 1 && o.contains_key("group"));
-    let changed = grp != d.measurement.count_groups[g];
-    let switches = activate && d.measurement.active_count_group != g;
-    if changed || switches {
+    let switches = !first && activate && d.measurement.active_count_group != g;
+    if first || grp != old || switches {
         // One field changed: Photoshop's name for it (#11763). Several fields, or a switch of the
         // current group (not measured), keep "Count Group Options".
-        let old = &d.measurement.count_groups[g];
+        // A first group made with the values it would have anyway is named after the field given.
+        let as_is = first && grp == old;
         let fields = [
             (grp.name != old.name, "Set Count Group Name"),
             (grp.visible != old.visible, "Set Count Group Visibility"),
-            (grp.color != old.color, "Set Count Draw Color"),
-            (grp.marker_size != old.marker_size, "Set Count Marker Size"),
-            (grp.label_size != old.label_size, "Set Count Font Size"),
+            (grp.color != old.color || as_is && given("color").is_some(), "Set Count Draw Color"),
+            (grp.marker_size != old.marker_size || as_is && given("markerSize").is_some(), "Set Count Marker Size"),
+            (grp.label_size != old.label_size || as_is && given("labelSize").is_some(), "Set Count Font Size"),
         ];
         let mut one = fields.iter().filter(|(c, _)| *c).map(|(_, l)| *l);
         let label = match (one.next(), one.next()) {
@@ -1419,11 +1428,14 @@ fn count_set_group(s: &mut Session, p: &Value) -> Result<Value> {
             _ => "Count Group Options",
         };
         // A new colour or size is what the next new group starts with (#11767).
-        let old = &d.measurement.count_groups[g];
         let remember = (grp.color != old.color || grp.marker_size != old.marker_size || grp.label_size != old.label_size).then(|| group_defaults(&grp));
         s.edit(label, |d, _| {
-            d.measurement.count_groups[g] = grp;
-            if activate {
+            if first {
+                d.measurement.count_groups.push(grp);
+            } else {
+                d.measurement.count_groups[g] = grp;
+            }
+            if first || activate {
                 d.measurement.active_count_group = g;
             }
             Ok(())
@@ -1957,7 +1969,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "count.setGroup",
             "Count Group Options",
             [],
-            r##"{"group":index=active,"name":str?,"color":"#rrggbb"|[r,g,b]?,"markerSize":1..10?,"labelSize":8..72?,"visible":bool?,"active":bool?}"##,
+            r##"{"group":index=active,"name":str?,"color":"#rrggbb"|[r,g,b]?,"markerSize":1..10?,"labelSize":8..72?,"visible":bool?,"active":bool?} (in a document without a group, a color or size makes the first one)"##,
             has_doc,
             count_set_group,
             true
