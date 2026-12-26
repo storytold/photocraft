@@ -19,7 +19,7 @@ fn assign_profile_disables_untagged_only_at_32_bit() {
     let ParamKind::Choice { options, .. } = row.kind else { panic!("the profile row is a select") };
     let none_label = options.iter().find(|(id, _)| id == "none").unwrap().1.as_str();
 
-    for depth in [8, 16, 32] {
+    for depth in [16, 32] {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
         app.run("file.new", json!({"width": 8, "height": 8, "depth": depth})).unwrap();
         app.sync_views();

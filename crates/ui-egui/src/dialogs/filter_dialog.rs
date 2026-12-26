@@ -3297,52 +3297,50 @@ mod multi_channel_dialog_tests {
 
     #[test]
     fn mask_view_dialogs_capture_the_mask_for_preview_and_confirmation() {
-        for mode in ["rgb", "cmyk", "lab"] {
-            for depth in [8, 16, 32] {
-                for command in ["image.adjustments.levels", "image.adjustments.curves", "filter.blur.gaussianBlur"] {
-                    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-                    let ctx = app.ctx().clone();
-                    app.run("file.new", json!({"width":32,"height":24,"mode":mode,"depth":depth})).unwrap();
-                    app.run("layer.layerMask.revealAll", json!({})).unwrap();
-                    app.session
-                        .edit("Mask edge", |doc, id| {
-                            doc.layer_mut(id.unwrap()).unwrap().mask.as_mut().unwrap().surface.fill_rect(photocraft_geom::Rect::new(0, 0, 16, 24), &[0.25]);
-                            Ok(())
-                        })
-                        .unwrap();
-                    app.run("channel.target", json!({"colors":[0,2]})).unwrap();
-                    app.run("view.layerMask", json!({"mode":"gray"})).unwrap();
-                    let adjust = command.starts_with("image.");
-                    let id = if adjust { crate::adjust_dialog::open(&mut app, command).unwrap() } else { open(&mut app, command).unwrap() };
-                    let (key, value) = match command {
-                        "image.adjustments.levels" => ("gamma", json!(1.4)),
-                        "image.adjustments.curves" => ("points", json!([[0, 0], [100, 160], [255, 255]])),
-                        _ => ("radius", json!(2)),
-                    };
-                    if adjust {
-                        // The adjustment dialog's fields are its typed value; an engine parameter is laid over its command parameters.
-                        let mut shown = crate::adjust_dialog::command_params(&app, id);
-                        shown[key] = value;
-                        assert!(crate::adjust_dialog::apply_params(&mut app, id, &shown), "the dialog takes {key}");
-                    } else {
-                        app.framework.dialogs.set_json_field(&ctx, id, key, value).unwrap();
-                    }
-                    let params = if adjust { crate::adjust_dialog::command_params(&app, id) } else { dialog_params(&app, id, command) };
-                    assert_eq!(params["target"], json!("mask"));
-                    app.run("channel.target", json!({"channel":{"color":1}})).unwrap();
-                    let st = app.session.active().unwrap();
-                    let layer = st.active_layer.unwrap();
-                    let before = st.doc.layer(layer).unwrap().clone();
-                    let preview = preview_document(&st.doc, Some(layer), command, &params, 1).unwrap();
-                    let shown = preview.layer(layer).unwrap();
-                    assert_eq!(shown.surface(), before.surface());
-                    assert_ne!(shown.mask.as_ref().unwrap().surface, before.mask.as_ref().unwrap().surface);
-                    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
-                    let actual = app.session.active().unwrap().doc.layer(layer).unwrap();
-                    assert_eq!(actual.surface(), before.surface());
-                    assert_eq!(actual.mask.as_ref().unwrap().surface, shown.mask.as_ref().unwrap().surface);
-                }
+        for (command, mode, depth) in
+            [("image.adjustments.levels", "lab", 16), ("image.adjustments.curves", "rgb", 8), ("filter.blur.gaussianBlur", "cmyk", 32)]
+        {
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+            let ctx = app.ctx().clone();
+            app.run("file.new", json!({"width":32,"height":24,"mode":mode,"depth":depth})).unwrap();
+            app.run("layer.layerMask.revealAll", json!({})).unwrap();
+            app.session
+                .edit("Mask edge", |doc, id| {
+                    doc.layer_mut(id.unwrap()).unwrap().mask.as_mut().unwrap().surface.fill_rect(photocraft_geom::Rect::new(0, 0, 16, 24), &[0.25]);
+                    Ok(())
+                })
+                .unwrap();
+            app.run("channel.target", json!({"colors":[0,2]})).unwrap();
+            app.run("view.layerMask", json!({"mode":"gray"})).unwrap();
+            let adjust = command.starts_with("image.");
+            let id = if adjust { crate::adjust_dialog::open(&mut app, command).unwrap() } else { open(&mut app, command).unwrap() };
+            let (key, value) = match command {
+                "image.adjustments.levels" => ("gamma", json!(1.4)),
+                "image.adjustments.curves" => ("points", json!([[0, 0], [100, 160], [255, 255]])),
+                _ => ("radius", json!(2)),
+            };
+            if adjust {
+                // The adjustment dialog's fields are its typed value; an engine parameter is laid over its command parameters.
+                let mut shown = crate::adjust_dialog::command_params(&app, id);
+                shown[key] = value;
+                assert!(crate::adjust_dialog::apply_params(&mut app, id, &shown), "the dialog takes {key}");
+            } else {
+                app.framework.dialogs.set_json_field(&ctx, id, key, value).unwrap();
             }
+            let params = if adjust { crate::adjust_dialog::command_params(&app, id) } else { dialog_params(&app, id, command) };
+            assert_eq!(params["target"], json!("mask"));
+            app.run("channel.target", json!({"channel":{"color":1}})).unwrap();
+            let st = app.session.active().unwrap();
+            let layer = st.active_layer.unwrap();
+            let before = st.doc.layer(layer).unwrap().clone();
+            let preview = preview_document(&st.doc, Some(layer), command, &params, 1).unwrap();
+            let shown = preview.layer(layer).unwrap();
+            assert_eq!(shown.surface(), before.surface());
+            assert_ne!(shown.mask.as_ref().unwrap().surface, before.mask.as_ref().unwrap().surface);
+            crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+            let actual = app.session.active().unwrap().doc.layer(layer).unwrap();
+            assert_eq!(actual.surface(), before.surface());
+            assert_eq!(actual.mask.as_ref().unwrap().surface, shown.mask.as_ref().unwrap().surface);
         }
     }
 

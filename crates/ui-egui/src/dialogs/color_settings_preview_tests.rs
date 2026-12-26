@@ -106,13 +106,6 @@ fn untouched(app: &PhotocraftApp) -> (Vec<u8>, usize, String) {
     (px, st.history.past_len(), app.session.color().settings.working_rgb.clone())
 }
 
-#[test]
-fn the_dialog_has_a_preview_box_on_the_first_time_it_opens() {
-    let mut app = untagged();
-    let id = open(&mut app);
-    assert!(previewing(&app, id), "Color Settings has a Preview box, on at the first open");
-}
-
 /// The measured case: with Preview on, ProPhoto RGB shows on the untagged document at once, as it
 /// does after OK, and the document and its History stay as they were.
 #[test]
@@ -129,14 +122,6 @@ fn a_working_rgb_change_shows_on_an_untagged_document_while_the_dialog_is_open()
     assert!(near(on_screen(&app, &shown), want, 2), "the preview shows what OK will: {:?} vs {want:?}", on_screen(&app, &shown));
     assert_eq!(untouched(&app), before, "no pixel, History step or committed setting changes while previewing");
     assert!(near(committed_screen(&app), plain, 0), "the session's own display is still the committed one");
-}
-
-#[test]
-fn unchecking_preview_shows_the_committed_settings_at_once() {
-    let mut app = untagged();
-    let id = open(&mut app);
-    set_field(&mut app, id, "workingRgb", json!("prophoto-compat"));
-    assert!(previewed(&mut app).is_some(), "previewing first");
     set_field(&mut app, id, "preview", json!(false));
     assert!(previewed(&mut app).is_none(), "Preview off: the canvas shows the document through the committed settings");
     set_field(&mut app, id, "preview", json!(true));

@@ -77,18 +77,6 @@ fn confirm_pen_menu(h: &mut H, name: &str) -> Result<Path, String> {
 }
 
 #[test]
-fn edit_menu_stores_active_shape_layer_without_work_path() {
-    let shape = rect(40.0, 30.0, 120.0, 80.0);
-    let shape_for_setup = shape.clone();
-    let mut h = harness(move |app| {
-        add_shape_layer(app, "Box", shape_for_setup);
-        app.ui.selected_path = Some("layer".into());
-    });
-    let stored = confirm_edit_menu(&mut h, "Shape Box").unwrap();
-    assert_eq!(stored, shape);
-}
-
-#[test]
 fn edit_menu_stores_targeted_saved_path_and_combines_with_shape_layer() {
     let work = rect(10.0, 10.0, 30.0, 30.0);
     let first = rect(20.0, 80.0, 160.0, 25.0);
@@ -116,12 +104,34 @@ fn edit_menu_stores_targeted_saved_path_and_combines_with_shape_layer() {
     let stored_work = confirm_edit_menu(&mut h, "From Work").unwrap();
     assert_eq!(stored_work, work);
 
+    // A path the pixel layer does not have is refused, not replaced by the Work Path.
+    let before = h.state().session.edit_state.custom_shapes.len();
+    for bad_path in ["Missing Path", "layer", ""] {
+        let res = h.state_mut().run(COMMAND, json!({"path": bad_path, "name": "Nope"}));
+        assert!(res.is_err(), "path={bad_path:?} must fail on a pixel layer with no matching path");
+    }
+    assert_eq!(h.state().session.edit_state.custom_shapes.len(), before);
+
     // With a shape layer active AND a saved path targeted, both are stored together in one shape.
     add_shape_layer(h.state_mut(), "Card", l);
     h.state_mut().ui.selected_path = Some("First".into());
     let combined = confirm_edit_menu(&mut h, "Card + First").unwrap();
     assert_eq!(combined.subpaths.len(), 2, "both the shape layer and targeted saved path are stored");
     assert_eq!(combined.control_bounds(), Some((20.0, 80.0, 190.0, 210.0)));
+
+    // With the shape layer's own path targeted, that path alone is stored, also in a document without other paths.
+    h.state_mut().ui.selected_path = Some("layer".into());
+    assert_eq!(confirm_edit_menu(&mut h, "Card of several").unwrap(), layer_shape);
+    h.state_mut()
+        .session
+        .edit("no other paths", |doc, _| {
+            doc.work_path = None;
+            doc.paths.clear();
+            Ok(())
+        })
+        .unwrap();
+    h.state_mut().ui.selected_path = Some("layer".into());
+    assert_eq!(confirm_edit_menu(&mut h, "Card alone").unwrap(), layer_shape);
 }
 
 #[test]
@@ -172,22 +182,4 @@ fn pen_right_click_commits_pending_shape_mode_path_and_stores_it() {
     let stored = confirm_pen_menu(&mut h, "Pending Triangle").unwrap();
     assert_eq!(stored.subpaths.len(), 1);
     assert_eq!(stored.control_bounds(), Some((40.0, 40.0, 160.0, 140.0)));
-}
-
-#[test]
-fn nonexistent_or_missing_layer_path_returns_error_without_storing() {
-    let mut h = harness(|app| {
-        app.session
-            .edit("work path", |doc, _| {
-                doc.work_path = Some(rect(10.0, 10.0, 50.0, 50.0));
-                Ok(())
-            })
-            .unwrap();
-    });
-    let before = h.state().session.edit_state.custom_shapes.len();
-    for bad_path in ["Missing Path", "layer", ""] {
-        let res = h.state_mut().run(COMMAND, json!({"path": bad_path, "name": "Nope"}));
-        assert!(res.is_err(), "path={bad_path:?} must fail on a pixel layer with no matching path");
-    }
-    assert_eq!(h.state().session.edit_state.custom_shapes.len(), before);
 }

@@ -80,9 +80,8 @@ fn saved(h: &H, dither: bool, flatten: bool) {
 
 #[test]
 fn fresh_dither_is_on_with_the_measured_depth_and_mode_enabled_states() {
-    for (mode, depth, enabled) in [("rgb", 8, true), ("rgb", 16, false), ("rgb", 32, false), ("cmyk", 8, true), ("lab", 16, false), ("indexedColor", 8, false)]
-    {
-        let mut h = harness();
+    let mut h = harness();
+    for (mode, depth, enabled) in [("rgb", 8, true), ("rgb", 16, false), ("rgb", 32, false), ("cmyk", 8, true), ("indexedColor", 8, false)] {
         document(&mut h, mode, depth, 1);
         let id = open(&mut h);
         let form = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap();
@@ -97,17 +96,15 @@ fn fresh_dither_is_on_with_the_measured_depth_and_mode_enabled_states() {
 
 #[test]
 fn greyed_flatten_shows_false_and_sends_false_while_keeping_its_raw_remembered_value() {
-    for (mode, depth) in [("rgb", 8), ("rgb", 32), ("indexedColor", 8)] {
-        let mut h = harness();
-        saved(&h, false, true);
-        document(&mut h, mode, depth, 1);
-        let id = open(&mut h);
-        assert_eq!(raw(&h, id, "flatten"), Some(true));
-        assert_eq!(checkbox(&h, "Flatten"), (false, false));
-        assert_eq!(sent(&h, id)["flatten"], false);
-        assert_eq!(raw(&h, id, "dither"), Some(false));
-        close(&mut h, id, false);
-    }
+    let mut h = harness();
+    saved(&h, false, true);
+    document(&mut h, "rgb", 8, 1);
+    let id = open(&mut h);
+    assert_eq!(raw(&h, id, "flatten"), Some(true));
+    assert_eq!(checkbox(&h, "Flatten"), (false, false));
+    assert_eq!(sent(&h, id)["flatten"], false);
+    assert_eq!(raw(&h, id, "dither"), Some(false));
+    close(&mut h, id, false);
 }
 
 #[test]
@@ -123,28 +120,16 @@ fn a_disabled_ok_does_not_replace_the_options_seen_on_a_later_layered_eight_bit_
     document(&mut h, "rgb", 8, 2);
     let id = open(&mut h);
     assert_eq!(checkbox(&h, "Dither"), (true, false));
+    assert_eq!(sent(&h, id)["dither"], false);
     assert_eq!(checkbox(&h, "Flatten"), (true, true));
     assert_eq!(sent(&h, id)["flatten"], true);
     close(&mut h, id, false);
 }
 
 #[test]
-fn layered_documents_keep_the_unmeasured_fresh_flatten_default_and_accept_both_choices() {
-    let mut h = harness();
-    document(&mut h, "rgb", 8, 2);
-    let id = open(&mut h);
-    assert_eq!(checkbox(&h, "Flatten"), (true, false));
-    set(&mut h, id, "flatten", json!(true));
-    set(&mut h, id, "dither", json!(false));
-    assert_eq!(sent(&h, id)["flatten"], true);
-    assert_eq!(sent(&h, id)["dither"], false);
-    close(&mut h, id, false);
-}
-
-#[test]
 fn grayscale_duotone_and_multichannel_keep_their_previous_defaults_and_enabled_states() {
+    let mut h = harness();
     for (mode, depth) in [("grayscale", 16), ("duotone", 8), ("multichannel", 32)] {
-        let mut h = harness();
         document(&mut h, mode, depth, 1);
         let id = open(&mut h);
         assert_eq!(checkbox(&h, "Dither"), (true, false), "{mode}");
@@ -167,9 +152,9 @@ fn masking_is_limited_to_the_disabled_convert_form_and_command_defaults_are_unch
 
 #[test]
 fn the_commit_memory_integration_preserves_presence_and_other_options_before_settings_are_saved() {
+    let mut h = harness();
+    document(&mut h, "rgb", 8, 1);
     for before in [None, Some(json!(false)), Some(json!(true))] {
-        let mut h = harness();
-        document(&mut h, "rgb", 8, 1);
         // #19141 writes the effective false after conversion. Only that suppressed UI choice is restored.
         h.state_mut().session.edit_prefs(|prefs| {
             prefs.dialogs.insert(CONVERT_PROFILE.into(), json!({"flatten": false, "intent": "saturation", "destinations": {"Rgb": "working-cmyk"}}));

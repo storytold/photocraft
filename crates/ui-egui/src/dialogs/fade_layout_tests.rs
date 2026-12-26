@@ -84,42 +84,19 @@ fn ok_cancel_and_preview_stand_in_a_column_right_of_the_fields() {
     }
     assert!(ok.top() <= opacity.bottom(), "OK starts beside Opacity, not under Mode");
     assert!(opacity.bottom() <= mode.top(), "Opacity above Mode");
-}
-
-#[test]
-fn a_percent_sign_follows_the_opacity_field() {
-    let (h, _) = dialog("edit.fade");
-    let field = opacity(&h);
     // The unit is painted right of the number, level with the field.
     let percent = h.output().shapes.iter().any(|c| match &c.shape {
         egui::Shape::Text(t) => {
             let at = t.pos + t.galley.rect.center().to_vec2();
-            t.galley.text() == "%" && at.x > field.center().x && at.x < field.right() + 24.0 && (field.top()..=field.bottom()).contains(&at.y)
+            t.galley.text() == "%" && at.x > opacity.center().x && at.x < opacity.right() + 24.0 && (opacity.top()..=opacity.bottom()).contains(&at.y)
         }
         _ => false,
     });
-    assert!(percent, "`%` after the Opacity field {field:?}");
+    assert!(percent, "`%` after the Opacity field {opacity:?}");
 }
 
 #[test]
-fn enter_is_ok_and_escape_is_cancel() {
-    let (mut h, id) = dialog("edit.fade");
-    let before = history(&h);
-    h.key_press(egui::Key::Escape);
-    h.run_steps(4);
-    assert!(!is_open(&h, id), "Escape closes the dialog");
-    assert_eq!(history(&h), before, "and fades nothing");
-
-    let (mut h, id) = dialog("edit.fade");
-    type_opacity(&mut h, "50");
-    h.key_press(egui::Key::Enter);
-    h.run_steps(6);
-    assert!(!is_open(&h, id), "Enter closes the dialog");
-    assert!(history(&h).last().is_some_and(|e| e.starts_with("Fade")), "and fades: {:?}", history(&h));
-}
-
-#[test]
-fn enter_on_an_out_of_range_opacity_raises_the_alert_and_keeps_fade_open() {
+fn enter_is_ok_unless_opacity_is_out_of_range_and_escape_is_cancel() {
     let (mut h, id) = dialog("edit.fade");
     let before = history(&h);
     type_opacity(&mut h, "150");
@@ -128,6 +105,25 @@ fn enter_on_an_out_of_range_opacity_raises_the_alert_and_keeps_fade_open() {
     assert!(is_open(&h, id), "Fade is still open");
     assert_eq!(alerts(&h).len(), 1, "the range alert is up: {:?}", alerts(&h));
     assert_eq!(history(&h), before, "nothing faded yet");
+    h.get_by_role(Role::AlertDialog).get_by_label("OK").click();
+    h.run_steps(4);
+    assert!(alerts(&h).is_empty() && is_open(&h, id), "OK closes the alert alone");
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(!is_open(&h, id), "Escape closes the dialog");
+    assert_eq!(history(&h), before, "and fades nothing");
+
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.fade", json!({})).unwrap();
+    let id = crate::new_layer_ui::testing::top(h.state());
+    h.run_steps(4);
+    assert!(is_open(&h, id), "Fade is open again");
+    type_opacity(&mut h, "50");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(6);
+    assert!(!is_open(&h, id), "Enter closes the dialog");
+    assert!(history(&h).last().is_some_and(|e| e.starts_with("Fade")), "and fades: {:?}", history(&h));
 }
 
 #[test]

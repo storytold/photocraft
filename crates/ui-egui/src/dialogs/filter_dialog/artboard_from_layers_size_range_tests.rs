@@ -54,18 +54,25 @@ fn type_and_tab(h: &mut Harness<'static, Box<PhotocraftApp>>, name: &str, text: 
 
 #[test]
 fn width_and_height_clamp_to_4_to_32000_when_the_field_is_left() {
+    let (mut h, id) = dialog();
+    assert_eq!((int(&h, id, "width"), int(&h, id, "height")), (Some(20), Some(30)), "opens at the layers' size");
     // (field, key, typed, kept)
-    for (name, key, typed, kept) in [("Width", "width", "99999", 32_000), ("Height", "height", "1", 4), ("Width", "width", "640", 640)] {
-        let (mut h, id) = dialog();
-        assert_eq!((int(&h, id, "width"), int(&h, id, "height")), (Some(20), Some(30)), "opens at the layers' size");
+    for (name, key, typed, kept) in
+        [("Width", "width", "1", 4), ("Width", "width", "99999", 32_000), ("Height", "height", "99999", 32_000), ("Height", "height", "1", 4)]
+    {
         type_and_tab(&mut h, name, typed);
         assert_eq!(int(&h, id, key), Some(kept), "{name} {typed}");
         // The framework's range alert says the closest value was kept; OK on it keeps the value.
-        if typed.parse::<i64>().ok() != Some(kept) {
-            let shown = alerts(&h);
-            assert!(shown.iter().any(|m| m.starts_with("An integer between 4 and ") && m.contains("Closest value inserted")), "{name} {typed}: {shown:?}");
-        }
+        let shown = alerts(&h);
+        assert!(shown.iter().any(|m| m.starts_with("An integer between 4 and ") && m.contains("Closest value inserted")), "{name} {typed}: {shown:?}");
+        h.get_by_role(Role::AlertDialog).get_by_label("OK").click();
+        h.run_steps(4);
+        assert!(alerts(&h).is_empty(), "{name} {typed}: OK closes the alert");
     }
+    assert_eq!((int(&h, id, "width"), int(&h, id, "height")), (Some(32_000), Some(4)));
+    type_and_tab(&mut h, "Width", "640");
+    assert_eq!(int(&h, id, "width"), Some(640), "a size in the range stays as typed");
+    assert!(alerts(&h).is_empty(), "{:?}", alerts(&h));
 }
 
 /// A union of 30000 to 32000 px fits the field now, so the dialog opens at it.

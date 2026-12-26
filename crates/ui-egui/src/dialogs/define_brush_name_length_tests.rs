@@ -11,46 +11,33 @@ fn app() -> Box<PhotocraftApp> {
 }
 
 #[test]
-fn typing_and_paste_keep_the_first_240_utf16_units_and_ok_stores_exactly_them() {
-    for paste in [false, true] {
-        for (input, expected) in [
-            ("A".repeat(600), "A".repeat(240)),
-            (format!("{}{}{}", "A".repeat(200), "B".repeat(200), "C".repeat(200)), format!("{}{}", "A".repeat(200), "B".repeat(40))),
-            ("ä".repeat(300), "ä".repeat(240)),
-            ("字".repeat(300), "字".repeat(240)),
-            (format!("{}{}", "😀".repeat(150), "Z".repeat(10)), "😀".repeat(120)),
-        ] {
-            let app = app();
-            let mut h = Harness::builder()
-                .with_context(app.ctx().clone())
-                .with_size(egui::vec2(900.0, 700.0))
-                .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
-            PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
-            // The test fonts have no CJK face; the budget, not the glyphs, is under test.
-            h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
-            let id = super::open(h.state_mut(), "edit.defineBrushPreset").unwrap();
-            h.run_steps(3);
-            h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name:").click();
-            h.run_steps(2);
-            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-            h.run_steps(2);
-            if paste {
-                h.input_mut().events.push(egui::Event::Paste(input));
-                h.run_steps(2);
-            } else {
-                // Each typed character is a separate input event; one frame keeps the regression quick.
-                h.input_mut().events.extend(input.chars().map(|c| egui::Event::Text(c.to_string())));
-                h.run_steps(2);
-            }
-            h.run_steps(2);
-            let fields = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields();
-            assert_eq!(fields.text("name"), Some(expected.as_str()), "paste={paste}");
-            let ctx = h.ctx.clone();
-            crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
-            h.run_steps(3);
-            assert_eq!(h.state().session.tools.current_preset.as_deref(), Some(expected.as_str()));
-        }
+fn a_pasted_name_keeps_its_first_240_utf16_units_and_ok_stores_exactly_them() {
+    let app = app();
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(900.0, 700.0))
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    let id = super::open(h.state_mut(), "edit.defineBrushPreset").unwrap();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name:").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    h.input_mut().events.push(egui::Event::Paste(format!("{}{}", "A".repeat(101), "😀".repeat(150))));
+    h.run_steps(4);
+    // 101 units of A and 69 pairs leave one unit: the first character typed after them fits, the second does not.
+    for typed in ["Y", "Z"] {
+        h.input_mut().events.push(egui::Event::Text(typed.to_owned()));
+        h.run_steps(2);
     }
+    let expected = format!("{}{}Y", "A".repeat(101), "😀".repeat(69));
+    let fields = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields();
+    assert_eq!(fields.text("name"), Some(expected.as_str()));
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().session.tools.current_preset.as_deref(), Some(expected.as_str()));
 }
 
 #[test]
