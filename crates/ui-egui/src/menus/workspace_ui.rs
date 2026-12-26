@@ -366,12 +366,14 @@ pub fn select(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
     let toolbar_steps = toolbar_steps(&app.ui.docking);
     let locked = app.workspaces.set.locked;
     let left = app.workspaces.set.current.clone();
+    let before = app.ui.docking.clone();
     app.workspaces.set.select(id, std::sync::Arc::make_mut(&mut app.ui.docking)).map_err(refused)?;
     if let Some(steps) = toolbar_steps.filter(|_| app.workspaces.set.builtin.iter().any(|w| w.id == id)) {
         let action = craft::behavior::dock::Action::set_column_steps(crate::panels::registry::TOOLBAR.to_owned(), steps);
         // A workspace whose toolbar is closed or not in a column keeps its own toolbar.
         let _ = std::sync::Arc::make_mut(&mut app.ui.docking).apply(action, locked, |panel: &String| crate::panels::registry::permissions(panel));
     }
+    panel_docking::keep_layers_name(app, before);
     restore_extras(app, id);
     // Each workspace has its own options bar, shown or hidden and at its own place, whatever it captures.
     keep_options_shown(app, left);
@@ -447,7 +449,9 @@ fn delete_id(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
 /// Runs a workspace command. New and Delete without a name open their hosted dialog and return its id; Delete with
 /// nothing to delete opens a message instead.
 pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceCommands) -> Result<Value, String> {
+    let before = app.ui.docking.clone();
     let ask = run_workspace(&mut app.workspaces.set, std::sync::Arc::make_mut(&mut app.ui.docking), command);
+    panel_docking::keep_layers_name(app, before);
     match ask {
         Some(WorkspaceAsk::Name) => {
             let dialog = HostedNewWorkspace::new(&app.workspaces.set).offered(WorkspaceKeeps::new(true, true, true));
