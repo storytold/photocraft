@@ -13,6 +13,8 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 fn harness(tool: Tool) -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    // The Move tool cannot move a Background layer, so a drag that reached the canvas would not show.
+    app.run("layer.new.layerFromBackground", json!({})).unwrap();
     app.run("tools.setColors", json!({"foreground": "#ff0000", "background": "#0000ff"})).unwrap();
     app.ui.tool = tool;
     crate::input::shortcut_dispatch::tests::app_harness(app)
@@ -42,6 +44,10 @@ fn drag(h: &mut H, from: Pos2, to: Pos2) {
     h.run_steps(3);
 }
 
+fn colors(h: &H) -> [[f32; 4]; 2] {
+    [h.state().session.tools.foreground, h.state().session.tools.background]
+}
+
 /// Whether each open Color Picker edits the foreground.
 fn pickers(h: &H) -> Vec<bool> {
     h.state()
@@ -58,14 +64,16 @@ fn pickers(h: &H) -> Vec<bool> {
 #[test]
 fn a_swatch_press_released_over_the_canvas_opens_its_color_picker() {
     // The Brush would paint and the Move tool would move the layer if the canvas took the drag.
-    for (tool, i) in [(Tool::Brush, 0), (Tool::Brush, 1), (Tool::Move, 0)] {
+    for (tool, i) in [(Tool::Brush, 0), (Tool::Brush, 1), (Tool::Move, 0), (Tool::Move, 1)] {
         let mut h = harness(tool);
         let from = swatches(&h, "Set")[i];
         let canvas = h.state().last_canvas_rect.center();
+        let before = colors(&h);
         let past = h.state().session.active().unwrap().history.past_len();
         drag(&mut h, from, canvas);
         assert_eq!(pickers(&h), [i == 0], "{tool:?}: one Color Picker, for the pressed swatch");
         assert_eq!(h.state().session.active().unwrap().history.past_len(), past, "{tool:?}: the document is not edited");
+        assert_eq!(colors(&h), before, "{tool:?}: no colour is dragged");
     }
 }
 
@@ -85,7 +93,6 @@ fn with_the_eyedropper_a_swatch_press_released_elsewhere_does_nothing() {
         let mut h = harness(Tool::Eyedropper);
         let from = swatches(&h, "Sample the")[i];
         let canvas = h.state().last_canvas_rect.center();
-        let colors = |h: &H| [h.state().session.tools.foreground, h.state().session.tools.background];
         let before = colors(&h);
         drag(&mut h, from, canvas);
         assert!(pickers(&h).is_empty(), "no Color Picker");

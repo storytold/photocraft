@@ -878,7 +878,8 @@ mod toolbar_32_bit_swatch_tests;
 #[path = "../screen_mode_button_shift_click_tests.rs"]
 mod screen_mode_button_shift_click_tests;
 
-/// A colour chip was clicked, or pressed and let go elsewhere. Every tool but the Eyedropper edits the colour in the Color
+/// A colour chip was clicked, or pressed and let go elsewhere without the Eyedropper in hand.
+/// Every tool but the Eyedropper edits the colour in the Color
 /// Picker, as Photoshop's chips do. With the Eyedropper in hand a chip is sampled like a pixel
 /// of the canvas (#11012): a chip click always lands on the foreground, so the background
 /// chip's colour moves into it and the replaced foreground falls to the background — Photoshop's
