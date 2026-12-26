@@ -12,6 +12,7 @@ mod float_roundtrip;
 mod frame_stroke;
 mod grain_layer;
 mod layer_labels;
+mod object_sink;
 mod roundtrip;
 mod scratch_retry;
 mod smart_contents;
