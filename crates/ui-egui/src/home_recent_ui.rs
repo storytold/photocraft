@@ -272,16 +272,10 @@ impl ThumbnailCache {
             stamp.next_generation();
         }
         if let Some(dir) = &self.kept {
-            let _writing = KEPT_WRITE.lock().unwrap_or_else(PoisonError::into_inner);
             let _ = std::fs::remove_dir_all(dir);
         }
     }
 }
-
-/// Held while a job makes the kept folder and writes into it, and while Clear removes the folder: without it Clear could
-/// remove the folder between the two steps, and the write would make it again with the default mode, which other
-/// accounts on the machine may read.
-static KEPT_WRITE: Mutex<()> = Mutex::new(());
 
 /// The file in `dir` that keeps the picture of the recent file at `path`. The name does not tell the path. It is the
 /// FNV-1a hash (64 bits) of the path's UTF-8 bytes, whose output is fixed: a name made by one build is the name any
@@ -328,14 +322,36 @@ fn kept_or_made(dir: &Path, path: &str, make: impl FnOnce() -> Option<ColorImage
     let png = Image::from_raw(made.width() as u32, made.height() as u32, ChannelLayout::Rgba, SampleType::U8, pixels)
         .and_then(|img| photocraft_codecs::encode(&img, Format::Png, &Default::default()));
     if let Ok(png) = png {
-        let _writing = KEPT_WRITE.lock().unwrap_or_else(PoisonError::into_inner);
-        if create_owner_only(dir).is_ok()
-            && let Err(e) = photocraft_format::atomic_write(&file, &[stamp, png].concat())
-        {
+        let bytes = [stamp, png].concat();
+        // The folder is made only when the write finds it missing, and the write never makes it itself: a folder that
+        // Clear (or another PhotoCraft) removes meanwhile is not made again with the default mode.
+        let kept = write_kept(dir, &file, &bytes)
+            .or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { create_owner_only(dir).and_then(|()| write_kept(dir, &file, &bytes)) } else { Err(e) });
+        if let Err(e) = kept {
             log::warn!("a recent file's picture was not kept: {e}");
         }
     }
     Some(made)
+}
+
+/// Write `bytes` as `file` in the existing folder `dir`: into a new temporary file beside it (owner-only on Unix), then
+/// renamed over `file`, so a reader sees the old file or the whole new one. A kept picture is only a cache: a file torn
+/// by a crash fails its stamp or its decode and is made again, so nothing is flushed. Fails with `NotFound` when `dir`
+/// is missing; it does not make it.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_kept(dir: &Path, file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tmp = dir.join(format!("{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let written = options.open(&tmp).and_then(|mut out| out.write_all(bytes)).and_then(|()| std::fs::rename(&tmp, file));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 fn lock(cache: &Mutex<ThumbnailCache>) -> MutexGuard<'_, ThumbnailCache> {
@@ -871,6 +887,11 @@ mod tests {
             let mode = std::fs::metadata(folder).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o700, "{}", folder.display());
         }
+        // Only the picture is left in the folder, and a write does not make a folder that is missing.
+        assert_eq!(std::fs::read_dir(&kept).unwrap().count(), 1);
+        let gone = dir.path().join("gone");
+        assert_eq!(write_kept(&gone, &gone.join("x.thumb"), b"x").unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert!(!gone.exists());
         // The names are fixed: they do not follow the toolchain's hasher.
         assert_eq!(kept_file(&kept, "").file_name().unwrap(), "cbf29ce484222325.thumb");
         assert_eq!(kept_file(&kept, "a").file_name().unwrap(), "af63dc4c8601ec8c.thumb");
