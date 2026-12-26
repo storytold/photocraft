@@ -158,7 +158,7 @@ type Build = fn(&Value) -> FilterParams;
 const PARAMS: &[(&str, Build)] = &[
     // Pixelate
     ("filter.pixelate.colorHalftone", |p| FilterParams::ColorHalftone {
-        max_radius: p.get("maxRadius").and_then(Value::as_f64).map_or(8.0, |v| v.round().clamp(4.0, 127.0) as f32),
+        max_radius: f(p, "maxRadius", 8.0).clamp(4.0, 127.0),
         angles: [f(p, "channel1", 108.0), f(p, "channel2", 162.0), f(p, "channel3", 90.0), f(p, "channel4", 45.0)],
     }),
     ("filter.pixelate.crystallize", |p| FilterParams::Crystallize { cell_size: f(p, "cellSize", 10.0).clamp(3.0, 300.0), seed: seed(p) }),
@@ -521,7 +521,20 @@ pub(crate) fn prepare(s: &Session, id: &str, p: &Value) -> Value {
         m.entry("foreground").or_insert_with(|| json!(s.tools.foreground));
         m.entry("background").or_insert_with(|| json!(s.tools.background));
     }
+    if id == "filter.pixelate.colorHalftone"
+        && let Some(radius) = out.get_mut("maxRadius")
+    {
+        round_halftone_radius(radius);
+    }
     out
+}
+
+/// The whole radius within the dialog's range that a new Color Halftone runs with (#27337). Stored smart filters keep
+/// the radius they hold, so this is not part of [`params_for`].
+pub(crate) fn round_halftone_radius(radius: &mut Value) {
+    if let Some(n) = radius.as_f64() {
+        *radius = json!(n.round().clamp(4.0, 127.0));
+    }
 }
 
 /// The `run_params` hook: Shape Blur by an installed shape's id or name records the geometry it

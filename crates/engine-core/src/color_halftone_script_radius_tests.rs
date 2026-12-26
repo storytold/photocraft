@@ -1,5 +1,6 @@
 //! #27337: a scripted Color Halftone runs with the closest whole radius the dialog allows.
 
+use photocraft_doc::LayerContent;
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -63,4 +64,24 @@ fn a_recorded_radius_exports_as_the_one_the_filter_used() {
         loaded.execute("actions.load", json!({"data": saved["data"]})).unwrap();
         assert_eq!(loaded.actions().list.actions()[0].steps[0].params["maxRadius"], json!(used), "{given}");
     }
+}
+
+/// The canvas with the smart object's filters rendered.
+fn canvas(s: &Session) -> Vec<[f32; 4]> {
+    photocraft_compose::flatten(&s.active().unwrap().doc).px.clone()
+}
+
+#[test]
+fn a_new_smart_filter_stores_the_radius_used_and_a_stored_fraction_renders_as_stored() {
+    let mut s = session();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute(HALFTONE, json!({"maxRadius": 8.7})).unwrap();
+    let st = s.active().unwrap();
+    let LayerContent::Smart(smart) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a smart object") };
+    assert_eq!(smart.smart_filters[0].params["maxRadius"].as_f64(), Some(9.0));
+
+    // A document saved before the radius was rounded can hold a fraction: it keeps its look.
+    let whole = canvas(&s);
+    s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"maxRadius": 8.7}})).unwrap();
+    assert!(canvas(&s) != whole, "8.7 does not render as 9");
 }
