@@ -1,7 +1,7 @@
 //! The Character Style Options dialog (#28050) and the Paragraph Style Options dialog (#29166): the options of one
 //! style on pages. The dialog edits a copy of the style; OK runs the whole edit as one `type.characterStyle.set` or
 //! `type.paragraphStyle.set`, Cancel leaves the document as it was. While Preview is on, the canvas and the Properties
-//! panel show the copy (#28051); a paragraph style's always shows.
+//! panel show the copy (#28051, #29167).
 
 use std::borrow::Cow;
 
@@ -304,13 +304,9 @@ impl StackDialog for TextStyleOptionsDialog {
                 let mut edits = Vec::new();
                 let mut picked = None;
                 // Preview stands at the foot of the body, so it is at the bottom left on every page.
-                // A paragraph style's dialog has none yet (#29167).
-                let mut sections = Stack::new().fill();
-                if !kind.paragraph() {
-                    sections = sections.footer(|ui, _| {
-                        Checkbox::new(Bind::bound(&mut *preview)).label(tl!("Preview")).show(ui);
-                    });
-                }
+                let sections = Stack::new().fill().footer(|ui, _| {
+                    Checkbox::new(Bind::bound(&mut *preview)).label(tl!("Preview")).show(ui);
+                });
                 sections.show(ui, |ui, _| {
                     let shown = SectionList::new(tl!("Pages"), &Pages(Page::all(kind)), shown_page).framed().body_label(shown_page.title()).show(
                         ui,
@@ -381,14 +377,10 @@ impl StackDialog for TextStyleOptionsDialog {
         self.held.state()
     }
 
-    /// `name`, `page` (one of the kind's [`Page::all`]), a character style's `preview`, and `attrs`, the attributes the
-    /// style sets, in one object as the kind's `set` command takes them.
+    /// `name`, `page` (one of the kind's [`Page::all`]), `preview`, and `attrs`, the attributes the style sets, in one object
+    /// as the kind's `set` command takes them.
     fn json_fields(&self) -> Option<Value> {
-        let mut fields = json!({ "name": self.pending.name, "page": self.page, "attrs": self.attrs() });
-        if !self.kind.paragraph() {
-            fields["preview"] = json!(self.preview);
-        }
-        Some(fields)
+        Some(json!({ "name": self.pending.name, "page": self.page, "preview": self.preview, "attrs": self.attrs() }))
     }
 
     /// `attrs` replaces every attribute: one that is left out is no longer set by the style.
@@ -410,7 +402,7 @@ impl StackDialog for TextStyleOptionsDialog {
                 self.page = page.ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
                 Ok(())
             }
-            "preview" if !self.kind.paragraph() => {
+            "preview" => {
                 self.preview = value.as_bool().ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
                 Ok(())
             }
