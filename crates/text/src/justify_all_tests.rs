@@ -65,31 +65,50 @@ fn the_last_line_fills_its_box_and_keeps_the_letters_of_each_word_together() {
     }
 }
 
-/// A space typed before or after a single word is no word space: the letters still spread.
+/// #27236: compare the ink itself, since a full line extent can hide slack spent on trailing blanks.
 #[test]
-fn a_last_line_without_a_word_space_spreads_its_letters() {
-    for text in ["word", "word ", " word", "word\t"] {
-        let (left, all) = (lay(&boxed(text), TextAlign::Left), lay(&boxed(text), TextAlign::JustifyAll));
-        let (before, after) = (starts(&left), starts(&all));
-        let first = text.find('w').unwrap();
-        let grown: Vec<f32> = (first..first + 3).map(|i| after[i + 1] - after[i] - (before[i + 1] - before[i])).collect();
-        assert!(grown[0] > 1.0 && grown.iter().all(|g| (g - grown[0]).abs() < 0.01), "{text:?}: {grown:?}");
+fn only_the_final_field_spreads_its_letters_when_it_has_no_gap() {
+    for text in ["HILLTIN", "HILLTIN  ", "HILLTIN\t", "H T\tLN", "H T\tHI\tLN  "] {
+        for fractional_widths in [true, false] {
+            let layer = TextLayer { fractional_widths, ..boxed(text) };
+            let natural = lay(&layer, TextAlign::JustifyLeft);
+            let all = lay(&layer, TextAlign::JustifyAll);
+            let start = text.trim_end().rfind('\t').map_or(0, |i| i + 1);
+            let last = text.trim_end().len() - 1;
+            let end = &all.clusters[last];
+            assert!((end.x + end.advance - LENGTH).abs() < 0.01, "{text:?}: {end:?}");
+            for i in 0..=start {
+                assert!((all.clusters[i].x - natural.clusters[i].x).abs() < 0.01, "{text:?}: moved cluster {i}");
+            }
+            let growth = |j: usize| all.clusters[j].x - natural.clusters[j].x;
+            let gap = growth(last) / (last - start) as f32;
+            assert!(gap > 1.0);
+            for i in start..last {
+                let tolerance = if fractional_widths { 0.01 } else { 1.01 };
+                assert!((growth(i + 1) - growth(i) - gap).abs() < tolerance, "{text:?}: gap at {i}");
+            }
+        }
     }
 }
 
-/// With no word space behind the last tab, the ones before it fill the line: typing a space in
-/// "ab<tab>cd" never leaves the line short of its edge or pulls a word apart.
 #[test]
-fn a_word_space_before_the_last_tab_fills_the_line_when_none_follows_it() {
-    let text = "ab cd\tef";
-    for fractional_widths in [true, false] {
-        let layer = TextLayer { fractional_widths, ..boxed(text) };
-        let (left, all) = (lay(&layer, TextAlign::Left), lay(&layer, TextAlign::JustifyAll));
-        assert!((all.lines[0].x1 - LENGTH).abs() < 0.5, "the line reaches the far edge: {:?}", all.lines[0]);
-        let (before, after) = (starts(&left), starts(&all));
-        for word in [0, 3, 6] {
-            let (was, is) = (before[word + 1] - before[word], after[word + 1] - after[word]);
-            assert!((was - is).abs() < 0.01, "the letters at {word} are {is} apart, were {was}");
+fn leading_and_no_break_spaces_share_the_slack_without_spreading_letters() {
+    let cases: &[(&str, &[usize])] = &[("  HILLTIN", &[0, 1]), ("  HILL TIN LUX", &[0, 1, 6, 10]), ("HI\u{a0}LUX", &[2]), ("H T\t LN  ", &[4])];
+    for &(text, gaps) in cases {
+        for fractional_widths in [true, false] {
+            let layer = TextLayer { fractional_widths, ..boxed(text) };
+            let natural = lay(&layer, TextAlign::JustifyLeft);
+            let all = lay(&layer, TextAlign::JustifyAll);
+            let index = natural.clusters.iter().position(|c| c.range.start == gaps[0]).unwrap();
+            let step = all.clusters[index].advance - natural.clusters[index].advance;
+            assert!(step > 1.0);
+            for (before, after) in natural.clusters.iter().zip(&all.clusters) {
+                let expected = if gaps.contains(&before.range.start) { step } else { 0.0 };
+                let tolerance = if fractional_widths { 0.01 } else { 1.01 };
+                assert!((after.advance - before.advance - expected).abs() < tolerance, "{text:?}: {after:?}");
+            }
+            let last = all.clusters.iter().find(|c| c.range.end == text.trim_end().len()).unwrap();
+            assert!((last.x + last.advance - LENGTH).abs() < 0.01, "{text:?}: {last:?}");
         }
     }
 }

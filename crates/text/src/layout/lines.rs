@@ -457,27 +457,46 @@ fn shift_line(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), vertica
     }
 }
 
-/// Distributes `slack` between the clusters of the line from `c0` (and their glyphs from `g0`, its
-/// decorations from `d0`); returns what was added to the line's length. With `px` (fractional
-/// widths off), each cluster moves by a whole number of steps of `px`, except the last, which
-/// moves by all of `slack`.
-fn justify_line(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), owners: &Owners, vertical: bool, slack: f32, px: Option<f32>) -> f32 {
-    let n = out.clusters.len() - c0;
-    if n <= 1 || slack <= 0.0 || !slack.is_finite() {
+/// Justify All on the final line. Only the field after the last non-hanging tab can
+/// expand. Use the same hanging whitespace as the line measure, even on an RTL line.
+fn justify_last(
+    out: &mut TextLayout,
+    (c0, g0, d0): (usize, usize, usize),
+    owners: &Owners,
+    vertical: bool,
+    slack: f32,
+    px: Option<f32>,
+    (slots, hangs): (&[KernSlot], &[bool]),
+) -> f32 {
+    if slack <= 0.0 || !slack.is_finite() {
         return 0.0;
     }
-    let step = slack / (n - 1) as f32;
-    let shift: Vec<f32> = (0..n)
-        .map(|i| match px {
-            Some(px) if i + 1 < n => round_to(step * i as f32, px).min(slack),
-            Some(_) => slack,
-            None => step * i as f32,
+    let ids = &owners.clusters;
+    let Some(last) = ids.iter().rposition(|&i| slots[i].ink && !slots[i].tab) else { return 0.0 };
+    let start = ids[..last].iter().rposition(|&i| slots[i].tab && !hangs[i]).map_or(0, |i| i + 1);
+    // Leading spaces share the slack with interior spaces, including no-break spaces.
+    let space: Vec<bool> = ids.iter().enumerate().map(|(j, &i)| j >= start && slots[i].space && !hangs[i]).collect();
+    if space.contains(&true) {
+        return widen_spaces(out, (c0, g0, d0), owners, vertical, slack, &space);
+    }
+
+    // Spread letters only from the first ink in this field to its last. Keep shifts
+    // indexed by the entire line so glyphs and decorations follow their owners.
+    let first = start + ids[start..=last].iter().position(|&i| slots[i].ink).unwrap_or(0);
+    if first == last {
+        return 0.0;
+    }
+    let step = slack / (last - first) as f32;
+    let shift: Vec<f32> = (0..ids.len())
+        .map(|i| {
+            if i >= last {
+                return slack;
+            }
+            let dx = step * i.saturating_sub(first) as f32;
+            px.map_or(dx, |px| round_to(dx, px).min(slack))
         })
         .collect();
-    let grow: Vec<f32> = match px {
-        Some(_) => shift.windows(2).map(|w| w[1] - w[0]).chain([0.0]).collect(),
-        None => (0..n).map(|i| if i + 1 < n { step } else { 0.0 }).collect(),
-    };
+    let grow: Vec<f32> = shift.windows(2).map(|w| w[1] - w[0]).chain([0.0]).collect();
     for (c, dx) in out.clusters[c0..].iter_mut().zip(&shift) {
         c.x += dx;
     }
@@ -507,6 +526,10 @@ fn justify_spaces(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), own
             space[..field].fill(false);
         }
     }
+    widen_spaces(out, (c0, g0, d0), owners, vertical, slack, &space)
+}
+
+fn widen_spaces(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), owners: &Owners, vertical: bool, slack: f32, space: &[bool]) -> f32 {
     let n = space.iter().filter(|s| **s).count();
     if n == 0 {
         return 0.0;
@@ -515,14 +538,14 @@ fn justify_spaces(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), own
     // Each cluster moves by the growth of the spaces before it.
     let mut shift = Vec::with_capacity(space.len());
     let mut grown = 0.0;
-    for &s in &space {
+    for &s in space {
         shift.push(grown);
         if s {
             grown += step;
         }
     }
     let grow: Vec<f32> = space.iter().map(|&s| if s { step } else { 0.0 }).collect();
-    for ((c, &dx), &s) in out.clusters[c0..].iter_mut().zip(&shift).zip(&space) {
+    for ((c, &dx), &s) in out.clusters[c0..].iter_mut().zip(&shift).zip(space) {
         c.x += dx;
         if s {
             c.advance += step;
@@ -959,10 +982,7 @@ impl Para<'_> {
         let slack = self.justify_avail(f) - (width + added(state.extra));
         if env.wraps && f.last && self.ps.align == TextAlign::JustifyAll {
             let at = (c0, g0, d0);
-            // The word spaces take the slack, so the letters of a word keep their distances; a
-            // line without one (a single word, a script without spaces) moves its letters.
-            let spread = justify_spaces(out, at, &state.owners, env.vertical, slack, env.text);
-            state.extra += if spread > 0.0 { spread } else { justify_line(out, at, &state.owners, env.vertical, slack, env.whole_pixel) };
+            state.extra += justify_last(out, at, &state.owners, env.vertical, slack, env.whole_pixel, (&slots, &hangs));
         }
         // A line a forced line break (Shift+Return) ends is justified like the paragraph's other
         // lines, as in Photoshop; parley leaves a line ending in a newline unjustified.

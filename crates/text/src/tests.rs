@@ -282,22 +282,22 @@ fn justify_all_expands_only_the_final_lines_word_spaces() {
         .zip(&justified.clusters)
         .filter_map(|(before, after)| {
             let growth = after.advance - before.advance;
-            if [6, 11].contains(&before.range.start) {
+            if [0, 1, 6, 11].contains(&before.range.start) {
                 Some(growth)
             } else {
-                assert!(growth.abs() < 0.01, "only spaces between words should grow: {after:?}");
+                assert!(growth.abs() < 0.01, "only leading and interior spaces should grow: {after:?}");
                 None
             }
         })
         .collect();
-    assert_eq!(space_growth.len(), 2);
+    assert_eq!(space_growth.len(), 4);
     let extra = justified.lines[0].x1 - natural.lines[0].x1;
     assert!(extra > 0.0);
-    assert!(space_growth.iter().all(|growth| (growth - extra / 2.0).abs() < 0.01));
+    assert!(space_growth.iter().all(|growth| (growth - extra / 4.0).abs() < 0.01));
 
     for ((before, after), range) in natural.glyphs.iter().zip(&justified.glyphs).zip(&natural.glyph_ranges) {
-        let spaces_before = [6, 11].into_iter().filter(|space| *space < range.start).count();
-        assert!((after.x - before.x - extra * spaces_before as f32 / 2.0).abs() < 0.01, "glyph at {range:?} should move with its word");
+        let spaces_before = [0, 1, 6, 11].into_iter().filter(|space| *space < range.start).count();
+        assert!((after.x - before.x - extra * spaces_before as f32 / 4.0).abs() < 0.01, "glyph at {range:?} should move with its word");
     }
 }
 
@@ -319,7 +319,7 @@ fn justify_all_keeps_a_right_to_left_final_line_inside_its_box() {
 }
 
 #[test]
-fn justify_all_preserves_fallback_for_non_ascii_spaces() {
+fn justify_all_fills_the_line_with_non_ascii_spaces() {
     let mut engine = TextEngine::new();
     for text in ["Nova\u{a0}blue", "1.\u{2007}Nova", "東京\u{3000}大阪"] {
         let layer = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 100.0 }, ..point(text, 20.0) };
