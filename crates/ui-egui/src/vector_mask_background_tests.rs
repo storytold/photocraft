@@ -30,15 +30,16 @@ fn reveal_all_and_hide_all_convert_the_background() {
         crate::menus::invoke(&mut app, &egui::Context::default(), id, json!({})).unwrap();
         let st = app.session.active().unwrap();
         let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
-        assert!(!on_background(&app) && layer.vector_mask.is_some(), "{id}");
+        assert!(!on_background(&app), "{id}");
         assert_eq!(layer.name, "Layer 0", "{id}");
+        assert_eq!(layer.vector_mask.as_ref().map(|mask| mask.path.inverted), Some(id.ends_with("hideAll")), "{id}");
         app.run("edit.undo", json!({})).unwrap();
         assert!(on_background(&app), "{id}: one undo brings the Background back");
     }
 }
 
 #[test]
-fn it_stays_greyed_where_the_background_cannot_become_a_layer() {
+fn it_stays_greyed_in_other_modes_locked_and_with_several_layers() {
     for steps in [
         vec![("image.mode.grayscale", json!({})), ("image.mode.bitmap", json!({}))],
         vec![("image.mode.indexedColor", json!({}))],
@@ -52,4 +53,10 @@ fn it_stays_greyed_where_the_background_cannot_become_a_layer() {
         assert!(on_background(&app), "{steps:?}");
         assert_eq!(enabled(&app), [""; 0], "{steps:?}");
     }
+    let mut app = app();
+    let background = app.session.active().unwrap().doc.background().unwrap().id;
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("layer.select", json!({"layer": background.0, "mode": "add"})).unwrap();
+    assert!(on_background(&app) && app.session.active().unwrap().selected_layers().len() == 2);
+    assert_eq!(enabled(&app), [""; 0], "with another layer selected");
 }

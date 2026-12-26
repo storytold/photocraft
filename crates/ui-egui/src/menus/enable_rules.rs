@@ -124,7 +124,8 @@ pub(crate) fn selection_menu_layer_blocks(app: &crate::PhotocraftApp, tool: crat
     }
 }
 
-/// Commands Photoshop greys while the Background layer is the active layer.
+/// Commands Photoshop greys while the Background layer is the active layer. [`adds_vector_mask_to_background`] has the
+/// exception for two of the Vector Mask entries.
 fn background_blocks(id: &str, has_selection: bool) -> bool {
     let prefixes = ["layer.layerMask.", "layer.vectorMask.", "layer.arrange.", "layer.matting."];
     if prefixes.iter().any(|p| id.starts_with(p)) {
@@ -155,8 +156,9 @@ fn background_blocks(id: &str, has_selection: bool) -> bool {
     )
 }
 
-/// The Vector Mask entries that work on the Background: they turn it into "Layer 0" with the mask (#30651). Not in the
-/// modes without layers, with Lock All (the command refuses) or in Quick Mask (not measured).
+/// The Vector Mask entries that work on the Background: they turn it into "Layer 0" with the mask (#30651). Not in Bitmap
+/// and Indexed Color, which hold only a Background, with Lock All (the command refuses), or in Multichannel and Quick
+/// Mask (not measured).
 fn adds_vector_mask_to_background(doc: &Document, layer: &Layer, id: &str) -> bool {
     matches!(id, "layer.vectorMask.revealAll" | "layer.vectorMask.hideAll")
         && doc.is_background(layer.id)
@@ -303,6 +305,10 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
     // The reference application refuses Group from Layers whenever the Background is among the
     // selected layers, not only when it is the active one.
     if id == "layer.new.groupFromLayers" && selected.iter().filter_map(|l| doc.layer(*l)).any(|l| crate::doc_props_ui::is_background(doc, l)) {
+        return true;
+    }
+    // The Vector Mask entries that convert the Background work on it alone; several selected layers were not measured.
+    if selected.len() > 1 && active.is_some_and(|l| adds_vector_mask_to_background(doc, l, id)) {
         return true;
     }
     let Some(rule) = selection_targets(id).filter(|_| selected.len() > 1) else {
