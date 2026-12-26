@@ -73,7 +73,8 @@ pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool) {
 }
 
 /// Font family and style the panel shows: its own choice, else the font at the caret or the selection's start,
-/// or without a text edit the layer's first. The style is the engine's untranslated `fontStyle`, as in the panel's style list.
+/// or without a text edit the layer's first. The style is the engine's untranslated `fontStyle`, as in the panel's
+/// style list.
 fn face(app: &PhotocraftApp) -> (String, String) {
     // PLAN: assumed `TypePanelsUi.glyph_face: Option<(String, String)>` (panels-w42), the panel's own pick.
     if let Some((family, style)) = &app.ui.type_panels.glyph_face {
