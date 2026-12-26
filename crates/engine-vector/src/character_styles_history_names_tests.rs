@@ -301,14 +301,16 @@ fn play_recorded_action(single: bool, states: &[&str]) {
     assert_eq!((run.size_pt, run.italic, run.underline, run.style_sheet), (40.0, true, false, Some(style as u32)));
 }
 
+/// Not measured on text in Basic Paragraph (#31558).
 #[test]
 fn paragraph_style_steps_keep_their_names() {
     let (mut s, layer, _) = session();
     let id = s.execute("type.paragraphStyle.new", json!({"attrs": {"align": "center"}, "fromSelection": false})).unwrap()["id"].clone();
-    assert_eq!(names(&mut s, "type.paragraphStyle.apply", json!({"id": id, "layer": layer})), ["Apply Paragraph Style"]);
-    assert_eq!(names(&mut s, "type.paragraphStyle.set", json!({"id": id, "attrs": {"align": "right"}})), ["Style Options"]);
+    s.execute("type.paragraphStyle.apply", json!({"id": id, "layer": layer})).unwrap();
+    assert_eq!(names(&mut s, "type.paragraphStyle.apply", json!({"id": 0, "layer": layer})), ["Apply Paragraph Style"]);
+    assert_eq!(names(&mut s, "type.paragraphStyle.set", json!({"id": 0, "attrs": {"align": "right"}})), ["Style Options"]);
     s.execute("type.setStyle", json!({"layer": layer, "align": "left"})).unwrap();
-    assert_eq!(names(&mut s, "type.paragraphStyle.redefine", json!({"id": id, "layer": layer})), ["Redefine Paragraph Style"]);
+    assert_eq!(names(&mut s, "type.paragraphStyle.redefine", json!({"id": 0, "layer": layer})), ["Redefine Paragraph Style"]);
     s.execute("type.setStyle", json!({"layer": layer, "align": "center"})).unwrap();
     assert_eq!(names(&mut s, "type.paragraphStyle.clearOverride", json!({"layer": layer})), ["Clear Override"]);
 }

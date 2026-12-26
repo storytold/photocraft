@@ -114,8 +114,8 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
             let mut p = tgt.clone();
             p["id"] = json!(id);
             p["clearOverrides"] = json!(clear_overrides);
-            // A named style clicked in a text edit is part of Edit Type Layer, also as its first step (#27592).
-            if super::run(app, &format!("{prefix}.apply"), p).is_some() && !paragraph && id != 0 {
+            // A named style clicked in a text edit is part of Edit Type Layer, also as its first step (#27592, #31558).
+            if super::run(app, &format!("{prefix}.apply"), p).is_some() && id != 0 {
                 crate::type_tool::name_edit_history(app);
             }
         }
@@ -180,3 +180,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
 #[cfg(test)]
 #[path = "character_styles_edit_history_tests.rs"]
 mod character_styles_edit_history_tests;
+
+#[cfg(test)]
+#[path = "paragraph_styles_edit_history_tests.rs"]
+mod paragraph_styles_edit_history_tests;
