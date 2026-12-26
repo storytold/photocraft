@@ -417,16 +417,31 @@ pub(super) fn fit_box_margin(pixels_per_point: f32) -> f64 {
 /// pass that runs the command.
 fn layer_bounds(doc: &Document, active: Option<LayerId>, selected: &[LayerId]) -> Rect64 {
     let mut layers = DRect::EMPTY;
+    // A selection made entirely of artboards fits their frames. Mixed selections still fit pixel content.
+    let mut boards = Some(DRect::EMPTY);
     for id in photocraft_engine::selected_in(doc, active, selected) {
-        if let Some(bounds) = doc.layer(id).and_then(|l| l.surface()).map(|s| s.content_bounds()) {
-            layers = if layers.is_empty() { bounds } else { layers.union(&bounds) };
+        let Some(layer) = doc.layer(id) else { continue };
+        if let Some(board) = layer.artboard() {
+            boards = boards.map(|bounds| bounds.union(&board.rect));
+        } else {
+            boards = None;
+            if let Some(surface) = layer.surface() {
+                layers = layers.union(&surface.content_bounds());
+            }
         }
+    }
+    if let Some(bounds) = boards {
+        layers = bounds;
     }
     if layers.is_empty() {
         layers = doc.bounds();
     }
     Rect64::new(f64::from(layers.x0), f64::from(layers.y0), f64::from(layers.x1), f64::from(layers.y1))
 }
+
+#[cfg(test)]
+#[path = "view_fit_layers_artboards_tests.rs"]
+mod view_fit_layers_artboards_tests;
 
 /// One document view's canvas this pass.
 pub(crate) struct CanvasPass<'a> {
