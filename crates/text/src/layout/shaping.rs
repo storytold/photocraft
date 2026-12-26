@@ -10,6 +10,7 @@ use photocraft_doc::text::{CharStyle, DesiredSpacing, ParagraphStyle, TextAlign,
 
 use super::area::{AreaPasses, LineMetrics, MAX_AREA_PASSES, area_metrics, break_area, tight_room};
 use super::hyphen::{Hyphens, LineEnd, MAX_HYPHEN_REBREAKS, SOFT_HYPHEN};
+use super::limits::Reach;
 use super::paragraphs::{TabWidth, strip_break, tab_widths};
 use super::style::{
     PALT, SYNTHETIC_SMALL_CAPS_SCALE, SmallCapsMode, drawn_style, effective_horizontal_scale, feature_list, hangul_runs, letter_spacing, probe_smcp,
@@ -412,6 +413,9 @@ pub(super) struct Para<'a> {
     pub(super) split_hyphens: bool,
     /// The paragraph's word and letter spacing (shares of a space).
     spacing: DesiredSpacing,
+    /// How far its justified lines may be squeezed and stretched.
+    pub(super) least: Reach,
+    pub(super) most: Reach,
 }
 
 impl<'a> Para<'a> {
@@ -461,10 +465,13 @@ impl<'a> Para<'a> {
         let (box_x, box_y, box_w, box_h) = env.box_rect;
         let (line_origin, line_len) = if env.vertical { (box_y, box_h) } else { (box_x, box_w) };
         let avail = if env.is_box { Some((line_len - indent_start - indent_end).max(1.0)) } else { None };
+        let (least, most) = Reach::both(&ps);
         let mut para = Self {
             env,
             index,
             spacing: ps.desired_spacing(),
+            least,
+            most,
             ps,
             start: range.start,
             content_end,
@@ -573,11 +580,11 @@ impl<'a> Para<'a> {
     /// line holds nothing but the soft hyphen: its hyphen would draw on no line) and whether the
     /// line has room for it.
     pub(super) fn hyphen_ends(&self, layout: &Layout<RunBrush>, slots: &[Slot]) -> Vec<LineEnd> {
-        layout.lines().enumerate().filter_map(|(li, line)| self.hyphen_end(&line, slots.get(li))).collect()
+        layout.lines().enumerate().filter_map(|(li, line)| self.hyphen_end(layout, &line, slots.get(li))).collect()
     }
 
     /// The hyphenation point `line` ends at (see `hyphen_ends`), if it ends at one.
-    fn hyphen_end(&self, line: &parley::Line<'_, RunBrush>, slot: Option<&Slot>) -> Option<LineEnd> {
+    fn hyphen_end(&self, layout: &Layout<RunBrush>, line: &parley::Line<'_, RunBrush>, slot: Option<&Slot>) -> Option<LineEnd> {
         let end = line.text_range().end;
         let at = end.saturating_sub(SOFT_HYPHEN.len());
         if !self.is_soft_hyphen(&(at..end)) {
@@ -600,7 +607,7 @@ impl<'a> Para<'a> {
             let m = line.metrics();
             let indent = if line.text_range().start == 0 { self.first_indent } else { 0.0 };
             let room = slot.map(|s| s.width).or(self.avail).map_or(f32::INFINITY, |w| (w - indent) / self.break_scale);
-            m.advance - m.trailing_whitespace + width.unwrap_or(0.0) <= room + HYPHEN_ROOM_SLACK
+            m.advance - m.trailing_whitespace - self.line_give(layout, line) + width.unwrap_or(0.0) <= room + HYPHEN_ROOM_SLACK
         };
         Some(LineEnd { at: point, width, fits })
     }
@@ -610,7 +617,7 @@ impl<'a> Para<'a> {
     /// much taken off its width is as narrow as it gets.
     fn tight_line(&self, layout: &Layout<RunBrush>, slots: &[Slot], tight: &[(usize, f32)]) -> Option<(usize, (usize, f32))> {
         layout.lines().enumerate().find_map(|(li, line)| {
-            let end = self.hyphen_end(&line, slots.get(li)).filter(|e| !e.fits)?;
+            let end = self.hyphen_end(layout, &line, slots.get(li)).filter(|e| !e.fits)?;
             let width = end.width?;
             (tight_room(tight, li) < width).then_some((li, (end.at, width)))
         })
@@ -845,9 +852,14 @@ impl<'a> Para<'a> {
         }
         let Some(a) = &env.area else {
             let max = self.avail.map(|a| a / self.break_scale);
-            match max.filter(|_| !tight.is_empty()) {
-                Some(max) => break_tight(layout, max, tight),
-                None => layout.break_all_lines(max),
+            let squeezes = self.may_squeeze() && {
+                layout.break_all_lines(None);
+                self.squeezes(layout)
+            };
+            match max {
+                Some(max) if squeezes => self.break_squeezed(layout, max, tight),
+                Some(max) if !tight.is_empty() => break_tight(layout, max, tight),
+                _ => layout.break_all_lines(max),
             }
             return (Vec::new(), false);
         };

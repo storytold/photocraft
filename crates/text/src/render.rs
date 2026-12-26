@@ -734,7 +734,7 @@ fn draw_glyph(
 /// baseline shift, and the vertical-type orientation.
 fn glyph_xform(layout: &TextLayout, g: &PlacedGlyph, face_skew_deg: f32) -> Xform {
     let Some(st) = layout.styles.get(g.style as usize) else { return Xform([1.0, 0.0, 0.0, -1.0, g.x as f64, g.y as f64]) };
-    let hs = f64::from(effective_horizontal_scale(st));
+    let hs = f64::from(effective_horizontal_scale(st) * g.x_scale);
     let vs = if st.vertical_scale > 0.0 { st.vertical_scale } else { 1.0 } as f64;
     let skew_deg = if st.faux_italic { FAUX_ITALIC_DEG } else { 0.0 } + face_skew_deg;
     let skew = (skew_deg as f64).to_radians().tan() * vs;
@@ -754,7 +754,7 @@ fn glyph_center(layout: &TextLayout, g: &PlacedGlyph, font: &skrifa::FontRef, si
     if let Some(lc) = g.line_center {
         return f64::from(lc);
     }
-    let hs = layout.styles.get(g.style as usize).map_or(1.0, effective_horizontal_scale);
+    let hs = layout.styles.get(g.style as usize).map_or(1.0, effective_horizontal_scale) * g.x_scale;
     let advance = match g.orient {
         GlyphOrient::Horizontal => font.glyph_metrics(Size::new(size_px), LocationRef::new(coords)).advance_width(GlyphId::new(g.id)).unwrap_or(0.0),
         _ => 0.0,

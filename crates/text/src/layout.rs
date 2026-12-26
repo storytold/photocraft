@@ -29,6 +29,7 @@ use crate::fonts::FontDb;
 mod area;
 pub(crate) mod block;
 mod hyphen;
+mod limits;
 pub(crate) mod lines;
 mod navigate;
 mod paragraphs;
@@ -104,6 +105,9 @@ pub struct PlacedGlyph {
     pub style: u32,
     /// Orientation of the outline (vertical type).
     pub orient: GlyphOrient,
+    /// The glyph's own width factor on top of its style's horizontal scale: a justified line can squeeze or stretch
+    /// its glyphs.
+    pub x_scale: f32,
     /// Optional line-space glyph center before rotation into text space.
     pub line_center: Option<f32>,
 }
@@ -528,7 +532,7 @@ struct Env<'a> {
     run_starts: &'a [usize],
     small_caps: &'a [SmallCapsMode],
     /// The width of each run's space (px), which paragraph word and letter spacing are shares of; empty when no
-    /// paragraph sets either.
+    /// paragraph sets either or is justified.
     space_px: &'a [f32],
     k: f32,
     vertical: bool,
