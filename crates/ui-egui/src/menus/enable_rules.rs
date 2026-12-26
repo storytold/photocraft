@@ -470,6 +470,26 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
     })
 }
 
+/// Layer › Delete › Layer over a selection that holds every top-level layer, or Hidden Layers with every top-level
+/// layer hidden: no layer would remain, so the reference greys the entry (#30492), also for one group that holds
+/// everything, whose layers Ungroup Layers keeps. The commands keep their own refusal for scripts. Artboards, Quick
+/// Mask, an open transform box and a running type edit were not measured and keep their state.
+pub(crate) fn deletes_every_layer(app: &crate::PhotocraftApp, id: &str) -> bool {
+    if !matches!(id, "layer.delete" | "layer.delete.hiddenLayers") {
+        return false;
+    }
+    let Some(st) = app.session.active() else { return false };
+    if st.doc.quick_mask.is_some() || st.doc.has_artboards() || app.ui.transform.is_some() || editing_here(app) {
+        return false;
+    }
+    let layers = &st.doc.layers;
+    if id == "layer.delete.hiddenLayers" {
+        return !layers.is_empty() && layers.iter().all(|l| !l.visible);
+    }
+    let selected: std::collections::HashSet<LayerId> = st.selected_layers().iter().copied().collect();
+    !layers.is_empty() && layers.iter().all(|l| selected.contains(&l.id))
+}
+
 /// Whether the Type tool's editing session is in the active document. A session records the
 /// document it was opened in (none: the active one), so an edit left open in one document does not
 /// grey commands in another.
@@ -546,7 +566,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         let sel = st.selected_layers();
         return sel.len() < 2 || !sel.iter().all(|lid| st.doc.layer(*lid).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))));
     }
-    if several_layers_block(&st.doc, st.selected_layers(), id) || hidden_layer_blocks(app, id) {
+    if several_layers_block(&st.doc, st.selected_layers(), id) || hidden_layer_blocks(app, id) || deletes_every_layer(app, id) {
         return true;
     }
     // The split warps edit the open Warp box's grid: with none they are greyed, also on a smart
@@ -1094,3 +1114,7 @@ mod combine_shapes_enabled_states_tests;
 #[cfg(test)]
 #[path = "layer_mask_existing_tests.rs"]
 mod layer_mask_existing_tests;
+
+#[cfg(test)]
+#[path = "layer_delete_enabled_tests.rs"]
+mod layer_delete_enabled_tests;
