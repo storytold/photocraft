@@ -124,6 +124,26 @@ fn the_hand_hint_shows_for_a_pointer_that_reaches_the_image_in_the_frame_of_its_
 }
 
 #[test]
+fn a_floating_panel_keeps_the_hand_hint_when_the_pointer_leaves_right_after_the_press() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = harness();
+    crate::tool_memory::select(h.state_mut(), Tool::Hand);
+    let float = serde_json::json!({"panel": "info", "x": 60, "y": 90, "width": 300, "height": 400});
+    h.state_mut().run("window.panel.float", float).unwrap();
+    h.run_steps(8);
+    let on = to_screen(h.state(), [200.0, 150.0]);
+    let off = to_screen(h.state(), [200.0, -40.0]);
+    move_pointer(&mut h, on);
+    assert!(shown(&h, HAND));
+
+    h.event(Event::PointerButton { pos: on, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.step();
+    move_pointer(&mut h, off);
+    assert!(crate::panels::info::hover_pixel(h.state()).is_none());
+    assert!(shown(&h, HAND), "the drag keeps the line of its press on the image");
+}
+
+#[test]
 fn the_hand_hint_is_empty_while_the_canvas_turns_the_hand_off() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = layered();
