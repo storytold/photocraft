@@ -53,15 +53,12 @@ fn modes(count: usize) -> Vec<(String, &'static str)> {
     MODES.iter().filter(|(key, _)| mode_of(key).color_channels() <= count).map(|(key, label)| (key.to_string(), *label)).collect()
 }
 
-/// The documents that can be merged, by document id and name: the open grayscale ones of the
-/// active document's size, the active one first, as the engine picks them without params.
+/// The documents that can be merged, by document id and name: the engine's rule
+/// ([`channel_cmds::mergeable`]: flat grayscale documents of the active document's size and bit
+/// depth, #32099), the active one first, as the engine picks them without params.
 fn sources(app: &PhotocraftApp) -> Vec<Source> {
-    let Some(active) = app.session.active() else { return Vec::new() };
     let docs = app.session.documents();
-    let fits = |i: usize| docs.get(i).filter(|d| d.doc.mode == ColorMode::Grayscale && d.doc.size == active.doc.size);
-    let current = app.session.active_index();
-    let others = (0..docs.len()).filter(|i| Some(*i) != current);
-    current.into_iter().chain(others).filter_map(|i| fits(i).map(|d| (d.doc.id.0, d.doc.name.clone()))).collect()
+    channel_cmds::mergeable(&app.session).into_iter().filter_map(|i| docs.get(i)).map(|d| (d.doc.id.0, d.doc.name.clone())).collect()
 }
 
 fn sources_of(captured: &Value) -> Vec<Source> {
@@ -229,6 +226,10 @@ mod tests {
         let mut app = app(3);
         app.run("file.new", json!({"width": 9, "height": 8, "mode": "grayscale"})).unwrap();
         app.run("file.new", json!({"width": 8, "height": 8, "mode": "rgb"})).unwrap();
+        // #32099: a 16-bit and a layered grayscale document of the size are not offered either.
+        app.run("file.new", json!({"width": 8, "height": 8, "mode": "grayscale", "depth": 16})).unwrap();
+        app.run("file.new", json!({"width": 8, "height": 8, "mode": "grayscale"})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
         app.session.set_active(2);
         let ids = [id(&app, 2), id(&app, 0), id(&app, 1)];
         let offered = sources(&app);
@@ -346,5 +347,24 @@ mod tests {
         assert_eq!(crate::dialogs::confirm(&mut app, &ctx, dialog).unwrap_err(), CHANGED);
         assert!(is_open(&app));
         assert_eq!(app.session.documents().len(), 3);
+    }
+
+    /// #32099: a picked document given a layer or another bit depth while the dialog is open is
+    /// refused at OK with its name; the dialog stays and nothing closes.
+    #[test]
+    fn a_pick_given_a_layer_or_another_depth_is_refused_and_keeps_the_dialog() {
+        for change in ["layer.new.layer", "image.mode.bits16"] {
+            let mut app = app(3);
+            let ctx = app.ctx().clone();
+            let dialog = open(&mut app).unwrap();
+            // The Blue pick: its depth is compared with the first pick's (Red, the active one).
+            app.session.set_active(1);
+            let name = app.session.active().unwrap().doc.name.clone();
+            app.run(change, json!({})).unwrap();
+            let why = crate::dialogs::confirm(&mut app, &ctx, dialog).unwrap_err();
+            assert!(why.contains(&name), "{change}: {why}");
+            assert!(is_open(&app), "{change}");
+            assert_eq!(app.session.documents().len(), 3, "{change}");
+        }
     }
 }

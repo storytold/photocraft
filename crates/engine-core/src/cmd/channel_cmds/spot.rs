@@ -122,16 +122,42 @@ pub(super) fn split(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "documents": made }))
 }
 
-/// Open grayscale documents with the active document's size, active first.
-pub(super) fn mergeable(s: &Session) -> Vec<usize> {
-    let Some(a) = s.active() else { return Vec::new() };
-    let ok = |d: &DocState| d.doc.mode == ColorMode::Grayscale && d.doc.size == a.doc.size;
-    let mut v: Vec<usize> = s.active_index().into_iter().filter(|_| ok(a)).collect();
-    v.extend(s.documents().iter().enumerate().filter(|(i, d)| Some(*i) != s.active_index() && ok(d)).map(|(i, _)| i));
+/// Why `doc` can't be a channel of a merge with documents like `like`, or `None` when it can
+/// (#32099). As in the reference application a source is a grayscale document of the same size and
+/// bit depth holding a Background alone: the merge closes it, so a layered one would lose its
+/// layers. Resolution and alpha channels don't matter (only the gray channel is used). A document
+/// without layers, which the reference was not measured with, is still taken as before.
+pub fn merge_misfit(doc: &Document, like: &Document) -> Option<&'static str> {
+    let flat = match doc.layers.as_slice() {
+        [] => true,
+        [l] => doc.is_background(l.id),
+        _ => false,
+    };
+    if doc.mode != ColorMode::Grayscale || doc.size != like.size {
+        Some("is not a grayscale document of the same size")
+    } else if doc.depth != like.depth {
+        Some("has another bit depth")
+    } else if !flat {
+        Some("has more than a Background layer: flatten it first")
+    } else {
+        None
+    }
+}
+
+/// The documents Merge Channels takes ([`merge_misfit`] against the active one), active first;
+/// none when the active document itself does not qualify.
+pub fn mergeable(s: &Session) -> Vec<usize> {
+    let (Some(a), Some(ai)) = (s.active(), s.active_index()) else { return Vec::new() };
+    if merge_misfit(&a.doc, &a.doc).is_some() {
+        return Vec::new();
+    }
+    let ok = |d: &DocState| merge_misfit(&d.doc, &a.doc).is_none();
+    let mut v = vec![ai];
+    v.extend(s.documents().iter().enumerate().filter(|(i, d)| *i != ai && ok(d)).map(|(i, _)| i));
     v
 }
 
-/// Merge Channels: grayscale documents of one size become the channels of an RGB, CMYK or Lab
+/// Merge Channels: flat grayscale documents of one size and depth become the channels of an RGB, CMYK or Lab
 /// document (extra documents become alpha channels); the sources close.
 pub(super) fn merge(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "channel.merge";
@@ -164,8 +190,8 @@ pub(super) fn merge(s: &mut Session, p: &Value) -> Result<Value> {
     let mut planes = Vec::new();
     for &i in &srcs {
         let d = &s.documents()[i].doc;
-        if d.size != first.size || d.mode != ColorMode::Grayscale {
-            return Err(bad(cmd, format!("\"{}\" is not a grayscale document of the same size", d.name)));
+        if let Some(why) = merge_misfit(d, &first) {
+            return Err(bad(cmd, format!("\"{}\" {why}", d.name)));
         }
         planes.push(gray_plane(d, None, None, ChanRef::Composite)?);
     }
@@ -214,3 +240,7 @@ pub(super) fn merge(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 #[path = "merge_name_history_tests.rs"]
 mod merge_name_history_tests;
+
+#[cfg(test)]
+#[path = "merge_candidates_tests.rs"]
+mod merge_candidates_tests;
