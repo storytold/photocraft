@@ -349,7 +349,7 @@ pub(super) fn option_values(style: &Value, paragraph: bool, rows: &[StyleAttribu
         .copied()
         .filter(|a| {
             let attrs = if is_paragraph_attribute(*a) { para_attrs } else { char_attrs };
-            // The further keys of a font do not make its row set; a lone `kern` does, so that it can be unset.
+            // The further keys of a font do not make its row set; a lone `kern` does, so that emptying it replaces it.
             attrs.get(attribute_key(*a)).is_some() || (*a == StyleAttribute::Kerning && attrs.get("kern").is_some())
         })
         .collect();

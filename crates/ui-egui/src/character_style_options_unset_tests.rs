@@ -36,6 +36,11 @@ fn well(h: &Window) -> String {
     read(h, Role::ColorWell, "Text color")
 }
 
+/// The family the Font family field shows.
+fn family(h: &Window) -> String {
+    h.query_all_by_label("Font family").filter_map(|n| n.accesskit_node().value()).find(|shown| !shown.is_empty()).unwrap_or_default()
+}
+
 fn style_is_greyed(h: &Window) -> bool {
     let named = |n: &egui_kittest::Node<'_>| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == "Style");
     h.query_all_by_role(Role::ComboBox).find(named).expect("the Style list").accesskit_node().is_disabled()
@@ -51,11 +56,12 @@ fn an_empty_style_shows_blank_controls_and_ok_stores_nothing() {
     for field in ["Font size", "Leading", "Kerning", "Tracking"] {
         assert_eq!(read(&h, Role::SpinButton, field), "", "{field}");
     }
-    assert_eq!(read(&h, Role::ComboBox, "Style"), "");
+    assert_eq!((family(&h), read(&h, Role::ComboBox, "Style")), (String::new(), String::new()));
     assert!(style_is_greyed(&h), "no family, no style");
     assert_eq!(well(&h), "Not set");
     let boxes = SWITCHES.map(|(name, _)| control(&h, Role::CheckBox, name));
-    assert!(boxes.windows(2).all(|pair| pair[0].0.bottom() <= pair[1].0.top()), "one column in this order");
+    assert!(boxes.windows(2).all(|pair| pair[0].0.bottom() <= pair[1].0.top()), "one below the other in this order");
+    assert!(boxes.windows(2).all(|pair| (pair[0].0.left() - pair[1].0.left()).abs() < 1.0), "in one column");
     assert!(boxes.iter().all(|(_, _, on)| *on == Some(Toggled::False)));
     assert!(!h.query_all_by_role(Role::CheckBox).any(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Include"))));
     advanced(&mut h);
@@ -112,11 +118,18 @@ fn an_emptied_or_passed_leading_is_automatic() {
 }
 
 #[test]
-fn a_family_makes_its_styles_available() {
-    let (mut h, _) = opened(json!({"font": photocraft_text::fonts::DEFAULT_FAMILY}));
+fn a_picked_family_is_all_that_is_set_and_makes_its_styles_available() {
+    let (mut h, _) = opened(json!({}));
+    h.query_all_by_label("Font family").next().expect("the family field").click();
+    h.run_steps(8);
+    h.query_all_by_label("Font family").next().expect("the family field").type_text("JetBrains");
+    h.run_steps(8);
+    h.key_press(Key::Enter);
+    h.run_steps(8);
+    assert_eq!((pending(&h), family(&h)), (json!({"font_family": "JetBrains Mono"}), "JetBrains Mono".to_owned()));
     assert!(!style_is_greyed(&h));
     let shown = read(&h, Role::ComboBox, "Style");
-    let styles = crate::type_tool::styles(photocraft_text::fonts::DEFAULT_FAMILY);
+    let styles = crate::type_tool::styles("JetBrains Mono");
     assert!(styles.contains(&shown), "{shown}");
     let other = styles.iter().find(|style| **style != shown).expect("another style of the family");
     let before = pending(&h);
@@ -128,11 +141,13 @@ fn a_family_makes_its_styles_available() {
 #[test]
 fn the_switches_store_off_once_touched_and_show_what_is_stored() {
     let (mut h, _) = opened(json!({"underline": false, "faux_italic": true}));
-    assert_eq!(control(&h, Role::CheckBox, "Faux Italic").2, Some(Toggled::True));
-    for (name, attr) in SWITCHES.into_iter().filter(|(_, attr)| ["strikethrough", "faux_bold"].contains(attr)) {
-        for on in [true, false] {
+    let ticked = |h: &Window, name| control(h, Role::CheckBox, name).2 == Some(Toggled::True);
+    assert_eq!((ticked(&h, "Underline"), ticked(&h, "Faux Italic")), (false, true), "what the style stores");
+    for (name, attr) in SWITCHES {
+        let first = !ticked(&h, name);
+        for on in [first, !first] {
             click(&mut h, Role::CheckBox, name);
-            assert_eq!(pending(&h)[attr], on, "{name}");
+            assert_eq!((&pending(&h)[attr], ticked(&h, name)), (&json!(on), on), "{name}");
         }
     }
     click(&mut h, Role::Button, "OK");

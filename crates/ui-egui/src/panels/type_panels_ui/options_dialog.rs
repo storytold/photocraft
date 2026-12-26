@@ -244,7 +244,7 @@ impl StackDialog for CharacterStyleOptions {
                         }
                         let (families, faces) =
                             (crate::type_tool::families_unless_scanning(), crate::type_tool::styles_unless_scanning(&char_style.font_family));
-                        let languages = languages(shown_page, char_style.language.as_deref());
+                        let languages = languages(shown_page, pending.attrs.get("language").and_then(Value::as_str));
                         let mut editor = TextStyleOptions::new(title.clone(), &values, shown_page.rows(), &families, &faces)
                             .unit(*unit)
                             .page(shown_page.title())
