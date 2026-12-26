@@ -574,7 +574,13 @@ fn draw_flame(out: &mut Vec<Prim>, spine: &Spine, width: f32, spec: &FlameSpec, 
             let fade_t = ((u - start) / (end - start).max(1e-3)).clamp(0.0, 1.0);
             if let Some((q, rq, uq)) = prev {
                 // Fade in over the first tenth (a soft base) and out towards the line's tip.
-                let f = |c: [f32; 4], uu: f32, t: f32| [c[0], c[1], c[2], c[3] * opacity * (1.0 - t.powi(3)) * ((uu - start) / 0.08).clamp(0.0, 1.0).sqrt()];
+                let f = |c: [f32; 4], uu: f32, t: f32| {
+                    let coverage = (opacity * c[3] * (1.0 - t.powi(3))).clamp(0.0, 1.0);
+                    // Approximate accumulated coverage within a tongue before Lighten combines the strands.
+                    let body = 1.0 - (1.0 - coverage).powi(12);
+                    let base = ((uu - start) / 0.08).clamp(0.0, 1.0).sqrt();
+                    [c[0], c[1], c[2], body * base * (1.0 - uu).max(0.0).sqrt()]
+                };
                 out.push(
                     Prim::capsule(q, p, rq, r, f(flame_colour(uq, spec.color), uq, fade_t), f(flame_colour(u, spec.color), u, fade_t))
                         .with_soft(1.0 + lr * 0.6)
