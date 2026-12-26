@@ -52,7 +52,7 @@ fn the_check_goes_to_the_first_entry_that_shows_the_factor() {
 /// The label counts before the entry's own factor, which may have more decimals than it shows.
 #[test]
 fn a_factor_finds_the_entry_that_shows_it_or_has_it() {
-    let listed = [("square", 1.0), ("d1DvNtsc", 0.9091)];
+    let listed = [("square", 1.0), ("d1DvNtsc", 0.9091), ("later", 0.91)];
     let found = [0.91, 0.9091, 0.909].map(|factor| crate::workspace_ui::par_for_factor(&listed, factor));
     assert_eq!(found, [Some("d1DvNtsc"), Some("d1DvNtsc"), None]);
 }
