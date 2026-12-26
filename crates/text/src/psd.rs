@@ -24,6 +24,7 @@ use crate::fonts::guess_from_postscript;
 mod build;
 mod edit;
 mod import;
+mod line_sets;
 
 #[cfg(test)]
 mod dynamic_text_keys_tests;
@@ -40,6 +41,7 @@ pub use import::{
     restore_dynamic_text, text_layer_from_tysh,
 };
 pub(crate) use import::{arr_f, char_style, para_style, postscript_for, utf16_to_byte_lengths};
+pub(crate) use line_sets::LineSets;
 
 /// Parsed `TySh` contents.
 #[derive(Clone, Debug, PartialEq)]
@@ -212,7 +214,7 @@ mod nonfinite_tests {
         // A finite f64 too big for f32 is dropped as well.
         let d = parse(b"<< /FontSize 1e300 /StartIndent inf >> ").unwrap();
         assert_eq!(char_style(&[], &d, &[], 1.0).size_pt, dflt.size_pt);
-        assert_eq!(para_style(&[], &d, 1.0).start_indent_pt, 0.0);
+        assert_eq!(para_style(&[], &d, &LineSets::default(), 1.0).start_indent_pt, 0.0);
         let d = parse(b"<< /FontSize 24.0 >>").unwrap();
         assert_eq!(char_style(&[], &d, &[], 1.0).size_pt, 24.0);
     }

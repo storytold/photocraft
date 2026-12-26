@@ -6,6 +6,7 @@ use super::import::{
     DYNAMIC_LAYOUTS, DYNAMIC_POSITIONS, DYNAMIC_PREFIX, OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, dynamic_text, kern_units, manual, object_frame,
     pair_runs, parse_txt2, postscript_for, real,
 };
+use super::line_sets::{self, LineSets, Txt2Sets};
 use super::{
     AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, Orientation, ParagraphStyle, TextAlign, TextLayer, TextShape,
     TySh, UnicodeString, dnum, ed, engine_data, enum_value, enumv, parse_tysh, write_tysh,
@@ -663,12 +664,14 @@ fn txt2_only_opentype(style: &CharStyle) -> bool {
 /// (`Optical`) is exclusive to `Txt2` — EngineData's `AutoKerning` cannot distinguish Metrics from
 /// Optical — and so are Stylistic Sets and the other [`TXT2_FEATURES`] flags (#10308). A fresh
 /// document of ordinary Metrics text with no such OpenType settings has nothing to put in the
-/// block. Writing Photoshop's empty `<< /0 << >> >>` stub anyway makes some readers (Photopea)
+/// block. A paragraph's kinsoku is read from there alone too (#31542). Writing Photoshop's empty `<< /0 << >> >>` stub anyway makes some readers (Photopea)
 /// fail (#3514); the export omits the block for such a document. Type on a path needs it too: its
 /// path and range live only in the block's frame (see `psd_path`).
 pub fn needs_txt2(objects: &[(i32, &TextLayer)]) -> bool {
     objects.iter().any(|(_, l)| {
-        matches!(l.shape, TextShape::Path { .. }) || l.char_runs().iter().any(|r| r.style.kerning == Kerning::Optical || txt2_only_opentype(&r.style))
+        matches!(l.shape, TextShape::Path { .. })
+            || line_sets::needs_txt2(l)
+            || l.char_runs().iter().any(|r| r.style.kerning == Kerning::Optical || txt2_only_opentype(&r.style))
     })
 }
 
@@ -824,6 +827,7 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
     let td_fonts_before = td_fonts.len();
     let mut fonts: Vec<E> = prev.as_ref().and_then(|p| p.path(&["0", "1", "0"]).and_then(E::as_array)).map(<[E]>::to_vec).unwrap_or_default();
     let fonts_before = fonts.len();
+    let mut line_sets = Txt2Sets::read(prev.as_ref());
     // A PhotoCraft-native block: the document had no `Txt2` of its own (#10308). Only such a
     // block gets the fresh point-text objects, minimal style runs, seeded font list and frame
     // list below; a file's own block (Photoshop's, any era) is written as before (#2374, #7698).
@@ -967,6 +971,7 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
             Some(style_run @ E::Dict(_)) => style_run.set("0", E::Array(runs)),
             _ => model.set("6", E::Dict(vec![("0".into(), E::Array(runs))])),
         }
+        line_sets.set(&mut model, layer);
         object.set("0", model);
         if let Some(frame) = object_frame(&object, true) {
             frame_shapes.push((at, frame, &layer.shape));
@@ -1024,6 +1029,7 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
             _ => {}
         }
     }
+    line_sets.store(&mut outer);
     // A file's block that holds only the older Photoshop's objects (no numbered `/1 /1`) gets no
     // numbered list while those objects still say everything about every layer (text, style and
     // auto-kern mode): an unedited save then writes the block back byte for byte (#23443). An
@@ -1157,10 +1163,15 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
     }
     let old_props: Vec<_> = old_para.iter().map(|(_, r)| r.path(&["ParagraphSheet", "Properties"])).collect();
     let old_props = affordable(&old_props, para_at.iter().map(|p| p.0));
+    let resources = e.get("ResourceDict").or_else(|| e.get("DocumentResources"));
+    let mut sets = LineSets::read(resources);
+    let normal = resources.and_then(|r| r.get("TheNormalParagraphSheet")).and_then(E::as_i64).and_then(|i| usize::try_from(i).ok());
+    let sheets = resources.and_then(|r| r.get("ParagraphSheetSet")).and_then(E::as_array).unwrap_or_default();
+    let normal_props = normal.and_then(|i| sheets.get(i)).or(sheets.first()).and_then(|s| s.get("Properties"));
     let mut pruns = Vec::new();
     let mut plens = Vec::new();
     for (p, (old, n)) in paras.iter().zip(para_at) {
-        // Spacing, hyphenation zones, composer, kinsoku and `LeadingType` aren't in the model:
+        // Spacing, hyphenation zones, composer and `LeadingType` aren't in the model:
         // the paragraph the text came from keeps them.
         let old = old.and_then(|i| old_props.get(i)).and_then(Option::as_ref);
         let mut props = paragraph_properties(&p.style, k);
@@ -1168,7 +1179,8 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
         if let (E::Dict(items), Some(_)) = (&mut props, old.and_then(|o| o.get("LeadingType"))) {
             items.retain(|(key, _)| key != "LeadingType");
         }
-        let props = over(old, props, &[]);
+        let mut props = over(old, props, &[]);
+        sets.set(&mut props, &p.style, &[normal_props]);
         pruns.push(E::Dict(vec![("ParagraphSheet".into(), E::Dict(vec![("DefaultStyleSheet".into(), E::Int(0)), ("Properties".into(), props)]))]));
         plens.push(E::Int(n));
     }
@@ -1263,6 +1275,7 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
         let Some(rd) = e.get_mut(key) else { continue };
         let fontset = font_set(&fonts, rd.get("FontSet"));
         rd.set("FontSet", fontset);
+        sets.store(rd);
         if rd.get("StyleSheetSet").is_none() {
             let base = runs.first().map(|r| r.style.clone()).unwrap_or_default();
             rd.set(

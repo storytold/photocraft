@@ -171,3 +171,20 @@ fn a_whole_layer_list_reaches_the_empty_last_paragraph() {
     s.execute("type.setStyle", json!({"layer": id, "list": "none"})).unwrap();
     assert!(text(&s, id).paragraph_runs().iter().all(|r| r.style.list.is_none()));
 }
+
+/// #31542: the kinsoku and mojikumi keys are stored per paragraph and reported, change no line, and the result says so.
+#[test]
+fn kinsoku_and_mojikumi_are_kept_per_paragraph_without_a_layout_change() {
+    let (mut s, id) = fixture();
+    let plain = widths(&mut s, id);
+    let out = s.execute("type.setStyle", json!({"layer": id, "range": [4, 7], "kinsoku": "jisWeak", "mojikumi": "set2"})).unwrap();
+    assert!(out["warnings"].as_array().is_some_and(|w| w.iter().any(|w| w.as_str().unwrap().contains("kinsoku"))), "{out}");
+    let info = s.execute("type.info", json!({"layer": id})).unwrap();
+    let sets = |i: usize| [&info["paragraphs"][i]["style"]["kinsoku"], &info["paragraphs"][i]["style"]["mojikumi"]];
+    assert_eq!(sets(0), ["None", "None"]);
+    assert_eq!(sets(1), ["JisWeak", "Set2"]);
+    assert_eq!(widths(&mut s, id), plain);
+    // A name that is no entry is refused and changes nothing.
+    assert!(s.execute("type.setStyle", json!({"layer": id, "kinsoku": "strict"})).is_err());
+    assert_eq!(s.execute("type.info", json!({"layer": id})).unwrap()["paragraphs"], info["paragraphs"]);
+}

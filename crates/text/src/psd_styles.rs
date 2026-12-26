@@ -18,7 +18,7 @@ use photocraft_doc::text_styles::{CharacterStyleDef, StyleAttrs, char_attrs};
 use photocraft_doc::{TextLayer, TextStyles};
 
 use crate::engine_data::Value as E;
-use crate::psd::{char_style, engine_data, para_style, paragraph_properties, parse_tysh, postscript_for, style_sheet_data, write_tysh};
+use crate::psd::{LineSets, char_style, engine_data, para_style, paragraph_properties, parse_tysh, postscript_for, style_sheet_data, write_tysh};
 
 /// Style sheets read from one type layer.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -175,7 +175,8 @@ pub fn read_style_sheets(tysh: &[u8], dpi: f32) -> Option<PsdStyleSheets> {
     let base_data = sset.get(normal_c).and_then(|s| s.get("StyleSheetData"));
     let normal_char = char_style(&[], base_data.unwrap_or(&empty), &fonts, k);
     let base_props = pset.get(normal_p).and_then(|s| s.get("Properties"));
-    let normal_para = para_style(&[], base_props.unwrap_or(&empty), k);
+    let sets = LineSets::read(Some(res));
+    let normal_para = para_style(&[], base_props.unwrap_or(&empty), &sets, k);
     let mut out = PsdStyleSheets { normal_char, normal_para, ..Default::default() };
     for (i, s) in sset.iter().enumerate() {
         if i == normal_c {
@@ -194,7 +195,7 @@ pub fn read_style_sheets(tysh: &[u8], dpi: f32) -> Option<PsdStyleSheets> {
         let props = s.get("Properties").unwrap_or(&empty);
         let dss = s.get("DefaultStyleSheet").and_then(E::as_i64).and_then(sheet_index).filter(|i| *i != normal_c);
         let cs = dss.and_then(|d| sset.get(d)).map(|d| char_style(&[base_data], d.get("StyleSheetData").unwrap_or(&empty), &fonts, k));
-        out.para_sheets.push((i, name, para_style(&[base_props], props, k), cs));
+        out.para_sheets.push((i, name, para_style(&[base_props], props, &sets, k), cs));
     }
     let snames = names(res.get("StyleSheetSet"));
     let pnames = names(res.get("ParagraphSheetSet"));
@@ -245,16 +246,21 @@ pub fn write_style_sheets(tysh: &[u8], layer: &TextLayer, styles: &TextStyles, d
             let st = styles.resolve_char(None, Some(d.id), crate::fonts::DEFAULT_FAMILY);
             sset.push(named_char_sheet(d, st, &mut fonts, k));
         }
+        let mut sets = LineSets::read(Some(rd));
+        let normal_props = keep_p.as_ref().and_then(|s| s.get("Properties")).cloned();
         let mut pset: Vec<E> = keep_p.into_iter().collect();
         for d in &styles.paragraph {
             let p = styles.resolve_para(Some(d.id));
+            let mut props = paragraph_properties(&p, k);
+            sets.set(&mut props, &p, &[normal_props.as_ref()]);
             pset.push(E::Dict(vec![
                 ("Name".into(), E::String(d.name.clone())),
                 ("DefaultStyleSheet".into(), E::Int(0)),
                 ("Parent".into(), E::Int(0)),
-                ("Properties".into(), paragraph_properties(&p, k)),
+                ("Properties".into(), props),
             ]));
         }
+        sets.store(rd);
         rd.set("StyleSheetSet", E::Array(sset));
         rd.set("ParagraphSheetSet", E::Array(pset));
         rd.set("TheNormalStyleSheet", E::Int(0));
@@ -300,18 +306,37 @@ pub fn write_style_sheets(tysh: &[u8], layer: &TextLayer, styles: &TextStyles, d
         }
     }
     let paras = layer.paragraph_runs();
+    // The sheets a paragraph inherits from now: its style's, then the normal one.
+    let resources = e.get("ResourceDict").or_else(|| e.get("DocumentResources"));
+    let mut sets = LineSets::read(resources);
+    let sheets: Vec<Option<E>> = resources
+        .and_then(|r| r.get("ParagraphSheetSet"))
+        .and_then(E::as_array)
+        .map(|a| a.iter().map(|s| s.get("Properties").cloned()).collect())
+        .unwrap_or_default();
     if let Some(E::Array(a)) = e.get_mut("EngineDict").and_then(|d| d.get_mut("ParagraphRun")).and_then(|r| r.get_mut("RunArray")) {
         for (i, r) in a.iter_mut().enumerate() {
             if let Some(sheet) = r.get_mut("ParagraphSheet") {
                 remove_key(sheet, "Parent");
                 remove_key(sheet, "Name");
-                if let Some(ix) = para_ix(paras.get(i).and_then(|p| p.style.style_sheet)) {
+                let parent = para_ix(paras.get(i).and_then(|p| p.style.style_sheet));
+                if let Some(ix) = parent {
                     sheet.set("Parent", E::Int(ix));
                 }
                 if let Some(p) = paras.get(i) {
                     fill_missing(sheet, "Properties", paragraph_properties(&p.style, k));
+                    let own = parent.and_then(|ix| usize::try_from(ix).ok()).and_then(|ix| sheets.get(ix));
+                    let base = [own, sheets.first()].map(|s| s.and_then(Option::as_ref));
+                    if let Some(props) = sheet.get_mut("Properties") {
+                        sets.set(props, &p.style, &base);
+                    }
                 }
             }
+        }
+    }
+    for key in ["ResourceDict", "DocumentResources"] {
+        if let Some(rd) = e.get_mut(key) {
+            sets.store(rd);
         }
     }
     let raw = crate::engine_data::write(&e);
