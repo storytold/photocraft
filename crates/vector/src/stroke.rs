@@ -471,6 +471,7 @@ fn dash_polyline_budgeted(pl: &Polyline, pattern: &[f64], offset: f64, steps_lef
         if let Some(c) = cur.take() {
             out.push(c);
         }
+        let end = pts[pts.len() - 1];
         for _ in 0..pat.len() {
             idx = (idx + 1) % pat.len();
             left = pat[idx];
@@ -478,7 +479,7 @@ fn dash_polyline_budgeted(pl: &Polyline, pattern: &[f64], offset: f64, steps_lef
                 break;
             }
             if idx.is_multiple_of(2) {
-                out.push(Polyline { pts: vec![*pts.last().unwrap()], knot: vec![true], closed: false });
+                out.push(Polyline { pts: vec![end], knot: vec![true], closed: false });
             }
         }
     }
@@ -561,6 +562,10 @@ mod tests {
         assert_eq!(d.len(), 2);
         assert_eq!(d[1].pts, [(4.0, 0.0)]);
         assert_eq!(dash_polyline(&line(&[(0.0, 0.0), (4.0, 0.0)], false), &[4.0, 0.0, 8.0, 2.0], 0.0).len(), 1);
+    }
+
+    #[test]
+    fn consecutive_zero_length_dashes_at_the_paths_end_each_dot() {
         // Consecutive zero-length phases at the end each dot: two zero dashes separated
         // by zero gaps are two cap dots, not one.
         let d = dash_polyline(&line(&[(0.0, 0.0), (4.0, 0.0)], false), &[4.0, 0.0, 0.0, 0.0, 0.0, 2.0], 0.0);
@@ -594,6 +599,7 @@ mod tests {
         // Consecutive zero-length dashes at the point each dot, as at a path's end.
         assert_eq!(dash_polyline(&dot, &[0.0, 0.0, 0.0, 2.0], 0.0).len(), 2);
         // The kept piece really draws: a round cap on it is a disc at the end point.
+        let pl = line(&[(0.0, 0.0), (120.0, 0.0)], false);
         let st = StrokeStyle { width: 4.0, cap: LineCap::Round, dashes: vec![0.0, 12.0], ..Default::default() };
         let polys = stroke_polygons(std::slice::from_ref(&pl), &st, 0.1);
         assert!(polys.iter().any(|p| p.iter().any(|q| q.0 > 121.9)), "a dot centred on (120, 0)");
