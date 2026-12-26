@@ -312,3 +312,36 @@ fn escape_keeps_the_background_eraser_stroke_like_a_release_there() {
     assert!(alpha(&escaped, 90, 80) < 0.5, "the line starts where Escape ended the stroke");
     assert!(pixels(&escaped) == pixels(&released), "the same line as a released Shift+click");
 }
+
+/// #33021: Escape ends a Pencil stroke as a release there does, the rest of the drag paints nothing, and the next
+/// Shift+click line starts where Escape ended it.
+#[test]
+fn escape_keeps_the_pencil_stroke_like_a_release_there() {
+    let pencil = || {
+        let mut app = app();
+        app.ui.tool = Tool::Pencil;
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        app.run("tools.setBrush", json!({"brush": {"size": 9.0, "smoothing": {"amount": 0.0}}})).unwrap();
+        press(&mut app, [30.0, 40.0], NONE);
+        move_to(&mut app, [90.0, 40.0], NONE);
+        app
+    };
+    let mut released = pencil();
+    release(&mut released, [90.0, 40.0], NONE);
+
+    let mut app = pencil();
+    let before = steps(&app);
+    key(&mut app, egui::Key::Escape, NONE);
+    assert_eq!(steps(&app), before + 1, "Escape commits the stroke at once");
+    assert_eq!(last_name(&app), "Pencil");
+    move_to(&mut app, [170.0, 40.0], NONE);
+    release(&mut app, [170.0, 40.0], NONE);
+    assert_eq!(steps(&app), before + 1, "the release adds no state");
+    assert!(alpha(&app, 60, 40) > 0.5, "the paint stays");
+    let pixels = |app: &PhotocraftApp| (0..150).flat_map(|y| row(app, y)).collect::<Vec<_>>();
+    assert!(pixels(&app) == pixels(&released), "the same pixels as a release at that point");
+
+    click(&mut app, [90.0, 120.0], Modifiers::SHIFT);
+    assert!(alpha(&app, 90, 80) > 0.5, "the line starts where Escape ended the stroke");
+    assert!(alpha(&app, 130, 80) < 0.1, "not where the button came up");
+}

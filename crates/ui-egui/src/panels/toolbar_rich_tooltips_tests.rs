@@ -11,11 +11,11 @@ use serde_json::json;
 use super::PhotocraftApp;
 use crate::app::framework::BuildApp as _;
 
-type H = Harness<'static, Box<PhotocraftApp>>;
+pub(super) type H = Harness<'static, Box<PhotocraftApp>>;
 
 const PLAIN: &str = "Brush Tool (B)";
 const NAME: &str = "Brush tool";
-const ABOUT: &str = "Paints strokes in the foreground color with the current brush.";
+pub(super) const ABOUT: &str = "Paints strokes in the foreground color with the current brush.";
 
 fn leaf_shapes<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
     match shape {
@@ -25,10 +25,25 @@ fn leaf_shapes<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
     }
 }
 
+/// The texts drawn this frame, each with its place.
+pub(super) fn texts(h: &H) -> Vec<(Pos2, String)> {
+    let mut shapes = Vec::new();
+    for clipped in &h.output().shapes {
+        leaf_shapes(&clipped.shape, &mut shapes);
+    }
+    let text = |shape: &egui::Shape| match shape {
+        egui::Shape::Text(text) => Some((text.pos, text.galley.text().to_owned())),
+        _ => None,
+    };
+    shapes.into_iter().filter_map(text).collect()
+}
+
 /// The toolbar of an app with one document and `prefs` set.
-fn toolbar(prefs: serde_json::Value) -> H {
+pub(super) fn toolbar(prefs: serde_json::Value) -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 80, "height": 80})).unwrap();
+    // A slot whose flyout is open under the pointer shows no tooltip (#28430).
+    app.run("prefs.set", json!({"path": "tools.showToolGroupsOnHoverInToolbar", "value": false})).unwrap();
     if prefs.as_object().is_some_and(|values| !values.is_empty()) {
         app.run("prefs.set", json!({"values": prefs})).unwrap();
     }
@@ -48,18 +63,9 @@ fn hover_brush(h: &mut H) -> Vec<String> {
     h.hover_at(Pos2::new(380.0, 1780.0));
     h.run_steps(45);
     h.hover_at(brush.center());
-    h.run_steps(60);
-    let mut shapes = Vec::new();
-    for clipped in &h.output().shapes {
-        leaf_shapes(&clipped.shape, &mut shapes);
-    }
-    shapes
-        .iter()
-        .filter_map(|shape| match shape {
-            egui::Shape::Text(text) if !brush.contains(text.pos) => Some(text.galley.text().to_owned()),
-            _ => None,
-        })
-        .collect()
+    // 1.5 s: longer than a card waits (#28434).
+    h.run_steps(90);
+    texts(h).into_iter().filter(|(at, _)| !brush.contains(*at)).map(|(_, text)| text).collect()
 }
 
 #[test]
