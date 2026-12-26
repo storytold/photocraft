@@ -405,7 +405,10 @@ fn tone_range(p: &Value, cmd: &str) -> Result<ToneRange> {
 /// turned into its per-dab effect, for the commit and the live preview alike.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum DabTool {
-    Tone { burn: bool, range: ToneRange, exposure: f32, protect: bool, single: bool, rgb_colour: bool, alt_swap: bool },
+    Tone { burn: bool, range: ToneRange, exposure: f32, protect: bool, single: bool, alt_swap: bool },
+    // Dodge with Protect Tones on where its curves (#12680) weren't measured: anything but the
+    // layer's colour in an RGB document with every colour channel targeted. It keeps moving luma.
+    DodgeByLuma { range: ToneRange, exposure: f32, single: bool, alt_swap: bool },
     Sponge { saturate: bool, vibrance: bool, flow: f32, single: bool },
     Focus { sharpen: bool, strength: f32, protect: bool, canvas: Rect, mode: BlendMode, cmyk: DocCmyk },
     Smudge { strength: f32, finger: Option<[f32; 4]>, max_size: f32, mode: BlendMode },
@@ -475,22 +478,24 @@ impl DabTool {
         Ok(match cmd {
             "paint.dodge" | "paint.burn" => {
                 let burn = cmd == "paint.burn";
-                let tool = Self::Tone {
-                    burn,
-                    range: tone_range(p, cmd)?,
-                    exposure: num(p, "exposure", 50.0).clamp(1.0, 100.0) / 100.0,
-                    protect: flag(p, "protectTones", true),
-                    // The layer's pixels or its layer mask: there a Grayscale surface takes the
-                    // reference's single-channel curve. An alpha channel, the Quick Mask and a
-                    // filter mask weren't measured.
-                    single: matches!(crate::channel_cmds::target_of(p), crate::channel_cmds::Target::Pixels | crate::channel_cmds::Target::Mask),
-                    // The layer's colour in an RGB document, every colour channel targeted: the
-                    // only target Dodge's Protect Tones curves were measured on (#12680).
-                    rgb_colour: matches!(crate::channel_cmds::target_of(p), crate::channel_cmds::Target::Pixels)
-                        && s.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb)
-                        && crate::color_channels::target(s, p).ok().flatten().is_none_or(|c| c.len() == ColorMode::Rgb.color_channels()),
-                    // A stroke the other tool swapped to with ⌥ held (#12676).
-                    alt_swap: flag(p, "altSwap", false),
+                let range = tone_range(p, cmd)?;
+                let exposure = num(p, "exposure", 50.0).clamp(1.0, 100.0) / 100.0;
+                let protect = flag(p, "protectTones", true);
+                // The layer's pixels or its layer mask: there a Grayscale surface takes the
+                // reference's single-channel curve. An alpha channel, the Quick Mask and a
+                // filter mask weren't measured.
+                let single = matches!(crate::channel_cmds::target_of(p), crate::channel_cmds::Target::Pixels | crate::channel_cmds::Target::Mask);
+                // The layer's colour in an RGB document, every colour channel targeted: the
+                // only target Dodge's Protect Tones curves were measured on (#12680).
+                let rgb_colour = matches!(crate::channel_cmds::target_of(p), crate::channel_cmds::Target::Pixels)
+                    && s.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb)
+                    && crate::color_channels::target(s, p).ok().flatten().is_none_or(|c| c.len() == ColorMode::Rgb.color_channels());
+                // A stroke the other tool swapped to with ⌥ held (#12676).
+                let alt_swap = flag(p, "altSwap", false);
+                let tool = if !burn && protect && !rgb_colour {
+                    Self::DodgeByLuma { range, exposure, single, alt_swap }
+                } else {
+                    Self::Tone { burn, range, exposure, protect, single, alt_swap }
                 };
                 (tool, if burn { "Burn Tool" } else { "Dodge Tool" })
             }
@@ -556,12 +561,28 @@ impl DabTool {
         let sp = spacing;
         let limit = match *self {
             Self::Tone { burn: true, range, protect, .. } if airbrush => Some(full_exposure_burn(fmt, range, protect)),
-            Self::Tone { burn: false, range: ToneRange::Highlights, protect: true, rgb_colour: true, .. } if airbrush && fmt.sample != SampleType::F32 => {
+            Self::Tone { burn: false, range: ToneRange::Highlights, protect: true, .. } if airbrush && fmt.sample != SampleType::F32 => {
                 Some(held_highlights_dodge())
             }
             _ => None,
         };
         match self.clone() {
+            // Dodge's Protect Tones curves weren't measured in other colour modes, on masks and
+            // channels or on single colour channels (#12680): those keep moving luma. The 8-bit
+            // Grayscale default and the 32-bit curves below are what they used before (#12675,
+            // #12689, #12687), so those two cases go the same way as a `Tone`.
+            Self::DodgeByLuma { range, exposure, single, alt_swap } => {
+                let grey_default = range == ToneRange::Midtones
+                    && single
+                    && fmt.mode == ColorMode::Grayscale
+                    && fmt.sample == SampleType::U8
+                    && (exposure - MEASURED_SINGLE_CHANNEL_EXPOSURE).abs() < 1e-4;
+                if grey_default || fmt.sample == SampleType::F32 {
+                    Self::Tone { burn: false, range, exposure, protect: true, single, alt_swap }.effect(fmt, spacing, airbrush)
+                } else {
+                    tone_stroke(fmt, airbrush, limit, None, move |c| dodge_burn_by_luma(c, exposure, range, false))
+                }
+            }
             // An 8-bit Grayscale document or layer mask has its own default curve in the reference
             // (#12675, #12689). Other depths, ranges, exposures, Protect Tones off and the other
             // single-channel targets weren't measured there and keep the RGB curve (with Protect
@@ -598,11 +619,6 @@ impl DabTool {
             }
             Self::Tone { burn, range, exposure, protect, .. } if fmt.sample == SampleType::F32 => {
                 tone_stroke(fmt, airbrush, limit, None, move |c| dodge_burn_float(c, exposure, range, burn, protect))
-            }
-            // Dodge's Protect Tones curves weren't measured in other colour modes, on masks and
-            // channels or on single colour channels (#12680): those keep moving luma.
-            Self::Tone { burn: false, range, exposure, protect: true, rgb_colour: false, .. } => {
-                tone_stroke(fmt, airbrush, limit, None, move |c| dodge_burn_by_luma(c, exposure, range, false))
             }
             Self::Tone { burn, range, exposure, protect, .. } => {
                 tone_stroke(fmt, airbrush, limit, None, move |c| dodge_burn(c, exposure, range, burn, protect))
