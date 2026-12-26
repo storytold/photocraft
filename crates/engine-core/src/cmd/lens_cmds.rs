@@ -287,7 +287,7 @@ pub fn raw_params(cmd: &str, p: &Value) -> Result<CameraRaw> {
 pub const MAX_RAW_PIXELS: u64 = 400_000_000;
 
 /// The number of pixels in `area` if Camera Raw can develop it in one pass.
-fn raw_pixels(area: Rect) -> Option<usize> {
+pub(crate) fn raw_pixels(area: Rect) -> Option<usize> {
     let n = u64::from(area.width()) * u64::from(area.height());
     (n <= MAX_RAW_PIXELS).then(|| usize::try_from(n).ok()).flatten()
 }
@@ -463,7 +463,7 @@ pub fn camera_raw_region_until(
 }
 
 /// Mixes `new` over `old` by the selection's coverage.
-fn mix_by_selection(old: &Surface, new: &Surface, sel: &Surface) -> Surface {
+pub(crate) fn mix_by_selection(old: &Surface, new: &Surface, sel: &Surface) -> Surface {
     let area = old.content_bounds().union(&new.content_bounds());
     let fmt = new.format();
     let old = if old.format() == fmt { old.clone() } else { old.convert(fmt) };
@@ -477,6 +477,11 @@ fn mix_by_selection(old: &Surface, new: &Surface, sel: &Surface) -> Surface {
     let mut r = vec![0.0f32; o.len()];
     for (i, ((op, np), rp)) in o.chunks_exact(n).zip(w.chunks_exact(n)).zip(r.chunks_exact_mut(n)).enumerate() {
         let k = sel.sample_channel(area.x0 + (i % aw) as i32, area.y0 + (i / aw) as i32, 0).clamp(0.0, 1.0);
+        // As stored, with the colour under a transparent pixel, which the mix below would drop.
+        if k == 0.0 || op == np {
+            rp.copy_from_slice(op);
+            continue;
+        }
         if !fmt.alpha {
             for c in 0..n {
                 rp[c] = op[c] + (np[c] - op[c]) * k;
@@ -590,7 +595,7 @@ fn check_target(doc: &Document, id: LayerId, label: &str) -> Result<()> {
 /// and can be cancelled; its result applies as one undo step. `finish` makes the command's result
 /// from the target and the milliseconds the filter itself took (on the worker for a job).
 #[allow(clippy::too_many_arguments)]
-fn run_filter(
+pub(crate) fn run_filter(
     s: &mut Session,
     cmd: &str,
     label: &str,
