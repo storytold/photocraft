@@ -85,6 +85,8 @@ mod relight;
 pub mod remove;
 mod render;
 pub mod render2;
+#[cfg(test)]
+mod render2_flame_strength_tests;
 pub mod resample;
 pub mod resize_noise;
 pub mod retouch;
