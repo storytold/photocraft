@@ -905,6 +905,13 @@ impl PhotocraftApp {
                     app.automation_document_saved(doc);
                     // History Options › Automatically Create New Snapshot When Saving (#2966).
                     photocraft_engine::history_options_cmds::snapshot_on_save(&mut app.session);
+                } else if !arm {
+                    // A flat automation save is a copy of the document: over the document's own file, Revert goes back
+                    // to the canvas that was written, unless an edit came since (then none is known).
+                    if let Some(st) = app.session.active_mut().filter(|st| st.revision == revision) {
+                        let written = st.doc.canvas_state;
+                        st.copied_to(path, written);
+                    }
                 }
                 // "Save Document" script events and File › Generate › Image Assets.
                 if hooks && let Some(r) = photocraft_engine::automate_cmds::document_saved(&mut app.session, doc) {
