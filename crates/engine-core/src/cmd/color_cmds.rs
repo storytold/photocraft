@@ -1312,12 +1312,20 @@ pub(crate) fn convert_model_colors(doc: &mut Document, from: ColorMode, to: Colo
     for l in &mut doc.layers {
         convert_layer_colors(l, from, separation.as_ref(), &mut |c| convert_color(c, from, to, t));
     }
-    convert_style_colors(&mut doc.text_styles, &mut |c| convert_color(c, from, to, t));
+    convert_style_colors(&mut doc.text_styles, from, &mut |c| convert_color(c, from, to, t));
 }
 
 /// Converts a colour value that is in `from` (the document's old mode) to the new mode.
 fn convert_color(c: &mut Color, from: ColorMode, to: ColorMode, t: &Transform) {
     photocraft_color::convert::convert_color_with_transform(c, from, to, t);
+}
+
+/// Type keeps the RGB colour it was given in a Grayscale document, which draws it as a gray. That
+/// gray is what converts with the pixels: the RGB colour would come back on the next edit (#27090).
+fn drawn_type_color(c: &mut Color, from: ColorMode) {
+    if from == ColorMode::Grayscale {
+        *c = c.in_mode(from);
+    }
 }
 
 fn convert_fill(f: &mut Fill, from: ColorMode, separation: Option<&Separation>, cc: &mut dyn FnMut(&mut Color)) {
@@ -1417,9 +1425,9 @@ fn convert_layer_colors(l: &mut Layer, from: ColorMode, separation: Option<&Sepa
     match &mut l.content {
         LayerContent::Fill(f) => convert_fill(f, from, separation, cc),
         LayerContent::Text(tx) => {
-            cc(&mut tx.color);
-            for r in &mut tx.runs {
-                cc(&mut r.style.color);
+            for c in std::iter::once(&mut tx.color).chain(tx.runs.iter_mut().map(|r| &mut r.style.color)) {
+                drawn_type_color(c, from);
+                cc(c);
             }
         }
         LayerContent::Shape(sh) => {
@@ -1441,8 +1449,8 @@ fn convert_layer_colors(l: &mut Layer, from: ColorMode, separation: Option<&Sepa
 
 /// Applies `cc` to every colour a type style sets (character styles, paragraph styles and Basic
 /// Paragraph), so type converted with its document still matches its styles instead of showing
-/// a local override.
-fn convert_style_colors(st: &mut TextStyles, cc: &mut dyn FnMut(&mut Color)) {
+/// a local override. `from` as for [`convert_layer_colors`].
+fn convert_style_colors(st: &mut TextStyles, from: ColorMode, cc: &mut dyn FnMut(&mut Color)) {
     let sets = st
         .character
         .iter_mut()
@@ -1451,6 +1459,7 @@ fn convert_style_colors(st: &mut TextStyles, cc: &mut dyn FnMut(&mut Color)) {
     for attrs in sets {
         for v in attrs.values_mut().filter(|v| v.is_object()) {
             let Ok(mut c) = serde_json::from_value::<Color>(v.clone()) else { continue };
+            drawn_type_color(&mut c, from);
             cc(&mut c);
             if let Ok(n) = serde_json::to_value(c) {
                 *v = n;
@@ -1523,7 +1532,7 @@ fn ink_duotone(doc: &mut Document) {
             }
         });
     }
-    convert_style_colors(&mut doc.text_styles, &mut |c| {
+    convert_style_colors(&mut doc.text_styles, ColorMode::Duotone, &mut |c| {
         if matches!(c.mode, ColorMode::Grayscale | ColorMode::Duotone) {
             let [r, g, b] = d.render(c.c[0]);
             *c = Color::rgba(r, g, b, c.alpha);
@@ -1603,11 +1612,22 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
     if doc.mode == ColorMode::Multichannel && mode != ColorMode::Multichannel {
         return crate::multichannel_cmds::convert_from(s, mode, p);
     }
+    // Grayscale, CMYK and Lab flatten first when asked, as the menu's Flatten answer does (#23482, #28453).
+    let flatten_command = match mode {
+        ColorMode::Grayscale => Some("image.mode.grayscale"),
+        ColorMode::Cmyk => Some("image.mode.cmyk"),
+        ColorMode::Lab => Some("image.mode.lab"),
+        _ => None,
+    };
+    let flatten = match flatten_command {
+        Some(command) if crate::image_cmds::mode_change_flatten(p, command)? => Some(command),
+        _ => None,
+    };
     if doc.mode == mode && p.get("profile").is_none() {
-        // An already Grayscale document still flattens when the step asks for it; without
+        // A document already in the mode still flattens when the step asks for it; without
         // Flatten the same-mode step stays a no-op (#23494).
-        if mode == ColorMode::Grayscale && crate::image_cmds::mode_change_flatten(p, "image.mode.grayscale")? {
-            s.edit(mode_step_label(mode), |doc, active| flatten_for_conversion(doc, active, "image.mode.grayscale"))?;
+        if let Some(command) = flatten {
+            s.edit(mode_step_label(mode), |doc, active| flatten_for_conversion(doc, active, command))?;
         }
         return Ok(Value::Null);
     }
@@ -1683,14 +1703,12 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
         })?;
         Ok(reply)
     } else {
-        // Grayscale flattens first when asked, as the menu's Flatten answer does for a layered document (#23482).
-        let flatten = mode == ColorMode::Grayscale && crate::image_cmds::mode_change_flatten(p, "image.mode.grayscale")?;
         let edit = move |doc: &mut Document, active: &mut Option<photocraft_doc::LayerId>, _: &crate::jobs::JobCtx| {
             clear_indexed_only_locks(doc, mode);
-            if flatten {
-                flatten_for_conversion(doc, active, "image.mode.grayscale")?;
-            } else if matches!(mode, ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab) && crate::image_cmds::has_rgb8_vibrance(doc) {
-                crate::image_cmds::discard_mode_vibrance(doc, active);
+            if let Some(command) = flatten {
+                flatten_for_conversion(doc, active, command)?;
+            } else if let Some(target) = crate::image_cmds::DiscardingMode::of(mode).filter(|target| target.discards_from(doc)) {
+                crate::image_cmds::discard_mode_adjustments(doc, active, target, true);
             }
             let lost = crate::adjust_params::light_loss(doc, mode);
             convert_document_from(doc, &untagged, &dst, intent, bpc)?;
