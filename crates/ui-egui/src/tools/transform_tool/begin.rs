@@ -282,10 +282,9 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
 }
 
 /// [`begin`] for a layer just made to be transformed (a copy, a placed file): the box is that layer's, not the one of
-/// the path selected in the Paths panel (#29673).
+/// the targeted path (#29673).
 fn begin_made(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
-    let path = crate::vector_ui::tool_free_transform_path(app);
-    begin_on(app, ctx, Entry::Command, path)
+    begin_on(app, ctx, Entry::Command, None)
 }
 
 /// Opens the box over `path` (`path.transform`'s params and the path they name), or without one over the layer, mask or
@@ -580,7 +579,7 @@ pub(crate) fn video_layer_to_convert(app: &PhotocraftApp) -> Option<(DocId, u64,
     video_layer(app).filter(|_| crate::vector_ui::free_transform_path(app).is_none())
 }
 
-/// The lone video layer a transform box would open on, when no path takes the box instead.
+/// The lone video layer a transform box would open on; the caller checks whether a path takes the box instead.
 fn video_layer(app: &PhotocraftApp) -> Option<(DocId, u64, LayerId)> {
     if app.ui.transform.is_some() || app.transform_preparing.is_some() {
         return None;
@@ -1052,10 +1051,11 @@ fn open_path_box(
     let rect = [bx0, by0, bx1, by1];
     let mut start = BoxState::from_rect(frame_of(rect));
     start.pivot = Point::new((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    // First: committing typed text replaces the document the preview is drawn from.
+    crate::type_tool::commit(app);
     let st = app.session.active().ok_or("no document")?;
     let doc = st.doc.clone();
     let layer = st.active_layer.or_else(|| doc.layers.first().map(|l| l.id)).ok_or("no layer")?;
-    crate::type_tool::commit(app);
     let session = app.ui.alloc_id();
     let textures = PreviewTextures::new(
         &mut app.texture_serials,
@@ -1206,20 +1206,17 @@ fn stored_session_warp(doc: &Document, layer: &photocraft_doc::Layer) -> Option<
 
 /// Start (or switch an active Free Transform into) Warp mode.
 pub fn begin_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
-    begin_warp_on(app, ctx, crate::vector_ui::free_transform_path)
+    let path = crate::vector_ui::free_transform_path(app);
+    begin_warp_on(app, ctx, path)
 }
 
-/// [`begin_warp`] for Layer › Smart Objects › Warp, which warps the layer also while the Paths panel has a path
-/// selected (#29673).
+/// [`begin_warp`] for Layer › Smart Objects › Warp, which warps the layer also while a path is targeted
+/// (#29673).
 pub(crate) fn begin_layer_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
-    begin_warp_on(app, ctx, crate::vector_ui::tool_free_transform_path)
+    begin_warp_on(app, ctx, None)
 }
 
-fn begin_warp_on(
-    app: &mut PhotocraftApp,
-    ctx: &egui::Context,
-    path: impl Fn(&PhotocraftApp) -> Option<(serde_json::Value, photocraft_doc::vector::Path)>,
-) -> Result<(), String> {
+fn begin_warp_on(app: &mut PhotocraftApp, ctx: &egui::Context, path: Option<(serde_json::Value, photocraft_doc::vector::Path)>) -> Result<(), String> {
     if app.ui.transform.as_ref().is_some_and(|t| t.content_aware.is_some()) {
         return Err(CAS_ONLY_SCALES.into());
     }
@@ -1227,7 +1224,6 @@ fn begin_warp_on(
         return Err(why.into());
     }
     if app.ui.transform.is_none() {
-        let path = path(app);
         if path.is_none()
             && let Some(why) = opening_warp_refusal(app)
         {

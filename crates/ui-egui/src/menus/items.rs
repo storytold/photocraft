@@ -179,7 +179,7 @@ fn name_vector_mask_rows(app: &PhotocraftApp, rows: &mut [Row]) {
 }
 
 /// Edit › Free Transform and Transform read Free Transform Path and Transform Path while they would transform a Work Path
-/// or saved path (#19685, #29673), and with no document open, as in the reference. Any
+/// or saved path (#19685, #29673), and with no document open, as in the reference. An open box is named for what it holds. Any
 /// anchor Direct Selection has selected, even one that spans no area and so still transforms the whole path today, is
 /// the Free Transform Points case (#13209, #19684), and the paths of shape layers and vector masks keep the plain
 /// label: the reference wasn't measured there.
@@ -187,9 +187,12 @@ pub(super) fn free_transform_reads_path(app: &PhotocraftApp) -> bool {
     if app.session.active().is_none() {
         return true;
     }
+    if let Some(open) = &app.ui.transform {
+        return open.path.as_ref().is_some_and(|p| p["name"].is_string() && (p["name"] != "layer" || p["saved"] == true) && p.get("anchors").is_none());
+    }
     let ds = &app.ui.direct_selection;
     let anchors_selected = app.ui.tool == crate::state::Tool::DirectSelection && !ds.anchors.is_empty() && crate::direct_select::still_valid(app, ds);
-    !anchors_selected && crate::vector_ui::free_transform_path(app).is_some_and(|(params, _)| params["name"] != "layer" && params.get("anchors").is_none())
+    !anchors_selected && crate::vector_ui::transforms_document_path(app)
 }
 
 /// A live row shows the chord the runtime's keymap runs its command for (`commands::chord`: overrides included, a

@@ -68,9 +68,12 @@ fn box_path(app: &PhotocraftApp) -> Option<Value> {
 fn a_path_selected_in_the_panel_is_what_the_edit_menu_transforms_with_the_move_tool() {
     for name in ["work", "Path 1"] {
         let mut app = app(name);
-        let (labels, enabled) = listed(&mut app, ["edit.freeTransform", "edit.transform.scale", PIXEL_ITEMS[0], PIXEL_ITEMS[1]]);
-        assert_eq!(labels, names("Free Transform Path", "Transform Path"), "{name}");
-        assert_eq!(enabled, [true, true, false, false], "{name}: the box items are live, the layer's own are greyed");
+        for tool in [Tool::RectMarquee, Tool::Pen, Tool::PathSelection, Tool::Move] {
+            app.ui.tool = tool;
+            let (labels, enabled) = listed(&mut app, ["edit.freeTransform", "edit.transform.scale", PIXEL_ITEMS[0], PIXEL_ITEMS[1]]);
+            assert_eq!(labels, names("Free Transform Path", "Transform Path"), "{name}, {tool:?}");
+            assert_eq!(enabled, [true, true, false, false], "{name}, {tool:?}: the box items are live, the layer's own are greyed");
+        }
         for id in PIXEL_ITEMS {
             assert_ne!(control(&mut app, "ui.menu.invoke", json!({"id": id}))["ok"], true, "{id} is refused");
             assert!(app.ui.transform.is_none() && app.distort.puppet.is_none(), "{id} opened a session");
@@ -91,6 +94,11 @@ fn a_path_selected_in_the_panel_is_what_the_edit_menu_transforms_with_the_move_t
         assert!(after.1 == before.1, "{name}: the layers' pixels stay");
         assert_eq!(after.2, before.2 + 1, "{name}: one step");
         assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Transform Path"));
+
+        // A call that says how to scale opens nothing and works on the layer.
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, PIXEL_ITEMS[0], json!({"scaleX": 50})).unwrap();
+        assert!(app.ui.transform.is_none() && state(&app).1 != before.1, "{name}: the layer is scaled");
     }
 }
 
@@ -98,17 +106,22 @@ fn a_path_selected_in_the_panel_is_what_the_edit_menu_transforms_with_the_move_t
 /// Transform Controls, a copy, a placed file, a smart object's Warp) is never the path's.
 #[test]
 fn the_layer_keeps_its_own_boxes_while_a_path_is_selected() {
-    let open: [(&str, fn(&mut PhotocraftApp, &egui::Context) -> Result<(), String>); 4] = [
+    let open: [(&str, fn(&mut PhotocraftApp, &egui::Context) -> Result<(), String>); 5] = [
         ("controls", crate::transform_tool::begin_from_controls),
+        ("frame", crate::transform_tool::begin_from_frame),
         ("copy", crate::transform_tool::begin_copy),
         ("placed", crate::transform_tool::begin_placed),
-        ("smart object warp", crate::transform_tool::begin_layer_warp),
+        ("smart object warp", |app, ctx| {
+            app.run("layer.smartObjects.convertToSmartObject", json!({}))?;
+            crate::menus::invoke(app, ctx, "layer.smartObjects.warp", json!({})).map(|_| ()).map_err(|e| e.to_string())
+        }),
     ];
     for (case, begin) in open {
         let mut app = app("work");
         let ctx = app.ctx().clone();
         begin(&mut app, &ctx).unwrap_or_else(|e| panic!("{case}: {e}"));
         assert_eq!(box_path(&app), None, "{case}: the box is on the layer");
+        assert_eq!(listed(&mut app, []).0, names("Free Transform", "Transform"), "{case}: the rows name the open box");
     }
 
     let mut app = app("work");

@@ -413,6 +413,17 @@ pub(crate) fn free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> 
     })
 }
 
+/// Whether [`free_transform_path`] is a work or saved path, not a layer's own. Asked by the menu facts every frame, so
+/// it copies no path.
+pub(crate) fn transforms_document_path(app: &PhotocraftApp) -> bool {
+    let path = if matches!(app.ui.tool, Tool::PathSelection | Tool::DirectSelection) {
+        target_path_ref(app).filter(|(_, path)| path.control_bounds().is_some())
+    } else {
+        panel_path(app)
+    };
+    path.is_some_and(|(target, _)| matches!(target, PathRef::Work | PathRef::Saved(_)))
+}
+
 /// The work or saved path selected in the Paths panel, whatever the tool, while Edit › Free
 /// Transform Path takes it instead of the layer (#29673). `None` with a pixel selection, a targeted
 /// mask or channel, or a path still being drawn: those were not measured and keep the layer's box.
@@ -431,9 +442,9 @@ pub(crate) fn panel_path(app: &PhotocraftApp) -> Option<(PathRef, &Path)> {
     Some((target, path))
 }
 
-/// [`free_transform_path`] with Path Selection or Direct Selection, `None` with any other tool. Asked by the boxes that
-/// belong to a layer whatever the Paths panel has selected: Move's Show Transform Controls, a placed or copied layer,
-/// the Frame tool.
+/// [`free_transform_path`] with Path Selection or Direct Selection, `None` with any other tool. Asked by the boxes a
+/// press on the layer's own handles opens, whatever the Paths panel has selected: Move's Show Transform Controls and the
+/// Frame tool.
 ///
 /// Free Transform Points (#13209): when Direct Selection has anchors selected on that same path, the
 /// params name those anchors as well, so the box transforms only them, and
@@ -473,7 +484,8 @@ pub(crate) fn free_transform_points(app: &PhotocraftApp) -> bool {
 /// On any pixel layer, the Background included, the work or saved path active in the Paths panel,
 /// clicked on the canvas or not (#28377); on a pixel layer other than the Background also the work
 /// or saved path a selected component belongs to (the one Path Selection edits). Other layers and
-/// states give `None`, so the icon keeps transforming the layer.
+/// states give `None`, so the icon runs Edit › Free Transform, which
+/// takes the path selected in the Paths panel, else the layer (#29673).
 pub(crate) fn task_bar_free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> {
     let st = app.session.active()?;
     let id = st.active_layer?;

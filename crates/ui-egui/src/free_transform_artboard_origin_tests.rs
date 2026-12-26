@@ -27,7 +27,7 @@ enum Active {
     PlainLayer,
 }
 
-/// The document with the saved path 200,300-300,360 picked in the Paths panel and `tool` in hand.
+/// The document with the saved path 200,300-300,360, picked in the Paths panel with Path Selection only, and `tool` in hand.
 fn harness(active: Active, tool: Tool) -> AppHarness {
     let mut h = Harness::builder().with_size(egui::vec2(2400.0, 1000.0)).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
