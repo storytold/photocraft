@@ -142,6 +142,9 @@ fn a_changed_brush_leaves_the_start_link_of_its_tool_behind() {
     let stamp = after(Tool::CloneStamp, json!({"shapeDynamics": {"enabled": true, "size": nothing}}), Tool::PatternStamp);
     let size = &stamp.shape_dynamics.size;
     assert_eq!((size.control, &size.curve), (Control::PenPressure, &fresh_brush(Tool::PatternStamp, &stamp).shape_dynamics.size.curve));
+    // Nor may a full minimum diameter of the other brush keep the link from narrowing the tip.
+    let stamp = after(Tool::CloneStamp, json!({"shapeDynamics": {"enabled": true, "size": {"control": "off", "minimum": 1.0}}}), Tool::PatternStamp);
+    assert_eq!((stamp.shape_dynamics.size.control, stamp.shape_dynamics.size.minimum), (Control::PenPressure, 0.0));
     let mixer = after(Tool::Brush, json!({"pressureSize": true}), Tool::MixerBrush);
     assert!(!mixer.pressure_size, "the Mixer Brush starts at its full size");
 }

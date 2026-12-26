@@ -514,8 +514,11 @@ fn own_pressure_links(tool: Tool, brush: &mut BrushSettings) {
             brush.shape_dynamics = Default::default();
         }
         set_size_control(brush, PEN_PRESSURE);
-        // The other tool's curve may belong to a control that was off.
-        brush.shape_dynamics.size.curve = photocraft_engine::paint::brush::Dynamic::default().curve;
+        // The other tool's curve and minimum diameter may belong to a control that was off: a minimum of 100 % would keep
+        // the link from narrowing the tip.
+        let start = photocraft_engine::paint::brush::Dynamic::default();
+        brush.shape_dynamics.size.curve = start.curve;
+        brush.shape_dynamics.size.minimum = start.minimum;
         for strength in [&mut brush.transfer.opacity, &mut brush.transfer.flow] {
             if strength.control == Control::PenPressure {
                 strength.control = Control::Off;
