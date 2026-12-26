@@ -118,7 +118,7 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     // over the canvas the mode a marquee shows (#18124): a key held there is no input to the bar. The Selection
     // Brush's and the Brush's Enter ask the bar's Opacity field to take the keyboard (#20341, #17611).
     let focus = (app.ui.focus_selection_brush_opacity, app.ui.focus_brush_opacity);
-    let gesture = (crate::canvas::tools::in_gesture(app), super::options_bar::selection::shift_adds(app), focus);
+    let gesture = (crate::canvas::tools::in_gesture(app), super::options_bar::selection::shift_adds(app), focus, app.held_erase);
     let hidden = app.session.active().map(|st| (st.doc.id.0, app.ui.hidden_work_path.as_ref().map(|(id, _)| *id)));
     let paths = (app.ui.pen.as_ref().map(|p| p.draft.knots.len()), hidden);
     // The bar's right end: the Search button shows whether the search is open (Escape closes it without a command), and
@@ -164,10 +164,10 @@ pub(crate) fn toolbar_footer(app: &PhotocraftApp) -> u64 {
 }
 
 /// The version of the toolbar's group view, which the dock keys the toolbar's column by: the rail's slots (in the
-/// preferences, which [`chrome`] holds with the tool), the tools its groups remember, and what the
+/// preferences, which [`chrome`] holds with the tool), the tool each slot remembers, and what the
 /// footer shows ([`toolbar_footer`]).
 pub(crate) fn toolbar(app: &PhotocraftApp) -> u64 {
-    chrome(app, (toolbar_footer(app), &app.ui.group_tools))
+    chrome(app, (toolbar_footer(app), serialized(&super::toolbar::remembered(app))))
 }
 
 /// The version of the title bar: the title it shows (the active document's name and its unsaved mark), the language
@@ -204,7 +204,7 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// shows, the Layers panel the layer the Move tool's
 /// rollover outlines on the canvas, which effects lists and groups are open (view state off the document's revision,
 /// the active document's `Tracked` revision, #15709), a pending crop's rows and the background colour they show, the Smart Filter row picked on its own and what it is asked to do in its next
-/// pass (open a row for renaming, focus its Name filter, reveal a layer, follow the Move tool's pick) and whether Remove
+/// pass (open a row for renaming, end the open rename, focus its Name filter, reveal a layer, follow the Move tool's pick) and whether Remove
 /// strokes wait, which shuts the panel (#12545), the Info panel the pointer's document pixel, the zoom and the Eyedropper's Sample
 /// Size it samples at, the Crop tool's frame size, Gradient drag readings, the Zoom hint inputs and whether the Type tool has a text edit open;
 /// the Clone Source panel the pairing at the last hover point, the
@@ -236,7 +236,14 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         }
         "layers" => {
             let filter_pick = app.session.active().and_then(|st| app.smart_filter_picks.get(&st.doc.id).copied());
-            let requests = (app.layers_rename, app.find_layers_focus, app.pending_reveal.as_ref().map(|(layer, _)| *layer), app.move_pick, filter_pick);
+            let requests = (
+                app.layers_rename,
+                app.dock_model.layers_name.commit,
+                app.find_layers_focus,
+                app.pending_reveal.as_ref().map(|(layer, _)| *layer),
+                app.move_pick,
+                filter_pick,
+            );
             // A pending crop's rows, and the background colour its Background row shows (#17661).
             let crop = crate::layer_row_ui::CropRows::of(app).map(|rows| (rows, app.session.tools.background.map(f32::to_bits)));
             // The platform can report a new monitor profile without running an editor command.
@@ -253,6 +260,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         }
         "info" => {
             let crop = crate::crop_ui::info_size(app).map(|size| size.map(f64::to_bits));
+            // The Move tool's layer box ends without moving the pointer or editing the document (#28548).
+            let layer_box = crate::move_box::size(app).map(|size| size.map(f64::to_bits));
             let pointer = app.hover_doc.map(|at| at.map(f64::to_bits));
             let sample = (app.current_zoom().to_bits(), app.ui.tool_options.eyedropper.size.pixels());
             let drag = &app.canvas_tools.gradient;
@@ -280,7 +289,7 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             );
             // A drag that carries a colour sampler moves its row without a document edit.
             let samplers: Vec<_> = crate::analysis::canvas::live_samplers(app).iter().flatten().map(|v| v.to_bits()).collect();
-            version(app, (pointer, sample, crop, gradient, (app.ui.analysis.hide_color_samplers, samplers), hints))
+            version(app, (pointer, sample, crop, layer_box, gradient, (app.ui.analysis.hide_color_samplers, samplers), hints))
         }
         "cloneSource" => version(app, app.ui.presets_ui.clone_cursor.map(|(document, at)| (document, at.map(f64::to_bits)))),
         "modifierKeys" => settings(app, app.ui.shell.latched),
@@ -320,7 +329,10 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             let patterns = super::preset_browser::pattern_picker_key(app);
             settings(app, (brush(app), app.ui.tool, eraser_mode, bitmap, app.ui.brush_section, patterns, app.stylus.pen_seen()))
         }
-        "brushes" => settings(app, (brush(app), crate::paint_mouse::has_brush_picker(app.ui.tool), app.ui.brushes_panel.revision())),
+        "brushes" => {
+            let tool = (crate::paint_mouse::has_brush_picker(app.ui.tool), crate::paint_mouse::has_brush_preset(app));
+            settings(app, (brush(app), tool, app.ui.brushes_panel.revision()))
+        }
         // Its buttons grey with their commands.
         "adjustments" => version(app, refusals(app)),
         "histogram" => version(app, (adjustment_preview(app), histograms(app))),
@@ -683,6 +695,8 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         crate::crop_ui::pending(app),
         app.canvas_tools.crop.tool.straighten_armed(),
     );
+    // A Zoom tool held by its key zooms in whatever its direction; a tap's release ends that and changes no tool.
+    let zoom_held = crate::spring_tools::holds(app, Tool::Zoom);
     // The words Ignore All took change which words the type edit underlines.
     let editing = (
         text_target(app),
@@ -690,6 +704,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         crate::canvas::tools::in_gesture(app),
         crop,
         task_bars,
+        zoom_held,
         crate::type_tool::ignored_words(app),
     );
     let opening = crate::jobs_ui::open_tabs(app);
@@ -846,7 +861,7 @@ mod tests {
         assert_eq!(sample, ["info", "optionsBar"], "the Sample Size the canvas menu picks");
         app.ui.tool = Tool::Eraser;
         let mode = moved(&mut app, &|app| crate::canvas::strokes::set_eraser_mode(app, "block"));
-        assert_eq!(mode, ["brushSettings", "optionsBar"], "the Eraser's Mode, which greys Brush Settings pages");
+        assert_eq!(mode, ["brushSettings", "brushes", "optionsBar"], "the Eraser's Mode, which greys Brush Settings pages and New Brush Preset");
         app.ui.tool = Tool::Type;
         let edit = |caret| crate::state::TextEdit {
             layer: 1,

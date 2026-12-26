@@ -26,7 +26,7 @@ mod begin;
 mod clip;
 #[cfg(test)]
 pub(crate) use begin::{SMART_FILTERS_GROUP, SMART_FILTERS_KEPT, SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVERAL};
-pub(crate) use begin::{refuses_linked, video_layer_to_convert};
+pub(crate) use begin::{refuses_linked, video_canvas_frame, video_layer_to_convert};
 mod commit;
 mod draw;
 mod in_place;
@@ -50,7 +50,7 @@ use clip::ClipSource;
 pub(crate) use commit::apply_waiting_warp;
 pub(crate) use commit::{
     COMMIT_FIRST, SAVE_FOR_WEB, TASK_BAR_CLICK, answer_live_shape, before_save, commit_for_save, committing, greys_layer_menu, points_preset,
-    transform_document, unsaved_transform,
+    transform_document, unsaved_transform, work_path_preset,
 };
 pub use commit::{apply_box, apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
 #[cfg(test)]
@@ -729,6 +729,9 @@ mod sharp_type_tests;
 
 #[cfg(test)]
 mod reference_point_pref_tests;
+
+#[cfg(test)]
+mod custom_reference_point_bar_tests;
 
 #[cfg(test)]
 mod smart_object_bar_tests;
