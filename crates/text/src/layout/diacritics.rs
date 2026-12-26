@@ -32,7 +32,7 @@ pub(super) enum Mark {
     Still,
 }
 
-/// How `ch` follows the diacritic positions; `None` when it is no mark.
+/// How `ch` follows the diacritic positions; `None` when it is no mark the shaper orders.
 fn mark(ch: char) -> Option<Mark> {
     Some(match u32::from(ch) {
         0x061A | 0x064D | 0x0650 | 0x0656 | 0x065C | 0x065F => Mark::Below,
@@ -95,8 +95,10 @@ struct DrawnMark {
     letter: usize,
 }
 
-/// Has no glyph and is no letter: it only keeps marks apart.
-const GRAPHEME_JOINER: char = '\u{34F}';
+/// Whether `ch` has no glyph and is no letter: a joiner or a variation selector, which only keeps marks apart.
+fn separates(ch: char) -> bool {
+    matches!(ch, '\u{34F}' | '\u{200C}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}')
+}
 
 /// The mark each glyph of `run` draws and the index of that mark's style, in the order the visual clusters give the
 /// glyphs. Empty when no style of the run moves its marks. `text_of` gives the shaped text of a range and `style_of` the
@@ -129,7 +131,7 @@ pub(super) fn glyph_marks<'t>(
         .into_iter()
         .flat_map(|(glyphs, mut chars, rtl)| {
             chars.sort_unstable_by_key(|&(at, ..)| at);
-            let only_marks = chars.iter().all(|&(_, ch, _)| mark(ch).is_some());
+            let only_marks = chars.iter().all(|&(_, ch, _)| separates(ch) || mark(ch).is_some());
             match &font {
                 Some(font) => {
                     let marks = drawn_marks(&chars, |ch| font.charmap().map(ch).is_some());
@@ -163,36 +165,40 @@ const MOVED_FORWARD: [char; 14] =
 fn drawn_marks(chars: &[StyledChar], has: impl Fn(char) -> bool) -> Vec<DrawnMark> {
     let mut drawn = Vec::new();
     // Each part but the first starts with its letter.
-    for (letter, part) in chars.chunk_by(|_, &(_, ch, _)| ch == GRAPHEME_JOINER || mark(ch).is_some()).enumerate() {
-        let mut marks: Vec<(u8, DrawnMark)> = part
-            .iter()
-            .filter(|&&(_, ch, _)| ch != GRAPHEME_JOINER)
-            .filter_map(|&(_, ch, style)| Some((shaping_class(ch), DrawnMark { ch, kind: mark(ch)?, style, letter })))
-            .collect();
-        marks.sort_by_key(|&(class, _)| class);
-        let mut front = 0;
-        for (class, moved_class) in [(220, 22), (230, 26)] {
-            let from = marks.partition_point(|m| m.0 < class);
-            let moved = marks.iter().skip(from).take_while(|(c, m)| *c == class && MOVED_FORWARD.contains(&m.ch)).count();
-            if let Some(range) = marks.get_mut(front..from + moved) {
-                range.rotate_left(from - front);
-                range.iter_mut().take(moved).for_each(|m| m.0 = moved_class);
-            }
-            front += moved;
-        }
-        // A mark of the same class before it keeps a mark from being composed with the letter.
+    for (letter, part) in chars.chunk_by(|_, &(_, ch, _)| separates(ch) || mark(ch).is_some()).enumerate() {
         let mut base = part.first().map(|&(_, ch, _)| ch);
-        let mut before = 0;
-        for (class, m) in marks {
-            if before < class && base.and_then(|l| composed(l, m.ch)).is_some_and(&has) {
-                base = None;
-            } else {
-                before = class;
-                drawn.push(m);
-            }
+        for marks in part.split(|&(_, ch, _)| separates(ch)) {
+            order_marks(marks, letter, base.take(), &has, &mut drawn);
         }
     }
     drawn
+}
+
+/// Appends the `marks` of a letter that nothing separates to `drawn`; `base` is the letter when they stand next to it.
+fn order_marks(marks: &[StyledChar], letter: usize, mut base: Option<char>, has: impl Fn(char) -> bool, drawn: &mut Vec<DrawnMark>) {
+    let mut marks: Vec<(u8, DrawnMark)> =
+        marks.iter().filter_map(|&(_, ch, style)| Some((shaping_class(ch), DrawnMark { ch, kind: mark(ch)?, style, letter }))).collect();
+    marks.sort_by_key(|&(class, _)| class);
+    let mut front = 0;
+    for (class, moved_class) in [(220, 22), (230, 26)] {
+        let from = marks.partition_point(|m| m.0 < class);
+        let moved = marks.iter().skip(from).take_while(|(c, m)| *c == class && MOVED_FORWARD.contains(&m.ch)).count();
+        if let Some(range) = marks.get_mut(front..from + moved) {
+            range.rotate_left(from - front);
+            range.iter_mut().take(moved).for_each(|m| m.0 = moved_class);
+        }
+        front += moved;
+    }
+    // A mark of the same class before it keeps a mark from being composed with the letter.
+    let mut before = 0;
+    for (class, m) in marks {
+        if before < class && base.and_then(|l| composed(l, m.ch)).is_some_and(&has) {
+            base = None;
+        } else {
+            before = class;
+            drawn.push(m);
+        }
+    }
 }
 
 /// Which of `marks` (in the shaper's order) each of `glyphs` (in visual order) draws. A glyph the font maps a mark's
@@ -223,8 +229,8 @@ fn assign(font: &FontRef<'_>, glyphs: &[u32], mut marks: Vec<DrawnMark>, only_ma
 }
 
 /// Gives `slots` the `marks` left over, both in text order. With fewer slots than letters with marks, a ligature has the
-/// marks of the first letters. With fewer slots than marks some glyphs join marks: shadda with the mark after it, else
-/// the first two. One that joins marks of different kinds moves along the line only.
+/// marks of the first letters. With fewer slots than marks some glyphs join marks: a shadda with its letter's next mark,
+/// else the first two. One that joins marks of different kinds moves along the line only.
 fn pair_from_the_end(slots: Vec<&mut Option<(Mark, usize)>>, mut marks: Vec<DrawnMark>) {
     if let Some(last) = slots.len().checked_sub(1) {
         let mut letters: Vec<usize> = marks.iter().map(|m| m.letter).collect();
@@ -234,7 +240,7 @@ fn pair_from_the_end(slots: Vec<&mut Option<(Mark, usize)>>, mut marks: Vec<Draw
         }
     }
     while marks.len() > slots.len().max(1) {
-        let shadda = marks.iter().position(|m| m.ch == '\u{651}').filter(|i| i + 1 < marks.len());
+        let shadda = marks.windows(2).position(|pair| matches!(pair, [a, b] if a.ch == '\u{651}' && a.letter == b.letter));
         let first = shadda.unwrap_or(0);
         let next = marks.remove(first + 1);
         if let Some(joined) = marks.get_mut(first) {
@@ -332,9 +338,14 @@ mod tests {
             ("\u{627}\u{610}\u{653}", vec![Some((Across, 1)), Some((Above, 2))]),
             ("\u{628}\u{64E}\u{301}", vec![Some((Above, 1)), Some((Still, 2))]),
             ("\u{628}\u{64E}\u{34F}", vec![Some((Above, 1))]),
+            ("\u{628}\u{650}\u{34F}\u{651}", vec![Some((Below, 1)), Some((Above, 3))]),
+            ("\u{627}\u{34F}\u{654}", vec![Some((Across, 2))]),
+            ("\u{628}\u{651}\u{200D}\u{650}", vec![Some((Across, 1))]),
+            ("\u{644}\u{651}\u{627}\u{651}\u{650}", vec![Some((Above, 1)), Some((Across, 3))]),
             ("\u{644}\u{651}\u{670}\u{647}\u{650}", vec![Some((Below, 4))]),
             ("\u{628}\u{64E}", vec![None, Some((Above, 1))]),
             ("\u{5D1}\u{5B8}", vec![Some((Across, 1))]),
+            ("\u{5D1}\u{5B8}\u{5BC}", vec![Some((Across, 2)), Some((Across, 1))]),
         ] {
             assert_eq!(pair(text, expected.len()), expected, "{}", text.escape_unicode());
         }

@@ -276,12 +276,9 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
         }
         let sets = (0..20).filter(|n| feature(&format!("ss{:02}", n + 1)) == Some(true)).fold(0i64, |m, n| m | 1 << n);
         style.set(TXT2_STYLISTIC_SETS, E::Int(sets));
-        // A run without the positions may take them from a style sheet of the file, so it gets only changed ones.
         let (diacritic_x, diacritic_y) = stored_diacritics(s.diacritic_x, s.diacritic_y);
-        if txt2_diacritics(style) != (diacritic_x, diacritic_y) {
-            style.set(TXT2_DIACRITIC_X, real(diacritic_x));
-            style.set(TXT2_DIACRITIC_Y, real(diacritic_y));
-        }
+        style.set(TXT2_DIACRITIC_X, real(diacritic_x));
+        style.set(TXT2_DIACRITIC_Y, real(diacritic_y));
         style.set("11", E::Int(txt2_mode(s)));
         run.set("1", E::Int(n));
         out.push(run);
