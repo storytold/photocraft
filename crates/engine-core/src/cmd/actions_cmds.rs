@@ -1186,7 +1186,7 @@ fn move_item(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// `actions.delete`: delete an action, or with `step` one of its steps (which marks the action
 /// as automation's when an automation gate is installed).
-fn delete(s: &mut Session, p: &Value) -> Result<Value> {
+pub(crate) fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     not_playing(s, "actions.delete")?;
     let idx = resolve_call(s.actions().list.actions(), p, "actions.delete")?;
     if let Some(step) = p.get("step") {
@@ -1302,6 +1302,48 @@ fn update_calls_after_delete(list: &mut ActionList, deleted_index: usize, delete
                 let _ = list.replace_step(row, step, edited);
             }
         }
+    }
+}
+
+/// After a set is renamed from `old` to `new` (Set Options…, #26763): every call that names the set
+/// (a Play's, Batch's or Droplet's `set`, a Conditional's `thenSet`, `elseSet` or shared `set`) names
+/// it by its new name, in the list's steps and in a recording's pending journal entries.
+pub(crate) fn rename_set_calls(s: &mut Session, old: &str, new: &str) {
+    let rename = |id: &str, params: &mut Value| -> bool {
+        let keys: &[&str] = match id {
+            "actions.play" | "file.automate.batch" | "file.automate.createDroplet" => &["set"],
+            "actions.conditional" => &["set", "thenSet", "elseSet"],
+            _ => return false,
+        };
+        let mut changed = false;
+        for &key in keys {
+            if params.get(key).and_then(Value::as_str) == Some(old) {
+                params[key] = json!(new);
+                changed = true;
+            }
+        }
+        changed
+    };
+    let list = &mut s.actions_mut().list;
+    for row in 0..list.actions().len() {
+        for step in 0..list.step_count(row) {
+            let original = &list.actions()[row].steps[step];
+            if !matches!(original.command.as_str(), "actions.play" | "actions.conditional" | "file.automate.batch" | "file.automate.createDroplet") {
+                continue;
+            }
+            let mut edited = original.clone();
+            let mut changed = false;
+            visit_calls_with_droplets(step_calls(std::slice::from_mut(&mut edited)), true, &mut |id, params, _| changed |= rename(id, params));
+            if changed {
+                let _ = list.replace_step(row, step, edited);
+            }
+        }
+    }
+    if let Some((from, _)) = s.recording.target {
+        let from = from.min(s.journal.len());
+        visit_calls_with_droplets(pair_calls(&mut s.journal[from..]), true, &mut |id, params, _| {
+            rename(id, params);
+        });
     }
 }
 

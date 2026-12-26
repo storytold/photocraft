@@ -18,9 +18,10 @@ fn facts(app: &PhotocraftApp) -> ActionsMenuFacts {
         .tool_recording(app.session.recording.record_tools)
 }
 
-/// Whether the app offers `command`: Set Options…, Batch… and Button Mode have no counterpart here.
+/// Whether the app offers `command`: Batch… and Button Mode have no counterpart here. Set Options… renames a set
+/// (#26763).
 fn offered(command: ActionsPanelCommands) -> bool {
-    !matches!(command, ActionsPanelCommands::SetOptions | ActionsPanelCommands::Batch | ActionsPanelCommands::ButtonMode)
+    !matches!(command, ActionsPanelCommands::Batch | ActionsPanelCommands::ButtonMode)
 }
 
 /// The rows of the panel menu, in the framework's groups.
