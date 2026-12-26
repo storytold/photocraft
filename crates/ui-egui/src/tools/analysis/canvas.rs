@@ -612,14 +612,17 @@ fn pixel_centre(at: [f64; 2]) -> [f64; 2] {
 /// The ruler line, the sampler marks, the count markers and the note cards over the document, in the canvas body over
 /// `rect`. The marks show with every tool; the line with its handles only with the Ruler. View › Extras off hides the
 /// line (View › Show has no Ruler entry, #11987) and the sampler marks
-/// ([`sampler_marks_visible`]), whose points and Info readouts stay (#11741).
+/// ([`sampler_marks_visible`]), whose points and Info readouts stay (#11741). The sampler marks are drawn only on
+/// canvases that show the active document.
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, host: CanvasHost) {
     let scale = scale_ruler_on(app, host);
     let view = &app.ui.view;
     let (show_count, show_notes, extras) = (view.shows(view.show.count), view.shows(view.show.notes), view.extras);
     let line =
         if app.ui.tool == Tool::Ruler { app.canvas_tools.analysis.ruler_draft.unwrap_or_else(|| ruler_line(app)) } else { ruler_line(app) }.filter(|_| extras);
-    let samplers = if sampler_marks_visible(app) { samplers_of(app).map(|(samplers, _)| samplers) } else { None };
+    // The marks are the active document's: a canvas showing another document draws none.
+    let samplers =
+        if app.session.active_index() == Some(host.idx) && sampler_marks_visible(app) { samplers_of(app).map(|(samplers, _)| samplers) } else { None };
     let groups: Vec<CountGroupMarks> = if show_count {
         app.session.active().map_or_else(Vec::new, |d| {
             d.doc
