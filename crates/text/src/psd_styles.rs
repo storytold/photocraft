@@ -343,7 +343,7 @@ mod tests {
         styles.character.push(CharacterStyleDef {
             id: 4,
             name: "Emphasis".into(),
-            attrs: diff_attrs(&CharStyle { size_pt: 30.0, underline: true, ..Default::default() }, &CharStyle::default()),
+            attrs: diff_attrs(&CharStyle { size_pt: 30.0, underline: true, tsume: 0.6, ..Default::default() }, &CharStyle::default()),
         });
         styles.paragraph.push(ParagraphStyleDef {
             id: 2,
@@ -367,7 +367,7 @@ mod tests {
         let r = read_style_sheets(&out, 72.0).unwrap();
         assert_eq!(r.char_sheets.len(), 1);
         assert_eq!(r.char_sheets[0].1, "Emphasis");
-        assert_eq!((r.char_sheets[0].2.size_pt, r.char_sheets[0].2.underline), (30.0, true));
+        assert_eq!((r.char_sheets[0].2.size_pt, r.char_sheets[0].2.underline, r.char_sheets[0].2.tsume), (30.0, true, 0.6));
         assert_eq!(r.para_sheets[0].1, "Centered");
         assert_eq!(r.para_sheets[0].2.align, TextAlign::Center);
         assert_eq!(r.run_char, vec![None, Some(1)]);
