@@ -42,9 +42,11 @@ fn set(app: &mut PhotocraftApp, id: DialogId, key: &str, value: Value) {
 
 fn ok(app: &mut PhotocraftApp, id: DialogId, command: &str) -> Value {
     let ctx = app.ctx().clone();
+    let before = app.session.journal.len();
     let _ = crate::dialogs::confirm(app, &ctx, id);
     passes(app, 3);
     assert!(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_none(), "OK closed the dialog");
+    assert_eq!(app.session.journal.len(), before + 1, "OK added exactly one journal entry");
     let (name, applied) = app.session.journal.last().expect("a journal entry");
     assert_eq!(name, command, "OK ran the command");
     applied.clone()
@@ -71,7 +73,8 @@ fn defringe_reopens_at_width_1_after_ok() {
         let again = open(&mut app, DEFRINGE);
         assert_eq!(number(&app, again, "width"), Some(1.0), "the next open after OK at {previous}");
         set(&mut app, again, "width", json!(width));
-        ok(&mut app, again, DEFRINGE);
+        let applied = ok(&mut app, again, DEFRINGE);
+        assert_eq!(applied["width"].as_f64(), Some(width as f64), "OK applied the width typed");
         previous = width;
     }
     let last = open(&mut app, DEFRINGE);
