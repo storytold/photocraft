@@ -521,6 +521,38 @@ fn selection_modes() {
 }
 
 #[test]
+fn ellipse_subtract_keeps_the_ring_outside_the_inner_ellipse() {
+    // #26823: after Select Subject, subtracting an ellipse with the Elliptical Marquee
+    // must remove only the inside, not the whole selection.
+    let mut s = session_with_doc(); // 64 x 48
+    s.execute("select.rect", json!({"x": 8, "y": 8, "width": 48, "height": 32, "ellipse": true})).unwrap();
+    s.execute("select.rect", json!({"x": 24, "y": 16, "width": 16, "height": 16, "ellipse": true, "mode": "subtract"})).unwrap();
+    let selection = s.active().unwrap().doc.selection.as_ref().expect("selection remains");
+    // Centre of the subtracted ellipse is clear.
+    assert_eq!(selection.sample_channel(32, 24, 0), 0.0);
+    // The ring outside the inner ellipse is still selected.
+    assert!(selection.sample_channel(16, 24, 0) > 0.5, "outer ring at (16, 24) kept");
+    assert!(selection.sample_channel(50, 24, 0) > 0.5, "outer ring at (50, 24) kept");
+    assert_eq!(
+        s.execute("document.inspect", json!({})).unwrap()["selectionBounds"],
+        json!([8, 8, 48, 32]),
+        "bounds still span the outer ellipse"
+    );
+}
+
+#[test]
+fn ellipse_subtract_with_feather_keeps_the_ring_outside_the_inner_ellipse() {
+    // #26823: the tool's Feather option routes through combine_band, not combine_sparse.
+    let mut s = session_with_doc(); // 64 x 48
+    s.execute("select.rect", json!({"x": 8, "y": 8, "width": 48, "height": 32, "ellipse": true})).unwrap();
+    s.execute("select.rect", json!({"x": 24, "y": 16, "width": 16, "height": 16, "ellipse": true, "mode": "subtract", "feather": 2})).unwrap();
+    let selection = s.active().unwrap().doc.selection.as_ref().expect("selection remains");
+    assert_eq!(selection.sample_channel(32, 24, 0), 0.0);
+    assert!(selection.sample_channel(16, 24, 0) > 0.5, "outer ring at (16, 24) kept");
+    assert!(selection.sample_channel(50, 24, 0) > 0.5, "outer ring at (50, 24) kept");
+}
+
+#[test]
 fn clipping_masks_apply_to_every_selected_layer() {
     // #1248: with several layers selected, Create Clipping Mask clips all but the lowest (the
     // base) and Release releases them all, each as one history step.
