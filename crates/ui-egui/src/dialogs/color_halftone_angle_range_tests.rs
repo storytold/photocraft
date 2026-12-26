@@ -70,7 +70,7 @@ fn typing_arrows_and_sliders_enforce_360_degree_range() {
     for (i, key) in ["channel1", "channel2", "channel3", "channel4"].iter().enumerate() {
         for (typed, want) in [("400", 360.0), ("-400", -360.0)] {
             type_channel(&mut h, i, typed);
-            assert!(alerts(&h).iter().any(|m| m.contains("-360") && m.contains("360") && m.contains("Closest value inserted")), "{key} {typed}");
+            assert!(alerts(&h).iter().any(|m| m.contains("between -360") && m.contains("and 360") && m.contains("Closest value inserted")), "{key} {typed}");
             assert_eq!(val(&h, id, key), want, "{key} {typed}");
             while !alerts(&h).is_empty() {
                 h.key_press(Key::Enter);
@@ -108,14 +108,21 @@ fn script_and_smart_filter_preserve_angles_outside_dialog_range() {
     let layer = app.session.active().unwrap().active_layer.unwrap();
     let id = super::open_smart_edit(&mut app, CMD, &rec, json!({"layer": layer.0, "index": 0})).unwrap();
     let mut h = harness(app);
-    assert_eq!((val(&h, id, "channel1"), val(&h, id, "channel2")), (400.0, -400.0));
+    // Only visiting a field that holds a wider angle leaves it alone.
+    focus_channel(&mut h, 0);
+    h.key_press(Key::Tab);
+    h.run_steps(4);
+    assert_eq!((val(&h, id, "channel1"), val(&h, id, "channel2"), alerts(&h)), (400.0, -400.0, vec![]));
     let ctx = h.ctx.clone();
+    // An edit of another row shows that OK writes the filter.
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "maxRadius", json!(9)).unwrap();
     crate::dialogs::confirm(h.state_mut(), &ctx, id).expect("confirm should succeed");
     h.run_steps(4);
     let photocraft_doc::LayerContent::Smart(sm) = &h.state().session.active().unwrap().doc.layer(layer).unwrap().content else {
         panic!("expected smart object")
     };
-    assert_eq!((sm.smart_filters[0].params["channel1"].as_f64(), sm.smart_filters[0].params["channel2"].as_f64()), (Some(400.0), Some(-400.0)));
+    let stored = |key: &str| sm.smart_filters[0].params[key].as_f64();
+    assert_eq!((stored("maxRadius"), stored("channel1"), stored("channel2")), (Some(9.0), Some(400.0), Some(-400.0)));
 }
 #[test]
 fn recorded_step_preserves_angle_outside_dialog_range() {

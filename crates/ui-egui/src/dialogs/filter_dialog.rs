@@ -1775,8 +1775,8 @@ pub(crate) fn radial_center_percent(recorded: &Map<String, Value>) -> Option<[f6
     (x.is_some() || y.is_some()).then(|| [x.unwrap_or(0.5) * 100.0, y.unwrap_or(0.5) * 100.0])
 }
 
-/// Returns recorded Color Halftone screen angles (`channel1`–`channel4`) that fit the command's
-/// raw parameter range (`-10000..=10000`) when the narrowed dialog row refuses them (#27322).
+/// The Color Halftone screen angles (`channel1`–`channel4`) among `values` that fit the command's own range
+/// (`-10000..=10000`). Callers pass the recorded values the narrower dialog rows refused (#27322).
 pub(crate) fn color_halftone_raw_angles<'a>(values: impl IntoIterator<Item = (&'a str, &'a Value)>) -> Vec<(String, FieldValue)> {
     let mut values = values.into_iter().filter(|(key, _)| COLOR_HALFTONE_CHANNELS.contains(key)).peekable();
     if values.peek().is_none() {
