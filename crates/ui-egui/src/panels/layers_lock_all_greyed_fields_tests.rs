@@ -67,8 +67,13 @@ fn lock_all_greys_the_fields_and_partial_locks_leave_them_live() {
     assert!(h.query_all_by_label("Darken").next().is_none(), "the greyed blend mode opens no list");
     assert_eq!(layer_and_history(&h), before, "the locked layer is unchanged");
 
-    set_locks(&mut h, json!({"all": false, "position": true, "pixels": true, "transparency": true}));
-    assert_disabled(&h, false, "with Lock All off and every partial lock on");
+    // Lock All off, one partial lock at a time; the last one stays on while the fields take typing again.
+    for lock in ["position", "pixels", "transparency"] {
+        let mut locks = json!({"all": false, "position": false, "pixels": false, "transparency": false});
+        locks[lock] = json!(true);
+        set_locks(&mut h, locks);
+        assert_disabled(&h, false, lock);
+    }
     type_40(&mut h, "Opacity");
     type_40(&mut h, "Fill");
     let (_, opacity, fill, _) = layer_and_history(&h);

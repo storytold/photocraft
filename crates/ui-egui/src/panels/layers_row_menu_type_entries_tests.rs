@@ -57,6 +57,7 @@ fn label(row: &MenuRow<String>) -> &str {
     match row {
         MenuRow::Entry(entry) | MenuRow::Shortcut(entry, _) => entry.label().as_str(),
         MenuRow::Submenu(label, _) => label.as_str(),
+        _ => "",
     }
 }
 

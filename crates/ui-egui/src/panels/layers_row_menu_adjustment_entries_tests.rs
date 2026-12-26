@@ -74,6 +74,7 @@ fn replacement_from_the_row_menu_preserves_everything_except_the_adjustment() {
         rows.iter().any(|row| match row {
             MenuRow::Entry(entry) | MenuRow::Shortcut(entry, _) => entry.label().as_str() == name,
             MenuRow::Submenu(label, _) => label.as_str() == name,
+            _ => false,
         })
     };
     assert!(listed("Blending Options…") && !listed("Edit Adjustment…") && !listed("Replace Adjustment"), "a pixel layer's menu has neither entry");

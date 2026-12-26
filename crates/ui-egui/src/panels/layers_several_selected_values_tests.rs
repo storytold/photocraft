@@ -88,7 +88,7 @@ fn both_click_orders_show_the_topmost_selected_layers_values_and_edit_every_laye
             select(&mut app, first, second);
             let tree = PhotoLayers::new(&app, app.session.active().unwrap(), &Default::default(), false, None);
             let shown = tree.properties().unwrap();
-            assert_eq!((shown.blend.as_str(), shown.opacity.round(), shown.fill.round()), want, "{first}, then {second}");
+            assert_eq!((shown.blend_key.as_str(), shown.opacity.round(), shown.fill.round()), want, "{first}, then {second}");
             let mut targets = tree.targets();
             let mut ids: Vec<_> = edited.iter().map(|name| layer_id(&app, name)).collect();
             targets.sort();
