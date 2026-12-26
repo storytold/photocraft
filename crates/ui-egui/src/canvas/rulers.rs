@@ -132,14 +132,86 @@ impl Looks {
     }
 }
 
+/// A choice of the two kinds of guide: canvas guides, and artboard guides, which lie on an artboard (#26787).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GuideKinds {
+    pub(crate) canvas: bool,
+    pub(crate) artboard: bool,
+}
+
+impl GuideKinds {
+    const ALL: Self = Self { canvas: true, artboard: true };
+
+    /// The kinds a document shows: View › Show › Canvas Guides and Artboard Guides, each under Guides and Extras.
+    pub(crate) fn shown(app: &PhotocraftApp, doc: Option<photocraft_doc::DocId>) -> Self {
+        let show = app.document_show(doc);
+        let shown = |kind: bool| show.guides && app.ui.view.shows(kind);
+        Self { canvas: shown(show.canvas_guides), artboard: shown(show.artboard_guides) }
+    }
+
+    /// The kinds that `guides` have on the artboards of `doc`.
+    pub(crate) fn among(doc: &photocraft_doc::Document, guides: &photocraft_doc::Guides) -> Self {
+        let boards = boards_of(doc, None);
+        let any = |on_board: bool| positions(guides).any(|(vertical, position)| on_any(&boards, vertical, position) == on_board);
+        Self { canvas: any(false), artboard: any(true) }
+    }
+
+    pub(crate) fn any(self) -> bool {
+        self.canvas || self.artboard
+    }
+
+    fn includes(self, on_board: bool) -> bool {
+        if on_board { self.artboard } else { self.canvas }
+    }
+}
+
+/// Every guide as (vertical, position), the vertical ones first.
+fn positions(guides: &photocraft_doc::Guides) -> impl Iterator<Item = (bool, f64)> + '_ {
+    guides.vertical.iter().map(|&position| (true, position)).chain(guides.horizontal.iter().map(|&position| (false, position)))
+}
+
+/// Whether a guide at `position` belongs to the board `rect`: it falls strictly inside the board across the guide, as
+/// Clear Selected Artboard Guides decides.
+fn crosses(rect: &DocRect, vertical: bool, position: f64) -> bool {
+    if vertical { rect.x0 < position && position < rect.x1 } else { rect.y0 < position && position < rect.y1 }
+}
+
+fn on_any(boards: &[(bool, DocRect)], vertical: bool, position: f64) -> bool {
+    boards.iter().any(|(_, rect)| crosses(rect, vertical, position))
+}
+
+/// Shows the kind of the active document's guide just placed at, or moved to, `position`.
+pub(crate) fn reveal_kind_at(app: &mut PhotocraftApp, vertical: bool, position: f64) {
+    let Some(st) = app.session.active() else { return };
+    let on_board = on_any(&boards_of(&st.doc, None), vertical, position);
+    app.reveal_guide_kinds(GuideKinds { canvas: !on_board, artboard: on_board });
+}
+
+/// Runs `command`, which adds guides, and shows the kinds it added unless every guide is hidden.
+pub(crate) fn run_adding_guides(app: &mut PhotocraftApp, command: &str, params: serde_json::Value) -> photocraft_engine::Result<serde_json::Value> {
+    let before = app.session.active().map(|st| st.doc.guides.clone()).unwrap_or_default();
+    let result = app.run_typed(command, params)?;
+    if let Some(st) = app.session.active().filter(|st| GuideKinds::shown(app, Some(st.doc.id)).any()) {
+        let mut added = st.doc.guides.clone();
+        // The command adds its guides after those already there.
+        added.vertical.drain(..before.vertical.len().min(added.vertical.len()));
+        added.horizontal.drain(..before.horizontal.len().min(added.horizontal.len()));
+        let kinds = GuideKinds::among(&st.doc, &added);
+        app.reveal_guide_kinds(kinds);
+    }
+    Ok(result)
+}
+
 /// How the guide at `position` across a vertical (`vertical`) or horizontal guide is drawn among `boards` (each board's
 /// rect, with whether it is the active one): its look and where it runs along its length, or `None` when it is not
-/// drawn (#8650). A guide belongs to a board when its position falls strictly inside the board across the guide, as
-/// Clear Selected Artboard Guides decides, and then runs only across that board; the active board wins over the
-/// others. A guide on no board is a canvas guide and runs across the whole view, as before, and so is every guide
-/// while no board is active.
-fn place(boards: &[(bool, DocRect)], looks: &Looks, vertical: bool, position: f64) -> Option<(Look, Option<(f64, f64)>)> {
-    let on = |rect: &DocRect| if vertical { rect.x0 < position && position < rect.x1 } else { rect.y0 < position && position < rect.y1 };
+/// drawn (#8650). A guide of a board ([`crosses`]) runs only across that board; the active board wins over the
+/// others. A guide on no board is a canvas guide and runs across the whole view, as before. While no board is active
+/// every guide looks like a canvas guide, but `kinds` still hides a board's guide by its own kind (#26787).
+fn place(boards: &[(bool, DocRect)], kinds: GuideKinds, looks: &Looks, vertical: bool, position: f64) -> Option<(Look, Option<(f64, f64)>)> {
+    if !kinds.includes(on_any(boards, vertical, position)) {
+        return None;
+    }
+    let on = |rect: &DocRect| crosses(rect, vertical, position);
     let span = |rect: &DocRect| if vertical { (rect.y0, rect.y1) } else { (rect.x0, rect.x1) };
     if !boards.iter().any(|(active, _)| *active) {
         return Some((looks.canvas, None));
@@ -155,13 +227,14 @@ fn place(boards: &[(bool, DocRect)], looks: &Looks, vertical: bool, position: f6
 
 /// The guides `rulers::show` hands to `Guides`: `list` (the document's, or a dialog's preview) keyed with
 /// [`guide_select::key`], placed among `boards` by [`place`] (none for a preview: every guide a canvas guide), each in
-/// its own colour or its look's. A guide that is not drawn is left out, so it takes no click and no drag.
-fn guides_of(list: &photocraft_doc::Guides, looks: &Looks, boards: &[(bool, DocRect)], locked: bool) -> Vec<Guide> {
+/// its own colour or its look's. A guide that is not drawn (`kinds` hides it too) is left out, so it takes no click and
+/// no drag.
+fn guides_of(list: &photocraft_doc::Guides, kinds: GuideKinds, looks: &Looks, boards: &[(bool, DocRect)], locked: bool) -> Vec<Guide> {
     let mut out = Vec::with_capacity(list.vertical.len() + list.horizontal.len());
     let stored_color = list.color_lookup();
     for (vertical, positions) in [(true, &list.vertical), (false, &list.horizontal)] {
         for (index, &position) in positions.iter().enumerate() {
-            let Some(((color, line), span)) = place(boards, looks, vertical, position) else { continue };
+            let Some(((color, line), span)) = place(boards, kinds, looks, vertical, position) else { continue };
             let [r, g, b] = stored_color(vertical, position).unwrap_or(color);
             let mut guide = Guide::new(guide_select::key(vertical, index), along(vertical), position);
             guide.span = span;
@@ -174,14 +247,44 @@ fn guides_of(list: &photocraft_doc::Guides, looks: &Looks, boards: &[(bool, DocR
     out
 }
 
-/// Whether the active document's guide of an orientation at `position` is drawn, as [`show`] places it: a guide on an
-/// inactive board is not drawn while Show Inactive Artboard Guides is off, and a guide that is not drawn cannot stay
+/// Whether the active document's guide of an orientation at `position` is drawn, as [`show`] places it: a guide of a
+/// hidden kind, or on an inactive board while Show Inactive Artboard Guides is off, is not drawn and cannot stay
 /// selected.
 pub(crate) fn is_drawn(app: &PhotocraftApp, vertical: bool, position: f64) -> bool {
     let Some(st) = app.session.active() else { return false };
-    let g = &app.session.prefs().guides_grid_and_slices;
-    let looks = Looks::new(g, (pref_rgb(&g.guide_color, [74, 255, 255]), guide_style_line(g.guide_style)));
-    place(&boards_of(&st.doc, st.active_layer), &looks, vertical, position).is_some()
+    let looks = document_looks(&app.session.prefs().guides_grid_and_slices);
+    let kinds = GuideKinds::shown(app, Some(st.doc.id));
+    place(&boards_of(&st.doc, st.active_layer), kinds, &looks, vertical, position).is_some()
+}
+
+/// The looks of the document's own guides.
+fn document_looks(g: &GuidesGridAndSlices) -> Looks {
+    Looks::new(g, (pref_rgb(&g.guide_color, [74, 255, 255]), guide_style_line(g.guide_style)))
+}
+
+/// A guide of the document as [`show`] draws it.
+pub(crate) struct DrawnGuide {
+    /// The axis it runs along.
+    pub(crate) along: Axis,
+    pub(crate) position: f64,
+    /// The length it is drawn over; `None` across the whole view.
+    pub(crate) extent: Option<(f64, f64)>,
+}
+
+/// The guides of `doc` of the shown `kinds` drawn while `active_layer` is active, as [`show`] places them. Snapping
+/// pulls to these (#27081).
+pub(crate) fn drawn_guides(
+    doc: &photocraft_doc::Document,
+    active_layer: Option<photocraft_doc::LayerId>,
+    kinds: GuideKinds,
+    g: &GuidesGridAndSlices,
+) -> Vec<DrawnGuide> {
+    let (boards, looks) = (boards_of(doc, active_layer), document_looks(g));
+    let placed = |vertical: bool, position: f64| {
+        place(&boards, kinds, &looks, vertical, position).map(|(_, extent)| DrawnGuide { along: along(vertical), position, extent })
+    };
+    let vertical = doc.guides.vertical.iter().filter_map(|x| placed(true, *x));
+    vertical.chain(doc.guides.horizontal.iter().filter_map(|y| placed(false, *y))).collect()
 }
 
 /// The artboards of `doc` as (active, rect): the board of `active_layer` is the active one, as the canvas's page frames
@@ -360,7 +463,6 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     let zero = Point::new(doc.ruler_origin[0], doc.ruler_origin[1]);
     let page = DocRect::new(0.0, 0.0, w, h);
 
-    let show = app.document_show(Some(doc.id));
     if app.grid_visible(Some(doc.id)) {
         let preview = crate::prefs_ui::overlay_preview(app);
         let grid = preview.as_ref().unwrap_or(g);
@@ -395,17 +497,16 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
         (None, Some((list, c))) => (list, [c.r(), c.g(), c.b()]),
         (None, None) => (&doc.guides, preference),
     };
-    // Canvas guides follow View › Show › Canvas Guides (and Extras). Guides masters that flag (#18533), and the
-    // same gate decides whether guides take clicks and snap.
-    let visible = show.guides && app.ui.view.shows(show.canvas_guides);
-    // A guide dragged out of a ruler is placed with the guides hidden, and placing it shows them.
-    if !visible && !previewing && ruler.is_none() {
+    // Each kind follows its own View › Show entry (#26787); the same kinds decide which guides take clicks and snap.
+    let kinds = if previewing { GuideKinds::ALL } else { GuideKinds::shown(app, Some(doc.id)) };
+    // A guide dragged out of a ruler is placed with the guides hidden, and placing it shows its kind.
+    if !kinds.any() && ruler.is_none() {
         return None;
     }
     // The document's guides on an artboard document draw on their boards (#8650); a preview's draw as canvas guides.
     let boards = if previewing { Vec::new() } else { boards_of(doc, st.active_layer) };
     let looks = Looks::new(g, (color, guide_style_line(g.guide_style)));
-    let shown = guides_of(list, &looks, &boards, app.ui.extras.lock_guides);
+    let shown = guides_of(list, kinds, &looks, &boards, app.ui.extras.lock_guides);
     // The selected guide, found by its position in the list shown; none while New Guide edits a guide.
     let selected = edit_preview.is_none().then(|| guide_select::selected(app)).flatten().and_then(|(vertical, index)| {
         let positions = if vertical { &doc.guides.vertical } else { &doc.guides.horizontal };
@@ -483,7 +584,12 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
                     "position": round(guide.position),
                     "toOrientation": orientation(is_vertical(guide.along)),
                 });
-                status = status.and(app.run("view.moveGuide", params).map(drop));
+                let moved = app.run("view.moveGuide", params).map(drop);
+                if moved.is_ok() {
+                    // A guide moved onto or off a board stays shown.
+                    reveal_kind_at(app, is_vertical(guide.along), round(guide.position));
+                }
+                status = status.and(moved);
             }
         }
         let mut gone: Vec<(bool, usize)> = shown.iter().filter(|g| !after.iter().any(|a| a.key == g.key)).map(|g| guide_select::unkey(g.key)).collect();
@@ -494,9 +600,9 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
         for guide in after.iter().filter(|guide| passed(guide.key).is_none()) {
             let params = json!({"orientation": orientation(is_vertical(guide.along)), "position": round(guide.position)});
             status = status.and(app.run("view.newGuide", params).map(drop));
-            // A guide placed out of a ruler shows the guides.
+            // A guide placed out of a ruler shows its kind.
             app.ui.view.extras = true;
-            app.set_show_canvas_guides(true);
+            reveal_kind_at(app, is_vertical(guide.along), round(guide.position));
         }
         if let Err(e) = status {
             app.ui.status = e;
@@ -517,7 +623,10 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
         let (vertical, index) = guide_select::unkey(key);
         let params = json!({"orientation": orientation(vertical), "index": index, "toOrientation": orientation(!vertical), "position": position});
         match app.run("view.moveGuide", params) {
-            Ok(_) => select_position(app, !vertical, position),
+            Ok(_) => {
+                reveal_kind_at(app, !vertical, position);
+                select_position(app, !vertical, position);
+            }
             Err(e) => app.ui.status = e,
         }
     }
