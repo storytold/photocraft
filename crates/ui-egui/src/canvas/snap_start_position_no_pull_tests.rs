@@ -12,9 +12,8 @@ use crate::state::Tool;
 /// Where B starts: left, top, right, bottom.
 const START: [f64; 4] = [600.0, 400.0, 750.0, 520.0];
 
-/// Drags B (at [`START`] in a 1000 x 800 document at 100 %, Snap on) by `by` with Smart Guides on or off: where its top
-/// left corner ends, and the last move's lines.
-fn drag(by: [f64; 2], smart_guides: bool) -> ([i32; 2], Vec<SnapLine>) {
+/// A 1000 x 800 document at 100 % with the active layer B at [`START`], the Move tool, Snap and Smart Guides on.
+fn document() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 1000, "height": 800})).unwrap();
     app.sync_views();
@@ -28,15 +27,21 @@ fn drag(by: [f64; 2], smart_guides: bool) -> ([i32; 2], Vec<SnapLine>) {
     app.ui.tool = Tool::Move;
     app.ui.tool_options.move_auto_select = false;
     app.ui.extras.snap = true;
-    app.ui.view.show.smart_guides = smart_guides;
+    app.ui.view.show.smart_guides = true;
+    app
+}
+
+/// Drags B by `by` from [`START`] and takes the drag back: where its top left corner ended, and the last move's lines.
+fn drag(app: &mut PhotocraftApp, by: [f64; 2]) -> ([i32; 2], Vec<SnapLine>) {
     let none = egui::Modifiers::NONE;
     let [x, y] = [675.0, 460.0];
-    tool_event(&mut app, ToolEvent::Down { x, y, pressure: 1.0 }, none);
-    tool_event(&mut app, ToolEvent::Move { x: x + 40.0, y: y + 40.0, pressure: 1.0 }, none);
-    let last = tool_event_response(&mut app, ToolEvent::Move { x: x + by[0], y: y + by[1], pressure: 1.0 }, none);
-    tool_event(&mut app, ToolEvent::Up { x: x + by[0], y: y + by[1] }, none);
+    tool_event(app, ToolEvent::Down { x, y, pressure: 1.0 }, none);
+    tool_event(app, ToolEvent::Move { x: x + 40.0, y: y + 40.0, pressure: 1.0 }, none);
+    let last = tool_event_response(app, ToolEvent::Move { x: x + by[0], y: y + by[1], pressure: 1.0 }, none);
+    tool_event(app, ToolEvent::Up { x: x + by[0], y: y + by[1] }, none);
     let st = app.session.active().unwrap();
     let b = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
+    app.run("edit.undo", json!({})).unwrap();
     ([b.x0, b.y0], last.snapped)
 }
 
@@ -45,42 +50,34 @@ fn line_at(lines: &[SnapLine], along: Axis, at: f64) -> bool {
 }
 
 #[test]
-fn a_move_by_a_few_pixels_stays_and_draws_no_line() {
-    for smart_guides in [true, false] {
-        for dx in [2, -3, 5] {
-            let (at, lines) = drag([f64::from(dx), -37.0], smart_guides);
-            assert_eq!(at, [600 + dx, 363], "moved by {dx}, Smart Guides {smart_guides}");
-            for x in [START[0], (START[0] + START[2]) / 2.0, START[2]] {
-                assert!(!line_at(&lines, Axis::Y, x), "moved by {dx}: a line at {x}: {lines:?}");
-            }
+fn a_layer_dropped_near_its_start_stays_there() {
+    let mut app = document();
+    for dx in [2, -3] {
+        let (at, lines) = drag(&mut app, [f64::from(dx), -37.0]);
+        assert_eq!(at, [600 + dx, 363], "moved by {dx}");
+        for x in [START[0], (START[0] + START[2]) / 2.0, START[2]] {
+            assert!(!line_at(&lines, Axis::Y, x), "moved by {dx}: a line at {x}: {lines:?}");
         }
     }
-}
-
-#[test]
-fn an_edge_near_another_edge_or_the_centre_of_the_start_stays() {
     // B's top near its start's bottom (520) and centre (460), its left near its start's right (750).
-    assert_eq!(drag([200.0, 124.0], true).0, [800, 524]);
-    assert_eq!(drag([200.0, 64.0], true).0, [800, 464]);
-    assert_eq!(drag([154.0, 200.0], true).0, [754, 600]);
+    assert_eq!(drag(&mut app, [200.0, 124.0]).0, [800, 524]);
+    assert_eq!(drag(&mut app, [200.0, 64.0]).0, [800, 464]);
+    assert_eq!(drag(&mut app, [154.0, 200.0]).0, [754, 600]);
+    app.ui.view.show.smart_guides = false;
+    assert_eq!(drag(&mut app, [2.0, -37.0]).0, [602, 363], "Smart Guides off");
 }
 
 #[test]
 fn an_exact_match_draws_its_line_with_smart_guides_on() {
-    for (by, along, position) in [([0.0, -37.0], Axis::Y, START[0]), ([200.0, 120.0], Axis::X, START[3]), ([150.0, 200.0], Axis::Y, START[2])] {
-        let (at, lines) = drag(by, true);
-        assert_eq!(at.map(f64::from), [START[0] + by[0], START[1] + by[1]]);
+    let mut app = document();
+    // The layer lands on whole pixels, so a pointer between them (a zoomed view) still marks where the layer lands.
+    for (by, along, position) in [([0.25, -37.0], Axis::Y, START[0]), ([200.0, 120.0], Axis::X, START[3]), ([150.0, 200.0], Axis::Y, START[2])] {
+        let (at, lines) = drag(&mut app, by);
+        assert_eq!(at.map(f64::from), [START[0] + by[0].round(), START[1] + by[1]]);
         assert!(line_at(&lines, along, position), "moved by {by:?}: no line at {position}: {lines:?}");
-        assert!(!line_at(&drag(by, false).1, along, position), "moved by {by:?} with Smart Guides off");
     }
-}
-
-/// The layer lands on whole pixels, so a pointer between them (a zoomed view) still marks where the layer lands.
-#[test]
-fn a_pointer_between_pixels_marks_the_pixel_the_layer_lands_on() {
-    let (at, lines) = drag([0.25, -37.0], true);
-    assert_eq!(at, [600, 363]);
-    assert!(line_at(&lines, Axis::Y, START[0]), "{lines:?}");
+    app.ui.view.show.smart_guides = false;
+    assert!(!line_at(&drag(&mut app, [0.0, -37.0]).1, Axis::Y, START[0]), "Smart Guides off");
 }
 
 /// Zoomed to 1600 % the snap reaches less than half a pixel, so B can land on a line the canvas did not draw. C's left

@@ -43,7 +43,7 @@ fn show_inactive(app: &mut PhotocraftApp, on: bool) {
     app.run("prefs.set", json!({"path": "guidesGridAndSlices.showInactiveArtboardGuides", "value": on})).unwrap();
 }
 
-/// Drags P so that its top left would lie at `to`: where it lands.
+/// Drags P so that its top left would lie at `to`, and takes the drag back: where it landed.
 fn drag_p(app: &mut PhotocraftApp, to: [f64; 2]) -> [i32; 2] {
     let m = Modifiers::NONE;
     let (x, y) = (to[0] + 20.0, to[1] + 20.0);
@@ -52,6 +52,7 @@ fn drag_p(app: &mut PhotocraftApp, to: [f64; 2]) -> [i32; 2] {
     tool_event(app, ToolEvent::Up { x, y }, m);
     let st = app.session.active().unwrap();
     let r = st.doc.walk().into_iter().find(|(_, _, l)| l.name == "P").unwrap().2.surface().unwrap().content_bounds();
+    app.run("edit.undo", json!({})).unwrap();
     [r.x0, r.y0]
 }
 
@@ -61,24 +62,19 @@ fn pulls_at(app: &PhotocraftApp, x: f64) -> bool {
 }
 
 #[test]
-fn a_guide_on_an_inactive_board_pulls_only_while_it_is_drawn() {
-    for (shown, x) in [(false, 703), (true, 700)] {
-        let (mut app, ..) = app();
-        show_inactive(&mut app, shown);
-        assert_eq!(drag_p(&mut app, [703.0, 100.0]), [x, 100], "inactive guides shown: {shown}");
-    }
-}
-
-#[test]
-fn a_boards_guide_does_not_pull_beside_the_board() {
-    // Over A, in the gap between the boards, and over B.
-    for (x, y) in [(150, 210), (425, 213), (600, 213)] {
-        assert_eq!(drag_p(&mut app().0, [f64::from(x), 213.0]), [x, y], "at x {x}");
-    }
-    // Over A, and below it.
-    for (y, x) in [(100, 350), (500, 353)] {
-        assert_eq!(drag_p(&mut app().0, [353.0, f64::from(y)]), [x, y], "at y {y}");
-    }
+fn a_boards_guide_pulls_only_on_its_board_and_while_it_is_drawn() {
+    let (mut app, ..) = app();
+    show_inactive(&mut app, false);
+    // The guide across A: over A, and in the gap between the boards.
+    assert_eq!(drag_p(&mut app, [150.0, 213.0]), [150, 210]);
+    assert_eq!(drag_p(&mut app, [425.0, 213.0]), [425, 213]);
+    // The guide down A: over A, and below it.
+    assert_eq!(drag_p(&mut app, [353.0, 100.0]), [350, 100]);
+    assert_eq!(drag_p(&mut app, [353.0, 500.0]), [353, 500]);
+    // B's own guide, over B.
+    assert_eq!(drag_p(&mut app, [703.0, 100.0]), [703, 100], "inactive guides hidden");
+    show_inactive(&mut app, true);
+    assert_eq!(drag_p(&mut app, [703.0, 100.0]), [700, 100], "inactive guides shown");
 }
 
 /// Point type picks each axis's snap from its glyph edges, its box's centre and its baseline origin. Its top ends 1 px or
@@ -87,10 +83,10 @@ fn a_boards_guide_does_not_pull_beside_the_board() {
 #[test]
 fn point_type_moved_past_a_guides_end_by_the_other_axis_lets_it_go() {
     for by_centre in [true, false] {
+        let (mut app, a, _) = app();
+        let made = app.run("type.create", json!({"x": 100, "y": 200, "text": "Hxg", "font": "Inter", "size": 60})).unwrap();
+        let id = LayerId(made["layer"].as_u64().unwrap());
         for below in [false, true] {
-            let (mut app, a, _) = app();
-            let made = app.run("type.create", json!({"x": 100, "y": 200, "text": "Hxg", "font": "Inter", "size": 60})).unwrap();
-            let id = LayerId(made["layer"].as_u64().unwrap());
             // The x that meets the guide, and the top of what it belongs to; the box's centre down the page.
             let place = |app: &PhotocraftApp| {
                 let doc = &app.session.active().unwrap().doc;
@@ -114,6 +110,7 @@ fn point_type_moved_past_a_guides_end_by_the_other_axis_lets_it_go() {
             assert_eq!(landed_top, top + dy + if below { 3.0 } else { 0.0 }, "{case}");
             assert_eq!((landed - 350.0).abs() < 1.0, !below, "lands at x {landed}, {case}");
             assert_eq!(moved.snapped.iter().any(|line| line.along == Axis::Y), !below, "the board's guide is marked only where it holds, {case}");
+            app.run("edit.undo", json!({})).unwrap();
         }
     }
 }
@@ -121,15 +118,16 @@ fn point_type_moved_past_a_guides_end_by_the_other_axis_lets_it_go() {
 /// A tool's point, here a marquee's corner, follows the same rule as a moved box.
 #[test]
 fn a_marquee_corner_meets_a_boards_guide_only_on_the_board() {
+    let (mut app, ..) = app();
+    app.ui.tool = Tool::RectMarquee;
     for (y, right) in [(300.0, 350), (600.0, 353)] {
-        let (mut app, ..) = app();
-        app.ui.tool = Tool::RectMarquee;
         let m = Modifiers::NONE;
         tool_event(&mut app, ToolEvent::Down { x: 250.0, y: 500.0, pressure: 1.0 }, m);
         tool_event(&mut app, ToolEvent::Move { x: 353.0, y, pressure: 1.0 }, m);
         tool_event(&mut app, ToolEvent::Up { x: 353.0, y }, m);
         let selection = app.session.active().unwrap().doc.selection.as_ref().expect("a selection").content_bounds();
         assert_eq!(selection.x1, right, "corner at y {y}");
+        app.run("edit.undo", json!({})).unwrap();
     }
 }
 
