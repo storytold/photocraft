@@ -73,7 +73,7 @@ fn bleed_after_ok(h: &mut H, id: DialogId, unit: &str, width: &str) -> f64 {
     let ctx = h.ctx.clone();
     let dialog = h.state_mut().framework.dialogs.get_mut::<BleedDialog>().expect("the Bleed dialog");
     dialog.set_json_field(&ctx, "width.unit", json!(unit)).expect("the unit is one of the menu's");
-    h.run_steps(3);
+    h.run_steps(1);
     enter_width(h, width);
     press_ok(h);
     assert!(bleed_values(h).is_none(), "OK closes the Bleed dialog");
@@ -133,33 +133,48 @@ fn stated_limit(alert: &str) -> f64 {
     after.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{alert}"))
 }
 
-/// The refusal speaks in the Bleed dialog's unit, without the engine's command id or its inches. The limit it gives is
-/// a width that dialog takes, and the next hundredth is refused: the shown limit is the widest, so it is not rounded up
-/// to what the engine's own check refuses. The shorter side is 792 px at 72 ppi printed at 10%, 1.1 in, so half of it
-/// (0.55 in, 13.97 mm, 39.6 pt) is a width of two decimals in every unit, and one the engine refuses.
+/// The refusal speaks in the Bleed dialog's unit, without the engine's command id or its inches, and the limit it gives
+/// is a width that dialog takes. In points: millimetres are what the dialog falls back to.
 #[test]
-fn a_refused_bleed_names_the_widest_one_taken_in_the_dialogs_unit_and_keeps_the_bleed() {
+fn a_refused_bleed_names_a_limit_the_dialog_takes_in_its_unit_and_keeps_the_bleed() {
     let (mut h, id) = print_dialog_with(json!({"width": 1584, "height": 792, "resolution": 72, "name": "Bleed"}), json!({"scale": 10.0}));
-    for (unit, width, per_inch) in [("mm", "76.2", 25.4), ("pt", "216", 72.0), ("in", "3", 1.0)] {
-        let alert = refusal_alert(&mut h, id, unit, width);
-        close_alert(&mut h);
-        assert!(!alert.contains("file.print"), "{unit}: no command id: {alert}");
-        assert!(!alert.contains("3.000"), "{unit}: not the engine's inches: {alert}");
-        assert!(alert.contains(&format!(" {unit} or less.")), "the limit is in {unit}: {alert}");
-        let limit = stated_limit(&alert);
-        let taken = bleed_after_ok(&mut h, id, unit, &limit.to_string());
-        assert!(limit > 0.0 && (taken - limit / per_inch).abs() < 1e-6, "{unit}: the stated limit {limit} is taken, not {taken}: {alert}");
-        refusal_alert(&mut h, id, unit, &format!("{:.2}", limit + 0.01));
-        close_alert(&mut h);
-    }
+    let alert = refusal_alert(&mut h, id, "pt", "216");
+    close_alert(&mut h);
+    assert!(!alert.contains("file.print"), "no command id: {alert}");
+    assert!(!alert.contains("3.000"), "not the engine's inches: {alert}");
+    assert!(alert.contains(" pt or less."), "the limit is in points: {alert}");
+    let limit = stated_limit(&alert);
+    let taken = bleed_after_ok(&mut h, id, "pt", &limit.to_string());
+    assert!(limit > 0.0 && (taken - limit / 72.0).abs() < 1e-6, "the stated limit {limit} is taken, not {taken}: {alert}");
 }
 
-/// No width above zero fits a one-point image, so the alert does not offer a range that is empty (0.00 in or less
-/// reads as a width to type) and says what is taken: no bleed, entered as 0.
+/// The limit is the widest width of two decimals the engine lays out with, and the next hundredth is refused: it is not
+/// rounded up to what the engine's own check refuses. The shorter side prints 1.1 in long, so half of it (0.55 in,
+/// 13.97 mm, 39.6 pt) is a width of two decimals in every unit, and one the engine refuses. A one-point image takes no
+/// width above zero, so the text does not offer an empty range (0.00 in or less reads as a width to type) but says to
+/// enter 0.
 #[test]
-fn a_print_too_small_for_any_bleed_says_to_enter_zero() {
-    let (mut h, id) = print_dialog_with(json!({"width": 1, "height": 1, "resolution": 72, "name": "Bleed"}), json!({}));
-    let alert = refusal_alert(&mut h, id, "in", "3");
-    assert!(alert.contains("Enter 0 in"), "{alert}");
-    assert!(!alert.contains("0.00"), "{alert}");
+fn the_limit_is_the_widest_bleed_the_engine_takes_in_each_unit() {
+    use super::{COMMAND, DialogFields, FieldValue, bleed_refusal, bleed_unit, print_params, widest_bleed};
+    let document = |width, height| {
+        let size = photocraft_geom::Size::new(width, height);
+        let mut doc = photocraft_doc::Document::new("Bleed", size, photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8);
+        doc.resolution_dpi = 72.0;
+        doc
+    };
+    let doc = document(1584, 792);
+    let mut fields = DialogFields::from_pairs([("scale", FieldValue::Number(10.0))]);
+    for (unit, per_inch) in [("mm", 25.4), ("pt", 72.0), ("in", 1.0)] {
+        let (factor, name) = bleed_unit(Some(unit));
+        assert_eq!(name, unit);
+        let widest = widest_bleed(&doc, &fields, factor).expect("a narrow bleed fits");
+        let mut taken = |width: f64| {
+            fields.set("bleed", FieldValue::Number(width / per_inch));
+            photocraft_engine::print_cmds::layout(&doc, &print_params(&fields), COMMAND).is_ok()
+        };
+        assert!(taken(widest) && !taken(widest + 0.01), "{widest} {unit} is the widest one taken");
+    }
+    let none = widest_bleed(&document(1, 1), &DialogFields::new(), 1.0);
+    let text = bleed_refusal(none, "in");
+    assert!(text.contains("Enter 0 in") && !text.contains("0.00"), "{text}");
 }
