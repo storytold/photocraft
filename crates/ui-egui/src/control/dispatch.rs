@@ -667,7 +667,6 @@ impl ToolSet {
             if app.ui.tool_options.needs_shape_stroke_sync(app.ui.tool) {
                 app.ui.tool_options.sync_shape_stroke(app.ui.tool);
             }
-            app.ui.tool_options.shape_stroke_edited();
             if let Some(stroke) = stroke {
                 app.ui.tool_options.stroke_width = stroke.width;
                 app.ui.tool_options.shape_stroke = crate::shape_stroke_ui::StrokeOptions::from(stroke);

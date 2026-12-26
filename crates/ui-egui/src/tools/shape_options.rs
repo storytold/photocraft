@@ -76,19 +76,6 @@ fn proposal(event: &EditEvent<ShapeChange>) -> Option<&ShapeChange> {
     }
 }
 
-/// Only a completed, changed width or style is an explicit stroke choice. Rollback and previews
-/// can still update the visible stroke, but must not replace the factory stroke in the other group.
-pub(crate) fn record_committed_stroke_field(options: &mut crate::state::ToolOptions, event: &EditEvent<ShapeChange>) {
-    if matches!(
-        event,
-        EditEvent::Commit { before, after, .. } | EditEvent::Set { before, after, .. }
-            if matches!(after, ShapeChange::StrokeWidth(_) | ShapeChange::StrokeStyle { .. })
-                && !matches!(before, Mixed::Same(value) if value == after)
-    ) {
-        options.shape_stroke_edited();
-    }
-}
-
 /// The history key part of a change: edits of one field in one gesture coalesce into one step.
 fn field_of(change: &ShapeChange) -> &'static str {
     match change {
@@ -559,7 +546,6 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
         }
         // A swatch picked in a Fill/Stroke popover joins the Recently Used Colors once it was applied.
         if applied && committed {
-            record_committed_stroke_field(&mut app.ui.tool_options, event);
             match picked {
                 Some((_, PaintChange::Color(c))) => recent = Some([c[0], c[1], c[2]]),
                 Some((_, PaintChange::Gradient(g))) => remembered.push(g),
@@ -645,11 +631,7 @@ pub(crate) fn pen_stroke_cells(app: &mut PhotocraftApp, ui: &mut egui::Ui, ppi: 
     let style = stroke.as_ref().map_or_else(|| o.shape_stroke.clone(), StrokeOptions::from);
     let look = ShapeAppearance::new(Paint::None, Paint::None, f64::from(width)).stroke_style((&style).into());
     let unit = o.shape_stroke_width_unit;
-    let cells = StrokeCells::new(&look, ppi).corners(true).bar_field().length_unit(unit);
-    // Preserve live previews on the selected layer. With no layer, typed values
-    // reach the next shape's defaults only on Enter or loss of focus.
-    let cells = if target.is_none() { cells.applies_on_commit() } else { cells };
-    let out = cells.stroke_open(Bind::bound(&mut app.ui.shape_stroke_open)).show(ui);
+    let out = StrokeCells::new(&look, ppi).corners(true).bar_field().length_unit(unit).stroke_open(Bind::bound(&mut app.ui.shape_stroke_open)).show(ui);
     if let Some(unit) = out.unit {
         app.ui.tool_options.shape_stroke_width_unit = unit;
     }
@@ -696,7 +678,6 @@ pub(crate) fn pen_stroke_cells(app: &mut PhotocraftApp, ui: &mut egui::Ui, ppi: 
         };
         if applied && (target.is_none() || committed) {
             let o = &mut app.ui.tool_options;
-            record_committed_stroke_field(o, event);
             if let Some(w) = new_width {
                 o.stroke_width = w;
             }
@@ -828,7 +809,6 @@ pub(crate) fn set_tool_paint_with_inks(app: &mut PhotocraftApp, stroke: bool, ch
     }
     if stroke {
         app.ui.tool_options.stroke_width = if change == PaintChange::None { 0.0 } else { enabled_stroke_width(app.ui.tool_options.stroke_width) };
-        app.ui.tool_options.shape_stroke_edited();
     } else {
         app.ui.tool_options.shape_fill = change != PaintChange::None;
     }

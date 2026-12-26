@@ -273,9 +273,6 @@ pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
     if let Ok(n) = serde_json::from_value(Value::Object(cur)) {
         *o = n;
     }
-    if keys.contains(&"stroke_width") {
-        o.finish_shape_stroke_reset(tool);
-    }
     if tool == Tool::PathSelection {
         o.adjustment_brush_followed = followed;
     }

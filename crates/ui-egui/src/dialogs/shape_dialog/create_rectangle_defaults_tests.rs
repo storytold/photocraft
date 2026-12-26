@@ -24,9 +24,9 @@ fn the_next_click_opens_the_defaults_whatever_the_last_ok_was() {
     let mut app = app();
     // The gear's Fixed Size isn't the dialog's size.
     (app.ui.tool_options.rect_constraint, app.ui.tool_options.rect_fixed_width, app.ui.tool_options.rect_fixed_height) = ("fixedSize".into(), 120.0, 60.0);
+    let options = serde_json::to_value(&app.ui.tool_options).unwrap();
     click(&mut app, Tool::Rectangle, [200.0, 150.0]);
     let id = only_dialog(&app);
-    let options = serde_json::to_value(&app.ui.tool_options).unwrap();
     set(&mut app, id, json!({"width": 150, "height": 80, "radii": [10, 10, 10, 10], "fromCenter": true}));
     confirm_by_id(&mut app, id);
     assert_eq!(live(&app), LiveShape::Rect { rect: [125.0, 110.0, 150.0, 80.0], radii: [10.0; 4] });

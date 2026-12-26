@@ -320,11 +320,7 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
     }
     if let Ok(mut opts) = serde_json::from_value(cur) {
         crate::tool_memory::drop_default_edges(&mut opts);
-        let changed_stroke = app.ui.tool_options.shape_stroke_differs(&opts);
         *app.ui.tool_options = opts;
-        if changed_stroke {
-            app.ui.tool_options.shape_stroke_edited();
-        }
         // A preset that switches Auto Erase ends the Pencil's chain, as the options bar does.
         if app.ui.tool_options.pencil_auto_erase != auto_erase_before {
             app.last_pencil_auto_erase = None;
