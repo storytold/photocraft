@@ -107,6 +107,16 @@ fn a_layer_with_a_colour_overlay_previews_as_committed() {
     });
 }
 
+/// A Color Overlay on an opaque layer (opacity and fill untouched): the style alone makes the box composite.
+#[test]
+fn an_opaque_layer_with_a_colour_overlay_previews_as_committed() {
+    let mut app = white(8);
+    add(&mut app, square(8, overlay));
+    move_upper_half(&mut app);
+    assert!(styled_composite(&app, 1.0).is_some(), "the style alone gives a composite");
+    compare(&mut app, 1.0);
+}
+
 /// A box over two layers, the square at 50% and an opaque red one beside it, both moving their selected parts.
 fn several(look: impl FnOnce(&mut Layer)) -> Box<PhotocraftApp> {
     let mut app = white(8);
@@ -140,6 +150,14 @@ fn several_layers_with_a_colour_overlay_preview_as_committed() {
         l.opacity = 0.5;
         overlay(l);
     });
+    compare(&mut app, 1.0);
+}
+
+/// The same with several layers: an opaque one with a Color Overlay, and an opaque red one.
+#[test]
+fn several_layers_with_an_opaque_one_with_a_colour_overlay_preview_as_committed() {
+    let mut app = several(overlay);
+    assert!(app.transform_preview.as_ref().unwrap().several.as_ref().unwrap().stack.is_some(), "the style alone gives a stack");
     compare(&mut app, 1.0);
 }
 
