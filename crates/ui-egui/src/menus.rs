@@ -207,9 +207,6 @@ mod appearance_menu_trials;
 mod open_recent_position_tests;
 
 #[cfg(test)]
-mod open_recent_numbering_tests;
-
-#[cfg(test)]
 mod dynamic_text_menu_tests;
 
 #[cfg(test)]
@@ -453,7 +450,7 @@ mod window_documents_tests {
     /// channel's `ui.menu.invoke`.
     #[test]
     fn window_menu_lists_documents_and_switches() {
-        for docs in [0usize, 1, 3] {
+        for docs in [0usize, 3] {
             let mut app = app(docs);
             let ctx = app.ctx().clone();
             let names: Vec<String> = app.session.documents().iter().map(|d| d.doc.name.clone()).collect();

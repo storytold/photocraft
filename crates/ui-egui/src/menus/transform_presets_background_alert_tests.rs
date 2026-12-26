@@ -50,8 +50,8 @@ fn each_entry_shows_its_alert_and_changes_nothing() {
 
 #[test]
 fn a_layer_alone_turns_without_an_alert() {
+    let (mut app, ctx) = app(false);
     for (id, _) in ENTRIES {
-        let (mut app, ctx) = app(false);
         invoke(&mut app, &ctx, id, json!({})).unwrap_or_else(|e| panic!("{id}: {e}"));
         assert!(alerts(&app).is_empty(), "{id}");
     }

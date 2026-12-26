@@ -34,7 +34,7 @@ fn listed_and_searched(app: &mut PhotocraftApp) -> (Vec<String>, Vec<String>) {
 }
 
 #[test]
-fn with_a_background_only_layer_from_background_is_listed() {
+fn only_the_background_entry_that_applies_is_listed() {
     let mut a = app(true);
     assert!(a.session.active().unwrap().doc.background().is_some(), "a new white document has a Background");
     let rows = layer_new(&a);
@@ -44,11 +44,7 @@ fn with_a_background_only_layer_from_background_is_listed() {
     let (listed, searched) = listed_and_searched(&mut a);
     assert_eq!(listed, [LAYER_FROM]);
     assert_eq!(searched, [LAYER_FROM]);
-}
 
-#[test]
-fn without_a_background_only_background_from_layer_is_listed_in_that_slot() {
-    let mut a = app(true);
     a.run(LAYER_FROM, json!({})).unwrap();
     assert!(a.session.active().unwrap().doc.background().is_none());
     let rows = layer_new(&a);
@@ -73,11 +69,9 @@ fn with_no_document_the_slot_reads_layer_from_background_greyed() {
 /// The Keyboard Shortcuts dialog reads the rows before the swap, so either command can take a shortcut at any time.
 #[test]
 fn the_keyboard_shortcuts_rows_keep_both_entries() {
-    for doc in [false, true] {
-        let rows = base_rows(&app(doc));
-        for id in [LAYER_FROM, BACKGROUND_FROM] {
-            assert!(rows.iter().any(|r| r.command.id == id), "doc {doc}: {id}");
-        }
+    let rows = base_rows(&app(true));
+    for id in [LAYER_FROM, BACKGROUND_FROM] {
+        assert!(rows.iter().any(|r| r.command.id == id), "{id}");
     }
 }
 

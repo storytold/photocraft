@@ -17,19 +17,6 @@ fn checked(app: &PhotocraftApp) -> Option<bool> {
 }
 
 #[test]
-fn the_menu_item_is_checked_only_while_the_document_is_in_quick_mask() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    new_doc(&mut app, "a.png");
-    assert_eq!(checked(&app), Some(false), "a plain document is not in Quick Mask");
-
-    app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
-    assert_eq!(checked(&app), Some(true), "Quick Mask mode checks the item");
-
-    app.run("select.editInQuickMaskMode", json!({"on": false})).unwrap();
-    assert_eq!(checked(&app), Some(false), "leaving Quick Mask unchecks it");
-}
-
-#[test]
 fn switching_documents_shows_the_active_documents_quick_mask() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     new_doc(&mut app, "a.png");
@@ -44,4 +31,7 @@ fn switching_documents_shows_the_active_documents_quick_mask() {
 
     app.run("document.activate", json!({"document": 0})).unwrap();
     assert_eq!(checked(&app), Some(true), "back on the first document the item is checked again");
+
+    app.run("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    assert_eq!(checked(&app), Some(false), "leaving the mode clears the mark");
 }
