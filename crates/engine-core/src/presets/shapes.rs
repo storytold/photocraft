@@ -29,6 +29,10 @@ mod custom_shape_layer_name_tests;
 mod custom_shape_duplicate_tests;
 
 #[cfg(test)]
+#[path = "shapes_indexed_tests.rs"]
+mod shapes_indexed_tests;
+
+#[cfg(test)]
 #[path = "define_custom_shape_picker_tests.rs"]
 mod define_custom_shape_picker_tests;
 
@@ -474,6 +478,9 @@ fn list(s: &mut Session, _: &Value) -> Result<Value> {
 
 fn place(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.presets.place";
+    if s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Indexed) {
+        return Err(bad(CMD, "cannot add a shape layer in Indexed Color mode"));
+    }
     let (gi, ii) = locate(s, p, CMD)?.ok_or_else(|| bad(CMD, "missing `preset` (or `group` and `position`)"))?;
     let shape = all_groups(s).swap_remove(gi).items.swap_remove(ii);
     let d = s.active().ok_or(EngineError::NoDocument)?;
