@@ -161,7 +161,7 @@ fn window_panel_ids_drive_the_workspace() {
     assert!(!floating(&app, "paths") && !floating(&app, "history"), "{:?}", app.ui.docking.layout().floating);
     assert!(is_shown(&app, "paths") && is_shown(&app, "history"));
 
-    // A panel no workspace has placed opens in its own group, and the panels of that group meet there.
+    // Panels Essentials does not show open in the group they share.
     let mut app = self::app();
     for panel in ["navigator", "info", "histogram"] {
         invoke(&mut app, &format!("window.panel.{panel}"), json!({"show": true})).unwrap();
