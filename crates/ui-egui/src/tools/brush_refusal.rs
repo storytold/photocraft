@@ -328,9 +328,7 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
 }
 
 /// The Color Replacement tool's colour-mode and 32-bit alert (#27160), the command's own words, then the one for several
-/// selected layers (#33324), measured with two pixel layers. Which alert wins on a hidden, locked or group layer wasn't
-/// measured: those keep theirs, and a type, shape, fill or Smart Object layer keeps the rasterize question. The
-/// several-layers alert opens only where the tool would otherwise paint the layer's pixels.
+/// selected layers (#33324). Which alert wins on a hidden, locked or group layer wasn't measured: those keep theirs.
 fn color_replacement_alert(app: &PhotocraftApp, name: &str, target: &serde_json::Value) -> Option<String> {
     if layer_refusal(app, Tool::ColorReplacement).is_some() {
         return None;
@@ -339,8 +337,21 @@ fn color_replacement_alert(app: &PhotocraftApp, name: &str, target: &serde_json:
     if let Some(why) = photocraft_engine::brush_cmds::color_replacement_mode_refusal(&st.doc) {
         return Some(tl!(why).to_owned());
     }
-    let paints = *target == json!("pixels") && crate::dialogs::rasterize_prompt::needed(app).is_none();
-    (paints && st.selected_layers().len() > 1).then(|| crate::i18n::fmt(tl!(SEVERAL_LAYERS), &[("tool", name)]))
+    (*target == json!("pixels") && several_pixel_layers(st)).then(|| crate::i18n::fmt(tl!(SEVERAL_LAYERS), &[("tool", name)]))
+}
+
+/// Whether more than one layer is selected and each is a shown pixel layer the Color Replacement tool could paint: the
+/// case measured for #33324. With any other kind of layer, a hidden or a locked one among them, a press does what it
+/// does on the active layer alone.
+fn several_pixel_layers(st: &photocraft_engine::DocState) -> bool {
+    let paintable = |layer: &photocraft_doc::Layer| {
+        matches!(layer.content, photocraft_doc::LayerContent::Raster(_))
+            && layer.generative.is_none()
+            && !locked(st.doc.effective_locks(layer.id), Tool::ColorReplacement)
+            && st.doc.path_of(layer.id).is_some_and(|path| st.doc.shown_at(&path))
+    };
+    let selected = st.selected_layers();
+    selected.len() > 1 && selected.iter().all(|&id| st.doc.layer(id).is_some_and(paintable))
 }
 
 /// The Remove tool's alerts: a shown group with Sample All Layers off (#13090), an Indexed Color image

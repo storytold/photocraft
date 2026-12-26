@@ -44,7 +44,8 @@ fn a_group_is_active() {
 }
 
 /// #33324: the press recoloured the active one of the selected layers without a word. A targeted mask and
-/// a locked layer keep their alerts, a fill layer its rasterize question.
+/// a locked layer keep their alerts, a fill layer its rasterize question, and a hidden layer
+/// among the selected ones doesn't stop the stroke.
 #[test]
 fn several_selected_layers_until_one_is_selected() {
     let mut app = app(Tool::ColorReplacement);
@@ -78,6 +79,16 @@ fn several_selected_layers_until_one_is_selected() {
     assert_eq!(steps(&app), before + 1, "one selected layer takes the stroke");
     assert!(pixels(&app) != red, "and is recoloured");
 
+    app.run("layer.setProps", json!({"layer": top, "visible": false})).unwrap();
+    app.run("tools.setColors", json!({"foreground": "#0000ff"})).unwrap();
+    app.run("layer.select", json!({"layers": [top, target]})).unwrap();
+    app.ui.mask_target = false;
+    app.sync_views();
+    let before = steps(&app);
+    stroke(&mut app);
+    assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
+    assert_eq!(steps(&app), before + 1, "a hidden layer among the selected ones: as before");
+
     app.run("layer.newFillLayer.solidColor", json!({"color": "#00ff00"})).unwrap();
     let fill = active(&app);
     app.run("layer.select", json!({"layers": [target, fill]})).unwrap();
@@ -85,6 +96,23 @@ fn several_selected_layers_until_one_is_selected() {
     app.sync_views();
     stroke(&mut app);
     assert!(crate::dialogs::alerts::prompt_tagged::<crate::dialogs::rasterize_prompt::Rasterize>(&app).is_some(), "the rasterize question opens");
+}
+
+/// The bit depth decides before the number of selected layers (#33324).
+#[test]
+fn several_selected_layers_in_a_32_bit_document() {
+    let mut app = app(Tool::ColorReplacement);
+    let target = active(&app);
+    app.run("image.mode.bits32", json!({})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let top = active(&app);
+    app.run("layer.select", json!({"layers": [top, target]})).unwrap();
+    app.sync_views();
+    assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
+    refused(
+        &mut app,
+        "Could not use the Color Replacement tool because it does not work with 32 bit per channel images (convert image to 8 or 16 bit per channel to edit).",
+    );
 }
 
 #[test]
