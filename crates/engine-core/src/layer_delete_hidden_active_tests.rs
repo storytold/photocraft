@@ -46,7 +46,7 @@ fn the_next_layer_below_becomes_active() {
 
 #[test]
 fn a_hidden_background_makes_the_layer_above_active() {
-    let (mut s, ids) = layers(&["A", "B"]);
+    let (mut s, ids) = layers(&["A", "B", "C"]);
     let background = s.active().unwrap().doc.layers[0].id;
     hide(&mut s, &[background, ids[0]]);
     select(&mut s, &[background], background);
@@ -73,6 +73,12 @@ fn a_selected_layer_that_stays_becomes_active() {
     hide(&mut s, &[ids[2]]);
     select(&mut s, &[ids[0], ids[2]], ids[2]);
     assert_eq!(active_afterwards(&mut s), "A");
+
+    let (mut s, ids) = layers(&["A", "B", "C", "D"]);
+    hide(&mut s, &[ids[2]]);
+    select(&mut s, &ids[..3], ids[2]);
+    s.execute("layer.delete.hiddenLayers", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().active_layer, Some(ids[1]), "of two that stay, the nearest one below");
 }
 
 #[test]

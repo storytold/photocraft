@@ -933,15 +933,16 @@ fn delete_hidden_layers(s: &mut Session) -> Result<Value> {
 }
 
 /// The layer that becomes active when the active one goes with the layers `gone` (#30500): a selected layer that
-/// stays, else the nearest one that stays below it in the Layers panel, else above it.
+/// stays, else any layer that stays; of several, the nearest one below it in the Layers panel, else above it.
 fn active_after_delete(st: &crate::DocState, gone: &[LayerId]) -> Option<LayerId> {
     let active = st.active_layer?;
     let removed: HashSet<LayerId> = gone.iter().filter_map(|id| st.doc.layer(*id)).flat_map(ids_within).collect();
     let stays = |id: &LayerId| !removed.contains(id);
-    if let Some(selected) = st.selected_layers().iter().copied().find(stays) {
-        return Some(selected);
-    }
-    crate::layer_multi_cmds::deletion_neighbours(&st.doc, active).into_iter().find(stays)
+    let rows: Vec<LayerId> = crate::layer_multi_cmds::deletion_neighbours(&st.doc, active).into_iter().filter(stays).collect();
+    let selected = st.selected_layers();
+    // A selected layer inside a collapsed group is not among the rows.
+    let kept = rows.iter().find(|id| selected.contains(id)).or_else(|| selected.iter().find(|id| stays(id)));
+    kept.or(rows.first()).copied()
 }
 
 /// `layer` and every layer inside it.
@@ -950,8 +951,8 @@ fn ids_within(layer: &Layer) -> Vec<LayerId> {
     std::iter::once(layer.id).chain(inside).collect()
 }
 
-/// Remove every layer `find` names (whole subtrees), keeping at least one layer. When the active layer is among them
-/// `next` becomes active (`None`: the top layer).
+/// Remove every layer `find` names (whole subtrees), keeping at least one layer. When no active layer is left
+/// `next` becomes active, or the top layer when that is `None` or gone too.
 fn delete_where(s: &mut Session, label: &str, find: fn(&Document) -> Vec<LayerId>, next: Option<LayerId>) -> Result<Value> {
     let n = s.edit(label, |doc, active| {
         fn rec(ls: &mut Vec<Layer>, doomed: &HashSet<LayerId>) -> usize {
