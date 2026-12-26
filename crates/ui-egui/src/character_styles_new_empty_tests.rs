@@ -1,5 +1,5 @@
-//! #27572: New in the Character Styles panel makes an empty style when a type layer is only
-//! selected, not edited, as in the reference application.
+//! #27572, #31487: New in the Character Styles and Paragraph Styles panels makes an empty style when a type layer is
+//! only selected, not edited, as in the reference application.
 
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -113,13 +113,25 @@ fn new_in_a_text_edit_still_takes_the_local_attributes() {
 }
 
 #[test]
-fn new_in_the_paragraph_styles_panel_still_starts_from_the_layer() {
+fn new_in_the_paragraph_styles_panel_starts_from_the_text_only_in_an_edit() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let (mut h, _) = harness("paragraphStyles");
+    // #31487: the button and the menu entry with the layer only selected, then the button in a text edit.
+    let (mut h, layer) = harness("paragraphStyles");
+    h.state_mut().run("type.setStyle", json!({"layer": layer, "align": "center"})).unwrap();
+    h.run_steps(2);
     click_new(&mut h);
-    let list = h.state().session.active().unwrap().doc.text_styles.paragraph.clone();
-    assert_eq!(list.len(), 1);
-    assert_eq!(list[0].char_attrs["size_pt"], json!(50.0));
+    choose_new_style(&mut h, "Paragraph Styles");
+    let doc = &h.state().session.active().unwrap().doc;
+    let made: Vec<Value> = doc.text_styles.paragraph.iter().map(|d| json!([d.char_attrs, d.para_attrs])).collect();
+    assert_eq!(made, [json!([{}, {}]), json!([{}, {}])], "empty styles");
+    let LayerContent::Text(text) = &doc.layer(LayerId(layer)).unwrap().content else { panic!("not type") };
+    assert!(text.paragraph_runs().iter().all(|r| r.style.style_sheet.is_none()), "the layer doesn't take them");
+    edit(&mut h, layer, 0, 11);
+    click_new(&mut h);
+    let list = &h.state().session.active().unwrap().doc.text_styles.paragraph;
+    assert_eq!(list.len(), 3);
+    assert_eq!(list[2].char_attrs["size_pt"], json!(50.0));
+    assert!(!list[2].para_attrs.is_empty(), "the alignment is local");
 }
 
 #[test]
