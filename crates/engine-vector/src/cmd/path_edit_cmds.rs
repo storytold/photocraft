@@ -445,7 +445,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "path.deleteAnchor",
             "Delete Anchor Point",
-            r#""subpath":i,"knot":j,"segments":bool=false (its neighbours are joined, keeping their handles; segments = ⌫/Delete on a selected anchor: its two segments go too, so a closed subpath opens there and an open one splits; a subpath's last anchor removes the subpath; the path's only anchor empties a saved path and, without segments, the work path or a shape layer's path, whose layer stays and, at full density, draws nothing; it is refused elsewhere) (the result also has subpathRemoved:bool)"#.into(),
+            r#""subpath":i,"knot":j,"segments":bool=false (its neighbours are joined, their facing handles fitted to keep roughly the curve's shape; segments = ⌫/Delete on a selected anchor: its two segments go too, so a closed subpath opens there and an open one splits; a subpath's last anchor removes the subpath; the path's only anchor empties a saved path and, without segments, the work path or a shape layer's path, whose layer stays and, at full density, draws nothing; it is refused elsewhere) (the result also has subpathRemoved:bool)"#.into(),
             delete_anchor,
         ),
         spec(
@@ -662,11 +662,14 @@ mod tests {
         assert_eq!(r["subpathRemoved"], json!(false));
         assert_eq!(s.active().unwrap().history.undo_label(), Some("Delete Anchor Point"));
         assert_eq!(knots(&s), 3);
-        // Deleting the middle anchor of the original curve joins the ends with their own handles.
+        // Deleting the middle anchor of the original curve fits the ends' handles to it; one undo restores them (#33144).
         s.execute("path.set", json!({"path": curve()})).unwrap();
         s.execute("path.deleteAnchor", json!({"subpath": 0, "knot": 1})).unwrap();
         let k = &work(&s).subpaths[0].knots;
-        assert_eq!((k.len(), k[0].out_ctrl, k[1].in_ctrl), (2, before.subpaths[0].knots[0].out_ctrl, before.subpaths[0].knots[2].in_ctrl));
+        let point = photocraft_geom::Point::new;
+        assert_eq!((k.len(), k[0].out_ctrl, k[1].in_ctrl), (2, point(10.0, 35.0), point(110.0, 35.0)));
+        assert!(s.undo());
+        assert_eq!(work(&s), before);
     }
 
     #[test]
