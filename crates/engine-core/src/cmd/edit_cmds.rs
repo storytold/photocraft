@@ -27,15 +27,23 @@ pub fn clip_from_svg(bytes: &[u8]) -> Result<Clip> {
 }
 
 /// Photoshop's layer-based copy (CC 2018 on): with no selection, Copy takes the active layer
-/// whole when it is a smart object (#2428), a type or shape layer, or a group (its whole subtree)
-/// (#2670), so Paste recreates it instead of its pixels. Fill and adjustment layers have no
-/// pixels of their own, so they are taken whole too rather than refused (#2344). Pixel layers
-/// still copy their pixels; several selected layers are [`multi_copy_ids`].
+/// whole, whatever its kind: a smart object (#2428), a type or shape layer, a group with its
+/// whole subtree (#2670), a fill or adjustment layer (#2344) or a pixel layer (#29629), so Paste
+/// recreates it instead of its pixels. Several selected layers are [`multi_copy_ids`].
 fn takes_whole(d: &crate::DocState, id: LayerId) -> bool {
-    d.doc.selection.is_none()
-        && d.selected_layers().len() <= 1
-        && crate::layer_copy_cmds::layered(d.doc.mode)
-        && d.doc.layer(id).is_some_and(|l| !matches!(l.content, LayerContent::Raster(_)))
+    d.doc.selection.is_none() && d.selected_layers().len() <= 1 && crate::layer_copy_cmds::layered(d.doc.mode) && d.doc.layer(id).is_some()
+}
+
+/// Whether `clip` is one pixel layer taken whole ([`takes_whole`]). Its pixels are the clip's own,
+/// so it is placed as copied pixels are, and Paste Into / Outside paste those pixels (#29629).
+fn whole_pixel_layer(clip: &Clip) -> bool {
+    matches!(clip.layers.as_deref().map(|copies| copies.layers.as_slice()), Some([only]) if matches!(only.content, LayerContent::Raster(_)))
+}
+
+/// Whether `clip` holds whole layers that are placed as layers, not as their pixels
+/// ([`whole_pixel_layer`]). Paste Into and Paste Outside paste only these as layers.
+pub(crate) fn placed_as_layers(clip: &Clip) -> bool {
+    clip.layers.is_some() && !whole_pixel_layer(clip)
 }
 
 /// A scratch document in the source's colour, to hold copied layers.
@@ -89,9 +97,12 @@ pub(crate) fn copy_linked_sources(source: &Document, copies: &mut Document) -> R
 }
 
 /// The layer Copy takes whole ([`takes_whole`]): a scratch document in the source's colour
-/// holding it.
+/// holding it. The Background becomes a normal, unlocked layer that keeps its name (#29629).
 fn whole_layer(d: &crate::DocState, id: LayerId) -> Option<Box<Document>> {
-    let l = copied_layer(&d.doc, id, &[id]).filter(|_| takes_whole(d, id))?;
+    let mut l = copied_layer(&d.doc, id, &[id]).filter(|_| takes_whole(d, id))?;
+    if d.doc.is_background(id) {
+        l.locks = Default::default();
+    }
     let mut copies = scratch_doc(&d.doc);
     copies.layers.push(l);
     // A group taken out of an artboard keeps the frame its effects have there (#26256).
@@ -391,9 +402,13 @@ fn copy(s: &mut Session, merged: bool, what: &'static str) -> Result<Value> {
     )
 }
 
-/// [`copy`] on the calling thread, for Cut, which clears the pixels right after.
+/// [`copy`] on the calling thread, for Cut, which clears the pixels right after. Cut takes a pixel
+/// layer's pixels, not the layer, which stays.
 fn copy_now(s: &mut Session) -> Result<Value> {
-    let clip = plan_copy(s, false, "Cut")?.0(&|| Ok(()))?;
+    let mut clip = plan_copy(s, false, "Cut")?.0(&|| Ok(()))?;
+    if whole_pixel_layer(&clip) {
+        clip.layers = None;
+    }
     Ok(install_clip(s, clip))
 }
 
@@ -734,7 +749,7 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     let fmt = d.doc.pixel_format();
     let shift = board_shift(&clip, &d.doc, d.active_layer, p, true);
     let board = shift.map(|(_, _, b)| b);
-    let selection = if !in_place && mode.is_none() && clip.layers.is_none() && clip.svg.is_none() {
+    let selection = if !in_place && mode.is_none() && !placed_as_layers(&clip) && clip.svg.is_none() {
         d.doc.selection.as_ref().map(Surface::content_bounds).filter(|bounds| !bounds.is_empty())
     } else {
         None
@@ -743,8 +758,10 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
         let painted = clip.source == Some(d.doc.id);
         paste_offset(&clip, d.doc.id, canvas, p, in_place, selection, painted)
     });
+    // Paste Into / Outside (`"clampToCanvas": false`) take a whole pixel layer's pixels.
+    let into = p.get("clampToCanvas").and_then(Value::as_bool) == Some(false);
     if mode.is_none()
-        && let Some(layers) = clip.layers.as_deref().filter(|_| crate::layer_copy_cmds::layered(d.doc.mode))
+        && let Some(layers) = clip.layers.as_deref().filter(|_| crate::layer_copy_cmds::layered(d.doc.mode) && !(into && whole_pixel_layer(&clip)))
     {
         return paste_layers(s, layers, dx, dy, board);
     }
@@ -846,9 +863,10 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
 
 /// [`paste_offset`] for a paste into a channel, a mask or the Quick Mask of `doc`: the painted
 /// pixels go onto the centre of the active selection, also when they come from another document
-/// (#29308). An explicit `center`, Paste in Place and a copied whole layer are placed without it.
+/// (#29308). An explicit `center`, Paste in Place and copied whole layers other than one pixel layer
+/// are placed without it.
 pub(crate) fn channel_paste_offset(clip: &Clip, doc: &Document, p: &Value, in_place: bool) -> (i32, i32) {
-    let selection = if p.get("center").is_none() && clip.layers.is_none() && clip.svg.is_none() {
+    let selection = if p.get("center").is_none() && !placed_as_layers(clip) && clip.svg.is_none() {
         doc.selection.as_ref().map(Surface::content_bounds).filter(|bounds| !bounds.is_empty())
     } else {
         None
@@ -879,7 +897,7 @@ fn paste_offset(clip: &Clip, doc: DocId, canvas: Rect, p: &Value, in_place: bool
     let mut b = clip.bounds;
     if painted && selection.is_some() {
         b = clip.surface.covered_bounds();
-    } else if clamp && clip.source.is_some() && clip.layers.is_none() && (b.width() > canvas.width() || b.height() > canvas.height()) {
+    } else if clamp && clip.source.is_some() && !placed_as_layers(clip) && (b.width() > canvas.width() || b.height() > canvas.height()) {
         // Aligning an oversized marquee to the canvas origin can hide all the ink.
         // Keep the cell alignment on each axis where the padding fits.
         let pixels = clip.surface.content_bounds();
@@ -1840,6 +1858,10 @@ pub fn specs() -> Vec<CommandSpec> {
         )),
     ]
 }
+
+#[cfg(test)]
+#[path = "edit_copy_whole_pixel_layer_tests.rs"]
+mod edit_copy_whole_pixel_layer_tests;
 
 #[cfg(test)]
 #[path = "edit_paste_history_name_tests.rs"]
