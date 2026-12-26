@@ -258,6 +258,34 @@ fn filter_and_adjustment_previews_retain_permissions_before_evaluation() {
     }
 }
 
+/// #30315: a drawing step can name another layer than the active type layer, or its mask. The preview draws where OK does.
+#[test]
+fn a_drawing_step_previews_on_the_layer_it_names() {
+    let mut h = harness("select.all", json!({}));
+    let app = h.state_mut();
+    app.run("type.create", json!({"text": "A", "x": 1, "y": 5, "size": 4})).unwrap();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.ui.mask_target = false;
+    app.sync_mask_targets();
+    let st = app.session.active().unwrap();
+    let (paper, text, layers) = (st.doc.layers[0].id, st.active_layer.unwrap(), st.doc.layers.len());
+    let named = [json!({"layer": paper.0}), json!({"layer": text.0, "target": "mask"})];
+    let steps = named.iter().map(|step| ActionStep::new("filter.render.pictureFrame", step.clone())).collect();
+    app.session.actions_mut().list.push(Action::new("Draw", steps)).unwrap();
+    for (step, params) in named.iter().enumerate() {
+        h.state_mut().ui.actions.panel.selected = Some(ActionSelection::Step(1, step));
+        let dialog = open(&mut h);
+        let ctx = h.ctx.clone();
+        crate::canvas::ensure_filter_preview(h.state_mut(), 0, &ctx);
+        let preview = h.state().filter_preview.as_ref().and_then(|preview| preview.result.clone());
+        let drawn = preview.unwrap_or_else(|| panic!("{params}: no preview"));
+        if step == 0 {
+            assert_eq!(drawn.layers.len(), layers, "it draws on the Background, not on a new layer");
+        }
+        cancel(&mut h, dialog);
+    }
+}
+
 /// A Record Again editor of Define Pattern holds OK on a blank name like the menu dialog does (#14302), and a name
 /// accepts it.
 #[test]

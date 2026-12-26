@@ -28,6 +28,11 @@ pub(crate) fn owns_dialog(app: &PhotocraftApp, dialog: DialogId) -> bool {
     app.held_record_again.as_ref().is_some_and(|held| held.dialog == dialog)
 }
 
+/// The recorded values that the editor `dialog` hides.
+pub(super) fn hidden(app: &PhotocraftApp, dialog: DialogId) -> Option<&serde_json::Map<String, Value>> {
+    app.held_record_again.as_ref().filter(|held| held.dialog == dialog).map(|held| &held.hidden)
+}
+
 /// Apply captured and current permissions to the actual operation and final settings.
 fn authorize(app: &PhotocraftApp, held: &Held, id: &str, params: &Value) -> Result<(), String> {
     super::authorize_owned(app, id, params, held.gate, held.automated)

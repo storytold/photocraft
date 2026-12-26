@@ -1211,6 +1211,15 @@ pub(crate) fn authorize_panel_preview(app: &PhotocraftApp, dialog: DialogId, com
     Ok(())
 }
 
+/// Adds the recorded values that `dialog` hides to the `params` of its preview, as its OK does, when it is the editor of a
+/// recorded step.
+pub(crate) fn add_step_values(app: &PhotocraftApp, dialog: DialogId, params: &mut Value) {
+    let paused = || app.paused_playbacks.paused.values().find(|paused| paused.dialog == Some(dialog)).map(|paused| &paused.hidden);
+    if let Some(hidden) = record_again::hidden(app, dialog).or_else(paused) {
+        crate::filter_dialog::add_hidden_values(params, hidden);
+    }
+}
+
 /// Makes the open editor `dialog` hold its OK, so [`check_editor`] judges the answer before the editor closes: a
 /// parameter form or a sizing dialog files it for the host; an adjustment editor holds its own.
 pub(crate) fn hold_editor_ok(app: &mut PhotocraftApp, dialog: DialogId) {
