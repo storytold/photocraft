@@ -386,6 +386,29 @@ fn clear_pixels_with_a_colour_past_the_coordinate_limit_refuse_the_copy() {
     }
 }
 
+/// The same for `layer.duplicate` into an artboard of the layer's own document: without the clear pixels the board takes
+/// the copy.
+#[test]
+fn clear_pixels_with_a_colour_past_the_coordinate_limit_refuse_the_duplicate() {
+    let (mut s, [_, _, low]) = session();
+    s.set_active(0);
+    s.execute("layer.new.artboard", json!({"name": "Far", "rect": [2_147_483_500_i64, 0, 100, 400], "exactFit": true})).unwrap();
+    s.execute("layer.select", json!({"layers": [low.0]})).unwrap();
+    s.execute("layer.duplicate", json!({"artboard": "Far"})).unwrap();
+    s.edit("clear colour", |doc, _| {
+        let surf = doc.layer_mut(low).and_then(photocraft_doc::Layer::surface_mut).ok_or_else(|| crate::EngineError::Other("no surface".into()))?;
+        let px: Vec<f32> = [1.0, 0.0, 0.0, 0.0].into_iter().take(surf.channels()).cycle().take(surf.channels() * 400).collect();
+        surf.write_region(Rect::from_xywh(380, 40, 20, 20), &px);
+        Ok(())
+    })
+    .unwrap();
+    let count = s.documents()[0].doc.layer_count();
+    s.execute("layer.select", json!({"layers": [low.0]})).unwrap();
+    let err = s.execute("layer.duplicate", json!({"artboard": "Far"})).unwrap_err();
+    assert!(err.to_string().contains("outside the coordinates"), "{err}");
+    assert_eq!(s.documents()[0].doc.layer_count(), count, "nothing is copied");
+}
+
 /// A hidden layer in a group has no say in where the group lands, but it moves with it: a board that would push it past
 /// the coordinates a layer can have refuses the copy.
 #[test]

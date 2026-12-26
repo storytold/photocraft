@@ -1334,7 +1334,8 @@ pub(crate) fn insert_on_board(doc: &mut Document, id: LayerId, mut copy: Layer, 
     prepare_shapes(std::slice::from_mut(&mut copy), doc, false);
     let snapshot = doc.clone();
     let paints = photocraft_compose::shape_paint::ShapePaints::new(&snapshot);
-    let mut moved = copy.mask.as_ref().map_or(Rect::EMPTY, |m| m.surface.content_bounds());
+    // Every pixel the copy stores moves, also the clear ones that keep a colour, which the measure below leaves out.
+    let mut moved = stored_bounds(&copy).union(&mask_bounds(&copy));
     if matches!(copy.content, LayerContent::Adjustment(_) | LayerContent::Filter(_)) {
         moved = moved.union(&moving_pixels(&copy, &snapshot, &paints));
     }
