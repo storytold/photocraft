@@ -274,6 +274,13 @@ fn stroke(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// Whether Equalize with `p` would record a smart filter under a selection. Entire Image Based On Selected Area is
+/// refused there ([`equalize`]), so its dialog opens on the selected area (#30381).
+pub fn equalize_needs_selected_area_only(s: &Session, p: &Value) -> Result<bool> {
+    let p = crate::channel_cmds::inject_target(s, "image.adjustments.equalize", p.clone());
+    Ok(s.active().is_some_and(|d| d.doc.selection.is_some()) && crate::adjust_cmds::smart_pixel_target(s, &p)?.is_some())
+}
+
 /// Histogram equalization, like Photoshop's: one CDF over the R, G and B values of
 /// the selected pixels, applied to every channel. With a selection, `selectedAreaOnly: false`
 /// applies the selection's mapping to the layer within the canvas (Photoshop's Equalize Entire
@@ -286,7 +293,7 @@ fn equalize(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // A smart filter's selection is its output mask, so it cannot also stand for "histogram from
     // the selection, applied to everything": refuse instead of quietly leaving the rest unchanged.
-    if whole && s.active().is_some_and(|d| d.doc.selection.is_some()) && crate::adjust_cmds::smart_pixel_target(s, p)?.is_some() {
+    if whole && equalize_needs_selected_area_only(s, p)? {
         return Err(EngineError::BadParams {
             cmd: "image.adjustments.equalize".into(),
             msg: "Equalize Entire Image Based On Selected Area is not available on a smart object yet".into(),

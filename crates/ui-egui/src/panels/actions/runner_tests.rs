@@ -1430,6 +1430,76 @@ fn equalize_step_with_a_selection_opens_its_choices() {
     assert!(gray(&app, 12, 1) < 0.05 && gray(&app, 12, 12) > 0.95, "outside the selection too");
 }
 
+/// A recorded `selectedAreaOnly` shows in the step's dialog and OK unchanged runs it as recorded (#30381): the
+/// recorded bool is not refused by, nor overwrites, the dialog's radio choice.
+#[test]
+fn equalize_step_dialog_opens_and_runs_its_recorded_choice() {
+    for (only, shown) in [(false, "entire"), (true, "selected")] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 8})).unwrap();
+        app.run("edit.fill", json!({"color": [0.4, 0.4, 0.4]})).unwrap();
+        app.run("select.rect", json!({"x": 0, "y": 8, "width": 16, "height": 8})).unwrap();
+        app.run("edit.fill", json!({"color": [0.5, 0.5, 0.5]})).unwrap();
+        app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
+        let mut action = new_action(
+            "Equalize",
+            vec![
+                (crate::equalize_ui::COMMAND.into(), json!({ "selectedAreaOnly": only })),
+                (crate::equalize_ui::COMMAND.into(), json!({ "selectedAreaOnly": only })),
+                ("layer.new.layer".into(), json!({"name": "After"})),
+            ],
+        );
+        action.dialogs.extend([0, 1]);
+        add_action(&mut app, action);
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        let gray = |app: &PhotocraftApp, x: i32, y: i32| app.session.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().pixel(x, y)[0];
+
+        // Cancel ends the action at the dialog.
+        let result = play(&mut app, &json!({"action": "Equalize"})).unwrap();
+        answer_cancel(&mut app, result["paused"]["dialog"].as_u64().unwrap()).unwrap();
+        assert!(app.paused_playbacks.paused.is_empty(), "nothing waits after Cancel");
+        assert_eq!(app.session.active().unwrap().active_layer, Some(layer), "the next step did not run");
+
+        let result = play(&mut app, &json!({"action": "Equalize"})).unwrap();
+        let id = result["paused"]["dialog"].as_u64().unwrap();
+        assert_eq!(dialog_fields(&app, id)["selectedAreaOnly"], shown, "recorded {only}");
+        answer_ok(&mut app, id).unwrap();
+        let outside = gray(&app, 12, 1);
+        if only {
+            assert!((outside - 0.4).abs() < 0.01, "recorded true leaves the outside alone: {outside}");
+        } else {
+            assert!(outside < 0.05, "recorded false maps the outside too: {outside}");
+        }
+        // OK went on to the second Equalize step's dialog, whose own OK goes on with the step after it.
+        let second = app.paused_playbacks.paused.values().next().and_then(|p| p.dialog).expect("the second dialog waits");
+        answer_ok(&mut app, second.value()).unwrap();
+        let st = app.session.active().unwrap();
+        assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "After");
+        assert!(app.paused_playbacks.paused.is_empty(), "nothing waits after OK");
+    }
+}
+
+/// Record Again on an Equalize step stores the choice OK had; Cancel keeps the step and lets go of it.
+#[test]
+fn record_again_on_an_equalize_step_stores_the_new_choice() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
+    add_action(&mut app, new_action("Equalize", vec![(crate::equalize_ui::COMMAND.into(), json!({ "selectedAreaOnly": true }))]));
+    let stored = |app: &PhotocraftApp| app.session.actions().list.actions()[0].steps[0].params["selectedAreaOnly"].clone();
+    for (ok, choice, expected) in [(false, "entire", true), (true, "entire", false), (true, "selected", true)] {
+        let id = record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
+        set_field(&mut app, id, "selectedAreaOnly", json!(choice)).unwrap();
+        if ok { answer_ok(&mut app, id) } else { answer_cancel(&mut app, id) }.unwrap();
+        assert_eq!(stored(&app), expected);
+        assert!(app.held_record_again.is_none(), "the editor holds no step any more");
+    }
+    let id = crate::equalize_ui::open(&mut app).value();
+    assert_eq!(dialog_fields(&app, id)["selectedAreaOnly"], "selected", "the dialog opens on the choice Record Again ran");
+}
+
 /// An 8×6 document, a Child action whose first step (a blur) shows its dialog and whose
 /// second step adds a "Suffix" layer, and recording into Owner started.
 fn recording_with_dialog_child() -> Box<PhotocraftApp> {
