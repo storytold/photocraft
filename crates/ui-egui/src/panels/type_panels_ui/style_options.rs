@@ -1,39 +1,13 @@
-//! Style Options of a character or paragraph style: what the inline form of the Paragraph Styles panel and the
-//! Character Style Options dialog (`options_dialog`) share, that form, and the one conversion from a style to the
-//! values the type panels show.
+//! Style Options of a character or paragraph style: what the pages of its dialog (`options_dialog`) show and change,
+//! and the one conversion from a style to the values the type panels show.
 
-use craft::behavior::EditEvent;
 use craft::text::ui::character::{
     BaselinePosition, Caps, CharacterChange, CharacterValues, Kerning, Leading, ParagraphChange, ParagraphDirection, ParagraphValues, StyleAttribute,
-    StyleOptionValues, StyleOptionsChange, TextAlign, TextStyleOptions,
+    StyleOptionValues, StyleOptionsChange, TextAlign,
 };
 use craft::theme::Rgba;
 use photocraft_doc::text::{CharStyle, Digits, ParagraphStyle};
 use serde_json::{Value, json};
-
-use super::{color_picker, run};
-use crate::PhotocraftApp;
-
-/// The rows of a paragraph style: the character rows, then the paragraph rows.
-pub(crate) const ROWS_PARA: [StyleAttribute; 17] = [
-    StyleAttribute::Font,
-    StyleAttribute::Size,
-    StyleAttribute::Leading,
-    StyleAttribute::Tracking,
-    StyleAttribute::BaselineShift,
-    StyleAttribute::Color,
-    StyleAttribute::FauxBold,
-    StyleAttribute::FauxItalic,
-    StyleAttribute::Underline,
-    StyleAttribute::Strikethrough,
-    StyleAttribute::Align,
-    StyleAttribute::FirstLineIndent,
-    StyleAttribute::StartIndent,
-    StyleAttribute::EndIndent,
-    StyleAttribute::SpaceBefore,
-    StyleAttribute::SpaceAfter,
-    StyleAttribute::Hyphenate,
-];
 
 /// The engine's attribute key of a style attribute (`attrs`, `characterAttrs`, `paragraphAttrs`, `resolved`).
 /// An attribute this build does not know has no key (the enum is `non_exhaustive`).
@@ -259,9 +233,9 @@ pub(super) enum Edit {
 pub(super) fn edit_of(style: &Value, paragraph: bool, change: &StyleOptionsChange) -> Option<Edit> {
     match change {
         StyleOptionsChange::Rename(name) => {
-            // An empty name reaches the character styles' dialog, whose OK refuses it with a message.
+            // An empty name reaches the dialog, whose OK refuses it with a message.
             let name = name.trim();
-            (!(paragraph && name.is_empty()) && name != style["name"].as_str().unwrap_or("")).then(|| Edit::Rename(name.to_owned()))
+            (name != style["name"].as_str().unwrap_or("")).then(|| Edit::Rename(name.to_owned()))
         }
         StyleOptionsChange::Include { attribute, on, .. } => {
             let key = attribute_key(*attribute);
@@ -302,41 +276,4 @@ pub(super) fn option_values(style: &Value, paragraph: bool, rows: &[StyleAttribu
         })
         .collect();
     (values, char_style)
-}
-
-/// Style Options below the Paragraph Styles list: the name plus the attributes, a check marking an attribute as part
-/// of the style (unchecked = inherited). `style` is the style's entry of `type.paragraphStyle.list`.
-pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, style: &Value) {
-    let id = style["id"].as_u64().unwrap_or(0);
-    let (values, char_style) = option_values(style, true, &ROWS_PARA);
-    let families = crate::type_tool::families_unless_scanning();
-    let styles = crate::type_tool::styles_unless_scanning(&char_style.font_family);
-    let unit = crate::type_tool::doc_unit(app);
-    let mut fonts = crate::type_tool::font_state(app);
-    let mut out = TextStyleOptions::new(tl!("Style Options"), &values, &ROWS_PARA, &families, &styles).unit(unit).font_picker(fonts.source()).show(ui);
-    crate::type_tool::finish_font_state(app, fonts);
-    for event in &out.edits {
-        if let EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } = event {
-            match edit_of(style, true, after) {
-                Some(Edit::Rename(name)) => {
-                    run(app, "type.paragraphStyle.rename", json!({ "id": id, "name": name }));
-                }
-                Some(Edit::Set(mut params)) => {
-                    params["id"] = json!(id);
-                    run(app, "type.paragraphStyle.set", params);
-                }
-                None => {}
-            }
-        }
-    }
-    if out.requests.take_color().is_some() {
-        let kind = color_picker::Kind::Paragraph;
-        if let Err(error) = u32::try_from(id).map_err(|_| "invalid text style id".to_string()).and_then(|id| color_picker::open(app, kind, id)) {
-            app.ui.status = error;
-            app.ui.status_error = true;
-        }
-    }
-    if out.closed {
-        app.ui.type_panels.options = None;
-    }
 }

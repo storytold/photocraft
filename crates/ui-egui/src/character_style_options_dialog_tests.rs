@@ -13,16 +13,16 @@ use crate::control::{ControlRequest, Reply, handle};
 use crate::panels::type_panels_ui::color_picker::{self, Kind};
 use crate::panels::type_panels_ui::{options_dialog, styles};
 
-type Window = Harness<'static, Box<PhotocraftApp>>;
+pub(crate) type Window = Harness<'static, Box<PhotocraftApp>>;
 
 /// Passes at 60 per second: enough for a dialog to open or close, and more than a double click may take.
-const SETTLE: usize = 20;
+pub(crate) const SETTLE: usize = 20;
 
 const PAGES: [&str; 3] = ["Basic Character Formats", "Advanced Character Formats", "OpenType Features"];
 
 /// The Character Styles panel (or the Paragraph Styles panel) and the dialogs over a document with a type layer that
 /// uses the style "Strong" (20 pt, red), 1. The ids of the layer and the style.
-fn window(paragraph: bool) -> (Window, u64, u32) {
+pub(crate) fn window(paragraph: bool) -> (Window, u64, u32) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("prefs.set", json!({"path": "interface.language", "value": "en"})).unwrap();
     app.run("file.new", json!({"width": 300, "height": 160, "background": "transparent"})).unwrap();
@@ -52,25 +52,25 @@ fn opened() -> (Window, u64, u32) {
 }
 
 /// One control request and its reply.
-fn call(h: &mut Window, method: &str, params: Value) -> Value {
+pub(crate) fn call(h: &mut Window, method: &str, params: Value) -> Value {
     let ctx = h.ctx.clone();
     let (request, _answer) = ControlRequest::new(method, params);
     let Reply::Done(reply) = handle(h.state_mut(), &ctx, &request) else { panic!("{method} replies at once") };
     reply
 }
 
-fn is_open(h: &Window) -> bool {
+pub(crate) fn is_open(h: &Window) -> bool {
     options_dialog::current(h.state()).is_some()
 }
 
 /// What Cancel must leave alone and one Undo must bring back: the styles, the text's runs and the number of states.
-fn state(h: &Window, layer: u64) -> (Value, Value, usize) {
+pub(crate) fn state(h: &Window, layer: u64) -> (Value, Value, usize) {
     let st = h.state().session.active().unwrap();
     let LayerContent::Text(text) = &st.doc.layer(LayerId(layer)).unwrap().content else { panic!("a type layer") };
     (serde_json::to_value(&st.doc.text_styles).unwrap(), serde_json::to_value(&text.runs).unwrap(), st.history.past_len())
 }
 
-fn set(h: &mut Window, field: &str, value: Value) -> Result<(), String> {
+pub(crate) fn set(h: &mut Window, field: &str, value: Value) -> Result<(), String> {
     let id = h.state().framework.dialogs.stack().top().expect("the dialog is open");
     let ctx = h.ctx.clone();
     let set = h.state_mut().framework.dialogs.set_json_field(&ctx, id, field, value);
@@ -78,26 +78,32 @@ fn set(h: &mut Window, field: &str, value: Value) -> Result<(), String> {
     set
 }
 
-fn fields(h: &Window) -> Value {
-    h.state().framework.dialogs.open_dialogs().into_iter().find_map(|open| open.fields.filter(|_| open.key.as_deref() == Some(options_dialog::KEY))).unwrap()
+pub(crate) fn fields(h: &Window) -> Value {
+    h.state()
+        .framework
+        .dialogs
+        .open_dialogs()
+        .into_iter()
+        .find_map(|open| open.fields.filter(|_| matches!(open.key.as_deref(), Some(options_dialog::KEY | options_dialog::PARAGRAPH_KEY))))
+        .unwrap()
 }
 
-fn has(h: &Window, label: &str) -> bool {
+pub(crate) fn has(h: &Window, label: &str) -> bool {
     h.query_all_by_label(label).next().is_some()
 }
 
-fn click(h: &mut Window, label: &str) {
+pub(crate) fn click(h: &mut Window, label: &str) {
     h.get_all_by_label(label).last().unwrap_or_else(|| panic!("{label} is shown")).click();
     h.run_steps(SETTLE);
 }
 
-fn key(h: &mut Window, key: Key) {
+pub(crate) fn key(h: &mut Window, key: Key) {
     h.key_press(key);
     h.run_steps(SETTLE);
 }
 
 /// Types `text` over what the field `label` of `role` holds, without leaving it.
-fn type_over(h: &mut Window, role: Role, label: &str, text: &str) {
+pub(crate) fn type_over(h: &mut Window, role: Role, label: &str, text: &str) {
     let named = |n: &egui_kittest::Node<'_>| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == label);
     let at = h.query_all_by_role(role).find(named).unwrap_or_else(|| panic!("the {label} field")).rect().center();
     pointer(h, at, Modifiers::NONE, 1);
@@ -108,7 +114,7 @@ fn type_over(h: &mut Window, role: Role, label: &str, text: &str) {
 }
 
 /// `count` clicks at `at`.
-fn pointer(h: &mut Window, at: egui::Pos2, modifiers: Modifiers, count: usize) {
+pub(crate) fn pointer(h: &mut Window, at: egui::Pos2, modifiers: Modifiers, count: usize) {
     h.event(Event::PointerMoved(at));
     h.run_steps(1);
     for _ in 0..count {
@@ -120,7 +126,7 @@ fn pointer(h: &mut Window, at: egui::Pos2, modifiers: Modifiers, count: usize) {
     h.run_steps(SETTLE);
 }
 
-fn row(h: &Window, name: &str) -> egui::Pos2 {
+pub(crate) fn row(h: &Window, name: &str) -> egui::Pos2 {
     h.get_all_by_label(name).next().expect("the style's row").rect().center()
 }
 
@@ -159,7 +165,7 @@ fn new_and_none_open_no_options() {
     let before = styles(&h);
     click(&mut h, "Create new style (from the selected type)");
     assert_eq!(styles(&h), before + 1, "New adds a style");
-    assert!(!is_open(&h) && h.state().ui.type_panels.options.is_none(), "and opens no options");
+    assert!(!is_open(&h), "and opens no options");
     assert!(options_dialog::open(h.state_mut(), 0).is_err(), "None has no options");
     let ctx = h.ctx.clone();
     for (panel, id) in [("character", 99_u64), ("character", (1 << 32) + 1), ("paragraph", 99), ("paragraph", 1 << 32)] {
@@ -382,20 +388,4 @@ fn the_dialog_works_while_a_pixel_layer_is_active() {
     assert_eq!(after.2, before.2 + 1);
 }
 
-#[test]
-fn paragraph_styles_keep_their_form_and_a_step_per_edit() {
-    let (mut h, layer, style) = window(true);
-    let at = row(&h, "Strong");
-    pointer(&mut h, at, Modifiers::NONE, 2);
-    assert_eq!(h.state().ui.type_panels.options, Some((true, style)));
-    assert!(has(&h, "Include Font size") && h.state().framework.dialogs.stack().is_empty(), "the form is in the panel");
-    let before = state(&h, layer).2;
-    for row in ["Include Tracking", "Include Leading"] {
-        // The long form ends below the window, out of a pointer's reach.
-        h.get_by_label(row).click_accesskit();
-        h.run_steps(SETTLE);
-    }
-    assert_eq!(state(&h, layer).2, before + 2);
-}
-
-mod name_alert;
+pub(crate) mod name_alert;

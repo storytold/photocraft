@@ -2,8 +2,8 @@
 
 use super::*;
 
-const EMPTY: &str = "The style needs a name. Type one and try again.";
-const USED: &str = "Another style already has this name. Type a different one.";
+pub(crate) const EMPTY: &str = "The style needs a name. Type one and try again.";
+pub(crate) const USED: &str = "Another style already has this name. Type a different one.";
 
 /// [`opened`] on "Strong", in a document that also has the style "Other".
 fn opened_beside_other() -> (Window, u64, u32) {

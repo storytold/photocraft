@@ -1,6 +1,7 @@
-//! The Character Style Options dialog (#28050): the options of one character style on three pages. The dialog edits a
-//! copy of the style; OK runs the whole edit as one `type.characterStyle.set`, Cancel leaves the document as it was.
-//! While Preview is on, the canvas and the Properties panel show the copy (#28051).
+//! The Character Style Options dialog (#28050) and the Paragraph Style Options dialog (#29166): the options of one
+//! style on pages. The dialog edits a copy of the style; OK runs the whole edit as one `type.characterStyle.set` or
+//! `type.paragraphStyle.set`, Cancel leaves the document as it was. While Preview is on, the canvas and the Properties
+//! panel show the copy (#28051); a paragraph style's always shows.
 
 use std::borrow::Cow;
 
@@ -18,20 +19,34 @@ use craft::ui::list::ListRow;
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::form_dialogs::{FormDialog, SectionList};
 use craft::ui::runtime::env::Label;
-use photocraft_doc::text_styles::{CharacterStyleDef, StyleAttrs};
-use photocraft_doc::{DocId, TextStyles};
-use photocraft_engine::type_styles_cmds::{StyleNameFault, check_character_style_name, edited_styles};
+use photocraft_doc::text_styles::{ParagraphStyleDef, StyleAttrs};
+use photocraft_doc::{Color, DocId, TextStyles};
+use photocraft_engine::type_styles_cmds::{StyleNameFault, check_character_style_name, check_paragraph_style_name, edited_styles};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::color_picker;
+use super::color_picker::{self, Kind};
 use super::style_options::{Edit, edit_of, option_values};
 use crate::PhotocraftApp;
 use crate::type_tool::FontSourceState;
 
-/// The dialog's key, which `ui.inspect` lists it by.
+/// The key of a character style's dialog, which `ui.inspect` lists it by.
 pub(crate) const KEY: &str = "characterStyleOptions";
-const SET: &str = "type.characterStyle.set";
+/// The key of a paragraph style's dialog.
+pub(crate) const PARAGRAPH_KEY: &str = "paragraphStyleOptions";
+
+fn key(kind: Kind) -> &'static str {
+    if kind.paragraph() { PARAGRAPH_KEY } else { KEY }
+}
+
+/// The command OK runs.
+fn set_command(kind: Kind) -> &'static str {
+    if kind.paragraph() { "type.paragraphStyle.set" } else { "type.characterStyle.set" }
+}
+
+fn title(kind: Kind) -> &'static str {
+    if kind.paragraph() { tl!("Paragraph Style Options") } else { tl!("Character Style Options") }
+}
 
 /// A page of the dialog, in the order of the list.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -41,16 +56,24 @@ pub(crate) enum Page {
     Basic,
     Advanced,
     OpenType,
+    Indents,
+    Hyphenation,
 }
 
 impl Page {
-    const ALL: [Page; 3] = [Page::Basic, Page::Advanced, Page::OpenType];
+    /// The pages of a style of `kind`. A paragraph style's OpenType Features (#29170), Composition (#29171) and
+    /// Justification (#29173) have no settings here yet, so they are not listed.
+    fn all(kind: Kind) -> &'static [Page] {
+        if kind.paragraph() { &[Page::Basic, Page::Advanced, Page::Indents, Page::Hyphenation] } else { &[Page::Basic, Page::Advanced, Page::OpenType] }
+    }
 
     fn title(self) -> &'static str {
         match self {
             Page::Basic => tl!("Basic Character Formats"),
             Page::Advanced => tl!("Advanced Character Formats"),
             Page::OpenType => tl!("OpenType Features"),
+            Page::Indents => tl!("Indents and Spacing"),
+            Page::Hyphenation => tl!("Hyphenation"),
         }
     }
 
@@ -70,46 +93,57 @@ impl Page {
             ],
             Page::Advanced => &[StyleAttribute::BaselineShift],
             Page::OpenType => &[],
+            Page::Indents => &[
+                StyleAttribute::Align,
+                StyleAttribute::StartIndent,
+                StyleAttribute::EndIndent,
+                StyleAttribute::FirstLineIndent,
+                StyleAttribute::SpaceBefore,
+                StyleAttribute::SpaceAfter,
+            ],
+            Page::Hyphenation => &[StyleAttribute::Hyphenate],
         }
     }
 }
 
 /// The page list's rows.
-struct Pages;
+struct Pages(&'static [Page]);
 
 impl DisplayOrder<Page> for Pages {
     fn len(&self) -> usize {
-        Page::ALL.len()
+        self.0.len()
     }
 
     fn key(&self, at: usize) -> Page {
-        Page::ALL.get(at).copied().unwrap_or_default()
+        self.0.get(at).copied().unwrap_or_default()
     }
 
     fn text(&self, at: usize) -> Option<Cow<'_, str>> {
-        Page::ALL.get(at).map(|page| Cow::Borrowed(page.title()))
+        self.0.get(at).map(|page| Cow::Borrowed(page.title()))
     }
 }
 
 impl ItemSource<Page> for Pages {}
 
 /// The message about a name OK refused, over the dialog.
-struct NameAlert(&'static str);
+struct NameAlert {
+    kind: Kind,
+    message: &'static str,
+}
 
 impl StackDialog for NameAlert {
     type Result = ();
 
     fn id(&self) -> DialogId {
-        dialog_id("photocraft.characterStyleName")
+        dialog_id(if self.kind.paragraph() { "photocraft.paragraphStyleName" } else { "photocraft.characterStyleName" })
     }
 
     fn key(&self) -> Option<&str> {
-        Some("characterStyleName")
+        Some(if self.kind.paragraph() { "paragraphStyleName" } else { "characterStyleName" })
     }
 
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<()>> {
-        let shown =
-            StandardPrompt::custom(self.0).title(tl!("Character Style Options")).icon(IconId::new("info")).button(PromptChoice::Proceed, tl!("OK")).show(ui);
+        let shown = StandardPrompt::custom(self.message).title(title(self.kind)).icon(IconId::new("info")).button(PromptChoice::Proceed, tl!("OK")).show(ui);
         shown.closed.map(|_| DialogResult::Ok(()))
     }
 
@@ -118,19 +152,21 @@ impl StackDialog for NameAlert {
     }
 
     fn json_fields(&self) -> Option<Value> {
-        Some(json!({ "title": tl!("Character Style Options"), "message": self.0 }))
+        Some(json!({ "title": title(self.kind), "message": self.message }))
     }
 }
 
 /// The open dialog.
-pub(crate) struct CharacterStyleOptions {
+pub(crate) struct TextStyleOptionsDialog {
+    kind: Kind,
     document: DocId,
     /// The document's styles as the dialog opened, which the pending style is resolved against.
     styles: TextStyles,
-    /// The style as the dialog opened: what Reset brings back.
-    opening: CharacterStyleDef,
+    /// The style as the dialog opened: what Reset brings back. A character style is held as one without paragraph
+    /// attributes.
+    opening: ParagraphStyleDef,
     /// The style as edited so far.
-    pending: CharacterStyleDef,
+    pending: ParagraphStyleDef,
     page: Page,
     /// Whether the document's window shows the pending style. On at every opening.
     preview: bool,
@@ -142,49 +178,91 @@ pub(crate) struct CharacterStyleOptions {
     /// Why the last edit was refused, until [`take`] shows it in the status line.
     refusal: Option<String>,
     /// OK waits here for [`take`] to run the command, so a command that fails leaves the dialog open with its edits.
-    held: HeldAnswer<CharacterStyleDef>,
+    held: HeldAnswer<ParagraphStyleDef>,
     /// Why the last OK refused the name, for automation: the window shows it in [`NameAlert`], not in the dialog.
     name_refused: Option<&'static str>,
 }
 
-/// `pending` as an entry of `type.characterStyle.list`, resolved against `styles`.
-fn entry(styles: &TextStyles, pending: &CharacterStyleDef) -> Value {
-    let styles = with_style(styles, pending);
-    let resolved = styles.resolve_char(None, Some(pending.id), photocraft_text::fonts::DEFAULT_FAMILY);
-    json!({ "id": pending.id, "name": pending.name, "attrs": pending.attrs, "resolved": resolved })
+/// The style `id` of `styles`.
+fn style_of(styles: &TextStyles, kind: Kind, id: u32) -> Option<ParagraphStyleDef> {
+    if kind.paragraph() {
+        return styles.para_style(id).cloned();
+    }
+    let def = styles.char_style(id)?.clone();
+    Some(ParagraphStyleDef { id: def.id, name: def.name, char_attrs: def.attrs, ..Default::default() })
+}
+
+/// `pending` as an entry of the kind's `list` command, resolved against `styles`.
+fn entry(styles: &TextStyles, kind: Kind, pending: &ParagraphStyleDef) -> Value {
+    let styles = with_style(styles, kind, pending);
+    let family = photocraft_text::fonts::DEFAULT_FAMILY;
+    if kind.paragraph() {
+        let resolved = json!({ "paragraph": styles.resolve_para(Some(pending.id)), "character": styles.resolve_char(Some(pending.id), None, family) });
+        return json!({ "id": pending.id, "name": pending.name, "paragraphAttrs": pending.para_attrs, "characterAttrs": pending.char_attrs, "resolved": resolved });
+    }
+    json!({ "id": pending.id, "name": pending.name, "attrs": pending.char_attrs, "resolved": styles.resolve_char(None, Some(pending.id), family) })
 }
 
 /// `styles` with `pending` in place of the style of its id.
-fn with_style(styles: &TextStyles, pending: &CharacterStyleDef) -> TextStyles {
+fn with_style(styles: &TextStyles, kind: Kind, pending: &ParagraphStyleDef) -> TextStyles {
     let mut styles = styles.clone();
-    if let Some(def) = styles.char_style_mut(pending.id) {
-        *def = pending.clone();
+    if kind.paragraph() {
+        if let Some(def) = styles.para_style_mut(pending.id) {
+            *def = pending.clone();
+        }
+    } else if let Some(def) = styles.char_style_mut(pending.id) {
+        def.name.clone_from(&pending.name);
+        def.attrs.clone_from(&pending.char_attrs);
     }
     styles
 }
 
-/// Applies the parameters of a `type.characterStyle.set` (without the id) to `pending`, by the command's own rules.
-fn edit(styles: &TextStyles, pending: &mut CharacterStyleDef, mut params: Value) -> Result<(), String> {
+/// `pending` with the parameters of the kind's `set` command (without the id) applied, by the command's own rules.
+fn edited(styles: &TextStyles, kind: Kind, pending: &ParagraphStyleDef, mut params: Value) -> Result<ParagraphStyleDef, String> {
     params["id"] = json!(pending.id);
-    let edited = edited_styles(&with_style(styles, pending), &params, false).map_err(|e| e.to_string())?;
-    if let Some(def) = edited.char_style(pending.id) {
-        *pending = def.clone();
+    let edited = edited_styles(&with_style(styles, kind, pending), &params, kind.paragraph()).map_err(|e| e.to_string())?;
+    Ok(style_of(&edited, kind, pending.id).unwrap_or_else(|| pending.clone()))
+}
+
+/// Applies one edit of a field to `pending`. A paragraph style's fields have no include check, so an attribute the style
+/// did not set at the opening is one only while it differs from the value the dialog opened with (`styles`).
+fn edit(styles: &TextStyles, kind: Kind, pending: &mut ParagraphStyleDef, params: Value) -> Result<(), String> {
+    let mut next = edited(styles, kind, pending, params)?;
+    if kind.paragraph()
+        && let Some(opening) = styles.para_style(pending.id)
+    {
+        let resolved = &entry(styles, kind, opening)["resolved"];
+        next.char_attrs.retain(|key, value| opening.char_attrs.contains_key(key) || resolved["character"].get(key) != Some(value));
+        next.para_attrs.retain(|key, value| opening.para_attrs.contains_key(key) || resolved["paragraph"].get(key) != Some(value));
     }
+    *pending = next;
     Ok(())
 }
 
-impl CharacterStyleOptions {
-    /// What the pending style changes: the parameters of the one `type.characterStyle.set` that OK runs. Only what
-    /// differs from the opening is in it, so an attribute this build can't read stays as the file has it.
+impl TextStyleOptionsDialog {
+    /// What the pending style changes: the parameters of the one `set` command that OK runs. Only what differs from the
+    /// opening is in it, so an attribute this build can't read stays as the file has it.
     fn params(&self) -> Value {
-        let (before, after) = (&self.opening.attrs, &self.pending.attrs);
-        let attrs: StyleAttrs = after.iter().filter(|(key, value)| before.get(*key) != Some(value)).map(|(key, value)| (key.clone(), value.clone())).collect();
-        let clear: Vec<&String> = before.keys().filter(|key| !after.contains_key(*key)).collect();
+        let (mut attrs, mut clear) = (StyleAttrs::new(), Vec::new());
+        for (before, after) in [(&self.opening.char_attrs, &self.pending.char_attrs), (&self.opening.para_attrs, &self.pending.para_attrs)] {
+            attrs.extend(after.iter().filter(|(key, value)| before.get(*key) != Some(value)).map(|(key, value)| (key.clone(), value.clone())));
+            clear.extend(before.keys().filter(|key| !after.contains_key(*key)));
+        }
         let mut params = json!({ "id": self.pending.id, "attrs": attrs, "clear": clear });
         if self.pending.name != self.opening.name {
             params["name"] = json!(self.pending.name);
         }
         params
+    }
+
+    /// The attributes the pending style sets, in one object as the `set` command takes them.
+    fn attrs(&self) -> StyleAttrs {
+        self.pending.char_attrs.iter().chain(&self.pending.para_attrs).map(|(key, value)| (key.clone(), value.clone())).collect()
+    }
+
+    /// Whether the edited style is a character or a paragraph style.
+    pub(crate) fn kind(&self) -> Kind {
+        self.kind
     }
 
     /// The document the dialog edits a style of.
@@ -197,20 +275,21 @@ impl CharacterStyleOptions {
         self.pending.id
     }
 
-    /// The pending style's own attributes.
-    pub(super) fn attrs(&self) -> &StyleAttrs {
-        &self.pending.attrs
+    /// The pending style's colour: a character style's own, a paragraph style's as it results in.
+    pub(super) fn color(&self) -> Result<Color, String> {
+        color_picker::color(&with_style(&self.styles, self.kind, &self.pending), self.kind, self.pending.id)
     }
 
     /// Sets the pending colour the picker gave: `params` as [`color_picker`] builds them for the command.
     pub(super) fn set_color(&mut self, params: Value) -> Result<(), String> {
-        edit(&self.styles, &mut self.pending, params)
+        edit(&self.styles, self.kind, &mut self.pending, params)
     }
 
     /// The parameters that show the pending look on the canvas; `None` while it is the document's own or
     /// Preview is off.
     pub(super) fn shown_params(&self) -> Option<Value> {
-        (self.preview && self.pending.attrs != self.opening.attrs && !self.held.is_accepted()).then(|| {
+        let changed = self.pending.char_attrs != self.opening.char_attrs || self.pending.para_attrs != self.opening.para_attrs;
+        (self.preview && changed && !self.held.is_accepted()).then(|| {
             let mut params = self.params();
             if let Some(object) = params.as_object_mut() {
                 object.remove("name");
@@ -220,20 +299,21 @@ impl CharacterStyleOptions {
     }
 }
 
-impl StackDialog for CharacterStyleOptions {
+impl StackDialog for TextStyleOptionsDialog {
     type Result = ();
 
     fn id(&self) -> DialogId {
-        dialog_id(KEY)
+        dialog_id(key(self.kind))
     }
 
     fn key(&self) -> Option<&str> {
-        Some(KEY)
+        Some(key(self.kind))
     }
 
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<()>> {
-        let CharacterStyleOptions { styles, opening, pending, page, preview, unit, fonts, pick_color, refusal, held, .. } = self;
-        let title = Label::from(tl!("Character Style Options"));
+        let TextStyleOptionsDialog { kind, styles, opening, pending, page, preview, unit, fonts, pick_color, refusal, held, .. } = self;
+        let kind = *kind;
+        let title = Label::from(title(kind));
         let shown = FormDialog::new(title.clone(), Bind::bound(pending))
             .opening(opening.clone())
             .held(held)
@@ -241,8 +321,8 @@ impl StackDialog for CharacterStyleOptions {
             // The page scrolls, not the whole body: Preview stays in view under it at any size.
             .collection_body(true)
             .shaped(|dialog| {
-                dialog.id(dialog_id(KEY)).resizable(true).overlay(|overlay| {
-                    // design: allow[literal-size/vec2](Character Style Options' opening and minimum sizes in points: every page fits)
+                dialog.id(dialog_id(key(kind))).resizable(true).overlay(|overlay| {
+                    // design: allow[literal-size/vec2](the options dialogs' opening and minimum sizes in points: every page fits)
                     overlay.size(egui::vec2(760.0, 480.0)).min_size(egui::vec2(640.0, 480.0))
                 })
             })
@@ -251,20 +331,28 @@ impl StackDialog for CharacterStyleOptions {
                 let mut edits = Vec::new();
                 let mut picked = None;
                 // Preview stands at the foot of the body, so it is at the bottom left on every page.
-                let sections = Stack::new().fill().footer(|ui, _| {
-                    Checkbox::new(Bind::bound(&mut *preview)).label(tl!("Preview")).show(ui);
-                });
+                // A paragraph style's dialog has none yet (#29167).
+                let mut sections = Stack::new().fill();
+                if !kind.paragraph() {
+                    sections = sections.footer(|ui, _| {
+                        Checkbox::new(Bind::bound(&mut *preview)).label(tl!("Preview")).show(ui);
+                    });
+                }
                 sections.show(ui, |ui, _| {
-                    let shown = SectionList::new(tl!("Pages"), &Pages, shown_page).framed().body_label(shown_page.title()).show(
+                    let shown = SectionList::new(tl!("Pages"), &Pages(Page::all(kind)), shown_page).framed().body_label(shown_page.title()).show(
                         ui,
                         |row| ListRow::new(row.title()),
                         |ui| {
-                            let entry = entry(styles, pending);
-                            let (values, char_style) = option_values(&entry, false, shown_page.rows());
+                            let entry = entry(styles, kind, pending);
+                            let (values, char_style) = option_values(&entry, kind.paragraph(), shown_page.rows());
                             let (families, faces) =
                                 (crate::type_tool::families_unless_scanning(), crate::type_tool::styles_unless_scanning(&char_style.font_family));
                             let mut editor =
                                 TextStyleOptions::new(title.clone(), &values, shown_page.rows(), &families, &faces).unit(*unit).page(shown_page.title());
+                            if kind.paragraph() {
+                                // Basic Paragraph (0) keeps its name.
+                                editor = editor.unchecked().renamable(pending.id != 0);
+                            }
                             if let Some(fonts) = fonts.as_mut() {
                                 editor = editor.font_picker(fonts.source());
                             }
@@ -272,7 +360,7 @@ impl StackDialog for CharacterStyleOptions {
                             *pick_color |= out.requests.take_color().is_some();
                             for event in &out.edits {
                                 if let EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } = event {
-                                    edits.extend(edit_of(&entry, false, after));
+                                    edits.extend(edit_of(&entry, kind.paragraph(), after));
                                 }
                             }
                             if shown_page.rows().is_empty() {
@@ -288,7 +376,7 @@ impl StackDialog for CharacterStyleOptions {
                     match change {
                         Edit::Rename(name) => pending.name = name,
                         Edit::Set(params) => {
-                            if let Err(error) = edit(styles, pending, params) {
+                            if let Err(error) = edit(styles, kind, pending, params) {
                                 *refusal = Some(error);
                             }
                         }
@@ -320,10 +408,14 @@ impl StackDialog for CharacterStyleOptions {
         self.held.state().or_else(|| self.name_refused.map(|reason| HeldOk::Refused(reason.into())))
     }
 
-    /// `name`, `page` (`basic`, `advanced`, `openType`), `preview` and `attrs`, the attributes the style sets, keyed
-    /// and valued as `type.characterStyle.list` gives them.
+    /// `name`, `page` (one of the kind's [`Page::all`]), a character style's `preview`, and `attrs`, the attributes the
+    /// style sets, in one object as the kind's `set` command takes them.
     fn json_fields(&self) -> Option<Value> {
-        Some(json!({ "name": self.pending.name, "page": self.page, "preview": self.preview, "attrs": self.pending.attrs }))
+        let mut fields = json!({ "name": self.pending.name, "page": self.page, "attrs": self.attrs() });
+        if !self.kind.paragraph() {
+            fields["preview"] = json!(self.preview);
+        }
+        Some(fields)
     }
 
     /// `attrs` replaces every attribute: one that is left out is no longer set by the style.
@@ -332,6 +424,7 @@ impl StackDialog for CharacterStyleOptions {
             return Err(FieldRefusal::Inactive.message(field));
         }
         match field {
+            "name" if self.kind.paragraph() && self.pending.id == 0 => Err(FieldRefusal::Inactive.message(field)),
             "name" => match value.as_str().map(str::trim) {
                 Some(name) if !name.is_empty() => {
                     name.clone_into(&mut self.pending.name);
@@ -340,14 +433,18 @@ impl StackDialog for CharacterStyleOptions {
                 _ => Err(FieldRefusal::Rejects(&value).message(field)),
             },
             "page" => {
-                self.page = serde_json::from_value(value.clone()).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
+                let page = serde_json::from_value(value.clone()).ok().filter(|page| Page::all(self.kind).contains(page));
+                self.page = page.ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
                 Ok(())
             }
-            "preview" => {
+            "preview" if !self.kind.paragraph() => {
                 self.preview = value.as_bool().ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
                 Ok(())
             }
-            "attrs" if value.is_object() => edit(&self.styles, &mut self.pending, json!({ "attrs": value, "replace": true })),
+            "attrs" if value.is_object() => {
+                self.pending = edited(&self.styles, self.kind, &self.pending, json!({ "attrs": value, "replace": true }))?;
+                Ok(())
+            }
             "attrs" => Err(FieldRefusal::Rejects(&value).message(field)),
             _ => Err(FieldRefusal::Unknown.message(field)),
         }
@@ -364,28 +461,46 @@ impl StackDialog for CharacterStyleOptions {
 }
 
 /// The open dialog, if any.
-pub(crate) fn current(app: &PhotocraftApp) -> Option<&CharacterStyleOptions> {
-    app.framework.dialogs.get::<CharacterStyleOptions>()
+pub(crate) fn current(app: &PhotocraftApp) -> Option<&TextStyleOptionsDialog> {
+    app.framework.dialogs.get::<TextStyleOptionsDialog>()
 }
 
 /// The command OK of dialog `id` runs, if it is this dialog: what automation's OK is judged as.
 pub(crate) fn command(app: &PhotocraftApp, id: DialogId) -> Option<(String, Value)> {
-    app.framework.dialogs.get_by_id::<CharacterStyleOptions>(id).map(|open| (SET.to_owned(), open.params()))
+    app.framework.dialogs.get_by_id::<TextStyleOptionsDialog>(id).map(|open| (set_command(open.kind).to_owned(), open.params()))
 }
 
-/// Opens the options of character style `id` of the active document on the first page. With that style's dialog open
-/// already, answers with it.
+/// Opens the options of character style `id` of the active document ([`open_kind`]).
+#[cfg(test)]
 pub(crate) fn open(app: &mut PhotocraftApp, id: u32) -> Result<DialogId, String> {
-    let st = app.session.active().ok_or("no active document")?;
-    let opening = st.doc.text_styles.char_style(id).ok_or("no such character style")?.clone();
-    let (document, styles) = (st.doc.id, st.doc.text_styles.clone());
-    if let Some(open) = current(app).filter(|open| open.document == document && open.style() == id) {
+    open_kind(app, Kind::Character, id)
+}
+
+/// Opens the options of the style `id` of the active document on the first page. With that style's dialog open already,
+/// answers with it. A text edit in progress is committed before a paragraph style's opens.
+pub(crate) fn open_kind(app: &mut PhotocraftApp, kind: Kind, id: u32) -> Result<DialogId, String> {
+    let document = app.session.active().ok_or("no active document")?.doc.id;
+    if !holds(app, kind, document, id) {
+        return Err(if kind.paragraph() { "no such paragraph style" } else { "no such character style" }.into());
+    }
+    if let Some(open) = current(app).filter(|open| open.kind == kind && open.document == document && open.style() == id) {
         return Ok(open.id());
     }
     if app.dialog_open() {
-        return Err("close the current dialog before opening the options of a character style".into());
+        return Err(format!("close the current dialog before opening the options of a {} style", kind.name()));
     }
-    let dialog = CharacterStyleOptions {
+    if kind.paragraph() && app.ui.text_edit.is_some() {
+        crate::type_tool::commit(app);
+        if app.ui.text_edit.is_some() {
+            return Err("finish the text edit before opening the options of a paragraph style".into());
+        }
+    }
+    let mut styles = app.session.active().ok_or("no active document")?.doc.text_styles.clone();
+    // The file's own style data plays no part here and can be large.
+    styles.psd_raw = None;
+    let opening = style_of(&styles, kind, id).ok_or("the style is gone")?;
+    let dialog = TextStyleOptionsDialog {
+        kind,
         document,
         styles,
         pending: opening.clone(),
@@ -402,21 +517,24 @@ pub(crate) fn open(app: &mut PhotocraftApp, id: u32) -> Result<DialogId, String>
     Ok(app.framework.dialogs.open(dialog))
 }
 
-/// Whether `document` is the active one and still has character style `style`: what an open dialog stands on.
-pub(super) fn holds(app: &PhotocraftApp, document: DocId, style: u32) -> bool {
-    app.session.active().is_some_and(|st| st.doc.id == document && st.doc.text_styles.char_style(style).is_some())
+/// Whether `document` is the active one and still has the style `style`: what an open dialog stands on.
+pub(super) fn holds(app: &PhotocraftApp, kind: Kind, document: DocId, style: u32) -> bool {
+    app.session.active().is_some_and(|st| {
+        let styles = &st.doc.text_styles;
+        st.doc.id == document && if kind.paragraph() { styles.para_style(style).is_some() } else { styles.char_style(style).is_some() }
+    })
 }
 
 /// Once per pass before the host runs: hands the dialog the font picker's settings and the type unit, or cancels it
 /// when its document is no longer the active one or its style is gone.
 pub(crate) fn check(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let Some((document, style)) = current(app).map(|open| (open.document, open.style())) else { return };
-    if !holds(app, document, style) {
-        app.framework.dialogs.cancel_by_id(ctx, dialog_id(KEY));
+    let Some((kind, document, style)) = current(app).map(|open| (open.kind, open.document, open.style())) else { return };
+    if !holds(app, kind, document, style) {
+        app.framework.dialogs.cancel_by_id(ctx, dialog_id(key(kind)));
         return;
     }
     let (fonts, unit) = (crate::type_tool::font_state(app), crate::type_tool::doc_unit(app));
-    if let Some(open) = app.framework.dialogs.get_mut::<CharacterStyleOptions>() {
+    if let Some(open) = app.framework.dialogs.get_mut::<TextStyleOptionsDialog>() {
         open.fonts = Some(fonts);
         open.unit = unit;
     }
@@ -424,11 +542,12 @@ pub(crate) fn check(app: &mut PhotocraftApp, ctx: &egui::Context) {
 
 /// The message for a name in `params` that the document can't give the style. An OK that leaves the name as it was is
 /// never refused, also when a file gave two styles one name.
-fn name_fault(app: &PhotocraftApp, document: DocId, params: &Value) -> Option<&'static str> {
+fn name_fault(app: &PhotocraftApp, kind: Kind, document: DocId, params: &Value) -> Option<&'static str> {
     let name = params["name"].as_str()?;
     let id = u32::try_from(params["id"].as_u64()?).ok()?;
     let styles = &app.session.active().filter(|st| st.doc.id == document)?.doc.text_styles;
-    check_character_style_name(styles, id, name).err().map(|fault| match fault {
+    let checked = if kind.paragraph() { check_paragraph_style_name(styles, id, name) } else { check_character_style_name(styles, id, name) };
+    checked.err().map(|fault| match fault {
         StyleNameFault::Empty => tl!("The style needs a name. Type one and try again."),
         StyleNameFault::InUse => tl!("Another style already has this name. Type a different one."),
     })
@@ -438,22 +557,22 @@ fn name_fault(app: &PhotocraftApp, document: DocId, params: &Value) -> Option<&'
 /// command of a held OK: the dialog closes once it succeeded and shows why it failed otherwise. A name
 /// the document can't take gets its message instead.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    if let Some(open) = app.framework.dialogs.get_mut::<CharacterStyleOptions>() {
-        let (style, fonts, refusal) = (open.style(), open.fonts.take(), open.refusal.take());
+    if let Some(open) = app.framework.dialogs.get_mut::<TextStyleOptionsDialog>() {
+        let (kind, style, fonts, refusal) = (open.kind, open.style(), open.fonts.take(), open.refusal.take());
         let pick_color = std::mem::take(&mut open.pick_color);
         if let Some(fonts) = fonts {
             crate::type_tool::finish_font_state(app, fonts);
         }
-        let picker = if pick_color { color_picker::open(app, color_picker::Kind::Character, style).err() } else { None };
+        let picker = if pick_color { color_picker::open(app, kind, style).err() } else { None };
         if let Some(error) = refusal.or(picker) {
             show_error(app, error);
         }
     }
-    let filed = app.framework.dialogs.get_mut::<CharacterStyleOptions>().and_then(|open| open.held.take().map(|_| (open.document, open.params())));
-    if let Some((document, params)) = filed {
-        let fault = name_fault(app, document, &params);
-        let ran = if fault.is_none() { app.with_document(document, |app| app.run(SET, params)).map(|_| ()) } else { Ok(()) };
-        if let Some(open) = app.framework.dialogs.get_mut::<CharacterStyleOptions>() {
+    let filed = app.framework.dialogs.get_mut::<TextStyleOptionsDialog>().and_then(|open| open.held.take().map(|_| (open.kind, open.document, open.params())));
+    if let Some((kind, document, params)) = filed {
+        let fault = name_fault(app, kind, document, &params);
+        let ran = if fault.is_none() { app.with_document(document, |app| app.run(set_command(kind), params)).map(|_| ()) } else { Ok(()) };
+        if let Some(open) = app.framework.dialogs.get_mut::<TextStyleOptionsDialog>() {
             open.name_refused = fault;
             if fault.is_some() {
                 open.held.withdraw();
@@ -462,17 +581,17 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             }
         }
         if let Some(message) = fault {
-            app.framework.dialogs.open_child(NameAlert(message), dialog_id(KEY));
+            app.framework.dialogs.open_child(NameAlert { kind, message }, dialog_id(key(kind)));
         }
         ctx.request_repaint();
     }
     // The message carries no answer; once it is closed, OK is open again.
     if app.framework.dialogs.take::<NameAlert>().is_some()
-        && let Some(open) = app.framework.dialogs.get_mut::<CharacterStyleOptions>()
+        && let Some(open) = app.framework.dialogs.get_mut::<TextStyleOptionsDialog>()
     {
         open.name_refused = None;
     }
-    if app.framework.dialogs.take::<CharacterStyleOptions>().is_some() {
+    if app.framework.dialogs.take::<TextStyleOptionsDialog>().is_some() {
         app.text_style_preview = None;
     }
 }
