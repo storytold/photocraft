@@ -61,6 +61,16 @@ pub(crate) fn run_fired(_app: &mut PhotocraftApp, _ctx: &egui::Context, _command
     false
 }
 
+/// Deletes the paragraph style `id`. During a text edit it is part of the edit's state, so Cancel takes it back with
+/// the rest (#31560).
+fn delete_paragraph_style(app: &mut PhotocraftApp, id: u64) {
+    let mut p = json!({ "id": id });
+    if let Some(ed) = crate::type_tool::active_edit(app) {
+        p["coalesce"] = json!(ed.session);
+    }
+    super::run(app, "type.paragraphStyle.delete", p);
+}
+
 /// The styles panel of one kind, with the Style Options editor of the open style under it.
 pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     let prefix = if paragraph { "type.paragraphStyle" } else { "type.characterStyle" };
@@ -145,7 +155,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         Some(TextStyleAction::Delete(id)) if !paragraph => delete_character_styles_prompt::request(app, &[id]),
         Some(TextStyleAction::DeleteHighlighted) if !paragraph => delete_character_styles_prompt::request(app, &highlighted),
         Some(TextStyleAction::Delete(id)) => {
-            super::run(app, &format!("{prefix}.delete"), json!({ "id": id }));
+            delete_paragraph_style(app, id);
             app.ui.type_panels.options = None;
         }
         Some(TextStyleAction::Options(id)) => app.ui.type_panels.options = Some((paragraph, id as u32)),
@@ -157,7 +167,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         }
         Some(TextStyleAction::DeleteHighlighted) => {
             for id in highlighted.iter().filter(|id| **id != 0) {
-                super::run(app, &format!("{prefix}.delete"), json!({ "id": id }));
+                delete_paragraph_style(app, *id);
             }
             app.ui.type_panels.options = None;
         }

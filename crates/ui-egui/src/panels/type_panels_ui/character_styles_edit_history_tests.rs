@@ -130,3 +130,28 @@ fn none_and_paragraph_styles_keep_the_names_they_had_in_an_edit() {
         assert_eq!(entries(&h)[before..], [name], "{row}");
     }
 }
+
+/// #31560: Delete in the Paragraph Styles panel, between two pieces of typing.
+#[test]
+fn cancel_takes_back_an_edit_that_deleted_a_paragraph_style() {
+    let mut h = harness(true);
+    let layer = add_type(&mut h);
+    let style = h.state().session.active().unwrap().doc.text_styles.paragraph[0].id;
+    h.state_mut().run("type.paragraphStyle.apply", json!({"id": style, "layer": layer})).unwrap();
+    let kept = |h: &PanelHarness| {
+        let st = h.state().session.active().unwrap();
+        (st.doc.text_styles.clone(), format!("{:?}", st.doc.layer(LayerId(layer)).unwrap().content), st.history.entries())
+    };
+    let before = kept(&h);
+    edit(&mut h, layer, 0, 5);
+    type_x(&mut h, 10, 11);
+    h.state_mut().ui.type_panels.style_selection[1] = craft::behavior::Selection::single(u64::from(style));
+    h.run_steps(4);
+    click(&mut h, "Delete style");
+    assert!(h.state().session.active().unwrap().doc.text_styles.paragraph.is_empty(), "deleted");
+    type_x(&mut h, 0, 1);
+    crate::type_tool::cancel(h.state_mut());
+    let after = kept(&h);
+    assert_eq!((&after.0, &after.2), (&before.0, &before.2));
+    assert!(after.1 == before.1, "the text is as before the edit");
+}

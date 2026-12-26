@@ -415,16 +415,13 @@ fn commit(s: &mut Session, label: &str, new: TextStyles, target: &[Target], op: 
     s.edit(label, |doc, _| Ok(apply_styles(doc, &new, target, op)))
 }
 
-/// The key of the text edit whose state is the latest one. A committed edit's key stays until the next step.
-fn text_edit_key(s: &Session) -> Option<String> {
-    s.active().and_then(|st| st.coalesce.clone()).filter(|key| key.starts_with("type-"))
-}
-
-/// Edits a style list without a history state, as in the reference application (#27593, #31560). A command that carries a text edit's coalesce key (New) is part of that edit's state;
-/// any other key, such as a script's, changes nothing.
+/// Edits a style list without a history state, as in the reference application (#27593, #31560). A
+/// command that carries a text edit's coalesce key (New) is part of that edit's state; any other key,
+/// such as a script's, changes nothing.
 fn edit_style_list<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<R>) -> Result<R> {
-    let record = s.coalesce_request.as_ref().is_some_and(|key| key.starts_with("type-"));
-    let text_edit = text_edit_key(s);
+    let is_text_edit = |key: &String| key.starts_with("type-");
+    let record = s.coalesce_request.as_ref().is_some_and(is_text_edit);
+    let text_edit = s.active().and_then(|st| st.coalesce.clone()).filter(is_text_edit);
     let out = s.edit_with(label, record, f)?;
     // An unrecorded edit ends the coalescing. A text edit in progress goes on, so what is typed
     // next still joins its one state and Cancel takes all of it back. Its Undo Typing steps are
@@ -439,8 +436,8 @@ fn edit_style_list<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Document
     Ok(out)
 }
 
-/// Replaces the document's styles with `new`, which changes only a style list and no look of a
-/// style that text uses.
+/// Replaces the document's styles with `new`, which changes only a style list and nothing
+/// that text uses but a name.
 fn commit_style_list(s: &mut Session, label: &str, new: TextStyles) -> Result<()> {
     edit_style_list(s, label, |doc, _| {
         doc.text_styles = new;
@@ -461,25 +458,19 @@ fn paragraph_style_in_use(doc: &Document, id: u32) -> bool {
 /// The reference application's History name of the state that deleting a paragraph style in use adds (#31560).
 const DELETED_PARAGRAPH_STYLE_IN_USE: &str = "Apply named Paragraph Style";
 
-/// Deletes a paragraph style with `edit` as one history state. For a style `in_use` the state before it loses the
-/// style too, so one Undo doesn't bring the style back, as in the reference application (#31560).
+/// Deletes a paragraph style with `edit` as one history state, or as part of the text edit whose key the command
+/// carries. For a style `in_use` the state before it loses the style too, so one Undo doesn't bring the style back, as
+/// in the reference application (#31560). The states further back keep the style, and the text that uses it.
 fn delete_paragraph_style(s: &mut Session, in_use: bool, edit: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<()>) -> Result<()> {
-    if s.coalesce_request.as_ref().is_some_and(|key| key.starts_with("type-")) {
-        // Part of the text edit's own state.
-        return edit_style_list(s, if in_use { DELETED_PARAGRAPH_STYLE_IN_USE } else { "Delete Style" }, edit);
-    }
-    let text_edit = text_edit_key(s);
-    if in_use {
-        edit_style_list(s, DELETED_PARAGRAPH_STYLE_IN_USE, edit)?;
-        s.edit(DELETED_PARAGRAPH_STYLE_IN_USE, |_, _| Ok(()))?;
-    } else {
-        s.edit("Delete Style", edit)?;
-    }
-    // A text edit in progress goes on in this state, so its Cancel also takes back what came before the delete.
-    if text_edit.is_some()
+    let in_text_edit = s.coalesce_request.as_ref().is_some_and(|key| key.starts_with("type-"));
+    let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    s.edit(if in_use { DELETED_PARAGRAPH_STYLE_IN_USE } else { "Delete Style" }, edit)?;
+    if in_use
+        && !in_text_edit
         && let Some(st) = s.active_mut()
     {
-        st.coalesce = text_edit;
+        let after = st.doc.clone();
+        st.history.replace_documents(|doc| std::sync::Arc::ptr_eq(doc, &before).then(|| after.clone()));
     }
     Ok(())
 }

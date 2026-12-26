@@ -7,9 +7,6 @@ use serde_json::json;
 
 use crate::Session;
 
-/// The coalesce key the Type tool gives every command of one text edit.
-const TEXT_EDIT: &str = "type-1";
-
 /// A document with the type layer "Hello world" in the centered paragraph style "Head".
 fn session() -> (Session, u64, u64) {
     let mut s = crate::session();
@@ -102,25 +99,4 @@ fn deleting_a_style_in_use_adds_one_state_and_undo_does_not_bring_it_back() {
         assert!(whole(&s), "forward");
     }
     same_look(&s);
-}
-
-/// The panel's Delete carries no key. The edit's key stays on the state it adds, which is how the Type tool's Cancel
-/// finds the edit's states.
-#[test]
-fn a_text_edit_goes_on_through_new_and_delete() {
-    let (mut s, layer, style) = session();
-    let before = entries(&s).len();
-    let typed = |at: u64| json!({"layer": layer, "replace": {"start": at, "end": at, "text": "a"}, "coalesce": TEXT_EDIT});
-    s.execute("type.edit", typed(0)).unwrap();
-    s.execute("type.paragraphStyle.new", json!({"name": "In edit", "layer": layer, "range": [0, 3], "coalesce": TEXT_EDIT})).unwrap();
-    s.execute("type.edit", typed(1)).unwrap();
-    assert_eq!(entries(&s).len(), before + 1, "New is part of the edit's state");
-    s.execute("type.paragraphStyle.delete", json!({"id": style})).unwrap();
-    assert_eq!(s.active().unwrap().coalesce.as_deref(), Some(TEXT_EDIT));
-    s.execute("type.edit", typed(2)).unwrap();
-    assert_eq!(entries(&s).len(), before + 2);
-    assert!(s.undo() && s.undo());
-    assert_eq!(text(&s, layer).unwrap().text, "Hello world");
-    assert!(listed(&s, style));
-    assert!(!s.active().unwrap().doc.text_styles.paragraph.iter().any(|d| d.name == "In edit"), "the new style went with the edit");
 }
