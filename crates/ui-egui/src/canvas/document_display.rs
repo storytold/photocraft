@@ -668,7 +668,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             let (shown, key) = super::display_doc(app, idx);
             crate::type_tool::mask_tint_of(app, ui, body.rect, &shown, key, layer);
         }
-        selection_controls(app, ui, body.rect, idx, host.window, &label);
+        selection_controls(app, ui, body.rect, (idx, host.window), &space, &label);
         // The Levels clipping display, over the picture and under the controls: it joins the canvas's picture slot
         // after the picture.
         let mut clipping = if primary { crate::levels_clipping::shapes(app, ctx, &space.view, idx) } else { Vec::new() };
@@ -1054,7 +1054,7 @@ pub(crate) fn selection_look(app: &PhotocraftApp, idx: usize, window: Option<u64
 
 /// The selection's marching ants, or the selection a Selection Brush drag will commit as a tint in their place (#20340).
 /// While the Selection Brush is active the selection itself shows as that tint, without ants (#16849).
-fn selection_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, idx: usize, window: Option<u64>, label: &str) {
+fn selection_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, (idx, window): (usize, Option<u64>), space: &CanvasSpace, label: &str) {
     let color = app.ui.tool_options.selection_brush_overlay;
     // Selection Edges off hides the preview as it hides the tint the stroke leaves.
     let doc = app.session.documents().get(idx).map(|st| st.doc.id);
@@ -1079,10 +1079,12 @@ fn selection_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, id
                 };
                 display.show_at(ui, rect);
             }
-            let mask = super::outline::SurfaceMask::new(selection, selection.generation(), [doc.size.width, doc.size.height]);
             // The map is `transform_tool::selection_map` while a Free Transform carries the selection.
+            let map = crate::transform_tool::selection_map(app, doc.id);
+            let mask = super::outline::SurfaceMask::new(selection, selection.generation(), [doc.size.width, doc.size.height]);
+            let mask = if ants.is_some() { mask.simplified(ui.ctx(), space, ants.unwrap_or_default(), map.is_some()) } else { mask };
             let mut overlay = SelectionOverlay::new(label.to_owned(), &mask).visible(ants.is_some()).offset(ants.map_or([0, 0], |(x, y)| [x, y]));
-            if let Some(map) = crate::transform_tool::selection_map(app, doc.id) {
+            if let Some(map) = map {
                 overlay = overlay.mapped(map);
             }
             overlay.show_at(ui, rect);
