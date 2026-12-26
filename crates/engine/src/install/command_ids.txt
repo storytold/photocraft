@@ -324,6 +324,7 @@ path.mergeShapeComponents
 path.deleteComponents
 path.setOperation
 path.copyComponents
+path.cutAnchors
 path.pasteComponents
 select.quick
 select.object

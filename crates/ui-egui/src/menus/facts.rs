@@ -154,8 +154,9 @@ struct UiRuleFacts<'a> {
     document_windows: (usize, usize, usize),
     /// File › Automate › Batch: an action is selected in the Actions panel.
     batch_action: bool,
-    /// Edit › Copy: path components are selected, so it copies them.
-    components_selected: bool,
+    /// Edit › Copy and Cut, in this order: anchors or components of a path are selected, so they act on it. A
+    /// selected segment counts for Cut alone.
+    path_selected: (bool, bool),
     /// View › Show: Target Path needs a path targeted (the Paths panel's pick moves no document revision) and Mesh and
     /// Selection Edges follow the pin warp session.
     path_targeted: bool,
@@ -321,7 +322,7 @@ impl<'a> RuleFacts<'a> {
                 workspaces_locked: app.workspaces.set.locked,
                 document_windows: (ui.document_windows.docked.len(), ui.document_windows.floating.len(), crate::canvas::tabs::view_count(app)),
                 batch_action: crate::actions::selected_action(app).is_some(),
-                components_selected: crate::path_components::copies(app),
+                path_selected: crate::path_components::copies_and_cuts(app),
                 path_targeted: crate::view_cmds::active_path_targeted(app),
                 pin_warp: app.distort.puppet.is_some(),
             },
