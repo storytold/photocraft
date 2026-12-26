@@ -15,12 +15,13 @@ use craft::text::ui::character::{
 use craft::text::ui::type_bar::TypeBarChange;
 use craft::text::ui::type_options::{TextAntiAlias, TextOrientation};
 use craft::ui::runtime::env::UnitKind;
+use photocraft_doc::Document;
 use photocraft_doc::text::{CharStyle, Digits, ListMarker, ParagraphStyle};
 
-use super::chosen_preset::{begin_gestures, finish_gestures, in_force};
+use super::chosen_preset::{begin_gestures, finish_gestures, in_force, in_force_in};
 use super::defaults::{apply, default_styles, formatting_params, open_color_picker, shown_scale, target, target_doc, target_text};
 use super::fonts;
-use super::options_bar::{kerning_at, styles_at};
+use super::options_bar::{kerning_at, styles_at_in};
 use super::panel::{opentype_command, toggle_opentype};
 use super::{LayerId, PhotocraftApp, byte_of, json, text_layer};
 use crate::panels::type_panels_ui::style_options::{character_values as style_character_values, digit_name, paragraph_values as style_paragraph_values};
@@ -75,7 +76,12 @@ fn covering<S>(runs: impl Iterator<Item = (usize, S)>, a: usize, b: usize) -> Ve
 /// of the selected type layers, else the tool defaults. A preset chosen since the layers were selected shows the tool
 /// defaults too (#31404). Neither list is empty.
 fn target_styles(app: &PhotocraftApp) -> (Vec<CharStyle>, Vec<ParagraphStyle>) {
-    let (chars, paras, _) = runs_at_target(app).unwrap_or_else(|| new_type_styles(app, default_styles(app)));
+    target_styles_in(app, None)
+}
+
+/// [`target_styles`] with the target's layers read from `preview`, a preview of the target's document, when there is one.
+fn target_styles_in(app: &PhotocraftApp, preview: Option<&Document>) -> (Vec<CharStyle>, Vec<ParagraphStyle>) {
+    let (chars, paras, _) = runs_at_target(app, preview).unwrap_or_else(|| new_type_styles(app, default_styles(app)));
     (chars, paras)
 }
 
@@ -98,15 +104,17 @@ fn roman_at_target(app: &PhotocraftApp, chars: &[CharStyle]) -> Option<bool> {
 }
 
 /// The styles of the target; `None` without one, and while a chosen preset describes the next text instead (#31404).
-fn runs_at_target(app: &PhotocraftApp) -> Option<TargetStyles> {
-    if in_force(app) {
+fn runs_at_target(app: &PhotocraftApp, preview: Option<&Document>) -> Option<TargetStyles> {
+    if in_force_in(app, preview) {
         return None;
     }
     let (layer, range) = target(app)?;
     let st = target_doc(app)?;
+    let preview = preview.filter(|doc| doc.id == st.doc.id);
+    let doc = preview.unwrap_or(&st.doc);
     if app.ui.text_edit.is_some() {
         if let Some([a, b]) = range {
-            let t = text_layer(&st.doc, LayerId(layer))?;
+            let t = text_layer(doc, LayerId(layer))?;
             let (a, b) = (byte_of(&t.text, a), byte_of(&t.text, b));
             let chars = covering(t.char_runs().into_iter().map(|r| (r.len, r.style)), a, b);
             // The whole text also reaches the empty paragraph after a trailing line break, which has no bytes to
@@ -119,18 +127,25 @@ fn runs_at_target(app: &PhotocraftApp) -> Option<TargetStyles> {
             let roman = roman_at_target(app, &chars);
             return (!chars.is_empty() && !paras.is_empty()).then_some((chars, paras, roman));
         }
-        let (mut c, p) = styles_at(app)?;
+        let (mut c, p) = styles_at_in(doc, app)?;
+        // The pending typing style was taken from the document. A preview shows the values it changes; the pending ones
+        // it leaves alone stay.
+        if preview.is_none() {
+            super::insertion_style::shown(app, &mut c);
+        } else if let Some((inherited, _)) = styles_at_in(&st.doc, app) {
+            super::insertion_style::shown_over_preview(app, &inherited, &mut c);
+        }
         // At a caret the kerning is the pair before it.
-        if let Some((mode, kern)) = kerning_at(app) {
+        if let Some((mode, kern)) = kerning_at(app, doc) {
             c.kerning = mode;
             c.kern = kern;
         }
         let roman = roman_at_target(app, std::slice::from_ref(&c));
         return Some((vec![c], vec![p], roman));
     }
-    let texts: Vec<_> = st.selected_layers().iter().copied().filter_map(|id| text_layer(&st.doc, id)).collect();
+    let texts: Vec<_> = st.selected_layers().iter().copied().filter_map(|id| text_layer(doc, id)).collect();
     if texts.is_empty() {
-        let (c, p) = styles_at(app)?;
+        let (c, p) = styles_at_in(doc, app)?;
         let roman = roman_at_target(app, std::slice::from_ref(&c));
         return Some((vec![c], vec![p], roman));
     }
@@ -249,10 +264,10 @@ pub(crate) fn language_entries() -> Vec<(String, String)> {
 /// The menu shows no font, and its states are read every frame from the first one on, so without a target the font is
 /// not looked up: that alone would build the text engine.
 pub(crate) fn character_values_and_roman(app: &PhotocraftApp) -> (CharacterValues, Option<bool>) {
-    let (chars, _, roman) = runs_at_target(app).unwrap_or_else(|| new_type_styles(app, super::defaults::default_styles_font_as_named(app)));
-    let missing = fonts_missing(app, &chars);
-    let mut values = shown_character_values(app, &chars, missing);
-    show_layer_toggles(app, &chars, &mut values);
+    let (chars, _, roman) = runs_at_target(app, None).unwrap_or_else(|| new_type_styles(app, super::defaults::default_styles_font_as_named(app)));
+    let missing = fonts_missing(app, None, &chars);
+    let mut values = shown_character_values(app, None, &chars, missing);
+    show_layer_toggles(app, None, &chars, &mut values);
     (values, roman)
 }
 
@@ -274,34 +289,41 @@ pub(super) fn locale_language(code: &str) -> Option<&'static str> {
 /// where they share one family (#17900). One layer with several styles keeps its family, as do layers that differ
 /// only in size (not measured).
 pub(crate) fn character_values(app: &PhotocraftApp) -> CharacterValues {
-    let (chars, _) = target_styles(app);
-    let missing = fonts_missing(app, &chars);
-    let mut v = shown_character_values(app, &chars, missing);
-    show_layer_toggles(app, &chars, &mut v);
-    if v.style.is_none() && several_type_layers(app) {
+    character_values_in(app, None)
+}
+
+/// [`character_values`] with the target's layers read from `preview`, a preview of the target's document, when there is
+/// one.
+pub(super) fn character_values_in(app: &PhotocraftApp, preview: Option<&Document>) -> CharacterValues {
+    let (chars, _) = target_styles_in(app, preview);
+    let missing = fonts_missing(app, preview, &chars);
+    let mut v = shown_character_values(app, preview, &chars, missing);
+    show_layer_toggles(app, preview, &chars, &mut v);
+    if v.style.is_none() && several_type_layers(app, preview) {
         v.family = None;
     }
     v
 }
 
-/// Present the measured layer-selection toggles in the Character controls.
-fn show_layer_toggles(app: &PhotocraftApp, chars: &[CharStyle], values: &mut CharacterValues) {
-    if !several_type_layers(app) {
+/// Present the measured layer-selection toggles in the Character controls, the layers read from `preview` when there is
+/// one.
+fn show_layer_toggles(app: &PhotocraftApp, preview: Option<&Document>, chars: &[CharStyle], values: &mut CharacterValues) {
+    if !several_type_layers(app, preview) {
         return;
     }
     values.faux_bold = Some(chars.iter().any(|c| c.faux_bold));
     values.faux_italic = Some(chars.iter().any(|c| c.faux_italic));
     values.underline = Some(chars.iter().any(|c| c.underline));
-    if layer_caps(app).is_some_and(|(caps, _)| caps == Caps::AllCaps) {
+    if layer_caps_in(app, preview).is_some_and(|(caps, _)| caps == Caps::AllCaps) {
         values.caps = Some(Caps::AllCaps);
     }
 }
 
 /// Outside a text edit, more than one type layer of the active document is selected: the controls then describe all
-/// their runs together.
-fn several_type_layers(app: &PhotocraftApp) -> bool {
+/// their runs together. `preview` is a preview of the target's document that the controls describe instead.
+fn several_type_layers(app: &PhotocraftApp, preview: Option<&Document>) -> bool {
     app.ui.text_edit.is_none()
-        && !in_force(app)
+        && !in_force_in(app, preview)
         && app.session.active().is_some_and(|st| st.selected_layers().iter().filter(|id| text_layer(&st.doc, **id).is_some()).nth(1).is_some())
 }
 
@@ -351,7 +373,7 @@ pub(crate) fn box_size_key(app: &PhotocraftApp) -> Option<u32> {
     shown_scale_in_box(app).map(f32::to_bits)
 }
 
-fn shown_character_values(app: &PhotocraftApp, chars: &[CharStyle], missing: bool) -> CharacterValues {
+fn shown_character_values(app: &PhotocraftApp, preview: Option<&Document>, chars: &[CharStyle], missing: bool) -> CharacterValues {
     let mut values = chars.iter().map(|style| {
         let mut v = style_character_values(style);
         // A run with no language reads as an unlisted tag, so the Language select shows its blank face rather than
@@ -362,9 +384,10 @@ fn shown_character_values(app: &PhotocraftApp, chars: &[CharStyle], missing: boo
     let first = values.next().unwrap_or_default();
     let mut v = values.fold(first, |a, b| a.mixed_with(&b));
     // The tool defaults have no layer transform.
-    let k = if in_force(app) { 1.0 } else { shown_scale(app) };
+    let in_force = in_force_in(app, preview);
+    let k = if in_force { 1.0 } else { shown_scale(app) };
     // While a box over several layers is open, the size follows it (#25390); the leading was not measured there.
-    let size_k = shown_scale_in_box(app).filter(|_| !in_force(app)).unwrap_or(k);
+    let size_k = shown_scale_in_box(app).filter(|_| !in_force).unwrap_or(k);
     v.size = v.size.map(|s| s * size_k);
     v.leading = v.leading.map(|l| match l {
         Leading::Fixed(p) => Leading::Fixed(p * k),
@@ -381,8 +404,8 @@ fn shown_character_values(app: &PhotocraftApp, chars: &[CharStyle], missing: boo
 /// styles differ (the family field stays blank for mixed families), as Photoshop's bar names the layer by its first run.
 pub(crate) fn bar_character_values(app: &PhotocraftApp) -> CharacterValues {
     let (chars, _) = target_styles(app);
-    let missing = fonts_missing(app, &chars);
-    let mut v = shown_character_values(app, &chars, missing);
+    let missing = fonts_missing(app, None, &chars);
+    let mut v = shown_character_values(app, None, &chars, missing);
     if v.style.is_none()
         && let Some(first) = chars.first()
     {
@@ -397,11 +420,11 @@ pub(crate) fn bar_character_values(app: &PhotocraftApp) -> CharacterValues {
 ///
 /// Read every frame, so it never waits for the shared text engine: while a background job sets type with it (the
 /// Free Transform box's sharpened type, #25135), the answer last read for the same styles and fonts stands.
-fn fonts_missing(app: &PhotocraftApp, chars: &[CharStyle]) -> bool {
+fn fonts_missing(app: &PhotocraftApp, preview: Option<&Document>, chars: &[CharStyle]) -> bool {
     thread_local! {
         static LAST: std::cell::RefCell<Option<(u64, Vec<CharStyle>, bool)>> = const { std::cell::RefCell::new(None) };
     }
-    if target(app).is_none() || in_force(app) {
+    if target(app).is_none() || in_force_in(app, preview) {
         return false;
     }
     let Some(engine) = photocraft_text::try_shared() else { return false };
@@ -482,7 +505,7 @@ pub(super) fn paragraph_panel_list(app: &PhotocraftApp) -> Option<ListKind> {
 
 /// Use the Paragraph panel's bottommost alignment only for measured ordinary layer selections.
 pub(super) fn bar_paragraph_values(app: &PhotocraftApp) -> ParagraphValues {
-    if ordinary_layer_selection(app) { paragraph_panel_values(app) } else { paragraph_values(app) }
+    if ordinary_layer_selection(app, None) { paragraph_panel_values(app) } else { paragraph_values(app) }
 }
 
 /// Any of the formatted text is point text (no box): justification has no line width to fill.
@@ -531,19 +554,25 @@ pub(crate) fn anti_alias_methods() -> Vec<TextAntiAlias> {
 }
 
 /// The measured layer-selection behavior applies to ordinary type, excluding paths and warps.
-fn ordinary_layer_selection(app: &PhotocraftApp) -> bool {
-    several_type_layers(app)
+fn ordinary_layer_selection(app: &PhotocraftApp, preview: Option<&Document>) -> bool {
+    several_type_layers(app, preview)
         && super::defaults::formatting_targets(app).iter().all(|(t, _)| !matches!(t.shape, photocraft_doc::text::TextShape::Path { .. }) && t.warp.is_none())
 }
 
 /// Caps of the bottommost selected type layer's first run, and whether selected layers mix caps
 /// across any effective character run. Text edits keep their existing run-based display and toggle behavior.
 pub(super) fn layer_caps(app: &PhotocraftApp) -> Option<(Caps, bool)> {
-    if !ordinary_layer_selection(app) {
+    layer_caps_in(app, None)
+}
+
+/// [`layer_caps`] with the selected layers read from `preview`, a preview of the active document, when there is one.
+fn layer_caps_in(app: &PhotocraftApp, preview: Option<&Document>) -> Option<(Caps, bool)> {
+    if !ordinary_layer_selection(app, preview) {
         return None;
     }
-    let targets = super::defaults::formatting_targets(app);
-    let mut caps = targets.iter().flat_map(|(t, _)| t.char_runs()).map(|run| run.style.caps);
+    let st = app.session.active()?;
+    let doc = preview.filter(|doc| doc.id == st.doc.id).unwrap_or(&st.doc);
+    let mut caps = st.selected_layers().iter().filter_map(|&id| text_layer(doc, id)).flat_map(|t| t.char_runs()).map(|run| run.style.caps);
     let first = caps.next()?;
     let shown = match first {
         photocraft_doc::text::Caps::Normal => Caps::Normal,
@@ -553,10 +582,28 @@ pub(super) fn layer_caps(app: &PhotocraftApp) -> Option<(Caps, bool)> {
     Some((shown, caps.any(|value| value != first)))
 }
 
+/// Whether `preview` has the Japanese OpenType toggle `tag` (Kana, Roman Italics) on in the run the Type menu's
+/// checkmark reads: the first Japanese run, in target order, of what the toggle would write. `None` when `preview` is not
+/// of the target's document; `Some(false)` when that holds no Japanese run.
+pub(super) fn japanese_toggle_in(app: &PhotocraftApp, preview: Option<&Document>, tag: &str) -> Option<bool> {
+    let doc = preview.filter(|doc| target_doc(app).is_some_and(|st| st.doc.id == doc.id))?;
+    let range = target(app).and_then(|(_, range)| range);
+    // The layers `formatting_params` names, in its order.
+    let layers = match &app.ui.text_edit {
+        Some(ed) => vec![LayerId(ed.layer)],
+        None => app.session.active().map_or_else(Vec::new, |st| st.selected_layers().to_vec()),
+    };
+    let on = layers.into_iter().filter_map(|id| text_layer(doc, id)).find_map(|t| {
+        let [a, b] = range.unwrap_or([0, t.text.chars().count()]);
+        photocraft_engine::type_extra_cmds::japanese_feature_state(t, a, b, tag)
+    });
+    Some(on.unwrap_or(false))
+}
+
 /// The bottommost selected type layer's anti-aliasing method for an ordinary multi-layer selection.
 /// Otherwise use the target text layer. Use the tool default when the relevant layer is unavailable.
 pub(crate) fn anti_alias(app: &PhotocraftApp) -> Option<TextAntiAlias> {
-    let bottom = if ordinary_layer_selection(app) { super::defaults::formatting_targets(app).first().map(|(t, _)| *t) } else { target_text(app) };
+    let bottom = if ordinary_layer_selection(app, None) { super::defaults::formatting_targets(app).first().map(|(t, _)| *t) } else { target_text(app) };
     let name = match bottom.filter(|_| !in_force(app)) {
         Some(t) => photocraft_engine::type_extra_cmds::aa_name(t.antialias).to_string(),
         None => app.ui.tool_options.type_aa.clone(),
@@ -567,11 +614,16 @@ pub(crate) fn anti_alias(app: &PhotocraftApp) -> Option<TextAntiAlias> {
 /// The style names of the target's family; none while the font scan runs. A missing font has no styles of its own:
 /// the bracketed style is the one entry, so the style field shows it.
 pub(crate) fn style_names(app: &PhotocraftApp, values: &CharacterValues) -> Vec<String> {
+    style_names_in(app, None, values)
+}
+
+/// [`style_names`] with the target's layers read from `preview`, a preview of the target's document, when there is one.
+pub(super) fn style_names_in(app: &PhotocraftApp, preview: Option<&Document>, values: &CharacterValues) -> Vec<String> {
     if photocraft_text::try_shared().is_none() {
         return Vec::new();
     }
-    let (chars, _) = target_styles(app);
-    if fonts_missing(app, &chars) {
+    let (chars, _) = target_styles_in(app, preview);
+    if fonts_missing(app, preview, &chars) {
         return values.style.clone().into_iter().collect();
     }
     let family = values.family.clone().or_else(|| chars.first().map(|c| c.font_family.clone())).unwrap_or_default();
@@ -594,9 +646,10 @@ impl TargetFace {
 }
 
 /// The face of the target's family, `None` while the selection mixes families, the font scan runs, a job holds the
-/// font engine or the face has no axes.
-pub(crate) fn face_axes(app: &PhotocraftApp) -> Option<TargetFace> {
-    let (chars, _) = target_styles(app);
+/// font engine or the face has no axes. The target's layers are read from `preview`, a preview of the target's document,
+/// when there is one.
+pub(crate) fn face_axes(app: &PhotocraftApp, preview: Option<&Document>) -> Option<TargetFace> {
+    let (chars, _) = target_styles_in(app, preview);
     let first = chars.first()?;
     if chars.iter().any(|c| c.font_family != first.font_family) {
         return None;
