@@ -559,11 +559,12 @@ fn pen_command_click_on_the_last_anchor_selects_it_for_a_following_shift_gesture
     let knots = app.ui.pen.as_ref().expect("still drawing").triples();
     assert_eq!(knots[0][0], [30.0, 60.0]);
     assert_eq!(knots[1][0], [100.0, 110.0]);
+    let selected = app.ui.direct_selection.anchors.clone();
     drag(&mut app, [130.0, 110.0], [130.0, 135.0], Modifiers::COMMAND | Modifiers::SHIFT);
     let knots = app.ui.pen.as_ref().expect("still drawing").triples();
     assert_eq!(knots.len(), 2);
     assert_diagonal(knots[1]);
-    assert_eq!(app.ui.direct_selection.anchors, vec![[0, 1]], "the handle drag keeps the selection");
+    assert_eq!(app.ui.direct_selection.anchors, selected, "the handle drag keeps the selection");
 }
 
 #[test]

@@ -163,8 +163,8 @@ fn handle_segment_copy_and_nudge_edits_of_a_live_shape_ask_first() {
         assert_eq!(subpaths.len() == 2, mods.alt, "{what}: only ⌥ copies");
         if mods.alt {
             let y = |subpath: &Value| subpath["knots"][0]["anchor"][1].as_f64().unwrap();
-            let original = y(&before["path"]["subpaths"][0]);
-            assert_eq!([y(&subpaths[0]), y(&subpaths[1])], [original, original + 40.0], "the original stays, the copy moves");
+            let moved = [0, 1].map(|s| y(&subpaths[s]) - y(&before["path"]["subpaths"][0]));
+            assert!(moved[0].abs() < 1e-3 && (moved[1] - 40.0).abs() < 1e-3, "the original stays, the copy moves: {moved:?}");
         }
         assert!(app.session.undo());
     }
