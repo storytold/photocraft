@@ -683,7 +683,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         (&ui.canvas_tool_menu, &ui.brush_picker),
         &ui.selected_guide,
         &ui.direct_selection,
-        &ui.hidden_work_path,
+        (&ui.hidden_work_path, crate::vector_ui::shape_path_unselected(app)),
         (&ui.analysis, ui.analysis.hide_color_samplers, ui.analysis.samplers_over_extras.len(), &ui.slices, &ui.frame_tool, &ui.artboard_tool),
     ));
     let sessions = (

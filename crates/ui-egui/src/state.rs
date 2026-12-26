@@ -608,6 +608,10 @@ pub struct UiState {
     /// Work Path changes.
     #[serde(default)]
     pub hidden_work_path: Option<(u64, photocraft_doc::Path)>,
+    /// What a Path Selection click on another layer's shape (Select: Active Layers) left active with its path not
+    /// selected (#27735); read it through `vector_ui::shape_path_unselected`.
+    #[serde(skip)]
+    pub(crate) unselected_shape_path: Option<crate::direct_select::Owner>,
     /// The document and its revision right after a Freeform Pen stroke changed its Work Path,
     /// until ↩ deselects it (#12833). Another document's ↩, or one after any later change
     /// (Undo, Redo, another edit), leaves it alone.
@@ -920,6 +924,7 @@ impl Default for UiState {
             selected_path: None,
             selected_path_saved: false,
             hidden_work_path: None,
+            unselected_shape_path: None,
             freeform_enter_ready: None,
             panels: Panels::default(),
             views: Vec::new(),
