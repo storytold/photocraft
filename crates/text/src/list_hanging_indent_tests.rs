@@ -1,7 +1,7 @@
 //! The wrapped lines of a list item hang under its text (#31460).
 
 use photocraft_doc::TextLayer;
-use photocraft_doc::text::{CharStyle, ListStyle, Numbering, ParagraphRun, ParagraphStyle, TextRun, TextShape};
+use photocraft_doc::text::{CharStyle, ListStyle, Numbering, ParagraphRun, ParagraphStyle, TextAlign, TextRun, TextShape};
 
 use crate::{TextEngine, TextLayout};
 
@@ -48,11 +48,43 @@ fn wrapped_lines_of_a_list_item_start_under_its_text() {
         assert!(starts.len() > 1, "{name}: the item wraps");
         assert!(starts.iter().all(|x| (x - starts[0]).abs() < 0.01), "{name}: {starts:?}");
         assert!(measured.is_none_or(|x: f32| (starts[0] - x).abs() < 1.0), "{name}: {starts:?}");
-        // The marker still ends before the text, which stays inside the box.
-        let marker = item.glyphs.iter().zip(&item.glyph_ranges).filter(|(_, r)| r.is_empty() && r.start == 0);
-        assert!(marker.map(|(g, _)| g.x).all(|x| x < starts[0]), "{name}");
+        // The marker (after the direction mark) still starts before the text, which stays in the box.
+        let marker: Vec<f32> = item.glyphs.iter().zip(&item.glyph_ranges).filter(|(_, r)| r.is_empty() && r.start == 0).map(|(g, _)| g.x).collect();
+        assert!(marker.len() > 1 && marker.iter().all(|&x| x < starts[0]), "{name}: {marker:?}");
         assert!(item.lines.iter().all(|l| l.x1 <= 300.5), "{name}: {:?}", item.lines);
         // The paragraph that is no item stays where it is without the list.
         assert_eq!(line_starts(&item, 1), line_starts(&e.layout(&with(None), 72.0), 1), "{name}");
     }
+}
+
+#[test]
+fn the_distance_grows_with_the_type_and_holds_at_mixed_scales() {
+    let mut e = TextEngine::new();
+    let mut t = layer(Some(ListStyle::default()), CharStyle::default());
+    let starts = line_starts(&e.layout(&t, 72.0), 0);
+    t.shape = TextShape::Box { x: 0.0, y: 0.0, width: 600.0, height: 800.0 };
+    let twice = line_starts(&e.layout(&t, 144.0), 0);
+    assert!((twice[0] - 2.0 * starts[0]).abs() < 0.01, "{starts:?} {twice:?}");
+    // The marker takes the first run's scale, lines break at the largest.
+    let style = t.runs[0].style.clone();
+    t.runs = vec![TextRun { len: 7, style: style.clone() }, TextRun { len: t.text.len() - 7, style: CharStyle { horizontal_scale: 2.0, ..style } }];
+    let mixed = line_starts(&e.layout(&t, 144.0), 0);
+    assert!(mixed.len() > 1 && mixed.iter().all(|x| (x - twice[0]).abs() < 0.01), "{mixed:?} {twice:?}");
+}
+
+#[test]
+fn other_lists_and_own_hanging_indents_keep_their_wrapped_lines() {
+    let mut e = TextEngine::new();
+    let mut wrapped = |change: &dyn Fn(&mut ParagraphStyle)| {
+        let mut t = layer(Some(ListStyle::default()), CharStyle::default());
+        change(&mut t.paragraphs[0].style);
+        line_starts(&e.layout(&t, 72.0), 0)
+    };
+    // Not measured in the reference application.
+    for starts in [wrapped(&|p| p.align = TextAlign::JustifyLeft), wrapped(&|p| p.list = Some(ListStyle { tier: 1, ..ListStyle::default() }))] {
+        assert!(starts.len() > 1 && starts[1..].iter().all(|x| x.abs() < 0.01), "{starts:?}");
+    }
+    // A left indent with the first line pulled back by it: the text joins the other lines there.
+    let own = wrapped(&|p| (p.start_indent_pt, p.first_line_indent_pt) = (36.0, -36.0));
+    assert!(own.len() > 1 && own.iter().all(|x| (x - 36.0).abs() < 0.01), "{own:?}");
 }

@@ -388,7 +388,7 @@ pub(crate) fn point_to_box(t: &mut TextLayer, dpi: f32) -> Value {
         0.0
     };
     // Keep the existing width floor and some slack for typing.
-    let width = ((x1 - x0).max(1.0) + indents).max(full_width) + (size_px * 0.5).max(4.0);
+    let mut width = ((x1 - x0).max(1.0) + indents).max(full_width) + (size_px * 0.5).max(4.0);
     let text_height = (y1 - y0).max(1.0);
     let probe_height = text_height + size_px * 0.5;
     let x = match ps.align {
@@ -400,7 +400,20 @@ pub(crate) fn point_to_box(t: &mut TextLayer, dpi: f32) -> Value {
     probe.shape = TextShape::Box { x, y: y0, width, height: probe_height };
     // Box text puts the first baseline at the box top plus the ascender height: measure it and
     // shift the box so that baseline stays at the point-text anchor (y = 0).
-    let boxed = layout_at(dpi, &probe);
+    let mut boxed = layout_at(dpi, &probe);
+    // A list item's text starts further from its marker in a box (#31460): the box holds that too.
+    if ps.align == TextAlign::Left {
+        let start_of = |l: &photocraft_text::TextLayout, at: usize| l.clusters.iter().find(|c| c.range.start == at).map(|c| c.x);
+        let moved = photocraft_text::layout::split_paragraphs(&t.text)
+            .iter()
+            .filter_map(|p| Some(start_of(&boxed, p.start)? - start_of(&l, p.start)?))
+            .fold(0.0, f32::max);
+        if moved > 0.0 && paragraphs.iter().any(|p| p.style.list.is_some()) {
+            width += moved;
+            probe.shape = TextShape::Box { x, y: y0, width, height: probe_height };
+            boxed = layout_at(dpi, &probe);
+        }
+    }
     let b0 = boxed.lines.first().map_or(0.0, |ln| ln.baseline);
     let mut height = text_height;
     if t.text.is_empty() || l.lines.is_empty() {
