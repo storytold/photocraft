@@ -135,6 +135,42 @@ fn a_second_stroke_with_an_adjustment_above_the_target_does_not_apply_it_twice()
     let (inside, around) = (seen(183, 31), seen(170, 31));
     assert!((around - 0.25).abs() < 0.03, "the surroundings show the inverted background: {around}");
     assert!((inside - around).abs() < 0.03, "the patch matches its surroundings: {inside} against {around}");
+    // The hole's edge and its growth band (the footprint is x 174..192, y 25..37, grown by 2).
+    for (x, y) in [(173, 31), (192, 31), (183, 24), (183, 36)] {
+        let edge = seen(x, y);
+        assert!((edge - around).abs() < 0.03, "the patch edge at {x},{y} matches its surroundings: {edge} against {around}");
+    }
+}
+
+/// Which adjustment and filter layers above the target act on a new layer inserted right above it:
+/// the ones in its stack and in pass-through groups, unclipped or in its clipping run; not those
+/// below it, those clipped to another base, or those inside a group that renders on its own.
+#[test]
+fn only_the_adjustments_that_act_on_the_new_layer_are_hidden() {
+    use photocraft_color::{BlendMode, ColorMode, SampleType};
+    use photocraft_doc::{FilterLayer, Size};
+    let mut doc = Document::new("Scope", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    let adj = |name: &str| Layer::new(name, LayerContent::Adjustment(Adjustment::Invert));
+    let blur = |name: &str| Layer::new(name, LayerContent::Filter(FilterLayer { command: "filter.blur.gaussianBlur".into(), params: Default::default() }));
+    let fmt = doc.pixel_format();
+    let raster = |name: &str| Layer::raster(name, fmt);
+    let mut clipped_to_target = adj("Clipped to the target");
+    clipped_to_target.clipped = true;
+    let mut clipped_to_other = adj("Clipped to another base");
+    clipped_to_other.clipped = true;
+    let mut isolated = Layer::group("Isolated", vec![raster("In isolated"), adj("In isolated group")]);
+    isolated.blend = BlendMode::Normal;
+    let through = Layer::group("Through", vec![raster("In through"), adj("In pass-through group")]);
+    let filtered = Layer::group("Filtered", vec![raster("In filtered"), blur("In filtered group")]);
+    let target = raster("Target");
+    let tid = target.id;
+    let (above, filter) = (adj("Above"), blur("Blur"));
+    let reaching = [clipped_to_target.id, above.id, filter.id, through.children().unwrap()[1].id];
+    for l in [adj("Below"), target, clipped_to_target, above, filter, through, isolated, filtered, raster("Other base"), clipped_to_other] {
+        doc.layers.push(l);
+    }
+    let hidden: Vec<_> = adjustments_reaching_above(&doc, tid).into_iter().map(|p| doc.layer_at(&p).unwrap().id).collect();
+    assert_eq!(hidden, reaching, "bottom to top");
 }
 
 /// A stroke over the only object in sight leaves nothing to fill from: no empty result layer.

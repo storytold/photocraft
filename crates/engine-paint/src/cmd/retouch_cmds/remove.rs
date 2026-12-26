@@ -16,9 +16,8 @@
 //! With `newLayer` the fill lands on a new layer above the target, only where the hole is, and the
 //! target stays as it was (Photoshop's *Create a new layer*; with Sample All Layers it fills from the
 //! composite, and so it does where the target has no pixels of its own around the stroke; that
-//! fallback leaves out the adjustment layers above the target, which apply to the new layer once it
-//! lands below them). On an
-//! ordinary layer, a fill that would leave the new layer fully transparent adds no layer and no
+//! fallback leaves out the adjustment and filter layers above the target that act on the new layer
+//! once it lands below them). On an ordinary layer, a fill that would leave the new layer fully transparent adds no layer and no
 //! history step. A Smart Object layer is never painted into: its fill goes to a new layer above it,
 //! with the option on or off, and the smart object keeps its content (#12555).
 
@@ -250,21 +249,85 @@ fn fills_from_own_pixels(win: Rect, hole: &[bool], img: &Region, alpha: usize) -
     near.iter().zip(img.data.chunks_exact(img.ch)).all(|(near, px)| !near || px.get(alpha).is_some_and(|a| *a > 0.0))
 }
 
-/// A copy of `doc` without the adjustment layers above `target` (later in the bottom-to-top walk).
-/// The new layer lands directly above the target, below those adjustments, so a fill sampled with
-/// them applied would get them a second time. The adjustments below the target stay: they don't
+/// Whether `layers[i]`, an unclipped group, composites its children straight onto what is beneath
+/// it, so an adjustment or filter layer among them acts on the layers below the group. Otherwise
+/// the group renders on its own and what it holds stays inside it: a group that isn't pass-through,
+/// has a Fill under 100%, effects, Blend If or a frame, holds a visible filter layer, or is the base
+/// of a clipping group and holds an adjustment layer (as the compositor decides, `composite.rs`).
+fn passes_through(doc: &Document, layers: &[Layer], i: usize) -> bool {
+    let layer = &layers[i];
+    let LayerContent::Group(g) = &layer.content else { return false };
+    let clip_base_adjusts = layers[i + 1..].iter().take_while(|c| c.clipped).any(|c| c.visible)
+        && g.children.iter().any(|c| c.visible && matches!(c.content, LayerContent::Adjustment(_)));
+    g.artboard.is_none()
+        && layer.frame.is_none()
+        && layer.blend == photocraft_color::BlendMode::PassThrough
+        && layer.fill_opacity >= 1.0
+        && !photocraft_compose::effects::has_effects(layer)
+        && !photocraft_compose::blend_if_active(layer, doc.mode)
+        && !clip_base_adjusts
+        && !g.children.iter().any(|c| c.visible && matches!(c.content, LayerContent::Filter(_)))
+}
+
+/// The adjustment and filter layers inside the group `layers[i]` that act on what is beneath the
+/// group: its own unclipped ones, and those of the pass-through groups it holds. Clipped ones act
+/// on their own base only.
+fn reaching_inside(doc: &Document, layers: &[Layer], prefix: &[usize], out: &mut Vec<Vec<usize>>) {
+    for (i, l) in layers.iter().enumerate() {
+        if l.clipped {
+            continue;
+        }
+        let mut path = prefix.to_vec();
+        path.push(i);
+        match &l.content {
+            LayerContent::Adjustment(_) | LayerContent::Filter(_) => out.push(path),
+            LayerContent::Group(g) if passes_through(doc, layers, i) => reaching_inside(doc, &g.children, &path, out),
+            _ => {}
+        }
+    }
+}
+
+/// The paths of the adjustment and filter layers above `target` that act on a layer inserted
+/// directly above it: in each stack from the target's own up to the document's, the layers after
+/// the one holding the target, unclipped or in the same clipping run as the new layer, and what a
+/// pass-through group among them holds. A layer inside a group that renders on its own, or clipped
+/// to another base, doesn't reach it.
+fn adjustments_reaching_above(doc: &Document, target: LayerId) -> Vec<Vec<usize>> {
+    let mut out = Vec::new();
+    let Some(path) = doc.path_of(target) else { return out };
+    let mut layers: &[Layer] = &doc.layers;
+    for (depth, &at) in path.iter().enumerate() {
+        let mut in_run = true;
+        for (j, l) in layers.iter().enumerate().skip(at + 1) {
+            in_run &= l.clipped;
+            if l.clipped && !in_run {
+                continue;
+            }
+            let mut p = path[..depth].to_vec();
+            p.push(j);
+            match &l.content {
+                LayerContent::Adjustment(_) | LayerContent::Filter(_) => out.push(p),
+                LayerContent::Group(g) if !l.clipped && passes_through(doc, layers, j) => reaching_inside(doc, &g.children, &p, &mut out),
+                _ => {}
+            }
+        }
+        match layers.get(at).and_then(Layer::children) {
+            Some(children) => layers = children,
+            None => break,
+        }
+    }
+    out
+}
+
+/// A copy of `doc` without the adjustment and filter layers that act on a layer inserted directly
+/// above `target` ([`adjustments_reaching_above`]). The new layer lands below them, so a fill
+/// sampled with them applied would get them a second time. Those below the target stay: they don't
 /// apply to the new layer again.
 fn without_adjustments_above(doc: &Document, target: Option<LayerId>) -> Document {
     let mut copy = doc.clone();
-    let Some(target) = target else { return copy };
-    let walk: Vec<(Vec<usize>, bool)> = doc.walk().into_iter().map(|(path, _, l)| (path.to_vec(), l.id == target)).collect();
-    if let Some(pos) = walk.iter().position(|(_, is_target)| *is_target) {
-        for (path, _) in &walk[pos + 1..] {
-            if let Some(l) = copy.layer_at_mut(path)
-                && matches!(l.content, LayerContent::Adjustment(_))
-            {
-                l.visible = false;
-            }
+    for path in target.map(|t| adjustments_reaching_above(doc, t)).unwrap_or_default() {
+        if let Some(l) = copy.layer_at_mut(&path) {
+            l.visible = false;
         }
     }
     copy
