@@ -138,19 +138,23 @@ fn edit_path(s: &mut Session, cmd: &str, p: &Value, label: &str, f: impl FnOnce(
     Ok(json!({ "name": name, "path": path }))
 }
 
-fn move_anchors(s: &mut Session, p: &Value) -> Result<Value> {
-    const CMD: &str = "path.moveAnchors";
-    let anchors: Vec<[usize; 2]> = p
-        .get("anchors")
+/// The `anchors` a command acts on, as `[subpath, knot]` pairs.
+fn anchor_list(cmd: &str, p: &Value) -> Result<Vec<[usize; 2]>> {
+    p.get("anchors")
         .and_then(Value::as_array)
         .filter(|a| !a.is_empty())
-        .ok_or_else(|| bad(CMD, "`anchors` must list [subpath, knot] pairs"))?
+        .ok_or_else(|| bad(cmd, "`anchors` must list [subpath, knot] pairs"))?
         .iter()
         .map(|a| {
             let n = |i: usize| a.get(i).and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok());
-            n(0).zip(n(1)).map(|(s, k)| [s, k]).ok_or_else(|| bad(CMD, "each anchor is [subpath, knot]"))
+            n(0).zip(n(1)).map(|(s, k)| [s, k]).ok_or_else(|| bad(cmd, "each anchor is [subpath, knot]"))
         })
-        .collect::<Result<_>>()?;
+        .collect()
+}
+
+fn move_anchors(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "path.moveAnchors";
+    let anchors = anchor_list(CMD, p)?;
     let d = offset(CMD, p)?;
     let duplicate = match p.get("duplicate") {
         None | Some(Value::Null) => false,
@@ -984,6 +988,9 @@ mod tests {
             ("path.moveAnchors", json!({"anchors": [[0, 0]], "move": [1, 1], "duplicate": "yes"})),
             ("path.moveAnchors", json!({"anchors": [[0, 0]], "move": [1, 1], "duplicate": true, "curvature": true})),
             ("path.moveAnchors", json!({"anchors": [[1, 0]], "move": [1, 1], "duplicate": true})),
+            ("path.cutAnchors", json!({"anchors": [[0, 0], [0, 9]]})),
+            ("path.cutAnchors", json!({"anchors": []})),
+            ("path.cutAnchors", json!({"name": "nope", "anchors": [[0, 0]]})),
             ("path.moveHandle", json!({"subpath": 0, "knot": 0, "handle": "up", "to": [1, 1]})),
             ("path.moveHandle", json!({"subpath": 0, "knot": 0, "handle": "in"})),
             ("path.moveHandle", json!({"subpath": -1, "knot": 0, "handle": "in", "to": [1, 1]})),

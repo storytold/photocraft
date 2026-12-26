@@ -1036,6 +1036,8 @@ mod exposure_refusal_translation_tests;
 #[cfg(test)]
 mod eyedropper_context_menu_tests;
 #[cfg(test)]
+mod filter_other_menu_order_tests;
+#[cfg(test)]
 mod global_light_refusal_translation_tests;
 #[cfg(test)]
 mod layer_content_options_enable_tests;
@@ -1043,6 +1045,8 @@ mod layer_content_options_enable_tests;
 mod layer_harmonize_enable_tests;
 #[cfg(test)]
 mod layer_style_submenu_separator_tests;
+#[cfg(test)]
+mod load_selection_operation_labels_tests;
 #[cfg(test)]
 mod magic_eraser_options_fields_tests;
 #[cfg(test)]
@@ -1363,6 +1367,8 @@ mod paste_shortcut_copied_files_tests;
 #[cfg(test)]
 mod smart_object_transform_preview_method_tests;
 #[cfg(test)]
+mod trace_contour_range_alert_tests;
+#[cfg(test)]
 mod transform_blend_tests;
 #[cfg(test)]
 mod transform_clip_tests;
@@ -1577,6 +1583,8 @@ mod options_bar_strict_field_invalid_entry_tests;
 #[cfg(test)]
 mod options_fields_apply_on_commit_tests;
 
+#[cfg(test)]
+mod options_bar_edit_greyed_tests;
 #[cfg(test)]
 mod options_bar_lead_centred_tests;
 

@@ -106,7 +106,7 @@ pub(super) fn new_channel(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn new_spot(s: &mut Session, p: &Value) -> Result<Value> {
     let color = color_value("channel.newSpot", p, "color")?.unwrap_or(Color::rgb(1.0, 0.0, 0.0));
     let solidity = p.get("solidity").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 100.0) as f32 / 100.0;
-    let name = p.get("name").and_then(Value::as_str).map(str::to_string);
+    let name = p.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()).map(str::to_string);
     let from_sel = p.get("fromSelection").and_then(Value::as_bool).unwrap_or(true);
     let i = s.edit("New Spot Channel", |doc, _| {
         let surface = if from_sel { channel_from_selection(doc) } else { Surface::new(channel_format(doc)) };
