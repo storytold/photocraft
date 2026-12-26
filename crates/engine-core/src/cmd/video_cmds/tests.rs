@@ -1021,3 +1021,6 @@ fn moving_a_video_layer_moves_every_frame() {
     }
     assert_eq!(frames(&s, id), 3, "still a video layer of 3 frames");
 }
+
+#[path = "replace_footage_rate_tests.rs"]
+mod replace_footage_rate_tests;
