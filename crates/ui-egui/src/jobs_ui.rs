@@ -646,9 +646,7 @@ fn start_save_typed(
         return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message });
     }
     // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
-    if let Some(index) = app.session.active_index() {
-        app.session.own_mask_overlay(index);
-    }
+    app.own_mask_overlay();
     let st = app.session.active().ok_or_else(|| EngineError::Automation { code: AutomationErrorCode::NoDocument, message: "no document".into() })?;
     let (snapshot, doc, revision, previous) = (Arc::clone(&st.doc), st.doc.id, st.revision, st.saved_revision);
     let label = crate::i18n::fmt(tl!("Saving {name}"), &[("name", &name)]);
@@ -795,6 +793,9 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
         settle_healing(app);
     }
     let ended = app.session.poll_jobs();
+    // A finishing step's script event (Print) may have picked a preset: it applies to the tool active now, before
+    // handling the events changes anything.
+    app.apply_picked_preset_captures();
     crate::filter_dialog::remember_runs(app, journal_from);
     let any_ended = !ended.is_empty();
     on_events(app, ctx, ended);
@@ -1070,6 +1071,8 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
         }
         app.reply_job(e.id, &reply);
     }
+    // A paced action playback waits for the job that applies the Remove strokes, and goes on after it.
+    crate::actions::playback::removal_ended(app, e.id, matches!(e.outcome, JobOutcome::Done(_)));
     // A Free Transform commit's session ends with its job (then reported like any job).
     crate::transform_tool::on_job_event(app, &e);
     // A Vanishing Point commit's session comes back when its job fails or is cancelled.
@@ -1161,12 +1164,12 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
         }
         JobOutcome::Done(ref result) if e.command == "select.loadSelection" || crate::shortcut_dispatch::loads_channel_by_key(&e.command) => {
             app.sync_views();
-            // As for an inline selection command (#5597): a new selection shows its outline
-            // even after View > Extras was hidden, if its document is still the one shown.
+            // As for an inline selection command (#5597, #21684): a new selection shows its outline
+            // even while View > Extras is off, if its document is still the one shown.
             // Not while an opening tab's progress is shown instead of the documents.
             let shown = e.document.is_some() && e.document == app.session.active().map(|st| st.doc.id) && app.jobs.focus.is_none();
             if shown && result.get("selected") == Some(&Value::Bool(true)) {
-                app.ui.view.extras = true;
+                app.reveal_selection_edges();
             }
             app.ui.status = e.label;
             app.ui.status_error = false;
@@ -1371,6 +1374,8 @@ pub(crate) fn after_open(
     }
     // Script events bound to "Open Document".
     photocraft_engine::automate_cmds::document_opened(&mut app.session);
+    // A script that picked a preset hands it to the tool active now, not to a later command's.
+    app.apply_picked_preset_captures();
     app.sync_views();
     Ok(())
 }

@@ -1,6 +1,8 @@
 //! File › Save asks before replacing the document's own file when another app changed it after
 //! the document was opened from it or last saved to it (#6596). Replace writes the document over
-//! it anyway; Cancel leaves the file and the document as they are, and File › Save As keeps both.
+//! it anyway; Cancel leaves the file as it is and writes nothing, and File › Save As keeps both. The
+//! document keeps the one History step a save puts in first for a path being drawn with the Pen or
+//! Curvature Pen (#33131); Undo takes it back.
 //!
 //! The prompt is a `StandardPrompt` on the dialog host: `ui.dialog.confirm` replaces the file and
 //! `ui.dialog.cancel` keeps it. Recorded actions and automation saves don't ask.

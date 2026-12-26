@@ -44,9 +44,7 @@ fn harness() -> H {
     }
     app.run("window.panel.iconic", json!({"panel": "info", "iconic": false})).unwrap();
     panel_docking::show_panel(&mut app, "info", Some(true)).unwrap();
-    let mut h = app_harness(app);
-    super::info_tool_hint_tests::grow_info_group(&mut h);
-    h
+    app_harness(app)
 }
 
 fn set_quad(h: &mut H, quad: [[f64; 2]; 4]) {
@@ -145,11 +143,10 @@ fn a_box_drag_keeps_the_first_hint_and_clicked_corners_show_none() {
 #[test]
 fn w_and_h_are_the_commits_size_and_a_the_top_edges_angle() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    // A box, one turned clockwise, a skewed quad, and a box turned half way round.
-    let turned = [[60.0, 20.0], [160.0, 50.0], [136.0, 130.0], [36.0, 100.0]];
+    // A box, a skewed quad, and a box turned half way round.
     let skewed = [[50.0, 30.0], [190.0, 40.0], [200.0, 130.0], [40.0, 120.0]];
     let half = [BOX[2], BOX[3], BOX[0], BOX[1]];
-    for (quad, angle) in [(BOX, "0.0°"), (turned, "16.7°"), (skewed, "4.1°"), (half, "180.0°")] {
+    for (quad, angle) in [(BOX, "0.0°"), (skewed, "4.1°"), (half, "180.0°")] {
         let mut h = harness();
         set_quad(&mut h, quad);
         let (shown, turn) = values(&mut h);

@@ -285,6 +285,7 @@ impl PhotocraftApp {
         }
         // Edit Contents documents save back into their smart object.
         if path.is_none() && self.session.is_enabled("layer.smartObjects.saveContents") {
+            crate::vector_ui::save_draft(self)?;
             let reply = self.run("layer.smartObjects.saveContents", serde_json::json!({}))?;
             let warnings = reply.get("warnings").cloned().unwrap_or_else(|| serde_json::json!([]));
             return Ok(serde_json::json!({"path": "smart object", "warnings": warnings}));
@@ -298,16 +299,19 @@ impl PhotocraftApp {
         // Other files keep their format only when it can retain their layers. A plain raster
         // (including an unlocked transparent PNG) can keep its flat format; editable contents,
         // masks and layer appearance settings need a layered format even with just one layer.
-        let flat = plain_raster(&st.doc).is_some();
+        // A shape being drawn becomes a layer once the file is chosen (#33131).
+        let adds_layer = crate::vector_ui::draft_adds_layer(self);
+        let flat = !adds_layer && plain_raster(&st.doc).is_some();
         let source_name = st.path.as_deref().or(st.source_filename.as_deref());
         let ext = source_name.and_then(|p| std::path::Path::new(p).extension()).map(|e| e.to_string_lossy().to_ascii_lowercase());
         // An OpenRaster file only when it holds the whole document (#3806): else PSD is offered.
-        let holds_ora = source_name.is_some_and(|p| photocraft_engine::file_cmds::holds_at(&st.doc, p));
+        let holds_ora = !adds_layer && source_name.is_some_and(|p| photocraft_engine::file_cmds::holds_at(&st.doc, p));
         // PSD, PSB and layered TIFF have no block for some layers: .pcraft is offered then.
         let holds_psd = photocraft_engine::file_cmds::holds(&st.doc, "psd");
         // A JPEG whose lone layer has transparency it can't keep is offered as a PNG, as
         // Photoshop's Save does once pixels are deleted (#2223).
-        let transparent_jpeg = ext.as_deref().and_then(photocraft_formats::from_extension) == Some(photocraft_formats::Format::Jpeg)
+        let transparent_jpeg = !adds_layer
+            && ext.as_deref().and_then(photocraft_formats::from_extension) == Some(photocraft_formats::Format::Jpeg)
             && plain_raster(&st.doc).is_some_and(|l| !crate::opaque_layer(&st.doc, l));
         let writable = ext.is_some_and(|e| {
             e == photocraft_format::EXTENSION
@@ -392,6 +396,8 @@ impl PhotocraftApp {
         if self.smart_svg.modal_open() {
             return Err("Answer Edit SVG Contents before starting a save".into());
         }
+        // The file holds the path being drawn too (#33131).
+        crate::vector_ui::save_draft(self)?;
         // An RGB Targa asks for its bits per pixel, a DDS texture for its compression, and a JPEG
         // for its quality and format, unless the caller chose them; the save continues from the
         // prompt (still a copy when it would be one without the prompt), which records the step
@@ -432,6 +438,8 @@ impl PhotocraftApp {
         if let Some(pdf) = &choices.pdf {
             pdf.check_own_file(&path)?;
         }
+        // The file holds the path being drawn too (#33131).
+        crate::vector_ui::save_draft(self)?;
         let r = self.write_save(path, None, &self.with_own_merged_image(choices.clone()))?;
         // JPEG Options are recorded only where they change something
         // ([`jpeg_options_ui::plain_save_step`]); the Targa and DDS answers as given.
@@ -599,32 +607,30 @@ impl PhotocraftApp {
         if self.save_options_open() {
             return Err(SAVE_OPTIONS_OPEN.into());
         }
+        // Export As has its own settings, its TGA bits included (#7207). It is no save and leaves the drawing alone.
+        if id == crate::export_dialog::COMMAND {
+            return crate::export_dialog::replay(self, params);
+        }
+        // Every save below puts the path being drawn into the document for the file to hold (#33131), after the
+        // refusals that drawing can't change.
+        let mut choices = FormatChoices::from_step(params, id)?;
         if id == "file.save" {
             // The file the action is played on: one that holds the whole document, or a flat
             // file a recorded Save confirmed in the dialog while the document is still a plain
             // raster, so it is never flattened over (#3531, #3806), and only while that file held
             // just this one image (#5733). A flat file's recorded Targa, DDS or JPEG answer writes
             // the same way, without asking (#2223).
-            let choices = FormatChoices::from_step(params, id)?;
+            // A shape being drawn becomes a layer, which a flat file can't keep: refused before it goes in.
+            let adds_layer = crate::vector_ui::draft_adds_layer(self);
+            if self.session.active().is_some_and(|st| replay_save_file(st).is_none() || (adds_layer && own_file_holding(st).is_none())) {
+                return Err(REPLAY_SAVE_OWN_FILE.into());
+            }
+            crate::vector_ui::save_draft(self)?;
+            // Asked again with the path in: a flat file can't keep a shape being drawn.
             let st = self.session.active().ok_or("no document")?;
-            let flat_own = |p: &str| {
-                !photocraft_engine::file_cmds::saves_in_place(p)
-                    && plain_raster(&st.doc).is_some()
-                    && st.doc.file_encoding.source_images.is_none()
-                    && photocraft_engine::file_cmds::extension(p).is_some_and(|e| {
-                        photocraft_formats::from_extension(&e).is_some_and(|f| f.capabilities().write == photocraft_formats::Availability::Available)
-                    })
-            };
-            let path = st.path.clone().filter(|p| photocraft_engine::file_cmds::holds_at(&st.doc, p) || flat_own(p)).ok_or(
-                "Save writes back only to the document's own PSD, PSB, .pcraft or OpenRaster file (OpenRaster only when it holds everything), or to its own flat file while the document is a single plain layer and the file held only that image",
-            )?;
+            let path = replay_save_file(st).ok_or(REPLAY_SAVE_OWN_FILE)?;
             return self.save_in_place(path, choices);
         }
-        if id == crate::export_dialog::COMMAND {
-            // Export As has its own settings, its TGA bits included (#7207).
-            return crate::export_dialog::replay(self, params);
-        }
-        let mut choices = FormatChoices::from_step(params, id)?;
         if id == "file.saveACopy" {
             // A folder step says when its TIFF keeps the layers, as for the command; without that it is flat.
             if params.get("path").and_then(Value::as_str).is_none_or(str::is_empty) {
@@ -641,10 +647,9 @@ impl PhotocraftApp {
             {
                 return Err("Save a Copy: the path is the document's own file, so the copy would replace it; choose another folder, or set `overwrite`".into());
             }
+            crate::vector_ui::save_draft(self)?;
             // The copy keeps the Layer Mask Display Options the document shows, also inherited ones, as the command's does.
-            if let Some(index) = self.session.active_index() {
-                self.session.own_mask_overlay(index);
-            }
+            self.own_mask_overlay();
             let mut doc = self.session.active().ok_or("no document")?.doc.clone();
             if params.get("layers").and_then(Value::as_bool) == Some(false) {
                 photocraft_engine::file_cmds::flatten_copy(std::sync::Arc::make_mut(&mut doc)).map_err(|e| e.to_string())?;
@@ -660,6 +665,7 @@ impl PhotocraftApp {
             return crate::view_cmds::write_copy(self, &doc, &path, choices);
         }
         let path = self.recorded_save_path(params)?;
+        crate::vector_ui::save_draft(self)?;
         self.save_as_step(path, params.get("tiffLayers").and_then(Value::as_bool), choices)
     }
 
@@ -728,6 +734,13 @@ impl PhotocraftApp {
             settings.pcraft_cache = self.session.pcraft_cache(st.doc.id).cloned();
         }
         settings
+    }
+
+    /// Before a save: the active document holds the Layer Mask Display Options it shows from now on, so its file keeps
+    /// them. A path being drawn stays the Pen's.
+    pub(crate) fn own_mask_overlay(&mut self) {
+        let Some(index) = self.session.active_index() else { return };
+        crate::vector_ui::keeping_draft(self, |app| app.session.own_mask_overlay(index));
     }
 
     /// Whether saving the active document to `path` writes a copy. `tiff_layers` is the TIFF
@@ -804,9 +817,7 @@ impl PhotocraftApp {
             return Err(message);
         }
         // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
-        if let Some(index) = self.session.active_index() {
-            self.session.own_mask_overlay(index);
-        }
+        self.own_mask_overlay();
         let st = self.session.active().ok_or("no document")?;
         ensure_memory_to_save(&st.doc, &path, settings)?;
         let (doc, written, previous) = (st.doc.id, st.revision, st.saved_revision);
@@ -932,7 +943,7 @@ impl PhotocraftApp {
                             SaveKind::User => app.doc_watch.saved_by_user(doc),
                         }
                     }
-                    app.session.saved_to(path.to_string());
+                    crate::vector_ui::keeping_draft(app, |app| app.session.saved_to(path.to_string()));
                     // The job locked the document, but record the revision that was written.
                     if let Some(st) = app.session.active_mut() {
                         st.saved_revision = revision;
@@ -964,6 +975,8 @@ impl PhotocraftApp {
                     let e = asset_errors.len().to_string();
                     app.ui.status = crate::i18n::fmt(tl!(template), &[("path", path), ("n", &n), ("dir", dir), ("e", &e)]);
                 }
+                // A Save Document script may have picked a preset: it applies to the tool active now.
+                app.apply_picked_preset_captures();
                 Ok(())
             });
             // The file the document now lives in goes to the top of Open Recent and the Home
@@ -1140,15 +1153,23 @@ impl PhotocraftApp {
         // Without `path` it is a plain Save.
         let own_file = path.is_none();
         let choices = if own_file { self.with_own_merged_image(choices) } else { choices };
+        let needs_path = || {
+            EngineError::Automation {
+            code: AutomationErrorCode::InvalidParameters,
+            message: "pass `path`: a save without one writes back only to the document's own PSD, PSB, .pcraft or OpenRaster file, and to OpenRaster only when it holds everything (adjustment layers, styles and masks don't fit)".into(),
+        }
+        };
+        // Drawing only adds to a document: with no file, a flat one, or one that can't hold the document as it is,
+        // there is nothing to write back to whatever is drawn. Refuse before the path being drawn goes in (#33131).
+        if path.is_none() && self.session.active().is_some_and(|state| own_file_holding(state).is_none()) {
+            return Err(needs_path());
+        }
+        // And the path being drawn, before asking whether its own file can hold the document (#33131).
+        crate::vector_ui::save_draft(self).map_err(|message| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message })?;
         let target = {
             let state = self.session.active().ok_or_else(no_document)?;
             // As File › Save: without `path` only a layered file is written back (#416).
-            path.or_else(|| state.path.clone().filter(|p| photocraft_engine::file_cmds::holds_at(&state.doc, p))).ok_or_else(|| {
-                EngineError::Automation {
-                    code: AutomationErrorCode::InvalidParameters,
-                    message: "pass `path`: a save without one writes back only to the document's own PSD, PSB, .pcraft or OpenRaster file, and to OpenRaster only when it holds everything (adjustment layers, styles and masks don't fit)".into(),
-                }
-            })?
+            path.or_else(|| own_file_holding(state)).ok_or_else(needs_path)?
         };
         let state = self.session.active().ok_or_else(no_document)?;
         self.check_mockup_export(&state.doc, &target, true)
@@ -1205,6 +1226,27 @@ impl PhotocraftApp {
         Ok(reply(&target, &warnings))
     }
 }
+
+/// The document's own file, when it holds the whole document: what a save without a path writes back to (#416).
+fn own_file_holding(state: &photocraft_engine::DocState) -> Option<String> {
+    state.path.clone().filter(|p| photocraft_engine::file_cmds::holds_at(&state.doc, p))
+}
+
+/// The file a replayed File › Save writes back to: the document's own, when it holds the whole document, or its flat
+/// file while the document is still a plain raster and that file held just this one image.
+fn replay_save_file(state: &photocraft_engine::DocState) -> Option<String> {
+    let flat_own = |p: &str| {
+        !photocraft_engine::file_cmds::saves_in_place(p)
+            && plain_raster(&state.doc).is_some()
+            && state.doc.file_encoding.source_images.is_none()
+            && photocraft_engine::file_cmds::extension(p)
+                .is_some_and(|e| photocraft_formats::from_extension(&e).is_some_and(|f| f.capabilities().write == photocraft_formats::Availability::Available))
+    };
+    own_file_holding(state).or_else(|| state.path.clone().filter(|p| flat_own(p)))
+}
+
+/// Why a replayed File › Save has no file to write back to.
+const REPLAY_SAVE_OWN_FILE: &str = "Save writes back only to the document's own PSD, PSB, .pcraft or OpenRaster file (OpenRaster only when it holds everything), or to its own flat file while the document is a single plain layer and the file held only that image";
 
 /// The name a new document starts with.
 const UNTITLED: &str = "Untitled-1";

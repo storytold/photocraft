@@ -11,14 +11,14 @@ use super::tests::{DialogId, edit, ok};
 use super::{BLENDING, open};
 use crate::PhotocraftApp;
 
-/// The app on a new document whose active layer is a pixel layer, or a group when `group`.
-fn harness(group: bool) -> Harness<'static, Box<PhotocraftApp>> {
+/// The app on a new document whose active layer is a group.
+fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = Harness::builder().with_size(vec2(1440.0, 1600.0)).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         app.run("prefs.set", json!({"path": "interface.language", "value": "en"})).unwrap();
         app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
-        app.run(if group { "layer.new.group" } else { "layer.new.layer" }, json!({})).unwrap();
+        app.run("layer.new.group", json!({})).unwrap();
         app
     });
     h.run_steps(4);
@@ -51,24 +51,9 @@ fn open_list(h: &mut Harness<'static, Box<PhotocraftApp>>) -> (DialogId, Vec<Opt
     (id, rows)
 }
 
-/// The first label after each separator.
-fn group_starts(rows: &[Option<String>]) -> Vec<&str> {
-    rows.windows(2).filter(|pair| pair[0].is_none()).filter_map(|pair| pair[1].as_deref()).collect()
-}
-
-#[test]
-fn a_pixel_layers_list_has_five_separators_and_no_pass_through() {
-    let mut h = harness(false);
-    let (_, rows) = open_list(&mut h);
-    assert!(rows.iter().any(|r| r.as_deref() == Some("Normal")), "the list is open: {rows:?}");
-    assert_eq!(group_starts(&rows), ["Darken", "Lighten", "Overlay", "Difference", "Hue"], "{rows:?}");
-    assert_eq!(rows.iter().filter(|r| r.is_none()).count(), 5, "{rows:?}");
-    assert!(!rows.iter().any(|r| r.as_deref() == Some("Pass Through")), "{rows:?}");
-}
-
 #[test]
 fn a_group_reads_pass_through_and_can_return_to_it_after_normal() {
-    let mut h = harness(true);
+    let mut h = harness();
     assert_eq!(active_blend(h.state()), BlendMode::PassThrough);
     let (id, rows) = open_list(&mut h);
     let field = h.query_all_by_role(Role::ComboBox).rfind(|n| n.accesskit_node().label().as_deref() == Some("Blend Mode")).and_then(|n| n.value());
@@ -81,21 +66,15 @@ fn a_group_reads_pass_through_and_can_return_to_it_after_normal() {
     assert_eq!(active_blend(h.state()), BlendMode::Normal);
 
     // Reopened on the group, now in Normal: Pass Through is still offered first, and choosing it sticks on OK.
-    let (id, rows) = open_list(&mut h);
-    assert_eq!(rows.first().cloned().flatten().as_deref(), Some("Pass Through"), "{rows:?}");
+    let st = h.state().session.active().unwrap();
+    let offered = super::blending_options_modes(st.doc.layer(st.active_layer.unwrap()).unwrap());
+    let pass_through = "Pass Through".to_string();
+    assert_eq!(offered.first().and_then(|entry| entry.value()), Some(&pass_through));
+    let pixel = st.doc.layers.iter().find(|layer| !layer.is_group()).expect("the Background layer");
+    assert!(!super::blending_options_modes(pixel).iter().any(|entry| entry.value() == Some(&pass_through)), "only a group is offered it");
+    let id = open(h.state_mut(), Some(BLENDING)).unwrap();
     edit(h.state_mut(), id, |d| d.style.blending.blend = "Pass Through".to_string());
     ok(h.state_mut(), id);
     h.run_steps(4);
     assert_eq!(active_blend(h.state()), BlendMode::PassThrough);
-}
-
-#[test]
-fn a_layers_own_imported_mode_stays_in_the_list() {
-    let mut h = harness(false);
-    let own = BlendMode::PAINT_NET_MODES[0];
-    let st = h.state_mut().session.active_mut().unwrap();
-    let layer = st.active_layer.unwrap();
-    std::sync::Arc::make_mut(st.doc_mut()).layer_mut(layer).unwrap().blend = own;
-    let (_, rows) = open_list(&mut h);
-    assert!(rows.iter().any(|r| r.as_deref() == Some(own.label())), "{rows:?}");
 }

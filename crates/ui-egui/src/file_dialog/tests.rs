@@ -1883,6 +1883,18 @@ fn export_start_dir_prefers_an_existing_remembered_folder() {
     assert_eq!(export_start_dir(Some("/renders"), None, none_exist), None);
 }
 
+/// A start folder on a server that is off holds up its dialog only for the limit.
+#[test]
+fn a_folder_that_does_not_answer_counts_as_gone() {
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let exists = answers_yes_within(std::time::Duration::from_millis(10), move || {
+        let _ = released.recv_timeout(std::time::Duration::from_secs(5));
+        true
+    });
+    assert!(!exists, "the check waited for the answer");
+    drop(release);
+}
+
 /// #10192: exports start in the last successfully exported folder, across documents; a failed or
 /// cancelled export, a folder that is gone and other save dialogs change nothing.
 #[test]
