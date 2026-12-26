@@ -210,6 +210,9 @@ pub fn specs() -> Vec<CommandSpec> {
 mod tests;
 
 #[cfg(test)]
+mod hsb_hsl_empty_step_tests;
+
+#[cfg(test)]
 mod caf_action_values_tests;
 
 #[cfg(test)]
