@@ -12,7 +12,7 @@ fn fade_is_ignored_without_a_source_and_other_controls_still_apply() {
     let target = lab_stats(&original, None).unwrap();
     let apply = |fade| {
         let mut result = original.clone();
-        match_color(&mut result, &target, None, &MatchColor { luminance: 132.0, intensity: 155.0, fade, neutralize: true });
+        match_color(&mut result, &target, None, &MatchColor { luminance: 132.0, intensity: 155.0, fade, neutralize: true, eight_bit_rgb: false });
         result
     };
 
@@ -31,7 +31,7 @@ fn explicit_source_fade_keeps_blend_behavior_and_full_fade_is_exact_original() {
     let target = lab_stats(&original, None).unwrap();
     let source_pixels = [[0.18, 0.36, 0.82, 1.0], [0.24, 0.42, 0.7, 1.0]];
     let source = lab_stats(&source_pixels, None).unwrap();
-    let options = |fade| MatchColor { luminance: 125.0, intensity: 140.0, fade, neutralize: false };
+    let options = |fade| MatchColor { luminance: 125.0, intensity: 140.0, fade, neutralize: false, eight_bit_rgb: false };
 
     let mut full_match = original.clone();
     match_color(&mut full_match, &target, Some(&source), &options(0.0));

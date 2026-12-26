@@ -193,7 +193,7 @@ fn match_color_with_a_source_keeps_the_lab_transfer_past_8_bit() {
         let mut lab = before.clone();
         tone::match_color(&mut lab, &tone::lab_stats(&before, None).unwrap(), Some(&tone::lab_stats(&source_px, None).unwrap()), &o);
         let mut opponent = before.clone();
-        tone::match_color_to_source(&mut opponent, &tone::match_stats(&before, None).unwrap(), &tone::match_stats(&source_px, None).unwrap(), &o);
+        tone::match_color_to_source(&mut opponent, &tone::lab_stats(&before, None).unwrap(), &tone::lab_stats(&source_px, None).unwrap(), &o);
         let off = |want: &[[f32; 4]]| after.iter().zip(want).map(|(&a, &b)| changed(a, b)).fold(0.0, f32::max);
         let case = format!("{target_depth}-bit target, {source_depth}-bit source");
         // The two transfers give clearly different colours here, so the closer one is the one used.
@@ -204,6 +204,94 @@ fn match_color_with_a_source_keeps_the_lab_transfer_past_8_bit() {
             assert!(off(&lab) < 1.5 / 255.0, "{case}: the Lab transfer");
         }
     }
+}
+
+/// #25759: the measured Color Intensity keeps a one-colour layer's colour (the layer's average
+/// tint is that colour); a selection, a 16-bit or CMYK document, or a colour-component target keeps
+/// the plain Lab multiply, which greys it.
+#[test]
+fn match_color_intensity_keeps_the_plain_multiply_where_it_was_not_measured() {
+    let spread = |q: [f32; 4]| q[0].max(q[1]).max(q[2]) - q[0].min(q[1]).min(q[2]);
+    let run = |depth: u64, mode: &str, select: bool| {
+        let mut s = session(depth, mode);
+        paint(&mut s, |_, _| [0.9, 0.5, 0.1, 1.0]);
+        if select {
+            s.execute("select.all", json!({})).unwrap();
+        }
+        let before = rgba(&s, 5, 5);
+        s.execute("image.adjustments.matchColor", json!({"intensity": 50})).unwrap();
+        (spread(before), spread(rgba(&s, 5, 5)))
+    };
+    let (before, measured) = run(8, "rgb", false);
+    assert!((measured - before).abs() < 2.0 / 255.0, "{before} -> {measured}");
+    for (depth, mode, select) in [(8, "rgb", true), (16, "rgb", false), (8, "cmyk", false)] {
+        let (before, after) = run(depth, mode, select);
+        assert!(after < before * 0.75, "{mode}, depth {depth}, selection {select}: {before} -> {after}");
+    }
+    let mut s = session(8, "rgb");
+    paint(&mut s, |_, _| [0.9, 0.5, 0.1, 1.0]);
+    s.execute("image.adjustments.matchColor", json!({"intensity": 50, "target": {"color": 0}})).unwrap();
+    let red = rgba(&s, 5, 5)[0];
+    assert!(red < 0.85, "Red alone should move toward gray, got {red}");
+}
+
+/// An 8-bit document matched to a 16-bit source was not measured: Color Intensity and Neutralize keep
+/// the plain Lab transfer.
+#[test]
+fn match_color_options_with_a_16_bit_source_keep_the_plain_lab_transfer() {
+    for (intensity, neutralize) in [(50.0, false), (100.0, true)] {
+        let mut s = session(8, "rgb");
+        s.execute("file.new", json!({"width": 8, "height": 8, "depth": 16})).unwrap();
+        paint(&mut s, |x, y| [0.7 - x as f32 / 20.0, 0.3 + y as f32 / 30.0, 0.2, 1.0]);
+        let source = tone::lab_stats(&pixels(&s), None).unwrap();
+        s.execute("document.activate", json!({"document": 0})).unwrap();
+        let mut want = pixels(&s);
+        s.execute("image.adjustments.matchColor", json!({"source": 1, "intensity": intensity, "neutralize": neutralize})).unwrap();
+
+        let target = tone::lab_stats(&want, None).unwrap();
+        tone::match_color_unmeasured(&mut want, &target, Some(&source), &MatchColor { intensity, neutralize, ..MatchColor::default() });
+        let off = pixels(&s).iter().zip(&want).map(|(&a, &b)| changed(a, b)).fold(0.0, f32::max);
+        assert!(off < 1.5 / 255.0, "intensity {intensity}, neutralize {neutralize}: {off} from the Lab transfer");
+    }
+}
+
+/// A CMYK source was not measured either, at 8 bits too.
+#[test]
+fn match_color_options_with_a_cmyk_source_keep_the_plain_lab_transfer() {
+    for (intensity, neutralize) in [(50.0, false), (100.0, true)] {
+        let mut s = session(8, "rgb");
+        s.execute("file.new", json!({"width": 8, "height": 8, "mode": "cmyk"})).unwrap();
+        paint(&mut s, |x, y| [0.7 - x as f32 / 20.0, 0.3 + y as f32 / 30.0, 0.2, 1.0]);
+        // The composite, as the command reads the source.
+        let source = tone::lab_stats(&photocraft_compose::flatten(doc(&s)).into_px(), None).unwrap();
+        s.execute("document.activate", json!({"document": 0})).unwrap();
+        let mut want = pixels(&s);
+        s.execute("image.adjustments.matchColor", json!({"source": 1, "intensity": intensity, "neutralize": neutralize})).unwrap();
+
+        let target = tone::lab_stats(&want, None).unwrap();
+        tone::match_color_unmeasured(&mut want, &target, Some(&source), &MatchColor { intensity, neutralize, ..MatchColor::default() });
+        let off = pixels(&s).iter().zip(&want).map(|(&a, &b)| changed(a, b)).fold(0.0, f32::max);
+        assert!(off < 1.5 / 255.0, "intensity {intensity}, neutralize {neutralize}: {off} from the Lab transfer");
+    }
+}
+
+/// A selection in the source document used for the statistics also keeps the plain Lab multiply.
+#[test]
+fn match_color_intensity_keeps_the_plain_multiply_with_a_source_selection() {
+    let spread = |q: [f32; 4]| q[0].max(q[1]).max(q[2]) - q[0].min(q[1]).min(q[2]);
+    let run = |use_selection_in_source: bool| {
+        let mut s = session(8, "rgb");
+        paint(&mut s, |_, _| [0.9, 0.5, 0.1, 1.0]);
+        s.execute("file.new", json!({"width": 16, "height": 16, "background": "#e05010"})).unwrap();
+        s.execute("select.all", json!({})).unwrap();
+        s.execute("document.activate", json!({"document": 0})).unwrap();
+        let before = rgba(&s, 5, 5);
+        s.execute("image.adjustments.matchColor", json!({"source": 1, "intensity": 50, "useSelectionInSource": use_selection_in_source})).unwrap();
+        (spread(before), spread(rgba(&s, 5, 5)))
+    };
+    let (before, measured) = run(false);
+    let (_, plain) = run(true);
+    assert!(plain < measured, "the source selection selects the plain multiply: {before} -> {plain} against {measured}");
 }
 
 #[test]
@@ -1600,4 +1688,42 @@ fn black_white_auto_reads_the_whole_input() {
     s.execute("file.new", json!({"width": 40000, "height": 30000, "background": "transparent"})).unwrap();
     let id = s.execute("layer.newAdjustmentLayer.blackWhite", json!({})).unwrap()["layer"].as_u64().unwrap();
     assert!(s.execute("image.adjustments.blackWhite.auto", json!({"layer": id})).is_err());
+}
+
+/// Neutralize's measured path (#25762) applies to 8-bit RGB only; other depths keep the Lab path,
+/// which turns a uniform warm layer gray, while the measured path keeps some of a light pixel's cast.
+#[test]
+fn match_color_neutralize_keeps_the_lab_path_outside_8_bit_rgb() {
+    let warmth = |depth: u64| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 8, "depth": depth, "mode": "rgb"})).unwrap();
+        paint(&mut s, |_, _| [0.8, 0.6, 0.4, 1.0]);
+        s.execute("image.adjustments.matchColor", json!({"neutralize": true})).unwrap();
+        let q = rgba(&s, 3, 3);
+        q[0] - q[2]
+    };
+    let eight = warmth(8);
+    for depth in [16, 32] {
+        let other = warmth(depth);
+        assert!(other.abs() < 0.01, "{depth}-bit should come out gray, red minus blue {other}");
+        assert!(eight > other + 0.02, "8-bit should keep part of the cast: {eight} vs {depth}-bit {other}");
+    }
+}
+
+#[test]
+fn match_color_neutralize_keeps_the_lab_path_for_a_colour_component_target() {
+    let red = |depth: u64, params: Value| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 8, "depth": depth, "mode": "rgb"})).unwrap();
+        paint(&mut s, |_, _| [0.8, 0.6, 0.4, 1.0]);
+        s.execute("image.adjustments.matchColor", params).unwrap();
+        rgba(&s, 3, 3)[0]
+    };
+    // A 16-bit document takes the Lab path (test above); Red alone in 8 bits should land with it,
+    // apart from the 8-bit composite's measured result.
+    let lab = red(16, json!({"neutralize": true}));
+    let composite = red(8, json!({"neutralize": true}));
+    let component = red(8, json!({"neutralize": true, "target": {"color": 0}}));
+    assert!((component - lab).abs() < 0.01, "Red alone should take the Lab result {lab}, got {component}");
+    assert!((component - composite).abs() > 0.02, "Red alone should differ from the composite result {composite}");
 }

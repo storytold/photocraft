@@ -36,13 +36,17 @@ fn pixels(s: &Session) -> Vec<[u8; 3]> {
     px.iter().map(|p| [0, 1, 2].map(|i| (p[i] * 255.0).round() as u8)).collect()
 }
 
-fn matched(select_left: bool, params: Value) -> (Vec<[u8; 3]>, Vec<[u8; 3]>) {
+/// `params` run as given (a source, if any, is in them).
+fn run(select_left: bool, params: Value) -> (Vec<[u8; 3]>, Vec<[u8; 3]>) {
     let mut s = session(select_left);
     let before = pixels(&s);
-    let mut params = params;
-    params["source"] = json!(0);
     s.execute(CMD, params).unwrap();
     (before, pixels(&s))
+}
+
+fn matched(select_left: bool, mut params: Value) -> (Vec<[u8; 3]>, Vec<[u8; 3]>) {
+    params["source"] = json!(0);
+    run(select_left, params)
 }
 
 #[test]
@@ -51,6 +55,32 @@ fn checked_with_a_selection_changes_every_pixel_as_with_no_selection() {
     let (_, unselected) = matched(false, json!({}));
     assert!(before.iter().zip(&ignored).all(|(a, b)| a != b), "every pixel changes: {before:?} → {ignored:?}");
     assert_eq!(ignored, unselected, "the same pixels as with no selection");
+}
+
+/// Below Color Intensity 100 the measured transfer and the plain multiply differ, so Ignore Selection
+/// must pick the transfer of the no-selection case, with a source and with Source None.
+#[test]
+fn checked_with_a_selection_matches_no_selection_below_full_color_intensity() {
+    for with_source in [true, false] {
+        let go = |select_left: bool, ignore: bool| {
+            let mut params = json!({"intensity": 50});
+            if ignore {
+                params["ignoreSelection"] = json!(true);
+            }
+            if with_source { matched(select_left, params).1 } else { run(select_left, params).1 }
+        };
+        let unselected = go(false, false);
+        assert_eq!(go(true, true), unselected, "source {with_source}: the same pixels as with no selection");
+        assert_ne!(go(true, false), unselected, "source {with_source}: the selection limits the change when not ignored");
+    }
+}
+
+/// The target statistics still come from the selection when asked, which is not the no-selection transfer.
+#[test]
+fn checked_with_use_selection_in_target_keeps_the_selection_statistics_at_lower_intensity() {
+    let (_, whole) = matched(true, json!({"ignoreSelection": true, "intensity": 50}));
+    let (_, red_only) = matched(true, json!({"ignoreSelection": true, "useSelectionInTarget": true, "intensity": 50}));
+    assert_ne!(red_only, whole);
 }
 
 #[test]
