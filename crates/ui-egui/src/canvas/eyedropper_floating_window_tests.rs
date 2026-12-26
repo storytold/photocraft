@@ -13,6 +13,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+#[path = "eyedropper_drag_other_window_tests.rs"]
+mod eyedropper_drag_other_window_tests;
+
 #[derive(Default)]
 struct Host {
     windows: HashMap<ViewportId, (String, Rect)>,
@@ -20,15 +23,20 @@ struct Host {
     focused: Option<ViewportId>,
     modifiers: HashMap<ViewportId, Modifiers>,
     time: f64,
+    /// The screenshots the app asked for, each with the window it is of.
+    screenshots: Vec<(ViewportId, egui::ScreenshotCallback)>,
+    /// Where B's window lies in its own points and its display's scale, when not beside A at scale 1.
+    b_display: Option<(Pos2, f32)>,
 }
 
 impl Host {
     fn infos(&self) -> egui::ViewportIdMap<egui::ViewportInfo> {
+        let scale = |id| self.b_display.filter(|_| self.windows.get(&id).is_some_and(|(title, _)| title.contains("Source B"))).map_or(1.0, |(_, scale)| scale);
         let info = |rect: Rect, id| egui::ViewportInfo {
             inner_rect: Some(rect),
             outer_rect: Some(rect),
             focused: Some(self.focused.unwrap_or(ViewportId::ROOT) == id),
-            native_pixels_per_point: Some(1.0),
+            native_pixels_per_point: Some(scale(id)),
             ..Default::default()
         };
         std::iter::once((ViewportId::ROOT, info(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0)), ViewportId::ROOT)))
@@ -40,7 +48,10 @@ impl Host {
         let (events, time, size, infos, focused) = {
             let mut host = shared.borrow_mut();
             let title = viewport.builder.title.clone().unwrap_or_else(|| host.windows.get(&id).map_or(String::new(), |(title, _)| title.clone()));
-            let rect = Rect::from_min_size(if title.contains("Source B") { pos2(760.0, 80.0) } else { pos2(80.0, 80.0) }, vec2(650.0, 500.0));
+            let rect = Rect::from_min_size(
+                if title.contains("Source B") { host.b_display.map_or(pos2(760.0, 80.0), |(at, _)| at) } else { pos2(80.0, 80.0) },
+                vec2(650.0, 500.0),
+            );
             host.windows.insert(id, (title, rect));
             host.time += 1.0 / 60.0;
             let mut events = host.events.remove(&id).unwrap_or_default();
@@ -64,6 +75,15 @@ impl Host {
         };
         let mut output = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
         output.textures_delta.clear();
+        shared.borrow_mut().take_screenshots(&output.viewport_output);
+    }
+    fn take_screenshots(&mut self, output: &egui::OrderedViewportIdMap<egui::ViewportOutput>) {
+        for (&id, output) in output {
+            self.screenshots.extend(output.commands.iter().filter_map(|command| match command {
+                egui::ViewportCommand::Screenshot(callback) => Some((id, callback.clone())),
+                _ => None,
+            }));
+        }
     }
 }
 
@@ -162,6 +182,7 @@ impl Desktop {
             self.h.input_mut().viewports = infos;
             self.h.input_mut().focused = focused;
             self.h.step();
+            self.host.borrow_mut().take_screenshots(&self.h.output().viewport_output);
         }
     }
     fn viewport(&self, b: bool) -> ViewportId {

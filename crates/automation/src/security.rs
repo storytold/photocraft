@@ -1,7 +1,6 @@
 //! Shared security primitives for the loopback JSON control transports.
 
-use std::fs::OpenOptions;
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, Read};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -121,109 +120,70 @@ pub fn token_matches(expected: &str, supplied: &str) -> bool {
     expected.bytes().zip(supplied.bytes()).fold(0u8, |different, (a, b)| different | (a.to_ascii_lowercase() ^ b.to_ascii_lowercase())) == 0
 }
 
-fn read_token_file(path: &Path) -> Result<String, AutomationError> {
-    // Validate what we actually opened, not just the name: an existing control-token file must be
-    // a regular file that no other local principal can read. A freshly created one is 0600
-    // (`create_token_file`); an operator-supplied one is checked here so a group- or world-readable
-    // token is refused rather than trusted as the control credential (#4966).
-    let mut file = std::fs::File::open(path).map_err(|e| AutomationError::Io(format!("{}: {e}", path.display())))?;
-    let meta = file.metadata().map_err(|e| AutomationError::Io(format!("{}: {e}", path.display())))?;
-    if !meta.is_file() {
-        return Err(AutomationError::Io(format!("{}: control token file is not a regular file", path.display())));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if meta.mode() & 0o077 != 0 {
-            return Err(AutomationError::Io(format!(
-                "{}: control token file is readable by group or others (mode {:o}); restrict it to its owner (e.g. chmod 600)",
-                path.display(),
-                meta.mode() & 0o777
-            )));
-        }
-    }
-    let token = std::io::read_to_string(&mut file).map_err(|e| AutomationError::Io(format!("{}: {e}", path.display())))?;
-    let token = token.trim().to_owned();
-    validate_token(&token)?;
-    Ok(token)
-}
-
-fn create_token_file(path: &Path, token: &str) -> Result<(), AutomationError> {
+/// Create `path` exclusively with owner-only permissions, holding `token` and a newline.
+/// An error keeps the kind of the one that caused it, with the path in its message.
+fn create_token_file(path: &Path, token: &str) -> std::io::Result<()> {
+    let at = |p: &Path, e: std::io::Error| std::io::Error::new(e.kind(), format!("{}: {e}", p.display()));
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).map_err(|e| AutomationError::Io(format!("{}: {e}", parent.display())))?;
+        std::fs::create_dir_all(parent).map_err(|e| at(parent, e))?;
     }
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
+    // On Windows the file is created with an access list of its user and SYSTEM only, so it never
+    // has its folder's access list, and the token is written through the handle that created it.
+    #[cfg(windows)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        craft::platform::owner_only::create_private_file_for_current_user(path, format!("{token}\n").as_bytes())
+            .map_err(|e| std::io::Error::new(e.kind(), format!("{}: cannot create the control token file for its owner only: {e}", path.display())))
     }
-    let mut file = options.open(path).map_err(|e| AutomationError::Io(format!("{}: {e}", path.display())))?;
-    writeln!(file, "{token}").map_err(|e| AutomationError::Io(format!("{}: {e}", path.display())))
+    #[cfg(not(windows))]
+    {
+        use std::fs::OpenOptions;
+        use std::io::Write as _;
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(path).map_err(|e| at(path, e))?;
+        writeln!(file, "{token}").map_err(|e| at(path, e))
+    }
 }
 
-/// Write a fresh token to `path`, replacing any earlier one (user-only on Unix), and return it.
+/// Write a fresh token to `path`, replacing any earlier one (owner-only), and return it.
 /// The desktop app rotates the agent-connection token this way each time it starts listening, so
 /// a token sent to a port another program took over after a crash stops working.
+///
+/// Creation is exclusive: if another process creates `path` after the old file is removed,
+/// replacement fails instead of adopting or overwriting the competing file.
 pub fn replace_token_file(path: &Path) -> Result<String, AutomationError> {
+    replace_token_file_after_remove(path, |_| {})
+}
+
+fn replace_token_file_after_remove(path: &Path, after_remove: impl FnOnce(&Path)) -> Result<String, AutomationError> {
     let token = generate_token()?;
     match std::fs::remove_file(path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(AutomationError::Io(format!("{}: {e}", path.display()))),
     }
-    create_token_file(path, &token)?;
+    after_remove(path);
+    create_token_file(path, &token).map_err(|e| AutomationError::Io(e.to_string()))?;
     Ok(token)
 }
 
 /// Resolve a server token. With no supplied token or file, a fresh token is returned.
-/// A missing token file is created atomically; an existing one is read and validated.
+/// A missing token file is created atomically with owner-only permissions; an existing one is
+/// checked for owner-only permissions, read and validated.
 pub fn server_token(supplied: Option<&str>, token_file: Option<&Path>) -> Result<String, AutomationError> {
-    if supplied.is_some() && token_file.is_some() {
-        return Err(AutomationError::BadRequest("use either a control token or a control token file, not both".into()));
-    }
-    if let Some(token) = supplied {
-        validate_token(token)?;
-        return Ok(token.to_ascii_lowercase());
-    }
-    let token = generate_token()?;
-    let Some(path) = token_file else {
-        return Ok(token);
-    };
-    match read_token_file(path) {
-        Ok(existing) => Ok(existing.to_ascii_lowercase()),
-        Err(AutomationError::Io(_)) if !path.exists() => {
-            match create_token_file(path, &token) {
-                Ok(()) => Ok(token),
-                Err(AutomationError::Io(_)) if path.exists() => {
-                    // Another process won the create-new race.
-                    read_token_file(path).map(|v| v.to_ascii_lowercase())
-                }
-                Err(e) => Err(e),
-            }
-        }
-        Err(e) => Err(e),
-    }
+    Ok(craft::automation::security::server_token(supplied, token_file)?)
 }
 
 /// Resolve the token used by a client. Clients never silently generate credentials.
 pub fn client_token(supplied: Option<&str>, token_file: Option<&Path>) -> Result<String, AutomationError> {
-    if supplied.is_some() && token_file.is_some() {
-        return Err(AutomationError::BadRequest("use either a control token or a control token file, not both".into()));
-    }
-    if let Some(token) = supplied {
-        validate_token(token)?;
-        return Ok(token.to_ascii_lowercase());
-    }
-    token_file.map_or_else(
-        || {
-            Err(AutomationError::BadRequest(
-                "bridge mode needs --control-token, --control-token-file, PHOTOCRAFT_CONTROL_TOKEN, or PHOTOCRAFT_CONTROL_TOKEN_FILE".into(),
-            ))
-        },
-        |path| read_token_file(path).map(|v| v.to_ascii_lowercase()),
-    )
+    let flags = craft::automation::args::FlagNames::default();
+    let env = craft::automation::args::EnvNames::for_app("PHOTOCRAFT");
+    Ok(craft::automation::security::client_token(supplied, token_file, &flags, &env)?)
 }
 
 /// Counts active connections and returns a permit only while below the configured maximum.
@@ -309,6 +269,7 @@ impl Read for AuthDeadlineStream {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+    use std::io::Write;
 
     /// One frame through a fresh handshake: the reply and whether it authenticated.
     fn authentication_reply(line: &str, token: &str) -> (Value, bool) {
@@ -398,6 +359,27 @@ mod tests {
             assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replace_token_file_fails_when_a_competing_file_appears_after_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.token");
+        let _initial = replace_token_file(&path).unwrap();
+        let competitor = generate_token().unwrap();
+
+        // Simulate another process creating a valid owner-only token file in the window between
+        // removing the previous file and creating the replacement.
+        let err = replace_token_file_after_remove(&path, |p| {
+            create_token_file(p, &competitor).unwrap();
+        })
+        .unwrap_err();
+        assert!(matches!(err, AutomationError::Io(_)), "expected I/O collision error, got {err:?}");
+        assert_eq!(client_token(None, Some(&path)).unwrap(), competitor, "the competing token file must be neither adopted nor overwritten");
+
+        let direct_err = create_token_file(&path, &generate_token().unwrap()).unwrap_err();
+        assert_eq!(direct_err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(client_token(None, Some(&path)).unwrap(), competitor);
     }
 
     #[test]
@@ -600,13 +582,60 @@ mod tests {
 
         // A group- or world-readable token is refused: the control credential must not be shared (#4966).
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(read_token_file(&path).is_err(), "a 0644 token file must be refused");
+        assert!(server_token(None, Some(&path)).is_err(), "a 0644 token file must be refused");
+        assert!(client_token(None, Some(&path)).is_err(), "a 0644 token file must be refused");
 
         // Owner-only is opened, read and validated.
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(read_token_file(&path).unwrap(), token, "a 0600 token file must be read");
+        assert_eq!(server_token(None, Some(&path)).unwrap(), token, "a 0600 token file must be read");
+        assert_eq!(client_token(None, Some(&path)).unwrap(), token, "a 0600 token file must be read");
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// #25483: token files created in a shared Windows folder must be restricted to their owner
+    /// (not inherit foreign read access), and a world- or group-readable token file must be
+    /// refused by both server and client. Runs Windows ACL tools via `craft-platform`, so it
+    /// takes more than 0.1 s.
+    #[cfg(windows)]
+    #[test]
+    fn windows_token_files_are_owner_only_and_shared_files_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        // Grant BUILTIN\Users (S-1-5-32-545) inherited read access on the folder, as a shared
+        // directory such as C:\Users\Public or a drive-root folder has.
+        let granted = std::process::Command::new("icacls").arg(dir.path()).args(["/grant", "*S-1-5-32-545:(OI)(CI)R"]).output().unwrap();
+        assert!(granted.status.success(), "{}", String::from_utf8_lossy(&granted.stderr));
+
+        // Creating or replacing a token file in that shared folder must produce an owner-only
+        // DACL that both server and client accept.
+        let created_path = dir.path().join("server.token");
+        let created = server_token(None, Some(&created_path)).unwrap();
+        assert_eq!(client_token(None, Some(&created_path)).unwrap(), created);
+        assert_eq!(server_token(None, Some(&created_path)).unwrap(), created);
+
+        let replaced_path = dir.path().join("replaced.token");
+        let replaced = replace_token_file(&replaced_path).unwrap();
+        assert_eq!(client_token(None, Some(&replaced_path)).unwrap(), replaced);
+        assert_eq!(server_token(None, Some(&replaced_path)).unwrap(), replaced);
+
+        // A token file written with inherited shared read access (and Everyone read) must be
+        // refused by both server_token and client_token.
+        let shared_path = dir.path().join("shared.token");
+        let token = generate_token().unwrap();
+        std::fs::write(&shared_path, format!("{token}\n")).unwrap();
+        let everyone = std::process::Command::new("icacls").arg(&shared_path).args(["/grant", "*S-1-1-0:(R)"]).output().unwrap();
+        assert!(everyone.status.success(), "{}", String::from_utf8_lossy(&everyone.stderr));
+
+        let server_err = server_token(None, Some(&shared_path)).unwrap_err();
+        assert!(
+            matches!(&server_err, AutomationError::Io(msg) if msg.contains("can be reached by others")),
+            "expected owner-only refusal from server_token, got {server_err:?}"
+        );
+        let client_err = client_token(None, Some(&shared_path)).unwrap_err();
+        assert!(
+            matches!(&client_err, AutomationError::Io(msg) if msg.contains("can be reached by others")),
+            "expected owner-only refusal from client_token, got {client_err:?}"
+        );
     }
 
     #[test]
