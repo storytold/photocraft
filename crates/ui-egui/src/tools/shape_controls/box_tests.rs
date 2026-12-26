@@ -138,15 +138,20 @@ fn hidden_paths_hide_the_box_and_its_handles_take_no_press() {
 
 #[test]
 fn a_shape_tool_draws_over_the_handles_of_a_hidden_or_locked_shape() {
-    // The box's bottom-right corner, and the bottom-right radius widget of a rectangle with radii 20.
+    // The box's bottom-right corner, a line's end, and the bottom-right radius widget of a rectangle with radii 20.
     for (tool, kind, from, command, params) in [
         (Tool::EllipseShape, "ellipse", [600.0, 400.0], "layer.hideLayers", json!({})),
         (Tool::EllipseShape, "ellipse", [600.0, 400.0], "layer.lockLayers", json!({"all": true})),
+        (Tool::Line, "line", [600.0, 400.0], "layer.lockLayers", json!({"all": true})),
         (Tool::Rectangle, "roundedRect", [580.0, 380.0], "layer.hideLayers", json!({})),
     ] {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
-        app.run("shape.create", json!({"kind": kind, "rect": [400, 300, 200, 100], "radii": 20})).unwrap();
+        let shape = match tool {
+            Tool::Line => json!({"kind": kind, "from": [400, 300], "to": [600, 400], "weight": 4}),
+            _ => json!({"kind": kind, "rect": [400, 300, 200, 100], "radii": 20}),
+        };
+        app.run("shape.create", shape).unwrap();
         let old = app.session.active().unwrap().active_layer.unwrap();
         app.run(command, params).unwrap();
         app.ui.tool = tool;
