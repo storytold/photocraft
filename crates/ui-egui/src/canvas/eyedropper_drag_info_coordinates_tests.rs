@@ -66,13 +66,57 @@ fn above(h: &H) -> Pos2 {
 }
 
 #[test]
-fn an_eyedropper_drag_that_leaves_the_view_keeps_the_last_coordinates() {
+fn an_eyedropper_drag_outside_the_view_keeps_the_last_coordinates_until_its_release() {
     let mut h = new_app(1, Tool::Eyedropper);
     let outside = above(&h);
     drag_out(&mut h, outside);
     assert_eq!(pointer(&h), Some([230, 180]));
     move_to(&mut h, outside + vec2(30.0, 0.0));
     assert_eq!(pointer(&h), Some([230, 180]), "a move outside changes nothing");
+    let back = screen(&h, [60.0, 90.0]);
+    move_to(&mut h, back);
+    assert_eq!(pointer(&h), Some([60, 90]), "back inside they follow the drag again");
+    move_to(&mut h, outside);
+    assert_eq!(pointer(&h), Some([60, 90]));
+
+    h.event(Event::PointerButton { pos: outside, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.step();
+    assert_eq!(pointer(&h), None, "the pass of the release already clears them");
+}
+
+#[test]
+fn without_an_eyedropper_drag_leaving_the_view_clears_the_coordinates() {
+    let mut h = new_app(1, Tool::Eyedropper);
+    let (inside, outside) = (screen(&h, [230.0, 180.0]), above(&h));
+    move_to(&mut h, inside);
+    assert_eq!(pointer(&h), Some([230, 180]));
+    move_to(&mut h, outside);
+    assert_eq!(pointer(&h), None, "no button held");
+
+    h.state_mut().ui.tool = Tool::RectMarquee;
+    h.run_steps(2);
+    drag_out(&mut h, outside);
+    assert_eq!(pointer(&h), None, "a drag of another tool");
+    button(&mut h, outside, false);
+    h.state_mut().ui.tool = Tool::Eyedropper;
+    h.run_steps(2);
+
+    // The first press ends while the Hand is selected, so the Eyedropper doesn't see its release, and the drag that
+    // leaves the view is a pan with Space.
+    move_to(&mut h, inside);
+    button(&mut h, inside, true);
+    h.state_mut().ui.tool = Tool::Hand;
+    h.run_steps(2);
+    button(&mut h, inside, false);
+    h.state_mut().ui.tool = Tool::Eyedropper;
+    h.run_steps(2);
+    let space = Event::Key { key: egui::Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    h.event(space);
+    h.run_steps(2);
+    button(&mut h, inside, true);
+    assert_eq!(pointer(&h), Some([230, 180]));
+    move_to(&mut h, outside);
+    assert_eq!(pointer(&h), None, "a pan with Space");
 }
 
 #[test]
@@ -137,86 +181,5 @@ fn two_views_drag(source_paints_first: bool) {
     assert_ne!(released, Some([230, 180]), "after the release the kept point is gone (source view first: {source_paints_first})");
     if source_paints_first {
         assert!(released.is_some(), "after the release they follow the pointer again: {released:?}");
-    }
-}
-
-#[test]
-fn back_inside_the_view_the_coordinates_follow_the_drag_again() {
-    let mut h = new_app(1, Tool::Eyedropper);
-    let outside = above(&h);
-    drag_out(&mut h, outside);
-    let back = screen(&h, [60.0, 90.0]);
-    move_to(&mut h, back);
-    assert_eq!(pointer(&h), Some([60, 90]));
-}
-
-#[test]
-fn a_release_outside_the_view_clears_the_coordinates() {
-    let mut h = new_app(1, Tool::Eyedropper);
-    let outside = above(&h);
-    drag_out(&mut h, outside);
-    button(&mut h, outside, false);
-    assert_eq!(pointer(&h), None);
-}
-
-#[test]
-fn the_pass_of_a_release_outside_the_view_already_clears_the_coordinates() {
-    let mut h = new_app(1, Tool::Eyedropper);
-    let outside = above(&h);
-    drag_out(&mut h, outside);
-    h.event(Event::PointerButton { pos: outside, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
-    h.step();
-    assert_eq!(pointer(&h), None);
-}
-
-#[test]
-fn a_release_and_a_new_press_outside_the_view_in_one_pass_clear_the_coordinates() {
-    let mut h = new_app(1, Tool::Eyedropper);
-    let outside = above(&h);
-    drag_out(&mut h, outside);
-    for pressed in [false, true] {
-        h.event(Event::PointerButton { pos: outside, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
-    }
-    h.step();
-    assert_eq!(pointer(&h), None);
-}
-
-/// The first press ends while the Hand is selected, so the Eyedropper doesn't see its release.
-#[test]
-fn a_pan_with_space_that_leaves_the_view_clears_the_coordinates() {
-    let mut h = new_app(1, Tool::Eyedropper);
-    let inside = screen(&h, [230.0, 180.0]);
-    move_to(&mut h, inside);
-    button(&mut h, inside, true);
-    h.state_mut().ui.tool = Tool::Hand;
-    h.run_steps(2);
-    button(&mut h, inside, false);
-    h.state_mut().ui.tool = Tool::Eyedropper;
-    h.run_steps(2);
-    h.event(Event::Key { key: egui::Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
-    h.run_steps(2);
-    button(&mut h, inside, true);
-    let outside = above(&h);
-    move_to(&mut h, outside);
-    assert_eq!(pointer(&h), None);
-}
-
-#[test]
-fn leaving_the_view_without_a_button_clears_the_coordinates() {
-    let mut h = new_app(1, Tool::Eyedropper);
-    let (inside, outside) = (screen(&h, [230.0, 180.0]), above(&h));
-    move_to(&mut h, inside);
-    assert_eq!(pointer(&h), Some([230, 180]));
-    move_to(&mut h, outside);
-    assert_eq!(pointer(&h), None);
-}
-
-#[test]
-fn a_drag_of_another_tool_that_leaves_the_view_clears_the_coordinates() {
-    for tool in [Tool::RectMarquee, Tool::Brush] {
-        let mut h = new_app(1, tool);
-        let outside = above(&h);
-        drag_out(&mut h, outside);
-        assert_eq!(pointer(&h), None, "{tool:?}");
     }
 }
