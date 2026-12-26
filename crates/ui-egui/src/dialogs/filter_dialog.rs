@@ -676,6 +676,13 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                     _ => p,
                 };
             }
+            if command == "filter.noise.reduceNoise" {
+                p = match p.key.as_str() {
+                    "strength" => p.tooltip(tl!("Increase Strength to smooth grain. Higher values can soften fine details.")),
+                    "removeJpegArtifact" => p.tooltip(tl!("Reduce block edges and halos left by JPEG compression.")),
+                    _ => p,
+                };
+            }
             name_feather_row(command, &mut p);
             if p.key == "seed" && matches!(p.kind, ParamKind::Int { .. }) {
                 p = p.randomize();
