@@ -72,7 +72,8 @@ pub fn eligible(app: &PhotocraftApp) -> bool {
 }
 
 /// Screen rect that anchors the bar: type layer `layer`'s bounding box in document coordinates.
-/// For box text, uses the box's four corners; for point text, unions all line extents.
+/// For box text, uses the box's four corners; for area text, the bounds of its Type Path; for point text, unions all
+/// line extents.
 fn text_anchor(app: &mut PhotocraftApp, layer: u64) -> Option<[Point; 4]> {
     use photocraft_doc::text::TextShape;
 
@@ -85,6 +86,14 @@ fn text_anchor(app: &mut PhotocraftApp, layer: u64) -> Option<[Point; 4]> {
     };
 
     let shape = app.session.active().and_then(|s| super::text_layer(&s.doc, id).map(|t| t.shape.clone()));
+    // Area text hangs the bar from the bounds of its Type Path, as a box does: the laid-out lines can end well above the
+    // path's lower anchors, which Direct Selection must still reach. A path with no usable bounds falls back to the lines.
+    if let Some(TextShape::Area { path }) = &shape
+        && let Some((x0, y0, x1, y1)) = photocraft_text::area::path_bounds(path)
+    {
+        let [x0, y0, x1, y1] = [x0, y0, x1, y1].map(|v| v as f32);
+        return Some([to_doc(x0, y0), to_doc(x1, y0), to_doc(x1, y1), to_doc(x0, y1)]);
+    }
 
     match shape {
         Some(TextShape::Box { x, y, width, height }) => Some([to_doc(x, y), to_doc(x + width, y), to_doc(x + width, y + height), to_doc(x, y + height)]),

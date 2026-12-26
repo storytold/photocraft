@@ -336,8 +336,6 @@ fn a_targeted_vector_mask_on_type_on_a_path_is_edited_not_the_type_path() {
 #[test]
 fn dragging_an_anchor_of_area_type_reshapes_its_area() {
     let mut app = app(Tool::DirectSelection);
-    // The Contextual Task Bar under the type layer would take the press on its lower corner for itself.
-    app.ui.panels.context_task_bar = false;
     with_path(&mut app);
     app.ui.selected_path = Some("work".into());
     let id = app.run("type.create", json!({"x": 50, "y": 60, "text": "Text in a shape", "size": 12})).unwrap()["layer"].as_u64().unwrap();
