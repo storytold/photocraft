@@ -2387,6 +2387,15 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
             gradient_export::run_context(app, target);
             continue;
         }
+        // A style's context menu changes the Delete target without applying the style.
+        if panel.id == STYLES.id
+            && let PresetEvent::Selection(SelectionChange::Set(keys)) = &event
+            && let Some(PresetKey::Item(name)) = keys.last()
+            && secondary_click(ctx)
+        {
+            app.ui.presets_ui.selected.insert(panel.id.into(), name.clone());
+            continue;
+        }
         if panel.id == TOOL_PRESETS.id {
             match &event {
                 // A right-click selects the row its menu acts on, and applies it as a click does (#31474).
@@ -3160,6 +3169,10 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
     }
     picked
 }
+
+#[cfg(test)]
+#[path = "styles_panel_right_click_tests.rs"]
+mod styles_panel_right_click_tests;
 
 #[cfg(test)]
 mod tests;
