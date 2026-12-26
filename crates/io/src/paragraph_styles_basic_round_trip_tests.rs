@@ -41,12 +41,16 @@ fn look(doc: &Document) -> (String, i32, TextAlign, i32) {
 fn basic_paragraph_keeps_what_it_sets() {
     let mut styles = TextStyles::default();
     // Optical kerning, the direction and the list have no place in the sheets of the text data.
-    styles.basic.char_attrs = attrs(json!({"size_pt": 30.0, "kerning": "Optical"}));
+    styles.basic.char_attrs = attrs(json!({"size_pt": 30.0, "kerning": "Optical", "font_family": "Georgia"}));
     let bullets = json!({"marker": {"Bullet": {"marker": "*"}}, "tier": 0, "start": 1});
     styles.basic.para_attrs = attrs(json!({"align": "Center", "direction": "Rtl", "list": bullets}));
+    let numbers = json!({"marker": {"Numbered": {"numbering": "Decimal", "suffix": "."}}, "tier": 1, "start": 2});
     let mut named = styles.clone();
-    for (id, name, para_attrs) in [(1, "Inherits", json!({})), (2, "Left", json!({"align": "Left", "direction": "Ltr", "list": null, "space_after_pt": 36.0}))]
-    {
+    for (id, name, para_attrs) in [
+        (1, "Inherits", json!({})),
+        (2, "Left", json!({"align": "Left", "direction": "Ltr", "list": null, "space_after_pt": 36.0})),
+        (3, "Numbered", json!({"list": numbers})),
+    ] {
         named.paragraph.push(ParagraphStyleDef { id, name: name.into(), para_attrs: attrs(para_attrs), ..Default::default() });
     }
     // The default size, which is not the one of Basic Paragraph here.
@@ -65,6 +69,19 @@ fn basic_paragraph_keeps_what_it_sets() {
             assert_eq!(look(back), look(&doc));
         }
     }
+}
+
+/// A named style comes back without its face name, so Basic Paragraph's must not take its place.
+#[test]
+fn the_face_name_of_basic_paragraph_does_not_replace_a_styles_font() {
+    let font = |name: &str| attrs(json!({"font_family": name, "postscript_name": name}));
+    let mut styles = TextStyles::default();
+    styles.basic.char_attrs = font("Georgia");
+    styles.paragraph.push(ParagraphStyleDef { id: 1, name: "Verdana".into(), char_attrs: font("Verdana"), ..Default::default() });
+    let back = reopened(&document(styles, None)).text_styles;
+    let resolved = back.resolve_char(Some(1), None, "Inter");
+    assert_eq!((resolved.font_family.as_str(), resolved.postscript_name), ("Verdana", None));
+    assert_eq!(back.resolve_char(None, None, "Inter").font_family, "Georgia");
 }
 
 #[test]
