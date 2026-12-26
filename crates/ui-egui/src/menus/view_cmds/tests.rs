@@ -1649,7 +1649,7 @@ fn esc_leaves_full_screen_mode_unless_something_else_owns_it() {
     press_esc(&mut app, &ctx);
     assert!(app.ui.transform.is_none());
     assert_mode(&app, "fullScreen");
-    // A selection stays while Esc leaves full screen; the next Esc deselects.
+    // A selection stays while Esc leaves full screen.
     press_esc(&mut app, &ctx);
     assert_mode(&app, "standard");
     assert!(app.session.active().unwrap().doc.selection.is_some());

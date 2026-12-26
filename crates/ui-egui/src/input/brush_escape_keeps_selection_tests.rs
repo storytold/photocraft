@@ -1,6 +1,7 @@
 //! With the Brush (#17609), the Content-Aware Move tool (#33338), a marquee (#33060) or the Lasso (#34073) and
 //! nothing in progress, Escape leaves the selection alone and adds no History state. It still resets a rotated
-//! view and leaves Full Screen Mode first; tools not on the list keep the idle Escape deselect (#2674).
+//! view and leaves Full Screen Mode first; tools not in `keeps_selection` (`shortcuts.rs`) keep the idle
+//! Escape deselect (#2674).
 
 use egui::{Key, vec2};
 use egui_kittest::Harness;

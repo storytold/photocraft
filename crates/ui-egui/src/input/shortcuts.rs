@@ -510,8 +510,8 @@ fn escape_keys_on(app: &mut PhotocraftApp, ctx: &egui::Context, view: Option<cra
     handle_escape_and_view_keys(app, ctx, view);
 }
 
-/// Esc (reset a rotated view, else leave full screen, else deselect unless the tool keeps the selection), the Add
-/// and Delete Anchor Point and Path Selection Esc stages, and the `+` / `−` path operations.
+/// Esc (reset a rotated view, else leave Full Screen Mode, else deselect unless the tool keeps the selection), the
+/// Add and Delete Anchor Point and Path Selection Esc stages, and the `+` / `−` path operations.
 /// Runs last, so every state that owns Esc has already had its chance.
 fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, view: Option<crate::state::ViewKey>) {
     // A Properties Levels/Curves eyedropper: Esc disarms it.
@@ -519,8 +519,8 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
         crate::layer_picker::cancel(app);
         return;
     }
-    // Esc with no active operation leaves Full Screen Mode, else deselects (#2674), like ⌘D, except with the tools
-    // that keep the selection (`keeps_selection` below).
+    // Esc with no active operation resets a rotated view, else leaves Full Screen Mode, else deselects (#2674), like
+    // ⌘D, except with the tools that keep the selection (`keeps_selection` below).
     // The key is never taken from a state that handles Esc itself: a gesture on the canvas (a
     // marquee being drawn, a Direct Selection drag on an anchor, whose release is still to come,
     // #13072), inline type, the Search panel's field, the canvas menu, the brush picker, Rotate View, any dialog
