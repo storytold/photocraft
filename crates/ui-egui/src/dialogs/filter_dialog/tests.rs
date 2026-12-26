@@ -1158,6 +1158,20 @@ fn match_color_preview_uses_the_source_document() {
     assert!(px[2] > px[0], "proxy preview matched to the reference: {px:?}");
 }
 
+/// #31148: a slanted line ends at whole pixels each way, so a reduced preview has to be as long as the line, not as the distance.
+#[test]
+fn a_slanted_motion_blur_previews_as_long_as_it_applies() {
+    let factor = |angle: f64, distance: f64| preview_factor("filter.blur.motionBlur", &json!({"angle": angle, "distance": distance}), 4);
+    assert_eq!((factor(0.0, 21.0), factor(45.0, 21.0)), (4, 2), "the slanted line has 16 px, and 20 at a quarter of the distance");
+    for angle in [0.0, 30.0, 45.0, 60.0, -72.0, 90.0] {
+        for distance in [1.0, 5.0, 21.0, 40.0, 333.0] {
+            let pixels = |distance: f64| f64::from(photocraft_algo::motion_blur_pixels(angle as f32, distance as f32));
+            let k = f64::from(factor(angle, distance));
+            assert!((pixels(distance / k) * k - pixels(distance)).abs() <= pixels(distance) / 10.0, "{angle} degrees, {distance} px at {k}");
+        }
+    }
+}
+
 #[test]
 fn core_filter_previews_keep_minimum_settings_after_downsampling() {
     use photocraft_doc::{Color, ColorMode, SampleType, Size};
@@ -1518,6 +1532,60 @@ fn median_proxy_preserves_radius_under_the_final_canvas_view_limit() {
     let params = json!({"radius": 18.0});
     assert_eq!(median_preview_factor(&params, limit), 6);
     assert_eq!(crate::canvas::filter_preview::direct_filter_preview_factor(&app, doc, "filter.noise.median", &params), 3);
+}
+
+/// #31148: 13 px fit at a third of the size and not at half of it, where the view or another filter can bring the preview.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_motion_blur_fits_its_line_at_the_final_factor() {
+    let fits = |k: u32| {
+        let pixels = |distance: f64| f64::from(photocraft_algo::motion_blur_pixels(0.0, distance as f32));
+        (pixels(13.0 / f64::from(k)) * f64::from(k) - pixels(13.0)).abs() <= pixels(13.0) / 10.0
+    };
+    assert!(fits(3) && !fits(2));
+    let line = json!({"angle": 0.0, "distance": 13.0});
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 48})).unwrap();
+    app.preview_test_area_multiplier = 33_000;
+    app.ui.views[0].zoom = 0.5;
+    let factor = |app: &PhotocraftApp, command: &str, params: &Value| {
+        crate::canvas::filter_preview::direct_filter_preview_factor(app, &app.session.active().unwrap().doc, command, params)
+    };
+    assert_eq!(factor(&app, "filter.blur.gaussianBlur", &json!({"radius": 50.0})), 2, "the view's limit");
+    assert!(fits(factor(&app, "filter.blur.motionBlur", &line)), "limited by the view");
+
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("edit.fill", json!({"contents": "black"})).unwrap();
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.blur.motionBlur", line.clone()).unwrap();
+    app.session.execute("filter.blur.boxBlur", json!({"radius": 2})).unwrap();
+    app.ui.views[0].zoom = 0.25;
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    for index in 0..2 {
+        let params = json!({"layer": layer.0, "index": index, "blendMode": "normal"});
+        assert!(fits(factor(&app, "layer.smartFilter.blendingOptions", &params)), "limited by the box blur");
+    }
+}
+
+/// #31148: 12 px fit at half the size and 13 px do not, so the stored distance would bring the preview to the full size.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_edited_smart_motion_blur_counts_with_its_new_distance_only() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 48})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("edit.fill", json!({"contents": "black"})).unwrap();
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.blur.motionBlur", json!({"angle": 0.0, "distance": 13.0})).unwrap();
+    let st = app.session.active().unwrap();
+    let layer = st.active_layer.unwrap();
+    let factor = |new: Value, replace: bool| {
+        let params = json!({"layer": layer.0, "index": 0, "params": new, "replace": replace});
+        smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &params, 2)
+    };
+    assert_eq!(factor(json!({"distance": 12.0}), false), 2);
+    assert_eq!(factor(json!({"angle": 0.0, "distance": 12.0}), true), 2);
+    assert_eq!(factor(json!({"angle": 0.0}), false), 1, "the distance stays 13 px");
 }
 
 #[test]

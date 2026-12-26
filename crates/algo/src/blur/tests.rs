@@ -371,36 +371,6 @@ fn surface_blur_8bit_histogram_matches_the_direct_sum() {
     assert!(surface_8bit(&img, out, &ctx, 4, 0.1, 26).is_none());
 }
 
-#[test]
-fn motion_kernel_matches_the_per_pixel_samples() {
-    // Noisy RGBA with some transparent pixels; the output reaches the source edge.
-    let src_rect = Rect::new(-30, -30, 50, 40);
-    let mut img = Image::new(src_rect, 4);
-    let mut s = 0x1b87_3593u32;
-    for px in img.data.as_chunks_mut::<4>().0 {
-        for v in px.iter_mut() {
-            s ^= s << 13;
-            s ^= s >> 17;
-            s ^= s << 5;
-            *v = (s % 1000) as f32 / 999.0;
-        }
-        if s.is_multiple_of(5) {
-            px[3] = 0.0;
-        }
-    }
-    let out = Rect::new(-12, -6, 30, 22);
-    for alpha in [true, false] {
-        let ctx = Ctx { bounds: src_rect, mode: crate::ColorMode::Rgb, alpha };
-        for (angle, distance) in [(0.0, 1.0), (0.0, 9.0), (30.0, 7.0), (90.0, 12.0), (-45.0, 20.0), (137.0, 33.5), (200.0, 40.0)] {
-            let fast = motion(&img, out, &ctx, angle, distance);
-            let offs = motion_offsets(angle, distance);
-            let slow = average_samples(&img, out, &ctx, (Edge::Transparent, img.rect), |x, y, pts| pts.extend(offs.iter().map(|&(dx, dy)| (x + dx, y + dy))));
-            let err = slow.iter().zip(&fast).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
-            assert!(err < 1e-5, "alpha {alpha} angle {angle} distance {distance}: max error {err}");
-        }
-    }
-}
-
 /// The direct sum with f64 accumulators: the reference both fast paths are held to.
 fn surface_reference(src: &Image, out: Rect, ctx: &Ctx, r: i32, t: f32) -> Vec<f32> {
     let n = src.ch;

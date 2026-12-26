@@ -661,7 +661,7 @@ impl FilterParams {
             | FilterParams::DustAndScratches { radius, .. }
             | FilterParams::Minimum { radius, .. }
             | FilterParams::Maximum { radius, .. } => Halo::Radius((radius.max(0.0).ceil() as i32).saturating_add(1)),
-            FilterParams::MotionBlur { distance, .. } => Halo::Radius(((distance.abs() / 2.0).ceil() as i32).saturating_add(2)),
+            FilterParams::MotionBlur { angle, distance } => Halo::Radius(blur::motion::Line::new(*angle, *distance).reach()),
             FilterParams::Mosaic { cell_size } => Halo::Radius((cell_size.max(1.0).ceil() as i32).saturating_add(1)),
             FilterParams::Emboss { height, .. } => Halo::Radius((height.abs().ceil() as i32).saturating_add(2)),
             FilterParams::Blur { .. } | FilterParams::FindEdges => Halo::Radius(1),
@@ -885,6 +885,11 @@ fn halo_ext(p: &FilterParams) -> Halo {
 }
 
 /// Number of workers the current native filter pool can use (one on WebAssembly).
+/// The pixels that Motion Blur's line has along its longer side, the width or the height.
+pub fn motion_blur_pixels(angle: f32, distance: f32) -> i32 {
+    blur::motion::Line::new(angle, distance).pixels()
+}
+
 /// Callers admitting temporary filter work can bound live tile buffers with the same pool.
 pub fn filter_worker_count() -> usize {
     par::threads()
@@ -913,7 +918,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::Average => average::kernel(src, out, ctx),
         FilterParams::GaussianBlur { radius } => blur::gaussian(src, out, ctx, *radius),
         FilterParams::BoxBlur { radius } => blur::boxed(src, out, ctx, *radius),
-        FilterParams::MotionBlur { angle, distance } => blur::motion(src, out, ctx, *angle, *distance),
+        FilterParams::MotionBlur { angle, distance } => blur::motion::filter(src, out, ctx, blur::motion::Line::new(*angle, *distance)),
         FilterParams::RadialBlur { amount, method, quality, center_x, center_y } => {
             blur::radial(src, out, ctx, *amount, *method, *quality, (*center_x, *center_y))
         }
@@ -1466,7 +1471,7 @@ fn apply_tiled_with_impl(
 ) -> Option<Surface> {
     let prepare_fast_paths = quality != ApplyQuality::Reference;
     let preview_scale = if quality == ApplyQuality::FastPreview { params.preview_blur_scale() } else { None };
-    // Every dispatch path needs a positive step, including Motion Blur's fallback.
+    // Every dispatch path needs a positive step.
     let tile = tile.max(1);
     if ctl.cancelled() {
         return None;
@@ -1499,9 +1504,6 @@ fn apply_tiled_with_impl(
         return apply_box_blur(surface, params, area, extent, selection, &boxes, ctl);
     }
     let mut out = surface.clone();
-    if let Some(result) = blur::motion_apply::apply(surface, params, area, bounds, selection, extent, tile, ctl) {
-        return result;
-    }
     if let Some(result) = gallery::apply_field_bands(gallery::Layer { surface, selection, extent }, params, area, bounds, ctl, gallery::BAND_BUDGET) {
         return result;
     }
@@ -2020,6 +2022,10 @@ mod filter_gallery_grain_strength_tests;
 mod filter_gallery_graphic_pen_tests;
 #[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;
+#[cfg(test)]
+mod motion_blur_angled_line_tests;
+#[cfg(test)]
+mod motion_blur_odd_distance_tests;
 #[cfg(test)]
 mod paint_bucket_alpha_edge_tests;
 #[cfg(test)]

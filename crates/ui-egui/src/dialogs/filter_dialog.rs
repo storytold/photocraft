@@ -277,6 +277,10 @@ pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
         let whole: fn(f64) -> f64 = if params.get("preserve").and_then(Value::as_str) == Some("roundness") { f64::floor } else { f64::round };
         return rounded_radius_factor(r, k, whole);
     }
+    if command == "filter.blur.motionBlur" {
+        let Some(distance) = params.get("distance").and_then(Value::as_f64).filter(|d| d.is_finite()) else { return k };
+        return line_factor(params.get("angle").and_then(Value::as_f64).unwrap_or(0.0), distance, k);
+    }
     // Mosaic rounds its cells to whole pixels: 10 px cells at k = 4 became 3 proxy px = 12 px.
     // Divide the cell size evenly instead.
     match params.get("cellSize").and_then(Value::as_f64) {
@@ -286,6 +290,21 @@ pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
         }
         _ => k,
     }
+}
+
+/// Motion Blur's line has one pixel more than its whole distance: 10 px at k = 4 became 4 proxy px, 16 px instead of 11.
+/// The largest factor whose line is within a tenth of the one OK draws. The angle counts too: each end of the line is
+/// rounded to a whole pixel to the side and up or down.
+fn line_factor(angle: f64, distance: f64, k: u32) -> u32 {
+    let pixels = |distance: f64| f64::from(photocraft_algo::motion_blur_pixels(angle as f32, distance as f32));
+    let full = pixels(distance);
+    (1..=k)
+        .rev()
+        .find(|&factor| {
+            let factor = f64::from(factor);
+            (pixels(distance / factor) * factor - full).abs() <= full / 10.0
+        })
+        .unwrap_or(1)
 }
 
 fn rounded_radius_factor(radius: f64, k: u32, whole: fn(f64) -> f64) -> u32 {
@@ -2977,15 +2996,29 @@ pub(crate) fn smart_preview_factor(doc: &Document, command: &str, params: &Value
     }
     let Some(layer) = params.get("layer").and_then(Value::as_u64).and_then(|id| doc.layer(photocraft_doc::LayerId(id))) else { return 1 };
     let photocraft_doc::LayerContent::Smart(sm) = &layer.content else { return 1 };
-    let mut factor = sm.smart_filters.iter().fold(k, |k, f| preview_factor(&f.command, &f.params, k));
-    if command == "layer.smartFilter.setParams"
-        && let Some(index) = params.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok())
-        && let Some(f) = sm.smart_filters.get(index)
-        && let Some(p) = params.get("params")
-    {
-        factor = preview_factor(&f.command, p, factor);
+    let index = params.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok());
+    // The edited filter counts with the values it will have: the new ones, merged into the stored ones unless they replace them.
+    let edited = params.get("params").filter(|_| command == "layer.smartFilter.setParams").and_then(|new| {
+        let mut values = sm.smart_filters.get(index?)?.params.clone();
+        match (values.as_object_mut(), new.as_object()) {
+            (Some(values), Some(new)) if params.get("replace").and_then(Value::as_bool) != Some(true) => {
+                values.extend(new.iter().map(|(key, value)| (key.clone(), value.clone())));
+            }
+            _ => values = new.clone(),
+        }
+        Some(values)
+    });
+    let values: Vec<(&str, &Value)> =
+        sm.smart_filters.iter().enumerate().map(|(i, f)| (f.command.as_str(), edited.as_ref().filter(|_| Some(i) == index).unwrap_or(&f.params))).collect();
+    // A smaller factor for one filter can fit another one less well, so all are asked again until none lowers it.
+    let mut factor = k;
+    loop {
+        let next = values.iter().fold(factor, |k, (command, params)| preview_factor(command, params, k));
+        if next >= factor {
+            return factor;
+        }
+        factor = next;
     }
-    factor
 }
 
 /// Scale the pixel-sized parameters of `command` down by the preview proxy factor `k`, keeping each above its minimum and negative lengths negative.
