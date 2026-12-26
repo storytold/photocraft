@@ -692,6 +692,7 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         }
     } else if let Some(key) = own_step.filter(|_| ends_an_edit && text.is_empty() && auto_named_empty(app, layer)) {
         // #33088: the reference application names a layer kept without its text "Layer N", in the edit's own state.
+        // A name the user gave it stays.
         if let Some(name) = app.session.active().map(|st| st.doc.next_layer_name("Layer")) {
             let _ = app.run("type.edit", json!({"layer": ed.layer, "name": name, "provisionalName": true, "coalesce": key}));
         }
@@ -703,9 +704,11 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
     }
 }
 
-/// Does the layer have the name the engine gives a type layer whose text was deleted?
+/// Does the layer have the name the engine gives a type layer whose text was deleted, and not one the user typed that
+/// reads the same?
 fn auto_named_empty(app: &PhotocraftApp, layer: LayerId) -> bool {
     app.session.active().and_then(|st| st.doc.layer(layer)).is_some_and(|l| l.name == photocraft_engine::type_cmds::layer_name(""))
+        && photocraft_engine::type_cmds::follows_text(&app.session, layer)
 }
 
 /// The `type.createSelection` `operation` the mode a Type Mask was started with (#12508) asks for.
@@ -985,18 +988,31 @@ pub(super) fn emptied(app: &PhotocraftApp) -> bool {
 
 /// Ends an edit that deleted all the text of an existing layer as Escape and a click outside do in the reference
 /// application (#33088): the text and the name are as before the edit, and none of its History states stays, not even to
-/// redo. Returns false, with the edit still open, when there is nothing to take back (see [`emptied_steps`]).
+/// redo; a recorded action keeps neither the edit nor the steps back ([`photocraft_engine::type_edit_steps::drop_discarded`]).
+/// Returns false, with the edit still open, when there is nothing to take back (see [`emptied_steps`]). A step back that
+/// fails (a background job holds the document) takes nothing: the edit stays open, the status says why, and this returns
+/// true, so the caller neither commits nor cancels it.
 pub(super) fn discard_emptied(app: &mut PhotocraftApp) -> bool {
     let Some(steps) = emptied_steps(app) else { return false };
     let rows = app.recorded_type_edit.as_ref().map(|(_, rows)| rows.clone()).unwrap_or_default();
-    for _ in 0..steps {
+    let mark = app.session.journal.len();
+    for taken in 0..steps {
         // Step Backward, not Undo: with the legacy undo shortcuts a second Undo is a redo.
-        if app.run("history.stepBackward", json!({})).is_err() {
-            break;
+        if let Err(error) = app.run("history.stepBackward", json!({})) {
+            for _ in 0..taken {
+                let _ = app.run("history.stepForward", json!({}));
+            }
+            app.session.journal.truncate(mark);
+            app.ui.status = error;
+            app.ui.status_error = true;
+            return true;
         }
     }
     if let Some(st) = app.session.active_mut() {
         while st.history.row_id(st.history.past_len() + 1).is_some_and(|id| rows.contains(&id)) && st.history.remove_later(0) {}
+    }
+    if let Some(key) = app.ui.text_edit.as_ref().map(|ed| ed.session.clone()) {
+        photocraft_engine::type_edit_steps::drop_discarded(&mut app.session, &key, mark);
     }
     cancel(app);
     true

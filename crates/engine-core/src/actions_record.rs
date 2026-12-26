@@ -72,6 +72,9 @@ impl PartialEq<&str> for PlaybackFrame {
 pub struct ActionRecording {
     /// Journal length when recording started, and the action index being recorded into.
     pub target: Option<(usize, usize)>,
+    /// Journal length at `actions.record`. `target`'s start moves past it each time the recording takes what it has so
+    /// far into the action.
+    pub began: usize,
     /// Painting-tool strokes are recorded only when the user enables them for this session.
     pub record_tools: bool,
     /// Bumped by each `actions.record`, so a background job knows whether the recording it was

@@ -161,6 +161,27 @@ pub(crate) fn forget(s: &mut Session) {
     }
 }
 
+/// The Type tool took session `key`'s edit of an existing layer back whole, with History steps journaled from `mark` on
+/// (#33088): the edit's entries and those steps leave the journal, so a recording keeps neither, also one started in the
+/// middle of the edit, which would otherwise play the steps back without the change they take back. Entries from before
+/// the recording started stay where they are. When the recording already took part of the edit into its action (a step
+/// was changed in the Actions panel during the edit), everything stays, so the action takes that part back too.
+pub fn drop_discarded(s: &mut Session, key: &str, mark: usize) {
+    let pressed = format!("{key}-");
+    let of_edit = |p: &Value| of_session(p, key) || p.get("coalesce").and_then(Value::as_str).is_some_and(|k| k.starts_with(&pressed));
+    let (start, began) = s.recording.target.map_or((0, 0), |(start, _)| (start, s.recording.began));
+    if s.journal.get(began..start).is_some_and(|taken| taken.iter().any(|(_, p)| of_edit(p))) {
+        return;
+    }
+    for at in (start..s.journal.len()).rev() {
+        let (id, p) = &s.journal[at];
+        if of_edit(p) || (at >= mark && id == "history.stepBackward") {
+            s.journal.remove(at);
+            shift_folded(s, at, false);
+        }
+    }
+}
+
 /// Set the text of `layer`'s `type.create` entry, when the session's keystrokes fold into it, to
 /// the text after a step, as each keystroke does; entries journaled after it outside history (a
 /// new swatch) stay where they are.

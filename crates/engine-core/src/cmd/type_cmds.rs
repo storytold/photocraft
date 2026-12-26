@@ -1191,7 +1191,7 @@ pub(crate) fn is_restored_provisional(l: &Layer, given: Option<&str>, typed: Opt
 /// provisional one), and not the Type tool's provisional "Layer N" while its first edit is still open.
 /// The same test `type.edit` makes before it changes the text. After the edit succeeds, pass the result to
 /// [`forget_typed_name`].
-pub(crate) fn follows_text(s: &Session, id: LayerId) -> bool {
+pub fn follows_text(s: &Session, id: LayerId) -> bool {
     let Some(d) = s.active() else { return false };
     let Some(l) = d.doc.layer(id) else { return false };
     let typed = typed_name(s, id);
@@ -1249,7 +1249,7 @@ const LAYER_NAME_MAX_CHARS: usize = 63;
 /// leading and trailing spaces are trimmed and a blank line adds nothing, as they always did;
 /// empty (or all-space) text falls back to "Type Layer". The Type tool gives a new layer the
 /// document's next "Layer N" name instead until its first commit (#12047), gives one to an existing
-/// layer committed without its text (#33088), and names a layer
+/// layer that still follows its text and is committed without it (#33088), and names a layer
 /// whose text was already set (a script's `type.create`) with this.
 pub fn layer_name(text: &str) -> String {
     let joined: String = text.lines().map(str::trim).collect();
