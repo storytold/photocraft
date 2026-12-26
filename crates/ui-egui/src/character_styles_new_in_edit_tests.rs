@@ -130,6 +130,24 @@ fn new_as_the_first_step_of_an_edit_leaves_one_edit_type_layer() {
     assert_eq!(text(&h, layer), before, "one Undo takes it back");
 }
 
+/// The style New applied is also the picked row, so Delete, Duplicate and Style Options act on it and not on the
+/// row clicked before.
+#[test]
+fn the_new_style_becomes_the_picked_row() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let (mut h, layer) = harness("characterStyles");
+    let old = h.state_mut().run("type.characterStyle.new", json!({"name": "Old", "fromSelection": false})).unwrap()["id"].as_u64().unwrap();
+    h.run_steps(4);
+    edit(&mut h, layer, 0, 5);
+    h.get_by_label("Old").click();
+    h.run_steps(4);
+    assert_eq!(h.state().ui.type_panels.style_selection[0], craft::behavior::Selection::single(old), "the clicked row is picked");
+    click_new(&mut h);
+    let new = *styles(&h).last().unwrap();
+    assert_ne!(u64::from(new), old);
+    assert_eq!(h.state().ui.type_panels.style_selection[0], craft::behavior::Selection::single(u64::from(new)));
+}
+
 #[test]
 fn new_style_of_the_panel_menu_applies_it_too() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);

@@ -1,6 +1,7 @@
 //! Character Styles and Paragraph Styles panels: the framework's `TextStylesPanel` over the
 //! engine's `type.{character,paragraph}Style.*` commands.
 
+use craft::behavior::Selection;
 use craft::text::ui::style_panel::{TextStyleAction, TextStyleKind, TextStyleRow, TextStylesPanel};
 use craft::ui::contract::Bind;
 use craft::ui::menu::PanelRow;
@@ -123,7 +124,10 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
             {
                 app.ui.type_panels.options = Some((paragraph, nid as u32));
                 // Applied, it is part of the edit's one state, also as its first step.
+                // It is also the picked row, so Delete, Duplicate and Style Options act on it, not on the row
+                // clicked before.
                 if applied {
+                    app.ui.type_panels.style_selection[kind_index] = Selection::single(nid);
                     crate::type_tool::name_edit_history(app);
                 }
             }
