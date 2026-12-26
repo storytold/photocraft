@@ -494,13 +494,24 @@ fn fetch_pngsuite() -> Result<(), String> {
     )
 }
 
+fn corpus_diff() -> Command {
+    let mut cmd = Command::new("git");
+    // Keep pathnames unquoted and include the old path of a move out of a critical directory.
+    cmd.current_dir(root()).args(["diff", "--name-only", "-z", "--no-renames", "origin/main", "--"]);
+    cmd
+}
+
+fn diff_paths(stdout: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(stdout).split_terminator('\0').map(str::to_string).collect()
+}
+
 /// Files changed relative to `origin/main` (committed, staged or not).
 fn changed_files() -> Result<Vec<String>, String> {
-    let out = Command::new("git").current_dir(root()).args(["diff", "--name-only", "origin/main"]).output().map_err(|e| format!("git diff: {e}"))?;
+    let out = corpus_diff().output().map_err(|e| format!("git diff: {e}"))?;
     if !out.status.success() {
         return Err(format!("git diff origin/main failed: {}", String::from_utf8_lossy(&out.stderr)));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect())
+    Ok(diff_paths(&out.stdout))
 }
 
 /// `cargo xtask test-corpus [-p <crate>]... [--changed] [--local] [-- <test args>]`
