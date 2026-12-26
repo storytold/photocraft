@@ -186,6 +186,21 @@ fn undoing_exit_quick_mask_shows_the_targeted_alpha_channel_alone_again() {
     }
 }
 
+/// A mode change that ends Quick Mask keeps its own `ChangeMode` redo when the targeted alpha channel had hidden the
+/// Quick Mask: redo shows the whole image, whatever was targeted after the undo.
+#[test]
+fn redoing_indexed_color_from_quick_mask_over_an_alpha_target_resets_the_channel_view() {
+    let mut s = quick_mask();
+    click(&mut s, "Alpha 1");
+    s.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none"})).unwrap();
+    assert!(s.undo());
+    click(&mut s, "Red");
+    assert!(s.redo());
+    assert_eq!(target(&s), ChannelTarget::Composite);
+    let st = s.active().unwrap();
+    assert!((0..3).all(|k| st.channel_view.color_visible(k)), "every color channel is shown");
+}
+
 /// A History jump past the end of a Quick Mask session releases the eye an alpha channel turned off in it, as the redos
 /// it stands for do one by one.
 #[test]

@@ -645,6 +645,17 @@ pub(crate) fn restore_view_after_undo(st: &mut DocState, left: Option<u64>) {
 /// Likewise when a targeted alpha channel had turned the Quick Mask eye off: undo shows that channel alone again (#28367).
 pub(crate) fn keep_inactive_row_for_undo(s: &mut Session, before: Option<(u64, ChannelView)>) {
     if before.as_ref().is_some_and(|(_, view)| keeps_quick_mask_view(view)) {
+        // A step that kept its view already (a mode change keeps `ChangeMode`) keeps it: replacing the entry would lose
+        // that redo change. The view it saved is the same one from before the step, so only the redo list grows.
+        if let Some(st) = s.active_mut()
+            && let Some(to) = st.history.row_id(st.history.past_len())
+            && let Some((.., redo)) = st.undo_channel_views.iter_mut().find(|(_, kept_to, view, _)| *kept_to == to && view.is_some())
+        {
+            if !redo.contains(&RedoView::ExitQuickMask) {
+                redo.push(RedoView::ExitQuickMask);
+            }
+            return;
+        }
         keep_view_for_undo_and_redo(s, before, RedoView::ExitQuickMask);
     }
 }
