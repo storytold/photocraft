@@ -171,6 +171,10 @@ fn open_form_values(
 /// form's builder runs at each): a row takes one `visible_when` condition, so a row shown by two values is shown by a
 /// shell key that combines them.
 fn derive(id: &str, fields: &mut DialogFields) {
+    if id == "select.saveSelection" && fields.text("channel").is_some_and(|channel| channel != "new") {
+        // OK must not send a name typed before switching to an existing channel.
+        fields.set("name", FieldValue::Text(String::new()));
+    }
     if id == "layer.new.artboard" {
         crate::dialogs::filter_dialog::artboard_from_layers_preset::derive(fields);
     }
@@ -1662,7 +1666,7 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
     let rows = match id {
         "select.saveSelection" => vec![
             choice("channel", tl!("Channel"), channels(&alphas), "new"),
-            Param::new("name", tl!("Name"), ParamKind::text("")),
+            Param::new("name", tl!("Name"), ParamKind::text("")).enabled_when("channel", "new").disabled_value(""),
             choice("operation", tl!("Operation"), operation(true), "new"),
         ],
         "select.loadSelection" => {
