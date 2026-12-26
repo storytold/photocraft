@@ -264,6 +264,7 @@ fn delete_under_a_held_path_tool_does_not_open_fill() {
         up: None,
         used: false,
         released: false,
+        commits_pencil_normal: false,
     });
     assert_eq!(delete_key_command(&app, "edit.clear".into()), "edit.clear");
 }

@@ -17,14 +17,46 @@ use crate::state::ViewKey;
 
 const EXIT: &str = "file.exit";
 
+/// What a Close request found when it was made: the active document, the tool in hand and whether that tool had a
+/// Behind or Clear stored. A close that waits (for an answer, or for a running save) judges its tool-mode commit by
+/// this, not by whatever tab, tool or mode is current when it resumes, and a prompt it has to open again keeps it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CloseOrigin {
+    /// The active document.
+    pub active: Option<DocId>,
+    /// The tool in hand; a Pencil the pen's eraser end stands in for counts as the Pencil.
+    pub tool: crate::state::Tool,
+    /// Only a held tool letter picked `tool`.
+    pub held: bool,
+    /// The Pencil or the Paint Bucket, whichever is `tool`, had a Behind or Clear stored. A mode chosen after the request
+    /// is not the close's to settle.
+    pub stored: bool,
+}
+
+impl CloseOrigin {
+    pub(crate) fn capture(app: &PhotocraftApp) -> Self {
+        use crate::state::Tool;
+        let tool = match (app.ui.tool, app.stylus.tool_before_eraser) {
+            (Tool::Eraser, Some(Tool::Pencil)) => Tool::Pencil,
+            (tool, _) => tool,
+        };
+        let stored = match tool {
+            Tool::Pencil => crate::brush_mode_menu::pencil_has_stored_mode(app),
+            Tool::PaintBucket => app.ui.tool_options.bucket_clear || app.ui.tool_options.bucket_behind,
+            _ => false,
+        };
+        Self { active: app.session.active().map(|state| state.doc.id), tool, held: crate::spring_tools::holds(app, app.ui.tool), stored }
+    }
+}
+
 /// An action waiting on the user, and the dirty documents still to ask about.
 pub struct Prompt {
     id: String,
     params: Value,
     /// The document the command was aimed at (`document` param, else the active one), if it has one.
     target: Option<DocId>,
-    /// Save may temporarily activate an inactive target; its close keeps the request's original identity.
-    original_active: Option<DocId>,
+    /// Save may temporarily activate an inactive target; its close keeps the request's original active document and tool.
+    origin: CloseOrigin,
     /// `ask` made the document asked about the active tab.
     shown: bool,
     /// The tab the main window showed before that: not the active document's while that one floats.
@@ -131,9 +163,9 @@ fn affected(app: &PhotocraftApp, id: &str, target: Option<usize>) -> Vec<usize> 
 /// Close All / Close Others over clean documents, some of which are being saved. Closing a tab
 /// cancels its jobs, so each saving tab is held until its save succeeds (a failed or canceled
 /// save leaves it open) and the other tabs close now. False when no affected tab is saving.
-fn close_clean_when_saved(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
+fn close_clean_when_saved(app: &mut PhotocraftApp, id: &str, params: &Value, origin: CloseOrigin) -> bool {
     let ids = closing_order(app, id, params);
-    let saving: Vec<DocId> = ids.iter().copied().filter(|&doc| crate::jobs_ui::close_when_saved(app, doc)).collect();
+    let saving: Vec<DocId> = ids.iter().copied().filter(|&doc| crate::jobs_ui::close_when_saved(app, doc, origin)).collect();
     if saving.is_empty() {
         return false;
     }
@@ -141,7 +173,8 @@ fn close_clean_when_saved(app: &mut PhotocraftApp, id: &str, params: &Value) -> 
     for doc in ids.into_iter().filter(|doc| !saving.contains(doc)) {
         // Each close shifts the tabs after it: look the tab up again.
         let Some(i) = index_of(app, doc) else { continue };
-        if let Err(e) = crate::menus::invoke_unguarded(app, &ctx, "file.close", json!({"document": i})) {
+        // Closing the first tab can make another one active: each close still belongs to the request's origin.
+        if let Err(e) = invoke_after_prompt(app, &ctx, "file.close", json!({"document": i}), origin) {
             app.ui.status = e;
             app.ui.status_error = true;
         }
@@ -195,6 +228,12 @@ pub(crate) fn view_close_refusal(app: &mut PhotocraftApp, id: &str, params: &Val
 
 /// Park `id` behind a prompt if it would discard unsaved work, or hold the Close of a clean document (alone, or in Close All / Close Others) until its running save succeeds (see [`crate::jobs_ui::close_when_saved`]). A Close of one of two views of a document closes that view here. Returns whether it did any of these: the command itself must not run then.
 pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
+    let origin = CloseOrigin::capture(app);
+    intercept_from(app, id, params, origin)
+}
+
+/// [`intercept`] for a request made earlier: the prompt it opens, or the save it waits for again, keeps `origin`.
+fn intercept_from(app: &mut PhotocraftApp, id: &str, params: &Value, origin: CloseOrigin) -> bool {
     // A pending Perspective Crop quad asks "Crop the image before closing?" before the unsaved-changes question (#18074).
     if crate::perspective_crop_ui::ask_before_close(app, id, params) {
         return true;
@@ -209,8 +248,8 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
     if docs.is_empty() {
         // Closing a tab cancels its jobs. Even a clean document can have a save in progress.
         return match id {
-            "file.close" => params.get("save").is_none_or(Value::is_null) && target.is_some_and(|doc| crate::jobs_ui::close_when_saved(app, doc)),
-            "file.closeAll" | "file.closeOthers" => close_clean_when_saved(app, id, params),
+            "file.close" => params.get("save").is_none_or(Value::is_null) && target.is_some_and(|doc| crate::jobs_ui::close_when_saved(app, doc, origin)),
+            "file.closeAll" | "file.closeOthers" => close_clean_when_saved(app, id, params, origin),
             _ => false,
         };
     }
@@ -226,7 +265,7 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
         id: id.to_string(),
         params: params.clone(),
         target,
-        original_active: app.session.active().map(|state| state.doc.id),
+        origin,
         shown: false,
         original_tab: crate::canvas::tabs::main_canvas_key(app),
         original_focus: app.jobs.focus,
@@ -281,7 +320,7 @@ fn ask(app: &mut PhotocraftApp, mut prompt: Prompt) {
 fn close_passed(app: &mut PhotocraftApp) {
     let Some(p) = app.discard.as_ref().filter(|p| !matches!(reach(&p.id), Some(Reach::Target))) else { return };
     let Some(&next) = p.docs.first() else { return };
-    let original_active = p.original_active;
+    let origin = p.origin;
     let passed: Vec<DocId> = p.order.iter().copied().take_while(|&doc| doc != next).collect();
     let ctx = app.ctx().clone();
     for doc in passed {
@@ -289,7 +328,7 @@ fn close_passed(app: &mut PhotocraftApp) {
         if is_unsaved(app, doc) || p.held.contains(&doc) || has_contents_tab_to_ask(app, &p.docs, doc) {
             continue;
         }
-        if crate::jobs_ui::close_when_saved(app, doc) {
+        if crate::jobs_ui::close_when_saved(app, doc, origin) {
             if let Some(p) = app.discard.as_mut() {
                 p.held.push(doc);
             }
@@ -297,7 +336,7 @@ fn close_passed(app: &mut PhotocraftApp) {
         }
         // Each close shifts the tabs after it: look the tab up again.
         let Some(i) = index_of(app, doc) else { continue };
-        if let Err(e) = invoke_after_prompt(app, &ctx, "file.close", json!({"document": i}), original_active) {
+        if let Err(e) = invoke_after_prompt(app, &ctx, "file.close", json!({"document": i}), origin) {
             app.ui.status = e;
             app.ui.status_error = true;
         }
@@ -359,7 +398,7 @@ fn edit_open(app: &PhotocraftApp) -> bool {
 /// Gives the tab `ask` switched away from back, before the tab it showed closes.
 fn show_original(app: &mut PhotocraftApp, doc: DocId) {
     let Some((active, tab, focus)) =
-        app.discard.as_ref().filter(|p| p.shown && p.id == "file.close").map(|p| (p.original_active, p.original_tab, p.original_focus))
+        app.discard.as_ref().filter(|p| p.shown && p.id == "file.close").map(|p| (p.origin.active, p.original_tab, p.original_focus))
     else {
         return;
     };
@@ -421,7 +460,7 @@ pub fn close_decision(app: &mut PhotocraftApp) -> CloseDecision {
 /// Moves on to the next document, or runs the parked action once none are left.
 fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(p) = app.discard.as_mut() else { return };
-    let original_active = p.original_active;
+    let origin = p.origin;
     let answered = (!p.docs.is_empty()).then(|| p.docs.remove(0));
     let (next, one_by_one) = (p.docs.first().copied(), !matches!(reach(&p.id), Some(Reach::Target)));
     // Close All, Close Others and quitting close each document once it is answered, as Photoshop
@@ -429,7 +468,7 @@ fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // looks like it is being asked about again (#2547). Cancel then keeps only the unanswered ones.
     if one_by_one {
         if let Some(i) = answered.and_then(|d| index_of(app, d))
-            && let Err(e) = invoke_after_prompt(app, ctx, "file.close", json!({"document": i}), original_active)
+            && let Err(e) = invoke_after_prompt(app, ctx, "file.close", json!({"document": i}), origin)
         {
             app.ui.status = e;
             app.ui.status_error = true;
@@ -465,7 +504,7 @@ fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
             return;
         }
     }
-    let Some(Prompt { id, mut params, target, original_active, .. }) = app.discard.take() else { return };
+    let Some(Prompt { id, mut params, target, origin, .. }) = app.discard.take() else { return };
     if id == EXIT {
         app.allow_close = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -485,16 +524,16 @@ fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
             None => return,
         }
     }
-    if let Err(e) = invoke_after_prompt(app, ctx, &id, params, original_active) {
+    if let Err(e) = invoke_after_prompt(app, ctx, &id, params, origin) {
         app.ui.status = crate::app::refusal_status(&e);
         app.ui.status_error = true;
     }
 }
 
-/// Carry the request's identity without changing which tab Save or a hook left active.
+/// Carry the request's active document and tool without changing which tab Save or a hook left active.
 /// Restore an enclosing close context even when invocation refuses the close.
-fn invoke_after_prompt(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value, original_active: Option<DocId>) -> Result<Value, String> {
-    let previous = app.close_request_active.replace(original_active);
+fn invoke_after_prompt(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value, origin: CloseOrigin) -> Result<Value, String> {
+    let previous = app.close_request_active.replace(origin);
     let result = crate::menus::invoke_unguarded(app, ctx, id, params);
     app.close_request_active = previous;
     result
@@ -577,12 +616,13 @@ pub(crate) fn saved_document(app: &mut PhotocraftApp, ctx: &egui::Context, doc: 
 }
 
 /// Resume a Close requested while a clean document was saving. A save hook may have since edited
-/// the document, closed it, or shifted its tab, so resolve its id and check for unsaved work again.
-pub(crate) fn close_saved_document(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) {
+/// the document, closed it, or shifted its tab, so resolve its id and check for unsaved work again. `origin` is what
+/// the request found, not the active tab or tool now.
+pub(crate) fn close_saved_document(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, origin: CloseOrigin) {
     let Some(i) = index_of(app, doc) else { return };
     let params = json!({"document": i});
-    if !intercept(app, "file.close", &params)
-        && let Err(e) = crate::menus::invoke_unguarded(app, ctx, "file.close", params)
+    if !intercept_from(app, "file.close", &params, origin)
+        && let Err(e) = invoke_after_prompt(app, ctx, "file.close", params, origin)
     {
         app.ui.status = e;
         app.ui.status_error = true;

@@ -44,6 +44,11 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
     if app.ui.tool != tool {
         crate::panels::options_bar::fill::commit_bucket_mode(app);
     }
+    // The tool a held letter or the pen's eraser end stands in for is the one given up.
+    let leaving = given_up(app);
+    // A held letter's press already decided whether the Pencil's reset is due: the target now doesn't change that.
+    let recorded = app.ui.spring.as_ref().is_some_and(|s| s.commits_pencil_normal);
+    crate::brush_mode_menu::commit_pencil_switch(app, leaving, tool, recorded);
     // A held letter's or the pen eraser's tool chosen explicitly stands from now on.
     let temporary = app.ui.spring.is_some() || app.stylus.tool_before_eraser.is_some();
     app.stylus.tool_before_eraser = None;
@@ -102,6 +107,15 @@ pub(crate) fn selected(app: &PhotocraftApp) -> Tool {
         return s.previous;
     }
     tool
+}
+
+/// The tool a switch away gives up: [`selected`], except that a held letter pressed while the pen's eraser end was down
+/// returns to the Eraser only as long as that end is, so the tool the eraser end stands in for is the one given up.
+pub(crate) fn given_up(app: &PhotocraftApp) -> Tool {
+    match selected(app) {
+        Tool::Eraser if app.ui.tool != Tool::Eraser => app.stylus.tool_before_eraser.unwrap_or(Tool::Eraser),
+        tool => tool,
+    }
 }
 
 /// The options that differ from the defaults, as JSON (`Null` when none do).

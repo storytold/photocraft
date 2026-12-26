@@ -205,8 +205,9 @@ pub struct SaveJob {
     /// Started with Save in Background off: the app waits for it under the blocking progress overlay
     /// (see [`foreground_save`]).
     pub foreground: bool,
-    /// A Close requested while this save was running. Only a successful write resumes it.
-    close_when_saved: bool,
+    /// A Close requested while this save was running, with the active document and tool it found. Only a successful
+    /// write resumes it.
+    close_when_saved: Option<crate::discard_ui::CloseOrigin>,
 }
 
 /// The shell's job bookkeeping.
@@ -699,7 +700,7 @@ fn start_save_typed(
                 state,
                 ended: false,
                 foreground,
-                close_when_saved: false,
+                close_when_saved: None,
             });
             // Control and MCP requests wait on it, as for other jobs.
             app.jobs.last_started = Some(job);
@@ -715,10 +716,11 @@ fn warnings_of(v: &Value) -> Vec<String> {
     v.get("warnings").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
 }
 
-/// Hold a tab's Close until its in-flight save succeeds.
-pub(crate) fn close_when_saved(app: &mut PhotocraftApp, doc: DocId) -> bool {
+/// Hold a tab's Close until its in-flight save succeeds. `origin` is what the request found; a Close already held keeps
+/// its own.
+pub(crate) fn close_when_saved(app: &mut PhotocraftApp, doc: DocId, origin: crate::discard_ui::CloseOrigin) -> bool {
     let Some(save) = app.jobs.saves.iter_mut().find(|s| s.doc == doc && !s.ended) else { return false };
-    save.close_when_saved = true;
+    save.close_when_saved.get_or_insert(origin);
     true
 }
 
@@ -744,8 +746,8 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, labe
             if !save.copy {
                 crate::discard_ui::saved_document(app, ctx, save.doc);
             }
-            if save.close_when_saved {
-                crate::discard_ui::close_saved_document(app, ctx, save.doc);
+            if let Some(origin) = save.close_when_saved {
+                crate::discard_ui::close_saved_document(app, ctx, save.doc, origin);
             }
         }
         JobOutcome::Failed(err) => {

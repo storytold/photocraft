@@ -1339,6 +1339,7 @@ fn held_by_stroke(app: &PhotocraftApp, f: &Fired) -> bool {
 fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool, at: f64) {
     let mut group = crate::tool_shortcuts::tools_for_letter(app, letter);
     let before = app.ui.tool;
+    let leaving = crate::tool_memory::given_up(app);
     let hidden = crate::tool_shortcuts::keys_off(app);
     let from_hidden = group.contains(&before) && hidden.contains(&before);
     let last_hidden = || app.ui.group_tools.iter().find(|t| group.contains(t)).is_some_and(|t| hidden.contains(t));
@@ -1362,13 +1363,17 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
         crate::panels::options_bar::fill::commit_bucket_mode(app);
     }
     app.ui.tool = picked;
-    crate::spring_tools::pressed(app, letter, before, plain, at);
+    // A letter already held decided whether the Pencil's reset is due; a ⇧ or ⌥ press makes its tool permanent.
+    let recorded = app.ui.spring.as_ref().is_some_and(|s| s.commits_pencil_normal);
+    crate::spring_tools::pressed(app, letter, before, leaving, plain, at);
     if app.ui.spring.is_none() {
         // Permanent key choices own the tool; held-key switches keep the pen marker.
         app.stylus.tool_before_eraser = None;
         if before != picked {
             crate::tool_memory::switch_stands(app, picked);
         }
+        // A held letter may still spring back to the Pencil: `spring_tools::tick` commits once a tap stands.
+        crate::brush_mode_menu::commit_pencil_switch(app, leaving, picked, recorded);
         crate::dialogs::canvas_input::tool_chosen(app);
     }
     crate::tool_memory::ended_by_tool(app);

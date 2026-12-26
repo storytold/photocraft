@@ -419,6 +419,41 @@ impl PhotocraftApp {
         }
     }
 
+    /// The active document and the tool in hand when closing that document commits the tool's shown Normal: the Paint
+    /// Bucket on a Background-only document (#17738), the Pencil on an Indexed one (#28572) unless only a held letter
+    /// picked the tool in hand. A Pencil the pen's eraser end stands in for is still the tool in hand. Closing an
+    /// inactive document keeps the stored mode. A close that waited (for an answer or a running save) judges the active
+    /// document, the tool and whether a Behind or Clear was stored by what its request found, not by the tab, tool or
+    /// mode at the moment it resumes.
+    fn normal_on_close(&mut self, id: &str) -> Option<(DocId, state::Tool)> {
+        if !matches!(id, "file.close" | "file.closeAll" | "file.closeOthers") {
+            return None;
+        }
+        // Consume only this close's origin, so a nested action/close qualifies at its own execution.
+        let origin = self.close_request_active.take().unwrap_or_else(|| crate::discard_ui::CloseOrigin::capture(self));
+        let active = origin.active.filter(|_| origin.stored)?;
+        let st = self.session.documents().iter().find(|st| st.doc.id == active)?;
+        let commits = match origin.tool {
+            state::Tool::PaintBucket => st.doc.layers.len() == 1 && crate::panels::options_bar::fill::bucket_background_normal_for_document(self, st),
+            state::Tool::Pencil => st.doc.mode == photocraft_doc::ColorMode::Indexed && !origin.held,
+            _ => false,
+        };
+        commits.then_some((active, origin.tool))
+    }
+
+    /// Commits what [`Self::normal_on_close`] found, once the document really left the session.
+    fn commit_normal_on_close(&mut self, closing: Option<(DocId, state::Tool)>) {
+        let Some((closed, tool)) = closing else { return };
+        if self.session.documents().iter().any(|st| st.doc.id == closed) {
+            return;
+        }
+        if tool == state::Tool::Pencil {
+            crate::brush_mode_menu::set_pencil_normal(self);
+        } else {
+            self.ui.tool_options.set_bucket_normal();
+        }
+    }
+
     fn run_command_at_depth(&mut self, id: &str, params: Value, target: Option<DocId>) -> EngineResult<Value> {
         self.sync_document_snap();
         self.sync_document_show();
@@ -596,22 +631,7 @@ impl PhotocraftApp {
             id,
             "layer.vectorMask.add" | "layer.vectorMask.fromPath" | "layer.vectorMask.revealAll" | "layer.vectorMask.hideAll" | "layer.vectorMask.currentPath"
         ) && on_active_layer;
-        // A close commits the displayed bucket mode only after the active Background-only
-        // document really leaves the session. Closing an inactive document keeps the stored mode.
-        let bucket_background = if matches!(id, "file.close" | "file.closeAll" | "file.closeOthers") {
-            // Consume only this close's origin, so a nested action/close qualifies at its own execution.
-            let original_active = self.close_request_active.take().unwrap_or_else(|| self.session.active().map(|state| state.doc.id));
-            original_active
-                .and_then(|origin| self.session.documents().iter().find(|st| st.doc.id == origin))
-                .filter(|st| {
-                    self.ui.tool == state::Tool::PaintBucket
-                        && st.doc.layers.len() == 1
-                        && crate::panels::options_bar::fill::bucket_background_normal_for_document(self, st)
-                })
-                .map(|st| st.doc.id)
-        } else {
-            None
-        };
+        let commits_normal = self.normal_on_close(id);
         let before_paste = self.active_layer_before_paste(id);
         let before_activation = (id == "document.activate").then(|| crate::view_cmds::BeforeActivation::capture(self));
         let r = if id == "actions.play" {
@@ -624,8 +644,8 @@ impl PhotocraftApp {
             self.run_job(target, id, params)
         };
         self.target_pasted_layer(before_paste, &r);
-        if r.is_ok() && bucket_background.is_some_and(|closed| self.session.documents().iter().all(|st| st.doc.id != closed)) {
-            self.ui.tool_options.set_bucket_normal();
+        if r.is_ok() {
+            self.commit_normal_on_close(commits_normal);
         }
         let creates_adjustment_or_fill = id.starts_with("layer.newAdjustmentLayer.") || id.starts_with("layer.newFillLayer.");
         self.sync_command_side_effects(id, &r, creates_active_mask, creates_active_vector_mask, creates_adjustment_or_fill, path_mask);
