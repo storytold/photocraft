@@ -81,6 +81,7 @@ fn replacing_from_bytes_without_a_layer_refuses_several_selected_and_keeps_an_ex
     // Naming the layer replaces that one object.
     super::replace_contents_from_bytes(&mut s, &json!({"layer": a}), "new.png", bytes).unwrap();
     assert!(is_embedded_as(&s, a, "new.png"));
+    assert!(!is_embedded_as(&s, b, "new.png"), "the active object keeps its source");
 }
 
 #[test]
