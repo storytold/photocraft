@@ -641,6 +641,9 @@ mod tests;
 mod outer_glow_range_one_tests;
 
 #[cfg(test)]
+mod bevel_altitude_zero_tests;
+
+#[cfg(test)]
 mod satin_anti_alias_tests;
 #[cfg(test)]
 mod satin_invert_contour_tests;

@@ -2058,7 +2058,8 @@ fn bevel_part(p: vec2<i32>, depth: f32, region: f32) -> f32 {
     if (op.p1.w > 0.5) { k = lut(0, shade) - se; }
     var v = 0.0;
     if (op.p1.z > 0.5) {
-        if (k <= 0.0) { v = clamp(-k / max(se, 1e-3), 0.0, 1.0) * region; }
+        // effects::bevel_maps: an inner bevel (p1.y < 0.5) lit from the horizon casts no shadow.
+        if (k <= 0.0 && !(op.p1.y < 0.5 && se <= 1e-3)) { v = clamp(-k / max(se, 1e-3), 0.0, 1.0) * region; }
     } else if (k > 0.0) {
         v = clamp(k / max(1.0 - se, 1e-3), 0.0, 1.0) * region;
     }

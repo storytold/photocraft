@@ -201,6 +201,10 @@ pub(super) fn bevel_maps(shape: &Map, b: &Bevel, light: &GlobalLight, tex: &Text
     // too, as Photoshop does (oracles bevel-inner-gloss-ramp-peak / -double-ring-aa: faces at
     // the full highlight and a 0.69 shadow). The Linear contour changes nothing either way.
     let gloss = contour_lut(&b.gloss_contour);
+    // An inner bevel lit from the horizon (altitude 0) casts no shadow: a slope facing away from
+    // the light stays unshaded instead of dividing by the clamped `sin(altitude)`. Other styles and
+    // altitudes keep the division.
+    let no_shadow = g.paint == BevelPaint::Inner && se <= 1e-3;
     let shade_into = |depth: f32, region_kind: u8| -> (Map, Map) {
         let (mut hi, mut sh) = (Map::new(shape.w, shape.h, 0.0), Map::new(shape.w, shape.h, 0.0));
         // Rows on threads: every pixel reads only `hmap` and `shape`.
@@ -224,7 +228,7 @@ pub(super) fn bevel_maps(shape: &Map, b: &Bevel, light: &GlobalLight, tex: &Text
                     let k = gloss.as_ref().map_or(shade, |l| lut_at(l, shade)) - se;
                     if k > 0.0 {
                         hi_row[x as usize] = (k / (1.0 - se).max(1e-3)).clamp(0.0, 1.0) * region;
-                    } else {
+                    } else if !no_shadow {
                         sh_row[x as usize] = (-k / se.max(1e-3)).clamp(0.0, 1.0) * region;
                     }
                 }
