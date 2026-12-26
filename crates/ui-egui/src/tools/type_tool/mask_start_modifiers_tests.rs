@@ -7,7 +7,8 @@
 //!
 //! The expected selection is the engine's own `type.createSelection` with that `operation`, run on
 //! the working layer of the same session in the same document: the combining is our own state's
-//! arithmetic, not a measured output geometry.
+//! arithmetic, not a measured output geometry. Its box is drawn with the same modifiers, because
+//! the Paragraph Text Size dialog keeps the drawn decimals a plain drag rounds away.
 
 use egui::Modifiers;
 use photocraft_algo::selection::mask_from_surface;
@@ -119,7 +120,7 @@ fn a_start_modifier_let_go_before_the_release_still_counts() {
 
     let mut oracle_app = new_app();
     select_all(&mut oracle_app, 800.0, 400.0);
-    box_mask(&mut oracle_app, [100.0, 100.0], [400.0, 300.0], "ABCD", Modifiers::NONE);
+    box_mask(&mut oracle_app, [100.0, 100.0], [400.0, 300.0], "ABCD", Modifiers::ALT);
     let subtracted = combine_with(&mut oracle_app, "subtract");
     let mut app = new_app();
     select_all(&mut app, 800.0, 400.0);
@@ -187,12 +188,12 @@ fn alt_at_a_click_without_a_drag_still_replaces_the_selection() {
 /// ⇧ click, and the ⌥ in ⇧⌥ is not the measured ⌥+drag subtract.
 #[test]
 fn shift_with_or_without_alt_at_the_start_of_a_drag_still_replaces_the_selection() {
-    let mut oracle_app = new_app();
-    select_all(&mut oracle_app, 800.0, 400.0);
-    box_mask(&mut oracle_app, [100.0, 100.0], [400.0, 300.0], "ABCD", Modifiers::NONE);
-    let replaced = combine_with(&mut oracle_app, "new");
-
     for mods in [Modifiers::SHIFT, Modifiers { shift: true, alt: true, ..Modifiers::NONE }] {
+        let mut oracle_app = new_app();
+        select_all(&mut oracle_app, 800.0, 400.0);
+        box_mask(&mut oracle_app, [100.0, 100.0], [400.0, 300.0], "ABCD", mods);
+        let replaced = combine_with(&mut oracle_app, "new");
+
         let mut app = new_app();
         select_all(&mut app, 800.0, 400.0);
         box_mask(&mut app, [100.0, 100.0], [400.0, 300.0], "ABCD", mods);
@@ -206,7 +207,7 @@ fn shift_with_or_without_alt_at_the_start_of_a_drag_still_replaces_the_selection
 #[test]
 fn alt_at_the_start_of_a_drag_without_a_selection_still_replaces_the_selection() {
     let mut oracle_app = no_selection_app();
-    box_mask(&mut oracle_app, [100.0, 100.0], [400.0, 300.0], "ABCD", Modifiers::NONE);
+    box_mask(&mut oracle_app, [100.0, 100.0], [400.0, 300.0], "ABCD", Modifiers::ALT);
     let replaced = combine_with(&mut oracle_app, "new");
 
     let mut app = no_selection_app();
