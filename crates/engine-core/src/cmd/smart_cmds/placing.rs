@@ -1,8 +1,8 @@
 use super::rendering::{preview_frame_box, refresh_layer, refresh_link_or_fail, refresh_or_fail, unapplied_filters};
 use super::source::{SourceImage, buffer_to_surface, cache_put, in_profile, raster_profile, source_bytes, source_cache_key};
 use super::{
-    Affine, Arc, BlendMode, Document, EngineError, Homography, Layer, LayerContent, LayerId, PLACED_KEYS, Rect, Result, Session, Size, SmartContentsId,
-    SmartObject, SmartSource, Surface, Value, encode_source, json, layer_param, other, source_box, translate_surface,
+    Affine, Arc, BlendMode, Document, EngineError, Homography, Layer, LayerContent, LayerId, PLACED_KEYS, PixelFormat, Rect, Result, Session, Size,
+    SmartContentsId, SmartObject, SmartSource, Surface, Value, encode_source, json, layer_param, other, source_box, translate_surface,
 };
 use photocraft_algo::transform::Interp;
 
@@ -471,9 +471,7 @@ pub fn layers_to_smart(doc: &Document, name: &str, layers: Vec<Layer>) -> Result
         b = region;
     }
     let fmt = doc.pixel_format();
-    let mut cache = buffer_to_surface(&buf, fmt);
-    cache = photocraft_algo::resample::crop_surface(&cache, b);
-    cache.prune();
+    let mut cache = surface_over(&buf, b, fmt);
 
     sub.layers.iter_mut().for_each(|l| shift_layer(l, -b.x0, -b.y0));
     sub.size = Size::new(b.width(), b.height());
@@ -498,17 +496,40 @@ pub fn layers_to_smart(doc: &Document, name: &str, layers: Vec<Layer>) -> Result
     Ok(Layer::new(name, LayerContent::Smart(SmartObject::new(source, Affine::translate(b.x0 as f64, b.y0 as f64), Some(cache)))))
 }
 
-/// The bounds of the pixels in `buf` (covering `region`) with any coverage.
+/// The bounds of the pixels in `buf` (covering `region`) with any coverage, found a row at a time:
+/// a row's first and last covered pixels are all it adds. Joining every covered pixel to the
+/// bounds one by one took as long as the canvas is large, whatever the layer's size.
 fn alpha_bounds(buf: &photocraft_compose::Buffer, region: Rect) -> Rect {
     let w = region.width() as usize;
-    let mut b = Rect::EMPTY;
-    for (i, p) in buf.px.iter().enumerate() {
-        if p[3] > 0.0 {
-            let (x, y) = (region.x0 + (i % w) as i32, region.y0 + (i / w) as i32);
-            b = b.union(&Rect::new(x, y, x + 1, y + 1));
-        }
+    if w == 0 {
+        return Rect::EMPTY;
     }
-    b
+    let covered = |p: &[f32; 4]| p[3] > 0.0;
+    // (first column, last column, first row, last row) of the covered pixels.
+    let mut found: Option<(usize, usize, usize, usize)> = None;
+    for (y, row) in buf.px.chunks_exact(w).enumerate() {
+        let Some(first) = row.iter().position(covered) else { continue };
+        let last = row.iter().rposition(covered).unwrap_or(first);
+        found = Some(found.map_or((first, last, y, y), |(x0, x1, y0, _)| (x0.min(first), x1.max(last), y0, y)));
+    }
+    found.map_or(Rect::EMPTY, |(x0, x1, y0, y1)| Rect::new(region.x0 + x0 as i32, region.y0 + y0 as i32, region.x0 + x1 as i32 + 1, region.y0 + y1 as i32 + 1))
+}
+
+/// `buf`'s pixels over `b` as a surface in `fmt`. Only those pixels are converted: turning the
+/// whole canvas-sized render into a surface and cropping it to the layer took most of a second on
+/// a large document, whatever the layer's size.
+fn surface_over(buf: &photocraft_compose::Buffer, b: Rect, fmt: PixelFormat) -> Surface {
+    let b = b.intersect(&buf.rect);
+    if b == buf.rect {
+        return buffer_to_surface(buf, fmt);
+    }
+    let (w, bw) = (buf.rect.width() as usize, b.width() as usize);
+    let mut px = Vec::with_capacity(bw * b.height() as usize);
+    for y in b.y0..b.y1 {
+        let start = (y - buf.rect.y0) as usize * w + (b.x0 - buf.rect.x0) as usize;
+        px.extend_from_slice(buf.px.get(start..start + bw).unwrap_or_default());
+    }
+    buffer_to_surface(&photocraft_compose::Buffer { rect: b, px }, fmt)
 }
 
 /// The layers Convert to Smart Object wraps: the layer `p` names, else the selection.
@@ -644,3 +665,7 @@ pub(super) fn via_copy(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 #[path = "reset_transform_history_name_tests.rs"]
 mod reset_transform_history_name_tests;
+
+#[cfg(test)]
+#[path = "convert_to_smart_drawn_pixels_tests.rs"]
+mod convert_to_smart_drawn_pixels_tests;
