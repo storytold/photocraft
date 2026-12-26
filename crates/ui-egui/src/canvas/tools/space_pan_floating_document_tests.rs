@@ -190,6 +190,7 @@ fn space_holds_the_hand_and_the_zoom_with_another_document_floating() {
         assert_eq!((after.center, after.zoom), (other.center, other.zoom), "{modifiers:?}+Space: the floating document stays");
         assert_eq!(desktop.held(), Some(zoom), "{modifiers:?}+Space: the Zoom lasts past the drag");
         desktop.key(false, false, Modifiers::NONE);
+        assert_eq!(desktop.held(), None, "{modifiers:?}+Space: Space up ends the Zoom");
     }
 
     for floating in [false, true] {

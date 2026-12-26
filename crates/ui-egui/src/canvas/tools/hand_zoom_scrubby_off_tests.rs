@@ -97,19 +97,22 @@ fn the_hands_command_and_alt_zoom_follow_scrubby_zoom() {
     assert!(expected.zoom > 1.0, "the Zoom tool fits its rectangle");
 
     // Off, Cmd+drag draws the Zoom tool's rectangle. The Zoom tool's Zoom Out mode does not reach the Hand.
-    h.state_mut().ui.tool_options.zoom_in = false;
-    let before = start(&mut h, Tool::Hand, false);
-    let (from, sized) = drag(&mut h, primary(), by);
-    assert_eq!(shown(&h), before, "Cmd+drag: the view stays until the release");
-    assert_eq!(sized, [true, true], "Cmd+drag: the rectangle shows its size, also once the key is up");
-    let after = let_go(&mut h, from + by);
-    assert!((after.zoom / expected.zoom - 1.0).abs() < 1e-6, "Cmd+drag: {} is not {}", after.zoom, expected.zoom);
-    assert!((after.center - expected.center).hypot() < 0.01, "Cmd+drag: {:?} is not {:?}", after.center, expected.center);
-    assert_eq!(h.state().ui.tool, Tool::Hand);
-    h.state_mut().ui.tool_options.zoom_in = true;
+    for zoom_in in [true, false] {
+        let case = format!("Cmd+drag, Zoom In mode {zoom_in}");
+        h.state_mut().ui.tool_options.zoom_in = zoom_in;
+        let before = start(&mut h, Tool::Hand, false);
+        let (from, sized) = drag(&mut h, primary(), by);
+        assert_eq!(shown(&h), before, "{case}: the view stays until the release");
+        assert_eq!(sized, [true, true], "{case}: the rectangle shows its size, also once the key is up");
+        let after = let_go(&mut h, from + by);
+        assert!((after.zoom / expected.zoom - 1.0).abs() < 1e-6, "{case}: {} is not {}", after.zoom, expected.zoom);
+        assert!((after.center - expected.center).hypot() < 0.01, "{case}: {:?} is not {:?}", after.center, expected.center);
+        assert_eq!(h.state().ui.tool, Tool::Hand);
+    }
 
     // Off, Alt+drag steps out once about the press point, also when the drag spans no area.
-    for by in [vec2(100.0, 50.0), vec2(-100.0, 0.0)] {
+    for (by, zoom_in) in [(vec2(100.0, 50.0), true), (vec2(-100.0, 0.0), false)] {
+        h.state_mut().ui.tool_options.zoom_in = zoom_in;
         let before = start(&mut h, Tool::Hand, false);
         let (from, sized) = drag(&mut h, Modifiers::ALT, by);
         assert_eq!(shown(&h), before, "Alt+drag {by}: the view stays until the release");
@@ -120,6 +123,7 @@ fn the_hands_command_and_alt_zoom_follow_scrubby_zoom() {
         assert!(moved < 1.0, "Alt+drag {by}: the pressed point stays under the press, moved by {moved}");
     }
 
+    h.state_mut().ui.tool_options.zoom_in = true;
     // A click steps, off and on. Each click has a spot of its own, so two are no double-click.
     for (mods, zoom, scrubby, aside) in
         [(primary(), 2.0, false, 60.0), (Modifiers::ALT, 2.0 / 3.0, false, 120.0), (primary(), 2.0, true, -60.0), (Modifiers::ALT, 2.0 / 3.0, true, -120.0)]
