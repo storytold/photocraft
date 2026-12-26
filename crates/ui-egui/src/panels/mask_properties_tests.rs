@@ -228,3 +228,35 @@ fn the_background_shows_the_document_properties() {
         assert!(h.query_all_by_label(label).next().is_some(), "no {label} section");
     }
 }
+
+/// #26304: command-bound controls in all three Properties views use the active language.
+#[test]
+fn translated_command_buttons_in_properties() {
+    use crate::i18n::{Lang, tr, with_language};
+    use egui::accesskit::Role;
+
+    let Some(lang) = Lang::from_code("tr") else { return };
+    let assert_translated = |h: &Harness<'_, Box<PhotocraftApp>>, labels: &[&str]| {
+        for &label in labels {
+            let translated = tr(lang, label);
+            assert_ne!(translated, label, "the pinned catalog translates {label}");
+            assert!(h.query_all_by_role_and_label(Role::Button, translated).next().is_some(), "no translated button {translated}");
+            assert!(h.query_all_by_role_and_label(Role::Button, label).next().is_none(), "English button {label} is still shown");
+        }
+    };
+
+    with_language(lang, || {
+        let h = harness(Target::Pixel);
+        assert_translated(&h, &["Select and Mask…", "Color Range…", "Invert"]);
+
+        let mut session = photocraft_engine::Session::new();
+        session.execute("file.new", json!({"width": 64, "height": 64, "background": "white"})).unwrap();
+        let mut h = harness_of(session, false, false);
+        assert_translated(&h, &["Rulers", "Grid", "Pixel Grid", "Guides", "Lock Guides", "New Guide…", "Clear Guides"]);
+
+        h.state_mut().run("layer.new.layer", json!({})).unwrap();
+        h.state_mut().run("edit.fill", json!({"color": "#336699"})).unwrap();
+        frames(&mut h, 4);
+        assert_translated(&h, &["Remove Background", "Select Subject"]);
+    });
+}

@@ -33,20 +33,21 @@ fn board(depth: u32, params: Value) -> ([i64; 4], (u32, u32)) {
 #[test]
 fn a_scripted_size_past_the_range_is_clamped_to_4_to_32000() {
     for depth in [8, 16, 32] {
+        // The board is centred on the layers (#14568), so only its size is pinned here.
         let (rect, canvas) = board(depth, json!({"width": 99999, "height": 1}));
-        assert_eq!(rect, [10, 10, 32_000, 4], "99999 -> 32000, 1 -> 4 at {depth} bit");
+        assert_eq!(rect[2..], [32_000, 4], "99999 -> 32000, 1 -> 4 at {depth} bit");
         assert!(canvas.0 <= 32_100, "the canvas grows only to the clamped board at {depth} bit: {canvas:?}");
         let (rect, _) = board(depth, json!({"width": 2, "height": 50_000}));
-        assert_eq!(rect, [10, 10, 4, 32_000], "2 -> 4, 50000 -> 32000 at {depth} bit");
+        assert_eq!(rect[2..], [4, 32_000], "2 -> 4, 50000 -> 32000 at {depth} bit");
     }
 }
 
 #[test]
 fn sizes_at_the_ends_of_the_range_are_kept() {
     let (rect, _) = board(8, json!({"width": 4, "height": 32_000}));
-    assert_eq!(rect, [10, 10, 4, 32_000]);
+    assert_eq!(rect[2..], [4, 32_000]);
     let (rect, _) = board(8, json!({"width": 640, "height": 480}));
-    assert_eq!(rect, [10, 10, 640, 480]);
+    assert_eq!(rect[2..], [640, 480]);
 }
 
 #[test]
@@ -56,7 +57,8 @@ fn zero_or_no_size_keeps_the_layers_bounds() {
         assert_eq!(rect, [10, 10, 20, 20], "{params}");
     }
     let (rect, _) = board(8, json!({"width": 0, "height": 1}));
-    assert_eq!(rect, [10, 10, 20, 4], "0 keeps the width, 1 is clamped to 4");
+    // 0 keeps the width, 1 is clamped to 4 and centred on the 10..30 bounds (#14568).
+    assert_eq!(rect, [10, 18, 20, 4], "0 keeps the width, 1 is clamped to 4");
 }
 
 #[test]

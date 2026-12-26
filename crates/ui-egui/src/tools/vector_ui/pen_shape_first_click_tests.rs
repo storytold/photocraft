@@ -11,6 +11,8 @@ fn app() -> Box<PhotocraftApp> {
     app.session.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
     app.sync_views();
     app.run("layer.new.layer", json!({})).unwrap();
+    // The shape's contextual task bar (#29033) would take presses meant for the canvas.
+    app.ui.panels.context_task_bar = false;
     app.ui.tool = Tool::Pen;
     app.ui.tool_options.vector_mode = VectorMode::Shape;
     app
@@ -75,6 +77,53 @@ fn triangle(app: &mut PhotocraftApp) {
 /// Refuse `shape.edit`, so the next anchor stays the draft's alone.
 fn refuse_edits(app: &mut PhotocraftApp) {
     app.session.authorize = Some(|id, _| if id == "shape.edit" { Err(photocraft_engine::EngineError::Other("refused edit fixture".into())) } else { Ok(()) });
+}
+
+#[test]
+fn pen_owner_keeps_cmyk_inks_when_tool_colors_change() {
+    use photocraft_color::{Color, ColorMode};
+
+    let mut app = app();
+    app.run("image.mode.cmyk", json!({})).unwrap();
+    let cyan = [1.0, 0.0, 0.0, 0.0];
+    let magenta = [0.0, 1.0, 0.0, 0.0];
+    let yellow = [0.0, 0.0, 1.0, 0.0];
+    let black = [0.0, 0.0, 0.0, 1.0];
+    let rgb = [0.2, 0.3, 0.4, 1.0];
+    app.run("tools.setColors", json!({"foreground": rgb, "background": rgb, "foregroundCmyk": cyan, "backgroundCmyk": magenta})).unwrap();
+    app.ui.tool_options.shape_fill = true;
+    app.ui.tool_options.stroke_width = 4.0;
+    // The shape tools paint with their own Fill and Stroke colours (#6695), picked as these inks.
+    let own = |app: &mut PhotocraftApp, fill: [f32; 4], stroke: [f32; 4]| {
+        let o = &mut app.ui.tool_options;
+        (o.shape_fill_color, o.shape_fill_cmyk) = (rgb, Some(fill));
+        (o.shape_stroke_color, o.shape_stroke_cmyk) = (rgb, Some(stroke));
+    };
+    own(&mut app, cyan, magenta);
+    let owner = capture_pen_owner(&app).unwrap();
+
+    // A swatch can acquire different native inks while retaining the same displayed RGB.
+    app.run("tools.setColors", json!({"foreground": rgb, "background": rgb, "foregroundCmyk": yellow, "backgroundCmyk": black})).unwrap();
+    own(&mut app, yellow, black);
+    let mut different_inks = owner.clone();
+    different_inks.inks = [Some(yellow), Some(black)];
+    assert_ne!(owner, different_inks, "equal paint targets can carry different native inks");
+    let (fill, stroke) = as_owner(&mut app, &owner, |app| (fill_param(app), stroke_param(app)));
+    let color = |c| json!(Color { mode: ColorMode::Cmyk, c, alpha: 1.0 });
+    assert_eq!(fill, color(cyan));
+    assert_eq!(stroke["color"], color(magenta));
+    assert_eq!(fill_param(&app), color(yellow));
+    assert_eq!(stroke_param(&app)["color"], color(black));
+    assert_eq!(app.session.tools.picked_role_cmyk(0), Some(yellow));
+    assert_eq!(app.session.tools.picked_role_cmyk(1), Some(black));
+
+    // A temporary RGB change hides the stored association until its RGB returns.
+    app.session.tools.foreground = [0.8, 0.6, 0.4, 1.0];
+    assert_eq!(app.session.tools.picked_role_cmyk(0), None);
+    as_owner(&mut app, &owner, |_| {});
+    assert_eq!(app.session.tools.picked_role_cmyk(0), None);
+    app.session.tools.foreground = rgb;
+    assert_eq!(app.session.tools.picked_role_cmyk(0), Some(yellow));
 }
 
 #[test]

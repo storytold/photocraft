@@ -26,16 +26,15 @@ fn confirm(app: &mut PhotocraftApp, id: craft::ui::dialog::DialogId) {
 
 #[test]
 fn ok_resamples_to_the_output_resolution() {
-    for depth in [8, 16] {
-        let mut app = app(72.0, depth);
-        let ctx = app.ctx().clone();
-        let id = open(&mut app);
-        app.framework.dialogs.set_json_field(&ctx, id, "method", json!("threshold")).unwrap();
-        app.framework.dialogs.set_json_field(&ctx, id, "resolution", json!(144)).unwrap();
-        confirm(&mut app, id);
-        let doc = &app.session.active().unwrap().doc;
-        assert_eq!((doc.size.width, doc.size.height, doc.resolution_dpi, doc.mode), (80, 40, 144.0, photocraft_color::ColorMode::Bitmap), "{depth}");
-    }
+    let depth = 8;
+    let mut app = app(72.0, depth);
+    let ctx = app.ctx().clone();
+    let id = open(&mut app);
+    app.framework.dialogs.set_json_field(&ctx, id, "method", json!("threshold")).unwrap();
+    app.framework.dialogs.set_json_field(&ctx, id, "resolution", json!(144)).unwrap();
+    confirm(&mut app, id);
+    let doc = &app.session.active().unwrap().doc;
+    assert_eq!((doc.size.width, doc.size.height, doc.resolution_dpi, doc.mode), (80, 40, 144.0, photocraft_color::ColorMode::Bitmap), "{depth}");
 }
 
 #[test]

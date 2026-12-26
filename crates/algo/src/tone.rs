@@ -7,7 +7,7 @@
 //! derived from its manual and observation, not from its implementation; Shadows/Highlights is
 //! measured on Photoshop (see [`shadows_highlights()`]).
 
-use photocraft_color::convert::{lab_to_srgb, srgb_to_lab};
+use photocraft_color::convert::{D50, SRGB_TO_XYZ_D50, XYZ_D50_TO_SRGB, lab_to_srgb, linear_to_srgb, mat3_mul, srgb_to_lab, srgb_to_linear};
 use serde::{Deserialize, Serialize};
 
 use crate::fxutil::gauss_blur_n;
@@ -65,6 +65,41 @@ pub fn replace_color(px: &mut [[f32; 4]], color: [f32; 3], fuzziness: f32, hue: 
     mask
 }
 
+/// Replace Color's match with Localized Color Clusters on (#26049): a colour rule with no spatial part, as the
+/// reference application has it (its recorded settings hold three colour dimensions and nothing about where the sample
+/// was picked, and a matching patch far from the click changes as much as the clicked one).
+///
+/// Per axis, the CIE Lab (D50) distance from `color`, lightness ×2 and a and b ×2.55; the largest of the three falls
+/// off through Color Range's quadratic B-spline of width `fuzziness` × 256/255 (full at the sample, half at half the
+/// width, nothing beyond it), in 256 levels. Fitted by hand to the measured weights of a gray sample (Fuzziness 40:
+/// (120,128,140) 0.52, (150,120,120) 0.11; Fuzziness 80: (192,192,192) 0.31, (64,64,64) 0.23; Fuzziness 160: white
+/// 0.33), each within 0.03. Fuzziness 0 keeps only the sample's colour. Transparent and non-finite pixels get 0.
+pub fn replace_color_localized_mask(px: &[[f32; 4]], color: [f32; 3], fuzziness: f32) -> Vec<f32> {
+    let lab = |c: [f32; 3]| srgb_to_lab(c.map(|v| v.clamp(0.0, 1.0)));
+    let sample = lab(color);
+    let width = fuzziness.max(0.0) * 256.0 / 255.0;
+    par_map(px.len(), |i| {
+        let [r, g, b, a] = px[i];
+        if !(r.is_finite() && g.is_finite() && b.is_finite()) || a.is_nan() || a <= 0.0 {
+            return 0.0;
+        }
+        let [l, u, v] = lab([r, g, b]);
+        let d = ((l - sample[0]).abs() * 2.0).max((u - sample[1]).abs() * 2.55).max((v - sample[2]).abs() * 2.55);
+        if width <= 0.0 {
+            return if d < 0.5 { 1.0 } else { 0.0 };
+        }
+        let t = d / width;
+        let k = if t <= 0.5 {
+            1.0 - 2.0 * t * t
+        } else if t < 1.0 {
+            2.0 * (1.0 - t) * (1.0 - t)
+        } else {
+            0.0
+        };
+        (k * 256.0).floor().clamp(0.0, 255.0) / 255.0
+    })
+}
+
 /// Replace Color's Result swatch: `color` after the hue (±180°), saturation and lightness (±100)
 /// shift, as a fully matched pixel of that colour becomes.
 pub fn replace_color_result(color: [f32; 3], hue: f32, saturation: f32, lightness: f32) -> [f32; 3] {
@@ -73,25 +108,26 @@ pub fn replace_color_result(color: [f32; 3], hue: f32, saturation: f32, lightnes
     [px[0][0], px[0][1], px[0][2]]
 }
 
-/// The hue (±180°), saturation and lightness (±100) shift that turns `from` into `to`, as
-/// Photoshop's Result Color Picker sets the sliders. A shift the sliders can't reach (a grey has
-/// no hue to turn, black or white no saturation to give) goes as far as they do.
+/// The hue (±180°), saturation and lightness (±100) shift set when picking `to` as the Result
+/// colour for sample `from`. Hue turns the short way round (a grey target keeps it at 0),
+/// saturation inverts `replace_color_masked`, and lightness is the plain HSL lightness difference
+/// (`(tl - fl) * 100`), clamped to the slider range (#26051).
 pub fn replace_color_shift(from: [f32; 3], to: [f32; 3]) -> (f32, f32, f32) {
     let [fh, fs, fl] = rgb_to_hsl(from);
     let [th, ts, tl] = rgb_to_hsl(to);
     // Hue turns the short way round; a grey target keeps the hue where it is.
     let hue = if ts <= 0.0 { 0.0 } else { ((th - fh + 0.5).rem_euclid(1.0) - 0.5) * 360.0 };
-    // Inverse of the shift in `replace_color_masked`: up moves toward 1, down toward 0.
-    let amount = |from: f32, to: f32| {
-        if to >= from {
-            if from >= 1.0 { 0.0 } else { (to - from) / (1.0 - from) * 100.0 }
-        } else if from <= 0.0 {
-            0.0
-        } else {
-            (to / from - 1.0) * 100.0
-        }
+    // Saturation inverts the shift in `replace_color_masked`: up moves toward 1, down toward 0.
+    let saturation = if ts >= fs {
+        if fs >= 1.0 { 0.0 } else { (ts - fs) / (1.0 - fs) * 100.0 }
+    } else if fs <= 0.0 {
+        0.0
+    } else {
+        (ts / fs - 1.0) * 100.0
     };
-    (hue.clamp(-180.0, 180.0), amount(fs, ts).clamp(-100.0, 100.0), amount(fl, tl).clamp(-100.0, 100.0))
+    // Lightness is the plain HSL lightness difference, not the inverse of `replace_color_masked` (#26051).
+    let lightness = (tl - fl) * 100.0;
+    (hue.clamp(-180.0, 180.0), saturation.clamp(-100.0, 100.0), lightness.clamp(-100.0, 100.0))
 }
 
 /// Replace Color's hue, saturation and lightness shift, applied to each pixel as far as `mask`
@@ -119,29 +155,93 @@ pub struct LabStats {
     pub std: [f32; 3],
 }
 
-/// Statistics for Match Color (pixels weighted by alpha × optional mask).
-pub fn lab_stats(px: &[[f32; 4]], mask: Option<&[f32]>) -> Option<LabStats> {
-    let mut sum = [0.0f64; 3];
-    let mut sq = [0.0f64; 3];
+/// Mean and standard deviation of `N` values per pixel, the pixels weighted by alpha × optional
+/// mask. Deviations are summed around the first pixel's values, so identical pixels give exactly 0.
+fn channel_stats<const N: usize>(px: &[[f32; 4]], mask: Option<&[f32]>, values: impl Fn([f32; 3]) -> [f32; N]) -> Option<([f32; N], [f32; N])> {
+    let mut sum = [0.0f64; N];
+    let mut sq = [0.0f64; N];
+    let mut reference = None;
     let mut wsum = 0.0f64;
     for (i, q) in px.iter().enumerate() {
         let w = f64::from(q[3] * mask.map_or(1.0, |m| m.get(i).copied().unwrap_or(0.0)));
         if w <= 0.0 {
             continue;
         }
-        let lab = srgb_to_lab([q[0], q[1], q[2]]);
-        for k in 0..3 {
-            sum[k] += w * f64::from(lab[k]);
-            sq[k] += w * f64::from(lab[k]) * f64::from(lab[k]);
+        let v = values([q[0], q[1], q[2]]);
+        let reference = *reference.get_or_insert(v.map(f64::from));
+        for k in 0..N {
+            let delta = f64::from(v[k]) - reference[k];
+            sum[k] += w * delta;
+            sq[k] += w * delta * delta;
         }
         wsum += w;
     }
     if wsum <= 0.0 {
         return None;
     }
-    let mean: [f32; 3] = std::array::from_fn(|k| (sum[k] / wsum) as f32);
+    let reference = reference?;
+    let mean = std::array::from_fn(|k| (reference[k] + sum[k] / wsum) as f32);
     let std = std::array::from_fn(|k| ((sq[k] / wsum - (sum[k] / wsum).powi(2)).max(0.0).sqrt()) as f32);
-    Some(LabStats { mean, std })
+    Some((mean, std))
+}
+
+/// Statistics for Match Color (pixels weighted by alpha × optional mask).
+pub fn lab_stats(px: &[[f32; 4]], mask: Option<&[f32]>) -> Option<LabStats> {
+    channel_stats(px, mask, srgb_to_lab).map(|(mean, std)| LabStats { mean, std })
+}
+
+/// What Match Color reads from the layer and from a picked source: [`LabStats`], and the mean and
+/// standard deviation in the space [`match_color_to_source`] transfers in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MatchStats {
+    pub lab: LabStats,
+    opponent_mean: [f32; 3],
+    opponent_std: [f32; 3],
+}
+
+/// Statistics for Match Color with a source (pixels weighted by alpha × optional mask).
+pub fn match_stats(px: &[[f32; 4]], mask: Option<&[f32]>) -> Option<MatchStats> {
+    let (mean, std) = channel_stats(px, mask, |c| {
+        let (lab, opponent) = (srgb_to_lab(c), to_opponent(c));
+        [lab[0], lab[1], lab[2], opponent[0], opponent[1], opponent[2]]
+    })?;
+    Some(MatchStats {
+        lab: LabStats { mean: [mean[0], mean[1], mean[2]], std: [std[0], std[1], std[2]] },
+        opponent_mean: [mean[3], mean[4], mean[5]],
+        opponent_std: [std[3], std[4], std[5]],
+    })
+}
+
+/// Hunt-Pointer-Estevez cone responses from XYZ divided by its white point, so a gray has three
+/// equal responses, and the inverse.
+const XYZ_TO_CONE: [[f32; 3]; 3] = [[0.389_71, 0.688_98, -0.078_68], [-0.229_81, 1.183_40, 0.046_41], [0.0, 0.0, 1.0]];
+const CONE_TO_XYZ: [[f32; 3]; 3] = [[1.910_196_8, -1.112_123_9, 0.201_908], [0.370_950_1, 0.629_054_3, -0.000_008_1], [0.0, 0.0, 1.0]];
+
+/// Added to a cone response before its logarithm, so black has one. Fitted to the reference
+/// application's results (#25763), not derived: every measured value is within one 8-bit level
+/// from 1.0e-5 to 1.3e-5.
+const CONE_FLOOR: f32 = 1.1e-5;
+
+/// An encoded sRGB colour as the logarithms of its cone responses, turned to one achromatic and two
+/// opponent axes (yellow-blue, red-green), as in Reinhard and others' "Color Transfer between
+/// Images" (2001): `[l, α, β]`.
+fn to_opponent(rgb: [f32; 3]) -> [f32; 3] {
+    let xyz = mat3_mul(&SRGB_TO_XYZ_D50, rgb.map(srgb_to_linear));
+    let cone = mat3_mul(&XYZ_TO_CONE, [xyz[0] / D50[0], xyz[1] / D50[1], xyz[2] / D50[2]]);
+    let [l, m, s] = cone.map(|v| (v.max(0.0) + CONE_FLOOR).ln());
+    [(l + m + s) / 3f32.sqrt(), (l + m - 2.0 * s) / 6f32.sqrt(), (l - m) / 2f32.sqrt()]
+}
+
+/// The inverse of [`to_opponent`]. A colour outside the gamut is cut off at the white point in XYZ
+/// (D50) and then at the sRGB range, which is what the measured results show where blue is full.
+fn from_opponent([l, a, b]: [f32; 3]) -> [f32; 3] {
+    // Past any colour; keeps the exponentials finite.
+    const MAX_LOG: f32 = 16.0;
+    let (l, a, b) = (l / 3f32.sqrt(), a / 6f32.sqrt(), b / 2f32.sqrt());
+    let cone = [l + a + b, l + a - b, l - 2.0 * a].map(|v| v.min(MAX_LOG).exp() - CONE_FLOOR);
+    let xyz = mat3_mul(&CONE_TO_XYZ, cone);
+    let xyz = std::array::from_fn(|i| (xyz[i] * D50[i]).clamp(0.0, D50[i]));
+    mat3_mul(&XYZ_D50_TO_SRGB, xyz).map(|v| linear_to_srgb(v.clamp(0.0, 1.0)))
 }
 
 /// Image › Adjustments › Match Color options (Photoshop ranges).
@@ -170,9 +270,27 @@ pub fn match_color(px: &mut [[f32; 4]], target: &LabStats, source: Option<&LabSt
     let src = source.copied().unwrap_or(*target);
     let lum = o.luminance / 100.0;
     let inten = o.intensity / 100.0;
-    let fade = (o.fade / 100.0).clamp(0.0, 1.0);
+    let fade = if source.is_some() { (o.fade / 100.0).clamp(0.0, 1.0) } else { 0.0 };
+    if fade == 1.0 {
+        return;
+    }
+    // A nearly flat source cannot supply useful contrast. Shift that channel's mean but
+    // retain the target's deviations, just as for a nearly flat target. The source's
+    // contrast ratio is phased in only across the numerical low-spread guard. A real but
+    // low-contrast source still supplies its measured ratio instead of being attenuated.
+    const LOW_SPREAD: f32 = 1e-4;
     let scale = |k: usize| {
-        if target.std[k] > 1e-4 { src.std[k] / target.std[k] } else { 1.0 }
+        if target.std[k] > LOW_SPREAD {
+            let ratio = src.std[k] / target.std[k];
+            if src.std[k] >= LOW_SPREAD {
+                ratio
+            } else {
+                let weight = (src.std[k] / LOW_SPREAD).clamp(0.0, 1.0);
+                1.0 + weight * (ratio - 1.0)
+            }
+        } else {
+            1.0
+        }
     };
     let mut dst_mean = src.mean;
     if o.neutralize {
@@ -192,6 +310,52 @@ pub fn match_color(px: &mut [[f32; 4]], target: &LabStats, source: Option<&LabSt
     }
 }
 
+/// Match Color with a picked source, following the reference application's results (#25763):
+/// each pixel's `[l, α, β]` ([`to_opponent`]) is moved from the target's mean to the source's and
+/// scaled by `source deviation / target deviation`. Luminance multiplies the colour by
+/// `(Luminance / 100)^(1/√3)` in linear light (it is added, as a logarithm, to `l`), and Fade blends
+/// the result with the original in the same space, not in RGB.
+///
+/// Measured at Color Intensity 100 with Neutralize off, on 8-bit documents (the command keeps the
+/// Lab transfer for other depths). Another Color Intensity or Neutralize with a source is not
+/// measured here and keeps [`match_color`]'s Lab transfer.
+pub fn match_color_to_source(px: &mut [[f32; 4]], target: &MatchStats, source: &MatchStats, o: &MatchColor) {
+    if o.intensity != 100.0 || o.neutralize {
+        return match_color(px, &target.lab, Some(&source.lab), o);
+    }
+    let fade = (o.fade / 100.0).clamp(0.0, 1.0);
+    let lift = (o.luminance / 100.0).max(0.01).ln();
+    let same = target.opponent_mean == source.opponent_mean && target.opponent_std == source.opponent_std;
+    if fade == 1.0 || (same && lift == 0.0) {
+        return;
+    }
+    // A one-colour source has no ratio to give. The measured one (#25755, #25763) leaves the target
+    // its own spread in `l` and `α` and gives its one value in `β`. Other single colours differ from
+    // axis to axis without a pattern, so this one stands for all: the target keeps its detail.
+    // A source flat only in `α` and `β` is a gray picture, and its ratio of 0 makes the result gray.
+    // A target without spread keeps its own, as in `match_color`.
+    const LOW_SPREAD: f32 = 1e-4;
+    const ONE_COLOUR_SCALE: [f32; 3] = [1.0, 1.0, 0.0];
+    let one_colour = source.opponent_std.iter().all(|&s| s < LOW_SPREAD);
+    let scale: [f32; 3] = std::array::from_fn(|k| {
+        let (t, s) = (target.opponent_std[k], source.opponent_std[k]);
+        if t <= LOW_SPREAD {
+            1.0
+        } else if one_colour {
+            ONE_COLOUR_SCALE[k]
+        } else {
+            s / t
+        }
+    });
+    for q in px.iter_mut().filter(|q| q[3] > 0.0) {
+        let from = to_opponent([q[0], q[1], q[2]]);
+        let mut to: [f32; 3] = std::array::from_fn(|k| (from[k] - target.opponent_mean[k]) * scale[k] + source.opponent_mean[k]);
+        to[0] += lift;
+        let rgb = from_opponent(std::array::from_fn(|k| to[k] + (from[k] - to[k]) * fade));
+        q[..3].copy_from_slice(&rgb);
+    }
+}
+
 /// Image › Adjustments › HDR Toning ("Local Adaptation" method) parameters.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HdrToning {
@@ -199,19 +363,21 @@ pub struct HdrToning {
     pub radius: f32,
     /// Edge glow strength 0.1..=4.
     pub strength: f32,
-    /// 0.1..=2 (1 = neutral; lower = more contrast).
+    /// 0.01..=9.99 (1 = neutral; lower = more contrast).
     pub gamma: f32,
     /// -5..=5 stops.
     pub exposure: f32,
     /// -100..=300 %.
     pub detail: f32,
+    /// Accepted, and has no effect: the reference application's Shadow changed neither measured
+    /// document, and what it does on high-dynamic-range data isn't measured yet (#14724).
     pub shadow: f32,
     pub highlight: f32,
     /// -100..=100.
     pub vibrance: f32,
     pub saturation: f32,
-    /// Toning curve on luminance, (input, output) in 0..=1; empty = identity.
-    pub curve: Vec<(f32, f32)>,
+    /// Toning curve on luminance; empty = identity.
+    pub curve: Vec<HdrCurvePoint>,
 }
 
 pub mod auto_levels;
@@ -220,8 +386,9 @@ pub mod checked_hdr;
 impl Default for HdrToning {
     fn default() -> Self {
         HdrToning {
-            radius: 30.0,
-            strength: 0.5,
+            // The reference application's factory defaults (#14720).
+            radius: 7.68,
+            strength: 0.5296,
             gamma: 1.0,
             exposure: 0.0,
             detail: 30.0,
@@ -234,33 +401,101 @@ impl Default for HdrToning {
     }
 }
 
-fn curve_eval(pts: &[(f32, f32)], x: f32) -> f32 {
-    if pts.len() < 2 {
-        return x;
-    }
-    if x <= pts[0].0 {
-        return pts[0].1;
-    }
-    for w in pts.windows(2) {
-        if x <= w[1].0 {
-            let span = (w[1].0 - w[0].0).max(1e-6);
-            return w[0].1 + (w[1].1 - w[0].1) * (x - w[0].0) / span;
-        }
-    }
-    pts[pts.len() - 1].1
+/// A luminance curve point with normalized input and output.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "SerializedHdrCurvePoint", into = "SerializedHdrCurvePoint")]
+pub struct HdrCurvePoint {
+    pub input: f32,
+    pub output: f32,
+    /// Use the segment's own slope on each side of a corner.
+    pub corner: bool,
 }
 
-/// The tone of a sample whose f32 exposure, gamma and shadow/highlight arithmetic overflowed (a
-/// low Gamma or a strong local contrast): the same curve evaluated in f64. A cap beyond every
-/// control's polynomial crossover keeps cubing finite; those values saturate at the display
-/// clamp. Both HDR Toning paths use it, so they stay equal.
-pub(crate) fn wide_range_tone(new_log: f32, exposure: f32, gamma: f32, shadow: f32, highlight: f32) -> f32 {
-    let log_value = (f64::from(new_log) + f64::from(exposure) * std::f64::consts::LN_2) / f64::from(gamma);
-    let value = log_value.exp().min(1e100);
-    let shadow = f64::from(shadow) / 200.;
-    let highlight = f64::from(highlight) / 200.;
-    let mapped = ((-(shadow + highlight) * value + 3. * shadow) * value + (1. - 3. * shadow)) * value + shadow;
-    mapped.clamp(0., 1.) as f32
+/// Existing HDR Toning payloads store pairs and use linear segments. A third value preserves a smooth point.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum SerializedHdrCurvePoint {
+    WithFlag(f32, f32, bool),
+    Legacy(f32, f32),
+}
+
+impl From<SerializedHdrCurvePoint> for HdrCurvePoint {
+    fn from(point: SerializedHdrCurvePoint) -> Self {
+        match point {
+            SerializedHdrCurvePoint::WithFlag(input, output, corner) => Self { input, output, corner },
+            SerializedHdrCurvePoint::Legacy(input, output) => Self { input, output, corner: true },
+        }
+    }
+}
+
+impl From<HdrCurvePoint> for SerializedHdrCurvePoint {
+    fn from(HdrCurvePoint { input, output, corner }: HdrCurvePoint) -> Self {
+        if corner { Self::Legacy(input, output) } else { Self::WithFlag(input, output, corner) }
+    }
+}
+
+fn curve_eval(pts: &[HdrCurvePoint], x: f32) -> f32 {
+    let n = pts.len();
+    if n < 2 {
+        return x;
+    }
+    if x <= pts[0].input {
+        return pts[0].output;
+    }
+    let index = pts[1..].partition_point(|point| point.input < x);
+    if index == n - 1 {
+        return pts[index].output;
+    }
+
+    let (a, b) = (pts[index], pts[index + 1]);
+    let span = b.input - a.input;
+    let rise = b.output - a.output;
+    let smooth_left = index > 0 && !a.corner;
+    let smooth_right = index + 2 < n && !b.corner;
+    if !smooth_left && !smooth_right {
+        // Keep the former piecewise-linear arithmetic for corner segments.
+        return a.output + rise * (x - a.input) / span.max(1e-6);
+    }
+
+    // Cubic Hermite through a and b. Smooth knots share their centered slope
+    // across both segments; corners and endpoints use the local secant.
+    let scaled_slope = |lo: HdrCurvePoint, hi: HdrCurvePoint| (hi.output - lo.output) * span / (hi.input - lo.input).max(1e-6);
+    let m0 = if smooth_left { scaled_slope(pts[index - 1], b) } else { rise };
+    let m1 = if smooth_right { scaled_slope(a, pts[index + 2]) } else { rise };
+    let t = (x - a.input) / span;
+    let s = 1.0 - t;
+    let linear = a.output * s + b.output * t;
+    (linear + t * s * (s * (m0 - rise) - t * (m1 - rise))).clamp(0.0, 1.0)
+}
+
+/// HDR Toning's Highlight on the tone-mapped luminance (#14724): `l + c·l³`, so -100 compresses
+/// the highlights and +100 lifts them (main had the sign the other way round). +100 is c = 0.5.
+/// -100 is c = -1/3, the strongest darkening whose slope stays at or above 0 up to white, so a
+/// brighter input never comes out darker: the bare cubic at c = -0.5 turned back down past 0.82
+/// and went black past 1.41. White comes out at 2/3, near the reference's 253 → 156. A darkening
+/// holds its peak past the turning point 1/√(-3c), which is 1.0 at -100 and further out for milder
+/// settings, so a high-dynamic-range value above 1.0 still maps below white while it can.
+#[derive(Clone, Copy)]
+pub(crate) struct HdrHighlight {
+    c: f64,
+    knee: f64,
+}
+
+impl HdrHighlight {
+    pub(crate) fn new(highlight: f32) -> Self {
+        let h = f64::from(highlight);
+        let c = if h < 0.0 { h / 300.0 } else { h / 200.0 };
+        Self { c, knee: if c < 0.0 { (-1.0 / (3.0 * c)).sqrt() } else { f64::INFINITY } }
+    }
+
+    pub(crate) fn apply(self, l: f64) -> f64 {
+        // A NaN stays NaN for the checked path to refuse: `min` would turn it into the knee.
+        if self.c == 0.0 || l.is_nan() {
+            return l;
+        }
+        let l = l.min(self.knee);
+        l + self.c * l.powi(3)
+    }
 }
 
 /// Local adaptation tone mapping (Durand–Dorsey style base/detail split in log luminance): the
@@ -268,7 +503,7 @@ pub(crate) fn wide_range_tone(new_log: f32, exposure: f32, gamma: f32, shadow: f
 /// value, which becomes white, so an ordinary image is stretched to the full range and its dark
 /// tones are lifted (#14723); the detail (log luminance less the base, boosted by `detail`) is
 /// compressed with it, so a darker tone never comes out brighter on a smooth gradient; then
-/// exposure, gamma, shadow/highlight lift, the toning curve, and vibrance/saturation. Like
+/// exposure, gamma, the highlight curve, the toning curve, and vibrance/saturation. Like
 /// Photoshop the result is a flattened, low-dynamic-range image.
 pub fn hdr_toning(px: &mut [[f32; 4]], w: usize, h: usize, p: &HdrToning) {
     local_adaptation(px, w, h, p, Anchor::White);
@@ -316,9 +551,10 @@ fn local_adaptation(px: &mut [[f32; 4]], w: usize, h: usize, p: &HdrToning, anch
     };
     let detail = 1.0 + p.detail / 100.0;
     let exposure = 2f32.powf(p.exposure);
-    let gamma = p.gamma.clamp(0.1, 4.0);
+    let gamma = p.gamma.clamp(0.01, 9.99);
     let mut sorted = p.curve.clone();
-    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    sorted.sort_by(|a, b| a.input.total_cmp(&b.input));
+    let highlight = HdrHighlight::new(p.highlight);
     // Per-pixel tone map: embarrassingly parallel (base/logl read by index).
     par_rows(px, w, 1, |y, row| {
         for (x, q) in row.iter_mut().enumerate() {
@@ -335,10 +571,7 @@ fn local_adaptation(px: &mut [[f32; 4]], w: usize, h: usize, p: &HdrToning, anch
             // The contract is "lower = more contrast", i.e. gamma is the divisor of
             // the exponent, matching the crate's other gamma controls (hdr.rs, proof_sim.rs).
             let mut l1 = (new_log.exp() * exposure).max(0.0).powf(1.0 / gamma);
-            l1 += p.shadow / 100.0 * (1.0 - l1).powi(3) * 0.5 - p.highlight / 100.0 * l1.powi(3) * 0.5;
-            if !l1.is_finite() {
-                l1 = wide_range_tone(new_log, p.exposure, gamma, p.shadow, p.highlight);
-            }
+            l1 = highlight.apply(f64::from(l1)) as f32;
             l1 = curve_eval(&sorted, l1.clamp(0.0, 1.0));
             let ratio = l1 / l0;
             let mut out = c.map(|v| v * ratio);
@@ -358,20 +591,27 @@ fn local_adaptation(px: &mut [[f32; 4]], w: usize, h: usize, p: &HdrToning, anch
 }
 
 #[cfg(test)]
+mod hdr_toning_highlight_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    /// #6278: the Result swatch is the sampled colour after the shift, and a picked Result sets
-    /// the sliders that give it.
+    /// #6278, #26051: the Result swatch is the sampled colour after the shift; a picked Result
+    /// round-trips hue and saturation and sets lightness to the plain HSL lightness difference.
     #[test]
     fn replace_color_result_and_shift_round_trip() {
         let from = [0.8, 0.2, 0.2];
+        let [_, _, fl] = rgb_to_hsl(from);
         let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 2e-3);
         assert!(near(replace_color_result(from, 0.0, 0.0, 0.0), from), "no shift, no change");
         for to in [[0.2, 0.3, 0.9], [0.9, 0.85, 0.1], [0.4, 0.1, 0.1], [0.95, 0.6, 0.6], [0.1, 0.6, 0.3]] {
             let (h, s, l) = replace_color_shift(from, to);
             assert!((-180.0..=180.0).contains(&h) && (-100.0..=100.0).contains(&s) && (-100.0..=100.0).contains(&l));
-            assert!(near(replace_color_result(from, h, s, l), to), "{to:?}: ({h}, {s}, {l}) gives {:?}", replace_color_result(from, h, s, l));
+            let [th, ts, tl] = rgb_to_hsl(to);
+            let [rh, rs, _] = rgb_to_hsl(replace_color_result(from, h, s, l));
+            assert!(((rh - th + 0.5).rem_euclid(1.0) - 0.5).abs() < 2e-3 && (rs - ts).abs() < 2e-3, "{to:?}: ({h}, {s}, {l}) gives H={rh}, S={rs}");
+            assert!((l - (tl - fl) * 100.0).abs() < 1e-3, "{to:?}: lightness {l} != {}", (tl - fl) * 100.0);
         }
         // Red to blue turns the short way (−120°, not +240°).
         assert!((replace_color_shift([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).0 + 120.0).abs() < 0.5);
@@ -421,6 +661,57 @@ mod tests {
     }
 
     #[test]
+    fn hdr_toning_keeps_legacy_serialized_pairs_linear() -> serde_json::Result<()> {
+        let mut payload = serde_json::to_value(HdrToning::default())?;
+        payload["curve"] = serde_json::json!([[0.0, 0.0], [0.25, 0.5], [1.0, 1.0]]);
+        let legacy: HdrToning = serde_json::from_value(payload.clone())?;
+        assert!(legacy.curve.iter().all(|point| point.corner));
+        assert_eq!(serde_json::to_value(&legacy)?, payload);
+
+        payload["curve"][1] = serde_json::json!([0.25, 0.5, false]);
+        let mixed: HdrToning = serde_json::from_value(payload.clone())?;
+        assert!(!mixed.curve[1].corner);
+        assert_ne!(curve_eval(&legacy.curve, 0.5), curve_eval(&mixed.curve, 0.5));
+        assert_eq!(serde_json::to_value(&mixed)?, payload);
+
+        payload["curve"][1] = serde_json::json!([0.25, 0.5, "false"]);
+        assert!(serde_json::from_value::<HdrToning>(payload).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn hdr_curve_corner_segments_keep_the_previous_linear_result() {
+        let positions: [(f32, f32); 5] = [(0.0, 0.0), (0.25, 0.25), (0.5, 0.78), (0.500_000_2, 0.8), (1.0, 1.0)];
+        let corners = positions.map(|(input, output)| HdrCurvePoint { input, output, corner: true });
+        for x in (0..=512).map(|i| i as f32 / 512.0).chain([0.500_000_1, 0.500_000_2]) {
+            let end = positions.windows(2).find(|w| x <= w[1].0);
+            let expected = end.map_or(1.0, |w| w[0].1 + (w[1].1 - w[0].1) * (x - w[0].0) / (w[1].0 - w[0].0).max(1e-6));
+            assert_eq!(curve_eval(&corners, x), expected, "x = {x}");
+        }
+    }
+
+    #[test]
+    fn hdr_curve_corner_breaks_the_slope_only_at_the_marked_point() {
+        let smooth = [(0.0, 0.0), (0.25, 0.25), (0.5, 0.78), (1.0, 1.0)].map(|(input, output)| HdrCurvePoint { input, output, corner: false });
+        let mut mixed = smooth;
+        mixed[1].corner = true;
+        for pt in smooth {
+            assert_eq!(curve_eval(&smooth, pt.input), pt.output);
+            assert_eq!(curve_eval(&mixed, pt.input), pt.output);
+        }
+        let slopes = |curve: &[HdrCurvePoint], x| {
+            let y = curve_eval(curve, x);
+            ((y - curve_eval(curve, x - 0.0001)) / 0.0001, (curve_eval(curve, x + 0.0001) - y) / 0.0001)
+        };
+        let (a, b) = slopes(&smooth, 0.25);
+        assert!((a - b).abs() < 0.01, "smooth slopes: {a} {b}");
+        let (a, b) = slopes(&mixed, 0.25);
+        assert!((a - b).abs() > 0.5, "corner slopes: {a} {b}");
+        let (a, b) = slopes(&mixed, 0.5);
+        assert!((a - b).abs() < 0.01, "remaining smooth slopes: {a} {b}");
+    }
+
+    #[test]
     fn hdr_toning_compresses_range_and_keeps_bounds() {
         let mut px = ramp(40, 10);
         hdr_toning(&mut px, 40, 10, &HdrToning { strength: 2.0, detail: 0.0, saturation: 0.0, ..Default::default() });
@@ -430,10 +721,36 @@ mod tests {
         assert!(px.iter().all(|q| q[..3].iter().all(|v| (0.0..=1.0).contains(v))));
         // A toning curve that inverts luminance flips the order.
         let mut px = ramp(40, 10);
-        hdr_toning(&mut px, 40, 10, &HdrToning { strength: 0.0, detail: 0.0, saturation: 0.0, curve: vec![(0.0, 1.0), (1.0, 0.0)], ..Default::default() });
+        hdr_toning(
+            &mut px,
+            40,
+            10,
+            &HdrToning {
+                strength: 0.0,
+                detail: 0.0,
+                saturation: 0.0,
+                curve: vec![HdrCurvePoint { input: 0.0, output: 1.0, corner: false }, HdrCurvePoint { input: 1.0, output: 0.0, corner: false }],
+                ..Default::default()
+            },
+        );
         assert!(luma([px[2][0], px[2][1], px[2][2]]) > luma([px[38][0], px[38][1], px[38][2]]));
     }
 }
 
 #[cfg(test)]
 mod hdr_toning_range_tests;
+
+#[cfg(test)]
+mod replace_color_result_picker_tests;
+
+#[cfg(test)]
+#[path = "tone_match_color_flat_source_tests.rs"]
+mod match_color_flat_source_tests;
+
+#[cfg(test)]
+#[path = "tone_match_color_fade_none_tests.rs"]
+mod match_color_fade_none_tests;
+
+#[cfg(test)]
+#[path = "tone_match_color_source_tests.rs"]
+mod match_color_source_tests;

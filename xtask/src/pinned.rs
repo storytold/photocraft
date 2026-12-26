@@ -49,7 +49,7 @@ pub struct PinnedCorpus {
     pub sources_md: fn(&PinnedCorpus) -> String,
 }
 
-type Entries = Vec<(String, String)>;
+pub(crate) type Entries = Vec<(String, String)>;
 
 impl PinnedCorpus {
     pub fn dest_dir(&self) -> PathBuf {
@@ -57,7 +57,7 @@ impl PinnedCorpus {
     }
 
     /// `(sha256, relative path)` pairs from the manifest.
-    fn manifest_entries(&self) -> Result<Entries, String> {
+    pub(crate) fn manifest_entries(&self) -> Result<Entries, String> {
         let path = root().join(self.manifest);
         let text = std::fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
         text.lines()

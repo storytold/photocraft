@@ -18,11 +18,11 @@
 //!
 //! Widgets read [`Tokens::get`] instead of hard-coding colours, so every theme applies everywhere.
 
-use craft::theme::{ColorToken, ThemeDef, ThemeId};
+use craft::theme::{ColorToken, Rgba, ThemeDef, ThemeId};
 use craft::ui::fonts::UiFonts;
 use egui::{Color32, CornerRadius, FontData, FontFamily, FontId, Stroke, TextStyle, Visuals};
-use photocraft_engine::prefs::UiFontSize;
-use std::sync::Arc;
+use photocraft_engine::prefs::{HighlightColor, UiFontSize};
+use std::sync::{Arc, LazyLock};
 
 /// PhotoCraft's own palettes: the suite themes it draws itself, each in the mode it has one for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,6 +230,23 @@ impl AppTheme {
         self.library.as_ref()
     }
 
+    /// The definition the runtime draws this theme from where it is not the built-in of its id: a library theme's own,
+    /// or Pro (Medium Gray) with the blue Highlight Color. The other themes keep their own selected rows under Blue,
+    /// as the reference application's colour on them is not measured (#25950).
+    pub(crate) fn definition(&self, highlight: HighlightColor) -> Option<Arc<ThemeDef>> {
+        /// One `Arc`, so the runtime resolves its tokens once.
+        static MEDIUM_BLUE: LazyLock<Option<Arc<ThemeDef>>> = LazyLock::new(|| {
+            let (id, _) = Palette::ProMedium.theme();
+            let mut def = craft::theme::builtins().iter().find(|def| def.id.as_str() == id)?.clone();
+            def.pins.dark.colors.insert(ColorToken::StateSelected, Rgba::rgb(0x50, 0x66, 0x7c));
+            Some(Arc::new(def))
+        });
+        if self.library.is_none() && highlight == HighlightColor::Blue && Palette::of(&self.id, self.is_dark()) == Some(Palette::ProMedium) {
+            return MEDIUM_BLUE.clone();
+        }
+        self.library.clone()
+    }
+
     pub fn tokens(&self) -> Tokens {
         self.tokens
     }
@@ -329,14 +346,14 @@ impl Tokens {
             text_dim: c(ColorToken::TextMuted),
             text_faint: c(ColorToken::TextFaint),
             icon: c(ColorToken::TextNormal),
-            accent: c(ColorToken::AccentSolid),
+            accent: c(ColorToken::AccentIndicator),
             accent_soft: c(ColorToken::AccentSoft),
             accent_border: c(ColorToken::AccentBorder),
             accent_text: c(ColorToken::AccentText),
             separator: c(ColorToken::LineDivider),
             shadow: c(ColorToken::SurfaceShadow),
-            primary_bg: c(ColorToken::AccentStrong),
-            primary_text: c(ColorToken::TextOnStrong),
+            primary_bg: c(ColorToken::AccentFill),
+            primary_text: c(ColorToken::TextOnAccentFill),
             danger: c(ColorToken::StatusBadSolid),
             warning: c(ColorToken::StatusWarnSolid),
             radius_sm: radius.sm,
@@ -346,7 +363,11 @@ impl Tokens {
             pro: false,
             tab_strip: c(ColorToken::SurfaceChrome),
             row_selected: c(ColorToken::StateSelected),
-            histogram_bg: c(ColorToken::DataBackdrop),
+            // A curve graph's tone backdrop: `text.muted` at half strength, as craft-imaging draws it.
+            histogram_bg: {
+                let [r, g, b, a] = t.color(ColorToken::TextMuted).with_alpha(0x80).0;
+                Color32::from_rgba_unmultiplied(r, g, b, a)
+            },
             histogram_level: 225,
             caption_close: c(ColorToken::CaptionCloseHover),
             caption_close_text: c(ColorToken::CaptionCloseText),
@@ -360,6 +381,7 @@ impl Tokens {
             Palette::ProMedium => Tokens {
                 dark: kind.is_dark(),
                 chrome: Color32::from_rgb(83, 83, 83),
+                canvas: Color32::from_rgb(40, 40, 40),
                 dock: Color32::from_rgb(66, 66, 66),
                 card: Color32::from_rgb(83, 83, 83),
                 card_border: Color32::from_rgb(66, 66, 66),
@@ -373,7 +395,7 @@ impl Tokens {
                 icon: Color32::from_rgb(226, 226, 226),
                 accent_soft: Color32::from_rgb(110, 110, 110),
                 separator: Color32::from_rgb(62, 62, 62),
-                tab_strip: Color32::from_rgb(74, 74, 74),
+                tab_strip: Color32::from_rgb(66, 66, 66),
                 row_selected: Color32::from_rgb(107, 107, 107),
                 ..Tokens::for_palette(Palette::Pro)
             },
@@ -381,8 +403,8 @@ impl Tokens {
             Palette::ProLightGray => Tokens {
                 dark: kind.is_dark(),
                 chrome: Color32::from_rgb(184, 184, 184),
-                canvas: Color32::from_rgb(160, 160, 160),
-                dock: Color32::from_rgb(168, 168, 168),
+                canvas: Color32::from_rgb(108, 108, 108),
+                dock: Color32::from_rgb(163, 163, 163),
                 card: Color32::from_rgb(184, 184, 184),
                 card_border: Color32::from_rgb(160, 160, 160),
                 field: Color32::from_rgb(214, 214, 214),
@@ -397,7 +419,7 @@ impl Tokens {
                 accent_text: Color32::from_rgb(0, 66, 150),
                 separator: Color32::from_rgb(158, 158, 158),
                 shadow: Color32::from_black_alpha(70),
-                tab_strip: Color32::from_rgb(170, 170, 170),
+                tab_strip: Color32::from_rgb(163, 163, 163),
                 row_selected: Color32::from_rgb(212, 212, 212),
                 ..Tokens::for_palette(Palette::Pro)
             },
@@ -405,8 +427,8 @@ impl Tokens {
             Palette::ProLight => Tokens {
                 dark: kind.is_dark(),
                 chrome: Color32::from_rgb(240, 240, 240),
-                canvas: Color32::from_rgb(214, 214, 214),
-                dock: Color32::from_rgb(226, 226, 226),
+                canvas: Color32::from_rgb(147, 147, 147),
+                dock: Color32::from_rgb(219, 219, 219),
                 card: Color32::from_rgb(240, 240, 240),
                 card_border: Color32::from_rgb(214, 214, 214),
                 field: Color32::WHITE,
@@ -421,15 +443,15 @@ impl Tokens {
                 accent_text: Color32::from_rgb(16, 98, 196),
                 separator: Color32::from_rgb(214, 214, 214),
                 shadow: Color32::from_black_alpha(50),
-                tab_strip: Color32::from_rgb(226, 226, 226),
+                tab_strip: Color32::from_rgb(219, 219, 219),
                 row_selected: Color32::from_rgb(204, 204, 204),
                 ..Tokens::for_palette(Palette::Pro)
             },
             Palette::Pro => Tokens {
                 dark: kind.is_dark(),
                 chrome: Color32::from_rgb(50, 50, 50),
-                canvas: Color32::from_rgb(40, 40, 40),
-                dock: Color32::from_rgb(30, 30, 30),
+                canvas: Color32::from_rgb(25, 25, 25),
+                dock: Color32::from_rgb(38, 38, 38),
                 card: Color32::from_rgb(50, 50, 50),
                 card_border: Color32::from_rgb(30, 30, 30),
                 field: Color32::from_rgb(36, 36, 36),
@@ -957,6 +979,15 @@ pub fn install_fonts(ctx: &egui::Context) {
     install_font_stack(ctx, &fonts);
 }
 
+/// Apply a committed language to this context. Font caches are rebuilt only on a language
+/// change, so Han glyphs follow the selected script even when the previous font covered them.
+pub(crate) fn sync_language(ctx: &egui::Context, language: &str) {
+    if crate::i18n::set_context_language(ctx, language) {
+        install_fonts(ctx);
+        ctx.request_repaint();
+    }
+}
+
 /// PhotoCraft's faces as the craft framework's font stack: Inter for the interface with its
 /// `medium` and `semibold` families, JetBrains Mono for numbers. The framework puts egui's default
 /// faces after them, for symbols Inter lacks, and orders the craft-fonts faces this build embeds
@@ -999,12 +1030,18 @@ fn ui_fonts(ctx: &egui::Context, ui_language: &str) -> UiFonts<'static> {
 
 /// Installs the craft runtime on `ctx` with the font stack (see [`install_fonts`]), the root
 /// window's `frame` decision (`None` where the platform has none, as on the web; the frame is part
-/// of this install, never set afterwards) and the settings folder `settings` its windows' placement
-/// is saved in (`None`: not saved). It runs once, from `PhotocraftApp::setup_window` or
-/// `setup_context`, when the window or headless context is created.
-pub fn install_runtime(ctx: &egui::Context, frame: Option<craft::window::policy::Decision>, settings: Option<&std::path::Path>) {
+/// of this install, never set afterwards), the settings folder `settings` its windows' placement
+/// is saved in (`None`: not saved) and the window system `windows` (`None`: the platform's own). It
+/// runs once, from `PhotocraftApp::setup_window` or `setup_context`, when the window or headless
+/// context is created.
+pub fn install_runtime(
+    ctx: &egui::Context,
+    frame: Option<craft::window::policy::Decision>,
+    settings: Option<&std::path::Path>,
+    windows: Option<std::sync::Arc<dyn craft::window::system::WindowSystem>>,
+) {
     let fonts = ui_fonts(ctx, crate::i18n::current().code());
-    crate::app::framework::install(ctx, &fonts, frame, settings);
+    crate::app::framework::install(ctx, &fonts, frame, settings, windows);
     install_font_stack(ctx, &fonts);
 }
 
@@ -1056,7 +1093,7 @@ fn ui_font_size(ctx: &egui::Context) -> UiFontSize {
     ctx.data(|d| d.get_temp::<UiFontSize>(ui_fonts_id())).unwrap_or_default()
 }
 
-fn font_scale(size: UiFontSize) -> f32 {
+pub(crate) fn font_scale(size: UiFontSize) -> f32 {
     match size {
         UiFontSize::Tiny => 10.0 / 12.0,
         UiFontSize::Small => 1.0,
@@ -1211,14 +1248,28 @@ pub fn apply(ctx: &egui::Context, theme: &AppTheme) {
         s.spacing.icon_width = 14.0;
         s.visuals.indent_has_left_vline = false;
         s.interaction.tooltip_delay = TOOLTIP_DELAY;
-        // Thin overlay scrollbars that appear on hover (Photoshop/macOS style).
-        // Thin bars stay visible, including while the pointer is on them. The stock thin
-        // style fades the handle to the same opacity as the track, so the thumb disappears (#4611).
-        let mut scroll = if t.bevel { egui::style::ScrollStyle::solid() } else { egui::style::ScrollStyle::thin() };
-        if scroll.floating {
-            scroll.interact_handle_opacity = 1.0;
-            scroll.interact_background_opacity = 0.4;
-            scroll.floating_width = 4.0;
+        // Thin scroll bars over the content (Photoshop/macOS style). The thumb is drawn in the
+        // text colour: egui's background colour for it is the field colour the track has too, so
+        // it only showed under the pointer (#1383). It always shows where the list is, a little
+        // stronger with the pointer over the list and opaque under it, also while it is grabbed
+        // (the stock thin style faded it to the track's opacity there, #4611).
+        let mut scroll = egui::style::ScrollStyle::thin();
+        scroll.foreground_color = true;
+        scroll.dormant_handle_opacity = 0.3;
+        scroll.active_handle_opacity = 0.45;
+        scroll.interact_handle_opacity = 1.0;
+        scroll.interact_background_opacity = 0.4;
+        scroll.floating_width = 4.0;
+        if t.bevel {
+            // Classic keeps its full-width bars beside the content, as a solid style lays them out,
+            // but with the thin style's fades, so its black text colour gives a grey thumb.
+            let solid = egui::style::ScrollStyle::solid();
+            scroll.bar_width = solid.bar_width;
+            scroll.floating_width = solid.bar_width;
+            // The room a solid bar takes beside the content, margins included.
+            scroll.floating_allocated_width = solid.allocated_width();
+            scroll.dormant_handle_opacity = 0.45;
+            scroll.active_handle_opacity = 0.6;
         }
         s.spacing.scroll = scroll;
         s.spacing.tooltip_width = 280.0;
@@ -1241,6 +1292,10 @@ pub fn canvas_bg(t: &Tokens) -> Color32 {
     t.canvas
 }
 
+#[cfg(test)]
+mod pasteboard_per_theme_tests;
+#[cfg(test)]
+mod pro_shades_tests;
 #[cfg(test)]
 mod tests;
 

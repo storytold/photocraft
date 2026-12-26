@@ -58,6 +58,27 @@ fn temp_dir(tag: &str) -> std::path::PathBuf {
 }
 
 #[test]
+fn headless_playback_uses_the_applied_comp_and_respects_explicit_ids() {
+    const EXPORT: &str = "file.export.layerCompsToFiles";
+    let (mut s, a, b, comps) = session();
+    let dir = temp_dir("recording");
+    s.execute("layerComp.apply", json!({"comp": comps[0]})).unwrap();
+    s.execute("actions.record", json!({"name": "Export comps"})).unwrap();
+    s.execute(EXPORT, json!({"dir": dir, "prefix": "selection", "selectedOnly": true, "_panelComp": comps[1]})).unwrap();
+    assert!(vis(&s, a) && !vis(&s, b), "the initial export uses the panel selection");
+    s.execute(EXPORT, json!({"dir": dir, "prefix": "explicit", "selectedOnly": true, "comps": [comps[1]]})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    std::fs::remove_file(dir.join("explicit_0001_NoB.png")).unwrap();
+    s.execute("layerComp.apply", json!({"comp": comps[2]})).unwrap();
+    let result = s.execute("actions.play", json!({"action": "Export comps"})).unwrap();
+    assert!(result.get("failed").is_none(), "{result}");
+    assert!(dir.join("selection_0002_NoA.png").is_file(), "the selection export uses the comp applied at playback");
+    assert!(dir.join("explicit_0001_NoB.png").is_file(), "the explicit id still selects the recorded comp");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn run_leaves_document_on_last_comp_with_one_state_each() {
     let (mut s, a, b, comps) = session();
     let dir = temp_dir("run");

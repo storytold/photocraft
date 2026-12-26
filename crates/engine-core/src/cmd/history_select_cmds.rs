@@ -50,6 +50,9 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
         // passed over changed.
         let undoing = target < at;
         let mut changed = if undoing { st.history.current_visibility().to_vec() } else { Vec::new() };
+        let left_samplers = if undoing { st.history.current_color_sampler_change().cloned() } else { None };
+        let left = st.history.row_id(st.history.past_len());
+        let quick_mask_before = doc.quick_mask.is_some();
         let step = if undoing { st.history.undo(doc.clone()) } else { st.history.redo(doc.clone()) };
         let Some((mut d, l)) = step else { break };
         if keep_visibility {
@@ -60,23 +63,29 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
         }
         doc = d;
         layers = Some(l);
+        // Each step passed takes its Color Sampler edit back or makes it again, as Undo / Redo do.
+        if let Some(change) = left_samplers {
+            st.color_samplers = change.before().to_vec();
+        } else if !undoing && let Some(change) = st.history.current_color_sampler_change() {
+            st.color_samplers = change.after().to_vec();
+        }
+        // Each state passed brings back the painting symmetry it keeps, as Undo / Redo do.
+        crate::symmetry_cmds::restore_state_symmetry(st);
+        crate::channel_cmds::pass_quick_mask_row(st, left, undoing, quick_mask_before != doc.quick_mask.is_some());
         at = if target < at { at - 1 } else { at + 1 };
     }
     let Some(layers) = layers else {
         return Err(EngineError::Other("the history can't step right now".into()));
     };
     // Save As changes file identity outside history, as Edit › Undo keeps it.
-    if doc.name != start.name {
-        std::sync::Arc::make_mut(&mut doc).name.clone_from(&start.name);
-    }
+    st.keep_file_identity(&mut doc);
     let damage = crate::layer_multi_cmds::step_damage(&start, &doc);
+    let view_only = std::sync::Arc::ptr_eq(&start, &doc);
     *st.doc_mut() = doc;
     // Stepping only over selection changes keeps a clean document clean (#6865).
     let keep_clean = st.keeps_clean(&start);
     crate::restore_target(st, layers);
-    st.bump_revision(keep_clean);
-    st.last_damage = damage;
-    st.record_damage();
+    st.finish_history_move(view_only, keep_clean, damage);
     if at != target {
         // Not reached (the bounds were checked): the document is consistent at the state reached.
         return Err(EngineError::Other(format!("the history stopped at state {at}")));

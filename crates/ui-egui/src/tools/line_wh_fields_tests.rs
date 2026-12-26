@@ -173,10 +173,11 @@ fn w_then_h_scale_the_line_in_its_own_frame_as_scale_paths_steps() {
 }
 
 #[test]
-fn zero_negative_or_no_number_changes_nothing() {
+fn no_number_changes_nothing() {
+    // A zero or negative value is clamped to 1 px (#19759, `line_tool_wh_range_tests`).
     let (mut h, id) = arrow_bar();
     let before = (arrow(&h, id), steps(&h));
-    for typed in ["0", "-5", "abc", "NaN", "inf"] {
+    for typed in ["abc", "NaN", "inf"] {
         for label in ["W:", "H:"] {
             type_into(&mut h, label, typed);
             assert_eq!((arrow(&h, id), steps(&h)), before, "{label} {typed}");
@@ -265,4 +266,30 @@ fn w_then_h_keep_a_diagonal_plain_line_live() {
     assert_pt(from, [-0.894, 1.789], "H moves the start across the line");
     assert_eq!(undo_label(&h).as_deref(), Some("Scale Paths"));
     assert_eq!(shown(&h, "H:"), 8.0);
+}
+
+/// #23414: a W under the arrowhead's minimum would leave the outline resized but drop the line's live
+/// controls: no edit, and the status line says how small the line can go. The 223.61 px line with a
+/// 15 px wide, 10 px long head allows W 2.24 (its head at 0.1 px) and H 0.1, below the field's own 1 px
+/// floor, so only W can go under. Whole numbers are typed: the harness locale may not read a decimal point.
+#[test]
+fn a_size_under_the_arrowhead_minimum_changes_nothing_and_says_why() {
+    let (mut h, id) = arrow_bar();
+    let before = (arrow(&h, id), steps(&h));
+    {
+        let (label, typed) = ("W:", "2");
+        h.state_mut().ui.status.clear();
+        h.state_mut().ui.status_error = false;
+        type_into(&mut h, label, typed);
+        assert_eq!((arrow(&h, id), steps(&h)), before, "{label} {typed}");
+        let app = h.state();
+        assert!(app.ui.status_error && app.ui.status.contains("2.24 px"), "{label}: {:?}", app.ui.status);
+    }
+    // A W and an H the line can be drawn at still resize it, and it stays live (`arrow` panics otherwise).
+    type_into(&mut h, "W:", "30");
+    type_into(&mut h, "H:", "2");
+    let (from, to, ..) = arrow(&h, id);
+    assert!(near((to[0] - from[0]).hypot(to[1] - from[1]), 30.0, 0.01));
+    assert!(near(shown(&h, "H:"), 2.0, 0.005));
+    assert_eq!(steps(&h), before.1 + 2);
 }

@@ -453,7 +453,7 @@ fn run_gpu(run: &GpuRun, g: &mut Frames<'_>, s: &mut Session, mut params: serde_
 
     // Pen-up: end the dabs and stamp them, read back every touched tile, feed them, commit.
     let t = Instant::now();
-    let last: Vec<GpuDab> = live.finish_dabs().iter().map(gpu_dab).collect();
+    let last: Vec<GpuDab> = live.finish_dabs()?.iter().map(gpu_dab).collect();
     let last_damage = last.iter().fold(Rect::EMPTY, |r, d| r.union(&d.rect)).intersect(&canvas);
     if !last.is_empty() {
         quads += stamp(g, &mut stamp_timer, layer, &last, u64::from(last_damage.width()) * u64::from(last_damage.height()))?;

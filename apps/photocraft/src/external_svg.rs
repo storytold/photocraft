@@ -68,7 +68,15 @@ mod native {
                         #[cfg(target_os = "linux")]
                         if portal {
                             match super::portal::open(&owned, &stopped) {
-                                Ok(()) => watch(owned, initial, None, stopped, send, (POLL_INTERVAL, SAVE_SETTLE), converter.as_deref().map(|e| (e, &source))),
+                                Ok(()) => watch(
+                                    owned,
+                                    initial,
+                                    None,
+                                    stopped,
+                                    send,
+                                    WatchTiming::new(POLL_INTERVAL, SAVE_SETTLE),
+                                    converter.as_deref().map(|e| (e, &source)),
+                                ),
                                 Err(error) => {
                                     let _ = send.try_send(Err(error));
                                 }
@@ -77,9 +85,15 @@ mod native {
                         }
                         if let Some(executable) = executable.as_ref() {
                             match executable.launch(&owned.file) {
-                                Ok(child) => {
-                                    watch(owned, initial, Some(child), stopped, send, (POLL_INTERVAL, SAVE_SETTLE), converter.as_deref().map(|e| (e, &source)))
-                                }
+                                Ok(child) => watch(
+                                    owned,
+                                    initial,
+                                    Some(child),
+                                    stopped,
+                                    send,
+                                    WatchTiming::new(POLL_INTERVAL, SAVE_SETTLE),
+                                    converter.as_deref().map(|e| (e, &source)),
+                                ),
                                 Err(error) => {
                                     let _ = send.try_send(Err(format!("Could not open the vector editor: {error}")));
                                 }
@@ -483,6 +497,8 @@ mod native {
         directory: TempDir,
         pub(super) root: PathBuf,
         pub(super) file: PathBuf,
+        #[cfg(all(test, unix))]
+        read_barrier: std::sync::Mutex<Option<(Sender<()>, Receiver<()>)>>,
     }
 
     impl OwnedSvg {
@@ -526,7 +542,13 @@ mod native {
             let file = root.join(format!("Artwork.{extension}"));
             let mut output = OpenOptions::new().write(true).create_new(true).open(&file).map_err(|e| format!("Cannot create the SVG editing file: {e}"))?;
             output.write_all(svg).and_then(|()| output.sync_all()).map_err(|e| format!("Cannot write the SVG editing file: {e}"))?;
-            Ok(Self { directory, root, file })
+            Ok(Self {
+                directory,
+                root,
+                file,
+                #[cfg(all(test, unix))]
+                read_barrier: std::sync::Mutex::new(None),
+            })
         }
 
         /// Validate the working directory and capture a regular file identity for save settling.
@@ -561,6 +583,11 @@ mod native {
             file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|e| format!("Cannot read the edited SVG: {e}"))?;
             if bytes.is_empty() || bytes.len() > MAX_BYTES {
                 return Err("The edited SVG must contain between 1 byte and 16 MiB".into());
+            }
+            #[cfg(all(test, unix))]
+            if let Some((entered, resume)) = self.read_barrier.lock().map_err(|_| "test read barrier poisoned")?.take() {
+                entered.send(()).map_err(|_| "test read observer disconnected")?;
+                resume.recv_timeout(Duration::from_secs(10)).map_err(|_| "test did not release read")?;
             }
             if bytes.len() != size || &self.stamp()? != expected {
                 return Err(SAVE_IN_PROGRESS.into());
@@ -710,7 +737,7 @@ mod native {
         let (send, updates) = mpsc::sync_channel(2);
         thread::Builder::new()
             .name("photocraft-svg-editor".into())
-            .spawn(move || watch(owned, initial, child, stopped, send, (interval, settle), None))
+            .spawn(move || watch(owned, initial, child, stopped, send, WatchTiming::new(interval, settle), None))
             .map_err(|e| format!("Cannot watch SVG editor saves: {e}"))?;
         Ok(Session { stop, updates, finished: false })
     }
@@ -723,14 +750,48 @@ mod native {
         initial: Vec<u8>,
         editor: PathBuf,
         source: photocraft_ui_egui::ExternalVectorSource,
-    ) -> Result<Session, String> {
+    ) -> Result<(Session, Receiver<()>), String> {
         let (stop, stopped) = mpsc::channel();
         let (send, updates) = mpsc::sync_channel(2);
+        let (first_read, observed) = mpsc::channel();
+        let mut timing = WatchTiming::new(Duration::from_millis(30), Duration::from_millis(100));
+        timing.first_read = Some(first_read);
         thread::Builder::new()
             .name("native-vector-test-watcher".into())
-            .spawn(move || watch(owned, initial, None, stopped, send, (Duration::from_millis(30), Duration::from_millis(100)), Some((&editor, &source))))
+            .spawn(move || watch(owned, initial, None, stopped, send, timing, Some((&editor, &source))))
             .map_err(|e| e.to_string())?;
-        Ok(Session { stop, updates, finished: false })
+        Ok((Session { stop, updates, finished: false }, observed))
+    }
+
+    struct WatchTiming {
+        interval: Duration,
+        settle: Duration,
+        #[cfg(test)]
+        first_read: Option<Sender<()>>,
+    }
+
+    impl WatchTiming {
+        fn new(interval: Duration, settle: Duration) -> Self {
+            Self {
+                interval,
+                settle,
+                #[cfg(test)]
+                first_read: None,
+            }
+        }
+    }
+
+    /// Acknowledge the first settled read after its update has been suppressed or delivered.
+    #[cfg(test)]
+    struct FirstReadReceipt(Option<Sender<()>>);
+
+    #[cfg(test)]
+    impl Drop for FirstReadReceipt {
+        fn drop(&mut self) {
+            if let Some(signal) = self.0.take() {
+                let _ = signal.send(());
+            }
+        }
     }
 
     #[derive(Debug, PartialEq, Eq)]
@@ -777,10 +838,15 @@ mod native {
         mut child: Option<Child>,
         stopped: Receiver<()>,
         send: SyncSender<Result<ExternalVectorSave, String>>,
-        timing: (Duration, Duration),
+        timing: WatchTiming,
         converter: Option<(&Path, &photocraft_ui_egui::ExternalVectorSource)>,
     ) {
-        let (interval, settle) = timing;
+        let WatchTiming {
+            interval,
+            settle,
+            #[cfg(test)]
+            mut first_read,
+        } = timing;
         // The editor may save before the watcher starts. First settled read must compare bytes.
         let mut last_stamp: Option<Stamp> = None;
         let mut pending: Option<(Stamp, Instant)> = None;
@@ -811,6 +877,8 @@ mod native {
             };
             match candidate {
                 Ok(bytes) => {
+                    #[cfg(test)]
+                    let _receipt = FirstReadReceipt(first_read.take());
                     if bytes == last_bytes || failed_source.is_some_and(|hash| hash == *blake3::hash(&bytes).as_bytes()) {
                         last_stamp = pending.as_ref().map(|(stamp, _)| stamp.clone());
                         continue;
@@ -897,6 +965,22 @@ mod native {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn first_settled_read_reports_after_handling_its_update() {
+            let initial = b"<svg/>";
+            let edited = b"<svg><g/></svg>";
+            for expected in [None, Some(edited.as_slice())] {
+                let bytes = expected.unwrap_or(initial);
+                let owned = OwnedSvg::create(bytes).unwrap();
+                // An SVG already supplies its own preview. This test doesn't launch any program.
+                let source = photocraft_ui_egui::ExternalVectorSource { bytes: std::sync::Arc::new(initial.to_vec()), extension: "svg".into(), size: None };
+                let editor = owned.root.join("unused-for-svg-tests");
+                let (mut watcher, settled) = start_native_test(owned, initial.to_vec(), editor, source).unwrap();
+                settled.recv_timeout(Duration::from_secs(10)).expect("the watcher handles its first settled read");
+                assert_eq!(watcher.poll_vector().map(|save| save.unwrap().bytes), expected.map(<[u8]>::to_vec));
+            }
+        }
 
         /// Only VectorCraft gets a regenerated AI working copy: Illustrator, another program or a
         /// bundle opened through LaunchServices gets the original.
@@ -1300,8 +1384,41 @@ mod native {
             assert!(!read_failed(gone, &mut pending, &mut last_stamp, &mut last_error, &send), "a dropped UI ends the watcher");
         }
 
-        /// Saves that replace the file while it is being read deliver only complete SVGs, never
-        /// a transient error, and the final stable save always arrives.
+        /// Replacing an open snapshot before its final stamp must retry silently.
+        #[cfg(unix)]
+        #[test]
+        fn replacement_during_read_delivers_only_the_final_save() {
+            let initial = b"<svg/>".to_vec();
+            let owned = OwnedSvg::create(&initial).unwrap();
+            let file = owned.file.clone();
+            let replacement = file.with_extension("next");
+            let (entered, reading) = mpsc::channel();
+            let (resume, resumed) = mpsc::channel();
+            *owned.read_barrier.lock().unwrap() = Some((entered, resumed));
+            std::fs::write(&file, b"<svg>superseded</svg>").unwrap();
+
+            let (stop, stopped) = mpsc::channel();
+            let (send, updates) = mpsc::sync_channel(2);
+            let (first_read, handled) = mpsc::channel();
+            let mut timing = WatchTiming::new(Duration::from_millis(1), Duration::ZERO);
+            timing.first_read = Some(first_read);
+            let worker = thread::spawn(move || watch(owned, initial, None, stopped, send, timing, None));
+
+            reading.recv_timeout(Duration::from_secs(10)).expect("watcher read the superseded file");
+            let final_svg = b"<svg>final</svg>";
+            std::fs::write(&replacement, final_svg).unwrap();
+            std::fs::rename(&replacement, &file).unwrap();
+            resume.send(()).unwrap();
+            handled.recv_timeout(Duration::from_secs(10)).expect("watcher handles the final settled read");
+            stop.send(()).unwrap();
+            worker.join().unwrap();
+            let save = updates.try_recv().expect("final save").expect("no transient error");
+            assert_eq!(save.bytes, final_svg);
+            assert!(matches!(updates.try_recv(), Err(mpsc::TryRecvError::Disconnected)), "exactly one delivery");
+        }
+
+        /// Exercise burst replacement independently of the forced read.
+        /// Every delivered snapshot must be complete and the final stable save must arrive.
         #[cfg(unix)]
         #[test]
         fn saves_replaced_during_reads_deliver_the_final_save_without_transient_errors() {
@@ -1311,6 +1428,8 @@ mod native {
             let mut session = start(owned, initial, None, Duration::from_millis(1), Duration::ZERO).unwrap();
             let final_svg = b"<svg>final</svg>".to_vec();
             let expected = final_svg.clone();
+            let final_renamed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let writer_renamed = final_renamed.clone();
             let writer = thread::spawn(move || {
                 let next = file.with_extension("next");
                 for i in 0..300usize {
@@ -1321,12 +1440,22 @@ mod native {
                 }
                 std::fs::write(&next, &final_svg).unwrap();
                 std::fs::rename(&next, &file).unwrap();
+                writer_renamed.store(true, std::sync::atomic::Ordering::Release);
             });
             let deadline = Instant::now() + Duration::from_secs(20);
             let mut deliveries = 0usize;
             loop {
-                match update(&mut session, deadline) {
-                    Ok(bytes) => {
+                let now = Instant::now();
+                let received = if now >= deadline { Err(mpsc::RecvTimeoutError::Timeout) } else { session.updates.recv_timeout(deadline - now) };
+                let update = received.unwrap_or_else(|error| {
+                    panic!(
+                        "waiting for final SVG: {error:?}, final rename completed: {}, complete deliveries: {deliveries}",
+                        final_renamed.load(std::sync::atomic::Ordering::Acquire)
+                    )
+                });
+                match update {
+                    Ok(save) => {
+                        let bytes = save.bytes;
                         deliveries += 1;
                         assert!(bytes.starts_with(b"<svg>") && bytes.ends_with(b"</svg>"), "a torn save was delivered");
                         // Only the writer's last save has this content.
@@ -1385,7 +1514,10 @@ mod native {
             assert!(owned.read(&stamp).is_err());
             assert!(owned.overwrite(b"<svg/>").is_err());
             std::fs::remove_file(&owned.file).unwrap();
-            rustix::fs::mkfifoat(rustix::fs::CWD, &owned.file, rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR).unwrap();
+            // The POSIX `mkfifo` utility, as `crates/plugins/tests/abi.rs` does: rustix has no
+            // `mkfifoat` for Apple targets, so calling it kept this test from compiling on macOS.
+            let status = std::process::Command::new("mkfifo").arg(&owned.file).status().unwrap();
+            assert!(status.success(), "mkfifo failed with {status}");
             assert!(owned.stamp().is_err());
             let began = Instant::now();
             assert!(owned.read(&stamp).is_err());

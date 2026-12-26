@@ -190,6 +190,23 @@ impl Document {
         let top = self.layers.get(*path.first()?)?;
         top.artboard().map(|_| top.id)
     }
+
+    /// Whether layer `id` sits inside an artboard, or in a temporary document whose caller took
+    /// it out of one ([`Document::from_artboard`]): effects that frame themselves differently
+    /// inside an artboard must do so in both.
+    pub fn in_artboard(&self, id: LayerId) -> bool {
+        self.artboard_of(id).is_some() || self.path_of(id).and_then(|p| self.layers.get(*p.first()?)).is_some_and(|top| self.from_artboard.contains(&top.id))
+    }
+
+    /// Marks the top-level layers `ids` of this (temporary) document as taken out of an artboard
+    /// in `source`, the document they came from (see [`Document::in_artboard`]).
+    pub fn mark_from_artboard(&mut self, source: &Document, ids: impl IntoIterator<Item = LayerId>) {
+        for id in ids {
+            if source.in_artboard(id) && !self.from_artboard.contains(&id) {
+                self.from_artboard.push(id);
+            }
+        }
+    }
 }
 
 impl Layer {

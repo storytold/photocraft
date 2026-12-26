@@ -216,22 +216,78 @@ fn no_colour_in_the_pen_fill_swatch_leaves_the_next_pen_shape_unfilled() {
     assert!(the_shape(&h).fill.is_some(), "Solid: the next Pen shape is filled again");
 }
 
-/// A Pen-bar pick edits the tool defaults, never the shape layer that happens to be active: the
-/// layer keeps its own paint and no History step is added (the Pen row is the next shape's, as
-/// the Shape tools' bar without a selection; Properties remains the way to edit a layer).
-#[test]
-fn a_pen_bar_pick_leaves_the_active_shape_layer_alone() {
+/// The Pen bar with a rectangle shape layer selected: red fill, blue 20 px stroke, 200 x 100 px,
+/// while the tool's own defaults for the next shape are a 36 px red stroke.
+fn bar_with_selected_shape() -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = shape_bar();
-    h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [20, 20, 60, 40], "fill": "#336699"})).unwrap();
+    let app = h.state_mut();
+    app.ui.tool_options.stroke_width = 36.0;
+    app.ui.tool_options.shape_stroke_color = [1.0, 0.0, 0.0, 1.0];
+    app.run("shape.create", json!({"kind": "rect", "rect": [20, 20, 200, 100], "fill": "#ff0000", "stroke": {"width": 20, "color": "#0000ff"}})).unwrap();
     h.run_steps(2);
+    h
+}
+
+/// #26846, measured: with a shape layer selected the Pen's Shape-mode bar shows that layer's
+/// stroke width and size, the values the Properties panel shows, not the next shape's defaults.
+#[test]
+fn the_pen_bar_shows_the_selected_shape_layers_stroke_and_size() {
+    let h = bar_with_selected_shape();
+    assert_eq!(field_text(&h, "Stroke width"), "20", "the layer's stroke width, not the tool's 36 px");
+    assert_eq!((field_number(&h, "W:"), field_number(&h, "H:")), (200.0, 100.0), "the layer's size");
+}
+
+/// #26846, measured: a Fill pick in the Pen bar changes the selected shape layer's fill at once,
+/// as the Shape tools' bar does; the pick still sets the next shape's fill.
+#[test]
+fn a_pen_bar_pick_edits_the_selected_shape_layer() {
+    let mut h = bar_with_selected_shape();
     let before = h.state().session.active().unwrap().history.past_len();
     chip(&h, "Fill:").click();
     h.run_steps(4);
     click_swatch(&mut h, "RGB Green");
     let app = h.state();
-    assert_eq!(color_of(the_shape(&h).fill.as_ref().expect("a fill")), [0.2, 0.4, 0.6, 1.0], "the active layer keeps its own fill");
-    assert_eq!(app.session.active().unwrap().history.past_len(), before, "no document edit");
-    assert_eq!(app.session.tools.foreground, [0.0, 1.0, 0.0, 1.0], "the pick reached the tool, as the shape tools' bar does");
+    assert_eq!(color_of(the_shape(&h).fill.as_ref().expect("a fill")), [0.0, 1.0, 0.0, 1.0], "the selected layer takes the picked fill");
+    assert!(app.session.active().unwrap().history.past_len() > before, "the edit is a History step");
+    assert_eq!(app.ui.tool_options.shape_fill_color, [0.0, 1.0, 0.0, 1.0], "the pick also sets the next shape's fill");
+    assert_eq!(app.session.tools.foreground, [0.0, 0.0, 0.0, 1.0], "the foreground is left alone (#6695)");
+}
+
+/// #26846: a stroke width typed into the Pen bar changes the selected layer's stroke.
+#[test]
+fn a_pen_bar_stroke_width_edits_the_selected_shape_layer() {
+    let mut h = bar_with_selected_shape();
+    field(&h, "Stroke width").click();
+    h.run_steps(1);
+    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("5".into()));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(the_shape(&h).stroke.expect("the layer keeps its stroke").width, 5.0, "the layer takes the typed width");
+}
+
+/// #26846 review: a locked selected layer refuses a Pen-bar edit, and the next shape's paint and
+/// stroke stay as they were, as with the full Color Picker.
+#[test]
+fn a_locked_selected_layer_leaves_the_pen_bar_defaults_alone() {
+    let mut h = bar_with_selected_shape();
+    h.state_mut().run("layer.lockLayers", json!({"all": true})).unwrap();
+    h.run_steps(2);
+    let options = h.state().ui.tool_options.clone();
+    chip(&h, "Fill:").click();
+    h.run_steps(4);
+    click_swatch(&mut h, "RGB Green");
+    field(&h, "Stroke width").click();
+    h.run_steps(1);
+    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("5".into()));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    let sh = the_shape(&h);
+    assert_eq!(color_of(sh.fill.as_ref().expect("a fill")), [1.0, 0.0, 0.0, 1.0], "the locked layer keeps its fill");
+    assert_eq!(sh.stroke.expect("a stroke").width, 20.0, "the locked layer keeps its width");
+    let o = &h.state().ui.tool_options;
+    assert_eq!((o.shape_fill_color, o.stroke_width), (options.shape_fill_color, options.stroke_width), "the next shape's defaults are unchanged");
 }
 
 // ---------------------------------------------------------------------------------------------

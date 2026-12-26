@@ -17,6 +17,7 @@ const TABLES: &[Table] = &[
     ("eraser_cmds", crate::eraser_cmds::specs),
     ("retouch_cmds", crate::retouch_cmds::specs),
     ("adjustment_brush_cmds", crate::adjustment_brush_cmds::specs),
+    ("selection_brush_cmds", crate::selection_brush_cmds::specs),
     ("redeye_cmds", crate::redeye_cmds::specs),
     ("paint_cmds", crate::paint_cmds::specs),
     ("fill_key_cmds", crate::fill_key_cmds::specs),
@@ -65,12 +66,44 @@ pub fn register(install: &mut Install) {
     install.incomplete.push(INCOMPLETE);
     let hooks = &mut install.hooks;
     hooks.coalesce_journal.push(crate::brush_cmds::coalesce_journal);
-    // The Magic Eraser's alert for an Indexed Color or Bitmap document (#12032), the same error
-    // its `run` gives: checked as the command is admitted too, so a floating selection stays
-    // floating (#13169).
-    hooks.admit.push(|s, id, _| match s.active().and_then(|st| crate::eraser_cmds::magic_eraser_refusal(&st.doc)) {
-        Some(why) if id == "paint.magicEraser" => Err(crate::EngineError::Other(why.into())),
-        _ => Ok(()),
+    // Refuse eraser and Patch targets at admission so an invalid stroke leaves a floating selection in place.
+    // The Gradient's Indexed Color (#17536) and RGB 32-bit mode (#17531) refusals are checked there too, for the same reason.
+    hooks.admit.push(|s, id, params| {
+        // The Magic Eraser in Quick Mask (#31477), likewise.
+        if id == "paint.magicEraser"
+            && let Some(why) = crate::eraser_cmds::magic_eraser_press_refusal(s, params)
+        {
+            return Err(crate::EngineError::Other(why.into()));
+        }
+        // The Red Eye tool's refusals (a mask or channel target, an adjustment layer, several selected
+        // layers), likewise (#12574).
+        if id == "paint.redEye" {
+            return crate::redeye_cmds::target_refusal(s, params);
+        }
+        let refusal = match id {
+            // After the mode and target refusals, a locked layer before a generative one, as the commands do.
+            "paint.magicEraser" => match s.active().and_then(|st| crate::eraser_cmds::magic_eraser_refusal(&st.doc)) {
+                Some(why) => Some(why),
+                None => return crate::eraser_cmds::target_layer_refusal(s, params).map_or(Ok(()), Err),
+            },
+            "paint.backgroundEraser" => match s
+                .active()
+                .and_then(|st| crate::eraser_cmds::background_eraser_refusal(&st.doc))
+                .or_else(|| crate::eraser_cmds::background_eraser_target_refusal(s, params))
+            {
+                Some(why) => Some(why),
+                None => return crate::eraser_cmds::target_layer_refusal(s, params).map_or(Ok(()), Err),
+            },
+            "paint.gradient" => return crate::paint_cmds::gradient_mode_refusal(s, params),
+            "paint.spotHealing" => return crate::retouch_cmds::spot_healing_admit(s, params),
+            "paint.outlineFill" => return crate::paint_cmds::outline_fill_mode_refusal(s, &crate::channel_cmds::inject_target(s, id, params.clone())),
+            // The Patch tool's refusals that need no geometry, before a floating selection drops (CodeRabbit on #16178).
+            "paint.patch" => crate::retouch_cmds::patch_admit_refusal(s, &crate::channel_cmds::inject_target(s, id, params.clone())),
+            // The Remove tool's Indexed Color refusal (#32973), here so a floating selection stays; planning keeps its own.
+            "paint.remove" => return crate::retouch_cmds::remove_indexed_refusal(s, &crate::channel_cmds::inject_target(s, id, params.clone())),
+            _ => None,
+        };
+        refusal.map_or(Ok(()), |why| Err(crate::EngineError::Other(why.into())))
     });
 }
 

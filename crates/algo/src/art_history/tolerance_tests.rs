@@ -58,6 +58,7 @@ fn paint(dest: &[f32], dabs: &[Dab], tolerance: f32) -> Vec<f32> {
         selection: None,
         lock_transparent: false,
         alpha: Some(3),
+        white: None,
     };
     stamp(&mut p).unwrap();
     out
@@ -130,6 +131,7 @@ fn tolerance_zero_paints_everywhere() {
         selection: None,
         lock_transparent: false,
         alpha: Some(3),
+        white: None,
     };
     assert!(stamp(&mut p).unwrap() > 0);
 }

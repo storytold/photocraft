@@ -3,6 +3,7 @@ use super::{
     Affine, AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Kerning, Orientation, ParagraphRun, ParagraphStyle, Point, TextAlign,
     TextLayer, TextRun, TextShape, TextWarp, TySh, dnum, ed, engine_data, enum_value, guess_from_postscript, parse_tysh,
 };
+use photocraft_doc::text::{DynamicLayout, DynamicPosition, DynamicText};
 
 /// Parses the document's `Txt2` block (Photoshop's text engine data for all type layers).
 pub fn parse_txt2(data: &[u8]) -> Option<E> {
@@ -17,14 +18,15 @@ pub fn parse_txt2(data: &[u8]) -> Option<E> {
 /// Applies what Photoshop keeps only in `Txt2` to `layer`, read from `tysh`: the automatic
 /// kerning modes (EngineData writes Optical and "0" alike as `AutoKerning true`) and the
 /// OpenType settings besides (discretionary) ligatures: stylistic sets, contextual alternates,
-/// swashes and the rest ([`TXT2_FEATURES`]), which Photoshop leaves out of EngineData. Only when
-/// the layer's `TextIndex` entry still holds the layer's text (an edit elsewhere leaves `Txt2`
-/// stale).
+/// swashes and the rest ([`TXT2_FEATURES`]), which Photoshop leaves out of EngineData, and the
+/// glyph alternates single characters are set to ([`txt2_alternate`]). Only when the layer's
+/// `TextIndex` entry still holds the layer's text (an edit elsewhere leaves `Txt2` stale).
 ///
 /// Observed layout: `Txt2 /1` is the list of text objects; an object's `/0` is its text model
-/// with `/0` the text (`\r` breaks, trailing `\r`) and `/6 /0` its style runs, each
-/// `<< /0 << /0 << … /6 <<style>> >> >> /1 utf16-length >>`; style key `/11` is the auto-kern
-/// mode of the pair after each character: 0 manual, 1 metrics, 2 optical.
+/// with `/0` the text (`\r` breaks, trailing `\r`), `/6 /0` its style runs, each
+/// `<< /0 << /0 << … /6 <<style>> >> >> /1 utf16-length >>`, and `/9 /0` its glyph alternates,
+/// each `<< /0 <<alternate>> /1 utf16-length >>`; style key `/11` is the auto-kern mode of the
+/// pair after each character: 0 manual, 1 metrics, 2 optical.
 pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
     let Some(index) = parse_tysh(tysh).and_then(|t| match t.text.get("TextIndex") {
         Some(D::Integer(i)) => usize::try_from(*i).ok(),
@@ -35,21 +37,18 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
     // The numbered object, else the older Photoshop's at `/DocumentObjects /TextObjects` (named
     // keys: run lengths under `Length`, the style under `RunData /StyleSheet /Features`, the
     // auto-kern mode under `AutoKern`).
-    let numbered = txt2
-        .path(&["1", "1"])
-        .and_then(E::as_array)
-        .and_then(|a| a.get(index))
-        .and_then(|o| o.get("0"))
-        .and_then(|model| Some((model.get("0").and_then(E::as_str)?, model.path(&["6", "0"]).and_then(E::as_array)?)));
+    let numbered = txt2.path(&["1", "1"]).and_then(E::as_array).and_then(|a| a.get(index)).and_then(|o| o.get("0")).and_then(|model| {
+        Some((model.get("0").and_then(E::as_str)?, model.path(&["6", "0"]).and_then(E::as_array)?, model.path(&["9", "0"]).and_then(E::as_array)))
+    });
     let legacy = || {
         let model = txt2.path(&["DocumentObjects", "TextObjects"]).and_then(E::as_array).and_then(|a| a.get(index))?.get("Model")?;
         Some((model.get("Text").and_then(E::as_str)?, model.path(&["StyleRun", "RunArray"]).and_then(E::as_array)?))
     };
-    let (text, style_runs, is_numbered) = match numbered {
-        Some((text, runs)) => (text, runs, true),
+    let (text, style_runs, alternates, is_numbered) = match numbered {
+        Some((text, runs, alternates)) => (text, runs, alternates, true),
         None => {
             let Some((text, runs)) = legacy() else { return };
-            (text, runs, false)
+            (text, runs, None, false)
         }
     };
     if text.strip_suffix('\r').unwrap_or(text).replace('\r', "\n") != layer.text {
@@ -58,11 +57,43 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
     let (len_key, style_path, kern_key): (&str, &[&str], &str) =
         if is_numbered { ("1", &["0", "0", "6"], "11") } else { ("Length", &["RunData", "StyleSheet", "Features"], "AutoKern") };
     let styles: Vec<(f64, Option<&E>)> = style_runs.iter().map(|r| (r.get(len_key).and_then(E::as_f64).unwrap_or(0.0), r.path(style_path))).collect();
-    let lens = utf16_to_byte_lengths(text, &styles.iter().map(|m| m.0).collect::<Vec<_>>());
-    // Txt2 style per byte segment, then split the model runs at segment boundaries.
-    let mut segs: Vec<(usize, Option<&E>)> = lens.into_iter().zip(styles.iter().map(|m| m.1)).collect();
+    let mut runs = split_at_txt2_runs(layer.char_runs(), text, &styles, |style, txt2_style| {
+        // Txt2 has the exact mode (EngineData's reading also marks neighbours of manual
+        // kerns manual, like Photoshop's legacy reader).
+        match txt2_style.get(kern_key).and_then(E::as_i64) {
+            Some(0) => style.kerning = Kerning::Off,
+            Some(1) => style.kerning = Kerning::Metrics,
+            Some(2) => style.kerning = Kerning::Optical,
+            _ => {}
+        }
+        if is_numbered {
+            add_txt2_features(style, txt2_style);
+        }
+    });
+    // A character's own alternate goes after its run's flag for that feature (0 when the run has it
+    // off): shaping applies the later setting, so the character's pick wins, while the flag stays
+    // the first entry, which is what saving writes back (`build::flag_feature`), so an unedited
+    // save keeps the file's flag whatever the alternate's number.
+    if let Some(alternates) = alternates {
+        let picks: Vec<(f64, Option<(String, u16)>)> = alternates.iter().map(|a| (a.get("1").and_then(E::as_f64).unwrap_or(0.0), txt2_alternate(a))).collect();
+        runs = split_at_txt2_runs(runs, text, &picks, |style, (tag, n)| {
+            if !style.features.iter().any(|f| f.tag == *tag) {
+                style.features.push(photocraft_doc::text::FontFeature { tag: tag.clone(), value: 0 });
+            }
+            style.features.push(photocraft_doc::text::FontFeature { tag: tag.clone(), value: *n });
+        });
+    }
+    layer.runs = runs;
+    layer.sync_summary();
+}
+
+/// `runs` split where the `Txt2` runs `segs` of `text` (UTF-16 length, value) change, each piece
+/// passed to `apply` with its run's value; a piece in a run without one, or past the last run,
+/// keeps its style. Neighbours that end up equal merge.
+fn split_at_txt2_runs<T>(runs: Vec<TextRun>, text: &str, segs: &[(f64, Option<T>)], apply: impl Fn(&mut CharStyle, &T)) -> Vec<TextRun> {
+    let lens = utf16_to_byte_lengths(text, &segs.iter().map(|s| s.0).collect::<Vec<_>>());
+    let mut segs: Vec<(usize, Option<&T>)> = lens.into_iter().zip(segs.iter().map(|s| s.1.as_ref())).collect();
     segs.retain(|s| s.0 > 0);
-    let runs = layer.char_runs();
     let mut out: Vec<TextRun> = Vec::new();
     let (mut si, mut seg_end) = (0usize, segs.first().map_or(usize::MAX, |s| s.0));
     let mut at = 0usize;
@@ -75,17 +106,8 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
             }
             let piece_end = if at < seg_end { end.min(seg_end) } else { end };
             let mut style = r.style.clone();
-            let txt2_style = segs.get(si).and_then(|s| s.1).filter(|_| at < seg_end);
-            // Txt2 has the exact mode (EngineData's reading also marks neighbours of manual
-            // kerns manual, like Photoshop's legacy reader).
-            match txt2_style.and_then(|st| st.get(kern_key)).and_then(E::as_i64) {
-                Some(0) => style.kerning = Kerning::Off,
-                Some(1) => style.kerning = Kerning::Metrics,
-                Some(2) => style.kerning = Kerning::Optical,
-                _ => {}
-            }
-            if let Some(st) = txt2_style.filter(|_| is_numbered) {
-                add_txt2_features(&mut style, st);
+            if let Some(v) = segs.get(si).and_then(|s| s.1).filter(|_| at < seg_end) {
+                apply(&mut style, v);
             }
             let len = piece_end - at;
             match out.last_mut() {
@@ -95,8 +117,21 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
             at = piece_end;
         }
     }
-    layer.runs = out;
-    layer.sync_summary();
+    out
+}
+
+/// The glyph a `Txt2` glyph-alternate entry sets its characters to, as the OpenType feature and
+/// alternate number that pick it: `<< /0 << /0 glyph /1 (tag) /2 [ n ] >> >>`, an empty `/0`
+/// where the characters have none. Photoshop writes one when a character is set to one of its
+/// alternates (the Glyphs panel, or the alternates offered under a selected character), e.g.
+/// `(salt) [ 2 ]` for the second stylistic alternate. A feature at value n picks alternate n of
+/// the glyph's list, as the feature's own on/off flag picks the first; the glyph id itself is
+/// only Photoshop's record of what that gave in the file's font.
+fn txt2_alternate(entry: &E) -> Option<(String, u16)> {
+    let pick = entry.path(&["0", "0"])?;
+    let tag = pick.get("1").and_then(E::as_str).filter(|t| t.len() == 4 && t.is_ascii())?;
+    let n = pick.get("2").and_then(E::as_array)?.first()?.as_i64()?;
+    Some((tag.to_string(), u16::try_from(n).ok().filter(|n| *n > 0)?))
 }
 
 /// The frame (`Txt2 /0 /8 /0` entry) of text object `index`: its rendered frame's `/10` names it
@@ -207,11 +242,53 @@ pub fn apply_txt2_frame(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
     if inside(origin) || !inside(to_text.apply(origin)) {
         return;
     }
-    {
-        // From the file's own transform: the frame's anchor is exact, so it replaces the
-        // ink-box estimate `legacy_point_origin` made for such point text (#1469), which put
-        // the baseline at the ink's top and the anchor at the ink's left whatever the alignment.
-        layer.transform = t.transform.mul(&to_text);
+    // From the file's own transform: the frame's anchor is exact, so it replaces the
+    // ink-box estimate `legacy_point_origin` made for such point text (#1469), which put
+    // the baseline at the ink's top and the anchor at the ink's left whatever the alignment.
+    let (to_text, shape) = unscaled_frame(&layer.shape, &to_text, matrix.determinant().abs().sqrt()).unwrap_or((to_text, None));
+    layer.transform = t.transform.mul(&to_text);
+    if let Some(shape) = shape {
+        layer.shape = shape;
+    }
+}
+
+/// `to_text` (a `Txt2` frame's placement in the `TySh` text space) without its uniform scale
+/// `scale`, and for box text the box that keeps the extent the scaled frame gave it. The frame's
+/// scale places the frame; it is no scale of the type (#1431, #8314): the reference application
+/// shows and draws the size EngineData holds. Folded into the layer transform, the scale showed
+/// the type 3% small in a frame scaled 0.97, and drew it larger in a frame scaled up, as soon as
+/// an edit redrew it.
+/// The frame's origin still lands where the whole matrix puts it. `None` when there is no scale
+/// to take out (or the shape is not point or box text, which keep the whole matrix).
+fn unscaled_frame(shape: &TextShape, to_text: &Affine, scale: f64) -> Option<(Affine, Option<TextShape>)> {
+    if !scale.is_finite() || scale <= 1e-9 || (scale - 1.0).abs() <= 1e-9 {
+        return None;
+    }
+    let [a, b, c, d, e, f] = to_text.m;
+    // Only a uniform scale (both axes of the linear part as long as `scale`, so no stretch and
+    // no skew) is the frame's placement; any other matrix keeps the whole of it.
+    let uniform = |len: f64| (len - scale).abs() <= 1e-6 * scale;
+    if !uniform(a.hypot(b)) || !uniform(c.hypot(d)) {
+        return None;
+    }
+    let (a, b, c, d) = (a / scale, b / scale, c / scale, d / scale);
+    match *shape {
+        // Point text: the anchor is the layer origin; it stays at the frame's anchor.
+        TextShape::Point => {
+            let o = to_text.apply(Point::new(0.0, 0.0));
+            let m = [a, b, c, d, o.x, o.y];
+            m.iter().all(|v| v.is_finite()).then_some((Affine { m }, None))
+        }
+        // Box text: `BoxBounds` are in the frame's space; scaled into the unscaled frame they keep
+        // the box's text-space corner and size.
+        TextShape::Box { x, y, width, height } => {
+            let s = |v: f32| (f64::from(v) * scale) as f32;
+            let (x, y, width, height) = (s(x), s(y), s(width), s(height));
+            let m = [a, b, c, d, e, f];
+            (m.iter().all(|v| v.is_finite()) && [x, y, width, height].iter().all(|v| v.is_finite()))
+                .then_some((Affine { m }, Some(TextShape::Box { x, y, width, height })))
+        }
+        TextShape::Area { .. } | TextShape::Path { .. } => None,
     }
 }
 
@@ -289,6 +366,7 @@ pub fn text_layer_from_tysh(data: &[u8], dpi: f32) -> Option<TextLayer> {
             });
         }
     }
+    layer.dynamic = dynamic_text(&t.text);
     let k = 72.0 / if dpi.is_finite() && dpi > 0.0 { dpi } else { 72.0 };
     if let Some(e) = engine_data(&t.text) {
         // Without an `Ornt` key, the engine data's writing direction says it (2 = vertical).
@@ -296,6 +374,8 @@ pub fn text_layer_from_tysh(data: &[u8], dpi: f32) -> Option<TextLayer> {
             layer.orientation = Orientation::Vertical;
         }
         apply_engine_data(&mut layer, &e, txt.as_deref(), k);
+        // Fractional widths is on unless the file says otherwise (#5608).
+        layer.fractional_widths = e.path(&["EngineDict", "UseFractionalGlyphWidths"]).and_then(E::as_bool) != Some(false);
     } else {
         layer.text = txt.unwrap_or_default().replace('\r', "\n");
     }
@@ -312,6 +392,97 @@ pub fn text_layer_from_tysh(data: &[u8], dpi: f32) -> Option<TextLayer> {
     }
     layer.sync_summary();
     Some(layer)
+}
+
+/// Gives a layer that has no layout the one its saved `TySh` record stores. A `.pcraft` saved
+/// before the layout was kept has no `dynamic` on its type layers, though their record still holds
+/// the keys; rebuilding that record from the layer as it is would turn the layout off. Call it
+/// before rebuilding a record from a layer that was loaded, not when the layout is being turned
+/// off.
+pub fn restore_dynamic_text(layer: &mut TextLayer) {
+    if layer.dynamic.is_none() {
+        layer.dynamic = layer.psd_raw.as_deref().and_then(|raw| dynamic_text(&parse_tysh(raw)?.text));
+    }
+}
+
+/// The prefix of every Dynamic Text key of a type descriptor.
+pub(super) const DYNAMIC_PREFIX: &str = "textDynamic";
+/// `textDynamicConvert`'s value for each layout.
+pub(super) const DYNAMIC_LAYOUTS: [(DynamicLayout, &str); 4] = [
+    (DynamicLayout::Block, "textDynamicToBlockType"),
+    (DynamicLayout::Circle, "textDynamicToCircle"),
+    (DynamicLayout::Arch, "textDynamicToSemiCircleUp"),
+    (DynamicLayout::Bow, "textDynamicToSemiCircleDown"),
+];
+/// The prefix of `textDynamicPathAlignment`'s values.
+const DYNAMIC_ALIGNMENT: &str = "textDynamicPathAlignment";
+/// `textDynamicPathAlignment` and `textDynamicPathAlignTo` for each position.
+pub(super) const DYNAMIC_POSITIONS: [(DynamicPosition, &str, &str); 3] = [
+    (DynamicPosition::Above, "textDynamicPathAlignmentHorizontalOrCenter", "Top"),
+    (DynamicPosition::Centered, "textDynamicPathAlignmentEmboxCenter", "Center"),
+    (DynamicPosition::Below, "textDynamicPathAlignmentCapHeight", "Bottom"),
+];
+
+/// The Dynamic Text layout a type descriptor's `textDynamic*` keys store. `None` for ordinary
+/// type, for Dynamic Text turned off (`textDynamicMagicPath` false), and for keys that are
+/// malformed (a value of another type, an unknown value, a spacing out of range): such a layer
+/// opens as ordinary type, and `build_tysh` keeps its keys as they were read.
+pub(super) fn dynamic_text(text: &Descriptor) -> Option<DynamicText> {
+    let convert = dynamic_enum(text, "textDynamicConvert")??;
+    let layout = DYNAMIC_LAYOUTS.iter().find(|(_, v)| *v == convert)?.0;
+    match text.get("textDynamicMagicPath") {
+        None | Some(D::Boolean(true)) => {}
+        Some(_) => return None,
+    }
+    let d = DynamicText::new(layout);
+    if layout.is_path() {
+        return dynamic_path(text, d);
+    }
+    let word_spacing = dynamic_spacing(text, "textDynamicWordGapV2", d.word_spacing, DynamicText::WORD_SPACING_MIN, DynamicText::WORD_SPACING_MAX)?;
+    // Files with gaps down to -50 % were accepted before; such a gap opens as the smallest one.
+    let line_spacing = dynamic_spacing(text, "textDynamicLineGap", d.line_spacing, -0.5, DynamicText::LINE_SPACING_MAX)?.max(DynamicText::LINE_SPACING_MIN);
+    Some(DynamicText { word_spacing, line_spacing, ..d })
+}
+
+/// `d` (Circle, Arch or Bow) with the position and direction the path keys store; a missing key
+/// keeps `d`'s value. `None` when a key is malformed.
+fn dynamic_path(text: &Descriptor, d: DynamicText) -> Option<DynamicText> {
+    let position = match (dynamic_enum(text, "textDynamicPathAlignment")?, dynamic_enum(text, "textDynamicPathAlignTo")?) {
+        (None, None) => d.position,
+        (Some(alignment), Some(to)) => {
+            // Read the alignment with or without its prefix; it is written with it.
+            DYNAMIC_POSITIONS.iter().find(|(_, a, t)| (*a == alignment || a.strip_prefix(DYNAMIC_ALIGNMENT) == Some(alignment.as_str())) && *t == to)?.0
+        }
+        _ => return None,
+    };
+    let reverse = match dynamic_enum(text, "textDynamicPathDirection")?.as_deref() {
+        None | Some("Clockwise") => false,
+        Some("CounterClockwise") => true,
+        Some(_) => return None,
+    };
+    // The offsets are not part of the model (what they do is not known); a layer whose layout is
+    // unchanged keeps them as read. Only their type is checked.
+    let offsets_ok = ["textDynamicPathStartOffset", "textDynamicPathEndOffset"].iter().all(|k| text.get(k).is_none() || dnum(text.get(k)).is_some());
+    offsets_ok.then_some(DynamicText { position, reverse, ..d })
+}
+
+/// A Dynamic Text spacing: `default` when `key` is missing, `None` when it is not a number in
+/// `min..=max`.
+fn dynamic_spacing(text: &Descriptor, key: &str, default: f32, min: f32, max: f32) -> Option<f32> {
+    match text.get(key) {
+        None => Some(default),
+        v => dnum(v).filter(|g| (f64::from(min)..=f64::from(max)).contains(g)).map(|g| g as f32),
+    }
+}
+
+/// `Some(None)` when `key` is missing, `Some(Some(value))` for an enumerated value, `None` for a
+/// value of another type.
+fn dynamic_enum(text: &Descriptor, key: &str) -> Option<Option<String>> {
+    match text.get(key) {
+        None => Some(None),
+        Some(D::Enumerated { value, .. }) => Some(Some(String::from_utf8_lossy(value.as_bytes()).into_owned())),
+        Some(_) => None,
+    }
 }
 
 /// Refines a legacy point-text estimate after imported fonts and styles have been resolved.
@@ -376,6 +547,12 @@ fn legacy_point_origin(t: &TySh) -> Option<[f64; 2]> {
     // are the signature of this old writer. Requiring that the bounding-box origin is closer to
     // the document prevents applying the correction again after export/import.
     if !(bounds[0].abs().max(bounds[1].abs()) > 1024.0 && origin_distance > 4096.0 && shifted_distance < origin_distance) {
+        return None;
+    }
+    // The writer also stores a tight ink box in `boundingBox`, which differs from the layout box
+    // in `bounds`. Identical boxes mean there is no ink box to realign to, so the transform is
+    // already correct, just large (a big canvas and font) (#11615).
+    if descriptor_rect(&t.text, "bounds").is_some_and(|layout_box| layout_box.iter().zip(bounds).all(|(l, b)| (l - b).abs() < 0.01)) {
         return None;
     }
 

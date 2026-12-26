@@ -1,6 +1,6 @@
 use super::display::{canvas_display, display_doc, display_image};
 use super::strokes::live_stroke;
-use super::textures::effect_reach;
+use super::textures::committed_damage;
 use super::{Document, PhotocraftApp, Rect};
 use egui::TextureOptions;
 
@@ -17,7 +17,11 @@ const NAVIGATOR_SETTLE_MS: f64 = 200.0;
 /// of document `idx` and catches up on release: each step of the drag is a new preview, and a
 /// thumbnail composite of the whole document per step makes painting lag on large images.
 pub(super) fn navigator_waits_for_drag(app: &PhotocraftApp, idx: usize) -> bool {
-    crate::move_ui::showing(app) || crate::patch_preview::showing(app) || crate::cam_preview::showing(app) || live_stroke(app, idx).is_some()
+    crate::move_ui::showing(app)
+        || crate::patch_preview::showing(app)
+        || crate::cam_preview::showing(app)
+        || crate::cam_preview::drag_showing(app)
+        || live_stroke(app, idx).is_some()
 }
 
 /// The Navigator panel's image of document `idx`. With the CPU canvas that is the canvas texture
@@ -39,6 +43,8 @@ pub fn navigator_gpu_view(app: &PhotocraftApp, idx: usize, rect: Rect, ctx: &egu
         center: [w as f32 / 2.0, h as f32 / 2.0],
         rotation: 0.0,
         view_key: egui::Id::unique(("pc-navigator", ctx.viewport_id(), idx)).value(),
+        // The Navigator stays a filtered thumbnail whatever View › Pixel Art Preview says.
+        unfiltered: false,
         ..params
     })
 }
@@ -70,8 +76,8 @@ pub fn navigator_waits_for_gpu(app: &PhotocraftApp, idx: usize, ctx: &egui::Cont
 
 pub fn navigator_texture(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize) -> Option<egui::TextureId> {
     // Keyed by the document snapshot, not its revision: selecting a layer changes no pixels.
-    let (snapshot, id, revision, damage_from, last_damage) =
-        app.session.documents().get(idx).map(|st| (std::sync::Arc::downgrade(&st.doc), st.doc.id, st.revision, st.damage_from(), st.last_damage))?;
+    let (snapshot, id, revision, (damage_from, last_damage)) =
+        app.session.documents().get(idx).map(|st| (std::sync::Arc::downgrade(&st.doc), st.doc.id, st.revision, committed_damage(st)))?;
     let (doc, preview_key) = display_doc(app, idx);
     let (display, display_key) = canvas_display(app, &doc, None);
     // A tile that fails to read and recovers keeps the snapshot and its revision: the picture and its partial updates
@@ -111,7 +117,7 @@ pub fn navigator_texture(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usiz
     {
         let mut t = t.clone();
         if !d.is_empty() {
-            let buf = photocraft_compose::render_reduced_damage(&doc, size.0, size.1, d.inflate(effect_reach(&doc.layers)));
+            let buf = photocraft_compose::render_reduced_damage(&doc, size.0, size.1, d);
             let r = buf.rect;
             if !r.is_empty() {
                 t.set_partial([r.x0 as usize, r.y0 as usize], display_image(display.as_deref(), &buf), TextureOptions::LINEAR);
