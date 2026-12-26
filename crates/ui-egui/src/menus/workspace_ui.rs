@@ -247,8 +247,10 @@ fn forget_deleted(app: &mut PhotocraftApp) {
     let stored = &app.session.prefs().workspace_set;
     if hidden.iter().any(|id| layouts.iter().any(|key| stored.get(key).and_then(|kept| kept.get(id)).is_some())) {
         app.session.prefs.edit(|p| {
-            for kept in layouts.iter().filter_map(|key| p.workspace_set.get_mut(key)?.as_object_mut()) {
-                kept.retain(|id, _| !hidden.contains(id));
+            for key in layouts {
+                if let Some(kept) = p.workspace_set.get_mut(key).and_then(Value::as_object_mut) {
+                    kept.retain(|id, _| !hidden.contains(id));
+                }
             }
         });
     }
@@ -406,8 +408,8 @@ fn migrate(app: &mut PhotocraftApp, prefs: &Preferences, set: &mut WorkspaceSet<
     true
 }
 
-/// Writes the set and the deleted built-in workspaces to the preferences. The one writer of
-/// `Preferences::workspace_set` and `Preferences::deleted_workspaces`: every change of either ends here.
+/// Writes the set and the deleted built-in workspaces to the preferences: every change of either ends here. Besides it,
+/// only [`forget_deleted`] takes layouts out of the stored set, and [`restore_defaults`] clears the stored deletions.
 fn store(app: &mut PhotocraftApp) {
     forget_deleted(app);
     let value = serde_json::to_value(&app.workspaces.set).unwrap_or_default();
@@ -672,6 +674,7 @@ pub(crate) fn answer_delete_builtin(app: &mut PhotocraftApp, _ctx: &egui::Contex
     // before it gets here. Refused, the question is asked again.
     let name = app.workspaces.set.find(&id).map(|w| w.name.clone()).unwrap_or_default();
     if app.automation_input
+        && not_deletable(app, &id).is_none()
         && let Some(authorize) = app.services.automation_command.as_ref()
         && let Err(error) = authorize("window.workspace.deleteWorkspace", &json!({"name": name}))
     {

@@ -361,6 +361,7 @@ fn a_yes_by_synthetic_input_is_judged_as_the_deletion() {
     let _ = crate::dialogs::confirm(h.state_mut(), &ctx, question);
     h.state_mut().automation_input = false;
     assert!(lists(h.state(), "motion") && asked(&h), "refused, and asked again");
+    assert!(h.state().ui.status.contains("denied"), "{}", h.state().ui.status);
 }
 
 #[test]
