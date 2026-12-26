@@ -28,6 +28,10 @@ pub struct Runtime {
     log_len: usize,
     /// The preferences revision last handed to the settings writer.
     saved_rev: u64,
+    /// The settings file holds values that could not be read and could not be copied aside: it is not written until
+    /// they are, as saving would take them out of it.
+    #[cfg(not(target_arch = "wasm32"))]
+    save_held: Option<startup::HeldSave>,
     #[cfg(target_arch = "wasm32")]
     pub(super) saved_colors: Option<Value>,
     /// The open Keyboard Shortcuts and Menus window.

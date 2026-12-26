@@ -958,7 +958,7 @@ pub use customize::MENU_COLORS;
 pub(crate) use files::write_files_atomically;
 pub use saved::{LEGACY_PREFS_FILE, SavedPrefs, SavedPrefsExt, parse_legacy_prefs, parse_legacy_slots, parse_prefs_json, reset_value};
 #[cfg(not(target_arch = "wasm32"))]
-pub use saved::{read_saved, settle_loaded, store_options};
+pub use saved::{keep_unreadable, read_saved, settle_loaded, store_options};
 pub use shortcuts::{
     ALTERNATE_SHORTCUTS, BindKind, INVALID_MENU_KEY, INVALID_TOOL_KEY, LEGACY_UNDO_SHORTCUTS, LOAD_SLOTS, LegacyChannelLayout, MAX_ALTERNATES,
     MIXER_BRUSH_COMMANDS, PLAY_SHORTCUT_PREFIX, ShortcutSet, TARGET_SLOTS, TEMPORARY_TOOLS, alternate_keys, bindable_items, conflicts, default_alternates,
@@ -2973,6 +2973,9 @@ mod type_units_order_tests;
 #[cfg(test)]
 #[path = "prefs/units_rulers_ranges_tests.rs"]
 mod units_rulers_ranges_tests;
+
+#[cfg(test)]
+mod unreadable_presets_tests;
 
 #[cfg(test)]
 #[path = "prefs/tests.rs"]

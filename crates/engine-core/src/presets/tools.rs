@@ -355,9 +355,9 @@ pub fn saved_sets(s: &Session) -> Vec<(String, String)> {
 /// by Tool and the saved sets (without blank paths and at most the newest [`MAX_SAVED_SETS`], so a hand-edited file
 /// can't make the list unbounded). What the file leaves out stays. A sorted list the file left out (the built-in set,
 /// in its own order) comes back sorted.
-pub(crate) fn restore(st: &mut super::PresetState, presets: Option<Value>, sorted: Option<bool>, sets: Option<Vec<String>>) {
+pub(crate) fn restore(st: &mut super::PresetState, presets: Option<Vec<ToolPreset>>, sorted: Option<bool>, sets: Option<Vec<String>>) {
     if let Some(presets) = presets {
-        st.tool_presets = load(presets);
+        st.tool_presets = presets;
     }
     if let Some(sorted) = sorted {
         st.tool_presets_sorted = sorted;

@@ -239,6 +239,34 @@ pub fn settle_loaded(store: &mut craft::settings::SettingsStore<SavedPrefs>, ses
     store.update_loaded(|p| p.presets = presets)
 }
 
+/// Copies the settings file at `path` to `config.unreadable-<unix-ts>.toml` beside it, before a save takes the values
+/// that could not be read out of it, and returns the copy's path (`None`: there is no file, so nothing to lose). The
+/// store's own `config.toml.bak` holds them for one save only. Never replaces a file.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn keep_unreadable(path: &std::path::Path) -> std::io::Result<Option<std::path::PathBuf>> {
+    use std::io::{ErrorKind, Write as _};
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    // The temporary file is private to the user, as the settings file is.
+    let mut copy = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(path))?;
+    copy.write_all(&bytes)?;
+    copy.as_file().sync_all()?;
+    let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    for n in 0..1000u32 {
+        let suffix = if n == 0 { String::new() } else { format!("-{n}") };
+        let kept = path.with_file_name(format!("config.unreadable-{seconds}{suffix}.toml"));
+        match copy.persist_noclobber(&kept) {
+            Ok(_) => return Ok(Some(kept)),
+            Err(e) if e.error.kind() == ErrorKind::AlreadyExists => copy = e.file,
+            Err(e) => return Err(e.error),
+        }
+    }
+    Err(ErrorKind::AlreadyExists.into())
+}
+
 /// A value the load reset, in the form the settings store reports it: the dotted key path as the
 /// section, the value the file held as the message.
 pub fn reset_value(bad: &InvalidPref) -> craft::settings::SectionError {
@@ -359,7 +387,7 @@ impl SavedPrefsExt for Session {
         photocraft_compose::psblend::set_text_gamma(self.color().settings.text_gamma());
         photocraft_compose::multichannel::set_spot_dot_gain(self.color().settings.spot_dot_gain);
         self.prefs.edit(|p| *p = prefs);
-        self.load_saved_presets_json(presets);
+        invalid.extend(self.load_saved_presets_json(presets));
         self.apply_prefs();
         invalid
     }

@@ -69,10 +69,28 @@ fn hand_over(app: &mut PhotocraftApp, now: Option<Instant>) {
     app.prefs_rt.saved_rev = rev;
 }
 
+/// Takes the values another instance saved into the session. One this version can't read is still in the file, until
+/// this session's next save.
+#[cfg(not(target_arch = "wasm32"))]
+fn take_merged(app: &mut PhotocraftApp, merged: prefs::SavedPrefs) {
+    let previous_tool_colors = app.session.prefs().tool_colors.0.clone();
+    let reset: Vec<_> = app.session.set_saved_prefs(merged).iter().map(prefs::reset_value).collect();
+    crate::tool_memory::restore_colors_after_merge(app, &previous_tool_colors);
+    app.prefs_rt.saved_rev = app.session.prefs.rev();
+    if !reset.is_empty() {
+        super::startup::report_unreadable(app, &reset);
+    }
+}
+
 /// Saves the preferences through the store: hands over a change, ticks the store (its debounce and
 /// retry backoff), and reports a failed write once and its recovery. Returns when to tick again.
 #[cfg(not(target_arch = "wasm32"))]
 fn store_preferences(app: &mut PhotocraftApp, now: Instant) -> Option<Instant> {
+    if app.prefs_rt.save_held.is_some()
+        && let Some(at) = super::startup::held_until(app, now)
+    {
+        return at;
+    }
     hand_over(app, Some(now));
     let (store, _) = app.services.settings.as_mut()?;
     let result = store.tick(now);
@@ -84,10 +102,7 @@ fn store_preferences(app: &mut PhotocraftApp, now: Instant) -> Option<Instant> {
         craft::settings::SaveStatus::Idle | craft::settings::SaveStatus::Pending => {}
     }
     if let Some(merged) = merged {
-        let previous_tool_colors = app.session.prefs().tool_colors.0.clone();
-        app.session.set_saved_prefs(merged);
-        crate::tool_memory::restore_colors_after_merge(app, &previous_tool_colors);
-        app.prefs_rt.saved_rev = app.session.prefs.rev();
+        take_merged(app, merged);
     }
     result.next_deadline
 }
@@ -138,15 +153,15 @@ fn saved(app: &mut PhotocraftApp) {
 /// show again"). The change stays pending in the store, and is retried, when the write fails.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn save_preferences(app: &mut PhotocraftApp) -> Result<(), String> {
+    if !super::startup::copy_held(app) {
+        return Err("the settings file holds values that could not be read or copied, so it is left as it is".into());
+    }
     hand_over(app, None);
     let Some((store, _)) = app.services.settings.as_mut() else { return Ok(()) };
     store.flush().map_err(|e| e.to_string())?;
     let merged = store.take_merged_change().then(|| store.get().clone());
     if let Some(merged) = merged {
-        let previous_tool_colors = app.session.prefs().tool_colors.0.clone();
-        app.session.set_saved_prefs(merged);
-        crate::tool_memory::restore_colors_after_merge(app, &previous_tool_colors);
-        app.prefs_rt.saved_rev = app.session.prefs.rev();
+        take_merged(app, merged);
     }
     saved(app);
     Ok(())

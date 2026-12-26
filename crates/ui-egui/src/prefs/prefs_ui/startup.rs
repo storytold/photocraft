@@ -146,15 +146,110 @@ fn adopt_stored(app: &mut PhotocraftApp) -> Vec<craft::settings::SectionError> {
 /// a clean file.
 fn repair_invalid(app: &mut PhotocraftApp, reset: &[craft::settings::SectionError]) {
     app.session.prefs.edit(|_| ());
+    report_unreadable(app, reset);
+}
+
+/// Saving waits until the settings file could be copied; see [`report_unreadable`].
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct HeldSave {
+    /// The values that could not be read, for the notice.
+    paths: String,
+    /// When a frame tries the copy again; none before the first frame with a change to save.
+    retry_at: Option<std::time::Instant>,
+}
+
+/// How long the frames wait before they try the copy again.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) const COPY_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[cfg(not(target_arch = "wasm32"))]
+const HELD_TITLE: &str = "Preferences aren't being saved";
+
+/// Copies the settings file aside before a save takes the values that could not be read out of it.
+#[cfg(not(target_arch = "wasm32"))]
+fn copy_aside(app: &PhotocraftApp) -> std::io::Result<Option<std::path::PathBuf>> {
+    // A store that is read-only (a newer version's file) never writes the file, so there is nothing to keep it from.
+    let path = app.services.settings.as_ref().filter(|(store, _)| !store.is_read_only()).and_then(|(store, _)| store.path());
+    path.map_or(Ok(None), prefs::keep_unreadable)
+}
+
+/// Whether the settings file may be saved: tries the copy that failed once more, and says so when it is made.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn copy_held(app: &mut PhotocraftApp) -> bool {
+    if app.prefs_rt.save_held.is_none() {
+        return true;
+    }
+    let Ok(copy) = copy_aside(app) else { return false };
+    crate::notices::remove_titled(app, HELD_TITLE);
+    if let Some(held) = app.prefs_rt.save_held.take() {
+        say_reset(app, held.paths, copy);
+    }
+    true
+}
+
+/// While saving is held: when to look again (`Some(None)`: there is no change to save), or none once the copy is made.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn held_until(app: &mut PhotocraftApp, now: std::time::Instant) -> Option<Option<std::time::Instant>> {
+    if app.session.prefs.rev() == app.prefs_rt.saved_rev {
+        return Some(None);
+    }
+    let at = *app.prefs_rt.save_held.as_mut()?.retry_at.get_or_insert(now + COPY_RETRY);
+    if now < at {
+        return Some(Some(at));
+    }
+    if copy_held(app) {
+        return None;
+    }
+    let next = Some(now + COPY_RETRY);
+    app.prefs_rt.save_held.as_mut()?.retry_at = next;
+    Some(next)
+}
+
+/// Says which saved values could not be read. The next save takes them out of the settings file, so the file is copied
+/// first; until that works, it is not saved.
+pub(super) fn report_unreadable(app: &mut PhotocraftApp, reset: &[craft::settings::SectionError]) {
     let paths = reset.iter().map(|e| e.section.as_str()).collect::<Vec<_>>().join(", ");
+    #[cfg(not(target_arch = "wasm32"))]
+    let copy = match copy_aside(app) {
+        Ok(copy) => copy,
+        Err(error) => {
+            app.prefs_rt.save_held = Some(HeldSave { paths: paths.clone(), retry_at: None });
+            let id = crate::notices::post(
+                app,
+                HELD_TITLE,
+                vec![
+                    "The preferences file holds values PhotoCraft can't read for {paths}, and it could not be copied: {error}.".into(),
+                    "PhotoCraft keeps trying and leaves the file as it is; until it is copied, changes to preferences and presets are lost when PhotoCraft closes.".into(),
+                ],
+                crate::notices::Tone::Bad,
+                None,
+            );
+            if let Some(notice) = app.ui.notices.iter_mut().find(|n| n.id == id) {
+                notice.sticky = true;
+                notice.args.extend([("paths".into(), paths), ("error".into(), error.to_string())]);
+            }
+            return;
+        }
+    };
+    #[cfg(target_arch = "wasm32")]
+    let copy = None;
+    say_reset(app, paths, copy);
+}
+
+fn say_reset(app: &mut PhotocraftApp, paths: String, copy: Option<std::path::PathBuf>) {
     let (title, line) = (
         "Some preferences were reset",
         "The preferences file held values PhotoCraft can't read for {paths}. Those settings are back to their defaults; the rest of your preferences loaded.",
     );
     // Notices keep their English source and are translated when drawn.
-    let id = crate::notices::post(app, title, vec![line.into()], craft::theme::variant::Tone::Neutral, None);
+    let mut lines = vec![line.to_string()];
+    if copy.is_some() {
+        lines.push("Preset libraries keep the presets that could be read. The file as it was is kept as {copy}.".into());
+    }
+    let id = crate::notices::post(app, title, lines, craft::theme::variant::Tone::Neutral, None);
     if let Some(notice) = app.ui.notices.iter_mut().find(|n| n.id == id) {
         notice.args.push(("paths".into(), paths));
+        notice.args.extend(copy.map(|copy| ("copy".into(), copy.display().to_string())));
     }
 }
 
