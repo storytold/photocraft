@@ -24,8 +24,8 @@ fn each_arrange_command_moves_the_layer_and_records_its_own_name() {
     let cases = [
         ("layer.arrange.bringForward", "Bring Forward", ["Background", "A", "B", "D", "C", "E"]),
         ("layer.arrange.sendBackward", "Send Backward", ["Background", "A", "C", "B", "D", "E"]),
-        ("layer.arrange.bringToFront", "Bring to Front", ["Background", "A", "B", "D", "E", "C"]),
-        ("layer.arrange.sendToBack", "Send to Back", ["Background", "C", "A", "B", "D", "E"]),
+        ("layer.arrange.bringToFront", "Bring To Front", ["Background", "A", "B", "D", "E", "C"]),
+        ("layer.arrange.sendToBack", "Send To Back", ["Background", "C", "A", "B", "D", "E"]),
     ];
     let mut labels = Vec::new();
     for (command, _, order) in cases {
@@ -56,5 +56,20 @@ fn action_playback_names_the_moves_and_adds_no_history_at_the_boundaries() {
     assert_eq!(result["ran"], steps.len(), "{result}");
     assert!(result.get("failed").is_none(), "{result}");
     assert_eq!(layer_order(&session), ["Background", "C", "A", "B", "D", "E"]);
-    assert_eq!(session.active().unwrap().history.entries()[before..], ["Bring to Front", "Send to Back"]);
+    assert_eq!(session.active().unwrap().history.entries()[before..], ["Bring To Front", "Send To Back"]);
+}
+
+#[test]
+fn action_playback_names_the_reversal_of_the_selection() {
+    let mut session = with_middle_layer_selected();
+    session.execute("actions.setHistory", json!({"singleState": false})).unwrap();
+    session.execute("layer.select", json!({"layer": "E", "mode": "add"})).unwrap();
+    let action = Action::new("Arrange test", vec![ActionStep::new("layer.arrange.reverse", json!({}))]);
+    session.actions_mut().list.push(action).unwrap();
+    let before = session.active().unwrap().history.entries().len();
+
+    session.execute("actions.play", json!({"action": 0})).unwrap();
+
+    assert_eq!(layer_order(&session), ["Background", "A", "B", "E", "D", "C"]);
+    assert_eq!(session.active().unwrap().history.entries()[before..], ["Reverse Layers"]);
 }

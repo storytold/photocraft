@@ -529,7 +529,24 @@ fn raw_opacity_stops(grad: &Descriptor) -> (Vec<(f32, f32)>, Vec<f32>) {
 pub fn parse_fill(key: &[u8; 4], data: &[u8]) -> Option<Fill> {
     // Block data may carry trailing padding after the descriptor.
     let d = parse_prefix_versioned(data)?;
-    fill_from_desc(key, &d)
+    let mut fill = fill_from_desc(key, &d)?;
+    // Only a fill layer's own block, also when a vector mask makes the importer read that layer as a
+    // shape. The fills and strokes shapes store themselves (`vscg`, `vstk`) share the descriptor, and
+    // their Smooth transparency is not measured (#27126).
+    // The shared ramp can miss a narrow transparent band and come back as opaque, so its own stops tell.
+    if let Fill::Gradient { opacity_stops, interpolation: Some(src), .. } = &mut fill
+        && let Some(baked) = crate::gradient_bake::bake_fill_opacity(src)
+        && baked.iter().any(|o| o.1 < 1.0 - 1e-4)
+    {
+        *opacity_stops = baked;
+    }
+    Some(fill)
+}
+
+/// Whether `f` is what [`parse_fill`] read from the `GdFl` block `data` before fill layers had their own opacity curve
+/// (#27126). A document saved then still holds that ramp, and the block is as unedited as its fill.
+pub fn is_fill_before_smooth_curve(key: &[u8; 4], data: &[u8], f: &Fill) -> bool {
+    key == b"GdFl" && parse_prefix_versioned(data).and_then(|d| fill_from_desc(key, &d)).as_ref() == Some(f)
 }
 
 /// A fill from its descriptor (`SoCo`/`GdFl`/`PtFl` layout; also the `solidColorLayer`,
@@ -599,12 +616,27 @@ pub fn fill_from_desc(key: &[u8; 4], d: &Descriptor) -> Option<Fill> {
 
 /// Serializes a fill to its block.
 pub fn write_fill(f: &Fill) -> ([u8; 4], Vec<u8>) {
-    let (k, d) = fill_to_desc(f);
+    let (k, d) = fill_desc(f, crate::gradient_bake::interpolation_matches);
     (k, VersionedDescriptor::new(d).to_bytes())
 }
 
-/// A fill as (block key, descriptor with class `null`).
+/// [`write_fill`] for a shape without a `vscg` block, such as a drawn one: its fill goes beside the path, where
+/// [`parse_fill`] reads it as a fill layer's. A fill with the ramp that shapes store is written as its stops (#27126).
+pub fn write_shape_fill(f: &Fill) -> ([u8; 4], Vec<u8>) {
+    let (k, d) = fill_desc(f, crate::gradient_bake::fill_interpolation_matches);
+    (k, VersionedDescriptor::new(d).to_bytes())
+}
+
+/// The fill or stroke a shape stores itself, as (block key, descriptor with class `null`). Its gradient's record brings
+/// the shared opacity curve back, so a gradient with a fill layer's curve is written as its stops (#27126).
 pub fn fill_to_desc(f: &Fill) -> ([u8; 4], Descriptor) {
+    fill_desc(f, crate::gradient_bake::shared_interpolation_matches)
+}
+
+/// Whether a gradient with this record, these colour stops and these opacity stops is written as its record.
+type KeepsRecord = fn(&GradientInterpolation, &[(f32, Color)], &[(f32, f32)]) -> bool;
+
+fn fill_desc(f: &Fill, keeps_record: KeepsRecord) -> ([u8; 4], Descriptor) {
     match f {
         Fill::Solid(c) => (*b"SoCo", Descriptor::new("null").with("Clr ", Value::Descriptor(color_to_desc_with_pc_alpha(c)))),
         Fill::Gradient { aspect_ratio, stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation } => {
@@ -620,7 +652,7 @@ pub fn fill_to_desc(f: &Fill) -> ([u8; 4], Descriptor) {
                 d = d.with("gradientAspectRatio", Value::Double(f64::from(ratio)));
             }
             // Photoshop's own gradient while the render stops are still it baked (#13557).
-            match interpolation.as_ref().filter(|src| crate::gradient_bake::interpolation_matches(src, stops, opacity_stops)) {
+            match interpolation.as_ref().filter(|src| keeps_record(src, stops, opacity_stops)) {
                 Some(src) => {
                     d = d
                         .with("Grad", Value::Descriptor(gradient_desc_source(src, opacity_stops)))

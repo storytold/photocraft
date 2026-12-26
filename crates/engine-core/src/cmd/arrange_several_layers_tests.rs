@@ -1,0 +1,371 @@
+//! Arrange with several layers selected (#30463): the selection moves as one block. Rows are written top to bottom.
+
+use serde_json::{Value, json};
+
+use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+use photocraft_doc::vector::{Path, Subpath};
+use photocraft_doc::{Frame, Layer, LayerId};
+
+use crate::Session;
+
+const STACK: &str = "E D Grp{ G1 G2 } C B A Background";
+
+/// The stack above, with the layers named in `select` selected and the last of them active.
+fn stack(select: &[&str]) -> Session {
+    let mut s = crate::session();
+    run(&mut s, "file.new", json!({"width": 8, "height": 8}));
+    for name in ["A", "B", "C", "G2", "G1"] {
+        run(&mut s, "layer.new.layer", json!({"name": name}));
+    }
+    choose(&mut s, &["G2", "G1"]);
+    run(&mut s, "layer.groupLayers", json!({"name": "Grp"}));
+    rename_active(&mut s, "Grp");
+    for name in ["D", "E"] {
+        run(&mut s, "layer.new.layer", json!({"name": name}));
+    }
+    assert_eq!(rows(&s), STACK);
+    choose(&mut s, select);
+    s
+}
+
+fn run(s: &mut Session, command: &str, params: Value) -> Value {
+    s.execute(command, params).unwrap_or_else(|e| panic!("{command}: {e}"))
+}
+
+fn arrange(s: &mut Session, command: &str) -> Value {
+    run(s, &format!("layer.arrange.{command}"), json!({}))
+}
+
+fn id(s: &Session, name: &str) -> LayerId {
+    s.active().unwrap().doc.walk().iter().find(|(_, _, l)| l.name == name).map(|(_, _, l)| l.id).unwrap_or_else(|| panic!("no layer {name}"))
+}
+
+fn choose(s: &mut Session, names: &[&str]) {
+    let ids = names.iter().map(|name| id(s, name)).collect::<Vec<_>>();
+    crate::layer_multi_cmds::set_selection(s, ids.clone(), ids.last().copied(), None).unwrap();
+}
+
+fn rename_active(s: &mut Session, name: &str) {
+    s.edit("Rename", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().name = name.into();
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn rows(s: &Session) -> String {
+    fn list(layers: &[Layer]) -> String {
+        layers.iter().rev().map(row).collect::<Vec<_>>().join(" ")
+    }
+    fn row(layer: &Layer) -> String {
+        let clipped = if layer.clipped { "*" } else { "" };
+        match layer.children() {
+            Some(children) => format!("{}{{ {} }}", layer.name, list(children)),
+            None => format!("{}{clipped}", layer.name),
+        }
+    }
+    list(&s.active().unwrap().doc.layers)
+}
+
+fn states(s: &Session) -> usize {
+    s.active().unwrap().history.past_len()
+}
+
+#[test]
+fn the_selected_layers_move_as_one_block() {
+    for (select, command, want) in [
+        (["A", "C"], "bringToFront", "C A E D Grp{ G1 G2 } B Background"),
+        (["B", "D"], "bringToFront", "D B E Grp{ G1 G2 } C A Background"),
+        (["B", "D"], "sendToBack", "E Grp{ G1 G2 } C A D B Background"),
+        (["B", "D"], "bringForward", "D B E Grp{ G1 G2 } C A Background"),
+        (["B", "D"], "sendBackward", "E Grp{ G1 G2 } C A D B Background"),
+        // The lowest one is at the bottom already: the other comes to it.
+        (["A", "C"], "sendBackward", "E D Grp{ G1 G2 } B C A Background"),
+        (["A", "G2"], "bringToFront", "G2 A E D Grp{ G1 } C B Background"),
+        (["B", "G1"], "sendToBack", "E D Grp{ G2 } C A G1 B Background"),
+        (["Grp", "G1"], "bringToFront", "Grp{ G1 G2 } E D C B A Background"),
+        (["G1", "Grp"], "sendBackward", "E D C Grp{ G1 G2 } B A Background"),
+        // The top one is at the top of its group already: the other comes to it.
+        (["C", "G1"], "bringForward", "E D Grp{ G1 C G2 } B A Background"),
+        // Together already: the order stays.
+        (["D", "E"], "bringToFront", STACK),
+        (["A", "B"], "sendBackward", STACK),
+        // Both in one group: they stay in it.
+        (["G1", "G2"], "bringToFront", STACK),
+    ] {
+        for select in [select, [select[1], select[0]]] {
+            let mut s = stack(&select);
+            let (selected, before) = (s.active().unwrap().selected_layers.clone(), states(&s));
+            arrange(&mut s, command);
+            assert_eq!(rows(&s), want, "{command} {select:?}");
+            assert_eq!(s.active().unwrap().selected_layers, selected, "{command} {select:?}: the same layers stay selected");
+            assert_eq!(states(&s), before + 1, "{command} {select:?}: one history state");
+            run(&mut s, "edit.undo", json!({}));
+            assert_eq!(rows(&s), STACK, "{command} {select:?}: undo");
+        }
+    }
+}
+
+#[test]
+fn a_block_that_cannot_move_adds_no_history_state() {
+    let mut s = stack(&["B", "E"]);
+    let before = states(&s);
+    assert!(s.execute("layer.arrange.bringForward", json!({})).is_err());
+    choose(&mut s, &["A", "C"]);
+    assert_eq!(arrange(&mut s, "sendToBack"), json!({"moved": false}));
+    choose(&mut s, &["E"]);
+    assert_eq!(arrange(&mut s, "bringToFront"), json!({"moved": false}));
+    assert_eq!((rows(&s).as_str(), states(&s)), (STACK, before));
+}
+
+#[test]
+fn a_named_layer_moves_alone() {
+    let mut s = stack(&["A", "C"]);
+    let b = id(&s, "B");
+    run(&mut s, "layer.arrange.bringForward", json!({"layer": b.0}));
+    assert_eq!(rows(&s), "E D Grp{ G1 G2 } B C A Background");
+}
+
+#[test]
+fn the_background_and_artboards_keep_their_place() {
+    let mut s = stack(&["Background", "B"]);
+    arrange(&mut s, "bringToFront");
+    assert_eq!(rows(&s), "B E D Grp{ G1 G2 } C A Background", "only the active layer moves");
+    choose(&mut s, &["B", "Background"]);
+    assert!(s.execute("layer.arrange.bringToFront", json!({})).is_err());
+
+    let (boards, swapped) = ("Right{ R } Left{ L } Background", "Left{ L } Right{ R } Background");
+    for (select, to_back) in [(["L", "R"], boards), (["Left", "Right"], swapped), (["L", "Right"], swapped), (["Left", "L"], boards)] {
+        assert_only_the_active_layer_moves(two_artboards, &select, "sendToBack", to_back);
+        assert_only_the_active_layer_moves(two_artboards, &select, "bringToFront", boards);
+    }
+    assert_only_the_active_layer_moves(two_artboards, &["R", "Left"], "bringToFront", swapped);
+}
+
+/// Artboard Right with layer R above artboard Left with layer L.
+fn two_artboards() -> Session {
+    let mut s = crate::session();
+    run(&mut s, "file.new", json!({"width": 8, "height": 8}));
+    for (board, layer) in [("Left", "L"), ("Right", "R")] {
+        run(&mut s, "layer.new.artboard", json!({"name": board, "rect": [0, 0, 8, 8]}));
+        let board = id(&s, board);
+        run(&mut s, "layer.new.layer", json!({"name": layer}));
+        let layer = id(&s, layer);
+        run(&mut s, "layer.moveTo", json!({"layer": layer.0, "target": board.0, "position": "into"}));
+    }
+    s
+}
+
+/// With `select` selected, the last of them active, and with that one selected alone, `command` gives the rows `want`.
+fn assert_only_the_active_layer_moves(document: fn() -> Session, select: &[&str], command: &str, want: &str) {
+    for selected in [select, &select[select.len() - 1..]] {
+        let mut s = document();
+        choose(&mut s, selected);
+        let result = if rows(&s) == want { json!({"moved": false}) } else { Value::Null };
+        assert_eq!((arrange(&mut s, command), rows(&s).as_str()), (result, want), "{command} {selected:?}");
+    }
+}
+
+/// The stack with Grp as a frame.
+fn framed_stack() -> Session {
+    let mut s = stack(&["Grp"]);
+    let group = id(&s, "Grp");
+    s.edit("Frame", |doc, _| {
+        let path = Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (8.0, 0.0), (8.0, 8.0)])]);
+        doc.layer_mut(group).unwrap().frame = Some(Box::new(Frame { path, transform: Default::default(), stroke: None }));
+        Ok(())
+    })
+    .unwrap();
+    s
+}
+
+#[test]
+fn a_layer_in_a_frame_stays_in_it() {
+    let mut s = framed_stack();
+    choose(&mut s, &["G1", "C"]);
+    arrange(&mut s, "bringToFront");
+    assert_eq!(rows(&s), "C E D Grp{ G1 G2 } B A Background", "only the active layer moves");
+    let frame_on_top = "Grp{ G1 G2 } E D C B A Background";
+    for (select, want) in [(["C", "G1"], STACK), (["Grp", "G1"], STACK), (["G1", "Grp"], frame_on_top)] {
+        assert_only_the_active_layer_moves(framed_stack, &select, "bringToFront", want);
+    }
+    // A frame inside a frame stays in it too.
+    assert_only_the_active_layer_moves(nested_frames, &["C", "G1"], "bringToFront", STACK);
+}
+
+/// [`framed_stack`] with G1 a frame as well.
+fn nested_frames() -> Session {
+    let mut s = framed_stack();
+    let (group, inner) = (id(&s, "Grp"), id(&s, "G1"));
+    s.edit("Frame", |doc, _| {
+        let frame = doc.layer(group).unwrap().frame.clone();
+        doc.layer_mut(inner).unwrap().frame = frame;
+        Ok(())
+    })
+    .unwrap();
+    s
+}
+
+/// The stack with the layer named `clipped` clipped to the one below it, and `select` selected.
+fn stack_with_clipped(clipped: &str, select: &[&str]) -> Session {
+    let mut s = stack(select);
+    let clipped = id(&s, clipped);
+    s.edit("Clip", |doc, _| {
+        doc.layer_mut(clipped).unwrap().clipped = true;
+        Ok(())
+    })
+    .unwrap();
+    s
+}
+
+#[test]
+fn layers_moved_together_keep_their_clip_group() {
+    let mut s = stack_with_clipped("C", &["B", "C"]);
+    arrange(&mut s, "bringToFront");
+    assert_eq!(rows(&s), "C* B E D Grp{ G1 G2 } A Background");
+}
+
+#[test]
+fn a_base_that_stays_in_place_keeps_its_clipped_layers() {
+    for (clipped, select, command, want) in [
+        // The whole block is at its end already.
+        ("C", ["B", "A"], "sendBackward", "E D Grp{ G1 G2 } C* B A Background"),
+        // Only A is there already: B, clipped to it, stays clipped and D comes in between.
+        ("B", ["D", "A"], "sendBackward", "E Grp{ G1 G2 } C B* D* A Background"),
+        // Both move away from the layer that was clipped to B.
+        ("C", ["B", "A"], "bringToFront", "B A E D Grp{ G1 G2 } C Background"),
+    ] {
+        let mut s = stack_with_clipped(clipped, &select);
+        arrange(&mut s, command);
+        assert_eq!(rows(&s), want, "{command} {select:?}, {clipped} clipped");
+    }
+}
+
+#[test]
+fn a_selected_layer_that_stays_in_place_keeps_its_selected_base() {
+    // D and E are clipped to Grp. E is on top already; Grp comes to it, and D is left behind.
+    let mut s = stack_with_clipped("E", &["Grp", "E"]);
+    let d = id(&s, "D");
+    s.edit("Clip", |doc, _| {
+        doc.layer_mut(d).unwrap().clipped = true;
+        Ok(())
+    })
+    .unwrap();
+    arrange(&mut s, "bringToFront");
+    assert_eq!(rows(&s), "E* Grp{ G1 G2 } D C B A Background");
+}
+
+/// Adds the filter layer F right above C.
+fn add_filter_above_c(s: &mut Session) {
+    run(s, "layer.newFilterLayer.blur.blur", json!({}));
+    rename_active(s, "F");
+    let (filter, c) = (id(s, "F"), id(s, "C"));
+    run(s, "layer.moveTo", json!({"layer": filter.0, "target": c.0, "position": "above"}));
+}
+
+#[test]
+fn a_selected_filter_layer_stays_under_a_selected_clipped_layer() {
+    for (select, want) in [
+        // G1 is at the top of its group already: the filter comes under it.
+        (&["F", "G1"][..], "E D Grp{ G1 F G2 } C B A Background"),
+        // C was below the filter: it stays below it.
+        (&["F", "C", "G1"][..], "E D Grp{ G1 F C G2 } B A Background"),
+    ] {
+        let mut s = stack_with_clipped("G1", &["B"]);
+        add_filter_above_c(&mut s);
+        choose(&mut s, select);
+        arrange(&mut s, "bringForward");
+        assert_eq!(rows(&s), want, "{select:?}");
+    }
+}
+
+/// Filter layer F below a group with, bottom to top, X and the layers clipped to it: B, the group D around A, and C.
+fn filter_below_clipped_layers() -> Session {
+    let mut s = crate::session();
+    run(&mut s, "file.new", json!({"width": 8, "height": 8}));
+    run(&mut s, "layer.newFilterLayer.blur.blur", json!({}));
+    rename_active(&mut s, "F");
+    for name in ["X", "B", "A", "C"] {
+        run(&mut s, "layer.new.layer", json!({"name": name}));
+    }
+    choose(&mut s, &["A"]);
+    run(&mut s, "layer.groupLayers", json!({}));
+    rename_active(&mut s, "D");
+    choose(&mut s, &["X", "B", "D", "C"]);
+    run(&mut s, "layer.groupLayers", json!({}));
+    rename_active(&mut s, "Grp");
+    let clipped = ["B", "D", "C"].map(|name| id(&s, name));
+    s.edit("Clip", |doc, _| {
+        for id in clipped {
+            doc.layer_mut(id).unwrap().clipped = true;
+        }
+        Ok(())
+    })
+    .unwrap();
+    s
+}
+
+#[test]
+fn a_selected_filter_layer_stays_under_layers_of_two_groups() {
+    let mut s = filter_below_clipped_layers();
+    assert_eq!(rows(&s), "Grp{ C* D{ A } B* X } F Background");
+    choose(&mut s, &["F", "B", "A", "C"]);
+    arrange(&mut s, "bringForward");
+    assert_eq!(rows(&s), "Grp{ C A B F D{  } X } Background");
+    let group = id(&s, "D");
+    assert!(s.active().unwrap().doc.layer(group).unwrap().clipped, "D stays clipped to X");
+}
+
+/// Above the Background, bottom to top: `names`, where F is a filter layer and `*` marks a clipped layer.
+fn flat_stack(names: &str) -> Session {
+    let mut s = crate::session();
+    run(&mut s, "file.new", json!({"width": 8, "height": 8}));
+    for name in names.split_whitespace() {
+        if name == "F" {
+            run(&mut s, "layer.newFilterLayer.blur.blur", json!({}));
+        } else {
+            run(&mut s, "layer.new.layer", json!({}));
+        }
+        rename_active(&mut s, name.trim_end_matches('*'));
+        if name.ends_with('*') {
+            s.edit("Clip", |doc, active| {
+                doc.layer_mut(active.unwrap()).unwrap().clipped = true;
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
+    s
+}
+
+#[test]
+fn a_released_layer_is_not_clipped_again() {
+    for (stack, select, want) in [
+        // The block lands below U's clip group, and the filter takes it back above that group.
+        ("X U* F B V C*", &["C", "B", "F"][..], "V C B F U* X Background"),
+        // A lands on the selected L, which is clipped, but to another base.
+        ("F K L* V A*", &["F", "K", "L", "A"][..], "V A L* K F Background"),
+    ] {
+        let mut s = flat_stack(stack);
+        choose(&mut s, select);
+        arrange(&mut s, "sendBackward");
+        assert_eq!(rows(&s), want, "{stack}: {select:?}");
+    }
+}
+
+#[test]
+fn an_action_plays_the_step_when_the_block_can_move() {
+    // The active layer is at the bottom, but C moves next to it.
+    let mut s = stack(&["C", "A"]);
+    let steps = vec![ActionStep::new("layer.arrange.sendBackward", json!({}))];
+    s.actions_mut().list.push(Action::new("Arrange", steps)).unwrap();
+    run(&mut s, "actions.play", json!({"action": 0}));
+    assert_eq!(rows(&s), "E D Grp{ G1 G2 } B C A Background");
+
+    choose(&mut s, &["B", "E"]);
+    let steps = vec![ActionStep::new("layer.arrange.bringForward", json!({}))];
+    s.actions_mut().list.push(Action::new("At the top", steps)).unwrap();
+    let played = run(&mut s, "actions.play", json!({"action": 1}));
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(rows(&s), "E D Grp{ G1 G2 } B C A Background");
+}

@@ -15,14 +15,31 @@ const WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 #[cfg(not(target_arch = "wasm32"))]
 const RETRY: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// How soon a file that could not be read is asked about again, in seconds.
+const ASK_AGAIN: f64 = 5.0;
+
 /// A document whose file is not yet known to be, or not to be, one of those written.
 struct Waiting {
     doc: DocId,
     own: String,
-    /// The files written that `own` has still to be compared with, each with the write it was last written by (see
-    /// [`OtherFiles::written`]): a comparison started before that write says nothing about it.
-    written: Vec<(String, u64)>,
+    /// The files written that `own` has still to be compared with.
+    written: Vec<Written>,
     held: bool,
+}
+
+struct Written {
+    path: String,
+    /// The write it was last written by (see [`OtherFiles::written`]): a comparison started before that says nothing about it.
+    write: u64,
+    /// One of the two files could not be read the last time: when to ask again, in the time of [`egui::InputState::time`].
+    unread: Option<f64>,
+}
+
+impl Waiting {
+    /// Whether an answer is to be expected shortly: not once a file could not be read, which may last.
+    fn awaited(&self) -> bool {
+        self.written.iter().all(|w| w.unread.is_none())
+    }
 }
 
 /// A comparison a thread is on.
@@ -48,10 +65,8 @@ enum Started {
 pub(crate) struct Answered {
     pub(crate) doc: DocId,
     pub(crate) held: bool,
-    /// The written file that is, or may be, the document's own; `None` when none of them is.
+    /// The written file that is the document's own; `None` when none of them is.
     pub(crate) written_over: Option<String>,
-    /// `written_over` is not known to be the document's own: the files could not be read, so it is held to be, in case.
-    pub(crate) unsure: bool,
 }
 
 pub(crate) struct OtherFiles {
@@ -66,6 +81,8 @@ pub(crate) struct OtherFiles {
     sender: Sender<(String, Option<bool>)>,
     answers: Receiver<(String, Option<bool>)>,
     answered: Vec<Answered>,
+    /// What [`PhotocraftApp::wait_for_held`](crate::PhotocraftApp::wait_for_held) last put in the status bar.
+    pub(crate) said: String,
 }
 
 impl Default for OtherFiles {
@@ -79,6 +96,7 @@ impl Default for OtherFiles {
             sender,
             answers,
             answered: Vec::new(),
+            said: String::new(),
         }
     }
 }
@@ -91,22 +109,26 @@ impl OtherFiles {
         let bound = bound.into_iter().filter(|(doc, _)| !self.waiting.iter().any(|w| w.doc == *doc)).collect::<Vec<_>>();
         self.waiting.extend(bound.into_iter().map(|(doc, own)| Waiting { doc, own, written: Vec::new(), held: false }));
         for waiting in self.waiting.iter_mut().filter(|w| w.doc != saver) {
-            match waiting.written.iter_mut().find(|(p, _)| p == path) {
-                Some((_, write)) => *write = self.writes,
-                None => waiting.written.push((path.to_string(), self.writes)),
+            match waiting.written.iter_mut().find(|w| w.path == path) {
+                Some(written) => {
+                    written.write = self.writes;
+                    // Asked about again at once.
+                    written.unread = written.unread.map(|_| 0.0);
+                }
+                None => waiting.written.push(Written { path: path.to_string(), write: self.writes, unread: None }),
             }
         }
     }
 
-    /// The answers that are in, after waiting a short while for those about `path`.
+    /// The answers that are in, after waiting a short while for those about `path`, but not for a file that could not be read.
     pub(crate) fn wait(&mut self, path: &str, ctx: &egui::Context) -> Vec<Answered> {
         self.ask(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         {
             let until = std::time::Instant::now() + WAIT;
-            while self.waiting.iter().any(|w| w.written.iter().any(|(p, _)| p == path)) {
+            while self.waiting.iter().any(|w| w.awaited() && w.written.iter().any(|w| w.path == path)) {
                 let Ok((own, same)) = self.answers.recv_timeout(until.saturating_duration_since(std::time::Instant::now())) else { break };
-                self.answer(&own, same);
+                self.answer(&own, same, ctx);
                 self.ask(ctx);
             }
         }
@@ -118,7 +140,7 @@ impl OtherFiles {
     /// The answers that are in, without waiting.
     pub(crate) fn poll(&mut self, ctx: &egui::Context) -> Vec<Answered> {
         while let Ok((own, same)) = self.answers.try_recv() {
-            self.answer(&own, same);
+            self.answer(&own, same, ctx);
         }
         self.ask(ctx);
         std::mem::take(&mut self.answered)
@@ -126,16 +148,25 @@ impl OtherFiles {
 
     /// Starts a check for each file that has none under way.
     fn ask(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
         let mut i = 0;
         while let Some(waiting) = self.waiting.get(i) {
             // A file written under the document's own spelling needs no look at the disk.
-            if waiting.written.iter().any(|(p, _)| *p == waiting.own) {
+            if waiting.written.iter().any(|w| w.path == waiting.own) {
                 let own = waiting.own.clone();
-                self.settle(i, Some(own), false);
+                self.settle(i, Some(own));
                 continue;
             }
             let busy = self.running.iter().any(|c| c.own == waiting.own);
-            let Some(path) = waiting.written.first().filter(|_| !busy).map(|(p, _)| p.clone()) else {
+            let due = waiting.written.iter().filter(|w| w.unread.is_none_or(|again| again <= now));
+            // One not asked about yet first, then the one that has waited longest.
+            let asked = |w: &Written| w.unread.unwrap_or(f64::MIN);
+            let next = due.min_by(|a, b| asked(a).total_cmp(&asked(b))).map(|w| w.path.clone());
+            let Some(path) = next.filter(|_| !busy) else {
+                if let Some(again) = waiting.written.iter().filter_map(|w| w.unread).reduce(f64::min).filter(|_| !busy) {
+                    // Renewed each time: a frame drawn for something else uses up the last request.
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64((again - now).max(0.0) + 0.05));
+                }
                 i += 1;
                 continue;
             };
@@ -147,7 +178,7 @@ impl OtherFiles {
                 // Answered at once, which may have settled earlier entries.
                 #[cfg(target_arch = "wasm32")]
                 Started::Answered(same) => {
-                    self.answer(&own, same);
+                    self.answer(&own, same, ctx);
                     i = 0;
                 }
                 #[cfg(not(target_arch = "wasm32"))]
@@ -181,33 +212,40 @@ impl OtherFiles {
         Started::Answered((self.same_file)(&own, &path))
     }
 
-    /// `same` is what the thread found out about `own` and the file it compared it with. A file that could not be read
-    /// ends the wait as a match would, since a document left bound to a file that may be written over is the worse
-    /// mistake. A waiting document that came, or whose file was written again, after the thread started has to be
-    /// compared afresh: that is for [`Self::ask`] to start.
-    fn answer(&mut self, own: &str, same: Option<bool>) {
+    /// `same` is what the thread found out about `own` and the file it compared it with. A file that could not be read says
+    /// neither, so its document goes on waiting and is asked about again later. A waiting document that came, or whose file
+    /// was written again, after the thread started has to be compared afresh: that is for [`Self::ask`] to start.
+    fn answer(&mut self, own: &str, same: Option<bool>, ctx: &egui::Context) {
         let Some(at) = self.running.iter().position(|c| c.own == own) else { return };
         let Check { path, write, .. } = self.running.swap_remove(at);
         let mut i = 0;
         while let Some(waiting) = self.waiting.get_mut(i) {
-            if waiting.own != own || !waiting.written.iter().any(|(p, w)| *p == path && *w <= write) {
+            let at = waiting.written.iter().position(|w| w.path == path && w.write <= write);
+            let Some(at) = at.filter(|_| waiting.own == own) else {
                 i += 1;
-            } else if same != Some(false) {
-                self.settle(i, Some(path.clone()), same.is_none());
-            } else {
-                waiting.written.retain(|(p, _)| *p != path);
-                if waiting.written.is_empty() {
-                    self.settle(i, None, false);
-                } else {
+                continue;
+            };
+            match same {
+                Some(true) => self.settle(i, Some(path.clone())),
+                Some(false) => {
+                    waiting.written.remove(at);
+                    if waiting.written.is_empty() {
+                        self.settle(i, None);
+                    } else {
+                        i += 1;
+                    }
+                }
+                None => {
+                    waiting.written[at].unread = Some(ctx.input(|i| i.time) + ASK_AGAIN);
                     i += 1;
                 }
             }
         }
     }
 
-    fn settle(&mut self, at: usize, written_over: Option<String>, unsure: bool) {
+    fn settle(&mut self, at: usize, written_over: Option<String>) {
         let Waiting { doc, held, .. } = self.waiting.remove(at);
-        self.answered.push(Answered { doc, held, written_over, unsure });
+        self.answered.push(Answered { doc, held, written_over });
     }
 
     /// Holds each document that is still waiting and not yet held; `hold` returns `None` when there is no such document.
@@ -231,8 +269,13 @@ impl OtherFiles {
         self.waiting.iter().any(|w| w.doc == doc)
     }
 
-    /// One of the documents still waiting.
-    pub(crate) fn any_held(&self) -> Option<DocId> {
-        self.waiting.first().map(|w| w.doc)
+    /// Whether an answer about `doc` is to be expected shortly: not while its file cannot be read, which may last.
+    pub(crate) fn awaits(&self, doc: DocId) -> bool {
+        self.waiting.iter().any(|w| w.doc == doc && w.awaited())
+    }
+
+    /// One of the documents [`Self::awaits`] is true of.
+    pub(crate) fn any_awaited(&self) -> Option<DocId> {
+        self.waiting.iter().find(|w| w.awaited()).map(|w| w.doc)
     }
 }

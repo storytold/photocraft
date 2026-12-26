@@ -143,6 +143,13 @@ impl FreeformPenTool {
             .map(|(_, end)| *end)
     }
 
+    /// Whether ⌘ (Ctrl off the Mac) makes the pointer the temporary Direct Selection tool, which draws nothing (#27206).
+    /// The path overlay takes that press where a path shows, so this decides it without one. Not measured, so as before:
+    /// ⌘ in a trace already begun, and ⌘⌥.
+    fn directs(&self, mods: Mods) -> bool {
+        mods.cmd && !mods.alt && !self.draft.is_open()
+    }
+
     /// Whether a press was refused for a locked shape since the last call; the host words the refusal.
     pub(super) fn take_refused(&mut self) -> bool {
         std::mem::take(&mut self.refused)
@@ -199,9 +206,10 @@ impl CanvasTool for FreeformPenTool {
         if self.draft.takes_retract() { ToolClaims::NONE.keyboard().deletes() } else { ToolClaims::NONE }
     }
 
-    /// The primary button always, the secondary between straight-segment clicks (it retracts the last vertex).
-    fn takes(&self, button: PointerButton, _mods: Mods) -> bool {
-        button == PointerButton::Primary || (button == PointerButton::Secondary && self.draft.takes_retract())
+    /// The primary button unless ⌘ makes it Direct Selection's ([`Self::directs`]), the secondary between straight-segment
+    /// clicks (it retracts the last vertex).
+    fn takes(&self, button: PointerButton, mods: Mods) -> bool {
+        (button == PointerButton::Primary && !self.directs(mods)) || (button == PointerButton::Secondary && self.draft.takes_retract())
     }
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
@@ -307,6 +315,9 @@ impl CanvasTool for FreeformPenTool {
         if cx.pointer.as_ref().and_then(|pointer| self.end_at(pointer, cx)).is_some_and(|end| end.selected) {
             return Cursor::Painted(PaintedCursor::tool(crate::icons::tool_icon(Tool::FreeformPen), FREEFORM_NIB, Some(CursorBadge::Continue)));
         }
+        if cx.pointer.is_some() && self.directs(cx.mods) {
+            return Cursor::Painted(PaintedCursor::arrow(true));
+        }
         if cx.pointer.is_none() || cx.mods.alt || cx.mods.cmd {
             return Cursor::System(CursorIcon::Default);
         }
@@ -334,3 +345,7 @@ mod freeform_continue_endpoint_tests;
 #[cfg(test)]
 #[path = "freeform_cursor_tests.rs"]
 mod freeform_cursor_tests;
+
+#[cfg(test)]
+#[path = "../freeform_pen_ctrl_tests.rs"]
+mod freeform_pen_ctrl_tests;

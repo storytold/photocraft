@@ -382,6 +382,9 @@ pub enum ContentM {
         stack_mode: Option<photocraft_doc::StackMode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         interpolation: Option<Interpolation>,
+        /// The Image Interpolation preference the cached pixels were drawn with; older files have none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        drawn_interpolation: Option<Interpolation>,
         /// Distort / Perspective placement (row-major 3×3); absent for affine placements.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         perspective: Option<[f64; 9]>,

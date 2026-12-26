@@ -77,6 +77,22 @@ fn a_type_layer_blocks_the_painting_tools_in_16_bit_too() {
     assert_blocked(&mut h, [Tool::Brush, Tool::Pencil, Tool::PaintBucket, Tool::CloneStamp].into_iter(), "16-bit CMYK");
 }
 
+/// With Create new layer when brushing on, a Brush press on a type layer paints a new layer above it, locked or not, so
+/// the Brush keeps its cursor there (#31702). The Paint Bucket still asks to rasterize.
+#[test]
+fn the_brush_keeps_its_cursor_where_its_press_paints_a_new_layer_above_the_type() {
+    let mut h = harness(Tool::Brush);
+    let brush = cursor(&mut h, Tool::Brush);
+    h.state_mut().run("prefs.set", json!({"values": {"general.createNewLayerWhenBrushing": true}})).unwrap();
+    add_type(&mut h);
+    for locked in [false, true] {
+        h.state_mut().run("layer.setProps", json!({"locks": {"all": locked}})).unwrap();
+        assert_eq!(cursor(&mut h, Tool::Brush), brush, "locked={locked}");
+    }
+    h.state_mut().run("layer.setProps", json!({"locks": {"all": false}})).unwrap();
+    assert_eq!(cursor(&mut h, Tool::PaintBucket), BLOCKED);
+}
+
 #[test]
 fn the_mask_a_hidden_type_layer_and_the_rasterized_layer_keep_the_painting_cursors() {
     let mut h = harness(Tool::Brush);

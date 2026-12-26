@@ -289,6 +289,15 @@ pub fn untitled_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
     (1..).map(|i| format!("{base}-{i}")).find(|n| !taken(n)).unwrap_or_default()
 }
 
+/// "`base`-N" with N one above the highest number of that form among the `open` names, or the next
+/// one above it that isn't `taken` (#28389). With no number left above it, the first free one.
+pub(super) fn name_after_highest<'a>(base: &str, open: impl Iterator<Item = &'a str>, taken: impl Fn(&str) -> bool) -> String {
+    let number = |name: &str| name.strip_prefix(base)?.strip_prefix('-')?.parse::<u64>().ok();
+    let highest = open.filter_map(number).max().unwrap_or(0);
+    let above = highest.checked_add(1).and_then(|next| (next..=u64::MAX).map(|i| format!("{base}-{i}")).find(|n| !taken(n)));
+    above.unwrap_or_else(|| untitled_name(base, taken))
+}
+
 /// The name a document opened from `path` gets when `path` is a template: the first "Untitled-N"
 /// no open document has.
 pub fn template_name(s: &Session, path: &str) -> Option<String> {
@@ -324,7 +333,9 @@ pub fn same_file_checked(a: impl AsRef<std::path::Path>, b: impl AsRef<std::path
 /// whatever happened to that one; else `None`, not known.
 #[cfg(any(unix, windows))]
 fn unread(errors: [Option<std::io::Error>; 2]) -> Option<bool> {
-    let gone = |e: &std::io::Error| matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory);
+    // ERROR_BAD_NETPATH and ERROR_BAD_NET_NAME are `NotFound` too, though they only say that the server or share is off.
+    let unreachable = |e: &std::io::Error| cfg!(windows) && matches!(e.raw_os_error(), Some(53 | 67));
+    let gone = |e: &std::io::Error| !unreachable(e) && matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory);
     errors.iter().flatten().any(gone).then_some(false)
 }
 
@@ -349,9 +360,9 @@ fn same_file_on_disk(a: &std::path::Path, b: &std::path::Path) -> Option<bool> {
             }
         }
     }
-    // Should a file not open: NTFS and FAT compare names without case.
+    // Should a file not open: NTFS and FAT compare names without case. Other names may still be hard links to one file.
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(x), Ok(y)) => Some(x.to_string_lossy().to_lowercase() == y.to_string_lossy().to_lowercase()),
+        (Ok(x), Ok(y)) => (x.to_string_lossy().to_lowercase() == y.to_string_lossy().to_lowercase()).then_some(true),
         (x, y) => unread([x.err(), y.err()]),
     }
 }
@@ -413,6 +424,14 @@ fn resolved_paths_match(a: &std::path::Path, b: &std::path::Path, case_sensitive
         (Some(a_text), Some(b_text)) if a_text.to_lowercase() == b_text.to_lowercase() => !case_sensitive().unwrap_or(false),
         _ => false,
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn a_server_that_is_off_does_not_prove_a_file_is_not_there() {
+    let error = |code| Some(std::io::Error::from_raw_os_error(code));
+    assert_eq!([53, 67].map(|code| unread([error(code), None])), [None, None]);
+    assert_eq!(unread([error(53), error(2)]), Some(false), "the other file is known not to be there");
 }
 
 #[cfg(all(test, any(target_os = "macos", target_os = "windows")))]

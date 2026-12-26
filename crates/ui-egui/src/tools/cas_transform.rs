@@ -48,7 +48,7 @@ pub(crate) fn disabled_reason(app: &PhotocraftApp) -> Option<String> {
         let reason = if background_needs_selection {
             "commit or cancel the current crop, then choose Select > All or Layer > New > Layer from Background"
         } else {
-            "commit or cancel the current crop first"
+            crate::crop_ui::COMMIT_FIRST
         };
         return Some(reason.into());
     }

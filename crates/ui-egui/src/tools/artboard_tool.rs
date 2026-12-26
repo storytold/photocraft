@@ -97,6 +97,15 @@ fn active_board(app: &PhotocraftApp) -> Option<(LayerId, [i64; 4])> {
     Some((id, edges(st.doc.layer(id).and_then(Layer::artboard)?.rect)))
 }
 
+/// Whether layers inside board `id` are selected and nothing outside it: a click on the board's name then selects the
+/// board itself (#25453). A selection that reaches outside the board stays as it is: not measured.
+fn selected_inside(app: &PhotocraftApp, id: LayerId) -> bool {
+    app.session.active().is_some_and(|st| {
+        let selected = st.selected_layers();
+        selected != [id] && selected.iter().all(|&layer| st.doc.artboard_of(layer) == Some(id))
+    })
+}
+
 fn report(app: &mut PhotocraftApp, r: Result<Value, String>) {
     if let Err(e) = r {
         app.ui.status = e;
@@ -370,6 +379,16 @@ fn finished<T: Copy>(event: &EditEvent<T>) -> Option<T> {
     }
 }
 
+/// The alerts of a resize, a drag and an arrow-key nudge of a board with Lock All (#33171), in our own words.
+const RESIZE_LOCKED: &str = "Could not resize the artboard because it is locked.";
+const MOVE_LOCKED: &str = "Could not move the artboard because it is locked.";
+const NUDGE_LOCKED: &str = "Could not nudge the artboard because it is locked.";
+
+/// Lock All is on for board `id`. Only the position locked is not measured: the tool still changes such a board.
+fn board_locked(app: &PhotocraftApp, id: LayerId) -> bool {
+    app.session.active().and_then(|st| st.doc.layer(id)).is_some_and(|l| l.locks.all)
+}
+
 /// Turns the framework's events into engine commands, one undo step each.
 pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
     for event in events {
@@ -385,11 +404,14 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
                 app.run("layer.new.artboard", params)
             }
             ArtboardEvent::Place { rect, .. } => {
-                if app.session.active().is_none() {
-                    continue;
-                }
+                let Some(st) = app.session.active() else { continue };
                 let r = xywh(pixel_edges(rect));
                 let mut params = json!({"rect": r, "exactFit": true});
+                // The first board takes the Background in, as a drawn one does (#33188). Only then: a recorded step with
+                // the param does not export as an action, and would convert the Background of the document it plays in.
+                if st.doc.artboards().is_empty() && st.doc.background().is_some() {
+                    params["takeBackground"] = json!(true);
+                }
                 // With no board selected the size is the tool option's, so the board keeps its preset name (the engine
                 // stores it, and with an explicit `rect` the rect still decides the size).
                 let preset = bar::preset_name(r[2], r[3]);
@@ -408,6 +430,12 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
                     let (Some(id), Some(item)) = (id_of(*index), boards.items.get(*index)) else { continue };
                     let result = copy_board(app, id, pixel_edges(item.rect), dx, dy);
                     report(app, result);
+                    continue;
+                }
+                if (dx, dy) != (0, 0) && indices.iter().filter_map(|&i| id_of(i)).any(|id| board_locked(app, id)) {
+                    // An arrow key arrives as one `Set`, a drag as a gesture.
+                    let message = if matches!(event, EditEvent::Set { .. }) { tl!(NUDGE_LOCKED) } else { tl!(MOVE_LOCKED) };
+                    crate::dialogs::alerts::alert(app, message);
                     continue;
                 }
                 let mut last = Ok(json!({}));
@@ -430,6 +458,13 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
             }
             ArtboardEvent::Resize { index, event, .. } => {
                 let (Some(id), Some(rect)) = (id_of(index), finished(&event).map(pixel_edges)) else { continue };
+                if board_locked(app, id) {
+                    // A handle dragged back to where it was asks for no change, so it says nothing.
+                    if boards.items.get(index).is_some_and(|item| pixel_edges(item.rect) != rect) {
+                        crate::dialogs::alerts::alert(app, tl!(RESIZE_LOCKED));
+                    }
+                    continue;
+                }
                 // Resizing leaves the contents where they are, as in Photoshop.
                 app.run("layer.artboard.set", json!({"layer": id.0, "rect": xywh(rect), "moveContents": false}))
             }
@@ -439,7 +474,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
             }
             ArtboardEvent::Select { indices, .. } => {
                 let Some(id) = indices.first().copied().and_then(id_of) else { continue };
-                if active_board(app).map(|b| b.0) == Some(id) {
+                if active_board(app).map(|b| b.0) == Some(id) && !selected_inside(app, id) {
                     continue;
                 }
                 app.run("layer.select", json!({"layer": id.0}))
@@ -524,11 +559,17 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
 #[path = "artboard_label_alt_copy_tests.rs"]
 mod artboard_label_alt_copy_tests;
 #[cfg(test)]
+#[path = "artboard_label_click_selects_board_tests.rs"]
+mod artboard_label_click_selects_board_tests;
+#[cfg(test)]
 #[path = "artboard_label_drag_history_tests.rs"]
 mod artboard_label_drag_history_tests;
 #[cfg(test)]
 #[path = "artboard_label_shift_constrain_tests.rs"]
 mod artboard_label_shift_constrain_tests;
+#[cfg(test)]
+#[path = "artboard_locked_tests.rs"]
+mod artboard_locked_tests;
 #[cfg(test)]
 #[path = "artboard_move_readout_tests.rs"]
 mod artboard_move_readout_tests;

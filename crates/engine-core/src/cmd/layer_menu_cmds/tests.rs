@@ -245,6 +245,34 @@ fn preview_scaling_leaves_pattern_scales_unclamped() {
     assert_eq!(scales(&clamped), vec![0.01; 3]);
 }
 
+/// Pattern phases are in pixels, so a preview at half the size halves them, the Stroke's included:
+/// the reduced first redraw and the Free Transform previews all scale styles this way.
+#[test]
+fn preview_scaling_moves_pattern_phases() {
+    let s = pattern_styled(100.0);
+    let mut fx = active(&s).effects.clone();
+    for e in &mut fx.items {
+        match e {
+            Effect::PatternOverlay { phase, .. } => *phase = (8.0, 4.0),
+            Effect::BevelEmboss(b) => b.texture.as_mut().expect("texture").phase = (8.0, 4.0),
+            Effect::Stroke(st) => st.fill.phase = (8.0, 4.0),
+            _ => {}
+        }
+    }
+    crate::image_cmds::scale_effects_preview(&mut fx, 0.5);
+    let phases: Vec<_> = fx
+        .items
+        .iter()
+        .filter_map(|e| match e {
+            Effect::PatternOverlay { phase, .. } => Some(*phase),
+            Effect::BevelEmboss(b) => b.texture.as_ref().map(|t| t.phase),
+            Effect::Stroke(st) => Some(st.fill.phase),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(phases, vec![(4.0, 2.0); 3]);
+}
+
 #[test]
 fn image_size_scale_styles_keeps_pattern_scales_within_the_dialog_range() {
     // 40x30 -> 400x300 with Scale Styles multiplies by 10: 500 % would become 5000 %.
@@ -543,7 +571,9 @@ fn content_options_reports_the_editor() {
     let mut s = session(8, "rgb");
     assert!(!s.is_enabled("layer.layerContentOptions"));
     s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
-    assert_eq!(s.execute("layer.layerContentOptions", json!({})).unwrap()["editor"], json!("adjustment:levels"));
+    // Greyed for an adjustment layer (#27151); the Layers panel shows its Properties without this command.
+    assert!(!s.is_enabled("layer.layerContentOptions"));
+    assert!(s.execute("layer.layerContentOptions", json!({})).is_err());
     s.execute("layer.newFillLayer.solidColor", json!({})).unwrap();
     assert_eq!(s.execute("layer.layerContentOptions", json!({})).unwrap()["editor"], json!("fill"));
 }
@@ -886,11 +916,13 @@ fn transfer_effects_moves_or_copies_between_layers() {
     let b = active(&s).id;
     let layer = |s: &Session, id| s.active().unwrap().doc.layer(id).unwrap().clone();
     let labels = |l: &Layer| l.effects.items.iter().map(Effect::label).collect::<Vec<_>>();
+    let step = |s: &Session| s.active().unwrap().history.undo_label().unwrap().to_owned();
     let both = labels(&layer(&s, a));
     assert_eq!(both.len(), 2);
 
     // Alt-drag of the whole fx row copies: both layers have the style.
     s.execute("layer.layerStyle.transferEffects", json!({"from": a.0, "to": b.0, "copy": true})).unwrap();
+    assert_eq!(step(&s), "Duplicate all layer effects");
     assert_eq!(labels(&layer(&s, a)), both);
     assert_eq!(labels(&layer(&s, b)), both);
 
@@ -898,11 +930,13 @@ fn transfer_effects_moves_or_copies_between_layers() {
     s.execute("layer.new.layer", json!({})).unwrap();
     let c = active(&s).id;
     s.execute("layer.layerStyle.transferEffects", json!({"from": a.0, "to": c.0, "effect": 1})).unwrap();
+    assert_eq!(step(&s), "Move Layer Effects", "one effect's drag keeps its name");
     assert_eq!(labels(&layer(&s, a)), both[..1]);
     assert_eq!(labels(&layer(&s, c)), both[1..]);
 
     // Dragging the whole fx row moves everything and leaves the source without a style.
     s.execute("layer.layerStyle.transferEffects", json!({"from": b.0, "to": a.0})).unwrap();
+    assert_eq!(step(&s), "Move all layer effects");
     assert!(layer(&s, b).effects.items.is_empty());
     assert_eq!(labels(&layer(&s, a)), both);
 

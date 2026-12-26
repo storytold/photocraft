@@ -115,7 +115,7 @@ fn a_new_name_with_a_style_edit_renames_the_layer_and_applies_the_style() {
 /// before the field existed.
 #[test]
 fn an_empty_or_unchanged_name_keeps_the_layers_name() {
-    for text in ["", "   ", LAYER] {
+    for text in ["", LAYER] {
         let mut app = app();
         let before = history(&app);
         let id = open(&mut app, Some(BLENDING)).unwrap();
@@ -126,6 +126,21 @@ fn an_empty_or_unchanged_name_keeps_the_layers_name() {
         let after = history(&app);
         assert!(!after[before.len()..].iter().any(|label| label == "Name Change"), "{text:?}: no Name Change in {after:?}");
     }
+}
+
+/// #28440: a name of only spaces is a name, as in the Layers panel's rename field.
+#[test]
+fn a_name_of_only_spaces_and_ok_renames_the_layer() {
+    let mut h = harness(app());
+    let before = history(h.state());
+    let id = open(h.state_mut(), Some(BLENDING)).unwrap();
+    h.run_steps(4);
+    retype(&mut h, "   ");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(h.state().framework.dialogs.get_by_id::<HostedLayerStyle>(id).is_none(), "Enter closes the dialog");
+    assert_eq!(active(h.state()).name, "   ", "the name is stored as typed");
+    assert_eq!(&history(h.state())[before.len()..], ["Name Change"]);
 }
 
 #[test]

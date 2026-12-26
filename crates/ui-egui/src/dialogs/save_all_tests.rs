@@ -76,6 +76,24 @@ fn every_unsaved_document_is_saved_in_turn_and_the_active_tab_comes_back() {
 }
 
 #[test]
+fn a_tab_chosen_while_save_all_waits_stays_in_the_order_of_use() {
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let docs = [(None, true), (Some("/pics/chosen.psd"), false), (Some("/pics/other.psd"), true), (Some("/pics/start.psd"), false)];
+    let mut h = app_with(files.clone(), &docs, &written);
+    let id = |h: &Saving, i: usize| h.state().session.documents()[i].doc.id;
+    let (chosen, start) = (id(&h, 1), id(&h, 3));
+    save_all(&mut h);
+    assert!(h.state().file_dialog_open());
+    assert!(h.state_mut().session.set_active(1));
+    files.answer(Picked::Paths(vec!["/pics/new.psd".into()]));
+    h.run_steps(6);
+    assert!(h.state().save_all.is_none());
+    assert_eq!(h.state().session.active().map(|d| d.doc.id), Some(start));
+    h.state_mut().run("file.close", json!({})).unwrap();
+    assert_eq!(h.state().session.active().map(|d| d.doc.id), Some(chosen));
+}
+
+#[test]
 fn a_cancelled_save_skips_its_document_and_is_reported() {
     let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
     let mut h = app_with(files.clone(), &[(None, true), (Some("/pics/a.psd"), true)], &written);
@@ -204,6 +222,40 @@ fn the_report_waits_to_hear_whose_file_a_save_took() {
     assert!(h.state().save_all.is_none());
     let reported = h.state().ui.notices.iter().any(|n| n.tone == Tone::Bad && n.lines == [name.clone()]);
     assert!(reported, "the document that lost its file is named: {:?}", h.state().ui.notices);
+}
+
+/// A file that never answers can be given up with Esc, and one that cannot be read is not waited for: the run ends, and a
+/// document without edits is neither saved nor reported.
+#[test]
+fn a_file_that_does_not_answer_does_not_keep_save_all_running() {
+    fn silent(_: &str, _: &str) -> Option<bool> {
+        loop {
+            std::thread::park();
+        }
+    }
+    fn unread(_: &str, _: &str) -> Option<bool> {
+        None
+    }
+    for (same_file, esc) in [(silent as fn(&str, &str) -> Option<bool>, true), (unread, false)] {
+        let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+        let mut h = app_with(files, &[(Some("/share/a.psd"), false), (Some("/pics/b.psd"), true)], &written);
+        h.state_mut().other_files.same_file = same_file;
+        save_all(&mut h);
+        assert_eq!(h.state().save_all.is_some(), esc);
+        if esc {
+            h.key_press(egui::Key::Escape);
+            h.run_steps(3);
+        }
+        assert!(h.state().save_all.is_none());
+        assert_eq!(*written.borrow(), ["/pics/b.psd"]);
+        assert_eq!(dirty(&h), [true, false], "the first is held, so closing it asks");
+        assert!(!h.state().ui.notices.iter().any(|n| n.tone == Tone::Bad), "{:?}", h.state().ui.notices);
+        h.state_mut().session.set_active(0);
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, "file.save", json!({})).unwrap();
+        assert!(h.state().file_dialog_open(), "its own Save asks for a name");
+        assert_eq!(written.borrow().len(), 1);
+    }
 }
 
 /// On the web, a layered TIFF saved with its layers discarded downloads only a flat copy: the

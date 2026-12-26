@@ -41,6 +41,18 @@ fn duplicates_are_numbered_not_stacked() {
     // Names that merely contain "copy" keep it.
     assert_eq!(doc.copy_name("Copywriting"), "Copywriting copy");
     assert_eq!(doc.copy_name("A copyedit"), "A copyedit copy");
+    // A numbered copy counts on although the lower numbers are free (#32914); one without a number does not.
+    for (source, copy) in [("Top copy 4", "Top copy 5"), ("A copy 02", "A copy 3"), ("B copy", "B copy 2"), ("Top", "Top copy")] {
+        s.execute("layer.new.layer", json!({"name": source})).unwrap();
+        s.execute("layer.duplicate", json!({})).unwrap();
+        assert_eq!(name(&s), copy);
+    }
+    // A number that leaves no room to count on starts over instead of failing.
+    assert_eq!(s.active().unwrap().doc.copy_name("C copy 18446744073709551615"), "C copy");
+    // The last number is still counted on to; once it is taken, the copy starts over.
+    assert_eq!(s.active().unwrap().doc.copy_name("C copy 18446744073709551614"), "C copy 18446744073709551615");
+    s.execute("layer.new.layer", json!({"name": "C copy 18446744073709551615"})).unwrap();
+    assert_eq!(s.active().unwrap().doc.copy_name("C copy 18446744073709551614"), "C copy");
 }
 
 fn session(depth: u32) -> Session {
@@ -546,10 +558,15 @@ fn duplicate_shares_tiles_and_damages_only_the_copy() {
         s.execute("edit.undo", json!({})).unwrap();
         assert!(doc(&s).layer(copy).is_none());
         assert_eq!(render(&s), shown);
-        // A clipping base's copy goes between it and its clipped layer and becomes their base.
+        // A clipping base's copy goes between it and its clipped layer, which is released (#32898) and shows in full.
         let clipped = rect_layer(&mut s, Rect::new(0, 0, 50, 50));
         s.execute("layer.setProps", json!({"layer": clipped.0, "clipped": true})).unwrap();
         s.execute("layer.duplicate", json!({"layer": a.0})).unwrap();
+        assert!(damage(&s).is_none_or(|r| r.contains_rect(&Rect::new(0, 0, 50, 50))), "{depth}-bit: the released layer");
+        s.execute("edit.undo", json!({})).unwrap();
+        // The Move tool's copy keeps the clipping and becomes the layer's base.
+        s.execute("layer.select", json!({"layer": a.0})).unwrap();
+        s.execute("layer.duplicate", json!({"withLinks": true})).unwrap();
         assert_eq!(damage(&s), None, "{depth}-bit: a new clipping base");
     }
 }
@@ -755,9 +772,14 @@ fn find_layers_by_name() {
     assert_eq!(doc(&s).layer(a).unwrap().name, "Sky photo");
     // #10884: Find Layers filters the Layers panel by Name and leaves the selection alone.
     s.execute("layer.select", json!({"layer": a.0})).unwrap();
-    let r = s.execute("select.findLayers", json!({"name": " PHOTO "})).unwrap();
-    assert_eq!(r["selected"], json!([a.0, b.0]), "the matching layers, trimmed and ignoring case");
-    assert_eq!(r["layerFilter"], json!({"by": "name", "name": " PHOTO "}), "the app sets the Name text as given");
+    let r = s.execute("select.findLayers", json!({"name": "PHOTO"})).unwrap();
+    assert_eq!(r["selected"], json!([a.0, b.0]), "the matching layers, ignoring case");
+    // #27829: the spaces around the text count, as in the panel.
+    for (name, matching) in [("PHOTO ", b), (" PHOTO", a)] {
+        let r = s.execute("select.findLayers", json!({"name": name})).unwrap();
+        assert_eq!(r["selected"], json!([matching.0]), "{name:?}");
+        assert_eq!(r["layerFilter"], json!({"by": "name", "name": name}), "the app sets the Name text as given");
+    }
     assert_eq!(s.active().unwrap().selected_layers(), [a], "the selection is unchanged");
     let r = s.execute("select.findLayers", json!({"name": "nothing"})).unwrap();
     assert_eq!(r["selected"], json!([]), "no match lists nothing and is no error");
@@ -779,8 +801,12 @@ fn rename_layer_keeps_surrounding_spaces() {
     let a = rect_layer(&mut s, Rect::new(0, 0, 5, 5));
     s.execute("layer.renameLayer", json!({"layer": a.0, "name": " black skin bw "})).unwrap();
     assert_eq!(doc(&s).layer(a).unwrap().name, " black skin bw ");
-    assert!(s.execute("layer.renameLayer", json!({"layer": a.0, "name": "   "})).is_err());
-    assert_eq!(doc(&s).layer(a).unwrap().name, " black skin bw ");
+    let history = s.active().unwrap().history.entries().len();
+    s.execute("layer.renameLayer", json!({"layer": a.0, "name": "   "})).unwrap();
+    assert_eq!(doc(&s).layer(a).unwrap().name, "   ");
+    assert_eq!(s.active().unwrap().history.entries().len(), history + 1, "one history state");
+    assert!(s.execute("layer.renameLayer", json!({"layer": a.0, "name": ""})).is_err());
+    assert_eq!(doc(&s).layer(a).unwrap().name, "   ");
 }
 
 /// #11828: Rename Layer with several layers renames each, numbered in the listed order on request,
@@ -1344,8 +1370,9 @@ fn a_locked_group_locks_its_contents() {
 fn a_locked_group_keeps_a_grouped_background_locked() {
     let mut s = session(8);
     let bg = doc(&s).layers[0].id;
-    s.execute("layer.select", json!({"layer": bg.0})).unwrap();
-    // Group from Layers refuses the Background (#14709); Group Layers still groups it.
+    let above = rect_layer(&mut s, Rect::new(0, 0, 5, 5));
+    select_all(&mut s, &[bg, above]);
+    // Group from Layers refuses the Background (#14709); Group Layers still groups it with another layer (#27147).
     let g = s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap();
     s.execute("layer.setProps", json!({"layer": g, "locked": true})).unwrap();
     s.execute("layer.select", json!({"layer": bg.0})).unwrap();
@@ -2219,7 +2246,7 @@ fn duplicate_hide_lock_and_reverse_selected() {
     select_all(&mut s, &[a, b, c]);
     s.execute("layer.arrange.reverse", json!({})).unwrap();
     assert_eq!(doc(&s).layers.iter().skip(1).map(|l| l.id).collect::<Vec<_>>(), vec![c, b, a]);
-    assert_eq!(s.active().unwrap().history.entries().last().map(|e| e.as_str()), Some("Reverse"));
+    assert_eq!(s.active().unwrap().history.entries().last().map(|e| e.as_str()), Some("Reverse Layers"));
 }
 
 #[test]

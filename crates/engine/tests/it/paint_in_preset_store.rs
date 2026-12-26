@@ -146,11 +146,12 @@ fn commands_persist_and_delete_removes_from_disk() {
 fn preset_captures_persist() {
     let dir = TempDir::new("captures");
     let (mut s, _) = session(&dir);
-    s.execute("brush.presets.save", json!({"name": "Bare", "captureSize": false, "toolSettings": false, "color": true})).unwrap();
+    let pattern = s.patterns.items[1].id.clone();
+    s.execute("brush.presets.save", json!({"name": "Bare", "captureSize": false, "toolSettings": false, "color": true, "pattern": pattern})).unwrap();
     s.execute("brush.presets.save", json!({"name": "Plain"})).unwrap();
     let (t, _) = session(&dir);
     let find = |n: &str| photocraft_paint::presets::find(&t.tools.presets, n).expect("reloads").captures.clone();
-    assert_eq!(find("Bare"), PresetCaptures { size: false, tool_settings: false, color: true });
+    assert_eq!(find("Bare"), PresetCaptures { size: false, tool_settings: false, color: true, pattern: Some(pattern) });
     assert!(find("Plain").is_default());
     let written: String = dir.files().iter().filter(|f| !f.starts_with("tips/")).map(|f| std::fs::read_to_string(dir.0.join(f)).unwrap_or_default()).collect();
     assert_eq!(written.matches("\"captures\"").count(), 1, "only the preset with boxes records them");

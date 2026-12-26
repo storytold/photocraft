@@ -401,3 +401,37 @@ fn a_zoom_all_click_in_full_screen_leaves_nothing_behind_for_a_later_zoom() {
     };
     assert_eq!(size_after(true), size_after(false));
 }
+
+#[test]
+fn a_drag_with_zoom_all_windows_resizes_no_window_also_when_cancelled() {
+    for scrubby in [true, false] {
+        for cancelled in [false, true] {
+            let mut desktop = Desktop::new(false);
+            desktop.app.ui.tool_options.zoom_scrubby = scrubby;
+            desktop.zoom_all(true);
+            let places = desktop.places();
+            let at = desktop.middle(0);
+            desktop.os.borrow_mut().focused = Some(desktop.viewport(0));
+            desktop.send(0, vec![Event::PointerMoved(at)]);
+            desktop.passes(2);
+            desktop.send(0, vec![button(at, true, Modifiers::NONE)]);
+            desktop.passes(1);
+            for step in 1..=10 {
+                desktop.send(0, vec![Event::PointerMoved(at + Vec2::new(8.0, 5.0) * step as f32)]);
+                desktop.passes(1);
+            }
+            let case = format!("scrubby {scrubby}, cancelled {cancelled}");
+            assert_eq!(desktop.zooms().iter().all(|zoom| *zoom > 0.6), scrubby, "{case}: a scrub is live: {:?}", desktop.zooms());
+            if cancelled {
+                let key = |pressed| Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+                desktop.send(0, vec![key(true), key(false)]);
+                desktop.passes(2);
+            }
+            desktop.send(0, vec![button(at + Vec2::new(80.0, 50.0), false, Modifiers::NONE)]);
+            desktop.passes(10);
+            let zooms = desktop.zooms();
+            assert!(zooms.iter().all(|zoom| if cancelled { *zoom == 0.5 } else { *zoom > 0.6 }), "{case}: {zooms:?}");
+            assert_eq!(desktop.places(), places, "{case}");
+        }
+    }
+}
