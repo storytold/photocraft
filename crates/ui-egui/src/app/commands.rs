@@ -31,6 +31,9 @@ impl PhotocraftApp {
             self.ui.status_error = true;
             return Err(EngineError::Other(why));
         }
+        if id == "select.deselect" && target.is_none() && self.distort.puppet.is_some() {
+            return crate::puppet_ui::deselect_pins(self).map(|()| Value::Null).map_err(EngineError::Other);
+        }
         // Selecting a layer, also the one already active, shows its own values in the type controls again (#31404).
         if id == "layer.select" {
             self.ui.chosen_type_preset = None;

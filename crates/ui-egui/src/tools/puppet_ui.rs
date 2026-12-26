@@ -442,6 +442,14 @@ pub(crate) fn session_apply(app: &mut PhotocraftApp, edit: PinEdit) -> Result<()
     apply_edit(app, edit)
 }
 
+/// Deselect changes only the open session's pin selection.
+pub(crate) fn deselect_pins(app: &mut PhotocraftApp) -> Result<(), String> {
+    apply_edit(app, PinEdit::Select(Vec::new()))
+}
+
+#[cfg(test)]
+mod deselect_pins_tests;
+
 /// ⌘Z while the session is open: steps the session back, not the document history. The caller ends a running pin drag
 /// first. False when there is nothing to undo or no session.
 pub fn undo(app: &mut PhotocraftApp) -> bool {
