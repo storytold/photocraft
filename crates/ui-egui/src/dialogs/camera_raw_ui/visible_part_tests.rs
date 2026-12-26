@@ -207,6 +207,22 @@ fn a_job_for_replaced_settings_develops_nothing() {
     assert_eq!(source.developed().map(|d| d.settings.exposure), Some(-0.3));
 }
 
+/// A refinement that waits for the proxy's frame to run its develop at screen size does not wait on when a request of the
+/// same settings no longer wants that develop (a zoom into the photo): the proxy jobs below never run.
+#[test]
+fn a_zoom_that_skips_the_screen_develop_ends_its_wait_for_the_proxy() {
+    let app = large_app();
+    let source = source(&app);
+    let whole = RasterRect::new(0, 0, 2400, 1200);
+    let warm = settings(|s| s.exposure = 0.4);
+    let fit = source.preview(&request(1, &warm, whole, 0.45));
+    let zoomed = source.preview(&request(1, &warm, whole, 0.8));
+    wait_refined(&app);
+    assert!(source.developed().is_none(), "the refinement did not wait for the proxy of its settings");
+    assert!(source.screen.lock().unwrap().is_none(), "and made no develop at screen size");
+    drop((fit, zoomed));
+}
+
 /// With the whole picture in view and more pixels on screen than the proxy has, a develop at screen size shows until the
 /// refinement lands: closer to the refinement than the proxy is, and only while its settings are the ones shown.
 #[test]

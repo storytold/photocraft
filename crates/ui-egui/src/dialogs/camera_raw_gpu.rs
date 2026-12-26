@@ -128,6 +128,12 @@ impl CameraRawGpu {
         CameraRawGpu { device, queue, health, pass, failed: Arc::default(), points: Arc::default() }
     }
 
+    /// A handle for the screen-sized develop: it starts as this one stands, but its errors (which the larger image can
+    /// meet where the proxy never does) keep only that develop on the CPU, not the dialog's previews.
+    pub(crate) fn for_screen(&self) -> Self {
+        CameraRawGpu { failed: Arc::new(AtomicBool::new(self.failed.load(Ordering::Relaxed))), ..self.clone() }
+    }
+
     /// Develops `px` (`w × h`) with `p`, or `None` when the CPU must: Calibration, the pass still
     /// building, a fault, an image wider than the GPU's textures, or a GPU error (logged; the dialog then stays on the
     /// CPU).

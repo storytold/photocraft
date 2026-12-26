@@ -225,6 +225,9 @@ pub(crate) struct PcRawSource {
     /// generation): a request with the same settings (a pan or a zoom) develops nothing new.
     asked: Mutex<Option<CameraRaw>>,
     generation: Arc<AtomicU64>,
+    /// Whether the last request asked for the screen-sized develop: a request that does not (a zoom into the same
+    /// settings) ends the one that waits or runs, so the refinement does not wait on it.
+    screen_wanted: Arc<AtomicBool>,
     /// The generation whose frame a job makes now, and whether its develop still runs.
     developing: Arc<Mutex<InFlight>>,
     /// The open-time dialog's re-toned proxy, kept across jobs.
@@ -313,6 +316,7 @@ impl PcRawSource {
             issued: AtomicU64::new(0),
             asked: Mutex::new(None),
             generation: Arc::default(),
+            screen_wanted: Arc::default(),
             developing: Arc::default(),
             retoned: Arc::default(),
             scope_asked: AtomicBool::new(false),
@@ -412,10 +416,12 @@ impl PcRawSource {
         let (base, screen, settings) = (self.proxy_base(), self.screen.clone(), request.settings.clone());
         let (running, developed, picture) = (self.running.clone(), self.developed.clone(), self.after.picture.clone());
         let (display, gray, ctx) = (self.display.clone(), self.gray, self.ctx.clone());
-        let latest = self.generation.clone();
+        let (latest, wanted) = (self.generation.clone(), self.screen_wanted.clone());
         Some(Box::new(move |stopped| {
-            // Newer settings end this pass even where they need no refinement, which would not stop the worker.
-            let stop = || stopped() || latest.load(Ordering::Relaxed) != generation;
+            // Newer settings end this pass even where they need no refinement, which would not stop the worker; so does
+            // a later request of the same settings that does not want it (a zoom into the photo), which would otherwise
+            // keep the refinement waiting for the proxy first.
+            let stop = || stopped() || latest.load(Ordering::Relaxed) != generation || !wanted.load(Ordering::Relaxed);
             let stop: &dyn Fn() -> bool = &stop;
             let current = |slot: &Option<Arc<Developed>>| slot.as_ref().is_some_and(|d| d.generation == generation);
             let slot = || developed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -454,7 +460,8 @@ impl PcRawSource {
                     let Some(proxy) = convert::box_average_until(&source, area, block, stop) else { return };
                     let proxy = Arc::new(proxy);
                     let source_key = crate::camera_raw_gpu::source_key();
-                    *kept = Some((block, ProxyBase { proxy, selection, size: (w, h), source_key, retoned: Arc::default(), ..base }, 0));
+                    let gpu = base.gpu.as_ref().map(CameraRawGpu::for_screen);
+                    *kept = Some((block, ProxyBase { proxy, selection, size: (w, h), source_key, retoned: Arc::default(), gpu, ..base }, 0));
                 }
                 match kept.as_ref() {
                     Some((_, base, shown)) if *shown != generation => base.clone(),
@@ -505,8 +512,10 @@ impl PcRawSource {
             if self.needs_detail(request) {
                 let visible = detail.to_document(request.visible);
                 detail.first = self.screen_pass(request, generation, &detail);
+                self.screen_wanted.store(detail.first.is_some(), Ordering::Relaxed);
                 detail.want(&self.ctx, order, &request.settings, &self.inputs, visible);
             } else {
+                self.screen_wanted.store(false, Ordering::Relaxed);
                 detail.unwant();
             }
         }
