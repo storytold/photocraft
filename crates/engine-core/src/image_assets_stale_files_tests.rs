@@ -142,6 +142,11 @@ fn the_other_cases_keep_the_file() {
     assets(&mut s, dir.path());
     assert_eq!(listed(dir.path()), all, "no asset any more");
 
+    let (mut other, folder, layer) = session(&["red.png"]);
+    rename(&mut other, layer[0], "default foo.png");
+    assets(&mut other, folder.path());
+    assert_eq!(listed(folder.path()), ["red.png"], "a default layer now");
+
     std::fs::write(dir.path().join("sized.png"), "edited by hand").unwrap();
     rename(&mut s, id[1], "other.png");
     assets(&mut s, dir.path());

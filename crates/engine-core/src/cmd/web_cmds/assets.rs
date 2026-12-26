@@ -291,7 +291,8 @@ pub(super) fn update_assets(s: &mut Session, index: usize, dir: &str) -> (Vec<St
         }
         let renamed = doc.layer(old.layer).is_none_or(|l| {
             let assets = parse_asset_name(&l.name, dpi);
-            !assets.is_empty() && assets.iter().all(|a| a.file != old.asset)
+            // A `default` layer names no file of its own, whatever its name ends with.
+            parse_defaults(&l.name, dpi).is_none() && !assets.is_empty() && assets.iter().all(|a| a.file != old.asset)
         });
         // In its parts, since a layer can write its folder with either separator.
         let Ok(parts) = asset_path_components(&old.file) else { return false };
