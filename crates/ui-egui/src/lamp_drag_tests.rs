@@ -8,7 +8,7 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::canvas::testing::{clear_of_dialogs, move_to, press, release, shown};
-use crate::dialogs::lamp_drag::{lamp, place, press as press_lamp};
+use crate::dialogs::lamp_drag::{armed, lamp, place, press as press_lamp};
 
 /// Asserts that the open dialog's lamp stands within a pixel of `to`.
 #[track_caller]
@@ -66,4 +66,27 @@ fn a_lamp_stands_at_most_half_the_canvas_outside_it() {
     crate::filter_dialog::open(&mut app, PLACE_LAMPS).unwrap();
     assert!(place(&mut app, [-900.0, 900.0]));
     assert_stands_at(&app, [-200.0, 450.0], "far off the image");
+}
+
+/// The control channel can make another document active under the dialog.
+#[test]
+fn a_press_over_another_document_leaves_a_lamp_with_a_depth_channel_where_it_is() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    for _ in 0..2 {
+        app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+        app.run("channel.new", json!({"name": "Depth"})).unwrap();
+        app.run("channel.target.composite", json!({})).unwrap();
+    }
+    crate::filter_dialog::open(&mut app, PLACE_LAMPS).unwrap();
+    let (start, _) = lamp(&app).unwrap();
+
+    assert!(app.session.set_active(0));
+    assert!(!armed(&app), "the depth channel is the other document's");
+    assert!(!press_lamp(&mut app, [40.0, 40.0], false));
+    assert!(!place(&mut app, [70.0, 90.0]));
+
+    assert!(app.session.set_active(1));
+    assert_stands_at(&app, start, "back on its own document");
+    assert!(press_lamp(&mut app, [40.0, 40.0], false));
+    assert_stands_at(&app, [40.0, 40.0], "a press there");
 }
