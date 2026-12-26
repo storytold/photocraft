@@ -21,6 +21,10 @@ use crate::canvas::document_display::CanvasHost;
 #[path = "info_cmyk_values_tests.rs"]
 mod info_cmyk_values_tests;
 
+mod samplers;
+#[cfg(test)]
+pub(crate) use samplers::sampler_rows;
+
 #[cfg(test)]
 #[path = "info_quick_mask_cmyk_tests.rs"]
 mod info_quick_mask_cmyk_tests;
@@ -308,7 +312,8 @@ pub(crate) fn eyedropper_samples(app: &PhotocraftApp) -> bool {
 
 /// What the Info panel shows now: the colour under the pointer (RGB and CMYK, or one K row in Quick Mask), its
 /// position, the selection's or pending crop frame's size (with the Ruler tool, a drawn ruler's point and size), the
-/// document size and the Color Sampler `samplers`. A guide being dragged (#5728) shows its position on its own axis
+/// document size and `samplers`, extra colour cells (the panel passes none: Color Samplers have their own cells below,
+/// #11735). A guide being dragged (#5728) shows its position on its own axis
 /// only, even when the pointer is outside the canvas. Without a document the readings are empty, which the panel
 /// shows as its no-document notice.
 pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReadout, [Label; 2])]) -> InfoReadings<'a> {
@@ -392,43 +397,6 @@ pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReado
         .index(index)
 }
 
-/// The first `N` entries of the JSON array `v` as bytes; `None` when one is missing or not a byte.
-fn channels<const N: usize>(v: &Value) -> Option<[u8; N]> {
-    let list = v.as_array()?;
-    let mut out = [0u8; N];
-    for (i, slot) in out.iter_mut().enumerate() {
-        *slot = u8::try_from(list.get(i)?.as_i64()?).ok()?;
-    }
-    Some(out)
-}
-
-/// The Color Sampler points (#1046) as the panel shows them: each with its position in the current ruler
-/// unit and the same RGB/CMYK readout as the pointer (one composite pixel each). A point with no colour
-/// to read is left out.
-pub(crate) fn sampler_rows(app: &mut PhotocraftApp) -> Vec<(SamplerReadout, [Label; 2])> {
-    if app.ui.analysis.hide_color_samplers {
-        return Vec::new();
-    }
-    let readouts = sampler_readouts(app);
-    let Some(st) = app.session.active() else { return Vec::new() };
-    let (size, dpi) = (st.doc.size, f64::from(st.doc.resolution_dpi));
-    let units = &app.session.prefs().units_and_rulers;
-    readouts
-        .iter()
-        .filter_map(|s| {
-            let at = s["position"]
-                .as_array()
-                .map_or((0.0, 0.0), |a| (a.first().and_then(Value::as_f64).unwrap_or(0.0), a.get(1).and_then(Value::as_f64).unwrap_or(0.0)));
-            let (rgb, cmyk) = (channels::<3>(&s["rgb"])?, channels::<4>(&s["cmyk"])?);
-            let number = usize::try_from(s["number"].as_i64().unwrap_or(0)).unwrap_or(0);
-            // The point sits on its pixel's centre (#11725); the row names the pixel, as the pointer row does.
-            let (x, y) = (at.0.floor(), at.1.floor());
-            let labels = [unit_readout(units, x, dpi, f64::from(size.width)), unit_readout(units, y, dpi, f64::from(size.height))];
-            Some((SamplerReadout::from_values(number, [x as i64, y as i64], rgb, cmyk), labels))
-        })
-        .collect()
-}
-
 /// Whether the foreground or background Color Picker is open and samples the image (#19717). The system colour dialog
 /// that stands in for it (an external picker, #19868) never samples, so it does not count; the app's own picker shown
 /// when the system dialog cannot open does.
@@ -455,8 +423,9 @@ fn document_size_text(units: &Units, bytes: u64) -> String {
 /// and the hint line.
 pub(super) fn info_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let in_quick_mask = app.session.active().is_some_and(|st| st.doc.quick_mask.is_some());
-    let samplers = sampler_rows(app);
-    let readings = readings(app, &samplers);
+    let samplers = samplers::sampler_rows(app);
+    // The panel draws its samplers itself: the shared panel has one fixed readout for all of them.
+    let readings = readings(app, &[]);
     let has_document = readings.document.is_some();
     let format = Env::of(ui).units();
     let sizes = super::chrome_ui::status_values(app).document_sizes.map(|(flat, layered)| [flat, layered].map(|bytes| document_size_text(&format, bytes)));
@@ -487,6 +456,7 @@ pub(super) fn info_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         None => show(ui),
     };
     apply_ruler_unit(app, picked, current);
+    samplers::show(app, ui, &samplers);
     if let Some(hint) = hint(app) {
         Text::new(hint).shade(Shade::Faint).elide(Elide::End).show(ui);
     }
@@ -662,16 +632,6 @@ fn show_quick_mask_info(
             let line = words.document_sizes.fill(&[("flattened", flat.as_str()), ("layered", layered.as_str())]);
             Divider::horizontal().show(ui);
             Text::new(Label::from(line)).show(ui);
-        }
-        let rgb_names = [name(&words.r), name(&words.g), name(&words.b)];
-        for (readout, position) in readings.samplers {
-            Divider::horizontal().show(ui);
-            Text::new(Label::from(format!("#{}", readout.number))).show(ui);
-            let place = [vec![(name(&words.x), Some(position[0].clone()))], vec![(name(&words.pos_y), Some(position[1].clone()))]];
-            let rgb = rgb_names.iter().zip(readout.rgb).map(|(name, value)| (name.clone(), info_number(Some(value)))).collect();
-            let cmyk = cmyk_names.iter().zip(readout.cmyk).map(|(name, value)| (name.clone(), info_percent(Some(value)))).collect();
-            info_block(ui, &place);
-            info_block(ui, &[rgb, cmyk]);
         }
     });
     picked
@@ -857,6 +817,14 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
             };
             [Some(hint), None]
         }
+        crate::state::Tool::MixerBrush if mods.is_none() => {
+            let hint = if cfg!(target_os = "macos") {
+                tl!("Drag to paint with the loaded colors. Shift, Option and Command change the brush options.")
+            } else {
+                tl!("Drag to paint with the loaded colors. Shift, Alt and Ctrl change the brush options.")
+            };
+            [Some(hint), None]
+        }
         crate::state::Tool::SelectionBrush => {
             let options = if cfg!(target_os = "macos") {
                 tl!("Shift, Option and Command change the selection options.")
@@ -972,6 +940,10 @@ mod info_free_transform_hint_tests;
 mod info_brush_tool_hint_tests;
 
 #[cfg(test)]
+#[path = "../info_mixer_brush_tool_hint_tests.rs"]
+mod info_mixer_brush_tool_hint_tests;
+
+#[cfg(test)]
 #[path = "../info_selection_brush_hint_tests.rs"]
 mod info_selection_brush_hint_tests;
 
@@ -1003,8 +975,8 @@ mod info_magic_wand_hint_tests;
 #[path = "info_type_hint_tests.rs"]
 mod info_type_hint_tests;
 
-/// The Info panel's Color Sampler readouts and the (document, revision, Sample Size, working CMYK, the points while a
-/// drag carries one, whether the working CMYK file answered) they were composited for.
+/// The Info panel's Color Sampler readouts and the (document, revision, Sample Size, working spaces, whether the working
+/// space file answered, the points while a drag carries one) they were composited for.
 pub(crate) type SamplerReadouts = ((photocraft_doc::DocId, u64, u32, String, u64, Option<Vec<u64>>), std::sync::Arc<Vec<Value>>);
 
 /// The Color Sampler readouts of the active document, composited once per revision (#4528):
@@ -1016,7 +988,9 @@ pub(crate) fn sampler_readouts(app: &mut PhotocraftApp) -> std::sync::Arc<Vec<Va
     let size = app.ui.tool_options.eyedropper.size.pixels();
     let Some(st) = app.session.active() else { return std::sync::Arc::default() };
     // Working-space edits leave document revision unchanged, but must refresh the CMYK cells.
-    let working = if st.doc.mode == photocraft_doc::ColorMode::Rgb { app.session.color().settings.working_cmyk.clone() } else { String::new() };
+    // The working RGB and Gray describe an untagged document, which its Lab readout goes through.
+    let settings = &app.session.color().settings;
+    let working = [&settings.working_cmyk, &settings.working_rgb, &settings.working_gray].map(String::as_str).join("\n");
     // A drag that carries a point shows its colour before the release places it (#14734).
     let points = crate::analysis::canvas::live_samplers(app);
     let carried = (points != st.color_samplers).then(|| points.iter().flatten().map(|v| v.to_bits()).collect::<Vec<_>>());

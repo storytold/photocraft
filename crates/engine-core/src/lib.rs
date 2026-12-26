@@ -52,6 +52,7 @@ pub mod prefs;
 pub mod preset_store;
 pub mod presets;
 pub mod proof_sim;
+pub mod sampler_readout;
 mod scratch;
 #[cfg(not(target_arch = "wasm32"))]
 pub use scratch::system_temp_dir;
@@ -478,6 +479,8 @@ mod group_modes_rgb32_lab8_tests;
 #[cfg(test)]
 mod image_assets_default_sizes_tests;
 #[cfg(test)]
+mod image_assets_duplicate_order_tests;
+#[cfg(test)]
 mod image_assets_empty_layer_tests;
 #[cfg(test)]
 mod image_assets_question_mark_tests;
@@ -544,5 +547,7 @@ mod guides_from_hidden_layer_tests;
 #[cfg(test)]
 mod high_pass_lab16_channel_target_tests;
 
+#[cfg(test)]
+mod place_menu_mode_tests;
 #[cfg(test)]
 mod vector_mask_load_empty_tests;
