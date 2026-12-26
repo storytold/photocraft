@@ -266,12 +266,15 @@ fn follow_opened_subpaths(app: &PhotocraftApp, path: PathRef, order: &mut [[usiz
     }
 }
 
-/// A Delete Anchor click on empty canvas hides the anchors of the selected saved path: its outline stays and it
-/// stays targeted (#12769).
+/// A Delete Anchor click on empty canvas hides the anchors of the selected saved path (#12769) or the active shape
+/// layer (#33484): its outline stays and it stays targeted.
 fn hide_anchors(app: &mut PhotocraftApp) {
     if let Some((index, _)) = crate::vector_ui::selected_saved_path_index(app) {
         let owner = Owner::current(app);
         app.ui.direct_selection = DirectSelection { target: Some(PathRef::Saved(index)), shown: Some(Vec::new()), owner, ..Default::default() };
+    } else if super::targeted_shape(app).is_some_and(|(_, id)| !super::ignores(app, &PathRef::Layer(id))) {
+        app.canvas_tools.vector.drawn_shape = None;
+        app.ui.direct_selection = DirectSelection::default();
     }
 }
 
@@ -354,6 +357,9 @@ fn select(app: &mut PhotocraftApp, selection: &PathSelection) {
     // Other anchors selected end a run of nudges (`nudge`), also when the first ones come back.
     if app.ui.direct_selection.target != target || app.ui.direct_selection.anchors != anchors {
         app.nudge_bundle.reset();
+    }
+    if let Some(shape) = super::targeted_shape(app).filter(|(_, id)| target == Some(PathRef::Layer(*id))) {
+        app.canvas_tools.vector.drawn_shape = Some(shape);
     }
     let ds = &mut app.ui.direct_selection;
     let editing = ds.editing.take();

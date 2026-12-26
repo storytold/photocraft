@@ -1,6 +1,7 @@
 //! #12762: Delete Anchor Point edits only the targeted path: the path selected in the Paths panel
 //! or the active shape layer's. A shape layer that is not active is left alone.
 
+use craft::draw::ui::pen::AnchorsShown;
 use egui::Modifiers;
 use serde_json::{Value, json};
 
@@ -8,6 +9,7 @@ use crate::PhotocraftApp;
 use crate::canvas::testing;
 use crate::direct_select::PathRef;
 use crate::state::Tool;
+use crate::vector_ui::overlay::overlay_paths;
 
 /// 800 x 600, white Background, pixel layer "Red" active, and a shape layer from (450,100) to
 /// (650,250) below it in the stack's activity (Red stays the active layer).
@@ -70,15 +72,36 @@ fn a_click_on_the_corner_of_a_shape_that_is_not_active_changes_nothing() {
     assert_eq!(steps(&app), n);
 }
 
+/// #33484: selecting the shape layer, or a click on empty canvas, leaves only its outline. The first click on a corner
+/// then selects it and shows the anchors without a step, and the second deletes it.
 #[test]
-fn a_click_on_the_corner_of_the_active_shape_deletes_the_anchor() {
+fn the_first_click_on_the_active_shape_shows_its_anchors_and_the_second_deletes() {
     let (mut app, shape) = setup(Tool::DeleteAnchorPoint);
     select_layer(&mut app, shape);
+    app.sync_views();
+    let doc = app.session.active().unwrap().doc.id;
+    let drawn = |app: &PhotocraftApp| {
+        let (_, _, anchors) = overlay_paths(app, doc).into_iter().find(|(path, ..)| *path == PathRef::Layer(shape)).expect("its outline shows");
+        anchors == AnchorsShown::All
+    };
     let n = steps(&app);
+    for _ in 0..2 {
+        assert!(!drawn(&app));
+        click(&mut app, [650.0, 250.0]);
+        assert!(drawn(&app));
+        assert_eq!(app.ui.direct_selection.anchors.len(), 1, "the corner is selected");
+        click(&mut app, [550.0, 560.0]);
+        assert_eq!(steps(&app), n, "no History step");
+    }
+    click(&mut app, [650.0, 250.0]);
     click(&mut app, [650.0, 250.0]);
     assert_eq!(shape_path(&mut app, shape)["subpaths"][0]["knots"].as_array().unwrap().len(), 3);
     assert_eq!(steps(&app), n + 1);
     assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Delete Anchor Point"));
+    // An undo drops the anchor selection, not the drawn anchors.
+    assert!(app.session.undo());
+    app.sync_views();
+    assert!(drawn(&app));
 }
 
 #[test]
