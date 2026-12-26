@@ -75,7 +75,8 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
 /// It also forgets where the last stroke ended: a ⇧-click after switching tools (and back) marks only its own
 /// point, not a line from the earlier click (#17669).
 pub(crate) fn switch_stands(app: &mut PhotocraftApp, tool: Tool) {
-    if tool != Tool::AdjustmentBrush {
+    // Written only when set: a write moves the options' revision, which runs the options bar and the canvas.
+    if tool != Tool::AdjustmentBrush && app.ui.tool_options.adjustment_brush_choose_object {
         app.ui.tool_options.adjustment_brush_choose_object = false;
     }
     app.last_stroke_end = None;

@@ -883,9 +883,12 @@ impl PhotocraftApp {
         // The file was written, copy or not: another tab bound to it no longer matches it.
         self.detach_others_from_file(path, doc);
         if (copy || !arm)
-            && let Some(st) = self.session.document_mut(doc)
+            && let Some(st) = self.session.document_mut(doc).filter(|st| st.revision == revision)
         {
-            st.copied_to(path, st.doc.canvas_state);
+            // Over the document's own file, Revert goes back to the canvas that was written. The live canvas is that one
+            // unless an edit came since: then none is known.
+            let written = st.doc.canvas_state;
+            st.copied_to(path, written);
         }
         if !copy {
             // A background save may finish while another document is active (or after its
@@ -911,7 +914,11 @@ impl PhotocraftApp {
                     // History Options › Automatically Create New Snapshot When Saving (#2966).
                     photocraft_engine::history_options_cmds::snapshot_on_save(&mut app.session);
                 }
-                // "Save Document" script events and File › Generate › Image Assets.
+                // "Save Document" script events and File › Generate › Image Assets. Their scripts may edit the document, so
+                // a comparison with the opened image of it ends first.
+                if hooks {
+                    crate::canvas::compare_split::end_before_scripts(app, "saveDocument");
+                }
                 if hooks && let Some(r) = photocraft_engine::automate_cmds::document_saved(&mut app.session, doc) {
                     let files = r["files"].as_array().map_or(0, Vec::len);
                     asset_ok = files;
@@ -932,6 +939,8 @@ impl PhotocraftApp {
                     let e = asset_errors.len().to_string();
                     app.ui.status = crate::i18n::fmt(tl!(template), &[("path", path), ("n", &n), ("dir", dir), ("e", &e)]);
                 }
+                // A Save Document script may have picked a preset: it applies to the tool active now.
+                app.apply_picked_preset_captures();
                 Ok(())
             });
             // The file the document now lives in goes to the top of Open Recent and the Home

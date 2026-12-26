@@ -900,9 +900,9 @@ pub fn translate_doc(doc: &mut Document, cmd: &str, dx: i32, dy: i32) -> Result<
 /// objects move by shifting their rendered pixels, so cutting those would clip them at the old
 /// edge. A video layer's stored frames are its pixels too: the displayed content is only the frame
 /// at the playhead, so the others would bring the cropped pixels back when scrubbing (#4956).
-fn delete_cropped_pixels(layers: &mut [Layer], r: Rect, keep_fills: bool) {
+fn delete_cropped_pixels(layers: &mut [Layer], r: Rect) {
     for_each_layer(layers, &mut |l| {
-        if !keep_fills && let Some(fc) = &mut l.fill_cache {
+        if let Some(fc) = &mut l.fill_cache {
             fc.surface = crop_surface(&fc.surface, r);
         }
         if let Some(v) = &mut l.video {
@@ -925,7 +925,7 @@ fn delete_cropped_pixels(layers: &mut [Layer], r: Rect, keep_fills: bool) {
 /// Keeps only the pixels in `keep`, before a turned crop's turn. Type and smart objects stay whole, as in the crop itself:
 /// the rotation re-renders them, but a smart object whose source is unavailable keeps its cache.
 pub(crate) fn keep_area(doc: &mut Document, keep: Rect) {
-    delete_cropped_pixels(&mut doc.layers, keep, false);
+    delete_cropped_pixels(&mut doc.layers, keep);
     for_each_layer(&mut doc.layers, &mut |l| {
         if let Some(m) = &mut l.mask {
             m.surface = crop_surface(&m.surface, keep);
@@ -965,31 +965,15 @@ fn fit_canvas_artboard(doc: &mut Document, id: Option<LayerId>) {
 /// background colour, as Photoshop's Crop tool does); other layers get transparent pixels there.
 /// Count points keep their document coordinates (#33353).
 pub(crate) fn crop_doc(doc: &mut Document, cmd: &str, r: Rect, delete_pixels: bool, extension: [f32; 4]) -> Result<()> {
-    crate::canvas_geom::keeping_count_points(doc, |doc| crop_doc_with(doc, cmd, r, delete_pixels, extension, CropCaches::default()))
+    crate::canvas_geom::keeping_count_points(doc, |doc| crop_doc_with_shape_paint(doc, cmd, r, delete_pixels, extension, false))
 }
 
 /// Trim a layer export's transparent border without repainting its existing shape caches.
 pub(crate) fn trim_export_copy(doc: &mut Document, cmd: &str, bounds: Rect) -> Result<()> {
-    crop_doc_with(doc, cmd, bounds, true, [0.0; 4], CropCaches { keep_shape_paint: true, ..Default::default() })
+    crop_doc_with_shape_paint(doc, cmd, bounds, true, [0.0; 4], true)
 }
 
-/// Crops the "before" of a compare view, whose fill layers keep the pixels the file stored for them.
-pub(crate) fn crop_before(doc: &mut Document, cmd: &str, r: Rect, delete_pixels: bool) -> Result<()> {
-    crate::canvas_geom::keeping_count_points(doc, |doc| {
-        crop_doc_with(doc, cmd, r, delete_pixels, [0.0; 4], CropCaches { keep_fills: true, ..Default::default() })
-    })
-}
-
-/// Which stored pixels a crop leaves as they are.
-#[derive(Clone, Copy, Default)]
-struct CropCaches {
-    /// Shapes: clipped, not painted again.
-    keep_shape_paint: bool,
-    /// Fill layers: neither cut nor dropped.
-    keep_fills: bool,
-}
-
-fn crop_doc_with(doc: &mut Document, cmd: &str, r: Rect, delete_pixels: bool, extension: [f32; 4], caches: CropCaches) -> Result<()> {
+fn crop_doc_with_shape_paint(doc: &mut Document, cmd: &str, r: Rect, delete_pixels: bool, extension: [f32; 4], keep_shape_paint: bool) -> Result<()> {
     // The origin moves to (0, 0); `-i32::MIN` has no i32 value (#959).
     let (Some(dx), Some(dy)) = (r.x0.checked_neg(), r.y0.checked_neg()) else {
         return Err(bad(cmd, format!("the crop origin ({}, {}) can't be moved to (0, 0) within the 32-bit coordinate range", r.x0, r.y0)));
@@ -997,7 +981,7 @@ fn crop_doc_with(doc: &mut Document, cmd: &str, r: Rect, delete_pixels: bool, ex
     let old_canvas = doc.bounds();
     let extends = r.x0 < old_canvas.x0 || r.y0 < old_canvas.y0 || r.x1 > old_canvas.x1 || r.y1 > old_canvas.y1;
     if delete_pixels {
-        delete_cropped_pixels(&mut doc.layers, r, caches.keep_fills);
+        delete_cropped_pixels(&mut doc.layers, r);
     }
     translate_doc(doc, cmd, dx, dy)?;
     doc.size = Size::new(r.width(), r.height());
@@ -1016,12 +1000,10 @@ fn crop_doc_with(doc: &mut Document, cmd: &str, r: Rect, delete_pixels: bool, ex
         }
     }
     if extends {
-        if !caches.keep_fills {
-            drop_fill_caches(&mut doc.layers);
-        }
+        drop_fill_caches(&mut doc.layers);
         // An extending crop needs a fresh render to expose shape geometry beyond the old canvas.
         crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
-    } else if caches.keep_shape_paint {
+    } else if keep_shape_paint {
         crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::ClipShapeCaches);
     } else {
         // Clip the cache to the new canvas when the shape's paint placement still matches it.
@@ -2360,12 +2342,16 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
 /// `image.duplicate` with the History Brush source its copy starts on (#12845). `add_document` took
 /// an open snapshot holding the document the copy was made from, so the open-snapshot default names
 /// that row; the copy's own baseline is the "Duplicate Image" state, so that state is its source.
+/// The copy, full or merged, also keeps the source's Color Sampler points, which lie beside the
+/// document in [`crate::DocState`].
 /// A wrapper, so the pin stays out of `duplicate`: main's #14680 fix ends that function, and a line
 /// inside it would conflict when main is merged in.
 fn duplicate_with_source(s: &mut Session, p: &Value) -> Result<Value> {
+    let samplers = s.active().map(|d| d.color_samplers.clone()).unwrap_or_default();
     let out = duplicate(s, p)?;
     if let Some(st) = s.active_mut() {
         st.source_state_id = st.history.row_id(0);
+        st.color_samplers = samplers;
     }
     Ok(out)
 }

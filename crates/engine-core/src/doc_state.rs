@@ -240,16 +240,33 @@ impl DocState {
         format!("{}/{}{dots}", channel.unwrap_or(mode.short_name()), self.doc.depth.bits())
     }
 
-    /// Trim the history to its budget, counting the tiles only History panel snapshots and the kept opened document
-    /// ([`Self::before_image`]) hold against it too (#4530). Returns how many states were dropped.
+    /// Trim the history to its budget, counting the tiles only History panel snapshots and an open type edit's steps
+    /// hold against it too (#4530). Returns how many states were dropped.
+    ///
+    /// The opened document ([`Self::before_image`]) costs no undo state: its tiles are never counted when the states are
+    /// chosen. When the tiles only it, or the last before image made from it, holds still take the document past the
+    /// budget, the last image goes first and then, if that is not enough, the opened document itself is released, and
+    /// `document.before` then says the opened image is gone. Tiles it shares with the document, the history or a snapshot
+    /// cost nothing and keep it. The last image made, which can be made again, also goes whenever a state was dropped.
     pub fn trim_history(&mut self) -> usize {
-        // The before image last made costs no undo state: it can be made again, so it goes when memory is short.
-        let snaps: Vec<&Document> =
-            self.snapshots.iter().map(|s| &*s.doc).chain(self.type_steps.documents().map(|d| &**d)).chain([&**self.before.opened()]).collect();
+        let snaps: Vec<&Document> = self.snapshots.iter().map(|s| &*s.doc).chain(self.type_steps.documents().map(|d| &**d)).collect();
         let dropped = self.history.trim_with(&self.inputs.doc, &snaps);
-        let max = self.history.max_bytes;
-        if dropped > 0 || (max > 0 && self.before.is_held() && self.memory_bytes() > max) {
+        if dropped > 0 {
             self.before.release();
+        }
+        let max = self.history.max_bytes;
+        if max > 0 && self.before.opened().is_some() {
+            // Within the limit, which is the usual case, one count settles it.
+            let over = |this: &Self| {
+                let with = this.bytes_counting(true);
+                with > max && with > this.bytes_counting(false)
+            };
+            if over(self) {
+                self.before.release();
+                if over(self) {
+                    self.before.release_opened();
+                }
+            }
         }
         dropped
     }
@@ -258,7 +275,13 @@ impl DocState {
     /// History panel snapshots, open type edit's steps and the kept opened document hold; embedded smart object contents
     /// count too.
     pub fn memory_bytes(&self) -> usize {
-        let before = self.before.documents();
+        self.bytes_counting(true)
+    }
+
+    /// [`Self::memory_bytes`], with the tiles only the kept opened document and its last before image hold when
+    /// `with_before`.
+    fn bytes_counting(&self, with_before: bool) -> usize {
+        let before = if with_before { self.before.documents() } else { Vec::new() };
         let snaps: Vec<&Document> =
             self.snapshots.iter().map(|s| &*s.doc).chain(self.type_steps.documents().map(|d| &**d)).chain(before.iter().map(|d| &**d)).collect();
         self.history.pixel_bytes(&self.inputs.doc).saturating_add(self.history.extra_bytes(&self.inputs.doc, &snaps))
@@ -574,8 +597,14 @@ pub struct ToolState {
     pub followed_presets: Vec<FollowedPreset>,
     /// The pattern of the preset picked last, when it was saved with Include Pattern: the shell takes it after the
     /// command and gives it to the Pattern Stamp if that is the active tool (#28230). A later pick of a preset without
-    /// a pattern keeps it pending, so a script that picks several presets in one command ends with the last pattern.
+    /// a pattern, or whose pattern the library no longer has, keeps it pending, so a script that picks several presets
+    /// in one command ends with the last pattern the library has.
     pub picked_pattern: Option<String>,
+    /// The Eraser mode of the preset picked last that has one, for the shell to take as `picked_pattern` (#28241).
+    pub picked_eraser_mode: Option<photocraft_paint::PresetEraserMode>,
+    /// Picks still pending named both Eraser modes, so the mode changed on the way to `picked_eraser_mode`, even when
+    /// that is the mode the Eraser already has (#28241).
+    pub picked_eraser_mode_switched: bool,
     /// Which case-insensitive name match was picked. Commands given only a name pick the first.
     pub current_preset_occurrence: usize,
     /// The remembered group (None for a factory brush) and occurrence within it,
@@ -873,6 +902,8 @@ impl Default for ToolState {
             tool_presets: Vec::new(),
             followed_presets: Vec::new(),
             picked_pattern: None,
+            picked_eraser_mode: None,
+            picked_eraser_mode_switched: false,
             current_preset_occurrence: 0,
             pending_preset_entry: None,
             brush_rev: 0,

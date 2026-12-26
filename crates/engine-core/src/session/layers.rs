@@ -68,10 +68,12 @@ impl Session {
             let Some(st) = self.docs.iter_mut().find(|st| st.doc.id == doc_id) else { continue };
             // The kept opened document gets the same refresh ([`DocState::before_image`]): it shares the snapshot's or
             // the open document's while it still is one of them.
-            let opened = st.before.opened().clone();
-            if !Arc::ptr_eq(&opened, &st.doc)
-                && !st.snapshots().iter().any(|s| s.id == 0 && Arc::ptr_eq(&s.doc, &opened))
-                && let Some(doc) = refresh_text_layers(&opened, &ids(true))
+            // Once the history released it, there is nothing to refresh.
+            let opened = st.before.opened().cloned();
+            if let Some(opened) = &opened
+                && !Arc::ptr_eq(opened, &st.doc)
+                && !st.snapshots().iter().any(|s| s.id == 0 && Arc::ptr_eq(&s.doc, opened))
+                && let Some(doc) = refresh_text_layers(opened, &ids(true))
             {
                 st.before.redrawn(Arc::new(doc));
             }
@@ -86,14 +88,15 @@ impl Session {
             {
                 let doc = Arc::new(doc);
                 let was = std::mem::replace(&mut first.doc, doc.clone());
-                if Arc::ptr_eq(&was, &opened) {
+                if opened.as_ref().is_some_and(|opened| Arc::ptr_eq(&was, opened)) {
                     st.before.redrawn(doc);
                 }
             }
             // While shared, a layer picked in the snapshot or the kept opened document is a layer of the
             // open document too (a document busy when its font arrived can be back at it by the retry).
             let mut open = ids(false);
-            if first_is_doc || Arc::ptr_eq(&opened, &st.doc) {
+            let opened_is_doc = opened.as_ref().is_some_and(|opened| Arc::ptr_eq(opened, &st.doc));
+            if first_is_doc || opened_is_doc {
                 for id in ids(true) {
                     if !open.contains(&id) {
                         open.push(id);
@@ -106,7 +109,7 @@ impl Session {
                 first.doc = doc.clone();
             }
             let clean = st.saved_revision == st.revision;
-            if Arc::ptr_eq(&opened, &st.doc) {
+            if opened_is_doc {
                 st.before.redrawn(doc.clone());
             }
             let before = std::mem::replace(st.doc_mut(), doc);

@@ -8,7 +8,7 @@ fn history_bytes(s: &Session, all: bool) -> usize {
     // aren't freed.
     docs.iter()
         .map(|d| {
-            let snaps: Vec<&photocraft_doc::Document> = d.snapshots().iter().map(|s| &*s.doc).chain([&**d.opened_document()]).collect();
+            let snaps: Vec<&photocraft_doc::Document> = d.snapshots().iter().map(|s| &*s.doc).chain(d.opened_document().map(|opened| &**opened)).collect();
             d.history.unique_bytes_besides(&d.doc, &snaps)
         })
         .sum()

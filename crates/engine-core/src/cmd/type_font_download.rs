@@ -168,11 +168,12 @@ mod new_fonts {
     fn pick(s: &Session, families: &[String]) -> Vec<TypeLayerRef> {
         let mut layers: Vec<TypeLayerRef> = Vec::new();
         for st in s.documents() {
-            let opened = st.opened_document();
+            // The kept one, or the first snapshot once the kept one was released.
+            let opened = st.opened_or_first_snapshot();
             // While it still is the open document, a layer picked there is picked in the snapshot
             // too (without checking it twice).
-            let shared = Arc::ptr_eq(opened, &st.doc);
-            let first = (!shared).then_some(opened);
+            let shared = opened.is_some_and(|opened| Arc::ptr_eq(opened, &st.doc));
+            let first = opened.filter(|_| !shared);
             for (doc, first_snapshot) in std::iter::once((&st.doc, false)).chain(first.map(|d| (d, true))) {
                 for (_, _, l) in doc.walk() {
                     if let LayerContent::Text(t) = &l.content

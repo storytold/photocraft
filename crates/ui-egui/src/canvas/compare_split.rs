@@ -5,7 +5,10 @@
 //!
 //! The mode only shows: it stands on the Hand and Zoom tools, holds every command that edits back ([`blocks`]) and
 //! adds no history state. It ends by the menu entry, the options bar's button, Enter, Esc, another tool, another
-//! document or a press in the Layers panel, and gives the tool in use before it back unless another one was picked.
+//! document or a press in the Layers panel, and gives the tool in use before it back unless another one was picked. A
+//! save, a closed document or an opened one ends it first when Script Events has a script for that event, as the script
+//! runs past [`blocks`] ([`end_before_scripts`]). A print that ends runs its script from the job, so the mode does not
+//! start while one runs ([`available`]).
 //!
 //! "Before" is [`DocState::before_image`](photocraft_engine::DocState::before_image), drawn by a second
 //! [`RasterDisplay`] over the canvas picture and clipped at the line. The display reads the canvas's own view, so
@@ -35,7 +38,8 @@ use photocraft_engine::display_color::CanvasDisplay;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::display::{BakedChecker, canvas_display, display_image};
+use super::channel_view::Overlay;
+use super::display::{BakedChecker, ShaderLook, canvas_display, display_image, hdr_preview};
 use super::raster_source::write_region;
 use super::{Document, PhotocraftApp};
 use crate::state::Tool;
@@ -137,10 +141,16 @@ pub(crate) fn view(app: &PhotocraftApp) -> Option<CompareView> {
     on(app).then(|| Remembered::of(app).view)
 }
 
+/// Where the opened document is in memory, 0 once the history released it: the canvas then draws again, which ends the
+/// mode with the reason.
+fn opened_address(state: &photocraft_engine::DocState) -> usize {
+    state.opened_document().map_or(0, |opened| Arc::as_ptr(opened) as usize)
+}
+
 /// The part of the canvas's version the mode holds: whether it shows, how, where its line is, and the opened document,
 /// which a late font draws again without a change of the current one.
 pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<(CompareView, Option<u64>, usize)> {
-    let opened = Arc::as_ptr(app.session.active()?.opened_document()) as usize;
+    let opened = opened_address(app.session.active()?);
     shown(app).map(|compare| (Remembered::of(app).view, compare.position.map(f64::to_bits), opened))
 }
 
@@ -159,7 +169,9 @@ pub(crate) fn tool_before(app: &PhotocraftApp) -> Option<Tool> {
 }
 
 /// Whether View › Compare with Original can start: a document without artboards, and no edit or dialog open whose
-/// own tool the mode would take away. Clicked corners of an unfinished Perspective Crop leave every menu alone.
+/// own tool the mode would take away, nor a background job that could still change the document. A print of any
+/// document counts, as its Print Document script runs when it ends. Clicked corners of an unfinished Perspective Crop
+/// leave every menu alone.
 pub(crate) fn available(app: &PhotocraftApp) -> bool {
     let ui = &app.ui;
     app.session.active().is_some_and(|st| !st.doc.has_artboards())
@@ -169,6 +181,8 @@ pub(crate) fn available(app: &PhotocraftApp) -> bool {
         && !app.distort.active()
         && !crate::cam_transform::active(app)
         && !crate::actions::playback::pending(app)
+        && app.session.active_job().is_none()
+        && !app.printing()
         && !app.dialog_open()
         && !crate::crop_ui::pending(app)
         && crate::perspective_crop_ui::quad(app).is_none()
@@ -260,17 +274,20 @@ fn start(app: &mut PhotocraftApp) -> Result<(), String> {
     let document = app.session.active().and_then(|st| crate::view_cmds::doc_instance(app, st.doc.id));
     let Some(document) = document else { return Err("no document open".into()) };
     if !available(app) {
-        return Err("Compare with Original is not available for a document with artboards or while an edit is open".into());
+        return Err("Compare with Original is not available for a document with artboards, while an edit is open or while a task runs on it".into());
     }
+    // The mode starts only when the opened image can be made: else the canvas would end it again at once.
+    app.session.before_image().map_err(|error| error.to_string())?;
     // A left-over of a mode another tool or document ended goes first.
     settle(app);
     let tool_before = crate::tool_memory::selected(app);
     let Remembered { view, zoom } = Remembered::of(app);
-    crate::tool_memory::select(app, if zoom { Tool::Zoom } else { Tool::Hand });
     let position = centre_share(app, view);
     // An adjustment still being chosen: the mode holds its edit back, so its preview goes too.
     app.live_adjust = None;
+    // Before the switch, which would else take the Hand for a new choice and drop the tool preset's highlight.
     app.ui.compare_split = Some(CompareSplit { document, tool_before, view, position });
+    crate::tool_memory::select(app, if zoom { Tool::Zoom } else { Tool::Hand });
     changed(app, tl!("Comparing with the original image."));
     Ok(())
 }
@@ -302,6 +319,44 @@ pub(crate) fn settle(app: &mut PhotocraftApp) {
     }
 }
 
+/// Ends the mode as soon as command `id` shows another document: switching back before the next frame must not bring
+/// the comparison back.
+pub(crate) fn settle_after(app: &mut PhotocraftApp, id: &str) {
+    if id == "document.activate" {
+        settle(app);
+    }
+}
+
+/// Ends the mode before command `id` closes its document, which may ask to save first; it stays ended when the answer is
+/// Cancel. A Close of another document ends it only when a Close Document script is bound, as that script runs on the
+/// shown document. A Close the engine refuses for its `save`, for a parameter it does not document or for a
+/// document that is not open changes nothing.
+/// The menus ask before the unsaved-changes prompt, and the command path asks again for a Close that skips them, such
+/// as one held until a save ended.
+pub(crate) fn end_before_close(app: &mut PhotocraftApp, id: &str, params: &Value) {
+    let named = params.get("document").and_then(Value::as_u64);
+    let own = named.is_none_or(|at| app.session.active_index().map(|index| index as u64) == Some(at));
+    let exists = named.is_none_or(|at| at < app.session.documents().len() as u64);
+    let runs = params.get("save").is_none_or(|save| save.is_null() || save == false || save == "discard" || save == "ask");
+    if id == "file.close" && runs && exists && photocraft_engine::check_command_parameter_keys(id, params).is_ok() {
+        if own {
+            end(app);
+        } else {
+            end_before_scripts(app, "closeDocument");
+        }
+    }
+}
+
+/// Ends the mode before the shell fires Script Events `event` (a save, an opened document, a closed one): the scripts
+/// bound to it run through the engine, past [`blocks`], and could edit the document the mode shows. Without a script
+/// bound to it the mode stays, so a save leaves the comparison alone. A mode that another document hides for a moment
+/// ends too: a save of a background document makes that one active while it is recorded.
+pub(crate) fn end_before_scripts(app: &mut PhotocraftApp, event: &str) {
+    if app.ui.compare_split.is_some() && photocraft_engine::automate_cmds::event_has_scripts(&app.session, event) {
+        end(app);
+    }
+}
+
 /// The regions that ran before the change show it in the next pass, and assistive technology hears `message`.
 fn changed(app: &mut PhotocraftApp, message: &str) {
     app.commands_run += 1;
@@ -321,9 +376,10 @@ fn menu_of(id: &str) -> Option<&'static str> {
 }
 
 /// Whether command `id` runs while the mode is on: what changes the view, saves or closes the document, picks a tool
-/// or only reads. Everything that edits waits, and so do the entries the reference application greys.
+/// or only reads. Everything that edits waits, and so do the entries the reference application greys. Save in an Edit
+/// Contents document is Save Contents, which writes into its parent document and leaves the compared one as it is.
 fn runs_while_on(id: &str) -> bool {
-    if id == COMMAND || crate::tool_shortcuts::tool(id).is_some() {
+    if id == COMMAND || id == photocraft_engine::actions_cmds::SAVE_CONTENTS || crate::tool_shortcuts::tool(id).is_some() {
         return true;
     }
     match menu_of(id) {
@@ -509,8 +565,12 @@ struct BeforePicture {
     sampled: bool,
     /// No transparency grid: transparent pixels show white, so the current image under them does not.
     on_white: bool,
-    /// The transparency grid mixed into the full-resolution texels, as the canvas mixes it under the current image.
+    /// The transparency grid's cells, mixed under full-resolution texels as the canvas mixes them.
     checker: Option<BakedChecker>,
+    /// Proof Colors, Gamut Warning and the 32-bit preview, while the canvas shows them.
+    look: Option<Arc<ShaderLook>>,
+    /// The channel or mask view the canvas shows over its picture.
+    overlay: Option<Overlay>,
 }
 
 impl RasterSource for BeforePicture {
@@ -529,37 +589,71 @@ impl RasterSource for BeforePicture {
     fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
         write_region(self.doc.bounds(), region, factor, out, |area, factor| {
             let render = if self.sampled { photocraft_compose::render_sampled_by } else { photocraft_compose::render_reduced_by };
-            let mut image = display_image(self.display.as_deref(), &render(&self.doc, area, factor));
+            let buf = render(&self.doc, area, factor);
+            let mut image = match &self.look {
+                Some(look) => look.image(buf),
+                None => display_image(self.display.as_deref(), &buf),
+            };
+            if let Some(checker) = self.checker.filter(|_| factor == 1) {
+                checker.mix_under(&mut image, [area.x0, area.y0]);
+            }
             if self.on_white {
                 for pixel in &mut image.pixels {
                     *pixel = Color32::WHITE.blend(*pixel);
                 }
             }
-            if let Some(checker) = self.checker.filter(|_| factor == 1) {
-                checker.mix_under(&mut image, [area.x0, area.y0]);
+            if let Some(view) = self.overlay.as_ref().and_then(|overlay| overlay.render(&self.doc, area, factor)) {
+                for (pixel, over) in image.pixels.iter_mut().zip(view) {
+                    *pixel = pixel.blend(over);
+                }
             }
             Some((image.size[0], image.pixels))
         });
     }
 }
 
+/// `before` as the canvas draws a document: a Duotone one through its inks, as the current image is, else as it is. The
+/// document made for the inks is kept while `before` is the same one.
+pub(crate) fn displayed(ctx: &egui::Context, before: Arc<Document>) -> Arc<Document> {
+    let id = egui::Id::unique("pc-compare-duotone");
+    if before.mode != photocraft_color::ColorMode::Duotone {
+        ctx.data_mut(|data| data.remove::<(Arc<Document>, Arc<Document>)>(id));
+        return before;
+    }
+    // Holding `before` keeps its address its own, so the pointer comparison cannot mistake a new document for it.
+    if let Some((kept, shown)) = ctx.data(|data| data.get_temp::<(Arc<Document>, Arc<Document>)>(id))
+        && Arc::ptr_eq(&kept, &before)
+    {
+        return shown;
+    }
+    let Some(shown) = photocraft_engine::mode_cmds::display_document(&before).map(Arc::new) else { return before };
+    ctx.data_mut(|data| data.insert_temp(id, (before, shown.clone())));
+    shown
+}
+
 /// The canvas of the compared document this pass.
 pub(crate) struct CompareCanvas<'a> {
+    /// This is the active document's own canvas, the one that shows the comparison.
+    pub shows: bool,
     pub rect: Rect,
     pub view: &'a CanvasView,
     pub output: Option<u32>,
     pub label: &'a str,
     /// The canvas shows a transparency grid.
     pub grid: bool,
-    /// That grid in document pixels, where its cells fall on whole ones.
+    /// The grid's cells, when they fall on whole document pixels.
     pub checker: Option<BakedChecker>,
+    /// The GPU draws the current image: only its shader shows Proof Colors, Gamut Warning and the 32-bit preview.
+    pub gpu: bool,
+    /// How thick the vertical scroll bar along the canvas's right edge is, in points: the line stays clear of it.
+    pub scroll_bar: f32,
 }
 
 /// The opened image left of the line or above it, and the line, over the picture of the active document's own canvas; in
 /// the single view the opened image alone. `frame` gives the display the canvas picture's grid and edge.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareCanvas<'_>, frame: impl for<'d> Fn(RasterDisplay<'d>) -> RasterDisplay<'d>) {
     follow_view(app);
-    let Some(compare) = shown(app).copied() else { return };
+    let Some(compare) = shown(app).copied().filter(|_| canvas.shows) else { return };
     let Some(state) = app.session.active() else { return };
     let view = Remembered::of(app).view;
     let centre = image_centre(canvas.view, state.doc.size);
@@ -577,14 +671,20 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareC
     };
     let (display, display_key) = canvas_display(app, &before, canvas.output);
     let (sampled, on_white) = (app.ui.view.pixel_art_preview, !canvas.grid);
-    let made = (compare.document, state.doc.canvas_state.0, Arc::as_ptr(&before) as usize);
-    let checker = canvas.checker.filter(|_| before.depth != photocraft_doc::SampleType::F32);
-    let revision = Revision::of(&(made, display_key, sampled, on_white, checker));
-    let picture = BeforePicture { doc: before, display, revision, sampled, on_white, checker };
+    // The opened document is in it as in [`canvas_key`]: a late font draws it again at the same canvas state, and the
+    // image made from it may come at the address the last one had.
+    let made = (compare.document, state.doc.canvas_state.0, Arc::as_ptr(&before) as usize, opened_address(state));
+    // The views the current image is seen through: a difference across the line is always an edit.
+    let look = canvas.gpu.then(|| ShaderLook::of(app, &before, canvas.output, hdr_preview(app, &state.doc))).flatten();
+    let doc = displayed(ui.ctx(), before);
+    let overlay = app.session.active_index().and_then(|idx| Overlay::of(app, idx, &doc, canvas.output));
+    let views = (look.as_ref().map(|look| look.key), overlay.as_ref().map(|overlay| overlay.key), canvas.checker);
+    let revision = Revision::of(&(made, display_key, sampled, on_white, views));
+    let picture = BeforePicture { doc, display, revision, sampled, on_white, checker: canvas.checker, look, overlay };
     let mut opened = canvas.rect;
     match view {
-        CompareView::LeftRight => opened.max.x = line_at(canvas.rect, position, false),
-        CompareView::TopBottom => opened.max.y = line_at(canvas.rect, position, true),
+        CompareView::LeftRight => opened.max.x = line_at(canvas.rect, position, false, canvas.scroll_bar),
+        CompareView::TopBottom => opened.max.y = line_at(canvas.rect, position, true, canvas.scroll_bar),
         CompareView::Single => {}
     }
     ui.scope_builder(UiBuilder::new().max_rect(canvas.rect).id_salt("pc-compare-before"), |ui| {
@@ -597,7 +697,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareC
         return;
     }
     let mut next = position;
-    let line = CompareLine::new(tl!("Comparison Line").to_owned(), Bind::bound(&mut next));
+    let line = CompareLine::new(tl!("Comparison Line").to_owned(), Bind::bound(&mut next)).clear_of(canvas.scroll_bar);
     let line = if view.level() { line.level(centre.x) } else { line };
     let line = line.show_at(ui, canvas.rect);
     ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique(LINE_ID), line.response.id));
@@ -609,10 +709,13 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareC
     }
 }
 
-/// The screen coordinate of a line at the share `position` of `rect`'s width, or of its height for a `level` line.
-fn line_at(rect: Rect, position: f64, level: bool) -> f32 {
-    let (from, length) = if level { (rect.top(), rect.height()) } else { (rect.left(), rect.width()) };
-    from + length * position as f32
+/// The screen coordinate of a line at the share `position` of `rect`'s width, or of its height for a `level` line. It is
+/// kept clear of the scroll bar `bar` points thick along `rect`'s right or bottom edge, which a press there would take,
+/// and of the band the line is grabbed by.
+fn line_at(rect: Rect, position: f64, level: bool, bar: f32) -> f32 {
+    let (from, to) = if level { (rect.top(), rect.bottom()) } else { (rect.left(), rect.right()) };
+    let at = from + (to - from) * position as f32;
+    at.min(to - bar - REACH).max(from)
 }
 
 const LINE: PartKey = PartKey::new("line");
@@ -633,7 +736,8 @@ pub struct CompareLineStyle {
 
 /// The comparison's line: a splitter down or across the whole canvas with a round handle, whose value is the share of
 /// the canvas's width left of it, or of its height above it. It is where a pointer drags it on screen, also in a
-/// right-to-left interface.
+/// right-to-left interface. It stops short of the scroll bar at the right or bottom edge, so a press on it never lands
+/// on the bar.
 #[derive(craft::ui::contract::Component)]
 #[component(canvas_control)]
 pub struct CompareLine<'a> {
@@ -644,6 +748,8 @@ pub struct CompareLine<'a> {
     given: f64,
     /// The line lies level, with its handle at this screen x.
     level: Option<f32>,
+    /// The thickness of the scroll bars along the right and bottom edges, which the line keeps clear of.
+    bar: f32,
 }
 
 impl<'a> CompareLine<'a> {
@@ -653,20 +759,28 @@ impl<'a> CompareLine<'a> {
     /// A line named `label` at the share `position` of the canvas's width.
     pub fn new(label: impl Into<Label>, mut position: Bind<'a, f64>) -> Self {
         let given = position.reborrow().get().and_then(|value| value.same().copied()).unwrap_or(0.5);
-        CompareLine { common: Common::new(), position, given, level: None }.label(label)
+        CompareLine { common: Common::new(), position, given, level: None, bar: 0.0 }.label(label)
     }
 
     /// The line across the canvas, at the share of its height, with its handle at the screen coordinate `handle_x`.
+    #[must_use]
     pub fn level(mut self, handle_x: f32) -> Self {
         self.level = Some(handle_x);
+        self
+    }
+
+    /// Keeps the line, and the band it is grabbed by, clear of scroll bars `bar` points thick at the right and bottom edge.
+    #[must_use]
+    pub fn clear_of(mut self, bar: f32) -> Self {
+        self.bar = bar;
         self
     }
 
     /// The middle of the handle.
     fn handle(&self, rect: Rect) -> Pos2 {
         match self.level {
-            Some(x) => Pos2::new(x, line_at(rect, self.given, true)),
-            None => Pos2::new(line_at(rect, self.given, false), rect.center().y),
+            Some(x) => Pos2::new(x, line_at(rect, self.given, true, self.bar)),
+            None => Pos2::new(line_at(rect, self.given, false, self.bar), rect.center().y),
         }
     }
 }
@@ -699,7 +813,7 @@ impl Component for CompareLine<'_> {
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        let at = line_at(rect, self.given, self.level.is_some());
+        let at = line_at(rect, self.given, self.level.is_some(), self.bar);
         let (band, cursor) = if self.level.is_some() {
             (Rect::from_x_y_ranges(rect.x_range(), at - REACH..=at + REACH), CursorIcon::ResizeVertical)
         } else {

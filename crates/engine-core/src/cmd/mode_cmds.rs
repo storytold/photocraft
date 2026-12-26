@@ -189,7 +189,7 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
     }
     let interp = Interp::parse(str_or(p, "interpolation", "bicubic"));
     let flush = image_rotation && s.active().is_some_and(|d| turn_sits_flush(&d.doc));
-    s.set_canvas_step(CanvasStep::Rotate { degrees: deg, flush, interp, image_rotation });
+    s.set_canvas_step(CanvasStep::Rotate { degrees: deg, flush, interp, image_rotation, keep_guides });
     let edit =
         move |doc: &mut Document, _: &mut Option<LayerId>, _: &crate::jobs::JobCtx| turn_document(doc, deg, flush, interp, bg, image_rotation, keep_guides);
     crate::jobs::edit_job(s, "Rotate Canvas", edit, |size| json!({"width": size.width, "height": size.height}))

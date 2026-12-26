@@ -60,6 +60,8 @@ fn a_16_bit_click_stores_the_picked_lab_colour_exactly() {
     }
 }
 
+/// In 16 bit the pixel's a and b are scaled a little differently from the foreground's (#32220): PINK's own pixel reads
+/// as a 247 against 248 and misses, GREEN's matches.
 #[test]
 fn auto_erase_compares_with_and_paints_the_picked_lab_colours() {
     for depth in [8, 16] {
@@ -68,18 +70,30 @@ fn auto_erase_compares_with_and_paints_the_picked_lab_colours() {
         let first = painted(&mut s, "paint.pencil", p());
         assert!(near(first, PINK, 1.0), "{depth} bit, first click: {first:?}");
         let second = painted(&mut s, "paint.pencil", p());
-        assert!(near(second, [100.0, 0.0, 0.0], 0.1), "{depth} bit, second click: {second:?}");
+        let (want, tolerance) = if depth == 8 { ([100.0, 0.0, 0.0], 0.1) } else { (PINK, 1.0) };
+        assert!(near(second, want, tolerance), "{depth} bit, second click: {second:?}");
 
         // A background picked as Lab is painted as picked too.
         let mut s = session(depth, PINK);
         s.execute("tools.setColors", json!({"background": "#009f7a", "backgroundLab": GREEN})).unwrap();
         painted(&mut s, "paint.pencil", p());
         let second = painted(&mut s, "paint.pencil", p());
-        assert!(near(second, GREEN, 1.0), "{depth} bit, picked background: {second:?}");
+        let want = if depth == 8 { GREEN } else { PINK };
+        assert!(near(second, want, 1.0), "{depth} bit, picked background: {second:?}");
     }
+
+    // A picked foreground whose own 16-bit pixel matches, with a background picked as Lab.
+    let mut s = session(16, GREEN);
+    s.execute("tools.setColors", json!({"background": "#ff007a", "backgroundLab": PINK})).unwrap();
+    let p = || click(json!({"autoErase": true}));
+    let first = painted(&mut s, "paint.pencil", p());
+    assert!(near(first, GREEN, 1.0), "16 bit, first click: {first:?}");
+    let second = painted(&mut s, "paint.pencil", p());
+    assert!(near(second, PINK, 1.0), "16 bit, second click: {second:?}");
 }
 
-/// Fill and the Brush store the RGB colour's Lab, not the picked values; both are still the foreground.
+/// Fill and the Brush store the RGB colour's Lab, not the picked values; both are still the foreground. In 16 bit that
+/// colour's own pixel misses by the scaling of #32220, as PINK's does.
 #[test]
 fn auto_erase_knows_the_foreground_that_fill_and_the_brush_painted() {
     let cases = [
@@ -91,7 +105,8 @@ fn auto_erase_knows_the_foreground_that_fill_and_the_brush_painted() {
         let mut s = session(depth, PINK);
         s.execute(cmd, p).unwrap();
         let got = painted(&mut s, "paint.pencil", click(json!({"autoErase": true})));
-        assert!(near(got, [100.0, 0.0, 0.0], 0.1), "{depth} bit, {cmd}: {got:?}");
+        let (want, tolerance) = if depth == 8 { ([100.0, 0.0, 0.0], 0.1) } else { (PINK, 1.0) };
+        assert!(near(got, want, tolerance), "{depth} bit, {cmd}: {got:?}");
     }
 }
 

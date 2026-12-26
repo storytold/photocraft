@@ -34,6 +34,8 @@ pub(crate) mod cursor_policy;
 mod display;
 pub(crate) mod document_area;
 pub(crate) mod document_display;
+#[cfg(test)]
+mod document_tab_menu_position_tests;
 pub(crate) mod document_windows;
 pub(crate) mod drag_picture;
 mod eyedropper_tool;

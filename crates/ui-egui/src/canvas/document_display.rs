@@ -74,6 +74,10 @@ mod opening_zoom_ladder_tests;
 mod hand_scroll_all_windows_tests;
 
 #[cfg(test)]
+#[path = "hand_glide_own_document_tests.rs"]
+mod hand_glide_own_document_tests;
+
+#[cfg(test)]
 #[path = "eyedropper_drag_info_coordinates_tests.rs"]
 mod eyedropper_drag_info_coordinates_tests;
 
@@ -296,6 +300,12 @@ fn checker_cells(app: &PhotocraftApp) -> Option<(f32, [[u8; 3]; 2])> {
     let preview = crate::prefs_ui::transparency_grid_preview(app);
     let grid = preview.as_ref().unwrap_or(&app.session.prefs().transparency_and_gamut);
     grid.square().map(|square| (square, grid.colors()))
+}
+
+/// The checkerboard mixed under the opened image of a comparison, as the picture of `doc` mixes its own.
+fn compared_checker(app: &PhotocraftApp, doc: &Document, view: &CanvasView, ppp: f32) -> Option<BakedChecker> {
+    let (cell, colors) = checker_cells(app).filter(|_| doc.depth != photocraft_doc::SampleType::F32)?;
+    BakedChecker::of(view, ppp, cell, colors)
 }
 
 /// The room Fit on Screen leaves around the document on each side, in screen pixels: 11, and 10 in a Bitmap document,
@@ -654,10 +664,20 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             }
         }
         pasteboards(app, ui, body.rect, idx, border, label.clone());
-        let baked = checker_cells(app).filter(|_| !pattern).and_then(|(cell, colors)| BakedChecker::of(&space.view, ppp, cell, colors));
-        let canvas = super::compare_split::CompareCanvas { rect: body.rect, view: &space.view, output, label: &label, grid: checker.is_some(), checker: baked };
+        let scroll_bar = scroll_bar_thickness(app, ui);
+        let canvas = super::compare_split::CompareCanvas {
+            shows: primary && app.session.active_index() == Some(idx),
+            rect: body.rect,
+            view: &space.view,
+            output,
+            label: &label,
+            grid: checker.is_some(),
+            checker: compared_checker(app, doc, &space.view, ppp).filter(|_| !pattern),
+            gpu: !on_cpu,
+            scroll_bar,
+        };
         let frame = Frame { checker: checker.as_ref(), edge: border == PageBorder::Line, mapping: None, pattern, region: None, region_fill: None };
-        compare_with_original(app, ui, primary.then_some(idx), &canvas, &frame);
+        super::compare_split::show(app, ui, &canvas, |display| frame.apply(display));
         let ruler = ruler_guide(&body.env);
         super::rulers::guide_pointer(ui.ctx(), &space.view, ruler);
         guides = super::rulers::show(app, ui, host, ruler);
@@ -1117,7 +1137,18 @@ fn canvas_controls(
     let doc = app.session.documents()[host.idx].doc.id;
     if let Some(shown) = crate::vector_ui::overlay::show_paths(app, ui, rect, doc, &space.view) {
         let frame = craft::ui::runtime::pointer::frame(ui.ctx());
-        let pointer = crate::direct_select::edits::PassPointer::of(&frame, &space.view);
+        // The window chrome shown further down over the canvas's layer: the scroll bars along the right and bottom
+        // edges (only when shown) and the rotation compass (only when the view is turned).
+        let bars = scroll_bar_thickness(app, ui);
+        let mut chrome = Vec::new();
+        if bars > 0.0 {
+            chrome.push(Rect::from_min_max(egui::pos2(rect.right() - bars, rect.top()), rect.max));
+            chrome.push(Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - bars), rect.max));
+        }
+        if RotateView::visible(space.view.rotation) {
+            chrome.push(RotateView::compass_rect(ui, rect));
+        }
+        let pointer = crate::direct_select::edits::PassPointer::of(&frame, space, &chrome, ui);
         crate::direct_select::edits::apply(app, &shown.output, &shown.refs, app.ui.tool, frame.mods, pointer);
     }
     // The active document's own canvas has the editor; its other views show the edit without one, and other documents nothing.
@@ -1234,14 +1265,6 @@ mod perspective_crop_tiled_panes_tests;
 /// The colour of the canvas border under Preferences › Interface › Border: Line, in every theme: black, as measured in
 /// the reference application.
 const LINE_BORDER_COLOR: Color32 = Color32::BLACK;
-
-/// View › Compare with Original over the canvas of document `idx`, while that is the active one. `None`: this is not
-/// the document's own canvas.
-fn compare_with_original(app: &mut PhotocraftApp, ui: &mut egui::Ui, idx: Option<usize>, canvas: &super::compare_split::CompareCanvas<'_>, frame: &Frame<'_>) {
-    if idx.is_some() && app.session.active_index() == idx {
-        super::compare_split::show(app, ui, canvas, |display| frame.apply(display));
-    }
-}
 
 /// How the document's picture sits on the canvas: the transparency checkerboard under it, its edge, where a reduced or
 /// size-changing picture lies, the pixels past it Crop previews, and View › Pattern Preview's copies around it.

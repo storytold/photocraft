@@ -266,6 +266,81 @@ fn it_waits_for_an_open_edit() {
     assert!(!on(h.state()) && h.state().distort.perspective.is_some(), "the warp stays open");
 }
 
+/// A job started before could change the compared document once it ends.
+#[test]
+fn it_waits_for_a_background_job_on_the_document() {
+    let mut h = harness();
+    let (finish, wait) = std::sync::mpsc::channel::<()>();
+    let work = move |_: &photocraft_engine::jobs::JobCtx| {
+        let _ = wait.recv();
+        Ok(())
+    };
+    let started = h.state_mut().session.start_job("test.slow", json!({}), "Slow Filter", true, work, |_, ()| Ok(json!(null))).unwrap();
+    let photocraft_engine::jobs::Started::Job(job) = started else { panic!("ran inline") };
+    assert!(!enabled(&h, COMMAND));
+    assert!(invoke(&mut h, COMMAND, json!({"on": true})).is_err() && !on(h.state()));
+    drop(finish);
+    h.state_mut().session.wait_job(job).unwrap();
+    assert!(enabled(&h, COMMAND));
+}
+
+#[test]
+fn a_selected_tool_preset_keeps_its_highlight() {
+    let mut h = harness();
+    h.state_mut().run("tool.presets.new", json!({"name": "Mine", "tool": Tool::Brush.id(), "options": {}})).unwrap();
+    crate::preset_panels::select_tool_preset(h.state_mut(), "Mine");
+    let key = crate::panels::preset_browser::TOOL_PRESETS.id;
+    h.state_mut().ui.presets_ui.selected.insert(key.to_owned(), "Mine".to_owned());
+    for _ in 0..2 {
+        invoke(&mut h, COMMAND, json!({})).unwrap();
+        assert!(h.state().ui.presets_ui.selected.contains_key(key), "comparing: {}", on(h.state()));
+    }
+    assert!(!on(h.state()));
+}
+
+#[test]
+fn the_line_at_the_right_edge_stays_clear_of_the_scroll_bar_and_can_be_dragged_back() {
+    let mut h = harness();
+    invoke(&mut h, COMMAND, json!({"position": 1.0})).unwrap();
+    let canvas = canvas(&h);
+    let bar = h
+        .query_all_by_role(Role::ScrollBar)
+        .map(|node| node.rect())
+        .filter(|rect| rect.height() > rect.width() && rect.right() >= canvas.right() - 1.0)
+        .map(|rect| rect.left())
+        .fold(canvas.right(), f32::min);
+    assert!(bar < canvas.right() - 1.0, "the vertical scroll bar lies inside the canvas's right edge");
+    // The line's band ends where the bar begins, so a press there is the line's and not the bar's.
+    let from = Pos2::new(bar - 4.0, canvas.bottom() - 80.0);
+    pointer(&mut h, from);
+    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::ResizeHorizontal, "the line is there to grab");
+    drag(&mut h, from, from - vec2(200.0, 0.0));
+    assert!(position(&h) < 1.0 - 100.0 / f64::from(canvas.width()), "dragged back from the right edge: {}", position(&h));
+}
+
+#[test]
+fn the_opened_image_of_a_duotone_document_is_drawn_through_its_inks_as_the_current_one_is() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("file.new", json!({"width": 40, "height": 30, "background": "white"})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#808080"})).unwrap();
+    app.run("image.mode.grayscale", json!({})).unwrap();
+    let ink = json!({"name": "Red", "color": "#ff0000", "curve": [[0, 0], [100, 100]]});
+    app.run("image.mode.duotone", json!({"type": "monotone", "inks": [ink]})).unwrap();
+    let duotone = Arc::new(photocraft_doc::Document::clone(&app.session.active().unwrap().doc));
+    let [red, green, ..] = photocraft_compose::flatten(&duotone).px[0];
+    assert!((red - green).abs() < 0.01, "stored, the document is plain grey");
+
+    let ctx = h.ctx.clone();
+    let shown = crate::canvas::compare_split::displayed(&ctx, duotone.clone());
+    let [red, green, ..] = photocraft_compose::flatten(&shown).px[0];
+    assert!(red > green + 0.1, "drawn through the red ink, as the canvas draws the current image: {red} {green}");
+    assert!(Arc::ptr_eq(&shown, &crate::canvas::compare_split::displayed(&ctx, duotone)), "kept for the next pass");
+
+    let plain = Arc::new(photocraft_doc::Document::clone(&h.state().session.documents()[0].doc));
+    assert!(Arc::ptr_eq(&plain, &crate::canvas::compare_split::displayed(&ctx, plain.clone())), "another mode is drawn as it is");
+}
+
 #[test]
 fn picking_hand_again_does_not_bring_it_back() {
     let mut h = compared();
@@ -273,6 +348,20 @@ fn picking_hand_again_does_not_bring_it_back() {
         crate::tool_memory::select(h.state_mut(), tool);
     }
     assert_eq!((on(h.state()), h.state().ui.tool), (false, Tool::Hand));
+
+    // Two tool letters in one frame.
+    invoke(&mut h, COMMAND, json!({"on": true})).unwrap();
+    for key in [Key::E, Key::H] {
+        h.input_mut().events.extend([true, false].map(|pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }));
+    }
+    h.run_steps(4);
+    assert_eq!((on(h.state()), h.state().ui.tool), (false, Tool::Hand), "E ended it and H, pressed last, stands");
 }
 
 #[test]
@@ -292,9 +381,86 @@ fn only_a_close_of_its_own_document_that_is_allowed_ends_it() {
     assert!(on(h.state()), "a refused Close");
     h.state_mut().automation_input = false;
 
+    assert!(invoke(&mut h, "file.close", json!({"save": true})).is_err());
+    assert!(on(h.state()), "a Close with a `save` it does not take");
+
+    assert!(invoke(&mut h, "file.close", json!({"zzTypo": 1})).is_err());
+    assert!(on(h.state()), "a Close with a parameter it does not document");
+
     invoke(&mut h, "file.close", json!({"document": 1})).unwrap();
     assert_eq!(h.state().session.documents().len(), 2);
     assert!(on(h.state()), "another document's Close");
+}
+
+#[test]
+fn a_save_script_cannot_edit_the_document_while_it_is_shown() {
+    let mut h = harness();
+    let (doc, revision) = {
+        let st = h.state().session.active().unwrap();
+        (st.doc.id, st.revision)
+    };
+    let path = std::env::temp_dir().join("photocraft-compare-save-script.pcraft").to_string_lossy().into_owned();
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+    // No script is bound: the save leaves the comparison alone.
+    h.state_mut().saved(doc, revision, &path, &[], false);
+    assert!(on(h.state()), "a save without a script");
+
+    let script = json!({"enabled": true, "add": {"event": "saveDocument", "steps": [["layer.new.layer", {}]]}});
+    h.state_mut().session.execute("file.scripts.scriptEventsManager", script).unwrap();
+    h.state_mut().saved(doc, revision, &path, &[], false);
+    assert!(!on(h.state()), "a save with a script that edits ends it first");
+}
+
+/// Saves and closes that end later run their scripts while another document than the compared one may be active.
+#[test]
+fn a_script_of_another_document_ends_it_first() {
+    let mut h = harness();
+    let (other, revision) = {
+        let st = h.state().session.active().unwrap();
+        (st.doc.id, st.revision)
+    };
+    h.state_mut().run("file.new", json!({"width": 50, "height": 50})).unwrap();
+    h.run_steps(4);
+    for event in ["saveDocument", "closeDocument"] {
+        let script = json!({"enabled": true, "removeAll": true, "add": {"event": event, "steps": [["layer.new.layer", {}]]}});
+        h.state_mut().session.execute("file.scripts.scriptEventsManager", script).unwrap();
+        invoke(&mut h, COMMAND, json!({"on": true})).unwrap();
+        if event == "saveDocument" {
+            let path = std::env::temp_dir().join("photocraft-compare-background-save.pcraft").to_string_lossy().into_owned();
+            h.state_mut().saved(other, revision, &path, &[], false);
+        } else {
+            let missing = json!({"document": 99});
+            assert!(invoke(&mut h, "file.close", missing.clone()).is_err() && h.state_mut().run("file.close", missing).is_err());
+            assert!(on(h.state()), "a Close of a document that is not open");
+            // As a Close held until a save ended runs: past the menus.
+            h.state_mut().run("file.close", json!({"document": 0})).unwrap();
+        }
+        assert!(!on(h.state()), "{event}");
+    }
+}
+
+/// A print does not lock its document, and its script runs when it ends.
+#[test]
+fn it_waits_for_a_print() {
+    let mut h = harness();
+    let (finish, wait) = std::sync::mpsc::channel::<()>();
+    let work = move |_: &photocraft_engine::jobs::JobCtx| {
+        let _ = wait.recv();
+        Ok(())
+    };
+    let started = h.state_mut().session.start_job("file.print", json!({}), "Print", false, work, |_, ()| Ok(json!(null))).unwrap();
+    let photocraft_engine::jobs::Started::Job(job) = started else { panic!("ran inline") };
+    assert!(!enabled(&h, COMMAND));
+    assert!(invoke(&mut h, COMMAND, json!({"on": true})).is_err() && !on(h.state()));
+    drop(finish);
+    h.state_mut().session.wait_job(job).unwrap();
+    assert!(enabled(&h, COMMAND));
+}
+
+#[test]
+fn saving_into_a_smart_object_is_not_held_back() {
+    let h = compared();
+    assert!(!crate::canvas::compare_split::blocks(h.state(), photocraft_engine::actions_cmds::SAVE_CONTENTS));
 }
 
 #[test]
