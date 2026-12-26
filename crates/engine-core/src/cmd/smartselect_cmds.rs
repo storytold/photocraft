@@ -1418,7 +1418,7 @@ fn refine_edge(s: &mut Session, p: &Value) -> Result<Value> {
                 layer.mask = mask;
                 let layer_id = layer.id;
                 doc.layers.push(layer);
-                let i = s.add_document(doc, None);
+                let i = s.add_unsaved_document(doc);
                 if let Some(result) = s.active_mut() {
                     result.history.set_current_label("Select and Mask");
                 }
