@@ -956,7 +956,7 @@ mod validate;
 
 pub use cmds::{
     PIXEL_ASPECT_RATIOS_SECTION, RESET_ON_QUIT, RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS, WARNING_DIALOG_RESTORED, check_values, finish_preferences_on_quit,
-    specs,
+    reset_saved, specs,
 };
 pub use customize::MENU_COLORS;
 #[cfg(test)]

@@ -47,6 +47,7 @@ mod launch_profile;
 mod mac_window;
 mod process_identity;
 mod profile_root;
+mod reset_preferences;
 // Pure logic is tested on every platform; only Linux runs the check.
 #[cfg(not(target_arch = "wasm32"))]
 mod external_svg;
@@ -61,8 +62,7 @@ mod presentation;
 #[cfg(any(target_os = "linux", test))]
 mod print_portal;
 mod services;
-// macOS gets one instance from LaunchServices (open-documents Apple events).
-#[cfg(any(not(target_os = "macos"), test))]
+// macOS gets one instance from LaunchServices (open-documents Apple events) and uses only the lock.
 mod single_instance;
 mod startup_report;
 // Tablet support (macOS AppKit monitor, Linux X11/Wayland, Windows barrel button).
@@ -610,6 +610,7 @@ fn main() -> eframe::Result {
     let launch_args::LaunchArgs {
         files: _,
         safe_gpu,
+        reset_preferences,
         in_window_menus,
         new_instance,
         present_mode,
@@ -628,6 +629,7 @@ fn main() -> eframe::Result {
     }
 
     attach_log_file(logger);
+    let reset_request = std::sync::Arc::new(reset_preferences::Request::watch(reset_preferences, control_port.is_some()));
 
     // The saved preferences the launch needs before the window opens, read once without opening
     // the settings store (the app opens it later).
@@ -643,13 +645,28 @@ fn main() -> eframe::Result {
     // launch become the primary.
     #[cfg(not(target_os = "macos"))]
     let single_instance = match claim_single_instance(&files, new_instance, control_port.is_some(), !unreadable_paths.is_empty(), launch_options) {
-        std::ops::ControlFlow::Break(()) => return Ok(()),
+        std::ops::ControlFlow::Break(()) => {
+            if reset_request.by_flag() {
+                reset_preferences::tell_already_running(&prefs.interface.language);
+            }
+            return Ok(());
+        }
         std::ops::ControlFlow::Continue(primary) => primary,
     };
     #[cfg(not(target_os = "macos"))]
     let single_instance = &single_instance;
     #[cfg(target_os = "macos")]
+    let single_instance = &None::<single_instance::Primary>;
+    #[cfg(target_os = "macos")]
     let _ = (new_instance, &launch_options);
+    if reset_request.wanted_early() {
+        reset_preferences::ask_and_restart(&prefs.interface.language, single_instance.as_ref(), Vec::new(), &Vec::new);
+        return Ok(());
+    }
+    // LaunchServices keeps macOS to one PhotoCraft, except for the program run directly, as with
+    // `--reset-preferences`: that one finds this lock taken.
+    #[cfg(target_os = "macos")]
+    let instance_lock = services::config_dir().and_then(|dir| single_instance::lock_alone(&dir).ok());
 
     init_user_plugins();
 
@@ -663,6 +680,10 @@ fn main() -> eframe::Result {
             None
         }
     };
+    // Shared with the window's callback, which takes it; what is left when the window never got
+    // that far is joined before a reset.
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+    let settings_in_callback = settings.clone();
     photocraft_ui_egui::warm::startup(&prefs.interface.language);
 
     // Bind and authenticate the authorized control listener before display/GPU initialization.
@@ -793,11 +814,23 @@ fn main() -> eframe::Result {
         let shown = unclean_notice_shown.clone();
         move || nightly_session::finish_once(&shared, shown.load(std::sync::atomic::Ordering::Relaxed))
     };
+    // The reset keys were pressed after the start had read the settings: the window closes before
+    // its first frame, and the question follows below.
+    let reset_wanted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reset_in_callback = reset_wanted.clone();
+    let request_in_callback = reset_request.clone();
     let result = eframe::run_native(
         os_window::name_for(os_window::identity()),
         options,
         Box::new(move |cc| {
             created_in_callback.store(true, std::sync::atomic::Ordering::Relaxed);
+            let settings = settings_in_callback.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+            if request_in_callback.finish() {
+                reset_in_callback.store(true, std::sync::atomic::Ordering::Relaxed);
+                // Nothing may still be reading the settings file when it is reset.
+                drop(settings.map(std::thread::JoinHandle::join));
+                return Err("the preferences are about to be reset".into());
+            }
             gpu_startup::watch_passes(&cc.egui_ctx, &started_sentinel, crashed_before);
             let automation = control.as_ref().map(|(_, _, workspace)| workspace.clone());
             let wake = {
@@ -1056,11 +1089,18 @@ fn main() -> eframe::Result {
     // earlier interruption: keep that record so the retry, or the next start, still reports it.
     // On macOS a window that was created has already finished in its exit hook; this is then a no-op.
     nightly_session::finish_once(&nightly_session, unclean_notice_shown.load(std::sync::atomic::Ordering::Relaxed));
+    // Without graphics the callback never ran, and a reset may be what the start needs.
+    let reset_wanted = reset_wanted.load(std::sync::atomic::Ordering::Relaxed)
+        || (result.is_err() && !app_created.load(std::sync::atomic::Ordering::Relaxed) && reset_request.finish());
+    #[cfg(target_os = "macos")]
+    drop(instance_lock);
     // The window is gone: refuse further files and free the lock, so a launch that is waiting (or
     // the CPU-compatibility relaunch below) becomes the primary instead of handing its files to a
-    // process that is exiting.
+    // process that is exiting. The reset question keeps both until its own relaunch.
     #[cfg(not(target_os = "macos"))]
-    if let Some(primary) = single_instance {
+    if let Some(primary) = single_instance
+        && !reset_wanted
+    {
         primary.shutdown();
     }
     // Closed or failed outside graphics initialization: not a driver crash. A renderer error
@@ -1075,6 +1115,25 @@ fn main() -> eframe::Result {
         && let Some(s) = sentinel.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
     {
         s.finish();
+    }
+    if reset_wanted {
+        // Dropped, not finished: the lock is free for the restart, and a marker kept above (a
+        // renderer error with a safer backend to try) stays for the restarted start to read.
+        drop(sentinel.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
+        // When the window never got to its callback, the settings-store thread is still detached:
+        // nothing may be reading the settings file when it is reset.
+        drop(settings.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take().map(std::thread::JoinHandle::join));
+        #[cfg(target_os = "macos")]
+        let files = apple_events.take_files();
+        #[cfg(not(target_os = "macos"))]
+        let files = Vec::new();
+        // Documents opened from Finder while the question is up arrive as Apple events.
+        #[cfg(target_os = "macos")]
+        let more_files = || apple_events.take_files();
+        #[cfg(not(target_os = "macos"))]
+        let more_files = Vec::new;
+        reset_preferences::ask_and_restart(&prefs.interface.language, single_instance.as_ref(), files, &more_files);
+        return Ok(());
     }
     // Retry in a fresh process: winit event loops cannot be recreated reliably in-process.
     // Only renderer initialization failures qualify; never restart after editing has begun.

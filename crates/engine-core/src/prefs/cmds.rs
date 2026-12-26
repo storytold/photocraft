@@ -260,35 +260,44 @@ pub fn finish_preferences_on_quit(s: &mut Session) -> Result<bool> {
     if !s.prefs.take_reset_on_quit() {
         return Ok(false);
     }
-    s.prefs
-        .edit(|p| {
-            let recent_file_count = p.file_handling.recent_file_count;
-            let recent_files = p.file_handling.recent_files.clone();
-            let recent_opened = p.file_handling.recent_opened.clone();
-            let shortcut_sets = p.shortcut_sets.clone();
-            let menu_sets = p.menu_sets.clone();
-            let workflow_presets = p.raw_defaults.workflow_presets.clone();
-            // The words the user added are their own content, not a setting.
-            let user_dictionary = std::mem::take(&mut p.user_dictionary);
-            let pixel_aspect_ratios = p.sections.remove(PIXEL_ASPECT_RATIOS_SECTION);
-            p.reset(None)?;
-            // The default limit would drop the files past it from the kept list at the next open.
-            if recent_files.len().min(recent_file_count as usize) > p.file_handling.recent_file_count as usize {
-                p.file_handling.recent_file_count = recent_file_count;
-            }
-            p.sections.extend(pixel_aspect_ratios.map(|list| (PIXEL_ASPECT_RATIOS_SECTION.to_owned(), list)));
-            p.file_handling.recent_files = recent_files;
-            p.file_handling.recent_opened = recent_opened;
-            p.shortcut_sets = shortcut_sets;
-            p.menu_sets = menu_sets;
-            p.user_dictionary = user_dictionary;
-            p.raw_defaults.workflow_presets = workflow_presets;
-            Ok::<(), String>(())
-        })
-        .map_err(|e| bad(RESET_ON_QUIT, e))?;
+    s.prefs.edit(reset_kept).map_err(|e| bad(RESET_ON_QUIT, e))?;
     s.prefs.forget_stored_memory();
     s.color_mut().settings = Default::default();
     Ok(true)
+}
+
+/// Resets a settings file's contents as Reset Preferences On Quit does, for a reset before there
+/// is a session (the desktop app's `--reset-preferences`).
+pub fn reset_saved(saved: &mut super::SavedPrefs) -> std::result::Result<(), String> {
+    reset_kept(&mut saved.prefs)?;
+    saved.color_settings = Default::default();
+    Ok(())
+}
+
+/// Every preference back to its default, except what the user made or opened.
+fn reset_kept(p: &mut super::Preferences) -> std::result::Result<(), String> {
+    let recent_file_count = p.file_handling.recent_file_count;
+    let recent_files = p.file_handling.recent_files.clone();
+    let recent_opened = p.file_handling.recent_opened.clone();
+    let shortcut_sets = p.shortcut_sets.clone();
+    let menu_sets = p.menu_sets.clone();
+    let workflow_presets = p.raw_defaults.workflow_presets.clone();
+    // The words the user added are their own content, not a setting.
+    let user_dictionary = std::mem::take(&mut p.user_dictionary);
+    let pixel_aspect_ratios = p.sections.remove(PIXEL_ASPECT_RATIOS_SECTION);
+    p.reset(None)?;
+    // The default limit would drop the files past it from the kept list at the next open.
+    if recent_files.len().min(recent_file_count as usize) > p.file_handling.recent_file_count as usize {
+        p.file_handling.recent_file_count = recent_file_count;
+    }
+    p.sections.extend(pixel_aspect_ratios.map(|list| (PIXEL_ASPECT_RATIOS_SECTION.to_owned(), list)));
+    p.file_handling.recent_files = recent_files;
+    p.file_handling.recent_opened = recent_opened;
+    p.shortcut_sets = shortcut_sets;
+    p.menu_sets = menu_sets;
+    p.user_dictionary = user_dictionary;
+    p.raw_defaults.workflow_presets = workflow_presets;
+    Ok(())
 }
 
 fn reset_warning_dialogs(s: &mut Session, p: &Value) -> Result<Value> {
