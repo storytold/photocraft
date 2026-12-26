@@ -19,7 +19,10 @@ fn harness(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
     app.ui.tool = tool;
     app.ui.panels.context_task_bar = true;
-    app_harness(app)
+    let h = app_harness(app);
+    // egui_kittest defaults to Nix even on macOS. The input hook and the editor must agree on Cmd vs Ctrl.
+    craft::ui::testing::windows::set_os(&h.ctx, craft::host::target::Os::current());
+    h
 }
 
 /// Clicks the canvas with the harness's tool and types `ab`: a new text session with the editor focused.
@@ -123,4 +126,64 @@ fn keypad_enter_in_the_task_bar_size_field_applies_the_size_and_keeps_the_edit()
     assert!(h.state().ui.text_edit.is_some(), "the text edit stays open");
     let after = size(&h);
     assert!((after - wanted).abs() < 0.5, "the text takes the typed size: {before} -> {after}, wanted {wanted}");
+}
+
+/// With no physical code (tap), or an unrelated one, the main key still inserts exactly one line break.
+#[test]
+fn type_enter_without_a_keypad_position_inserts_one_line_break() {
+    for physical in [None, Some(Key::A)] {
+        let mut h = harness(Tool::Type);
+        start_typing(&mut h);
+        match physical {
+            None => tap(&mut h, Key::Enter, Modifiers::NONE),
+            Some(key) => enter(&mut h, key),
+        }
+        assert!(h.state().ui.text_edit.is_some(), "{physical:?}: the edit stays open");
+        assert_eq!(edited_text(&mut h), "ab\n", "{physical:?}");
+    }
+}
+
+/// The platform's commit chord works without a physical key code.
+#[test]
+fn type_enter_with_command_and_no_physical_key_commits() {
+    let mut h = harness(Tool::Type);
+    start_typing(&mut h);
+    let layer = LayerId(h.state().ui.text_edit.as_ref().unwrap().layer);
+
+    tap(&mut h, Key::Enter, Modifiers::COMMAND);
+    assert!(h.state().ui.text_edit.is_none());
+    assert_eq!(layer_text(h.state(), layer), "ab");
+}
+
+/// While the IME owns Enter, even the keypad and the commit chord must leave the candidate alone.
+#[test]
+fn type_enter_leaves_confirmation_to_the_ime_until_it_commits() {
+    use egui::{Event, ImeEvent};
+
+    let mut h = harness(Tool::Type);
+    start_typing(&mut h);
+    let layer = LayerId(h.state().ui.text_edit.as_ref().unwrap().layer);
+    let assert_composing = |h: &Harness<'_, Box<PhotocraftApp>>| {
+        assert!(h.state().ui.text_edit.is_some());
+        assert_eq!(layer_text(h.state(), layer), "abcandidate");
+    };
+
+    h.event(Event::Ime(ImeEvent::Preedit { text: "candidate".into(), active_range_chars: None }));
+    h.run_steps(2);
+    assert_composing(&h);
+    enter(&mut h, Key::Enter);
+    assert_composing(&h);
+    enter(&mut h, Key::NumpadEnter);
+    assert_composing(&h);
+    tap(&mut h, Key::Enter, Modifiers::COMMAND);
+    assert_composing(&h);
+
+    h.event(Event::Ime(ImeEvent::Commit("chosen".into())));
+    h.run_steps(2);
+    assert!(h.state().ui.text_edit.is_some());
+    assert_eq!(layer_text(h.state(), layer), "abchosen");
+
+    tap(&mut h, Key::Enter, Modifiers::COMMAND);
+    assert!(h.state().ui.text_edit.is_none());
+    assert_eq!(layer_text(h.state(), layer), "abchosen");
 }
