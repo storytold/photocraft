@@ -168,10 +168,10 @@ fn count(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Docum
         run(app, "count.clear", json!({}));
     }
     let rgb = g.map_or_else(|| next.color.map(|v| f32::from(v) / 255.0), |g| g.color.to_rgb());
-    if Swatch::new(Label::from(tl!("Count group color")), Srgba::from_rgb_array(rgb)).show(ui).clicked
-        && let Some(gi) = group
-    {
-        crate::color_picker_ui::open_for_command(app, &crate::color_picker_ui::title_for(tl!("Count Color")), rgb, "count.setGroup", json!({"group": gi}));
+    if Swatch::new(Label::from(tl!("Count group color")), Srgba::from_rgb_array(rgb)).show(ui).clicked {
+        // With no group yet, OK makes the first one.
+        let params = group.map_or_else(|| json!({}), |gi| json!({"group": gi}));
+        crate::color_picker_ui::open_for_command(app, &crate::color_picker_ui::title_for(tl!("Count Color")), rgb, "count.setGroup", params);
     }
     Divider::vertical().show(ui);
     let (marker, label) = g.map_or((next.marker_size as f32, next.label_size as f32), |g| (g.marker_size as f32, g.label_size as f32));
@@ -182,10 +182,10 @@ fn count(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Docum
     for alert in [&marker_out.out_of_range, &label_out.out_of_range].into_iter().flatten() {
         option_cells::range_alert(app, ui, alert);
     }
-    let Some(gi) = group else { return };
     if new_marker != marker || new_label != label {
         let mut params = count_size_params(new_marker, new_label);
-        params["group"] = json!(gi);
+        // With no group yet, the edit makes the first one.
+        params["group"] = json!(group.unwrap_or(0));
         // A scrub's edits share one key, so the drag is one history step.
         let events = marker_out.events.iter().chain(label_out.events.iter());
         if let Some(key) = events.into_iter().find_map(|e| crate::history_keys::coalesce("count-size", e)) {
