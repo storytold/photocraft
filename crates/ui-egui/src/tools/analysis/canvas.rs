@@ -761,8 +761,9 @@ impl CanvasTool for CountPass<'_> {
     fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
 
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
-        // A held add stays one, whatever marker or modifier it meets on the way.
-        if self.state.held == Some(CountHeld::Add) {
+        // A held add stays one, whatever marker or modifier it meets on the way, while the host runs its gesture. A press
+        // left behind by a tool switch (no release or cancel reaches this pass) no longer shows the badge.
+        if self.state.held == Some(CountHeld::Add) && cx.gesture_id().is_some() {
             return PaintedCursor::badged(CursorIcon::Default, CursorBadge::Count(CountMark::Add)).into();
         }
         let hit = cx.pointer.as_ref().and_then(|p| Self::hit(self.scope, cx, p.pos));
