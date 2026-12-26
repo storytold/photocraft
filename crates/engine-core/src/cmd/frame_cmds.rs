@@ -150,6 +150,12 @@ fn geometry(p: &Value) -> Result<Frame> {
             .filter(|r| r.is_finite() && (0.0..=MAX_FRAME_RADIUS).contains(r))
             .ok_or_else(|| bad("radius must be a number from 0 to 150000 pixels"))?,
     };
+    // Smooth Star Indents (#33935), for Polygon stars. At 100 % the inner points lie on the polygon's
+    // edges, so the curves are those straight edges and the plain polygon is the same outline.
+    let smooth = match p.get("smoothIndents") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad("smoothIndents must be true or false"))?,
+    };
     let path = match shape {
         "rectangle" | "ellipse" | "triangle" | "polygon" => {
             let sides = p.get("sides").map_or(Some(5), Value::as_u64).ok_or_else(|| bad("sides must be an integer"))?;
@@ -168,12 +174,6 @@ fn geometry(p: &Value) -> Result<Frame> {
                 Some(v) => {
                     v.as_f64().filter(|r| r.is_finite() && (1.0..=100.0).contains(r)).ok_or_else(|| bad("starRatio must be a number from 1 to 100 (%)"))?
                 }
-            };
-            // Smooth Star Indents (#33935). At 100 % the inner points lie on the polygon's edges, so
-            // the curves are those straight edges and the plain polygon is the same outline.
-            let smooth = match p.get("smoothIndents") {
-                None | Some(Value::Null) => false,
-                Some(v) => v.as_bool().ok_or_else(|| bad("smoothIndents must be true or false"))?,
             };
             if shape == "polygon" && star < 100.0 {
                 star_path(sides, star, radius, smooth, f64::from(w), f64::from(h))?
@@ -782,7 +782,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "layer.new.frame",
             "New Frame",
-            r#"{"x":i32,"y":i32,"width":u32,"height":u32,"shape":"rectangle|ellipse|triangle|polygon|custom"="rectangle","sides":3..100=5,"radius":0..150000=0 (px; rounds Rectangle, Triangle and Polygon corners),"starRatio":1..100=100 (%, Polygon: below 100 a star filling the box),"smoothIndents":bool=false (a star's inner points become curves),"path":object?,"stroke":object|null?,"layer":id?,"name":str?} → {layer,frame:[x,y,w,h],shape}"#,
+            r#"{"x":i32,"y":i32,"width":u32,"height":u32,"shape":"rectangle|ellipse|triangle|polygon|custom"="rectangle","sides":3..100=5,"radius":0..150000=0 (px; rounds Rectangle, Triangle and Polygon corners),"starRatio":1..100=100 (%, Polygon: below 100 a star filling the box),"smoothIndents":bool=false (Polygon with starRatio below 100: the inner points become curves),"path":object?,"stroke":object|null?,"layer":id?,"name":str?} → {layer,frame:[x,y,w,h],shape}"#,
             frames_enabled,
             new_frame,
         ),

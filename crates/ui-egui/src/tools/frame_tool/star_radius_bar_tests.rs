@@ -123,5 +123,11 @@ fn smooth_star_indents_shows_for_polygon_and_curves_the_next_star() {
     h.run_steps(4);
     assert!(h.state().ui.frame_tool.smooth_indents);
     enter(&mut h, "Star Ratio", "50");
+    assert_eq!(h.state().ui.frame_tool.star_ratio, 50.0);
     assert_eq!(drawn_anchors(h.state_mut(), [320.0, 220.0]), plain, "the inner points are curves, not anchors");
+    let star = selected(h.state()).and_then(|l| l.frame.clone()).unwrap().outline();
+    assert!(star.subpaths.iter().flat_map(|sp| &sp.knots).all(|k| k.out_ctrl != k.anchor && k.in_ctrl != k.anchor), "curved on both sides of every tip");
+    // Saved with the tool's options.
+    let saved = serde_json::to_value(&h.state().ui.frame_tool).unwrap();
+    assert!(serde_json::from_value::<FrameToolUi>(saved).unwrap().smooth_indents);
 }
