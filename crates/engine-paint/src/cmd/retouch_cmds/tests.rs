@@ -435,7 +435,8 @@ fn dodge_brightens_midtones_more_than_shadows_and_burn_darkens() {
         assert!(rgba(&s, 20, 15)[0] < 0.45);
         // Shadows range dodges the dark side more than the grey.
         s.execute("paint.dodge", json!({"points": [[5, 3], [75, 3]], "size": 4, "hardness": 100, "range": "shadows"})).unwrap();
-        assert!(rgba(&s, 60, 3)[0] - 0.08 > rgba(&s, 20, 3)[0] - 0.5);
+        let (dark, grey) = (rgba(&s, 60, 3)[0] - 0.08, rgba(&s, 20, 3)[0] - 0.5);
+        assert!(dark > grey, "depth {depth}: dark +{dark} grey +{grey}");
     }
     // Grayscale document too.
     let mut s = session(20, 20, 8, "gray");

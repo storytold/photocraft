@@ -1,8 +1,7 @@
 //! Dodge in a 32-bit document tones the linear values it holds, with the reference's curve
-//! (#12687); 8- and 16-bit documents keep their results.
+//! for each range (#12687, #33513); 8- and 16-bit documents keep their results.
 
 use crate::Session;
-use photocraft_algo::retouch::{ToneRange, dodge_burn};
 use photocraft_color::convert::linear_to_srgb;
 use serde_json::{Value, json};
 
@@ -106,28 +105,61 @@ fn dodge_keeps_light_above_white_in_32_bit() {
 }
 
 #[test]
-fn dodge_keeps_todays_curve_at_unmeasured_exposures_in_32_bit() {
-    // Only 50 % was measured in 32-bit; other exposures keep the gamma curve with Protect Tones'
-    // luma scaling, run on the stored values.
-    for exposure in [25, 100] {
-        let mut s = patches(32);
-        let before: Vec<_> = (0..PATCHES.len() as i32).map(|i| rgb(&s, i * SIDE + SIDE / 2, SIDE / 2)).collect();
-        let got = dodge_each(&mut s, json!({"exposure": exposure}));
-        for (g, o) in got.iter().zip(before) {
-            let e = dodge_burn(o, exposure as f32 / 100.0, ToneRange::Midtones, false, true);
-            assert!(g.iter().zip(e).all(|(g, e)| (g - e).abs() < 1e-5), "{exposure} % Dodge of {o:?}: got {g:?}, today's curve gives {e:?}");
+fn dodge_takes_the_linear_curve_of_each_range_and_exposure_in_32_bit() {
+    // Measured in the reference (#33513), read as 8-bit: one click on greys 0, 32, .. 224, 255, and
+    // on red 200,40,40 at 100 %. Protect Tones makes no difference there.
+    const BAND: i32 = 8;
+    let greys: Vec<f32> = [0u8, 32, 64, 96, 128, 160, 192, 224, 255].iter().map(|&g| f32::from(g) / 255.0).collect();
+    let mut colours: Vec<[f32; 3]> = greys.iter().map(|&g| [g; 3]).collect();
+    colours.push([200.0, 40.0, 40.0].map(|v: f32| v / 255.0));
+    let cases = [
+        ("shadows", 50, [0, 37, 71, 105, 137, 167, 195, 224, 255], None),
+        ("shadows", 100, [0, 40, 78, 113, 146, 173, 198, 224, 255], Some([204, 50, 50])),
+        ("midtones", 50, [0, 32, 65, 99, 134, 170, 203, 230, 255], None),
+        ("midtones", 100, [0, 32, 65, 101, 139, 179, 213, 237, 255], Some([220, 40, 40])),
+        ("highlights", 50, [0, 32, 64, 96, 129, 166, 208, 247, 255], None),
+        ("highlights", 100, [0, 32, 64, 96, 130, 172, 224, 255, 255], Some([235, 40, 40])),
+    ];
+    for (range, exposure, expected, red) in cases {
+        for protect in [true, false] {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": BAND * colours.len() as i32, "height": BAND, "depth": 32, "mode": "rgb"})).unwrap();
+            s.edit("bands", |doc, active| {
+                let b = doc.bounds();
+                let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+                let fmt = surf.format();
+                let row = colours.iter().flat_map(|c| {
+                    let [r, g, b] = c.map(photocraft_color::convert::srgb_to_linear);
+                    photocraft_raster::from_rgba(&fmt, [r, g, b, 1.0]).repeat(BAND as usize)
+                });
+                let data: Vec<f32> = row.collect::<Vec<_>>().repeat(BAND as usize);
+                surf.write_region(b, &data);
+                Ok(())
+            })
+            .unwrap();
+            let expected = expected.map(|g| Some([g; 3])).into_iter().chain([red]);
+            for (i, e) in (0i32..).zip(expected) {
+                let Some(e) = e else { continue };
+                let (x, y) = (i * BAND + BAND / 2, BAND / 2);
+                let p = json!({"points": [[x, y]], "size": 6, "hardness": 100, "range": range, "exposure": exposure, "protectTones": protect});
+                s.execute("paint.dodge", p).unwrap();
+                let g = as_8bit(rgb(&s, x, y));
+                assert!(
+                    g.iter().zip(e).all(|(g, e)| (g - e).abs() <= 3),
+                    "{range} {exposure} %, Protect Tones {protect}, colour {i}: got {g:?}, expected {e:?} (+-3)"
+                );
+            }
         }
     }
 }
 
 #[test]
-fn dodge_keeps_light_above_white_with_unmeasured_settings_in_32_bit() {
-    // The settings that keep today's curve must not clip light above white either.
+fn dodge_keeps_light_above_white_with_every_setting_in_32_bit() {
     for extra in [json!({"exposure": 100}), json!({"range": "shadows"}), json!({"range": "highlights"}), json!({"protectTones": false})] {
         let mut s = patches(32);
         above_white(&mut s);
         let c = dodge_each(&mut s, extra.clone())[0];
-        assert!(c[0] >= 4.0 && c[1] >= 1.5, "Dodge with {extra} clipped light above white: {c:?}");
+        assert_eq!([c[0], c[1]], [4.0, 1.5], "Dodge with {extra} moved light above white: {c:?}");
     }
     let mut s = crate::session();
     s.execute("file.new", json!({"width": SIDE, "height": SIDE, "depth": 32, "mode": "gray"})).unwrap();
@@ -147,8 +179,7 @@ fn dodge_keeps_light_above_white_with_unmeasured_settings_in_32_bit() {
 
 #[test]
 fn dodge_keeps_light_above_white_when_luma_is_not_positive_in_32_bit() {
-    // A channel above white next to a negative one: luma <= 0, so Protect Tones can't scale the
-    // colour by luma. It takes the per-channel curve instead and keeps the light above white.
+    // A channel above white next to a negative one: both are outside the curve and stay as they are.
     for exposure in [25, 100] {
         for o in [[1.2f32, -0.7, 0.2], [1.01, -0.52, 0.02]] {
             let mut s = patches(32);
@@ -161,9 +192,8 @@ fn dodge_keeps_light_above_white_when_luma_is_not_positive_in_32_bit() {
             .unwrap();
             assert_eq!(rgb(&s, SIDE / 2, SIDE / 2), o);
             let c = dodge_each(&mut s, json!({"exposure": exposure}))[0];
-            assert!(c[0] >= o[0], "{exposure} % Dodge of {o:?} clipped light above white: {c:?}");
-            let e = dodge_burn(o, exposure as f32 / 100.0, ToneRange::Midtones, false, false);
-            assert!(c.iter().zip(e).all(|(c, e)| (c - e).abs() < 1e-5), "{exposure} % Dodge of {o:?}: got {c:?}, the per-channel curve gives {e:?}");
+            assert_eq!([c[0], c[1]], [o[0], o[1]], "{exposure} % Dodge of {o:?} moved a value outside 0..1: {c:?}");
+            assert!(c[2] >= o[2], "{exposure} % Dodge of {o:?} darkened the channel in range: {c:?}");
         }
     }
 }

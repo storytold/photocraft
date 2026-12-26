@@ -420,11 +420,34 @@ fn linear_midtones(v: f32, e: f32, burn: bool) -> f32 {
     if burn { v - d } else { v + d }
 }
 
+/// The Dodge curve for one linear value of a 32-bit RGB document at exposure `e` (0..1), each channel
+/// on its own: the reference greys Protect Tones out there. Our own fits to its results at 50 % and
+/// 100 % Exposure (#33513), each within 2 levels of the measured greys read as 8-bit RGB:
+///
+/// - Shadows: `v + 0.95·e·v^1.15·(1 − v)^3.5`;
+/// - Midtones: [`linear_midtones`];
+/// - Highlights: `v·(1 + e/2·(1 − exp(−13·v^3.3)))`, which stops at white.
+///
+/// Other exposures scale these fits linearly and were not measured. Black and white stay put, values
+/// outside 0..1 (light above white) are kept as they are, and tones stay in order at every exposure.
+#[inline]
+fn linear_dodge(v: f32, e: f32, range: ToneRange) -> f32 {
+    if !(v > 0.0 && v < 1.0) {
+        return v;
+    }
+    let e = e.clamp(0.0, 1.0);
+    match range {
+        ToneRange::Shadows => v + 0.95 * e * v.powf(1.15) * (1.0 - v).powf(3.5),
+        ToneRange::Midtones => linear_midtones(v, e, false),
+        ToneRange::Highlights => (v * (1.0 + 0.5 * e * (1.0 - (-13.0 * v.powf(3.3)).exp()))).min(1.0),
+    }
+}
+
 /// The Grayscale and layer-mask reference was measured at Exposure 50 % only (#12675, #12689);
 /// other exposures keep the RGB curve.
 const MEASURED_SINGLE_CHANNEL_EXPOSURE: f32 = 0.5;
 
-/// The 32-bit reference was measured at Exposure 50 % only (#12687, #12674); other exposures keep the
+/// The 32-bit Burn reference was measured at Exposure 50 % only (#12674); other exposures keep the
 /// gamma curve.
 const MEASURED_LINEAR_EXPOSURE: f32 = 0.5;
 
@@ -433,8 +456,8 @@ type BoxedTone = Box<dyn Fn([f32; 3]) -> [f32; 3] + Send + Sync>;
 
 /// What one Dodge or Burn dab at 100 % Exposure does to a colour in `fmt`: the limit of a stroke's
 /// build-up, dragged (#12681, #12664) or, for Burn, held with Airbrush on (#12665). At 100 % the
-/// measured-exposure curves of [`DabTool::effect`] don't apply (but for a ⌥-swapped Shadows Dodge, which
-/// brings its own limit), so this is the curve that effect itself uses there.
+/// measured-exposure curves of [`DabTool::effect`] don't apply (but for a ⌥-swapped Shadows Dodge and
+/// Dodge in 32-bit RGB, which bring their own limit), so this is the curve that effect itself uses there.
 fn full_exposure(fmt: PixelFormat, range: ToneRange, burn: bool, protect: bool) -> BoxedTone {
     if fmt.sample == SampleType::F32 {
         Box::new(move |c| dodge_burn_float(c, 1.0, range, burn, protect))
@@ -443,7 +466,8 @@ fn full_exposure(fmt: PixelFormat, range: ToneRange, burn: bool, protect: bool) 
     }
 }
 
-/// Dodge or Burn of a 32-bit colour with the curve the other bit depths use, except that light above
+/// Burn of a 32-bit colour, or Dodge outside RGB (there it is [`linear_dodge`]), with the curve the
+/// other bit depths use, except that light above
 /// white isn't clipped: Protect Tones scales such a colour to its new luma without gamut
 /// compression, which would pull it back to 1.0 (#12687, #12674). Such a colour whose luma isn't
 /// positive (a negative channel outweighs it) can't be scaled by luma, so it takes the per-channel
@@ -654,22 +678,28 @@ impl DabTool {
                     c.map(|v| single_channel_midtones(v, burn))
                 })
             }
-            // A 32-bit RGB document holds linear values, which the reference's default Dodge and Burn
-            // tone with their own curve. Grayscale, the other ranges, Protect Tones off and the other
-            // exposures weren't measured there and keep the gamma curve, without clipping light
-            // above white.
+            // A 32-bit RGB document holds linear values, which the reference's Dodge tones with its own
+            // curves, whatever Protect Tones says (#12687, #33513). A stroke on some of the colour
+            // channels or swapped to with ⌥ wasn't measured and takes them too; 32-bit Grayscale
+            // wasn't either and keeps the gamma curve. A stroke's limit is the same curve at 100 %.
+            Self::Tone { burn: false, range, exposure, .. } if fmt.sample == SampleType::F32 && fmt.mode == ColorMode::Rgb => {
+                let limit: BoxedTone = Box::new(move |c| c.map(|v| linear_dodge(v, 1.0, range)));
+                build_up_stroke(fmt, limit, None, 0.0, airbrush, move |c| c.map(|v| linear_dodge(v, exposure, range)))
+            }
+            // The reference's default Burn has a linear curve of its own there too. Grayscale, the
+            // other ranges, Protect Tones off and the other exposures weren't measured and keep the
+            // gamma curve, without clipping light above white.
             //
             // That curve leaves each channel at 0, at 1 and above white as it is, while the
             // stroke's limit, the 100 % Protect Tones curve, scales them by luma: the dabs after the
             // first take their share from that curve at the stroke's exposure where it is more, so a
-            // drag, or a held Burn, reaches the limit there too (#12681, #12664, #12665).
-            Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, .. }
+            // drag, or a held Burn, reaches the limit there too (#12664, #12665).
+            Self::Tone { burn: true, range: ToneRange::Midtones, exposure, protect: true, .. }
                 if fmt.sample == SampleType::F32 && fmt.mode == ColorMode::Rgb && (exposure - MEASURED_LINEAR_EXPOSURE).abs() < 1e-4 =>
             {
-                let least = if burn { 0.0 } else { exposure };
-                let later: BoxedTone = Box::new(move |c| dodge_burn_float(c, exposure, ToneRange::Midtones, burn, true));
-                build_up_stroke(fmt, full_exposure(fmt, ToneRange::Midtones, burn, true), Some(later), least, airbrush && !burn, move |c| {
-                    c.map(|v| linear_midtones(v, exposure, burn))
+                let later: BoxedTone = Box::new(move |c| dodge_burn_float(c, exposure, ToneRange::Midtones, true, true));
+                build_up_stroke(fmt, full_exposure(fmt, ToneRange::Midtones, true, true), Some(later), 0.0, false, move |c| {
+                    c.map(|v| linear_midtones(v, exposure, true))
                 })
             }
             // A ⌥-swapped stroke with Protect Tones off tones much more strongly in the reference
