@@ -1549,6 +1549,53 @@ fn blob_hash_cache_tracks_arc_identity_without_retaining_payloads() {
 
 #[cfg(test)]
 #[test]
+fn missing_comp_layers_stay_distinct_across_repeated_loads() {
+    use photocraft_doc::{CompLayerState, Layer, LayerComp, LayerContent, LayerId};
+
+    let mut doc = Document::new("comps", photocraft_geom::Size::new(1, 1), photocraft_color::ColorMode::Rgb, SampleType::U8);
+    let pixels = photocraft_raster::Surface::new(doc.pixel_format());
+    doc.layers.push(Layer::new("live", LayerContent::Raster(pixels)));
+    let state = |layer, visible| CompLayerState { layer, visible: Some(visible), position: None, appearance: None };
+    let gone = LayerId::fresh();
+    let comp = LayerComp {
+        id: 1,
+        name: "two missing layers".into(),
+        comment: String::new(),
+        apply_visibility: true,
+        apply_position: false,
+        apply_appearance: false,
+        states: vec![state(doc.layers[0].id, true), state(gone, true), state(LayerId::fresh(), false)],
+    };
+    doc.last_document_state = Some(LayerComp { id: 0, ..comp.clone() });
+    doc.layer_comps.push(comp);
+    let reload = |doc: &Document, preserve_ids| {
+        let bytes = crate::save_to_bytes(doc, &SaveOptions::default()).unwrap();
+        crate::load_from_bytes_with(&bytes, &LoadOptions { preserve_ids, ..Default::default() }).unwrap()
+    };
+    let mut first = reload(&doc, true);
+    let ids = first.layer_comps[0].missing_layers(&first);
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
+    for preserve_ids in [true, false] {
+        let second = reload(&first, preserve_ids);
+        for c in second.layer_comps.iter().chain(&second.last_document_state) {
+            assert_eq!(c.missing_layers(&second), ids);
+            assert_eq!(c.state(ids[1]).unwrap().visible, Some(false));
+            assert!(c.state(second.layers[0].id).is_some());
+        }
+    }
+
+    // Another session can reuse a deleted layer's original low id. Give the new deletion its
+    // own placeholder even when encountered before the old one.
+    first.layer_comps[0].states.insert(0, state(gone, false));
+    let again = reload(&first, true);
+    let now = again.layer_comps[0].missing_layers(&again);
+    assert_eq!(now[1..], ids[..]);
+    assert!(!ids.contains(&now[0]));
+}
+
+#[cfg(test)]
+#[test]
 fn compressed_cache_budget_limits_retained_capacity_without_changing_bytes() {
     use photocraft_doc::{Layer, LayerContent};
     use photocraft_geom::Size;

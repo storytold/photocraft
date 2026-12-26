@@ -498,7 +498,7 @@ impl Loader<'_> {
         SmartContentsId::fresh()
     }
 
-    fn comp(&mut self, m: &LayerCompM) -> Result<LayerComp> {
+    fn comp(&mut self, m: &LayerCompM, missing: &mut impl FnMut(u64) -> LayerId) -> Result<LayerComp> {
         let mut states = Vec::with_capacity(m.states.len());
         for s in &m.states {
             let appearance = match &s.appearance {
@@ -517,7 +517,7 @@ impl Loader<'_> {
             };
             // States of layers deleted before the save keep their (now dangling) id, which
             // `layerComp.updateWarnings` reports; it must not collide with a live layer.
-            let layer = self.id_map.get(&s.layer).copied().unwrap_or(LayerId(u64::MAX - s.layer.min(u64::MAX / 2)));
+            let layer = self.id_map.get(&s.layer).copied().unwrap_or_else(|| missing(s.layer));
             states.push(CompLayerState { layer, visible: s.visible, position: s.position, appearance });
         }
         Ok(LayerComp {
@@ -803,8 +803,29 @@ impl Loader<'_> {
                 surface: self.surface(&p.surface)?,
             });
         }
-        let layer_comps = m.layer_comps.iter().map(|c| self.comp(c)).collect::<Result<Vec<_>>>()?;
-        let last_document_state = m.last_document_state.as_ref().map(|c| self.comp(c)).transpose()?;
+        // A previous load already moved dangling ids into the upper half. Reserve them across
+        // every comp before assigning placeholders to newly deleted layers, in any state order.
+        let mut used: std::collections::HashSet<_> =
+            m.layer_comps.iter().chain(&m.last_document_state).flat_map(|c| &c.states).map(|s| s.layer).filter(|&id| id > u64::MAX / 2).collect();
+        let mut assigned = std::collections::HashMap::new();
+        let mut next = u64::MAX / 2 + 1;
+        let mut missing = |raw| {
+            if raw > u64::MAX / 2 {
+                return LayerId(raw);
+            }
+            *assigned.entry(raw).or_insert_with(|| {
+                let preferred = u64::MAX - raw;
+                if used.insert(preferred) {
+                    return LayerId(preferred);
+                }
+                while !used.insert(next) {
+                    next += 1;
+                }
+                LayerId(next)
+            })
+        };
+        let layer_comps = m.layer_comps.iter().map(|c| self.comp(c, &mut missing)).collect::<Result<Vec<_>>>()?;
+        let last_document_state = m.last_document_state.as_ref().map(|c| self.comp(c, &mut missing)).transpose()?;
         // Layer-based slices follow their layer through id remapping; a dangling one becomes a
         // user slice (its rect stays where it was).
         let mut slices = m.slices.clone();
