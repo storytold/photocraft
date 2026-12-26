@@ -468,6 +468,9 @@ fn keeps_floating(id: &str) -> bool {
             | "select.drop"
             | "file.export.saveForWebLegacy"
             | "layer.copyToDocument"
+            // They read the document as opened, never the open one (#28251).
+            | "document.before"
+            | "document.openBefore"
             | "file.scripts.imageProcessor"
             | "brush.mixer.sample"
             | "brush.mixer.load"
@@ -496,7 +499,7 @@ fn steps_over_piece(id: &str) -> bool {
 /// Will [`before_command`] drop a floating piece for command `id`? `Session::dispatch` checks
 /// whether such a command may run before the drop, so a refused one leaves the piece floating:
 /// no drop, no History step, the selection where it was (#13169).
-pub(crate) fn drops_for(s: &Session, id: &str) -> bool {
+pub fn drops_for(s: &Session, id: &str) -> bool {
     s.active().is_some_and(|st| floating(st).is_some()) && !steps_over_piece(id) && !keeps_floating(id)
 }
 

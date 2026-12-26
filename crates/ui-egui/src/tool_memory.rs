@@ -65,6 +65,8 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
     app.ui.tool = tool;
     crate::dialogs::canvas_input::tool_chosen(app);
     ended_by_tool(app);
+    // Picking its Hand again before the next frame must not bring the comparison back.
+    crate::canvas::compare_split::settle(app);
 }
 
 /// A switch to `tool` that stands (the toolbar, a menu, a tapped tool letter, a letter with ⇧ or ⌥)
@@ -94,6 +96,9 @@ pub(crate) fn ended_by_tool(app: &mut PhotocraftApp) {
 /// eraser end do, so remember the tool they will return to instead. A different explicit choice
 /// (or beginning a type edit) owns the tool and stands, just as in `spring_tools::tick`.
 pub(crate) fn selected(app: &PhotocraftApp) -> Tool {
+    if let Some(tool) = crate::canvas::compare_split::tool_before(app) {
+        return tool;
+    }
     let tool = if app.ui.tool == Tool::Eraser { app.stylus.tool_before_eraser.unwrap_or(app.ui.tool) } else { app.ui.tool };
     if let Some(s) = &app.ui.spring
         && tool == s.tool

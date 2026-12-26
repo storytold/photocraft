@@ -31,6 +31,13 @@ impl PhotocraftApp {
             self.ui.status_error = true;
             return Err(EngineError::Other(why));
         }
+        // Panels and automation reach the engine here without the menus' check.
+        if crate::canvas::compare_split::blocks(self, id) {
+            let message = crate::canvas::compare_split::refusal();
+            self.ui.status = message.clone();
+            self.ui.status_error = true;
+            return Err(EngineError::Automation { code: photocraft_engine::error::AutomationErrorCode::CommandDisabled, message });
+        }
         // Selecting a layer, also the one already active, shows its own values in the type controls again (#31404).
         if id == "layer.select" {
             self.ui.chosen_type_preset = None;
@@ -579,6 +586,8 @@ impl PhotocraftApp {
         if suppress_events {
             self.session.edit_prefs(|prefs| prefs.script_events.enabled = false);
         }
+        // A Close held until a save ended skips the menus: its script must not edit a compared document either.
+        crate::canvas::compare_split::end_before_close(self, id, &params);
         // Long commands become background jobs when enabled (`jobs_ui`); the rest run inline.
         // The colour handoff (#28363) and History moves can end a shown mask and leave the panel's own target on it; see `end_mask_target_with_view`.
         let viewed_mask = self.mask_viewed_before(id, &params);
@@ -645,6 +654,7 @@ impl PhotocraftApp {
                 if let Some(before) = &before_activation {
                     crate::view_cmds::limit_activated_tab(self, before);
                 }
+                crate::canvas::compare_split::settle_after(self, id);
                 self.tell_side_results(id, reply);
             }
             Err(error) => {

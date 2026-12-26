@@ -276,6 +276,9 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, hint: Option<&'static str>) 
     if crate::distort_ui::options_bar(app, ui) {
         return;
     }
+    if crate::canvas::compare_split::options_bar(app, ui) {
+        return;
+    }
     // While Fill is open the bar is the Eyedropper's (`canvas_input::shown_tool`); the selected tool stays.
     let tool = crate::dialogs::canvas_input::shown_tool(app);
     // The Edit Toolbar pseudo-tool has no options: its icon in the lead, then a note saying so (#17833).
