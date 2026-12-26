@@ -256,7 +256,7 @@ fn set_list<T: Clone + PartialEq + std::fmt::Debug + 'static>(
     let side = SideLabel::new().kind(LabelKind::Short(label.into()));
     let picked = Field::new(label)
         .side(side)
-        .show(ui, |ui, _| Select::new(label, Bind::given(shown), &rows).unlisted_label(other).sizing(Sizing::FillWidth).show(ui).events);
+        .show(ui, |ui, _| Select::new(label, Bind::given(shown), &rows).unlisted_label(other.clone()).sizing(Sizing::FillWidth).show(ui).events);
     picked.inner.and_then(|events| events.committed().copied())
 }
 

@@ -60,6 +60,13 @@ fn the_text_block_carries_the_sets_and_wins_over_engine_data() {
     let plain = layer([(); 3].map(|()| (Kinsoku::None, Mojikumi::None)));
     assert!(needs_txt2(&[(0, &set)]) && !needs_txt2(&[(0, &plain)]));
     let block = build_txt2(&[(0, &set)], None);
+    // What the reference refuses a file without: a named paragraph sheet, document settings before the objects, and
+    // properties in every paragraph run, also one without a set.
+    let e = parse_txt2(&block).unwrap();
+    assert!(e.path(&["0", "6", "0"]).and_then(E::as_array).is_some_and(|s| s[0].path(&["0", "0"]).is_some()));
+    assert!(matches!(e.get("1"), Some(E::Dict(items)) if items[0].0 == "0" && items[1].0 == "1"));
+    let runs = e.path(&["1", "1"]).and_then(E::as_array).unwrap()[0].path(&["0", "5", "0"]).and_then(E::as_array).unwrap();
+    assert!(runs.len() == 3 && runs.iter().all(|r| matches!(r.path(&["0", "0", "5"]), Some(E::Dict(p)) if !p.is_empty())));
     // The block's sets reach a layer whose own data has none.
     let tysh = crate::psd::set_text_index(&build_tysh(&plain, 72.0, None).unwrap(), 0).unwrap();
     let read = |block: &[u8]| {

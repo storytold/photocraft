@@ -310,14 +310,22 @@ fn run_lengths(runs: &[E], text: &str) -> Vec<usize> {
     utf16_to_byte_lengths(text, &runs.iter().map(|r| r.get("1").and_then(E::as_f64).unwrap_or(0.0)).collect::<Vec<_>>())
 }
 
+/// A `Txt2` paragraph run of `len` UTF-16 units without a set.
+pub(super) fn paragraph_run(len: i64) -> E {
+    let mut run = E::Dict(vec![("1".into(), E::Int(len))]);
+    for key in ["27", "28"] {
+        set_property(&mut run, key, E::Name("nil".into()));
+    }
+    run
+}
+
 /// Sets `key` in the properties (`/0 /0 /5`) of the `Txt2` paragraph run `run`, making the dictionaries it lacks.
 fn set_property(run: &mut E, key: &str, value: E) {
     let mut at = run;
-    for step in ["0", "0", "5"] {
+    for (depth, step) in ["0", "0", "5"].into_iter().enumerate() {
         if !matches!(at.get(step), Some(E::Dict(_))) {
-            // The sheet of a run starts with its name.
-            let named = step == "0" && at.get("1").is_none();
-            at.set(step, if named { E::Dict(vec![("0".into(), E::String(String::new()))]) } else { E::dict() });
+            // The sheet of a run (`/0 /0`) starts with its name.
+            at.set(step, if depth == 1 { E::Dict(vec![("0".into(), E::String(String::new()))]) } else { E::dict() });
         }
         let Some(inner) = at.get_mut(step) else { return };
         at = inner;

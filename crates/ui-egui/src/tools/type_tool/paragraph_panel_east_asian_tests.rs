@@ -16,7 +16,8 @@ use crate::state::Tool;
 type Panel = Harness<'static, Box<PhotocraftApp>>;
 
 fn features(h: &mut Panel, set: &str) {
-    h.state_mut().run(&format!("type.languageOptions.{set}"), json!({})).unwrap();
+    let context = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &context, &format!("type.languageOptions.{set}"), json!({})).unwrap();
     h.run_steps(3);
 }
 

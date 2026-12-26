@@ -762,6 +762,30 @@ fn minimal_txt2_style_run() -> E {
     E::Dict(vec![("0".into(), E::Dict(vec![("0".into(), data)])), ("1".into(), E::Int(1))])
 }
 
+/// The paragraph sheet of a PhotoCraft-native block's resources (`/0 /6 /0`), with the values of the
+/// reference's own default one. The reference refuses a file whose block has no named sheet there
+/// (#31542, measured).
+fn native_paragraph_sheet() -> E {
+    let int = |keys: &[&str], n: i64| keys.iter().map(|k| (k.to_string(), E::Int(n))).collect::<Vec<_>>();
+    let mut props = int(&["0", "8", "13", "22", "24", "25", "33", "37", "39", "41"], 0);
+    props.extend(["1", "2", "3", "4", "5"].map(|k| (k.to_string(), real(0.0))));
+    props.extend(int(&["6", "35"], 1));
+    props.extend(int(&["11", "12", "40"], 2));
+    props.extend(int(&["10", "20"], 6));
+    props.extend(int(&["34"], 7));
+    props.extend([("7", 1.2), ("14", 36.0), ("16", 0.5), ("31", 36.0)].map(|(k, v)| (k.to_string(), real(v))));
+    // Word spacing, letter spacing and glyph scaling: least, desired, most.
+    for (key, spacing) in [("17", [0.8, 1.0, 1.33]), ("18", [0.0; 3]), ("19", [1.0; 3])] {
+        props.push((key.into(), E::Array(spacing.map(real).to_vec())));
+    }
+    props.extend(["15", "23"].map(|k| (k.to_string(), E::Bool(true))));
+    props.extend(["9", "21", "26", "29", "38", "47"].map(|k| (k.to_string(), E::Bool(false))));
+    props.extend(["27", "28", "36", "48"].map(|k| (k.to_string(), E::Name("nil".into()))));
+    props.extend(["30", "32"].map(|k| (k.to_string(), E::dict())));
+    props.push(("50".into(), E::Dict(vec![("99".into(), E::Name("SimpleCustomFeature".into()))])));
+    E::Dict(vec![("0".into(), E::Dict(vec![("0".into(), E::String("Paragraph".into())), ("5".into(), E::Dict(props))]))])
+}
+
 /// A point-text object with a view naming frame `frame` and empty style runs, for a layer the
 /// file's block has no object for and no template to copy (#10308, #7698). Style runs are filled
 /// by [`txt2_style_runs`] next.
@@ -769,11 +793,8 @@ fn fresh_point_text_object(frame: usize, text: &str) -> E {
     let frame = i64::try_from(frame).unwrap_or(0);
     let view = E::Dict(vec![("0".into(), E::Array(vec![E::Dict(vec![("0".into(), E::Int(frame))])]))]);
     // One paragraph run per `\r`-terminated paragraph (lengths in UTF-16 code units), as
-    // `edited_object` refits them.
-    let paragraphs = text
-        .split_inclusive('\r')
-        .map(|p| E::Dict(vec![("0".into(), E::dict()), ("1".into(), E::Int(i64::try_from(p.encode_utf16().count()).unwrap_or(i64::MAX)))]))
-        .collect();
+    // `edited_object` refits them. The reference refuses a run without properties (#31542).
+    let paragraphs = text.split_inclusive('\r').map(|p| line_sets::paragraph_run(i64::try_from(p.encode_utf16().count()).unwrap_or(i64::MAX))).collect();
     let model = E::Dict(vec![
         ("0".into(), E::String(text.to_string())),
         ("5".into(), E::Dict(vec![("0".into(), E::Array(paragraphs))])),
@@ -1030,6 +1051,9 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
         }
     }
     line_sets.store(&mut outer);
+    if native && let Some(resources @ E::Dict(_)) = outer.get_mut("0") {
+        resources.set("6", E::Dict(vec![("0".into(), E::Array(vec![native_paragraph_sheet()]))]));
+    }
     // A file's block that holds only the older Photoshop's objects (no numbered `/1 /1`) gets no
     // numbered list while those objects still say everything about every layer (text, style and
     // auto-kern mode): an unedited save then writes the block back byte for byte (#23443). An
@@ -1038,6 +1062,8 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
     if !older_only {
         match outer.get_mut("1") {
             Some(objs @ E::Dict(_)) => objs.set("1", E::Array(slots)),
+            // The reference refuses a block without document settings (`/0`) before its objects.
+            _ if native => outer.set("1", E::Dict(vec![("0".into(), E::Dict(vec![("2".into(), E::Int(0))])), ("1".into(), E::Array(slots))])),
             _ => outer.set("1", E::Dict(vec![("1".into(), E::Array(slots))])),
         }
     }
