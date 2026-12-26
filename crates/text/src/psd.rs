@@ -24,6 +24,7 @@ use crate::fonts::guess_from_postscript;
 mod build;
 mod edit;
 mod import;
+mod spacing;
 
 #[cfg(test)]
 mod dynamic_text_keys_tests;

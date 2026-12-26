@@ -384,7 +384,10 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
     }
     // A read-only catalogue query has nothing to rasterize for.
     let lists = id == "filter.filterGallery" && params.get("list").and_then(Value::as_bool) == Some(true);
-    let command = if rasterize && !lists { rasterize_command(s, &params) } else { None };
+    // A Filter Gallery that the document's mode or depth refuses (or a Last Filter that repeats it)
+    // rasterizes nothing: the dispatch below gives that reason, also for a locked layer.
+    let refused = crate::gallery_cmds::mode_refusal(s, id, &crate::channel_cmds::inject_target(s, id, params.clone())).is_some();
+    let command = if rasterize && !lists && !refused { rasterize_command(s, &params) } else { None };
     // Whether the filter can run on the target layer as it is: the precondition is checked on the
     // layer the call names, not the active one, as the filter itself resolves it.
     let command = command.filter(|&(_, layer)| !runs_on_layer(s, id, &params, layer));
@@ -594,7 +597,8 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             let selection = doc.selection.clone();
             let sel_bounds = selection.as_ref().map(photocraft_raster::Surface::content_bounds);
             // Distortions centre on the selection when there is one, else the canvas. Clouds and
-            // Fibers place and size their pattern by the canvas either way; the selection masks them.
+            // Fibers place and size their pattern by the canvas either way, and Offset moves the
+            // whole canvas; the selection masks them.
             let doc_bounds = doc.bounds();
             let bounds = if fp.sizes_by_canvas() { doc_bounds } else { sel_bounds.filter(|b| !b.is_empty()).unwrap_or(doc_bounds) };
             // Neighbourhood filters repeat edge pixels at the canvas edge (or past it, where the
