@@ -160,7 +160,9 @@ pub(crate) fn toolbar_footer(app: &PhotocraftApp) -> u64 {
     let place = (app.session.active().is_some(), app.services.files.is_some(), crate::menus::is_enabled(app, super::toolbar::PLACE_IMAGE));
     // The chips show `chip_colors`, which also follows the document mode and the channel targeted, none of which runs a command.
     let chips = super::toolbar::chip_colors(app).map(|c| c.map(f32::to_bits));
-    chrome(app, (colours(app), chips, quick_mask, app.ui.view.screen_mode, place, super::toolbar::shown(app)))
+    // The Default Colors icon follows the channel targeted as well, also where the chips draw the same (black and white).
+    let default_icon = super::toolbar::default_icon_colors(app).map(|c| c.map(f32::to_bits));
+    chrome(app, (colours(app), chips, default_icon, quick_mask, app.ui.view.screen_mode, place, super::toolbar::shown(app)))
 }
 
 /// The version of the toolbar's group view, which the dock keys the toolbar's column by: the rail's slots (in the
