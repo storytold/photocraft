@@ -89,7 +89,12 @@ pub(crate) fn upgrade_saved(mut groups: Vec<Group<StylePreset>>, version: Option
     }
     let none = none_style();
     let old = StylePreset { blend: None, fill_opacity: None, opacity: None, builtin_reset: false, ..none.clone() };
-    groups.iter_mut().flat_map(|group| &mut group.items).filter(|style| **style == old).for_each(|style| *style = none.clone());
+    // Subgroups too: a library file can hold them, and the version it is saved with afterwards ends the upgrade.
+    let mut pending: Vec<&mut Group<StylePreset>> = groups.iter_mut().collect();
+    while let Some(group) = pending.pop() {
+        pending.extend(group.subgroups.iter_mut());
+        group.items.iter_mut().filter(|style| **style == old).for_each(|style| *style = none.clone());
+    }
     groups
 }
 

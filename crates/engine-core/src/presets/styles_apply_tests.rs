@@ -150,3 +150,14 @@ fn the_renamed_built_in_still_adds_nothing() {
     apply(&mut s, json!({"preset": "Reset", "add": true}));
     assert_eq!(look(&s, id), before);
 }
+
+/// A library file can hold subgroups; an old empty entry in one gets the entry of today too.
+#[test]
+fn a_saved_library_gets_the_empty_style_of_today_in_subgroups_too() {
+    let (mut s, _) = session();
+    let old = json!({"name": NONE, "effects": [], "blend": null, "fill_opacity": null, "opacity": null});
+    let inner = json!({"name": "Inner", "items": [old]});
+    s.load_presets_json(json!({"styles": [{"name": "Outer", "items": [], "subgroups": [{"name": "Deep", "items": [], "subgroups": [inner]}]}]}));
+    let style = &s.presets().styles[0].subgroups[0].subgroups[0].items[0];
+    assert!(style.builtin_reset && style.blend == Some(BlendMode::Normal) && style.opacity == Some(1.0));
+}
