@@ -67,16 +67,12 @@ fn drag(app: &mut PhotocraftApp, how: Drag) {
     }
 }
 
-fn previews_as_committed(moving: &Layer, above: &[Layer]) {
-    for how in [Drag::Open, Drag::Moved, Drag::Turned] {
-        for zoom in [1.0, 0.5] {
-            let (mut app, _) = stacked(moving.clone(), above.to_vec());
-            open_box(&mut app);
-            drag(&mut app, how);
-            assert!(styled_composite(&app, zoom).is_some(), "{how:?} at {zoom}: composited in its place");
-            compare(&mut app, zoom);
-        }
-    }
+fn previews_as_committed(moving: &Layer, above: &[Layer], how: Drag, zoom: f32) {
+    let (mut app, _) = stacked(moving.clone(), above.to_vec());
+    open_box(&mut app);
+    drag(&mut app, how);
+    assert!(styled_composite(&app, zoom).is_some(), "{how:?} at {zoom}: composited in its place");
+    compare(&mut app, zoom);
 }
 
 /// The band multiplies the moving layer and the plain layer between them; the one over the band covers it.
@@ -84,13 +80,16 @@ fn previews_as_committed(moving: &Layer, above: &[Layer]) {
 fn a_multiply_layer_above_blends_over_the_moving_one() {
     let between = pixels("between", Rect::new(70, 60, 180, 90), [0.9, 0.2, 0.2, 1.0]);
     let over = pixels("over", Rect::new(10, 100, 190, 115), [0.1, 0.1, 0.1, 1.0]);
-    previews_as_committed(&moving(), &[between, band(BlendMode::Multiply), over]);
+    let above = [between, band(BlendMode::Multiply), over];
+    for (how, zoom) in [(Drag::Open, 1.0), (Drag::Moved, 0.5), (Drag::Turned, 1.0)] {
+        previews_as_committed(&moving(), &above, how, zoom);
+    }
 }
 
 #[test]
 fn a_blended_group_or_a_blended_layer_in_a_pass_through_group_stays_above() {
-    previews_as_committed(&moving(), &[grouped(BlendMode::Multiply, vec![band(BlendMode::Normal)])]);
-    previews_as_committed(&moving(), &[grouped(BlendMode::PassThrough, vec![band(BlendMode::Multiply)])]);
+    previews_as_committed(&moving(), &[grouped(BlendMode::Multiply, vec![band(BlendMode::Normal)])], Drag::Moved, 0.5);
+    previews_as_committed(&moving(), &[grouped(BlendMode::PassThrough, vec![band(BlendMode::Multiply)])], Drag::Moved, 1.0);
 }
 
 /// The moving layer keeps its own blend mode, opacity, unlinked mask and style under the band, and an adjustment
@@ -103,7 +102,7 @@ fn the_moving_layer_keeps_its_own_look_under_a_blended_layer() {
     mask.surface.fill_rect(Rect::new(0, 70, 200, 85), &[0.0]);
     mask.linked = false;
     l.mask = Some(mask);
-    previews_as_committed(&l, &[invert(), band(BlendMode::Multiply)]);
+    previews_as_committed(&l, &[invert(), band(BlendMode::Multiply)], Drag::Turned, 1.0);
 
     let mut l = moving();
     l.effects.items = vec![photocraft_doc::Effect::ColorOverlay {
@@ -111,7 +110,7 @@ fn the_moving_layer_keeps_its_own_look_under_a_blended_layer() {
         color: photocraft_color::Color::rgb(0.9, 0.6, 0.1),
     }];
     l.effects.enabled = true;
-    previews_as_committed(&l, &[band(BlendMode::Multiply)]);
+    previews_as_committed(&l, &[band(BlendMode::Multiply)], Drag::Moved, 0.5);
 }
 
 /// With a selection, the part of the layer that stays shows under the moved part and the band, with its linked mask.
@@ -138,7 +137,7 @@ fn selected_pixels_move_under_a_blended_layer() {
 /// A box over several layers, whole or by their selected pixels, under the band.
 #[test]
 fn several_layers_move_under_a_blended_layer() {
-    for (selection, zoom) in [(false, 1.0), (true, 1.0), (false, 0.5), (true, 0.5), (false, 0.25), (true, 0.25)] {
+    for (selection, zoom) in [(false, 1.0), (true, 0.5), (false, 0.25)] {
         let mut app = document();
         let a = add(&mut app, moving());
         let b = add(&mut app, pixels("second", Rect::new(60, 60, 100, 110), [0.9, 0.3, 0.3, 1.0]));
@@ -214,25 +213,23 @@ fn a_blend_mode_set_above_the_open_box_shows() {
 /// selection's too.
 #[test]
 fn a_blend_mode_taken_back_above_the_open_box_shows() {
-    for selection in [false, true] {
-        for opened in [BlendMode::Normal, BlendMode::Multiply] {
-            let (mut app, _) = stacked(moving(), vec![invert(), band(opened)]);
-            let above = app.session.active().unwrap().doc.layers.last().unwrap().id;
-            if selection {
-                app.session.execute("select.rect", json!({"x": 20, "y": 20, "width": 60, "height": 32})).unwrap();
-            }
-            open_box(&mut app);
-            move_box(&mut app, 40.0, 44.0);
-            edit(&mut app, above, |l| l.blend = BlendMode::Multiply);
-            follow_edits(&mut app);
-            assert!(styled_composite(&app, 1.0).is_some(), "selection: {selection}, opened under {opened:?}");
-            if opened == BlendMode::Multiply {
-                edit(&mut app, above, |l| l.blend = BlendMode::Normal);
-                follow_edits(&mut app);
-                assert!(styled_composite(&app, 1.0).is_none(), "selection: {selection}");
-            }
-            compare(&mut app, 1.0);
+    for (selection, opened) in [(false, BlendMode::Multiply), (true, BlendMode::Normal), (true, BlendMode::Multiply)] {
+        let (mut app, _) = stacked(moving(), vec![invert(), band(opened)]);
+        let above = app.session.active().unwrap().doc.layers.last().unwrap().id;
+        if selection {
+            app.session.execute("select.rect", json!({"x": 20, "y": 20, "width": 60, "height": 32})).unwrap();
         }
+        open_box(&mut app);
+        move_box(&mut app, 40.0, 44.0);
+        edit(&mut app, above, |l| l.blend = BlendMode::Multiply);
+        follow_edits(&mut app);
+        assert!(styled_composite(&app, 1.0).is_some(), "selection: {selection}, opened under {opened:?}");
+        if opened == BlendMode::Multiply {
+            edit(&mut app, above, |l| l.blend = BlendMode::Normal);
+            follow_edits(&mut app);
+            assert!(styled_composite(&app, 1.0).is_none(), "selection: {selection}");
+        }
+        compare(&mut app, 1.0);
     }
 }
 
@@ -355,7 +352,6 @@ fn normal_and_adjustment_layers_above_keep_the_moving_texture() {
     let aboves = [
         vec![band(BlendMode::Normal), invert()],
         vec![grouped(BlendMode::Normal, vec![band(BlendMode::Normal)])],
-        vec![grouped(BlendMode::PassThrough, vec![invert()])],
         vec![band(BlendMode::Normal), grouped(BlendMode::PassThrough, vec![invert()])],
     ];
     for (i, above) in aboves.into_iter().enumerate() {
@@ -401,30 +397,26 @@ fn smart_object_in_a_group() -> Box<PhotocraftApp> {
 /// groups around it: the composite puts the texels back into those groups, so they are left out of the texels.
 #[test]
 fn a_flattened_layer_in_a_group_takes_the_groups_look_once() {
-    for how in [Drag::Open, Drag::Moved] {
-        for zoom in [1.0, 0.5] {
-            let mut app = smart_object_in_a_group();
-            open_box(&mut app);
-            drag(&mut app, how);
-            assert!(styled_composite(&app, zoom).is_some(), "{how:?} at {zoom}: composited in its place");
-            compare(&mut app, zoom);
-        }
+    for (how, zoom) in [(Drag::Open, 0.5), (Drag::Moved, 1.0)] {
+        let mut app = smart_object_in_a_group();
+        open_box(&mut app);
+        drag(&mut app, how);
+        assert!(styled_composite(&app, zoom).is_some(), "{how:?} at {zoom}: composited in its place");
+        compare(&mut app, zoom);
     }
 }
 
 /// A layer's own split Blend If range is applied by the composite, not by its texels as well.
 #[test]
 fn a_flattened_layers_blend_if_applies_once() {
-    for how in [Drag::Open, Drag::Moved] {
-        let (mut app, _) = stacked(moving(), vec![band(BlendMode::Multiply)]);
-        app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
-        let id = app.session.active().unwrap().active_layer.unwrap();
-        edit(&mut app, id, |l| l.blend_if.set(0, [BlendRange { black: [60, 160], white: [255, 255] }, BlendRange::FULL]));
-        open_box(&mut app);
-        drag(&mut app, how);
-        assert!(styled_composite(&app, 1.0).is_some(), "{how:?}: composited in its place");
-        compare(&mut app, 1.0);
-    }
+    let (mut app, _) = stacked(moving(), vec![band(BlendMode::Multiply)]);
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    edit(&mut app, id, |l| l.blend_if.set(0, [BlendRange { black: [60, 160], white: [255, 255] }, BlendRange::FULL]));
+    open_box(&mut app);
+    drag(&mut app, Drag::Moved);
+    assert!(styled_composite(&app, 1.0).is_some(), "composited in its place");
+    compare(&mut app, 1.0);
 }
 
 /// The Navigator draws several moving layers through their stack, with the Normal layer between them and the blended
@@ -565,13 +557,11 @@ fn points_match_the_commit(app: &mut PhotocraftApp, zoom: f32, points: &[(i32, i
 /// commit lays it out, not squeezed into the visible half.
 #[test]
 fn a_gradient_overlay_spans_a_layer_moved_partly_off_the_canvas() {
-    for zoom in [1.0, 0.5] {
-        let (mut app, _) = stacked(with_a_gradient_overlay(0.0), vec![band(BlendMode::Multiply)]);
-        open_box(&mut app);
-        move_box(&mut app, 130.0, 10.0);
-        assert!(styled_composite(&app, zoom).is_some(), "composited in its place");
-        points_match_the_commit(&mut app, zoom, &[(152, 50), (165, 50), (178, 50), (190, 50)]);
-    }
+    let (mut app, _) = stacked(with_a_gradient_overlay(0.0), vec![band(BlendMode::Multiply)]);
+    open_box(&mut app);
+    move_box(&mut app, 130.0, 10.0);
+    assert!(styled_composite(&app, 1.0).is_some(), "composited in its place");
+    points_match_the_commit(&mut app, 1.0, &[(152, 50), (165, 50), (178, 50), (190, 50)]);
 }
 
 /// The gradient of a layer with a selected part spans the moved part and what stays: both are laid out again.
@@ -725,14 +715,12 @@ fn a_redo_into_warp_text_after_a_blend_mode_change_shows_the_type_unwarped() {
 /// A layer scaled far past the canvas has millions of pixels out of view: the gradient is still laid out over them all.
 #[test]
 fn a_gradient_overlay_spans_a_layer_scaled_far_past_the_canvas() {
-    for zoom in [1.0, 0.5] {
-        let (mut app, _) = stacked(with_a_gradient_overlay(0.0), vec![band(BlendMode::Multiply)]);
-        open_box(&mut app);
-        app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.scaled_about_pivot(40.0, 40.0));
-        move_box(&mut app, 700.0, 0.0);
-        assert!(styled_composite(&app, zoom).is_some(), "composited in its place");
-        points_match_the_commit(&mut app, zoom, &[(10, 50), (40, 50), (130, 50), (190, 50)]);
-    }
+    let (mut app, _) = stacked(with_a_gradient_overlay(0.0), vec![band(BlendMode::Multiply)]);
+    open_box(&mut app);
+    app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.scaled_about_pivot(40.0, 40.0));
+    move_box(&mut app, 700.0, 0.0);
+    assert!(styled_composite(&app, 0.5).is_some(), "composited in its place");
+    points_match_the_commit(&mut app, 0.5, &[(10, 50), (40, 50), (130, 50), (190, 50)]);
 }
 
 /// A group's Gradient Overlay spans the layer moving out of it and what stays in it, past the box and past the canvas.

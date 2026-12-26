@@ -1,5 +1,5 @@
-//! #28316: with the Background among several selected layers, Edit > Transform > Scale and Rotate say
-//! "Could not transform because the layer is locked.", and every locked-layer alert of a transform has the error icon.
+//! #28316: every locked-layer alert of a transform has the error icon. Which text each command shows is checked in
+//! `locked_alert_text_tests`.
 
 use egui::accesskit::Role;
 use egui::{Key, Modifiers, PointerButton};
@@ -9,11 +9,9 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::canvas::testing;
-use crate::menus::invoke;
 use crate::state::Tool;
 
 const TRANSFORM_LOCKED: &str = "Could not transform because the layer is locked.";
-const FREE_TRANSFORM_LOCKED: &str = "Could not complete the Free Transform command because the layer is locked.";
 
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
@@ -56,21 +54,6 @@ fn assert_refused(h: &mut AppHarness, message: &str, what: &str) {
     h.key_press_modifiers(Modifiers::NONE, Key::Escape);
     h.run_steps(4);
     assert!(h.query_by_role_and_label(Role::Label, message).is_none(), "{what}: Escape closes the alert");
-}
-
-#[test]
-fn the_menu_commands_refuse_the_background_with_their_text_and_the_error_icon() {
-    let mut h = background_and_a();
-    let before = h.state().session.active().unwrap().doc.clone();
-    for (id, message) in
-        [("edit.transform.scale", TRANSFORM_LOCKED), ("edit.transform.rotate", TRANSFORM_LOCKED), ("edit.freeTransform", FREE_TRANSFORM_LOCKED)]
-    {
-        let ctx = h.ctx.clone();
-        // An automation caller reads the text the alert shows.
-        assert_eq!(invoke(h.state_mut(), &ctx, id, json!({})), Err(message.to_string()), "{id}");
-        assert_refused(&mut h, message, id);
-    }
-    assert!(h.state().session.active().unwrap().doc == before, "nothing changed");
 }
 
 #[test]

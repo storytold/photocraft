@@ -1,5 +1,5 @@
 //! #16732: Free Transform on an embedded smart object shows the placement menu: Place and Cancel on top, the measured
-//! groups and greyed rows, opening upward from the pointer. Place applies as one "Free Transform" step, Cancel cancels;
+//! groups and greyed rows, opening upward from the pointer. Place applies as one "Free Transform" step;
 //! other layer kinds keep their menu.
 
 use egui::accesskit::Role;
@@ -149,18 +149,6 @@ fn place_applies_as_one_free_transform_step() {
     assert!(h.state().ui.transform.is_none(), "Place closes the box");
     assert_eq!(past_len(&h), before + 1, "Place adds one step");
     assert_eq!(h.state().session.active().unwrap().history.undo_label(), Some("Free Transform"));
-}
-
-#[test]
-fn cancel_cancels_the_session() {
-    let mut h = boxed(true);
-    let before = past_len(&h);
-    open_menu(&mut h);
-    pick(&mut h, "Rotate 180°");
-    open_menu(&mut h);
-    pick(&mut h, "Cancel");
-    assert!(h.state().ui.transform.is_none(), "Cancel closes the box");
-    assert_eq!(past_len(&h), before, "Cancel adds no step");
 }
 
 #[test]

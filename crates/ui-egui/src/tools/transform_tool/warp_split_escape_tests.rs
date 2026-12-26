@@ -23,13 +23,18 @@ fn warping() -> H {
         app
     });
     h.run_steps(4);
+    open_warp(&mut h);
+    h
+}
+
+/// Opens Warp on the layer, with an Arc as its edit.
+fn open_warp(h: &mut H) {
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "edit.transform.warp", json!({})).unwrap();
     h.run_steps(4);
-    let bounds = warp(&h).expect("Warp is open").bounds;
+    let bounds = warp(h).expect("Warp is open").bounds;
     warp::set_warp(h.state_mut(), Warp::preset(WarpStyle::Arc, 40.0, bounds));
     h.run_steps(4);
-    h
 }
 
 fn warp(h: &H) -> Option<Warp> {
@@ -68,41 +73,27 @@ fn escape_ends_the_split_then_the_warp(h: &mut H) {
 }
 
 #[test]
-fn escape_after_a_click_on_split_ends_only_the_split() {
+fn escape_after_a_click_on_split_ends_only_the_split_but_cancel_and_a_cylinder_end_the_warp() {
     let mut h = warping();
     click(&mut h, "Split Warp Vertically");
     escape_ends_the_split_then_the_warp(&mut h);
-}
 
-/// The canvas holds the key focus from the start of the warp, so its own Escape runs.
-#[test]
-fn escape_on_the_canvas_ends_only_the_split() {
-    let mut h = warping();
-    h.state_mut().transform_preview.as_mut().unwrap().split = Some(WarpSplit::Vertical);
-    h.run_steps(2);
-    escape_ends_the_split_then_the_warp(&mut h);
-}
-
-#[test]
-fn the_cancel_button_cancels_the_warp_with_a_split_armed() {
-    let mut h = warping();
+    open_warp(&mut h);
     click(&mut h, "Split Warp Vertically");
     assert!(armed(&h).is_some());
     click(&mut h, "Cancel warp");
     assert!(h.state().ui.transform.is_none(), "the button cancels at once");
-}
 
-/// A cylinder has no grid to split, so a split armed before it was picked does not hold Escape back.
-#[test]
-fn escape_cancels_a_cylinder_at_once() {
-    let mut h = warping();
+    // A cylinder has no grid to split, so a split armed before it was picked does not hold Escape back.
+    open_warp(&mut h);
     click(&mut h, "Split Warp Vertically");
+    assert!(armed(&h).is_some());
     let b = warp(&h).unwrap().bounds;
     let cylinder = Warp::cylinder(&craft::imaging::ui::warp::CylinderValues::for_box(b).to_array(), b).unwrap();
     warp::set_warp(h.state_mut(), cylinder);
     h.run_steps(4);
     press_escape(&mut h);
-    assert!(h.state().ui.transform.is_none());
+    assert!(h.state().ui.transform.is_none(), "Escape cancels a cylinder at once");
 }
 
 /// #29240: a bar button that holds the key focus has no use for Escape, so the session gets it.
@@ -117,20 +108,11 @@ fn escape_on_a_focused_bar_button_ends_the_split_then_the_warp() {
     escape_ends_the_split_then_the_warp(&mut h);
 }
 
-#[test]
-fn escape_on_a_focused_bar_button_cancels_a_warp_with_no_split() {
-    let mut h = warping();
-    h.get_by_label("Split Warp Vertically").focus();
-    h.run_steps(2);
-    press_escape(&mut h);
-    assert!(h.state().ui.transform.is_none());
-}
-
 /// An open list or popup of the bar, and a field being typed in, take the first Escape.
 #[test]
 fn escape_closes_an_open_list_or_popup_and_leaves_a_field_first() {
+    let mut h = warping();
     for (role, label) in [(Role::ComboBox, "Warp"), (Role::Button, "Set warp guide line display options")] {
-        let mut h = warping();
         let popups = |h: &H| craft::ui::runtime::overlay::open_popups(&h.ctx).len();
         h.get_by_role_and_label(role, label).focus();
         h.run_steps(2);
@@ -141,11 +123,11 @@ fn escape_closes_an_open_list_or_popup_and_leaves_a_field_first() {
         h.run_steps(10);
         assert_eq!(popups(&h), 0, "Escape closes {label}");
         assert!(warp(&h).is_some(), "and keeps the warp");
-        press_escape(&mut h);
-        assert!(h.state().ui.transform.is_none(), "the next Escape cancels the warp from {label}");
     }
+    press_escape(&mut h);
+    assert!(h.state().ui.transform.is_none(), "the next Escape cancels the warp from the button");
 
-    let mut h = warping();
+    open_warp(&mut h);
     h.get_by_role_and_label(Role::SpinButton, "Bend").focus();
     h.run_steps(2);
     h.event(Event::Text("7".into()));

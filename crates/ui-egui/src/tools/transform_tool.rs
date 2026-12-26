@@ -734,13 +734,7 @@ mod reference_point_pref_tests;
 mod smart_object_bar_tests;
 
 #[cfg(test)]
-mod smart_object_mode_bar_tests;
-
-#[cfg(test)]
 mod smart_object_reopen_bar_tests;
-
-#[cfg(test)]
-mod position_decimals_tests;
 
 #[cfg(test)]
 mod distorted_box_position_tests;

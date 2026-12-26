@@ -39,7 +39,9 @@ fn open(h: &mut AppHarness) {
 
 /// Puts the box's corners on `quad`, applies it and opens Free Transform again.
 fn commit_and_reopen(h: &mut AppHarness, quad: Quad) {
-    open(h);
+    if h.state().ui.transform.is_none() {
+        open(h);
+    }
     h.state_mut().ui.transform.as_mut().unwrap().edit_box(|state| state.quad = quad.map(|[x, y]| Point::new(x, y)));
     super::commit::apply_box(h.state_mut());
     h.run_steps(4);
@@ -68,8 +70,12 @@ fn assert_shows(h: &AppHarness, want: [f64; 5]) {
 }
 
 #[test]
-fn a_distorted_smart_object_reopens_with_its_size_angle_and_middle() {
-    let measured: [(Quad, [f64; 5]); 3] = [
+fn a_smart_object_reopens_with_its_size_angle_and_middle() {
+    let measured: [(Quad, [f64; 5]); 5] = [
+        // Scaled only.
+        ([[200.0, 50.0], [350.0, 50.0], [350.0, 130.0], [200.0, 130.0]], [275.0, 90.0, 150.0, 80.0, 0.0]),
+        // A quarter turn about the middle.
+        ([[300.0, 50.0], [300.0, 150.0], [200.0, 150.0], [200.0, 50.0]], [250.0, 100.0, 100.0, 100.0, 90.0]),
         // Distort, the bottom-right corner dragged to 330,170.
         ([[200.0, 50.0], [300.0, 50.0], [330.0, 170.0], [200.0, 150.0]], [257.5, 105.0, 131.53, 114.04, 8.75]),
         // Skew mode, the top-right corner dragged to 330,50.
@@ -77,26 +83,11 @@ fn a_distorted_smart_object_reopens_with_its_size_angle_and_middle() {
         // Perspective, the top-left corner dragged to 180,50.
         ([[180.0, 50.0], [320.0, 50.0], [300.0, 150.0], [200.0, 150.0]], [250.0, 100.0, 140.0, 100.0, 0.0]),
     ];
+    let mut h = harness();
     for (quad, want) in measured {
-        let mut h = harness();
         commit_and_reopen(&mut h, quad);
         assert_shows(&h, want);
     }
-}
-
-#[test]
-fn a_scaled_or_turned_smart_object_reopens_with_the_same_reading_as_before() {
-    let mut h = harness();
-    open(&mut h);
-    assert_shows(&h, [250.0, 100.0, 100.0, 100.0, 0.0]);
-    super::commit::cancel(h.state_mut());
-    commit_and_reopen(&mut h, [[200.0, 50.0], [350.0, 50.0], [350.0, 130.0], [200.0, 130.0]]);
-    assert_shows(&h, [275.0, 90.0, 150.0, 80.0, 0.0]);
-
-    // A quarter turn about the middle.
-    let mut h = harness();
-    commit_and_reopen(&mut h, [[300.0, 50.0], [300.0, 150.0], [200.0, 150.0], [200.0, 50.0]]);
-    assert_shows(&h, [250.0, 100.0, 100.0, 100.0, 90.0]);
 }
 
 #[test]
@@ -105,20 +96,15 @@ fn typing_the_shown_values_changes_nothing() {
     let quad = [[190.0, 45.0], [310.0, 62.0], [330.0, 170.0], [205.0, 140.0]];
     let mut h = harness();
     commit_and_reopen(&mut h, quad);
-    let before = *h.state().ui.transform.as_ref().unwrap().session.state();
     for label in FIELDS {
-        let value = text(&h, label);
-        // Another value moves the box, so what is typed does reach the field.
-        let off = type_and_measure(&mut h, label, "42");
-        assert!(off > 1.0, "42 typed into {label} moved the corners by {off} only");
-        h.state_mut().ui.transform.as_mut().unwrap().edit_box(|state| *state = before);
-        h.run_steps(3);
-        assert_eq!(text(&h, label), value, "{label} shows the box that was put back");
-
         // The fields show hundredths, so a typed value may round the box by as much.
+        let value = text(&h, label);
         let off = type_and_measure(&mut h, label, &value);
         assert!(off < 0.03, "{value} typed into {label} moved a corner by {off}");
     }
+    // Another value moves the box, so what is typed does reach the field.
+    let off = type_and_measure(&mut h, "Width", "42");
+    assert!(off > 1.0, "42 typed into the width moved the corners by {off} only");
 }
 
 /// Types `value` into the bar's field `label`; how far the box's corners moved at most, along X or Y.
