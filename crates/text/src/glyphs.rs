@@ -218,7 +218,7 @@ fn alternates_in(font: &skrifa::FontRef<'_>, c: char) -> Vec<FontFeature> {
             steps -= states.len();
             let Ok(lookup) = lookups.lookups().get(usize::from(index)) else { continue };
             let mut next = Vec::with_capacity(states.len());
-            for (value, g) in states {
+            for (value, g) in std::mem::take(&mut states) {
                 // Subtable scans charge the budget too: a lookup can list tens of thousands of
                 // offsets aliasing one non-covering subtable, scanned once per state.
                 let Some(substituted) = substitute(&lookup, GlyphId::new(g), value, &mut steps) else {
@@ -411,7 +411,8 @@ mod tests {
         let offsets = g.len();
         g.resize(g.len() + 2 * usize::from(lookups), 0);
         // Lookup 0: an alternate substitution of 'A' into `alternates` glyphs.
-        put16(&mut g, offsets, g.len() - ll);
+        let at = g.len() - ll;
+        put16(&mut g, offsets, at);
         for v in [3, 0, 1, 8] {
             push16(&mut g, v);
         }
@@ -425,7 +426,8 @@ mod tests {
         // The single lookups, every subtable offset aliasing the identity subtable placed after them.
         let mut single_at = Vec::new();
         for i in 1..lookups {
-            put16(&mut g, offsets + 2 * usize::from(i), g.len() - ll);
+            let at = g.len() - ll;
+            put16(&mut g, offsets + 2 * usize::from(i), at);
             single_at.push(g.len());
             for v in [1, 0, subtables] {
                 push16(&mut g, v);
