@@ -37,17 +37,6 @@ fn pasteboard_click_deselects_only_in_new_mode_and_is_undoable() {
     }
 }
 
-#[test]
-fn lasso_drag_from_pasteboard_still_creates_a_selection() {
-    let mut app = app();
-    testing::press(&mut app, [-20.0, 80.0], Modifiers::NONE);
-    testing::move_to(&mut app, [100.0, 80.0], Modifiers::NONE);
-    testing::move_to(&mut app, [100.0, 160.0], Modifiers::NONE);
-    testing::release(&mut app, [-20.0, 160.0], Modifiers::NONE);
-    let selection = app.session.active().unwrap().doc.selection.as_ref().expect("a drag still selects");
-    assert!(selection.sample_channel(50, 120, 0) > 0.5);
-}
-
 /// #34060: a drag that leaves nothing selected warns once, unless the warning was dismissed; a click that deselects
 /// and `select.lasso` itself never warn.
 #[test]
@@ -93,4 +82,15 @@ fn a_drag_that_leaves_nothing_selected_warns() {
     assert!(app.session.active().unwrap().doc.selection.is_none(), "the click deselects");
     assert_eq!(app.run("select.lasso", json!({"points": line})).unwrap()["selected"], false);
     assert_eq!(alerts(&app), 0, "neither warns");
+}
+
+#[test]
+fn lasso_drag_from_pasteboard_still_creates_a_selection() {
+    let mut app = app();
+    testing::press(&mut app, [-20.0, 80.0], Modifiers::NONE);
+    testing::move_to(&mut app, [100.0, 80.0], Modifiers::NONE);
+    testing::move_to(&mut app, [100.0, 160.0], Modifiers::NONE);
+    testing::release(&mut app, [-20.0, 160.0], Modifiers::NONE);
+    let selection = app.session.active().unwrap().doc.selection.as_ref().expect("a drag still selects");
+    assert!(selection.sample_channel(50, 120, 0) > 0.5);
 }
