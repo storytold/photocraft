@@ -500,7 +500,9 @@ pub fn create_anchor(st: &crate::DocState) -> Option<LayerId> {
 pub(crate) fn smooth_keeps_colours(f: &Fill) -> bool {
     let Fill::Gradient { stops, .. } = f else { return false };
     let alpha = stops.first().map(|s| s.1.alpha);
-    stops.iter().all(|(_, c)| Some(c.alpha) == alpha && c.c.iter().all(|v| (0.0..=1.0).contains(v)))
+    // The bake samples at k/96. Keep plain stops if a colour change could fit between two samples and disappear.
+    stops.windows(2).all(|pair| pair[0].1 == pair[1].1 || pair[1].0 - pair[0].0 >= 1.0 / 96.0)
+        && stops.iter().all(|(_, c)| Some(c.alpha) == alpha && c.c.iter().all(|v| (0.0..=1.0).contains(v)))
 }
 
 /// A new Gradient Fill layer's fill: Smooth method, converted for `doc` ([`fill_in_mode`]).

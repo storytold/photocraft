@@ -17,7 +17,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Gradient…",
         ["Layer", "New Fill Layer"],
         None,
-        r##"{"from":"#rrggbb"=foreground,"to":"#rrggbb"? (none, with no `stops` or `transparency` either: Foreground to Transparent),"angle":deg=90,"style":"linear|radial|angle|reflected|diamond","reverse":bool,"path":"work"|saved path name|{…path}? (the active path: becomes the vector mask; else the selection is the layer mask),"stops"?,"transparency"?,"midpoints"?,"scale"?,"offset"?,"dither"?,"align"?,"method"?,"smoothness"? (as gradient.fill.set; stops replace from/to; with neither a method nor a smoothness the method is smooth, or classic when the colours differ in alpha or lie outside 0..1)}"##,
+        r##"{"from":"#rrggbb"=foreground,"to":"#rrggbb"? (none, with no `stops` or `transparency` either: Foreground to Transparent),"angle":deg=90,"style":"linear|radial|angle|reflected|diamond","reverse":bool,"path":"work"|saved path name|{…path}? (the active path: becomes the vector mask; else the selection is the layer mask),"stops"?,"transparency"?,"midpoints"?,"scale"?,"offset"?,"dither"?,"align"?,"method"?,"smoothness"? (as gradient.fill.set; stops replace from/to; with neither a method nor a smoothness the method is smooth, or classic when colours differ in alpha, lie outside 0..1 or change over less than 1/96 of the ramp)}"##,
         gradient_fill_enabled,
         |s, p| {
             gradient_fill_enabled(s).map_err(|why| EngineError::Disabled("layer.newFillLayer.gradient".into(), why))?;

@@ -76,6 +76,18 @@ fn the_new_layer_reports_the_smooth_method() {
 }
 
 #[test]
+fn a_narrow_white_band_between_smooth_samples_stays_visible() {
+    let mut p = json!({"stops": [[0, "#000000"], [0.5, "#000000"], [0.501, "#ffffff"], [0.502, "#000000"], [1, "#000000"]], "angle": 0, "dither": false});
+    let s = made(p.clone());
+    let ramp = photocraft_compose::gradient_fill::Ramp::new(fill(doc(&s))).unwrap();
+    let red = |t| ramp.sample(t)[0];
+    assert!(red(0.501) > 0.99 && red(0.5) < 0.01 && red(0.502) < 0.01, "expected a white band, got {}", red(0.501));
+
+    p["method"] = json!("smooth");
+    assert_eq!(method(fill(doc(&made(p)))), Some("smooth"));
+}
+
+#[test]
 fn the_pixels_are_those_of_the_smooth_method_set_afterwards() {
     let new = row(doc(&made(black_to_white(json!({})))));
     let mut s = made(black_to_white(json!({"method": "classic"})));
