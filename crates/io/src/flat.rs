@@ -2954,6 +2954,16 @@ fn export_mode_specific(doc: &Document, format: Format, opts: &ExportOptions, ct
                 Ok(())
             })?;
             ctl.check().map_err(|_| IoError::Cancelled)?;
+            // The whole table in its original order, so no used index moves. A transparent index
+            // past the last entry (an API-created table) needs a slot too: pad through it with
+            // black, or a transparent pixel's index names no palette entry in the PNG or BMP, as
+            // it did in the GIF before #11861.
+            let mut colors = table.colors.clone();
+            if let Some(t) = table.transparent.filter(|t| usize::from(*t) >= colors.len()) {
+                colors.resize(usize::from(t) + 1, [0, 0, 0]);
+            }
+            let padded = photocraft_doc::ColorTable { colors, transparent: table.transparent };
+            let table = &padded;
             if format == Format::Bmp {
                 // The resolution is a header field, not metadata: written whatever Metadata says.
                 let dpi = Some((doc.resolution_dpi, doc.resolution_dpi));
@@ -2965,16 +2975,9 @@ fn export_mode_specific(doc: &Document, format: Format, opts: &ExportOptions, ct
                 return Ok(Some(ExportResult { bytes, warnings }));
             }
             if format == Format::Gif {
-                // The whole table in its original order, as the palette PNG and BMP write it: a
-                // GIF colour table holds 2^n entries, and the writer pads the ones past the
-                // document's last entry with black, so no used index moves (#11824). A
-                // transparent index past the last entry needs a slot too: pad through it, or a
-                // transparent pixel fails the export of an API-created table (#11861 review).
-                let mut colors = table.colors.clone();
-                if let Some(t) = table.transparent.filter(|t| usize::from(*t) >= colors.len()) {
-                    colors.resize(usize::from(t) + 1, [0, 0, 0]);
-                }
-                let bytes = codecs::web::encode_gif_indexed(doc.size.width, doc.size.height, &idx, &colors, table.transparent, false)?;
+                // A GIF colour table holds 2^n entries, and the writer pads the ones past the
+                // document's last entry with black (#11824).
+                let bytes = codecs::web::encode_gif_indexed(doc.size.width, doc.size.height, &idx, &table.colors, table.transparent, false)?;
                 let mut warnings = vec![format!("written as a GIF with the document's colour table ({} colours)", table.colors.len())];
                 warnings.extend(gif_dropped_metadata(doc, opts));
                 return Ok(Some(ExportResult { bytes, warnings }));
@@ -3875,6 +3878,52 @@ mod pbm_bitmap_tests;
 #[cfg(test)]
 mod bilevel_tiff_tests {
     use super::*;
+
+    /// An API-created table whose transparent index sits past its last entry: the GIF export
+    /// pads through it (#11861), and the palette PNG and BMP must too, or a transparent
+    /// pixel's index names no palette entry in the file.
+    #[test]
+    fn a_transparent_index_past_the_palette_is_padded_in_png_and_bmp() {
+        let mut doc = Document::with_background("t", Size::new(2, 1), ColorMode::Rgb, SampleType::U8, photocraft_color::Color::rgba(1.0, 0.0, 0.0, 1.0));
+        let bounds = doc.bounds();
+        doc.layers[0].surface_mut().unwrap().write_region(bounds, &[1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+        doc.mode = ColorMode::Indexed;
+        doc.color_table = Some(photocraft_doc::ColorTable { colors: vec![[255, 0, 0], [0, 0, 255]], transparent: Some(5) });
+
+        let padded = vec![[255, 0, 0], [0, 0, 255], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]];
+
+        let png = export_flat(&doc, Format::Png, &ExportOptions::default()).unwrap();
+        let palette = codecs::png_palette(&png.bytes).unwrap().expect("a palette PNG");
+        assert_eq!(palette.colors, padded, "padded through the transparent index");
+        assert_eq!(palette.transparent, Some(5));
+        // Decoded back, the opaque pixel is red and the transparent one is transparent
+        // black: the padded entry's colour, at the transparent index's alpha.
+        let decoded = codecs::decode(&png.bytes).unwrap();
+        assert_eq!((decoded.dimensions(), decoded.layout(), decoded.sample_type()), ((2, 1), ChannelLayout::Rgba, CSample::U8));
+        assert_eq!(decoded.data(), &[255, 0, 0, 255, 0, 0, 0, 0]);
+        let back = import_flat("t.png", &png.bytes).unwrap().document;
+        assert_eq!(back.mode, ColorMode::Indexed);
+        assert_eq!(back.color_table, Some(photocraft_doc::ColorTable { colors: padded.clone(), transparent: Some(5) }));
+        let surface = back.layers[0].surface().unwrap();
+        assert_eq!(surface.rgba(0, 0), [1.0, 0.0, 0.0, 1.0], "the opaque red pixel");
+        assert_eq!(surface.rgba(1, 0), [0.0, 0.0, 0.0, 0.0], "the transparent pixel");
+
+        let bmp = export_flat(&doc, Format::Bmp, &ExportOptions::default()).unwrap();
+        let colors = codecs::bmp_palette(&bmp.bytes).unwrap().expect("a palette BMP");
+        assert_eq!(colors, padded, "padded through the transparent index");
+        assert!(bmp.warnings.iter().any(|w| w.contains("no transparency") && w.contains("palette entry 5")), "{:?}", bmp.warnings);
+        // Decoded back, BMP's lack of transparency makes the transparent pixel the padded
+        // entry's colour, opaque black, beside the opaque red pixel.
+        let decoded = codecs::decode(&bmp.bytes).unwrap();
+        assert_eq!(decoded.dimensions(), (2, 1));
+        assert_eq!(decoded.convert(ChannelLayout::Rgba, CSample::U8).data(), &[255, 0, 0, 255, 0, 0, 0, 255]);
+        let back = import_flat("t.bmp", &bmp.bytes).unwrap().document;
+        assert_eq!(back.mode, ColorMode::Indexed);
+        assert_eq!(back.color_table, Some(photocraft_doc::ColorTable { colors: padded, transparent: None }));
+        let surface = back.layers[0].surface().unwrap();
+        assert_eq!(surface.rgba(0, 0), [1.0, 0.0, 0.0, 1.0], "the opaque red pixel");
+        assert_eq!(surface.rgba(1, 0), [0.0, 0.0, 0.0, 1.0], "the transparent pixel, written opaque black");
+    }
 
     /// A 16×8 uncompressed TIFF with one `bits`-bit sample per pixel, PhotometricInterpretation
     /// `photometric` (0 WhiteIsZero, 1 BlackIsZero), rows of alternating stripes.
