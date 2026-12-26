@@ -430,7 +430,7 @@ pub(super) fn adjustment_program_in(
                     row
                 })
                 .collect();
-            p[0] = [n as f32, if *tetrahedral { 1.0 } else { 0.0 }, if *dither { 1.0 } else { 0.0 }, 0.0];
+            p[0] = [n as f32, if *tetrahedral { 1.0 } else { 0.0 }, if *dither && depth == photocraft_color::SampleType::U8 { 1.0 } else { 0.0 }, 0.0];
             (16, p, Some(rows))
         }
         // Identity when all are 0; every other setting is sent to the CPU by `adjustment_on_gpu`.
