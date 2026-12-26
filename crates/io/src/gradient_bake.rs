@@ -310,11 +310,17 @@ fn opacity_segments(src: &photocraft_doc::effects::GradientInterpolation) -> Opt
 /// The opacity may follow a fill layer's curve ([`bake_fill_opacity`]) or the shared one, which layer effects and fill
 /// layers saved before #27126 hold.
 pub fn interpolation_matches(src: &photocraft_doc::effects::GradientInterpolation, stops: &[(f32, Color)], opacity: &[(f32, f32)]) -> bool {
+    is_baked_from(src, stops, opacity) && colour_alpha_round_trips(src)
+}
+
+/// Whether `stops` (and `opacity`) are `src` baked, whether or not a save could keep the record
+/// ([`interpolation_matches`] also asks that the stop colours' alpha survive a PSD round trip). For a caller that changes
+/// the colours and bakes them again, which needs the rendered stops to follow the record, not the file format.
+pub fn is_baked_from(src: &photocraft_doc::effects::GradientInterpolation, stops: &[(f32, Color)], opacity: &[(f32, f32)]) -> bool {
     src.stops.len() >= 2
         && interpolation_method(src).is_some()
         && same_stops(&bake_interpolation(src), stops)
         && (opacity_matches(bake_interpolation_opacity(src).as_deref(), opacity) || opacity_matches(bake_fill_opacity(src).as_deref(), opacity))
-        && colour_alpha_round_trips(src)
 }
 
 /// The kept gradient a PSD writer saves in place of the render stops: `src` while they are still it baked
