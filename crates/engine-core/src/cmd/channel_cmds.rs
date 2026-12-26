@@ -153,9 +153,12 @@ pub fn channels_json(st: &DocState) -> Value {
     let v = &st.channel_view;
     let colors = color_count(doc);
     let composite_visible = v.visible_colors(colors) == colors;
+    // A Duotone document's one channel is named after its inks (#30456).
+    let duotone = duotone_channel_name(doc);
     json!({
-        "composite": composite_name(mode),
+        "composite": duotone.unwrap_or(composite_name(mode)),
         "colors": color_names(mode).iter().enumerate().map(|(k, n)| {
+            let n = duotone.unwrap_or(n);
             let visible = if mode == ColorMode::Indexed { composite_visible } else { v.color_visible(k) };
             json!({ "name": n, "visible": visible })
         }).collect::<Vec<_>>(),
@@ -204,6 +207,8 @@ mod view;
 #[cfg(test)]
 mod channel_limit_tests;
 #[cfg(test)]
+mod duotone_name_tests;
+#[cfg(test)]
 mod mode_change_view_tests;
 #[cfg(test)]
 mod split_names_tests;
@@ -249,7 +254,9 @@ pub(crate) use targeting::{
 };
 pub use targeting::{invert_region, is_spot_target};
 pub use tone_target::{ToneTarget, resolve_tone_target};
-pub use view::{ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name, display_mode, joint_alpha, target_layer_mask_on_redo};
+pub use view::{
+    ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name, display_mode, duotone_channel_name, joint_alpha, target_layer_mask_on_redo,
+};
 pub(crate) use view::{
     RedoView, activate_colors_after_delete, fix_view, is_lone_ink, keep_inactive_row_for_undo, keep_step_view, keep_view_for_undo, keep_view_for_undo_and_redo,
     pass_quick_mask_row, restore_view_after_redo, restore_view_after_undo, view_before_step,
