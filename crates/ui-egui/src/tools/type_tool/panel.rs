@@ -10,7 +10,7 @@ use craft::ui::display::Text;
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
-use craft::ui::runtime::env::Env;
+use craft::ui::runtime::env::{Env, UnitKind};
 use craft::ui::sections::Section;
 use craft::ui::style::TypeRole;
 use photocraft_engine::type_extra_cmds::{KANA_FEATURE_TAG, PROPORTIONAL_METRICS_COMMAND, ROMAN_ITALIC_FEATURE_TAG};
@@ -188,8 +188,17 @@ fn anti_alias_select(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 fn paragraph_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit, standalone_panel: bool) {
     let shown = if standalone_panel { values::paragraph_panel_values(app) } else { values::paragraph_values(app) };
     let vertical = values::orientation(app) == TextOrientation::Vertical;
-    let out = ParagraphControls::new(tl!("Paragraph"), &shown).unit(unit).point_text(values::point_text(app)).vertical(vertical).show(ui);
+    // The reference's alerts were measured with the fields in points; in another unit they stay silent (#31463).
+    let alerts = unit.kind == UnitKind::Points;
+    let controls = ParagraphControls::new(tl!("Paragraph"), &shown).unit(unit).point_text(values::point_text(app)).vertical(vertical);
+    let out = controls.invalid_entries(alerts).show(ui);
     values::apply_paragraph_events(app, &out.edits);
+    // Text that is no number kept the value; a number outside the field's range committed the closest limit.
+    if let Some(alert) = out.invalid_entry.filter(|_| alerts) {
+        crate::tools::option_cells::invalid_entry_alert(app, ui, &alert);
+    } else if let Some(alert) = out.out_of_range.filter(|_| alerts) {
+        crate::tools::option_cells::range_alert(app, ui, &alert);
+    }
     if standalone_panel {
         list_buttons(app, ui);
     }
@@ -292,3 +301,7 @@ mod character_panel_axes_tests;
 #[cfg(test)]
 #[path = "character_panel_east_asian_opentype_tests.rs"]
 mod character_panel_east_asian_opentype_tests;
+
+#[cfg(test)]
+#[path = "paragraph_panel_entry_alert_tests.rs"]
+mod paragraph_panel_entry_alert_tests;
