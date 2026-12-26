@@ -1,5 +1,5 @@
-//! `path.deleteAnchor` on a path's last anchor (#12764): a saved path is left empty and stays
-//! listed; the Work Path and a vector mask keep refusing it.
+//! `path.deleteAnchor` on a path's last anchor: a saved path (#12764), the Work Path and a shape's
+//! path (#33463) are left empty; a vector mask and a Type Path keep refusing it.
 
 use photocraft_doc::text::TextShape;
 use photocraft_doc::{Document, LayerContent, LayerId, Path, Subpath};
@@ -50,8 +50,8 @@ fn deleting_a_saved_paths_last_anchor_leaves_it_empty_in_one_undoable_step() {
     assert_eq!(s.execute("path.list", json!({})).unwrap()["paths"], json!([{"name": "Path 1", "knots": 0, "subpaths": 0}]));
 }
 
-/// ⌫ / Delete on the Add Anchor Point tool's selected anchor (`segments`, #12703) follows the same
-/// rule for the path's only anchor, which has no segments.
+/// ⌫ / Delete on the Add Anchor Point tool's selected anchor (`segments`, #12703) empties a
+/// saved path like the click, while the Work Path refuses it (not measured, #33463).
 #[test]
 fn deleting_the_only_anchor_with_its_segments_empties_a_saved_path_and_refuses_the_work_path() {
     let s = &mut session();
@@ -66,14 +66,8 @@ fn deleting_the_only_anchor_with_its_segments_empties_a_saved_path_and_refuses_t
 }
 
 #[test]
-fn the_work_paths_and_a_vector_masks_last_anchor_are_still_refused() {
+fn a_vector_masks_last_anchor_is_still_refused() {
     let mut s = session();
-    s.execute("path.set", json!({"path": lone()})).unwrap();
-    let steps = s.active().unwrap().history.entries().len();
-    let e = s.execute("path.deleteAnchor", json!({"subpath": 0, "knot": 0})).unwrap_err();
-    assert!(e.to_string().contains("only anchor"), "{e}");
-    assert_eq!(s.active().unwrap().history.entries().len(), steps);
-    assert_eq!(doc(&s).work_path.as_ref().map(|p| p.subpaths.len()), Some(1));
     s.execute("layer.new.layer", json!({})).unwrap();
     let id = s.active().unwrap().active_layer.unwrap().0;
     s.execute("layer.vectorMask.add", json!({"layer": id, "path": lone()})).unwrap();
@@ -82,6 +76,92 @@ fn the_work_paths_and_a_vector_masks_last_anchor_are_still_refused() {
     assert!(e.to_string().contains("only anchor"), "{e}");
     assert_eq!(doc(&s).layer(LayerId(id)).unwrap().vector_mask.as_ref().unwrap().path.subpaths.len(), 1);
     assert_eq!(s.active().unwrap().history.entries().len(), steps_mask);
+}
+
+/// #33463: the last anchor of the Work Path and of a shape goes in one step; the emptied shape layer stays, draws
+/// nothing at full density (also when it was inverted, as a subtracting shape is read from a file) and survives saving.
+#[test]
+fn deleting_the_last_anchor_empties_the_work_path_and_a_shape_that_then_draws_nothing() {
+    let mut s = session();
+    let id = s.execute("shape.create", json!({"kind": "path", "path": lone(), "fill": "#0000ff"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("path.set", json!({"path": lone()})).unwrap();
+    s.edit("invert", |doc, _| {
+        let (format, canvas) = (doc.pixel_format(), doc.bounds());
+        if let Some(LayerContent::Shape(sh)) = doc.layer_mut(LayerId(id)).map(|l| &mut l.content) {
+            sh.path.inverted = true;
+            sh.cache = Some(photocraft_vector::render_shape(sh, format, canvas));
+        }
+        Ok(())
+    })
+    .unwrap();
+    let shape = |d: &Document| {
+        d.walk().into_iter().find_map(|(_, _, l)| match &l.content {
+            LayerContent::Shape(sh) => Some((sh.path.clone(), sh.cache.as_ref().is_some_and(|c| c.content_bounds().is_empty()))),
+            _ => None,
+        })
+    };
+    let before = shape(doc(&s)).unwrap();
+    assert!(!before.1, "inverted: it fills the canvas");
+    let work = |d: &Document| d.work_path.as_ref().map(|p| p.subpaths.len());
+    for target in [json!({"subpath": 0, "knot": 0}), json!({"name": "layer", "layer": id, "subpath": 0, "knot": 0})] {
+        let steps = s.active().unwrap().history.past_len();
+        s.execute("path.deleteAnchor", target).unwrap();
+        let history = &s.active().unwrap().history;
+        assert_eq!((history.past_len(), history.undo_label()), (steps + 1, Some("Delete Anchor Point")));
+    }
+    let emptied = (Some(0), Some((Path::default(), true)));
+    assert_eq!((work(doc(&s)), shape(doc(&s))), emptied);
+    let pcraft = photocraft_format::load_from_bytes(&photocraft_format::save_to_bytes(doc(&s), &Default::default()).unwrap()).unwrap();
+    let psd = photocraft_io::export(doc(&s), "x.psd", &Default::default()).unwrap().bytes;
+    let psd = photocraft_io::import("x.psd", &psd).unwrap().document;
+    for back in [&pcraft, &psd] {
+        assert_eq!((work(back), shape(back)), emptied);
+    }
+    assert!(s.undo());
+    assert_eq!(shape(doc(&s)), Some(before));
+    assert!(s.undo());
+    assert_eq!(work(doc(&s)), Some(1));
+}
+
+/// A blue shape with `density` and `feather` whose only anchor is deleted: its rendering.
+fn emptied_soft_shape(density: f32, feather: f32) -> photocraft_raster::Surface {
+    let mut s = session();
+    let id = s.execute("shape.create", json!({"kind": "path", "path": lone(), "fill": "#0000ff"})).unwrap()["layer"].as_u64().unwrap();
+    s.edit("soften", |doc, _| {
+        if let Some(LayerContent::Shape(sh)) = doc.layer_mut(LayerId(id)).map(|l| &mut l.content) {
+            sh.density = density;
+            sh.feather = feather;
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("path.deleteAnchor", json!({"name": "layer", "layer": id, "subpath": 0, "knot": 0})).unwrap();
+    let LayerContent::Shape(sh) = &doc(&s).layer(LayerId(id)).unwrap().content else { panic!("shape") };
+    assert!(sh.path.is_empty() && !sh.path.inverted, "density {density}, feather {feather}");
+    sh.cache.clone().unwrap()
+}
+
+/// At full density an emptied shape draws nothing, with a feather or without (a lower density
+/// shows its fill instead, see the next test).
+#[test]
+fn an_emptied_shape_with_a_reduced_density_or_a_feather_still_draws_nothing() {
+    for feather in [0.0, 4.0] {
+        assert!(emptied_soft_shape(1.0, feather).content_bounds().is_empty(), "feather {feather}");
+    }
+}
+
+/// An emptied shape's density is its vector mask's, as for any path (measured: a blue shape on
+/// white gives 128, 128, 255 over the whole canvas at 50 % density, with or without a feather):
+/// the fill shows at `1 - density` everywhere.
+#[test]
+fn an_emptied_shape_shows_its_fill_at_one_minus_its_density_everywhere() {
+    for feather in [0.0, 4.0] {
+        let cache = emptied_soft_shape(0.5, feather);
+        for (x, y) in [(0, 0), (200, 200), (399, 399)] {
+            let alpha = *cache.pixel(x, y).last().unwrap();
+            assert!((alpha - 0.5).abs() < 0.01, "feather {feather}, ({x}, {y}): {alpha}");
+        }
+    }
 }
 
 #[test]
