@@ -46,7 +46,27 @@ fn app(filter: bool, source: Source, stored: bool) -> Box<PhotocraftApp> {
         app.run("layer.new.layer", json!({})).unwrap();
         app.run("edit.fill", json!({"contents": "color", "color": "#0000ff"})).unwrap();
         app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
-        app.run("filter.blur.gaussianBlur", json!({"radius": 1})).unwrap();
+        if source == Source::NeverPainted {
+            // The filter command now brings a white mask, so the filter is pushed straight onto the smart object: this
+            // source has the filter and no mask, and no state ever held one.
+            app.session
+                .edit("Filter without a mask", |doc, active| {
+                    let id = active.ok_or(photocraft_engine::EngineError::NoDocument)?;
+                    if let Some(photocraft_doc::LayerContent::Smart(sm)) = doc.layer_mut(id).map(|l| &mut l.content) {
+                        sm.smart_filters.push(photocraft_doc::SmartFilter {
+                            command: "filter.blur.gaussianBlur".into(),
+                            params: json!({"radius": 1}),
+                            blend: photocraft_doc::BlendMode::Normal,
+                            opacity: 1.0,
+                            visible: true,
+                        });
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        } else {
+            app.run("filter.blur.gaussianBlur", json!({"radius": 1})).unwrap();
+        }
     } else {
         app.run("layer.new.group", json!({})).unwrap();
         app.run("layer.layerMask.revealAll", json!({})).unwrap();
