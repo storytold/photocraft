@@ -22,7 +22,7 @@ use craft::ui::patterns::preferences::{
 use craft::ui::runtime::env::{Label, Word, Words, WordsOverride, with_env};
 use craft::ui::runtime::memory::SaveKey;
 use craft::ui::runtime::requests::ColorRequest;
-use photocraft_engine::prefs::{AppearanceMode, GuidesGridAndSlices, Interface, SECTIONS, TransparencyAndGamut, Workspace};
+use photocraft_engine::prefs::{AppearanceMode, GuidesGridAndSlices, HighlightColor, Interface, SECTIONS, TransparencyAndGamut, Workspace};
 use serde_json::{Value, json};
 
 use super::custom_rows::{COLUMN_WIDTH, PRINT_RESOLUTION, PrefsCustom, RangeNotice};
@@ -454,12 +454,13 @@ pub(crate) fn transparency_grid_preview(app: &PhotocraftApp) -> Option<Transpare
     app.framework.dialogs.get::<PrefsDialog>()?.doc.as_ref()?.draft().get("transparencyAndGamut")
 }
 
-/// The appearance mode and themes picked in the open Preferences window and not saved yet; `None` for one not edited.
+/// The appearance mode, themes and Highlight Color picked in the open Preferences window and not saved yet; `None` for one not edited.
 #[derive(PartialEq)]
 pub(super) struct ThemePreview {
     mode: Option<AppearanceMode>,
     light: Option<String>,
     dark: Option<String>,
+    highlight: Option<HighlightColor>,
 }
 
 impl ThemePreview {
@@ -476,6 +477,9 @@ impl ThemePreview {
         if let Some(dark) = self.dark {
             shown.dark_theme = dark;
         }
+        if let Some(highlight) = self.highlight {
+            shown.highlight_color = highlight;
+        }
         shown
     }
 }
@@ -489,14 +493,20 @@ pub(super) fn theme_preview(app: &PhotocraftApp) -> Option<ThemePreview> {
         mode: picks.mode.filter(|mode| *mode != saved.appearance_mode),
         light: picks.light.filter(|light| *light != saved.light_theme),
         dark: picks.dark.filter(|dark| *dark != saved.dark_theme),
+        highlight: picks.highlight.filter(|highlight| *highlight != saved.highlight_color),
     })
 }
 
-/// The draft's appearance mode and themes. Read key by key, so a draft value another row holds and the settings can't
+/// The draft's appearance mode, themes and Highlight Color. Read key by key, so a draft value another row holds and the settings can't
 /// take does not stop the preview. A control client may set a name from before theme ids, which saving reads as its id.
 fn theme_picks(draft: &SettingsDraft) -> ThemePreview {
     let theme = |key: &str| draft.get::<String>(key).map(|name| photocraft_engine::prefs::theme_ids::id_of(&name));
-    ThemePreview { mode: draft.get("interface.appearanceMode"), light: theme("interface.lightTheme"), dark: theme("interface.darkTheme") }
+    ThemePreview {
+        mode: draft.get("interface.appearanceMode"),
+        light: theme("interface.lightTheme"),
+        dark: theme("interface.darkTheme"),
+        highlight: draft.get("interface.highlightColor"),
+    }
 }
 
 /// The grid, slice, transparency and Large Tabs values a memoized document area shows while Preferences is open.
@@ -918,6 +928,10 @@ mod transparency_live_preview_tests;
 #[cfg(test)]
 #[path = "theme_live_preview_tests.rs"]
 mod theme_live_preview_tests;
+
+#[cfg(test)]
+#[path = "highlight_color_tests.rs"]
+mod highlight_color_tests;
 
 /// The params Define Custom Shape runs with: the path targeted in the Paths panel, if any.
 fn custom_shape_params(app: &PhotocraftApp) -> Value {
