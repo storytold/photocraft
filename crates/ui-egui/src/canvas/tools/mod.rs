@@ -526,8 +526,13 @@ fn quiet_hidden_refusal(app: &PhotocraftApp, tool: Tool) -> bool {
 /// nor the Quick Mask targeted): a group has none, so the press is refused with Photoshop's message. Returns whether it
 /// was refused.
 fn refuse_group(app: &mut PhotocraftApp, tool: Tool) -> bool {
-    let group = crate::rasterize_prompt::paints_pixels(app, tool)
-        && super::paint_target(app) == serde_json::json!("pixels")
+    crate::rasterize_prompt::paints_pixels(app, tool) && group_alert(app, tool)
+}
+
+/// The alert of [`refuse_group`] when the target is a group's pixels, for a tool that refuses at its drop instead of
+/// its press (Content-Aware Move). Returns whether it was refused.
+pub(crate) fn group_alert(app: &mut PhotocraftApp, tool: Tool) -> bool {
+    let group = super::paint_target(app) == serde_json::json!("pixels")
         && app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(photocraft_doc::Layer::is_group);
     if group {
         let message = crate::i18n::fmt(tl!("Could not use the {tool} because the target layer is a group."), &[("tool", tl!(tool.label()))]);

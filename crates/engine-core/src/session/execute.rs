@@ -221,7 +221,7 @@ impl Session {
     }
 
     /// [`Self::disabled_reason_with`] for the catalogue entry `spec` of `id`.
-    fn spec_disabled_reason(&self, spec: &commands::CommandSpec, id: &str, params: &Value) -> Option<String> {
+    pub(crate) fn spec_disabled_reason(&self, spec: &commands::CommandSpec, id: &str, params: &Value) -> Option<String> {
         hidden_target::menu_refusal(self, id, params)
             .map(String::from)
             .or_else(|| self.precondition(spec, &channel_cmds::inject_target(self, id, params.clone())).err())
@@ -276,6 +276,11 @@ impl Session {
         }
         if spec.id == "layer.smartFilter.deleteFilterMask" && params.get("ifPresent").and_then(Value::as_bool) == Some(true) {
             return smart_cmds::smart_layer_active(self);
+        }
+        // Older files can still have off-canvas pixels on a lone Background (#7086).
+        // Keep explicit Reveal All calls working without scanning pixels to build the menu.
+        if spec.id == "image.revealAll" && params.is_object() {
+            return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
         }
         // Artboard from Group run directly (a script or a recorded action, which pass an object)
         // on a layer that is not a plain group does nothing without an error; the menu, which
