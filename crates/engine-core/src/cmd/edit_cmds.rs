@@ -1373,7 +1373,7 @@ fn toggle_last_state(s: &mut Session) -> Result<Value> {
         return Ok(json!(s.legacy_toggle()));
     }
     // Right after a click on a History state it swaps the clicked state with the one before the click (#30339).
-    if let Some(c) = st.click_return.filter(|c| c.generation == st.history.generation()) {
+    if let Some(c) = st.click_return.filter(|c| c.armed && c.generation == st.history.generation()) {
         let to = if st.history.current_id() == c.clicked { c.before } else { c.clicked };
         if (st.history.current_id() == c.clicked || st.history.current_id() == c.before)
             && let Some(row) = st.history.row_of(to)

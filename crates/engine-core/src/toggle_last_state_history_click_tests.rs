@@ -66,6 +66,16 @@ fn several_clicks_in_a_row_keep_todays_behaviour() {
 }
 
 #[test]
+fn a_third_click_in_a_row_stays_unarmed_too() {
+    let mut s = session(false);
+    click(&mut s, 5);
+    click(&mut s, 2);
+    click(&mut s, 0);
+    toggle(&mut s);
+    assert_eq!(at(&s), 1, "redoes one step");
+}
+
+#[test]
 fn a_new_step_ends_it() {
     let mut s = session(false);
     click(&mut s, 2);

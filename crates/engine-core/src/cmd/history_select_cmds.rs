@@ -34,10 +34,11 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
     let first_click = st.click_return.is_none_or(|c| c.generation != generation);
     let out = move_to_state(s, target)?;
     if let Some(st) = s.active_mut() {
-        st.click_return = (first_click && st.history.current_id() != leaving).then(|| ClickReturn {
+        st.click_return = Some(ClickReturn {
             generation: st.history.generation(),
             before: leaving,
             clicked: st.history.current_id(),
+            armed: first_click && st.history.current_id() != leaving,
         });
     }
     Ok(out)
