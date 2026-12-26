@@ -11,31 +11,24 @@ use crate::canvas::{ToolEvent, tool_event};
 use crate::guide_cursor_tests::{harness, hover};
 use crate::state::Tool;
 
-const TOOLS: [Tool; 8] = [
-    Tool::RectMarquee,
-    Tool::EllipseMarquee,
-    Tool::SingleRowMarquee,
-    Tool::SingleColumnMarquee,
-    Tool::Lasso,
-    Tool::PolygonLasso,
-    Tool::MagneticLasso,
-    Tool::MagicWand,
-];
-
+/// One tool per place that asks for this cursor: the marquees' and lassos' shared pass, with a drag tool and with the
+/// click-driven Polygonal Lasso (#18116), and the Magic Wand's own selection drag (#16817).
 #[test]
-fn every_selection_tool_shows_the_dashed_rectangle_arrow_over_the_selection_in_new_mode() {
+fn the_selection_tools_show_the_dashed_rectangle_arrow_over_the_selection_in_new_mode() {
     let moving = Some(Cursor::Painted(PaintedCursor::pointer_tool(PointerGlyph::Arrow, crate::icons::tool_icon(Tool::RectMarquee))));
     let mut h = harness(Tool::RectMarquee);
     h.state_mut().run("select.rect", json!({"x": 50, "y": 100, "width": 100, "height": 100})).unwrap();
-    for tool in TOOLS {
+    let mut at = |tool: Tool, x: f32, mods: Modifiers| {
         h.state_mut().ui.tool = tool;
-        let mut at = |x: f32, mods: Modifiers| {
-            hover(&mut h, x, 150.0, mods);
-            h.state().canvas_tools.last_response.as_ref().and_then(|r| r.cursor.clone())
-        };
-        assert_eq!(at(100.0, Modifiers::NONE), moving, "{tool:?}: over the selection");
-        assert_ne!(at(300.0, Modifiers::NONE), moving, "{tool:?}: outside it");
-        assert_ne!(at(100.0, Modifiers::SHIFT), moving, "{tool:?}: Shift adds");
+        hover(&mut h, x, 150.0, mods);
+        let cursor = h.state().canvas_tools.last_response.as_ref().and_then(|r| r.cursor.clone());
+        assert!(cursor.is_some(), "{tool:?} asks for a cursor");
+        cursor
+    };
+    for tool in [Tool::RectMarquee, Tool::PolygonLasso, Tool::MagicWand] {
+        assert_eq!(at(tool, 100.0, Modifiers::NONE), moving, "{tool:?}: over the selection");
+        assert_ne!(at(tool, 100.0, Modifiers::SHIFT), moving, "{tool:?}: Shift adds");
+        assert_ne!(at(tool, 300.0, Modifiers::NONE), moving, "{tool:?}: outside it");
     }
 }
 

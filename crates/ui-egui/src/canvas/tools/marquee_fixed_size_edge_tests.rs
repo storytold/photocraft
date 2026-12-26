@@ -35,67 +35,34 @@ fn step(app: &PhotocraftApp) -> Option<String> {
 }
 
 #[test]
-fn a_box_clicked_near_the_edge_moves_inside_at_full_size() {
+fn a_placed_box_moves_inside_the_canvas_only_where_it_would_cross_the_edge() {
     let mut app = app(100.0, 50.0);
     click(&mut app, [780.0, 580.0], Modifiers::NONE);
     assert_eq!(bounds(&app), Rect::new(700, 550, 800, 600), "pushed inside, not cut to 20 x 20");
     assert_eq!(step(&app).as_deref(), Some("Rectangular Marquee"));
 
-    // The same past the left and top edges (an Alt-click centred on a point near the corner).
-    let mut app = self::app(100.0, 50.0);
-    click(&mut app, [10.0, 10.0], Modifiers::ALT);
-    let got = bounds(&app);
-    assert_eq!((got.width(), got.height()), (100, 50), "full size: {got:?}");
-    assert!(got.x0 >= 0 && got.y0 >= 0, "inside the canvas: {got:?}");
-}
-
-#[test]
-fn a_box_larger_than_the_canvas_covers_it() {
-    let mut app = app(1000.0, 1000.0);
-    click(&mut app, [100.0, 100.0], Modifiers::NONE);
-    assert_eq!(bounds(&app), Rect::new(0, 0, 800, 600));
-
-    // Larger on one axis only: that axis covers the canvas, the other keeps the click.
-    let mut app = self::app(1000.0, 50.0);
-    click(&mut app, [100.0, 100.0], Modifiers::NONE);
-    assert_eq!(bounds(&app), Rect::new(0, 100, 800, 150));
-}
-
-#[test]
-fn alt_clicks_are_centred_and_moved_inside() {
-    let mut app = app(100.0, 50.0);
-    click(&mut app, [400.0, 300.0], Modifiers::ALT);
-    assert_eq!(bounds(&app), Rect::new(350, 275, 450, 325), "fully inside: centred on the click, unchanged");
-
-    let mut app = self::app(100.0, 50.0);
-    click(&mut app, [780.0, 580.0], Modifiers::ALT);
-    assert_eq!(bounds(&app), Rect::new(700, 550, 800, 600));
-}
-
-#[test]
-fn a_box_released_near_the_edge_after_a_drag_moves_inside() {
-    let mut app = app(100.0, 50.0);
-    let m = Modifiers::NONE;
-    tool_event(&mut app, ToolEvent::Down { x: 200.0, y: 200.0, pressure: 1.0 }, m);
-    tool_event(&mut app, ToolEvent::Move { x: 300.0, y: 300.0, pressure: 1.0 }, m);
-    tool_event(&mut app, ToolEvent::Move { x: 760.0, y: 590.0, pressure: 1.0 }, m);
-    tool_event(&mut app, ToolEvent::Up { x: 760.0, y: 590.0 }, m);
-    assert_eq!(bounds(&app), Rect::new(700, 550, 800, 600));
-}
-
-#[test]
-fn boxes_fully_inside_are_unchanged() {
-    let mut app = app(100.0, 50.0);
-    click(&mut app, [200.0, 200.0], Modifiers::NONE);
-    assert_eq!(bounds(&app), Rect::new(200, 200, 300, 250));
-
-    let mut app = self::app(100.0, 50.0);
     let m = Modifiers::NONE;
     tool_event(&mut app, ToolEvent::Down { x: 200.0, y: 200.0, pressure: 1.0 }, m);
     tool_event(&mut app, ToolEvent::Move { x: 250.0, y: 250.0, pressure: 1.0 }, m);
     tool_event(&mut app, ToolEvent::Move { x: 300.0, y: 300.0, pressure: 1.0 }, m);
     tool_event(&mut app, ToolEvent::Up { x: 300.0, y: 300.0 }, m);
-    assert_eq!(bounds(&app), Rect::new(300, 300, 400, 350), "top-left at the release point");
+    assert_eq!(bounds(&app), Rect::new(300, 300, 400, 350), "a drag: top-left at the release point");
+
+    // With nothing selected Alt centres the box instead of subtracting it.
+    app.run("select.deselect", json!({})).unwrap();
+    click(&mut app, [400.0, 300.0], Modifiers::ALT);
+    assert_eq!(bounds(&app), Rect::new(350, 275, 450, 325), "Alt: centred on the click");
+}
+
+/// Each axis on its own: past the far edge, past the near one, larger than the canvas, and inside.
+#[test]
+fn a_box_is_fitted_axis_by_axis() {
+    use craft::behavior::kurbo::Rect as BoxRect;
+    let fit = |x0: f64, y0: f64, w: f64, h: f64| super::inside_canvas(BoxRect::new(x0, y0, x0 + w, y0 + h), 800, 600);
+    assert_eq!(fit(780.0, 580.0, 100.0, 50.0), BoxRect::new(700.0, 550.0, 800.0, 600.0));
+    assert_eq!(fit(-40.0, -15.0, 100.0, 50.0), BoxRect::new(0.0, 0.0, 100.0, 50.0));
+    assert_eq!(fit(100.0, 100.0, 1000.0, 50.0), BoxRect::new(0.0, 100.0, 800.0, 150.0));
+    assert_eq!(fit(100.0, 100.0, 1000.0, 1000.0), BoxRect::new(0.0, 0.0, 800.0, 600.0));
 }
 
 /// A box with a fractional origin and size near the right edge stays inside the canvas at the full

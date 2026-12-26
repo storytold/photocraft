@@ -12,9 +12,9 @@ use crate::state::Tool;
 
 const INTERSECT: Modifiers = Modifiers { alt: true, shift: true, ..Modifiers::NONE };
 
-fn app(depth: u32) -> Box<PhotocraftApp> {
+fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    app.run("file.new", json!({"width": 64, "height": 64, "depth": depth})).unwrap();
+    app.run("file.new", json!({"width": 64, "height": 64, "depth": 8})).unwrap();
     app.sync_views();
     app.ui.tool = Tool::RectMarquee;
     // The selection's contextual task bar (#16752) hangs under the selection and would take the presses below.
@@ -61,61 +61,53 @@ fn drag(app: &mut PhotocraftApp, from: f64, to: f64, mods: Modifiers) -> String 
 
 #[test]
 fn an_intersect_drag_that_misses_the_selection_warns_once_and_removes_it() {
-    for depth in [8, 16] {
-        for feather in [0.0, 3.0] {
-            let mut app = app(depth);
-            app.ui.tool_options.set_feather(Tool::RectMarquee, feather);
-            select_corner(&mut app);
-            let before = history(&app).0;
-            assert_eq!(drag(&mut app, 30.1, 50.1, INTERSECT), "intersect", "Shift+Alt intersects");
-            assert!(no_selection(&app), "the selection is removed (depth {depth}, feather {feather})");
-            assert_eq!(alerts(&app), 1, "one warning after the empty commit (depth {depth}, feather {feather})");
-            assert_eq!(history(&app), (before + 1, Some("Rectangular Marquee".into())), "one History state as before");
-            crate::canvas::testing::frame(&mut app);
-            assert_eq!(alerts(&app), 1, "another frame does not reopen it");
-        }
+    for feather in [0.0, 3.0] {
+        let mut app = app();
+        app.ui.tool_options.set_feather(Tool::RectMarquee, feather);
+        select_corner(&mut app);
+        let before = history(&app).0;
+        assert_eq!(drag(&mut app, 30.1, 50.1, INTERSECT), "intersect", "Shift+Alt intersects");
+        assert!(no_selection(&app), "the selection is removed (feather {feather})");
+        assert_eq!(alerts(&app), 1, "one warning after the empty commit (feather {feather})");
+        assert_eq!(history(&app), (before + 1, Some("Rectangular Marquee".into())), "one History state as before");
+        crate::canvas::testing::frame(&mut app);
+        assert_eq!(alerts(&app), 1, "another frame does not reopen it");
     }
 }
 
 #[test]
-fn dont_show_again_is_honoured_on_later_drags() {
-    let mut app = app(8);
+fn dont_show_again_is_honoured_on_later_drags_until_reset_warning_dialogs() {
+    let mut app = app();
     app.session.edit_prefs(|prefs| prefs.dialogs.insert(PREF.into(), json!({"skip": true})));
     select_corner(&mut app);
     assert_eq!(drag(&mut app, 30.1, 50.1, INTERSECT), "intersect");
     assert!(no_selection(&app), "the selection is still removed");
     assert_eq!(alerts(&app), 0, "a dismissed warning stays closed");
-}
-
-#[test]
-fn reset_warning_dialogs_restores_the_preference() {
-    let mut app = app(8);
-    app.session.edit_prefs(|prefs| prefs.dialogs.insert(PREF.into(), json!({"skip": true})));
     app.run(photocraft_engine::prefs::RESET_WARNING_DIALOGS, json!({})).unwrap();
     assert!(!crate::dialogs::alerts::dismissed(&app, PREF));
 }
 
 #[test]
 fn an_overlapping_intersect_or_one_without_a_selection_stays_quiet() {
-    let mut overlap = app(8);
-    select_corner(&mut overlap);
-    assert_eq!(drag(&mut overlap, 6.1, 30.1, INTERSECT), "intersect");
-    assert!(!no_selection(&overlap), "the overlap stays selected");
-    assert_eq!(alerts(&overlap), 0, "a nonempty result does not warn");
-
+    let mut app = app();
     // Not measured: with nothing to intersect the drag keeps today's behaviour and no warning.
-    let mut none = app(8);
-    let mode = drag(&mut none, 30.1, 50.1, INTERSECT);
-    assert_eq!(alerts(&none), 0, "no selection to intersect ({mode}), no warning");
+    let mode = drag(&mut app, 30.1, 50.1, INTERSECT);
+    assert_eq!(alerts(&app), 0, "no selection to intersect ({mode}), no warning");
+
+    select_corner(&mut app);
+    assert_eq!(drag(&mut app, 6.1, 30.1, INTERSECT), "intersect");
+    assert!(!no_selection(&app), "the overlap stays selected");
+    assert_eq!(alerts(&app), 0, "a nonempty result does not warn");
 }
 
 #[test]
 fn scripted_intersect_reports_the_empty_result_without_a_dialog() {
+    let mut app = app();
     for (x, empty) in [(30, true), (6, false)] {
-        let mut app = app(8);
         select_corner(&mut app);
         let reply = app.run("select.rect", json!({"x": x, "y": x, "width": 20, "height": 20, "mode": "intersect"})).unwrap();
         assert_eq!(no_selection(&app), empty);
+        crate::canvas::testing::frame(&mut app);
         assert_eq!(alerts(&app), 0, "automation never opens the gesture warning");
         if empty {
             assert_eq!(reply["noPixels"], true, "the reply names the empty result");

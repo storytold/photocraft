@@ -1,5 +1,5 @@
 //! #18113: Enter or a double-click on a Polygonal Lasso outline of two vertices closes a line that selects nothing.
-//! In New mode it warns "No pixels are selected." (OK, "Don't show again"), records one "Polygonal Lasso" step and
+//! In New mode it warns, records one "Polygonal Lasso" step and
 //! leaves no selection; in Add mode it records the step and keeps the selection, with no warning. One vertex and
 //! Enter, and the not measured Subtract and Intersect modes, do nothing, as before.
 
@@ -86,6 +86,12 @@ fn alerts(h: &H) -> usize {
     crate::dialogs::alerts::alerts(h.state()).len()
 }
 
+/// Selects `OLD` again; the History length after it.
+fn select_old(h: &mut H) -> usize {
+    h.state_mut().run("select.rect", json!({"x": OLD.x0, "y": OLD.y0, "width": OLD.width(), "height": OLD.height()})).unwrap();
+    history(h).0
+}
+
 /// The first vertex with `m` held (which latches the operation), the second plain.
 fn two_vertices(h: &mut H, m: Modifiers) {
     click(h, 50.0, 50.0, m);
@@ -94,53 +100,14 @@ fn two_vertices(h: &mut H, m: Modifiers) {
 }
 
 #[test]
-fn two_vertices_and_enter_in_new_mode_warn_record_the_step_and_select_nothing() {
+fn a_two_vertex_close_selects_nothing_and_warns_in_new_mode_only() {
     let mut h = harness();
-    let before = history(&h).0;
-    two_vertices(&mut h, Modifiers::NONE);
-    enter(&mut h);
-    assert!(!h.state().canvas_tools.selection.outline_open(), "the outline is closed");
-    assert_eq!(selection(&h), None, "the old selection is gone");
-    assert_eq!(history(&h), (before + 1, Some("Polygonal Lasso".into())), "one step");
-    assert_eq!(alerts(&h), 1, "the warning is up");
-    assert!(h.query_by_label_contains("No pixels are selected.").is_some(), "message in the accessibility tree");
-    assert!(h.query_by_label("Don't show again").is_some());
-    enter(&mut h);
-    assert_eq!(alerts(&h), 0, "Enter answers OK");
-    assert_eq!(history(&h), (before + 1, Some("Polygonal Lasso".into())), "OK adds no step");
-}
-
-#[test]
-fn a_double_click_at_the_second_vertex_closes_the_same_way() {
-    let mut h = harness();
-    let before = history(&h).0;
-    click(&mut h, 50.0, 50.0, Modifiers::NONE);
-    double_click(&mut h, 150.0, 60.0);
-    assert!(!h.state().canvas_tools.selection.outline_open(), "the outline is closed");
-    assert_eq!(selection(&h), None);
-    assert_eq!(history(&h), (before + 1, Some("Polygonal Lasso".into())));
-    assert_eq!(alerts(&h), 1);
-}
-
-#[test]
-fn two_vertices_in_add_mode_record_the_step_and_keep_the_selection_without_a_warning() {
-    let mut h = harness();
-    let before = history(&h).0;
-    two_vertices(&mut h, Modifiers::SHIFT);
-    enter(&mut h);
-    assert!(!h.state().canvas_tools.selection.outline_open(), "the outline is closed");
-    assert_eq!(selection(&h), Some(OLD), "the selection is unchanged");
-    assert_eq!(history(&h), (before + 1, Some("Polygonal Lasso".into())), "one step");
-    assert_eq!(alerts(&h), 0, "no warning");
-}
-
-#[test]
-fn one_vertex_and_subtract_or_intersect_closes_keep_todays_nothing() {
+    let before = history(&h);
+    // Closes that commit nothing: one vertex, Subtract and Intersect.
     for (first, case) in [(Modifiers::NONE, "one vertex"), (Modifiers::ALT, "Subtract"), (Modifiers::SHIFT | Modifiers::ALT, "Intersect")] {
-        let mut h = harness();
-        let before = history(&h);
         if case == "one vertex" {
             click(&mut h, 50.0, 50.0, first);
+            assert!(h.state().canvas_tools.selection.outline_open(), "{case} placed");
         } else {
             two_vertices(&mut h, first);
         }
@@ -150,23 +117,61 @@ fn one_vertex_and_subtract_or_intersect_closes_keep_todays_nothing() {
         assert_eq!(history(&h), before, "{case}: no step");
         assert_eq!(alerts(&h), 0, "{case}: no warning");
     }
+
+    click(&mut h, 50.0, 50.0, Modifiers::SHIFT);
+    double_click(&mut h, 150.0, 60.0);
+    assert!(!h.state().canvas_tools.selection.outline_open(), "Add: the double-click closed the outline");
+    assert_eq!(selection(&h), Some(OLD), "Add: the selection is unchanged");
+    assert_eq!(history(&h), (before.0 + 1, Some("Polygonal Lasso".into())), "Add: one step");
+    assert_eq!(alerts(&h), 0, "Add: no warning");
+
+    two_vertices(&mut h, Modifiers::NONE);
+    enter(&mut h);
+    assert!(!h.state().canvas_tools.selection.outline_open(), "New: the outline is closed");
+    assert_eq!(selection(&h), None, "New: the old selection is gone");
+    assert_eq!(history(&h), (before.0 + 2, Some("Polygonal Lasso".into())), "New: one step");
+    assert_eq!(alerts(&h), 1, "New: the warning is up");
+    assert!(h.query_by_label_contains("No pixels are selected.").is_some(), "message in the accessibility tree");
+    assert!(h.query_by_label("Don't show again").is_some(), "the box that keeps it closed");
+    enter(&mut h);
+    assert_eq!(alerts(&h), 0, "Enter answers OK");
+    assert_eq!(history(&h).0, before.0 + 2, "OK adds no step");
+
+    let steps = select_old(&mut h);
+    click(&mut h, 50.0, 50.0, Modifiers::NONE);
+    double_click(&mut h, 150.0, 60.0);
+    assert!(!h.state().canvas_tools.selection.outline_open(), "New: the double-click closed the outline");
+    assert_eq!(selection(&h), None, "New, closed by a double-click: the old selection is gone");
+    assert_eq!(history(&h), (steps + 1, Some("Polygonal Lasso".into())), "New, closed by a double-click: one step");
+    assert_eq!(alerts(&h), 1, "New, closed by a double-click: the warning again");
+    enter(&mut h);
+    assert_eq!(alerts(&h), 0, "Enter answers OK");
+
+    let steps = select_old(&mut h);
+    let reply = h.state_mut().run("select.lasso", json!({"points": [[50, 50], [150, 60]], "polygonal": true})).unwrap();
+    assert_eq!(reply["selected"], json!(false), "the script selected nothing");
+    assert_eq!(selection(&h), None, "the script removed the old selection");
+    assert_eq!(history(&h), (steps + 1, Some("Polygonal Lasso".into())), "the script: one step");
+    h.run_steps(2);
+    assert_eq!(alerts(&h), 0, "a script gets no alert");
 }
 
 /// The scripted command takes two points only from the Polygonal Lasso (`polygonal`), which names the step; a plain
 /// Lasso still needs three.
 #[test]
 fn select_lasso_takes_two_points_only_when_polygonal() {
-    let mut h = harness();
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
+    s.execute("select.rect", json!({"x": OLD.x0, "y": OLD.y0, "width": OLD.width(), "height": OLD.height()})).unwrap();
+    let selection = |s: &photocraft_engine::Session| s.active().unwrap().doc.selection.as_ref().map(|s| s.content_bounds());
     let line = json!([[50, 50], [150, 60]]);
-    assert!(h.state_mut().run("select.lasso", json!({"points": line})).is_err(), "a plain Lasso needs 3 points");
-    assert_eq!(selection(&h), Some(OLD));
-    let before = history(&h).0;
-    let reply = h.state_mut().run("select.lasso", json!({"points": line, "polygonal": true, "mode": "add"})).unwrap();
+    assert!(s.execute("select.lasso", json!({"points": line})).is_err(), "a plain Lasso needs 3 points");
+    assert_eq!(selection(&s), Some(OLD));
+    let reply = s.execute("select.lasso", json!({"points": line, "polygonal": true, "mode": "add"})).unwrap();
     assert_eq!(reply["selected"], json!(true), "Add keeps the selection");
-    assert_eq!(selection(&h), Some(OLD));
-    let reply = h.state_mut().run("select.lasso", json!({"points": line, "polygonal": true, "feather": 4})).unwrap();
+    assert_eq!(selection(&s), Some(OLD));
+    let reply = s.execute("select.lasso", json!({"points": line, "polygonal": true, "feather": 4})).unwrap();
     assert_eq!(reply["selected"], json!(false), "New selects nothing, feathered too");
-    assert_eq!(selection(&h), None);
-    assert_eq!(history(&h), (before + 2, Some("Polygonal Lasso".into())));
-    assert_eq!(alerts(&h), 0, "a script gets no alert");
+    assert_eq!(selection(&s), None);
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("Polygonal Lasso"));
 }

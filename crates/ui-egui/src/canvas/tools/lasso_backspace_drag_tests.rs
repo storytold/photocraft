@@ -53,31 +53,26 @@ fn lasso(app: &mut PhotocraftApp, key: Option<Key>) {
 }
 
 #[test]
-fn a_delete_key_during_a_held_lasso_drag_changes_nothing() {
-    let mut plain = app();
-    let before = steps(&plain);
-    lasso(&mut plain, None);
-    let expected = selection(&plain).expect("the drag selects");
+fn a_delete_key_during_a_held_lasso_drag_changes_nothing_and_keeps_its_route_without_one() {
+    let mut app = app();
+    let (before, count) = (steps(&app), layers(&app));
+    lasso(&mut app, None);
+    let expected = selection(&app).expect("the drag selects");
     assert!(!expected.0.is_empty(), "the outline encloses pixels");
-    assert_eq!(steps(&plain)[before.len()..], ["Lasso"], "without a key: one Lasso step");
+    assert_eq!(steps(&app)[before.len()..], ["Lasso"], "without a key: one Lasso step");
     for key in [Key::Backspace, Key::Delete] {
-        let mut app = app();
-        let (before, count) = (steps(&app), layers(&app));
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(selection(&app), None, "nothing selected before the drag");
         lasso(&mut app, Some(key));
         assert_eq!(layers(&app), count, "{key:?}: the layer is still there");
         assert_eq!(steps(&app)[..before.len()], before[..], "{key:?}: the earlier steps stay");
         assert_eq!(steps(&app)[before.len()..], ["Lasso"], "{key:?}: one Lasso step and nothing else");
         assert_eq!(selection(&app).as_ref(), Some(&expected), "{key:?}: the same selection as without the key");
     }
-}
-
-#[test]
-fn a_delete_key_with_no_lasso_gesture_keeps_its_route() {
     for key in [Key::Backspace, Key::Delete] {
-        let mut app = app();
-        let count = layers(&app);
+        app.run("edit.undo", json!({})).unwrap();
         testing::key(&mut app, key, Modifiers::NONE);
-        assert_eq!(layers(&app), count - 1, "{key:?}: no selection and no gesture: the active layer is deleted");
-        assert_eq!(steps(&app).last().map(String::as_str), Some("Delete Layer"), "{key:?}");
+        assert_eq!(layers(&app), count - 1, "{key:?}, no selection and no gesture: the active layer is deleted");
+        assert_eq!(steps(&app).last().map(String::as_str), Some("Delete Layer"));
     }
 }

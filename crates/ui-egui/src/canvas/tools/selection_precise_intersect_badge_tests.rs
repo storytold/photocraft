@@ -39,50 +39,36 @@ fn crosshair(badge: CursorBadge) -> Option<Cursor> {
     Some(Cursor::Painted(PaintedCursor::badged(CursorIcon::Crosshair, badge)))
 }
 
+/// Only the Lasso and the Rectangular Marquee were measured, so the other selection tools keep the cross.
 #[test]
-fn caps_lock_shift_alt_shows_the_star_inside_and_outside_the_selection() {
-    for tool in [Tool::Lasso, Tool::RectMarquee] {
-        let mut h = with_selection(tool, true);
-        for at in [OUTSIDE, INSIDE] {
-            assert_eq!(cursor(&mut h, at, SHIFT_ALT), crosshair(CursorBadge::IntersectStar), "{tool:?} at {at:?}, Shift+Alt");
-            h.state_mut().ui.set_selection_mode(INTERSECT);
-            assert_eq!(cursor(&mut h, at, Modifiers::NONE), crosshair(CursorBadge::IntersectStar), "{tool:?} at {at:?}, Intersect mode");
-            h.state_mut().ui.set_selection_mode(0);
-        }
+fn shift_alt_shows_the_star_only_under_caps_lock_and_only_with_the_measured_tools() {
+    let mut h = with_selection(Tool::Lasso, true);
+    assert_eq!(cursor(&mut h, OUTSIDE, SHIFT_ALT), crosshair(CursorBadge::IntersectStar), "Lasso, outside");
+    assert_eq!(cursor(&mut h, OUTSIDE, Modifiers::SHIFT), crosshair(CursorBadge::Add), "Lasso: plus");
+    assert_eq!(cursor(&mut h, OUTSIDE, Modifiers::ALT), crosshair(CursorBadge::Subtract), "Lasso: minus");
+    h.state_mut().ui.set_selection_mode(INTERSECT);
+    assert_eq!(cursor(&mut h, OUTSIDE, Modifiers::NONE), crosshair(CursorBadge::IntersectStar), "Lasso, Intersect mode");
+    h.state_mut().ui.set_selection_mode(0);
+    for (tool, badge) in
+        [(Tool::RectMarquee, CursorBadge::IntersectStar), (Tool::PolygonLasso, CursorBadge::Intersect), (Tool::EllipseMarquee, CursorBadge::Intersect)]
+    {
+        h.state_mut().ui.tool = tool;
+        assert_eq!(cursor(&mut h, INSIDE, SHIFT_ALT), crosshair(badge), "{tool:?}, inside");
     }
+    h.state_mut().ui.tool = Tool::RectMarquee;
+    assert_eq!(cursor(&mut h, OUTSIDE, Modifiers::SHIFT), crosshair(CursorBadge::Add), "Rectangular Marquee: plus");
+    WindowHost::of(&h.ctx).set_caps_lock(Some(false));
+    assert_ne!(cursor(&mut h, OUTSIDE, SHIFT_ALT), crosshair(CursorBadge::IntersectStar), "Rectangular Marquee without Caps Lock");
+    h.state_mut().ui.tool = Tool::Lasso;
+    let cross = cursor(&mut h, OUTSIDE, SHIFT_ALT);
+    assert!(
+        matches!(cross, Some(Cursor::Painted(PaintedCursor::PointerTool { badge: Some(CursorBadge::Intersect), .. }))),
+        "without Caps Lock the lasso icon with the cross: {cross:?}"
+    );
+    the_star_is_drawn_apart_from_the_cross_with_the_hotspot_on_the_crosshair(&h);
 }
 
-#[test]
-fn the_cross_without_caps_lock_and_plus_and_minus_in_both() {
-    for tool in [Tool::Lasso, Tool::RectMarquee] {
-        for caps_lock in [false, true] {
-            let mut h = with_selection(tool, caps_lock);
-            let badge_of = |cursor: Option<Cursor>| match cursor {
-                Some(Cursor::Painted(PaintedCursor::Badged { badge, .. })) => Some(badge),
-                Some(Cursor::Painted(PaintedCursor::PointerTool { badge, .. })) => badge,
-                _ => None,
-            };
-            if !caps_lock {
-                assert_eq!(badge_of(cursor(&mut h, OUTSIDE, SHIFT_ALT)), Some(CursorBadge::Intersect), "{tool:?}: the cross");
-            }
-            assert_eq!(badge_of(cursor(&mut h, OUTSIDE, Modifiers::SHIFT)), Some(CursorBadge::Add), "{tool:?}, Caps Lock {caps_lock}: plus");
-            assert_eq!(badge_of(cursor(&mut h, OUTSIDE, Modifiers::ALT)), Some(CursorBadge::Subtract), "{tool:?}, Caps Lock {caps_lock}: minus");
-        }
-    }
-}
-
-/// Not measured for the other selection tools: they keep the cross under Caps Lock.
-#[test]
-fn unmeasured_tools_keep_the_cross_under_caps_lock() {
-    for tool in [Tool::PolygonLasso, Tool::EllipseMarquee] {
-        let mut h = with_selection(tool, true);
-        assert_eq!(cursor(&mut h, OUTSIDE, SHIFT_ALT), crosshair(CursorBadge::Intersect), "{tool:?}");
-    }
-}
-
-#[test]
-fn the_star_is_drawn_apart_from_the_cross_with_the_hotspot_on_the_crosshair() {
-    let h = harness(Tool::Lasso);
+fn the_star_is_drawn_apart_from_the_cross_with_the_hotspot_on_the_crosshair(h: &Harness<'static, Box<PhotocraftApp>>) {
     let env = Env::of_root(&h.ctx);
     let draw = |badge| painted_image(&env, &PaintedCursor::badged(CursorIcon::Crosshair, badge), 2.0).expect("a cursor bitmap");
     // How far the drawing reaches left of and above the hotspot: the crosshair's arms, as the badge lies below right.

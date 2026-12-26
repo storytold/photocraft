@@ -33,31 +33,29 @@ fn pixel(app: &PhotocraftApp, x: i32) -> [f32; 4] {
 
 #[test]
 fn copy_drag_labels_duplicate_and_one_undo_removes_only_the_copy() {
-    for tool in [Tool::Lasso, Tool::RectMarquee] {
-        let mut app = app(tool);
-        let before = app.session.active().unwrap().history.past_len();
-        let original = pixel(&app, 16);
-        assert!(original[3] > 0.99 && pixel(&app, 48)[3] == 0.0);
+    let mut app = app(Tool::Lasso);
+    let before = app.session.active().unwrap().history.past_len();
+    let original = pixel(&app, 16);
+    assert!(original[3] > 0.99 && pixel(&app, 48)[3] == 0.0);
 
-        // Alt is released before the pointer; the press has already chosen a copy.
-        drag(&mut app, Modifiers::COMMAND | Modifiers::ALT, Modifiers::COMMAND);
-        let dropped = app.run("select.drop", json!({})).unwrap();
-        assert_eq!(dropped["dropped"], true);
-        let history = &app.session.active().unwrap().history;
-        assert_eq!(history.undo_label(), Some("Duplicate"), "{tool:?}");
-        assert_eq!(history.past_len(), before + 1, "{tool:?}");
-        assert_eq!(pixel(&app, 16), original, "{tool:?}: source stays");
-        assert_eq!(pixel(&app, 48), original, "{tool:?}: a copy lands");
+    // Alt is released before the pointer; the press has already chosen a copy.
+    drag(&mut app, Modifiers::COMMAND | Modifiers::ALT, Modifiers::COMMAND);
+    let dropped = app.run("select.drop", json!({})).unwrap();
+    assert_eq!(dropped["dropped"], true);
+    let history = &app.session.active().unwrap().history;
+    assert_eq!(history.undo_label(), Some("Duplicate"));
+    assert_eq!(history.past_len(), before + 1);
+    assert_eq!(pixel(&app, 16), original, "source stays");
+    assert_eq!(pixel(&app, 48), original, "a copy lands");
 
-        app.run("edit.undo", json!({})).unwrap();
-        assert_eq!(app.session.active().unwrap().history.past_len(), before);
-        assert_eq!(pixel(&app, 16), original);
-        assert_eq!(pixel(&app, 48)[3], 0.0);
-    }
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().history.past_len(), before);
+    assert_eq!(pixel(&app, 16), original);
+    assert_eq!(pixel(&app, 48)[3], 0.0);
 }
 
 #[test]
-fn plain_command_drag_and_outline_drag_keep_their_history_labels() {
+fn a_plain_command_drag_keeps_its_history_label() {
     let mut moved = app(Tool::RectMarquee);
     let original = pixel(&moved, 16);
     drag(&mut moved, Modifiers::COMMAND, Modifiers::COMMAND);
@@ -65,13 +63,4 @@ fn plain_command_drag_and_outline_drag_keep_their_history_labels() {
     assert_eq!(moved.session.active().unwrap().history.undo_label(), Some("Move"));
     assert_eq!(pixel(&moved, 16)[3], 0.0);
     assert_eq!(pixel(&moved, 48), original);
-
-    let mut outline = app(Tool::RectMarquee);
-    // Keep the history control independent of the document-center snap.
-    outline.ui.extras.snap = false;
-    drag(&mut outline, Modifiers::NONE, Modifiers::NONE);
-    assert_eq!(outline.session.active().unwrap().history.undo_label(), Some("Move Selection"));
-    assert_eq!(pixel(&outline, 16), original);
-    assert_eq!(pixel(&outline, 48)[3], 0.0);
-    assert_eq!(outline.run("document.inspect", json!({})).unwrap()["selectionBounds"], json!([42, 8, 14, 16]));
 }

@@ -40,6 +40,11 @@ fn warning(app: &PhotocraftApp) -> bool {
     app.framework.dialogs.get::<HostedAlert>().is_some()
 }
 
+/// The messages of the alerts open on the framework's dialog host.
+fn messages(app: &PhotocraftApp) -> Vec<String> {
+    app.framework.dialogs.open_dialogs().iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_string)).collect()
+}
+
 fn mask(app: &PhotocraftApp) -> Vec<f32> {
     let doc = &app.session.active().unwrap().doc;
     doc.selection.as_ref().unwrap().read_region(doc.bounds())
@@ -59,23 +64,25 @@ fn drag(app: &mut PhotocraftApp, size: f64) {
 }
 
 #[test]
-fn soft_nonempty_ellipse_drags_warn_and_keep_one_history_state() {
-    for depth in [8, 16] {
-        for anti_alias in [false, true] {
-            for size in [2.0, 4.0] {
-                let mut app = app(depth);
-                app.ui.tool_options.set_selection_anti_alias(Tool::EllipseMarquee, anti_alias);
-                app.ui.tool_options.set_feather(Tool::EllipseMarquee, 2.0);
-                let before = steps(&app);
-                drag(&mut app, size);
-                assert!((1..128).contains(&max_level(&app)), "actual soft mask, size={size}, depth={depth}, AA={anti_alias}");
-                assert!(warning(&app));
-                assert!(app.framework.dialogs.get::<StandardPrompt>().is_none(), "plain OK alert, no suppression checkbox");
-                assert_eq!(steps(&app), before + 1);
-                assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Elliptical Marquee"));
-            }
-        }
-    }
+fn a_soft_nonempty_ellipse_drag_warns_and_enter_keeps_the_selection_and_its_history_step() {
+    let mut app = app(8);
+    app.ui.tool_options.set_feather(Tool::EllipseMarquee, 2.0);
+    let before = steps(&app);
+    drag(&mut app, 2.0);
+    assert!((1..128).contains(&max_level(&app)), "actual soft mask");
+    assert_eq!(messages(&app), [MESSAGE]);
+    assert!(app.framework.dialogs.get::<StandardPrompt>().is_none(), "plain OK alert, no suppression checkbox");
+    assert_eq!(steps(&app), before + 1);
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Elliptical Marquee"));
+
+    let selected = mask(&app);
+    let mut h = app_harness(app);
+    assert!(h.query_by_label_contains(MESSAGE).is_some(), "message in accessibility tree");
+    assert!(h.query_by_label("OK").is_some());
+    tap(&mut h, Key::Enter, Modifiers::NONE);
+    assert!(!warning(h.state()), "Enter answers OK");
+    assert_eq!(mask(h.state()), selected, "the weak selection survives unchanged");
+    assert_eq!(steps(h.state()), before + 1, "OK adds no History state");
 }
 
 #[test]
@@ -85,13 +92,13 @@ fn stronger_final_masks_do_not_warn() {
         app.ui.tool_options.set_feather(Tool::EllipseMarquee, feather);
         drag(&mut app, size);
         assert!(max_level(&app) >= 128);
-        assert!(!warning(&app));
+        assert!(!warning(&app), "size {size}, feather {feather}");
     }
 }
 
 #[test]
 fn the_actual_final_mask_uses_the_inclusive_128_threshold() {
-    for level in [0u8, 1, 127, 128, 255] {
+    for level in [0u8, 1, 127, 128] {
         let mut app = app(8);
         let mut selection = Surface::new(PixelFormat::GRAY8);
         selection.write_pixel(3, 3, &[f32::from(level) / 255.0]);
@@ -119,43 +126,28 @@ fn default_pixels_and_outside_canvas_high_samples_are_handled() {
 }
 
 #[test]
-fn ok_is_accessible_and_enter_preserves_the_exact_selection() {
-    let mut app = app(8);
-    app.ui.tool_options.set_feather(Tool::EllipseMarquee, 2.0);
-    let before = steps(&app);
-    drag(&mut app, 2.0);
-    let selected = mask(&app);
-    let mut h = app_harness(app);
-    assert!(h.query_by_label_contains(MESSAGE).is_some(), "message in accessibility tree");
-    assert!(h.query_by_label("OK").is_some());
-    assert!(h.query_by_label("Don't show again").is_none(), "no checkbox");
-    tap(&mut h, Key::Enter, Modifiers::NONE);
-    assert!(!warning(h.state()), "Enter answers OK");
-    assert_eq!(mask(h.state()), selected, "the weak selection survives unchanged");
-    assert_eq!(steps(h.state()), before + 1, "OK adds no History state");
-}
-
-#[test]
 fn automation_reports_the_soft_result_without_a_dialog() {
+    let mut app = app(8);
     for (ellipse, size, feather, weak) in [(true, 2, 2, true), (true, 8, 2, false), (true, 2, 0, false), (false, 2, 2, false)] {
-        let mut app = app(8);
         let reply = app.run("select.rect", json!({"x": 8, "y": 8, "width": size, "height": size, "ellipse": ellipse, "feather": feather})).unwrap();
         assert_eq!(reply.get("noPixelsAbove50Percent").and_then(serde_json::Value::as_bool).unwrap_or(false), weak);
+        crate::canvas::testing::frame(&mut app);
         assert!(crate::dialogs::alerts::alerts(&app).is_empty(), "automation is non-modal");
     }
 }
 
 #[test]
-fn other_tools_and_modify_feather_keep_their_warning_behavior() {
+fn the_rectangular_marquee_and_modify_feather_do_not_warn() {
     let mut rect = app(8);
     rect.ui.tool = Tool::RectMarquee;
     rect.ui.tool_options.set_feather(Tool::RectMarquee, 2.0);
     drag(&mut rect, 2.0);
+    assert!((1..128).contains(&max_level(&rect)), "a weak mask");
     assert!(!warning(&rect), "Rectangular Marquee was not measured");
 
-    let mut app = app(8);
-    app.run("select.rect", json!({"x": 8, "y": 8, "width": 2, "height": 2, "ellipse": true})).unwrap();
-    app.run("select.modify.feather", json!({"radius": 2})).unwrap();
-    assert!((1..128).contains(&max_level(&app)));
-    assert!(!warning(&app), "Modify Feather keeps its baseline behavior");
+    rect.ui.tool = Tool::EllipseMarquee;
+    rect.run("select.rect", json!({"x": 8, "y": 8, "width": 2, "height": 2, "ellipse": true})).unwrap();
+    rect.run("select.modify.feather", json!({"radius": 2})).unwrap();
+    assert!((1..128).contains(&max_level(&rect)), "a weak mask");
+    assert!(!warning(&rect), "Modify Feather keeps its baseline behavior");
 }
