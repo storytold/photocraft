@@ -189,8 +189,9 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
     let interp = Interp::parse(str_or(p, "interpolation", "bicubic"));
     let flush = image_rotation && s.active().is_some_and(|d| turn_sits_flush(&d.doc));
     s.set_canvas_step(CanvasStep::Rotate { degrees: deg, flush, interp, image_rotation, keep_guides });
-    let size = s.edit("Rotate Canvas", |doc, _| turn_document(doc, deg, flush, interp, bg, image_rotation, keep_guides))?;
-    Ok(json!({"width": size.width, "height": size.height}))
+    let edit =
+        move |doc: &mut Document, _: &mut Option<LayerId>, _: &crate::jobs::JobCtx| turn_document(doc, deg, flush, interp, bg, image_rotation, keep_guides);
+    crate::jobs::edit_job(s, "Rotate Canvas", edit, |size| json!({"width": size.width, "height": size.height}))
 }
 
 /// Turns the whole document by `deg` degrees clockwise onto a canvas that holds it, the Background over `bg`: the body of
@@ -214,24 +215,27 @@ pub(crate) fn turn_document(doc: &mut Document, deg: f64, flush: bool, interp: I
     // warps them with the layer (#7278).
     for l in doc.layers.iter_mut() {
         let background = Some(l.id) == background_id;
-        if background && let Some(surf) = l.surface_mut() {
+        if background {
             // The Background stays a Background: rotated pixels over the background colour.
-            let src = surf.content_bounds();
-            let mut rotated = photocraft_algo::transform::warp_surface(surf, src, &h, interp)?;
-            if interp == Interp::Bicubic {
-                clamp_float_overshoot(surf, &mut rotated, &h);
-            }
-            if transparent_index {
-                // The Index layer's clear pixels stay clear: no background colour under them.
-                *surf = rotated;
-            } else {
-                let mut base = Surface::new(fmt);
-                let fill = photocraft_raster::from_rgba(&fmt, bg);
-                // One shared tile per full tile, not a canvas-sized float buffer.
-                base.fill_rect(canvas, &fill);
-                crate::transform_cmds::composite_over(&mut base, &rotated);
-                base.prune();
-                *surf = base;
+            // A generative Background's variations turn too, so picking another one shows it turned.
+            for surf in super::image_cmds::background_surfaces(l) {
+                let src = surf.content_bounds();
+                let mut rotated = photocraft_algo::transform::warp_surface(surf, src, &h, interp)?;
+                if interp == Interp::Bicubic {
+                    clamp_float_overshoot(surf, &mut rotated, &h);
+                }
+                if transparent_index {
+                    // The Index layer's clear pixels stay clear: no background colour under them.
+                    *surf = rotated;
+                } else {
+                    let mut base = Surface::new(fmt);
+                    let fill = photocraft_raster::from_rgba(&fmt, bg);
+                    // One shared tile per full tile, not a canvas-sized float buffer.
+                    base.fill_rect(canvas, &fill);
+                    crate::transform_cmds::composite_over(&mut base, &rotated);
+                    base.prune();
+                    *surf = base;
+                }
             }
             if let Some(m) = l.mask.as_mut() {
                 m.surface = crate::transform_cmds::warp_gray(&m.surface, &h, interp)?;
@@ -579,6 +583,21 @@ fn indexed_matte(s: &Session, p: &Value) -> Result<Option<[f32; 3]>> {
     Ok(Some(matte))
 }
 
+/// Sorts the entries of `colors` (no colour twice) from white down to black, red slowest and blue fastest, and moves
+/// `indices` along, so every pixel keeps its colour. An index past `colors` (the transparent entry) stays.
+fn white_first(colors: &mut [[u8; 3]], indices: &mut [u8]) {
+    let mut order: Vec<(u8, [u8; 3])> = (0..=u8::MAX).zip(colors.iter().copied()).collect();
+    order.sort_unstable_by_key(|&(_, color)| std::cmp::Reverse(color));
+    let mut moved: [u8; 256] = std::array::from_fn(|i| i as u8);
+    for ((new, slot), (old, color)) in (0..=u8::MAX).zip(colors.iter_mut()).zip(order) {
+        *slot = color;
+        moved[usize::from(old)] = new;
+    }
+    for i in indices {
+        *i = moved[usize::from(*i)];
+    }
+}
+
 fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "image.mode.indexedColor";
     let kind = PaletteKind::from_id(str_or(p, "palette", "selective"))
@@ -598,7 +617,8 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
     let amount = num(p, "amount", 75.0).clamp(0.0, 100.0) / 100.0;
     let transparency = p.get("transparency").and_then(Value::as_bool).unwrap_or(true);
     let matte = indexed_matte(s, p)?;
-    let (pal_len, transparent) = s.edit("Indexed Color", |doc, active| {
+    let view_before = crate::channel_cmds::view_before_step(s);
+    let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
         crate::channel_cmds::admit_mode(doc, ColorMode::Indexed)?;
         let mut px = composite(doc, !transparency && matte.is_none(), CMD)?;
         if let Some(matte) = matte {
@@ -636,7 +656,14 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
             None
         };
         let w = doc.size.width as usize;
-        let indices = quantize::quantize(&mut px, w, &pal, dither, amount, transparent);
+        let mut indices = quantize::quantize(&mut px, w, &pal, dither, amount, transparent);
+        // Uniform keeps its order where it was not measured: with clear pixels, and with too few colours for a cube.
+        if kind == PaletteKind::Web || (kind == PaletteKind::Uniform && colors >= 8 && !has_clear) {
+            // Only now: a pixel halfway between two entries takes the one listed first, so sorting the palette
+            // before the match would change pixels (#27172).
+            let opaque = transparent.unwrap_or(pal.len());
+            white_first(&mut pal[..opaque], &mut indices);
+        }
         let index_background = transparent.is_some() && kind == PaletteKind::Exact;
         single_layer(
             doc,
@@ -653,9 +680,12 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
         // Each pixel's index is known here: keep it for Color Table (#14342).
         let bounds = doc.bounds();
         doc.color_indices = doc.layers.first().and_then(|l| ColorIndices::new(l.id, l.surface()?, bounds, &indices));
-        Ok((pal.len(), transparent))
-    })?;
-    Ok(json!({"colors": pal_len, "transparentIndex": transparent}))
+        Ok(json!({"colors": pal.len(), "transparentIndex": transparent}))
+    };
+    crate::jobs::edit_job_then(s, "Indexed Color", edit, move |s, reply| {
+        crate::channel_cmds::keep_inactive_row_for_undo(s, view_before);
+        Ok(reply)
+    })
 }
 
 fn hex(c: [u8; 3]) -> String {
@@ -910,7 +940,14 @@ fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32) -> Result<Value> 
         let (sx, sy) = (f64::from(nw) / f64::from(ow.max(1)), f64::from(nh) / f64::from(oh.max(1)));
         s.set_sampler_map(photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] });
     }
-    s.set_canvas_step(CanvasStep::Resize { cmd: CMD, resolution: Some(dpi), resample: Some((Size::new(nw, nh), Resample::Bicubic)), scale_styles: true });
+    s.set_canvas_step(CanvasStep::Resize {
+        cmd: CMD,
+        resolution: Some(dpi),
+        resample: Some((Size::new(nw, nh), Resample::Bicubic)),
+        scale_styles: true,
+        noise: None,
+    });
+    let view_before = crate::channel_cmds::view_before_step(s);
     s.edit("Bitmap", |doc, active| {
         // The whole image converts and the selection goes with this step (#29000). Quick Mask is left as it was.
         if doc.quick_mask.is_none() {
@@ -949,6 +986,7 @@ fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32) -> Result<Value> 
         single_layer_surface(doc, active, ColorMode::Bitmap, out, "Background", true);
         Ok(())
     })?;
+    crate::channel_cmds::keep_inactive_row_for_undo(s, view_before);
     let size = s.active().ok_or(EngineError::NoDocument)?.doc.size;
     Ok(json!({"width": size.width, "height": size.height, "resolution": dpi}))
 }
@@ -1013,6 +1051,11 @@ fn parse_inks(cmd: &str, v: &Value, n: usize) -> Result<Vec<DuotoneInk>> {
     Ok(out)
 }
 
+/// The number of inks a PSD Duotone block describes; None when it is not a block this reads.
+fn raw_ink_count(raw: &[u8]) -> Option<usize> {
+    craft_psd::duotone::DuotoneView::parse(raw).map(|v| v.ink_count())
+}
+
 fn duotone(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "image.mode.duotone";
     let n = match str_or(p, "type", "duotone") {
@@ -1024,9 +1067,14 @@ fn duotone(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(CMD, format!("type `{t}` (monotone|duotone|tritone|quadtone)")));
         }
     };
-    let mut inks = match p.get("inks") {
-        Some(v) => parse_inks(CMD, v, n)?,
-        None => default_inks(n),
+    // Without `inks`, a Duotone document keeps its own: a smaller type takes the first ones, a larger type adds built-in ones.
+    let own = s.active().and_then(|st| st.doc.duotone.as_ref().filter(|_| st.doc.mode == ColorMode::Duotone));
+    let (mut inks, psd_raw) = match (p.get("inks"), own) {
+        (Some(v), _) => (parse_inks(CMD, v, n)?, None),
+        // The data read from a PSD describes exactly these inks, so it only survives an unchanged count. The count is the
+        // one the data itself states: an uninterpreted import holds a single stand-in ink next to the file's own block.
+        (None, Some(d)) => (d.inks.clone(), d.psd_raw.clone().filter(|raw| d.inks.len() == n && raw_ink_count(raw) == Some(n))),
+        (None, None) => (default_inks(n), None),
     };
     if inks.len() < n {
         inks.extend(default_inks(n).into_iter().skip(inks.len()));
@@ -1035,7 +1083,7 @@ fn duotone(s: &mut Session, p: &Value) -> Result<Value> {
     let names: Vec<String> = inks.iter().map(|i| i.name.clone()).collect();
     s.edit("Duotone", |doc, _| {
         doc.mode = ColorMode::Duotone;
-        doc.duotone = Some(Duotone { inks, psd_raw: None });
+        doc.duotone = Some(Duotone { inks, psd_raw });
         doc.color_table = None;
         Ok(())
     })?;
@@ -1143,6 +1191,9 @@ mod image_mode_gray16_special_modes_tests;
 #[cfg(test)]
 #[path = "mode_indexed_partial_alpha_tests.rs"]
 mod mode_indexed_partial_alpha_tests;
+#[cfg(test)]
+#[path = "mode_indexed_web_uniform_order_tests.rs"]
+mod mode_indexed_web_uniform_order_tests;
 
 #[cfg(test)]
 #[path = "../indexed_index_layer_tests.rs"]

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use photocraft_algo::resample::Resample;
 use photocraft_algo::transform::{Homography, Interp};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{CanvasState, Document, Fill, Layer, LayerContent, LayerId, LayerMask, PathOp, Size, SmartSource, VectorMask};
+use photocraft_doc::{CanvasState, Document, Fill, Knockout, Layer, LayerContent, LayerId, LayerMask, PathOp, Size, SmartSource, VectorMask};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
@@ -34,7 +34,8 @@ pub(crate) enum CanvasStep {
     Rotate { degrees: f64, flush: bool, interp: Interp, image_rotation: bool, keep_guides: bool },
     /// A new resolution, then with `resample` a new size in pixels (`scale_styles`: layer effects follow it).
     /// `cmd` is the command that resampled: Image Size samples the edges of a layer in its own way.
-    Resize { cmd: &'static str, resolution: Option<f32>, resample: Option<(Size, Resample)>, scale_styles: bool },
+    /// `noise`: how much noise Image Size took out while it enlarged.
+    Resize { cmd: &'static str, resolution: Option<f32>, resample: Option<(Size, Resample)>, scale_styles: bool, noise: Option<u8> },
     /// The canvas gets `size` with the old one's origin at `offset`. `cut_background`: the Background lost what is outside.
     Canvas { offset: (i32, i32), size: Size, cut_background: bool },
     /// The first step of a turned crop: only the pixels in this area are kept, so the turn costs the frame's size.
@@ -63,7 +64,7 @@ struct CanvasNode {
 struct Placed {
     at: CanvasState,
     doc: Arc<Document>,
-    /// The layer that was the Background, which the canvas changes treat as a normal layer.
+    /// The layer that was the Background, which the canvas changes treat as a normal layer ([`lock_background`]).
     background: Option<LayerId>,
 }
 
@@ -154,7 +155,8 @@ impl BeforeImage {
     }
 
     /// The opened document with the canvas changes that lead to `at`. Refused, and not kept, when a spilled tile of what it
-    /// is made of cannot be read: the pixels would be zeros.
+    /// is made of cannot be read: the pixels would be zeros. A tile that had failed before this call is looked for in the
+    /// document it starts from, as what is drawn from it has none.
     fn at(&self, at: CanvasState) -> Result<Arc<Document>> {
         let generation = photocraft_raster::spill::read_error_generation();
         if self.node(at).is_none() {
@@ -182,7 +184,9 @@ impl BeforeImage {
                 if steps.is_empty() {
                     return Ok(p.doc);
                 }
-                ((*p.doc).clone(), p.background)
+                let mut doc = (*p.doc).clone();
+                lock_background(&mut doc, p.background, false);
+                (doc, p.background)
             }
             _ => {
                 let mut doc = (*self.opened).clone();
@@ -197,6 +201,7 @@ impl BeforeImage {
         for step in steps.into_iter().rev() {
             step.run(&mut doc, background)?;
         }
+        lock_background(&mut doc, background, true);
         photocraft_raster::spill::check_since(generation).and_then(|()| doc.scratch_health()).map_err(EngineError::Other)?;
         let doc = Arc::new(doc);
         self.held.set(Some(Placed { at, doc: doc.clone(), background }));
@@ -210,11 +215,16 @@ impl BeforeImage {
 /// object linked to a file outside the document keeps its pixels too, as that file can have changed since, and may not be
 /// one this session can open: without pixels it stays empty.
 fn keep_as_opened(doc: &mut Document) -> Result<()> {
-    let (canvas, fmt) = (doc.bounds(), doc.pixel_format());
+    let paint = FillPaint::of(doc);
+    let (canvas, fmt) = (paint.canvas, paint.fmt);
     let background = doc.background().map(|l| l.id);
-    let space = photocraft_compose::pattern::PatternSpace::of_pixels(doc);
     let (metadata, patterns) = (&doc.metadata, &doc.patterns);
     let mut failure = None;
+    // A Shallow knockout at the top level reaches what a Deep one does. Said that way, a group the layer goes into below
+    // ([`enclose`]) is not where it stops.
+    for l in doc.layers.iter_mut().filter(|l| !l.clipped && l.advanced.knockout == Knockout::Shallow) {
+        l.advanced.knockout = Knockout::Deep;
+    }
     walk(&mut doc.layers, false, &mut |l, in_cut_group| {
         if let LayerContent::Smart(sm) = &mut l.content
             && matches!(&sm.source, SmartSource::Linked { path } if photocraft_io::linked::embedded_payload(metadata, path).is_none())
@@ -234,7 +244,7 @@ fn keep_as_opened(doc: &mut Document) -> Result<()> {
         }
         if failure.is_none()
             && fill_needs_pixels(l)
-            && let Err(error) = rasterize_fill(l, canvas, fmt, patterns, space)
+            && let Err(error) = rasterize_fill(l, &paint, patterns)
         {
             failure = Some(error);
         }
@@ -298,26 +308,49 @@ fn fill_needs_pixels(l: &Layer) -> bool {
     !matches!(fill, Fill::Solid(_)) || (both && photocraft_compose::effects::has_effects(l) && !l.advanced.layer_mask_hides_effects)
 }
 
-/// Replaces the fill by its pixels inside `canvas`, laid out as the compositor lays it out for the layer with its masks,
-/// which the layer keeps. It is drawn in bands, after the memory check for the pixels it makes, so no size of canvas
-/// leaves it a fill whose layout a canvas change would move.
-fn rasterize_fill(
-    l: &mut Layer,
+/// How a document takes the pixels of its fills, as the compositor draws them.
+struct FillPaint {
     canvas: Rect,
     fmt: PixelFormat,
-    patterns: &[photocraft_doc::Pattern],
+    mode: ColorMode,
+    depth: SampleType,
+    /// The space of its pattern fills' pixels.
     space: photocraft_compose::pattern::PatternSpace,
-) -> Result<()> {
+    /// Its own CMYK profile.
+    cmyk: Option<Arc<photocraft_color::convert::CmykSpace>>,
+}
+
+impl FillPaint {
+    fn of(doc: &Document) -> Self {
+        Self {
+            canvas: doc.bounds(),
+            fmt: doc.pixel_format(),
+            mode: doc.mode,
+            depth: doc.depth,
+            space: photocraft_compose::pattern::PatternSpace::of_pixels(doc),
+            cmyk: photocraft_compose::cmyk_space(doc),
+        }
+    }
+}
+
+/// Replaces the fill by its pixels inside the canvas, drawn and laid out as the compositor does it for the layer with its
+/// masks, which the layer keeps. It is drawn in bands, after the memory check for the pixels it makes. Past the render
+/// limit it is drawn only up to the bytes Image Size resamples to; a larger one is refused, as a fill left to lay itself
+/// out would move with the canvas.
+fn rasterize_fill(l: &mut Layer, paint: &FillPaint, patterns: &[photocraft_doc::Pattern]) -> Result<()> {
+    let &FillPaint { canvas, fmt, mode, depth, space, ref cmyk } = paint;
     let pixels = u64::from(canvas.width()) * u64::from(canvas.height());
-    if pixels == 0 {
+    if pixels == 0 || !matches!(l.content, LayerContent::Fill(_)) {
         return Ok(());
     }
-    let LayerContent::Fill(fill) = &l.content else { return Ok(()) };
+    if pixels > photocraft_compose::MAX_RENDER_PIXELS && pixels.saturating_mul(fmt.bytes_per_pixel() as u64) > image_cmds::MAX_RESAMPLE_BYTES {
+        let msg = format!("the {} x {} px canvas is too large to draw its fill layers as pixels", canvas.width(), canvas.height());
+        return Err(EngineError::BadParams { cmd: CMD.into(), msg });
+    }
     let channels = fmt.channels().max(1) as u64;
     let band = pixels.min(photocraft_compose::BAND_PIXELS);
-    let inks = fmt.mode == ColorMode::Cmyk && !matches!(fill, Fill::Pattern { .. });
-    // A band of the compositor's buffer with the samples of it; of inks also the surface they come in, and its conversion.
-    let band_bytes = if inks { 20 + 2 * 20 + channels * 4 } else { 16 + channels * 4 };
+    // Of a CMYK gradient's band also the surface its inks come in, and its conversion.
+    let band_bytes = if mode == ColorMode::Cmyk { 20 + 2 * 20 + channels * 4 } else { 16 + channels * 4 };
     // The surface stores whole tiles, so a thin canvas takes far more than its pixels: count the tiles it touches.
     let tile = i64::from(photocraft_geom::TILE_SIZE);
     let touched = |from: i32, to: i32| (i64::from(to - 1).div_euclid(tile) - i64::from(from).div_euclid(tile) + 1) as u64;
@@ -328,31 +361,9 @@ fn rasterize_fill(
     let need = stored.saturating_add(pixels.saturating_mul(channels * 4)).saturating_add(band.saturating_mul(band_bytes));
     crate::memory_gate::ensure("show the opened image", need)?;
     let mut px = Surface::new(fmt);
-    let mut values: Vec<f32> = Vec::new();
-    if inks {
-        // The compositor mixes the inks of the stops, not their RGB colours.
-        let frame = photocraft_compose::fill_frame(l, canvas);
-        // They come in a surface, which holds whole tiles: a wide canvas is split into columns, not into thinner bands.
-        let tile = photocraft_geom::TILE_SIZE as u64;
-        let width = u64::from(canvas.width()).min(photocraft_compose::BAND_PIXELS / tile);
-        let height = photocraft_compose::BAND_PIXELS / width / tile * tile;
-        for y in (canvas.y0..canvas.y1).step_by(height as usize) {
-            for x in (canvas.x0..canvas.x1).step_by(width as usize) {
-                let part = Rect::new(x, y, x.saturating_add(width as i32).min(canvas.x1), y.saturating_add(height as i32).min(canvas.y1));
-                if let Some(inks) = photocraft_compose::gradient_fill::render_cmyk_fill(fill, part, frame, fmt.sample) {
-                    let inks = if inks.format() == fmt { inks } else { inks.convert(fmt) };
-                    inks.read_region_into(part, &mut values);
-                    px.write_region(part, &values);
-                }
-            }
-        }
-    } else {
-        photocraft_compose::render_fill_content_bands(l, fill, canvas, patterns, space, &mut |rows, buf| {
-            values.clear();
-            values.extend(buf.px.iter().flat_map(|p| photocraft_raster::from_rgba(&fmt, *p)));
-            px.write_region(rows, &values);
-        });
-    }
+    photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+        photocraft_compose::render_fill_content_bands(l, canvas, patterns, space, mode, depth, &mut px);
+    });
     px.prune();
     l.content = LayerContent::Raster(px);
     l.fill_cache = None;
@@ -556,6 +567,15 @@ fn open_background(doc: &mut Document) -> Option<LayerId> {
     Some(bg.id)
 }
 
+/// Gives the layer that was the Background its locks back, or takes them: a knockout layer reaches down to the Background,
+/// which the compositor knows by them, while the canvas changes need a normal layer.
+fn lock_background(doc: &mut Document, background: Option<LayerId>, locked: bool) {
+    if let Some(l) = doc.layers.first_mut().filter(|l| Some(l.id) == background) {
+        l.locks.transparency = locked;
+        l.locks.position = locked;
+    }
+}
+
 /// `surf` cut to `canvas`, with an alpha channel and nothing outside, also when it came without alpha or with an opaque
 /// default pixel.
 fn clear_outside(surf: &Surface, canvas: Rect) -> Surface {
@@ -580,10 +600,11 @@ fn clear_outside(surf: &Surface, canvas: Rect) -> Surface {
     out
 }
 
-/// Refuses a new size in pixels that the command itself would refuse too, here for the memory a second image takes.
-fn check_resample(doc: &Document, size: Size) -> Result<()> {
+/// Refuses a new size in pixels that the command itself would refuse too, here for the memory a second image takes, with
+/// `extra` bytes on top.
+fn check_resample(doc: &Document, size: Size, extra: u64) -> Result<()> {
     image_cmds::check_resample_budget(CMD, doc, size.width, size.height, "")?;
-    crate::memory_gate::ensure("show the opened image", crate::memory_gate::image_size_need(doc, size.width, size.height))
+    crate::memory_gate::ensure("show the opened image", crate::memory_gate::image_size_need(doc, size.width, size.height).saturating_add(extra))
 }
 
 /// What a Perspective Crop of the quad `corners` to `size` reads of `doc`: the box around the quad, which the command
@@ -630,15 +651,18 @@ impl CanvasStep {
             Self::Rotate { degrees, flush, interp, image_rotation, keep_guides } => {
                 crate::mode_cmds::turn_document(doc, *degrees, *flush, *interp, [0.0; 4], *image_rotation, *keep_guides)?;
             }
-            Self::Resize { cmd, resolution, resample, scale_styles } => {
+            Self::Resize { cmd, resolution, resample, scale_styles, noise } => {
                 if let Some(dpi) = resolution {
                     canvas_geom::set_resolution(doc, *dpi);
                 }
                 if let Some((size, f)) = resample
                     && *size != doc.size
                 {
-                    check_resample(doc, *size)?;
-                    image_cmds::resample_doc_with_styles(doc, cmd, size.width, size.height, *f, *scale_styles)?;
+                    // This image has other pixels than the one the command changed, so other needs.
+                    let need = noise.map(|_| image_cmds::noise_need(doc, *size)).transpose()?;
+                    check_resample(doc, *size, need.map_or(0, |(_, extra)| extra))?;
+                    let noise = (*noise).zip(need.map(|(worker, _)| worker));
+                    image_cmds::resample_doc_with_noise(doc, cmd, size.width, size.height, *f, *scale_styles, noise)?;
                 }
             }
             Self::Canvas { offset: (dx, dy), size, cut_background } => {
@@ -663,7 +687,7 @@ impl CanvasStep {
                     image_cmds::for_each_layer(&mut doc.layers, &mut |l| self::cut_board(l, canvas));
                 }
                 if let Some((size, f)) = resample {
-                    check_resample(doc, *size)?;
+                    check_resample(doc, *size, 0)?;
                     image_cmds::resample_doc(doc, "image.crop", size.width, size.height, *f)?;
                 }
                 if let Some(dpi) = resolution {
@@ -746,7 +770,13 @@ fn read(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn open(s: &mut Session, _: &Value) -> Result<Value> {
-    let mut doc = (*s.before_image()?).clone();
+    let before = s.before_image()?;
+    let mut doc = (*before).clone();
+    if s.active().is_some_and(|st| !Arc::ptr_eq(st.opened_document(), &before)) {
+        // Its Background can have transparent area by now, which only a normal layer has.
+        let background = doc.background().map(|l| l.id);
+        lock_background(&mut doc, background, false);
+    }
     doc.id = photocraft_doc::DocId::fresh();
     doc.name = format!("{} before", doc.name);
     image_cmds::reidentify_copied_layers(&mut doc);
