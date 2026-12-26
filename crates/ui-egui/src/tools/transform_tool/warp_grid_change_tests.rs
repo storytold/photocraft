@@ -201,8 +201,9 @@ fn a_flat_grid_stays_where_the_box_put_it() {
     }
 }
 
-/// A smart object that stores a flat grid under a rotated placement: the placed grid has no edits, and OK goes back to
-/// it, not to an upright one.
+/// A smart object that stores a flat grid under a rotated placement: the grid opens flat over the turned picture's
+/// upright box, as Warp lays it there (tilted, it would turn the picture again, #27072). It has no edits, and OK goes
+/// back to it.
 #[test]
 fn a_stored_flat_grid_under_a_rotation_has_no_edits() {
     let mut h = boxed(true);
@@ -213,15 +214,15 @@ fn a_stored_flat_grid_under_a_rotation_has_no_edits() {
     invoke(&mut h, "edit.transform.warp");
     let flat = mesh(&h);
     assert_eq!(cells(&h), (3, 3), "the stored grid opens");
-    assert!((flat.points[0][1] - flat.points[9][1]).abs() > 10.0, "it is rotated");
+    assert!(warp(&h).is_identity(), "it moves nothing");
     pick(&mut h, "4 x 4");
     assert!(!asks(&h), "nothing was moved");
     assert_eq!(cells(&h), (4, 4));
-    assert!(apart(&mesh(&h), &flat) < 1e-6, "it stays rotated");
+    assert!(apart(&mesh(&h), &flat) < 1e-6, "it stays flat");
     move_point(&mut h, 42);
     pick(&mut h, "3 x 3");
     press(&mut h, "OK");
-    assert!(apart(&mesh(&h), &flat) < 1e-6, "back to the placed grid");
+    assert!(apart(&mesh(&h), &flat) < 1e-6, "back to the flat grid");
 }
 
 /// A flat grid that a perspective box carried while the warp was held is still flat.
@@ -404,4 +405,63 @@ fn a_control_custom_grid_beside_an_open_question_is_refused_and_stays_open() {
     let reply = control(&mut h, "ui.dialog.confirm", json!({"dialog": id}));
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(cells(&h), (3, 3));
+}
+
+/// A stored warp on a turned smart object opens over its upright box: its moved points are edits, and OK starts from
+/// the flat grid over that box (#27072).
+#[test]
+fn a_stored_edited_grid_under_a_rotation_asks_and_starts_flat_over_its_box() {
+    let mut h = boxed(true);
+    crate::transform_tool::cancel(h.state_mut());
+    h.state_mut().run("edit.transform", json!({"rotate": 30})).unwrap();
+    h.run_steps(4);
+    invoke(&mut h, "edit.transform.warp");
+    let flat = mesh(&h);
+    pick(&mut h, "3 x 3");
+    move_point(&mut h, 33);
+    let edited = mesh(&h);
+    crate::transform_tool::commit(h.state_mut());
+    h.run_steps(8);
+    invoke(&mut h, "edit.transform.warp");
+    assert_eq!(cells(&h), (3, 3), "the grid opens as it was left");
+    assert!(apart(&mesh(&h), &edited) < 5.0);
+    pick(&mut h, "4 x 4");
+    press(&mut h, "OK");
+    assert_eq!(cells(&h), (4, 4));
+    assert!(apart(&mesh(&h), &flat) < 1e-6, "flat over the box it opened on");
+}
+
+/// The control points where the canvas shows them, with the arrow keys' move.
+fn shown(h: &H) -> BezierMesh {
+    h.state().ui.transform.as_ref().and_then(|t| t.session.warp()).expect("still warping").applied().to_mesh(1, 1)
+}
+
+/// Arrow keys that moved the whole warp (#27831) are no edit of its grid: another size asks nothing and keeps the move,
+/// also after a box mode held the warp. A moved point still asks, and OK keeps the move.
+#[test]
+fn an_arrow_move_is_no_edit_and_stays() {
+    for held in [false, true] {
+        let mut h = warping();
+        let flat = mesh(&h);
+        pick(&mut h, "3 x 3");
+        crate::transform_tool::nudge_warp(h.state_mut(), craft::behavior::kurbo::Vec2::new(30.0, 10.0), 0.0);
+        h.run_steps(2);
+        let moved = flat.map_points(|p| [p[0] + 30.0, p[1] + 10.0]);
+        assert!(apart(&shown(&h), &moved) < 1e-6);
+        if held {
+            invoke(&mut h, "edit.transform.rotate");
+            invoke(&mut h, "edit.transform.warp");
+            assert!(apart(&shown(&h), &moved) < 1e-6, "Warp mode goes on with the moved warp");
+        }
+        pick(&mut h, "4 x 4");
+        assert!(!asks(&h), "held: {held}");
+        assert_eq!(cells(&h), (4, 4));
+        assert!(apart(&shown(&h), &moved) < 1e-6, "held: {held}");
+        move_point(&mut h, 42);
+        pick(&mut h, "5 x 5");
+        assert!(asks(&h), "held: {held}");
+        press(&mut h, "OK");
+        assert_eq!(cells(&h), (5, 5));
+        assert!(apart(&shown(&h), &moved) < 1e-6, "held: {held}");
+    }
 }

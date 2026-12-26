@@ -10,10 +10,18 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_doc::{Adjustment, LayerContent, LayerId};
 use serde_json::json;
 
-use super::{AUTO_SELECT_PARAMETER, POSTERIZE_RESET};
+use super::adjustments::PropertiesCommand;
 use crate::PhotocraftApp;
 use crate::input::shortcut_dispatch::tests::app_harness;
 use crate::panels::{panel_docking, registry};
+
+fn auto_select() -> String {
+    CommandRef::from(PropertiesCommand::AutoSelectParameter).id
+}
+
+fn reset() -> String {
+    CommandRef::from(PropertiesCommand::ResetPosterize).id
+}
 
 /// A small RGB document with a Posterize layer on top, its settings (not its mask) shown in Properties.
 fn app() -> (Box<PhotocraftApp>, LayerId) {
@@ -62,12 +70,13 @@ fn history(app: &PhotocraftApp) -> Vec<String> {
 #[test]
 fn a_posterize_layer_lists_auto_select_and_reset_in_order_with_no_presets() {
     let (mut app, layer) = app();
-    let expected = [Some(AUTO_SELECT_PARAMETER), None, Some(POSTERIZE_RESET)];
-    assert_eq!(rows(&app), expected.map(|row| row.map(str::to_owned)), "no preset entries, in the reference's order");
+    assert_eq!(rows(&app), [Some(auto_select()), None, Some(reset())], "no preset entries, in the reference's order");
 
-    // Each row has an accessible name; Auto-Select Parameter is greyed and unchecked.
-    let label = |text: &str, enabled: bool| CommandState::new().enabled(enabled).title(crate::i18n::t(text).to_string());
-    assert_eq!(state(&app, AUTO_SELECT_PARAMETER), label("Auto-Select Parameter", false).checked(false));
+    // Auto-Select Parameter is the check item the adjustment kinds share: picking it here turns it on.
+    let auto = |checked: bool| CommandState::new().checked(checked).title(crate::i18n::t("Auto-Select Parameter").to_string());
+    assert_eq!(state(&app, &auto_select()), auto(false));
+    fire(&mut app, &auto_select());
+    assert_eq!(state(&app, &auto_select()), auto(true));
 
     // A targeted mask keeps today's menu: the mask rows, not the Posterize ones.
     let has_mask = app.session.active().unwrap().doc.layer(layer).unwrap().mask.is_some();
@@ -78,8 +87,8 @@ fn a_posterize_layer_lists_auto_select_and_reset_in_order_with_no_presets() {
     app.ui.properties_layer = None;
     let masked = rows(&app);
     assert!(masked.contains(&Some(crate::panels::layers_tree::MASK_OPTIONS.to_owned())), "the mask tab keeps the mask rows: {masked:?}");
-    for id in [POSTERIZE_RESET, AUTO_SELECT_PARAMETER] {
-        assert!(!masked.contains(&Some(id.to_owned())), "the mask tab does not list {id}: {masked:?}");
+    for id in [reset(), auto_select()] {
+        assert!(!masked.contains(&Some(id.clone())), "the mask tab does not list {id}: {masked:?}");
     }
 }
 
@@ -101,7 +110,6 @@ fn unmeasured_document_modes_keep_the_menu_without_posterize_rows() {
         let layer = state.active_layer.unwrap();
         assert!(matches!(state.doc.layer(layer).unwrap().content, LayerContent::Adjustment(Adjustment::Posterize { .. })), "{mode}: a Posterize layer");
         assert_eq!(rows(&app), Vec::<Option<String>>::new(), "{mode}: no Posterize rows");
-        assert!(!super::closing_rows_only(&app), "{mode}: the dock keeps every row");
     }
 }
 
@@ -111,7 +119,7 @@ fn unmeasured_document_modes_keep_the_menu_without_posterize_rows() {
 fn reset_posterize_is_in_the_shortcut_list_without_a_posterize_layer() {
     let app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     let listed = panel_docking::shortcut_panel_rows(&app);
-    let (panel, label, _) = listed.iter().find(|(_, _, command)| command.id == POSTERIZE_RESET).expect("Reset Posterize is listed");
+    let (panel, label, _) = listed.iter().find(|(_, _, command)| command.id == reset()).expect("Reset Posterize is listed");
     assert_eq!((panel.as_str(), label.as_str()), (crate::i18n::t("Properties"), crate::i18n::t("Reset Posterize")));
 }
 
@@ -120,25 +128,24 @@ fn reset_posterize_is_greyed_at_the_default_and_sets_it_back_as_one_modify_state
     let (mut app, layer) = app();
     let default = levels(&app, layer);
     let label = |enabled: bool| CommandState::new().enabled(enabled).title(crate::i18n::t("Reset Posterize").to_string());
-    assert_eq!(state(&app, POSTERIZE_RESET), label(false), "untouched levels: greyed");
+    assert_eq!(state(&app, &reset()), label(false), "untouched levels: greyed");
 
     // A greyed row fired anyway changes nothing.
     let before = history(&app);
-    fire(&mut app, POSTERIZE_RESET);
-    fire(&mut app, AUTO_SELECT_PARAMETER);
-    assert_eq!(history(&app), before, "the greyed rows do nothing");
+    fire(&mut app, &reset());
+    assert_eq!(history(&app), before, "the greyed row does nothing");
 
     app.run("layer.setAdjustment", json!({"layer": layer.0, "levels": default + 6})).unwrap();
     assert_ne!(levels(&app, layer), default);
-    assert_eq!(state(&app, POSTERIZE_RESET), label(true), "a changed levels value lights Reset Posterize");
+    assert_eq!(state(&app, &reset()), label(true), "a changed levels value lights Reset Posterize");
 
     let before = history(&app);
-    fire(&mut app, POSTERIZE_RESET);
+    fire(&mut app, &reset());
     assert_eq!(levels(&app, layer), default, "Reset Posterize sets the default levels");
     let after = history(&app);
     assert_eq!(after.len(), before.len() + 1, "one new History state: {after:?}");
     assert_eq!(after.last().map(String::as_str), Some("Modify Posterize Layer"));
-    assert_eq!(state(&app, POSTERIZE_RESET), label(false), "greyed again at the default");
+    assert_eq!(state(&app, &reset()), label(false), "greyed again at the default");
 
     app.run("edit.undo", json!({})).unwrap();
     assert_ne!(levels(&app, layer), default, "one Undo takes the reset back");
@@ -175,7 +182,7 @@ fn the_posterize_menu_ends_with_only_close_and_close_tab_group() {
     let reset = shown.iter().position(|label| label == "Reset Posterize").expect("the menu lists Reset Posterize");
     assert_eq!(shown[reset + 1..], ["Close", "Close Tab Group"], "only the closing rows follow Reset Posterize: {shown:?}");
 
-    // The mask tab's menu keeps every row the dock shows.
+    // The mask tab's menu ends the same way, after its own rows (#25389).
     let (mut masked, layer) = app();
     if masked.session.active().unwrap().doc.layer(layer).unwrap().mask.is_none() {
         masked.run("layer.layerMask.revealAll", json!({})).unwrap();
@@ -183,8 +190,6 @@ fn the_posterize_menu_ends_with_only_close_and_close_tab_group() {
     masked.ui.mask_target = true;
     masked.ui.properties_layer = None;
     let shown = drawn_menu(masked);
-    let close = shown.iter().position(|label| label == "Close").expect("the dock's Close row");
     let mask = shown.iter().position(|label| label == "Intersect Mask With Selection").expect("the mask rows");
-    assert!(close > mask + 1, "the dock's rows ahead of Close stay on the mask menu: {shown:?}");
-    assert!(shown.len() > close + 2, "and so do its rows after Close Tab Group: {shown:?}");
+    assert_eq!(shown[mask + 1..], ["Close", "Close Tab Group"], "only the closing rows follow the mask rows: {shown:?}");
 }

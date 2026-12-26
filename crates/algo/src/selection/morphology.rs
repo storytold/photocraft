@@ -40,6 +40,30 @@ fn window(m: &[f32], w: usize, h: usize, r: f32) -> Option<Window> {
     Some(Window { x0: b.x0.saturating_sub(halo), x1: b.x1.saturating_add(halo).min(w), y0: b.y0.saturating_sub(halo), y1: b.y1.saturating_add(halo).min(h) })
 }
 
+/// The lowest value in the octagon `|dx| <= r`, `|dy| <= r`, `|dx| + |dy| <= r + ⌊r/2⌋` around each pixel.
+/// [`crate::matting::morph`] reaches `r + ⌈r/2⌉`, the same for even `r`. An odd `r` takes the octagon one
+/// pixel smaller and then the four direct neighbours. Pixels outside the buffer do not count.
+pub(super) fn contract_octagon(m: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
+    let even = crate::matting::morph(m, w, h, r - r % 2, false);
+    if r.is_multiple_of(2) {
+        return even;
+    }
+    let mut out = even.clone();
+    crate::photo_util::par_rows(&mut out, w, 1, |y, row| {
+        let line = |y: Option<usize>| y.and_then(|y| even.get(y * w..(y + 1) * w)).unwrap_or_default();
+        let here = line(Some(y));
+        for other in [line(y.checked_sub(1)), line(y.checked_add(1)), here.get(1..).unwrap_or_default()] {
+            for (o, v) in row.iter_mut().zip(other) {
+                *o = o.min(*v);
+            }
+        }
+        for (o, v) in row.iter_mut().skip(1).zip(here) {
+            *o = o.min(*v);
+        }
+    });
+    out
+}
+
 pub(super) fn modify(m: &[f32], w: usize, h: usize, r: f32, kind: Kind) -> Vec<f32> {
     if w == 0 || h == 0 || w.checked_mul(h) != Some(m.len()) || m.len() > isize::MAX as usize / 4 || !r.is_finite() || r < 0.0 {
         return Vec::new();
@@ -69,6 +93,8 @@ pub(super) fn modify(m: &[f32], w: usize, h: usize, r: f32, kind: Kind) -> Vec<f
     if matches!(kind, Kind::Border) && r < EMPTY_DISTANCE && seeds.first().is_some_and(|first| seeds.iter().all(|seed| seed == first)) {
         return out;
     }
+    // Other shapes, wider bands and fractional ones were not measured: they keep the linear ramp (#26935).
+    let measured = matches!(kind, Kind::Border) && r <= 20.0 && r.fract() == 0.0 && is_one_rectangle(&seeds, cw);
     let distance = |seeds: &[bool]| {
         if r <= 5.0 { edt_bounded(seeds, cw, ch, r + 1.0) } else { edt(seeds, cw, ch) }
     };
@@ -83,6 +109,7 @@ pub(super) fn modify(m: &[f32], w: usize, h: usize, r: f32, kind: Kind) -> Vec<f
                 *out = match kind {
                     Kind::Expand => v.max((r + 1.0 - d).clamp(0.0, 1.0)),
                     Kind::Contract => 1.0 - (1.0 - v).max((r + 1.0 - d).clamp(0.0, 1.0)),
+                    Kind::Border if (*v >= 0.5) == (pass == 1) && measured => measured_border(*d, r, pass == 1),
                     Kind::Border if (*v >= 0.5) == (pass == 1) => (1.0 - (d - 1.0) / r).clamp(0.0, 1.0),
                     Kind::Border => *out,
                 };
@@ -95,6 +122,27 @@ pub(super) fn modify(m: &[f32], w: usize, h: usize, r: f32, kind: Kind) -> Vec<f
         }
     }
     out
+}
+
+/// Whether the selected pixels of `seeds`, rows of `w`, fill one rectangle.
+fn is_one_rectangle(seeds: &[bool], w: usize) -> bool {
+    let mut rows = seeds.chunks_exact(w).skip_while(|row| !row.contains(&true));
+    let Some(first) = rows.next() else { return false };
+    let runs = first.chunk_by(|a, b| a == b).filter(|run| run.first() == Some(&true)).count();
+    runs == 1 && rows.skip_while(|row| *row == first).all(|row| !row.contains(&true))
+}
+
+/// Border's strength `d` px from the other side of a rectangle's edge, for whole widths up to 20 px: it falls by a whole
+/// number of levels per pixel, and odd widths have a single full pixel, the first inside the edge (#26935).
+fn measured_border(d: f32, r: f32, inside: bool) -> f32 {
+    let odd = r % 2.0 == 1.0;
+    let steps = if odd && !inside { d } else { d - 1.0 };
+    let width = if odd { r + 1.0 } else { r };
+    // The rounded step can leave a few levels at the end of the band.
+    if steps >= width {
+        return 0.0;
+    }
+    ((255.0 - steps * (255.0 / width).round()) / 255.0).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
