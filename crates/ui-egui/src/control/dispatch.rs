@@ -791,7 +791,7 @@ fn pen_path_op_param(p: &Value) -> std::result::Result<Option<String>, String> {
 
 /// The marquee's Style (`normal`, `fixedRatio`, `fixedSize`) and its Width and Height, which must fit the range the
 /// style (the new one, else the current one) gives them. They are the options of the marquee this request picks, else of
-/// the current one; with another tool they go to both marquees, which each keep their own.
+/// the current one; with another tool they go to both marquees. A size alone then needs both to have the same Style.
 fn marquee_params(app: &PhotocraftApp, p: &Value) -> std::result::Result<Vec<(Tool, crate::state::MarqueeOptions)>, String> {
     let style = match p.get("marqueeStyle") {
         None => None,
@@ -814,10 +814,14 @@ fn marquee_params(app: &PhotocraftApp, p: &Value) -> std::result::Result<Vec<(To
         return Ok(Vec::new());
     }
     let picked = tool_param(p)?.unwrap_or(app.ui.tool);
-    let has_style = app.ui.tool_options.marquee(picked).is_some();
+    let o = &app.ui.tool_options;
+    let has_style = o.marquee(picked).is_some();
+    if !has_style && style.is_none() && o.rect_marquee.style != o.ellipse_marquee.style {
+        return Err("marqueeSize needs marqueeStyle, or the marquee as tool: the two marquees have different styles".into());
+    }
     let mut marquees = Vec::new();
     for tool in [Tool::RectMarquee, Tool::EllipseMarquee] {
-        let Some(mut options) = app.ui.tool_options.marquee(tool).filter(|_| tool == picked || !has_style).cloned() else { continue };
+        let Some(mut options) = o.marquee(tool).filter(|_| tool == picked || !has_style).cloned() else { continue };
         if let Some(style) = style {
             options.set_style(style);
         }

@@ -992,6 +992,9 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     // The marquee's and the Slice tool's Width and Height are a ratio or a size in px, as their
     // Style says.
     for (marquee, d) in [(&mut o.rect_marquee, &d.rect_marquee), (&mut o.ellipse_marquee, &d.ellipse_marquee)] {
+        if !matches!(marquee.style.as_str(), "normal" | "fixedRatio" | "fixedSize") {
+            marquee.style.clone_from(&d.style);
+        }
         let (lo, hi) = style_range(&marquee.style).into_inner();
         fit(&mut marquee.width, lo, hi, d.width);
         fit(&mut marquee.height, lo, hi, d.height);

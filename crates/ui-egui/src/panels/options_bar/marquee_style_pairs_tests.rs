@@ -53,6 +53,13 @@ fn current(h: &H) -> &MarqueeOptions {
     ui.tool_options.marquee(ui.tool).unwrap()
 }
 
+/// A click on the canvas with the tool.
+fn click(app: &mut PhotocraftApp) {
+    for event in [ToolEvent::Down { x: 200.0, y: 20.0, pressure: 1.0 }, ToolEvent::Up { x: 200.0, y: 20.0 }] {
+        tool_event(app, event, Modifiers::NONE);
+    }
+}
+
 /// Types `text` over the Width or Height field, with no Enter.
 fn type_side(h: &mut H, label: &str, text: &str) {
     let named = |n: &egui_kittest::Node<'_>| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == label);
@@ -101,16 +108,18 @@ fn each_marquee_keeps_its_own_style_values_and_units() {
         h.key_press(Key::Enter);
         h.run_steps(2);
         let set = current(&h).clone();
-        assert_eq!((set.style.as_str(), set.width, set.unit.as_str(), set.height_unit()), ("fixedSize", 100.0, "pixels", "inches"), "{first:?}");
+        assert_eq!((set.style.as_str(), set.unit.as_str(), set.height_unit()), ("fixedSize", "pixels", "inches"), "{first:?}");
+        assert_eq!((set.width, set.height), (100.0, 144.0), "2 in at the document's 72 ppi");
+        click(h.state_mut());
+        let bounds = h.state().session.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+        assert_eq!((bounds.width(), bounds.height()), (100, 144), "a click with {first:?} selects its size");
+        h.state_mut().run("select.deselect", json!({})).unwrap();
 
         h.state_mut().ui.tool = other;
         h.run_steps(3);
         assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Style").value().as_deref(), Some("Normal"), "{other:?}'s bar");
-        let app = h.state_mut();
-        for event in [ToolEvent::Down { x: 200.0, y: 100.0, pressure: 1.0 }, ToolEvent::Up { x: 200.0, y: 100.0 }] {
-            tool_event(app, event, Modifiers::NONE);
-        }
-        assert!(app.session.active().unwrap().doc.selection.is_none(), "a click with {other:?} selects nothing");
+        click(h.state_mut());
+        assert!(h.state().session.active().unwrap().doc.selection.is_none(), "a click with {other:?} selects nothing");
 
         // A Width still being typed when the tool changes stays with its own tool.
         pick(&mut h, "Fixed Size");

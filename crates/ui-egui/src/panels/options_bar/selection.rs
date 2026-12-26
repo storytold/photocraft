@@ -462,6 +462,10 @@ fn constraint_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
         |env| env.id_salt = Some(egui::Id::unique(("marquee-constraint", tool))),
         |ui| ConstraintFields::new(Bind::bound(&mut constraint)).size_units(width_kind, &entries, dpi, size).height_unit(height_kind).show(ui),
     );
+    // Only an edit borrows the tracked options mutably.
+    if !out.changed && out.unit_picked.is_none() {
+        return;
+    }
     let Some(marquee) = app.ui.tool_options.marquee_mut(tool) else { return };
     if out.changed {
         let (style, w, h) = match constraint {
