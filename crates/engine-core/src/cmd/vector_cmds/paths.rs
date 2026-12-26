@@ -209,14 +209,7 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
             match doc.paths.iter_mut().find(|q| q.name == n) {
                 Some(q) => {
                     q.path = merge(Some(&q.path), path)?;
-                    // A symmetry path edited into one that gives no symmetry is no longer the active one,
-                    // whether or not its symmetry is in force: it has none to give.
-                    if q.symmetry.as_ref().is_some_and(|sym| sym.active)
-                        && !crate::symmetry_cmds::gives_symmetry(q)
-                        && let Some(sym) = q.symmetry.as_mut()
-                    {
-                        sym.active = false;
-                    }
+                    end_lost_symmetry(q);
                 }
                 None => doc.paths.push(NamedPath { name: n, path: merge(None, path)?, psd_raw: None, symmetry: None }),
             }
@@ -436,6 +429,35 @@ fn map_selected_points(path: &Path, anchors: &[[usize; 2]], map: &PathMap) -> Re
     Ok(out)
 }
 
+/// A symmetry path edited into one that gives no symmetry is no longer the active one, whether or not
+/// its symmetry is in force: it has none to give.
+fn end_lost_symmetry(named: &mut NamedPath) {
+    if named.symmetry.as_ref().is_some_and(|sym| sym.active)
+        && !crate::symmetry_cmds::gives_symmetry(named)
+        && let Some(sym) = named.symmetry.as_mut()
+    {
+        sym.active = false;
+    }
+}
+
+/// The History step name of a `path.transform`: Edit › Transform's rotations of a whole path are
+/// named Rotate (#29734), and the shape tools' box round one component, named by its anchors, Transform Path (#34018).
+fn transform_step_name(p: &Value) -> Result<&'static str> {
+    let anchors = p.get("anchors").is_some_and(|v| !v.is_null());
+    match p.get("stepName") {
+        None | Some(Value::Null) if anchors => Ok("Transform Points"),
+        None | Some(Value::Null) => Ok(TRANSFORM_PATH),
+        Some(name) if name.as_str() == Some(TRANSFORM_PATH) => Ok(TRANSFORM_PATH),
+        Some(name) if name.as_str() == Some(crate::transform_cmds::ROTATE) && !anchors => Ok(crate::transform_cmds::ROTATE),
+        Some(_) => Err(bad("path.transform", "`stepName` must be \"Transform Path\", or \"Rotate\" without `anchors`")),
+    }
+}
+
+/// The `check_params` hook: a wrong `stepName` is refused before a floating selection drops.
+pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == "path.transform" { transform_step_name(p).map(|_| ()) } else { Ok(()) }
+}
+
 pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.transform";
     let name = p.get("name").and_then(Value::as_str).unwrap_or("work").to_owned();
@@ -457,13 +479,6 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
     // The anchors of a point-level transform (Free Transform Points, #13209), checked against the
     // path before anything changes: a stale anchor list must refuse, not move another point.
     let anchors = anchor_list(CMD, p)?;
-    // The shape tools' box round one component of a shape names that component's anchors (#34018).
-    let label = match p.get("stepName") {
-        None | Some(Value::Null) if anchors.is_some() => "Transform Points",
-        None | Some(Value::Null) => TRANSFORM_PATH,
-        Some(v) if v.as_str() == Some(TRANSFORM_PATH) => TRANSFORM_PATH,
-        Some(_) => return Err(bad(CMD, "`stepName` must be \"Transform Path\"")),
-    };
     if let Some(anchors) = &anchors {
         acted_on_bounds(CMD, &transform_target(s, p, layer_id, vector_mask)?, Some(anchors))?;
     }
@@ -540,6 +555,7 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
         PathMap::Projective(h) => json!({ "name": name, "homography": h.0 }),
         PathMap::Warp(_) => json!({ "name": name, "warp": true }),
     };
+    let label = transform_step_name(p)?;
     if !vector_mask
         && let Some(id) = layer_id
         && s.active().and_then(|d| d.doc.layer(id)).is_some_and(|layer| matches!(layer.content, LayerContent::Shape(_)))
@@ -562,6 +578,10 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
         })?;
         return Ok(out);
     }
+    // The painting symmetry taken from the path moves with it, as with `path.set`. A layer's path does
+    // not: `paint.transformSymmetry` moves that one.
+    let source = if is_work(Some(&name)) { "work" } else { name.as_str() };
+    let follows = layer_id.is_none() && crate::symmetry_cmds::follows_path(s, source);
     s.edit(label, |doc, _| {
         let path = path_mut(doc, &name, layer_id)?;
         *path = match &anchors {
@@ -572,8 +592,16 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
                 PathMap::Warp(w) => map_path(path, None, Some(w))?,
             },
         };
+        if layer_id.is_none()
+            && let Some(named) = doc.paths.iter_mut().find(|q| q.name == name)
+        {
+            end_lost_symmetry(named);
+        }
         Ok(())
     })?;
+    if follows {
+        crate::symmetry_cmds::follow_path_edit(s, source);
+    }
     Ok(out)
 }
 
