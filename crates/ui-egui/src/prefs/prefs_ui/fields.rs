@@ -1301,6 +1301,8 @@ pub(super) fn choice_label(v: &str) -> String {
         "adobe" => "PhotoCraft".into(),
         "winTab" => "WinTab".into(),
         "exr" => "EXR".into(),
+        // Edit Log Items entry, in title case (#25939).
+        "sessionsOnly" => "Sessions Only".into(),
         // Export › Quick Export Format, as the reference application lists them (#13783).
         "png" => "PNG".into(),
         "jpg" => "JPG".into(),

@@ -199,7 +199,7 @@ fn cache_tile_size_compat<'de, D: serde::Deserializer<'de>>(d: D) -> std::result
 }
 choice!(UiFontSize { Tiny = "tiny", Small = "small", Medium = "medium", Large = "large" } default Small);
 choice!(LogDestination { Metadata = "metadata", TextFile = "textFile", Both = "both" } default Metadata);
-choice!(LogDetail { SessionsOnly = "sessionsOnly", Concise = "concise", Detailed = "detailed" } default Concise);
+choice!(LogDetail { SessionsOnly = "sessionsOnly", Concise = "concise", Detailed = "detailed" } default SessionsOnly);
 choice!(Ask { Always = "always", Never = "never", Ask = "ask" } default Always);
 choice!(QuickExportFormat { Png = "png", Jpg = "jpg", Gif = "gif", Webp = "webp", Exr = "exr" } default Png);
 choice!(ExportLocation { Ask = "ask", SameFolder = "sameFolder" } default Ask);
@@ -981,7 +981,7 @@ pub struct HistoryLog {
 
 impl Default for HistoryLog {
     fn default() -> Self {
-        Self { enabled: false, destination: LogDestination::Metadata, file_path: String::new(), detail: LogDetail::Concise }
+        Self { enabled: false, destination: LogDestination::Metadata, file_path: String::new(), detail: LogDetail::SessionsOnly }
     }
 }
 
@@ -2925,6 +2925,10 @@ impl Session {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "prefs/history_log_default_tests.rs"]
+mod history_log_default_tests;
 
 #[cfg(test)]
 #[path = "prefs/artboard_guides_prefs_tests.rs"]

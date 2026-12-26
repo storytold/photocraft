@@ -86,6 +86,7 @@ fn scoped_pick(app: &PhotocraftApp, target: InactiveSample, at: [f64; 2], size: 
 
 /// Native ink sample and its document-profile RGB stand-in, sharing the RGB sampler's box and source.
 pub(crate) fn native_color(app: &PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource) -> Option<([f32; 3], [f32; 4])> {
+    let at = pattern_wrapped(app, at);
     native_color_in(app.session.active()?, at, size.pixels(), f64::from(app.current_zoom()), SampleLayers::parse(source.id())?)
 }
 
@@ -107,6 +108,7 @@ pub(crate) fn native_lab(app: &PhotocraftApp, at: [f64; 2], size: SampleSize, so
         return None;
     }
     let zoom = f64::from(app.current_zoom());
+    let at = pattern_wrapped(app, at);
     photocraft_engine::sample_cmds::sample_lab_at(&st.doc, st.active_layer, at[0], at[1], size.pixels(), Some(zoom), SampleLayers::parse(source.id())?)
 }
 
@@ -195,7 +197,7 @@ pub fn sample_color(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, sou
 /// [`sample_color`] at the view zoom `zoom` (screen pixels per document pixel) instead of the front view's: a second
 /// view of the active document can show another zoom (#16893).
 fn sample_color_at_zoom(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource, zoom: f64) -> Option<[f32; 3]> {
-    let [x, y] = at;
+    let [x, y] = pattern_wrapped(app, at);
     if !(x.is_finite() && y.is_finite()) {
         return None;
     }
@@ -227,16 +229,37 @@ pub fn pick_for(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source:
         return scoped_pick(app, target, at, size, source).map(|(rgb, _)| rgb);
     }
     if let Some((surface, canvas)) = eyedropper.then(|| targeted_mask_source(app, source)).flatten() {
-        return sample_gray_plane(surface, canvas, at, size.pixels());
+        return sample_gray_plane(surface, canvas, pattern_wrapped(app, at), size.pixels());
     }
     sample_color(app, at, size, source).map(|rgb| if picks_in_colour(app) { rgb } else { [photocraft_color::convert::rgb_to_gray(rgb); 3] })
 }
 
-/// Whether document point `at` lies off the active document's image, on the pasteboard around it.
+/// Whether document point `at` lies off the active document's image, on the pasteboard around it. Never with
+/// Pattern Preview on: the copies of the document cover the pasteboard.
 pub fn off_image(app: &PhotocraftApp, at: [f64; 2]) -> bool {
+    off_document(app, pattern_wrapped(app, at))
+}
+
+/// Whether document point `at` lies off the active document itself, also where Pattern Preview shows a copy of it:
+/// outside the image area (the scroll bars, another panel) no copy is drawn.
+pub fn off_document(app: &PhotocraftApp, at: [f64; 2]) -> bool {
     let Some(st) = app.session.active() else { return false };
     let (w, h) = (f64::from(st.doc.size.width), f64::from(st.doc.size.height));
     at.iter().all(|v| v.is_finite()) && !((0.0..w).contains(&at[0]) && (0.0..h).contains(&at[1]))
+}
+
+/// View › Pattern Preview shows the document repeated round itself: a point on one of the copies
+/// samples the document where that copy shows it. With Pattern Preview off, `at` is returned as is.
+// ponytail: only the sampled point wraps; a Sample Size box over a canvas edge still stops at it.
+pub(crate) fn pattern_wrapped(app: &PhotocraftApp, at: [f64; 2]) -> [f64; 2] {
+    let Some(st) = app.session.active().filter(|_| app.ui.view.pattern_preview) else { return at };
+    let b = st.doc.bounds();
+    let (w, h) = (f64::from(b.width()), f64::from(b.height()));
+    if w <= 0.0 || h <= 0.0 {
+        return at;
+    }
+    let (x0, y0) = (f64::from(b.x0), f64::from(b.y0));
+    [x0 + (at[0] - x0).rem_euclid(w), y0 + (at[1] - y0).rem_euclid(h)]
 }
 
 /// Whether the Eyedropper's pick reads the targeted raster mask rather than the image (`pick`).
@@ -306,6 +329,7 @@ pub(crate) fn multichannel_ink_gray(app: &PhotocraftApp, at: [f64; 2], size: Sam
         ChannelTarget::Alpha(index) => doc.channels.get(index),
         _ => None,
     }?;
+    let at = pattern_wrapped(app, at);
     let rect = sample_rect_at(at[0], at[1], size.pixels(), Some(f64::from(app.current_zoom())), doc.bounds())?;
     // Spot channels store ink density, with white document tone at zero ink; an alpha channel stores its tone directly.
     let plane = mean_plane(&ink.surface, rect)?;

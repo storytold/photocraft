@@ -109,6 +109,11 @@ impl<'a> ShapePaints<'a> {
         Self { patterns: PreparedPatterns::new(&doc.patterns, PREPARED_PATTERN_BYTES).in_doc(doc), canvas: doc.bounds() }
     }
 
+    /// Whether `fill` is a pattern that paints: one `doc` holds and can convert. A missing pattern paints nothing.
+    pub fn paints_pattern(&self, fill: &Fill) -> bool {
+        matches!(fill, Fill::Pattern { name, id, .. } if self.patterns.get(id, name).is_some())
+    }
+
     /// [`compile_shape`] with the patterns converted so far.
     pub fn compile(&self, shape: &ShapeLayer, tol: f64, coverage: Rect) -> CompiledShape {
         CompiledShape::with_paints(shape, tol, coverage, self.canvas, &|fill, bounds| {

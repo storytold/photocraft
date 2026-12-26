@@ -2,6 +2,7 @@
 //! Indic script's). The layer's text keeps the digits as typed; only the shaped paragraph text
 //! changes.
 
+use photocraft_doc::TextLayer;
 use photocraft_doc::text::Digits;
 
 /// The Indic blocks U+0900–U+0D7F are 128 code points each, with their digits at +0x66.
@@ -144,4 +145,32 @@ pub(crate) fn styled(ch: char, d: Digits, ctx: Context) -> char {
         _ => block_of(d).map_or('0' as u32, |b| b + DIGITS_AT),
     };
     char::from_u32(zero + v).unwrap_or(ch)
+}
+
+/// The layer's text with its digits as its runs' digit styles draw them (the context starting over
+/// at each `\n` or `\r`, as layout's paragraphs do), or `None` when no run restyles digits. For
+/// checks on the drawn characters, such as which served fallback a layer needs; text offsets are
+/// not kept.
+pub fn restyled_digits_text(t: &TextLayer) -> Option<String> {
+    let runs = t.char_runs();
+    if runs.iter().all(|r| r.style.digits == Digits::AsTyped) {
+        return None;
+    }
+    let mut out = String::with_capacity(t.text.len());
+    let mut ctx = Context::default();
+    let mut start = 0;
+    for run in &runs {
+        let end = (start + run.len).min(t.text.len());
+        for ch in t.text[start..end].chars() {
+            if matches!(ch, '\n' | '\r') {
+                ctx = Context::default();
+                out.push(ch);
+                continue;
+            }
+            out.push(styled(ch, run.style.digits, ctx));
+            ctx.see(ch);
+        }
+        start = end;
+    }
+    Some(out)
 }

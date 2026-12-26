@@ -186,7 +186,7 @@ fn export_to_files_and_pdf() {
     let psd = photocraft_io::import("x.psd", &std::fs::read(r["files"][0].as_str().unwrap()).unwrap()).unwrap().document;
     assert_eq!(psd.artboards()[0].2.rect, Rect::new(0, 0, 10, 10));
     let pdf = join(&d, "boards.pdf");
-    let r = s.execute("file.export.artboardsToPdf", json!({"path": pdf})).unwrap();
+    let r = s.execute("file.export.artboardsToPdf", json!({"path": pdf, "includeIcc": false})).unwrap();
     assert_eq!(r["pages"], 2);
     let bytes = std::fs::read(&pdf).unwrap();
     assert!(bytes.starts_with(b"%PDF-1.4"));
@@ -547,26 +547,110 @@ fn duplicate_artboard_lands_beside_the_original_with_its_contents() {
 }
 
 #[test]
-fn duplicating_several_artboards_places_each_copy_in_a_free_spot() {
-    let mut s = session(8);
-    let a = board_with_square(&mut s);
-    let b = s.execute("layer.new.artboard", json!({"rect": [10, 100, 40, 40]})).unwrap()["layer"].as_u64().unwrap();
-    s.execute("layer.select", json!({"layer": a.0})).unwrap();
-    s.execute("layer.select", json!({"layer": b, "mode": "add"})).unwrap();
-    let r = s.execute("layer.duplicate", json!({})).unwrap();
-    assert_eq!(r["layers"].as_array().unwrap().len(), 2);
-    let boards: Vec<Rect> = doc(&s).artboards().iter().map(|b| b.2.rect).collect();
-    assert_eq!(boards.len(), 4);
-    for (i, x) in boards.iter().enumerate() {
-        for y in &boards[i + 1..] {
-            assert!(x.intersect(y).is_empty(), "{x:?} overlaps {y:?}");
-        }
+fn layer_via_copy_lands_an_artboard_beside_the_original() {
+    // #11347: ⌘J left the copy exactly on the original, as Duplicate Layer did before #1531.
+    for depth in [8, 16, 32] {
+        let mut s = session(depth);
+        let gid = board_with_square(&mut s);
+        let size = doc(&s).size;
+        let copy = s.execute("layer.new.layerViaCopy", json!({})).unwrap()["layer"].as_u64().unwrap();
+        assert_eq!(board_rect(&s, gid.0), Rect::new(10, 10, 50, 50), "the original stays");
+        assert_eq!(board_rect(&s, copy), Rect::new(150, 10, 190, 50), "{depth}");
+        assert!(red_at(&s, 155, 15), "the copy's contents moved with it");
+        assert!(red_at(&s, 15, 15), "the original's contents stay");
+        assert_eq!(doc(&s).layer(LayerId(copy)).unwrap().name, "Board copy");
+        // One undo step: the copy and the canvas growth go together.
+        s.undo();
+        assert_eq!(doc(&s).artboards().len(), 1);
+        assert_eq!(doc(&s).size, size);
     }
-    let canvas = doc(&s).bounds();
-    assert!(boards.iter().all(|r| r.intersect(&canvas) == *r), "{boards:?} in {canvas:?}");
-    // One undo step.
-    s.undo();
+}
+
+/// Layer via Copy of a board past the canvas origin (as a PSD can hold one) shifts the document to
+/// show it; the Color Samplers shift with it, as they do for Duplicate Layer.
+#[test]
+fn layer_via_copy_of_a_board_past_the_origin_moves_the_color_samplers_with_the_document() {
+    let mut s = session(8);
+    let gid = board_with_square(&mut s);
+    s.edit("past the origin", |doc, _| {
+        doc.layer_mut(gid).and_then(|l| l.artboard_mut()).unwrap().rect = Rect::new(-20, 0, 20, 40);
+        Ok(())
+    })
+    .unwrap();
+    // Placed directly, since the Color Sampler commands live in photocraft-engine-paint.
+    s.active_mut().unwrap().color_samplers.push([10.5, 10.5]);
+    s.execute("layer.new.layerViaCopy", json!({})).unwrap();
+    assert_eq!(board_rect(&s, gid.0), Rect::new(0, 0, 40, 40), "the document shifted right 20");
+    assert_eq!(s.active().unwrap().color_samplers, [[30.5, 10.5]]);
+}
+
+#[test]
+fn layer_via_copy_keeps_a_layer_on_its_artboard_in_place() {
+    let mut s = session(8);
+    let (red, a, _) = two_boards(&mut s);
+    s.execute("layer.select", json!({"layer": red.0})).unwrap();
+    let copy = LayerId(s.execute("layer.new.layerViaCopy", json!({})).unwrap()["layer"].as_u64().unwrap());
+    assert_eq!(doc(&s).artboard_of(copy), Some(a));
+    assert_eq!(content(&s, copy), content(&s, red));
     assert_eq!(doc(&s).artboards().len(), 2);
+}
+
+#[test]
+fn layer_via_copy_with_no_room_beside_the_artboard_changes_nothing() {
+    let mut s = session(8);
+    s.execute("layer.new.artboard", json!({"x": i32::MAX - 50, "y": 0, "width": 50, "height": 50})).unwrap();
+    let before = doc(&s).clone();
+    let error = s.execute("layer.new.layerViaCopy", json!({})).expect_err("no room right of the board");
+    assert!(error.to_string().contains("no room"), "{error}");
+    assert!(*doc(&s) == before, "the document stays as it was");
+}
+
+#[test]
+fn duplicating_several_artboards_places_each_copy_in_a_free_spot() {
+    for command in ["layer.duplicate", "layer.new.layerViaCopy"] {
+        let mut s = session(8);
+        let a = board_with_square(&mut s);
+        let b = s.execute("layer.new.artboard", json!({"rect": [10, 100, 40, 40]})).unwrap()["layer"].as_u64().unwrap();
+        s.execute("layer.select", json!({"layer": a.0})).unwrap();
+        s.execute("layer.select", json!({"layer": b, "mode": "add"})).unwrap();
+        let r = s.execute(command, json!({})).unwrap();
+        let copies = r["layers"].as_array().unwrap();
+        assert_eq!(copies.len(), 2, "{command}");
+        // The originals stay; each copy goes right of its own, the artboard gap away.
+        assert_eq!(board_rect(&s, a.0), Rect::new(10, 10, 50, 50), "{command}");
+        assert_eq!(board_rect(&s, b), Rect::new(10, 100, 50, 140), "{command}");
+        let mut beside: Vec<Rect> = copies.iter().map(|id| board_rect(&s, id.as_u64().unwrap())).collect();
+        beside.sort_by_key(|r| r.y0);
+        assert_eq!(beside, [Rect::new(150, 10, 190, 50), Rect::new(150, 100, 190, 140)], "{command}");
+        let boards: Vec<Rect> = doc(&s).artboards().iter().map(|b| b.2.rect).collect();
+        assert_eq!(boards.len(), 4, "{command}");
+        for (i, x) in boards.iter().enumerate() {
+            for y in &boards[i + 1..] {
+                assert!(x.intersect(y).is_empty(), "{command}: {x:?} overlaps {y:?}");
+            }
+        }
+        let canvas = doc(&s).bounds();
+        assert!(boards.iter().all(|r| r.intersect(&canvas) == *r), "{command}: {boards:?} in {canvas:?}");
+        // One undo step.
+        s.undo();
+        assert_eq!(doc(&s).artboards().len(), 2, "{command}");
+    }
+}
+
+#[test]
+fn copying_several_artboards_changes_nothing_when_one_copy_has_no_room() {
+    // Copies are made bottom to top, so the failure comes after the first copy has landed.
+    for command in ["layer.duplicate", "layer.new.layerViaCopy"] {
+        let mut s = session(8);
+        let a = board_with_square(&mut s);
+        let b = s.execute("layer.new.artboard", json!({"x": i32::MAX - 50, "y": 0, "width": 50, "height": 50})).unwrap()["layer"].as_u64().unwrap();
+        s.execute("layer.select", json!({"layer": a.0})).unwrap();
+        s.execute("layer.select", json!({"layer": b, "mode": "add"})).unwrap();
+        let before = doc(&s).clone();
+        let error = s.execute(command, json!({})).expect_err(command);
+        assert!(error.to_string().contains("no room"), "{command}: {error}");
+        assert!(*doc(&s) == before, "{command}: the document stays as it was");
+    }
 }
 
 #[test]
@@ -1470,4 +1554,89 @@ fn new_layers_made_with_a_top_level_layer_selected_stay_at_the_top_level() {
     }
     let after: Vec<usize> = doc(&s).artboards().iter().map(|(b, ..)| doc(&s).layer(*b).and_then(Layer::children).map_or(0, <[Layer]>::len)).collect();
     assert_eq!(after, boards, "no board gained a layer");
+}
+
+/// #28499 review: a gradient with Align with Layer off looks the same on the canvas and in the board's own document.
+#[test]
+fn an_unaligned_gradient_on_a_board_exports_as_the_canvas_shows_it() {
+    use photocraft_doc::{Effect, FxCommon, FxPaint, Gradient, StrokeFx, StrokePosition};
+    let mut s = session(8);
+    s.execute("layer.new.artboard", json!({"x": 200, "y": 0, "width": 50, "height": 50, "name": "Second"})).unwrap();
+    let board = doc(&s).artboards().into_iter().find(|b| b.1 == "Second").unwrap().0;
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("style", |d, active| {
+        let id = active.unwrap();
+        let common = || FxCommon::new(photocraft_color::BlendMode::Normal, 1.0);
+        let gradient = Gradient { stops: vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], angle: 0.0, align: false, ..Gradient::default() };
+        let layer = d.layer_mut(id).unwrap();
+        layer.surface_mut().unwrap().fill_rect(Rect::new(210, 10, 240, 40), &[1.0, 0.0, 0.0, 1.0]);
+        layer.effects.items = vec![
+            Effect::Stroke(StrokeFx {
+                common: common(),
+                size: 3.0,
+                position: StrokePosition::Outside,
+                paint: FxPaint::Gradient(gradient.clone()),
+                overprint: false,
+                fill: Default::default(),
+            }),
+            Effect::GradientOverlay { common: common(), gradient, dither: false, interpolation: None },
+        ];
+        layer.effects.enabled = true;
+        assert!(d.in_artboard(id), "the layer is on the board");
+        Ok(())
+    })
+    .unwrap();
+    let one = photocraft_compose::flatten(&artboard_document(doc(&s), board).unwrap().unwrap());
+    let canvas = photocraft_compose::render(doc(&s), Rect::new(200, 0, 250, 50));
+    assert!(one.px.iter().zip(&canvas.px).all(|(a, b)| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3)));
+    let at = |x: usize| one.px[25 * 50 + x][0];
+    assert!(at(12) + 0.3 < at(37), "the gradient runs over the layer: {} {}", at(12), at(37));
+    // Align with Layer still moves the stroke's gradient on a board.
+    let mut aligned = doc(&s).clone();
+    let id = s.active().unwrap().active_layer.unwrap();
+    for e in &mut aligned.layer_mut(id).unwrap().effects.items {
+        if let Effect::Stroke(StrokeFx { paint: FxPaint::Gradient(g), .. }) = e {
+            g.align = true;
+        }
+    }
+    let in_stroke = Rect::new(212, 41, 213, 42);
+    let red = |d: &Document| photocraft_compose::render(d, in_stroke).px[0][0];
+    assert!((red(&aligned) - red(doc(&s))).abs() > 0.02, "{} {}", red(&aligned), red(doc(&s)));
+    // Baking the effects renders the layer alone, and keeps the picture.
+    s.execute("file.scripts.flattenAllLayerEffects", json!({})).unwrap();
+    let baked = photocraft_compose::render(doc(&s), Rect::new(200, 0, 250, 50));
+    assert!(baked.px.iter().zip(&canvas.px).all(|(a, b)| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01)), "the bake matches the canvas");
+}
+
+/// #28499 review: a board's file that includes the boards above it shows their unaligned gradients as the canvas does.
+#[test]
+fn an_overlapping_boards_unaligned_gradient_exports_as_the_canvas_shows_it() {
+    use photocraft_doc::{Effect, FxCommon, Gradient};
+    let mut s = session(8);
+    s.execute("layer.new.artboard", json!({"x": 0, "y": 0, "width": 60, "height": 50, "name": "Below"})).unwrap();
+    let below = doc(&s).artboards().into_iter().find(|b| b.1 == "Below").unwrap().0;
+    s.execute("layer.new.artboard", json!({"x": 40, "y": 0, "width": 60, "height": 50, "name": "Above"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("style", |d, active| {
+        let id = active.unwrap();
+        let gradient = Gradient { stops: vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], angle: 0.0, align: false, ..Gradient::default() };
+        let layer = d.layer_mut(id).unwrap();
+        layer.surface_mut().unwrap().fill_rect(Rect::new(40, 0, 100, 50), &[1.0, 0.0, 0.0, 1.0]);
+        layer.effects.items =
+            vec![Effect::GradientOverlay { common: FxCommon::new(photocraft_color::BlendMode::Normal, 1.0), gradient, dither: false, interpolation: None }];
+        layer.effects.enabled = true;
+        assert!(d.in_artboard(id), "the layer is on the upper board");
+        Ok(())
+    })
+    .unwrap();
+    let files = chosen_documents(doc(&s), &json!({"artboards": [below.0]}), true).unwrap();
+    let one = photocraft_compose::flatten(&files[0]);
+    let canvas = photocraft_compose::render(doc(&s), Rect::new(0, 0, 60, 50));
+    // The overlap: columns 40..60 of the board.
+    for y in [10, 25, 40] {
+        for x in 42..58 {
+            let (a, b) = (one.px[y * 60 + x], canvas.px[y * 60 + x]);
+            assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-3), "({x}, {y}): {a:?} against {b:?}");
+        }
+    }
 }

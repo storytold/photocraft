@@ -1029,11 +1029,13 @@ pub(crate) fn check_export_working_profile(s: &Session, id: &str, p: &Value) -> 
             let prefs = s.prefs().export.clone();
             let path =
                 p.get("path").and_then(Value::as_str).filter(|path| !path.is_empty()).map(str::to_owned).or_else(|| crate::web_cmds::quick_export_target(s));
-            let format = path.map(|path| {
-                crate::file_cmds::extension(&path).unwrap_or_else(|| {
-                    serde_json::to_value(prefs.quick_export_format).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default()
-                })
-            });
+            let preferred = || serde_json::to_value(prefs.quick_export_format).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
+            // A `dir` alone writes in Export Preferences' format.
+            let dir = p.get("dir").and_then(Value::as_str).is_some_and(|dir| !dir.is_empty());
+            let format = match path {
+                Some(path) => Some(crate::file_cmds::extension(&path).unwrap_or_else(preferred)),
+                None => dir.then(preferred),
+            };
             !prefs.convert_to_srgb && format.as_deref() == Some("webp")
         }
         _ => false,
@@ -1056,7 +1058,16 @@ pub fn profile_from_bytes(bytes: &Arc<Vec<u8>>) -> std::result::Result<Arc<Profi
             return Ok(p.clone());
         }
     }
-    let p = Arc::new(Profile::parse(bytes)?);
+    let mut parsed = Profile::parse(bytes)?;
+    // Encoding a built-in rounds its curves and matrix to ICC precision. Keep the
+    // original transform for an exact copy, including after a save and reopen.
+    // A description only identifies a candidate. Custom profiles may share it.
+    if let Some(builtin) = Builtin::ALL.into_iter().find(|b| b.description() == parsed.description)
+        && parsed.same_bytes(builtin.profile())
+    {
+        parsed = builtin.profile().clone();
+    }
+    let p = Arc::new(parsed);
     cache.lock().unwrap_or_else(|e| e.into_inner()).push((Arc::downgrade(bytes), p.clone()));
     Ok(p)
 }
@@ -1477,6 +1488,20 @@ pub fn convert_document(doc: &mut Document, dst: &Profile, intent: Intent, bpc: 
     convert_document_from(doc, &untagged, dst, intent, bpc)
 }
 
+/// Whether pixels move between two documents of `mode` as they are: `from` and `to` describe the same colours. A tag
+/// on one side only is no difference when it is the space the untagged side is taken in anyway, so CMYK inks are not
+/// separated again on the way (#8832). Indexed and Duotone pixels need their table or inks and never match.
+pub(crate) fn same_pixels(mode: ColorMode, from: &Profile, to: &Profile) -> bool {
+    matches!(mode, ColorMode::Rgb | ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab) && from.same_colors(to)
+}
+
+/// Whether the ICC profile `icc` describes the colours `mode` has without one (its built-in default), so output that
+/// leaves the tag out looks the same.
+pub(crate) fn is_mode_default(icc: &[u8], mode: ColorMode) -> bool {
+    let default = working_profile(mode);
+    *default.to_bytes() == icc || Profile::parse(icc).is_ok_and(|p| p.same_colors(&default))
+}
+
 /// [`convert_document`] with the profile an untagged document is taken in given explicitly: for a
 /// session that is Color Settings' working space, which the free function cannot know (#14224).
 /// Only that fallback changes: a document with a usable embedded profile converts from it, read
@@ -1835,7 +1860,7 @@ fn is_linear_variant_of(emb: &Profile, working: &Profile) -> bool {
 /// 1.0), named "<description> (Linear RGB Profile)" or "(Linear Grayscale Profile)". A profile that is already linear,
 /// or of another colour space, is kept as it is; an RGB or Gray profile with only lookup tables (no tone curves)
 /// can't be made linear and is refused.
-fn linear_variant(prof: &Profile) -> Result<Arc<Vec<u8>>> {
+pub(crate) fn linear_variant(prof: &Profile) -> Result<Arc<Vec<u8>>> {
     let suffix = match prof.color_space {
         ColorSpace::Rgb => "Linear RGB Profile",
         ColorSpace::Gray => "Linear Grayscale Profile",
@@ -2466,6 +2491,28 @@ pub fn specs() -> Vec<CommandSpec> {
 mod tests {
     use super::*;
     use photocraft_geom::Rect;
+
+    #[test]
+    fn embedded_builtin_preserves_precision_only_for_identical_bytes() {
+        let srgb = Builtin::Srgb.profile();
+        // A reloaded ICC has a new allocation, but must still convert like the original.
+        let reloaded = Arc::new(srgb.to_bytes().as_ref().clone());
+        let output = Builtin::LinearSrgb.profile();
+        let convert = |profile: &Profile| {
+            let transform = Transform::new(profile, output, Intent::RelativeColorimetric, true).unwrap();
+            let mut pixel = [0.0; 3];
+            transform.eval(&[128.0 / 255.0, 72.0 / 255.0, 184.0 / 255.0], &mut pixel).unwrap();
+            pixel
+        };
+        assert_eq!(convert(&profile_from_bytes(&reloaded).unwrap()), convert(srgb));
+
+        let mut custom = output.clone();
+        custom.description.clone_from(&srgb.description);
+        let different = custom.with_encoded_bytes().to_bytes();
+        let parsed = profile_from_bytes(&different).unwrap();
+        assert_eq!(parsed.to_bytes(), different, "a matching name alone must not replace an embedded profile");
+        assert!(!parsed.same_colors(srgb));
+    }
 
     /// Image › Mode to CMYK keeps a filled background's shared tile shared (#4531): one
     /// converted tile for the whole grid, the same colour everywhere.

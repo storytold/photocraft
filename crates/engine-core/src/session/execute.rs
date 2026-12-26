@@ -43,6 +43,16 @@ impl Session {
         if id == "layer.setProps" {
             crate::cmd::table::model::layer_menu::refuse_locks_in_indexed(self, params)?;
         }
+        // Refuse a non-boolean lock here, before the before-command hooks: in the
+        // handler it would return BadParams only after a floating selection dropped.
+        if id == "layer.lockLayers" {
+            crate::layer_multi_cmds::parse_locks(params)?;
+        }
+        // Before the `before_command` hooks, so a refused `rect` leaves a floating selection
+        // floating instead of dropping it (a document change and a history step) first.
+        if id == "edit.transform" {
+            crate::transform_cmds::check_rect_param(params)?;
+        }
         if id == "slice.combine" {
             crate::slice_cmds::precheck_combine(params)?;
         }

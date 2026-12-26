@@ -15,9 +15,23 @@ fn gradients(layer: &Layer) -> impl Iterator<Item = (&Gradient, bool)> {
     })
 }
 
+/// The widest enabled gradient stroke of `layer`, uncapped (0 when none).
+fn gradient_stroke_reach(layer: &Layer) -> f32 {
+    layer
+        .effects
+        .items
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Stroke(stroke) if stroke.common.enabled && matches!(stroke.paint, FxPaint::Gradient(_)) && stroke.size.is_finite() => Some(stroke.size),
+            _ => None,
+        })
+        .fold(0.0, f32::max)
+}
+
 /// The mappings the compositor paints with: a Gradient Overlay in its box
 /// ([`photocraft_compose::gradient_overlay_box`], laid out the overlay way), a Stroke in its frame.
-fn mappings(layer: &Layer, frames: (Rect, Rect), layout: Option<&GradientStrokeLayout>) -> Vec<GradientMapping> {
+fn mappings(doc: &Document, layer: &Layer, frames: (Rect, Rect), layout: Option<&GradientStrokeLayout>) -> Vec<GradientMapping> {
+    let unaligned = photocraft_compose::unaligned_gradient_frame(Some(doc), layer, doc.bounds());
     let mut strokes = layout.map(|layout| layout.frames.iter());
     gradients(layer)
         .map(|(gradient, stroke)| {
@@ -25,7 +39,7 @@ fn mappings(layer: &Layer, frames: (Rect, Rect), layout: Option<&GradientStrokeL
                 let frame = strokes.as_mut().and_then(|strokes| strokes.next()).copied().flatten().unwrap_or(frames.0);
                 GradientMapping::for_effect(gradient, frame)
             } else {
-                GradientMapping::for_overlay(gradient, photocraft_compose::gradient_overlay_box(gradient, frames))
+                GradientMapping::for_overlay(gradient, photocraft_compose::gradient_overlay_box(gradient, frames.1, unaligned))
             }
         })
         .collect()
@@ -72,7 +86,7 @@ impl Tracker {
             }
             let frames = photocraft_compose::effects_frames(layer, doc.bounds());
             let layout = photocraft_compose::gradient_stroke_layout(doc, layer);
-            let mappings = mappings(layer, frames, layout.as_ref());
+            let mappings = mappings(doc, layer, frames, layout.as_ref());
             layers.push(Watched {
                 path: path.to_vec(),
                 id: layer.id,
@@ -107,7 +121,7 @@ impl Tracker {
             }
             let frames_changed = watched.layout.as_ref().map(|layout| &layout.frames) != layout.as_ref().map(|layout| &layout.frames);
             if frames != watched.frames || frames_changed {
-                let mappings = mappings(layer, frames, layout.as_ref());
+                let mappings = mappings(doc, layer, frames, layout.as_ref());
                 if mappings.len() != watched.mappings.len() || mappings.iter().zip(&watched.mappings).any(|(a, b)| !a.same_mapping(b)) {
                     let changed = watched.bounds.union(&bounds);
                     relayout = relayout.union(&changed);
@@ -119,7 +133,10 @@ impl Tracker {
             watched.layout = layout;
             watched.bounds = bounds;
             if self.shapes && photocraft_compose::effects::has_effects(layer) {
-                influence = influence.inflate(photocraft_compose::effects::margin(layer));
+                // Inside/Center gradient strokes colour by edge distance over their full size, past margin's 512 px cap.
+                let canvas = doc.bounds();
+                let reach = gradient_stroke_reach(layer).min((canvas.width() + canvas.height()) as f32).ceil() as i32 + 2;
+                influence = influence.inflate(photocraft_compose::effects::margin(layer).max(reach));
             }
         }
         // Overlay-only strokes retain the original metadata-only path and exact damage policy.

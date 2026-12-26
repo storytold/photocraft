@@ -20,6 +20,8 @@ use crate::{EngineError, Result, Session};
 mod insert_path;
 mod library_commands;
 mod record_again;
+#[cfg(test)]
+mod set_delete_rename_tests;
 
 pub use insert_path::selected_path as selected_recording_path;
 pub(crate) use library_commands::enabled as library_change_enabled;
@@ -261,6 +263,58 @@ fn new_set(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(cmd, format!("a set named `{name}` already exists")));
     }
     s.actions_mut().list.new_set(&name).map_err(|e| list_error(cmd, e))?;
+    Ok(json!({"set": name}))
+}
+
+/// Delete Set (the Actions panel's Delete on a set, its trash button and a drag to it, #26763):
+/// deletes the sets `set` or `sets` and the actions in them. Each action goes as `actions.delete`
+/// takes it, so calls to it and its function key are kept right; then the emptied folder goes.
+/// Every set must exist, or nothing is deleted. Refused while recording or playing.
+fn delete_set(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "actions.deleteSet";
+    not_playing(s, cmd)?;
+    if s.recording.target.is_some() {
+        return Err(bad(cmd, "stop recording before deleting a set"));
+    }
+    let wanted: Vec<String> = match (p.get("set"), p.get("sets")) {
+        (Some(Value::String(set)), None) => vec![set.clone()],
+        (None, Some(Value::Array(sets))) if !sets.is_empty() => {
+            sets.iter().map(|v| v.as_str().map(str::to_owned).ok_or_else(|| bad(cmd, "`sets` must hold set names"))).collect::<Result<_>>()?
+        }
+        _ => return Err(bad(cmd, "pass `set` (a name) or `sets` (a non-empty list of names)")),
+    };
+    let names = set_names(s);
+    if let Some(missing) = wanted.iter().find(|set| !names.contains(set)) {
+        return Err(bad(cmd, format!("no set named `{missing}`")));
+    }
+    // Checked before anything goes, so a refused call deletes nothing.
+    if let Some(twice) = wanted.iter().enumerate().find(|(i, set)| wanted[..*i].contains(set)).map(|(_, set)| set) {
+        return Err(bad(cmd, format!("`{twice}` is named twice")));
+    }
+    for set in &wanted {
+        // From the last member back, so the earlier members keep their rows.
+        let members: Vec<usize> =
+            s.actions().list.actions().iter().enumerate().filter(|(_, a)| a.set.as_deref() == Some(set.as_str())).map(|(i, _)| i).collect();
+        for idx in members.into_iter().rev() {
+            crate::actions_cmds::delete(s, &json!({"action": idx}))?;
+        }
+        s.actions_mut().list.delete_set(set).map_err(|e| list_error(cmd, e))?;
+    }
+    Ok(json!({"deleted": wanted}))
+}
+
+/// Set Options… (#26763): renames the set `set` to `name` (trimmed), its members and the calls that
+/// name it with it. An empty name, a name another set has and an unknown set are refused.
+fn rename_set(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "actions.renameSet";
+    not_playing(s, cmd)?;
+    let set = p.get("set").and_then(Value::as_str).ok_or_else(|| bad(cmd, "`set` must be a set name"))?.to_owned();
+    let name = p.get("name").and_then(Value::as_str).ok_or_else(|| bad(cmd, "`name` must be a string"))?.trim().to_owned();
+    s.actions_mut().list.rename_set(&set, &name).map_err(|e| list_error(cmd, e))?;
+    // Calls into the set follow it, so a Play or Conditional of one of its actions still finds it.
+    if name != set {
+        crate::actions_cmds::rename_set_calls(s, &set, &name);
+    }
     Ok(json!({"set": name}))
 }
 
@@ -527,6 +581,26 @@ pub fn specs() -> Vec<CommandSpec> {
             params: r##"{"action":name|index, "set":name|null} → {action, set}. The set folder the Actions panel shows the action under (what Load Actions fills and Save Actions writes); null takes it out of any set."##,
             enabled: always,
             run: assign_set,
+            journal: false,
+        },
+        CommandSpec {
+            id: "actions.deleteSet",
+            label: "Delete Set",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"set":name?, "sets":[name,…]?} → {deleted:[name,…]}. One set by `set` or several by `sets`. Deletes the sets and every action in them, as the Actions panel's Delete on a set does; calls to the deleted actions and their function keys are updated as actions.delete does. Every set must exist or nothing is deleted; refused while recording or playing."##,
+            enabled: always,
+            run: delete_set,
+            journal: false,
+        },
+        CommandSpec {
+            id: "actions.renameSet",
+            label: "Set Options",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"set":name, "name":str} → {set}. Renames an action set, its members' set and every call that names the set (Set Options…). An empty name, a name another set has and an unknown set are refused."##,
+            enabled: always,
+            run: rename_set,
             journal: false,
         },
         CommandSpec {

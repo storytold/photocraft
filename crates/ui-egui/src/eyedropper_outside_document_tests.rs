@@ -124,30 +124,73 @@ fn drag_to_the_scroll_bar(app: &mut PhotocraftApp, mods: Modifiers) -> egui::Pos
     view.rect.right_center() - egui::vec2(3.0, 0.0)
 }
 
+/// With View › Pattern Preview too: its copies of the document cover the pasteboard, not the scroll bars.
 #[test]
 fn a_drag_released_outside_the_image_area_takes_the_colour_the_window_shows_there() {
-    let mut app = app();
-    let bar = drag_to_the_scroll_bar(&mut app, Modifiers::NONE);
-    assert_eq!(foreground(&app), RED, "the press samples the image");
-    window_frame(&mut app, egui::Color32::from_rgb(123, 83, 83));
-    move_screen(&mut app, bar, Modifiers::NONE);
-    assert_eq!(foreground(&app), [123, 83, 83], "the drag follows the window's colour under the pointer");
-    window_frame(&mut app, egui::Color32::from_rgb(10, 200, 30));
-    release_screen(&mut app, bar, Modifiers::NONE);
-    assert_eq!(foreground(&app), [10, 200, 30], "the release point wins");
+    for pattern_preview in [false, true] {
+        let mut app = app();
+        app.ui.view.pattern_preview = pattern_preview;
+        let bar = drag_to_the_scroll_bar(&mut app, Modifiers::NONE);
+        assert_eq!(foreground(&app), RED, "the press samples the image");
+        window_frame(&mut app, egui::Color32::from_rgb(123, 83, 83));
+        move_screen(&mut app, bar, Modifiers::NONE);
+        assert_eq!(foreground(&app), [123, 83, 83], "the drag follows the window's colour under the pointer, Pattern Preview {pattern_preview}");
+        window_frame(&mut app, egui::Color32::from_rgb(10, 200, 30));
+        release_screen(&mut app, bar, Modifiers::NONE);
+        assert_eq!(foreground(&app), [10, 200, 30], "the release point wins, Pattern Preview {pattern_preview}");
+    }
 }
 
 /// Alt outside the document is not measured: an Alt drag outside the image area keeps today's behaviour.
 #[test]
 fn an_alt_drag_outside_the_image_area_reads_no_window_colour() {
-    let mut app = app();
-    let alt = Modifiers::ALT;
-    let bar = drag_to_the_scroll_bar(&mut app, alt);
-    window_frame(&mut app, egui::Color32::from_rgb(123, 83, 83));
-    move_screen(&mut app, bar, alt);
-    release_screen(&mut app, bar, alt);
-    assert_eq!(rgb(app.session.tools.background), RED, "the press took the image for the background, and nothing after it");
-    assert_eq!(foreground(&app), BLUE);
+    for pattern_preview in [false, true] {
+        let mut app = app();
+        app.ui.view.pattern_preview = pattern_preview;
+        // Red only where the press samples: a pick from a pattern copy under the bar would be green.
+        app.session
+            .edit("green sides", |doc, active| {
+                let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+                for (x0, x1) in [(0, 199), (202, 400)] {
+                    surface.fill_rect(photocraft_geom::Rect::new(x0, 0, x1, 300), &[0.0, 1.0, 0.0, 1.0]);
+                }
+                Ok(())
+            })
+            .unwrap();
+        let alt = Modifiers::ALT;
+        let bar = drag_to_the_scroll_bar(&mut app, alt);
+        window_frame(&mut app, egui::Color32::from_rgb(123, 83, 83));
+        move_screen(&mut app, bar, alt);
+        release_screen(&mut app, bar, alt);
+        assert_eq!(rgb(app.session.tools.background), RED, "the press took the image, and nothing after it, Pattern Preview {pattern_preview}");
+        assert_eq!(foreground(&app), BLUE);
+    }
+}
+
+/// The painting tools' Alt stand-in picks nothing outside the image area either: with Pattern Preview on, a drag from
+/// the image onto the scroll bar keeps the last pick, not a pixel of a copy the bar does not show.
+#[test]
+fn a_stand_in_drag_outside_the_image_area_keeps_the_last_pick() {
+    for pattern_preview in [false, true] {
+        let mut app = app();
+        app.ui.tool = Tool::Brush;
+        app.ui.view.pattern_preview = pattern_preview;
+        app.session
+            .edit("green sides", |doc, active| {
+                let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+                for (x0, x1) in [(0, 199), (202, 400)] {
+                    surface.fill_rect(photocraft_geom::Rect::new(x0, 0, x1, 300), &[0.0, 1.0, 0.0, 1.0]);
+                }
+                Ok(())
+            })
+            .unwrap();
+        let alt = Modifiers::ALT;
+        let bar = drag_to_the_scroll_bar(&mut app, alt);
+        assert_eq!(foreground(&app), RED, "the press picks the image, Pattern Preview {pattern_preview}");
+        move_screen(&mut app, bar, alt);
+        release_screen(&mut app, bar, alt);
+        assert_eq!(foreground(&app), RED, "nothing after it, Pattern Preview {pattern_preview}");
+    }
 }
 
 /// A drag that leaves the image area with the image still under the pointer scrolls a step first, which takes the

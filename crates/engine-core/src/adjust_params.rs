@@ -15,7 +15,7 @@ use std::{
     sync::{LazyLock, Mutex, MutexGuard, PoisonError},
 };
 
-use photocraft_color::ColorMode;
+use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::adjust::{
     CURVE_MAP_LEN, CurvePoint, HUE_SATURATION_COLORIZE_DEFAULTS, HUE_SATURATION_MASTER_DEFAULTS, HueRange, LevelsChannel, ToneSpace, curve_map,
     curve_map_outputs,
@@ -633,7 +633,10 @@ pub fn to_params(adj: &Adjustment) -> Value {
                 v[*key] = row(r);
             }
             if *monochrome {
+                // Monochrome renders from `rows[0]` as the gray row; `cyan` stays the identity row
+                // so turning Monochrome off later doesn't leave the gray mix behind as the cyan row.
                 v["gray"] = row(&rows[0]);
+                v["cyan"] = row(&photocraft_doc::adjust::CMYK_MIXER_IDENTITY[0]);
             }
             v
         }
@@ -641,7 +644,10 @@ pub fn to_params(adj: &Adjustment) -> Value {
             let row = |r: &[f32; 4]| json!(r.map(|x| (x * 1000.0).round() / 10.0));
             let mut v = json!({"red": row(&matrix[0]), "green": row(&matrix[1]), "blue": row(&matrix[2]), "monochrome": monochrome});
             if *monochrome {
+                // Monochrome renders from `matrix[0]` as the gray row; `red` stays the identity row so
+                // turning Monochrome off later doesn't leave the gray mix behind as the red row.
                 v["gray"] = row(&matrix[0]);
+                v["red"] = row(&[1.0, 0.0, 0.0, 0.0]);
             }
             v
         }
@@ -1053,8 +1059,24 @@ fn levels(r: &Reader<'_>, base: Option<&Adjustment>, mode: ColorMode) -> Result<
         }
     }
     for (i, key) in channel_keys(space).iter().enumerate() {
-        if let (Some(o), Some(c)) = (r.object(key)?, chans.get(i).cloned()) {
-            chans[i] = read(&o, &c)?;
+        if let Some(c) = chans.get(i).cloned() {
+            // An unnamed channel outside the documented ranges is read over itself too, as the
+            // composite is above: a stored record a hostile file's unbounded `levl` words left
+            // there is clamped on any edit, not kept until its channel is named. One inside the
+            // ranges is kept verbatim, as a partial update promises.
+            let stored_ok = (0.0..=253.0 / 255.0).contains(&c.in_black)
+                && c.in_white >= c.in_black + 2.0 / 255.0
+                && c.in_white <= 1.0
+                && (0.01..=9.99).contains(&c.gamma)
+                && (0.0..=1.0).contains(&c.out_black)
+                && (0.0..=1.0).contains(&c.out_white);
+            let null = Value::Null;
+            let empty = Reader { cmd: r.cmd, p: &null };
+            chans[i] = match r.object(key)? {
+                Some(o) => read(&o, &c)?,
+                None if stored_ok => c,
+                None => read(&empty, &c)?,
+            };
         }
     }
     let [c0, c1, c2, black] = chans;
@@ -1344,39 +1366,82 @@ fn set_levels_input(c: &mut LevelsChannel, sample: f32, black: bool) {
     }
 }
 
-/// Sets the midtone gamma of `c` so `sample` maps to `target` (both 0..1). Bisection over the
-/// gamma range on the compositor's own Levels curve (monotone in gamma), so the shadow toe is
-/// accounted for. A sample at or outside the input range, or a target outside the output range,
-/// can't be reached by gamma and leaves `c` unchanged.
-fn set_levels_gamma(c: &mut LevelsChannel, sample: f32, target: f32) {
-    let u = (sample - c.in_black) / (c.in_white - c.in_black).max(1e-6);
+/// One 8-bit level in 0..1; samples at or outside `[in_black, in_white]` step one level inside
+/// the input range when solving for midtone gamma.
+const LEVELS_STEP: f32 = 1.0 / 255.0;
+
+/// Validates a channel's input/output ranges and sample position for midtone gamma updates,
+/// returning `(range, span, raw_u)` when all three are finite and neither range is degenerate.
+fn levels_gamma_domain(c: &LevelsChannel, sample: f32) -> Option<(f32, f32, f32)> {
+    let range = c.in_white - c.in_black;
     let span = c.out_white - c.out_black;
+    if !range.is_finite() || range <= 0.0 || !span.is_finite() || span.abs() < 1e-6 {
+        return None;
+    }
+    let raw_u = (sample - c.in_black) / range;
+    raw_u.is_finite().then_some((range, span, raw_u))
+}
+
+/// Sets the midtone gamma of `c` so `sample` maps to `target` (both 0..1). Interior samples
+/// (`0 < u < 1`) invert the compositor's [`photocraft_compose::adjust::levels_gamma`] curve so the
+/// shadow toe above gamma 1.0 is accounted for. Samples at or outside `[in_black, in_white]` step
+/// one 8-bit level inside the input range and solve the analytic power curve `u^(1/gamma) = t` so a
+/// clipped channel still gets a finite neutralizing gamma. Targets at or outside
+/// `[out_black, out_white]` cannot be reached by gamma and leave `c.gamma` unchanged; genuine
+/// neutral endpoint picks are reset to unit gamma by the caller. Degenerate input or output ranges
+/// leave `c` unchanged. A 32-bit document (`depth`) renders the plain power curve at every gamma
+/// ([`photocraft_compose::adjust::levels_float`]), without the toe.
+fn set_levels_gamma(c: &mut LevelsChannel, sample: f32, target: f32, depth: SampleType) {
+    let Some((range, span, raw_u)) = levels_gamma_domain(c, sample) else {
+        return;
+    };
     let t = (target - c.out_black) / span;
-    if !(u > 0.0 && u < 1.0) || span.abs() < 1e-6 || !(t > 0.0 && t < 1.0) {
+    if !t.is_finite() {
         return;
     }
-    let reached = |gamma: f32| {
-        let trial = LevelsChannel { gamma, ..c.clone() };
-        (photocraft_compose::adjust::levels(&trial, sample) - c.out_black) / span
-    };
-    let (mut lo, mut hi) = (0.01f32.ln(), 9.99f32.ln());
-    for _ in 0..40 {
-        let mid = (lo + hi) / 2.0;
-        if reached(mid.exp()) < t {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
+    if !(t > 0.0 && t < 1.0) {
+        return;
     }
-    c.gamma = ((lo + hi) / 2.0).exp().clamp(0.01, 9.99);
+    let gamma = if raw_u > 0.0 && raw_u < 1.0 {
+        if t <= raw_u || depth == SampleType::F32 {
+            // At or below gamma 1.0 `levels_gamma` is the exact power curve `u^(1/gamma)`, and in a
+            // 32-bit document every gamma is.
+            raw_u.ln() / t.ln()
+        } else {
+            // Above gamma 1.0, bisect `levels_gamma` (monotone in gamma) to include the shadow toe.
+            let (mut lo, mut hi) = (0.0f32, 9.99f32.ln());
+            for _ in 0..40 {
+                let mid = (lo + hi) / 2.0;
+                if photocraft_compose::adjust::levels_gamma(raw_u, mid.exp()) < t {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            ((lo + hi) / 2.0).exp()
+        }
+    } else {
+        let min_u = (LEVELS_STEP / range).min(0.5);
+        let hi_u = 1.0 - min_u;
+        if !(min_u > 0.0 && min_u <= hi_u) {
+            return;
+        }
+        let u = if raw_u <= 0.0 { min_u } else { hi_u };
+        u.ln() / t.ln()
+    };
+    if gamma.is_finite() {
+        c.gamma = gamma.clamp(0.01, 9.99);
+    }
 }
 
 /// Photoshop's Levels eyedroppers on the Levels in `base` (params, as for `from_params`), from a
 /// colour sample of the image the Levels adjust. RGB: Set Black/White Point move each channel's
 /// input black/white to the sample's value in that channel, so the sample maps to the output
 /// black/white; Set Neutral Gray Point sets each channel's midtone gamma so the channel maps to
-/// the sample's luma, removing the cast while keeping its brightness. A new white point clears
-/// those channel gammas and keeps the composite. Grayscale picks move only the composite input.
+/// the sample's luma after the existing black/white endpoints, removing the cast while keeping
+/// its brightness. A new white point clears those channel gammas and keeps the composite.
+/// Grayscale picks move only the composite input. For an 8- or 16-bit document; see
+/// [`levels_eyedropper_at_depth`].
 ///
 /// CMYK and Lab (#25748) act on their own rows, with the display sample taken into the rows'
 /// space through the conversions the compositor applies them with. The cyan, magenta and yellow
@@ -1385,7 +1450,13 @@ fn set_levels_gamma(c: &mut LevelsChannel, sample: f32, target: f32) {
 /// row moves, to the sample's stored Lightness; the a and b rows stay (measured: the picked colour
 /// keeps its a and b), and Lab has no Neutral Gray picker.
 pub fn levels_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3], mode: ColorMode) -> Result<Adjustment> {
-    levels_eyedropper_rows(base, picker, sample, None, None, mode)
+    levels_eyedropper_at_depth(base, picker, sample, mode, SampleType::U8)
+}
+
+/// [`levels_eyedropper`] for a document of `depth`: the gamma Set Neutral Gray Point solves follows
+/// the curve Levels renders with at that depth.
+pub fn levels_eyedropper_at_depth(base: &Value, picker: CurvesEyedropper, sample: [f32; 3], mode: ColorMode, depth: SampleType) -> Result<Adjustment> {
+    levels_eyedropper_rows(base, picker, sample, None, None, mode, depth)
 }
 
 /// The document's own inks or stored Lab values at an `eyedropper` param's `at`, with layer `hide`
@@ -1432,6 +1503,7 @@ fn levels_eyedropper_rows(
     native: Option<[f32; 3]>,
     cmyk: Option<&std::sync::Arc<photocraft_color::convert::CmykSpace>>,
     mode: ColorMode,
+    depth: SampleType,
 ) -> Result<Adjustment> {
     const CMD: &str = "levels eyedropper";
     check_eyedropper(CMD, picker, sample, mode, true)?;
@@ -1474,9 +1546,47 @@ fn levels_eyedropper_rows(
             }
         }
         CurvesEyedropper::NeutralGray => {
-            let target = rgb_luma(rows);
-            for (c, v) in per_channel.iter_mut().zip(rows) {
-                set_levels_gamma(c, v, target);
+            // Preserve the luma of the sample after each channel's existing black/white endpoints
+            // (with neutral gamma = 1), so a prior black or white pick stays in effect.
+            let stretched = |c: &LevelsChannel, v: f32| {
+                let range = c.in_white - c.in_black;
+                let u = if range > 1e-6 {
+                    ((v - c.in_black) / range).clamp(0.0, 1.0)
+                } else {
+                    // Match `levels_q`'s threshold for an empty or reversed input range.
+                    let q = 255.0;
+                    let threshold = ((c.in_black * q + 1e-3).floor() + 0.5) / q;
+                    let vq = (v * q).round() / q;
+                    if vq > threshold { 1.0 } else { 0.0 }
+                };
+                c.out_black + u * (c.out_white - c.out_black)
+            };
+            // Equality after input-range clipping is not proof of neutrality: 32-bit float
+            // compositing does not clip, so compare the unclipped stretch before resetting
+            // gammas to unit.
+            let unclipped = |c: &LevelsChannel, v: f32| {
+                let range = c.in_white - c.in_black;
+                if range > 1e-6 { c.out_black + ((v - c.in_black) / range) * (c.out_white - c.out_black) } else { stretched(c, v) }
+            };
+            let [r, g, b] = per_channel;
+            let [sr, sg, sb] = rows;
+            let [tr, tg, tb] = [stretched(r, sr), stretched(g, sg), stretched(b, sb)];
+            let target = if tr == tg && tg == tb { tr } else { rgb_luma([tr, tg, tb]) };
+            let [ur, ug, ub] = [unclipped(r, sr), unclipped(g, sg), unclipped(b, sb)];
+            if tr == tg && tg == tb && ur == ug && ug == ub {
+                // Already neutral at gamma = 1 in both the clipped and unclipped paths; reset
+                // eligible channels directly rather than round-tripping through
+                // `(target - out_black) / span`, which loses precision on narrow output spans
+                // near 0 or 1.
+                for (c, v) in per_channel.iter_mut().zip(rows) {
+                    if levels_gamma_domain(c, v).is_some() {
+                        c.gamma = 1.0;
+                    }
+                }
+            } else {
+                for (c, v) in per_channel.iter_mut().zip(rows) {
+                    set_levels_gamma(c, v, target, depth);
+                }
             }
         }
     }
@@ -1484,10 +1594,22 @@ fn levels_eyedropper_rows(
 }
 
 /// The eyedropper of adjustment `kind` ("levels" or "curves"): [`levels_eyedropper`] or
-/// [`curves_eyedropper`].
+/// [`curves_eyedropper`]. For an 8- or 16-bit document; see [`adjustment_eyedropper_at_depth`].
 pub fn adjustment_eyedropper(kind: &str, base: &Value, picker: CurvesEyedropper, sample: [f32; 3], mode: ColorMode) -> Result<Adjustment> {
+    adjustment_eyedropper_at_depth(kind, base, picker, sample, mode, SampleType::U8)
+}
+
+/// [`adjustment_eyedropper`] for a document of `depth` (see [`levels_eyedropper_at_depth`]).
+pub fn adjustment_eyedropper_at_depth(
+    kind: &str,
+    base: &Value,
+    picker: CurvesEyedropper,
+    sample: [f32; 3],
+    mode: ColorMode,
+    depth: SampleType,
+) -> Result<Adjustment> {
     match kind {
-        "levels" => levels_eyedropper(base, picker, sample, mode),
+        "levels" => levels_eyedropper_at_depth(base, picker, sample, mode, depth),
         "curves" => curves_eyedropper(base, picker, sample, mode),
         _ => Err(bad(EYEDROPPER, "`eyedropper` applies to Levels and Curves only")),
     }
@@ -1558,9 +1680,9 @@ pub fn eyedropper_from_params(s: &crate::Session, kind: &str, p: &Value) -> Resu
     }
     if kind == "levels" {
         let cmyk = photocraft_compose::cmyk_space(&d.doc);
-        return levels_eyedropper_rows(&base, picker, sample, levels_native_sample(&d.doc, None, e), cmyk.as_ref(), d.doc.mode).map(Some);
+        return levels_eyedropper_rows(&base, picker, sample, levels_native_sample(&d.doc, None, e), cmyk.as_ref(), d.doc.mode, d.doc.depth).map(Some);
     }
-    adjustment_eyedropper(kind, &base, picker, sample, d.doc.mode).map(Some)
+    adjustment_eyedropper_at_depth(kind, &base, picker, sample, d.doc.mode, d.doc.depth).map(Some)
 }
 
 /// Refuses a Levels pick on a CMYK colour set without the cyan, magenta or yellow ink (#25748): the three points set
@@ -1703,9 +1825,18 @@ pub fn layer_eyedropper(s: &crate::Session, layer: photocraft_doc::LayerId, p: &
     let (picker, sample) = eyedropper_sample(&d.doc, Some(layer), e, None)?;
     if kind == "levels" {
         let cmyk = photocraft_compose::cmyk_space(&d.doc);
-        return levels_eyedropper_rows(&to_params(&current), picker, sample, levels_native_sample(&d.doc, Some(layer), e), cmyk.as_ref(), d.doc.mode).map(Some);
+        return levels_eyedropper_rows(
+            &to_params(&current),
+            picker,
+            sample,
+            levels_native_sample(&d.doc, Some(layer), e),
+            cmyk.as_ref(),
+            d.doc.mode,
+            d.doc.depth,
+        )
+        .map(Some);
     }
-    adjustment_eyedropper(kind, &to_params(&current), picker, sample, d.doc.mode).map(Some)
+    adjustment_eyedropper_at_depth(kind, &to_params(&current), picker, sample, d.doc.mode, d.doc.depth).map(Some)
 }
 
 const EYEDROPPER: &str = "eyedropper";
@@ -2067,6 +2198,15 @@ fn levels_obj(c: &LevelsChannel) -> Value {
 
 /// `[[location 0..1, colour], …]` (colour as for `color`), sorted by location.
 fn gradient_stops(cmd: &str, v: &Value) -> Result<Vec<(f32, [f32; 3])>> {
+    Ok(gradient_stops_with_order(cmd, v)?.0)
+}
+
+/// Sorted gradient stops with each stop's index in the params.
+type SortedGradientStops = (Vec<(f32, [f32; 3])>, Vec<usize>);
+
+/// [`gradient_stops`], with each sorted stop's index in the params, so a value held per stop
+/// (a source midpoint) can follow its stop through the sort.
+fn gradient_stops_with_order(cmd: &str, v: &Value) -> Result<SortedGradientStops> {
     let err = || bad(cmd, "`stops` must be an array of 1..=64 [location 0..1, colour] pairs");
     let a = v.as_array().filter(|a| (1..=64).contains(&a.len())).ok_or_else(err)?;
     let mut out = Vec::with_capacity(a.len());
@@ -2080,8 +2220,9 @@ fn gradient_stops(cmd: &str, v: &Value) -> Result<Vec<(f32, [f32; 3])>> {
         let c = color_of(cmd, "stops", c.ok_or_else(err)?)?;
         out.push(((t as f32).clamp(0.0, 1.0), c));
     }
-    out.sort_by(|a, b| a.0.total_cmp(&b.0));
-    Ok(out)
+    let mut order: Vec<usize> = (0..out.len()).collect();
+    order.sort_by(|a, b| out[*a].0.total_cmp(&out[*b].0));
+    Ok((order.iter().map(|i| out[*i]).collect(), order))
 }
 
 /// Keep a flat ramp editable and writable in formats that require at least two stops.
@@ -2160,9 +2301,9 @@ pub(crate) fn with_warnings(mut result: Value, warnings: Vec<String>) -> Value {
 /// unknown ones, which [`warnings`] reports.
 fn gradient_source(cmd: &str, v: &Value) -> Result<photocraft_doc::adjust::GradientSource> {
     let o = v.as_object().ok_or_else(|| bad(cmd, "`source` must be {stops, midpoints?, smoothness?, method?}"))?;
-    let stops = gradient_stops(cmd, o.get("stops").ok_or_else(|| bad(cmd, "`source.stops` is missing"))?)?;
+    let (stops, order) = gradient_stops_with_order(cmd, o.get("stops").ok_or_else(|| bad(cmd, "`source.stops` is missing"))?)?;
     let segments = stops.len() - 1;
-    let midpoints = match o.get("midpoints") {
+    let given = match o.get("midpoints") {
         None | Some(Value::Null) => vec![0.5; segments],
         Some(Value::Array(a)) if a.len() == segments => a
             .iter()
@@ -2171,6 +2312,10 @@ fn gradient_source(cmd: &str, v: &Value) -> Result<photocraft_doc::adjust::Gradi
             .ok_or_else(|| bad(cmd, "`source.midpoints` must be numbers in 0.05..0.95"))?,
         Some(_) => return Err(bad(cmd, format!("`source.midpoints` must hold {segments} numbers, one per segment"))),
     };
+    // `midpoints[i]` is the midpoint of the segment after `stops[i]`, as the editor holds it on
+    // that stop: sorting the stops carries each midpoint with its stop, the segment after the
+    // params' last stop (which held none) starts halfway, and the sorted last stop's is dropped.
+    let midpoints: Vec<f32> = order.iter().take(segments).map(|i| given.get(*i).copied().unwrap_or(0.5)).collect();
     let smoothness = match o.get("smoothness") {
         None | Some(Value::Null) => 0.0,
         Some(s) => s.as_f64().filter(|s| s.is_finite() && (0.0..=1.0).contains(s)).ok_or_else(|| bad(cmd, "`source.smoothness` must be 0..1"))? as f32,
@@ -2204,6 +2349,9 @@ mod tests;
 mod brightness_contrast_limits_tests;
 
 #[cfg(test)]
+mod levels_stored_channel_tests;
+
+#[cfg(test)]
 mod gradient_map_default_gradient_tests;
 
 #[cfg(test)]
@@ -2214,6 +2362,11 @@ mod hue_saturation_sets_tests;
 
 #[cfg(test)]
 mod levels_degenerate_input_tests;
+
+#[cfg(test)]
+#[path = "levels_gray_eyedropper_gamma_tests.rs"]
+mod levels_gray_eyedropper_gamma_tests;
+
 #[cfg(test)]
 #[path = "levels_white_eyedropper_gamma_tests.rs"]
 mod levels_white_eyedropper_gamma_tests;

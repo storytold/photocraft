@@ -3,9 +3,9 @@
 //! change is an engine command (`slice.new`, `slice.set`, `slice.promote`, `slice.divide`,
 //! `slice.delete`); this module only turns the framework's slice events into them.
 
-use craft::behavior::EditEvent;
 use craft::behavior::geometry::Constraint;
 use craft::behavior::kurbo::Rect as DocRect;
+use craft::behavior::{Buttons, EditEvent, PointerButton};
 use craft::draw::ui::slice::{
     DivideBy, DivideSlices, DivideSlicesDialog, SliceBackground, SliceBar, SliceCommand, SliceEvent, SliceItem, SliceKind, SliceMode, SliceOptions,
     SliceOptionsDialog, SliceOrigin as ItemOrigin, SliceOverlay, SliceRules, SliceTool, SliceToolSettings,
@@ -35,9 +35,16 @@ pub struct SliceUi {
     /// Slice Select options bar › Hide Auto Slices.
     pub hide_auto: bool,
     /// The slice a Move or Resize gesture is dragging, with its proposed rectangle: the overlay paints
-    /// the items it is given, so the gesture's value is fed back until it ends.
+    /// the items it is given, so the gesture's value is fed back until it ends. The document is the
+    /// one that began the gesture: a preview never applies to another document (#23875 review).
     #[serde(skip)]
-    pub preview: Option<(usize, DocRect)>,
+    pub preview: Option<(photocraft_doc::DocId, usize, DocRect)>,
+    /// The primary press owns the gesture until its release is handled, even if Ctrl or Command changes.
+    #[serde(skip)]
+    pub press_command: Option<bool>,
+    /// The first pass that saw that press's button up.
+    #[serde(skip)]
+    pub press_up: Option<u64>,
     /// The open Slice Options dialog, the slice it is for and the options it opened with.
     #[serde(skip)]
     pub options: Option<(DialogId, SliceTarget, SliceOptions)>,
@@ -85,7 +92,21 @@ fn origin_of(origin: SliceOrigin) -> ItemOrigin {
 /// The resolved slices of the active document, with the dragged slice at its proposed rectangle.
 fn items(app: &PhotocraftApp) -> Vec<SliceItem> {
     let Some(st) = app.session.active() else { return Vec::new() };
-    items_of(&st.doc, app.ui.slices.preview)
+    let preview = app.ui.slices.preview.filter(|(doc, _, _)| *doc == st.doc.id).map(|(_, number, rect)| (number, rect));
+    items_of(&st.doc, preview)
+}
+
+/// Drops a drag preview whose document is no longer active, so another document's same-numbered
+/// slice never shows the stale proposal, and reports the cancelled drag instead of vanishing
+/// silently (#23875, #23977 review): its overlay no longer picks once another document is active,
+/// so the release that would have committed it never arrives.
+pub(crate) fn each_pass(app: &mut PhotocraftApp) {
+    let active = app.session.active().map(|st| st.doc.id);
+    if app.ui.slices.preview.is_some_and(|(doc, _, _)| Some(doc) != active) {
+        app.ui.slices.preview = None;
+        app.ui.status = tl!("Canceled the slice drag: another document became active").to_string();
+        app.ui.status_error = false;
+    }
 }
 
 /// The resolved slices of `doc`, with the slice of `preview` at its proposed rectangle.
@@ -154,16 +175,46 @@ fn hex(s: &str, fallback: Srgba) -> Srgba {
 
 // ---------- the tool ----------
 
+/// Ctrl (Command on macOS) swaps just the canvas tools. Keep the overlay's picks and the
+/// tool's cursor and presses in the same mode through the pass after the button came up: a button
+/// that comes up in the pass that starts the drag reports its release in the next one. Only for
+/// the canvas that takes the gestures: another view's pointer must not end its press.
+fn canvas_mode(app: &mut PhotocraftApp, ctx: &egui::Context) -> SliceMode {
+    let frame = craft::ui::runtime::pointer::frame(ctx);
+    let slices = &mut app.ui.slices;
+    if frame.press.is_some_and(|press| press.button == PointerButton::Primary) {
+        slices.press_command = Some(frame.press_mods.unwrap_or(frame.mods).cmd);
+        slices.press_up = None;
+    } else if slices.press_command.is_some() && !frame.buttons.contains(Buttons::PRIMARY) {
+        let pass = ctx.cumulative_pass_nr();
+        let up = *slices.press_up.get_or_insert(pass);
+        if pass.wrapping_sub(up) > 1 {
+            slices.press_command = None;
+            slices.press_up = None;
+        } else {
+            // The keys held now decide again once the gesture is over.
+            ctx.request_repaint();
+        }
+    }
+    let command = slices.press_command.unwrap_or(frame.mods.cmd);
+    if (app.ui.tool == Tool::SliceSelect) != command { SliceMode::Select } else { SliceMode::Slice }
+}
+
 /// The framework's `SliceTool` for this pass, with the app's snapshot set on it.
 pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SliceTool, _host: CanvasHost) -> FamilyTool<'a> {
     scope.with_app(|app| {
-        let mode = if app.ui.tool == Tool::SliceSelect { SliceMode::Select } else { SliceMode::Slice };
+        let mode = canvas_mode(app, scope.ctx());
+        let mut current = settings(app);
+        if app.ui.tool == Tool::SliceSelect && mode == SliceMode::Slice && matches!(current.style, Constraint::Size(..)) {
+            // A temporary draw needs a drag. A saved Fixed Size would draw even on a click.
+            current.style = Constraint::Free;
+        }
         state
             .mode(mode)
             .items(&items(app))
             .selected(app.ui.slices.selected)
             .locked(app.session.file_menu.slices_locked)
-            .settings(settings(app))
+            .settings(current)
             .rules(SliceRules::PHOTOSHOP)
             .color(Some(slice_color(app)));
     });
@@ -182,9 +233,9 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SliceTool, _response: &
 /// Slice outlines and numbered badges (View › Show › Slices; always while a slice tool is on) over
 /// document `idx`, shown at `at`, with that document's own View › Show › Slices. Its events, and in
 /// Select mode its picks, moves and resizes, go to [`apply`]; they act on the active document, so only
-/// its canvas takes them. Another document on screen (a tiled pane, a floating window) shows its own
-/// slices, passively.
-pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect, idx: usize) {
+/// its canvas takes them (`interactive`). Another document on screen (a tiled pane, a floating window,
+/// a New Window copy) shows its own slices, passively.
+pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect, idx: usize, interactive: bool) {
     let Some(id) = app.session.documents().get(idx).map(|st| st.doc.id) else { return };
     if !(is_slice_tool(app.ui.tool) || app.ui.view.shows(app.document_show(Some(id)).slices)) {
         return;
@@ -193,13 +244,14 @@ pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: eg
     let own = app.session.active_index() == Some(idx);
     let tool = app.ui.tool;
     let tool_on = own && is_slice_tool(tool);
+    let pick = tool_on && interactive && canvas_mode(app, ui.ctx()) == SliceMode::Select;
     let has_slices = !doc.slices.is_empty();
-    let items = items_of(&doc, app.ui.slices.preview.filter(|_| own));
+    let items = items_of(&doc, app.ui.slices.preview.filter(|(doc_id, _, _)| own && *doc_id == id).map(|(_, n, rect)| (n, rect)));
     let preview = crate::prefs_ui::overlay_preview(app);
     let settings = preview.as_ref().unwrap_or(&app.session.prefs().guides_grid_and_slices);
     let color = outline_color(&settings.slice_color);
     let mut overlay = SliceOverlay::new("Slices", &items)
-        .pick(tool_on && tool == Tool::SliceSelect)
+        .pick(pick)
         // In the passive overlay, show the whole-canvas auto slice only when no stored slices exist.
         .hide_auto(if tool_on { app.ui.slices.hide_auto } else { has_slices })
         .numbers(settings.show_slice_numbers)
@@ -208,11 +260,12 @@ pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: eg
         .selected_user_color(inverse(color))
         .locked(app.session.file_menu.slices_locked)
         .rules(SliceRules::PHOTOSHOP);
-    if let Some(n) = app.ui.slices.selected.filter(|_| tool_on) {
+    // Only the actual Slice Select tool offers the selected slice's resize handles.
+    if let Some(n) = app.ui.slices.selected.filter(|_| tool_on && interactive && (!pick || tool == Tool::SliceSelect)) {
         overlay = overlay.selected_slice(n);
     }
     let events = overlay.show_at(ui, at).events;
-    if !own {
+    if !interactive {
         return;
     }
     for event in events {
@@ -254,7 +307,9 @@ fn draw(app: &mut PhotocraftApp, rect: DocRect) {
 fn edit_slice(app: &mut PhotocraftApp, number: usize, event: EditEvent<DocRect>) {
     match event {
         EditEvent::Begin { .. } => {}
-        EditEvent::Update { value, .. } => app.ui.slices.preview = Some((number, value)),
+        EditEvent::Update { value, .. } => {
+            app.ui.slices.preview = app.session.active().map(|st| (st.doc.id, number, value));
+        }
         EditEvent::Cancel { .. } => app.ui.slices.preview = None,
         EditEvent::Commit { before, after, .. } | EditEvent::Set { before, after, .. } => {
             app.ui.slices.preview = None;
@@ -636,6 +691,12 @@ fn take_divide(app: &mut PhotocraftApp) {
         None => {}
     }
 }
+
+#[cfg(test)]
+mod ctrl_select_tests;
+
+#[cfg(test)]
+mod select_ctrl_tests;
 
 #[cfg(test)]
 mod divide_selection_tests;

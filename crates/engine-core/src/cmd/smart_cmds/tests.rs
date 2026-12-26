@@ -2642,6 +2642,29 @@ fn set_params_replace_drops_the_keys_it_leaves_out() {
     assert_eq!(params(&s), json!({"monochrome": false, "gray": [30, 30, 40, 0]}));
 }
 
+/// A Color Lookup file named next to the document is found there when `replace` checks the new
+/// settings, as the render finds it, and the path is stored as it was given.
+#[test]
+fn set_params_replace_finds_a_lookup_file_next_to_the_document() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("look.cube"), format!("LUT_3D_SIZE 2\n{}", "1 1 1\n".repeat(8))).unwrap();
+    let mut s = session(8);
+    paint(&mut s);
+    convert(&mut s);
+    s.active_mut().unwrap().path = Some(dir.path().join("art.pcraft").to_string_lossy().into_owned());
+    s.execute("image.adjustments.colorLookup", json!({"lut": "none"})).unwrap();
+    let before = flat(&s);
+
+    let edit = json!({"file": "look.cube", "dither": false});
+    s.execute("layer.smartFilter.setParams", json!({"params": edit, "replace": true})).unwrap();
+    assert_eq!(active_smart(&s).smart_filters[0].params, edit, "the path stays as given");
+    assert!(max_diff(&flat(&s), &before) > 0.1, "the look renders");
+
+    let missing = json!({"params": {"file": "missing.cube"}, "replace": true});
+    assert!(s.execute("layer.smartFilter.setParams", missing).is_err());
+    assert_eq!(active_smart(&s).smart_filters[0].params, edit);
+}
+
 /// `replace` also holds for Shape Blur, whose settings otherwise merge before its shape resolves.
 #[test]
 fn set_params_replace_drops_a_shape_blur_radius_it_leaves_out() {
@@ -2944,4 +2967,25 @@ fn convert_to_layers_keeps_a_matching_blend_layer_with_effects_inside_a_group() 
     let before = flat(&s);
     assert_eq!(convert_to_layers(&mut s)["group"], true, "the styled layer can't fold");
     assert!(max_diff(&flat(&s), &before) <= 1.0 / 255.0 + 1e-6, "the look is kept");
+}
+
+/// #28499 review: the legacy boolean `relative` replaces a stored `method`, which would win over it.
+#[test]
+fn a_selective_color_smart_filter_takes_relative_over_its_stored_method() {
+    let mut s = session(8);
+    s.edit("red", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, W, H), &[0.8, 0.3, 0.3, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("filter.convertForSmartFilters", json!({})).unwrap();
+    s.execute("image.adjustments.selectiveColor", json!({"method": "relative", "reds": [50, 0, 0, 0]})).unwrap();
+    let relative = flat(&s);
+    s.execute("layer.smartFilter.setParams", json!({"params": {"relative": false}})).unwrap();
+    let absolute = flat(&s);
+    s.execute("layer.smartFilter.setParams", json!({"params": {"method": "relative"}})).unwrap();
+    assert!(max_diff(&flat(&s), &relative) < 1e-6);
+    s.execute("layer.smartFilter.setParams", json!({"params": {"method": "absolute"}})).unwrap();
+    assert!(max_diff(&flat(&s), &absolute) < 1e-6, "`relative: false` is the absolute method");
+    assert!(max_diff(&relative, &absolute) > 0.01, "the methods differ here, or the test shows nothing");
 }

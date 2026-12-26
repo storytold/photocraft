@@ -744,6 +744,11 @@ fn no_document(message: &str) -> EngineError {
 
 fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<EngineResult<Value>> {
     match id {
+        crate::dialogs::trap_ui::COMMAND if params.is_null() || params.as_object().is_some_and(|o| o.is_empty()) => Some(
+            crate::dialogs::trap_ui::open(app)
+                .map(dialog_reply)
+                .map_err(|message| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message }),
+        ),
         // The menu opens Rename Layers for a multi-selection and renames a single layer in place (#11828).
         "layer.renameLayer" if params.get("name").is_none() => Some((|| {
             if params.get("layer").is_none()

@@ -302,7 +302,12 @@ fn remap_link_groups(copies: &mut Document, dest: &Document) -> Result<()> {
 /// shapes made ready for it (the rest of [`adapt_copies_with`]).
 fn convert_copies(copies: &mut Document, dest: &Document, color: &CopyColor) -> Result<()> {
     if (copies.mode, &copies.icc_profile) != (dest.mode, &dest.icc_profile) {
-        crate::color_cmds::convert_document_from(copies, &color.untagged, &color.dest, color.intent, color.bpc)?;
+        let source = crate::color_cmds::embedded_profile(copies).unwrap_or_else(|| color.untagged.clone());
+        if copies.mode == dest.mode && crate::color_cmds::same_pixels(copies.mode, &source, &color.dest) {
+            copies.icc_profile = dest.icc_profile.clone();
+        } else {
+            crate::color_cmds::convert_document_from(copies, &color.untagged, &color.dest, color.intent, color.bpc)?;
+        }
     }
     if copies.depth != dest.depth {
         crate::image_cmds::for_each_surface(&mut copies.layers, true, &mut |surf, _| {

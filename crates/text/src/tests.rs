@@ -676,6 +676,135 @@ fn alignment_point_and_box() {
     assert!((l.lines[0].x1 - 200.0).abs() < 0.5, "{:?}", l.lines[0]);
 }
 
+/// Centred and right-aligned point text is placed around its anchor by its scaled width: a
+/// 63% title and a 90% right-aligned column drifted left by the width horizontal scale removed.
+#[test]
+fn point_alignment_uses_the_scaled_width() {
+    let mut e = TextEngine::new();
+    let scaled = |text: &str, hs: f32, align: TextAlign| {
+        let t = styled(text, CharStyle { size_pt: 20.0, horizontal_scale: hs, ..Default::default() });
+        with_para(t, ParagraphStyle { align, ..Default::default() })
+    };
+    let c = e.layout(&scaled("Saab 900 Turbo 16", 0.63, TextAlign::Center), 72.0);
+    let ln = &c.lines[0];
+    assert!((ln.x0 + ln.x1).abs() < 0.5, "centred on the anchor: {ln:?}");
+    let last_glyph_x = c.glyphs.iter().map(|g| g.x).fold(f32::MIN, f32::max);
+    assert!(last_glyph_x < ln.x1, "glyphs inside the line: {last_glyph_x} {ln:?}");
+    let r = e.layout(&scaled("230\r265/195\r7900\r7\r1985\r4", 0.9, TextAlign::Right), 72.0);
+    assert_eq!(r.lines.len(), 6);
+    for ln in &r.lines {
+        assert!(ln.x1.abs() < 0.5, "ends at the anchor: {ln:?}");
+    }
+}
+
+/// Styles that differ only in horizontal scale (applied after shaping) share a shaping run: each
+/// character still counts at its own scale, so a 50% "ab" before a 100% "cd" right-aligns with
+/// the d ending at the anchor (it overshot by most of the d when the run's first scale was used
+/// for all four). Caret positions agree with the glyphs.
+#[test]
+fn point_alignment_scales_each_character_in_a_shared_run() {
+    let mut e = TextEngine::new();
+    let style = |hs: f32| CharStyle { font_family: "Inter".into(), size_pt: 40.0, horizontal_scale: hs, ..Default::default() };
+    let d = e.layout(&runs_of("d", &[(1, style(1.0))]), 72.0).lines[0].x1;
+    let t = with_para(runs_of("abcd", &[(2, style(0.5)), (2, style(1.0))]), ParagraphStyle { align: TextAlign::Right, ..Default::default() });
+    let l = e.layout(&t, 72.0);
+    let last = l.glyphs.last().map_or(f32::NAN, |g| g.x);
+    assert!((last + d).abs() < 0.01, "the d ends at the anchor: {last} + {d}");
+    assert!(l.lines[0].x1.abs() < 0.01, "{:?}", l.lines[0]);
+    let c = l.clusters.last().map_or(f32::NAN, |c| c.x + c.advance);
+    assert!(c.abs() < 0.01, "the last caret stop is at the anchor: {c}");
+}
+
+/// A ligature's later characters have no glyph but share its advance, and so its horizontal
+/// scale: a line ending in one isn't trailing whitespace. Inter's contextual alternates draw
+/// "->" as one arrow glyph; at 50% the line is half as wide and a right-aligned one ends at the
+/// anchor (a quarter of the arrow's width short of it when the ">" was counted as trailing).
+#[test]
+fn point_alignment_keeps_a_closing_ligature_in_the_width() {
+    let mut e = TextEngine::new();
+    let mut arrow = |hs: f32, align: TextAlign| {
+        let st = CharStyle {
+            font_family: "Inter".into(),
+            size_pt: 40.0,
+            horizontal_scale: hs,
+            features: vec![FontFeature { tag: "calt".into(), value: 1 }],
+            ..Default::default()
+        };
+        e.layout(&with_para(runs_of("a->", &[(3, st)]), ParagraphStyle { align, ..Default::default() }), 72.0)
+    };
+    let full = arrow(1.0, TextAlign::Left);
+    assert_eq!(full.glyphs.len(), 2, "the arrow is one glyph");
+    let half = arrow(0.5, TextAlign::Left);
+    assert!((half.lines[0].x1 - full.lines[0].x1 / 2.0).abs() < 0.01, "{:?} vs {:?}", half.lines[0], full.lines[0]);
+    let arrow_advance = full.lines[0].x1 - full.glyphs[1].x;
+    let r = arrow(0.5, TextAlign::Right);
+    let end = r.glyphs[1].x + arrow_advance * 0.5;
+    assert!(end.abs() < 0.01 && r.lines[0].x1.abs() < 0.01, "ends at the anchor: {end} {:?}", r.lines[0]);
+}
+
+/// A ligature over characters of different horizontal scales is drawn at its first character's
+/// scale, so its later characters count at that scale too: Inter's "->" arrow with the "-" at
+/// 50% and the ">" at 100% (or the other way round) right-aligns with the arrow ending at the
+/// anchor, and the last caret stop is there too (the ">" at its own scale overshot or fell short
+/// by a quarter of the arrow).
+#[test]
+fn point_alignment_scales_a_ligature_by_its_first_character() {
+    let mut e = TextEngine::new();
+    let style = |hs: f32| CharStyle {
+        font_family: "Inter".into(),
+        size_pt: 40.0,
+        horizontal_scale: hs,
+        features: vec![FontFeature { tag: "calt".into(), value: 1 }],
+        ..Default::default()
+    };
+    let full = e.layout(&runs_of("->", &[(2, style(1.0))]), 72.0);
+    assert_eq!(full.glyphs.len(), 1, "the arrow is one glyph");
+    let arrow = full.lines[0].x1;
+    for (first, second) in [(0.5, 1.0), (1.0, 0.5)] {
+        let t = with_para(runs_of("->", &[(1, style(first)), (1, style(second))]), ParagraphStyle { align: TextAlign::Right, ..Default::default() });
+        let l = e.layout(&t, 72.0);
+        assert_eq!(l.glyphs.len(), 1, "{first}/{second}: still one arrow");
+        let end = l.glyphs[0].x + arrow * first;
+        assert!(end.abs() < 0.01 && l.lines[0].x1.abs() < 0.01, "{first}/{second}: ends at the anchor: {end} {:?}", l.lines[0]);
+        let caret = l.clusters.last().map_or(f32::NAN, |c| c.x + c.advance);
+        assert!(caret.abs() < 0.01, "{first}/{second}: last caret stop {caret}");
+    }
+}
+
+/// A right-to-left ligature's later characters count at its scale too. Parley lists an RTL
+/// run's clusters with a ligature's continuations before its start, so taking the scale in that
+/// order gave Arabic lam-alef ("لا", one glyph) at 50% a continuation at the previous scale: the
+/// line and caret stops came out wider than the glyph, which then fell short of a right anchor.
+#[test]
+fn point_alignment_scales_a_right_to_left_ligature() {
+    let mut e = TextEngine::with_system_fonts();
+    let style = |family: &str, hs: f32| CharStyle { font_family: family.into(), size_pt: 40.0, horizontal_scale: hs, ..Default::default() };
+    let one_glyph = |e: &mut TextEngine, family: &str| {
+        let l = e.layout(&runs_of("لا", &[(2, style(family, 1.0))]), 72.0);
+        (l.glyphs.len() == 1 && l.glyphs[0].id != 0).then_some(l)
+    };
+    let Some((family, full)) =
+        ["DejaVu Sans", "Noto Sans Arabic", "Segoe UI", "Arial", "Tahoma"].into_iter().find_map(|f| one_glyph(&mut e, f).map(|l| (f, l)))
+    else {
+        eprintln!("skipping: no font here draws lam-alef as one glyph");
+        return;
+    };
+    let style = |hs: f32| style(family, hs);
+    let width = full.lines[0].x1 - full.lines[0].x0;
+    for align in [TextAlign::Left, TextAlign::Right] {
+        let l = e.layout(&with_para(runs_of("لا", &[(2, style(0.5))]), ParagraphStyle { align, ..Default::default() }), 72.0);
+        assert_eq!(l.glyphs.len(), 1, "{align:?}: still one glyph");
+        let ln = &l.lines[0];
+        assert!((ln.x1 - ln.x0 - width * 0.5).abs() < 0.01, "{align:?}: half as wide: {ln:?} vs {width}");
+        let carets: f32 = l.clusters.iter().map(|c| c.advance).sum();
+        assert!((carets - width * 0.5).abs() < 0.01, "{align:?}: caret stops span the glyph: {carets} vs {width}");
+        if align == TextAlign::Right {
+            let end = l.glyphs[0].x + width * 0.5;
+            assert!(end.abs() < 0.01 && ln.x1.abs() < 0.01, "ends at the anchor: {end} {ln:?}");
+        }
+    }
+}
+
 #[test]
 fn rtl_text_is_reordered() {
     let mut e = TextEngine::new();
@@ -2942,6 +3071,9 @@ fn word_and_line_navigation() {
     assert_eq!(word_boundary("กี่ปี น้ำ", 0, true), 5);
     assert_eq!(word_boundary("กี่ปี น้ำ", 9, false), 6);
     assert_eq!(word_boundary("กี่ปี น้ำ", 5, false), 0);
+    // An Indic conjunct stays whole, also when it is written with a joiner after the virama (Sinhala ශ්‍රී is five characters).
+    assert_eq!(word_boundary("ශ්‍රී ශ්‍රී", 0, true), 5);
+    assert_eq!(word_boundary("ශ්‍රී ශ්‍රී", 11, false), 6);
     assert_eq!(word_boundary("hello", 5, true), 5);
     assert_eq!(word_boundary("", 4, true), 0);
     assert_eq!(word_boundary("ab", 100, true), 2);
@@ -2989,6 +3121,23 @@ fn word_and_line_navigation() {
     assert_eq!(kept, char_index(text, l.lines[1].range.start), "kept column");
     assert_eq!(jumped, char_index(text, l.lines[1].range.end), "own column");
     assert!(jumped > kept);
+}
+
+#[test]
+fn word_navigation_keeps_indic_conjuncts_together() {
+    use crate::layout::word_boundary;
+    // Indic conjuncts stay in their word: the halant in हिन्दी (ह ि न ् द ी) and the nukta
+    // in क़िला are not alphanumeric, unlike the vowel signs around them.
+    assert_eq!(word_boundary("हिन्दी", 0, true), 6);
+    assert_eq!(word_boundary("हिन्दी", 6, false), 0);
+    assert_eq!(word_boundary("क़िला", 0, true), 5);
+    // A word-final virama joins too: தமிழ் ends in the Tamil pulli.
+    assert_eq!(word_boundary("தமிழ்", 0, true), 5);
+    // The same conjunct shape in the other major Indic scripts: Bengali শক্তি,
+    // Malayalam ശക്തി, Kannada ಕನ್ನಡ, Gujarati શક્તિ, Gurmukhi ਪ੍ਰੇਮ.
+    for word in ["শক্তি", "ശക്തി", "ಕನ್ನಡ", "શક્તિ", "ਪ੍ਰੇਮ"] {
+        assert_eq!(crate::word_boundary(word, 0, true), 5, "{word}");
+    }
 }
 
 #[test]
@@ -5957,6 +6106,15 @@ fn whole_pixel_spacing_gives_a_narrow_last_character_no_negative_advance() {
         for c in snapped.clusters.iter().filter(|c| c.line == 0 && c.range.end <= word.len()) {
             assert!(c.advance >= -1e-3, "size {size_pt}: a negative advance: {c:?}");
         }
+    }
+}
+
+/// #28499 review: a joiner or non-joiner inside a word is part of it.
+#[test]
+fn a_joiner_does_not_split_a_word() {
+    // A Sinhala conjunct is written with a joiner, a Persian word with a non-joiner: both are one word.
+    for word in ["\u{0DC1}\u{0DCA}\u{200D}\u{0DBB}\u{0DD3}", "\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0647}\u{0645}"] {
+        assert_eq!(crate::word_boundary(word, 0, true), word.chars().count(), "{word}");
     }
 }
 

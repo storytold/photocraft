@@ -274,9 +274,11 @@ impl AuthorizedWorkspace {
     /// by a handle opened through the root ([`rename_in`]): the same atomic replace, never
     /// outside the root, and never a stranded temporary file.
     ///
-    /// The parent directory must already exist. `cap-std` performs path
-    /// resolution and file creation relative to the held directory handle, so
-    /// a non-existent final target is supported without ambient path access.
+    /// Missing parent folders are created below the write root once the request has passed
+    /// every refusal above ([`ensure_export_dir`]), as an export sequence's folder is. `cap-std`
+    /// performs path resolution, folder and file creation relative to the held directory
+    /// handle, so neither the target nor its folders need exist and nothing is resolved with
+    /// ambient path access: a `..` is refused before this, and a link out of the root fails.
     pub fn write(&self, path: &str, bytes: &[u8]) -> Result<(), AutomationError> {
         self.write_stream(path, &mut |w| w.write_all(bytes))
     }
@@ -305,6 +307,11 @@ impl AuthorizedWorkspace {
             )));
         }
         let parent = relative.parent().map(Path::to_path_buf).unwrap_or_default();
+        // Only a folder that is absent is made: any other answer (a link out of the root, a file
+        // in the way) is left for the open below to report as it always has.
+        if !parent.as_os_str().is_empty() && root.dir.open_dir(&parent).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            ensure_export_dir(root, &parent).map_err(|e| file_error("mkdir", path, e))?;
+        }
         let tmp = parent.join(photocraft_format::atomic::temp_name(&leaf));
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
@@ -632,7 +639,8 @@ fn delete_on_close(dir: &Dir, name: &Path) -> std::io::Result<()> {
     dir.open_with(name, &options).map(drop)
 }
 
-/// Make `relative` a directory below the write root, with its missing ancestors. Through the
+/// Make `relative` a directory below the write root, with its missing ancestors: an export
+/// sequence's folder, or the parent folder of a [`AuthorizedWorkspace::write_stream`]. Through the
 /// capability wherever that works; below a Windows UNC root its `create_dir_all` reports
 /// `NotFound` whether or not the directory exists (see [`is_unc_root`]), so there an existing
 /// directory is accepted by opening it through the handle and a missing one is made by
@@ -923,9 +931,9 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
 }
 
 /// Desktop sessions may already contain user-configured ambient colour-profile
-/// paths. Commands which implicitly resolve those settings are denied even
-/// when their request parameters contain no path. Fresh headless sessions
-/// cannot acquire such settings through the automation interface.
+/// paths. The engine checks the working profiles for `file.new` and permitted
+/// mode conversions before resolving them. Fresh headless sessions cannot
+/// acquire external working profiles through the automation interface.
 /// The path-free Measurement Log CSV reply is available only to headless automation.
 pub fn authorize_desktop_engine_command(id: &str, params: &Value) -> Result<(), AutomationError> {
     authorize_engine_command(id, params)?;
@@ -1002,8 +1010,9 @@ fn profile_command_may_read_ambient(id: &str, params: &Value) -> bool {
     if matches!(id, "color.profileMismatch" | "edit.colorSettings" | "edit.importProfile" | "edit.installedProfiles") {
         return true;
     }
-    // New Document skips exact `working` and `none`; the other working aliases resolve
-    // the configured working space, which may be an .icc path.
+    // Fresh headless sessions can use their built-in `working` default or `none`;
+    // the engine checks the selected working profile on desktop. Keep other
+    // aliases denied here because they resolve a configured working space.
     if id == "file.new" {
         return params.get("profile").and_then(Value::as_str).is_some_and(|profile| {
             matches!(profile, "default" | "working-cmyk" | "workingCmyk" | "working-rgb" | "workingRgb" | "working-gray" | "workingGray")

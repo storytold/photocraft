@@ -628,16 +628,31 @@ fn mark_made(app: &mut PhotocraftApp, made: MadeLayer) {
     }
 }
 
+/// Does a box over the layers `ids` move a visible smart object with smart filters that render, on its own or in a group?
+fn rendered_filters_among(doc: &Document, ids: &[LayerId]) -> bool {
+    ids.iter().any(|&id| doc.layer(id).is_some_and(|l| l.visible && shows_smart_filters(l)))
+}
+
+/// The box Free Transform opens over the layers `ids`, which the Move tool's controls show too.
+/// Several frame them whole, not the part inside the selection (#25373); one left (a group selected
+/// with its child) keeps its own frame. Empty when the selection holds none of their pixels, unless
+/// a smart object's filters render: its pixels can be more than its frame shows.
+pub(crate) fn several_box(doc: &Document, ids: &[LayerId]) -> photocraft_geom::Rect {
+    use photocraft_engine::transform_cmds as tc;
+    let own = tc::transform_frame_of(doc, ids);
+    if ids.len() < 2 || (own.is_empty() && !rendered_filters_among(doc, ids)) { own } else { tc::whole_frame_of(doc, ids) }
+}
+
 /// Free Transform of the selected layers `ids` together (#6501): the box frames them all, and the
 /// preview moves their composite, drawn over the layers they cover. `active` stays the session's
 /// `layer`, so picking another layer still applies the box. The selected pixels of each pixel
 /// layer move when there is a selection; type, shapes, smart objects and groups move whole.
 fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document>, active: LayerId, ids: Vec<LayerId>, entry: Entry) -> Result<(), String> {
     use photocraft_engine::transform_cmds as tc;
-    let b = tc::transform_frame_of(&doc, &ids);
+    let b = several_box(&doc, &ids);
     let path = app.session.active().and_then(|state| state.path.clone());
     let authorize = super::preview_authorization(app);
-    let filtered = ids.iter().any(|&id| doc.layer(id).is_some_and(|l| l.visible && shows_smart_filters(l)));
+    let filtered = rendered_filters_among(&doc, &ids);
     let top = *ids.last().ok_or("no layer")?;
     if b.is_empty() && !filtered {
         return Err("Could not transform: the layers are empty".into());
@@ -1691,6 +1706,10 @@ mod warp_toggle_tests;
 #[cfg(test)]
 #[path = "warp_smart_style_tests.rs"]
 mod warp_smart_style_tests;
+
+#[cfg(test)]
+#[path = "several_layers_frame_ignores_selection_tests.rs"]
+mod several_layers_frame_ignores_selection_tests;
 
 #[cfg(test)]
 #[path = "warp_reset_stored_tests.rs"]

@@ -72,6 +72,9 @@ pub(crate) struct Ctx<'a> {
     pub(crate) fx_over_budget: bool,
     /// The document being rendered (deep knockouts reveal its Background); `None` for a lone layer.
     pub(crate) doc: Option<&'a Document>,
+    /// The document whose artboards decide effect gradient frames: `doc`, and also a lone layer's
+    /// own document when it renders in that context ([`crate::render_layer_in`]).
+    pub(crate) board_doc: Option<&'a Document>,
     /// Raster proxies of plain groups in a temporary transform preview, and their original
     /// canvas frame in work pixels. The rest of the temporary document keeps its own frames.
     pub(crate) proxy_group_stroke_frame: Option<ProxyStrokeFrame<'a>>,
@@ -298,6 +301,7 @@ impl<'a> Ctx<'a> {
     pub(crate) fn for_doc(doc: &'a Document, patterns: &'a pattern::PreparedPatterns<'a>) -> Self {
         Self {
             doc: Some(doc),
+            board_doc: Some(doc),
             proxy_group_stroke_frame: None,
             canvas: doc.bounds(),
             transfer: adjust::Transfer::for_document(doc.mode, doc.depth),

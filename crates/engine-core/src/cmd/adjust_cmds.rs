@@ -66,22 +66,23 @@ fn percent(cmd: &str, key: &str, v: &Value) -> Result<f32> {
 
 /// Selective Color from params. Accepts per-range arrays (`"reds":[c,m,y,k]` in percent) and the
 /// dialog's single-range form (`"colors":"reds","cyan":…,"magenta":…,"yellow":…,"black":…`);
-/// `"method":"relative|absolute"`. Unspecified ranges keep `base`'s values; a key of the wrong
-/// type is an error.
+/// `"method":"relative|absolute"`, or the legacy `"relative":bool` for the same choice — when
+/// both are given, `method` wins, as the command's params document. Unspecified ranges keep
+/// `base`'s values; a key of the wrong type is an error, even one `method` overrides.
 pub fn selective_from_params(p: &Value, base: Option<&Adjustment>) -> Result<Adjustment> {
     const CMD: &str = "selectiveColor";
     let (mut relative, mut adj) = match base {
         Some(Adjustment::SelectiveColor { relative, adjustments }) => (*relative, *adjustments),
         _ => (true, [[0.0; 4]; 9]),
     };
+    if let Some(b) = opt_bool(CMD, p, "relative")? {
+        relative = b;
+    }
     match opt_str(CMD, p, "method")? {
         None => {}
         Some("relative") => relative = true,
         Some("absolute") => relative = false,
         Some(m) => return Err(bad(CMD, format!("`method` must be \"relative\" or \"absolute\", not `{m}`"))),
-    }
-    if let Some(b) = opt_bool(CMD, p, "relative")? {
-        relative = b;
     }
     for (row, key) in adj.iter_mut().zip(RANGES) {
         let Some(v) = given(p, key) else { continue };
@@ -654,6 +655,16 @@ pub const BRIGHTNESS_CONTRAST_UNAVAILABLE: &str = "The command \"Brightness/Cont
 /// The reference application's alert for Brightness/Contrast on an empty pixel layer.
 pub const BRIGHTNESS_CONTRAST_EMPTY: &str = "Could not complete the Brightness/Contrast command because the active layer is empty.";
 
+/// The pivot (0..1) Brightness/Contrast called with `p` scales contrast about, measured on the
+/// active document's full-size pixels as the command measures it, its target filled in from the
+/// Channels panel as `execute` does: `None` where the command keeps the fixed pivot. A live preview
+/// measures it once per source, target and selection and gives it to the command it runs on a
+/// downscaled proxy ([`Session::set_preview_legacy_contrast_pivot`], #14346).
+pub fn legacy_contrast_pivot_at_full_size(s: &Session, p: &Value) -> Option<f32> {
+    let p = crate::channel_cmds::inject_target(s, BRIGHTNESS_CONTRAST_ID, p.clone());
+    super::adjust_params::legacy_contrast_pivot_at_full_size(s, &p)
+}
+
 /// Brightness/Contrast's precondition with no params: the Channels panel's target, as
 /// [`brightness_contrast_enabled_with`] checks it, else [`has_adjustable`].
 pub(crate) fn brightness_contrast_enabled(s: &Session) -> std::result::Result<(), String> {
@@ -679,6 +690,70 @@ pub(crate) fn brightness_contrast_enabled_with(s: &Session, p: &Value) -> Option
             Some(if hidden { Err(BRIGHTNESS_CONTRAST_UNAVAILABLE.into()) } else { has_adjustable(s) })
         }
     }
+}
+
+/// Image > Adjustments > Color Balance's id.
+pub(crate) const COLOR_BALANCE_ID: &str = "image.adjustments.colorBalance";
+/// Color Balance's refusal for an unavailable document or target.
+pub(crate) const COLOR_BALANCE_UNAVAILABLE: &str = "The command \"Color Balance\" is not currently available.";
+/// Color Balance's refusal for an empty pixel layer.
+pub const COLOR_BALANCE_EMPTY: &str = "Could not complete the Color Balance command because the active layer is empty.";
+
+pub(crate) fn color_balance_enabled(s: &Session) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, COLOR_BALANCE_ID, Value::Null);
+    color_balance_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Judge the target and layer this call will edit, not just the Channels panel's target.
+/// Alpha/Quick Mask and filter masks keep their existing checks: their behavior in Grayscale
+/// was not measured. Hidden parent groups and hidden layers in unmeasured modes are unchanged.
+pub(crate) fn color_balance_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    use photocraft_color::ColorMode;
+    match crate::channel_cmds::target_of(p) {
+        Target::Mask => Some(Err(COLOR_BALANCE_UNAVAILABLE.into())),
+        Target::FilterMask => None,
+        Target::Alpha(_) | Target::QuickMask => Some(has_adjustable(s)),
+        Target::Pixels => {
+            let d = s.active()?;
+            if matches!(d.doc.mode, ColorMode::Grayscale | ColorMode::Bitmap | ColorMode::Multichannel) {
+                return Some(Err(COLOR_BALANCE_UNAVAILABLE.into()));
+            }
+            let layer = crate::commands::layer_param(s, p).ok();
+            let target = layer.and_then(|id| d.doc.layer(id));
+            if p.get("layer").is_some_and(|value| !value.is_null()) && target.is_none() {
+                // Let dispatch report the invalid explicit target instead of judging the active layer.
+                return Some(Ok(()));
+            }
+            let measured = matches!(d.doc.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab | ColorMode::Indexed);
+            let hidden = measured && target.is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_)));
+            Some(if hidden { Err(COLOR_BALANCE_UNAVAILABLE.into()) } else { adjustable_layer_ok(s, layer) })
+        }
+    }
+}
+
+/// Refuse before any edit/history publication; emptiness concerns the whole layer, not just
+/// the current selection, whose empty-region behavior was not measured.
+pub(crate) fn color_balance_refusal(s: &Session, p: &Value) -> Result<()> {
+    color_balance_refusal_on_landing(s, p, None)
+}
+
+pub(crate) fn color_balance_refusal_on_landing(s: &Session, p: &Value, landed: Option<&Surface>) -> Result<()> {
+    if let Some(Err(why)) = color_balance_enabled_with(s, p) {
+        return Err(EngineError::Disabled(COLOR_BALANCE_ID.into(), why));
+    }
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let layer = d.doc.layer(id).ok_or_else(|| EngineError::UnknownLayer { id, known: crate::commands::layer_listing(&d.doc) })?;
+    if let LayerContent::Raster(surface) = &layer.content
+        && !has_visible_pixels(landed.unwrap_or(surface), d.doc.bounds())?
+    {
+        return Err(EngineError::Other(COLOR_BALANCE_EMPTY.into()));
+    }
+    Ok(())
 }
 
 /// Image › Adjustments › Posterize's id.
@@ -1130,22 +1205,25 @@ pub(crate) fn hdr_toning_mode_refusal(mode: photocraft_color::ColorMode) -> Opti
 
 // ---------- commands ----------
 
+/// `p` of adjustment `kind` as its smart filter renders it: a Color Lookup's `file` is a path stored
+/// in the document, followed only as `doc_path` allows. Other params stay as they are.
+pub(crate) fn with_stored_lookup_file<'a>(kind: &str, p: &'a Value) -> Result<std::borrow::Cow<'a, Value>> {
+    let Some(file) = p.get("file").and_then(Value::as_str).filter(|f| kind == "colorLookup" && !f.is_empty()) else {
+        return Ok(std::borrow::Cow::Borrowed(p));
+    };
+    let path = crate::doc_path::resolve(file).map_err(|why| crate::doc_path::refusal("Color Lookup file", file, why))?;
+    let path = path.to_str().ok_or_else(|| bad("colorLookup", format!("can't read {file}")))?;
+    let mut q = p.clone();
+    q["file"] = json!(path);
+    Ok(std::borrow::Cow::Owned(q))
+}
+
 /// Image › Adjustments run as a smart filter (`image.adjustments.<kind>` recorded on a smart
 /// object): the adjustment applied to a copy of `surf`. `None` for kinds or params it can't run.
 pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_mask: Option<&photocraft_doc::LayerMask>) -> Result<Option<Surface>> {
-    // A Color Lookup filter re-reads its LUT `file`, a path stored in the document: followed only
-    // as `doc_path` allows, else the filter can't run (like a missing file).
-    let resolved;
-    let p = match p.get("file").and_then(Value::as_str).filter(|f| kind == "colorLookup" && !f.is_empty()) {
-        Some(file) => {
-            let mut q = p.clone();
-            let Some(path) = crate::doc_path::resolve(file).ok().and_then(|p| p.to_str().map(str::to_owned)) else { return Ok(None) };
-            q["file"] = json!(path);
-            resolved = q;
-            &resolved
-        }
-        None => p,
-    };
+    // A Color Lookup filter whose stored `file` is not followed can't run, like one whose file is missing.
+    let Ok(p) = with_stored_lookup_file(kind, p) else { return Ok(None) };
+    let p: &Value = &p;
     let mut out = surf.clone();
     if kind == "replaceColor" {
         let Ok((c, fuzz, h, sat, l)) = replace_color_params("image.adjustments.replaceColor", p, [0.0, 0.0, 0.0, 1.0]) else { return Ok(None) };
@@ -1170,6 +1248,9 @@ pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_
     } else {
         let mode = surf.format().mode;
         let Ok(adj) = crate::adjust_params::from_params(kind, p, None, mode).map(crate::adjust_params::image_adjustment) else { return Ok(None) };
+        // Legacy Brightness/Contrast keeps its fixed pivot here, like an adjustment layer: the mean
+        // luma pivot of #14346 is measured on the destructive command only, and moving a smart
+        // filter would re-render saved documents with no reference evidence for it.
         if crate::pixels::adjust_surface(&mut out, &adj, None, mode).is_err() {
             return Ok(None);
         }
@@ -1277,6 +1358,24 @@ fn replace_color_params(cmd: &str, p: &Value, default_color: [f32; 4]) -> Result
     let fuzz = num(p, "fuzziness", 40.0).clamp(0.0, 200.0);
     let (h, sat, l) = (num(p, "hue", 0.0).clamp(-180.0, 180.0), num(p, "saturation", 0.0).clamp(-100.0, 100.0), num(p, "lightness", 0.0).clamp(-100.0, 100.0));
     Ok((c, fuzz, h, sat, l))
+}
+
+/// Validates replacement params for an `image.adjustments.replaceColor` smart filter: applies the
+/// same smart-object restrictions and colour parsing as a fresh `replaceColor` run.
+pub(crate) fn validate_replace_color_smart(p: &Value) -> Result<()> {
+    const CMD: &str = "image.adjustments.replaceColor";
+    if p.get("labMinimum").is_some() || p.get("labMaximum").is_some() {
+        return Err(bad(CMD, "Lab bounds require a pixel layer, not a smart object"));
+    }
+    if p.get("localized").and_then(Value::as_bool).unwrap_or(false) {
+        return Err(bad(CMD, "Localized Color Clusters are not available as a smart filter yet"));
+    }
+    let multi = p.get("points").and_then(Value::as_array).is_some_and(|a| a.len() > 1);
+    let subtracted = p.get("subtractPoints").and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+    if multi || subtracted {
+        return Err(bad(CMD, "Add/Subtract from Sample are not available as a smart filter yet"));
+    }
+    replace_color_params(CMD, p, [0.0, 0.0, 0.0, 1.0]).map(drop)
 }
 
 fn replace_color(s: &mut Session, p: &Value) -> Result<Value> {

@@ -610,12 +610,12 @@ fn a_misspelled_transform_preset_parameter_leaves_the_open_box_untouched() {
 }
 
 #[test]
-fn several_layers_keep_the_selection_frame_and_move_the_selection_once() {
+fn several_layers_frame_the_layers_and_move_the_selection_once() {
     let mut h = harness();
     let (red, blue) = two_selected(&mut h);
     h.state_mut().run("select.rect", json!({"x": 60, "y": 80, "width": 280, "height": 220})).unwrap();
     begin(&mut h);
-    assert_eq!(quad(&h), [[60.0, 80.0], [340.0, 80.0], [340.0, 300.0], [60.0, 300.0]]);
+    assert_eq!(quad(&h), [[100.0, 100.0], [300.0, 100.0], [300.0, 250.0], [100.0, 250.0]]);
     let q = quad(&h);
     set_quad(&mut h, shift_x(q, 10.0));
     key(&mut h, Modifiers::NONE, Key::Enter);

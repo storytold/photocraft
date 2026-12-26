@@ -784,6 +784,17 @@ pub fn transform_frame_of(doc: &Document, ids: &[LayerId]) -> Rect {
         .fold(Rect::EMPTY, |a, b| a.union(&b))
 }
 
+/// [`transform_frame_of`] for several layers (#25373): their whole bounds joined, which a selection
+/// does not clip, as the reference application's Free Transform opens its box over them. A linked
+/// mask still cuts each layer to what it shows, so without a selection the two frames agree.
+pub fn whole_frame_of(doc: &Document, ids: &[LayerId]) -> Rect {
+    ids.iter()
+        .filter_map(|id| doc.layer(*id))
+        .map(|l| paragraph_frame(l).unwrap_or_else(|| shown_through_mask(l, whole_layer_bounds(doc, l))))
+        .filter(|b| !b.is_empty())
+        .fold(Rect::EMPTY, |a, b| a.union(&b))
+}
+
 /// The source bounds of a transform command on the layers `ids` together; a lone point type
 /// layer's text box (#20036).
 pub fn transform_bounds_of(doc: &Document, ids: &[LayerId]) -> Rect {
@@ -1595,6 +1606,26 @@ fn relative_matrix(p: &Value, rect: [f64; 4]) -> Result<Option<Homography>> {
     Ok(Some(Homography([a, c, e, b, d, f, 0.0, 0.0, 1.0])))
 }
 
+/// The named `rect` frame, taken as given or refused, like `reference` and the relative form's
+/// numbers: a corner that is not a number must not quietly become 0 and move the centre the scale
+/// and rotate turn about (or the frame a quad maps from), and a `rect` of the wrong shape must not
+/// silently fall back to the content bounds. `None` when absent or `null`, the null-as-absent
+/// convention the rest of this command uses. `Session::validate_params` runs this before the
+/// `before_command` hooks, so a refused frame leaves a floating selection floating (and `precheck`
+/// refuses it too); `transform()` checks again as defence.
+pub(crate) fn check_rect_param(p: &Value) -> Result<Option<[f64; 4]>> {
+    match p.get("rect") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(r)) if r.len() == 4 => r
+            .iter()
+            .map(|x| x.as_f64().filter(|f| f.is_finite()))
+            .collect::<Option<Vec<f64>>>()
+            .map(|v| Some([v[0], v[1], v[2], v[3]]))
+            .ok_or_else(|| bad("`rect` must be [x0, y0, x1, y1] of finite numbers")),
+        Some(_) => Err(bad("`rect` must be [x0, y0, x1, y1] of finite numbers")),
+    }
+}
+
 /// Whether the relative form `p` only scales: Transform Again repeats that about the same point
 /// (#28319). What it does after a rotation or a move given as numbers is not measured.
 fn only_scales(p: &Value) -> bool {
@@ -1695,12 +1726,9 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
     if !listed {
         ids = box_targets(&st.doc, &ids);
     }
-    let rect = match p.get("rect").and_then(Value::as_array) {
-        Some(r) if r.len() == 4 => {
-            let v: Vec<f64> = r.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect();
-            [v[0], v[1], v[2], v[3]]
-        }
-        _ => {
+    let rect = match check_rect_param(p)? {
+        Some(rect) => rect,
+        None => {
             let b = match lone {
                 Some(surf) => target_bounds(&st.doc, surf),
                 None if whole => whole_bounds_of(&st.doc, &ids),

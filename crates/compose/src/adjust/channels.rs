@@ -70,6 +70,23 @@ pub(super) fn legacy_brightness_contrast(brightness: f32, contrast: f32, depth: 
     move |v: f32| legacy_line(line, v).clamp(0.0, 1.0)
 }
 
+/// The legacy curve of the destructive command on 8-bit RGB (#14346): contrast about `pivot`,
+/// the mean luma of the pixels being adjusted. Brightness is added before contrast, including
+/// at the contrast 100 threshold.
+pub(super) fn legacy_brightness_contrast_pivoted(brightness: f32, contrast: f32, pivot: f32) -> impl Fn(f32) -> f32 {
+    let threshold = contrast >= 100.0;
+    // Brightness is whole levels: a fractional one (from JSON) rounds, so the threshold and the curve agree.
+    let brightness = brightness.round();
+    let [_, gain, ..] = legacy_linear_params(brightness, contrast, pivot);
+    let offset = brightness / 255.0;
+    // The threshold compares whole levels: the same level on both sides is white, whatever
+    // rounding the division by 255 left on each.
+    let pivot_level = (pivot * 255.0).round();
+    move |v: f32| {
+        if threshold { if (v * 255.0).round() + brightness >= pivot_level { 1.0 } else { 0.0 } } else { ((v + offset - pivot) * gain + pivot).clamp(0.0, 1.0) }
+    }
+}
+
 /// [`legacy_brightness_contrast`] on Lab lightness. Only the pivot and the cut of 8- and 16-bit
 /// layers follow the RGB layer; the rest of Lab, 32 bit included, is not measured.
 fn legacy_lightness(brightness: f32, contrast: f32, depth: Option<SampleType>) -> impl Fn(f32) -> f32 {

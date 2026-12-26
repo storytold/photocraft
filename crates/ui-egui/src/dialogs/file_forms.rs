@@ -307,6 +307,20 @@ pub(crate) fn open_script_events(app: &mut PhotocraftApp) -> DialogId {
     open_form(app, SCRIPT_EVENTS, tl!("Script Events Manager"), rows)
 }
 
+/// Script Events Manager's OK (`command`) in the command's own shape (#26761): the Event, Script and Name rows become its
+/// `add` object, as the command documents it, and only with a script; an empty Script only sets Enabled.
+pub(crate) fn nest_script_event(command: &str, map: &mut serde_json::Map<String, Value>) {
+    if command != SCRIPT_EVENTS {
+        return;
+    }
+    let (event, script, name) = (map.remove("event"), map.remove("script"), map.remove("name"));
+    if script.as_ref().and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()) {
+        // Without `enable` the command switches script events on, whatever the Enabled row says.
+        let enable = map.get("enabled").cloned();
+        map.insert("add".into(), json!({"event": event, "script": script, "name": name, "enable": enable}));
+    }
+}
+
 /// The action the Script Events Manager's Browse… entry asks the host for (#26530).
 pub(crate) const SCRIPT_PATH_PICK: &str = "pickScriptEventScript";
 

@@ -50,9 +50,9 @@ fn assert_starting_packet(s: &Session, before: i64, after: i64, rgb: bool, profi
 fn new_rgb_documents_start_with_basic_xmp_without_tagging_untagged_content() {
     for depth in [8, 16, 32] {
         for params in [
-            json!({"width": 3, "height": 2, "depth": depth, "background": "white"}),
-            json!({"width": 3, "height": 2, "depth": depth, "background": "transparent"}),
-            json!({"width": 3, "height": 2, "depth": depth, "artboard": true}),
+            json!({"width": 3, "height": 2, "depth": depth, "profile": "none", "background": "white"}),
+            json!({"width": 3, "height": 2, "depth": depth, "profile": "none", "background": "transparent"}),
+            json!({"width": 3, "height": 2, "depth": depth, "profile": "none", "artboard": true}),
         ] {
             let mut s = crate::session();
             let before = Local::now().timestamp();
@@ -63,6 +63,18 @@ fn new_rgb_documents_start_with_basic_xmp_without_tagging_untagged_content() {
             assert_starting_packet(&s, before, after, true, None);
         }
     }
+}
+
+#[test]
+fn default_new_document_xmp_describes_its_working_profile() {
+    let mut s = crate::session();
+    let before = Local::now().timestamp();
+    s.execute("file.new", json!({"width": 3, "height": 2})).unwrap();
+    let after = Local::now().timestamp();
+    let doc = &s.active().unwrap().doc;
+    assert!(doc.icc_profile.is_some());
+    let profile = crate::color_cmds::document_profile(doc);
+    assert_starting_packet(&s, before, after, true, Some(&profile.description));
 }
 
 #[test]
@@ -121,7 +133,7 @@ fn unmeasured_modes_omit_color_mode_and_untagged_profile_properties() {
     {
         let mut s = crate::session();
         let before = Local::now().timestamp();
-        s.execute("file.new", json!({"width": 3, "height": 2, "mode": mode, "depth": depth})).unwrap();
+        s.execute("file.new", json!({"width": 3, "height": 2, "mode": mode, "depth": depth, "profile": "none"})).unwrap();
         let after = Local::now().timestamp();
         assert_eq!(s.active().unwrap().doc.mode, expected);
         assert!(s.active().unwrap().doc.icc_profile.is_none());

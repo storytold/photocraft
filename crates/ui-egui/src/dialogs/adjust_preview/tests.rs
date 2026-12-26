@@ -821,6 +821,87 @@ fn captured_subset_preview_stays_on_the_command_path_when_the_panel_changes() {
     }
 }
 
+#[test]
+fn reopening_legacy_brightness_contrast_restores_the_cpu_reason() {
+    let (doc, target) = document(ColorMode::Rgb, SampleType::U8, false);
+    let id = doc.id.0;
+    let mut app = app_with(doc, target);
+    app.render_path.assume_gpu = true;
+    for _ in 0..2 {
+        let dialog = crate::adjust_dialog::open(&mut app, "image.adjustments.brightnessContrast").unwrap();
+        edit(&mut app, dialog, &json!({"legacy": true, "contrast": 40}));
+        assert!(!on_layer(&mut app, 0));
+        assert_eq!(app.render_path.current(id), Some(&crate::render_path::CpuReason::AdjustPreview("Use Legacy pivots at the mean luma")));
+        close_dialog(&mut app, dialog);
+        assert!(!on_layer(&mut app, 0));
+        assert_eq!(app.render_path.current(id), None);
+    }
+}
+
+/// Legacy Brightness/Contrast on an 8-bit RGB layer pivots at the mean luma of the pixels, which the
+/// layer's fixed pivot can't draw: its preview runs the real command through the CPU proxy, with its
+/// own reason, so it matches OK (#14346). 16 bit has a fixed pivot and no mean-luma reason; the
+/// non-legacy curve keeps the layer path.
+#[test]
+fn legacy_brightness_contrast_previews_through_the_command() {
+    let open = |depth: SampleType, legacy: bool| {
+        let (doc, target) = document(ColorMode::Rgb, depth, false);
+        let mut app = app_with(doc, target);
+        app.render_path.assume_gpu = true;
+        let id = crate::adjust_dialog::open(&mut app, "image.adjustments.brightnessContrast").unwrap();
+        edit(&mut app, id, &json!({"legacy": legacy, "contrast": 40}));
+        app
+    };
+    let mut app = open(SampleType::U8, true);
+    let doc = app.session.active().unwrap().doc.id.0;
+    assert!(!on_layer(&mut app, 0), "the mean-luma pivot isn't the layer's");
+    assert_eq!(
+        app.render_path.current(doc),
+        Some(&crate::render_path::CpuReason::AdjustPreview("Use Legacy pivots at the mean luma")),
+        "the proxy runs the real command"
+    );
+    // A vector-mask target, or an alpha index no channel has, edits the layer's pixels in the
+    // engine, so the command still pivots at the mean luma.
+    for target in [photocraft_engine::channel_cmds::ChannelTarget::VectorMask, photocraft_engine::channel_cmds::ChannelTarget::Alpha(7)] {
+        let mut app = open(SampleType::U8, true);
+        if let Some(st) = app.session.active_mut() {
+            st.channel_view.target = target;
+        }
+        let doc = app.session.active().unwrap().doc.id.0;
+        assert!(!on_layer(&mut app, 0), "{target:?}: the mean-luma pivot isn't the layer's");
+        assert_eq!(app.render_path.current(doc), Some(&crate::render_path::CpuReason::AdjustPreview("Use Legacy pivots at the mean luma")), "{target:?}");
+    }
+    // One colour channel, or several, keep the fixed pivot (`color_channels::adjust`): no mean-luma reason.
+    for (target, more) in
+        [(photocraft_engine::channel_cmds::ChannelTarget::Color(0), vec![]), (photocraft_engine::channel_cmds::ChannelTarget::Color(0), vec![1])]
+    {
+        let mut app = open(SampleType::U8, true);
+        if let Some(st) = app.session.active_mut() {
+            st.channel_view.target = target;
+            st.channel_view.selected_colors = more.clone();
+        }
+        let doc = app.session.active().unwrap().doc.id.0;
+        assert!(!on_layer(&mut app, 0));
+        assert_eq!(app.render_path.current(doc), None, "{target:?} + {more:?}: the fixed pivot");
+    }
+    // An alpha-channel target keeps the fixed pivot and its by-design proxy: no fallback reason.
+    let mut app = open(SampleType::U8, true);
+    app.session.execute("select.all", json!({})).unwrap();
+    app.session.execute("select.saveSelection", json!({})).unwrap();
+    if let Some(st) = app.session.active_mut() {
+        st.channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::Alpha(0);
+    }
+    let doc = app.session.active().unwrap().doc.id.0;
+    assert!(!on_layer(&mut app, 0));
+    assert_eq!(app.render_path.current(doc), None, "a channel target isn't a fallback");
+    let mut app = open(SampleType::U16, true);
+    let doc = app.session.active().unwrap().doc.id.0;
+    assert!(!on_layer(&mut app, 0), "the command's fixed pivot isn't the layer's either (#25569)");
+    let why = app.render_path.current(doc);
+    assert!(why.is_some() && why != Some(&crate::render_path::CpuReason::AdjustPreview("Use Legacy pivots at the mean luma")), "{why:?}");
+    assert!(on_layer(&mut open(SampleType::U8, false), 0), "the non-legacy curve keeps the layer path");
+}
+
 /// An app whose active document has a Levels adjustment layer, as the Properties panel edits it: the app and the layer.
 fn adjustment_layer_app() -> (Box<PhotocraftApp>, LayerId) {
     let (doc, target) = document(ColorMode::Rgb, SampleType::U8, false);

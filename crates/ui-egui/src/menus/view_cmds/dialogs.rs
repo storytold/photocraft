@@ -1286,7 +1286,10 @@ fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Optio
         output,
         batch_format_row(batch_pdf_action_options(app, recorded.is_none())),
         Param::new("naming", tl!("File Naming"), ParamKind::text("")).hint("{name}").tooltip("{name} · {serial} · {date} (UTC)"),
-        Param::new("startingSerial", tl!("Starting Serial Number"), ParamKind::int(Some(1), None, 1)),
+        // Whole numbers 0..9999, as the reference's Starting Serial # (#13662): a value typed past them becomes the
+        // closest one with the reference's "An integer between 0 and 9999 is required. Closest value inserted." alert,
+        // and an emptied field counts as 0.
+        Param::new("startingSerial", tl!("Starting Serial Number"), ParamKind::int(Some(0), Some(9999), 1)).empty_value(0),
         // Off sends no quality, which keeps the command's JPEG and lossless WebP defaults.
         Param::new("quality", tl!("Quality"), ParamKind::optional_number(0.0, 12.0, None, 8.0, 0)),
         batch_errors_row(&unowned),
@@ -3028,6 +3031,9 @@ mod artboards_to_pdf_mode_tests;
 #[cfg(test)]
 #[path = "../../artboards_to_pdf_selected_tests.rs"]
 mod artboards_to_pdf_selected_tests;
+#[cfg(test)]
+#[path = "batch_starting_serial_tests.rs"]
+mod batch_starting_serial_tests;
 #[cfg(test)]
 #[path = "calculations_blending_list_tests.rs"]
 mod calculations_blending_list_tests;

@@ -3,6 +3,7 @@
 use super::clone::apply_clone_coverage;
 use super::pattern_stamp;
 use super::{BlendMode, BrushSettings, Document, LayerId, PixelFormat, Rect, Region, Result, SampleLayers, Stroke, StrokePoint, Surface, alpha_index, bad};
+use photocraft_paint::Dab;
 
 /// At most four disjoint rectangles in the document tile. Projecting the dirty area separately
 /// from the stroke bounds avoids scanning the whole document when a small dab crosses a seam.
@@ -80,20 +81,14 @@ impl Composite<'_> {
         let (mut primary, mut dual) = (Vec::new(), Vec::new());
         generator.push(points, &mut primary, &mut dual);
         generator.finish(&mut primary, &mut dual);
-        let primary: Vec<_> = primary
-            .into_iter()
-            .map(|d| {
-                let r = ctx.dab_rect(&d, false);
-                (d, r)
-            })
-            .collect();
-        let dual: Vec<_> = dual
-            .into_iter()
-            .map(|d| {
-                let r = ctx.dab_rect(&d, true);
-                (d, r)
-            })
-            .collect();
+        let primary = dab_runs(primary.into_iter().map(|d| {
+            let r = ctx.dab_rect(&d, false);
+            (d, r)
+        }));
+        let dual = dab_runs(dual.into_iter().map(|d| {
+            let r = ctx.dab_rect(&d, true);
+            (d, r)
+        }));
         let mut damage = Rect::EMPTY;
         let mut work = 0_u64;
         for rect in project(dirty, self.tile) {
@@ -107,19 +102,21 @@ impl Composite<'_> {
                     let mut stroke = PatchStroke::new(dst, self.paint_format.channels());
                     let mut dual_stroke = PatchStroke::new(dst, 1);
                     let alpha = alpha_index(&self.paint_format);
-                    for (dab, bounds) in &primary {
-                        if !project(*bounds, self.tile).iter().any(|r| !r.intersect(&dst).is_empty()) {
+                    for run in &primary {
+                        if !project(run.bounds, self.tile).iter().any(|r| !r.intersect(&dst).is_empty()) {
                             continue;
                         }
-                        let footprint = self.fold_dab(&ctx, dab, *bounds, dst, false, &mut paint, &mut work)?;
-                        stroke.accumulate(dab, &footprint, alpha);
+                        let mut footprint = self.fold_dab(&ctx, &run.dab, run.bounds, dst, false, &mut paint, &mut work)?;
+                        footprint.repeat_coverage(run.count);
+                        stroke.accumulate(&run.dab, &footprint, alpha);
                     }
-                    for (dab, bounds) in &dual {
-                        if !project(*bounds, self.tile).iter().any(|r| !r.intersect(&dst).is_empty()) {
+                    for run in &dual {
+                        if !project(run.bounds, self.tile).iter().any(|r| !r.intersect(&dst).is_empty()) {
                             continue;
                         }
-                        let footprint = self.fold_dab(&ctx, dab, *bounds, dst, true, &mut paint, &mut work)?;
-                        let mut dab = *dab;
+                        let mut footprint = self.fold_dab(&ctx, &run.dab, run.bounds, dst, true, &mut paint, &mut work)?;
+                        footprint.repeat_coverage(run.count);
+                        let mut dab = run.dab;
                         dab.opacity = 1.0;
                         dual_stroke.accumulate(&dab, &footprint, None);
                     }
@@ -227,6 +224,34 @@ impl Composite<'_> {
     }
 }
 
+struct DabRun {
+    dab: Dab,
+    bounds: Rect,
+    count: usize,
+}
+
+fn dab_runs(dabs: impl IntoIterator<Item = (Dab, Rect)>) -> Vec<DabRun> {
+    let mut runs: Vec<DabRun> = Vec::new();
+    for (dab, bounds) in dabs {
+        if let Some(last) = runs.last_mut()
+            && last.bounds == bounds
+            && same_repeated_dab(&last.dab, &dab)
+        {
+            last.count += 1;
+        } else {
+            runs.push(DabRun { dab, bounds, count: 1 });
+        }
+    }
+    runs
+}
+
+/// A dab's index does not affect its periodic footprint or sampled pixels.
+fn same_repeated_dab(a: &Dab, b: &Dab) -> bool {
+    let mut a = *a;
+    a.index = b.index;
+    a == *b
+}
+
 struct PatchStroke {
     coverage: Vec<f32>,
     depth: Vec<f32>,
@@ -238,6 +263,16 @@ impl PatchStroke {
     fn new(rect: Rect, channels: usize) -> Self {
         let len = rect.width() as usize * rect.height() as usize;
         Self { coverage: vec![0.0; len], depth: vec![0.0; len], paint: Region::new(rect, channels) }
+    }
+
+    fn repeat_coverage(&mut self, count: usize) {
+        if count <= 1 {
+            return;
+        }
+        let count = count as f32;
+        for coverage in &mut self.coverage {
+            *coverage = -((count * (-*coverage).ln_1p()).exp_m1());
+        }
     }
 
     /// Accumulate flow-weighted, premultiplied native colours and independent source alpha.

@@ -130,12 +130,17 @@ pub(super) fn pick(session: &photocraft_engine::Session, families: &[String], la
     }
 }
 
-/// Should the layer be redrawn when `families` arrive: it uses one of them, or its text or a list
-/// marker it draws is in a script one of them is the served fallback for? (Layout asks for the
-/// fallbacks of both.)
+/// Should the layer be redrawn when `families` arrive: it uses one of them, or its text, its text
+/// as its digit style draws it, or a list marker it draws is in a script one of them is the served
+/// fallback for? (Layout asks for the fallbacks of all three.)
 fn redraws_for(t: &TextLayer, families: &[String]) -> bool {
+    let digits = photocraft_text::restyled_digits_text(t);
     uses_family(t, families)
-        || families.iter().any(|f| photocraft_text::served::falls_back_to(&t.text, f) || list_markers(t).any(|m| photocraft_text::served::falls_back_to(m, f)))
+        || families.iter().any(|f| {
+            photocraft_text::served::falls_back_to(&t.text, f)
+                || digits.as_deref().is_some_and(|d| photocraft_text::served::falls_back_to(d, f))
+                || list_markers(t).any(|m| photocraft_text::served::falls_back_to(m, f))
+        })
 }
 
 /// The typed text of the layer's list markers: bullets and number suffixes (the numbers are Latin
@@ -212,6 +217,30 @@ mod tests {
         assert!(redraws_for(&layer("สวัสดี"), &[thai.into()]), "Thai text set in Inter falls back to it");
         assert!(!redraws_for(&layer("hello"), &[thai.into()]));
         assert!(redraws_for(&layer("hello"), &["Inter".into()]), "and a layer still redraws for its own family");
+    }
+
+    /// #26422: digits drawn Arabic-Indic or Persian need the Arab fallback though the typed text is
+    /// Latin, so the layer redraws once it arrives.
+    #[test]
+    fn a_layer_whose_digit_style_needs_a_fallback_redraws_when_it_arrives() {
+        use photocraft_doc::text::{CharStyle, Digits, TextRun};
+        {
+            let _catalog = changing_catalog();
+            photocraft_text::served::add_fonts(&parse_manifest("Served Test Arabic Digits | Regular | fonts/a/A.ttf | Arab\n").0);
+        }
+        // Another test may have served an Arab family first: the first one is the fallback.
+        let arab = photocraft_text::served::fallback_for_language("ar").expect("an Arab fallback is served");
+        // A family no test serves, so only the digits can pick the layer.
+        let family = "Served Test Latin Only";
+        let layer = |digits: Digits| TextLayer {
+            text: "Room 42".into(),
+            font_family: family.into(),
+            runs: vec![TextRun { len: 7, style: CharStyle { font_family: family.into(), digits, ..Default::default() } }],
+            ..Default::default()
+        };
+        assert!(redraws_for(&layer(Digits::ArabicIndic), std::slice::from_ref(&arab)), "Arabic-Indic digits");
+        assert!(redraws_for(&layer(Digits::Persian), std::slice::from_ref(&arab)), "Persian digits");
+        assert!(!redraws_for(&layer(Digits::AsTyped), &[arab]), "digits as typed stay Latin");
     }
 
     /// #6725: a list marker in a script the text does not use asks for that script's fallback when

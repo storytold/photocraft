@@ -6,6 +6,7 @@ use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
 use craft::ui::value_drag::SliderScale;
+#[cfg(test)]
 use photocraft_color::BlendMode;
 use photocraft_doc::{DocId, LayerContent, LayerId};
 use serde_json::{Value, json};
@@ -83,8 +84,6 @@ pub fn open(app: &mut PhotocraftApp, layer: LayerId, index: usize) -> Result<Dia
     let title = Label::from(crate::i18n::fmt(tl!("Blending Options ({filter})"), &[("filter", name.as_str())]));
     let params = vec![
         blend_param("blend", tl!("Mode"), false, blend).disabled_options(greyed.iter().map(|m| m.key())),
-        Param::read_only_text("blendNote", "", tl!("Dissolve is approximated: it blends without Photoshop's dither."))
-            .visible_when("blend", BlendMode::Dissolve.key().to_string()),
         Param::new("opacity", tl!("Opacity"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear)),
     ];
     let mut fields = DialogFields::new();
@@ -112,6 +111,9 @@ pub(crate) fn blend_command(app: &PhotocraftApp, target: &Value, fields: &Dialog
     if let Some(p) = params.as_object_mut() {
         p.insert("layer".into(), json!(layer.0));
         p.insert("index".into(), json!(index));
+        if target["filter"]["visible"].as_bool() == Some(false) {
+            p.insert("showFilter".into(), json!(true));
+        }
     }
     Ok((COMMAND.into(), params))
 }
@@ -172,3 +174,6 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod hidden_filter_tests;

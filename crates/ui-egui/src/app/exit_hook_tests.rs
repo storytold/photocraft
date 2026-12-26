@@ -15,3 +15,22 @@ fn leaving_runs_the_exit_hook_once() {
     eframe::App::on_exit(&mut app);
     assert_eq!(runs.get(), 1, "a second exit must not run the hook again");
 }
+
+/// Recovery copies being written or removed are waited for in `on_exit`, before the exit hook: on macOS nothing else
+/// waits for them.
+#[test]
+fn leaving_finishes_the_recovery_copies_before_the_exit_hook() {
+    let steps = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (flushed, left) = (steps.clone(), steps.clone());
+    let services = Services {
+        flush_autosaves: Some(Box::new(move || {
+            flushed.borrow_mut().push("flush");
+            Vec::new()
+        })),
+        at_exit: Some(Box::new(move || left.borrow_mut().push("exit"))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    eframe::App::on_exit(&mut app);
+    assert_eq!(*steps.borrow(), ["flush", "exit"]);
+}

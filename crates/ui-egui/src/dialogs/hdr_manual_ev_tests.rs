@@ -248,6 +248,68 @@ fn the_arrows_grey_at_the_ends_and_ev_greys_until_its_radio() {
     assert!(!disabled(&h, "OK"), "every image shown");
 }
 
+/// #22447: the image (preview, < and >, "Image N of M", the name) stands on the left and the radios with their fields
+/// on the right, beside it rather than under it.
+#[test]
+fn the_image_stands_left_of_the_radios_and_their_fields() {
+    let paths = pngs("layout", &[("a.png", 40, None), ("b.png", 110, None), ("c.png", 220, None)]);
+    let sources = photocraft_engine::photo_cmds::hdr_sources::hdr_sources(&photocraft_engine::Session::new(), &paths, 64).unwrap();
+    let mut h = harness();
+    open(h.state_mut(), &paths, true, &sources);
+    h.run_steps(3);
+    let rect = |label: &str| h.get_by_label(label).rect();
+    let image = [rect("<"), rect(">"), rect("Image 1 of 3"), rect("c.png")];
+    let image_right = image.iter().map(|r| r.max.x).fold(f32::MIN, f32::max);
+    let image_bottom = image.iter().map(|r| r.max.y).fold(f32::MIN, f32::max);
+    let radio = rect("Exposure Time, f-Stop and ISO");
+    let ev_radio = h.query_all_by_label("EV").map(|n| n.rect()).min_by(|a, b| a.min.y.total_cmp(&b.min.y)).expect("the EV radio");
+    // The three combo boxes: every control named after one of their captions, other than the radio.
+    const RADIO_ONE: &str = "Exposure Time, f-Stop and ISO";
+    let named = |n: &egui_kittest::Node<'_>| n.accesskit_node().label().is_some_and(|l| l != RADIO_ONE);
+    let fields: Vec<_> = ["Exposure Time", "f-Stop", "ISO"]
+        .into_iter()
+        .flat_map(|caption| h.query_all_by_label_contains(caption).filter(named).map(|n| n.rect()).collect::<Vec<_>>())
+        .collect();
+    assert!(fields.len() >= 3, "the three combo boxes: {fields:?}");
+    for r in fields.iter().chain([&radio, &ev_radio]) {
+        assert!(r.min.x > image_right, "a value control starts right of the image: {r:?} vs {image_right}");
+    }
+    assert!(radio.min.y < image_bottom, "radio 1 stands beside the image, not under it: {radio:?} vs {image_bottom}");
+    // Each radio's fields stand under it: the combo boxes between radio 1 and radio 2.
+    for r in &fields {
+        assert!(r.min.y > radio.min.y && r.min.y < ev_radio.min.y, "{r:?} between {radio:?} and {ev_radio:?}");
+    }
+}
+
+/// CodeRabbit's question on #22419: the `exposures` a manual-EV run handed to the settings form must not reach a later
+/// merge whose sources all carry EXIF exposure data.
+#[test]
+fn manual_exposures_do_not_carry_into_a_later_exif_merge() {
+    let plain = pngs("carry-plain", &[("a.png", 60, None), ("b.png", 200, None)]);
+    let exif = pngs("carry-exif", &[("c.png", 60, Some(1.0 / 250.0)), ("d.png", 200, Some(1.0 / 15.0))]);
+    let mut app = new_app();
+    let (id, _) = through_sources(&mut app, &plain).unwrap();
+    set(&mut app, id, BY, json!(EV_MODE));
+    set(&mut app, id, EV, json!(3.0));
+    step(&mut app, id, 1, 2);
+    set(&mut app, id, EV, json!(-3.0));
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    let form_id = app.framework.dialogs.get::<HostedParamDialog>().unwrap().id();
+    crate::dialogs::testing::show(&mut app);
+    assert!(values(&app, form_id).get("exposures").is_some());
+    crate::dialogs::testing::confirm(&mut app, form_id).unwrap();
+    assert_eq!(app.session.documents().len(), 1, "the manual-EV merge ran");
+
+    let (form_id, key) = through_sources(&mut app, &exif).unwrap();
+    assert_eq!(key, hdr_sources_dialog::COMMAND);
+    assert_eq!(values(&app, form_id).get("exposures"), None, "no exposures from the earlier run");
+    let params = crate::filter_dialog::command_params(hdr_sources_dialog::COMMAND, &values(&app, form_id));
+    assert!(params.get("exposures").is_none(), "{params}");
+    crate::dialogs::testing::confirm(&mut app, form_id).unwrap();
+    assert_eq!(app.session.documents().len(), 2, "the EXIF merge ran");
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+}
+
 /// The merge raises 2 to each EV, so an EV whose factor is infinite (1024) or zero (-1075) keeps OK greyed instead of
 /// failing the merge after this dialog closed.
 #[test]
@@ -308,4 +370,101 @@ fn an_image_write_from_automation_steps_like_the_arrows() {
     assert_eq!(at(&fields), 0, "a refused write leaves the image shown");
     assert_eq!(json_list(&fields, SET).len(), 3);
     assert!(app.framework.dialogs.set_json_field(&ctx, id, SEEN, json!([true, true, true, true, true])).is_err(), "the seen list keeps one entry per image");
+}
+
+/// Automation's `set` write is what OK merges and what a step keeps: the shown image's entry is loaded into the fields,
+/// so the fields' older values do not overwrite it.
+#[test]
+fn a_set_write_from_automation_is_what_ok_and_a_step_keep() {
+    let paths = pngs("auto-set", &[("a.png", 40, None), ("b.png", 110, None), ("c.png", 220, None)]);
+    let mut app = new_app();
+    let (id, _) = through_sources(&mut app, &paths).unwrap();
+    let list = json!([{BY: EV_MODE, EV: 2.0}, {BY: EV_MODE, EV: 0.0}, {BY: EV_MODE, EV: -2.0}]);
+    set(&mut app, id, SET, list.clone());
+    let fields = values(&app, id);
+    assert_eq!((fields.text(BY), fields.number(EV)), (Some(EV_MODE), Some(2.0)), "the shown image's entry is in the fields");
+    assert_eq!(evs_by_position(&fields, 3), Some(vec![2.0, 0.0, -2.0]), "OK merges the values set");
+    step(&mut app, id, 1, 3);
+    step(&mut app, id, 2, 3);
+    let fields = values(&app, id);
+    let first = json_list(&fields, SET).first().cloned().unwrap_or_default();
+    assert_eq!((first.get(BY), first.get(EV)), (Some(&json!(EV_MODE)), Some(&json!(2.0))), "stepping away keeps image 1's entry as set");
+    assert_eq!(evs_by_position(&fields, 3), Some(vec![2.0, 0.0, -2.0]));
+
+    let mut app = new_app();
+    let (id, _) = through_sources(&mut app, &paths).unwrap();
+    set(&mut app, id, TIME, json!("1/30"));
+    set(&mut app, id, SET, json!([Value::Null, {BY: EV_MODE, EV: 3.0}, Value::Null]));
+    assert_eq!(values(&app, id).text(TIME), Some("1/30"), "a null entry for the shown image leaves the fields");
+}
+
+/// A `set` entry that leaves out some values means their defaults, for the image shown as for the others (OK reads an
+/// entry on its own): it does not take over what the fields held before.
+#[test]
+fn a_set_entry_without_some_values_shows_their_defaults() {
+    let mut fields = DialogFields::new();
+    fields.set(AT, FieldValue::Int(0));
+    fields.set(SEEN, FieldValue::Json(json!([true, true])));
+    fields.set(SET, FieldValue::Json(json!([Value::Null, Value::Null])));
+    fields.set(F_STOP, FieldValue::Text("8.0".into()));
+    fields.set(ISO, FieldValue::Text("400".into()));
+    let entry = json!({BY: CAMERA, TIME: "1/30"});
+    set_image(&mut fields, SET, json!([entry, entry])).unwrap();
+    assert_eq!((fields.text(TIME), fields.text(F_STOP), fields.text(ISO)), (Some("1/30"), Some(DEFAULT_F_STOP), Some(DEFAULT_ISO)));
+    let evs = evs_by_position(&fields, 2).unwrap();
+    assert_eq!(evs.first(), evs.get(1), "the shown image and the other read the same entry the same way");
+}
+
+/// CodeRabbit on #22989: stepping to an image whose stored entry leaves out some values shows their defaults, as OK
+/// reads that entry, not what the image left showed.
+#[test]
+fn stepping_to_an_entry_without_some_values_shows_their_defaults() {
+    let mut fields = DialogFields::new();
+    fields.set(AT, FieldValue::Int(0));
+    fields.set(SEEN, FieldValue::Json(json!([true, false])));
+    fields.set(SET, FieldValue::Json(json!([Value::Null, Value::Null])));
+    let list = json!([{BY: CAMERA, TIME: "1/60", F_STOP: "8.0", ISO: "100"}, {BY: CAMERA, TIME: "1/60"}]);
+    set_image(&mut fields, SET, list).unwrap();
+    assert_eq!(fields.text(F_STOP), Some("8.0"), "image 1's entry is shown");
+    let before = evs_by_position(&fields, 2).unwrap();
+    go(&mut fields, 1, 2);
+    assert_eq!((fields.text(TIME), fields.text(F_STOP), fields.text(ISO)), (Some("1/60"), Some(DEFAULT_F_STOP), Some(DEFAULT_ISO)));
+    assert_eq!(evs_by_position(&fields, 2), Some(before), "the step does not change what OK merges");
+}
+
+/// An EV-mode entry without its EV is EV 0 for OK as for the fields that show it, before and after stepping to it.
+#[test]
+fn an_ev_entry_without_its_ev_reads_as_zero_wherever_it_is_read() {
+    let mut fields = DialogFields::new();
+    fields.set(AT, FieldValue::Int(0));
+    fields.set(SEEN, FieldValue::Json(json!([true, false])));
+    fields.set(SET, FieldValue::Json(json!([Value::Null, Value::Null])));
+    set_image(&mut fields, SET, json!([{BY: EV_MODE, EV: 2.0}, {BY: EV_MODE}])).unwrap();
+    assert_eq!(evs_by_position(&fields, 2), Some(vec![2.0, 0.0]), "before the step");
+    go(&mut fields, 1, 2);
+    assert_eq!(fields.number(EV), Some(0.0));
+    assert_eq!(evs_by_position(&fields, 2), Some(vec![2.0, 0.0]), "after the step");
+}
+
+/// A `set` write whose entry holds a wrong-typed value or an unknown `by` is refused, naming the position and the key,
+/// and changes nothing: read as the defaults, it would merge EV 0 with no error (#22989 review).
+#[test]
+fn a_set_entry_with_a_wrong_typed_value_is_refused() {
+    let mut fields = DialogFields::new();
+    fields.set(AT, FieldValue::Int(0));
+    fields.set(SEEN, FieldValue::Json(json!([true, true])));
+    fields.set(SET, FieldValue::Json(json!([Value::Null, Value::Null])));
+    for (bad, names) in [
+        (json!([Value::Null, {BY: EV_MODE, EV: "2"}]), "set[1].ev"),
+        (json!([{BY: "EV"}, Value::Null]), "set[0].by"),
+        (json!([{BY: CAMERA, TIME: 60}, Value::Null]), "set[0].exposureTime"),
+        (json!([Value::Null, {F_STOP: 4.0}]), "set[1].fStop"),
+        (json!([Value::Null, {ISO: true}]), "set[1].iso"),
+        (json!([3, Value::Null]), "set[0]"),
+    ] {
+        let err = set_image(&mut fields, SET, bad.clone()).expect_err(&format!("{bad} is refused"));
+        assert!(err.contains(names), "{bad}: {err}");
+        assert_eq!(json_list(&fields, SET), vec![Value::Null, Value::Null], "{bad} changes nothing");
+    }
+    set_image(&mut fields, SET, json!([{BY: EV_MODE, EV: 2}, {BY: CAMERA, TIME: "1/30", F_STOP: "8.0", ISO: "400"}])).unwrap();
 }

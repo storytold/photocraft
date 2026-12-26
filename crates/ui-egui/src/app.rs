@@ -185,6 +185,7 @@ impl PhotocraftApp {
             kept: Default::default(),
             color_range: None,
             adjust_preview: None,
+            mean_pivot: None,
             live_adjust_preview: None,
             levels_clipping: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -357,6 +358,11 @@ impl eframe::App for PhotocraftApp {
             .and_then(|reset| if reset { crate::prefs_ui::save_preferences(self) } else { Ok(()) });
         if let Err(error) = reset {
             log::warn!("Preferences: could not reset on quit: {error}");
+        }
+        // Recovery copies still being written or removed are finished first. On macOS nothing after `on_exit` runs, so
+        // a copy whose removal was cut off would open a saved or closed document again at the next launch.
+        if let Some(flush) = self.services.flush_autosaves.as_mut() {
+            flush();
         }
         if let Some(at_exit) = self.services.at_exit.take() {
             at_exit();

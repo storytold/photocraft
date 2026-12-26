@@ -31,7 +31,7 @@ fn painted(app: &mut PhotocraftApp) -> Vec<Shape> {
     let view = CanvasView::new(rect, Point::new(50.0, 40.0), 1.0);
     let ctx = egui::Context::default();
     let mut output = ctx.run_ui(RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
-        with_canvas_space(ui, CanvasSpace::new(view, 1.0), |ui| canvas_controls(ui, app, rect, 0));
+        with_canvas_space(ui, CanvasSpace::new(view, 1.0), |ui| canvas_controls(ui, app, rect, 0, true));
     });
     output.textures_delta.clear();
     let mut pending: Vec<Shape> = output.shapes.into_iter().map(|clipped| clipped.shape).collect();

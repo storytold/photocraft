@@ -139,6 +139,14 @@ fn topmost_text_layer_is_exported_with_selectable_text_and_vector_outlines() {
     assert!(content.contains("3 Tr"));
     assert!(content.contains("/FSelect"));
     assert!(has(&out.bytes, "/ToUnicode"));
+    // A new document's tag, the mode's default profile, keeps the vectors (#28499 review); another space does not.
+    for (profile, vectors) in [(craft_cms::Builtin::Srgb, true), (craft_cms::Builtin::DisplayP3, false)] {
+        let mut tagged = d.clone();
+        tagged.icc_profile = Some(profile.profile().to_bytes());
+        let out = export(&tagged, true, &Interrupt::NONE).unwrap();
+        let content = String::from_utf8(stream_after(&out.bytes, "/Contents 4 0 R")).unwrap();
+        assert_eq!(content.contains("/FSelect"), vectors, "{profile:?}");
+    }
     let tm = format!("{} {} Tm", origin.x, origin.y);
     assert!(content.lines().any(|line| line.ends_with(tm.as_str())), "the translated text starts at {tm}:\n{content}");
     let parsed = lopdf::Document::load_mem(&out.bytes).unwrap();

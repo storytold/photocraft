@@ -257,3 +257,34 @@ fn create_droplet_greys_save_as_until_log_errors_to_file_is_picked() {
     pick(&mut h, "Stop for Errors");
     assert_eq!(browses(&h), vec![true], "and is greyed again back on Stop for Errors");
 }
+
+/// #26761: OK in Script Events Manager with a script adds that binding; with an empty Script it only sets Enabled.
+#[test]
+fn script_events_manager_ok_adds_the_binding_and_sets_enabled() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    let id = open_script_events(&mut app);
+    set(&mut app, &ctx, id, "enabled", json!(true));
+    set(&mut app, &ctx, id, "event", json!("newDocument"));
+    set(&mut app, &ctx, id, "script", json!("/scripts/tag.jsx"));
+    set(&mut app, &ctx, id, "name", json!("Tag"));
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    let events = &app.session.prefs().script_events;
+    assert!(events.enabled, "{events:?}");
+    let added: Vec<_> = events.bindings.iter().map(|b| (b.event.as_str(), b.script.as_deref(), b.name.as_str())).collect();
+    assert_eq!(added, [("newDocument", Some("/scripts/tag.jsx"), "Tag")]);
+
+    let id = open_script_events(&mut app);
+    set(&mut app, &ctx, id, "enabled", json!(false));
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    let events = &app.session.prefs().script_events;
+    assert!(!events.enabled && events.bindings.len() == 1, "{events:?}");
+
+    // A script added with Enabled off leaves script events off.
+    let id = open_script_events(&mut app);
+    set(&mut app, &ctx, id, "enabled", json!(false));
+    set(&mut app, &ctx, id, "script", json!("/scripts/other.jsx"));
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    let events = &app.session.prefs().script_events;
+    assert!(!events.enabled && events.bindings.len() == 2, "{events:?}");
+}

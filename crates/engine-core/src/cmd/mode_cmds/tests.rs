@@ -1170,3 +1170,13 @@ fn color_table_rejects_an_invalid_transparent_index_without_editing() {
     s.execute("image.mode.colorTable", json!({"transparent": 0})).unwrap();
     assert_eq!(doc(&s).color_table.as_ref().unwrap().transparent, Some(0));
 }
+
+#[test]
+fn parse_color_rejects_malformed_hex() {
+    assert_eq!(parse_color(&json!("#ff0000")), Some([255, 0, 0]));
+    assert_eq!(parse_color(&json!("#+f+f+f")), None);
+    assert_eq!(parse_color(&json!("#ff0000ff00")), None);
+    assert_eq!(parse_color(&json!("#ff00")), None);
+    assert_eq!(parse_color(&json!("#gg0000")), None);
+    assert_eq!(parse_color(&json!("##ff0000")), None);
+}

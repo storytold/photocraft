@@ -616,6 +616,19 @@ fn a_disabled_command_leaves_the_piece_floating() {
 }
 
 #[test]
+fn a_non_boolean_lock_leaves_the_piece_floating() {
+    // The lock type check runs in validate_params, before the drop hook: refused
+    // in the handler, it would return BadParams after the piece had dropped.
+    let (mut s, id) = session();
+    let steps = s.active().unwrap().history.past_len();
+    s.execute("select.float", json!({"dx": 15, "dy": 0})).unwrap();
+    let refused = s.execute("layer.lockLayers", json!({"pixels": "true"}));
+    assert!(matches!(refused, Err(EngineError::BadParams { .. })), "a non-boolean lock: {refused:?}");
+    assert_still_floating(&s, id, steps, "Lock Layers");
+    assert!(!s.active().unwrap().doc.layer(id).unwrap().locks.all, "no lock toggled");
+}
+
+#[test]
 fn a_command_refused_for_the_colour_mode_leaves_the_piece_floating() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 40, "height": 40})).unwrap();

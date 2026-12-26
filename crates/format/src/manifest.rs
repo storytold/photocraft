@@ -98,8 +98,10 @@ pub struct DocM {
     /// Character and paragraph styles.
     #[serde(default)]
     pub text_styles: photocraft_doc::TextStyles,
-    /// Web slices (user and layer-based; layer ids are remapped on load).
-    #[serde(default, skip_serializing_if = "photocraft_doc::Slices::is_empty")]
+    /// Web slices (user and layer-based; layer ids are remapped on load). A group name with no
+    /// stored slices is still document data (PSD import can produce it when the resource holds
+    /// only auto slices), so only a wholly empty value is omitted.
+    #[serde(default, skip_serializing_if = "slices_hold_nothing")]
     pub slices: photocraft_doc::Slices,
 }
 
@@ -407,6 +409,10 @@ pub struct VectorPreviewM {
 fn read_source_size<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Size>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).ok())
+}
+
+fn slices_hold_nothing(slices: &photocraft_doc::Slices) -> bool {
+    slices.list.is_empty() && slices.group_name.is_empty()
 }
 
 fn full_density() -> f32 {

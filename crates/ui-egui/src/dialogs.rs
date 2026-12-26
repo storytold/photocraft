@@ -277,6 +277,7 @@ pub(crate) mod params {
         ParamFamily { check: Some(crate::crop_presets::check), ..ParamFamily::new(crate::crop_presets::owns, crate::crop_presets::run) },
         crate::actions::dialogs::NEW_SET_FAMILY,
         crate::actions::dialogs::INSERT_STOP_FAMILY,
+        crate::actions::dialogs::SET_OPTIONS_FAMILY,
         crate::actions::playback::FAMILY,
         crate::actions::menu_item::FAMILY,
         crate::smart_svg_ui::family(),
@@ -476,6 +477,15 @@ pub(crate) mod params {
     fn answer_held(app: &mut PhotocraftApp) {
         for id in hosted(app) {
             let Some(result) = dialog_mut(app, id).and_then(HostedParamDialog::take_ok) else { continue };
+            // The Enter that commits a Scale past its range belongs to the range alert, not to OK (#14995).
+            if result.key == crate::filter_dialog::SCALE_EFFECTS
+                && let Some(dialog) = dialog_mut(app, id)
+                && let Some(alert) = dialog.take_range_alert()
+            {
+                dialog.withdraw_ok();
+                let _ = alerts::show(app, alert);
+                continue;
+            }
             let answer = check_frame_document(app, &result.key).and_then(|()| {
                 if crate::actions::is_editor(app, id) {
                     // An editor of Record Again or of a paused menu step: its answer is judged as the step requires, with the
@@ -730,6 +740,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     #[cfg(not(target_arch = "wasm32"))]
     crate::perf_report::answer,
     crate::actions::library::answer,
+    crate::actions::dialogs::answer_delete_sets,
     crate::workspace_ui::answer_reset_par,
 ];
 
@@ -773,6 +784,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     caf_ui::take,
     liquify_ui::take,
     gallery_ui::take,
+    trap_ui::take,
     wide_angle_ui::take,
     vp_ui::take,
     camera_raw_ui::take,
@@ -821,6 +833,8 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::filter_dialog::reconcile_artboard_preset(app);
     // Edit › Fade's Opacity typed past its range (#13811).
     fade_opacity::show_alert(app, ctx);
+    // Match Color's Luminance, Color Intensity and Fade typed past their range (#25778).
+    match_color_amounts::show_alert(app, ctx);
     // Shadows/Highlights' Color or Midtone typed past its range (#26567).
     shadows_highlights_dialog::show_alert(app, ctx);
 }
@@ -942,6 +956,9 @@ pub(crate) fn cancel_for_closed(app: &mut PhotocraftApp, ctx: &egui::Context, cl
 /// Slice options and Divide, the adjustment editor for `image.adjustments.*`, the schema dialog for filters, otherwise a
 /// bare command form. The error is an opener's refusal text.
 pub fn open_command_dialog(app: &mut PhotocraftApp, command: &str, label: &str) -> Result<DialogId, String> {
+    if command == trap_ui::COMMAND {
+        return trap_ui::open(app);
+    }
     if command == crate::import_data_set_dialog::COMMAND {
         return crate::import_data_set_dialog::open(app);
     }
@@ -1237,6 +1254,9 @@ pub mod liquify_ui;
 pub mod live_shape_prompt;
 pub(crate) mod manage_missing_fonts;
 pub mod mask_trash_prompt;
+pub(crate) mod match_color_amounts;
+#[cfg(test)]
+mod match_color_range_alert_tests;
 pub(crate) mod match_font_ui;
 pub mod merge_channels_ui;
 pub(crate) mod mode_change_vibrance;
@@ -1309,6 +1329,7 @@ mod tests;
 #[cfg(test)]
 mod text_field_right_click_menu_tests;
 pub mod tiff_options_ui;
+pub(crate) mod trap_ui;
 #[cfg(test)]
 mod vector_mask_trash_skip_tests;
 pub(crate) mod video_transform_prompt;

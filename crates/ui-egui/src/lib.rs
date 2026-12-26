@@ -106,6 +106,8 @@ mod pattern_names;
 pub(crate) mod perf_report;
 pub mod preset_files_ui;
 pub mod proxy;
+#[cfg(not(target_arch = "wasm32"))]
+mod recent_files;
 pub mod render_path;
 pub(crate) mod scratch_reads;
 pub mod state;
@@ -374,6 +376,14 @@ type InfoSampleKey = (DocId, i32, i32, u64, u32, u32);
 /// The Type tool's layout cache: the (document, revision, shared font generation) it holds and every type layer's
 /// layout by layer id.
 pub(crate) type TypeLayouts = ((u64, u64, u64), HashMap<u64, std::sync::Arc<photocraft_text::TextLayout>>);
+
+/// A converted OS clipboard image and the signature of those exact bytes.
+struct ClipboardExport {
+    width: u32,
+    height: u32,
+    bytes: Vec<u8>,
+    signature: u64,
+}
 
 pub struct PhotocraftApp {
     pub session: Session,
@@ -665,6 +675,9 @@ pub struct PhotocraftApp {
     pub(crate) color_range: Option<color_range_ui::Preview>,
     /// Image › Adjustments dialog preview through a temporary clipped adjustment layer.
     pub(crate) adjust_preview: Option<adjust_preview::AdjustPreview>,
+    /// Legacy Brightness/Contrast's mean-luma pivot measured on the full-size document, and what it
+    /// was measured for (`adjust_preview::mean_pivot_at_full_size`, #14346).
+    pub(crate) mean_pivot: Option<(adjust_preview::MeanPivotKey, Option<f32>)>,
     /// The Properties panel's live adjustment-layer drag: its damage region and coverage
     /// (`adjust_preview::live_key`), and how fast its steps draw, which decides what a slow drag's canvas keeps while
     /// the pointer moves (`adjust_preview::live_shown`, #6978).
@@ -777,7 +790,7 @@ pub struct PhotocraftApp {
     clip_unmirrored: bool,
     /// The session clipboard's RGBA8 pixels, being converted on a worker for the OS clipboard
     /// (see `export_os_clipboard`); `None` when no conversion is running.
-    os_clip_export: Option<std::sync::mpsc::Receiver<(u32, u32, Vec<u8>)>>,
+    os_clip_export: Option<std::sync::mpsc::Receiver<ClipboardExport>>,
     /// A newer copy arrived while `os_clip_export` was converting: when that conversion lands it
     /// is dropped and the current clip exported instead, so at most one conversion runs.
     os_clip_export_again: bool,

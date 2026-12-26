@@ -1,6 +1,8 @@
 //! File › Automate › Merge to HDR Pro, step 2: Manually Set EV (#14013). When a source carries no exposure data, OK
 //! in the source dialog opens this dialog before the merge instead of the merge estimating the EVs from the pixels.
 //!
+//! - The image stands on the left and the two radios with their fields on the right, in a dialog of about 457 x 282
+//!   (#22447).
 //! - The images are shown brightest first, each with its preview, "Image N of M" and its file name; **<** and **>**
 //!   step through them and grey at the ends.
 //! - Two radios: Exposure Time / f-Stop / ISO (editable combo boxes, 1/60, 4.0 and 100 at the start of every run), or
@@ -65,8 +67,12 @@ pub const TIMES: [&str; 16] = ["1/2000", "1/1000", "1/500", "1/250", "1/125", "1
 pub const F_STOPS: [&str; 11] = ["1.0", "1.4", "2.0", "2.8", "4.0", "5.6", "8.0", "11.0", "16.0", "22.0", "32.0"];
 pub const ISOS: [&str; 7] = ["25", "50", "100", "200", "400", "800", "1600"];
 
-/// The preview box, in points.
-const PREVIEW: egui::Vec2 = egui::vec2(220.0, 160.0);
+/// The two side-by-side parts of the dialog: the image on the left, the values on the right.
+const IMAGE_PANE: &str = "pane:image";
+const VALUES_PANE: &str = "pane:values";
+
+/// The preview box, in points: sized so the dialog, with the values beside it, is about the reference's 457 x 282.
+const PREVIEW: egui::Vec2 = egui::vec2(220.0, 130.0);
 
 /// Whether `key` is this dialog's key.
 pub(crate) fn owns(key: &str) -> bool {
@@ -167,7 +173,7 @@ fn keep_current(fields: &mut DialogFields, count: usize) {
 }
 
 /// Shows position `to`: keeps the values of the image left, marks `to` seen and shows its own values when it was
-/// set before (otherwise the fields keep what they hold).
+/// set before, its left-out values as their defaults (otherwise the fields keep what they hold).
 pub fn go(fields: &mut DialogFields, to: usize, count: usize) {
     if to >= count {
         return;
@@ -183,8 +189,15 @@ pub fn go(fields: &mut DialogFields, to: usize, count: usize) {
     }
     fields.set(SEEN, FieldValue::Json(Value::Array(seen)));
     if let Some(values) = json_list(fields, SET).get(to).filter(|v| !v.is_null()).cloned() {
-        load_values(fields, &values);
+        load_entry(fields, &values);
     }
+}
+
+/// Shows a stored entry: the values it leaves out are their defaults, as OK reads the entry on its own
+/// ([`evs_by_position`]), not what the fields held before.
+fn load_entry(fields: &mut DialogFields, values: &Value) {
+    load_values(fields, &json!({BY: CAMERA, TIME: DEFAULT_TIME, F_STOP: DEFAULT_F_STOP, ISO: DEFAULT_ISO, EV: 0.0}));
+    load_values(fields, values);
 }
 
 /// The EVs of the run in brightest-first position order, `None` while one does not parse or an image was never set.
@@ -196,7 +209,7 @@ pub fn evs_by_position(fields: &DialogFields, count: usize) -> Option<Vec<f64>> 
         .map(|i| {
             let values = set.get(i).filter(|v| !v.is_null())?;
             let mut one = DialogFields::new();
-            load_values(&mut one, values);
+            load_entry(&mut one, values);
             current_ev(&one)
         })
         .collect()
@@ -240,7 +253,7 @@ fn rows(shown: Arc<Shown>, count: usize) -> Vec<Param> {
             let options: Vec<Entry<String>> = entries.iter().map(|e| Entry::new((*e).to_owned(), (*e).to_owned())).collect();
             let mut text = fields.text(key).unwrap_or(default).to_owned();
             let before = text.clone();
-            let shown = ComboBox::new(label.to_owned(), Bind::bound(&mut text), &options).show(ui);
+            let shown = ComboBox::new(label.to_owned(), Bind::bound(&mut text), &options).compact(true).show(ui);
             if text != before {
                 fields.set(key, FieldValue::Text(text));
             }
@@ -249,8 +262,12 @@ fn rows(shown: Arc<Shown>, count: usize) -> Vec<Param> {
         .opens_with(FieldValue::Text(default.to_owned()))
         .enabled_when(BY, CAMERA)
     };
+    // The image on the left and the values beside it on the right (#22447): two untitled sections side by side. Each
+    // radio's fields stand under it, the three combo boxes under radio 1 and the EV under radio 2.
     vec![
+        Param::section_end(IMAGE_PANE),
         Param::custom(AT, Label::Empty, move |ui, fields, _| image_row(ui, fields, &shown, count)).full_width().companions([SEEN, SET]).on_set(set_image),
+        Param::section_end(VALUES_PANE).beside(),
         Param::new(
             BY,
             Label::Empty,
@@ -259,16 +276,41 @@ fn rows(shown: Arc<Shown>, count: usize) -> Vec<Param> {
                 Some(CAMERA.into()),
             ),
         ),
-        combo(TIME, tl!("Exposure Time:"), &TIMES, DEFAULT_TIME),
-        combo(F_STOP, tl!("f-Stop:"), &F_STOPS, DEFAULT_F_STOP),
-        combo(ISO, tl!("ISO:"), &ISOS, DEFAULT_ISO),
-        Param::new(EV, tl!("EV:"), ParamKind::number(None, None, 0.0, 0.1, 2)).enabled_when(BY, EV_MODE).disabled_value(0.0),
+        combo(TIME, tl!("Exposure Time:"), &TIMES, DEFAULT_TIME).under_option(CAMERA),
+        combo(F_STOP, tl!("f-Stop:"), &F_STOPS, DEFAULT_F_STOP).under_option(CAMERA),
+        combo(ISO, tl!("ISO:"), &ISOS, DEFAULT_ISO).under_option(CAMERA),
+        Param::new(EV, tl!("EV:"), ParamKind::number(None, None, 0.0, 0.1, 2)).enabled_when(BY, EV_MODE).disabled_value(0.0).under_option(EV_MODE),
     ]
 }
 
+/// Checks one entry of a `set` write: null, or an object whose `by` is `camera` or `ev`, whose exposure time, f-stop
+/// and ISO are strings and whose EV is a number. A wrong-typed value would otherwise read as its default (EV 0) with no
+/// error, so it is refused with its position and key.
+fn check_set_entry(i: usize, entry: &Value) -> Result<(), String> {
+    if entry.is_null() {
+        return Ok(());
+    }
+    let Some(entry) = entry.as_object() else { return Err(format!("{SET}[{i}] must be an object or null")) };
+    if let Some(by) = entry.get(BY)
+        && !matches!(by.as_str(), Some(CAMERA | EV_MODE))
+    {
+        return Err(format!("{SET}[{i}].{BY} must be \"{CAMERA}\" or \"{EV_MODE}\""));
+    }
+    for key in [TIME, F_STOP, ISO] {
+        if entry.get(key).is_some_and(|v| !v.is_string()) {
+            return Err(format!("{SET}[{i}].{key} must be a string"));
+        }
+    }
+    if entry.get(EV).is_some_and(|v| v.as_f64().is_none()) {
+        return Err(format!("{SET}[{i}].{EV} must be a number"));
+    }
+    Ok(())
+}
+
 /// Automation's write to the image row: an `image` position steps there as **<** / **>** do ([`go`]), and a position
-/// past the images is refused; `seen` and `set` take a list with one entry per image. The image count is the length
-/// of the `seen` list, which [`open`] creates with one entry per image.
+/// past the images is refused; `seen` and `set` take a list with one entry per image. A `set` list's entry for the
+/// image shown goes into the fields, so OK and the next step keep it rather than the fields' older values. The image
+/// count is the length of the `seen` list, which [`open`] creates with one entry per image.
 fn set_image(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
     let count = json_list(fields, SEEN).len();
     if key == AT {
@@ -279,7 +321,14 @@ fn set_image(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), S
     }
     match value {
         Value::Array(list) if list.len() == count => {
+            if key == SET {
+                list.iter().enumerate().try_for_each(|(i, entry)| check_set_entry(i, entry))?;
+            }
+            let shown = (key == SET).then(|| list.get(at(fields)).filter(|v| !v.is_null()).cloned()).flatten();
             fields.set(key, FieldValue::Json(Value::Array(list)));
+            if let Some(values) = shown {
+                load_entry(fields, &values);
+            }
             Ok(())
         }
         _ => Err(format!("{key} must be a list with one entry per image ({count})")),

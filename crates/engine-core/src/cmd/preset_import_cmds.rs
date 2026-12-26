@@ -195,13 +195,16 @@ fn add_abr_presets(s: &mut Session, p: &Value, group: String, imp: photocraft_io
     };
     let group = if p.get("replace").and_then(Value::as_bool).unwrap_or(false) {
         let bounded = group_prefix(&group, max_bytes, max_chars);
-        // A legacy or renamed group can be longer than the ABR import cap. Do not delete another
-        // group that happens to match its shortened destination, or mix the two on import.
-        if bounded != group.as_str() && s.tools.presets.iter().any(|x| x.group == bounded) {
+        let has_exact = bounded != group.as_str() && s.tools.presets.iter().any(|x| !x.builtin && x.group == group);
+        // A legacy or renamed group can be longer than the ABR import cap. When that full-name
+        // group exists, do not delete or mix into a separate group already at its shortened name;
+        // when no full-name group exists, replace the shortened group the earlier import created.
+        if has_exact && s.tools.presets.iter().any(|x| x.group == bounded) {
             return Err(bad("brush.presets.importAbr", "the replacement group name is too long and its shortened name is already in use"));
         }
+        let target = if has_exact { group.as_str() } else { bounded };
         crate::brush_preset_cmds::preserve_selection(s, |s| {
-            std::sync::Arc::make_mut(&mut *s.tools.presets).retain(|x| x.builtin || x.group != group);
+            std::sync::Arc::make_mut(&mut *s.tools.presets).retain(|x| x.builtin || x.group != target);
             // Before the new names arrive: a reference to a replaced preset mustn't land on its namesake.
             s.tools.forget_missing_presets();
         });
@@ -902,6 +905,31 @@ mod tests {
             renames.push(new_name);
         }
         assert!(renames.iter().all(|name| s.tools.presets.iter().filter(|p| p.group == *name).count() == 2));
+    }
+
+    #[test]
+    fn replacing_an_overlong_abr_import_with_the_same_name_replaces_its_shortened_group() {
+        let mut s = crate::session();
+        let data = photocraft_paint::tile::b64_encode(&abr_v2());
+        let builtin = s.tools.presets.iter().filter(|p| p.builtin).count();
+        let long = format!("{}x extra", "筆".repeat(85));
+        let base = format!("{}x", "筆".repeat(85));
+        let sibling = format!("{} 2", "筆".repeat(84));
+
+        let first = s.execute("brush.presets.importAbr", json!({"data": data, "group": long})).unwrap();
+        assert_eq!(first["group"].as_str(), Some(base.as_str()));
+        let mut own = s.tools.presets.iter().find(|p| p.group == base).unwrap().clone();
+        own.name = "My Ink".into();
+        std::sync::Arc::make_mut(&mut *s.tools.presets).push(own);
+        let second = s.execute("brush.presets.importAbr", json!({"data": data, "group": long})).unwrap();
+        assert_eq!(second["group"].as_str(), Some(sibling.as_str()));
+
+        let replaced = s.execute("brush.presets.importAbr", json!({"data": data, "group": long, "replace": true})).unwrap();
+        assert_eq!(replaced["group"].as_str(), Some(base.as_str()));
+        assert_eq!(s.tools.presets.iter().filter(|p| !p.builtin && p.group == base).count(), 2);
+        assert_eq!(s.tools.presets.iter().filter(|p| !p.builtin && p.group == sibling).count(), 2);
+        assert!(!s.tools.presets.iter().any(|p| p.name == "My Ink"));
+        assert_eq!(s.tools.presets.iter().filter(|p| p.builtin).count(), builtin);
     }
 
     #[test]

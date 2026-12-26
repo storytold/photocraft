@@ -351,6 +351,9 @@ pub struct Session {
     /// Smart object whose filter mask the running command edits (`"target":"filterMask"`): each
     /// edit re-renders it, in the same history step.
     filter_mask_layer: Option<LayerId>,
+    /// The pivot a live preview's scratch session gives destructive legacy Brightness/Contrast
+    /// instead of measuring it (see [`Session::set_preview_legacy_contrast_pivot`]).
+    preview_legacy_contrast_pivot: Option<Option<f32>>,
     /// Edit › Preferences, keyboard shortcuts, menu and toolbar customisation (see `prefs`).
     pub prefs: prefs::PrefsStore,
     /// Edit menu state: Fade source, custom shape library (see `edit_menu_cmds`).

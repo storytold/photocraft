@@ -34,7 +34,7 @@ pub const PRESETS: &[(&str, u32, u32)] = &[
     ("A4", 595, 842),
 ];
 
-/// Gap Photoshop leaves between a new artboard and the rightmost existing one.
+/// Gap between adjacent artboard slots.
 const GAP: i32 = 100;
 
 /// Toggles the labels above artboards on the canvas.
@@ -288,7 +288,7 @@ pub(crate) fn recorded_duplicate(s: &Session, mut p: Value) -> Value {
 /// Artboard tool draws or places (`layer.new.artboard` with `exactFit`).
 #[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
 pub(crate) fn fit_canvas_for_new_board(doc: &mut Document) -> (i32, i32) {
-    grow_canvas_by_steps(doc, &[], false)
+    grow_canvas_by_steps(doc, &[], CanvasSteps::Boards)
 }
 
 /// [`fit_canvas`] for artboards duplicated from another document (#28103): past an edge the canvas grows by whole old
@@ -296,7 +296,7 @@ pub(crate) fn fit_canvas_for_new_board(doc: &mut Document) -> (i32, i32) {
 /// a board ending at 710 gives 800, at 800 gives 1200, at 1500 gives 1600).
 #[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
 pub(crate) fn fit_canvas_for_duplicated_boards(doc: &mut Document) -> (i32, i32) {
-    grow_canvas_by_steps(doc, &[], true)
+    grow_canvas_by_steps(doc, &[], CanvasSteps::Whole)
 }
 
 /// After a move in a document with artboards, grow the canvas over the moved top-level pixel
@@ -321,12 +321,22 @@ pub(crate) fn fit_canvas_for_moved_layers(doc: &mut Document, ids: &[LayerId]) -
     if loose.iter().all(|r| canvas.contains_rect(r)) {
         return (0, 0);
     }
-    grow_canvas_by_steps(doc, &loose, false)
+    grow_canvas_by_steps(doc, &loose, CanvasSteps::Boards)
 }
 
-/// [`fit_canvas_for_new_board`]'s growth over every board and the `extra` rects; with `whole_steps`,
-/// [`fit_canvas_for_duplicated_boards`]'s.
-fn grow_canvas_by_steps(doc: &mut Document, extra: &[Rect], whole_steps: bool) -> (i32, i32) {
+/// How [`grow_canvas_by_steps`] grows an axis.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CanvasSteps {
+    /// [`fit_canvas_for_new_board`]'s growth.
+    Boards,
+    /// The same for a first board centred on the canvas and larger than it: both sides grow (#25785).
+    CentredFirst,
+    /// [`fit_canvas_for_duplicated_boards`]'s growth.
+    Whole,
+}
+
+/// Grows the canvas over every board and the `extra` rects in `steps`.
+fn grow_canvas_by_steps(doc: &mut Document, extra: &[Rect], steps: CanvasSteps) -> (i32, i32) {
     let max = i64::from(crate::document_preset_cmds::MAX_DIMENSION);
     let boards: Vec<Rect> = doc.artboards().iter().map(|b| b.2.rect).chain(extra.iter().copied()).collect();
     // How far the canvas grows before and after its `len` on one axis, or `None` past the limit.
@@ -336,10 +346,13 @@ fn grow_canvas_by_steps(doc: &mut Document, extra: &[Rect], whole_steps: bool) -
         // The growth on a side a board passes by `over`.
         let growth = |over: i64| match over {
             ..=0 => 0,
-            _ if whole_steps => (over / len.max(1) + 1) * len,
+            _ if steps == CanvasSteps::Whole => (over / len.max(1) + 1) * len,
             _ => len.max(over),
         };
-        let (before, after) = (growth(-lo), growth(hi - len));
+        let after = growth(hi - len);
+        // A centred board one pixel too large starts at zero after rounding. Grow both
+        // sides in steps, but keep the true bounds for the exact-fit fallback (#25785).
+        let before = if steps == CanvasSteps::CentredFirst && after > 0 { len.max(-lo) } else { growth(-lo) };
         let total = u32::try_from(before + len + after).ok().filter(|t| i64::from(*t) <= max)?;
         Some((i32::try_from(before).ok()?, total))
     };
@@ -473,17 +486,31 @@ fn set_artboard(l: &mut Layer, a: Artboard) {
     l.clipped = false;
 }
 
-fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
-    let cmd = "layer.new.artboard";
-    let d = s.active().ok_or(EngineError::NoDocument)?;
-    let preset = p.get("preset").and_then(Value::as_str).unwrap_or("").to_string();
-    let (pw, ph) = match preset.as_str() {
-        "" => (d.doc.size.width, d.doc.size.height),
+/// The requested rectangle and whether it was centred by New Artboard.
+fn new_artboard_rect(doc: &Document, p: &Value, preset: &str, cmd: &str) -> Result<(Rect, bool)> {
+    let (pw, ph) = match preset {
+        "" => (doc.size.width, doc.size.height),
         name => preset_size(name).ok_or_else(|| bad(cmd, format!("unknown preset `{name}`")))?,
     };
-    // Default placement: right of the rightmost artboard, else the canvas origin.
-    let right = d.doc.artboards().iter().map(|b| b.2.rect.x1).max();
-    let top = d.doc.artboards().iter().map(|b| b.2.rect.y0).min().unwrap_or(0);
+    let boards = doc.artboards();
+    // The dialog supplies a complete size, with a preset taking precedence over its fields.
+    let size = if preset.is_empty() { int(p, "width").zip(int(p, "height")) } else { Some((i64::from(pw), i64::from(ph))) };
+    if let Some((w, h)) = size
+        && p.get("rect").is_none()
+        && p["x"].is_null()
+        && p["y"].is_null()
+    {
+        // Centre on the canvas, then in a slot the size of the topmost board just to its
+        // right (#25785). This can overlap another board. Only the final edges need to fit.
+        let [mut x, y, sw, sh] = xywh(boards.last().map_or(doc.bounds(), |b| b.2.rect));
+        if !boards.is_empty() {
+            x += sw + i64::from(GAP);
+        }
+        return Ok((board_rect(cmd, [centred(x, sw, w), centred(y, sh, h), w, h])?, true));
+    }
+    // Partial scripted calls keep the rightmost edge and minimum y as defaults.
+    let right = boards.iter().map(|b| b.2.rect.x1).max();
+    let top = boards.iter().map(|b| b.2.rect.y0).min().unwrap_or(0);
     // In i64: `x1 + GAP` passes i32::MAX for a board at the far right edge (#931).
     let base = match right {
         Some(x) => [i64::from(x) + i64::from(GAP), i64::from(top), i64::from(pw), i64::from(ph)],
@@ -495,12 +522,20 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(edge) = right.filter(|_| !explicit_x && base[0] > i64::from(i32::MAX)) {
         return Err(bad(cmd, format!("no room for a new artboard right of the rightmost one (its right edge is x = {edge}); pass \"x\" to place it")));
     }
-    // A preset decides the size (dialogs send the canvas size alongside it).
     let rect = if preset.is_empty() || p.get("rect").is_some() {
         rect_param(p, base, cmd)?
     } else {
         rect_param(&json!({"x": p.get("x"), "y": p.get("y")}), base, cmd)?
     };
+    Ok((rect, false))
+}
+
+fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "layer.new.artboard";
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let preset = p.get("preset").and_then(Value::as_str).unwrap_or("").to_string();
+    let (rect, centred) = new_artboard_rect(&d.doc, p, &preset, cmd)?;
+    let oversized_first = centred && (rect.width() > d.doc.size.width || rect.height() > d.doc.size.height) && d.doc.artboards().is_empty();
     let background = background_param(p, cmd)?.unwrap_or_default();
     let name = p.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()).map(str::to_string);
     let take_background = match p.get("takeBackground") {
@@ -512,7 +547,7 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
         None => false,
         Some(v) => v.as_bool().ok_or_else(|| bad(cmd, "`exactFit` must be true or false"))?,
     };
-    let (id, shift) = s.edit("New Artboard", |doc, active| {
+    let (id, shift, rect) = s.edit("New Artboard", |doc, active| {
         let mut g = Layer::group(name.unwrap_or_else(|| next_artboard_name(doc)), vec![]);
         set_artboard(&mut g, Artboard { rect, background, preset });
         // Only the first board takes the Background in (decided before the board exists).
@@ -525,9 +560,23 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
         if take {
             move_background_into(doc, id, rect);
         }
-        let shift = if exact_fit { fit_canvas(doc) } else { fit_canvas_for_new_board(doc) };
+        // Fitting leaves the stack in order, but its affine transform can clamp even the
+        // unshifted axis of a wide or tall board. Translate every frame from its integer bounds.
+        let bounds = centred.then(|| doc.layers.iter().filter_map(Layer::artboard).map(|a| a.rect).collect::<Vec<_>>());
+        let steps = if oversized_first { CanvasSteps::CentredFirst } else { CanvasSteps::Boards };
+        let shift = if exact_fit { fit_canvas(doc) } else { grow_canvas_by_steps(doc, &[], steps) };
+        let placed = if let Some(bounds) = bounds
+            && shift != (0, 0)
+        {
+            for (board, before) in doc.layers.iter_mut().filter_map(Layer::artboard_mut).zip(bounds) {
+                board.rect = before.translate(shift.0, shift.1);
+            }
+            rect.translate(shift.0, shift.1)
+        } else {
+            rect
+        };
         *active = Some(id);
-        Ok((id, shift))
+        Ok((id, shift, placed))
     })?;
     follow_shift(s, shift);
     crate::layer_multi_cmds::set_selection(s, vec![id], Some(id), Some(id))?;
@@ -1175,6 +1224,8 @@ fn chosen_board_documents(doc: &Document, p: &Value, overlapping: bool) -> Resul
             for mut group in overlapping_boards(doc, id, r) {
                 crate::commands::translate_layer(doc, &mut group, dx, dy);
                 crate::vector_cmds::translate_vectors(doc, &mut group, f64::from(dx), f64::from(dy));
+                // Taken out of its board, its layers still frame their effects as on the board.
+                one.from_artboard.push(group.id);
                 one.layers.push(group);
             }
         }
@@ -2113,6 +2164,9 @@ mod include_background_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/include_name_tests.rs"]
 mod include_name_tests;
+#[cfg(test)]
+#[path = "artboard_cmds/new_artboard_placement_tests.rs"]
+mod new_artboard_placement_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/new_artboard_stack_position_tests.rs"]
 mod new_artboard_stack_position_tests;

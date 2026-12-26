@@ -11,16 +11,15 @@
 use photocraft_engine::color_cmds::ColorExt;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use craft::behavior::{IconId, NumberCodec};
+use craft::behavior::IconId;
 use craft::host::{PickRequest, Picked};
 use craft::ui::contract::{Bind, Show as _};
 use craft::ui::dialog::{DialogId, StackDialog, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
-use craft::ui::runtime::env::{Env, Label, UnitKind};
+use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::memory::{MemoryStage, SaveKey};
 use craft::ui::runtime::requests::PathKind;
 use craft::ui::sections::{DialogRole, FooterButton};
-use craft::ui::text::NumberField;
 use craft::ui::value_drag::SliderScale;
 use photocraft_doc::Document;
 use photocraft_engine::color_cmds::ColorSettings;
@@ -95,7 +94,7 @@ const GAUSSIAN_BLUR_RADIUS_DECIMALS: u32 = 1;
 const FEATHER_RADIUS_DECIMALS: usize = 1;
 
 const HDR_TONING: &str = "image.adjustments.hdrToning";
-const SHADOWS_HIGHLIGHTS: &str = "image.adjustments.shadowsHighlights";
+pub(crate) const SHADOWS_HIGHLIGHTS: &str = "image.adjustments.shadowsHighlights";
 /// The decimals and arrow step of Shadows/Highlights' Black Clip and White Clip, in percent.
 const SHADOWS_HIGHLIGHTS_CLIP_DECIMALS: u32 = 3;
 const SHADOWS_HIGHLIGHTS_CLIP_STEP: f64 = 0.001;
@@ -612,7 +611,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 return artboard_from_layers_preset::row(p.label).not_remembered();
             }
             if command == SCALE_EFFECTS && p.key == "scale" {
-                return scale_effects_row(p);
+                return p.decimals(0).step(1.0).popup_slider().unit_label("%").whole_only().refuse_typed_decimal();
             }
             p = range_unit(command, p);
             round_corners_default(command, &mut p);
@@ -686,6 +685,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             p
         })
+        // Match Color's Luminance, Color Intensity and Fade take whole numbers and alert past their range (#25778).
+        .map(|p| super::match_color_amounts::row(command, &p).unwrap_or(p))
         .collect();
     if command == crate::bitmap_dialog::COMMAND {
         list = crate::bitmap_dialog::params(app);
@@ -773,30 +774,6 @@ pub(crate) fn custom_shape_image(path: Option<&photocraft_doc::vector::Path>) ->
         *pixel = egui::Color32::from_gray((value.clamp(0.0, 1.0) * 255.0).round() as u8);
     }
     image
-}
-
-/// Scale Layer Effects' row, as in Photoshop (#14996): a whole-percent field whose arrow opens a linear slider over
-/// the range, where the schema's range row would draw an always-shown logarithmic slider for 1..1000.
-fn scale_effects_row(p: Param) -> Param {
-    let ParamKind::Range { min, max, default, .. } = p.kind else { return p };
-    let label = p.label;
-    Param::custom("scale", label.clone(), move |ui, fields, _| {
-        let value = fields.number("scale").unwrap_or(default);
-        let codec = NumberCodec::new(Env::of(ui).units().reader(None), 0);
-        let shown = NumberField::new(label.clone(), Bind::given(Some(value)))
-            .codec(codec)
-            .range(min..=max)
-            .step(1.0)
-            .commit_decimals(0)
-            .unit("%")
-            .popup_slider(min..=max)
-            .show(ui);
-        if let Some(v) = shown.edit.value().copied().flatten() {
-            fields.set("scale", v.round());
-        }
-        shown.edit.response
-    })
-    .opens_with(default)
 }
 
 /// The values `command`'s dialog opens with before the remembered ones: the open document's, the
@@ -985,6 +962,70 @@ fn reset_values(params: &[Param], opening: &DialogFields) -> DialogFields {
     reset
 }
 
+// Explicit defaults belong to the dialog, independently of OK, Cancel and the older last-OK memory.
+const SHADOWS_DEFAULTS: &str = "photocraft.shadows_highlights_defaults";
+/// Set among the values while the Reset target differs from the opening, so Reset stays available when the rows are back
+/// at their opening values. `params_of` drops `__` keys, so no command sees it.
+const SHADOWS_RESET_MARK: &str = "__shadowsResetChanged";
+
+fn apply_shadows_defaults(ctx: &egui::Context, params: &[Param], fields: &mut DialogFields) {
+    if let Some(saved) = MemoryStage::peek_saved::<Option<DialogFields>>(ctx, &SaveKey::new(SHADOWS_DEFAULTS)) {
+        // Only values the rows take: a stored one past a row's range must not reach the command.
+        for (key, value) in shadows_settings(&saved).iter() {
+            if params.iter().any(|param| param.key == key && param.accepts(key, value)) {
+                fields.set(key, value.clone());
+            }
+        }
+    }
+}
+
+/// The ten settings among `fields`. Color and Midtone are custom rows, which `ParamDialog::remembered` leaves out.
+fn shadows_settings(fields: &DialogFields) -> DialogFields {
+    let mut settings = DialogFields::new();
+    for key in SHADOWS_HIGHLIGHTS_SETTINGS {
+        if let Some(value) = fields.get(key) {
+            settings.set(key, value.clone());
+        }
+    }
+    settings
+}
+
+/// Only the ten schema rows participate. In particular, the editing target stays with this opening. A save or clear takes
+/// [`SHADOWS_RESET_MARK`] from `reset_target` in the same edit: the build never writes the values, which the dialog's Undo
+/// history would record as an edit of its own.
+fn shadows_defaults_row(params: Vec<Param>, reset_target: impl Fn(&egui::Context) -> DialogFields + Send + Sync + 'static) -> Param {
+    use craft::ui::buttons::Button;
+    use craft::ui::runtime::memory::set_saved_value;
+
+    Param::custom("__shadowsDefaults", Label::Empty, move |ui, fields, _| {
+        let shift = ui.input(|i| i.modifiers.shift);
+        let label = if shift { tl!("Reset defaults") } else { tl!("Save as defaults") };
+        let button = Button::new(label).show(ui);
+        if button.clicked() {
+            let saved = if shift {
+                for param in params.iter().filter(|param| SHADOWS_HIGHLIGHTS_SETTINGS.contains(&param.key.as_str())) {
+                    if let Some(value) = param.kind.default_value() {
+                        fields.set(param.key.clone(), value);
+                    }
+                }
+                None
+            } else {
+                Some(shadows_settings(fields))
+            };
+            set_saved_value(ui.ctx(), &SaveKey::new(SHADOWS_DEFAULTS), saved);
+            match reset_target(ui.ctx()).get(SHADOWS_RESET_MARK) {
+                Some(mark) => fields.set(SHADOWS_RESET_MARK, mark.clone()),
+                None => {
+                    fields.remove(SHADOWS_RESET_MARK);
+                }
+            }
+        }
+        button.response
+    })
+    .full_width()
+    .not_remembered()
+}
+
 /// Fade's Opacity and Mode, what its Reset decides on.
 type FadeKey = (Option<f64>, Option<FieldValue>);
 
@@ -1046,6 +1087,9 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     }
     if command == super::fade_modes::COMMAND {
         remember_fade_opacity(ctx, &result.fields);
+    }
+    if command == MATCH_COLOR {
+        super::match_color_amounts::remember(ctx, &result.fields);
     }
     if command == CUSTOM_FILTER {
         remember_custom_kernel(ctx, &result.fields);
@@ -1249,7 +1293,7 @@ fn builder(
             .previews(previewing)
             // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
             .alt_resets(!matches!(key.as_str(), super::rotate_canvas_ui::COMMAND | super::auto_align_ui::COMMAND | "image.trim"))
-            .alert_title(tl!("PhotoCraft"));
+            .alert_title(if key == SCALE_EFFECTS { tl!("Scale Layer Effects") } else { tl!("PhotoCraft") });
         if key == "edit.defineCustomShape" {
             dialog = dialog.opens_on_field(true);
         }
@@ -1490,29 +1534,36 @@ fn color_settings_greying(params: &[Param], fields: &DialogFields) -> Vec<Param>
     params.iter().map(|p| if all_off && matches!(p.key.as_str(), "askOnPaste" | "askOnMissing") { p.clone().disabled() } else { p.clone() }).collect()
 }
 
+enum ShadowsDefaults {
+    Saved,
+    Factory,
+}
+
 /// Opens `command`'s schema dialog using the current settings and editing target. The dialog's key
 /// is the command; Match Color captures its destination document and layer.
 pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
+    open_checked(app, command, None, ShadowsDefaults::Saved)
+}
+
+/// Recorded steps overlay only their explicit values, so omissions must keep the schema defaults.
+pub(crate) fn open_recorded_shadows(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    open_checked(app, SHADOWS_HIGHLIGHTS, None, ShadowsDefaults::Factory)
+}
+
+/// [`open`] for a recorded step that names its `layer`: Convert to Frame's Width and Height read
+/// `%` of that layer, which the step converts, rather than of the active one (#20578).
+pub(crate) fn open_for_layer(app: &mut PhotocraftApp, command: &str, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
+    open_checked(app, command, layer, ShadowsDefaults::Saved)
+}
+
+fn open_checked(app: &mut PhotocraftApp, command: &str, layer: Option<photocraft_doc::LayerId>, defaults: ShadowsDefaults) -> Result<DialogId, String> {
     // Render's drawings on a locked layer: an alert explains the lock instead of opening the dialog. The error
     // stays English for automation; the status bar translates it (`translated_refusal`).
     if let Some(message) = crate::enable_rules::locked_dialog_refusal(app, command) {
         crate::dialogs::alerts::alert(app, message);
         return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
     }
-    open_as(app, command, previews(command), None)
-}
-
-/// [`open`] for a recorded step that names its `layer`: Convert to Frame's Width and Height read
-/// `%` of that layer, which the step converts, rather than of the active one (#20578).
-pub(crate) fn open_for_layer(app: &mut PhotocraftApp, command: &str, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
-    if layer.is_none() {
-        return open(app, command);
-    }
-    if let Some(message) = crate::enable_rules::locked_dialog_refusal(app, command) {
-        crate::dialogs::alerts::alert(app, message);
-        return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
-    }
-    open_as(app, command, previews(command), layer)
+    open_as(app, command, previews(command), layer, defaults)
 }
 
 /// Edit-menu Define Brush Preset reports an empty source before asking for a name.
@@ -1535,10 +1586,16 @@ pub(crate) fn open_define_brush_preset(app: &mut PhotocraftApp) -> Result<Dialog
 /// canvas still places a preview that changes the document's size (#1436); its tests reach that path through here.
 #[doc(hidden)]
 pub fn open_previewing(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
-    open_as(app, command, true, None)
+    open_as(app, command, true, None, ShadowsDefaults::Saved)
 }
 
-fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
+fn open_as(
+    app: &mut PhotocraftApp,
+    command: &str,
+    preview: bool,
+    layer: Option<photocraft_doc::LayerId>,
+    defaults: ShadowsDefaults,
+) -> Result<DialogId, String> {
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
     let mut params = params(app, command, spec.params);
     if command == "layer.frame.convert" && layer.is_some() {
@@ -1618,11 +1675,44 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
     {
         fields.set("opacity", opacity);
     }
+    if command == SHADOWS_HIGHLIGHTS {
+        let ctx = app.ctx().clone();
+        let mut fields = reset.clone();
+        let saved_defaults = matches!(defaults, ShadowsDefaults::Saved);
+        if saved_defaults {
+            apply_shadows_defaults(&ctx, &params, &mut fields);
+        }
+        // Alt+Reset follows saves and clears made while this very dialog is open. A recorded step keeps the factory
+        // baseline, like its opening.
+        let reset_target = {
+            let (reset, params, opened) = (reset.clone(), params.clone(), fields.clone());
+            move |ctx: &egui::Context| {
+                let mut target = reset.clone();
+                if saved_defaults {
+                    apply_shadows_defaults(ctx, &params, &mut target);
+                }
+                if target != opened {
+                    target.set(SHADOWS_RESET_MARK, FieldValue::Bool(true));
+                }
+                target
+            }
+        };
+        let mut rows = params.clone();
+        rows.push(shadows_defaults_row(params, reset_target.clone()));
+        let build = builder(app, command, title, rows, reset, preview, false);
+        return Ok(crate::dialogs::params::open_param_unsaved(app, command, fields, captured, move |fields| build(fields).reset_to(reset_target(&ctx))));
+    }
+    // Match Color opens with the amounts of the last confirmed one. Not in `reset`: Alt + Reset gives the defaults.
+    if command == MATCH_COLOR {
+        super::match_color_amounts::restore(app.ctx(), &mut fields);
+    }
+    let indexed_assign = command == "edit.assignProfile" && app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed);
     let build = builder(app, command, title, params, reset, preview, false);
     let own_duotone = command == DUOTONE && document_duotone_type(app).is_some();
-    let id = if own_duotone || assign_memory.is_some() || matches!(command, HDR_TONING | SHADOWS_HIGHLIGHTS | SCALE_EFFECTS) {
-        // Assign Profile owns its per-model pick. HDR Toning (#14737), Shadows/Highlights (#26565)
-        // and Scale Effects (#14994) reopen at their defaults even if an older version saved values.
+    let id = if own_duotone || assign_memory.is_some() || indexed_assign || matches!(command, HDR_TONING | SCALE_EFFECTS) {
+        // Assign Profile owns the RGB/CMYK/Gray picks, and Indexed has no pick to remember.
+        // Preserve other models' existing generic memory. HDR Toning (#14737) and Scale Effects
+        // (#14994) reopen at their defaults even if an older version saved values.
         // On a Duotone document the document's own type wins over the last confirmed one (#29005).
         crate::dialogs::params::open_param_unsaved(app, command, fields, captured, build)
     } else {
@@ -1886,6 +1976,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.remove("set");
     }
     export_to_files_params(command, &mut map);
+    crate::dialogs::file_forms::nest_script_event(command, &mut map);
     if command == crate::menus::view_cmds::DATA_SETS {
         crate::menus::view_cmds::nest_data_sets_compatibility(&mut map);
     }
@@ -2811,6 +2902,10 @@ pub(crate) fn ask_displace_map(app: &mut PhotocraftApp, command: String, result:
     })
 }
 
+/// The preview parameter that carries legacy Brightness/Contrast's pivot measured on the full-size
+/// document into [`preview_document_for_target`] (`filter_preview::with_legacy_pivot`).
+pub(crate) const LEGACY_PIVOT_PARAM: &str = "legacyPivot";
+
 /// Compute a preview document: run `command` with `params` on the proxy (scaled) copy of `doc`.
 pub fn preview_document(doc: &Document, active: Option<photocraft_doc::LayerId>, command: &str, params: &Value, k: u32) -> Option<Document> {
     preview_document_with(doc, active, command, params, k, None)
@@ -2876,6 +2971,10 @@ pub(crate) fn preview_document_for_target(
     } else {
         None
     };
+    // Legacy Brightness/Contrast's preview on a proxy carries the pivot measured on the full-size
+    // document (set by the canvas preview, `filter_preview::with_legacy_pivot`): the proxy's
+    // box-averaged pixels would move the mean OK pivots at (#14346).
+    let legacy_pivot = p.as_object_mut().and_then(|o| o.remove(LEGACY_PIVOT_PARAM)).map(|v| v.as_f64().map(|pivot| pivot as f32));
     if is_smart_edit(command) {
         let layer = match params.get("layer") {
             Some(id) => photocraft_doc::LayerId(id.as_u64()?),
@@ -2907,6 +3006,7 @@ pub(crate) fn preview_document_for_target(
         s.tools.background = background;
     }
     s.set_inline_job_ctx(cancel.cloned());
+    s.set_preview_legacy_contrast_pivot(legacy_pivot);
     let doc_id = proxy.id;
     s.add_document(proxy, None);
     // Bitmap's Output resolution resamples the image: the preview keeps the canvas's size and
@@ -3174,6 +3274,10 @@ mod hdr_toning_reopen_tests;
 
 #[cfg(test)]
 mod shadows_highlights_reopen_tests;
+
+#[cfg(test)]
+#[path = "shadows_highlights_defaults_tests.rs"]
+mod shadows_highlights_defaults_tests;
 
 #[cfg(test)]
 mod shadows_highlights_shh_buttons_tests;

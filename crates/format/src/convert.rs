@@ -807,7 +807,26 @@ impl Loader<'_> {
         // Layer-based slices follow their layer through id remapping; a dangling one becomes a
         // user slice (its rect stays where it was).
         let mut slices = m.slices.clone();
+        // Slice ids are unique within the document and lookups take the first match, so a stored
+        // duplicate would shadow every later slice with that id. PSD resource 1050 carries
+        // file-supplied ids that import keeps verbatim, so such a document can legitimately be
+        // saved here: remap later duplicates to a fresh id instead of refusing to reopen it.
+        // Every stored id is reserved first, so a remap never steals a later slice's id; fresh
+        // ids start above the stored maximum (as `next_id` mints them), wrapping to the first
+        // free id when that maximum is `u32::MAX`, as PSD export does for auto slices.
+        let stored: std::collections::HashSet<u32> = slices.list.iter().map(|sl| sl.id).collect();
+        let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        let mut next = slices.next_id();
         for sl in &mut slices.list {
+            if !seen.insert(sl.id) {
+                let mut id = next.unwrap_or(1);
+                while stored.contains(&id) || seen.contains(&id) {
+                    id = id.checked_add(1).ok_or_else(|| FormatError::corrupt("slice id space exhausted"))?;
+                }
+                sl.id = id;
+                seen.insert(id);
+                next = id.checked_add(1);
+            }
             if let Some(l) = sl.layer {
                 sl.layer = self.id_map.get(&l.0).copied();
                 if sl.layer.is_none() && sl.origin == photocraft_doc::SliceOrigin::Layer {

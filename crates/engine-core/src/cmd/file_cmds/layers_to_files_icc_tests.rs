@@ -8,8 +8,11 @@ use crate::color_cmds::ColorExt;
 
 fn session(mode: &str, depth: u32) -> Session {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 8, "height": 6, "mode": mode, "depth": depth, "background": "backgroundColor", "backgroundColor": [0.8, 0.1, 0.1]}))
-        .unwrap();
+    s.execute(
+        "file.new",
+        json!({"width": 8, "height": 6, "mode": mode, "depth": depth, "profile": "none", "background": "backgroundColor", "backgroundColor": [0.8, 0.1, 0.1]}),
+    )
+    .unwrap();
     // One normal layer: Layers to Files refuses a Background-only document (#13968).
     s.execute("layer.new.layerFromBackground", json!({})).unwrap();
     s
@@ -68,7 +71,8 @@ fn on_embeds_the_documents_profile() {
     }
     // The document's own profile, not a stand-in, when it has one.
     let mut s = session("rgb", 8);
-    let own = crate::color_cmds::working_profile(ColorMode::Rgb).to_bytes();
+    s.execute("edit.assignProfile", json!({"profile": "display-p3"})).unwrap();
+    let own = s.active().unwrap().doc.icc_profile.clone().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let r = s.execute("file.export.layersToFiles", json!({"dir": dir.path().to_string_lossy(), "format": "jpg", "iccProfile": true})).unwrap();
     let path = r["files"][0].as_str().unwrap();

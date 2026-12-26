@@ -198,6 +198,12 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     {
         return Some(r);
     }
+    // Color Balance refuses a targeted layer mask as well as unavailable pixel targets (#14416).
+    if id == crate::adjust_cmds::COLOR_BALANCE_ID
+        && let Some(r) = crate::adjust_cmds::color_balance_enabled_with(s, p)
+    {
+        return Some(r);
+    }
     if id == crate::adjust_cmds::CHANNEL_MIXER_ID
         && let Some(r) = crate::adjust_cmds::channel_mixer_enabled_with(s, p)
     {

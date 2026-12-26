@@ -576,11 +576,29 @@ fn read_and_write_authority_are_separate() {
 }
 
 #[test]
-fn missing_parent_is_a_stable_error_before_any_file_is_created() {
-    let (inside, _, workspace) = roots("missing-parent");
-    let error = workspace.write("missing/output.txt", b"x").unwrap_err().to_string();
-    assert!(error.contains("automation write"), "{error}");
-    assert!(!inside.join("missing").exists());
+fn write_creates_missing_parent_folders_below_the_root_only() {
+    let (inside, outside, workspace) = roots("missing-parent");
+    workspace.write("art/brand/tvos/icon.png", b"x").unwrap();
+    assert_eq!(std::fs::read(inside.join("art/brand/tvos/icon.png")).unwrap(), b"x");
+    assert!(temp_files(&inside.join("art/brand/tvos")).is_empty());
+    let absolute = inside.join("deep/nested/out.png");
+    workspace.write(absolute.to_str().unwrap(), b"y").unwrap();
+    assert!(absolute.is_file());
+    for escaping in ["../outside/made/out.png", "art/../../outside/made/out.png"] {
+        assert!(workspace.write(escaping, b"z").is_err(), "{escaping}");
+    }
+    assert!(workspace.write(outside.join("made/out.png").to_str().unwrap(), b"z").is_err());
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "nothing is created outside the root");
+}
+
+#[cfg(unix)]
+#[test]
+fn write_does_not_create_folders_through_a_link_out_of_the_root() {
+    let (inside, outside, workspace) = roots("missing-parent-symlink");
+    std::os::unix::fs::symlink(&outside, inside.join("link")).unwrap();
+    let error = workspace.write("link/made/out.png", b"x").unwrap_err();
+    assert_eq!(error.code(), crate::AutomationErrorCode::PathNotAuthorized, "{error}");
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "nothing is created outside the root");
 }
 
 #[cfg(unix)]
@@ -673,9 +691,10 @@ fn windows_unc_root_writes_and_exports_when_supported() {
     workspace.write_stream("sub/streamed.png", &mut |w| w.write_all(&[7u8; 1 << 20])).unwrap();
     assert_eq!(std::fs::metadata(inside.join("sub/streamed.png")).unwrap().len(), 1 << 20);
     assert!(temp_files(&inside.join("sub")).is_empty());
-    // A missing parent is still an error, with nothing left behind, as on every other root.
-    assert!(workspace.write("missing/out.png", b"no parent").is_err());
-    assert!(!inside.join("missing").exists());
+    // Missing parents are created, as on every other root, with no temporary file left behind.
+    workspace.write("missing/out.png", b"new parent").unwrap();
+    assert_eq!(std::fs::read(inside.join("missing/out.png")).unwrap(), b"new parent");
+    assert!(temp_files(&inside.join("missing")).is_empty());
 
     let mut export = workspace.export_sequence("frames/nested").unwrap();
     export.write("clip_0000.png", b"frame").unwrap();
@@ -2045,6 +2064,79 @@ fn absolute_paths_are_checked_against_the_authority_s_own_root() {
     assert!(none.read(&target.to_string_lossy()).is_err());
 }
 
+/// A desktop's configured ICC path is outside the caller's directory capabilities: naming the
+/// working space is refused, and leaving the profile out makes an untagged document that says so.
+#[test]
+fn new_document_never_reads_a_working_profile_file_for_desktop_automation() {
+    use photocraft_engine::{
+        Session,
+        actions_cmds::{Action, ActionsExt},
+        color_cmds::ColorExt,
+        doc::ColorMode,
+    };
+    use serde_json::json;
+
+    let (_, outside, workspace) = roots("new-document-profile");
+    let mut session = Session::new();
+    let mut profile = (*session.color().working(ColorMode::Rgb)).clone();
+    profile.description = "Synthetic profile outside automation roots".into();
+    let bytes = profile.with_encoded_bytes().to_bytes();
+    let path = outside.join("working.icc");
+    std::fs::write(&path, &*bytes).unwrap();
+    assert!(workspace.read(path.to_str().unwrap()).is_err());
+    session.color_mut().settings.working_rgb = path.to_str().unwrap().into();
+    // The unrestricted UI really reads this profile, rather than falling back to sRGB.
+    session.execute("file.new", json!({"width": 2, "height": 2})).unwrap();
+    assert_eq!(session.active().unwrap().doc.icc_profile.as_deref(), Some(&*bytes));
+    let before = session.active().unwrap().doc.id;
+    session.authorize = Some(authorize_desktop_engine_step);
+
+    for profile in [json!("working"), Value::Null, json!(42)] {
+        let expected = if profile.is_string() { "ambient filesystem paths" } else { "profile" };
+        let params = json!({"width": 2, "height": 2, "profile": profile});
+        let denied = session.execute("file.new", params.clone()).unwrap_err();
+        assert!(denied.to_string().contains(expected), "{denied}");
+        assert_eq!(session.active().unwrap().doc.id, before);
+        session.actions_mut().list = Default::default();
+        session.actions_mut().list.push(Action::new("Create", vec![("file.new".to_owned(), params).into()])).unwrap();
+        let playback = session.execute("actions.play", json!({"action": "Create"})).unwrap();
+        assert_eq!(playback["ran"], 0);
+        assert_eq!(playback["failed"]["id"], "file.new");
+        assert!(playback["failed"]["error"].as_str().unwrap().contains(expected));
+        assert_eq!(session.active().unwrap().doc.id, before);
+    }
+    // Without a profile the document is made, untagged, directly and in playback.
+    let made = session.execute("file.new", json!({"width": 2, "height": 2})).unwrap();
+    assert!(session.active().unwrap().doc.icc_profile.is_none());
+    assert!(made["warnings"][0].as_str().unwrap().contains("ambient filesystem paths"), "{made}");
+    let untagged = session.active().unwrap().doc.id;
+    session.actions_mut().list = Default::default();
+    session.actions_mut().list.push(Action::new("Create", vec![("file.new".to_owned(), json!({"width": 2, "height": 2})).into()])).unwrap();
+    assert_eq!(session.execute("actions.play", json!({"action": "Create"})).unwrap()["ran"], 1);
+    assert_ne!(session.active().unwrap().doc.id, untagged);
+    assert!(session.active().unwrap().doc.icc_profile.is_none());
+    // Explicit built-ins and the opt-out don't read the configured path.
+    for profile in ["srgb", "none"] {
+        session.execute("file.new", json!({"width": 2, "height": 2, "profile": profile})).unwrap();
+        assert_eq!(session.active().unwrap().doc.icc_profile.is_some(), profile != "none");
+    }
+}
+
+/// Fresh headless sessions cannot acquire external working profiles and retain their defaults.
+#[test]
+fn new_document_implicit_profile_remains_available_headlessly() {
+    use serde_json::json;
+    let mut headless = crate::Headless::new();
+    for profile in [None, Some("working")] {
+        let mut params = json!({"width": 2, "height": 2});
+        if let Some(profile) = profile {
+            params["profile"] = json!(profile);
+        }
+        headless.command_run("file.new", params).unwrap();
+        assert!(headless.session.active().unwrap().doc.icc_profile.is_some());
+    }
+}
+
 #[test]
 fn ordered_read_roots_keep_write_authority_and_save_provenance_separate() {
     let (library, work, _) = roots("multiple-roots");
@@ -2276,4 +2368,60 @@ fn lens_profile_file_paths_are_ambient_reads() {
     }
     assert!(authorize_engine_command("filter.lensCorrection", &serde_json::json!({"profilePath": ""})).is_ok());
     assert!(authorize_engine_command("filter.lensCorrection", &serde_json::json!({"profileXml": "<CameraProfiles/>"})).is_ok());
+}
+
+/// Desktop automation can keep the selected built-in working space, including action playback.
+/// Built-in working spaces remain usable directly and through recorded desktop actions.
+#[test]
+fn new_document_implicit_builtin_profile_is_available_to_desktop_automation() {
+    use photocraft_engine::{
+        Session,
+        actions_cmds::{Action, ActionsExt},
+        color_cmds::ColorExt,
+    };
+    use serde_json::json;
+
+    let mut session = Session::new();
+    session.authorize = Some(authorize_desktop_engine_step);
+    session.execute("file.new", json!({})).unwrap();
+    assert!(session.active().unwrap().doc.icc_profile.is_some());
+    for mode in ["rgb", "gray", "cmyk", "lab"] {
+        for profile in [None, Some("working")] {
+            let mut params = json!({"width": 2, "height": 2, "mode": mode});
+            if let Some(profile) = profile {
+                params["profile"] = json!(profile);
+            }
+            session.execute("file.new", params.clone()).unwrap();
+            let expected = session.active().unwrap().doc.icc_profile.clone();
+            assert!(expected.is_some());
+            session.actions_mut().list = Default::default();
+            session.actions_mut().list.push(Action::new("Create", vec![("file.new".to_owned(), params).into()])).unwrap();
+            let result = session.execute("actions.play", json!({"action": "Create"})).unwrap();
+            assert_eq!(result["ran"], 1, "{result}");
+            assert_eq!(session.active().unwrap().doc.icc_profile, expected);
+        }
+    }
+    // A path used only by another colour mode must not block RGB creation.
+    session.color_mut().settings.working_cmyk = "/outside/unused.icc".into();
+    session.execute("file.new", json!({"width": 2, "height": 2, "mode": "rgb"})).unwrap();
+}
+
+/// Desktop automation distinguishes a working profile, an override and an untagged document.
+#[test]
+fn new_document_implicit_profile_and_explicit_choices_preserve_the_requested_icc() {
+    use craft_cms::Builtin;
+    use photocraft_engine::color_cmds::ColorExt;
+    use serde_json::json;
+
+    let mut session = photocraft_engine::Session::new();
+    session.color_mut().settings.working_rgb = Builtin::DisplayP3.id().into();
+    session.authorize = Some(authorize_desktop_engine_step);
+    for (choice, expected) in [(None, Some(Builtin::DisplayP3)), (Some("none"), None), (Some("srgb"), Some(Builtin::Srgb))] {
+        let mut params = json!({"width": 2, "height": 2});
+        if let Some(profile) = choice {
+            params["profile"] = json!(profile);
+        }
+        session.execute("file.new", params).unwrap();
+        assert_eq!(session.active().unwrap().doc.icc_profile, expected.map(|p| p.profile().to_bytes()), "{choice:?}");
+    }
 }

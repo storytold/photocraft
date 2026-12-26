@@ -114,32 +114,54 @@ fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
     if layers.is_empty() {
         return None;
     }
+    // A targeted unlinked mask, alpha channel or Quick Mask transforms by itself (`begin`): no other
+    // layer joins the frame then.
+    let target = serde_json::json!({ "target": crate::canvas::paint_target(app) });
+    let lone = photocraft_engine::transform_cmds::lone_target(&st.doc, st.active_layer, &target).is_ok_and(|surface| surface.is_some());
+    // Else the layers Free Transform's box takes, as in `begin`: a selected group's selected children left
+    // out, then each layer's linked layers added, so one linked layer frames its whole link group.
+    let ids = if lone {
+        layers.iter().map(|l| l.id).collect()
+    } else {
+        let targets = photocraft_engine::transform_cmds::selection_targets(st);
+        photocraft_engine::transform_cmds::box_targets(&st.doc, &targets)
+    };
     // The frame the session opens on (`transform_tool::begin`), so a paragraph's controls start on its text box.
     // A lone layer with nothing to move (an emptied paragraph keeps its text box) shows none: `begin` refuses it.
-    let b = if let [layer] = layers.as_slice()
+    let b = if ids.len() < 2
+        && let [layer] = layers.as_slice()
         && matches!(&layer.content, photocraft_doc::LayerContent::Text(t) if matches!(t.shape, photocraft_doc::text::TextShape::Point))
     {
         point_controls(app, layer)?
     } else {
+        // A link group is framed whole below, so only a layer that stays alone after the links is checked here.
         if let [l] = layers.as_slice()
+            && ids.len() < 2
             && photocraft_engine::transform_cmds::transform_frame(&st.doc, l).is_empty()
-            // An overset paragraph has no pixels but its box moves, unless it is one of a link group `begin` frames whole.
-            && !(crate::type_transform::paragraph_frame_without_ink(l).is_some()
-                && (l.link_group.is_none() || photocraft_engine::transform_cmds::box_targets(&st.doc, &[l.id]) == [l.id]))
+            // An overset paragraph has no pixels but its box moves.
+            && crate::type_transform::paragraph_frame_without_ink(l).is_none()
         {
             return None;
         }
-        // The box Free Transform opens on them: the content's frames joined (#20036).
-        let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
         // The canvas box is only for a lone framed layer, so every gate `framed_layers` applies still holds.
-        let canvas = if ids.len() == 1 { crate::transform_tool::video_canvas_frame(app) } else { None };
-        canvas.unwrap_or_else(|| photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids))
+        let canvas = if layers.len() == 1 && ids.len() == 1 { crate::transform_tool::video_canvas_frame(app) } else { None };
+        // The box Free Transform opens on them: the content's frames joined (#20036), several layers' whole (#25373).
+        if let Some(canvas) = canvas {
+            canvas
+        } else if lone {
+            photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids)
+        } else {
+            match dropped_box(app, st, &ids) {
+                Some(b) => return (!b.is_empty()).then(|| kurbo_rect(b)),
+                None => crate::transform_tool::several_box(&st.doc, &ids),
+            }
+        }
     };
     if b.is_empty() {
         return None;
     }
     // Floating selected pixels are framed by their outline, as their ants are (#7538), not by the
-    // selection they were cut with; a frame round other selected layers too keeps them all.
+    // selection they were cut with.
     let alone = matches!(layers.as_slice(), [l] if photocraft_engine::float_cmds::floating(st).is_some_and(|f| f.layer == l.id));
     let b = app.session.active_index().filter(|_| alone).and_then(|idx| floating_outline(app, idx)).map_or(b, |o| o.content_bounds());
     let (dx, dy) = crate::move_ui::floating_offset(app).unwrap_or((0, 0));
@@ -147,7 +169,31 @@ fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
     if b.is_empty() {
         return None;
     }
-    Some(kurbo::Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1)))
+    Some(kurbo_rect(b))
+}
+
+fn kurbo_rect(b: photocraft_geom::Rect) -> kurbo::Rect {
+    kurbo::Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1))
+}
+
+/// The box over several layers `ids` while a piece floats: `begin` drops the piece first, so it is
+/// the dropped document's. `None` when nothing floats or one layer stays alone. Placing the piece
+/// costs its pixels and the controls ask every frame, so the answer is kept for the piece, its
+/// offset and the layers.
+fn dropped_box(app: &PhotocraftApp, st: &photocraft_engine::DocState, ids: &[photocraft_doc::LayerId]) -> Option<photocraft_geom::Rect> {
+    type Memo = (std::sync::Weak<photocraft_engine::float_cmds::CutParts>, u64, (i32, i32), Vec<photocraft_doc::LayerId>, photocraft_geom::Rect);
+    let f = photocraft_engine::float_cmds::floating(st).filter(|_| ids.len() > 1)?;
+    let offset = crate::move_ui::floating_offset(app)?;
+    let parts = std::sync::Arc::downgrade(&f.parts);
+    let key = egui::Id::unique("transform controls box over a floating piece");
+    let kept = app.ctx().data(|d| d.get_temp::<Memo>(key));
+    if let Some((_, _, _, _, b)) = kept.filter(|(p, revision, at, of, _)| p.ptr_eq(&parts) && *revision == st.revision && *at == offset && of == ids) {
+        return Some(b);
+    }
+    let extra = (offset.0.saturating_sub(f.offset.0), offset.1.saturating_sub(f.offset.1));
+    let b = crate::transform_tool::several_box(&photocraft_engine::float_cmds::dropped(st, extra)?, ids);
+    app.ctx().data_mut(|d| d.insert_temp::<Memo>(key, (parts, st.revision, offset, ids.to_vec(), b)));
+    Some(b)
 }
 
 /// The upright bounds, in document units, of the transform box on document `idx`: the open Free Transform's as it stands

@@ -98,14 +98,62 @@ pub(super) fn destructive_adjust(s: &mut Session, label: &str, adj: Adjustment, 
         });
     }
     let id = layer_param(s, p)?;
+    let preset = s.preview_legacy_contrast_pivot;
+    let ctx = (preset.is_none() && matches!(adj, Adjustment::BrightnessContrast { legacy: true, .. })).then(|| s.inline_edit_ctx());
     s.edit(label, |doc, _| {
         let sel = doc.selection.clone();
         let mode = doc.mode;
         let surf = paint_surface(doc, id, p)?;
-        pixels::adjust_surface(surf, &adj, sel.as_ref(), mode).map_err(EngineError::Other)?;
+        // Legacy Brightness/Contrast scales contrast about the mean luma of the pixels it
+        // changes (#14346). A preview on a downscaled proxy gives the pivot measured on the
+        // full-size pixels instead (`legacy_contrast_pivot_at_full_size`).
+        let pivot = if !pixels::pivots_at_mean_luma(surf, &adj, mode) {
+            None
+        } else if let Some(ctx) = ctx {
+            let pivot = pixels::mean_luma_pivot(surf, sel.as_ref(), &|| ctx.cancelled());
+            if ctx.cancelled() {
+                return Err(EngineError::Cancelled);
+            }
+            pivot
+        } else {
+            preset.flatten()
+        };
+        pixels::adjust_surface_pivoted(surf, &adj, sel.as_ref(), mode, pivot).map_err(EngineError::Other)?;
         Ok(())
     })?;
     Ok(Value::Null)
+}
+
+/// The pivot (0..1) destructive legacy Brightness/Contrast with `p` scales contrast about on the
+/// active document (#14346), as [`destructive_adjust`] measures it on the full-size pixels: `None`
+/// where it keeps the fixed pivot (a colour channel, a layer or filter mask, an alpha channel or
+/// Quick Mask, a Smart Object, not Use Legacy, a depth or mode other than 8-bit RGB, no pixel that counts).
+///
+/// It depends on the pixels, the layer, the target and the selection, never on the Brightness and
+/// Contrast values, so a live preview measures it once for them and runs the command on its
+/// downscaled proxy with it ([`Session::set_preview_legacy_contrast_pivot`]): a proxy's
+/// box-averaged pixels would move the mean.
+pub(crate) fn legacy_contrast_pivot_at_full_size(s: &Session, p: &Value) -> Option<f32> {
+    if crate::color_channels::target(s, p).ok()?.is_some() || is_mask_target(p) || crate::channel_cmds::is_channel_target(p) {
+        return None;
+    }
+    let id = layer_param(s, p).ok()?;
+    let doc = &s.active()?.doc;
+    let LayerContent::Raster(surf) = &doc.layer(id)?.content else { return None };
+    let legacy = p.get("legacy").and_then(Value::as_bool) == Some(true);
+    let adj = Adjustment::BrightnessContrast { brightness: 0.0, contrast: 0.0, legacy };
+    pixels::legacy_contrast_pivot(surf, &adj, doc.selection.as_ref(), doc.mode)
+}
+
+impl Session {
+    /// Give destructive legacy Brightness/Contrast `pivot`, what
+    /// [`crate::adjust_cmds::legacy_contrast_pivot_at_full_size`] measured on the full-size
+    /// document, instead of measuring the pixels this session holds. For a live preview's scratch
+    /// session, whose document is a downscaled proxy. It applies only where the command pivots at
+    /// the mean luma (legacy Brightness/Contrast on an 8-bit RGB layer); `None` measures again.
+    pub fn set_preview_legacy_contrast_pivot(&mut self, pivot: Option<Option<f32>>) {
+        self.preview_legacy_contrast_pivot = pivot;
+    }
 }
 
 /// Lenient adjustment from params for previews: bad params fall back to the kind's defaults.

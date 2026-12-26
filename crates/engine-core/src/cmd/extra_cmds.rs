@@ -103,6 +103,20 @@ pub fn step_key(s: &Session, what: &str) -> String {
 
 // ---------- pixel helpers ----------
 
+/// [`map_pixels_in`]'s dense buffers: bytes per sample read (an `f32`), and per pixel for its RGBA,
+/// the result and the selection coverage.
+const MAP_BYTES_PER_SAMPLE: u64 = 4;
+const MAP_BYTES_PER_PIXEL: u64 = 36;
+
+/// Refuse making a channel of format `fmt` explicit over `canvas` when its dense read (an `f32` a
+/// pixel) is past what one buffer can hold on this target, or the read and the tiles written back
+/// are past the dense budget together.
+pub(crate) fn check_explicit_channel(canvas: Rect, fmt: &photocraft_color::PixelFormat, label: &str) -> Result<()> {
+    let one_buffer = crate::allocation::MAX_DENSE_BYTES.min(isize::MAX as u64);
+    crate::allocation::check_dense_within(canvas, MAP_BYTES_PER_SAMPLE, one_buffer, label)?;
+    crate::allocation::check_dense_with(canvas, MAP_BYTES_PER_SAMPLE, photocraft_raster::tile_storage_bytes(canvas, fmt), label)
+}
+
 /// Rewrite the active pixel layer's RGBA over the selection bounds (or the canvas). `f` gets the
 /// area, the pixels, and the selection coverage per pixel; results are blended back by coverage,
 /// and transparency stays locked when the layer locks it. When `p` targets an alpha channel, the
@@ -118,6 +132,15 @@ fn map_pixels_in(s: &mut Session, label: &str, p: &Value, whole: bool, f: impl F
         let selection = doc.selection.clone();
         let area = if whole { canvas } else { selection.as_ref().map_or(canvas, |m| m.content_bounds().intersect(&canvas)) };
         let (surf, lock_alpha) = if channel {
+            // A targeted channel (one sample a pixel) is first made explicit over the whole canvas,
+            // through one dense read written back into tiles of the channel's own depth. Both that
+            // (the read within what one buffer can hold on this target, plus the tiles) and the
+            // command's own buffers over the area are checked before it, so a channel too large for
+            // either is refused before anything is read (#25486), and a selection on a large canvas
+            // is charged only for its area. Other commands that target a channel keep their own checks.
+            let fmt = crate::channel_cmds::target_surface(doc, Some(id), p)?.0.format();
+            check_explicit_channel(canvas, &fmt, label)?;
+            crate::allocation::check_dense(area, MAP_BYTES_PER_SAMPLE.saturating_add(MAP_BYTES_PER_PIXEL), label)?;
             let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, Some(id), p)? else { return Ok(()) };
             (surf, false)
         } else {
@@ -133,6 +156,10 @@ fn map_pixels_in(s: &mut Session, label: &str, p: &Value, whole: bool, f: impl F
         }
         let fmt = surf.format();
         let n = fmt.channels();
+        // The area is read whole into dense buffers held at once: its samples, their RGBA and the
+        // result (16 bytes each) and the selection coverage. Refused before anything is read when
+        // that is past the dense budget (#25486): a legal canvas can be 300000 px a side.
+        crate::allocation::check_dense(area, (n as u64).saturating_mul(MAP_BYTES_PER_SAMPLE).saturating_add(MAP_BYTES_PER_PIXEL), label)?;
         let mut raw = surf.read_region(area);
         let orig: Vec<[f32; 4]> = raw.chunks_exact(n).map(|p| to_rgba(&fmt, p)).collect();
         let w = area.width() as usize;
@@ -1170,11 +1197,14 @@ fn content_pixels(doc: &Document, l: &Layer) -> Result<photocraft_raster::Surfac
     let fmt = doc.pixel_format();
     let n = fmt.channels();
     check_content_area(canvas)?;
-    let buf = photocraft_compose::render_layer(&tmp, canvas);
+    let buf = photocraft_compose::render_layer_in(doc, &tmp, canvas);
     let mut data = vec![0.0f32; buf.px.len() * n];
-    for (p, out) in buf.px.iter().zip(data.chunks_exact_mut(n)) {
-        from_rgba_into(&fmt, *p, out);
-    }
+    let cmyk = photocraft_compose::cmyk_space(doc);
+    photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+        for (p, out) in buf.px.iter().zip(data.chunks_exact_mut(n)) {
+            from_rgba_into(&fmt, *p, out);
+        }
+    });
     let mut s = photocraft_raster::Surface::new(fmt);
     if !buf.rect.is_empty() {
         s.write_region(buf.rect, &data);

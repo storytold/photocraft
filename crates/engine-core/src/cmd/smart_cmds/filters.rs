@@ -282,6 +282,12 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
     // An editor holding all of a filter's settings replaces them, so a key it removed stops applying.
     let replace = p.get("replace").and_then(Value::as_bool).unwrap_or(false);
     let authorize = s.authorize;
+    // `replace` sets the filter's whole settings, so they must be an object (without `replace`, a
+    // non-object `params` still takes the slot, as before).
+    if replace && !new.is_object() {
+        return Err(bad(CMD, "`replace` needs `params` to be an object holding the filter's complete settings"));
+    }
+    let mode = s.active().ok_or(EngineError::NoDocument)?.doc.mode;
     // A Displace given another open document as its map embeds that one in place of the old
     // (#7423). It is read here, before the edit, from the session; the request is authorized
     // first, as the merged params are below. A new `mapPath` stays a path (read next to the
@@ -339,6 +345,16 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
             if crate::commands::find(&f.command).is_none() {
                 return Err(bad(CMD, "this smart filter isn't implemented in PhotoCraft: it is kept as is (it can only be deleted)"));
             }
+            if replace {
+                // The settings stand alone, so they must read as this filter's: a key left out takes its
+                // default, a wrong type or out-of-range value is refused before the filter is changed.
+                let settings = edited_params.as_ref().unwrap_or(&new);
+                // The check reads a Color Lookup's `file`, so the settings are authorized before it.
+                if let Some(gate) = authorize {
+                    gate(&f.command, settings)?;
+                }
+                validate_replacement(CMD, &f.command, &f.params, settings, mode)?;
+            }
             if let Some(params) = edited_params {
                 f.params = params;
             } else if replace {
@@ -351,7 +367,15 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             } else {
                 match (&mut f.params, new) {
-                    (Value::Object(old), Value::Object(n)) => old.extend(n),
+                    (Value::Object(old), Value::Object(n)) => {
+                        // `method` wins over the legacy `relative` within one call; a stored `method` must not win over
+                        // the `relative` this edit asks for.
+                        if f.command == crate::adjust_cmds::SELECTIVE_COLOR_ID && n.get("relative").is_some_and(Value::is_boolean) && !n.contains_key("method")
+                        {
+                            old.remove("method");
+                        }
+                        old.extend(n);
+                    }
                     (slot, n) => *slot = n,
                 }
             }
@@ -382,6 +406,32 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
     )
 }
 
+/// Checks that `new` can stand alone as the settings of smart filter `command` (see `replace`).
+/// Adjustments are read as the renderer reads them; any other filter that read its old settings must
+/// read the new ones (a filter we can't read at all is kept as is, so it isn't judged).
+fn validate_replacement(cmd: &str, command: &str, old: &Value, new: &Value, mode: photocraft_doc::ColorMode) -> Result<()> {
+    if let Some(kind) = command.strip_prefix("image.adjustments.") {
+        return match kind {
+            "shadowsHighlights" | "desaturate" | "equalize" => crate::filters::validate_params(command, new),
+            "replaceColor" => {
+                crate::filters::validate_params(command, new)?;
+                crate::adjust_cmds::validate_replace_color_smart(new)
+            }
+            _ => {
+                let new = crate::adjust_cmds::with_stored_lookup_file(kind, new)?;
+                crate::adjust_params::from_params(kind, &new, None, mode).map(drop)
+            }
+        };
+    }
+    // The same range and type checks a fresh run of the filter gets: `params_for` defaults or clamps
+    // a bad value (a text `radius`, 5000), which would commit settings other than the ones rendered.
+    crate::filters::validate_params(command, new)?;
+    if crate::filters::params_for(command, old).is_some() && crate::filters::params_for(command, new).is_none() {
+        return Err(bad(cmd, format!("the new settings aren't valid for {command}")));
+    }
+    Ok(())
+}
+
 pub(super) fn blending_options(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.smartFilter.blendingOptions";
     let blend = match p.get("blend").and_then(Value::as_str) {
@@ -397,9 +447,18 @@ pub(super) fn blending_options(s: &mut Session, p: &Value) -> Result<Value> {
         crate::pixel_fill::check_mode_available(CMD, doc, mode)?;
     }
     let opacity = p.get("opacity").and_then(Value::as_f64).map(|o| if o > 1.0 { o / 100.0 } else { o } as f32);
-    edit_filters(s, p, "Smart Filter Blending Options", |sm| {
-        let i = filter_index(CMD, p, sm)?;
+    let sm = smart(&s.active().ok_or(EngineError::NoDocument)?.doc, layer_param(s, p)?)?;
+    let i = filter_index(CMD, p, sm)?;
+    // Dialog filters carry the menu ellipsis. Keep the existing history name for immediate filters.
+    let installed = crate::commands::find(&sm.smart_filters[i].command);
+    let name = installed.and_then(|spec| spec.label.strip_suffix('…'));
+    let label = name.map(|name| format!("Edit Filter Blending Options( {name} )"));
+    edit_filters(s, p, label.as_deref().unwrap_or("Smart Filter Blending Options"), |sm| {
         let f = &mut sm.smart_filters[i];
+        // A hidden imported effect without an installed command can still store blending but cannot be rendered.
+        if installed.is_some() && sm.filters_enabled && p.get("showFilter").and_then(Value::as_bool) == Some(true) {
+            f.visible = true;
+        }
         if let Some(b) = blend {
             f.blend = b;
         }
@@ -409,6 +468,10 @@ pub(super) fn blending_options(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })
 }
+
+#[cfg(test)]
+#[path = "tests/blend_history_name.rs"]
+mod blend_history_name;
 
 pub(super) fn delete_filter(s: &mut Session, p: &Value) -> Result<Value> {
     edit_filters_excluding(s, p, "Delete Smart Filter", |sm| {

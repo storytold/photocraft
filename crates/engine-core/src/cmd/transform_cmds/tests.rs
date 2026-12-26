@@ -4,6 +4,54 @@ fn session() -> Session {
     session_depth(8)
 }
 
+/// A named `rect` frame is taken as given or refused, like `reference` and the relative form's
+/// numbers: a corner that is not a number used to become 0, so the scale turned about a centre
+/// the caller never named (and a quad mapped from a frame they never named), while a `rect` of
+/// the wrong shape was silently dropped for the content bounds.
+#[test]
+fn a_rect_that_is_not_four_finite_numbers_is_refused() {
+    let mut s = session();
+    let (bounds, steps) = (active_bounds(&s), s.active().unwrap().history.past_len());
+    for bad_rect in [
+        json!(["10", 10, 30, 20]),
+        json!([10, null, 30, 20]),
+        json!([10, 10, true, 20]),
+        json!([10, 10, 30]),
+        json!([10, 10, 30, 20, 40]),
+        json!("10,10,30,20"),
+        json!(42),
+    ] {
+        let err = s.execute("edit.transform", json!({"rect": bad_rect, "scaleX": 50, "scaleY": 50})).unwrap_err().to_string();
+        assert!(err.contains("`rect` must be [x0, y0, x1, y1] of finite numbers"), "{bad_rect}: {err}");
+    }
+    assert_eq!(active_bounds(&s), bounds, "a refused frame changes nothing");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "a refused frame adds no step");
+    // The frame as documented, and no frame at all, still transform.
+    let r = s.execute("edit.transform", json!({"rect": [10, 10, 30, 20], "scaleX": 50, "scaleY": 50})).unwrap();
+    assert_eq!(r["rect"], json!([10.0, 10.0, 30.0, 20.0]));
+    s.execute("edit.transform", json!({"rect": null, "dx": 5})).unwrap();
+}
+
+/// The refusal happens in `validate_params`, before the `before_command` hook that drops a
+/// floating selection: a bad `rect` must not place the moved piece (a document change and a
+/// history step) on its way to being refused, and `precheck` refuses it too.
+#[test]
+fn a_refused_rect_leaves_a_floating_selection_floating() {
+    let mut s = session();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 10})).unwrap();
+    s.execute("select.float", json!({"dx": 20})).unwrap();
+    assert!(s.active().unwrap().floating.is_some(), "the piece is floating");
+    let (bounds, steps) = (active_bounds(&s), s.active().unwrap().history.past_len());
+    let bad = json!({"rect": ["10", 10, 30, 20], "scaleX": 50, "scaleY": 50});
+    let err = s.precheck("edit.transform", &bad).unwrap_err().to_string();
+    assert!(err.contains("`rect` must be [x0, y0, x1, y1] of finite numbers"), "{err}");
+    let err = s.execute("edit.transform", bad).unwrap_err().to_string();
+    assert!(err.contains("`rect` must be [x0, y0, x1, y1] of finite numbers"), "{err}");
+    assert!(s.active().unwrap().floating.is_some(), "a refused frame leaves the piece floating");
+    assert_eq!(active_bounds(&s), bounds, "a refused frame does not drop the piece");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "a refused frame adds no step");
+}
+
 fn session_depth(depth: u32) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 100, "height": 100, "depth": depth})).unwrap();

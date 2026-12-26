@@ -37,7 +37,6 @@ mod preview;
 mod sharp_type;
 mod warp;
 
-pub(crate) use begin::moving_layers;
 #[cfg(test)]
 pub(crate) use begin::moving_texel;
 pub(crate) use begin::{HeldNotice, refuse_locked, show_held_notice};
@@ -46,6 +45,7 @@ pub use begin::{
     begin_warp, enter_warp, hold_warp, leave_warp, warps_active_layer, warps_type,
 };
 pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
+pub(crate) use begin::{moving_layers, several_box};
 use clip::ClipSource;
 pub(crate) use commit::apply_waiting_warp;
 pub(crate) use commit::{

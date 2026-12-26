@@ -238,7 +238,7 @@ fn contents_frame(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
 }
 
 /// The source-pixel frame a PSD placed layer records for its embedded file.
-fn placed_frame(sm: &SmartObject) -> Option<[f64; 4]> {
+pub(super) fn placed_frame(sm: &SmartObject) -> Option<[f64; 4]> {
     let placed = photocraft_io::smart_map::parse_sold(sm.psd_raw.as_ref()?.as_slice())?;
     let (w, h) = photocraft_io::smart_map::stored_size(&placed.descriptor)?;
     (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some([0.0, 0.0, w, h])
@@ -446,6 +446,12 @@ pub(super) fn compose_fit(sm: &mut SmartObject, m: &Affine, rebase: Option<&Affi
     let kept = sm.warp.is_some() && inverse.is_none();
     sm.warp = warp;
     kept
+}
+
+/// [`psd_units_fit`] using `pixels` as the contents' source-pixel box directly, without reading or
+/// decoding `sm`'s source again.
+pub(super) fn psd_units_fit_for(sm: &SmartObject, pixels: [f64; 4]) -> Option<(Affine, [f64; 4])> {
+    units_fit(sm, || Some(pixels))
 }
 
 /// A placed layer opened from a PSD is placed by the size its `SoLd` record stores (`Sz  `), the

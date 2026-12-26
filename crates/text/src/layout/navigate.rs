@@ -43,9 +43,33 @@ pub fn text_point_inside(layout: &TextLayout, x: f32, y: f32, slop: f32) -> bool
 }
 
 /// A mark drawn on the character before it: combining diacritics, and the Thai vowels and tone
-/// marks written above and below a letter (U+0E31, U+0E34–0E3A, U+0E47–0E4E).
+/// marks written above and below a letter (U+0E31, U+0E34–0E3A, U+0E47–0E4E). Indic vowel signs
+/// need no entry — they are Alphabetic, so `is_alphanumeric` already keeps them in the word — but
+/// the virama/halant that builds a conjunct and the nukta dot are not, so they are listed for the
+/// major Indic scripts (Devanagari through Malayalam, Sinhala), Lao, Tibetan, Myanmar and Khmer.
 fn joins_previous(c: char) -> bool {
-    matches!(u32::from(c), 0x0300..=0x036F | 0x0E31 | 0x0E34..=0x0E3A | 0x0E47..=0x0E4E | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
+    matches!(
+        u32::from(c),
+        0x0300..=0x036F
+            | 0x093C | 0x094D // Devanagari nukta, virama
+            | 0x09BC | 0x09CD // Bengali
+            | 0x0A3C | 0x0A4D // Gurmukhi
+            | 0x0ABC | 0x0ACD | 0x0AFD..=0x0AFF // Gujarati
+            | 0x0B3C | 0x0B4D // Oriya
+            | 0x0BCD // Tamil virama
+            | 0x0C3C | 0x0C4D // Telugu
+            | 0x0CBC | 0x0CCD // Kannada
+            | 0x0D3B | 0x0D3C | 0x0D4D // Malayalam
+            | 0x0DCA // Sinhala al-lakuna
+            | 0x0E31 | 0x0E34..=0x0E3A | 0x0E47..=0x0E4E // Thai
+            | 0x0EBA // Lao pali virama
+            | 0x0F84 // Tibetan halanta
+            | 0x1039 | 0x103A // Myanmar virama, asat
+            | 0x1714 // Tagalog virama
+            | 0x17D2 // Khmer coeng
+            | 0x200C | 0x200D // zero-width non-joiner and joiner, written inside conjuncts and Persian words
+            | 0x1AB0..=0x1AFF | 0x1BAB | 0x1C37 | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F
+    )
 }
 
 /// Text-space point on one laid-out line box: on a line of the text, not only somewhere in the

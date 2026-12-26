@@ -649,3 +649,43 @@ fn the_default_decode_budget_follows_the_machines_memory() {
     let opts = LoadOptions { max_total_bytes: total_budget(1000, Some(4 << 30), Some(4 << 30)), ..Default::default() };
     assert!(matches!(load_from_bytes_with(&b, &opts), Err(FormatError::LimitExceeded(_))));
 }
+
+/// Slice ids are unique within the document and `Slices::get` takes the first match, so a
+/// stored duplicate shadows the later slice: Slice Options edits addressed to it (by id or by
+/// resolved number) land on the first. PSD import keeps file-supplied slice ids verbatim, so
+/// such a document can be saved as `.pcraft`; loading remaps the later duplicate to a fresh id
+/// rather than refusing to reopen it, and never onto an id a later slice already holds.
+#[test]
+fn a_duplicate_slice_id_does_not_shadow_the_second_slice() {
+    let slice =
+        |id: u32, name: &str, x: i32| photocraft_doc::Slice { id, name: name.into(), rect: photocraft_geom::Rect::new(x, 0, x + 10, 10), ..Default::default() };
+    let with_duplicate = |slices: Vec<photocraft_doc::Slice>, dup: usize| {
+        let mut doc = rich_doc(ColorMode::Rgb, SampleType::U8);
+        doc.slices.list = slices;
+        let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+        rebuild(&bytes, |name, data| {
+            if name != "manifest.json" {
+                return Some(data);
+            }
+            let mut manifest: serde_json::Value = serde_json::from_slice(&data).unwrap();
+            let list = manifest["document"]["slices"]["list"].as_array_mut().unwrap();
+            list[dup]["id"] = list[0]["id"].clone();
+            Some(serde_json::to_vec(&manifest).unwrap())
+        })
+    };
+    // Stored ids [1, 1, 3]: the second slice is remapped, the third keeps its id.
+    let loaded = load_from_bytes(&with_duplicate(vec![slice(1, "first", 0), slice(2, "second", 20), slice(3, "third", 40)], 1)).unwrap();
+    let ids: Vec<u32> = loaded.slices.list.iter().map(|sl| sl.id).collect();
+    assert_eq!(ids.len(), 3, "no slice is dropped");
+    assert_eq!(ids[0], 1, "the first slice keeps the stored id");
+    assert_eq!(ids[2], 3, "a later slice's id is not stolen by the remap");
+    assert!(![1, 3].contains(&ids[1]), "the duplicate is remapped to a fresh id, got {}", ids[1]);
+    assert_eq!(loaded.slices.get(ids[1]).map(|sl| sl.name.as_str()), Some("second"), "the second slice is reachable by its own id");
+    assert_eq!(loaded.slices.get(1).map(|sl| sl.name.as_str()), Some("first"));
+    // Stored ids [u32::MAX, u32::MAX]: no id above the maximum, so the remap wraps to a free one.
+    let loaded = load_from_bytes(&with_duplicate(vec![slice(u32::MAX, "first", 0), slice(7, "second", 20)], 1)).unwrap();
+    let ids: Vec<u32> = loaded.slices.list.iter().map(|sl| sl.id).collect();
+    assert_eq!(ids[0], u32::MAX);
+    assert_ne!(ids[1], u32::MAX, "the duplicate is remapped even at the top of the id space");
+    assert_eq!(loaded.slices.get(ids[1]).map(|sl| sl.name.as_str()), Some("second"));
+}

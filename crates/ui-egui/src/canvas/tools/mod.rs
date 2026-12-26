@@ -762,6 +762,13 @@ fn dynamic<'x>(tool: &'x mut FamilyTool<'_>) -> DynTool<'x> {
     &mut **tool
 }
 
+/// The Slice tool edits the active document's slices: only that document's own canvas runs it
+/// (#23875 review), like Crop (#18368); a gesture keeps it to its cancel. Any other canvas gets no tool.
+fn slice_or_none<'a>(scope: &'a ToolScope<'a>, state: &'a mut craft::draw::ui::slice::SliceTool, host: CanvasHost, in_gesture: bool) -> FamilyTool<'a> {
+    let own = scope.with_app(|app| app.session.active_index() == Some(host.idx) && host.is_primary(app));
+    if own || in_gesture { crate::slice_ui::tool(scope, state, host) } else { Box::new(NoTool) }
+}
+
 /// Builds the pass's tool and the stand-ins, wraps the tool in the preflight and calls `f` with it and the tool host
 /// over the momentary set and the stand-ins, so the pass (`run`) and the cancel (`tool_changed`) pick from the same
 /// tools. The tool is, in order: the top dialog's armed pick, the open Free Transform's tool, the painting tool with a
@@ -911,7 +918,7 @@ fn with_rig<R>(
                 Family::Analysis => dynamic(boxed.insert(crate::analysis::canvas::tool(&scope, analysis, host))),
                 Family::Artboard => dynamic(boxed.insert(crate::artboard_tool::tool(&scope, artboard, host))),
                 Family::Frame => dynamic(boxed.insert(crate::frame_tool::tool(&scope, frame, host))),
-                Family::Slice => dynamic(boxed.insert(crate::slice_ui::tool(&scope, slice, host))),
+                Family::Slice => dynamic(boxed.insert(slice_or_none(&scope, slice, host, in_gesture))),
                 Family::Retouch => match retouch.take() {
                     Some(state) => dynamic(boxed.insert(retouch::tool(&scope, state, host))),
                     None => dynamic(boxed.insert(Box::new(NoTool))),

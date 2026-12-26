@@ -712,8 +712,8 @@ fn composite_layer_effects_with<A: BufferAlloc>(layer: &Layer, clipped: &[Layer]
         layer,
         &content,
         backdrop,
-        (&maps, vstroke, adjustment_quantum(cx.depth), Some(cx.canvas)),
-        effects_frames(layer, cx.canvas),
+        (&maps, vstroke, (adjustment_quantum(cx.depth), cx.mode), Some(cx.canvas)),
+        (effects_frames(layer, cx.canvas), crate::unaligned_gradient_frame(cx.board_doc, layer, cx.canvas)),
         cx.patterns,
         alloc,
     )?;
@@ -894,8 +894,8 @@ fn composite_atop_any_with<A: BufferAlloc>(layer: &Layer, base: &mut Buffer, cx:
             layer,
             &content,
             &mut opaque,
-            (&maps, vstroke, adjustment_quantum(cx.depth), Some(cx.canvas)),
-            effects_frames(layer, cx.canvas),
+            (&maps, vstroke, (adjustment_quantum(cx.depth), cx.mode), Some(cx.canvas)),
+            (effects_frames(layer, cx.canvas), crate::unaligned_gradient_frame(cx.board_doc, layer, cx.canvas)),
             cx.patterns,
             alloc,
         )?;

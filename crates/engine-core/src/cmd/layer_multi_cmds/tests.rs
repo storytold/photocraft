@@ -2283,6 +2283,35 @@ fn lock_layers_rejects_unknown_params_without_changing_locks_or_history() {
     assert_eq!(locks(&s), partial);
 }
 
+#[test]
+fn lock_layers_rejects_non_boolean_locks_instead_of_toggling_lock_all() {
+    let mut s = session(8);
+    let a = rect_layer(&mut s, Rect::new(0, 0, 5, 5));
+    let b = rect_layer(&mut s, Rect::new(10, 0, 15, 5));
+    select_all(&mut s, &[a, b]);
+    let locks = |s: &Session| [a, b].map(|id| doc(s).layer(id).unwrap().locks);
+    let original = locks(&s);
+    let history = s.active().unwrap().history.entries();
+    // Each of these used to drop the named lock, read as "no locks given" and
+    // toggle lock-all on both layers; the mixed case must not apply `pixels`.
+    for (key, params) in [
+        ("pixels", json!({"pixels": "true"})),
+        ("all", json!({"all": 1})),
+        ("position", json!({"position": null})),
+        ("position", json!({"pixels": true, "position": "true"})),
+    ] {
+        let err = s.execute("layer.lockLayers", params).unwrap_err().to_string();
+        assert!(err.contains(&format!("`{key}` must be true or false")), "{err}");
+        assert_eq!(locks(&s), original, "nothing changed");
+        assert_eq!(s.active().unwrap().history.entries(), history, "no history step");
+    }
+    // A real boolean still applies, and omitting every lock still toggles lock-all.
+    s.execute("layer.lockLayers", json!({"pixels": true})).unwrap();
+    assert!(locks(&s).iter().all(|l| l.pixels && !l.all));
+    s.execute("layer.lockLayers", json!({})).unwrap();
+    assert!(locks(&s).iter().all(|l| l.all));
+}
+
 /// #4892: Lock Image Pixels includes Lock Transparent Pixels, so the two are never both on:
 /// locking the pixels clears the transparency lock, which stays off while they are locked,
 /// through both `layer.setProps` and `layer.lockLayers`.

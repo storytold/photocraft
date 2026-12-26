@@ -48,7 +48,7 @@ pub(crate) use composite::stroke_shape_bounds;
 pub(crate) use composite::{VectorStroke, build_maps_prepared, composite_with_effects_prepared_with, map_count, stroke_frame_from_bounds};
 pub use composite::{
     build_maps, build_maps_with_stroke_frame, composite_with_effects, estimates_edge, fill_in_blend, groups_interior, outline_share, premerges_layer,
-    shadow_see_through, stroke_under_interior, stroke_widths,
+    shadow_see_through, stroke_overprint_shown, stroke_under_interior, stroke_widths,
 };
 pub use distance::{FieldKind, STROKE_CHAMFER_MAX, bevel_distance_fields, distance_field, stroke_outside_exact};
 #[cfg(test)]
@@ -370,7 +370,7 @@ impl GradientShape {
 #[derive(Clone)]
 pub struct GradientStrokeLayout {
     pub shape: GradientShape,
-    /// Per gradient stroke ([`FxMaps::stroke_frame`]); `None` spans the layer's effects frame.
+    /// Per gradient stroke ([`FxMaps::stroke_frame`]); `None` spans the layer's effects frame (no frame was built).
     pub frames: Vec<Option<Rect>>,
 }
 
@@ -482,9 +482,9 @@ impl FxMaps {
         self.gradient_shape.as_ref()
     }
 
-    /// The frame of a gradient stroke `st` of this layer (see [`stroke_frame`]), if built. `None`
-    /// for a stroke with Align with Layer off: it spans the layer's effects frame, as an unaligned
-    /// Gradient Overlay does ([`crate::gradient_overlay_box`]).
+    /// The frame of a gradient stroke `st` aligned with this layer (see [`stroke_frame`]), if built.
+    /// `None` for one with Align with Layer off: it spans [`crate::unaligned_gradient_frame`], or
+    /// the layer's effects frame where there is none (on artboards).
     pub fn stroke_frame(&self, st: &photocraft_doc::StrokeFx) -> Option<Rect> {
         if matches!(&st.paint, FxPaint::Gradient(g) if !g.align) {
             return None;
@@ -612,6 +612,8 @@ mod inner_shadow_size_one_tests;
 mod outer_glow_anti_alias_tests;
 #[cfg(test)]
 mod outer_glow_precise_alpha_tests;
+#[cfg(test)]
+mod stroke_overprint_tests;
 
 #[cfg(test)]
 mod inner_shadow_noise_tests;
@@ -639,6 +641,9 @@ mod tests;
 
 #[cfg(test)]
 mod outer_glow_range_one_tests;
+
+#[cfg(test)]
+mod bevel_altitude_zero_tests;
 
 #[cfg(test)]
 mod satin_anti_alias_tests;
@@ -677,3 +682,6 @@ mod inner_glow_gradient_render_tests;
 
 #[cfg(test)]
 mod pattern_overlay_resampling_tests;
+
+#[cfg(test)]
+mod bevel_outer_band_tests;

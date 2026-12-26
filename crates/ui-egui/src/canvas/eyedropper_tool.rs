@@ -209,6 +209,8 @@ pub(crate) struct PcEyedropper<'a> {
     on_pasteboard: Rc<Cell<Option<(CanvasSpace, egui::Pos2)>>>,
     /// The window's colour under the pointer, which the sample being taken returns ([`Self::window_pixel`]).
     window_color: Rc<Cell<Option<WindowSample>>>,
+    /// Whether the sample being taken is outside the image area ([`Self::arm_pasteboard`]).
+    outside_area: Rc<Cell<bool>>,
     /// The Color Sampler tool over the document's points, which a Ctrl press on one carries (#11749). The Eyedropper
     /// tool's only; `None` with no document.
     samplers: Option<ColorSamplerPass<'a>>,
@@ -280,6 +282,8 @@ impl<'a> PcEyedropper<'a> {
         let sampled_native = native.clone();
         let on_pasteboard = Rc::new(Cell::new(None::<(CanvasSpace, egui::Pos2)>));
         let pasteboard = Rc::clone(&on_pasteboard);
+        let outside_area = Rc::new(Cell::new(false));
+        let outside = Rc::clone(&outside_area);
         let window_color = Rc::new(Cell::new(None::<WindowSample>));
         let window = Rc::clone(&window_color);
         let sample = move |at: [f64; 2], size: SampleSize, source: SampleSource| {
@@ -306,6 +310,11 @@ impl<'a> PcEyedropper<'a> {
                         let drawn = space.surround_color_at(scope.ctx(), pos).map(|c| [c.r(), c.g(), c.b()].map(|v| f32::from(v) / 255.0));
                         return Some(drawn.unwrap_or_else(|| sampling::pasteboard_rgb(app)));
                     }
+                    // Pattern Preview draws no copy of the document outside the image area, so nothing is picked there.
+                    if outside.get() && !sampling::has_inactive_source(app) && sampling::off_document(app, at) {
+                        sampled_native.set(None);
+                        return None;
+                    }
                     let picked = sampling::eyedropper_pick(app, at, size, source);
                     sampled_native.set(picked.and_then(|(_, inks)| inks));
                     picked.map(|(rgb, _)| rgb)
@@ -331,6 +340,7 @@ impl<'a> PcEyedropper<'a> {
             precise_preference,
             canvas,
             on_pasteboard,
+            outside_area,
             window_color,
             samplers: None,
         }
@@ -362,6 +372,7 @@ impl<'a> PcEyedropper<'a> {
         let eyedropper = !self.stand_in && !pointer.mods.alt;
         let inside = self.inner.image_area(cx).is_some_and(|area| area.contains(pointer.pos));
         self.on_pasteboard.set(cx.space().filter(|_| eyedropper && inside).map(|space| (space, pointer.pos)));
+        self.outside_area.set(!inside);
         eyedropper && !inside
     }
 
@@ -650,7 +661,7 @@ impl<'a> PcEyedropper<'a> {
 /// only, and not for a pick from a targeted layer mask nor a drag off an inactive document's image (#17719), which
 /// both keep picking nothing, as the sample function does inside the image area.
 fn measures_window(app: &PhotocraftApp, at: [f64; 2], source: SampleSource) -> bool {
-    sampling::off_image(app, at) && reads_window(app, source)
+    sampling::off_document(app, at) && reads_window(app, source)
 }
 
 /// Whether window `a` lies in front of window `b` where both are under the pointer. The host orders windows only by

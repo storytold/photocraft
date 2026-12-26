@@ -1206,11 +1206,10 @@ impl FontDb {
         candidates.sort_by_key(|f| !f.to_lowercase().replace(' ', "").starts_with(&first_word));
         for fam in &candidates {
             for face in self.faces(fam) {
-                let Some(name) = face.postscript_name else { continue };
-                let resolved = ResolvedFont { family: face.family, weight: face.weight.round() as u16, italic: face.italic, exact: true };
-                self.ps_cache.insert(name.clone(), Some(resolved.clone()));
-                if name == ps {
-                    return Some(resolved);
+                // Only the asked name is cached, by the caller: the families come in an order made for it, so another
+                // name passed here can belong to a family its own lookup would not pick.
+                if face.postscript_name.as_deref() == Some(ps) {
+                    return Some(ResolvedFont { family: face.family, weight: face.weight.round() as u16, italic: face.italic, exact: true });
                 }
             }
         }

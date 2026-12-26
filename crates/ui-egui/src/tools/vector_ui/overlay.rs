@@ -121,6 +121,10 @@ fn shown_paths(app: &PhotocraftApp, doc: &Document, anchors: bool, lent: bool) -
     out
 }
 
+/// How far from an anchor, in screen (device) pixels, a Convert Point press converts it: 5 px converts and 6 px does
+/// not, as measured (#12748), on every display scale (#13174). The 0.01 px covers the f32 mapping from the screen.
+const CONVERT_POINT_REACH_PX: f32 = 5.01;
+
 /// What [`show_paths`] shows for the canvas of `doc` with `mods` held: the overlay tool and each
 /// path with its `PathRef` and whether its anchors show. The one builder of the overlay's paths. With `lent`
 /// the tool stands as Path Selection (`VectorTools::path_selection_lent`), whose paths are only shown.
@@ -223,7 +227,10 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
         Some(source) => overlay.cursor_tool(source),
         None => overlay,
     };
-    let output = overlay.show_at(ui, at);
+    // The Convert Point tool takes an anchor within 5 screen pixels on every display scale (#12748, #13174); the Pen's
+    // ⌥ convert and the other tools keep the overlay's reach.
+    let output = if tool == BezierTool::Convert && app.ui.tool == Tool::ConvertPoint { overlay.anchor_reach_px(CONVERT_POINT_REACH_PX) } else { overlay }
+        .show_at(ui, at);
     Some(BezierShown { output, refs })
 }
 

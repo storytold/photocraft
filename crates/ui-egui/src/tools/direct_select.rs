@@ -631,6 +631,9 @@ mod enter_key_tests;
 mod convert_point_history_tests;
 
 #[cfg(test)]
+mod convert_point_tolerance_tests;
+
+#[cfg(test)]
 mod convert_point_shift_tests;
 
 #[cfg(test)]

@@ -30,6 +30,10 @@ struct KernSlot {
     coords: Vec<i16>,
     size: f32,
     rtl: bool,
+    /// Whitespace, a character with nothing drawn (no glyph, such as a joiner the font drops) or
+    /// the direction mark before the paragraph: trailing it is outside the line's extent. A
+    /// ligature's later characters have no glyph of their own either, but are part of the
+    /// ligature's advance, so they aren't blank.
     blank: bool,
     /// A space or no-break space that justification may widen (not a tab).
     space: bool,
@@ -176,7 +180,7 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
             let blank = prefix
                 || match &hidden {
                     Some(h) => h.binary_search(&c.text_range().start).is_ok(),
-                    None => first.is_none() || c.is_space_or_nbsp(),
+                    None => c.is_space_or_nbsp() || (first.is_none() && !c.is_ligature_continuation()),
                 };
             slots.push(KernSlot {
                 run: run.index(),

@@ -153,6 +153,14 @@ pub struct ExportDataSetsParams {
     /// Filename template with `{name}`, `{index}` and `{document}` (default `{name}`).
     #[serde(default)]
     pub naming: Option<String>,
+    /// A set whose Pixel Replacement image does not exist: `error` (default) ends the export with
+    /// an error, `skip` leaves it out and lists it in `skipped`, `stop` ends the export there and
+    /// names it in `stopped`.
+    #[serde(default, rename = "missingImage")]
+    pub missing_image: Option<String>,
+    /// Resume at this 0-based data set (the `index` a `stopped` result gave); `{index}` keeps counting from the first set.
+    #[serde(default)]
+    pub start: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -992,6 +1000,12 @@ impl PhotocraftMcp {
         }
         if let Some(v) = p.naming {
             opts.insert("naming".into(), json!(v));
+        }
+        if let Some(v) = p.missing_image {
+            opts.insert("missingImage".into(), json!(v));
+        }
+        if let Some(v) = p.start {
+            opts.insert("start".into(), json!(v));
         }
         let opts = Value::Object(opts);
         let (dir, index) = (p.dir, p.index);
