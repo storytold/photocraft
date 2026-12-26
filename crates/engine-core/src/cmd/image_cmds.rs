@@ -1710,58 +1710,112 @@ fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value> {
     crate::color_cmds::convert_mode(s, mode, p)
 }
 
-fn is_vibrance(layer: &Layer) -> bool {
-    matches!(layer.content, LayerContent::Adjustment(Adjustment::Vibrance { .. }))
+/// The Image › Mode entries that discard adjustment layers of an RGB 8-bit document.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DiscardingMode {
+    Grayscale,
+    Cmyk,
+    Lab,
+    Bits32,
 }
 
-fn has_vibrance(layers: &[Layer]) -> bool {
-    has_layer(layers, is_vibrance)
-}
+impl DiscardingMode {
+    pub(crate) fn of(mode: ColorMode) -> Option<Self> {
+        match mode {
+            ColorMode::Grayscale => Some(Self::Grayscale),
+            ColorMode::Cmyk => Some(Self::Cmyk),
+            ColorMode::Lab => Some(Self::Lab),
+            _ => None,
+        }
+    }
 
-fn has_layer(layers: &[Layer], test: fn(&Layer) -> bool) -> bool {
-    layers.iter().any(|layer| test(layer) || layer.children().is_some_and(|children| has_layer(children, test)))
+    /// The adjustment kinds the reference application discards on the way to this mode (#28454). CMYK and Lab also drop
+    /// kinds that can be made there afterwards. Grain is left to #19669.
+    fn discards(self, adjustment: &Adjustment) -> bool {
+        use Adjustment as A;
+        match adjustment {
+            A::Vibrance { .. } | A::ClarityDehaze { .. } => true,
+            A::HueSaturation { .. } | A::BlackWhite { .. } | A::ChannelMixer { .. } | A::ColorLookup { .. } => self != Self::Bits32,
+            A::ColorBalance { .. } | A::SelectiveColor { .. } => matches!(self, Self::Grayscale | Self::Lab),
+            A::Levels { .. } | A::Curves { .. } | A::Exposure { .. } => matches!(self, Self::Cmyk | Self::Lab),
+            A::PhotoFilter { .. } => self == Self::Grayscale,
+            A::Invert | A::Posterize { .. } | A::Threshold { .. } | A::GradientMap { .. } => self == Self::Bits32,
+            _ => false,
+        }
+    }
+
+    /// Whether `layer` itself is discarded. In a group, which was not measured, only Vibrance is.
+    fn discards_layer(self, layer: &Layer, in_group: bool) -> bool {
+        match &layer.content {
+            LayerContent::Adjustment(adjustment) if in_group => matches!(adjustment, Adjustment::Vibrance { .. }),
+            LayerContent::Adjustment(adjustment) => self.discards(adjustment),
+            _ => false,
+        }
+    }
+
+    fn discards_any(self, layers: &[Layer], in_group: bool) -> bool {
+        layers.iter().any(|layer| self.discards_layer(layer, in_group) || layer.children().is_some_and(|children| self.discards_any(children, true)))
+    }
+
+    /// Whether converting `doc` to this mode discards a layer. Sources other than RGB 8 bit were not measured.
+    pub(crate) fn discards_from(self, doc: &Document) -> bool {
+        doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8 && self.discards_any(&doc.layers, false)
+    }
 }
 
 fn is_light(layer: &Layer) -> bool {
     matches!(layer.content, LayerContent::Adjustment(Adjustment::Light { .. }))
 }
 
-/// The layers of `doc` a 32-bit document does not hold, whose look is merged into the pixels: Light
-/// layers (#6543), and in an 8-bit document Vibrance layers.
-fn merged_for_float(doc: &Document) -> Option<fn(&Layer) -> bool> {
-    let test: fn(&Layer) -> bool = if has_rgb8_vibrance(doc) { |l| is_vibrance(l) || is_light(l) } else { is_light };
-    has_layer(&doc.layers, test).then_some(test)
+/// Whether a 32-bit document does not hold `layer`, whose look is merged into the pixels beneath: a Light layer
+/// (#6543), and in an RGB 8-bit document the adjustment kinds `discarded` names.
+fn merged_for_float(layer: &Layer, in_group: bool, discarded: Option<DiscardingMode>) -> bool {
+    is_light(layer) || discarded.is_some_and(|mode| mode.discards_layer(layer, in_group))
 }
 
-/// 32 Bits/Channel still merges a Vibrance layer in a group: discarding it there was not measured (#28452).
-fn vibrance_in_group(layers: &[Layer]) -> bool {
-    layers.iter().any(|layer| layer.children().is_some_and(has_vibrance))
+fn any_merged_for_float(layers: &[Layer], in_group: bool, discarded: Option<DiscardingMode>) -> bool {
+    layers
+        .iter()
+        .any(|layer| merged_for_float(layer, in_group, discarded) || layer.children().is_some_and(|children| any_merged_for_float(children, true, discarded)))
 }
 
-pub(crate) fn has_rgb8_vibrance(doc: &Document) -> bool {
-    doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8 && has_vibrance(&doc.layers)
+/// What a change of `doc` to 32 bits merges into the pixels beneath: `Some` while it holds a Light layer or a layer
+/// 32 Bits/Channel discards, naming the latter.
+fn float_merge(doc: &Document) -> Option<Option<DiscardingMode>> {
+    let target = DiscardingMode::Bits32;
+    let discarded = target.discards_from(doc).then_some(target);
+    any_merged_for_float(&doc.layers, false, discarded).then_some(discarded)
 }
 
-/// The two measured Image › Mode menu routes that ask about existing Vibrance layers.
-pub fn mode_change_warns_about_vibrance(doc: &Document, command: &str) -> bool {
-    matches!(command, "image.mode.grayscale" | "image.mode.bits32") && has_rgb8_vibrance(doc)
+/// Whether the Image › Mode entry `command` discards adjustment layers of `doc`, so the menu asks first.
+pub fn mode_change_warns_about_adjustments(doc: &Document, command: &str) -> bool {
+    let mode = match command {
+        "image.mode.grayscale" => DiscardingMode::Grayscale,
+        "image.mode.cmyk" => DiscardingMode::Cmyk,
+        "image.mode.lab" => DiscardingMode::Lab,
+        "image.mode.bits32" => DiscardingMode::Bits32,
+        _ => return false,
+    };
+    mode.discards_from(doc)
 }
 
-pub(crate) fn discard_mode_vibrance(doc: &mut Document, active: &mut Option<LayerId>) {
-    discard_layers(doc, active, is_vibrance);
+/// Removes the layers `mode` discards, those in groups only with `groups`.
+pub(crate) fn discard_mode_adjustments(doc: &mut Document, active: &mut Option<LayerId>, mode: DiscardingMode, groups: bool) {
+    discard_layers(doc, active, groups, |layer, in_group| mode.discards_layer(layer, in_group));
 }
 
-fn discard_layers(doc: &mut Document, active: &mut Option<LayerId>, test: fn(&Layer) -> bool) {
-    fn discard(layers: &mut Vec<Layer>, test: fn(&Layer) -> bool) {
+fn discard_layers(doc: &mut Document, active: &mut Option<LayerId>, groups: bool, test: impl Fn(&Layer, bool) -> bool) {
+    fn discard_in(layers: &mut Vec<Layer>, test: &impl Fn(&Layer, bool) -> bool, groups: bool, in_group: bool) {
         layers.retain_mut(|layer| {
-            if let Some(children) = layer.children_mut() {
-                discard(children, test);
+            if groups && let Some(children) = layer.children_mut() {
+                discard_in(children, test, groups, true);
             }
-            !test(layer)
+            !test(layer, in_group)
         });
     }
+    let discard = |layers: &mut Vec<Layer>| discard_in(layers, &test, groups, false);
     let parent = active.and_then(|id| doc.path_of(id)).and_then(|path| doc.layer_at(path.split_last()?.1)).map(|layer| layer.id);
-    discard(&mut doc.layers, test);
+    discard(&mut doc.layers);
     // No other layer becomes active, so the Adjustment Brush doesn't paint into one (#28451). In a
     // group, which was not measured, the group does.
     if active.is_some_and(|id| doc.layer(id).is_none()) {
@@ -1774,8 +1828,11 @@ pub(crate) fn mode_change_flatten(p: &Value, command: &str) -> Result<bool> {
         .map_or(Ok(false), |value| value.as_bool().ok_or_else(|| EngineError::BadParams { cmd: command.into(), msg: "`flatten` must be true or false".into() }))
 }
 
-fn visible_merged(layer: &Layer, test: fn(&Layer) -> bool) -> bool {
-    layer.visible && (test(layer) || layer.children().is_some_and(|children| children.iter().any(|child| visible_merged(child, test))))
+/// Whether `layer` shows a layer a 32-bit document does not hold.
+fn shows_merged(layer: &Layer, in_group: bool, discarded: Option<DiscardingMode>) -> bool {
+    layer.visible
+        && (merged_for_float(layer, in_group, discarded)
+            || layer.children().is_some_and(|children| children.iter().any(|child| shows_merged(child, true, discarded))))
 }
 
 fn isolated_merge_scope(layer: &Layer) -> bool {
@@ -1783,7 +1840,7 @@ fn isolated_merge_scope(layer: &Layer) -> bool {
 }
 
 /// Include a whole clipping chain with its base, as the compositor does.
-fn merged_backdrop_end(layers: &[Layer], test: fn(&Layer) -> bool) -> usize {
+fn merged_backdrop_end(layers: &[Layer], in_group: bool, discarded: Option<DiscardingMode>) -> usize {
     let mut end = 0;
     let mut start = 0;
     while let Some(base) = layers.get(start) {
@@ -1791,7 +1848,7 @@ fn merged_backdrop_end(layers: &[Layer], test: fn(&Layer) -> bool) -> usize {
         while !base.clipped && layers.get(next).is_some_and(|layer| layer.clipped) {
             next += 1;
         }
-        if base.visible && layers[start..next].iter().any(|layer| !isolated_merge_scope(layer) && visible_merged(layer, test)) {
+        if base.visible && layers[start..next].iter().any(|layer| !isolated_merge_scope(layer) && shows_merged(layer, in_group, discarded)) {
             end = next;
         }
         start = next;
@@ -1829,7 +1886,7 @@ fn render_merged_backdrop(doc: &Document, layers: &[Layer], isolated: bool) -> R
     crate::color_cmds::prepare_profile_smart_layers(&mut source, false)?;
     let area = crate::pixels::layer_composite_bounds_uncropped(&source);
     if u64::from(area.width()) * u64::from(area.height()) > photocraft_compose::MAX_RENDER_PIXELS {
-        return Err(EngineError::BadParams { cmd: "image.mode.bits32".into(), msg: "the backdrop of a Vibrance or Light layer is too large to merge".into() });
+        return Err(EngineError::BadParams { cmd: "image.mode.bits32".into(), msg: "the backdrop of an adjustment layer is too large to merge".into() });
     }
 
     // Avoid a second 8-bit quantization. change_depth still decodes the original encoded
@@ -1837,7 +1894,7 @@ fn render_merged_backdrop(doc: &Document, layers: &[Layer], isolated: bool) -> R
     let mut pixels = Surface::new(PixelFormat::RGBA32F);
     photocraft_compose::try_render_bands(&source, area, 0, |band| pixels.try_write_region(band.rect, band.px.as_flattened())).map_err(|error| {
         let (photocraft_compose::RenderBandsError::Allocation(error) | photocraft_compose::RenderBandsError::Sink(error)) = error;
-        EngineError::Other(format!("could not merge the backdrop of a Vibrance or Light layer: {error}"))
+        EngineError::Other(format!("could not merge the backdrop of an adjustment layer: {error}"))
     })?;
     pixels.prune();
     Ok(pixels)
@@ -1845,8 +1902,8 @@ fn render_merged_backdrop(doc: &Document, layers: &[Layer], isolated: bool) -> R
 
 /// Bake the affected backdrop in the original compositing scope. Pass-through groups can
 /// change layers below them. An isolated group can be merged inside its own children instead.
-fn merge_for_float(doc: &Document, layers: &mut Vec<Layer>, active: &mut Option<LayerId>, test: fn(&Layer) -> bool, isolated: bool) -> Result<()> {
-    let end = merged_backdrop_end(layers, test);
+fn merge_for_float(doc: &Document, layers: &mut Vec<Layer>, active: &mut Option<LayerId>, discarded: Option<DiscardingMode>, isolated: bool) -> Result<()> {
+    let end = merged_backdrop_end(layers, isolated, discarded);
     if end > 0 {
         let pixels = render_merged_backdrop(doc, &layers[..end], isolated)?;
         if !pixels.content_bounds().is_empty() {
@@ -1873,9 +1930,9 @@ fn merge_for_float(doc: &Document, layers: &mut Vec<Layer>, active: &mut Option<
         }
     }
 
-    for layer in layers.iter_mut().filter(|layer| isolated_merge_scope(layer) && visible_merged(layer, test)) {
+    for layer in layers.iter_mut().filter(|layer| isolated_merge_scope(layer) && shows_merged(layer, isolated, discarded)) {
         if let Some(children) = layer.children_mut() {
-            merge_for_float(doc, children, active, test, true)?;
+            merge_for_float(doc, children, active, discarded, true)?;
         }
     }
     Ok(())
@@ -1896,19 +1953,21 @@ fn convert_depth(s: &mut Session, depth: SampleType, p: &Value) -> Result<Value>
     let p = p.clone();
     let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
         let mut merged = None;
-        if depth == SampleType::F32 && merged_for_float(doc).is_some() {
+        let target = DiscardingMode::Bits32;
+        if depth == SampleType::F32 && float_merge(doc).is_some() {
             if mode_change_flatten(&p, "image.mode.bits32")? {
                 crate::color_cmds::flatten_for_conversion(doc, active, "image.mode.bits32")?;
-            } else if p.get("flatten").is_some() && has_rgb8_vibrance(doc) && !vibrance_in_group(&doc.layers) {
-                discard_mode_vibrance(doc, active);
+            } else if p.get("flatten").is_some() && target.discards_from(doc) {
+                discard_mode_adjustments(doc, active, target, false);
             }
-            // Light layers are merged also after the Vibrance layers were discarded.
-            if let Some(test) = merged_for_float(doc) {
+            // Light layers are merged also after the discarded layers were removed. Left here: every discarded
+            // layer without a choice, else only Vibrance in a group (#28452).
+            if let Some(discarded) = float_merge(doc) {
                 merged = crate::adjust_params::light_merged(doc);
                 let mut layers = doc.layers.to_vec();
-                merge_for_float(doc, &mut layers, active, test, false)?;
+                merge_for_float(doc, &mut layers, active, discarded, false)?;
                 doc.layers = layers.into();
-                discard_layers(doc, active, test);
+                discard_layers(doc, active, true, |layer, in_group| merged_for_float(layer, in_group, discarded));
             }
         }
         change_depth_with(doc, depth, &working);
@@ -2307,7 +2366,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.mode.cmyk",
             "CMYK Color",
             ["Image", "Mode"],
-            r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true}"##,
+            r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"flatten":bool=false (flatten the layers before converting)}"##,
             has_doc,
             |s, p| convert_mode(s, ColorMode::Cmyk, p)
         ),
@@ -2315,7 +2374,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.mode.lab",
             "Lab Color",
             ["Image", "Mode"],
-            r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true}"##,
+            r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"flatten":bool=false (flatten the layers before converting)}"##,
             has_doc,
             |s, p| convert_mode(s, ColorMode::Lab, p)
         ),
@@ -2325,7 +2384,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.mode.bits32",
             "32 Bits/Channel",
             ["Image", "Mode"],
-            r##"{"flatten":bool (RGB 8-bit documents with a Vibrance layer: true flattens the image first; false discards the Vibrance layer and keeps the other layers; without it, or with a Vibrance layer in a group unless true, a visible Vibrance layer is merged with the layers below it)}"##,
+            r##"{"flatten":bool (RGB 8-bit documents with an adjustment layer this depth cannot keep: Vibrance, Clarity and dehaze, Invert, Posterize, Threshold or Gradient Map; true flattens the image first; false discards such layers and keeps the others; without it a visible one is merged with the layers below it, as is a Vibrance layer in a group unless true)}"##,
             bit_depth_enabled,
             |s, p| convert_depth(s, SampleType::F32, p)
         ),
@@ -2348,6 +2407,10 @@ mod mode_change_vibrance_layer_tests;
 #[cfg(test)]
 #[path = "mode_32bit_discard_keeps_layers_tests.rs"]
 mod mode_32bit_discard_keeps_layers_tests;
+
+#[cfg(test)]
+#[path = "mode_discarded_adjustment_kinds_tests.rs"]
+mod mode_discarded_adjustment_kinds_tests;
 
 #[cfg(test)]
 mod tests;

@@ -49,6 +49,22 @@ fn preserve(p: &Value) -> Preserve {
     if s(p, "preserve", "squareness") == "roundness" { Preserve::Roundness } else { Preserve::Squareness }
 }
 
+/// Maximum with Squareness works on whole pixels, so a new radius below 1 is taken as 1 rather than
+/// doing nothing (#30774). This is for params about to run or be stored, not for [`params_for`]: a
+/// stored record (`old`) that keeps its radius and Squareness renders as it did.
+pub(crate) fn floor_new_maximum_radius(id: &str, params: &mut Value, old: Option<&Value>) {
+    if id != "filter.other.maximum" || preserve(params) != Preserve::Squareness {
+        return;
+    }
+    let radius = f(params, "radius", 1.0);
+    if radius >= 1.0 || old.is_some_and(|old| preserve(old) == Preserve::Squareness && f(old, "radius", 1.0) == radius) {
+        return;
+    }
+    if let Some(value) = params.get_mut("radius") {
+        *value = json!(1.0);
+    }
+}
+
 /// One-step presets (no dialog): the history step they record (their own name, not the generic
 /// algorithm's) and the fixed parameters, tuned to match the reference app's fixed-strength filters.
 fn preset(id: &str) -> Option<(&'static str, FilterParams)> {
@@ -548,6 +564,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         prepared = crate::filters_ext::displace_request(&prepared);
     }
     crate::filters_ext::resolve_shape_path(s, id, &mut prepared)?;
+    floor_new_maximum_radius(id, &mut prepared, None);
     let p = &prepared;
     let mut fp = params_for(id, p).ok_or_else(|| EngineError::Other(format!("unknown filter {id}")))?;
     crate::filters_ext::resolve(s, &mut fp, p)?;

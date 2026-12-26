@@ -58,7 +58,7 @@ fn a_base_keeps_its_stroke_and_the_picture_stays() {
         assert_eq!(before[80 * 40 + 72], [0.0, 0.0, 1.0, 1.0], "the stroke is over the clipped layer");
         let steps = s.active().unwrap().history.past_len();
 
-        assert_eq!(run(&mut s, FLATTEN, json!({}))["flattened"], 0, "in a group: {grouped}");
+        assert_eq!(run(&mut s, FLATTEN, json!({})), json!({"flattened": 0, "skipped": 1}), "in a group: {grouped}");
         assert!(shown(&s) == before);
         assert_eq!(s.active().unwrap().doc.layer_count(), count);
         assert!(layer(&s, base).effects == old.effects && layer(&s, base).content == old.content);
@@ -88,6 +88,6 @@ fn a_clipped_layer_and_a_layer_with_nothing_clipped_to_it_are_flattened() {
 fn a_base_with_only_hidden_layers_clipped_to_it_is_flattened() {
     let (mut s, base, clipped) = session(false);
     run(&mut s, "layer.setProps", json!({"layer": clipped.0, "visible": false}));
-    assert_eq!(run(&mut s, FLATTEN, json!({}))["flattened"], 1);
+    assert_eq!(run(&mut s, FLATTEN, json!({})), json!({"flattened": 1, "skipped": 0}));
     assert!(layer(&s, base).effects.items.is_empty());
 }
