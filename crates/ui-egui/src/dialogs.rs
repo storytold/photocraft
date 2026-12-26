@@ -1292,6 +1292,8 @@ mod scale_effects_layout_tests;
 #[cfg(test)]
 mod auto_align_no_match_tests;
 pub mod filter_layer_dialog;
+#[cfg(test)]
+mod mezzotint_type_list_tests;
 pub mod pdf_options_ui;
 pub mod screen_picker;
 pub mod select_mask_ui;
