@@ -87,3 +87,40 @@ fn a_new_smart_filter_holds_the_whole_number_and_an_old_one_keeps_its_fraction()
     assert_eq!(crate::filters::params_for(TWIRL, &json!({"angle": 12.5})), Some(FilterParams::Twirl { angle: 12.5 }));
     assert_eq!(crate::filters::params_for(MEDIAN, &json!({"radius": 2.6})), Some(FilterParams::Median { radius: 2.0 }));
 }
+
+#[test]
+fn a_filter_layer_refuses_what_the_filter_refuses() {
+    let mut s = session();
+    for (new, set) in [
+        (json!({"amount": 120, "radius": 1.6, "threshold": 255.25}), json!({"params": {"amount": 120, "radius": 1.6, "threshold": 255.25}})),
+        (json!({"amount": 500.4, "radius": 1.6, "threshold": 3}), json!({"params": {"amount": 500.4, "radius": 1.6, "threshold": 3}})),
+    ] {
+        assert!(s.execute(UNSHARP, new.clone()).is_err());
+        assert!(s.execute("layer.newFilterLayer.sharpen.unsharpMask", new).is_err());
+        s.execute("layer.newFilterLayer.sharpen.unsharpMask", json!({"amount": 120, "radius": 1.6, "threshold": 3})).unwrap();
+        assert!(s.execute("layer.setFilterLayer", set).is_err());
+    }
+}
+
+#[test]
+fn a_smart_filter_update_rounds_what_it_changes_and_keeps_what_it_holds() {
+    let mut s = session();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute(UNSHARP, json!({"amount": 100, "radius": 2, "threshold": 4})).unwrap();
+    let held = |s: &Session, key: &str| {
+        let state = s.active().unwrap();
+        let LayerContent::Smart(smart) = &state.doc.layer(state.active_layer.unwrap()).unwrap().content else { panic!("a smart object") };
+        smart.smart_filters[0].params[key].as_f64()
+    };
+    s.execute("layer.smartFilter.setParams", json!({"params": {"amount": 50.5, "threshold": 3.4}})).unwrap();
+    assert_eq!((held(&s, "amount"), held(&s, "threshold")), (Some(51.0), Some(3.0)));
+    // A fraction the filter holds from before stays when an update gives it back.
+    s.edit("old", |doc, active| {
+        let LayerContent::Smart(smart) = &mut doc.layer_mut(active.unwrap()).unwrap().content else { panic!("a smart object") };
+        smart.smart_filters[0].params["amount"] = json!(50.5);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.smartFilter.setParams", json!({"params": {"amount": 50.5, "threshold": 5}})).unwrap();
+    assert_eq!((held(&s, "amount"), held(&s, "threshold")), (Some(50.5), Some(5.0)));
+}

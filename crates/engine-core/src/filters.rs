@@ -475,7 +475,8 @@ fn paint_beside_canvas(s: &Surface, canvas: Rect) -> Result<bool> {
 /// Makes the values whole that the reference application takes as whole numbers. Twirl's Angle (#32301), and Amount and
 /// Threshold of Unsharp Mask (#32357) are rounded, halves away from zero; here, not where a filter reads its parameters: a
 /// smart filter that was saved with a fraction keeps its look. Median's Radius (#30815) is cut off there as well.
-pub(crate) fn use_whole_numbers(id: &str, params: &mut Value) {
+/// A value equal to the one in `kept` (what a smart filter holds already) stays as it is.
+pub(crate) fn use_whole_numbers(id: &str, params: &mut Value, kept: &Value) {
     let (keys, whole): (&[&str], fn(f64) -> f64) = match id {
         "filter.distort.twirl" => (&["angle"], f64::round),
         "filter.sharpen.unsharpMask" => (&["amount", "threshold"], f64::round),
@@ -484,6 +485,7 @@ pub(crate) fn use_whole_numbers(id: &str, params: &mut Value) {
     };
     for key in keys {
         if let Some(value) = params.get_mut(*key)
+            && kept.get(*key) != Some(&*value)
             && let Some(number) = value.as_f64().filter(|number| number.fract() != 0.0)
         {
             *value = json!(whole(number));
@@ -498,7 +500,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     validate_params(id, p)?;
     // Session state some filters read (colours) becomes explicit params; external inputs resolve here.
     let mut prepared = crate::filters_ext::prepare(s, id, p);
-    use_whole_numbers(id, &mut prepared);
+    use_whole_numbers(id, &mut prepared, &Value::Null);
     // Clouds with seed 0 draw new clouds on every run; a smart filter records the drawn seed.
     crate::filters_ext::resolve_render_seed(id, &mut prepared);
     if id == "filter.distort.displace" {

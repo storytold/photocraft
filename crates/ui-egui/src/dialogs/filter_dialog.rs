@@ -1517,6 +1517,17 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     } else {
         recorded
     };
+    // Median renders a saved fraction cut off (#30815); its dialog opens on that radius, not on the rounded one.
+    let cut;
+    let recorded = match recorded.get("radius").and_then(Value::as_f64) {
+        Some(radius) if command == "filter.noise.median" => {
+            let mut map = recorded.clone();
+            map.insert("radius".into(), json!(radius.trunc()));
+            cut = map;
+            &cut
+        }
+        _ => recorded,
+    };
     overlay(&params, recorded, &mut opening);
     if command == rows::RADIAL_BLUR
         && let Some(center) = radial_center_percent(recorded)

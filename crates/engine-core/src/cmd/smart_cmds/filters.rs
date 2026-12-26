@@ -293,6 +293,9 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
         if crate::commands::find(&f.command).is_none() {
             return Err(bad(CMD, "this smart filter isn't implemented in PhotoCraft: it is kept as is (it can only be deleted)"));
         }
+        // A new value is whole as the filter command makes it; one the filter holds already stays as it is (#32301, #32357).
+        let mut new = new;
+        crate::filters::use_whole_numbers(&f.command, &mut new, &f.params);
         if let Some(params) = edited_params {
             f.params = params;
         } else if replace {

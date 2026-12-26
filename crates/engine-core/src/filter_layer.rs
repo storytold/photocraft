@@ -162,11 +162,12 @@ fn filter_name(command: &str) -> String {
 /// command checks its own.
 fn filter_params(cmd: &str, command: &str, raw: &Value) -> Result<Value> {
     let mut params = Value::Object(crate::adjust_params::user_keys(raw));
-    // As the filter command does (#32301). A layer saved with a fraction keeps it until it is set again.
-    crate::filters::use_whole_numbers(command, &mut params);
     let spec = crate::commands::find(command).ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: format!("unknown filter {command}") })?;
     crate::param_check::check(spec, &params)?;
     crate::filters::validate_params(command, &params)?;
+    // After the checks, as the filter command does: a value outside the range is refused, not rounded into it (#32301).
+    // A layer saved with a fraction keeps it until it is set again.
+    crate::filters::use_whole_numbers(command, &mut params, &Value::Null);
     Ok(params)
 }
 

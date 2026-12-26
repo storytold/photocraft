@@ -121,3 +121,14 @@ fn a_remembered_fraction_goes_out_rounded() {
     assert_eq!(crate::filter_dialog::command_params("filter.distort.pinch", &fields)["amount"], json!(-13), "away from zero");
     assert_eq!(crate::filter_dialog::command_params("filter.render.lensFlare", &fields)["centerX"], json!(0.25), "a position keeps its fraction");
 }
+
+/// A Median smart filter saved with a fraction renders with the radius cut off, so its dialog opens on that radius.
+#[test]
+fn a_saved_median_fraction_opens_as_the_radius_it_renders_with() {
+    let mut h = app();
+    let command = "filter.noise.median";
+    let recorded = json!({"radius": 2.6}).as_object().cloned().unwrap();
+    let id = crate::filter_dialog::open_smart_edit(h.state_mut(), command, &recorded, Value::Null).unwrap();
+    h.run_steps(4);
+    assert_eq!(value(&h, id, command, "radius"), json!(2));
+}
