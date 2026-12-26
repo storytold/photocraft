@@ -59,7 +59,7 @@ fn the_shared_key_pastes_text_attributes_only_while_type_is_edited() {
     assert_eq!(selection(h.state()), Some((0, 2)));
 
     // The document's mode greys the filter; the key still pastes and does not report the filter.
-    std::sync::Arc::make_mut(&mut h.state_mut().session.active_mut().unwrap().doc).mode = photocraft_doc::ColorMode::Indexed;
+    std::sync::Arc::make_mut(h.state_mut().session.active_mut().unwrap().doc_mut()).mode = photocraft_doc::ColorMode::Indexed;
     h.run_steps(2);
     assert!(!crate::menus::is_enabled(h.state(), FILTER));
     let ed = h.state_mut().ui.text_edit.as_mut().unwrap();
@@ -67,7 +67,7 @@ fn the_shared_key_pastes_text_attributes_only_while_type_is_edited() {
     press(&mut h);
     assert_eq!(underlined(h.state()), [true; 4]);
     assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
-    std::sync::Arc::make_mut(&mut h.state_mut().session.active_mut().unwrap().doc).mode = photocraft_doc::ColorMode::Rgb;
+    std::sync::Arc::make_mut(h.state_mut().session.active_mut().unwrap().doc_mut()).mode = photocraft_doc::ColorMode::Rgb;
 
     // Without an edit the key is the filter's, which asks to rasterize the type layer.
     crate::type_tool::commit(h.state_mut());
