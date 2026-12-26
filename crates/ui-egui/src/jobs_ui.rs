@@ -927,6 +927,8 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
         }
         app.reply_job(e.id, &reply);
     }
+    // A paced action playback waits for the job that applies the Remove strokes, and goes on after it.
+    crate::actions::playback::removal_ended(app, e.id, matches!(e.outcome, JobOutcome::Done(_)));
     // A Free Transform commit's session ends with its job (then reported like any job).
     crate::transform_tool::on_job_event(app, &e);
     // A Vanishing Point commit's session comes back when its job fails or is cancelled.

@@ -872,11 +872,17 @@ pub fn remove_pending_commit(app: &mut PhotocraftApp) -> bool {
     p["strokes"] = json!(strokes);
     p["target"] = crate::canvas::paint_target(app);
     app.ui.status.clear();
+    // A paced action playback that waits for these strokes goes on after them: asked before they change the document.
+    let playback = crate::actions::playback::before_removal(app);
     match app.run("paint.remove", p) {
         // Inline (the web build, and the tests): the notice. With background jobs on, the run ends
         // in [`crate::jobs_ui`]'s end, which posts the same notice from the job's result.
-        Ok(r) if removal_edits_a_smart_object(&r) => notice_edits_layer(app),
-        Ok(_) => {}
+        Ok(r) => {
+            crate::actions::playback::after_removal(app, playback, &r);
+            if removal_edits_a_smart_object(&r) {
+                notice_edits_layer(app);
+            }
+        }
         Err(e) => {
             // A refused removal changed nothing: the strokes keep waiting, to be changed or applied again.
             app.remove_pending = strokes;

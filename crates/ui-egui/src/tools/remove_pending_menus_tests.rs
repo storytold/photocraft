@@ -138,3 +138,30 @@ fn playing_an_action_is_held_while_strokes_wait() {
     assert!(result.is_err(), "Play is refused: {result:?}");
     assert_eq!(state(&app), (steps, 2), "the image and the strokes stay as they are");
 }
+
+/// Moving through the history would change the image under the strokes, by any route: the History commands' own ids, the
+/// History panel's menu and its rows.
+#[test]
+fn waiting_strokes_hold_the_history() {
+    use craft::ui::patterns::panels::{HistoryEvent, HistoryKey};
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    wait_two_strokes(&mut app);
+    let held = state(&app);
+    let first = app.session.active().unwrap().history.row_id(0).expect("the oldest state");
+    for id in ["history.redo", "history.stepForward", "history.stepBackward", "history.selectState", "history.deleteState"] {
+        assert!(!is_enabled(&app, id), "{id} is grey");
+    }
+    assert!(
+        crate::panels::history_menu_ui::command_states(&app)
+            .iter()
+            .all(|(command, state)| { !command.id.starts_with("history.step") || *state == craft::ui::runtime::commands::CommandState::new().enabled(false) })
+    );
+    crate::panels::history::apply(&mut app, HistoryEvent::Select(HistoryKey::State(first)));
+    assert_eq!(state(&app), held, "a row click leaves the history and the strokes");
+    assert!(app.session.active().unwrap().history.can_redo(), "Redo was there to run");
+}

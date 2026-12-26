@@ -359,3 +359,51 @@ fn a_paced_playback_waits_for_remove_strokes_and_holds_a_menu_item_step() {
     let _ = runner::resume(&mut app, token);
     assert_eq!((past(&app), app.remove_pending.len()), (held, 2), "the menu item step did not run under the strokes");
 }
+
+/// Applying the waiting strokes, inline or as a background job, lets a paced playback go on: the removal stays a History
+/// state of its own, between the action's.
+#[test]
+fn a_paced_playback_goes_on_after_the_remove_strokes_are_applied() {
+    for (single, background) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("single {single}, background {background}");
+        let mut app = app_with("step", 1, single);
+        app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+        // A dark patch under the first stroke, so the removal changes pixels.
+        app.run("select.rect", json!({"x": 20, "y": 16, "width": 8, "height": 8})).unwrap();
+        app.run("edit.fill", json!({"color": "#000000"})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+        // Invert edits the patch's layer before the removal does; the later steps add to the document after it.
+        let steps = ["image.adjustments.invert", "layer.new.layer", "layer.new.layer"].map(|id| ActionStep::new(id, json!({}))).to_vec();
+        app.session.actions_mut().list.push(Action::new("Mixed", steps)).unwrap();
+        let labels = |app: &PhotocraftApp| app.session.active().unwrap().history.entries();
+        let start = labels(&app).len();
+        let ctx = app.ctx().clone();
+        app.run("actions.play", json!({"action": "Mixed"})).unwrap();
+        wait_strokes(&mut app);
+        app.background_jobs = background;
+        assert!(crate::retouch_ui::remove_pending_commit(&mut app), "{case}");
+        if background {
+            // The removal has not landed: the next step waits for it.
+            let before = labels(&app);
+            next_step(&mut app, &ctx);
+            assert!(playback::pending(&app), "{case}");
+            assert_eq!(labels(&app), before, "{case}: no step ran under the job");
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !app.session.jobs().is_empty() {
+                assert!(Instant::now() < deadline, "{case}: the removal never ended");
+                std::thread::sleep(Duration::from_millis(5));
+                ctx.run_ui(egui::RawInput::default(), |ui| crate::jobs_ui::tick(&mut app, ui.ctx())).drop_without_applying_deltas();
+            }
+        }
+        next_step(&mut app, &ctx);
+        next_step(&mut app, &ctx);
+        assert!(!playback::pending(&app) && !app.ui.status_error, "{case}: {}", app.ui.status);
+        assert_idle(&app);
+        // The action's steps before the removal, the removal alone, then the action's later steps.
+        let added = labels(&app).split_off(start);
+        assert_eq!(added.len(), if single { 3 } else { 4 }, "{case}: {added:?}");
+        let removal: Vec<usize> = added.iter().enumerate().filter(|(_, label)| label.contains("Remove")).map(|(i, _)| i).collect();
+        assert_eq!(removal, [1], "{case}: {added:?}");
+        assert!(added.iter().enumerate().all(|(i, label)| i == 1 || label.starts_with("Action:") == single), "{case}: {added:?}");
+    }
+}
