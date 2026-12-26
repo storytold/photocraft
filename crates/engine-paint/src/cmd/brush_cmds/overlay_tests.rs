@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::brush_cmds::LiveStrokeExt;
-use photocraft_doc::{Layer, LayerId, LayerMask};
+use photocraft_doc::{Layer, LayerContent, LayerId, LayerMask};
 
 const W: i32 = 120;
 const H: i32 = 80;
@@ -204,7 +204,6 @@ enum Shape {
 }
 
 fn shape(live: &LiveStroke, before: &photocraft_doc::Document, id: LayerId, erase: bool) -> Shape {
-    use photocraft_doc::LayerContent;
     let doc = &*live.doc;
     let path = doc.path_of(id).unwrap();
     let parent_path = &path[..path.len() - 1];
@@ -382,7 +381,7 @@ fn effect_in(mode: photocraft_color::BlendMode) -> photocraft_doc::effects::Effe
 #[test]
 fn a_document_the_preview_would_show_differently_keeps_the_pixel_path() {
     use photocraft_color::BlendMode;
-    use photocraft_doc::{Adjustment, Artboard, ArtboardBackground, Group, Knockout, LayerContent};
+    use photocraft_doc::{Adjustment, Artboard, ArtboardBackground, Group, Knockout};
     // What each case changes is the only thing that takes the overlay away.
     let group_effects = t(|s| {
         grouped(s);
