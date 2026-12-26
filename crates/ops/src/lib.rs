@@ -1309,13 +1309,17 @@ impl History {
     }
 
     /// Bytes of the tiles only `extra` documents hold (History panel snapshots, #4530): not
-    /// `current`'s and not any state's. 0 without `extra`, without walking the states.
+    /// `current`'s and not any state's. 0 without `extra`. The states are not walked then, nor
+    /// while a byte budget keeps their tiles counted (this is asked after every recorded step).
     pub fn extra_bytes(&self, current: &Document, extra: &[&Document]) -> usize {
         if extra.is_empty() {
             return 0;
         }
         let mut seen = HashSet::new();
         tile_bytes(current, &mut seen);
+        if let Some(tiles) = &self.tiles {
+            return extra.iter().fold(0, |n, d| n.saturating_add(tiles.bytes_besides(d, &mut seen)));
+        }
         for s in self.held_states() {
             tile_bytes(&s.doc, &mut seen);
         }

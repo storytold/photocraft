@@ -256,10 +256,10 @@ impl DocState {
         }
         let max = self.history.max_bytes;
         if max > 0 && self.before.opened().is_some() {
-            let without = self.bytes_counting(false);
+            // Within the limit, which is the usual case, one count settles it.
             let over = |this: &Self| {
                 let with = this.bytes_counting(true);
-                with > max && with > without
+                with > max && with > this.bytes_counting(false)
             };
             if over(self) {
                 self.before.release();
