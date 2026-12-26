@@ -115,8 +115,8 @@ pub(crate) fn pressed_layers(app: &PhotocraftApp) -> Vec<LayerId> {
 }
 
 /// The selected shape layers and the box round their paths `[x0, y0, x1, y1]`. `None` unless at least
-/// one layer is selected and all are shape layers whose handles the tool takes ([`draws_over`]). A box with no extent along one axis counts only
-/// when `flat_ok` (a level or upright live line).
+/// one layer is selected and all are shape layers whose handles the tool takes (not [`draws_over`]). A box
+/// with no extent along one axis counts only when `flat_ok` (a level or upright live line).
 fn selection(app: &PhotocraftApp, flat_ok: bool) -> Option<(Vec<u64>, [f64; 4])> {
     let st = app.session.active()?;
     let ids = st.selected_layers();
