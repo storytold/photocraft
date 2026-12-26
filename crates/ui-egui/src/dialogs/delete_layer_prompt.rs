@@ -113,6 +113,22 @@ mod tests {
         assert!(fresh.session.active().unwrap().doc.layer(fresh_layer).is_none(), "a remembered skip deletes without asking");
     }
 
+    /// #30489: a delete that Lock All refuses asks neither the trash button's question nor the group's.
+    #[test]
+    fn a_lock_all_layer_is_refused_without_a_question() {
+        let mut app = make_app();
+        for group in [false, true] {
+            if group {
+                app.session.execute("layer.setProps", json!({"locked": false})).unwrap();
+                app.session.execute("layer.groupLayers", json!({})).unwrap();
+            }
+            app.session.execute("layer.setProps", json!({"locked": true})).unwrap();
+            let params = if group { json!({}) } else { json!({"__trash": true}) };
+            let error = app.run(COMMAND, params).unwrap_err();
+            assert!(error.contains("is locked") && app.framework.dialogs.is_empty(), "group {group}: {error}");
+        }
+    }
+
     #[test]
     fn changed_document_refuses_confirmation_and_clear_does_not_prompt() {
         let mut app = make_app();

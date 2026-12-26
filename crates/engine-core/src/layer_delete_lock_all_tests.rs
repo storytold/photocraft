@@ -117,5 +117,12 @@ fn a_type_layer_still_being_made_in_a_locked_group_can_be_dropped() {
     select(&mut s, &[b]);
     let text = made(&mut s, "type.create", json!({"text": "", "x": 1, "y": 4, "name": "Layer 1", "provisionalName": true}));
     assert!(s.active().unwrap().doc.effective_locks(text).all, "it is in the locked group");
+    assert!(s.is_enabled(DELETE), "the menu while the text is typed");
+    // Its own Lock All still counts.
+    lock(&mut s, text, "all");
+    refused(&mut s, json!({"layer": text.0}));
+    s.execute("layer.setProps", json!({"layer": text.0, "locks": {"all": false}})).unwrap();
+    // Named, it needs no active layer.
+    s.active_mut().unwrap().set_active_layer(None);
     deletes(&mut s, json!({"layer": text.0}), text);
 }

@@ -493,8 +493,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect, host: CanvasH
         }
     }
     // Delete or Backspace with the stop at an end selected deletes the layer, as one Delete Layer state (#17499). The
-    // opacity line's ends were not measured: they keep today's behaviour.
-    if out.delete_requested && !opacity {
+    // opacity line's ends were not measured: they keep today's behaviour. Lock All keeps the layer, quietly (#30489).
+    let kept = || photocraft_engine::commands::delete_refusal(&app.session, &json!({"layer": layer.id.0})).is_err();
+    if out.delete_requested && !opacity && !kept() {
         if let Err(error) = app.run("layer.delete", json!({"layer": layer.id.0})) {
             app.ui.status = error;
             app.ui.status_error = true;

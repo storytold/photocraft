@@ -246,25 +246,22 @@ fn can_delete(s: &Session) -> std::result::Result<(), String> {
 /// locked layer, and a document in Quick Mask. So is the layer the Type tool is still making (it can sit in a locked
 /// group), which leaves no empty layer behind when nothing was typed.
 pub fn delete_refusal(s: &Session, p: &Value) -> std::result::Result<(), String> {
-    has_layer(s)?;
+    let named = p.get("layer").is_some();
+    if !named {
+        has_layer(s)?;
+    }
     let d = s.active().ok_or("no document open")?;
     if d.doc.quick_mask.is_some() {
         return Ok(());
     }
-    let named;
-    let targets = if p.get("layer").is_some() {
-        // A target that doesn't resolve is the command's own error.
-        let Ok(id) = layer_param(s, p) else { return Ok(()) };
-        named = [id];
-        if d.provisional_names.contains(&id) {
-            return Ok(());
-        }
-        named.as_slice()
-    } else {
-        d.selected_layers()
-    };
+    // A named target that doesn't resolve is the command's own error.
+    let target = if named { layer_param(s, p).ok() } else { None };
+    let targets = if named { target.as_slice() } else { d.selected_layers() };
     for &id in targets {
         let Some(path) = d.doc.path_of(id) else { continue };
+        if d.provisional_names.contains(&id) && d.doc.layer(id).is_some_and(|l| !l.locks.all) {
+            continue;
+        }
         let locked = (1..=path.len()).filter_map(|n| d.doc.layer_at(path.get(..n)?)).any(|l| l.locks.all && l.artboard().is_none());
         if locked {
             crate::commands::check_all_unlocked(&d.doc, id).map_err(|e| e.to_string())?;
@@ -281,7 +278,7 @@ fn deletion_and_selection() -> Vec<CommandSpec> {
             "Delete Layer",
             ["Layer", "Delete"],
             None,
-            r##"{"layer":id?,"groupOnly":bool?=false,"targetColors":bool?=false} (no layer: every selected layer; groupOnly: delete one group and keep its contents in its place; targetColors: in Quick Mask, make the colour channels active afterwards and hide the Quick Mask, as the Delete key does; refused while a target has Lock All, its own or its group's)"##,
+            r##"{"layer":id?,"groupOnly":bool?=false,"targetColors":bool?=false} (no layer: every selected layer; groupOnly: delete one group and keep its contents in its place; targetColors: in Quick Mask, make the colour channels active afterwards and hide the Quick Mask, as the Delete key does; refused while a target has Lock All, its own or its group's, but not in Quick Mask; an artboard's lock does not count)"##,
             can_delete,
             delete_layer
         ),
