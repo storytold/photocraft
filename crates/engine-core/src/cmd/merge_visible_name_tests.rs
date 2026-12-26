@@ -11,15 +11,18 @@ fn stack(background: Option<bool>) -> Session {
         } else {
             bottom.name = "Layer 0".into();
             bottom.locks = Default::default();
+            bottom.locks.position = true;
         }
         let mut hidden = raster("Hid");
         hidden.visible = false;
-        let group = Layer::group("Grp", vec![raster("Kid1"), raster("Kid2")]);
+        let mut group = Layer::group("Grp", vec![raster("Kid1"), raster("Kid2")]);
+        group.locks.pixels = true;
         let top = raster("Top");
         *active = Some(top.id);
         doc.layers = vec![bottom, raster("Base"), raster("Clip"), hidden, raster("Txt"), group, top].into();
         Ok(())
-    }).unwrap();
+    })
+    .unwrap();
     s
 }
 
@@ -46,11 +49,14 @@ fn merge_uses_the_target_name_and_position_and_keeps_hidden_layers() {
         if id.is_none() {
             s.execute("select.deselectLayers", json!({})).unwrap();
         }
+        let doc = &s.active().unwrap().doc;
+        let locks = doc.effective_locks(doc.walk().into_iter().find(|(_, _, l)| l.name == expected).unwrap().2.id);
         let steps = s.active().unwrap().history.past_len();
         s.execute("layer.mergeVisible", json!({})).unwrap();
         let d = s.active().unwrap();
         let merged = d.doc.layer(d.active_layer.unwrap()).unwrap();
         assert_eq!(merged.name, expected);
+        assert_eq!(merged.locks, locks, "{expected}");
         assert!(d.doc.layers.iter().map(|l| l.name.as_str()).eq(roots.iter().copied()));
         assert_eq!(d.doc.layer(hidden.id), Some(&hidden));
         assert_eq!(d.doc.is_background(merged.id), background == Some(true));
