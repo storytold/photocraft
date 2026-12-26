@@ -2,8 +2,9 @@
 //!
 //! Measured on the reference application: each side bearing of a glyph shrinks by the setting's share, so at 100 % a
 //! character takes only the width of its ink (its height, standing upright in a column). A side the ink reaches past
-//! keeps its overhang, a character without ink (a space) keeps its width, and tracking, kerning and horizontal scale
-//! apply to what is left.
+//! keeps its overhang, a character without ink (a space) keeps its width, and tracking, kerning, proportional CJK
+//! widths and horizontal scale apply to what is left. Faux bold's heavier ink leaves less blank: measured, half of what
+//! it widens the character by.
 
 use std::ops::Range;
 
@@ -13,7 +14,7 @@ use skrifa::MetadataProvider;
 use skrifa::instance::{LocationRef, NormalizedCoord, Size};
 
 use super::shaping::Para;
-use super::style::letter_spacing;
+use super::style::{faux_bold_spacing_em, letter_spacing};
 use super::vertical::VMetrics;
 use super::{RunBrush, VClass};
 
@@ -92,12 +93,14 @@ impl Para<'_> {
     /// at a line's end.
     pub(super) fn tsume_trim(&self, face: &Bearings<'_>, cluster: &Cluster<'_, RunBrush>) -> Trim {
         let range = cluster.text_range();
-        let tsume = self.env.styles.get(cluster.first_style().brush.0 as usize).map_or(0.0, |s| share(s.tsume));
+        let Some(style) = self.env.styles.get(cluster.first_style().brush.0 as usize) else { return Trim::default() };
+        let tsume = share(style.tsume);
         if tsume <= 0.0 || range.start < self.lead() || cluster.is_ligature_continuation() || self.is_soft_hyphen(&range) {
             return Trim::default();
         }
         let blank = face.of(cluster, self.text_of(range)).unwrap_or_default();
-        Trim { before: blank.before * tsume, after: blank.after * tsume }
+        let bold = faux_bold_spacing_em(style) * face.size / 4.0;
+        Trim { before: (blank.before - bold).max(0.0) * tsume, after: (blank.after - bold).max(0.0) * tsume }
     }
 
     /// Each character of the broken `layout` that tsume takes blank from: its range and how much, by range.
