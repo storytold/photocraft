@@ -72,6 +72,13 @@ fn editing_a_type_layer_shows_how_the_edit_ends() {
     assert!(h.state().ui.text_edit.is_some(), "the edit session is open");
     assert!(shown(&h, EDITING), "the edit-mode hint");
     assert!(shown(&h, SPACEBAR), "the spacebar line stays while editing");
+    // A floating Info panel tall enough for both lines: a node out of the panel's view reports only the part that shows.
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.float", json!({"panel": "info", "x": 400, "y": 120, "width": 320, "height": 520})).unwrap();
+    settle(&mut h);
+    let edit_line = h.get_by_role_and_label(Role::Label, EDITING).rect();
+    let space_line = h.get_by_role_and_label(Role::Label, SPACEBAR).rect();
+    assert!(edit_line.top() < space_line.top(), "how to end the edit reads above the spacebar line");
 
     crate::type_tool::cancel(h.state_mut());
     settle(&mut h);
