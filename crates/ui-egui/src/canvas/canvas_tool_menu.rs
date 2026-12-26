@@ -960,9 +960,9 @@ fn patch_mode(command: &str) -> Option<&'static str> {
 
 /// The selection menu as measured in the reference application with the Red Eye tool (#12577),
 /// the Object Selection tool (#12866), the Quick Selection tool (#12935), the Horizontal Type
-/// tool away from text (#12042) and the marquee and lasso tools (#19566), which add mode
-/// restrictions in Indexed and Bitmap (#19572): no Distort or Perspective, and Delete and Fill
-/// Selection after the fills. AI Fill… is greyed until its command exists (#41).
+/// tool away from text (#12042), the Count tool (#33357) and the marquee and lasso tools
+/// (#19566), which add mode restrictions in Indexed and Bitmap (#19572): no Distort or
+/// Perspective, and Delete and Fill Selection after the fills. AI Fill… is greyed until its command exists (#41).
 pub const MEASURED_SELECTION_MENU: &[Row] = selection_menu![
     None,
     Some(("Fill…", "edit.fill")),
@@ -1285,6 +1285,15 @@ pub(crate) fn row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'sta
             return label;
         }
     }
+    // The marquees' menu with a selection over one shape layer (#27743). The other selection tools keep their labels.
+    if menu.has_selection
+        && matches!(menu.tool, Tool::RectMarquee | Tool::EllipseMarquee | Tool::SingleRowMarquee | Tool::SingleColumnMarquee)
+        && matches!(command, "layer.new.layerViaCopy" | "layer.new.layerViaCut")
+        && !several_layers_selected(app)
+        && app.session.active().is_some_and(|st| st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))))
+    {
+        return if command == "layer.new.layerViaCopy" { "Shape Layer Via Copy" } else { "Shape Layer Via Cut" };
+    }
     if menu.tool == Tool::AddAnchorPoint {
         return add_anchor_row_label(app, menu, label, command);
     }
@@ -1496,9 +1505,9 @@ fn direct_point_at(app: &PhotocraftApp, menu: &CanvasToolMenu, doc: [f64; 2], ta
 /// The Add Anchor Point menu's Fill, Stroke and transform rows, labelled as measured (#12710): with
 /// anchors of the targeted path selected they read **Fill Subpath…** / **Stroke Subpath…** for one
 /// subpath, **Fill Subpaths…** / **Stroke Subpaths…** for several, and **Free Transform Points**.
-/// With no path targeted the transform row reads **Free Transform**. Only the labels follow the
-/// selection: `path.fill`, `path.stroke` and `path.transform` take no subpath or anchor selection
-/// yet, so the rows still act on the whole path.
+/// With no path targeted the transform row reads **Free Transform**. The transform row opens the box
+/// over the selected anchors (#33087). Fill and Stroke only change their labels: they still act on the
+/// whole path.
 fn add_anchor_row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'static str, command: &str) -> &'static str {
     if !menu.has_path {
         return if command == "path.transform" { "Free Transform" } else { label };
@@ -1518,7 +1527,7 @@ fn add_anchor_row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'sta
         "path.fill" => "Fill Subpath…",
         "path.stroke" if several => "Stroke Subpaths…",
         "path.stroke" => "Stroke Subpath…",
-        "path.transform" => "Free Transform Points",
+        "path.transform" if crate::vector_ui::free_transform_points(app) => "Free Transform Points",
         _ => label,
     }
 }
@@ -1657,7 +1666,7 @@ pub fn applies(tool: Tool) -> bool {
             // selection menu, as in Photoshop (#7268).
             | Tool::QuickSelection
             | Tool::ColorSampler
-            // The layer menu (#11772).
+            // The layer menu (#11772), the selection menu with an active selection (#33357).
             | Tool::Count
             // The layer or selection menu away from text (#12042); Vertical Type and the
             // Horizontal Type Mask tool are not measured and stay on their no-menu path.
@@ -1912,8 +1921,6 @@ pub fn rows(menu: &CanvasToolMenu) -> &'static [Row] {
                 SAMPLER_MENU
             } else if menu.tool == Tool::MagicWand {
                 if menu.has_selection { WAND_SELECTION_MENU } else { WAND_NO_SELECTION_MENU }
-            } else if menu.tool == Tool::Count {
-                COUNT_MENU
             } else if menu.tool == Tool::VerticalTypeMask {
                 // #12091: the measured selection table when the document has an active selection -
                 // the rows the Type, Red Eye and Object Selection branch shows, no Distort or
@@ -1921,7 +1928,7 @@ pub fn rows(menu: &CanvasToolMenu) -> &'static [Row] {
                 // are greyed was not measured, so this tool adds no rule: `entry_enabled` keeps the
                 // menu bar's.
                 if menu.has_selection { MEASURED_SELECTION_MENU } else { COUNT_MENU }
-            } else if matches!(menu.tool, Tool::RedEye | Tool::ObjectSelection | Tool::Type) {
+            } else if matches!(menu.tool, Tool::RedEye | Tool::ObjectSelection | Tool::Type | Tool::Count) {
                 if menu.has_selection { MEASURED_SELECTION_MENU } else { COUNT_MENU }
             } else if menu.tool == Tool::QuickSelection && (menu.has_selection || menu.pixel_layer) {
                 // #12935: the same rows as Object Selection, but without a selection measured over
@@ -3063,7 +3070,8 @@ fn listed(menu: &CanvasToolMenu, command: &str) -> bool {
 const NO_PATH: &str = "No path is available for this action";
 
 fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, command: &str) -> Result<(), String> {
-    if command == "path.transform" && direct_menu_subpath(menu).is_some() {
+    let added_points = menu.tool == Tool::AddAnchorPoint && crate::vector_ui::free_transform_points(app);
+    if command == "path.transform" && (added_points || direct_menu_subpath(menu).is_some()) {
         // Use the same selected-anchor box and commit as Ctrl+T (#13209), not the Pen's
         // whole-path numeric transform dialog.
         return crate::menus::invoke(app, ctx, "edit.freeTransform", json!({})).map(|_| ());
@@ -3230,6 +3238,8 @@ pub fn entries(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Vec<Entry<String>>
                 "Stroke Subpath…" => tl!("Stroke Subpath…"),
                 "Stroke Subpaths…" => tl!("Stroke Subpaths…"),
                 "Rasterize Vector Mask" => tl!("Rasterize Vector Mask"),
+                "Shape Layer Via Copy" => tl!("Shape Layer Via Copy"),
+                "Shape Layer Via Cut" => tl!("Shape Layer Via Cut"),
                 // `layer_menu_ui::layer_count_label`'s labels, likewise (#12358).
                 "Duplicate Layer…" => tl!("Duplicate Layer…"),
                 "Delete Layer" => tl!("Delete Layer"),
@@ -3579,6 +3589,9 @@ mod star_canvas_menu_tests;
 
 #[cfg(test)]
 mod quick_selection_menu_tests;
+
+#[cfg(test)]
+mod shape_via_copy_label_tests;
 
 #[cfg(test)]
 mod document_switch_tests;

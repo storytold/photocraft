@@ -118,7 +118,7 @@ fn unlocked_behind_and_clear_keep_the_measured_output() {
 }
 
 #[test]
-fn explicit_erasing_on_the_background_and_rgb32_behind_keep_their_behavior() {
+fn explicit_erasing_on_the_background_keeps_its_behavior_and_rgb32_behind_paints_as_normal() {
     let mut s = session(8);
     let mut p = params("clear", 1.0);
     p["erase"] = json!(true);
@@ -127,7 +127,7 @@ fn explicit_erasing_on_the_background_and_rgb32_behind_keep_their_behavior() {
 
     let mut s = session(32);
     s.execute("paint.pencil", params("behind", 1.0)).unwrap();
-    assert_eq!(pixels(&s), [[255; 4]; 3]);
+    assert_eq!(pixels(&s), [[0, 0, 0, 255]; 3]);
 }
 
 fn stroke(s: &mut Session, cmd: &str, p: Value, live: bool) {

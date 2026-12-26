@@ -4,6 +4,8 @@ use super::*;
 
 const GRAYSCALE: &str = "image.mode.grayscale";
 const BITS_32: &str = "image.mode.bits32";
+const CMYK: &str = "image.mode.cmyk";
+const LAB: &str = "image.mode.lab";
 
 fn adjustment() -> Layer {
     Layer::new("Vibrance", LayerContent::Adjustment(Adjustment::Vibrance { vibrance: 0.0, saturation: -100.0, temperature: 0.0, tint: 0.0, use_legacy: true }))
@@ -121,7 +123,7 @@ fn a_hidden_group_loses_only_vibrance_when_converted_to_float() {
     affected.visible = false;
     let pixels = affected.children().unwrap()[0].id;
     let mut s = session(source);
-    assert!(mode_change_warns_about_vibrance(doc(&s), BITS_32));
+    assert!(mode_change_warns_about_adjustments(doc(&s), BITS_32));
     s.execute(BITS_32, json!({})).unwrap();
     let result = doc(&s);
     assert!(result.layer(vibrance).is_none());
@@ -133,7 +135,7 @@ fn a_hidden_group_loses_only_vibrance_when_converted_to_float() {
 
 #[test]
 fn explicit_flatten_converts_the_rendered_image_in_one_edit() {
-    for command in [GRAYSCALE, BITS_32] {
+    for command in [GRAYSCALE, BITS_32, CMYK, LAB] {
         let (source, vibrance, _, _, upper) = fixture(BlendMode::PassThrough);
         let mut control = session(source.clone());
         control.execute("layer.flattenImage", json!({})).unwrap();
@@ -152,7 +154,7 @@ fn explicit_flatten_converts_the_rendered_image_in_one_edit() {
 
 #[test]
 fn a_malformed_flatten_choice_does_not_discard_or_merge() {
-    for command in [GRAYSCALE, BITS_32] {
+    for command in [GRAYSCALE, BITS_32, CMYK, LAB] {
         let (source, vibrance, _, _, _) = fixture(BlendMode::PassThrough);
         let mut s = session(source);
         let before = history_len(&s);
@@ -165,14 +167,16 @@ fn a_malformed_flatten_choice_does_not_discard_or_merge() {
 #[test]
 fn mode_change_keeps_unmeasured_sources_and_targets_on_their_existing_route() {
     let (source, vibrance, _, _, _) = fixture(BlendMode::PassThrough);
-    assert!(mode_change_warns_about_vibrance(&source, GRAYSCALE));
-    assert!(mode_change_warns_about_vibrance(&source, BITS_32));
-    assert!(!mode_change_warns_about_vibrance(&source, "image.mode.cmyk"));
-    assert!(!mode_change_warns_about_vibrance(&source, "image.mode.lab"));
+    assert!(mode_change_warns_about_adjustments(&source, GRAYSCALE));
+    assert!(mode_change_warns_about_adjustments(&source, BITS_32));
+    // CMYK and Lab ask as well (#28453).
+    assert!(mode_change_warns_about_adjustments(&source, CMYK));
+    assert!(mode_change_warns_about_adjustments(&source, LAB));
     let mut s = session(source.clone());
     s.execute("image.mode.bits16", json!({})).unwrap();
-    assert!(!mode_change_warns_about_vibrance(doc(&s), GRAYSCALE));
-    assert!(!mode_change_warns_about_vibrance(doc(&s), BITS_32));
+    assert!(!mode_change_warns_about_adjustments(doc(&s), GRAYSCALE));
+    assert!(!mode_change_warns_about_adjustments(doc(&s), BITS_32));
+    assert!(!mode_change_warns_about_adjustments(doc(&s), CMYK));
     s.execute(GRAYSCALE, json!({})).unwrap();
     assert!(doc(&s).layer(vibrance).is_some());
     s.execute(BITS_32, json!({})).unwrap();
@@ -182,7 +186,7 @@ fn mode_change_keeps_unmeasured_sources_and_targets_on_their_existing_route() {
     source.remove(vibrance);
     let layers = source.layer_count();
     let mut s = session(source);
-    assert!(!mode_change_warns_about_vibrance(doc(&s), BITS_32));
+    assert!(!mode_change_warns_about_adjustments(doc(&s), BITS_32));
     s.execute(BITS_32, json!({})).unwrap();
     assert_eq!(doc(&s).layer_count(), layers);
 }
