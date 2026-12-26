@@ -155,11 +155,13 @@ fn box_line(src: &[f32], dst: &mut [f32], r: usize) {
     }
 }
 
-/// Select › Modify › Smooth: box average of radius `round(r)` (edges replicated), then a hard
-/// threshold at ½, as in Photoshop: straight edges stay exactly where they were, corners round
-/// off and specks drop (measured on Photoshop 27.11, Smooth 8 on a 32 px square: every sampled
-/// pixel 0 or 255, corner cut where the 17×17 average crosses ½). The contrast curve
-/// `(v − ½)·4 + ½` used before left grey, half-selected pixels along every edge.
+/// Select › Modify › Smooth. The selection is cut at ½ and that hard mask averaged over a box of
+/// radius `round(r)` (edges replicated): a pixel ends up selected where the average is at least ½.
+/// Straight edges stay exactly where they were, corners round off and specks drop (measured on
+/// Photoshop 27.11, Smooth 8 on a 32 px square: every sampled pixel 0 or 255, corner cut where the
+/// 17×17 average crosses ½). A pixel that stays on its side of ½ keeps its strength, so soft edges
+/// stay soft (#32005). One that changes side takes the average, which lies just across ½ there; in
+/// a mask without partly selected pixels it is fully selected or not at all.
 pub(crate) fn smooth(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     let curve = |v: f32| if v >= 0.5 { 1.0 } else { 0.0 };
     let n = w.saturating_mul(h);
@@ -173,9 +175,27 @@ pub(crate) fn smooth(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     } else {
         0
     };
-    let Some(b) = nonzero_bounds(m, w, h) else {
-        return vec![curve(0.0); n];
+    let soft = m.iter().any(|v| *v > 0.0 && *v < 1.0);
+    let hard: Vec<f32> = m.iter().map(|v| curve(*v)).collect();
+    let mut out = match nonzero_bounds(&hard, w, h) {
+        Some(b) => box_average(&hard, w, h, r, b, if soft { |v| v } else { curve }),
+        None => vec![0.0; n],
     };
+    if soft {
+        par_rows(&mut out, w, 1, |y, row| {
+            for (o, v) in row.iter_mut().zip(m.get(y * w..).unwrap_or_default()) {
+                if (*o >= 0.5) == (*v >= 0.5) {
+                    *o = *v;
+                }
+            }
+        });
+    }
+    out
+}
+
+/// The box average of radius `r` (edges replicated) of the mask `m`, non-zero only inside `b`,
+/// through `curve`.
+fn box_average(m: &[f32], w: usize, h: usize, r: usize, b: Win, curve: fn(f32) -> f32) -> Vec<f32> {
     // Grown one past the radius, so a window edge inside the canvas sits on zeros and edge
     // replication there equals the zeros beyond it.
     let win = grow(b, r.saturating_add(1), w, h);
@@ -641,6 +661,9 @@ fn gaussian_feather(m: &[f32], w: usize, h: usize, sigma: f32, trim_fringe: bool
 }
 
 #[cfg(test)]
+mod smooth_soft_edges_tests;
+
+#[cfg(test)]
 #[path = "selection/feather_bounds_tests.rs"]
 mod feather_bounds_tests;
 
@@ -680,7 +703,19 @@ mod tests {
         }
 
         pub fn smooth(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
-            box_blur(m, w, h, r.max(0.0).round() as usize).into_iter().map(|v| if v >= 0.5 { 1.0 } else { 0.0 }).collect()
+            let avg = box_blur(&cut(m), w, h, r.max(0.0).round() as usize);
+            let soft = m.iter().any(|v| *v > 0.0 && *v < 1.0);
+            let pixel = |(a, v): (f32, &f32)| match (soft, (a >= 0.5) == (*v >= 0.5)) {
+                (true, true) => *v,
+                (true, false) => a,
+                (false, _) => f32::from(u8::from(a >= 0.5)),
+            };
+            avg.into_iter().zip(m).map(pixel).collect()
+        }
+
+        /// The mask cut at ½.
+        pub fn cut(m: &[f32]) -> Vec<f32> {
+            m.iter().map(|v| f32::from(u8::from(*v >= 0.5))).collect()
         }
 
         pub fn feather(m: &[f32], w: usize, h: usize, radius: f32) -> Vec<f32> {
@@ -801,12 +836,12 @@ mod tests {
         for (w, h, seed) in [(97, 61, 4), (40, 150, 5), (13, 7, 6)] {
             for (kind, m) in masks(w, h, seed) {
                 for radius in [0.0, 0.4, 1.0, 2.0, 5.0, 16.0, 50.0, 500.0] {
-                    // The threshold is hard, so a pixel may only differ where the box average sits
-                    // within float rounding of ½ (the running sum adds in another order).
+                    // A pixel may only differ by float rounding (the running sum adds in another
+                    // order), or where that rounding puts the box average on the other side of ½.
                     let (fast, slow) = (smooth(&m, w, h, radius), oracle::smooth(&m, w, h, radius));
-                    let avg = oracle::box_blur(&m, w, h, radius.max(0.0).round() as usize);
+                    let avg = oracle::box_blur(&oracle::cut(&m), w, h, radius.max(0.0).round() as usize);
                     for (i, (a, b)) in fast.iter().zip(&slow).enumerate() {
-                        assert!(a == b || (avg[i] - 0.5).abs() < 1e-4, "{kind} {w}x{h} r {radius} pixel {i}: {a} vs {b} (average {})", avg[i]);
+                        assert!((a - b).abs() < 1e-4 || (avg[i] - 0.5).abs() < 1e-4, "{kind} {w}x{h} r {radius} pixel {i}: {a} vs {b} (average {})", avg[i]);
                     }
                 }
             }
@@ -833,10 +868,10 @@ mod tests {
         assert!(max_diff(&f30, &oracle::feather(&one, 50, 40, 30.0)) <= 1.0 / 255.0);
         assert!(f[0] < 0.5);
         assert!(max_diff(&f, &oracle::feather(&one, 50, 40, 6.0)) <= 1.0 / 255.0);
-        // Radius 0 is identity (feather) / the bare contrast curve (smooth).
+        // Radius 0 is identity.
         let m: Vec<f32> = (0..50 * 40).map(|i| (i % 7) as f32 / 6.0).collect();
         assert_eq!(feather(&m, 50, 40, 0.0), m);
-        assert_eq!(smooth(&m, 50, 40, 0.0), oracle::smooth(&m, 50, 40, 0.0));
+        assert_eq!(smooth(&m, 50, 40, 0.0), m);
         // 1×1 canvas and empty canvases.
         for r in [0.0, 1.0, 50.0, 1000.0] {
             assert!((feather(&[1.0], 1, 1, r)[0] - oracle::feather(&[1.0], 1, 1, r)[0]).abs() <= 1.0 / 255.0);
