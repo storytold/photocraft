@@ -1266,13 +1266,16 @@ pub fn split_selected(surf: &Surface, sel: &Surface) -> Result<(Surface, Surface
     split_area(surf, sel, surf.content_bounds())
 }
 
-/// [`split_selected`] for the pixels of a layer on `canvas`. Without an alpha channel every pixel is opaque, also one
-/// that equals the surface's default (black, or paper white in CMYK) and so is not in the content bounds: there the
-/// whole selected part of the canvas is lifted (#29674).
+/// [`split_selected`] for the pixels of a layer on `canvas`. Where the surface's default pixel is opaque (it has no
+/// alpha channel, or had none before an edit gave it one), black or CMYK paper white can equal it and is then not in
+/// the content bounds: there the whole canvas counts (#29674).
 pub fn split_layer_pixels(surf: &Surface, sel: &Surface, canvas: Rect) -> Result<(Surface, Surface)> {
     let content = surf.content_bounds();
-    let area = if surf.format().alpha { content } else { content.union(&sel.content_bounds().intersect(&canvas)) };
-    split_area(surf, sel, area)
+    let opaque = !surf.format().alpha || surf.default_pixel().last().is_some_and(|a| *a > 0.0);
+    let pixels = if opaque { content.union(&canvas) } else { content };
+    // Beyond its content a selection holds its default coverage: only where that is none do its bounds limit the lift.
+    let bounded = sel.default_pixel().first().is_none_or(|k| *k <= 0.0);
+    split_area(surf, sel, if bounded { pixels.intersect(&sel.content_bounds()) } else { pixels })
 }
 
 /// [`split_selected`] for the pixels of `src`; the others stay as they are.

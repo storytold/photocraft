@@ -625,8 +625,8 @@ fn liquify(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Lifts the selected pixels (when there is a selection), deforms them with `f` and puts them
-/// back over the rest; without a selection deforms the whole surface. `canvas` is given for a layer's
-/// pixels, not for a mask's.
+/// back over the rest; without a selection deforms the whole surface. `canvas` counts only with a
+/// selection: given for a layer's pixels, `None` for a mask's.
 fn deform_selected(
     cmd: &str,
     label: &str,
