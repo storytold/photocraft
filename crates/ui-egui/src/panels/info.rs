@@ -22,6 +22,10 @@ use crate::canvas::document_display::CanvasHost;
 mod info_cmyk_values_tests;
 
 #[cfg(test)]
+#[path = "info_quick_mask_cmyk_tests.rs"]
+mod info_quick_mask_cmyk_tests;
+
+#[cfg(test)]
 #[path = "info_document_sizes_tests.rs"]
 mod info_document_sizes_tests;
 
@@ -163,6 +167,18 @@ fn working_cmyk_converter(app: &PhotocraftApp) -> craft::cms::convert::CmykConve
 pub(crate) fn quick_mask_k(app: &PhotocraftApp, (x, y): (i32, i32)) -> Option<u8> {
     let mask = app.session.active()?.doc.quick_mask.as_ref()?;
     Some(byte(mask.surface.sample_channel(x, y, 0)))
+}
+
+/// The CMYK cell in Quick Mask on an RGB 32-bit document (#28223): C, M and Y 0 % and K = 100 x (1 - mask) %, rounded.
+/// `None` for the cases that were not measured (8- and 16-bit, other colour modes, a mask value below 0 or above 1),
+/// which keep the composite under the pointer.
+fn quick_mask_cmyk(app: &PhotocraftApp, (x, y): (i32, i32)) -> Option<[u8; 4]> {
+    let doc = &app.session.active()?.doc;
+    if doc.mode != photocraft_doc::ColorMode::Rgb || doc.depth != photocraft_color::SampleType::F32 {
+        return None;
+    }
+    let mask = f64::from(doc.quick_mask.as_ref()?.surface.sample_channel(x, y, 0));
+    (0.0..=1.0).contains(&mask).then(|| [0, 0, 0, ((1.0 - mask) * 100.0).round() as u8])
 }
 
 /// The Color Table index of the pixel at `(x, y)` in an Indexed Color document (#17538): the index
@@ -325,13 +341,14 @@ pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReado
     let indexed = app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed && st.doc.color_table.is_some());
     let index = indexed.then(|| sampled.and_then(|p| pointer_index(app, p)));
     let color = if in_quick_mask {
-        // First readout: the Quick Mask channel as K. Second readout (CMYK) stays the composite under the
-        // pointer, as today (*not measured* for Quick Mask).
+        // First readout: the Quick Mask channel as K. Second readout (CMYK): K = 100 x (1 - mask) in an RGB 32-bit
+        // document (#28223); the other cases stay the composite under the pointer (*not measured*).
         match sampled.and_then(|p| quick_mask_k(app, p)) {
             Some(k) => {
-                let cmyk = match rgba {
-                    Some(c) => pointer_cmyk(app, pointer, c, cmyk_space.as_ref(), working_cmyk),
-                    None => [0, 0, 0, 0],
+                let cmyk = match (sampled.and_then(|p| quick_mask_cmyk(app, p)), rgba) {
+                    (Some(inks), _) => inks,
+                    (None, Some(c)) => pointer_cmyk(app, pointer, c, cmyk_space.as_ref(), working_cmyk),
+                    (None, None) => [0, 0, 0, 0],
                 };
                 Some(InfoColor::from_parts([k, k, k], cmyk))
             }
