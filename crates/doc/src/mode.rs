@@ -26,9 +26,14 @@ pub struct ColorTable {
 impl ColorTable {
     /// Nearest palette index for an RGB colour in 0..=1 (squared distance, ties to the lower index).
     pub fn nearest(&self, c: [f32; 3]) -> usize {
-        let mut best = (f32::MAX, 0);
+        // An 8-bit color or the midpoint of two entries has whole half-levels.
+        // Recover those exactly. For other inputs widen the entire RGB triple
+        // before scaling: rounding even one component can reverse a close match.
+        let halves = c.map(|v| (v * 510.0).round());
+        let c = if halves.map(|v| v / 510.0) == c { halves.map(|v| f64::from(v) * 0.5) } else { c.map(|v| f64::from(v) * 255.0) };
+        let mut best = (f64::MAX, 0);
         for (i, e) in self.colors.iter().enumerate() {
-            let d: f32 = (0..3).map(|k| (c[k] - f32::from(e[k]) / 255.0).powi(2)).sum();
+            let d: f64 = (0..3).map(|k| (c[k] - f64::from(e[k])).powi(2)).sum();
             if d < best.0 {
                 best = (d, i);
             }
@@ -258,6 +263,51 @@ mod tests {
         assert_eq!(t.nearest([0.9, 0.1, 0.1]), 2);
         assert_eq!(t.nearest([0.6, 0.6, 0.6]), 1);
         assert_eq!(t.rgb(2), [1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn color_table_nearest_breaks_midpoint_ties_without_rounding_the_input() {
+        let table = ColorTable { colors: vec![[191, 0, 0], [64, 0, 0]], transparent: None };
+        // Half intensity is exactly 63.5 levels away from both entries.
+        assert_eq!(table.nearest([0.5, 0.0, 0.0]), 0);
+        assert_eq!(table.nearest([0.4999, 0.0, 0.0]), 1);
+        assert_eq!(table.nearest([0.5001, 0.0, 0.0]), 0);
+
+        let table = ColorTable { colors: vec![[64, 0, 0], [192, 0, 0]], transparent: None };
+        assert_eq!(table.nearest([128.0 / 255.0, 0.0, 0.0]), 0);
+        // A fractional level shared by both distances cannot change the tie.
+        assert_eq!(table.nearest([128.0 / 255.0, 0.5, 0.0]), 0);
+        assert_eq!(table.nearest([128.25 / 255.0, 0.0, 0.0]), 1);
+
+        // Both inputs round to 254.5 when scaled in f32. Only the first is the midpoint.
+        let table = ColorTable { colors: vec![[254; 3], [255; 3]], transparent: None };
+        let mid = 254.5_f32 / 255.0;
+        assert_eq!(table.nearest([mid; 3]), 0);
+        assert_eq!(table.nearest([mid.next_up(); 3]), 1);
+    }
+
+    #[test]
+    fn color_table_nearest_preserves_a_tie_across_channels() {
+        let table = ColorTable { colors: vec![[128, 128, 0], [127, 127, 0]], transparent: None };
+        // These red and green components add up to exactly one.
+        let red = 0.6387713_f32;
+        let green = 1.0 - red;
+        assert_eq!(table.nearest([red, green, 0.0]), 0);
+        assert_eq!(table.nearest([red, green.next_down(), 0.0]), 1);
+        assert_eq!(table.nearest([red, green.next_up(), 0.0]), 0);
+
+        let red = 128.0_f32 / 255.0;
+        assert_eq!(table.nearest([red, 1.0 - red, 0.0]), 0);
+    }
+
+    #[test]
+    fn color_table_nearest_keeps_fractional_colors_on_their_side_of_the_midpoint() {
+        let table = ColorTable { colors: vec![[127, 1, 0], [128, 2, 0]], transparent: None };
+        let red = 128.0_f32 / 255.0;
+        let green = 1.0_f32 / 255.0;
+        assert_eq!(table.nearest([red, green, 0.0]), 0);
+        // With a fractional input, rounding red alone to 128 reverses the order.
+        assert_eq!(table.nearest([red, green.next_down(), 0.0]), 1);
     }
 
     #[test]
