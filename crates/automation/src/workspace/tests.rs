@@ -993,6 +993,18 @@ fn filesystem_command_paths_and_profiles_fail_closed() {
     assert!(authorize_desktop_engine_step("file.saveACopy", &serde_json::json!({})).is_err());
 }
 
+/// The menu item's message box is fine, a file is not (#30854).
+#[test]
+fn migrate_presets_is_allowed_only_without_parameters() {
+    let migrate = |p: serde_json::Value| authorize_desktop_engine_command("edit.presets.migratePresets", &p);
+    for none in [serde_json::json!({}), serde_json::Value::Null] {
+        assert!(migrate(none).is_ok());
+    }
+    for key in ["path", "file", "merge"] {
+        assert!(migrate(serde_json::json!({ key: "presets.json" })).is_err(), "{key}");
+    }
+}
+
 #[test]
 fn desktop_mode_changes_are_refused_only_where_they_could_read_a_profile_file() {
     let desktop = |id: &str, params: serde_json::Value| authorize_desktop_engine_command(id, &params);
