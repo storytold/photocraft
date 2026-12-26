@@ -316,7 +316,15 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
     let font_key = ["font", "family", "fontStyle", "weight", "italic"].iter().any(|k| p.get(k).is_some());
     let family = p.get("font").or_else(|| p.get("family")).and_then(Value::as_str);
     let font_style = p.get("fontStyle").and_then(Value::as_str);
+    let same_family = family.is_some_and(|v| v == s.font_family);
+    let named_before = s.postscript_name.clone();
     if let Some(v) = family {
+        if same_family && font_style.is_none() && p.get("weight").is_some() {
+            carry_named_shape(s);
+        }
+        // An empty name stands for the default family.
+        let previous = if s.font_family.is_empty() { photocraft_text::fonts::DEFAULT_FAMILY } else { &s.font_family };
+        let other_family = !v.eq_ignore_ascii_case(previous);
         s.font_family = v.to_string();
         s.postscript_name = None;
         // Photoshop accepts either a family name or a face's PostScript name in the font field.
@@ -327,10 +335,14 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
             if resolved.exact {
                 s.variations.retain(|f| f.axis != "wght");
                 s.font_family = resolved.family;
+                drop_shape_axes(s, &mut text.fonts);
                 s.weight = resolved.weight;
                 s.italic = resolved.italic;
                 s.postscript_name = Some(v.to_string());
             }
+        } else if other_family {
+            // Another family's face has its own width and slant: the last one's do not follow.
+            drop_shape_axes(s, &mut text.fonts);
         }
         hit(true);
     }
@@ -344,16 +356,31 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
         s.italic = l.contains("italic") || l.contains("oblique");
         let g = photocraft_text::fonts::guess_from_postscript(&format!("X-{}", v.replace(' ', "")));
         s.weight = g.weight;
-        if let Some(face) = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.named_face(&s.font_family, v) {
+        let mut text = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(face) = text.fonts.named_face(&s.font_family, v) {
             s.weight = face.weight.round() as u16;
             s.italic = face.italic;
             s.postscript_name = face.postscript_name;
+            drop_shape_axes(s, &mut text.fonts);
+        } else if let Some(instance) = text.fonts.named_style_instance(&s.font_family, v, s.italic) {
+            // A named instance of a variable face: its own weight and width, not a guess (#27104).
+            // The style stays without the instance's PostScript name, which would also pin the
+            // optical size to the instance's instead of following the type size.
+            s.weight = instance.weight;
+            s.italic = instance.italic;
+            drop_shape_axes(s, &mut text.fonts);
+            for (axis, value) in [("wdth", instance.width), ("slnt", instance.slant)] {
+                if let Some(value) = value {
+                    s.variations.push(FontVariation { axis: axis.into(), value });
+                }
+            }
         }
         hit(true);
     }
     if let Some(v) = p.get("weight").and_then(Value::as_f64) {
         let weight = v.clamp(1.0, 1000.0) as u16;
         if s.weight != weight {
+            carry_named_shape(s);
             s.postscript_name = None;
             s.font_style.clear();
         }
@@ -364,6 +391,10 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
     if let Some(v) = p.get("italic").and_then(Value::as_bool) {
         if s.italic != v {
             s.postscript_name = None;
+            if !v {
+                // Upright type has no slant left over from a slanted instance.
+                s.variations.retain(|f| f.axis != "slnt");
+            }
             // A style named in the same call keeps its label: the caller gave both the style and
             // its slant (a variable italic face's "Light" instance).
             if font_style.is_none() {
@@ -374,6 +405,10 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
         hit(true);
     }
     if let Some(v) = p.get("postscriptName").and_then(Value::as_str) {
+        // Another face chosen by its name, as above; a `fontStyle` in the same call did this.
+        if font_style.is_none() && named_before.as_deref() != Some(v) {
+            drop_shape_axes(s, &mut photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts);
+        }
         s.postscript_name = Some(v.to_string());
         hit(true);
     }
@@ -382,7 +417,7 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
     if family.is_some() && font_style.is_none() {
         if s.postscript_name.is_some() {
             s.font_style.clear();
-        } else {
+        } else if !(same_family && width_needs_variable_face(s)) {
             let mut text = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
             // Choose the new family's default face. Keep the old label only when it describes
             // that face, or states the requested weight and slant when there is no exact face.
@@ -391,9 +426,60 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
         }
     } else if font_key && s.postscript_name.is_none() {
         let requested_style = (!s.font_style.is_empty()).then_some(s.font_style.as_str());
-        s.postscript_name = installed_postscript(&s.font_family, s.weight, s.italic, requested_style);
+        if !width_needs_variable_face(s) {
+            s.postscript_name = installed_postscript(&s.font_family, s.weight, s.italic, requested_style);
+        }
     }
     any
+}
+
+/// Keeps the width and slant of the face `s` names as axis values, before the name goes: the
+/// variable face that may draw another weight has no other record of them (#27104).
+fn carry_named_shape(s: &mut CharStyle) {
+    let Some(ps) = &s.postscript_name else { return };
+    let axes = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.named_shape_axes(&s.font_family, ps);
+    for (axis, value) in axes {
+        if !s.variations.iter().any(|f| f.axis == axis) {
+            s.variations.push(FontVariation { axis, value });
+        }
+    }
+}
+
+/// Removes from `axes`, the `variations` object kept for new type, the `wdth` and `slnt` values
+/// that the `font` or `fontStyle` of `props` replaces, as they are replaced on a layer whose family
+/// is `family` (#27104).
+pub fn drop_replaced_shape_axes(family: &str, props: &Value, axes: &mut serde_json::Map<String, Value>) {
+    let shape = |axis: &str| matches!(axis, "wdth" | "slnt");
+    let kept = |(axis, value): (&String, &Value)| {
+        let value = value.as_f64().filter(|_| shape(axis))?;
+        Some(FontVariation { axis: axis.clone(), value: value as f32 })
+    };
+    let variations: Vec<_> = axes.iter().filter_map(kept).collect();
+    if variations.is_empty() {
+        return;
+    }
+    let chosen: serde_json::Map<_, _> = ["font", "fontStyle"].iter().filter_map(|key| props.get(key).map(|v| ((*key).to_string(), v.clone()))).collect();
+    let mut style = CharStyle { font_family: family.to_string(), variations, ..Default::default() };
+    apply_font_props(&mut style, &Value::Object(chosen));
+    axes.retain(|axis, value| {
+        let replaced = |v: f64| !style.variations.iter().any(|f| f.axis == *axis && f.value == v as f32);
+        !(shape(axis) && value.as_f64().is_some_and(replaced))
+    });
+}
+
+/// Drops the `wdth` and `slnt` axis values for a face chosen by name, which has its own width and
+/// slant as it has its own weight (#27104). A family without the axis ignores the value, so there
+/// it stays as set.
+fn drop_shape_axes(s: &mut CharStyle, fonts: &mut photocraft_text::FontDb) {
+    let faces = fonts.faces(&s.font_family);
+    let has = |axis: &str| faces.iter().any(|f| f.axes.iter().any(|(tag, ..)| tag == axis));
+    s.variations.retain(|f| !(matches!(f.axis.as_str(), "wdth" | "slnt") && has(&f.axis)));
+}
+
+/// Whether `s` sets a width that only a variable face of its family has: naming the static face of
+/// its weight would lose that width (#27104).
+fn width_needs_variable_face(s: &CharStyle) -> bool {
+    s.variations.iter().any(|f| f.axis == "wdth") && photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.needs_variable_face(s)
 }
 
 fn keep_family_face(s: &mut CharStyle, face: Option<photocraft_text::fonts::FaceInfo>) {
@@ -1215,11 +1301,11 @@ fn shown_style_params<'a>(t: &TextLayer, p: &'a Value) -> Result<std::borrow::Co
 pub(crate) fn is_auto_named(l: &Layer, typed: Option<&str>) -> bool {
     let LayerContent::Text(t) = &l.content else { return false };
     let auto = layer_name(&t.text);
-    let previous = previous_layer_name(&t.text);
+    let previous = previous_layer_names(&t.text);
     // Duplicate Layer names a copy of "Title copy" "Title copy 2", not "Title copy copy". A saved copy of a
-    // name the previous rule gave counts too (#12047).
+    // name an earlier rule gave counts too (#12047, #32910).
     let is_copy_of = |root: &str| copy_root(&l.name).is_some_and(|r| r == copy_root(root).unwrap_or(root));
-    typed != Some(l.name.as_str()) && (l.name == auto || l.name == previous || is_copy_of(&auto) || is_copy_of(&previous))
+    typed != Some(l.name.as_str()) && (l.name == auto || previous.contains(&l.name) || is_copy_of(&auto) || previous.iter().any(|p| is_copy_of(p)))
 }
 
 /// Whether a type layer reads the provisional "Layer N" name the Type tool gave it (`given`) again,
@@ -1286,24 +1372,30 @@ fn copy_root(name: &str) -> Option<&str> {
 /// *characters*, not bytes (#12047).
 const LAYER_NAME_MAX_CHARS: usize = 63;
 
-/// The name a type layer gets from its text: every line run together without a separator, so
-/// "Hello\nB CA" is "HelloB CA" (#12047), cut at [`LAYER_NAME_MAX_CHARS`] characters. A line's
+/// The name a type layer gets from its text: every line, with a space where a line breaks, so
+/// "Hello\nB CA" is "Hello B CA" (#32910), cut at [`LAYER_NAME_MAX_CHARS`] characters. A line's
 /// leading and trailing spaces are trimmed and a blank line adds nothing, as they always did;
 /// empty (or all-space) text falls back to "Type Layer". The Type tool gives a new layer the
 /// document's next "Layer N" name instead until its first commit (#12047), and names a layer
 /// whose text was already set (a script's `type.create`) with this.
 pub fn layer_name(text: &str) -> String {
-    let joined: String = text.lines().map(str::trim).collect();
-    let name: String = joined.chars().take(LAYER_NAME_MAX_CHARS).collect();
+    let name = joined_lines(text, " ");
     if name.is_empty() { "Type Layer".into() } else { name }
 }
 
-/// The name the rule before #12047 gave a type layer: its first non-empty line, at most 40
-/// characters. Documents saved with it keep following their text, so `is_auto_named` still
-/// recognises it.
-fn previous_layer_name(text: &str) -> String {
+/// The trimmed, non-blank lines of `text` with `separator` between them, cut at
+/// [`LAYER_NAME_MAX_CHARS`] characters.
+fn joined_lines(text: &str, separator: &str) -> String {
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    lines.join(separator).chars().take(LAYER_NAME_MAX_CHARS).collect()
+}
+
+/// The names earlier rules gave a type layer: before #12047 its first non-empty line, at most 40
+/// characters; before #32910 its lines without a separator. Documents saved with them keep
+/// following their text, so `is_auto_named` still recognises them.
+fn previous_layer_names(text: &str) -> [String; 2] {
     let first = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
-    first.chars().take(40).collect()
+    [first.chars().take(40).collect(), joined_lines(text, "")]
 }
 
 fn info(s: &Session, p: &Value) -> Result<Value> {
@@ -1601,7 +1693,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Type",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?,"text":str? (replace all, styles kept),"replace":{"start":char,"end":char,"text":str}? (with "paragraph":{type.setStyle's paragraph keys}? set on the paragraph at start, in the same step),"runs":[{"start":char,"end":char,"pastedStyle":json?,…character keys}]?,"box":[x,y,w,h]? (to paragraph text),"point":[x,y]? (to point text),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"antialias":"none|sharp|crisp|strong|smooth"?,"name":str?,"kerning":1/1000em|"metrics"|"optical"|"off"? (with "range":[startChar,endChar]?, default all),"kernPair":{"at":caretChar,"by":1/1000em}? (Alt+←/→: the pair before the caret becomes manual, its current kerning + by)}"##,
+            params: r##"{"layer":id?,"text":str? (replace all, styles kept),"replace":{"start":char,"end":char,"text":str}? (with "paragraph":{type.setStyle's paragraph keys}? set on the paragraph at start, in the same step),"runs":[{"start":char,"end":char,"pastedStyle":json?,…character keys}]?,"box":[x,y,w,h]? (to paragraph text),"point":[x,y]? (to point text),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"antialias":"none|sharp|crisp|strong|smooth|windows|windowsLcd"?,"name":str?,"kerning":1/1000em|"metrics"|"optical"|"off"? (with "range":[startChar,endChar]?, default all),"kernPair":{"at":caretChar,"by":1/1000em}? (Alt+←/→: the pair before the caret becomes manual, its current kerning + by)}"##,
             enabled: has_doc,
             journal: true,
             run: |s, p| {
@@ -1749,6 +1841,8 @@ pub fn specs() -> Vec<CommandSpec> {
                             "sharp" => AntiAlias::Sharp,
                             "crisp" => AntiAlias::Crisp,
                             "strong" => AntiAlias::Strong,
+                            "windows" => AntiAlias::Windows,
+                            "windowsLcd" => AntiAlias::WindowsLcd,
                             _ => AntiAlias::Smooth,
                         };
                     }

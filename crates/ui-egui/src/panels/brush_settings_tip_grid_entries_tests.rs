@@ -1,0 +1,92 @@
+//! #28352: the tip grid of Brush Settings lists each distinct tip once, not each preset.
+
+use super::*;
+use crate::theme::AppTheme;
+use egui::vec2;
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
+use photocraft_engine::paint::GrayTile;
+
+pub(super) const TIP_SHAPE: usize = 0;
+const DUAL_BRUSH: usize = 4;
+
+pub(super) fn preset(name: &str, size: f32, tip: &TipShape) -> BrushPreset {
+    let mut p = paint::presets::builtin()[0].clone();
+    (p.name, p.builtin, p.group) = (name.into(), false, "Set".into());
+    p.brush = BrushSettings { size, tip: tip.clone().into(), ..BrushSettings::default() };
+    p
+}
+
+/// Two presets share the round 30 px tip, a third has it at another spacing. The first one's Dual Brush has a bitmap no
+/// preset has as its main tip, the last one's is off.
+pub(super) fn library() -> Vec<BrushPreset> {
+    let bitmap = |n: u32| TipShape::Sampled(GrayTile::from_fn(12, 10, move |x, y| ((x + y) % n) as f32 / n as f32));
+    let mut library = vec![
+        preset("First", 30.0, &TipShape::Round),
+        preset("Again", 30.0, &TipShape::Round),
+        preset("Wider", 30.0, &TipShape::Round),
+        preset("Leaf", 40.0, &bitmap(3)),
+    ];
+    library[2].brush.spacing = 0.9;
+    // Hardness does not apply to a bitmap, so this is Leaf's tip.
+    library.push(preset("Leaf Hardness", 40.0, &bitmap(3)));
+    library[4].brush.hardness = 0.1;
+    let dual = &mut library[0].brush.dual_brush;
+    (dual.enabled, dual.tip, dual.size, dual.spacing) = (true, bitmap(5), 17.0, 0.6);
+    library[4].brush.dual_brush.size = 99.0;
+    library
+}
+
+/// The Brush Settings panel on `section`, with `library` as the presets.
+pub(super) fn harness(library: Vec<BrushPreset>, section: usize) -> Harness<'static, Box<PhotocraftApp>> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.ui.tool = Tool::Brush;
+    app.ui.brush_section = section;
+    *app.session.tools.presets = Arc::new(library);
+    app.session.tools.brush.dual_brush.enabled = true;
+    let mut ready = false;
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1200.0, 900.0)).build_ui_state(
+        move |ui, app: &mut Box<PhotocraftApp>| {
+            if !ready {
+                PhotocraftApp::setup_context(ui.ctx(), AppTheme::pro_medium());
+                ready = true;
+                return;
+            }
+            (crate::panels::registry::entry("brushSettings").expect("a registered panel").body)(app, ui);
+        },
+        app,
+    );
+    h.run_steps(4);
+    h
+}
+
+/// The accessible names of the grid's entries, in order.
+fn entries(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<String> {
+    h.root().children_recursive().filter_map(|n| n.accesskit_node().label()).filter(|l| l.ends_with(" px")).collect()
+}
+
+#[test]
+fn the_tip_grids_list_each_tip_once_and_a_dual_tip_can_be_picked() {
+    let once = ["First, 30 px", "Wider, 30 px", "Leaf, 40 px", "Sampled Brush, 17 px"];
+    let mut twice = library();
+    twice.extend(library());
+    for (presets, section) in [(library(), TIP_SHAPE), (library(), DUAL_BRUSH), (twice, TIP_SHAPE)] {
+        let h = harness(presets, section);
+        assert_eq!(entries(&h), once, "section {section}");
+        assert!(h.query_by_label_contains("presets").is_none(), "no group header in section {section}");
+    }
+
+    let mut h = harness(library(), TIP_SHAPE);
+    h.state_mut().run("brush.presets.setCurrent", serde_json::json!({ "name": "Again" })).unwrap();
+    h.run_steps(2);
+    h.get_by_label("First, 30 px").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.tools.current_preset.as_deref(), Some("Again"), "the current preset has the clicked tip and stays");
+    h.get_by_label("Sampled Brush, 17 px").click();
+    h.run_steps(3);
+    let brush = &h.state().session.tools.brush;
+    assert_eq!((brush.size, brush.spacing), (17.0, 0.6), "the tip came with its own size and spacing");
+    assert!(brush.tip.bitmap().is_some() && brush.dual_brush.enabled, "the bitmap is loaded, the sections stay");
+}

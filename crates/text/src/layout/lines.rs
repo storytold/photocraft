@@ -553,6 +553,18 @@ fn rotate_to_text_space(glyphs: &mut [PlacedGlyph], vinfo: &[VGlyph], baseline: 
     }
 }
 
+/// How far right of the column's centre line the last upright letter placed on the current line has
+/// its middle (px). The line's glyphs so far are the last of `out`, with their data in `vinfo`.
+fn last_letter_middle(out: &TextLayout, vinfo: &[VGlyph], styles: &[CharStyle]) -> f32 {
+    let last = out.glyphs.iter().rev().zip(vinfo.iter().rev()).filter(|(_, v)| v.upright).find_map(|(g, v)| {
+        let f = out.faces.get(g.face as usize)?;
+        // A mark on the letter has no width of its own.
+        let own = VMetrics::new(&f.font, &f.coords, f.size_px).advance_width(g.id).filter(|own| *own > 0.0)?;
+        Some(own * styles.get(g.style as usize).map_or(1.0, effective_horizontal_scale) - v.advance)
+    });
+    last.map_or(0.0, |over| over * 0.5)
+}
+
 /// Underline and strikethrough rects of one run.
 fn push_decorations(out: &mut TextLayout, vertical: bool, gr: &GlyphRun<'_>, baseline: f32, shift: f32, span: &RunSpan) {
     let rm = gr.run().metrics();
@@ -1154,7 +1166,8 @@ impl Para<'_> {
             }
             let mut id = g.id;
             let mut range = self.map_offset(source_range.start)..self.map_offset(source_range.end);
-            if self.is_soft_hyphen(&source_range) {
+            let is_hyphen = self.is_soft_hyphen(&source_range);
+            if is_hyphen {
                 // A soft hyphen draws a hyphen where it ends the line, and nothing elsewhere. The
                 // hyphen belongs to the character before it: it moves with that cluster when the
                 // line is stretched, as the soft hyphen's own slot has no cluster.
@@ -1182,6 +1195,20 @@ impl Para<'_> {
                     }
                 }
             }
+            // Under upright letters the hyphen is turned, its stroke centred under the last letter.
+            // Letters turned along the column share their baseline with it. A hyphen set upright
+            // after such a letter (its own class is the soft hyphen's, not the letter's, as with a
+            // turned halfwidth letter in an upright run) turns with the letter too.
+            let owner_turned = is_hyphen && state.vinfo.last().is_some_and(|v| !v.upright);
+            let turned = if is_hyphen && class == VClass::Upright as u8 && !owner_turned {
+                vm.as_ref().map(|v| (v, last_letter_middle(out, &state.vinfo, self.env.styles)))
+            } else {
+                None
+            };
+            let turned = turned.map(|(v, letter)| {
+                let stretch = self.env.styles.get(gr.style().brush.0 as usize).map_or(1.0, |s| s.vertical_scale);
+                v.ink_middle(id).unwrap_or(0.0) * if stretch > 0.0 { stretch } else { 1.0 } - letter
+            });
             out.glyphs.push(PlacedGlyph {
                 face,
                 id,
@@ -1194,14 +1221,14 @@ impl Para<'_> {
             out.glyph_ranges.push(range);
             state.owners.glyphs.push(slot);
             if let Some(v) = &vm {
-                let upright = class == 1 || (class == 2 && !plain.contains(&g.id));
+                let upright = turned.is_none() && !owner_turned && (class == 1 || (class == 2 && !plain.contains(&g.id)));
                 state.vinfo.push(VGlyph {
                     upright,
                     advance: g.advance * hs,
                     origin: if upright { v.origin(g.id) } else { 0.0 },
                     // Rotated text is centred on the column: its baseline sits
                     // (ascent − descent) / 2 from the centre line.
-                    centre: (rm.ascent - rm.descent) * 0.5,
+                    centre: turned.unwrap_or((rm.ascent - rm.descent) * 0.5),
                 });
             }
             state.extra += g.advance * (hs - 1.0);

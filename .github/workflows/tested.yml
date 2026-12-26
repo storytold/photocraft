@@ -1,0 +1,33 @@
+name: Tested
+
+# The one check a pull request needs before it may merge: `tested / CI passed`, called by ci.yml.
+#
+# It is a called workflow for its name. GitHub counts a skipped required check as passed, and a pull
+# request's CI jobs are skipped until a label starts them. A skipped call is reported under the
+# caller job's name alone (`tested`), so `tested / CI passed` is missing until CI really ran, and a
+# missing required check blocks the merge.
+on:
+  workflow_call:
+    inputs:
+      needs:
+        description: "The caller's `toJSON(needs)`: every CI job with its result"
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  passed:
+    # The `main` ruleset requires this name and scripts/ci-reuse-tested.py looks for it.
+    name: CI passed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check every job's result
+        env:
+          NEEDS: ${{ inputs.needs }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          # A part the change does not reach is skipped; these three run for every change.
+          jq -e '(["platforms", "git-sources", "gate"] - [to_entries[] | select(.value.result == "success") | .key] == [])
+            and all(.[]; .result == "success" or .result == "skipped")' <<< "$NEEDS" > /dev/null
