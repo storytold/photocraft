@@ -369,9 +369,9 @@ impl PhotocraftApp {
     }
 
     /// The active document and the tool in hand when closing that document commits the tool's shown Normal: the Paint
-    /// Bucket on a Background-only document (#17738), the Pencil on an Indexed one (#28572) unless only its held letter
-    /// picked it. A Pencil the pen's eraser end stands in for is still the tool in hand. Closing an inactive
-    /// document keeps the stored mode.
+    /// Bucket on a Background-only document (#17738), the Pencil on an Indexed one (#28572) unless only a held letter
+    /// picked the tool in hand. A Pencil the pen's eraser end stands in for is still the tool in hand. Closing an
+    /// inactive document keeps the stored mode.
     fn normal_on_close(&mut self, id: &str) -> Option<(DocId, state::Tool)> {
         if !matches!(id, "file.close" | "file.closeAll" | "file.closeOthers") {
             return None;
@@ -385,7 +385,7 @@ impl PhotocraftApp {
         };
         let commits = match tool {
             state::Tool::PaintBucket => st.doc.layers.len() == 1 && crate::panels::options_bar::fill::bucket_background_normal_for_document(self, st),
-            state::Tool::Pencil => st.doc.mode == photocraft_doc::ColorMode::Indexed && !crate::spring_tools::holds(self, state::Tool::Pencil),
+            state::Tool::Pencil => st.doc.mode == photocraft_doc::ColorMode::Indexed && !crate::spring_tools::holds(self, self.ui.tool),
             _ => false,
         };
         commits.then_some((origin, tool))

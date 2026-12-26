@@ -182,7 +182,8 @@ fn closing_the_active_indexed_document_commits_normal() {
     }
 }
 
-/// A Pencil only its held letter picked is not the tool in hand, so closing the document commits nothing.
+/// A Pencil only its held letter picked is not the tool in hand, so closing the document commits nothing. Neither does
+/// closing it with an Eraser that only its held letter picked over the pen's eraser end.
 #[test]
 fn closing_an_indexed_document_while_the_pencil_letter_is_held_keeps_the_mode() {
     let mut app = app(Item::Behind);
@@ -195,5 +196,16 @@ fn closing_an_indexed_document_while_the_pencil_letter_is_held_keeps_the_mode() 
     app.run("file.close", json!({"document": 1, "save": "discard"})).unwrap();
     assert_eq!(app.session.documents().len(), 1);
     release_letter(&mut app, HostKey::B);
+    assert_eq!(back_on_the_pencil(&mut app), Some(Item::Behind));
+
+    let mut app = self::app(Item::Behind);
+    open(&mut app, "image.mode.indexedColor");
+    turn_to_eraser_end(&mut app);
+    press_letter(&mut app, HostKey::V);
+    assert_eq!(app.ui.tool, Tool::Move);
+    press_letter(&mut app, HostKey::E);
+    assert_eq!((app.ui.tool, app.stylus.tool_before_eraser), (Tool::Eraser, Some(Tool::Pencil)));
+    app.run("file.close", json!({"document": 1, "save": "discard"})).unwrap();
+    assert_eq!(app.session.documents().len(), 1);
     assert_eq!(back_on_the_pencil(&mut app), Some(Item::Behind));
 }
