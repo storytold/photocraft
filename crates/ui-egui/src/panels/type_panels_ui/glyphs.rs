@@ -103,9 +103,9 @@ fn can_insert(app: &PhotocraftApp) -> bool {
             .is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Text(_)))
 }
 
-/// The font type of each of `families` by its `faces`. `None`, which shows no icon, for a family without a face yet
-/// (one the host serves) and for one with both variable and static faces.
-fn types_of(families: &[String], faces: &[FaceInfo]) -> Vec<Option<FontType>> {
+/// The font type of each of `families`: online for one the host serves, else by its `faces`. `None`, which shows no
+/// icon, for a family with both variable and static faces.
+fn types_of(families: &[String], served: &[String], faces: &[FaceInfo]) -> Vec<Option<FontType>> {
     // Whether the family has a static and a variable face, by its name as the catalog groups families.
     let mut has: HashMap<String, (bool, bool)> = HashMap::new();
     for face in faces {
@@ -115,6 +115,7 @@ fn types_of(families: &[String], faces: &[FaceInfo]) -> Vec<Option<FontType>> {
     families
         .iter()
         .map(|family| match has.get(&family.to_ascii_lowercase()) {
+            _ if served.contains(family) => Some(FontType::Online),
             Some((true, false)) => Some(FontType::OpenType),
             Some((false, true)) => Some(FontType::Variable),
             _ => None,
@@ -135,7 +136,7 @@ fn family_types(families: &Arc<Vec<String>>) -> Arc<Vec<Option<FontType>>> {
     {
         return Arc::clone(types);
     }
-    let types = Arc::new(types_of(families, &photocraft_text::fonts::catalog().faces()));
+    let types = Arc::new(types_of(families, &photocraft_text::served::families(), &photocraft_text::fonts::catalog().faces()));
     *cached = Some((Arc::clone(families), Arc::clone(&types)));
     types
 }
