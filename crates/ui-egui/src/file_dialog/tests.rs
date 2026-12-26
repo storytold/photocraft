@@ -1013,6 +1013,39 @@ fn replace_contents_picks_a_file_for_every_instance() {
     assert!(matches!(smart_source(&app, ids[1]), photocraft_doc::SmartSource::Embedded { ref file_name, .. } if file_name == "art.png"));
 }
 
+/// A file picked on the desktop arrives by its full path, but the contents and the layer names that follow the
+/// source file take only its file name.
+#[test]
+fn replace_contents_from_a_desktop_path_names_layers_by_the_file_name() {
+    let (mut app, files, _, ids) = smart_app();
+    let ctx = egui::Context::default();
+    let png = photocraft_io::export(&app.session.active().unwrap().doc, "png", &Default::default()).unwrap().bytes;
+    menus::invoke(&mut app, &ctx, "layer.smartObjects.replaceContents", json!({})).unwrap();
+    answer(&files, Picked::Contents(vec![("art.png".into(), png.clone())]));
+    app.poll_file_dialog();
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    app.session
+        .edit("name", |doc, _| {
+            for id in ids {
+                doc.layer_mut(photocraft_doc::LayerId(id)).unwrap().name = "art copy".into();
+            }
+            Ok(())
+        })
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fresh.png");
+    std::fs::write(&path, &png).unwrap();
+    menus::invoke(&mut app, &ctx, "layer.smartObjects.replaceContents", json!({})).unwrap();
+    answer(&files, chose(&path.to_string_lossy()));
+    app.poll_file_dialog();
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let doc = &app.session.active().unwrap().doc;
+    for id in ids {
+        assert!(matches!(smart_source(&app, id), photocraft_doc::SmartSource::Embedded { ref file_name, .. } if file_name == "fresh.png"));
+        assert_eq!(doc.layer(photocraft_doc::LayerId(id)).unwrap().name, "fresh copy");
+    }
+}
+
 /// Layer › Smart Objects › Relink to File… (and the layer context menu item) asks for a file and
 /// links every instance to its path; it ran without a path before, so it always failed.
 #[test]

@@ -72,22 +72,44 @@ pub(super) fn set_source(
     set_shared_source(s, id, label, keep_psd, new, None, alone)
 }
 
+/// The name of `source`'s file without its extension, as Replace Contents matches it against layer
+/// names; `None` when it is empty.
+fn source_stem(meta: &Metadata, source: &SmartSource) -> Option<String> {
+    let name = match source {
+        // Already a bare file name, so a `\` or `/` in it is part of the name.
+        SmartSource::Embedded { file_name, .. } => file_name.clone(),
+        // A PSD's file is addressed by uuid and named in its linked-layer blocks. A path on disk
+        // may come from another system, so it is split at both separators.
+        SmartSource::Linked { path } => photocraft_io::linked::linked_file_name(meta, path).unwrap_or_else(|| base_name(path)),
+    };
+    let stem = name.rsplit_once('.').map(|(stem, _)| stem).filter(|stem| !stem.is_empty()).unwrap_or(&name);
+    (!stem.is_empty()).then(|| stem.to_string())
+}
+
 // Keep the shared-instance transaction out of the per-command source-builder instantiations.
 fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, new: SmartSource, fit: Option<Fit>, alone: bool) -> Result<Value> {
     // `Fit::None` keeps every placement, so it measures only a warped instance, to report a warp
     // left on the replaced contents' box.
     let keep_placement = fit == Some(Fit::None);
+    // Only Replace Contents supplies a fit, including the keep-placement option.
+    let replacing = fit.is_some();
     let fit = fit.filter(|f| *f != Fit::None);
     let ctx = s.inline_edit_ctx();
     let (parent, contents_id, changed, remaining, warnings) = s.edit(label, |doc, _| {
         let contents_id = smart(doc, id)?.contents_id;
         let changed = if alone { vec![id] } else { instances(doc, contents_id) };
         let mut warnings = std::collections::BTreeSet::new();
+        let replacement = if replacing { source_stem(&doc.metadata, &new) } else { None };
         for &instance in &changed {
             if !keep_psd {
                 restate_psd_placement(doc, instance)?;
             }
             let sm = smart(doc, instance)?;
+            let new_name = replacement.as_ref().and_then(|stem| {
+                let old = source_stem(&doc.metadata, &sm.source)?;
+                let suffix = doc.layer(instance)?.name.strip_prefix(&old)?;
+                Some(format!("{stem}{suffix}"))
+            });
             let kept_warp = keep_placement && sm.warp.as_ref().is_some_and(|w| !w.is_identity());
             // The frame the replaced contents filled, measured while they are still the source.
             let frame = if fit.is_some() || kept_warp { contents_frame(doc, sm) } else { None };
@@ -112,6 +134,10 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
                 refresh_link_or_fail_in(doc, instance, false, &ctx)?;
             } else {
                 super::rendering::refresh_or_fail_in(doc, instance, &ctx)?;
+            }
+            // Placement warnings identify the layer by its name before the replacement.
+            if let Some(name) = new_name {
+                doc.layer_mut(instance).ok_or(EngineError::NoLayer(instance))?.name = name;
             }
         }
         // Copies that still use the old contents id: only when `alone` left some behind.
@@ -614,7 +640,9 @@ pub(super) fn replace_contents(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_param("layer.smartObjects.replaceContents", p)?.to_string();
     Fit::from_params("layer.smartObjects.replaceContents", p)?; // refuse a bad `fit` before reading the file
     let bytes = photocraft_format::read_file(std::path::Path::new(&path)).map_err(|e| other(format!("can't read {path}: {e}")))?;
-    replace_contents_from_bytes(s, p, &base_name(&path), bytes)
+    // As the host splits it: on Unix a `\` is part of the file's name.
+    let name = std::path::Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or(&path);
+    replace_contents_from_bytes(s, p, name, bytes)
 }
 
 /// Replace Contents with a file the caller already read, for the smart object `p` names (`layer`,
@@ -875,3 +903,7 @@ mod edit_contents_topmost_tests;
 #[cfg(test)]
 #[path = "embed_linked_same_file_tests.rs"]
 mod embed_linked_same_file_tests;
+
+#[cfg(test)]
+#[path = "replace_layer_name_tests.rs"]
+mod replace_layer_name_tests;

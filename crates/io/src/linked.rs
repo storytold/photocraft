@@ -42,6 +42,22 @@ pub fn embedded_file_name(meta: &Metadata, uuid: &str) -> Option<String> {
         .map(|header| header.name)
 }
 
+/// The file name the linked-layer blocks record for `uuid`, whether its file is embedded (`liFD`),
+/// external (`liFE`) or an alias (`liFA`).
+pub fn linked_file_name(meta: &Metadata, uuid: &str) -> Option<String> {
+    if uuid.is_empty() {
+        return None;
+    }
+    meta.psd_global_blocks
+        .iter()
+        .filter(|(_, k, _)| craft_psd::smart::is_linked_layer_key(k))
+        .flat_map(|(_, _, data)| craft_psd::smart::iter_linked_records(data))
+        .filter(|record| record.uuid == Some(uuid.as_bytes()))
+        .flat_map(|record| craft_psd::smart::linked_files(record.raw))
+        .map(|file| file.name)
+        .next()
+}
+
 /// Whether a smart object's file is kept inside the document: embedded bytes, or the uuid of an
 /// embedded (`liFD`) file in the PSD's linked-layer blocks, which PSD import keeps as
 /// `Linked { path: <uuid> }`. A path on disk, or the uuid of an external (`liFE`) or alias item, is
