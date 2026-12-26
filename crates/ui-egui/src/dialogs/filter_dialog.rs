@@ -617,6 +617,16 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             p = range_unit(command, p);
             round_corners_default(command, &mut p);
             dust_and_scratches_scale(command, &mut p);
+            if command == "filter.blurGallery.pathBlur"
+                && p.key == "taper"
+                && let ParamKind::Range { scale, .. } = &mut p.kind
+            {
+                const TAPER: SliderScale = SliderScale::Table(&[(0.0, 0.0), (20.0, 0.5), (100.0, 1.0)]);
+                *scale = SliderScale::custom(
+                    |value, min, max| TAPER.position(&(min..=max), value),
+                    |position, min, max| TAPER.value_at(&(min..=max), position).round(),
+                );
+            }
             if let ParamKind::Choice { options, .. } = &mut p.kind {
                 // The profile menus also list the profiles installed in the system, by description.
                 options.extend(rows::installed_choices(command, &p.key, &installed).into_iter().map(|(path, description)| (path, Label::from(description))));
