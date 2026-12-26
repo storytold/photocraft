@@ -85,7 +85,7 @@ fn selection_target(app: &PhotocraftApp) -> Option<(PathRef, Path)> {
 }
 
 /// Deselects every component (and anchor), leaving the path itself as it is. Shared with Direct
-/// Selection's Enter (#13208).
+/// Selection's Enter (#13208) and Delete Anchor Point's (#33466).
 pub(crate) fn deselect_components(app: &mut PhotocraftApp) {
     app.ui.direct_selection = DirectSelection::default();
 }
