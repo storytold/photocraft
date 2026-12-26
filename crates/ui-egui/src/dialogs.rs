@@ -94,6 +94,7 @@ pub(crate) mod params {
         raw_options_ui, rename_layers_ui, smart_filter_dialog, snapshot_dialog, stack_dialog, stroke_ui,
     };
     use crate::canvas::document_display::CanvasHost;
+    use crate::type_tool::justification_dialog;
 
     /// Judges a held OK: a refusal's label, or `Ok`.
     type OkCheck = fn(&mut PhotocraftApp, &ParamResult) -> Result<(), Label>;
@@ -187,6 +188,7 @@ pub(crate) mod params {
         },
         ParamFamily { check: Some(equalize_ui::check), ..ParamFamily::new(equalize_ui::owns, equalize_ui::run) },
         ParamFamily::new(paragraph_text_size::owns, paragraph_text_size::run),
+        ParamFamily { document: Some(justification_dialog::document), ..ParamFamily::new(justification_dialog::owns, justification_dialog::run) },
         ParamFamily {
             check: Some(crate::transform_tool::check_custom_grid),
             ..ParamFamily::new(crate::transform_tool::owns_custom_grid, crate::transform_tool::run_custom_grid)
@@ -825,6 +827,8 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     fade_opacity::show_alert(app, ctx);
     // Shadows/Highlights' Color or Midtone typed past its range (#26567).
     shadows_highlights_dialog::show_alert(app, ctx);
+    // The Justification dialog's alerts, and its Preview, which follows its values and ends with it (#29164).
+    crate::type_tool::justification_dialog::follow(app, ctx);
 }
 
 /// One pass of the dialogs: the guide edit follows its dialog, the filter preview and the Preferences window are fed, the

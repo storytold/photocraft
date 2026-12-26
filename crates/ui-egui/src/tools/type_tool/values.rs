@@ -79,6 +79,11 @@ fn target_styles(app: &PhotocraftApp) -> (Vec<CharStyle>, Vec<ParagraphStyle>) {
     (chars, paras)
 }
 
+/// The styles of the targeted paragraphs, never empty (see [`target_styles`]).
+pub(super) fn target_paragraphs(app: &PhotocraftApp) -> Vec<ParagraphStyle> {
+    target_styles(app).1
+}
+
 /// The target's character and paragraph styles, and whether the vertical type among them turns its roman text along
 /// the column; `None` where only horizontal type is targeted. Of selected type layers, only the vertical ones count.
 type TargetStyles = (Vec<CharStyle>, Vec<ParagraphStyle>, Option<bool>);

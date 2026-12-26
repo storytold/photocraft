@@ -11,7 +11,7 @@ use std::sync::Arc;
 use photocraft_color::{Color, ColorMode, PixelFormat};
 use photocraft_doc::text::{
     AntiAlias, Caps, CharStyle, Digits, FontBaseline, FontFeature, FontVariation, Kerning, ListMarker, ListStyle, Numbering, Orientation, ParagraphRun,
-    ParagraphStyle, TextAlign, TextDirection, TextRun, TextShape,
+    ParagraphStyle, SpacingRange, TextAlign, TextDirection, TextRun, TextShape,
 };
 use photocraft_doc::{Affine, Document, Layer, LayerContent, LayerId, TextLayer};
 use photocraft_geom::Rect;
@@ -122,7 +122,41 @@ fn check_auto_leading(p: &Value) -> std::result::Result<(), String> {
     }
 }
 
-/// The `check_params` hook: an `autoLeading` outside 0 to 500 % is refused before a floating selection drops, so a
+/// The paragraph spacing keys (#29156), each with its limits.
+const SPACING_KEYS: [(&str, (f32, f32)); 3] =
+    [("wordSpacing", SpacingRange::WORD_LIMITS), ("letterSpacing", SpacingRange::LETTER_LIMITS), ("glyphScaling", SpacingRange::GLYPH_LIMITS)];
+
+/// The value of a spacing key: `{"minimum":80,"desired":100,"maximum":133}`, in percent.
+fn spacing_range(key: &str, v: &Value, limits: (f32, f32)) -> std::result::Result<SpacingRange, String> {
+    let share = |name: &str| v.get(name).and_then(Value::as_f64).map(|percent| (percent / 100.0) as f32);
+    let range = match (v.as_object().map(serde_json::Map::len), share("minimum"), share("desired"), share("maximum")) {
+        (Some(3), Some(minimum), Some(desired), Some(maximum)) => SpacingRange { minimum, desired, maximum },
+        _ => return Err(format!("{key} must be an object with the numbers \"minimum\", \"desired\" and \"maximum\" (percent)")),
+    };
+    if range.is_valid(limits) {
+        Ok(range)
+    } else {
+        Err(format!("{key} must be between {} and {} %, with minimum <= desired <= maximum", limits.0 * 100.0, limits.1 * 100.0))
+    }
+}
+
+/// Refuses a spacing key that is malformed, out of order or outside its limits, rather than ignoring it.
+pub fn check_spacing(p: &Value) -> std::result::Result<(), String> {
+    for (key, limits) in SPACING_KEYS {
+        if let Some(v) = p.get(key) {
+            spacing_range(key, v, limits)?;
+        }
+    }
+    Ok(())
+}
+
+/// Refuses paragraph values outside their ranges.
+fn check_paragraph_values(p: &Value) -> std::result::Result<(), String> {
+    check_auto_leading(p)?;
+    check_spacing(p)
+}
+
+/// The `check_params` hook: an `autoLeading` or a spacing outside its range is refused before a floating selection drops, so a
 /// refused call changes nothing and adds no History step. The commands check it again when they run (direct callers).
 pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
     if !matches!(id, "type.create" | "type.createSelection" | "type.setStyle" | "type.edit") {
@@ -131,25 +165,25 @@ pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
     // `type.edit` takes paragraph keys only in its `paragraph` object: a top-level or per-run `autoLeading` is not read.
     if id == "type.edit" {
         return match p.get("paragraph") {
-            Some(para) => check_auto_leading(para).map_err(|m| bad(id, format!("paragraph: {m}"))),
+            Some(para) => check_paragraph_values(para).map_err(|m| bad(id, format!("paragraph: {m}"))),
             None => Ok(()),
         };
     }
-    check_auto_leading(p).map_err(|m| bad(id, m))
+    check_paragraph_values(p).map_err(|m| bad(id, m))
 }
 
 /// Validates text metrics (size, tracking, leading, baseline shift, scales) that can otherwise
 /// exceed the rasterizer's supported range or overflow `f32`, which a .pcraft manifest cannot hold,
 /// and the superscript/subscript `baseline`, so a typo is an error rather than a reset to Normal.
-/// Also the paragraph `autoLeading`: for the places that take character and paragraph keys together
+/// Also the paragraph's `autoLeading` and spacing: for the places that take character and paragraph keys together
 /// (new layers, `type.setStyle`, the Type tool's defaults). Character-only places (a run, pasted text
-/// attributes) use [`check_char_metrics`], which does not read the paragraph-only field.
+/// attributes) use [`check_char_metrics`], which does not read the paragraph-only fields.
 pub fn check_size_tracking(p: &Value) -> std::result::Result<(), String> {
-    check_auto_leading(p)?;
+    check_paragraph_values(p)?;
     check_char_metrics(p)
 }
 
-/// [`check_size_tracking`] without `autoLeading`, for character-only parameters.
+/// [`check_size_tracking`] without the paragraph values, for character-only parameters.
 fn check_char_metrics(p: &Value) -> std::result::Result<(), String> {
     if let Some(v) = p.get("size") {
         match v.as_f64() {
@@ -731,6 +765,12 @@ pub fn apply_para_props(s: &mut ParagraphStyle, p: &Value) -> bool {
     if let Some(v) = p.get("hyphenate").and_then(Value::as_bool) {
         s.hyphenate = v;
         any = true;
+    }
+    for ((key, limits), field) in SPACING_KEYS.into_iter().zip([&mut s.word_spacing, &mut s.letter_spacing, &mut s.glyph_scaling]) {
+        if let Some(Ok(range)) = p.get(key).map(|v| spacing_range(key, v, limits)) {
+            *field = range;
+            any = true;
+        }
     }
     if let Some(Ok(list)) = p.get("list").map(list_of) {
         s.list = list;
@@ -1570,7 +1610,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Type Layer",
             menu: &["Layer", "New"],
             shortcut: None,
-            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
+            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"wordSpacing"?,"letterSpacing"?,"glyphScaling"? (as in type.setStyle),"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
             enabled: type_create_enabled,
             journal: true,
             run: |s, p| {
@@ -1688,7 +1728,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 check_char_metrics(p).map_err(|m| bad("type.edit", m))?;
                 if let Some(para) = p.get("paragraph") {
                     check_list(para).map_err(|m| bad("type.edit", format!("paragraph: {m}")))?;
-                    check_auto_leading(para).map_err(|m| bad("type.edit", format!("paragraph: {m}")))?;
+                    check_paragraph_values(para).map_err(|m| bad("type.edit", format!("paragraph: {m}")))?;
                 }
                 let mut pasted_styles = Vec::new();
                 if let Some(Value::Array(runs)) = p.get("runs") {
@@ -1844,7 +1884,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: Box::leak(
-                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":0..500 %,"direction":"auto|ltr|rtl","hyphenate":bool,"list":"none|bullet|numbered"|{{"bullet":text,"start":n=1,"tier":n=0}}|{{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}}|null (a marker drawn before each paragraph, not part of its text; numbered paragraphs that follow each other count up)}}"##)
+                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":0..500 %,"direction":"auto|ltr|rtl","hyphenate":bool,"wordSpacing":{{"minimum":n,"desired":n,"maximum":n}} (0..1000 % of the font's space; default 80, 100, 133),"letterSpacing":{{"minimum":n,"desired":n,"maximum":n}} (-100..500 % of the font's space, added after each character; default 0),"glyphScaling":{{"minimum":n,"desired":n,"maximum":n}} (50..200 % glyph width; default 100),"list":"none|bullet|numbered"|{{"bullet":text,"start":n=1,"tier":n=0}}|{{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}}|null (a marker drawn before each paragraph, not part of its text; numbered paragraphs that follow each other count up)}}"##)
                     .into_boxed_str(),
             ),
             enabled: has_doc,
@@ -2176,6 +2216,9 @@ mod cut_text;
 #[cfg(test)]
 #[path = "type_cut_text_tests.rs"]
 mod cut_text_tests;
+#[cfg(test)]
+#[path = "type_justification_spacing_tests.rs"]
+mod justification_spacing_tests;
 #[cfg(test)]
 #[path = "type_rotate_roman_tests.rs"]
 mod rotate_roman_tests;
