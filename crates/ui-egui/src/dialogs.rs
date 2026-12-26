@@ -1241,6 +1241,8 @@ pub mod live_shape_prompt;
 pub(crate) mod manage_missing_fonts;
 pub mod mask_trash_prompt;
 pub(crate) mod match_font_ui;
+#[cfg(test)]
+mod merge_channels_order_tests;
 pub mod merge_channels_ui;
 pub(crate) mod mode_change_vibrance;
 pub(crate) mod move_background_prompt;
