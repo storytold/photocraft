@@ -199,6 +199,7 @@ pub struct Checkpoint {
     samplers: Vec<[f64; 2]>,
     symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
     last_symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
+    provisional_names: std::collections::HashSet<LayerId>,
 }
 
 impl Checkpoint {
@@ -223,6 +224,9 @@ impl Checkpoint {
             samplers: st.color_samplers.clone(),
             symmetry: st.symmetry.clone(),
             last_symmetry: st.last_symmetry.clone(),
+            // A convert or commit among the steps ends a type layer's provisional name (#12047):
+            // taken back with it, or the layer would follow its text in the middle of its first edit.
+            provisional_names: st.provisional_names.clone(),
         })
     }
 
@@ -240,6 +244,7 @@ impl Checkpoint {
         st.color_samplers = self.samplers;
         st.symmetry = self.symmetry;
         st.last_symmetry = self.last_symmetry;
+        st.provisional_names = self.provisional_names;
         st.revision += 1;
         st.record_unknown_damage();
         // A failed compound does not make an otherwise untouched document dirty.
