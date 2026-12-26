@@ -5,8 +5,9 @@
 //! outermost character of the line hangs (the last of "..."), by all or half of its advance; the
 //! mark doesn't count when a line is broken, so a period the box has no room for stays with its
 //! word; a line that breaks inside a word keeps the mark that starts it in the box. A hyphen drawn
-//! at a hyphenation point doesn't hang, and point text ignores the setting. Area text and Dynamic
-//! Text weren't measured and ignore it too.
+//! at a hyphenation point doesn't hang, and point text ignores the setting. Not measured: area text
+//! and fitted Dynamic Text blocks, which ignore it, and a mark set against the paragraph's direction,
+//! which stays inside.
 
 use parley::{BreakLines, BreakReason, BreakerState, Layout, LineBreakData, YieldData};
 
@@ -31,12 +32,20 @@ pub(super) fn hang_share(text: &str) -> f32 {
     }
 }
 
+/// Whether a character `advance` wide stands at a line's edge: one without width doesn't, though
+/// tracking can give it an advance.
+pub(super) fn stands(text: &str, advance: f32) -> bool {
+    advance != 0.0 && !text.starts_with(['\u{200B}', '\u{200C}', '\u{200D}', '\u{200E}', '\u{200F}', '\u{2060}', '\u{FEFF}'])
+}
+
 /// One cluster of the paragraph, as line breaking sees it.
 struct Piece {
     /// Shaped advance (px, before horizontal scale).
     advance: f32,
     space: bool,
     newline: bool,
+    /// See [`stands`].
+    stands: bool,
     /// How far it hangs when it starts or ends a line (shaped px).
     hang: f32,
 }
@@ -46,7 +55,7 @@ struct Pieces {
     all: Vec<Piece>,
     /// Whether the mark that starts a line hangs.
     leading: bool,
-    /// How far the advances from each piece on can fall back: the sum of their negative ones.
+    /// How far the running sum of the advances from each piece on can fall back.
     dips: Vec<f32>,
 }
 
@@ -55,8 +64,8 @@ impl Pieces {
         let mut dips: Vec<f32> = all
             .iter()
             .rev()
-            .scan(0.0, |dip, p| {
-                *dip += p.advance.min(0.0);
+            .scan(0.0_f32, |dip, p| {
+                *dip = (*dip + p.advance).min(0.0);
                 Some(*dip)
             })
             .collect();
@@ -69,7 +78,7 @@ impl Pieces {
         if !self.leading {
             return 0.0;
         }
-        self.all[at..].iter().find(|p| p.advance != 0.0 || p.newline).map_or(0.0, |p| p.hang)
+        self.all[at..].iter().find(|p| p.stands || p.newline).map_or(0.0, |p| p.hang)
     }
 
     /// The first piece after a line from piece `at` that is `advance` long. Tracking can make
@@ -84,12 +93,12 @@ impl Pieces {
         }
         let (mut x, mut end, mut off) = (0.0, at, f32::INFINITY);
         for (i, (p, dip)) in self.all.iter().zip(&self.dips).enumerate().skip(at) {
-            x += p.advance;
             if p.newline || x + dip - advance > off {
                 break;
             }
+            x += p.advance;
             // Characters without width stay with the line they follow.
-            if (x - advance).abs() <= off {
+            if (x - advance).abs() < off || (i == end && p.advance == 0.0) {
                 (end, off) = (i + 1, (x - advance).abs());
             }
         }
@@ -98,7 +107,7 @@ impl Pieces {
 
     /// The last piece of the line `at..end` that isn't trailing whitespace.
     fn last(&self, at: usize, end: usize) -> Option<usize> {
-        (at..end).rev().find(|&i| self.all.get(i).is_some_and(|p| !p.space && !p.newline && p.advance != 0.0))
+        (at..end).rev().find(|&i| self.all.get(i).is_some_and(|p| !p.space && !p.newline && p.stands))
     }
 
     /// The first piece that doesn't fit a line from `at` with room for `limit`, if it is a mark
@@ -161,7 +170,7 @@ impl Para<'_> {
     }
 
     /// How far the mark that starts `line` hangs (shaped px).
-    pub(super) fn leading_hang(&self, line: &parley::Line<'_, RunBrush>) -> f32 {
+    pub(super) fn leading_hang(&self, line: &parley::Line<'_, RunBrush>, rtl: bool) -> f32 {
         if !self.hangs_leading_mark() {
             return 0.0;
         }
@@ -170,7 +179,7 @@ impl Para<'_> {
             for c in run.clusters().filter(|c| c.advance() != 0.0) {
                 let range = c.text_range();
                 if first.is_none_or(|(start, _)| range.start < start) {
-                    first = Some((range.start, c.advance() * self.hang_share(range)));
+                    first = Some((range.start, if c.is_rtl() == rtl { c.advance() * self.hang_share(range) } else { 0.0 }));
                 }
             }
         }
@@ -217,7 +226,10 @@ impl Para<'_> {
                     let advance = c.advance();
                     // Against the paragraph's direction it isn't at the line's edge.
                     let hang = if c.is_rtl() == rtl { (advance * self.hang_share(range.clone())).max(0.0) } else { 0.0 };
-                    all.push((range.start, Piece { advance, space: c.is_space_or_nbsp(), newline: c.is_hard_line_break(), hang }));
+                    all.push((
+                        range.start,
+                        Piece { advance, space: c.is_space_or_nbsp(), newline: c.is_hard_line_break(), stands: stands(self.text_of(range), advance), hang },
+                    ));
                 }
             }
         }
@@ -234,9 +246,12 @@ mod tests {
     /// Tight tracking makes narrow letters step back, so a line can be shorter than its start.
     #[test]
     fn a_line_ends_at_its_length_when_advances_are_negative() {
-        let piece = |advance| Piece { advance, space: false, newline: false, hang: 0.0 };
+        let piece = |advance| Piece { advance, space: false, newline: false, stands: advance != 0.0, hang: 0.0 };
         let pieces = Pieces::new([5.0, 6.0, -2.0, -3.0, 0.0, 7.0, 4.0].map(piece).into(), true);
         assert_eq!(pieces.after(0, 6.0, BreakReason::Regular), 5);
         assert_eq!(pieces.after(5, 7.0, BreakReason::Regular), 6);
+        // The same length again further on isn't the line's end.
+        let pieces = Pieces::new([5.0, 6.0, -3.0, 3.0].map(piece).into(), true);
+        assert_eq!(pieces.after(0, 11.0, BreakReason::Regular), 2);
     }
 }

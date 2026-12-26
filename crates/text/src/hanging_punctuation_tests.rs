@@ -185,7 +185,7 @@ fn spacing_around_a_hanging_mark_keeps_its_letter_on_the_edge() {
     let l = lay(&mut e, "\u{200B}\u{201C}nn", SIDE, TextAlign::Left, true);
     assert!(near(l.clusters.iter().find(|c| c.range.start == 6).unwrap().x, 0.0), "{:?}", l.clusters);
     // One word filling the last line: its letters reach both edges.
-    let l = lay(&mut e, "\u{201C}nnn.", SIDE, TextAlign::JustifyAll, true);
+    let l = lay(&mut e, "\u{201C}nnn. ", SIDE, TextAlign::JustifyAll, true);
     let c = &l.clusters;
     assert!(near(end(&c[0]), 0.0) && near(c[1].x, 0.0) && near(end(&c[3]), SIDE) && near(c[4].x, SIDE), "{c:?}");
 }

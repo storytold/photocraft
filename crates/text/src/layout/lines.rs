@@ -462,8 +462,8 @@ fn shift_line(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), vertica
 /// Distributes `slack` between the clusters of the line from `c0` (and their glyphs from `g0`, its
 /// decorations from `d0`); returns what was added to the line's length. With `px` (fractional
 /// widths off), each cluster moves by a whole number of steps of `px`, except the last, which
-/// moves by all of `slack`. A mark at an end that hangs (`hang`, left and right) stays next to its
-/// letter.
+/// moves by all of `slack`. The `lead` and `trail` clusters at the left and right ends, a hanging mark and what
+/// stands outside it, stay next to their letter.
 fn justify_line(
     out: &mut TextLayout,
     (c0, g0, d0): (usize, usize, usize),
@@ -471,10 +471,9 @@ fn justify_line(
     vertical: bool,
     slack: f32,
     px: Option<f32>,
-    hang: (f32, f32),
+    (lead, trail): (usize, usize),
 ) -> f32 {
     let count = out.clusters.len() - c0;
-    let (lead, trail) = (usize::from(hang.0 > 0.0), usize::from(hang.1 > 0.0));
     let n = count.saturating_sub(lead + trail);
     if n <= 1 || slack <= 0.0 || !slack.is_finite() {
         return 0.0;
@@ -910,17 +909,19 @@ impl Para<'_> {
     }
 
     /// How far the marks at the left and right ends of `line` hang outside the text edge (px): the
-    /// spacing in `kern_px` counts, so the letter behind a mark that hangs fully stands on the edge.
+    /// spacing in `kern_px` after a mark is part of it, that before it is the letter's.
     fn punctuation_hang(&self, line: &Line<'_>, f: &LineFrame, slots: &[KernSlot], kern_px: &[f32], hangs: &[bool]) -> (f32, f32) {
         if !self.hangs_punctuation() {
             return (0.0, 0.0);
         }
         // What stands at an edge: not trailing whitespace, nor our own characters without width.
         let shown = |j: &usize| {
-            slots
-                .get(*j)
-                .zip(hangs.get(*j))
-                .is_some_and(|(s, &trailing)| !trailing && s.advance != 0.0 && s.start >= self.prefix.len() && !self.is_hidden_soft_hyphen(&s.text_range))
+            slots.get(*j).zip(hangs.get(*j)).is_some_and(|(s, &trailing)| {
+                !trailing
+                    && super::hanging::stands(self.text_of(s.text_range.clone()), s.advance)
+                    && s.start >= self.prefix.len()
+                    && !self.is_hidden_soft_hyphen(&s.text_range)
+            })
         };
         let first = (0..slots.len()).find(shown);
         let last = (0..slots.len()).rfind(shown);
@@ -1022,7 +1023,13 @@ impl Para<'_> {
             // The word spaces take the slack, so the letters of a word keep their distances; a
             // line without one (a single word, a script without spaces) moves its letters.
             let spread = justify_spaces(out, at, &state.owners, env.vertical, slack, env.text);
-            state.extra += if spread > 0.0 { spread } else { justify_line(out, at, &state.owners, env.vertical, slack, env.whole_pixel, f.hang) };
+            let mark = |c: &ClusterInfo| env.text.get(c.range.clone()).is_some_and(|t| super::hanging::hang_share(t) > 0.0);
+            let placed = &out.clusters[c0..];
+            let held = (
+                if f.hang.0 > 0.0 { placed.iter().position(mark).map_or(0, |i| i + 1) } else { 0 },
+                if f.hang.1 > 0.0 { placed.iter().rposition(mark).map_or(0, |i| placed.len() - i) } else { 0 },
+            );
+            state.extra += if spread > 0.0 { spread } else { justify_line(out, at, &state.owners, env.vertical, slack, env.whole_pixel, held) };
         }
         // A line a forced line break (Shift+Return) ends is justified like the paragraph's other
         // lines, as in Photoshop; parley leaves a line ending in a newline unjustified.

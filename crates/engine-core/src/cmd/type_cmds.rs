@@ -117,7 +117,7 @@ pub fn type_size_in_range(size: f64) -> bool {
 /// Refuses an `autoLeading` below 0 % or above 500 %: negative values run lines upwards, huge ones push them out of the box. Also a
 /// `hangingPunctuation` that is no boolean, which would set nothing.
 fn check_paragraph(p: &Value) -> std::result::Result<(), String> {
-    if p.get("hangingPunctuation").is_some_and(|v| !v.is_null() && !v.is_boolean()) {
+    if p.get("hangingPunctuation").is_some_and(|v| !v.is_boolean()) {
         return Err("hangingPunctuation must be true or false".into());
     }
     match p.get("autoLeading").filter(|v| !v.is_null()) {
@@ -145,9 +145,9 @@ pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
 /// Validates text metrics (size, tracking, leading, baseline shift, scales) that can otherwise
 /// exceed the rasterizer's supported range or overflow `f32`, which a .pcraft manifest cannot hold,
 /// and the superscript/subscript `baseline`, so a typo is an error rather than a reset to Normal.
-/// Also the paragraph `autoLeading`: for the places that take character and paragraph keys together
+/// Also the paragraph keys [`check_paragraph`] reads: for the places that take character and paragraph keys together
 /// (new layers, `type.setStyle`, the Type tool's defaults). Character-only places (a run, pasted text
-/// attributes) use [`check_char_metrics`], which does not read the paragraph-only field.
+/// attributes) use [`check_char_metrics`], which does not read the paragraph-only fields.
 pub fn check_size_tracking(p: &Value) -> std::result::Result<(), String> {
     check_paragraph(p)?;
     check_char_metrics(p)
