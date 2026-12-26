@@ -1,0 +1,111 @@
+//! Plugins › Development (#30807): shown while the developer mode preference was on at the start of the app. It opens the
+//! plug-in guide and starts and stops the two recordings to a JSON file (#29389, #29391); the engine writes the file
+//! ([`photocraft_engine::development_record_cmds`]), the shell reports the menu commands and the alerts to it.
+
+use craft::host::PickRequest;
+use craft::menu::Row;
+use craft::ui::dialog::HostedAlert;
+use photocraft_engine::development_record_cmds::{RECORD_COMMANDS, RECORD_EVENTS, RecordKind, STOP};
+use serde_json::{Value, json};
+
+use crate::PhotocraftApp;
+use crate::dialogs::alerts;
+
+/// The top-level menu, which shows only while it has entries.
+pub(super) const MENU: &str = "Plugins";
+
+/// The shell's part of the Development menu.
+#[derive(Default)]
+pub(crate) struct Development {
+    /// The developer mode this run of the app started with: a change of the preference shows after a restart.
+    mode: Option<bool>,
+    /// The alerts whose opening a recording has, until their closing is reported.
+    alerts: Vec<OpenAlert>,
+}
+
+struct OpenAlert {
+    /// Whether it is an alert with "Don't show again" (a prompt of the host) or a plain one.
+    once: bool,
+    title: Option<String>,
+    message: String,
+}
+
+/// Whether the Development menu shows.
+pub(crate) fn developer_mode(app: &PhotocraftApp) -> bool {
+    app.development.mode.unwrap_or_else(|| app.session.prefs().plug_ins.enable_developer_mode)
+}
+
+/// Before a frame runs commands: whether its input is an automation client's, which a recording leaves out.
+pub(crate) fn frame_starts(app: &mut PhotocraftApp) {
+    app.session.development.client = app.automation_input;
+    let mode = developer_mode(app);
+    app.development.mode = Some(mode);
+}
+
+/// After a frame's dialogs ran: reports the alerts that closed, and shows why a recording ended by itself.
+pub(crate) fn frame_ends(app: &mut PhotocraftApp) {
+    let host = &app.framework.dialogs;
+    let (plain, once) = (host.get::<HostedAlert>().is_some(), alerts::prompt_tagged::<alerts::AlertOnce>(app).is_some());
+    close_alerts(app, |alert| if alert.once { !once } else { !plain });
+    if let Some(error) = app.session.development.take_failure() {
+        let message = tl!("The recording stopped because its file could not be written: {error}");
+        let message = crate::i18n::fmt(message, &[("error", &error)]);
+        alerts::alert(app, message);
+    }
+}
+
+fn close_alerts(app: &mut PhotocraftApp, closed: impl Fn(&OpenAlert) -> bool) {
+    let (gone, open) = std::mem::take(&mut app.development.alerts).into_iter().partition(closed);
+    app.development.alerts = open;
+    for OpenAlert { title, message, .. } in gone {
+        app.session.record_alert_event(false, title.as_deref(), &message);
+    }
+}
+
+/// An alert opened. One of its kind is up at a time, so another one it replaced is closed.
+pub(crate) fn alert_opened(app: &mut PhotocraftApp, once: bool, title: Option<&str>, message: &str) {
+    close_alerts(app, |alert| alert.once == once);
+    if app.session.record_alert_event(true, title, message) {
+        app.development.alerts.push(OpenAlert { once, title: title.map(str::to_owned), message: message.to_owned() });
+    }
+}
+
+/// The menu's rows in this state: none without developer mode, and the running recording's entry stops it.
+pub(super) fn rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
+    if !developer_mode(app) {
+        rows.retain(|row| row.path != [MENU, "Development"]);
+        return;
+    }
+    let running = match app.session.development.kind() {
+        Some(RecordKind::Commands) => RECORD_COMMANDS,
+        Some(RecordKind::Events) => RECORD_EVENTS,
+        None => return,
+    };
+    if let Some(row) = rows.iter_mut().find(|row| row.command.id == running) {
+        *row = Row::new(&[MENU, "Development"], STOP, "Stop Recording").enabled(super::is_enabled(app, STOP));
+    }
+}
+
+/// Starting a recording from the menu asks for its file first.
+pub(super) fn invoke(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    let id = [RECORD_EVENTS, RECORD_COMMANDS].into_iter().find(|command| *command == id)?;
+    if params.get("path").is_some() {
+        return None;
+    }
+    Some(ask_file(app, id))
+}
+
+fn ask_file(app: &mut PhotocraftApp, id: &'static str) -> Result<Value, String> {
+    // The picker writes wherever the person points it, which an automation client has no say in.
+    if app.session.development.client || app.automation_input || app.session.authorize.is_some() {
+        return Err(tl!("Only a person at the desktop can start a recording.").into());
+    }
+    if !app.session.is_enabled(id) {
+        return Err(crate::shortcut_dispatch::disabled_reason(app, id));
+    }
+    let request = PickRequest::save("development-recording").file_name("Action.json").suggested_extension("json").filter("JSON", &["json"]);
+    app.ask_file(request, move |app, picked| {
+        let path = crate::file_dialog::path_strings(&picked).into_iter().next().ok_or_else(|| tl!("No file was chosen.").to_owned())?;
+        app.run(id, json!({"path": path}))
+    })
+}

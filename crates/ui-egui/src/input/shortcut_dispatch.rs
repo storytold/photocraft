@@ -1427,6 +1427,7 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
         }
     }
     if crate::app::framework::run_command(app, ctx, &f.command) {
+        app.session.record_command_event(id);
         record(ctx, id, Outcome::Ran);
         return;
     }
@@ -1529,6 +1530,7 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
     } else if ctx.data(|d| d.get_temp::<bool>(dry_run_id())).unwrap_or(false) {
         Outcome::Ran
     } else {
+        app.session.record_command_event(command_id);
         let reported = std::cell::Cell::new(false);
         let r = if let Some(row) = action {
             // Use the normal command path: synthetic input and every nested action

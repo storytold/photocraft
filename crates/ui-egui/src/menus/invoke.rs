@@ -414,6 +414,9 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     if let Some(r) = crate::tool_reset::invoke(app, id, params) {
         return Some(r);
     }
+    if let Some(r) = super::development::invoke(app, id, params) {
+        return Some(r);
+    }
     // A filter on a type layer asks to rasterize it first (#4303).
     if let Some(r) = crate::rasterize_prompt::intercept_filter(app, id, params) {
         return Some(r);

@@ -126,7 +126,9 @@ pub fn handle(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest
         app.session.authorize = Some(gate);
     }
     let before = crate::automation_preview::snapshot(app);
+    let client = std::mem::replace(&mut app.session.development.client, true);
     let outcome = dispatch(app, ctx, req);
+    app.session.development.client = client;
     // The next request sees the selection the Layers panel filter leaves (#27780).
     crate::layer_filter_ui::settle::settle(app, ctx);
     crate::automation_preview::note_changes(app, &before);

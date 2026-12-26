@@ -136,7 +136,11 @@ fn the_document_title_is_drawn_after_the_last_menu_at_125_percent() {
 fn no_menu_bar_title_is_cut_while_the_access_keys_show() {
     for language in ["en", "de"] {
         let mut h = integrated_app(vec2(1440.0, 800.0), 1.25, move |app| {
-            app.session.edit_prefs(|p| p.interface.language = language.to_owned());
+            app.session.edit_prefs(|p| {
+                p.interface.language = language.to_owned();
+                // The Plugins menu shows only with its Development submenu.
+                p.plug_ins.enable_developer_mode = true;
+            });
             with_unsaved_work(app);
         });
         h.key_press(egui::Key::F10);
