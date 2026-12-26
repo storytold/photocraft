@@ -119,7 +119,7 @@ fn a_recorded_step_holds_the_value_that_was_used_and_can_be_saved() {
     for (id, given, used) in [
         (SHARPEN, json!({"amount": 999}), json!({"amount": 500})),
         (SHAPE_BLUR, json!({"radius": 4}), json!({"radius": 5})),
-        (TILES, json!({"count": 2, "maxOffset": 100.5, "seed": 5}), json!({"count": 2, "maxOffset": 99, "seed": 5})),
+        (TILES, json!({"count": 2, "maxOffset": 100.5}), json!({"count": 2, "maxOffset": 99})),
     ] {
         let mut s = session(false);
         s.execute("actions.record", json!({"name": "A"})).unwrap();

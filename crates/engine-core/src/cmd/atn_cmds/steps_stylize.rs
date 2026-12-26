@@ -195,7 +195,8 @@ pub(super) fn to(id: &str, p: &Value) -> Option<Descriptor> {
         {
             value = json!(n.round());
         }
-        // These run with the closest allowed values, so the file holds those. A fraction inside the range of a whole number is still refused.
+        // These run with the closest allowed values, so the file holds those. A fraction inside the range of a whole number is
+        // still refused, and for Extrude every one.
         let range = match kind {
             Kind::Long(_, min, max) => Some((f64::from(*min), f64::from(*max))),
             Kind::Pixels(_, min, max) => Some((*min, *max)),
@@ -209,7 +210,7 @@ pub(super) fn to(id: &str, p: &Value) -> Option<Descriptor> {
         );
         if limited
             && let Some((min, max)) = range
-            && let Some(n) = value.as_f64().filter(|n| n.is_finite())
+            && let Some(n) = value.as_f64().filter(|n| n.is_finite() && (id != "filter.stylize.extrude" || n.fract() == 0.0))
         {
             value = json!(n.clamp(min, max));
         }
