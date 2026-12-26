@@ -485,7 +485,7 @@ pub(crate) fn free_transform_points(app: &PhotocraftApp) -> bool {
 /// clicked on the canvas or not (#28377); on a pixel layer other than the Background also the work
 /// or saved path a selected component belongs to (the one Path Selection edits). Other layers and
 /// states give `None`, so the icon runs Edit › Free Transform, which
-/// takes the path selected in the Paths panel, else the layer (#29673).
+/// takes [`free_transform_path`]'s path, else the layer (#29673).
 pub(crate) fn task_bar_free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> {
     let st = app.session.active()?;
     let id = st.active_layer?;

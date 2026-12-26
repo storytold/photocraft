@@ -179,16 +179,13 @@ fn name_vector_mask_rows(app: &PhotocraftApp, rows: &mut [Row]) {
 }
 
 /// Edit › Free Transform and Transform read Free Transform Path and Transform Path while they would transform a Work Path
-/// or saved path (#19685, #29673), and with no document open, as in the reference. An open box is named for what it holds. Any
+/// or saved path (#19685, #29673), and with no document open, as in the reference. Any
 /// anchor Direct Selection has selected, even one that spans no area and so still transforms the whole path today, is
 /// the Free Transform Points case (#13209, #19684), and the paths of shape layers and vector masks keep the plain
 /// label: the reference wasn't measured there.
-pub(super) fn free_transform_reads_path(app: &PhotocraftApp) -> bool {
+fn free_transform_reads_path(app: &PhotocraftApp) -> bool {
     if app.session.active().is_none() {
         return true;
-    }
-    if let Some(open) = &app.ui.transform {
-        return open.path.as_ref().is_some_and(|p| p["name"].is_string() && (p["name"] != "layer" || p["saved"] == true) && p.get("anchors").is_none());
     }
     let ds = &app.ui.direct_selection;
     let anchors_selected = app.ui.tool == crate::state::Tool::DirectSelection && !ds.anchors.is_empty() && crate::direct_select::still_valid(app, ds);
@@ -464,13 +461,19 @@ pub(crate) const TRANSFORM_POINTS: &str = "Transform Points";
 pub(super) const FREE_TRANSFORM_PATH: &str = "Free Transform Path";
 pub(super) const TRANSFORM_PATH: &str = "Transform Path";
 
-/// What Edit › Free Transform and the Transform submenu read now, when it is not their catalogue names.
-fn transform_names(app: &PhotocraftApp) -> Option<(&'static str, &'static str)> {
-    if crate::vector_ui::free_transform_points(app) {
-        Some((FREE_TRANSFORM_POINTS, TRANSFORM_POINTS))
+/// What Edit › Free Transform and the Transform submenu read now, when it is not their catalogue names. An open box is
+/// named for what it holds; one still being prepared is a layer's.
+pub(super) fn transform_names(app: &PhotocraftApp) -> Option<(&'static str, &'static str)> {
+    let (points, path) = if let Some(open) = &app.ui.transform {
+        let params = open.path.as_ref()?;
+        let document_path = params["name"].is_string() && (params["name"] != "layer" || params["saved"] == true);
+        (params.get("anchors").is_some(), document_path)
+    } else if app.transform_preparing.is_some() {
+        return None;
     } else {
-        free_transform_reads_path(app).then_some((FREE_TRANSFORM_PATH, TRANSFORM_PATH))
-    }
+        (crate::vector_ui::free_transform_points(app), free_transform_reads_path(app))
+    };
+    if points { Some((FREE_TRANSFORM_POINTS, TRANSFORM_POINTS)) } else { path.then_some((FREE_TRANSFORM_PATH, TRANSFORM_PATH)) }
 }
 
 /// Renames Edit › Transform in a menu path to the title it shows now ([`transform_names`]).

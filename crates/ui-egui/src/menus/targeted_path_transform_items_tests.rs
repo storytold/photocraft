@@ -116,12 +116,15 @@ fn the_layer_keeps_its_own_boxes_while_a_path_is_selected() {
             crate::menus::invoke(app, ctx, "layer.smartObjects.warp", json!({})).map(|_| ()).map_err(|e| e.to_string())
         }),
     ];
-    for (case, begin) in open {
+    // A copy, a placed file and a smart object's Warp stay the layer's with a path tool too.
+    let cases = open.iter().map(|case| (case, Tool::Move)).chain(open[2..].iter().map(|case| (case, Tool::PathSelection)));
+    for ((case, begin), tool) in cases {
         let mut app = app("work");
+        app.ui.tool = tool;
         let ctx = app.ctx().clone();
         begin(&mut app, &ctx).unwrap_or_else(|e| panic!("{case}: {e}"));
-        assert_eq!(box_path(&app), None, "{case}: the box is on the layer");
-        assert_eq!(listed(&mut app, []).0, names("Free Transform", "Transform"), "{case}: the rows name the open box");
+        assert_eq!(box_path(&app), None, "{case}, {tool:?}: the box is on the layer");
+        assert_eq!(listed(&mut app, []).0, names("Free Transform", "Transform"), "{case}, {tool:?}: the rows name the open box");
     }
 
     let mut app = app("work");
@@ -129,6 +132,18 @@ fn the_layer_keeps_its_own_boxes_while_a_path_is_selected() {
     assert_eq!(listed(&mut app, PIXEL_ITEMS), (names("Free Transform", "Transform"), [true, true]), "with a pixel selection");
     invoke(&mut app, "edit.freeTransform");
     assert_eq!(box_path(&app), None, "with a pixel selection the box is on the layer");
+}
+
+/// On the Background alone Rotate is greyed, but over the path's open box it turns the box.
+#[test]
+fn rotate_follows_the_open_box_on_the_path() {
+    let mut app = app("work");
+    let background = app.session.active().unwrap().doc.layers[0].id;
+    app.run("layer.select", json!({"layer": background.0})).unwrap();
+    app.ui.selected_path = Some("work".into());
+    assert_eq!(listed(&mut app, ["edit.freeTransform", "edit.transform.rotate180"]).1, [true, false], "no box open");
+    invoke(&mut app, "edit.freeTransform");
+    assert_eq!(listed(&mut app, ["edit.transform.rotate180"]), (names("Free Transform Path", "Transform Path"), [true]), "the path's box");
 }
 
 #[test]

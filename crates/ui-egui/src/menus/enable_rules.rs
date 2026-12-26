@@ -547,13 +547,17 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     }
     // Free Transform Path works on the Background too: it moves the path, not the pixels.
     let transform = id == "edit.freeTransform" || (id.starts_with("edit.transform.") && id != "edit.transform.again");
-    // An open box answers for what it holds. With none, Rotate and Flip open no box, so with a path selected in the
-    // Paths panel their state stays the layer's (#29673).
+    // An open box answers for what it holds, one still being prepared is a layer's. With none, Rotate and Flip open no
+    // box, so with a path selected in the Paths panel their state stays the layer's (#29673).
     let on_path = || match &app.ui.transform {
-        Some(open) => open.path.is_some(),
-        None => crate::transform_tool::preset_for_command(id).is_none() && crate::vector_ui::panel_path(app).is_some(),
+        Some(open) => open.path.as_ref().is_some_and(|path| path["name"].is_string()),
+        None if app.transform_preparing.is_some() => false,
+        None => {
+            crate::vector_ui::tool_free_transform_path(app).is_some()
+                || (crate::transform_tool::preset_for_command(id).is_none() && crate::vector_ui::panel_path(app).is_some())
+        }
     };
-    if transform && (crate::vector_ui::tool_free_transform_path(app).is_some() || on_path()) {
+    if transform && on_path() {
         return false;
     }
     // So does a targeted alpha channel or the Quick Mask: it transforms instead of the layer (#2835).
