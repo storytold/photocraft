@@ -270,6 +270,17 @@ pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
         let whole: fn(f64) -> f64 = if params.get("preserve").and_then(Value::as_str) == Some("roundness") { f64::floor } else { f64::round };
         return rounded_radius_factor(r, k, whole);
     }
+    // A new Color Halftone call rounds its radius to a whole number (a fraction of exactly one half is left as given), so
+    // 13 px at k = 3 (4.333) would run as 4 proxy px = 12 px. Take the largest factor that divides the rounded radius into
+    // a whole proxy radius of at least 4, which the engine leaves alone; a half keeps full size.
+    if command == "filter.pixelate.colorHalftone" {
+        let Some(r) = params.get("maxRadius").and_then(Value::as_f64).filter(|r| r.is_finite()) else { return k };
+        if r.fract().abs() == 0.5 {
+            return 1;
+        }
+        let radius = r.round().clamp(4.0, 127.0) as u32;
+        return (1..=k).rev().find(|d| radius.is_multiple_of(*d) && radius / d >= 4).unwrap_or(1);
+    }
     // Mosaic rounds its cells to whole pixels: 10 px cells at k = 4 became 3 proxy px = 12 px.
     // Divide the cell size evenly instead.
     match params.get("cellSize").and_then(Value::as_f64) {
