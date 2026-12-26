@@ -70,3 +70,21 @@ fn a_taken_back_step_and_an_earlier_recordings_job_are_left_out() {
     s.execute(STOP, json!({})).unwrap();
     assert_eq!(commands(&std::fs::read_to_string(&path).unwrap()), Vec::<String>::new());
 }
+
+/// A filter that runs on every ink of a Multichannel document is the one step it is in an action (#27246).
+#[test]
+fn a_filter_on_every_ink_is_one_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Action.json");
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    s.execute(RECORD_COMMANDS, json!({"path": path.to_str().unwrap()})).unwrap();
+    s.execute("filter.blur.boxBlur", json!({"radius": 3})).unwrap();
+    s.execute(STOP, json!({})).unwrap();
+
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(commands(&text), ["filter.blur.boxBlur"]);
+    let lines: Vec<Value> = serde_json::from_str(&text).unwrap();
+    assert!(lines[0]["params"].get("target").is_none(), "played elsewhere it finds the inks there");
+}

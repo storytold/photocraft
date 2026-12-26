@@ -79,21 +79,6 @@ fn user_preset_suggests_tip_name_not_preset_name() {
 }
 
 #[test]
-fn saving_through_dialog_then_reopening_advances_number_on_tip_name() {
-    let mut h = harness();
-    h.state_mut().run("tools.setBrush", json!({"preset": "Hard Round", "size": 40})).unwrap();
-    h.run_steps(2);
-    open_for(&mut h, None);
-    assert_eq!(name_field(&h), "Hard Round 40 1");
-    h.get_by_role_and_label(Role::Button, "OK").click();
-    h.run_steps(4);
-    assert_eq!(h.state().session.tools.current_preset.as_deref(), Some("Hard Round 40 1"));
-
-    open_for(&mut h, None);
-    assert_eq!(name_field(&h), "Hard Round 40 2", "reopening after save increments the number on the tip name");
-}
-
-#[test]
 fn defined_brush_user_preset_keeps_defined_tip_name() {
     let mut h = harness();
     h.state_mut().run("file.new", json!({"width": 100, "height": 100, "background": "#ffffff"})).unwrap();

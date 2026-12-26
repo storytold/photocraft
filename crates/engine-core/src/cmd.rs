@@ -73,6 +73,8 @@ mod exposure_mode_refusal_tests;
 pub mod exr_cmds;
 pub mod extra_cmds;
 pub mod file_cmds;
+#[cfg(test)]
+mod flame_history_tests;
 pub mod float_cmds;
 pub mod font_library_cmds;
 pub mod frame_cmds;
@@ -128,6 +130,8 @@ mod layer_mask_delete_no_mask_tests;
 #[cfg(test)]
 mod layer_mask_overlay_per_document_tests;
 pub mod layer_mask_props_cmds;
+#[cfg(test)]
+mod layer_mask_toggle_history_tests;
 pub mod layer_menu_cmds;
 #[cfg(test)]
 mod layer_merge_clipping_mask_tests;
@@ -145,6 +149,8 @@ pub mod mode_cmds;
 pub mod multichannel_cmds;
 #[cfg(test)]
 mod new_document_history_name_tests;
+#[cfg(test)]
+mod new_document_unsaved_tests;
 mod ops;
 mod params;
 pub mod pattern_cmds;
@@ -176,6 +182,8 @@ mod solid_fill_name_counter_tests;
 
 #[cfg(test)]
 mod solid_fill_edit_history_name_tests;
+#[cfg(test)]
+mod tree_history_tests;
 #[cfg(test)]
 mod vibrance_use_legacy_tests;
 
@@ -223,6 +231,8 @@ mod type_match_font_dialog_tests;
 #[cfg(test)]
 mod type_size_step_tests;
 pub mod type_spell_cmds;
+#[cfg(test)]
+mod type_variable_weight_tests;
 pub mod variables_cmds;
 mod vector_clipboard;
 pub mod vector_cmds;
