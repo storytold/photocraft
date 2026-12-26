@@ -310,8 +310,13 @@ fn inline_preview(
 /// is flattened with the inks on top, as the canvas shows the document after OK. The stored result stays without
 /// them, for the channel views.
 fn canvas_buffer(command: &str, doc: &Document) -> photocraft_compose::Buffer {
-    let inked = if command == "image.mode.duotone" { photocraft_engine::mode_cmds::display_document(doc) } else { None };
+    let inked = preview_inks(command, doc);
     photocraft_compose::flatten(inked.as_ref().unwrap_or(doc))
+}
+
+/// Only the Duotone command needs a display layer over its stored preview.
+pub(super) fn preview_inks(command: &str, doc: &Document) -> Option<Document> {
+    if command == "image.mode.duotone" { photocraft_engine::mode_cmds::display_document(doc) } else { None }
 }
 
 /// Round Corners rounds every selected shape layer drawn as a path, but the preview's session selects the active

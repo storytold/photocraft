@@ -1,7 +1,7 @@
 use craft::behavior::CanvasView;
 
 use super::display::{GPU_OUTPUT, LiveProposal, canvas_display, display_doc_live, texture_key};
-use super::filter_preview::filter_channel_preview;
+use super::filter_preview::{filter_channel_preview, preview_inks};
 use super::navigator::navigator_waits_for_drag;
 use super::strokes::live_stroke;
 use super::{Document, PhotocraftApp};
@@ -86,7 +86,10 @@ pub(crate) fn canvas_picture(
     let mut bounds = committed;
     let mut reduced = false;
     if let Some((preview, key)) = filter_channel_preview(app, idx, ctx) {
-        let k = app.filter_preview.as_ref().map_or(1, |p| p.key.k.max(1));
+        // Channel views need the original samples. Only the canvas paints the preview inks.
+        let filter = app.filter_preview.as_ref()?;
+        let k = filter.key.k.max(1);
+        let preview = preview_inks(&filter.key.command, &preview).map_or(preview, std::sync::Arc::new);
         bounds = preview_bounds(committed.size(), preview.size, k);
         (doc, preview_key, reduced) = (preview, key, k > 1);
     }
