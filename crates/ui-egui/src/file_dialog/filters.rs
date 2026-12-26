@@ -139,6 +139,12 @@ pub(crate) fn format_name(ext: &str) -> Option<&'static str> {
     OPEN_FILTERS.iter().find(|(_, exts)| exts.iter().any(|known| ext.eq_ignore_ascii_case(known))).map(|(name, _)| *name)
 }
 
+/// [`OPEN_EXTS`] without the preset libraries and shortcut sets, which are not images, and `.raw`,
+/// whose bare pixel bytes need Raw Options first.
+pub(crate) fn image_exts() -> Vec<&'static str> {
+    OPEN_EXTS.iter().copied().filter(|ext| !matches!(*ext, "abr" | "grd" | "asl" | "pat" | "aco" | "act" | "ase" | "kys" | "raw")).collect()
+}
+
 /// `req` with the Open picker's types: All Formats then one type per format, or, for a command
 /// that reads one kind of file (`extensions` given), only those as "Supported Files", so it does
 /// not inherit the image formats.

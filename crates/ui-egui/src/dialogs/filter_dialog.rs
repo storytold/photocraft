@@ -2862,7 +2862,11 @@ pub(crate) fn ask_displace_map(app: &mut PhotocraftApp, command: String, result:
     let doc = app.active_doc_id()?;
     let token = crate::actions::token_of(app, result.id);
     let captured = crate::dialogs::params::captured(app, &command);
-    let request = PickRequest::open("displacementMap").title(tl!("Choose a displacement map"));
+    // PSD maps first; the other images the map reader imports, such as PNG, stay selectable.
+    let request = PickRequest::open("displacementMap")
+        .title(tl!("Choose a displacement map"))
+        .filter(tl!("PSD displacement maps"), &["psd"])
+        .filter(tl!("Supported Files"), &crate::file_dialog::image_exts());
     app.ask_file(request, move |app, picked| {
         let path = match picked {
             Picked::Paths(paths) => paths.into_iter().next().ok_or("no displacement map was chosen")?,
