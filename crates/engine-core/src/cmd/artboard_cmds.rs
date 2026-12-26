@@ -363,6 +363,10 @@ fn grow_canvas_by_steps(doc: &mut Document, extra: &[Rect], whole_steps: bool) -
 #[path = "artboard_cmds/from_group_canvas_growth_tests.rs"]
 mod from_group_canvas_growth_tests;
 
+#[cfg(test)]
+#[path = "artboard_cmds/preset_orientation_tests.rs"]
+mod preset_orientation_tests;
+
 /// Grow the canvas so every artboard fits. Photoshop's artboard documents grow in every
 /// direction: a board left of or above the origin shifts the whole document (boards, their
 /// contents, guides, paths…) right/down by its overhang, then the canvas grows to show it. An
@@ -842,7 +846,9 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
     let mut base = xywh(old.rect);
     if let Some(name) = preset.as_deref().filter(|n| !n.is_empty()) {
         let (w, h) = preset_size(name).ok_or_else(|| bad(cmd, format!("unknown preset `{name}`")))?;
-        (base[2], base[3]) = (i64::from(w), i64::from(h));
+        // Apply the long side along the board's long axis. A square starts in portrait.
+        let (short, long) = (i64::from(w.min(h)), i64::from(w.max(h)));
+        (base[2], base[3]) = if base[2] > base[3] { (long, short) } else { (short, long) };
     }
     let rect = rect_param(p, base, cmd)?;
     let background = background_param(p, cmd)?;
