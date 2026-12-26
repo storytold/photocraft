@@ -147,7 +147,7 @@ fn remembered_warp_values_never_override_the_layers_warp() {
     assert_eq!(shown(&fields), ("flag", -30.0, 20.0, -10.0, "vertical"));
 }
 
-/// A PSD can carry a style without a short id: the dialog shows None with the layer's values.
+/// A PSD can carry a style without a short id: the dialog shows None and keeps the layer's values.
 #[test]
 fn an_unknown_warp_style_opens_at_none_with_the_layers_values() {
     let mut app = app_with_type();
@@ -173,7 +173,9 @@ fn warp_text_dialog_previews_the_warp_without_editing_the_document() {
     let layer = app.session.active().unwrap().active_layer.unwrap();
     let mut h = harness(app);
     assert!(h.query_by_label("Preview").is_some(), "the dialog offers Preview");
-    edit_and_preview(&mut h, id, json!({"style": "arc", "bend": 40.0}));
+    // The style first: with None the other rows take no value (#32425).
+    edit_and_preview(&mut h, id, json!({"style": "arc"}));
+    edit_and_preview(&mut h, id, json!({"bend": 40.0}));
     let app = h.state();
     let shown = app.filter_preview.as_ref().and_then(|p| p.result.clone()).expect("a preview");
     assert_eq!(warp_of(&shown, layer).map(|w| (w.style, w.value)), Some(("warpArc".to_string(), 40.0)));
