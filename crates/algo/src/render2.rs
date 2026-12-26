@@ -1179,9 +1179,9 @@ impl Default for FrameSpec {
             lines: 1,
             thickness: 30.0,
             fade: 0.0,
-            vine_color: [0.25, 0.4, 0.15, 1.0],
-            flower_color: [0.9, 0.3, 0.45, 1.0],
-            leaf_color: [0.3, 0.6, 0.2, 1.0],
+            vine_color: [64.0 / 255.0, 84.0 / 255.0, 35.0 / 255.0, 1.0],
+            flower_color: [0.0, 88.0 / 255.0, 220.0 / 255.0, 1.0],
+            leaf_color: [128.0 / 255.0, 215.0 / 255.0, 72.0 / 255.0, 1.0],
             seed: 0,
         }
     }

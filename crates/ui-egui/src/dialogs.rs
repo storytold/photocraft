@@ -1267,6 +1267,8 @@ mod paths_export_default_tests;
 #[cfg(test)]
 mod paths_export_document_bounds_tests;
 pub(crate) mod pattern_fill_ui;
+#[cfg(test)]
+mod picture_frame_swatches_tests;
 pub mod preset_group_prompt;
 #[cfg(test)]
 mod proof_setup_ok_tests;
