@@ -7,7 +7,7 @@ use serde_json::json;
 
 use super::resident::{DEVELOPED, developed, released};
 use super::sync_tests::{kept, shown, ui};
-use super::tests::raw_app;
+use super::tests::{open_read, raw_app};
 use super::{CameraRaw, PhotocraftApp, filmstrip};
 
 /// A second raw of the size of [`raw_app`]'s, darker.
@@ -79,7 +79,7 @@ fn queued_beside(
             folder.write(&format!("IMG_{i:04}.xmp"), sidecar.as_bytes());
         }
         let path = folder.write(&format!("IMG_{i:04}.nef"), bytes);
-        app.open_file(&path, bytes).unwrap();
+        open_read(&mut app, &path, bytes);
         paths.push(path);
     }
     assert_eq!(app.raw_shelf.len(), count, "every raw waits in the filmstrip");
@@ -105,7 +105,7 @@ fn dark_alone_after(tag: &str, prepare: impl Fn(&mut PhotocraftApp)) -> (Box<Pho
     let ctx = app.ctx().clone();
     let folder = Folder::new(tag);
     let path = folder.write("IMG_dark.nef", &darker_dng());
-    app.open_file(&path, &darker_dng()).unwrap();
+    open_read(&mut app, &path, &darker_dng());
     (app, ctx, folder, path)
 }
 
@@ -714,7 +714,7 @@ fn a_rewrite_that_looks_the_same_is_not_a_move() {
     let take = |n: u8| [dng.as_slice(), &[n; 16]].concat();
     let paths: Vec<String> = (0..6).map(|i| folder.write(&format!("IMG_{i:04}.nef"), &take(1))).collect();
     for path in &paths {
-        app.open_file(path, &take(1)).unwrap();
+        open_read(&mut app, path, &take(1));
     }
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     show(&mut app, &ctx, &[1, 2, 3]);

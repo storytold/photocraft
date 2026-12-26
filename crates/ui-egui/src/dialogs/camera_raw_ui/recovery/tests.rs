@@ -9,7 +9,7 @@ use photocraft_io::camera_raw_xmp::{self as xmp, Marks};
 use serde_json::{Value, json};
 
 use super::super::sync_tests::{kept, shown, ui};
-use super::super::tests::raw_app;
+use super::super::tests::{open_read, raw_app};
 use super::super::{filmstrip, menu, sidecar_path};
 use super::{CameraRaw, Edited, LIVE, OFFERED, Offer, Photo, PhotocraftApp, hosted};
 
@@ -61,7 +61,7 @@ impl Shoot {
     /// Opens every raw in the dialog, the first one shown.
     fn review(&self, app: &mut PhotocraftApp, ctx: &egui::Context) {
         for path in &self.raws {
-            app.open_file(path, &self.dng).unwrap();
+            open_read(app, path, &self.dng);
         }
         assert_eq!(app.raw_shelf.len(), self.raws.len());
         filmstrip::open_held(app, ctx, 0).unwrap();
@@ -261,7 +261,7 @@ fn discard_removes_the_record_and_an_unanswered_question_keeps_it() {
     shoot.untouched();
 
     // A photo opened afterwards is as its file and sidecar say.
-    app.open_file(&shoot.raws[0], &shoot.dng).unwrap();
+    open_read(&mut app, &shoot.raws[0], &shoot.dng);
     assert!(kept(&app, 0).is_none() && !app.raw_shelf[0].raw.trash);
 }
 
@@ -364,8 +364,8 @@ fn changes_a_done_saved_are_not_recorded_and_later_ones_start_from_them() {
     // A photo beside it whose change can't be saved keeps the dialog open.
     let other = shoot.dir.join("photos").join("other.dng").to_string_lossy().into_owned();
     std::fs::write(&other, &shoot.dng).unwrap();
-    app.open_file(&shoot.raws[0], &shoot.dng).unwrap();
-    app.open_file(&other, &shoot.dng).unwrap();
+    open_read(&mut app, &shoot.raws[0], &shoot.dng);
+    open_read(&mut app, &other, &shoot.dng);
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     ui(&mut app, &ctx, json!({"set": {"show": 1}})).unwrap();
     ui(&mut app, &ctx, json!({"set": {"exposure": 1.0}})).unwrap();
