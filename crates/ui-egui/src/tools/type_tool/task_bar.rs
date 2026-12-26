@@ -204,8 +204,12 @@ impl NumberValue for ShownSize {
 }
 
 /// The Size field can only give back one value on Escape. Keep the original point sizes of
-/// a mixed selection, in the character offsets used by type.setStyle.
+/// a mixed selection, in the character offsets used by type.setStyle. None at a bare caret, whose size is
+/// for the letters typed next (#34075).
 fn size_spans(app: &PhotocraftApp) -> Vec<([usize; 2], f32)> {
+    if app.ui.text_edit.as_ref().is_some_and(|ed| ed.caret == ed.anchor) {
+        return Vec::new();
+    }
     let Some(text) = super::defaults::target_text(app) else { return Vec::new() };
     if text.runs.len() < 2 {
         return Vec::new();
