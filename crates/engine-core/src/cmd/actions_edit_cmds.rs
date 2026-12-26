@@ -25,7 +25,7 @@ pub use insert_path::selected_path as selected_recording_path;
 pub(crate) use library_commands::enabled as library_change_enabled;
 pub use library_commands::{BASICS_SET, LibraryUndo, undo_library_label};
 pub(crate) use library_commands::{confirmed_idle, publish_library};
-pub use record_again::{RecordAgainTarget, target as record_again_target};
+pub use record_again::{RecordAgainTarget, target as record_again_target, warp_text_refusal as record_again_warp_text_refusal};
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }

@@ -72,6 +72,34 @@ fn a_refused_warp_leaves_a_floating_selection_floating() {
     assert!(s.active().unwrap().floating.is_some());
 }
 
+/// Record Again runs the step's Warp Text on the new settings' layers: refused for a lock, it leaves the floating
+/// selection floating and the stored step as it was.
+#[test]
+fn a_refused_record_again_leaves_a_floating_selection_floating() {
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+    let (mut s, [locked, free]) = session();
+    s.actions_mut().list.push(Action::new("Warp", vec![ActionStep::new("type.warpText", json!({"style": "arc", "layer": free.0}))])).unwrap();
+    lock_position(&mut s, locked);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let painted = s.active().unwrap().active_layer.unwrap();
+    s.edit("paint", |doc, _| {
+        doc.layer_mut(painted).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 40, 40), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap();
+    let steps = s.active().unwrap().history.entries().len();
+    let stored = s.actions().list.actions()[0].steps.clone();
+    let error = s.execute("actions.recordAgain", json!({"action": "Warp", "step": 0, "params": {"style": "flag", "layer": locked.0}})).unwrap_err();
+    assert!(error.to_string().contains("locked"), "{error}");
+    assert!(s.active().unwrap().floating.is_some(), "still floating");
+    assert_eq!(s.active().unwrap().history.entries().len(), steps, "no history step");
+    assert_eq!(s.actions().list.actions()[0].steps, stored, "the stored step is as it was");
+    // A layer that isn't locked records again.
+    s.execute("actions.recordAgain", json!({"action": "Warp", "step": 0, "params": {"style": "flag", "layer": free.0}})).unwrap();
+}
+
 #[test]
 fn other_text_changes_keep_working_under_a_locked_position() {
     let (mut s, [locked, _]) = session();

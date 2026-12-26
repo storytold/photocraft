@@ -253,8 +253,9 @@ fn a_position_locked_layer_is_still_warped_while_its_text_is_edited() {
     assert!(warp(&app).is_some());
 }
 
-/// Record Again and an Actions step open the same editor on a saved step, whatever the selected layer's lock: the run
-/// decides, so the settings stay editable.
+/// Record Again and an Actions step open the same editor on a saved step, whatever the selected layer's lock: the saved
+/// step's own receiver is judged when the answer is taken (an Actions step runs on its recorded layers; Record Again
+/// refuses a locked one at OK and keeps the editor, see `record_again_of_warp_text_on_a_locked_layer_keeps_its_editor_and_step`).
 #[test]
 fn a_saved_warp_text_step_opens_its_editor_over_a_position_locked_selection() {
     let mut app = app_with_type();

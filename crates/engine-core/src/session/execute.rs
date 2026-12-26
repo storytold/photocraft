@@ -139,6 +139,13 @@ impl Session {
         {
             return Err(EngineError::Other(why.into()));
         }
+        // Record Again of a Warp Text step runs that warp on the new settings' layers, so the same refusal comes first.
+        if id == "actions.recordAgain"
+            && crate::float_cmds::drops_for(self, id)
+            && let Some(why) = crate::actions_edit_cmds::record_again_warp_text_refusal(self, &run_params)
+        {
+            return Err(EngineError::Other(why.into()));
+        }
         // A document with no room for another channel likewise (#29077).
         if crate::float_cmds::drops_for(self, id) {
             channel_cmds::admit_command(self, id, &run_params)?;

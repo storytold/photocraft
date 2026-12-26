@@ -251,11 +251,14 @@ fn pause_for_dialog(app: &mut PhotocraftApp, action: &Action, step: usize, id: &
     let token = app.paused_playbacks.pause(PlayRef::of(action), step + 1, app.session.authorize);
     // A dialog on a document target may switch to a layer-owned one, so remember the receiver of
     // every implicit step for run_step_dialog's confirmation check.
+    let explicit_layer = params.get("layer").filter(|layer| !layer.is_null()).cloned();
+    let explicit_layers = params.get("layers").filter(|layers| !layers.is_null()).cloned();
     let receiver = params.get("layer").is_none_or(Value::is_null).then_some(active_layer);
     if let Some(paused) = app.paused_playbacks.paused.get_mut(&token) {
         paused.dialog = Some(dialog);
         paused.filter_receiver = receiver;
-        paused.explicit_layer = params.get("layer").filter(|layer| !layer.is_null()).cloned();
+        paused.explicit_layer = explicit_layer;
+        paused.explicit_layers = explicit_layers;
         paused.hidden = crate::filter_dialog::hidden_values(id, params);
     }
     Ok(dialog)
@@ -1068,6 +1071,9 @@ pub(crate) struct PausedPlayback {
     /// The layer the recorded step names. The settings editor has no row for it, so the confirmed command takes it
     /// from here: the step keeps its receiver, whatever layer is active at OK.
     pub(super) explicit_layer: Option<Value>,
+    /// The layers the recorded step names in `layers`. A dialog that opens on the selected layers (Warp Text) holds
+    /// them in its own `layers`, which has no row either, so the confirmed command takes these in its place.
+    pub(super) explicit_layers: Option<Value>,
     /// The recorded values the settings editor hides ([`crate::filter_dialog::hidden_values`]): the confirmed
     /// command takes them from here, as the recorded step made them.
     pub(super) hidden: serde_json::Map<String, Value>,
@@ -1168,6 +1174,7 @@ impl PausedPlaybacks {
                 dialog: None,
                 filter_receiver: None,
                 explicit_layer: None,
+                explicit_layers: None,
                 hidden: serde_json::Map::new(),
                 menu_editor: None,
                 callers: Vec::new(),
@@ -1272,6 +1279,9 @@ fn run_paused_command(app: &mut PhotocraftApp, token: u64, command: &str, params
     let mut params = params;
     if let (Some(layer), Some(object)) = (&paused.explicit_layer, params.as_object_mut()) {
         object.entry("layer").or_insert_with(|| layer.clone());
+    }
+    if let (Some(layers), Some(object)) = (&paused.explicit_layers, params.as_object_mut()) {
+        object.insert("layers".into(), layers.clone());
     }
     crate::filter_dialog::add_hidden_values(&mut params, &paused.hidden);
     check_menu_editor(app, paused, command, &params)?;

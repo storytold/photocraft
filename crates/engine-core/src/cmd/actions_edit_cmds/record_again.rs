@@ -38,6 +38,21 @@ pub fn target(s: &Session, p: &Value) -> Result<RecordAgainTarget> {
     Ok(RecordAgainTarget { action, step, command, params })
 }
 
+/// Why Record Again with `p` would be refused for Warp Text's position lock (#32434): the run executes the step's
+/// command on the layers the new settings name, which `type.warpText` refuses. Judged before the dispatch drops a
+/// floating selection, so a refused request leaves it floating. None for any other step, and for what the run itself
+/// refuses on other grounds.
+pub fn warp_text_refusal(s: &Session, p: &Value) -> Option<&'static str> {
+    let selected = target(s, p).ok()?;
+    if selected.command != "type.warpText" {
+        return None;
+    }
+    let mut params = p.get("params").filter(|p| p.is_object()).cloned()?;
+    forget_attached_indices(&selected.command, &mut params);
+    let resolved = crate::actions_cmds::playback_params(s, &selected.command, &params).ok()?;
+    crate::type_extra_cmds::warp_text_refusal(s, &resolved)
+}
+
 /// Keep the original definition on invalid settings, denied execution or changed ownership.
 pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let selected = target(s, p)?;

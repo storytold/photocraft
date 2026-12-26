@@ -2656,3 +2656,55 @@ fn a_recorded_folder_copy_keeps_the_layers_the_command_keeps() {
     assert_eq!((seen[1].1, seen[2]), (false, (layers, true)));
     assert_eq!(app.session.active().unwrap().doc.layers.len(), layers, "the open document keeps its layers");
 }
+
+/// A document with two type layers, the second one active and selected, and its position locked. Returns their ids.
+fn two_type_layers_the_selected_one_locked(app: &mut PhotocraftApp) -> [u64; 2] {
+    app.run("file.new", json!({"width": 400, "height": 200})).unwrap();
+    let mut ids = [0; 2];
+    for (slot, y) in ids.iter_mut().zip([60, 140]) {
+        app.run("type.create", json!({"x": 20, "y": y, "text": "Warp", "size": 40})).unwrap();
+        *slot = app.session.active().unwrap().active_layer.unwrap().0;
+    }
+    app.run("layer.lockLayers", json!({"position": true})).unwrap();
+    ids
+}
+
+/// Whether the type layer `id` has a warp.
+fn is_warped(app: &PhotocraftApp, id: u64) -> bool {
+    match &app.session.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).unwrap().content {
+        photocraft_doc::LayerContent::Text(text) => text.warp.is_some(),
+        _ => panic!("a type layer"),
+    }
+}
+
+/// #32434: a Warp Text step recorded on `layers` and played with its dialog on keeps its recorded receiver at OK: the
+/// editor opens on the selected layers, and a position-locked selection does not decide the step.
+#[test]
+fn a_warp_text_step_with_its_dialog_on_warps_its_recorded_layers_not_the_selection() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let [recorded, locked] = two_type_layers_the_selected_one_locked(&mut app);
+    let mut action = new_action("Warp", vec![("type.warpText".into(), json!({"style": "arc", "layers": [recorded]}))]);
+    action.dialogs.insert(0);
+    add_action(&mut app, action);
+    let paused = play(&mut app, &json!({"action": "Warp"})).unwrap();
+    answer_ok(&mut app, paused["paused"]["dialog"].as_u64().unwrap()).unwrap();
+    assert!(is_warped(&app, recorded), "the recorded layer is warped");
+    assert!(!is_warped(&app, locked), "the selected, locked layer is not");
+}
+
+/// #32434: a Record Again whose Warp Text the run would refuse for a position lock says so at OK, with the editor and
+/// the stored step as they were: the settings are not lost.
+#[test]
+fn record_again_of_warp_text_on_a_locked_layer_keeps_its_editor_and_step() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    two_type_layers_the_selected_one_locked(&mut app);
+    add_action(&mut app, new_action("Warp", vec![("type.warpText".into(), json!({"style": "arc"}))]));
+    let stored = pairs(&app, 0);
+    let editor = record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
+    set_field(&mut app, editor, "style", json!("flag")).unwrap();
+    let error = answer_ok(&mut app, editor).unwrap_err();
+    assert!(error.contains("locked"), "{error}");
+    assert!(open_id(&app, editor).is_some(), "the editor stays open");
+    assert_eq!(dialog_fields(&app, editor)["style"], "flag", "with the new settings");
+    assert_eq!(pairs(&app, 0), stored, "the stored step is as it was");
+}

@@ -104,6 +104,11 @@ fn judge(app: &PhotocraftApp, held: &Held, command: &str, params: &Value) -> Res
     request["params"] = params.clone();
     authorize(app, held, COMMAND, &request)?;
     authorize(app, held, &held.command, params)?;
+    // The run refuses a Warp Text on a position-locked layer and keeps the old step. Say so here, while the editor and
+    // its settings are still open (#32434).
+    if let Some(message) = photocraft_engine::actions_edit_cmds::record_again_warp_text_refusal(&app.session, &request) {
+        return Err(tl!(message).into());
+    }
     Ok(request)
 }
 

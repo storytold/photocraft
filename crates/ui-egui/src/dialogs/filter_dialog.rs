@@ -1281,7 +1281,8 @@ pub fn open_previewing(app: &mut PhotocraftApp, command: &str) -> Result<DialogI
 
 /// Choosing Type › Warp Text… on a type layer with a locked position: the alert says so instead of the dialog
 /// (#32434). It judges the layers the menu will warp (the edited text or the selected type layers) and belongs to that
-/// entry alone: Record Again and an Actions step open the same editor on a saved step, which the run decides later.
+/// entry alone: Record Again and an Actions step open the same editor on a saved step, whose own receiver is judged
+/// later (an Actions step runs on its recorded layers; Record Again refuses a locked receiver at OK).
 pub(crate) fn refuse_locked_warp_text(app: &mut PhotocraftApp) -> Result<(), String> {
     if let Some(targets) = crate::type_tool::formatting_params(app)
         && let Some(message) = photocraft_engine::type_extra_cmds::warp_text_refusal(&app.session, &targets)
