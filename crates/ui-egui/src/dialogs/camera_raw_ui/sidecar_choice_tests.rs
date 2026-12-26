@@ -315,7 +315,7 @@ fn enabling_sidecars_after_queueing_applies_and_preserves_the_unshown_crop() {
     let crop = Crop { top: 0.25, left: 0.125, bottom: 0.75, right: 0.625 };
     let mut settings = CameraRaw::default();
     settings.exposure = 1.0;
-    for (tag, save_only) in [("unshown-crop-open", false), ("unshown-crop-done", true)] {
+    for (tag, save_only, edit) in [("unshown-crop-open", false, false), ("unshown-crop-done", true, false), ("unshown-crop-edit", true, true)] {
         let (mut app, dng, dir, first_path, written) = raw_with_sidecar(tag, None);
         let ctx = app.ctx().clone();
         let second_path = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
@@ -331,7 +331,27 @@ fn enabling_sidecars_after_queueing_applies_and_preserves_the_unshown_crop() {
         filmstrip::open_held(&mut app, &ctx, 0).unwrap();
         app.run("prefs.set", json!({"values": {"rawDefaults.writeXmpSidecars": true, "rawDefaults.ignoreXmpSidecars": false}})).unwrap();
 
-        if save_only {
+        if save_only && !edit {
+            let before = std::fs::read(&second_sidecar).unwrap();
+            let modified = std::fs::metadata(&second_sidecar).unwrap().modified().unwrap();
+            let reply = done(&mut app, &ctx).unwrap();
+            assert_eq!(reply["saved"], json!([]));
+            assert!(written.lock().unwrap().is_empty(), "an unchanged crop must not trigger a write");
+            let after = std::fs::read(&second_sidecar).unwrap();
+            assert_eq!(after, before);
+            assert_eq!(std::fs::metadata(&second_sidecar).unwrap().modified().unwrap(), modified);
+            let mut decoded = CameraRaw::default();
+            assert_eq!(load(&mut decoded, &after).unwrap().crop, Some(crop));
+            assert_eq!(decoded.exposure, settings.exposure);
+        } else if save_only {
+            // Edit through the dialog. A shelf-only change is overwritten
+            // by the live workspace when Done collects the visible settings.
+            for set in [json!({"show": 1}), json!({"exposure": 1.0, "contrast": 17})] {
+                menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": set}})).unwrap().unwrap();
+                for _ in 0..3 {
+                    crate::canvas::testing::frame(&mut app);
+                }
+            }
             let reply = done(&mut app, &ctx).unwrap();
             assert_eq!(reply["saved"], json!(["IMG_0101.xmp"]));
             let writes = written.lock().unwrap();
@@ -340,6 +360,7 @@ fn enabling_sidecars_after_queueing_applies_and_preserves_the_unshown_crop() {
             let mut saved = CameraRaw::default();
             assert_eq!(load(&mut saved, bytes).unwrap().crop, Some(crop));
             assert_eq!(saved.exposure, settings.exposure);
+            assert_eq!(saved.contrast, 17.0);
         } else {
             let opened = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().unwrap();
             assert_eq!(opened["opened"].as_array().map(Vec::len), Some(2));

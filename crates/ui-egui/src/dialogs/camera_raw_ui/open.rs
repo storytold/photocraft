@@ -119,7 +119,17 @@ pub(super) fn open_raw(app: &mut PhotocraftApp, ctx: &egui::Context, raw: RawOpe
 
 /// [`open_raw`], or with `kept` settings and the settings they started from (a filmstrip raw
 /// shown again).
-pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut raw: RawOpen, kept: Option<(CameraRaw, CameraRaw)>) -> Result<(), String> {
+pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, raw: RawOpen, kept: Option<(CameraRaw, CameraRaw)>) -> Result<(), String> {
+    start_raw(app, ctx, raw, kept)?;
+    // The dialog is back after a Done that could not keep everything: that outlasts the name of a sidecar.
+    if let Some(status) = app.raw_done_status.take() {
+        app.ui.status = status;
+        app.ui.status_error = true;
+    }
+    Ok(())
+}
+
+fn start_raw(app: &mut PhotocraftApp, ctx: &egui::Context, mut raw: RawOpen, kept: Option<(CameraRaw, CameraRaw)>) -> Result<(), String> {
     // A filmstrip entry may have captured its crop before the user changed this preference.
     // Recheck at display time so an ignored sidecar cannot affect the eventual open.
     if app.session.prefs().raw_defaults.ignore_xmp_sidecars {

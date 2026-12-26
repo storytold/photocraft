@@ -80,6 +80,8 @@ fn shown_marks(marks: &photocraft_io::camera_raw_xmp::Marks) -> photocraft_io::c
 pub(super) enum Stored {
     /// Written: the sidecar's name.
     Written(String),
+    /// Identical PhotoCraft packet already present. No write was requested.
+    Unchanged,
     /// Nothing to keep: default settings, no rating or label, and no sidecar of ours to update.
     Defaults,
     /// This raw can't keep a sidecar here: an automation request, a DNG or a raw without a path,
@@ -103,8 +105,15 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
     let Some(path) = raw.path.as_deref().filter(|p| !is_dng(p)) else { return Stored::Skipped };
     let sidecar = sidecar_path(path);
     let name = crate::file_open::display_name(&sidecar);
-    match existing_sidecar_is_ours(&sidecar) {
-        Some(false) => {
+    let previous = match existing_packet(&sidecar) {
+        Ok(previous) => previous,
+        Err(error) => {
+            crate::notices::error(app, crate::i18n::fmt(tl!("Could not write {name}: {error}"), &[("name", &name), ("error", &error.to_string())]));
+            return Stored::Failed;
+        }
+    };
+    match &previous {
+        Some(Err(())) => {
             let kept = crate::i18n::fmt(tl!("Kept {name}: written by another application"), &[("name", &name)]);
             crate::notices::post(app, kept, Vec::new(), craft::theme::variant::Tone::Neutral, None);
             return Stored::Skipped;
@@ -115,6 +124,9 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
     // The crop it opened with stays in the file, though the dialog has no control for it; the rating and label go
     // beside the settings.
     let bytes = photocraft_io::camera_raw_xmp::save_sidecar(params, raw.crop, &raw.marks).into_bytes();
+    if matches!(previous, Some(Ok(packet)) if packet == bytes) {
+        return Stored::Unchanged;
+    }
     let Some(write) = app.services.write.as_mut() else { return Stored::Skipped };
     if let Err(e) = write(&sidecar, &bytes) {
         crate::notices::error(app, crate::i18n::fmt(tl!("Could not write {name}: {error}"), &[("name", &name), ("error", &e)]));
@@ -123,12 +135,24 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
     Stored::Written(name)
 }
 
-/// `None` when there is no sidecar at `sidecar`, else whether PhotoCraft wrote it. One that
-/// can't be read or is too large to be ours counts as another application's.
+/// `Ok(None)` when there is no sidecar at `sidecar`, else the bytes of a PhotoCraft packet, or
+/// `Err(())` for anything else there: one that can't be read or is too large to be ours counts as
+/// another application's. A lookup that fails for any reason but "not found" is an error: what is
+/// at the path is unknown.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn existing_sidecar_is_ours(sidecar: &str) -> Option<bool> {
-    std::fs::symlink_metadata(sidecar).ok()?;
-    Some(read_bounded(sidecar).is_some_and(|b| photocraft_io::camera_raw_xmp::is_photocraft_xmp(&b)))
+fn existing_packet(sidecar: &str) -> std::io::Result<Option<Result<Vec<u8>, ()>>> {
+    match std::fs::symlink_metadata(sidecar) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    Ok(Some(read_bounded(sidecar).filter(|b| photocraft_io::camera_raw_xmp::is_photocraft_xmp(b)).ok_or(())))
+}
+
+/// `None` when there is no sidecar at `sidecar`, else whether PhotoCraft wrote it.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) fn existing_sidecar_is_ours(sidecar: &str) -> std::io::Result<Option<bool>> {
+    Ok(existing_packet(sidecar)?.map(|packet| packet.is_ok()))
 }
 
 /// The bytes of the regular file at `path` when it holds at most
@@ -143,8 +167,8 @@ pub(super) fn read_bounded(path: &str) -> Option<Vec<u8>> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn existing_sidecar_is_ours(_: &str) -> Option<bool> {
-    None
+fn existing_packet(_: &str) -> std::io::Result<Option<Result<Vec<u8>, ()>>> {
+    Ok(None)
 }
 
 /// Save Settings…: the dialog's settings as a Camera Raw `.xmp` settings file.
