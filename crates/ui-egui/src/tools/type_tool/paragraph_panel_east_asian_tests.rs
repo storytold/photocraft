@@ -53,10 +53,16 @@ fn the_lists_show_with_east_asian_features_and_set_the_targeted_paragraphs() {
     assert!(y(&h, Role::ComboBox, "Mojikumi") < y(&h, Role::CheckBox, "Hyphenate"), "the lists stand above Hyphenate");
     assert_eq!(steps(&h), before, "a feature set is no history state");
 
-    // Of the whole layer.
+    // Of the whole layer. The list shows the pick, and the panel says that the layout does not follow it.
+    let note = |h: &Panel| h.query_by_label_contains("do not follow it yet").is_some();
+    let shown = |h: &Panel, list| h.get_by_role_and_label(Role::ComboBox, list).value();
+    let none = shown(&h, "Kinsoku");
+    pick(&mut h, "Kinsoku", "None");
+    assert!(steps(&h) == before && !note(&h), "the entry in force is no step");
     pick(&mut h, "Kinsoku", "JIS Maximum");
     assert_eq!(sets(&h), [(Kinsoku::JisMaximum, Mojikumi::None)]);
     assert_eq!(steps(&h), before + 1);
+    assert!(note(&h) && shown(&h, "Kinsoku") != none && shown(&h, "Mojikumi") == none);
     // Of the paragraph with the caret alone.
     h.state_mut().ui.text_edit = Some(crate::state::TextEdit {
         layer: id.0,

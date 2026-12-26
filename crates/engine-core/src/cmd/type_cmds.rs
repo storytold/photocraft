@@ -122,13 +122,13 @@ fn check_auto_leading(p: &Value) -> std::result::Result<(), String> {
     }
 }
 
-/// The `check_params` hook: an `autoLeading` outside 0 to 500 % is refused before a floating selection drops, so a
+/// The `check_params` hook: an `autoLeading` outside 0 to 500 % or an unknown `kinsoku` or `mojikumi` is refused before a floating selection drops, so a
 /// refused call changes nothing and adds no History step. The commands check it again when they run (direct callers).
 pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
     if !matches!(id, "type.create" | "type.createSelection" | "type.setStyle" | "type.edit") {
         return Ok(());
     }
-    // `type.edit` takes paragraph keys only in its `paragraph` object: a top-level or per-run `autoLeading` is not read.
+    // `type.edit` takes paragraph keys only in its `paragraph` object: a top-level or per-run one is not read.
     if id == "type.edit" {
         return match p.get("paragraph") {
             Some(para) => check_auto_leading(para).and_then(|()| check_kinsoku_mojikumi(para)).map_err(|m| bad(id, format!("paragraph: {m}"))),
@@ -592,13 +592,14 @@ fn digits_of(v: &str) -> Option<Digits> {
     })
 }
 
+/// Keys of `type.setStyle` that pick targets or steer History, not a style.
+const STYLE_META: [&str; 5] = ["layer", "layers", "range", "metricsAsShown", "coalesce"];
+
 /// The History name of a `type.setStyle` call, as in the reference (#12048): only character keys
 /// are Set Character Style, only paragraph keys Set Paragraph Style; a mix was not measured.
 fn style_label(p: &Value) -> &'static str {
-    // Keys that pick targets or steer History, not a style.
-    const META: [&str; 5] = ["layer", "layers", "range", "metricsAsShown", "coalesce"];
     let keys: Vec<&str> =
-        p.as_object().map(|o| o.keys().map(String::as_str).filter(|k| !META.contains(k) && !k.starts_with("__")).collect()).unwrap_or_default();
+        p.as_object().map(|o| o.keys().map(String::as_str).filter(|k| !STYLE_META.contains(k) && !k.starts_with("__")).collect()).unwrap_or_default();
     let para = keys.iter().filter(|k| apply_para_props(&mut ParagraphStyle::default(), &json!({ **k: p[**k].clone() }))).count();
     match (para, keys.len() - para) {
         (0, 1..) => "Set Character Style",
@@ -613,10 +614,11 @@ const KINSOKU_NAMES: [(&str, Kinsoku); 3] = [("none", Kinsoku::None), ("jisWeak"
 const MOJIKUMI_NAMES: [(&str, Mojikumi); 5] =
     [("none", Mojikumi::None), ("set1", Mojikumi::Set1), ("set2", Mojikumi::Set2), ("set3", Mojikumi::Set3), ("set4", Mojikumi::Set4)];
 
-/// The setting that the paragraph key `key` of `p` names in `names`; `None` without the key, an error for another value.
+/// The setting that the paragraph key `key` of `p` names in `names`, in any letter case, as `type.info` reports it in another;
+/// `None` without the key or for null, an error for another value.
 fn named_setting<T: Clone>(p: &Value, key: &str, names: &[(&str, T)]) -> std::result::Result<Option<T>, String> {
-    let Some(v) = p.get(key) else { return Ok(None) };
-    match names.iter().find(|(name, _)| v.as_str() == Some(name)) {
+    let Some(v) = p.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
+    match names.iter().find(|(name, _)| v.as_str().is_some_and(|v| v.eq_ignore_ascii_case(name))) {
         Some((_, setting)) => Ok(Some(setting.clone())),
         None => Err(format!("{key} must be one of {}", names.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", "))),
     }
@@ -628,9 +630,17 @@ fn check_kinsoku_mojikumi(p: &Value) -> std::result::Result<(), String> {
     named_setting(p, "mojikumi", &MOJIKUMI_NAMES).map(|_| ())
 }
 
+/// Whether the paragraph keys of the `type.setStyle` call `p` are only ones the layout does not follow, and it has no
+/// character key, so that the layer's pixels stay as they are.
+fn keeps_pixels(p: &Value) -> bool {
+    let keys = p.as_object().map(|o| o.keys().map(String::as_str)).into_iter().flatten().filter(|k| !STYLE_META.contains(k) && !k.starts_with("__"));
+    let mut keys = keys.peekable();
+    keys.peek().is_some() && keys.all(|k| matches!(k, "kinsoku" | "mojikumi"))
+}
+
 /// Adds to the result `out` that a kinsoku or mojikumi set chosen by `p` is stored but not laid out yet.
 fn warn_kinsoku_mojikumi(p: &Value, out: &mut Value) {
-    let chosen = |key: &str| p.get(key).and_then(Value::as_str).is_some_and(|name| name != "none");
+    let chosen = |key: &str| p.get(key).and_then(Value::as_str).is_some_and(|name| !name.eq_ignore_ascii_case("none"));
     if !chosen("kinsoku") && !chosen("mojikumi") {
         return;
     }
@@ -1167,7 +1177,12 @@ pub(crate) fn with_text_targets(
             let before = t.cache.as_ref().map(|c| c.tile_bounds());
             let range = if p.get("layers").is_none() || p.get("layer").is_some() { range_param(&t.text, p) } else { (0, t.text.len()) };
             f(t, range)?;
+            // Pixels the edit cannot change stay, also the file's own for a missing font.
+            let shown = (keeps_pixels(p) && t.cache.is_some()).then(|| (t.cache.clone(), t.cache_from_file));
             refresh_at(dpi, format, t);
+            if let Some(shown) = shown {
+                (t.cache, t.cache_from_file) = shown;
+            }
             // An unknown old/new cache retains Session.edit's full-refresh fallback.
             damage = damage.zip(before).zip(t.cache.as_ref().map(|c| c.tile_bounds())).map(|((all, a), b)| all.union(&a).union(&b));
         }
@@ -1488,7 +1503,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Type Layer",
             menu: &["Layer", "New"],
             shortcut: None,
-            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
+            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"kinsoku":"none|jisWeak|jisMaximum"?,"mojikumi":"none|set1|set2|set3|set4"? (both kept and saved, no effect on the layout yet),"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
             enabled: type_create_enabled,
             journal: true,
             run: |s, p| {
@@ -1754,7 +1769,8 @@ pub fn specs() -> Vec<CommandSpec> {
                     Ok(())
                 })?;
                 let mut out = info(s, &json!({ "layer": id.0 }))?;
-                if let Some(para) = p.get("paragraph") {
+                // `paragraph` styles the paragraph of a replacement; without one nothing was set.
+                if let Some(para) = p.get("paragraph").filter(|_| p.get("replace").is_some()) {
                     warn_kinsoku_mojikumi(para, &mut out);
                 }
                 Ok(out)

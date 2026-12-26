@@ -94,7 +94,17 @@ impl Names {
             self.names = standard.iter().map(|n| (*n).to_string()).collect();
             self.index = None;
         }
-        let names = &mut self.names;
+        let i = self.position(name).unwrap_or_else(|| {
+            let i = self.names.len();
+            self.names.push(name.to_string());
+            self.index.get_or_insert_default().insert(name.to_string(), i);
+            i
+        });
+        i64::try_from(i).unwrap_or(i64::MAX)
+    }
+
+    fn position(&mut self, name: &str) -> Option<usize> {
+        let names = &self.names;
         let index = self.index.get_or_insert_with(|| {
             let mut index = HashMap::new();
             for (i, n) in names.iter().enumerate() {
@@ -102,11 +112,7 @@ impl Names {
             }
             index
         });
-        let i = *index.entry(name.to_string()).or_insert_with(|| {
-            names.push(name.to_string());
-            names.len() - 1
-        });
-        i64::try_from(i).unwrap_or(i64::MAX)
+        index.get(name).copied()
     }
 
     fn added(&self) -> &[String] {
@@ -145,19 +151,21 @@ impl LineSets {
     }
 
     /// Makes the paragraph properties `props`, which inherit from `base` (nearest first), say the sets of `style`. A key that already
-    /// says so stays, also an index to no set, which reads as none.
+    /// says so stays. An index to no set goes: it would name one once the list grows.
     pub(crate) fn set(&mut self, props: &mut E, style: &ParagraphStyle, base: &[Option<&E>]) {
         let inherited = |key: &str| base.iter().flatten().find_map(|b| b.get(key));
         let inherits = |key: &str| inherited(key).is_some();
         let (kinsoku, mojikumi) = self.of(|key| props.get(key).or_else(|| inherited(key)));
-        if kinsoku != style.kinsoku {
+        let dangling = |key: &str, list: &Names| props.get(key).is_some_and(|v| list.at(v).is_none());
+        let (no_kinsoku, no_mojikumi) = (dangling("Kinsoku", &self.kinsoku), dangling("MojiKumi", &self.mojikumi));
+        if kinsoku != style.kinsoku || no_kinsoku {
             if style.kinsoku == Kinsoku::None && !inherits("Kinsoku") {
                 remove(props, "Kinsoku");
             } else {
                 props.set("Kinsoku", E::Int(self.kinsoku.index_of(kinsoku_name(&style.kinsoku, false), &KINSOKU_SETS)));
             }
         }
-        if mojikumi != style.mojikumi {
+        if mojikumi != style.mojikumi || no_mojikumi {
             if style.mojikumi == Mojikumi::None && !inherits("MojiKumi") {
                 remove(props, "MojiKumi");
             } else {
@@ -173,10 +181,14 @@ impl LineSets {
                 continue;
             }
             let mut entries = resources.get(key).and_then(E::as_array).map(<[E]>::to_vec).unwrap_or_default();
-            // Indices are into the first dictionary's list: a shorter copy is brought to its length first.
-            entries.truncate(list.file);
-            for name in list.names.iter().skip(entries.len()) {
-                entries.push(E::Dict(vec![(name_key.into(), E::String(name.clone()))]));
+            // The paragraphs' indices are into the first dictionary's list. Another one's own list, which its own sheets
+            // index, only gets the added names it lacks.
+            let names = if entries.is_empty() { list.names.as_slice() } else { list.added() };
+            let own_length = entries.is_empty() || entries.len() == list.file;
+            for name in names {
+                if own_length || !entries.iter().any(|e| e.get(name_key).and_then(E::as_str) == Some(name)) {
+                    entries.push(E::Dict(vec![(name_key.into(), E::String(name.clone()))]));
+                }
             }
             resources.set(key, E::Array(entries));
         }
@@ -189,6 +201,30 @@ impl LineSets {
 pub(super) struct Txt2Sets {
     kinsoku: Names,
     mojikumi: Names,
+    /// Whether this save adds a set to the list ([`Self::plan`]).
+    kinsoku_grows: bool,
+    mojikumi_grows: bool,
+}
+
+/// The keys of the two lists in the block's resources (`/0`).
+const KINSOKU_LIST: &str = "4";
+const MOJIKUMI_LIST: &str = "3";
+
+/// The name of the set that the index `index` of the list `key` of `block` points at.
+fn set_name<'a>(block: &'a E, key: &str, index: &E) -> Option<&'a str> {
+    let entry = |list: &str, i: &E| block.path(&["0", key, list])?.as_array()?.get(usize::try_from(i.as_i64()?).ok()?);
+    entry("0", entry("1", index)?.get("0")?)?.path(&["0", "0"])?.as_str().filter(|n| !n.is_empty() && n.len() <= MAX_SET_NAME)
+}
+
+/// The sets the paragraph run `run` says, `name` giving the name behind an index of a list; `None` for one it leaves open
+/// (no key, or an index to no set).
+fn run_sets<'a>(run: &E, name: impl Fn(&str, &E) -> Option<&'a str>) -> (Option<Kinsoku>, Option<Mojikumi>) {
+    let props = run.path(&["0", "0", "5"]);
+    let named = |key: &str, list: &str| match props.and_then(|p| p.get(key))? {
+        E::Name(n) if n == "nil" => Some(NONE),
+        index => name(list, index),
+    };
+    (named("27", KINSOKU_LIST).map(kinsoku_named), named("28", MOJIKUMI_LIST).map(mojikumi_named))
 }
 
 impl Txt2Sets {
@@ -199,55 +235,88 @@ impl Txt2Sets {
             let at = |o: &E| o.get("0").and_then(E::as_i64).and_then(|i| usize::try_from(i).ok());
             Names::new(order.iter().map(|o| at(o).and_then(|i| sets.get(i))?.path(&["0", "0"]).and_then(E::as_str)))
         };
-        Self { kinsoku: list("4"), mojikumi: list("3") }
+        Self { kinsoku: list(KINSOKU_LIST), mojikumi: list(MOJIKUMI_LIST), ..Self::default() }
     }
 
-    /// The sets the paragraph run `run` says; `None` for one it leaves open (no key, or an index to no set).
-    fn of(&self, run: &E) -> (Option<Kinsoku>, Option<Mojikumi>) {
-        let props = run.path(&["0", "0", "5"]);
-        let named = |key: &str, list: &Names| match props.and_then(|p| p.get(key))? {
-            E::Name(n) if n == "nil" => Some(NONE.to_string()),
-            index => list.at(index).map(str::to_string),
-        };
-        (named("27", &self.kinsoku).map(|n| kinsoku_named(&n)), named("28", &self.mojikumi).map(|n| mojikumi_named(&n)))
+    /// Notes whether a set of `layers` is missing in the lists, so that saving them makes a list longer.
+    pub(super) fn plan<'a>(&mut self, layers: impl Iterator<Item = &'a TextLayer>) {
+        for paragraph in layers.flat_map(|l| &l.paragraphs) {
+            let (kinsoku, mojikumi) = (&paragraph.style.kinsoku, &paragraph.style.mojikumi);
+            self.kinsoku_grows |= *kinsoku != Kinsoku::None && self.kinsoku.position(kinsoku_name(kinsoku, true)).is_none();
+            self.mojikumi_grows |= *mojikumi != Mojikumi::None && self.mojikumi.position(mojikumi_name(mojikumi)).is_none();
+        }
     }
 
-    /// Sets the paragraph runs of the text model `model` to `layer`'s sets. A run that says them already stays.
+    /// Sets the paragraph runs of the text model `model` to `layer`'s sets. A run that says them already stays; one over
+    /// paragraphs with different sets is split between them.
     pub(super) fn set(&mut self, model: &mut E, layer: &TextLayer) {
         let paragraphs = layer.paragraph_runs();
+        let mut starts = Vec::with_capacity(paragraphs.len());
+        let mut at = 0usize;
+        for paragraph in &paragraphs {
+            starts.push((at, &paragraph.style));
+            at = at.saturating_add(paragraph.len);
+        }
         let text = format!("{}\r", layer.text.replace('\n', "\r"));
+        let utf16 = |from: usize, to: usize| E::Int(text.get(from..to).map_or(0, |t| t.encode_utf16().count()) as i64);
+        let breaks = |i: usize| i.checked_sub(1).and_then(|i| text.as_bytes().get(i)) == Some(&b'\r');
         let Some(E::Array(runs)) = model.get_mut("5").and_then(|p| p.get_mut("0")) else { return };
         let lens = run_lengths(runs, &text);
-        let (mut at, mut next, mut end) = (0usize, 0usize, 0usize);
-        for (run, len) in runs.iter_mut().zip(lens) {
-            // The paragraph the run starts in; the last one also has the empty text after it.
-            while end <= at && next < paragraphs.len() {
-                end = end.saturating_add(paragraphs.get(next).map_or(0, |p| p.len));
-                next += 1;
-            }
-            at = at.saturating_add(len);
-            let Some(style) = next.checked_sub(1).and_then(|i| paragraphs.get(i)).map(|p| &p.style) else { return };
-            let (kinsoku, mojikumi) = self.of(run);
-            if kinsoku.unwrap_or_default() != style.kinsoku {
-                let index = match &style.kinsoku {
-                    Kinsoku::None => E::Name("nil".into()),
-                    set => E::Int(self.kinsoku.index_of(kinsoku_name(set, true), &[NONE])),
+        let mut out = Vec::with_capacity(runs.len());
+        let (mut at, mut next) = (0usize, 0usize);
+        for (mut run, len) in std::mem::take(runs).into_iter().zip(lens) {
+            let end = at.saturating_add(len);
+            loop {
+                // The paragraph the run starts in; the last one also has the empty text after it.
+                while starts.get(next).is_some_and(|(start, _)| *start <= at) {
+                    next += 1;
+                }
+                let Some((_, style)) = next.checked_sub(1).and_then(|i| starts.get(i)) else { break };
+                let differs = |other: &ParagraphStyle| other.kinsoku != style.kinsoku || other.mojikumi != style.mojikumi;
+                let cut = starts.iter().skip(next).take_while(|(start, _)| *start < end).find(|(start, s)| breaks(*start) && differs(s));
+                let Some((cut, _)) = cut else {
+                    self.set_run(&mut run, style);
+                    break;
                 };
-                set_property(run, "27", index);
+                let mut piece = run.clone();
+                piece.set("1", utf16(at, *cut));
+                self.set_run(&mut piece, style);
+                out.push(piece);
+                run.set("1", utf16(*cut, end));
+                at = *cut;
             }
-            if mojikumi.unwrap_or_default() != style.mojikumi {
-                let index = match &style.mojikumi {
-                    Mojikumi::None => E::Name("nil".into()),
-                    set => E::Int(self.mojikumi.index_of(mojikumi_name(set), &[])),
-                };
-                set_property(run, "28", index);
-            }
+            out.push(run);
+            at = end;
+        }
+        *runs = out;
+    }
+
+    fn set_run(&mut self, run: &mut E, style: &ParagraphStyle) {
+        let list = |key: &str| if key == KINSOKU_LIST { &self.kinsoku } else { &self.mojikumi };
+        let (kinsoku, mojikumi) = run_sets(run, |key, index| list(key).at(index));
+        // An index to no set would name one once the list is longer.
+        let dangling = |key: &str, open: bool| open && run.path(&["0", "0", "5", key]).is_some();
+        let no_kinsoku = self.kinsoku_grows && dangling("27", kinsoku.is_none());
+        let no_mojikumi = self.mojikumi_grows && dangling("28", mojikumi.is_none());
+        if kinsoku.unwrap_or_default() != style.kinsoku || no_kinsoku {
+            let index = match &style.kinsoku {
+                Kinsoku::None => E::Name("nil".into()),
+                set => E::Int(self.kinsoku.index_of(kinsoku_name(set, true), &[NONE])),
+            };
+            set_property(run, "27", index);
+        }
+        if mojikumi.unwrap_or_default() != style.mojikumi || no_mojikumi {
+            let index = match &style.mojikumi {
+                Mojikumi::None => E::Name("nil".into()),
+                set => E::Int(self.mojikumi.index_of(mojikumi_name(set), &[])),
+            };
+            set_property(run, "28", index);
         }
     }
 
     /// Writes the lists that got new names into `block`.
     pub(super) fn store(&self, block: &mut E) {
-        for (key, list) in [("4", &self.kinsoku), ("3", &self.mojikumi)] {
+        for (key, list) in [(KINSOKU_LIST, &self.kinsoku), (MOJIKUMI_LIST, &self.mojikumi)] {
             if list.added().is_empty() {
                 continue;
             }
@@ -261,48 +330,56 @@ impl Txt2Sets {
                 block.set("0", E::dict());
             }
             if let Some(resources) = block.get_mut("0") {
-                resources.set(key, E::Dict(vec![("0".into(), E::Array(sets)), ("1".into(), E::Array(order))]));
+                if !matches!(resources.get(key), Some(E::Dict(_))) {
+                    resources.set(key, E::dict());
+                }
+                if let Some(list) = resources.get_mut(key) {
+                    list.set("0", E::Array(sets));
+                    list.set("1", E::Array(order));
+                }
             }
         }
     }
+}
 
-    /// Gives `layer` the sets that the paragraph runs `runs` of the engine text `text` say. A paragraph run of the layer
-    /// is split at a paragraph where they change inside it.
-    pub(super) fn apply(&self, layer: &mut TextLayer, text: &str, runs: &[E]) {
-        let mut starts = Vec::with_capacity(runs.len());
-        let mut at = 0usize;
-        for (run, len) in runs.iter().zip(run_lengths(runs, text)) {
-            starts.push((at, self.of(run)));
-            at = at.saturating_add(len);
-        }
-        let mut out: Vec<ParagraphRun> = Vec::with_capacity(layer.paragraphs.len());
-        let (mut at, mut next) = (0usize, 0usize);
-        for paragraph in std::mem::take(&mut layer.paragraphs) {
-            let end = at.saturating_add(paragraph.len);
-            loop {
-                while starts.get(next).is_some_and(|(start, _)| *start <= at) {
-                    next += 1;
-                }
-                let mut style = paragraph.style.clone();
-                if let Some((_, (kinsoku, mojikumi))) = next.checked_sub(1).and_then(|i| starts.get(i)) {
-                    style.kinsoku = kinsoku.clone().unwrap_or(style.kinsoku);
-                    style.mojikumi = mojikumi.clone().unwrap_or(style.mojikumi);
-                }
-                let breaks = |i: usize| i.checked_sub(1).and_then(|i| layer.text.as_bytes().get(i)) == Some(&b'\n');
-                let cut = starts.iter().skip(next).map(|(start, _)| *start).take_while(|s| *s < end).find(|s| breaks(*s)).unwrap_or(end);
-                let len = cut.saturating_sub(at);
-                match out.last_mut().filter(|last| last.style == style) {
-                    Some(last) if at > end.saturating_sub(paragraph.len) => last.len += len,
-                    _ => out.push(ParagraphRun { len, style }),
-                }
-                at = cut;
-                if at >= end {
-                    break;
-                }
+/// Gives `layer` the sets that the paragraph runs `runs` of the engine text `text` say. A paragraph run of the layer
+/// is split at a paragraph where they change inside it.
+pub(super) fn apply(block: &E, layer: &mut TextLayer, text: &str, runs: &[E]) {
+    let mut starts = Vec::with_capacity(runs.len());
+    let mut at = 0usize;
+    for (run, len) in runs.iter().zip(run_lengths(runs, text)) {
+        starts.push((at, run_sets(run, |key, index| set_name(block, key, index))));
+        at = at.saturating_add(len);
+    }
+    let mut out: Vec<ParagraphRun> = Vec::with_capacity(layer.paragraphs.len());
+    let (mut at, mut next) = (0usize, 0usize);
+    // A layer whose own data has no paragraph runs still has the block's.
+    let paragraphs = if layer.paragraphs.is_empty() { layer.paragraph_runs() } else { std::mem::take(&mut layer.paragraphs) };
+    for paragraph in paragraphs {
+        let end = at.saturating_add(paragraph.len);
+        loop {
+            while starts.get(next).is_some_and(|(start, _)| *start <= at) {
+                next += 1;
+            }
+            let mut style = paragraph.style.clone();
+            if let Some((_, (kinsoku, mojikumi))) = next.checked_sub(1).and_then(|i| starts.get(i)) {
+                style.kinsoku = kinsoku.clone().unwrap_or(style.kinsoku);
+                style.mojikumi = mojikumi.clone().unwrap_or(style.mojikumi);
+            }
+            let breaks = |i: usize| i.checked_sub(1).and_then(|i| layer.text.as_bytes().get(i)) == Some(&b'\n');
+            let cut = starts.iter().skip(next).map(|(start, _)| *start).take_while(|s| *s < end).find(|s| breaks(*s)).unwrap_or(end);
+            let len = cut.saturating_sub(at);
+            match out.last_mut().filter(|last| last.style == style) {
+                Some(last) if at > end.saturating_sub(paragraph.len) => last.len += len,
+                _ => out.push(ParagraphRun { len, style }),
+            }
+            at = cut;
+            if at >= end {
+                break;
             }
         }
-        layer.paragraphs = out;
     }
+    layer.paragraphs = out;
 }
 
 /// The byte lengths in the engine text `text` of the `Txt2` paragraph runs `runs` (`/1`, UTF-16 units).
@@ -310,9 +387,25 @@ fn run_lengths(runs: &[E], text: &str) -> Vec<usize> {
     utf16_to_byte_lengths(text, &runs.iter().map(|r| r.get("1").and_then(E::as_f64).unwrap_or(0.0)).collect::<Vec<_>>())
 }
 
-/// A `Txt2` paragraph run of `len` UTF-16 units without a set.
-pub(super) fn paragraph_run(len: i64) -> E {
+/// The `Txt2` paragraph run of `len` UTF-16 units for the resolved EngineData properties `props`, without a set. The
+/// reference takes these properties from the block when the file has one, not from EngineData (#31542, measured).
+pub(super) fn paragraph_run(len: i64, props: &E) -> E {
+    const KEYS: [(&str, &str); 8] = [
+        ("0", "Justification"),
+        ("1", "FirstLineIndent"),
+        ("2", "StartIndent"),
+        ("3", "EndIndent"),
+        ("4", "SpaceBefore"),
+        ("5", "SpaceAfter"),
+        ("7", "AutoLeading"),
+        ("9", "AutoHyphenate"),
+    ];
     let mut run = E::Dict(vec![("1".into(), E::Int(len))]);
+    for (key, name) in KEYS {
+        if let Some(value) = props.get(name) {
+            set_property(&mut run, key, value.clone());
+        }
+    }
     for key in ["27", "28"] {
         set_property(&mut run, key, E::Name("nil".into()));
     }
@@ -335,7 +428,7 @@ fn set_property(run: &mut E, key: &str, value: E) {
 
 /// Whether only `Txt2` can tell the reference about a set of `layer`: it takes no kinsoku from EngineData.
 pub(super) fn needs_txt2(layer: &TextLayer) -> bool {
-    layer.paragraphs.iter().any(|p| p.style.kinsoku != Kinsoku::None)
+    layer.paragraph_runs().iter().any(|p| p.style.kinsoku != Kinsoku::None)
 }
 
 #[cfg(test)]

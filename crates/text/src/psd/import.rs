@@ -1,5 +1,5 @@
 use super::build::engine_antialias;
-use super::line_sets::{LineSets, Txt2Sets};
+use super::line_sets::{self, LineSets};
 use super::{
     Affine, AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Kerning, Orientation, ParagraphRun, ParagraphStyle, Point, TextAlign,
     TextLayer, TextRun, TextShape, TextWarp, TySh, dnum, ed, engine_data, enum_value, guess_from_postscript, parse_tysh,
@@ -27,7 +27,7 @@ pub fn parse_txt2(data: &[u8]) -> Option<E> {
 /// with `/0` the text (`\r` breaks, trailing `\r`), `/6 /0` its style runs, each
 /// `<< /0 << /0 << … /6 <<style>> >> >> /1 utf16-length >>`, and `/9 /0` its glyph alternates,
 /// each `<< /0 <<alternate>> /1 utf16-length >>`; `/5 /0` its paragraph runs, whose kinsoku and
-/// mojikumi win over EngineData's ([`Txt2Sets`]); style key `/11` is the auto-kern mode of the
+/// mojikumi win over EngineData's ([`line_sets::apply`]); style key `/11` is the auto-kern mode of the
 /// pair after each character: 0 manual, 1 metrics, 2 optical.
 pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
     let Some(index) = parse_tysh(tysh).and_then(|t| match t.text.get("TextIndex") {
@@ -87,7 +87,7 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
     }
     layer.runs = runs;
     if is_numbered && let Some(paragraphs) = txt2.path(&["1", "1"]).and_then(E::as_array).and_then(|a| a.get(index)).and_then(|o| o.path(&["0", "5", "0"])) {
-        Txt2Sets::read(Some(txt2)).apply(layer, text, paragraphs.as_array().unwrap_or_default());
+        line_sets::apply(txt2, layer, text, paragraphs.as_array().unwrap_or_default());
     }
     layer.sync_summary();
 }

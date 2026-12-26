@@ -232,16 +232,19 @@ fn export_supported_document(
     // A fresh document of ordinary (Metrics) text with no Txt2-only OpenType settings has nothing
     // to put in `Txt2`, and Photoshop never writes its empty `<< /0 << >> >>` stub — readers such
     // as Photopea reject it (#3514). Keep the block when the file had one (round-trip its pen
-    // positions/extras), a layer is Optical (#1348), or a layer carries stylistic sets / other
-    // Txt2-only features (#10308).
+    // positions/extras), a layer is Optical (#1348), or a layer carries stylistic sets, a kinsoku
+    // set (#31542) or other Txt2-only features (#10308).
     // A restyle that would lose a style's fill colour is refused: the file's own block stays as it
     // was, and the export says so.
-    let txt2 = (previous.is_some() || photocraft_text::psd::needs_txt2(&text_layers)).then(|| {
-        photocraft_text::psd::build_txt2_at(&text_layers, previous.as_deref(), ex.dpi).unwrap_or_else(|e| {
-            ex.warnings.push(format!("type styles were not updated in the file's text block: {e}"));
-            previous.clone().unwrap_or_default()
+    let txt2 = (previous.is_some() || photocraft_text::psd::needs_txt2(&text_layers))
+        .then(|| match photocraft_text::psd::build_txt2_at(&text_layers, previous.as_deref(), ex.dpi) {
+            Ok(block) => Some(block),
+            Err(e) => {
+                ex.warnings.push(format!("type styles were not updated in the file's text block: {e}"));
+                previous.clone()
+            }
         })
-    });
+        .flatten();
     // Only add a names-only block to layered PSD/PSB saves with Maximize Compatibility on.
     // Layered TIFF embeds this model with size-based PSB promotion turned off.
     let add_plain_paths = opts.size_limit_psb && opts.maximize_compatibility && !ex.records.is_empty();

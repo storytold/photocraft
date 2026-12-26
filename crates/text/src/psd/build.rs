@@ -786,15 +786,38 @@ fn native_paragraph_sheet() -> E {
     E::Dict(vec![("0".into(), E::Dict(vec![("0".into(), E::String("Paragraph".into())), ("5".into(), E::Dict(props))]))])
 }
 
-/// A point-text object with a view naming frame `frame` and empty style runs, for a layer the
+/// Whether `block` is one an earlier PhotoCraft wrote from nothing: without a paragraph sheet and document settings, so
+/// that the reference refuses the file (#31542). It holds nothing but what the layers say, and is written anew.
+fn is_incomplete_native(block: &E) -> bool {
+    let only = |v: Option<&E>, keys: &[&str]| matches!(v, Some(E::Dict(items)) if items.iter().all(|(k, _)| keys.contains(&k.as_str())));
+    block.path(&["98", "0"]).and_then(E::as_i64) == Some(14)
+        && only(Some(block), &["98", "0", "1"])
+        && only(block.get("0"), &["1", "8"])
+        && only(block.get("1"), &["1"])
+}
+
+/// A text object with `layer`'s paragraph properties, a view naming frame `frame` and empty style runs, for a layer the
 /// file's block has no object for and no template to copy (#10308, #7698). Style runs are filled
 /// by [`txt2_style_runs`] next.
-fn fresh_point_text_object(frame: usize, text: &str) -> E {
+fn fresh_text_object(frame: usize, text: &str, layer: &TextLayer, dpi: f32) -> E {
     let frame = i64::try_from(frame).unwrap_or(0);
     let view = E::Dict(vec![("0".into(), E::Array(vec![E::Dict(vec![("0".into(), E::Int(frame))])]))]);
     // One paragraph run per `\r`-terminated paragraph (lengths in UTF-16 code units), as
     // `edited_object` refits them. The reference refuses a run without properties (#31542).
-    let paragraphs = text.split_inclusive('\r').map(|p| line_sets::paragraph_run(i64::try_from(p.encode_utf16().count()).unwrap_or(i64::MAX))).collect();
+    let k = 72.0 / if dpi.is_finite() && dpi > 0.0 { dpi } else { 72.0 };
+    let styles = layer.paragraph_runs();
+    let (mut at, mut next, mut end) = (0usize, 0usize, 0usize);
+    let paragraphs = text.split_inclusive('\r').map(|p| {
+        // The run the paragraph starts in; the last one also has the empty text after it.
+        while end <= at && next < styles.len() {
+            end = end.saturating_add(styles.get(next).map_or(0, |s| s.len));
+            next += 1;
+        }
+        at = at.saturating_add(p.len());
+        let style = next.checked_sub(1).and_then(|i| styles.get(i)).map(|s| s.style.clone()).unwrap_or_default();
+        line_sets::paragraph_run(utf16_len(p), &paragraph_properties(&style, k))
+    });
+    let paragraphs = paragraphs.collect();
     let model = E::Dict(vec![
         ("0".into(), E::String(text.to_string())),
         ("5".into(), E::Dict(vec![("0".into(), E::Array(paragraphs))])),
@@ -831,7 +854,7 @@ pub fn build_txt2(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>) -> Vec
 /// in the document's points, as EngineData does). An error when a restyle would lose a style's
 /// fill colour ([`Txt2Error`]); nothing is written then.
 pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi: f32) -> Result<Vec<u8>, Txt2Error> {
-    let prev = previous.and_then(parse_txt2);
+    let prev = previous.and_then(parse_txt2).filter(|p| !is_incomplete_native(p));
     let prev_objects: &[E] = prev.as_ref().and_then(|p| p.path(&["1", "1"]).and_then(E::as_array)).unwrap_or(&[]);
     let mut slots: Vec<E> = prev_objects.to_vec();
     // The older Photoshop's objects (#6971): named keys at `/DocumentObjects /TextObjects`
@@ -849,6 +872,7 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
     let mut fonts: Vec<E> = prev.as_ref().and_then(|p| p.path(&["0", "1", "0"]).and_then(E::as_array)).map(<[E]>::to_vec).unwrap_or_default();
     let fonts_before = fonts.len();
     let mut line_sets = Txt2Sets::read(prev.as_ref());
+    line_sets.plan(objects.iter().map(|(_, layer)| *layer));
     // A PhotoCraft-native block: the document had no `Txt2` of its own (#10308). Only such a
     // block gets the fresh point-text objects, minimal style runs, seeded font list and frame
     // list below; a file's own block (Photoshop's, any era) is written as before (#2374, #7698).
@@ -861,7 +885,7 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
     let template = prev_objects.iter().rev().find(|o| names_one_frame(o) && fits(o, &mut { TEMPLATE_NODES }) && edited_object(o, "\r").is_some());
     // The frame each written object is drawn in, with its layer's shape (type on a path lives
     // only in the frame, #7962).
-    let mut frame_shapes: Vec<(usize, usize, &TextShape)> = Vec::new();
+    let mut frame_shapes: Vec<(usize, usize, &TextLayer)> = Vec::new();
     // A new or rebuilt object must not be drawn in a frame another object is drawn in: the two
     // layers would share one shape. The frames the file's objects name are taken; a free one is
     // found past the frame list and the slots (`pad_frames` adds it).
@@ -931,11 +955,11 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
                     }
                     None => at,
                 };
-                // Prefer a file object as template (#7698); otherwise a point-text object with a
+                // Prefer a file object as template (#7698); otherwise an object of the layer's own with a
                 // view naming its own frame so a PhotoCraft-native Txt2 still opens (#10308).
                 let object = match template {
                     Some(template) => new_object(template, frame, &text)?,
-                    None => fresh_point_text_object(frame, &text),
+                    None => fresh_text_object(frame, &text, layer, dpi),
                 };
                 taken.insert(frame);
                 frames_needed = frames_needed.max(frame.saturating_add(1));
@@ -995,7 +1019,7 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
         line_sets.set(&mut model, layer);
         object.set("0", model);
         if let Some(frame) = object_frame(&object, true) {
-            frame_shapes.push((at, frame, &layer.shape));
+            frame_shapes.push((at, frame, layer));
         }
         if slots.len() <= at {
             slots.resize(at + 1, E::dict());
@@ -1022,11 +1046,16 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
         *claims.entry(frame).or_default() += 1;
     }
     if let Some(E::Array(frames)) = outer.get_mut("0").and_then(|v| v.get_mut("8")).and_then(|v| v.get_mut("0")) {
-        for (slot, frame, shape) in frame_shapes {
+        for (slot, frame, layer) in frame_shapes {
+            let shape = &layer.shape;
             if claims.get(&frame) != Some(&1) {
                 continue;
             }
             if let Some(entry) = frames.get_mut(frame) {
+                if native {
+                    *entry = crate::psd_path::native_frame(shape, layer.orientation == Orientation::Vertical);
+                    continue;
+                }
                 let box_to_point =
                     matches!(shape, TextShape::Point) && entry.get("0").is_some_and(|frame| crate::psd_path::frame_kind(frame) == crate::psd_path::BOX_FRAME);
                 crate::psd_path::update_frame(entry, shape);

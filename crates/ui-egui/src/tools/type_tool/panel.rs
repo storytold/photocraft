@@ -248,16 +248,18 @@ fn set_list<T: Clone + PartialEq + std::fmt::Debug + 'static>(
     other: String,
 ) -> Option<&'static str> {
     // The select picks among the command's names; a set of the file is no entry.
-    let shown = match value {
-        Mixed::Same(value) => Mixed::Same(entries.iter().find(|(_, entry, _)| *entry == value).map_or("", |(name, ..)| *name)),
-        Mixed::Mixed => Mixed::Mixed,
+    let current = match value {
+        Mixed::Same(value) => Some(entries.iter().find(|(_, entry, _)| *entry == value).map_or("", |(name, ..)| *name)),
+        Mixed::Mixed => None,
     };
+    let shown = current.map_or(Mixed::Mixed, Mixed::Same);
     let rows: Vec<Entry<&'static str>> = entries.iter().map(|(name, _, label)| Entry::new(*name, *label)).collect();
     let side = SideLabel::new().kind(LabelKind::Short(label.into()));
     let picked = Field::new(label)
         .side(side)
         .show(ui, |ui, _| Select::new(label, Bind::given(shown), &rows).unlisted_label(other.clone()).sizing(Sizing::FillWidth).show(ui).events);
-    picked.inner.and_then(|events| events.committed().copied())
+    // Picking the entry in force changes nothing, so it is no step.
+    picked.inner.and_then(|events| events.committed().copied()).filter(|name| current != Some(*name))
 }
 
 /// The Paragraph panel's list buttons under a heading at the panel's foot (#26175): Bulleted list and Numbered list,

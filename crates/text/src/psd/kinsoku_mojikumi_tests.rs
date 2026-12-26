@@ -2,7 +2,7 @@
 //! reference application's files.
 
 use photocraft_doc::TextLayer;
-use photocraft_doc::text::{Kinsoku, Mojikumi, ParagraphRun, ParagraphStyle};
+use photocraft_doc::text::{Kinsoku, Mojikumi, Orientation, ParagraphRun, ParagraphStyle, TextAlign, TextShape};
 
 use super::E;
 use crate::psd::{apply_txt2, build_txt2, build_tysh, engine_data, needs_txt2, parse_txt2, parse_tysh, text_layer_from_tysh, write_tysh};
@@ -79,4 +79,76 @@ fn the_text_block_carries_the_sets_and_wins_over_engine_data() {
     assert_eq!(build_txt2(&[(0, &set)], Some(&block)), block);
     let changed = [(Kinsoku::None, Mojikumi::Set2), (Kinsoku::JisMaximum, Mojikumi::None), want[2].clone()];
     assert_eq!(read(&build_txt2(&[(0, &layer(changed.clone()))], Some(&block))), changed);
+}
+
+/// The reference takes the paragraph's other properties, the box and the direction from the block as well.
+#[test]
+fn a_new_text_block_says_the_paragraphs_box_and_direction() {
+    let mut set = layer([(); 3].map(|()| (Kinsoku::JisWeak, Mojikumi::None)));
+    let style = &mut set.paragraphs[1].style;
+    (style.align, style.hyphenate, style.auto_leading) = (TextAlign::JustifyRight, true, 1.5);
+    (style.first_line_indent_pt, style.start_indent_pt, style.end_indent_pt) = (1.0, 2.0, 3.0);
+    (style.space_before_pt, style.space_after_pt) = (4.0, 5.0);
+    let vertical = TextLayer { orientation: Orientation::Vertical, ..set.clone() };
+    let boxed = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 70.0, height: 40.0 }, ..set.clone() };
+    let e = parse_txt2(&build_txt2(&[(0, &set), (1, &vertical), (2, &boxed)], None)).unwrap();
+    let run = e.path(&["1", "1"]).and_then(E::as_array).unwrap()[0].path(&["0", "5", "0"]).and_then(E::as_array).unwrap()[1].clone();
+    let props = run.path(&["0", "0", "5"]).unwrap();
+    let number = |key: &str| props.get(key).and_then(E::as_f64).unwrap();
+    assert_eq!(["0", "1", "2", "3", "4", "5", "7"].map(number), [4.0, 1.0, 2.0, 3.0, 4.0, 5.0, 1.5]);
+    assert_eq!(props.get("9"), Some(&E::Bool(true)));
+    let frames = e.path(&["0", "8", "0"]).and_then(E::as_array).unwrap();
+    let direction = |i: usize| frames[i].path(&["0", "2", "1"]).and_then(E::as_i64);
+    assert_eq!([0, 1, 2].map(direction), [None, Some(2), None]);
+    assert_eq!([0, 1, 2].map(|i: usize| crate::psd_path::frame_kind(frames[i].get("0").unwrap())), [0, 0, crate::psd_path::BOX_FRAME]);
+}
+
+/// A block an earlier version wrote, which the reference refuses, is written anew by the next save.
+#[test]
+fn an_incomplete_block_of_our_own_is_repaired() {
+    let set = layer([(); 3].map(|()| (Kinsoku::JisWeak, Mojikumi::Set1)));
+    let whole = build_txt2(&[(0, &set)], None);
+    let mut e = parse_txt2(&whole).unwrap();
+    let drop = |e: &mut E, key: &str| {
+        if let E::Dict(items) = e {
+            items.retain(|(k, _)| k != key)
+        }
+    };
+    for key in ["3", "4", "6"] {
+        drop(e.get_mut("0").unwrap(), key);
+    }
+    drop(e.get_mut("1").unwrap(), "0");
+    let E::Dict(items) = e else { panic!("block") };
+    assert_eq!(build_txt2(&[(0, &set)], Some(&crate::engine_data::write_bare(&items))), whole);
+}
+
+/// One run of a file over several paragraphs is split where a pick makes their sets differ, and an index that named no
+/// set does not come to name one that the pick adds.
+#[test]
+fn a_pick_reaches_its_own_paragraph_only() {
+    let none = (Kinsoku::None, Mojikumi::None);
+    let block = |index: E| {
+        let mut e = parse_txt2(&build_txt2(&[(0, &layer([none.clone(), none.clone(), (Kinsoku::JisWeak, Mojikumi::None)]))], None)).unwrap();
+        if let Some(resources @ E::Dict(_)) = e.get_mut("0") {
+            resources.set("4", E::dict());
+        }
+        let Some(E::Array(objects)) = e.get_mut("1").and_then(|o| o.get_mut("1")) else { panic!("objects") };
+        let Some(E::Array(runs)) = objects[0].get_mut("0").and_then(|m| m.get_mut("5")).and_then(|p| p.get_mut("0")) else { panic!("runs") };
+        runs.truncate(1);
+        runs[0].set("1", E::Int(12));
+        runs[0].get_mut("0").and_then(|r| r.get_mut("0")).and_then(|r| r.get_mut("5")).unwrap().set("27", index);
+        let E::Dict(items) = e else { panic!("block") };
+        crate::engine_data::write_bare(&items)
+    };
+    let plain = layer([none.clone(), none.clone(), none.clone()]);
+    let tysh = crate::psd::set_text_index(&build_tysh(&plain, 72.0, None).unwrap(), 0).unwrap();
+    for index in [E::Name("nil".into()), E::Int(1)] {
+        let file = block(index);
+        assert_eq!(build_txt2(&[(0, &plain)], Some(&file)), file, "unedited");
+        let want = [none.clone(), (Kinsoku::JisMaximum, Mojikumi::Set2), none.clone()];
+        let saved = parse_txt2(&build_txt2(&[(0, &layer(want.clone()))], Some(&file))).unwrap();
+        let mut open = text_layer_from_tysh(&tysh, 72.0).unwrap();
+        apply_txt2(&mut open, &tysh, &saved);
+        assert_eq!(sets(&open), want);
+    }
 }
