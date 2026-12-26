@@ -87,9 +87,22 @@ fn the_larger_swatches_and_their_arrow_take_clicks() {
     click(&mut h, swap);
     assert_eq!((h.state().session.tools.foreground, h.state().session.tools.background), (blue, red), "the arrow switches the colours");
 
-    // The outer corner of the larger pair.
-    let [_, back] = swatches(&h);
-    click(&mut h, back.max - egui::Vec2::splat(1.5));
-    let target = h.state().color_targets.values().next().expect("the click opens the Color Picker");
-    assert!(matches!(target, crate::color_picker_ui::PickTarget::Background), "the picker edits the clicked swatch");
+    // The outer corner of each swatch of the larger pair: the two run different actions in `color_chips`. The picker
+    // opened by the first click is cancelled before the second.
+    let [front, back] = swatches(&h);
+    let corners = [(front.min + egui::Vec2::splat(1.5), true), (back.max - egui::Vec2::splat(1.5), false)];
+    for (at, foreground) in corners {
+        click(&mut h, at);
+        assert_eq!(h.state().color_targets.len(), 1, "the click opens one Color Picker");
+        let (&id, target) = h.state().color_targets.iter().next().expect("the click opens the Color Picker");
+        let edits_clicked = if foreground {
+            matches!(target, crate::color_picker_ui::PickTarget::Foreground)
+        } else {
+            matches!(target, crate::color_picker_ui::PickTarget::Background)
+        };
+        assert!(edits_clicked, "the picker edits the clicked swatch (foreground: {foreground})");
+        crate::dialogs::testing::cancel(h.state_mut(), id).expect("cancel the Color Picker");
+        h.run_steps(2);
+        assert!(h.state().color_targets.is_empty(), "cancel closes the picker (foreground: {foreground})");
+    }
 }
