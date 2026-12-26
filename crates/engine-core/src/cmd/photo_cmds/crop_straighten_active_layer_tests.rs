@@ -52,7 +52,14 @@ fn layered() -> (Session, Vec<photocraft_doc::LayerId>) {
 /// The centres of the photos that are found with this layer active, as whole pixels.
 fn found(s: &mut Session, layer: photocraft_doc::LayerId) -> Vec<[i64; 2]> {
     s.execute("layer.select", json!({"layer": layer.0})).unwrap();
-    let Ok(reply) = s.execute(ID, json!({})) else { return Vec::new() };
+    let before = s.documents().len();
+    let reply = match s.execute(ID, json!({})) {
+        Ok(reply) => reply,
+        Err(e) => {
+            assert!(e.to_string().contains("no photos found") && s.documents().len() == before, "{e}");
+            return Vec::new();
+        }
+    };
     let centre = |f: &Value| [0, 1].map(|i| f["center"][i].as_f64().unwrap().round() as i64);
     reply["photos"].as_array().unwrap().iter().map(centre).collect()
 }
