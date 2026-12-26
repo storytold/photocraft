@@ -32,6 +32,7 @@ mod options_bar;
 pub(crate) use defaults::{apply_defaults, follow_anti_alias, remember_opentype_result};
 pub(crate) use options_bar::{new_type_size, remember_size_choice};
 mod panel;
+pub(crate) mod paragraph_menu_ui;
 mod pointer;
 mod spell_underline;
 pub mod task_bar;
