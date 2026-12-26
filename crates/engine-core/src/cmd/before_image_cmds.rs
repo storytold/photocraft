@@ -95,7 +95,10 @@ impl craft_tracked::PlainData for Held {}
 /// The document as opened or created, and the canvas changes made since.
 #[derive(Clone, Debug, craft_ui_macros::PlainData)]
 pub(crate) struct BeforeImage {
-    opened: Arc<Document>,
+    /// The document as opened. `None` once [`Self::release_opened`] gave it up to keep the history in its memory limit.
+    opened: Option<Arc<Document>>,
+    /// The canvas of the document as opened, which the changes below start from; it outlives `opened`.
+    opened_size: Size,
     /// [`CanvasState`] n is the nth of these; 0 is the document as opened.
     nodes: Vec<CanvasNode>,
     /// The canvas state the file holds, which Revert goes back to.
@@ -105,17 +108,19 @@ pub(crate) struct BeforeImage {
 
 impl BeforeImage {
     pub(crate) fn new(opened: Arc<Document>) -> Self {
-        Self { opened, nodes: Vec::new(), saved: CanvasState::default(), held: Held::default() }
+        Self { opened_size: opened.size, opened: Some(opened), nodes: Vec::new(), saved: CanvasState::default(), held: Held::default() }
     }
 
-    /// The document as opened or created, without the canvas changes.
-    pub(crate) fn opened(&self) -> &Arc<Document> {
-        &self.opened
+    /// The document as opened or created, without the canvas changes; `None` once it was released.
+    pub(crate) fn opened(&self) -> Option<&Arc<Document>> {
+        self.opened.as_ref()
     }
 
-    /// The type layers of the opened document were drawn again: their font arrived late.
+    /// The type layers of the opened document were drawn again: their font arrived late. A released one stays released.
     pub(crate) fn redrawn(&mut self, opened: Arc<Document>) {
-        self.opened = opened;
+        if self.opened.is_some() {
+            self.opened = Some(opened);
+        }
         self.held.set(None);
     }
 
@@ -124,14 +129,16 @@ impl BeforeImage {
         self.held.set(None);
     }
 
-    /// Whether it keeps the last image made.
-    pub(crate) fn is_held(&self) -> bool {
-        self.held.get().is_some()
+    /// Gives up the opened document and the last image made, which frees the tiles nothing else holds. No "before" can be
+    /// made after that: the canvas changes noted since stay, but there is nothing to run them on.
+    pub(crate) fn release_opened(&mut self) {
+        self.opened = None;
+        self.held.set(None);
     }
 
     /// The documents it keeps in memory.
     pub(crate) fn documents(&self) -> Vec<Arc<Document>> {
-        std::iter::once(self.opened.clone()).chain(self.held.get().map(|p| p.doc)).collect()
+        self.opened.iter().cloned().chain(self.held.get().map(|p| p.doc)).collect()
     }
 
     fn node(&self, at: CanvasState) -> Option<&CanvasNode> {
@@ -139,7 +146,7 @@ impl BeforeImage {
     }
 
     fn size(&self, at: CanvasState) -> Size {
-        self.node(at).map_or(self.opened.size, |n| n.size)
+        self.node(at).map_or(self.opened_size, |n| n.size)
     }
 
     /// `doc` was made by `step`, or, without one, by an edit that may have changed its canvas by itself (artboards,
@@ -158,11 +165,14 @@ impl BeforeImage {
     /// is made of cannot be read: the pixels would be zeros. A tile that had failed before this call is looked for in the
     /// document it starts from, as what is drawn from it has none.
     fn at(&self, at: CanvasState) -> Result<Arc<Document>> {
+        let Some(opened) = &self.opened else {
+            return Err(EngineError::Other("The image as it was opened is gone: it was released to keep the history within its memory limit".into()));
+        };
         let generation = photocraft_raster::spill::read_error_generation();
         if self.node(at).is_none() {
             self.release();
-            self.opened.scratch_health().map_err(EngineError::Other)?;
-            return Ok(self.opened.clone());
+            opened.scratch_health().map_err(EngineError::Other)?;
+            return Ok(opened.clone());
         }
         let held = self.held.get();
         let mut steps = Vec::new();
@@ -174,7 +184,7 @@ impl BeforeImage {
             from = node.parent;
         }
         // A tile that failed in an earlier attempt is no new failure, and what is made from its zeros looks healthy.
-        let source = held.as_ref().filter(|p| p.at.0 == from.0).map_or(&self.opened, |p| &p.doc);
+        let source = held.as_ref().filter(|p| p.at.0 == from.0).map_or(opened, |p| &p.doc);
         if let Err(error) = source.scratch_health() {
             self.release();
             return Err(EngineError::Other(error));
@@ -189,7 +199,7 @@ impl BeforeImage {
                 (doc, p.background)
             }
             _ => {
-                let mut doc = (*self.opened).clone();
+                let mut doc = (**opened).clone();
                 // View and tool state of the opened file, not its picture.
                 doc.selection = None;
                 doc.quick_mask = None;
@@ -780,9 +790,15 @@ impl DocState {
         self.before.at(self.doc.canvas_state)
     }
 
-    /// The document as it was opened or created, also when its History panel snapshot is gone.
-    pub fn opened_document(&self) -> &Arc<Document> {
+    /// The document as it was opened or created, also when its History panel snapshot is gone. `None` once it was released
+    /// because the history needed its memory ([`DocState::trim_history`]).
+    pub fn opened_document(&self) -> Option<&Arc<Document>> {
         self.before.opened()
+    }
+
+    /// The document as opened where something still holds it: the kept one, or else the first History panel snapshot.
+    pub fn opened_or_first_snapshot(&self) -> Option<&Arc<Document>> {
+        self.before.opened().or_else(|| self.snapshots().iter().find(|s| s.id == 0).map(|s| &s.doc))
     }
 }
 
@@ -823,7 +839,7 @@ fn open(s: &mut Session, _: &Value) -> Result<Value> {
     doc.selection = None;
     doc.quick_mask = None;
     let knocks_out = doc.walk().iter().any(|(_, _, l)| l.advanced.knockout != Knockout::None);
-    if !knocks_out && s.active().is_some_and(|st| !Arc::ptr_eq(st.opened_document(), &before)) {
+    if !knocks_out && s.active().is_some_and(|st| st.opened_document().is_none_or(|opened| !Arc::ptr_eq(opened, &before))) {
         // Its Background can have transparent area by now, which only a normal layer has. A knockout layer needs it to stay
         // the Background, or the copy shows a hole where "before" shows the Background.
         let background = doc.background().map(|l| l.id);
