@@ -130,3 +130,25 @@ fn a_negative_zero_alpha_is_clear_in_32_bit() {
     });
     s.execute(ID, json!({})).expect("a layer with a visible square");
 }
+
+#[test]
+fn far_apart_negative_zero_pixels_are_judged_from_the_stored_tiles() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32, "height": 24, "depth": 32, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Empty"})).unwrap();
+    let put = |s: &mut Session, alpha: f32| {
+        s.edit("pixels", |doc, active| {
+            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            *surface = Surface::new(surface.format());
+            for p in [(0, 0), (299_999, 299_999)] {
+                surface.fill_rect(Rect::new(p.0, p.1, p.0 + 1, p.1 + 1), &[1.0, 0.0, 0.0, alpha]);
+            }
+            Ok(())
+        })
+        .unwrap();
+    };
+    put(&mut s, -0.0);
+    refused(&mut s, ID, json!({}));
+    put(&mut s, f32::NAN);
+    assert!(crate::filters::empty_layer_message(&s, ID, &json!({})).is_none(), "a NaN alpha counts as content");
+}

@@ -103,7 +103,7 @@ pub fn empty_layer_message(s: &Session, id: &str, p: &Value) -> Option<&'static 
 
 /// Whether no pixel of `surface` shows. Clear pixels can keep a colour, and an opaque default covers
 /// the layer without a stored pixel. A 32-bit alpha of negative zero is clear too, though its bytes
-/// are not zero, so the pixels in the bounds are read by value.
+/// are not zero, so the stored pixels are read by value.
 fn no_pixel_shows(surface: &Surface) -> bool {
     let format = surface.format();
     // A NaN alpha is not zero, so it counts as showing.
@@ -117,8 +117,18 @@ fn no_pixel_shows(surface: &Surface) -> bool {
     if format.sample != photocraft_color::SampleType::F32 {
         return false;
     }
-    let alpha = format.channels() - 1;
-    !(bounds.y0..bounds.y1).any(|y| (bounds.x0..bounds.x1).any(|x| surface.sample_channel(x, y, alpha) != 0.0))
+    // Only stored tiles can hold a pixel that differs from the default, whose alpha is zero, so the
+    // walk is bounded by the stored pixels however far apart they lie. It stops at the first alpha
+    // that is not zero by value.
+    let bpp = format.bytes_per_pixel();
+    !surface.tiles().any(|(_, tile)| {
+        let guard = tile.bytes();
+        let bytes: &[u8] = &guard;
+        bytes.chunks_exact(bpp).any(|px| {
+            let a = &px[bpp - 4..];
+            f32::from_ne_bytes([a[0], a[1], a[2], a[3]]) != 0.0
+        })
+    })
 }
 
 /// Builds the algorithm parameters for a filter command id from JSON params
