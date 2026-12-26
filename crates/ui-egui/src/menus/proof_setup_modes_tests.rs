@@ -68,3 +68,39 @@ fn a_greyed_proof_refuses_and_an_rgb_profile_stays_allowed_in_cmyk() {
     assert!(bitmap.run("view.proofSetup.workingCyanPlate", json!({})).is_err(), "and so does a plate");
     assert!(!bitmap.session.color().proof(doc).enabled, "the canvas is not proofed");
 }
+
+/// A proof turned on before a conversion to Bitmap can still be turned off there, and only then is Proof Colors greyed.
+#[test]
+fn a_proof_kept_through_a_conversion_to_bitmap_can_be_turned_off() {
+    let mut app = app(json!({"width": 16, "height": 16, "mode": "grayscale"}));
+    app.run("view.proofColors", json!({"on": true})).unwrap();
+    app.run("image.mode.bitmap", json!({"method": "threshold"})).unwrap();
+    let doc = app.session.active().unwrap().doc.id;
+    assert!(app.session.color().proof(doc).enabled, "the conversion keeps the proof on");
+    assert_eq!(enabled(&app, &["view.proofColors"]), all(&["view.proofColors"], true), "so Proof Colors stays enabled");
+    app.run("view.proofColors", json!({})).expect("Ctrl+Y turns it off");
+    assert!(!app.session.color().proof(doc).enabled);
+    assert_eq!(enabled(&app, &["view.proofColors"]), all(&["view.proofColors"], false), "then it is greyed");
+    assert!(app.run("view.proofColors", json!({})).is_err(), "and refuses");
+}
+
+/// A greyed preset or Custom… refuses when it is invoked anyway, with or without params, before it changes the proof
+/// or opens a dialog.
+#[test]
+fn a_greyed_preset_or_custom_refuses_when_invoked() {
+    let mut cmyk = app(json!({"width": 16, "height": 16, "mode": "cmyk"}));
+    let ctx = cmyk.ctx().clone();
+    let doc = cmyk.session.active().unwrap().doc.id;
+    for params in [json!({}), json!({"profile": "srgb"})] {
+        for id in ["view.proofSetup.internetStandardRgb", "view.proofSetup.monitorRgb"] {
+            assert!(crate::menus::invoke(&mut cmyk, &ctx, id, params.clone()).is_err(), "{id} {params} refuses in CMYK");
+        }
+    }
+    assert!(!cmyk.session.color().proof(doc).enabled, "the proof stays off");
+    crate::menus::invoke(&mut cmyk, &ctx, "view.proofSetup.workingCmyk", json!({})).expect("Working CMYK still runs in CMYK");
+
+    let mut bitmap = app(json!({"width": 16, "height": 16, "mode": "bitmap", "depth": 1}));
+    let ctx = bitmap.ctx().clone();
+    assert!(crate::menus::invoke(&mut bitmap, &ctx, "view.proofSetup.custom", json!({})).is_err(), "Custom… refuses in Bitmap");
+    assert!(bitmap.framework.dialogs.open_dialogs().into_iter().next().is_none(), "and opens no dialog");
+}

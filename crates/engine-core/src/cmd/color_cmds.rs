@@ -1780,10 +1780,11 @@ pub(crate) fn rgb_proof_enabled(s: &Session) -> std::result::Result<(), String> 
     Ok(())
 }
 
-/// View › Proof Colors: greyed for a Bitmap document, as in the reference application (#32408).
+/// View › Proof Colors: greyed for a Bitmap document, as in the reference application (#32408), unless the document's
+/// proof is on (it was turned on before a conversion to Bitmap): then it stays enabled, so it can be turned off.
 fn proof_colors_enabled(s: &Session) -> std::result::Result<(), String> {
     let doc = &s.active().ok_or("no document open")?.doc;
-    if doc.mode == ColorMode::Bitmap {
+    if doc.mode == ColorMode::Bitmap && !s.color().proof(doc.id).enabled {
         return Err("Proof Colors is not available for Bitmap documents".into());
     }
     Ok(())

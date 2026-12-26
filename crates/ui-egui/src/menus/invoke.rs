@@ -44,6 +44,18 @@ pub(super) fn proof_preset(id: &str) -> Option<&'static str> {
     })
 }
 
+/// Why a View › Proof Setup preset or Custom… is greyed, if it is (#32408): Custom… and Working CMYK as Proof Setup
+/// is, the RGB presets as Legacy Macintosh RGB is (greyed for CMYK and Lab too). The menu greys them by it and an
+/// invocation refuses with it, before the preset runs `view.proofSetup` or Custom… opens its dialog.
+pub(super) fn proof_refusal(app: &PhotocraftApp, id: &str) -> Option<String> {
+    let like = match (id, proof_preset(id)) {
+        ("view.proofSetup.custom", _) | (_, Some("working-cmyk")) => "view.proofSetup",
+        (_, Some(_)) => "view.proofSetup.legacyMacintoshRgb",
+        _ => return None,
+    };
+    app.session.disabled_reason(like)
+}
+
 /// The workspace id of a `window.workspace.<id>` command; `select` is the command that takes the id as a parameter.
 pub(super) fn workspace_id(id: &str) -> Option<&str> {
     id.strip_prefix("window.workspace.").filter(|workspace| *workspace != "select")
@@ -836,6 +848,11 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
     #[cfg(test)]
     DISPATCHED.with(|log| log.borrow_mut().push(id.to_owned()));
     let disabled = |message| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message };
+    // A Proof Setup preset or Custom… the menu greys refuses, with or without params, before it runs `view.proofSetup`
+    // or opens its dialog (#32408).
+    if let Some(message) = proof_refusal(app, id) {
+        return Err(disabled(message));
+    }
     // File › Save and the unsaved-changes prompt's Save write from here without `run`: they must
     // not write Apply Data Set's Preview either. The dialog shows it again on the next frame.
     crate::panels::apply_data_set_ui::end_preview(app);

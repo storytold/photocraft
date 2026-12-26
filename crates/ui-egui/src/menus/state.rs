@@ -3,7 +3,7 @@ use craft::menu::{LANGUAGE_COMMAND, THEME_COMMAND};
 use craft::ui::contract::Revision;
 use photocraft_engine::color_cmds::ColorExt;
 
-use super::invoke::{panel_alias, proof_preset, workspace_id};
+use super::invoke::{panel_alias, proof_preset, proof_refusal, workspace_id};
 use super::{DOCUMENT_ITEM, PhotocraftApp, Value};
 
 #[cfg(test)]
@@ -244,13 +244,6 @@ pub(crate) fn can_run(app: &PhotocraftApp, id: &str) -> bool {
     !crate::transform_tool::greys_layer_menu(app, id) && is_enabled_after_transform(app, id)
 }
 
-/// A View › Proof Setup preset that runs `view.proofSetup` is greyed as the engine's entries are (#32408): Working
-/// CMYK as Proof Setup is, the RGB ones as Legacy Macintosh RGB is (greyed for CMYK and Lab too).
-fn proof_preset_enabled(app: &PhotocraftApp, id: &str) -> bool {
-    let like = if proof_preset(id) == Some("srgb") { "view.proofSetup.legacyMacintoshRgb" } else { "view.proofSetup" };
-    app.session.is_enabled(like)
-}
-
 /// [`is_enabled`] for a control that applies an open transform box before it runs `id` (a double-click on a Layers
 /// panel row, #4821), so the box does not hold it.
 pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool {
@@ -369,9 +362,8 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         // open there is nothing behind Home.
         "window.home" => !app.session.documents().is_empty(),
         i if panel_alias(i).is_some() || workspace_id(i).is_some() => true,
-        i if proof_preset(i).is_some() => proof_preset_enabled(app, i),
-        // "Custom…" is the full Proof Setup dialog.
-        "view.proofSetup.custom" => app.session.is_enabled("view.proofSetup"),
+        // The presets and "Custom…" (the full Proof Setup dialog) are greyed per colour mode (#32408).
+        i if proof_preset(i).is_some() || i == "view.proofSetup.custom" => proof_refusal(app, i).is_none(),
         "view.rulers" | "view.snap" | "view.lockGuides" => true,
         "view.editSelectedGuides" | "view.clearSelectedGuides" => crate::guide_select::selected(app).is_some(),
         "edit.cut" | "edit.copy" if app.ui.text_edit.is_some() => crate::type_tool::selected_range(app).is_some(),
