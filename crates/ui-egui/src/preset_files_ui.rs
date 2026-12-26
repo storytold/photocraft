@@ -453,7 +453,7 @@ mod tests {
         assert!(is_shown(&app, "brushes"), "the Brushes tab shows the new brush");
     }
 
-    /// Importing an `.abr` with unsupported bristle/erodible/airbrush tips posts a visible notice
+    /// Importing an `.abr` with unsupported erodible/airbrush tips posts a visible notice
     /// naming the tip kinds and skipped presets, while computed round brushes import without one (#25339).
     #[test]
     fn abr_import_posts_a_notice_for_unsupported_tips_and_stays_quiet_for_round() {
@@ -464,19 +464,12 @@ mod tests {
         let px = |v: f64| DV::UnitFloat { unit: *b"#Pxl", value: v };
         let preset = |name: &str, tip: Descriptor| Descriptor::new("brushPreset").with("Nm  ", text(name)).with("Brsh", DV::Descriptor(tip));
         let round = Descriptor::new("computedBrush").with("Dmtr", px(19.0));
-        let bristle = Descriptor::new("dBrush").with("Dmtr", px(25.0));
         let erodible = Descriptor::new("dTips").with("Dmtr", px(20.0)).with("dtipsType", DV::Integer(0));
         let airbrush = Descriptor::new("dTips").with("Dmtr", px(40.0)).with("dtipsType", DV::Integer(1));
 
         let clean = write_v6(2, &[], &[], &[preset("Plain Round", round.clone())], true).unwrap();
-        let mixed = write_v6(
-            2,
-            &[],
-            &[],
-            &[preset("Plain Round", round), preset("Round Point Stiff", bristle), preset("Square Charcoal", erodible), preset("Watercolor Wash", airbrush)],
-            true,
-        )
-        .unwrap();
+        let mixed =
+            write_v6(2, &[], &[], &[preset("Plain Round", round), preset("Square Charcoal", erodible), preset("Watercolor Wash", airbrush)], true).unwrap();
 
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         open(&mut app, "Clean.abr", &clean).unwrap().unwrap();
@@ -484,7 +477,6 @@ mod tests {
 
         open(&mut app, "Mixed.abr", &mixed).unwrap().unwrap();
         let notice = app.ui.notices.last().expect("unsupported tips post a notice");
-        assert!(notice.lines.iter().any(|l| l.contains("bristle") && l.contains("Round Point Stiff")), "{:?}", notice.lines);
         assert!(notice.lines.iter().any(|l| l.contains("erodible") && l.contains("Square Charcoal")), "{:?}", notice.lines);
         assert!(notice.lines.iter().any(|l| l.contains("airbrush") && l.contains("Watercolor Wash")), "{:?}", notice.lines);
         assert!(is_shown(&app, "brushes"));

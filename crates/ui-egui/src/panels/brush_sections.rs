@@ -15,7 +15,7 @@ use craft::ui::contract::{Bind, EditResponse, Entry, Props as _, Show as _, Show
 use craft::ui::display::{Divider, Icon, Shade, Text};
 use craft::ui::form::{Field, SliderField, SliderFieldLayout};
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::patterns::presets::{PresetBrowser, PresetEvent, PresetRowMenu, PresetState, PresetView};
+use craft::ui::patterns::presets::{PresetBrowser, PresetEvent, PresetFns, PresetRow, PresetRowMenu, PresetSource, PresetState, PresetView};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{Env, UnitKind};
@@ -23,10 +23,10 @@ use craft::ui::style::{StyleCx, TypeRole};
 use craft::ui::text::{NumberField, RangeAlert};
 use egui::Ui;
 use photocraft_engine::BrushSettings;
-use photocraft_engine::paint::{self, BrushPreset, Control, Dynamic, MAX_BRUSH_SIZE, MaskMode, Pattern, PatternStyle, TipShape};
+use photocraft_engine::paint::{self, BristleShape, BristleTip, BrushPreset, Control, Dynamic, MAX_BRUSH_SIZE, MaskMode, Pattern, PatternStyle, TipShape};
 
 use super::brush_panel::SECTIONS;
-use super::brush_panel::brushes::{BrushKey, brush_source, current_key, pencil_tip_source};
+use super::brush_panel::brushes::{BrushKey, brush_source, current_key, pencil_tip_source, preset_rows};
 use super::preset_browser::pattern_picker;
 use crate::PhotocraftApp;
 use crate::eraser_ui;
@@ -260,6 +260,24 @@ fn number_field<'a>(label: &str, shown: &'a mut f64, reset: f64, s: Shown, enabl
     }
 }
 
+/// Whether the preset's tip can be a Dual Brush tip: one made of bristles can't.
+fn dual_tip(p: &BrushPreset) -> bool {
+    p.brush.tip.bristles().is_none()
+}
+
+/// The Dual Brush grid's rows: [`brush_source`]'s, with the tips it can't take faded and named so.
+fn dual_rows(input: &(&craft::ui::contract::Tracked<std::sync::Arc<Vec<BrushPreset>>>, BrushCardParts), env: &Env) -> Vec<PresetRow<BrushKey>> {
+    let mut rows = preset_rows(input.0.as_slice(), env, input.1);
+    for row in &mut rows {
+        if row.key.preset_in(input.0.as_slice()).is_some_and(|p| !dual_tip(p)) {
+            row.dimmed = true;
+            let name = row.accessible_name.take().unwrap_or_else(|| row.label.clone());
+            row.accessible_name = Some(format!("{name}, {}", tl!("not available for Dual Brush")));
+        }
+    }
+    rows
+}
+
 /// One pane's drawing state: the app (tip grids, pattern library, open curves) and the pass's report.
 struct Pane<'a> {
     app: &'a mut PhotocraftApp,
@@ -310,7 +328,7 @@ impl Pane<'_> {
         // Exhaustive, so a new tip kind must say whether Hardness applies to it rather than being blanked by default.
         let sampled = match tip {
             TipShape::Round => false,
-            TipShape::Sampled(_) | TipShape::Stored(_) => true,
+            TipShape::Sampled(_) | TipShape::Stored(_) | TipShape::Bristle(_) => true,
         };
         let (mut shown, reset) = (AMOUNT.show(*hardness), AMOUNT.show(reset));
         let row = number_field(tl!("Hardness"), &mut shown, reset, AMOUNT, !sampled).blank_when_disabled().show(ui);
@@ -348,12 +366,20 @@ impl Pane<'_> {
     }
 
     /// The tip grid: the presets' tips as a locked grid of the Brushes panel's rows. Returns the clicked preset's
-    /// key. With `right_click_picks` a right-click picks the tip as a left click does and there is no menu (#27464).
-    /// With `pencil` the tips are drawn as the Pencil stamps them.
-    fn tip_grid(&mut self, ui: &mut Ui, id: &'static str, selected: Option<BrushKey>, right_click_picks: bool, pencil: bool) -> Option<BrushKey> {
+    /// key. The brush's own grid also picks a tip with a right-click and has no menu (#27464); with `pencil` its tips are
+    /// drawn as the Pencil stamps them. For the Dual Brush (`dual`) bristle tips are listed faded and a click on one does
+    /// nothing; its right-click is not measured in the reference and keeps the menu.
+    fn tip_grid(&mut self, ui: &mut Ui, id: &'static str, selected: Option<BrushKey>, dual: bool, pencil: bool) -> Option<BrushKey> {
+        let right_click_picks = !dual;
         let parts = BrushCardParts::ALL.set(BrushCardPart::Name, false).set(BrushCardPart::Stroke, false);
         let presets = &self.app.session.tools.presets;
-        let source = if pencil { pencil_tip_source(presets, parts) } else { brush_source(presets, parts) };
+        let source = if dual {
+            PresetSource::new((presets, parts), PresetFns::new(dual_rows))
+        } else if pencil {
+            pencil_tip_source(presets, parts)
+        } else {
+            brush_source(presets, parts)
+        };
         let mut state = PresetState::<BrushKey>::new();
         let mut browser = PresetBrowser::new(tl!("Brush tips"), Bind::bound(&mut state), &source)
             .browser_id(egui::Id::unique(id))
@@ -367,7 +393,7 @@ impl Pane<'_> {
             browser = browser.selection(Bind::given(Selection::single(key)));
         }
         browser.show(ui).events.into_iter().find_map(|event| match event {
-            PresetEvent::Select { key, .. } => key.preset_name().is_some().then_some(key),
+            PresetEvent::Select { key, .. } => key.preset_in(&self.app.session.tools.presets).is_some_and(|p| !dual || dual_tip(p)).then_some(key),
             _ => None,
         })
     }
@@ -557,12 +583,44 @@ impl Pane<'_> {
         }
     }
 
+    /// A bristle tip's number row over the stored `v`, shown as `s` says; a value typed past the range takes the
+    /// closest one and asks for the range alert.
+    fn bristle_field(&mut self, ui: &mut Ui, label: &str, v: &mut f32, reset: f32, s: Shown) {
+        let (mut shown, reset) = (s.show(*v), s.show(reset));
+        let field = number_field(label, &mut shown, reset, s, true);
+        let out = if self.blank { field.blank_when_disabled() } else { field }.show(ui);
+        self.out.held(out.out_of_range);
+        if self.out.note(&out.edit) {
+            *v = s.store(shown);
+        }
+    }
+
+    /// The controls a bristle tip has instead of Flip, Roundness and Hardness.
+    fn bristles(&mut self, ui: &mut Ui, b: &mut BrushSettings, held: BristleTip) {
+        let (mut tip, d) = (held, BristleTip::default());
+        let shapes = BristleShape::ALL.map(|shape| Entry::new(shape, tl!(shape.label()).to_string()));
+        Field::new(tl!("Shape")).show(ui, |ui, _| {
+            let edit = Select::new(tl!("Shape"), Bind::bound(&mut tip.shape), &shapes).show(ui);
+            self.out.note(&edit);
+        });
+        let percent = |(min, max): (f32, f32)| Shown::percent(f64::from(min) * 100.0, f64::from(max) * 100.0);
+        self.bristle_field(ui, tl!("Bristles"), &mut tip.density, d.density, percent(BristleTip::DENSITY));
+        self.bristle_field(ui, tl!("Length"), &mut tip.length, d.length, percent(BristleTip::LENGTH));
+        self.bristle_field(ui, tl!("Thickness"), &mut tip.thickness, d.thickness, percent(BristleTip::THICKNESS));
+        self.bristle_field(ui, tl!("Stiffness"), &mut tip.stiffness, d.stiffness, percent(BristleTip::STIFFNESS));
+        self.bristle_field(ui, tl!("Angle:"), &mut b.angle, 0.0, Shown::whole(-180.0, 180.0, Some(UnitKind::Degrees)));
+        // Written only on an edit: the tip's revision tells its readers that it changed.
+        if tip != held {
+            *b.tip = TipShape::Bristle(tip);
+        }
+    }
+
     /// Brush Tip Shape: the tip grid and the tip's own controls. Picking a tip copies the tip fields only (the
     /// dynamics sections stay as they are, as in Photoshop) and reports the preset's name so the caller can mark it
     /// current; the fields are also copied into the working brush so this frame's controls start from them.
     fn tip_shape(&mut self, ui: &mut Ui, b: &mut BrushSettings, d: &BrushSettings, tool: Tool) {
         let selected = current_key(&self.app.session.tools);
-        if let Some(key) = self.tip_grid(ui, "brush-tip-grid", selected, true, tool == Tool::Pencil)
+        if let Some(key) = self.tip_grid(ui, "brush-tip-grid", selected, false, tool == Tool::Pencil)
             && let Some((tip, size, hardness, angle, roundness, spacing)) = self.preset_tip(&key)
         {
             let tip_name = key.preset_in(&self.app.session.tools.presets).and_then(|p| p.brush.tip_name.clone());
@@ -570,7 +628,12 @@ impl Pane<'_> {
             self.out.picked = Some(key);
             return;
         }
-        self.size(ui, &mut b.size, f64::from(MAX_BRUSH_SIZE), &b.tip.clone());
+        self.size(ui, &mut b.size, f64::from(b.tip.max_size()), &b.tip.clone());
+        if let Some(bristles) = b.tip.bristles().copied() {
+            self.bristles(ui, b, bristles);
+            self.spacing(ui, b, d.spacing);
+            return;
+        }
         Row::new().wrap(true).show(ui, |ui, _| {
             self.check(ui, tl!("Flip X"), &mut b.flip_x);
             self.check(ui, tl!("Flip Y"), &mut b.flip_y);
@@ -692,8 +755,7 @@ impl Pane<'_> {
         self.check(ui, tl!("Flip"), &mut db.flip);
         // The dual tip is a sub-setting, not a selection: no persistent highlight (a look-alike match would highlight
         // an arbitrary duplicate).
-        // Its right-click is not measured in the reference and keeps the menu.
-        if let Some(key) = self.tip_grid(ui, "brush-dual-grid", None, false, false)
+        if let Some(key) = self.tip_grid(ui, "brush-dual-grid", None, true, false)
             && let Some((tip, size, hardness, angle, roundness, spacing)) = self.preset_tip(&key)
         {
             (db.tip, db.size, db.hardness, db.angle, db.roundness, db.spacing) = (tip, size, hardness, angle, roundness, spacing);
@@ -847,6 +909,10 @@ mod brush_pressure_toggles_brush_tests;
 #[cfg(test)]
 #[path = "brush_sections_sampled_hardness_tests.rs"]
 mod brush_sections_sampled_hardness_tests;
+
+#[cfg(test)]
+#[path = "brush_bristle_page_tests.rs"]
+mod brush_bristle_page_tests;
 
 #[cfg(test)]
 #[path = "brush_settings_spacing_off_tests.rs"]

@@ -24,7 +24,8 @@ use crate::canvas::channel_view::Overlay;
 use crate::state::Tool;
 
 /// The brush fields a tip's outline depends on. The size is part of it only for a plain round tip, whose radii
-/// scale with it; a traced outline is in radius units.
+/// scale with it, and for a bristle tip, whose full outline includes the bristles' dots (at least a pixel wide); a
+/// traced outline is in radius units.
 #[derive(Clone, PartialEq)]
 pub(crate) struct TipKey {
     tip: TipShape,
@@ -37,7 +38,7 @@ pub(crate) struct TipKey {
     hardness: f32,
     flip_x: bool,
     flip_y: bool,
-    /// The size of a plain round tip, 0 for a traced one.
+    /// The size of a plain round or a bristle tip, 0 for a traced one.
     size: f32,
     sampled: Option<SampledCursorKey>,
 }
@@ -67,7 +68,7 @@ impl TipKey {
             hardness: b.hardness,
             flip_x: b.flip_x,
             flip_y: b.flip_y,
-            size: if is_plain(b) { b.size } else { 0.0 },
+            size: if is_plain(b) || b.tip.bristles().is_some() { b.size } else { 0.0 },
             sampled: photocraft_paint::outline::sampled_cursor_source(b).map(|_| SampledCursorKey {
                 format: paint_format(app),
                 fractional_size: photocraft_paint::outline::fractional_reduced_size(b),
