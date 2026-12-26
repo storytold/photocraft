@@ -339,6 +339,11 @@ fn target_events_keep_unknown_targets_and_refuse_native_options() {
     }
 }
 
+/// The scan after a run that used its selection: only the selection is gone.
+fn deselected(source: &photocraft_doc::Document) -> Arc<photocraft_doc::Document> {
+    Arc::new(photocraft_doc::Document { selection: None, ..source.clone() })
+}
+
 fn scan_fixture() -> Session {
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 480, "height": 340, "background": "#fafafa"})).unwrap();
@@ -362,7 +367,7 @@ fn assert_cropped_scan(s: &Session) {
 }
 
 #[test]
-fn crop_parent_creates_the_selected_photo_without_changing_the_scan() {
+fn crop_parent_creates_the_selected_photo_and_only_deselects_the_scan() {
     for explicit in [false, true] {
         let mut s = scan_fixture();
         let source = s.active().unwrap().doc.clone();
@@ -371,8 +376,8 @@ fn crop_parent_creates_the_selected_photo_without_changing_the_scan() {
         assert!(s.is_enabled("file.automate.cropAndStraightenPhotos"));
         play(&mut s);
         assert_cropped_scan(&s);
-        assert_eq!(s.documents()[0].doc, source);
-        assert_eq!(s.documents()[0].history.past_len(), history);
+        assert_eq!(s.documents()[0].doc, deselected(&source));
+        assert_eq!(s.documents()[0].history.past_len(), history + 1);
     }
 }
 
@@ -457,7 +462,7 @@ fn crop_parent_runs_once_and_the_kept_helper_stops_the_duplicate_crop_tail() {
     assert_eq!(report["failed"]["step"], 1);
     assert_eq!(report["failed"]["id"], "actions.photoshopStep");
     assert_cropped_scan(&s);
-    assert_eq!(s.documents()[0].doc, source);
+    assert_eq!(s.documents()[0].doc, deselected(&source));
 }
 
 /// Two sparse marks leave a transparent gap where the converted board's background is observable.

@@ -163,6 +163,32 @@ fn mixer_live_current_layer_matches_reference_and_cancels() {
     assert_eq!(target(&s).rgba(30, 30)[3], 0.0, "clean brush must stay empty");
 }
 
+/// A leaning pen stretches a turned tip to a footprint above the plain budget: the brush still
+/// previews and samples, as it does upright.
+#[test]
+fn a_large_turned_tip_still_previews_and_samples_with_a_leaning_pen() {
+    let mut s = fixture(PixelFormat::RGBA8);
+    for tilt in [0, 75] {
+        let p = json!({"points":[[96,48,1.0,tilt,0]],"size":900,"wet":0,
+            "brush":{"angle":45.0,"hardness":1.0,"shapeDynamics":{"enabled":true,"size":{"control":"penTilt"},"tiltScale":2.0}}});
+        assert!(LiveMixer::begin(&s, &p).is_ok(), "preview at tilt {tilt}");
+        s.execute("brush.mixer.sample", p).unwrap();
+    }
+}
+
+/// A soft turned tip spreads much further once stretched than its stretch factor: it still samples,
+/// and where the preview can't hold the dab the stroke is kept for the release.
+#[test]
+fn a_large_soft_turned_tip_still_paints_and_samples_with_a_leaning_pen() {
+    let mut s = fixture(PixelFormat::RGBA8);
+    for tilt in [0, 75] {
+        let p = json!({"points":[[96,48,1.0,tilt,0]],"size":1024,"wet":0,
+            "brush":{"angle":45.0,"hardness":0.0,"shapeDynamics":{"enabled":true,"size":{"control":"penTilt"},"tiltScale":2.0}}});
+        assert!(LiveMixer::begin(&s, &p).is_ok() || LiveMixer::defers_to_release(&s, &p).unwrap(), "stroke at tilt {tilt}");
+        s.execute("brush.mixer.sample", p).unwrap();
+    }
+}
+
 /// Sampling retains a spatial two-color load while leaving document pixels alone (it adds one
 /// "Mixer Brush" history state, #11954).
 #[test]

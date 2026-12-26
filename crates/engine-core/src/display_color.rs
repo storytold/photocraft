@@ -55,6 +55,8 @@ pub struct CanvasDisplay {
     pub source: Arc<Profile>,
     /// The monitor profile.
     pub monitor: Arc<Profile>,
+    /// The monitor shows sRGB values as they are (within half an 8-bit step).
+    pub monitor_is_srgb: bool,
     /// Texture values → monitor; `None` when that is the identity (within half an 8-bit step).
     pub transform: Option<Arc<Transform>>,
     /// Color Settings › Desaturate Monitor Colors By, 0 (off) to 1, applied to the monitor values
@@ -225,7 +227,7 @@ fn apply_u8(t: &Transform, px: &mut [u8]) {
 }
 
 /// Is `p` an RGB matrix/TRC profile with linear curves?
-fn is_linear_rgb(p: &Profile) -> bool {
+pub(crate) fn is_linear_rgb(p: &Profile) -> bool {
     p.color_space == ColorSpace::Rgb && p.is_matrix_shaper() && p.trc.as_ref().is_some_and(|t| t.iter().all(Curve::is_identity))
 }
 
@@ -535,8 +537,12 @@ impl ColorState {
             let t = Transform::new(&source, &monitor, DISPLAY_INTENT, DISPLAY_BPC).map_err(|e| EngineError::Other(format!("colour management: {e}")))?;
             (!is_identity(&t, space == ColorSpace::Gray)).then(|| Arc::new(t))
         };
+        let srgb = Builtin::Srgb.profile();
+        let monitor_is_srgb =
+            srgb.content_hash() == monitor.content_hash() || Transform::new(srgb, &monitor, DISPLAY_INTENT, DISPLAY_BPC).is_ok_and(|t| is_identity(&t, false));
         let d = Arc::new(CanvasDisplay {
             encode_srgb,
+            monitor_is_srgb,
             key: hash_of((source.content_hash(), monitor.content_hash(), encode_srgb, transform.is_some(), desaturate.to_bits())),
             texture_key: hash_of((source.content_hash(), encode_srgb)),
             source,

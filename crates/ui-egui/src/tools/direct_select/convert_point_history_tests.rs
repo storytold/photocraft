@@ -79,10 +79,18 @@ fn other_tools_keep_their_step_names() {
         let mut ds = with_shown_handles(Tool::DirectSelection);
         assert_eq!(added(&mut ds, |a| drag(a, [140.0, 40.0], [140.0, 70.0], mods)), direct, "Direct Selection {mods:?}");
     }
-    for mods in [Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::ALT] {
-        let mut convert_cmd = with_shown_handles(Tool::ConvertPoint);
-        assert_eq!(added(&mut convert_cmd, |a| drag(a, [140.0, 40.0], [120.0, 60.0], mods)), direct, "Convert Point with {mods:?} is Direct Selection");
-    }
+    let mut convert_cmd = with_shown_handles(Tool::ConvertPoint);
+    assert_eq!(added(&mut convert_cmd, |a| drag(a, [140.0, 40.0], [120.0, 60.0], Modifiers::COMMAND)), direct, "Convert Point ⌘ is Direct Selection");
+    // ⌘⌥ is Path Selection (#25463): the same drag leaves the same step as that tool's.
+    let step = |tool, mods| {
+        let mut app = app(tool);
+        with_path(&mut app);
+        added(&mut app, |a| drag(a, [80.0, 40.0], [100.0, 60.0], mods))
+    };
+    let whole = step(Tool::PathSelection, Modifiers::NONE);
+    assert_eq!(whole.len(), 1, "Path Selection moves the path in one step");
+    assert_ne!(whole, direct);
+    assert_eq!(step(Tool::ConvertPoint, Modifiers::COMMAND | Modifiers::ALT), whole, "Convert Point ⌘⌥ is Path Selection");
     let mut pen_alt = with_shown_handles(Tool::Pen);
     assert_eq!(added(&mut pen_alt, |a| drag(a, [140.0, 40.0], [140.0, 70.0], Modifiers::ALT)), direct, "Pen ⌥ on a handle");
 

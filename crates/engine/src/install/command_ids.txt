@@ -53,6 +53,7 @@ document.activate
 document.move
 command.list
 document.pixel
+layer.newAdjustmentLayer.light
 layer.newAdjustmentLayer.brightnessContrast
 image.adjustments.brightnessContrast
 layer.newAdjustmentLayer.grain
@@ -625,6 +626,7 @@ type.characterStyle.apply
 type.characterStyle.redefine
 type.characterStyle.clearOverride
 type.characterStyle.list
+type.characterStyle.load
 type.paragraphStyle.new
 type.paragraphStyle.duplicate
 type.paragraphStyle.delete
@@ -781,6 +783,7 @@ channel.rename
 channel.move
 channel.target
 channel.setVisible
+channel.toggleColors
 channel.options
 channel.mergeSpot
 channel.split
@@ -808,6 +811,8 @@ channel.load.slot9
 channel.load.slot10
 channel.load.slot11
 image.adjustments.shadowsHighlights
+shadowsHighlights.presets.save
+shadowsHighlights.presets.load
 image.adjustments.replaceColor
 image.adjustments.matchColor
 image.adjustments.hdrToning
@@ -869,6 +874,7 @@ edit.transform.splitWarpCrosswise
 edit.transform.splitWarpHorizontally
 edit.transform.splitWarpVertically
 edit.transform.removeWarpSplit
+edit.transform.convertWarpAnchorPoint
 edit.transform.warpGrid
 layerComp.new
 layerComp.update
@@ -1009,7 +1015,9 @@ slice.fromGuides
 slice.set
 slice.promote
 slice.delete
+slice.combine
 slice.divide
+slice.arrange
 slice.list
 layer.newLayerBasedSlice
 view.lockSlices

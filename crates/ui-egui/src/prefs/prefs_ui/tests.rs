@@ -1120,16 +1120,16 @@ fn restart_cases() -> Vec<Case> {
             seed: None,
             set: Box::new(|app, ctx| {
                 app.ui.tool_options.move_auto_select = false;
-                app.ui.tool_options.feather = 12.0;
+                app.ui.tool_options.set_feather(crate::state::Tool::RectMarquee, 12.0);
                 app.ui.tool_options.transform.interpolation = Some(Interpolation::NearestNeighbor);
                 crate::tool_memory::persist(app, ctx);
             }),
             check: Box::new(|app, _, stored| {
                 assert_eq!(stored["toolOptions"]["transform"]["interpolation"], "nearestNeighbor");
                 assert!(!app.ui.tool_options.move_auto_select);
-                assert_eq!(app.ui.tool_options.feather, 12.0);
+                assert_eq!(app.ui.tool_options.feather(crate::state::Tool::RectMarquee), 12.0);
                 assert_eq!(app.ui.tool_options.transform.interpolation, Some(Interpolation::NearestNeighbor));
-                assert_eq!(app.ui.tool_options.tolerance, crate::state::ToolOptions::default().tolerance, "only what differs is stored");
+                assert_eq!(app.ui.tool_options.magic_wand_tolerance, crate::state::ToolOptions::default().magic_wand_tolerance, "only what differs is stored");
             }),
         },
         Case {
@@ -1291,13 +1291,13 @@ fn damaged_cases() -> (Vec<Loaded>, Vec<Case>) {
     for bad in [json!("FutureTool"), json!(42), json!({}), json!([])] {
         cases.push(loaded("selected tool", json!({"selectedTool": bad, "toolOptions": {"feather": 12.0}}), |app| {
             assert_eq!(app.ui.tool, Tool::Move);
-            assert_eq!(app.ui.tool_options.feather, 12.0);
+            assert_eq!(app.ui.tool_options.feather(crate::state::Tool::RectMarquee), 12.0);
         }));
     }
     for bad in [json!("Pencil"), json!(42), json!({"B": "Pencil"})] {
         cases.push(loaded("group tools", json!({"groupTools": bad, "toolOptions": {"feather": 12.0}}), |app| {
             assert_eq!(app.ui.group_tools, [Tool::Move]);
-            assert_eq!(app.ui.tool_options.feather, 12.0);
+            assert_eq!(app.ui.tool_options.feather(crate::state::Tool::RectMarquee), 12.0);
         }));
     }
     cases.push(loaded("group tools that partly read back", json!({"groupTools": ["FutureTool", "Pencil", 7, {}, "PaintBucket", "Pencil"]}), |app| {
@@ -1314,7 +1314,7 @@ fn damaged_cases() -> (Vec<Loaded>, Vec<Case>) {
         move |app| {
             let o = &app.ui.tool_options;
             let d = d();
-            assert_eq!((o.feather, o.tolerance, o.polygon_sides, o.eyedropper.size), (1000.0, 0.0, 3, d.eyedropper.size));
+            assert_eq!((o.feather(Tool::Lasso), o.magic_wand_tolerance, o.polygon_sides, o.eyedropper.size), (1000.0, 0.0, 3, d.eyedropper.size));
             assert_eq!((o.crop.guide_orientation, o.fill_opacity, o.magnetic.width), (d.crop.guide_orientation, 1.0, 256.0));
             let ratio_top = *craft::ui::bars::ConstraintFields::RATIO_RANGE.end() as f32;
             assert_eq!((o.pattern_stamp_angle, o.marquee_width), (-180.0, ratio_top), "a ratio is cut to the Fixed Ratio top");
@@ -1323,7 +1323,11 @@ fn damaged_cases() -> (Vec<Loaded>, Vec<Case>) {
         },
     ));
     cases.push(loaded("tool options: a good value is left alone", json!({"toolOptions": {"feather": 12.5}}), move |app| {
-        assert_eq!(*app.ui.tool_options, crate::state::ToolOptions { feather: 12.5, ..d() });
+        let mut want = d();
+        for tool in Tool::ALL {
+            want.set_feather(tool, 12.5);
+        }
+        assert_eq!(*app.ui.tool_options, want);
         let mut def = d();
         crate::tool_memory::sanitize(&mut def);
         assert_eq!(def, d(), "in-range defaults never change");
@@ -1331,8 +1335,8 @@ fn damaged_cases() -> (Vec<Loaded>, Vec<Case>) {
     for (bad, tolerance) in [(json!("junk"), 32.0), (json!({"move_auto_select": "no", "feather": 1e300, "tolerance": 5.0, "unknown": 1}), 5.0)] {
         cases.push(loaded("tool options of the wrong type", json!({"toolOptions": bad}), move |app| {
             let o = &app.ui.tool_options;
-            assert!(o.move_auto_select && o.feather == 0.0);
-            assert_eq!(o.tolerance, tolerance);
+            assert!(o.move_auto_select && o.feather(Tool::RectMarquee) == 0.0);
+            assert_eq!(o.magic_wand_tolerance, tolerance);
         }));
     }
     for bad in [json!("junk"), json!(42), json!({"owner": [1], "brushes": "x"}), json!({"brushes": {"Eraser": 5}})] {
@@ -1374,7 +1378,7 @@ fn damaged_cases() -> (Vec<Loaded>, Vec<Case>) {
             |app| {
                 assert_eq!(app.session.tools.foreground, [0.0, 0.0, 0.0, 1.0]);
                 assert_eq!(app.session.tools.background, [0.2, 0.4, 0.6, 1.0]);
-                assert_eq!(app.ui.tool_options.feather, 12.0);
+                assert_eq!(app.ui.tool_options.feather(crate::state::Tool::RectMarquee), 12.0);
             },
         ));
     }
@@ -1617,7 +1621,7 @@ fn reset_tools_clear_the_remembered_options_and_brushes() {
     let (mut app, store) = app_with_store();
     let ctx = egui::Context::default();
     tick(&mut app, &ctx);
-    app.ui.tool_options.feather = 12.0;
+    app.ui.tool_options.set_feather(crate::state::Tool::RectMarquee, 12.0);
     app.ui.tool_options.strength = 80.0;
     app.session.tools.brush.size = 77.0;
     app.session.tools.brush_changed();
@@ -1640,7 +1644,7 @@ fn reset_tools_clear_the_remembered_options_and_brushes() {
     tick(&mut app, &ctx);
     let saved = stored(&store);
     assert!(saved["toolOptions"].get("strength").is_none(), "the Smudge's Strength is forgotten");
-    assert_eq!(saved["toolOptions"]["feather"], json!(12.0), "the marquee's Feather is not the Smudge's");
+    assert_eq!(saved["toolOptions"]["selection_feather"]["rectMarquee"], json!(12.0), "the marquee's Feather is not the Smudge's");
     assert!(saved["toolBrushes"]["brushes"].get("Eraser").is_some());
 
     crate::menus::invoke(&mut app, &ctx, crate::tool_reset::RESET_ALL, json!({"confirmed": true})).unwrap();
@@ -2608,7 +2612,7 @@ fn the_interface_page_lists_appearance_presentation_then_options_on_one_label_co
 }
 
 /// The rows of Preferences › Performance that draw their own label or heading show it once: the window adds no second
-/// "Rendering mode" beside the select's own, and no "Memory usage (MB)" beside the Memory Usage heading. Memory Usage
+/// "Graphics Processor Settings" beside the box's title, and no "Memory usage (MB)" beside the Memory Usage title. Memory Usage
 /// Percent's check box supplies its label, so the window adds none.
 #[test]
 fn self_labelled_performance_rows_show_their_label_once() {
@@ -2616,19 +2620,32 @@ fn self_labelled_performance_rows_show_their_label_once() {
     let h = prefs_harness(&files, "performance", vec2(1280.0, 800.0), |_| {});
     let texts: Vec<String> = painted_texts(&h).into_iter().map(|(text, _)| text.to_lowercase()).collect();
     let count = |wanted: &dyn Fn(&str) -> bool| texts.iter().filter(|text| wanted(text)).count();
-    assert_eq!(count(&|t| t == "rendering mode"), 1, "Rendering Mode is labelled once: {texts:?}");
+    assert_eq!(count(&|t| t.starts_with("graphics processor settings")), 1, "Graphics Processor Settings is labelled once: {texts:?}");
     assert_eq!(count(&|t| t.starts_with("memory usage") && t != "memory usage percent"), 1, "Memory Usage is labelled once: {texts:?}");
     assert_eq!(count(&|t| t == "memory usage percent"), 1, "Memory Usage Percent is labelled once: {texts:?}");
 }
 
 #[test]
-fn foreground_composite_caching_checkbox_persists_its_choice() {
+fn the_compositing_checkboxes_persist_their_choice() {
+    /// The setting switches the whole process: on again for the tests after this one.
+    struct SwitchOn;
+    impl Drop for SwitchOn {
+        fn drop(&mut self) {
+            photocraft_compose::set_multithreaded(true);
+        }
+    }
+    let _switch_on = SwitchOn;
+    checkbox_persists_its_choice("Foreground Composite Caching", |p| p.foreground_composite_caching);
+    checkbox_persists_its_choice("Multithreaded compositing", |p| p.multithreaded_compositing);
+}
+
+/// The Performance checkbox `label` is ticked on a new install, edits the draft only, and is saved by OK.
+fn checkbox_persists_its_choice(label: &str, read: fn(&photocraft_engine::prefs::Performance) -> bool) {
     use egui::accesskit::{Role, Toggled};
     use egui_kittest::kittest::{NodeT as _, Queryable};
 
     let (_, files) = app_with_store();
     let mut h = prefs_harness(&files, "performance", vec2(1400.0, 1000.0), |_| {});
-    let label = "Foreground composite caching";
     let checkbox = h.get_by_role_and_label(Role::CheckBox, label);
     assert_eq!(checkbox.accesskit_node().toggled(), Some(Toggled::True));
     checkbox.scroll_to_me();
@@ -2636,13 +2653,13 @@ fn foreground_composite_caching_checkbox_persists_its_choice() {
     h.get_by_role_and_label(Role::CheckBox, label).click();
     h.run_steps(3);
     assert_eq!(h.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled(), Some(Toggled::False));
-    assert!(h.state().session.prefs().performance.foreground_composite_caching, "the checkbox edits the draft");
+    assert!(read(&h.state().session.prefs().performance), "the checkbox edits the draft");
     crate::dialogs::testing::confirm(h.state_mut(), craft::ui::dialog::dialog_id("photocraft.preferences")).unwrap();
     save_preferences(h.state_mut()).unwrap();
-    assert!(!app_on(&files).session.prefs().performance.foreground_composite_caching);
+    assert!(!read(&app_on(&files).session.prefs().performance));
 }
 
-/// #18831: Performance shows the Graphics block, and its Advanced section the GPU Backend choice, on every system, not
+/// #18831: Performance shows the graphics settings, and their advanced dialog the GPU Backend choice, on every system, not
 /// only on Linux where the adapter choice lives. The choice lists the backends the system can use; choosing one and
 /// pressing OK saves it.
 #[test]
@@ -2659,14 +2676,15 @@ fn the_gpu_backend_choice_shows_on_every_system() {
     };
     let (_, files) = app_with_store();
     let mut h = prefs_harness(&files, "performance", vec2(1280.0, 800.0), |_| {});
-    assert!(painted_texts(&h).iter().any(|(text, _)| text == "Graphics"), "the Graphics block is shown");
-    h.get_by_role_and_label(Role::Button, "Advanced").click();
+    h.get_by_role_and_label(Role::Button, "Advanced Settings…").click();
     h.run_steps(3);
     h.get_by_role_and_label(Role::ComboBox, "GPU Backend").click();
     h.run_steps(3);
     assert!(h.query_by_label(unlisted).is_none(), "{unlisted} is not offered on this system");
     h.get_by_label(label).click();
     h.run_steps(3);
+    h.get_by_role_and_label(Role::Dialog, "Advanced Graphics Processor Settings").get_by_label("OK").click();
+    h.run_steps(4);
     h.get_by_label("OK").click();
     h.run_steps(4);
     assert_eq!(h.state().session.prefs().performance.gpu_backend, backend, "the chosen backend is saved");
@@ -2696,7 +2714,7 @@ fn preferences_buttons_stand_in_a_column_beside_the_page() {
     }
     // The page is the body labelled with its title that holds its rows; a row's text alone can end well short of the
     // page's right edge.
-    let row = painted_texts(&h).into_iter().find(|(text, _)| text == "History states").map(|(_, rect)| rect).expect("the page is shown");
+    let row = painted_texts(&h).into_iter().find(|(text, _)| text == "History States").map(|(_, rect)| rect).expect("the page is shown");
     let page = h
         .query_all_by_label("Performance")
         .map(|node| node.rect())
@@ -2776,7 +2794,7 @@ fn memory_usage_percent_keeps_its_label_whole_in_a_wider_window() {
     h.run_steps(4);
     let texts = painted_texts(&h);
     let rect = |name: &str| texts.iter().find(|(text, _)| text == name).map(|(_, rect)| *rect).unwrap_or_else(|| panic!("{name:?} is painted"));
-    let line = rect("History states").height();
+    let line = rect("History States").height();
     let label = rect("Memory Usage Percent");
     assert!(label.height() < line * 1.5, "Memory Usage Percent stays on one line: {label:?}, a line is {line}");
 }

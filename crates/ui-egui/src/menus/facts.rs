@@ -113,9 +113,12 @@ struct PrefFacts<'a> {
 #[derive(MemoProps)]
 struct UiRuleFacts<'a> {
     tool: u64,
-    /// The open Free Transform: its undo steps' and phase's revision, Content-Aware Scale, its layer count, a
-    /// running commit and whether the Warp grid's pick is an inner anchor (Remove Warp Split, #12942).
-    transform: Option<(u64, bool, usize, bool, bool)>,
+    /// The open Free Transform: its undo steps' and phase's revision, Content-Aware Scale, its layer count and a
+    /// running commit.
+    transform: Option<(u64, bool, usize, bool)>,
+    /// Whether the Warp grid's pick is an inner anchor (Remove Warp Split, #12942) and whether it is any split point
+    /// (Convert Warp Anchor Point, #28381).
+    warp_pick: (bool, bool),
     /// The typed text being edited: Cut and Copy follow its selection, the Type menu its style.
     text_edit: Option<&'a crate::state::TextEdit>,
     /// The Pen draft's and the Crop tool's own Undo and Redo, and whether a crop is pending.
@@ -166,6 +169,8 @@ struct ShownFacts<'a> {
     point_controls: Option<(u64, bool, bool)>,
     extras: crate::state::Extras,
     view: &'a crate::view_cmds::ViewOptions,
+    /// View › Show › Selection Edges keeps its check while a selection made with Extras off shows (#21684).
+    selection_over_extras: bool,
     /// View › Pixel Aspect Ratio lists the saved ratios as items of their own (#9950).
     /// Each saved ratio's name and the bits of its factor.
     custom_pars: Vec<(&'a str, u32)>,
@@ -180,7 +185,7 @@ struct ShownFacts<'a> {
     ticks: Arc<Vec<bool>>,
     recent_files: &'a Tracked<Vec<String>>,
     workspaces: &'a Tracked<crate::workspace_ui::Workspaces>,
-    /// Edit › Free Transform Points and Transform Points: Direct Selection's anchors selected (#16902).
+    /// Edit › Free Transform Points and Transform Points: anchors selected with Direct Selection (#16902) or Add Anchor Point.
     free_transform_points: bool,
     /// Edit › Free Transform's Path label: it follows the targeted path and the anchors selected on it, UI state no
     /// document revision moves with (#19685).
@@ -217,6 +222,7 @@ impl<'a> MenuFacts<'a> {
                 point_controls: crate::canvas::PointBoxMemo::menu_state(app),
                 extras: ui.extras,
                 view: &ui.view,
+                selection_over_extras: app.active_show().selection_over_extras,
                 custom_pars: ui.shell.custom_pars.iter().map(|c| (c.name.as_str(), c.ratio.to_bits())).collect(),
                 artboard_names_hidden: prefs.artboard_names_hidden,
                 bars: (ui.panels.options_bar, ui.panels.status_bar, ui.panels.menu_bar, ui.panels.context_task_bar),
@@ -279,19 +285,15 @@ impl<'a> RuleFacts<'a> {
                 actions: (s.actions().list.revision(), s.recording.target, s.recording.playing),
                 undo_label: super::state::undo_menu_label(app),
                 plugins: photocraft_plugins::registry::revision(),
-                fonts: (photocraft_text::try_shared().map(|_| photocraft_text::fonts::shared_generation()), crate::view_cmds::opentype_deferral()),
+                fonts: (photocraft_text::shared_if_built().map(|_| photocraft_text::fonts::shared_generation()), crate::view_cmds::opentype_deferral()),
             },
             ui: UiRuleFacts {
                 tool: ui.tool as u64,
-                transform: ui.transform.as_ref().map(|t| {
-                    (
-                        t.session.revision(),
-                        t.content_aware.is_some(),
-                        t.layers.len(),
-                        crate::transform_tool::committing(app).is_some(),
-                        crate::transform_tool::picked_inner_anchor(app),
-                    )
-                }),
+                transform: ui
+                    .transform
+                    .as_ref()
+                    .map(|t| (t.session.revision(), t.content_aware.is_some(), t.layers.len(), crate::transform_tool::committing(app).is_some())),
+                warp_pick: (crate::transform_tool::picked_inner_anchor(app), crate::transform_tool::picked_split_point(app)),
                 text_edit: ui.text_edit.as_ref(),
                 pen: (crate::vector_ui::pen_history_enabled(app, "edit.undo"), crate::vector_ui::pen_history_enabled(app, "edit.redo")),
                 crop: (crate::crop_ui::is_enabled(app, "edit.undo"), crate::crop_ui::is_enabled(app, "edit.redo"), crate::crop_ui::pending(app)),

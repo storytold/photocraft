@@ -64,7 +64,7 @@ fn an_intersect_drag_that_misses_the_selection_warns_once_and_removes_it() {
     for depth in [8, 16] {
         for feather in [0.0, 3.0] {
             let mut app = app(depth);
-            app.ui.tool_options.feather = feather;
+            app.ui.tool_options.set_feather(Tool::RectMarquee, feather);
             select_corner(&mut app);
             let before = history(&app).0;
             assert_eq!(drag(&mut app, 30.1, 50.1, INTERSECT), "intersect", "Shift+Alt intersects");

@@ -22,15 +22,36 @@
 //! another letter: the file is known by its identity where it is opened next. [`recover_all`], for
 //! the start of the app, settles what is still where it was and names the rest.
 //!
-//! Limits: the lock is advisory outside Windows. The file is compared with what the caller read once
-//! more, right before it is emptied, but a program that ignores the lock can still write in the
-//! moment between the two. The claim only binds users of the same backup folder. A file is identified
-//! by its volume (Windows) or device (Unix), its file index or inode and its creation time, and can't
-//! be updated elsewhere. Other programs can read a partly written file while a write runs.
+//! On Windows the file is opened shared for reading only. Another program can't open it for writing,
+//! remove or rename it until the write is over, and a write isn't started while one has it open for
+//! writing. It can still open the file for reading, but the lock covers the bytes: reading them is an
+//! error until the write is over. The lock alone doesn't do: a program that copies over the file empties
+//! it as it opens it, is refused by the lock after that, and leaves an empty file or removes it.
+//!
+//! Limits: elsewhere, and on a network drive whose server doesn't pass the sharing on, the lock only
+//! binds programs that ask for it, and nothing keeps another one from emptying, writing or replacing
+//! the file at any time. The file is compared with what the caller read once more, right before it is
+//! emptied, but what another program writes in the moment between the two is lost. What it does from
+//! there until the file is read back is noticed. A file it left empty gets the earlier version back,
+//! after [`EMPTIED_WAIT`]: one that writes only later than that may leave a mix, and both versions are
+//! still in the backup folder. Any other content stays, also a mix of its bytes and the new ones, and
+//! so do both versions. What it does after the read-back is a change like any later one. A sidecar it
+//! removed is not made again.
+//!
+//! The claim only binds users of the same backup folder. Its file can't be renamed or removed on Windows
+//! while it is held. Elsewhere it can, and another save may then hold a claim of its own under that
+//! name. So whoever holds one looks whether its file still has the name right before a record is
+//! stored, moved or removed, and else leaves the record as it is. What happens in the moment between
+//! the two is not noticed.
+//!
+//! A file is identified by its volume (Windows) or device (Unix), its file index or inode and its
+//! creation time, and can't be updated elsewhere.
+//! Other programs can read a partly written file while a write runs, where the lock doesn't bind them.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::camera_raw_xmp::MAX_XMP_BYTES;
 
@@ -42,6 +63,9 @@ const HEAD: usize = MAGIC.len() + 1 + 32;
 /// The record's phase: a write that may be unfinished, or one that was verified.
 const PENDING: u8 = 1;
 const COMMITTED: u8 = 2;
+/// How long a program that has emptied the sidecar during a save is given to write it. One that copies a file over
+/// it does so at once.
+const EMPTIED_WAIT: Duration = Duration::from_secs(1);
 
 /// The sidecar there is beside `raw`: `IMG.xmp` (as Camera Raw names it), else `IMG.CR2.xmp`, in
 /// any letter case. `None` when there is none; an error when that can't be told.
@@ -261,20 +285,19 @@ fn update_at(sidecar: &Path, expected: &[u8], new: &[u8], backups: &Path, mut re
     let destination = Destination::new(sidecar, backups);
     create_private(backups)?;
     // Declared first, so released last.
-    let _claim = destination.claim()?;
+    let claim = destination.claim()?;
     let mut file = open_locked(sidecar)?;
-    reconcile(&mut file, &destination)?;
+    reconcile(&mut file, &claim)?;
     // A write cut off before the folder was renamed or moved is recorded under the path the file had then.
     for moved in strays(identity(&file)?, backups, &destination.backup)? {
-        let _claim = moved.claim()?;
-        reconcile(&mut file, &moved)?;
+        reconcile(&mut file, &moved.claim()?)?;
     }
     if read(&mut file)? != expected {
         return Err(changed());
     }
     let id = identity(&file)?;
     let record = destination.pending(id, expected, new);
-    photocraft_format::atomic_write(&destination.backup, &record)?;
+    claim.store(&record)?;
     // Nothing is written over before the copy of it has been read back.
     if read_record(&destination.backup)?.as_ref() != Some(&record) {
         return Err(io::Error::other("the backup did not read back as written"));
@@ -287,7 +310,7 @@ fn update_at(sidecar: &Path, expected: &[u8], new: &[u8], backups: &Path, mut re
         reached(Step::Compare, &mut now)
     });
     if let Err(error) = read_again.and_then(|()| if now == expected { Ok(()) } else { Err(changed()) }) {
-        fs::remove_file(&destination.backup)?;
+        claim.remove()?;
         return Err(error);
     }
     // A failed write is undone while the lock is held, when the file holds nothing but what the write left there.
@@ -299,12 +322,13 @@ fn update_at(sidecar: &Path, expected: &[u8], new: &[u8], backups: &Path, mut re
         file.seek(SeekFrom::Start(0))?;
         file.write_all(&left)?;
     }
-    let written = begun.and_then(|()| rewrite(&mut file, new));
+    // Read back below, where a difference is told from a write that failed.
+    let written = begun.and_then(|()| overwrite(&mut file, new));
     if let Err(error) = written {
         return Err(match put_back(&mut file, expected, new) {
             Ok(()) => {
                 // Left behind, it is set aside the next time, beside a file that holds the earlier version.
-                let _ = fs::remove_file(&destination.backup);
+                let _ = claim.remove();
                 io::Error::new(error.kind(), format!("the sidecar could not be written ({error}); the earlier version was put back"))
             }
             Err(kept) => {
@@ -337,7 +361,19 @@ fn update_at(sidecar: &Path, expected: &[u8], new: &[u8], backups: &Path, mut re
         })
         .map_err(|error| unverified(error.kind(), format!("it could not be read back: {error}")))?;
     if back != new {
-        return Err(unverified(io::ErrorKind::Other, "it does not read back as written".to_string()));
+        // Whoever cut the file short may be about to write it, and that is not written over.
+        if !left_torn(&mut file, new).unwrap_or(false) {
+            return Err(unverified(io::ErrorKind::Other, "it does not read back as written".to_string()));
+        }
+        put_back(&mut file, expected, new)
+            .map_err(|kept| unverified(kept.kind(), format!("another program emptied it, and the earlier version was not put back: {kept}")))?;
+        // Set aside, not removed: that program may still write.
+        let aside = destination.beside(&record, "kept");
+        let kept = if claim.set_aside(&aside).is_ok() { &aside } else { &destination.backup };
+        return Err(io::Error::other(format!(
+            "another program emptied the sidecar while it was written; the earlier version was put back. Both versions are in {}",
+            kept.display()
+        )));
     }
     // The outcome is recorded before the copy goes, so a finished write is never undone.
     let unrecorded =
@@ -346,9 +382,9 @@ fn update_at(sidecar: &Path, expected: &[u8], new: &[u8], backups: &Path, mut re
     if read_record(&destination.backup).map_err(unrecorded)?.as_ref() != Some(&record) {
         return Err(unrecorded(io::Error::other("its backup is no longer the one this save made")));
     }
-    photocraft_format::atomic_write(&destination.backup, &destination.committed()).map_err(unrecorded)?;
+    claim.store(&destination.committed()).map_err(unrecorded)?;
     reached(Step::Recorded, &mut Vec::new())
-        .and_then(|()| fs::remove_file(&destination.backup))
+        .and_then(|()| claim.remove())
         .map_err(|error| after_write(WriteState::Verified, error.kind(), format!("the sidecar was written, but its backup could not be removed: {error}")))
 }
 
@@ -372,18 +408,18 @@ pub fn recover(sidecar: &Path, backups: &Path) -> io::Result<()> {
 /// [`recover`] for one record: `destination`'s, of a write made to `sidecar`.
 fn settle(sidecar: &Path, destination: &Destination) -> io::Result<()> {
     // Everything is decided under the claim, so a write that is still running keeps its backup.
-    let _claim = destination.claim()?;
-    settle_claimed(sidecar, destination)
+    settle_claimed(sidecar, &destination.claim()?)
 }
 
 /// [`settle`] for a caller that holds the claim.
-fn settle_claimed(sidecar: &Path, destination: &Destination) -> io::Result<()> {
+fn settle_claimed(sidecar: &Path, claim: &Claim) -> io::Result<()> {
+    let destination = claim.destination;
     match open_locked(sidecar) {
-        Ok(mut file) => reconcile(&mut file, destination),
+        Ok(mut file) => reconcile(&mut file, claim),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             let Some(record) = read_record(&destination.backup)? else { return Ok(()) };
             match destination.decode(&record) {
-                Some(Record::Committed) => fs::remove_file(&destination.backup)?,
+                Some(Record::Committed) => claim.remove()?,
                 Some(Record::Pending { original, intended, .. }) => {
                     return Err(destination.conflict("the sidecar is no longer where it was", &record, Some((original, intended))));
                 }
@@ -431,7 +467,7 @@ fn recover_all_at(backups: &Path, mut read: impl FnMut(&Path)) -> io::Result<Vec
         let mut sidecar = None;
         let outcome = match &destination {
             Some(destination) => match destination.claim() {
-                Ok(_claim) => settle_record(destination, &mut sidecar),
+                Ok(claim) => settle_record(&claim, &mut sidecar),
                 // A write that is still running, here or in another window of the app, is not an interrupted one.
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
                 Err(error) => Err(error),
@@ -449,15 +485,16 @@ fn damaged(backup: &Path) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("{DAMAGED}: {}", backup.display()))
 }
 
-/// Settles the record there is now, whose claim the caller holds: another window of the app may have finished the
+/// Settles the record there is now, under the `claim` on it: another window of the app may have finished the
 /// write read of before the claim was taken, or started one since. `sidecar` is given the one the record names.
-fn settle_record(destination: &Destination, sidecar: &mut Option<String>) -> io::Result<()> {
+fn settle_record(claim: &Claim, sidecar: &mut Option<String>) -> io::Result<()> {
+    let destination = claim.destination;
     let Some(record) = read_record(&destination.backup)? else { return Ok(()) };
     match destination.decode(&record) {
-        Some(Record::Committed) => fs::remove_file(&destination.backup),
+        Some(Record::Committed) => claim.remove(),
         Some(Record::Pending { sidecar: named, .. }) => {
             *sidecar = Some(named.to_string());
-            settle_claimed(Path::new(named), destination)
+            settle_claimed(Path::new(named), claim)
         }
         None => Err(damaged(&destination.backup)),
     }
@@ -554,16 +591,13 @@ pub fn leave_pending(sidecar: &Path, backups: &Path, original: &[u8], intended: 
     fs::write(&destination.backup, destination.pending(identity_at(sidecar)?, original, intended))
 }
 
-/// Settles the pending write recorded for the locked sidecar, if any. The caller holds the claim.
-fn reconcile(file: &mut File, destination: &Destination) -> io::Result<()> {
-    let backup = &destination.backup;
-    let Some(record) = read_record(backup)? else { return Ok(()) };
+/// Settles the pending write recorded for the locked sidecar, if any, under the `claim` on the record.
+fn reconcile(file: &mut File, claim: &Claim) -> io::Result<()> {
+    let destination = claim.destination;
+    let Some(record) = read_record(&destination.backup)? else { return Ok(()) };
     // The whole record is checked before anything is done on its word.
     let (id, original, intended) = match destination.decode(&record) {
-        Some(Record::Committed) => {
-            fs::remove_file(backup)?;
-            return Ok(());
-        }
+        Some(Record::Committed) => return claim.remove(),
         Some(Record::Pending { id, original, intended, .. }) => (id, original, intended),
         None => return Err(destination.conflict(DAMAGED, &record, None)),
     };
@@ -578,12 +612,10 @@ fn reconcile(file: &mut File, destination: &Destination) -> io::Result<()> {
         if original.starts_with(intended) {
             // Putting a longer earlier version back leaves the same when it is cut off just here: that version is
             // nowhere but in the record, which is set aside.
-            fs::rename(backup, destination.beside(&record, "kept"))?;
-            return Ok(());
+            return claim.set_aside(&destination.beside(&record, "kept"));
         }
-        photocraft_format::atomic_write(backup, &destination.committed())?;
-        fs::remove_file(backup)?;
-        return Ok(());
+        claim.store(&destination.committed())?;
+        return claim.remove();
     }
     if current != original {
         // Neither version. Another program's work is never written over: both versions are kept for the user.
@@ -596,8 +628,7 @@ fn reconcile(file: &mut File, destination: &Destination) -> io::Result<()> {
     }
     photocraft_format::atomic::sync_file(file)?;
     // The unsaved bytes are set aside with the old ones, not thrown away.
-    fs::rename(backup, destination.beside(&record, "kept"))?;
-    Ok(())
+    claim.set_aside(&destination.beside(&record, "kept"))
 }
 
 fn changed() -> io::Error {
@@ -626,6 +657,23 @@ fn put_back(file: &mut File, original: &[u8], intended: &[u8]) -> io::Result<()>
         return Err(io::Error::other("the file holds something else"));
     }
     rewrite(file, original)
+}
+
+/// Whether the file holds only a start of the `intended` bytes that were written to it, and still the same one after
+/// [`EMPTIED_WAIT`]: another program emptied it and left it so.
+fn left_torn(file: &mut File, intended: &[u8]) -> io::Result<bool> {
+    const LOOKS: u32 = 10;
+    let found = read(file)?;
+    if !torn(&found, intended) {
+        return Ok(false);
+    }
+    for _ in 0..LOOKS {
+        std::thread::sleep(EMPTIED_WAIT / LOOKS);
+        if read(file)? != found {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// What tells one file from another put in its place: its volume or device, its number there and
@@ -692,14 +740,19 @@ fn names_of(file: &File) -> io::Result<u64> {
     }
 }
 
-/// The existing regular, writable file, opened without truncating it and locked until dropped.
+/// The existing regular, writable file, opened without truncating it and locked until dropped. On Windows other programs
+/// can meanwhile not open it for writing or removing at all.
 fn open_locked(path: &Path) -> io::Result<File> {
     let before = identity_at(path)?;
     // Checked here too: a privileged user can open a read-only file for writing.
     if fs::symlink_metadata(path)?.permissions().readonly() {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the file is read-only"));
     }
-    let file = OpenOptions::new().read(true).write(true).open(path)?;
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, FILE_SHARE_READ);
+    let file = options.open(path).map_err(in_use)?;
     locked(file.try_lock())?;
     if !file.metadata()?.is_file() || identity(&file)? != before {
         return Err(changed());
@@ -708,6 +761,22 @@ fn open_locked(path: &Path) -> io::Result<File> {
         return Err(io::Error::new(io::ErrorKind::Unsupported, "the file has more than one name (a hard link)"));
     }
     Ok(file)
+}
+
+/// Windows: other programs may open the file for reading, and not for writing, removing or renaming it.
+#[cfg(windows)]
+const FILE_SHARE_READ: u32 = 1;
+/// With [`FILE_SHARE_READ`]: they may open it for writing too, and still not for removing or renaming it.
+#[cfg(windows)]
+const FILE_SHARE_WRITE: u32 = 2;
+
+/// Says so when the file can't be opened because another program has it open.
+fn in_use(error: io::Error) -> io::Error {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    if cfg!(windows) && error.raw_os_error() == Some(ERROR_SHARING_VIOLATION) {
+        return io::Error::new(io::ErrorKind::WouldBlock, "the file is open in another program");
+    }
+    error
 }
 
 /// Without a lock nothing is written, also where the file system has none.
@@ -729,14 +798,19 @@ fn read(file: &mut File) -> io::Result<Vec<u8>> {
 /// Empties the file, writes `bytes` into it, syncs and reads back. Emptied first, so that a cut-off
 /// write leaves only a start of `bytes`, never a mix with what was there.
 fn rewrite(file: &mut File, bytes: &[u8]) -> io::Result<()> {
-    file.set_len(0)?;
-    file.seek(SeekFrom::Start(0))?;
-    file.write_all(bytes)?;
-    photocraft_format::atomic::sync_file(file)?;
+    overwrite(file, bytes)?;
     if read(file)? != bytes {
         return Err(io::Error::other("the sidecar did not read back as written"));
     }
     Ok(())
+}
+
+/// [`rewrite`] without reading back.
+fn overwrite(file: &mut File, bytes: &[u8]) -> io::Result<()> {
+    file.set_len(0)?;
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(bytes)?;
+    photocraft_format::atomic::sync_file(file)
 }
 
 /// The backup folder, made with the folders above it that are missing. Each new one is flushed into the folder it is
@@ -788,6 +862,48 @@ struct Destination {
     path: String,
 }
 
+/// The claim on a [`Destination`], held until dropped. Its record is only stored, moved and removed through this.
+struct Claim<'a> {
+    file: File,
+    destination: &'a Destination,
+}
+
+impl Claim<'_> {
+    /// An error when the claim file has been renamed or removed, or another one has its name: someone else may hold a
+    /// claim now, and the record may be theirs.
+    fn check(&self) -> io::Result<()> {
+        let named = match identity_at(&self.destination.claim) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            found => Some(found?),
+        };
+        if named != Some(identity(&self.file)?) {
+            return Err(io::Error::other(format!("another program has moved or removed {}", self.destination.claim.display())));
+        }
+        Ok(())
+    }
+
+    /// Stores `record`, over the one there is.
+    fn store(&self, record: &[u8]) -> io::Result<()> {
+        self.check()?;
+        photocraft_format::atomic_write(&self.destination.backup, record)
+    }
+
+    fn remove(&self) -> io::Result<()> {
+        // Where the claim can be taken away, someone else may have removed a finished record already.
+        if !self.destination.backup.try_exists()? {
+            return Ok(());
+        }
+        self.check()?;
+        fs::remove_file(&self.destination.backup)
+    }
+
+    /// Renames the record to `aside`.
+    fn set_aside(&self, aside: &Path) -> io::Result<()> {
+        self.check()?;
+        fs::rename(&self.destination.backup, aside)
+    }
+}
+
 /// What a backup holds.
 enum Record<'a> {
     /// A write that may be unfinished.
@@ -815,11 +931,18 @@ impl Destination {
     }
 
     /// Held until dropped; who holds it alone touches the backup. The file stays: removing it
-    /// would let two writers each lock their own.
-    fn claim(&self) -> io::Result<File> {
-        let file = OpenOptions::new().write(true).create(true).truncate(false).open(&self.claim)?;
+    /// would let two writers each lock their own. So on Windows no program can remove or rename it meanwhile.
+    fn claim(&self) -> io::Result<Claim<'_>> {
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(false);
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, FILE_SHARE_READ | FILE_SHARE_WRITE);
+        let file = options.open(&self.claim)?;
         locked(file.try_lock())?;
-        Ok(file)
+        let claim = Claim { file, destination: self };
+        // It may have lost its name before it was locked.
+        claim.check()?;
+        Ok(claim)
     }
 
     /// A record: the magic, the phase, the destination, the body and a checksum of all of it.

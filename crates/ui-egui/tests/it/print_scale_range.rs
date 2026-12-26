@@ -40,7 +40,7 @@ fn scale(h: &mut H) -> f64 {
 /// Types `text` into the Scale field and leaves it with Tab. The decimal mark is typed as the system writes it, since
 /// the field takes only that one on a system that sets it (a German system refuses a typed `.`).
 fn type_scale(h: &mut H, text: &str) {
-    let text = text.replace('.', &photocraft_ui_egui::i18n::decimal_separator().unwrap_or('.').to_string());
+    let text = text.replace('.', &craft::i18n::Region::system().decimal.filter(|c| matches!(c, '.' | ',')).unwrap_or('.').to_string());
     let pos = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Scale (%)").rect().center();
     h.event(Event::PointerMoved(pos));
     h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });

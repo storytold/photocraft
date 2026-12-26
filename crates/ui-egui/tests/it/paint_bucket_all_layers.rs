@@ -52,9 +52,9 @@ fn setup(h: &mut Harness, all_layers: bool) -> LayerId {
         app.run("tools.setColors", json!({"foreground": [1.0, 0.0, 0.0, 1.0]})).expect("red foreground");
         app.ui.extras.rulers = false;
         let o = &mut app.ui.tool_options;
-        o.tolerance = 0.0;
-        o.anti_alias = false;
-        o.contiguous = true;
+        o.bucket_tolerance = 0.0;
+        o.bucket_anti_alias = false;
+        o.bucket_contiguous = true;
         o.sample_all.paint_bucket = all_layers;
         o.bucket_fill_pattern = false;
         o.fill_opacity = 100.0;

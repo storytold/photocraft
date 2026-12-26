@@ -71,7 +71,7 @@ pub fn layer_bounds(layer: &Layer, canvas: Rect) -> Rect {
 /// has no pixels of its own that would cover it.
 fn frame_stroke_bounds(layer: &Layer, canvas: Rect) -> Rect {
     shape_split::frame_shape(layer)
-        .and_then(|sh| photocraft_vector::CompiledShape::new(&sh, photocraft_vector::DEFAULT_TOLERANCE, canvas).bounds())
+        .and_then(|sh| super::par::nested(|| photocraft_vector::CompiledShape::new(&sh, photocraft_vector::DEFAULT_TOLERANCE, canvas)).bounds())
         .map_or(Rect::EMPTY, |r| r.intersect(&canvas))
 }
 
@@ -156,7 +156,7 @@ pub(crate) fn effect_shape_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &
         Some(s) => surface_to_buffer_with(s, rect, &shape_alloc)?.px.iter().map(|p| p[3]).collect(),
         None => vec![0.0; n],
     };
-    let cov = photocraft_vector::path_coverage(path, rect);
+    let cov = super::par::nested(|| photocraft_vector::path_coverage(path, rect));
     let mv = mask_vals(layer, rect, cx);
     let (w, h) = (rect.width() as usize, rect.height() as usize);
     let mut out = vec![0.0; n];
@@ -196,7 +196,7 @@ fn fill_past_canvas(layer: &Layer, rect: Rect, cx: &Ctx, a: &mut [f32]) {
     if !fills_past_canvas(layer) || cx.canvas.contains_rect(&rect) {
         return;
     }
-    let cov = photocraft_vector::path_coverage(&sh.path, rect);
+    let cov = super::par::nested(|| photocraft_vector::path_coverage(&sh.path, rect));
     let density = if sh.density.is_finite() { sh.density.clamp(0.0, 1.0) } else { 1.0 };
     let mv = mask_vals(layer, rect, cx);
     let w = rect.width() as usize;
@@ -482,9 +482,9 @@ pub fn soft_shape_frame(sh: &photocraft_doc::ShapeLayer, format: photocraft_colo
     let mut path = sh.path.clone();
     path.inverted = false;
     let hard = photocraft_doc::ShapeLayer { density: 1.0, feather: 0.0, path, fill: sh.fill.clone(), stroke: sh.stroke.clone(), ..Default::default() };
-    let shape = photocraft_vector::CompiledShape::new(&hard, photocraft_vector::DEFAULT_TOLERANCE, canvas);
+    let shape = super::par::nested(|| photocraft_vector::CompiledShape::new(&hard, photocraft_vector::DEFAULT_TOLERANCE, canvas));
     let r = shape.bounds()?.intersect(&canvas);
-    trim_to_painted(r, |strip| shape.render(format, strip).content_bounds())
+    trim_to_painted(r, |strip| super::par::nested(|| shape.render(format, strip)).content_bounds())
 }
 
 /// The pixels a shape's path covers within `canvas`, whatever its stroke, fill, Density and Feather

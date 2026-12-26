@@ -501,9 +501,15 @@ fn an_axis_change_at_the_caret_keeps_its_value_with_the_chosen_typing_font() {
     assert!(axes.iter().any(|v| v.axis == "wght" && v.value == 650.0), "an axis the change left keeps its value: {axes:?}");
 }
 
-/// `source` renamed into the family "Caret Face Test" as the subfamily `style` with PostScript name `ps` (none when
-/// empty) at weight 400, so two faces share a weight and slant and only the subfamily tells them apart.
+/// `source` in the family "Caret Face Test" at weight 400, so two faces share a weight and slant and only the
+/// subfamily tells them apart.
 fn caret_face(source: &[u8], style: &str, ps: &str) -> Vec<u8> {
+    renamed_face(source, "Caret Face Test", style, ps, 400)
+}
+
+/// `source` renamed into `family` as the subfamily `style` with PostScript name `ps` (none when empty) and `weight`;
+/// a style named Italic gets the italic flag.
+pub(super) fn renamed_face(source: &[u8], family: &str, style: &str, ps: &str, weight: u16) -> Vec<u8> {
     let mut bytes = source.to_vec();
     let count = u16::from_be_bytes(bytes[4..6].try_into().unwrap()) as usize;
     let mut name_record = 0;
@@ -512,12 +518,18 @@ fn caret_face(source: &[u8], style: &str, ps: &str) -> Vec<u8> {
         let offset = u32::from_be_bytes(bytes[r + 8..r + 12].try_into().unwrap()) as usize;
         match &bytes[r..r + 4] {
             b"name" => name_record = r,
-            b"OS/2" => bytes[offset + 4..offset + 6].copy_from_slice(&400u16.to_be_bytes()),
+            b"OS/2" => {
+                bytes[offset + 4..offset + 6].copy_from_slice(&weight.to_be_bytes());
+                if style.contains("Italic") {
+                    // fsSelection: ITALIC alone, without REGULAR.
+                    bytes[offset + 62..offset + 64].copy_from_slice(&1u16.to_be_bytes());
+                }
+            }
             _ => {}
         }
     }
-    let legacy = format!("Caret Face Test {style}");
-    let names = [(1u16, legacy.as_str()), (2, "Regular"), (6, ps), (16, "Caret Face Test"), (17, style)];
+    let legacy = format!("{family} {style}");
+    let names = [(1u16, legacy.as_str()), (2, "Regular"), (6, ps), (16, family), (17, style)];
     let mut table = Vec::new();
     let mut strings = Vec::new();
     for value in [0u16, names.len() as u16, (6 + names.len() * 12) as u16] {

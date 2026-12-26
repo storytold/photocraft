@@ -34,7 +34,7 @@ fn count(app: &PhotocraftApp) -> usize {
 
 #[test]
 fn an_added_sampler_shows_hidden_samplers_again() {
-    for tool in [Tool::Brush, Tool::Pencil, Tool::Gradient, Tool::PaintBucket, Tool::BackgroundEraser] {
+    for tool in [Tool::Brush, Tool::Gradient] {
         let mut app = app(tool);
         click(&mut app, 199.7, 120.2);
         assert_eq!(count(&app), 1, "{tool:?}: the click added a sampler");

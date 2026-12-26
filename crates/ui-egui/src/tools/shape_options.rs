@@ -299,20 +299,29 @@ fn number_proposal(event: &EditEvent<Option<f64>>) -> Option<f64> {
     }
 }
 
+/// What the Line tool's W and H fields report for the bar to answer with an alert.
+#[derive(Default)]
+struct LineSizeAlerts {
+    out_of_range: Option<RangeAlert>,
+    invalid_entry: Option<RangeAlert>,
+}
+
 /// The Line tool's W, link and H fields (#13250; nothing for another tool): the active line's length and thickness in its own
 /// rotated frame, 0 px with no live line. A typed W or H resizes the line along or across itself
 /// (`shape.edit {transform}`, one "Scale Paths" step per gesture); the tool's own Weight and
 /// arrowhead settings for the next line stay as they are. What the link does was not measured: it
 /// shows off and changes nothing. Each takes 1 to 300000 px, decimals kept (#19759); a typed value past that
-/// becomes the closest end, and its range alert comes back for the bar to show.
-fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, target: Option<&SelectedShape>) -> Option<RangeAlert> {
+/// becomes the closest end, and its range alert comes back for the bar to show. Text the fields cannot read
+/// (`100.5` under a decimal comma, `50%`) keeps the number it begins with, or the old size, and comes back as an
+/// invalid entry (#28395).
+fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, target: Option<&SelectedShape>, ppi: f64) -> LineSizeAlerts {
     use craft::ui::contract::{ShowContainer as _, SideLabel};
     use craft::ui::form::Field;
-    use craft::ui::runtime::env::{Label, UnitKind};
+    use craft::ui::runtime::env::{Label, LengthUnits, UnitKind};
     use craft::ui::text::NumberField;
 
     if tool != Tool::Line {
-        return None;
+        return LineSizeAlerts::default();
     }
     let live = target.and_then(|s| s.live.as_ref().map(|l| (s.doc, s.layer, l.clone())));
     let size = live.as_ref().and_then(|(_, _, l)| photocraft_engine::vector_cmds::line_frame_size(l));
@@ -324,7 +333,9 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
             .side(SideLabel::new().scrub(true))
             .show(ui, |ui, _| {
                 // Two decimals, as the reference shows a line's length (223.61 px); a whole number shows none.
-                let codec = craft::behavior::NumberCodec::new(Env::of(ui).units().reader(Some(UnitKind::Pixels)), 2);
+                // A length in another unit converts to pixels, so `1 in` is not text that begins with a 1.
+                let lengths = LengthUnits::new(UnitKind::Pixels, UnitKind::Pixels, ppi);
+                let codec = craft::behavior::NumberCodec::new(Env::of(ui).units().length_reader(lengths), 2).keeps_leading_number();
                 let shown = NumberField::new(caption.clone(), Bind::given(Some(value)))
                     .range(LINE_SIZE_RANGE)
                     .unit_kind(UnitKind::Pixels)
@@ -335,18 +346,21 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
                     .label_scrub_only()
                     // Typing and Up/Down change only the text; the line changes when it commits (#19757).
                     .applies_on_commit()
+                    // Only the region's decimal mark reads, and unreadable text is an invalid entry (#28395).
+                    .strict_decimal()
+                    .invalid_entries()
                     .show(ui);
-                (shown.edit.events, shown.out_of_range)
+                (shown.edit.events, shown.out_of_range, shown.invalid_entry)
             })
             .inner
             .unwrap_or_default()
     };
     Divider::vertical().show(ui);
-    let (w_events, w_alert) = field(ui, "line-w", tl!("W:"), w);
+    let (w_events, w_range, w_invalid) = field(ui, "line-w", tl!("W:"), w);
     let _ = craft::ui::text::link_toggle(Label::from(tl!("Maintain aspect ratio").to_owned()), Bind::given(false)).show(ui);
-    let (h_events, h_alert) = field(ui, "line-h", tl!("H:"), h);
-    let alert = w_alert.or(h_alert);
-    let (Some((doc, layer, live)), Some((w, h))) = (live, size) else { return alert };
+    let (h_events, h_range, h_invalid) = field(ui, "line-h", tl!("H:"), h);
+    let alerts = LineSizeAlerts { out_of_range: w_range.or(h_range), invalid_entry: w_invalid.or(h_invalid) };
+    let (Some((doc, layer, live)), Some((w, h))) = (live, size) else { return alerts };
     for (axis, events) in [("w", w_events), ("h", h_events)] {
         for event in &events {
             let Some(value) = number_proposal(event) else { continue };
@@ -369,10 +383,10 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
                 app.ui.status_error = true;
             }
             // The first value applied changes the line: later events of this pass would scale from stale sizes.
-            return alert;
+            return alerts;
         }
     }
-    alert
+    alerts
 }
 
 /// Keeps the unit the bar's stroke width or Radius was switched to, from its units menu or a typed length (#16812).
@@ -455,7 +469,7 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
     let (fill_gradient, stroke_gradient) = (library.gradient(ShapePaint::Fill), library.gradient(ShapePaint::Stroke));
     let inks = library.inks(cmyk_document);
     keep_length_units(app, &out);
-    let line_size_alert = line_size_fields(app, ui, tool, target.as_ref());
+    let line_size = line_size_fields(app, ui, tool, target.as_ref(), ppi);
     tool_extras(app, ui, tool);
 
     let mut recent: Option<[f32; 3]> = None;
@@ -553,7 +567,15 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
     if let Some((which, gesture)) = out.screen_pick {
         crate::screen_picker::hold(app, ui.ctx(), ("shape-bar", which), gesture);
     }
-    let alert = match out.out_of_range.or(line_size_alert) {
+    if let Some(entry) = out.invalid_entry.or(line_size.invalid_entry) {
+        crate::option_cells::invalid_entry_alert(app, ui, &entry);
+    }
+    if let Some(sides) = &out.emptied {
+        // Emptied Sides keep their number, and the alert says the previous value is back (#28397).
+        let alert = Alert::invalid_entry(range_title(kind), sides, &Env::of(ui));
+        let _ = crate::dialogs::alerts::show(app, alert);
+    }
+    let alert = match out.out_of_range.or(line_size.out_of_range) {
         Some(range) => Some(bar_range_alert(kind, range, &Env::of(ui))),
         None => star_points_alert.then(|| star_points_range_alert(range_title(kind), &Env::of(ui))),
     };
@@ -814,8 +836,20 @@ mod line_wh_fields_tests;
 mod line_tool_wh_range_tests;
 
 #[cfg(test)]
+#[path = "../shape_options_bar_invalid_entry_tests.rs"]
+mod shape_options_bar_invalid_entry_tests;
+
+#[cfg(test)]
+#[path = "../options_bar_empty_field_alert_tests.rs"]
+mod options_bar_empty_field_alert_tests;
+
+#[cfg(test)]
 #[path = "../shape_fields_arrow_step_decimals_tests.rs"]
 mod shape_fields_arrow_step_decimals_tests;
+
+#[cfg(test)]
+#[path = "../shape_radius_weight_decimals_tests.rs"]
+mod shape_radius_weight_decimals_tests;
 
 #[cfg(test)]
 #[path = "star_points_field_tests.rs"]

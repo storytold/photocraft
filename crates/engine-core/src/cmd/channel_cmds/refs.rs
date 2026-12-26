@@ -23,7 +23,8 @@ pub enum ChanRef {
 /// Resolve channel references; a color-name object cannot fall back to a named alpha channel.
 pub fn parse_ref(v: &Value, doc: &Document) -> Option<ChanRef> {
     let mode = edit_mode(doc);
-    let is_index = |name: &str| doc.mode == ColorMode::Indexed && name.eq_ignore_ascii_case(composite_name(doc.mode));
+    // Indexed Color and Bitmap rows have a name of their own, unlike the pixels they are stored as.
+    let is_doc_name = |name: &str| matches!(doc.mode, ColorMode::Indexed | ColorMode::Bitmap) && name.eq_ignore_ascii_case(composite_name(doc.mode));
     match v {
         Value::Number(n) => n.as_u64().map(|i| ChanRef::Alpha(i as usize)),
         Value::Object(o) => {
@@ -33,7 +34,7 @@ pub fn parse_ref(v: &Value, doc: &Document) -> Option<ChanRef> {
                 return doc.channels.iter().position(|c| c.name == name).map(ChanRef::Alpha);
             }
             if let Some(name) = o.get("color").and_then(Value::as_str) {
-                if is_index(name) {
+                if is_doc_name(name) {
                     return Some(ChanRef::Composite);
                 }
                 let names = color_names(mode);
@@ -62,7 +63,7 @@ pub fn parse_ref(v: &Value, doc: &Document) -> Option<ChanRef> {
             if let Some(k) = color_names(mode).iter().position(|n| n.eq_ignore_ascii_case(&l)) {
                 return Some(if color_names(mode).len() == 1 { ChanRef::Composite } else { ChanRef::Color(k) });
             }
-            doc.channels.iter().position(|c| c.name == *s).map(ChanRef::Alpha).or_else(|| is_index(s).then_some(ChanRef::Composite))
+            doc.channels.iter().position(|c| c.name == *s).map(ChanRef::Alpha).or_else(|| is_doc_name(s).then_some(ChanRef::Composite))
         }
         _ => None,
     }
@@ -91,6 +92,11 @@ pub(super) fn alpha_index(doc: &Document, p: &Value, key: &str, cmd: &str) -> Re
 
 // ---------------------------------------------------------------------------------------------
 // Sources (Load Selection, Apply Image, Calculations)
+
+/// Whether a layer has native colour pixels, including a shape the source reader can rasterize.
+pub fn has_native_source_pixels(layer: &photocraft_doc::Layer) -> bool {
+    layer.surface().is_some() || matches!(&layer.content, LayerContent::Shape(_))
+}
 
 /// Native pixel values of a layer or of the merged image over the canvas.
 pub(super) fn native_pixels(doc: &Document, layer: Option<LayerId>) -> Result<(Vec<f32>, usize)> {
@@ -132,9 +138,9 @@ pub(super) fn native_pixels(doc: &Document, layer: Option<LayerId>) -> Result<(V
 
 /// `"layer"` param of a source: a layer id, a layer name (the topmost of that name, as a loaded
 /// Photoshop action refers to it), `{"name":"merged"}` for a literal name, `{"background":true}`,
-/// or `"merged"` (default).
+/// or `"merged"` (default). `{"active":true}` needs the document's state: see [`resolve_source_as`].
 /// An unknown name or a missing requested Background is an error.
-fn source_layer(doc: &Document, p: &Value, cmd: &str) -> Result<Option<LayerId>> {
+pub(super) fn source_layer(doc: &Document, p: &Value, cmd: &str) -> Result<Option<LayerId>> {
     let name = match p.get("layer") {
         Some(Value::Number(n)) => return Ok(n.as_u64().map(LayerId)),
         Some(v) if *v == serde_json::json!({"background": true}) => {
@@ -144,7 +150,7 @@ fn source_layer(doc: &Document, p: &Value, cmd: &str) -> Result<Option<LayerId>>
             .get("name")
             .filter(|_| selector.len() == 1)
             .and_then(Value::as_str)
-            .ok_or_else(|| bad(cmd, "a source layer selector must be {\"background\":true} or {\"name\":\"layer name\"}"))?,
+            .ok_or_else(|| bad(cmd, "a source layer selector must be {\"active\":true}, {\"background\":true} or {\"name\":\"layer name\"}"))?,
         Some(Value::String(name)) if !name.is_empty() && name != "merged" => name,
         _ => return Ok(None),
     };
@@ -227,7 +233,9 @@ fn ref_planes(doc: &Document, layer: Option<LayerId>, active: Option<LayerId>, r
                             .map(|p| p[3])
                             .collect(),
                     ],
-                    // Groups, adjustment and fill layers cover the whole canvas.
+                    // Groups, adjustment and fill layers cover the whole canvas as a channel source (Apply Image,
+                    // Calculations). Loading the transparency of a group that isn't an artboard as a selection loads
+                    // nothing instead (`selection::group_transparency`, #17050).
                     _ => vec![vec![1.0; area.width() as usize * area.height() as usize]],
                 },
             }
@@ -300,16 +308,11 @@ pub(super) fn gray_plane(doc: &Document, layer: Option<LayerId>, active: Option<
         .collect())
 }
 
-/// A source spec `{document?, layer?, channel, invert?}`, reduced to planes over the canvas of
-/// the active document (sizes must match, as in Photoshop).
-pub(super) fn source(s: &Session, p: &Value, cmd: &str, gray: bool) -> Result<Vec<Vec<f32>>> {
-    resolve_source(s, p, cmd, gray)?.planes(cmd)
-}
-
-/// A source spec checked and resolved against the session, ready to read on any thread: the
-/// cheap part of [`source`]. Reading its pixels ([`ResolvedSource::planes`]) renders composites
-/// and walks whole channels, which on a large document takes seconds, so a background job calls
-/// [`resolve_source`] on the UI thread and [`ResolvedSource::planes`] on its worker.
+/// A source spec `{document?, layer?, channel, invert?}` checked and resolved against the session
+/// (sizes must match), ready to read on any thread. Reading its pixels
+/// ([`ResolvedSource::planes`]) renders composites and walks whole channels, which on a large
+/// document takes seconds, so a background job calls [`resolve_source`] on the UI thread and
+/// [`ResolvedSource::planes`] on its worker.
 pub(super) struct ResolvedSource {
     doc: std::sync::Arc<Document>,
     r: ChanRef,
@@ -359,7 +362,11 @@ fn resolve_source_as(s: &Session, p: &Value, cmd: &str, gray: bool, rgb_as_gray:
             .map_or(Some(ChanRef::Composite), |v| parse_ref(v, &st.doc).or_else(|| gray_for_rgb_name(cmd, rgb_as_gray, &st.doc, v)))
             .ok_or_else(|| bad(cmd, "unknown `channel`"))?
     };
-    let layer = source_layer(&st.doc, p, cmd)?;
+    let layer = if p.get("layer") == Some(&serde_json::json!({"active": true})) {
+        Some(st.active_layer.ok_or_else(|| bad(cmd, "the source document has no active layer"))?)
+    } else {
+        source_layer(&st.doc, p, cmd)?
+    };
     // An explicit merged transparency source reads all visible layers. An omitted layer
     // retains the existing active-layer transparency behavior.
     let merged_transparency = r == ChanRef::Transparency && p.get("layer").is_some_and(|v| v == "merged");
@@ -374,7 +381,54 @@ fn resolve_source_as(s: &Session, p: &Value, cmd: &str, gray: bool, rgb_as_gray:
     })
 }
 
+/// Whether a lowered Calculations preview can reduce every source without changing its geometry.
+pub fn calculations_proxy_faithful(session: &Session, params: &Value) -> bool {
+    const CMD: &str = "image.calculations";
+    let faithful = |key, rgb_as_gray| {
+        let spec = source_spec(params, key, key).unwrap_or_else(|| serde_json::json!({}));
+        if key == "mask" && spec.get("channel").is_none_or(|c| c == "none") {
+            return true;
+        }
+        // A bad source is not previewable; OK still runs normal command validation.
+        resolve_source_as(session, &spec, CMD, true, rgb_as_gray).is_ok_and(|source| source.proxy_faithful())
+    };
+    faithful("source1", true) && faithful("source2", true) && faithful("mask", false)
+}
+
+fn uncached_shape(layer: &photocraft_doc::Layer) -> bool {
+    matches!(&layer.content, LayerContent::Shape(shape) if shape.cache.is_none())
+}
+
+fn visible_unscaled_content(layers: &[photocraft_doc::Layer]) -> bool {
+    layers.iter().filter(|layer| layer.visible).any(|layer| {
+        // The proxy downsamples a matching cache, but leaves procedural pattern placement unchanged.
+        let uncached_pattern = matches!(&layer.content, LayerContent::Fill(fill @ photocraft_doc::Fill::Pattern { .. })
+            if layer.fill_cache.as_ref().is_none_or(|cache| &cache.fill != fill));
+        uncached_shape(layer) || uncached_pattern || layer.children().is_some_and(visible_unscaled_content)
+    })
+}
+
 impl ResolvedSource {
+    fn proxy_faithful(&self) -> bool {
+        let doc = &self.doc;
+        let merged = || photocraft_compose::proxy::proxy_faithful(doc) && !visible_unscaled_content(&doc.layers);
+        match self.r {
+            ChanRef::Composite | ChanRef::Color(_) => {
+                if let Some(id) = self.layer {
+                    doc.layer(id).is_some_and(|layer| !uncached_shape(layer))
+                } else {
+                    merged()
+                }
+            }
+            ChanRef::Transparency if self.merged_transparency => merged(),
+            ChanRef::Transparency => self.layer.or(self.active).and_then(|id| doc.layer(id)).is_none_or(|layer| !uncached_shape(layer)),
+            ChanRef::VectorMask => {
+                self.layer.or(self.active).and_then(|id| doc.layer(id)).and_then(|layer| layer.vector_mask.as_ref()).is_none_or(|mask| mask.path.is_empty())
+            }
+            _ => true,
+        }
+    }
+
     /// Refuses a document-level channel the source doesn't have (an alpha or colour index, Quick
     /// Mask), without reading pixels: [`Self::planes`] refuses the same.
     pub(super) fn check_channel(&self) -> Result<()> {
@@ -446,7 +500,7 @@ impl ResolvedSource {
         Some((band, plane))
     }
 
-    /// The source's planes over its document's canvas (the heavy part of [`source`]).
+    /// The source's planes over its document's canvas (the heavy part of a source spec).
     pub(super) fn planes(&self, cmd: &str) -> Result<Vec<Vec<f32>>> {
         let doc = &*self.doc;
         let mut planes = if self.merged_transparency {
@@ -475,7 +529,8 @@ impl ResolvedSource {
 // Blending (Apply Image / Calculations)
 
 /// Apply Image / Calculations blending: the separable layer modes, Darker Color and Lighter Color,
-/// plus Add and Subtract with scale and offset.
+/// plus Add and Subtract with scale and offset. Calculations treats Darker Color and Lighter Color
+/// as Normal, and only for 8-bit RGB and grayscale sources (#14513).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Blending {
     Mode(BlendMode),

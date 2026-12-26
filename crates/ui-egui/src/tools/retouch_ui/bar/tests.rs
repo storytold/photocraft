@@ -122,3 +122,40 @@ fn spot_healing_and_patch_show_every_radio_side_by_side() {
     let h = bar(app);
     assert_radios_in_row(&h, test, (Role::ComboBox, "Patch"), &["Source", "Destination"], None);
 }
+
+#[test]
+fn spot_healing_mode_can_be_changed_by_keyboard_without_an_undo_step_and_reset() {
+    let mut app = new_app(100, 60);
+    app.ui.tool = Tool::SpotHealing;
+    let mut h = bar(app);
+    let steps = h.state().session.active().unwrap().history.past_len();
+    let combo = |h: &Harness<'_, Box<PhotocraftApp>>| {
+        let node = h.get_by_role_and_label(Role::ComboBox, "Mode");
+        (node.accesskit_node().value().unwrap_or_default().to_string(), node.is_focused())
+    };
+    assert_eq!(combo(&h).0, "Normal");
+
+    h.get_by_role_and_label(Role::ComboBox, "Mode").focus();
+    h.run_steps(2);
+    assert!(combo(&h).1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.query_by_role(Role::ListBox).is_some());
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(combo(&h), ("Replace".into(), true));
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps);
+
+    tool_event(h.state_mut(), ToolEvent::Down { x: 40.0, y: 30.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    tool_event(h.state_mut(), ToolEvent::Up { x: 40.0, y: 30.0 }, egui::Modifiers::NONE);
+    let (command, params) = h.state().session.journal.last().unwrap();
+    assert_eq!(command, "paint.spotHealing");
+    assert_eq!(params["mode"], json!("replace"));
+
+    let ctx = h.state().ctx().clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "tool.reset", json!({})).unwrap();
+    h.run_steps(3);
+    assert_eq!(combo(&h).0, "Normal");
+}
