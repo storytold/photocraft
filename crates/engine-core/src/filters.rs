@@ -703,11 +703,18 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 // Displace frames the layer's pixels past the canvas here too, as on all channels.
                 let frame = distort_frame(&id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()));
                 // Monochromatic noise in Lab goes into L alone. Without L among the targets it goes into
-                // the targeted a or b, as in a mode that has no lightness channel (#27284).
-                let lab = surf.format().mode == photocraft_color::ColorMode::Lab;
-                if lab && !colors.contains(0) && matches!(fp, FilterParams::AddNoise { monochromatic: true, .. }) {
-                    let noisy = filter(&with_mode(surf, photocraft_color::ColorMode::Rgb), &fp, area, frame, selection.as_ref(), extent)?;
-                    *surf = with_mode(&noisy, photocraft_color::ColorMode::Lab);
+                // the targeted a or b, as in a mode that has no lightness channel (#27284). Trace Contour
+                // traces the lightness of all channels (#32264), but each channel of a partial target itself.
+                let format = surf.format();
+                let plain_channels = format.mode == photocraft_color::ColorMode::Lab
+                    && match &fp {
+                        FilterParams::AddNoise { monochromatic: true, .. } => !colors.contains(0),
+                        FilterParams::TraceContour { .. } => colors.len() < format.mode.color_channels(),
+                        _ => false,
+                    };
+                if plain_channels {
+                    let planes = filter(&with_mode(surf, photocraft_color::ColorMode::Rgb), &fp, area, frame, selection.as_ref(), extent)?;
+                    *surf = with_mode(&planes, photocraft_color::ColorMode::Lab);
                 } else {
                     *surf = filter(surf, &fp, area, frame, selection.as_ref(), extent)?;
                 }

@@ -503,6 +503,8 @@ mod second_keys_zoom_actions_tests;
 mod sharpen_edges_32_bit_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod trace_contour_selection_tests;
 
 #[cfg(test)]
 mod box_blur_script_radius_tests;

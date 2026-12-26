@@ -404,7 +404,7 @@ pub enum FilterParams {
         background: [f32; 4],
         seed: u32,
     },
-    /// Level 0–255; `upper` traces the side above the level.
+    /// Level 0–255; `upper` draws the line on the pixels at or below the level, otherwise on those at or above it.
     TraceContour {
         level: f32,
         upper: bool,
@@ -737,9 +737,10 @@ impl FilterParams {
     }
 
     /// Whether the filter places and sizes its pattern by the canvas even with a selection
-    /// (Clouds, Fibers), moves the whole canvas under it (Offset, #31289), or limits its working
-    /// area to the canvas (Average). The output area is still clipped to the selection; Average
-    /// also weights its mean by that coverage.
+    /// (Clouds, Fibers), moves the whole canvas under it (Offset, #31289), limits its working
+    /// area to the canvas (Average), or compares a pixel with neighbours past the selection's edge
+    /// (Trace Contour, #32265). The output area is still clipped to the selection; Average also
+    /// weights its mean by that coverage.
     pub fn sizes_by_canvas(&self) -> bool {
         matches!(
             self,
@@ -757,6 +758,7 @@ impl FilterParams {
                 | FilterParams::Convolution(_)
                 | FilterParams::Average
                 | FilterParams::Offset { .. }
+                | FilterParams::TraceContour { .. }
         )
     }
 
@@ -989,7 +991,8 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::Tiles { count, max_offset, fill, foreground, background, seed } => {
             stylize2::tiles(src, out, ctx, *count, *max_offset, *fill, (*foreground, *background), *seed)
         }
-        FilterParams::TraceContour { level, upper } => stylize2::trace_contour(src, out, ctx, *level, *upper),
+        // Only `apply_tiled_with_impl` knows the bit depth.
+        FilterParams::TraceContour { level, upper } => stylize2::trace_contour(src, out, ctx, *level, *upper, false),
         FilterParams::Wind { method, from_right, seed } => stylize2::wind(src, out, ctx, *method, *from_right, *seed),
         FilterParams::Displace { horizontal, vertical, stretch, undefined, map, map_8bit } => {
             distort2::displace(src, out, ctx, (*horizontal, *vertical), *stretch, *undefined, map.as_deref().map(|m| (m, *map_8bit)))
@@ -1677,6 +1680,9 @@ fn apply_tiled_with_impl(
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
                 }
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
+                FilterParams::TraceContour { level, upper } => {
+                    Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample == photocraft_color::SampleType::U8))
+                }
                 _ => Some(kernel(params, src, *t, &ctx)),
             },
         }) else {
