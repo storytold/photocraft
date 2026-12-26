@@ -41,6 +41,7 @@ mod crash_guard;
 mod cursor;
 mod gpu_startup;
 mod launch_args;
+mod launch_keys;
 mod launch_profile;
 #[cfg(target_os = "macos")]
 mod mac_window;
@@ -785,6 +786,7 @@ fn main() -> eframe::Result {
     let window_shown = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let shown_in_hook = window_shown.clone();
     let started_sentinel = sentinel.clone();
+    let crashed_before = previous.crashed().cloned();
     // After primary IPC claim, before entering the window loop. Stable and secondaries do not
     // own a Nightly record. No document names, paths or diagnostic payload is collected.
     let (nightly_session, session_health_warning) = match nightly_session::Session::begin_with_health(
@@ -829,6 +831,7 @@ fn main() -> eframe::Result {
                 drop(settings.map(std::thread::JoinHandle::join));
                 return Err("the preferences are about to be reset".into());
             }
+            gpu_startup::watch_passes(&cc.egui_ctx, &started_sentinel, crashed_before);
             let automation = control.as_ref().map(|(_, _, workspace)| workspace.clone());
             let wake = {
                 let ctx = cc.egui_ctx.clone();
@@ -844,6 +847,7 @@ fn main() -> eframe::Result {
                 cc.winit_window().cloned(),
             );
             services.preset_store = presets;
+            services.scratch_disk_keys_held = launch_keys::ctrl_alt_held(cc);
             #[cfg(target_os = "linux")]
             {
                 use eframe::wgpu::rwh::{HasDisplayHandle, RawDisplayHandle};
@@ -1006,13 +1010,18 @@ fn main() -> eframe::Result {
             app.services.cursor_pos = cursor::service(cc);
             // The physical primary button: it ends a floating document window's OS move by its title bar (#16415).
             app.services.primary_down = cursor::primary_down_service();
+            // Ctrl (Cmd on macOS) held in that move reverses Enable Floating Document Window Docking (#26018).
+            app.services.command_down = Some(Box::new(|| {
+                use craft::window::system::{SystemWindows, WindowSystem as _};
+                SystemWindows.command_held()
+            }));
             // The custom title bar's undecorated window must stay borderless, or its caption and
             // border offset the content and the pointer on some Windows systems (#2246).
             app.services.window_frame = window_frame::service(cc, integrated_frame);
             // Every launch opens in Standard Screen Mode's window, also after a quit in a full-screen mode (#19901).
             app.services.save_window = Some(Box::new(ui_state::save_window));
-            // Caps Lock state (X11/Windows/macOS; `None` on native Wayland): the canvas shows the
-            // precise crosshair for painting tools while it is toggled on (#1758).
+            // Caps Lock state: the canvas shows the precise crosshair for painting tools while it is
+            // toggled on (#1758).
             app.services.caps_lock = caps_lock::service(cc);
             // Tablet pressure/tilt/eraser (winit drops them) into the stylus feed, and on native Wayland the pen's
             // moves and presses into the window's input. It starts here, not before the event loop: AppKit's shared

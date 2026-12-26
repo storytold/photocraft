@@ -91,6 +91,7 @@ struct Facts {
     ppi: f64,
     dpi_text: String,
     has_background: bool,
+    has_artboards: bool,
 }
 
 /// The Canvas section's body: size in the ruler unit, orientation, resolution, mode, depth and fill.
@@ -121,12 +122,12 @@ fn canvas_section(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, f: &Facts, 
                 run.push(canvas_size(w, h));
             }
         }
-        // Photoshop greys Canvas X/Y for documents without artboards.
+        // Photoshop greys Canvas X/Y for documents without artboards (#30118). With artboards they are only read-only.
         Stack::new().fill_width().show(ui, |ui, _| {
             for label in [tl!("X"), tl!("Y")] {
                 let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text(label)));
-                Field::new(label).side(side).show(ui, |ui, _| {
-                    NumberField::length(label, Bind::given(Some(0.0)), lengths).read_only(true).show(ui);
+                Field::new(label).side(side).enabled(f.has_artboards).show(ui, |ui, _| {
+                    NumberField::length(label, Bind::given(Some(0.0)), lengths).read_only(true).enabled(f.has_artboards).show(ui);
                 });
             }
         });
@@ -202,6 +203,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         ppi: f64::from(st.doc.resolution_dpi),
         dpi_text: st.doc.resolution_dpi.to_string(),
         has_background: st.doc.layers.first().is_some_and(|l| is_background(&st.doc, l)),
+        has_artboards: st.doc.has_artboards(),
     };
     let ruler = app.session.prefs().units_and_rulers.rulers.name().to_string();
     let kind = ruler_kind(&ruler);
@@ -238,6 +240,10 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "document_position_fields_tests.rs"]
+mod document_position_fields_tests;
 
 #[cfg(test)]
 mod tests {

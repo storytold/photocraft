@@ -25,6 +25,68 @@ fn stops_closer_than_one_lut_step_stay_on_the_cpu() {
     assert!(check_gradient_stops(&[(0.0_f32, ()), (1.0, ())]).is_ok());
 }
 
+/// A peak narrower than one LUT entry is refused, so the dither's slope is never read off the
+/// LUT for a gradient the LUT cannot resolve: that document is composited on the CPU.
+#[test]
+fn narrow_peak_gradient_map_dither_stays_on_the_cpu() {
+    let stops = vec![(0.0, [0.5; 3]), (0.4999, [0.5; 3]), (0.5, [0.9; 3]), (0.5001, [0.5; 3]), (1.0, [0.5; 3])];
+    let adj = Adjustment::GradientMap { stops, reverse: false, dither: true, source: None };
+    let mut doc = Document::new("peak", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    doc.layers.push(Layer::new("gm", LayerContent::Adjustment(adj)));
+    let Err(e) = plan(&doc) else { panic!("a sub-entry peak must not be planned on the GPU") };
+    assert!(e.0.contains("coincident gradient stops"), "{}", e.0);
+}
+
+#[test]
+fn accepted_spacing_sharp_peak_gradient_map_dither_stays_on_the_cpu() {
+    let stops = vec![(0.0, [0.5; 3]), (0.49975, [0.5; 3]), (0.5, [0.525; 3]), (0.50025, [0.5; 3]), (1.0, [0.5; 3])];
+    assert!(check_gradient_stops(&stops).is_ok());
+
+    for reverse in [false, true] {
+        let adj = Adjustment::GradientMap { stops: stops.clone(), reverse, dither: true, source: None };
+        let mut doc = Document::new("sharp-peak", Size::new(16, 4), ColorMode::Rgb, SampleType::U8);
+        doc.layers.push(Layer::new("gm", LayerContent::Adjustment(adj)));
+        let Err(e) = plan(&doc) else { panic!("sharp corner clipped by LUT must fall back to CPU (reverse={reverse})") };
+        assert!(e.0.contains("sharp gradient map corner"), "{}", e.0);
+    }
+
+    let undithered = Adjustment::GradientMap { stops: stops.clone(), reverse: false, dither: false, source: None };
+    let mut doc = Document::new("undithered", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    doc.layers.push(Layer::new("gm", LayerContent::Adjustment(undithered)));
+    assert!(plan(&doc).is_ok());
+
+    for depth in [SampleType::U16, SampleType::F32] {
+        let adj = Adjustment::GradientMap { stops: stops.clone(), reverse: false, dither: true, source: None };
+        let mut doc = Document::new("ordered", Size::new(8, 8), ColorMode::Rgb, depth);
+        doc.layers.push(Layer::new("gm", LayerContent::Adjustment(adj)));
+        assert!(plan(&doc).is_ok(), "{depth:?} uses ordered Bayer dither");
+    }
+
+    for ordinary in [vec![(0.0, [0.0; 3]), (0.3, [0.9, 0.2, 0.1]), (1.0, [1.0; 3])], vec![(0.0, [0.0; 3]), (0.5, [1.0; 3]), (1.0, [0.0; 3])]] {
+        let adj = Adjustment::GradientMap { stops: ordinary, reverse: false, dither: true, source: None };
+        let mut doc = Document::new("ordinary", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+        doc.layers.push(Layer::new("gm", LayerContent::Adjustment(adj)));
+        assert!(plan(&doc).is_ok());
+    }
+
+    for invalid in [vec![(0.5, [0.0; 3]), (0.2, [1.0; 3]), (1.0, [0.0; 3])], vec![(0.0, [0.0; 3]), (0.5, [f32::NAN; 3]), (1.0, [1.0; 3])]] {
+        let adj = Adjustment::GradientMap { stops: invalid, reverse: false, dither: true, source: None };
+        let mut doc = Document::new("invalid", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+        doc.layers.push(Layer::new("gm", LayerContent::Adjustment(adj)));
+        assert!(plan(&doc).is_err());
+    }
+}
+
+#[test]
+fn gradient_map_dither_mode_follows_the_cpu() {
+    // compose::adjust: slope-scaled noise for 8-bit documents only; 16- and 32-bit share the
+    // ordered dither. The GPU parity tests check what each mode draws.
+    let adj = Adjustment::GradientMap { stops: vec![(0.0, [0.0; 3]), (1.0, [1.0; 3])], reverse: false, dither: true, source: None };
+    let mode = |depth| adjustment_program(&adj, Transfer::Srgb, depth, ColorMode::Rgb).1[0][1];
+    assert_ne!(mode(SampleType::U8), mode(SampleType::U16));
+    assert_eq!(mode(SampleType::U16), mode(SampleType::F32));
+}
+
 #[test]
 fn grayscale_gradient_map_at_8_and_16_bits_falls_back_to_the_cpu() {
     let adj = Adjustment::GradientMap { stops: vec![(0.0, [1.0, 0.0, 0.0]), (1.0, [0.0, 0.0, 1.0])], reverse: false, dither: false, source: None };
@@ -53,6 +115,19 @@ fn clarity_and_dehaze_is_composited_on_the_cpu() {
     assert!(!adjustment_on_gpu(&Adjustment::ClarityDehaze { clarity: 0.0, dehaze: -50.0 }, ColorMode::Rgb));
     // Both at 0 change nothing, and nothing keeps the document off the GPU.
     doc.layers[0].content = LayerContent::Adjustment(Adjustment::ClarityDehaze { clarity: 0.0, dehaze: 0.0 });
+    assert!(plan(&doc).is_ok());
+}
+
+#[test]
+fn a_light_layer_is_composited_on_the_cpu() {
+    // Its Contrast, Highlights, Shadows and Whites need the tones of the whole image (#6543).
+    let light = |exposure| Adjustment::Light { exposure, contrast: 0.0, highlights: 0.0, shadows: 0.0, whites: 0.0, blacks: 0.0 };
+    let mut doc = Document::new("light", Size::new(4, 4), ColorMode::Rgb, SampleType::U8);
+    doc.layers.push(Layer::new("light", LayerContent::Adjustment(light(1.0))));
+    assert!(plan(&doc).unwrap_err().0.contains("Light"));
+    assert!(!adjustment_on_gpu(&light(1.0), ColorMode::Rgb));
+    // All at 0 change nothing, and nothing keeps the document off the GPU.
+    doc.layers[0].content = LayerContent::Adjustment(light(0.0));
     assert!(plan(&doc).is_ok());
 }
 

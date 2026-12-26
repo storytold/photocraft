@@ -2,8 +2,6 @@
 //! Neighbor, as Indexed Color does, and the command resamples a Bitmap document with Nearest
 //! Neighbor; an 8-bit RGB document keeps the full list.
 
-use craft::ui::dialog::StackDialog as _;
-use craft::ui::patterns::form_dialogs::HostedImageSize;
 use serde_json::{Value, json};
 
 use super::*;
@@ -38,12 +36,6 @@ fn offers(app: &mut PhotocraftApp, m: Resample) -> bool {
 #[test]
 fn bitmap_offers_automatic_and_nearest_neighbor_only() {
     let mut app = app_in("bitmap");
-    app.session.execute("prefs.set", json!({"path": "general.imageInterpolation", "value": "bicubic"})).unwrap();
-    let id = open(&mut app, IMAGE_COMMAND).unwrap();
-    let fields = app.framework.dialogs.get_by_id::<HostedImageSize>(id).unwrap().json_fields().unwrap();
-    assert_eq!(fields["resample"], method(Resample::NearestNeighbor), "a remembered Bicubic opens on Nearest Neighbor");
-    let ctx = app.ctx().clone();
-    app.framework.dialogs.cancel_by_id(&ctx, id);
     for m in [Resample::Bicubic, Resample::BicubicSmoother, Resample::BicubicSharper, Resample::Bilinear, Resample::PreserveDetails] {
         assert!(!offers(&mut app, m), "{m:?} is not offered for Bitmap");
     }

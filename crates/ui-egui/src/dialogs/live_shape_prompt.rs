@@ -157,7 +157,7 @@ fn show(app: &mut PhotocraftApp, title: &str, ask: LiveShapeAsk) -> Result<Dialo
     alerts::open_prompt(app, prompt)
 }
 
-/// The `PROMPTS` entry: Yes deletes the anchor in one "Delete Anchor Point" step and keeps a ticked
+/// The `PROMPTS` entry: Yes deletes the anchor (for ⌫ / Delete every selected one) in one "Delete Anchor Point" step and keeps a ticked
 /// "Don't show again"; No changes nothing. For a transform Yes applies the box and No cancels it.
 /// `false` for another family's answer.
 pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
@@ -220,6 +220,10 @@ fn confirm(app: &mut PhotocraftApp, ask: PathEdit) -> Result<(), String> {
         // History step, and its anchor selection bound to the revision the answer made.
         crate::direct_select::edits::command(app, r, ask.command, ask.params);
         return Ok(());
+    }
+    // A refused deletion is an `Err` here, so a ticked "Don't show again" is not kept for it.
+    if let Some(done) = crate::direct_select::edits::delete_selected_after_question(app, r, &ask.params) {
+        return done;
     }
     app.run(ask.command, ask.params)?;
     // The anchors shift: a Direct Selection on this path would point at the wrong ones.

@@ -328,6 +328,13 @@ fn fringe_coverage(over: f32, alpha: f32) -> u8 {
     (k * 255.0).round() as u8
 }
 
+/// The opacity (0–255) [`fringe_coverage`] fades with: the lower of the two, or with `any_opacity`
+/// ([`WandMatch::any_opacity`]) full for two visible pixels.
+fn fringe_alpha(a: i32, b: i32, any_opacity: bool) -> f32 {
+    let low = a.min(b);
+    if any_opacity && low > 0 { 255.0 } else { low as f32 }
+}
+
 /// True when one of the 8 neighbours of `(x, y)` (inside a `w` x `h` area) is in the region.
 fn touches_region(x: usize, y: usize, w: usize, h: usize, selected: impl Fn(usize, usize) -> bool) -> bool {
     (-1i32..=1).any(|dy| {
@@ -743,9 +750,11 @@ fn alpha_on_8bit_step(surface: &Surface, x: i32, y: i32) -> bool {
 /// Which pixels count as "similar" to the clicked one.
 #[derive(Clone, Copy)]
 enum MatchRule<'a> {
-    /// The Magic Wand / Magic Eraser rule: colour and alpha each within Tolerance, except that
+    /// The rule of the Magic Eraser, and of the Magic Wand on the composite: colour and alpha each within Tolerance, except that
     /// two fully transparent pixels always match.
     Wand,
+    /// The Magic Wand on a layer's own pixels ([`WandMatch::any_opacity`]).
+    WandAnyOpacity,
     /// The Paint Bucket rule, see [`wand_region_bucket`].
     Bucket(BucketAlpha<'a>),
 }
@@ -860,6 +869,7 @@ fn region_levels_by_rule(
             MatchRule::Wand => {
                 (target[3] == 0 && p[3] == 0) || (distance.rgb_levels(p, target) <= tol && p[3].saturating_sub(target[3]).saturating_abs() <= tol)
             }
+            MatchRule::WandAnyOpacity => (target[3] == 0) == (p[3] == 0) && (target[3] == 0 || distance.rgb_levels(p, target) <= tol),
             MatchRule::Bucket(alpha) => {
                 let visible = p[3] != 0;
                 if target[3] == 0 {
@@ -965,7 +975,7 @@ fn region_levels_by_rule(
             // it gets a fringe by how far its colour is past the tolerance.
             if anti_alias && v == 0 && touches_region(x, y, w, h, |nx, ny| at(nx, ny) != 0) {
                 let p = px(y * w + x);
-                *o = fringe_coverage((distance.rgb_levels(p, target) - tol) as f32, p[3].min(target[3]) as f32);
+                *o = fringe_coverage((distance.rgb_levels(p, target) - tol) as f32, fringe_alpha(p[3], target[3], matches!(rule, MatchRule::WandAnyOpacity)));
             }
         }
     };
@@ -996,17 +1006,23 @@ pub struct WandMatch<'a> {
     /// channel of the picture (the rest ignored): the Magic Wand's Sample Size average (#11777).
     /// The clicked pixel must itself be within Tolerance of it, or the fill finds nothing.
     pub reference: Option<[u8; MAX_WAND_CHANNELS]>,
+    /// Opacity plays no part beyond visible or not (#33312): a visible clicked pixel matches every
+    /// visible pixel within Tolerance of its colour, a fully transparent one only fully transparent
+    /// pixels, and the anti-alias fringe does not fade with the opacity. Off, the two opacities have
+    /// to be within Tolerance of each other as well.
+    pub any_opacity: bool,
 }
 
 impl WandMatch<'_> {
-    /// A plain match: no selection limit, the largest channel difference.
+    /// A plain match: no selection limit, the largest channel difference, opacity within Tolerance.
     pub fn new(tolerance: f32, contiguous: bool, anti_alias: bool, bound: WandBound) -> Self {
-        Self { tolerance, contiguous, anti_alias, bound, within: None, distance: ColorDistance::LargestChannel, reference: None }
+        Self { tolerance, contiguous, anti_alias, bound, within: None, distance: ColorDistance::LargestChannel, reference: None, any_opacity: false }
     }
 }
 
 /// [`wand_region`] over any [`WandPixels`] with the Tolerance bound chosen: RGBA with
-/// [`WandBound::AtMost`] is [`wand_region`] itself; [`WandBound::Below`] is how the Magic Wand
+/// [`WandBound::AtMost`] is [`wand_region`] itself, unless opacity is ignored
+/// ([`WandMatch::any_opacity`]); [`WandBound::Below`] is how the Magic Wand
 /// measures a document's own colour channels (#11785). `None` when the seed is outside the area
 /// or the picture is not something the wand can compare.
 ///
@@ -1021,13 +1037,14 @@ impl WandMatch<'_> {
 /// Tolerance 5 to x 100-140 and Tolerance 32 to x 100-340 — fall out either way, so the document
 /// channels share this one bound.
 pub fn wand_region_on(px: &WandPixels, seed: (i32, i32), how: &WandMatch) -> Option<Region> {
-    // RGBA under the inclusive bound is the RGB Magic Wand: it keeps the Magic Eraser's
-    // shared wand rule. A generic per-channel fill measured 1.2-1.6x slower on a
+    // RGBA under the inclusive bound is the RGB Magic Wand: it shares the Magic Eraser's
+    // fill. A generic per-channel fill measured 1.2-1.6x slower on a
     // full 24 MP contiguous fill (#11882 review), so only the document channels take it.
     if px.channels == 4 && px.alpha == Some(3) && how.bound == WandBound::AtMost {
         let (img, _) = px.data.as_chunks::<4>();
         let reference = how.reference.map(|r| [r[0], r[1], r[2], r[3]]);
-        return region_by_rule(img, px.area, seed, reference, how.tolerance, how.contiguous, how.anti_alias, how.within, how.distance, MatchRule::Wand);
+        let rule = if how.any_opacity { MatchRule::WandAnyOpacity } else { MatchRule::Wand };
+        return region_by_rule(img, px.area, seed, reference, how.tolerance, how.contiguous, how.anti_alias, how.within, how.distance, rule);
     }
     if !px.area.contains(seed.0, seed.1) || px.channels == 0 || px.channels > MAX_WAND_CHANNELS {
         return None;
@@ -1064,8 +1081,8 @@ fn wand_fill<const CH: usize>(px: &WandPixels, seed: (i32, i32), how: &WandMatch
     let alpha = px.alpha.filter(|&a| a < CH);
     let tol = wand_max_diff(how.tolerance, how.bound);
     let rgba = CH == 4 && alpha == Some(3);
-    // How far pixel `i` is from the clicked one in colour (alpha left out), and the lower of the
-    // two opacities (0-255; 255 without an alpha channel).
+    // How far pixel `i` is from the clicked one in colour (alpha left out), and the opacity
+    // its fringe fades with (255 without an alpha channel).
     let colour_diff = |i: usize| -> Option<(i32, f32)> {
         let v = px.data.get(i * CH..i * CH + CH)?;
         let d = if rgba {
@@ -1076,7 +1093,7 @@ fn wand_fill<const CH: usize>(px: &WandPixels, seed: (i32, i32), how: &WandMatch
         } else {
             (0..CH).filter(|&c| Some(c) != alpha).map(|c| (v[c] as i32 - target[c] as i32).abs()).max().unwrap_or(0)
         };
-        Some((d, alpha.map_or(255.0, |a| f32::from(v[a].min(target[a])))))
+        Some((d, alpha.map_or(255.0, |a| fringe_alpha(i32::from(v[a]), i32::from(target[a]), how.any_opacity))))
     };
     // Copying a selection can leave colour under zero alpha. Those invisible colours must not
     // split a transparent region into pieces, as if the copied source were still visible.
@@ -1084,7 +1101,7 @@ fn wand_fill<const CH: usize>(px: &WandPixels, seed: (i32, i32), how: &WandMatch
         let o = i * CH;
         let Some(v) = px.data.get(o..o + CH) else { return false };
         let d = colour_diff(i).map_or(i32::MAX, |(d, _)| d);
-        let alpha_ok = alpha.is_none_or(|a| (v[a] as i32 - target[a] as i32).abs() <= tol);
+        let alpha_ok = alpha.is_none_or(|a| if how.any_opacity { target[a] != 0 && v[a] != 0 } else { (v[a] as i32 - target[a] as i32).abs() <= tol });
         alpha.is_some_and(|a| target[a] == 0 && v[a] == 0) || (alpha_ok && d <= tol)
     };
     // A clicked pixel that is not similar to the reference starts no region. Without a separate
@@ -1534,32 +1551,48 @@ pub fn skin_tones(px: &[[f32; 4]], fuzziness: f32) -> Vec<f32> {
         .collect()
 }
 
-/// Color Range › Select: Highlights, Midtones or Shadows. Pixels whose luminance (Rec. 601
-/// weights, 0..255) lies in `lo..=hi` are fully selected; outside, selection falls off linearly
-/// to 0 over `falloff` levels (the dialog's Fuzziness).
-pub fn tone_range(px: &[[f32; 4]], lo: f32, hi: f32, falloff: f32) -> Vec<f32> {
-    let ramp = falloff.max(1e-3);
+/// Color Range › Select: Highlights, Midtones or Shadows. Pixels whose tone (0.3 R + 0.59 G +
+/// 0.11 B, 0..255) lies in `lo..=hi` are fully selected. Outside, the selection fades to 0 over
+/// `fuzziness` percent (the dialog's Fuzziness, kept to 0..100) of the room beside the limit:
+/// `lo` levels below the range, `255 - hi` above it. So a limit near the end of the scale fades
+/// over fewer levels, and Fuzziness 0 gives hard, inclusive limits. The fade is an S-curve, flat
+/// at both ends. Weights, width and curve are a fit to measured selections (#26931).
+pub fn tone_range(px: &[[f32; 4]], lo: f32, hi: f32, fuzziness: f32) -> Vec<f32> {
+    /// Levels: about a quarter of one step of a 16-bit document, and some thirty times the
+    /// rounding error of the weighted sum.
+    const ON_LIMIT: f32 = 1e-3;
+    let share = if fuzziness > 0.0 { (fuzziness / 100.0).min(1.0) } else { 0.0 };
     px.iter()
         .map(|&[r, g, b, a]| {
             if a <= 0.0 {
                 return 0.0;
             }
-            let l = (0.299 * r + 0.587 * g + 0.114 * b).clamp(0.0, 1.0) * 255.0;
-            let out = if l < lo {
-                lo - l
-            } else if l > hi {
-                l - hi
+            let tone = (0.3 * r + 0.59 * g + 0.11 * b).clamp(0.0, 1.0) * 255.0;
+            // Rounding in the weighted sum must not put a gray that sits on a limit outside it.
+            let (out, room) = if tone < lo - ON_LIMIT {
+                (lo - tone, lo)
+            } else if tone > hi + ON_LIMIT {
+                (tone - hi, 255.0 - hi)
             } else {
-                0.0
+                return 1.0;
             };
-            (1.0 - out / ramp).clamp(0.0, 1.0)
+            let width = share * room;
+            if out >= width {
+                return 0.0;
+            }
+            let u = 1.0 - out / width;
+            if u < 0.5 { 2.0 * u * u } else { 1.0 - 2.0 * (1.0 - u) * (1.0 - u) }
         })
         .collect()
 }
 
+#[cfg(test)]
+mod color_range_tonal_falloff_tests;
 mod distance;
 #[cfg(test)]
 mod ellipse_aa_edge_tests;
+#[cfg(test)]
+mod expand_octagon_tests;
 #[cfg(test)]
 mod feather_subpixel_radius_tests;
 
@@ -1582,21 +1615,44 @@ pub fn expand(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     morphology::modify(m, w, h, r, morphology::Kind::Expand)
 }
 
+/// Select › Modify › Expand: every pixel takes the highest strength found at `(dx, dy)` from it with
+/// `|dx| <= R`, `|dy| <= R` and `|dx| + |dy| <= R + ⌈R/2⌉`, where `R` is the whole part of `r` (#26982).
+/// Corners are cut at 45 degrees and soft edges move out unchanged; strokes use the round [`expand`].
+/// Invalid dimensions or nonfinite/negative radii return an empty buffer.
+pub fn expand_octagon(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
+    if w.checked_mul(h) != Some(m.len()) || !r.is_finite() || r < 0.0 {
+        return Vec::new();
+    }
+    // The octagon covers the whole buffer by then.
+    crate::matting::morph(m, w, h, (r as usize).min(w + h), true)
+}
+
 /// Shrinks the selection by `r` pixels.
 /// Invalid dimensions or nonfinite/negative radii return an empty buffer.
 pub fn contract(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     morphology::modify(m, w, h, r, morphology::Kind::Contract)
 }
 
-/// Select › Modify › Border: a soft band `2r` wide centred on the selection edge, as in
-/// Photoshop. A pixel `D` away (centre to centre) from the nearest pixel on the other side of the
-/// edge is selected `1 − (D − 1) / r`: fully at the edge, fading to nothing `r` pixels out on
-/// either side (measured on Photoshop 27.11, Border 4: 63, 127, 191, 255 | 255, 191, 127, 63
-/// across a straight edge, the same along the inside of a corner). It used to be a hard band
-/// `r` wide.
+/// Select › Modify › Border: a soft band centred on the selection edge. A pixel `D` away (centre to
+/// centre) from the nearest pixel on the other side of the edge is selected `1 − (D − 1) / r`: fully
+/// at the edge, fading to nothing `r` pixels out on either side. Around a single rectangle, whole
+/// widths up to 20 px fall by a whole number of levels per pixel instead, and odd ones have a single
+/// full pixel, the first one inside the edge, in a band `2r + 1` wide (#26935).
 /// Invalid dimensions or nonfinite/negative radii return an empty buffer.
 pub fn border(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     morphology::modify(m, w, h, r, morphology::Kind::Border)
+}
+
+/// Select › Modify › Contract: every pixel takes the lowest strength found at `(dx, dy)` from it with
+/// `|dx| <= R`, `|dy| <= R` and `|dx| + |dy| <= R + ⌊R/2⌋`, where `R` is the whole part of `r` (#26969).
+/// Inner corners are cut at 45 degrees and soft edges move in unchanged; strokes use the round [`contract`].
+/// Invalid dimensions or nonfinite/negative radii return an empty buffer.
+pub fn contract_octagon(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
+    if w.checked_mul(h) != Some(m.len()) || !r.is_finite() || r < 0.0 {
+        return Vec::new();
+    }
+    // The octagon covers the whole buffer by then.
+    morphology::contract_octagon(m, w, h, (r as usize).min(w + h))
 }
 
 /// Smooth: removes specks and rounds corners (box average of radius `round(r)`, edges
@@ -1893,6 +1949,9 @@ impl ColorMatcher {
 }
 
 #[cfg(test)]
+mod border_width_falloff_tests;
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -1902,3 +1961,6 @@ mod bucket_alpha_band_tests;
 #[cfg(test)]
 #[path = "paint_bucket_colour_distance_tests.rs"]
 mod paint_bucket_colour_distance_tests;
+
+#[cfg(test)]
+mod contract_shape_tests;
