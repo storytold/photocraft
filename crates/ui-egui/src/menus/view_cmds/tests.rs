@@ -1896,19 +1896,18 @@ fn japanese_opentype_checkmark_reads_every_selected_type_layer() {
 #[test]
 fn opentype_rows_without_a_document_set_new_type() {
     const FAMILY: &str = "OpenType No Document Mono";
-    let (fractions, ornaments, kana) = ("type.openType.fractions", "type.openType.ornaments", "type.openType.kana");
+    let (fractions, discretionary, kana) = ("type.openType.fractions", "type.openType.discretionaryLigatures", "type.openType.kana");
     let (mut app, ctx) = app_with(0);
-    let semibold = {
-        let ornamented = photocraft_testkit::fonts::face_with_features(&photocraft_text::fonts::INTER_SEMIBOLD, FAMILY, &[(b"ss01", b"ornm")]).unwrap();
+    {
+        // Only the SemiBold face has discretionary ligatures.
         let mut engine = photocraft_text::shared().lock().unwrap();
         engine.register_font_data_as(photocraft_text::fonts::JETBRAINS_MONO_REGULAR.to_vec(), FAMILY);
-        engine.register_font_data(ornamented);
-        engine.fonts.faces(FAMILY).into_iter().find(|face| face.weight > 500.0).unwrap().style
-    };
+        engine.register_font_data_as(photocraft_text::fonts::INTER_SEMIBOLD.to_vec(), FAMILY);
+    }
     crate::type_tool::apply_defaults(&mut app, &json!({"font": FAMILY, "fontStyle": "Regular", "language": "en"}));
     let enabled = |app: &PhotocraftApp, id: &str| settled(|| crate::menus::is_enabled(app, id));
     assert!(enabled(&app, fractions));
-    assert!(!enabled(&app, ornaments), "the Regular face has no ornaments");
+    assert!(!enabled(&app, discretionary), "the Regular face has none");
     assert_eq!(opentype_submenu_enabled(&app), Some(true));
     assert_eq!((checked(&app, fractions), checked(&app, "type.openType.standardLigatures")), (Some(false), Some(true)));
 
@@ -1923,8 +1922,8 @@ fn opentype_rows_without_a_document_set_new_type() {
     }
     assert!(menu(&mut app, &ctx, fractions, json!({"on": "false"})).is_err());
 
-    crate::type_tool::apply_defaults(&mut app, &json!({"fontStyle": semibold}));
-    assert!(enabled(&app, ornaments), "the SemiBold face has them");
+    crate::type_tool::apply_defaults(&mut app, &json!({"fontStyle": "SemiBold"}));
+    assert!(enabled(&app, discretionary), "the SemiBold face has them");
 
     // The Japanese rows also need the language, and the Character panel's buttons for them work like the rows.
     crate::type_tool::apply_defaults(&mut app, &json!({"font": kana_italics_font(), "fontStyle": "Regular"}));
