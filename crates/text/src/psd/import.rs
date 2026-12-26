@@ -875,7 +875,7 @@ pub(crate) fn para_style(base: &[Option<&E>], d: &E, k: f32) -> ParagraphStyle {
     let numk = |key: &str, k: f32| num(key).map(|v| v as f32 * k).filter(|v| v.is_finite());
     let count = |key: &str| lookup(d, base, key).and_then(hyphen_count);
     let default = ParagraphStyle::default();
-    ParagraphStyle {
+    let mut style = ParagraphStyle {
         align: match num("Justification").map(|v| v as i64) {
             Some(1) => TextAlign::Right,
             Some(2) => TextAlign::Center,
@@ -899,7 +899,9 @@ pub(crate) fn para_style(base: &[Option<&E>], d: &E, k: f32) -> ParagraphStyle {
         // Not scaled with the resolution, unlike the lengths above.
         hyphenation_zone: lookup(d, base, "Zone").and_then(hyphenation_zone).unwrap_or(default.hyphenation_zone),
         ..default
-    }
+    };
+    super::spacing::read_engine(&mut style, |key| lookup(d, base, key));
+    style
 }
 
 // ---------- writing ----------

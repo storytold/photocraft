@@ -215,6 +215,43 @@ pub enum TextDirection {
     Rtl,
 }
 
+/// The least, wanted and most spacing of a paragraph's text, as shares of the normal spacing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub struct SpacingRange {
+    pub minimum: f32,
+    pub desired: f32,
+    pub maximum: f32,
+}
+
+impl SpacingRange {
+    /// Word spacing (shares of the font's space) of a new paragraph, and its limits.
+    pub const WORD: Self = Self::new(0.8, 1.0, 1.33);
+    pub const WORD_LIMITS: (f32, f32) = (0.0, 10.0);
+    /// Letter spacing (shares of the font's space, added after each character).
+    pub const LETTER: Self = Self::new(0.0, 0.0, 0.0);
+    pub const LETTER_LIMITS: (f32, f32) = (-1.0, 5.0);
+    /// Glyph scaling (shares of the glyphs' width).
+    pub const GLYPH: Self = Self::new(1.0, 1.0, 1.0);
+    pub const GLYPH_LIMITS: (f32, f32) = (0.5, 2.0);
+
+    pub const fn new(minimum: f32, desired: f32, maximum: f32) -> Self {
+        Self { minimum, desired, maximum }
+    }
+
+    /// Whether the values are in order and inside `limits`.
+    pub fn is_valid(&self, (least, most): (f32, f32)) -> bool {
+        least <= self.minimum && self.minimum <= self.desired && self.desired <= self.maximum && self.maximum <= most
+    }
+}
+
+/// The spacing a paragraph's unjustified lines are set with: the desired value of each range.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DesiredSpacing {
+    pub word: f32,
+    pub letter: f32,
+    pub glyph: f32,
+}
+
 /// Paragraph style (Photoshop's Paragraph panel).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default)]
@@ -248,6 +285,26 @@ pub struct ParagraphStyle {
     /// Bulleted or numbered list item (#6725); `None` = not a list item. Always serialized, so
     /// `list` is a paragraph attribute that styles can set and clear.
     pub list: Option<ListStyle>,
+    /// Word spacing (#29156), in shares of the font's space.
+    pub word_spacing: SpacingRange,
+    /// Letter spacing, in shares of the font's space.
+    pub letter_spacing: SpacingRange,
+    /// Glyph scaling, in shares of the glyphs' width.
+    pub glyph_scaling: SpacingRange,
+}
+
+impl ParagraphStyle {
+    /// The desired word and letter spacing and glyph scaling, inside their limits whatever a file says.
+    pub fn desired_spacing(&self) -> DesiredSpacing {
+        let desired = |range: SpacingRange, default: SpacingRange, (least, most): (f32, f32)| {
+            if range.desired.is_finite() { range.desired.clamp(least, most) } else { default.desired }
+        };
+        DesiredSpacing {
+            word: desired(self.word_spacing, SpacingRange::WORD, SpacingRange::WORD_LIMITS),
+            letter: desired(self.letter_spacing, SpacingRange::LETTER, SpacingRange::LETTER_LIMITS),
+            glyph: desired(self.glyph_scaling, SpacingRange::GLYPH, SpacingRange::GLYPH_LIMITS),
+        }
+    }
 }
 
 impl Default for ParagraphStyle {
@@ -270,6 +327,9 @@ impl Default for ParagraphStyle {
             hyphenate_capitalized: true,
             style_sheet: None,
             list: None,
+            word_spacing: SpacingRange::WORD,
+            letter_spacing: SpacingRange::LETTER,
+            glyph_scaling: SpacingRange::GLYPH,
         }
     }
 }

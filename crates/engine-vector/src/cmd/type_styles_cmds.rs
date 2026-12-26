@@ -11,7 +11,7 @@
 
 use std::collections::HashSet;
 
-use photocraft_doc::text::{CharStyle, ParagraphRun, ParagraphStyle, TextRun};
+use photocraft_doc::text::{CharStyle, ParagraphRun, ParagraphStyle, SpacingRange, TextRun};
 use photocraft_doc::text_styles::{self as ts, CharacterStyleDef, ParagraphStyleDef, StyleAttrs};
 use photocraft_doc::{Document, LayerContent, LayerId, TextLayer, TextStyles};
 use serde_json::{Map, Value, json};
@@ -19,7 +19,7 @@ use serde_json::{Map, Value, json};
 use crate::commands::CommandSpec;
 use crate::type_cmds::{
     KERN_MAX, KERN_MIN, LEADING_MAX_PT, LEADING_MIN_PT, SCALE_MAX_PERCENT, apply_char_props, apply_para_props, check_kerning, check_list, check_list_marker,
-    check_size_tracking, refresh_at, type_size_in_range,
+    check_size_tracking, check_spacing, refresh_at, type_size_in_range,
 };
 use crate::{EngineError, Result, Session};
 
@@ -146,6 +146,9 @@ fn perturbed_para() -> ParagraphStyle {
             start: 7,
             ..photocraft_doc::text::ListStyle::numbered(photocraft_doc::text::Numbering::UpperRoman, "\u{1}")
         }),
+        word_spacing: SpacingRange::new(-9.0, -9.0, -9.0),
+        letter_spacing: SpacingRange::new(-9.0, -9.0, -9.0),
+        glyph_scaling: SpacingRange::new(-9.0, -9.0, -9.0),
     }
 }
 
@@ -229,6 +232,14 @@ fn check_style_values(obj: &Map<String, Value>) -> std::result::Result<(), Strin
             return Err(format!("{key} must be between -{max} and {max} pt"));
         }
     }
+    // Auto leading: the panel key in percent, the model value as a multiple of the type size (#29173).
+    for (key, most, unit) in [("autoLeading", 500.0, " %"), ("auto_leading", 5.0, "")] {
+        if let Some(v) = obj.get(key)
+            && !v.as_f64().is_some_and(|x| (0.0..=most).contains(&x))
+        {
+            return Err(format!("{key} must be between 0 and {most}{unit}"));
+        }
+    }
     if let Some(v) = obj.get("caps")
         && !v.as_str().is_some_and(|word| CAPS_WORDS.contains(&word))
     {
@@ -283,6 +294,7 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
     let (mut c, mut pa, mut friendly) = (Map::new(), Map::new(), Map::new());
     check_ranges(cmd, obj)?;
     check_style_values(obj).map_err(|m| bad(cmd, m))?;
+    check_spacing(v).map_err(|m| bad(cmd, m))?;
     // The hyphenation limits under their model names get the range check `type.setStyle` gives the panel
     // spelling: a negative or huge zone or word size would reach layout and the saved document.
     for (model, panel) in [
@@ -362,6 +374,15 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
     }
     ts::validate::<CharStyle>(&c).map_err(|e| bad(cmd, e))?;
     ts::validate::<ParagraphStyle>(&pa).map_err(|e| bad(cmd, e))?;
+    // Spacing under its model names (shares, not percent) is held to the limits of the panel keys.
+    for (key, limits) in
+        [("word_spacing", SpacingRange::WORD_LIMITS), ("letter_spacing", SpacingRange::LETTER_LIMITS), ("glyph_scaling", SpacingRange::GLYPH_LIMITS)]
+    {
+        let range: Option<SpacingRange> = pa.get(key).and_then(|v| serde_json::from_value(v.clone()).ok());
+        if range.is_some_and(|r| !r.is_valid(limits)) {
+            return Err(bad(cmd, format!("{key} must be between {} and {}, with minimum <= desired <= maximum", limits.0, limits.1)));
+        }
+    }
     // A model-form list (`{"marker":{"Bullet":{"marker":…}}}`) bypasses `check_list`: its marker
     // and suffix are held to the same one-line rule here.
     if let Some(list) = pa.get("list") {
@@ -859,6 +880,11 @@ fn prepare_options(mut st: TextStyles, p: &Value, paragraph: bool) -> Result<(Te
         }
     }
     Ok((st, id))
+}
+
+/// `styles` with the Style Options `p` applied by the command's rules, for a dialog that holds an edit until OK.
+pub fn edited_styles(styles: &TextStyles, p: &Value, paragraph: bool) -> Result<TextStyles> {
+    Ok(prepare_options(styles.clone(), p, paragraph)?.0)
 }
 
 /// Apply Style Options to an isolated document, using exactly the command's resolution and

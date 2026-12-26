@@ -5255,8 +5255,8 @@ fn rebuilt_engine_data(layer: &TextLayer) -> crate::engine_data::Value {
     crate::psd::engine_data(&crate::psd::parse_tysh(&crate::psd::build_tysh(layer, 72.0, None).unwrap()).unwrap().text).unwrap()
 }
 
-/// #6129: an edit rebuilds the paragraph runs from the model, which has no word spacing,
-/// kinsoku order, composer or leading type. Each paragraph keeps the file's values
+/// #6129: an edit rebuilds the paragraph runs from the model, which has no kinsoku order,
+/// composer or leading type. Each paragraph keeps the file's values
 /// for those, while the keys the model holds take the edited values.
 #[test]
 fn tysh_rebuild_keeps_paragraph_keys_the_model_does_not_hold() {
@@ -5294,7 +5294,8 @@ fn tysh_rebuild_keeps_paragraph_keys_the_model_does_not_hold() {
         assert_eq!(p.get("KinsokuOrder").and_then(E::as_i64), Some(30 + i as i64), "paragraph {i} keeps its own kinsoku order");
         assert_eq!(p.get("LeadingType").and_then(E::as_i64), Some(1));
         assert_eq!(p.get("EveryLineComposer").and_then(E::as_bool), Some(true));
-        assert_eq!(p.get("WordSpacing").and_then(E::as_array).map(<[E]>::len), Some(3));
+        let word: Vec<f32> = p.get("WordSpacing").and_then(E::as_array).unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
+        assert_eq!(word, [0.8, 1.0, 1.33], "the model holds the spacing: its values are written");
     }
     let justification = |i: usize| runs[i].path(&["ParagraphSheet", "Properties", "Justification"]).and_then(E::as_i64);
     assert_eq!(justification(0), Some(2), "the edited alignment is written");
