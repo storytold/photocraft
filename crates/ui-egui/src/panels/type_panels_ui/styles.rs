@@ -85,10 +85,12 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     let kind = if paragraph { TextStyleKind::Paragraph } else { TextStyleKind::Character };
     let label = if paragraph { tl!("Paragraph Styles") } else { tl!("Character Styles") };
 
-    // Without overrides a character style is redefined from the panel menu alone, and not during a text edit (#27586).
+    // Without overrides the Redefine button is greyed (#27586, #31494). The panel menu keeps it, for a character style not
+    // during a text edit. Local character attributes override a paragraph style too, also at a bare caret.
+    let character_override = cur["characterOverride"].as_bool().unwrap_or(false);
     let redefine_unchanged = match (paragraph, app.ui.text_edit.is_some()) {
-        (true, _) => RedefineUnchanged::Everywhere,
-        (false, false) => RedefineUnchanged::PanelMenu,
+        (true, _) if character_override => RedefineUnchanged::Everywhere,
+        (true, _) | (false, false) => RedefineUnchanged::PanelMenu,
         (false, true) => RedefineUnchanged::Nowhere,
     };
 
@@ -98,6 +100,8 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         .alt_click_tip(paragraph)
         .current(cur_id, overridden)
         .redefine_unchanged(redefine_unchanged)
+        // The panel never redefines Basic Paragraph (#31494); `type.paragraphStyle.redefine` still can.
+        .keep_base(paragraph)
         .target(has_target)
         .text_selected(text_selected)
         .empty(tl!("No document"))

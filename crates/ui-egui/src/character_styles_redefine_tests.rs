@@ -1,5 +1,5 @@
-//! #27586: Redefine in the styles panels: the button and the panel menu with and without overrides, on a type layer and
-//! during a text edit.
+//! #27586: Redefine in the Character Styles panel: the button and the panel menu with and without overrides, on a type
+//! layer and during a text edit. The paragraph side is in `paragraph_styles_redefine_enabled_tests`.
 
 use std::sync::Arc;
 
@@ -12,12 +12,12 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 use crate::input::shortcut_dispatch::tests::app_harness;
 
-type AppHarness = Harness<'static, Box<PhotocraftApp>>;
+pub(crate) type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
-const REDEFINE: &str = "Redefine style by current selection";
+pub(crate) const REDEFINE: &str = "Redefine style by current selection";
 
 /// A document with one type layer that uses the style "Loud" of `kind`, and the panel of `kind` in a window of its own.
-fn harness(kind: &str) -> (AppHarness, u64) {
+pub(crate) fn harness(kind: &str) -> (AppHarness, u64) {
     let files = Arc::new(MemoryFiles::new());
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::testing::services_over(&files));
     let id = |v: Value, key: &str| v[key].as_u64().unwrap();
@@ -37,25 +37,25 @@ fn harness(kind: &str) -> (AppHarness, u64) {
     (h, layer)
 }
 
-fn run(h: &mut AppHarness, id: &str, params: Value) {
+pub(crate) fn run(h: &mut AppHarness, id: &str, params: Value) {
     h.state_mut().run(id, params).unwrap();
     h.run_steps(6);
 }
 
 /// Starts editing the active type layer, all its text selected.
-fn edit(h: &mut AppHarness) {
+pub(crate) fn edit(h: &mut AppHarness) {
     let ctx = h.ctx.clone();
     crate::type_tool::edit_active(h.state_mut(), &ctx).unwrap();
     h.run_steps(6);
 }
 
 /// The styles panel the harness opened.
-fn panel(h: &AppHarness) -> Node<'_> {
+pub(crate) fn panel(h: &AppHarness) -> Node<'_> {
     h.query_by_role_and_label(Role::TabPanel, "Character Styles").unwrap_or_else(|| h.get_by_role_and_label(Role::TabPanel, "Paragraph Styles"))
 }
 
 /// Whether Redefine is enabled on the panel's button and in the panel menu.
-fn offered(h: &mut AppHarness) -> (bool, bool) {
+pub(crate) fn offered(h: &mut AppHarness) -> (bool, bool) {
     let button = !panel(h).get_by_role_and_label(Role::Button, REDEFINE).accesskit_node().is_disabled();
     panel(h).get_by_role_and_label(Role::Button, "Panel Menu").click();
     h.run_steps(12);
@@ -87,14 +87,4 @@ fn a_character_style_without_overrides_is_redefined_from_the_panel_menu_alone() 
 
     run(&mut h, "type.characterStyle.apply", json!({"id": 0, "layer": layer}));
     assert_eq!(offered(&mut h), (false, false), "None is never redefined");
-}
-
-#[test]
-fn a_paragraph_style_is_redefined_without_overrides_too() {
-    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let (mut h, _) = harness("paragraphStyle");
-    assert_eq!(offered(&mut h), (true, true), "a type layer");
-    edit(&mut h);
-    assert_eq!(offered(&mut h), (true, true), "a text edit");
-    assert!(h.state().ui.text_edit.is_some(), "the panel menu keeps the edit open");
 }
