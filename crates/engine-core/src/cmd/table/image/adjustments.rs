@@ -215,6 +215,17 @@ pub fn specs() -> Vec<CommandSpec> {
                         _ => Ok(()),
                     }
                 },
+                // Color Lookup is greyed and refused in Grayscale, Indexed, Multichannel and Bitmap (#25615).
+                "colorLookup" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Grayscale => Err("not available in Grayscale mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        _ => Ok(()),
+                    }
+                },
                 "gradientMap" => |s| {
                     has_doc(s)?;
                     let depth = s.active().map(|d| d.doc.depth);
@@ -545,6 +556,10 @@ mod channel_mixer_layer_modes_tests;
 #[cfg(test)]
 #[path = "../../exposure_layer_mode_refusal_tests.rs"]
 mod exposure_layer_mode_refusal_tests;
+
+#[cfg(test)]
+#[path = "../../color_lookup_layer_enabled_modes_tests.rs"]
+mod color_lookup_layer_enabled_modes_tests;
 
 #[cfg(test)]
 #[path = "gradient_map_layer_modes_tests.rs"]
