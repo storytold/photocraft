@@ -99,7 +99,8 @@ fn a_refused_press_beside_a_floating_piece_keeps_it_floating() {
     }
 }
 
-fn refused_press_keeps_the_piece_floating(at: f64) {
+/// A Bitmap document with a 16 x 16 piece floating at (4, 4) and the Magic Wand.
+fn floating_bitmap_app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
     app.run("image.mode.grayscale", json!({})).unwrap();
@@ -109,6 +110,25 @@ fn refused_press_keeps_the_piece_floating(at: f64) {
     app.ui.panels.context_task_bar = false;
     app.ui.tool = Tool::MagicWand;
     app.sync_views();
+    app
+}
+
+/// #27202: only the click is refused. A drag from on the floating piece still drops it and moves the outline.
+#[test]
+fn a_drag_from_on_a_floating_piece_moves_the_outline_in_a_bitmap_document() {
+    let mut app = floating_bitmap_app();
+    tool_event(&mut app, ToolEvent::Down { x: 10.0, y: 10.0, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Move { x: 24.0, y: 10.0, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Up { x: 24.0, y: 10.0 }, Modifiers::NONE);
+    assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
+    let doc = app.session.active().unwrap();
+    assert!(photocraft_engine::float_cmds::floating(doc).is_none(), "the piece is dropped");
+    let bounds = doc.doc.selection.as_ref().map(|s| s.content_bounds()).expect("the outline stays");
+    assert!(bounds.x0 > 4 && bounds.width() == 16, "the outline moved right from the piece: {bounds:?}");
+}
+
+fn refused_press_keeps_the_piece_floating(at: f64) {
+    let mut app = floating_bitmap_app();
     let state = |app: &PhotocraftApp| {
         let doc = app.session.active().unwrap();
         (photocraft_engine::float_cmds::floating(doc).is_some(), doc.history.past_len(), doc.doc.selection.as_ref().map(|s| s.content_bounds()))
