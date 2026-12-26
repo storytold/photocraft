@@ -62,6 +62,12 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
                 let valid = value.as_f64().is_some_and(|hue| (f64::from(min)..=f64::from(max)).contains(&hue));
                 (valid, format!("a number in {min}..{max}"))
             }
+            // Lens Correction returns the Scale Auto Scale resolved past 150 with its `_resolvedScale`
+            // record: sent back, that Scale is valid up to the record, as the parser clamps it.
+            (Some(_), "scale") if id == crate::lens_cmds::LENS && map.contains_key(crate::lens_cmds::RESOLVED_SCALE) => {
+                let max = crate::lens_cmds::scale_limit(map.get(crate::lens_cmds::RESOLVED_SCALE));
+                (value.as_f64().is_some_and(|scale| (50.0..=max).contains(&scale)), format!("a number in 50..{max}"))
+            }
             (Some(_), "shapeId" | "shapeName") if id == "filter.blur.shapeBlur" => (value.as_str().is_some_and(|s| !s.is_empty()), "a nonempty string".into()),
             (Some(_), "shapePath") if id == "filter.blur.shapeBlur" => {
                 (crate::vector_cmds::parse_path(value).is_ok_and(|path| !path.is_empty() && path.control_bounds().is_some()), "a nonempty vector path".into())

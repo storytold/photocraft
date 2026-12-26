@@ -1342,11 +1342,25 @@ mod tests {
         }
         // Without a resolved scale the user's limit holds, for a new command and for an edit.
         assert_eq!(applied(&json!({"scale": 1999})), 150.0);
-        assert!(s.execute(LENS, raise.clone()).is_err());
+        assert!(s.execute(LENS, json!({"scale": 1999})).is_err());
+        assert!(s.execute(LENS, json!({"scale": scale + 1.0, RESOLVED_SCALE: scale})).is_err());
+        assert!(crate::filters::validate_params(LENS, &json!({"scale": 1999})).is_err());
+        // The params the command returned are valid when sent again, up to their record.
+        assert!(crate::filters::validate_params(LENS, &r["params"]).is_ok(), "{r}");
+        assert!(crate::filters::validate_params(LENS, &json!({"scale": scale + 1.0, RESOLVED_SCALE: scale})).is_err());
+        assert!(crate::filters::validate_params(LENS, &json!({"scale": 10, RESOLVED_SCALE: scale})).is_err());
         s.execute(LENS, json!({"distortion": 10})).unwrap();
         s.execute("layer.smartFilter.setParams", json!({"layer": layer, "index": 1, "params": raise})).unwrap();
         let LayerContent::Smart(sm) = &s.active().unwrap().doc.layer(LayerId(layer.as_u64().unwrap())).unwrap().content else { panic!("smart") };
         assert_eq!(applied(&sm.smart_filters[1].params), 150.0);
+    }
+
+    #[test]
+    fn lens_correction_accepts_the_params_it_returned() {
+        let first = session(8).execute(LENS, json!({"angle": 45, "autoScale": true, "edge": "transparency"})).unwrap();
+        assert!(first["scale"].as_f64().unwrap() > 150.0, "{first}");
+        let again = session(8).execute(LENS, first["params"].clone()).unwrap();
+        assert_eq!(again["scale"], first["scale"], "{again}");
     }
 
     #[test]
