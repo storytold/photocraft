@@ -14,6 +14,9 @@
 //! drawn from the centre, as with the marquee, so it opens through [`open_centred`] prefilled
 //! with twice the dragged size, and OK centres the box on the drag start.
 //!
+//! The Vertical Type and Horizontal Type Mask tools (#29448) open it as the Type tool does, but only
+//! for a drag right and down: up or to the left is not measured for them and makes the plain box.
+//!
 //! The dialog is a hosted parameter dialog with a key of its own, so `ui.inspect`, `ui.dialog.set`
 //! and `ui.dialog.confirm` drive it like the other parameter dialogs. The drag's anchor — the
 //! top-left, or the centre for [`open_centred`] —, the document it was made in and the tool, type

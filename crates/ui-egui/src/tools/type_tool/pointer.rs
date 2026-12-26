@@ -628,11 +628,18 @@ fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], bounds: 
     // (#12508).
     let mut snapshot = TypeSnapshot::at_zoom(app, zoom);
     snapshot.mask_start_mode = mask_start_mode(app, is_box, alt_at_press, shift_at_press, shift_alt_at_press);
-    // Photoshop (#12044): Alt+drag with the Type tool sizes the new paragraph box in the
-    // Paragraph Text Size dialog instead of committing the drag, and its OK creates the text.
-    // Measured for the horizontal Type tool, so the vertical Type tool and the Horizontal Type
-    // Mask tool keep the plain drag; Alt+click (a drag too small for a box) stays point text.
-    if alt_at_press && is_box && app.ui.tool == crate::state::Tool::Type {
+    // The reference application (#12044, #29448): Alt+drag sizes the new paragraph box in the
+    // Paragraph Text Size dialog instead of committing the drag, and its OK creates the text with
+    // the box's top-left where the drawn rectangle's was. A drag up or to the left of its start is
+    // measured for the Horizontal Type tool only, so the Vertical Type and Horizontal Type Mask
+    // tools keep the plain box there. Alt+click (a drag too small for a box) stays point text.
+    let right_and_down = end[0] >= start[0] && end[1] >= start[1];
+    let sized_from_corner = match app.ui.tool {
+        crate::state::Tool::Type => true,
+        crate::state::Tool::VerticalType | crate::state::Tool::HorizontalTypeMask => right_and_down,
+        _ => false,
+    };
+    if alt_at_press && is_box && sized_from_corner {
         crate::paragraph_text_size::open(app, [start[0].min(end[0]), start[1].min(end[1])], w, h, &snapshot);
         return;
     }
@@ -641,7 +648,7 @@ fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], bounds: 
     // twice the dragged size and OK centres the box on the drag start. With a selection it
     // prefills the dragged size and OK puts the box's top-left at the drag start. A drag up or
     // to the left of its start is not measured, so it keeps today's plain box.
-    if alt_at_press && is_box && app.ui.tool == crate::state::Tool::VerticalTypeMask && end[0] >= start[0] && end[1] >= start[1] {
+    if alt_at_press && is_box && app.ui.tool == crate::state::Tool::VerticalTypeMask && right_and_down {
         if crate::canvas::tool_feedback::has_selection(app) {
             crate::paragraph_text_size::open(app, [start[0], start[1]], w, h, &snapshot);
         } else {

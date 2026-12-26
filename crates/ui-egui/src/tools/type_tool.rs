@@ -128,6 +128,9 @@ fn byte_range(text: &str, a: usize, b: usize) -> (usize, usize) {
 }
 
 #[cfg(test)]
+mod alt_drag_all_type_tools_tests;
+
+#[cfg(test)]
 mod anti_alias_follows_layer_tests;
 
 #[cfg(test)]

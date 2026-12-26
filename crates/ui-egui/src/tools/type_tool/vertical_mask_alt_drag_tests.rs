@@ -6,7 +6,7 @@
 //! pinned below: Alt+click without a drag is still a point mask, a drag to the left, or up and to
 //! the right of its start keeps today's box (not measured), ⌥ is read at the
 //! press, and on the centred route fields edited in the dialog keep the box centred on the drag
-//! start.
+//! start. The Horizontal Type Mask tool's Alt+drag opens the dialog too, sized from the top-left (#29448).
 //!
 //! The gestures go through the canvas pass (`canvas::testing`) the way the released Type tool does
 //! on the hosted framework, and the dialog is driven the way a control answer drives a hosted
@@ -177,6 +177,26 @@ fn an_alt_click_without_a_drag_still_starts_a_point_mask() {
     let t = text(&app, ed.layer);
     assert!(matches!(t.shape, photocraft_doc::text::TextShape::Point), "point text");
     assert_eq!([t.transform.m[4], t.transform.m[5]], [50.0, 100.0]);
+}
+
+/// #29448: the Horizontal Type Mask tool's Alt+drag opens the dialog too, without a selection as
+/// well: at the dragged size, not twice it, and OK keeps the drawn rectangle's top-left.
+#[test]
+fn an_alt_drag_with_the_horizontal_type_mask_tool_sizes_the_box_from_its_top_left() {
+    let mut app = app();
+    app.ui.tool = Tool::HorizontalTypeMask;
+    let (before, steps) = (layers(&app), history_len(&app));
+    drag(&mut app, [100.0, 50.0], [200.0, 150.0], Modifiers::ALT, Modifiers::ALT);
+    let (d, f) = only_dialog(&app);
+    assert_eq!((f["width"].as_f64(), f["height"].as_f64()), (Some(100.0), Some(100.0)), "the dragged size");
+    assert_eq!((layers(&app), history_len(&app)), (before, steps), "nothing is made before OK");
+    set(&mut app, d, [("width", json!(120.0)), ("height", json!(80.0))]);
+    let ctx = app.ctx().clone();
+    crate::dialogs::confirm(&mut app, &ctx, d).unwrap();
+    let ed = app.ui.text_edit.as_ref().expect("OK starts the mask session");
+    assert!(ed.mask, "the session is a Type Mask");
+    assert_eq!(text(&app, ed.layer).orientation, photocraft_doc::text::Orientation::Horizontal);
+    assert_eq!(box_rect(&app, ed.layer), [100.0, 50.0, 120.0, 80.0], "the typed size at the drawn top-left");
 }
 
 /// Not measured (a drag to the left of the start), so today's rule whole: the box is the
