@@ -432,6 +432,25 @@ impl PhotocraftApp {
         }
     }
 
+    /// A paste command enabled on the strength of the OS clipboard, which held no image: the reply of a quiet no-op.
+    /// `None` after a purge: the engine refuses then, with its reason (#29695).
+    fn nothing_to_paste(&mut self) -> Option<Value> {
+        let unreadable = self.services.clipboard_unreadable.as_ref().is_some_and(|unreadable| unreadable());
+        if unreadable {
+            // The clipboard may well hold an image that can't be reached: say why.
+            notices::clipboard_unreadable(self);
+        }
+        if crate::menus::clipboard_purged(self) {
+            return None;
+        }
+        if !unreadable {
+            let message = "Nothing to paste: the clipboard holds no image";
+            self.ui.status = tl!(message).into();
+            self.ui.status_error = false;
+        }
+        Some(serde_json::json!({"pasted": false}))
+    }
+
     /// The active document and the tool in hand when closing that document commits the tool's shown Normal: the Paint
     /// Bucket on a Background-only document (#17738), the Pencil on an Indexed one (#28572) unless only a held letter
     /// picked the tool in hand. A Pencil the pen's eraser end stands in for is still the tool in hand. Closing an
@@ -574,7 +593,7 @@ impl PhotocraftApp {
         if id == "edit.paste" && self.session.active().is_none() {
             return Err(EngineError::NoDocument);
         }
-        // The OS clipboard is read only on an explicit paste, never in the background (privacy, CPU).
+        // The OS clipboard is read only on an explicit paste or purge, never in the background (privacy, CPU).
         if matches!(id, "edit.paste" | "edit.pasteSpecial.pasteInPlace" | "file.newFromClipboard") {
             let paste_as = if id == "edit.paste" {
                 match params.get("as") {
@@ -616,17 +635,12 @@ impl PhotocraftApp {
             } else if !clip_read {
                 self.import_os_clipboard().map_err(EngineError::Other)?;
             }
-            if paste_as.is_none() && self.session.clipboard.is_none() && self.services.clipboard_get_image.is_some() {
-                if self.services.clipboard_unreadable.as_ref().is_some_and(|unreadable| unreadable()) {
-                    // The clipboard may well hold an image that can't be reached: say why.
-                    notices::clipboard_unreadable(self);
-                    return Ok(serde_json::json!({"pasted": false}));
-                }
-                // Enabled on the strength of the OS clipboard, which held no image: a quiet no-op.
-                let message = "Nothing to paste: the clipboard holds no image";
-                self.ui.status = tl!(message).into();
-                self.ui.status_error = false;
-                return Ok(serde_json::json!({"pasted": false}));
+            if paste_as.is_none()
+                && self.session.clipboard.is_none()
+                && self.services.clipboard_get_image.is_some()
+                && let Some(reply) = self.nothing_to_paste()
+            {
+                return Ok(reply);
             }
         }
         let suppress_events = self.automation_input && self.session.prefs().script_events.enabled;
@@ -896,6 +910,9 @@ impl PhotocraftApp {
         if result.as_ref().is_ok_and(|v| v.get("pending") != Some(&Value::Bool(true))) && matches!(id, "edit.copy" | "edit.cut" | "edit.copyMerged") {
             self.clip_external = false;
             self.export_os_clipboard();
+        }
+        if result.is_ok() {
+            self.after_clipboard_purge(id);
         }
     }
 
