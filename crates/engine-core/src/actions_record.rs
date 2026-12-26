@@ -9,6 +9,7 @@
 //! - any other `layer` id becomes the layer's name when the name is unique in the document, and
 //!   `layer.select` always does (selecting is choosing a layer by name, as Photoshop records
 //!   it); an ambiguous name keeps the id, which still replays on the recording document;
+//! - each id in the `layers` of an Artboard edit follows the same naming rule;
 //! - a mask drop's destination (`layer.layerMask.moveTo`'s `to`) becomes the layer's name, with
 //!   `toOccurrence` when several layers share it;
 //! - a Calculations source or mask in the active document drops its tab index; its layer id becomes
@@ -188,6 +189,9 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
     if id == "layer.renameLayer" {
         portable_rename_layers(doc, &before.selected, &mut params);
     }
+    if id == "layer.artboard.set" {
+        portable_artboards(doc, &mut params);
+    }
     let Some(target) = params.get("layer").and_then(Value::as_u64).map(LayerId) else { return params };
     let Some(obj) = params.as_object_mut() else { return params };
     let only_selected = before.selected.len() <= 1;
@@ -265,6 +269,19 @@ fn portable_rename_layers(doc: &Document, selected: &[LayerId], params: &mut Val
         })
         .collect();
     *layers = Value::Array(portable);
+}
+
+/// The boards an Artboard edit lists become their names where those are unique, so the step finds
+/// them on another document. All of them stay listed: a size or background goes to these boards.
+fn portable_artboards(doc: &Document, params: &mut Value) {
+    let Some(list) = params.get_mut("layers").and_then(Value::as_array_mut) else { return };
+    let names = crate::layer_multi_cmds::rename_name_index(doc);
+    for value in list {
+        let Some(layer) = value.as_u64().and_then(|id| doc.layer(LayerId(id))) else { continue };
+        if names.get(layer.name.as_str()).is_some_and(|matching| matching.len() == 1) {
+            *value = json!(layer.name);
+        }
+    }
 }
 
 /// A mask drop's `to` id becomes the layer's name, and `toOccurrence` which of several layers of
