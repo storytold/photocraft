@@ -651,7 +651,9 @@ fn glow_cover(effects: &[GalleryEffect], src: &Image, r: Rect, ctx: &Ctx) -> Opt
     if !ctx.alpha || effects.iter().all(|e| e.filter != F::DiffuseGlow) {
         return None;
     }
-    let cover: Vec<f32> = (r.y0..r.y1).flat_map(|y| (r.x0..r.x1).map(move |x| src.get(x, y, src.ch - 1).clamp(0.0, 1.0))).collect();
+    // An alpha that is no number counts as transparent: the running sums of the blur would carry it on.
+    let alpha = |a: f32| if a > 0.0 { a.min(1.0) } else { 0.0 };
+    let cover: Vec<f32> = (r.y0..r.y1).flat_map(|y| (r.x0..r.x1).map(move |x| alpha(src.get(x, y, src.ch - 1)))).collect();
     cover.iter().any(|a| *a < 1.0).then_some(cover)
 }
 
@@ -999,7 +1001,8 @@ fn blur_covered(plane: &mut [f32], cover: Option<&[f32]>, (w, h): (usize, usize)
     blur1(plane, w, h, sigma);
     let mut weight = cover.to_vec();
     blur1(&mut weight, w, h, sigma);
-    plane.iter_mut().zip(weight).for_each(|(v, a)| *v = if a > 1e-6 { *v / a } else { 0.0 });
+    // Any weight counts, however small: a layer that is faint all over glows as an opaque one does.
+    plane.iter_mut().zip(weight).for_each(|(v, a)| *v = if a > 0.0 { *v / a } else { 0.0 });
 }
 
 /// Ocean Ripple's noise amplitude and its drift, in pixels per axis. Both grow much faster than
@@ -1016,9 +1019,17 @@ fn apply_distort(e: &GalleryEffect, win: &mut Win, cover: Option<&[f32]>) -> boo
     match e.filter {
         F::DiffuseGlow => {
             let (amount, clear) = (g("glowAmount"), g("clearAmount"));
-            // A 32-bit pixel can hold anything, and the running sums of the blur would carry it on.
-            let tame = |tone: f32| if tone.is_nan() { 0.0 } else { tone.clamp(-1e3, 1e3) };
-            let tone: Vec<f32> = win.c.iter().map(|p| tame((p[0] + p[1] + p[2]) / 3.0)).collect();
+            let mut tone: Vec<f32> = win.c.iter().map(|p| (p[0] + p[1] + p[2]) / 3.0).collect();
+            // A 32-bit pixel can hold anything, and the running sums of the blur would carry it on. A tone that is no
+            // number or infinite is left out of both blurs like a transparent pixel; the others stay between black and 1000.
+            let finite = (!tone.iter().all(|v| v.is_finite())).then(|| {
+                let at = |i: usize| cover.and_then(|c| c.get(i)).copied().unwrap_or(1.0);
+                tone.iter().enumerate().map(|(i, v)| if v.is_finite() { at(i) } else { 0.0 }).collect::<Vec<f32>>()
+            });
+            let cover = finite.as_deref().or(cover);
+            for v in &mut tone {
+                *v = if v.is_finite() { v.clamp(0.0, 1e3) } else { 0.0 };
+            }
             // The glow around light areas (#28660).
             let mut spread = tone.clone();
             blur_covered(&mut spread, cover, (w, h), GLOW_SOFTNESS);

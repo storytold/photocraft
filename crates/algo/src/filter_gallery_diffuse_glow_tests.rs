@@ -162,6 +162,45 @@ fn a_pixel_that_is_no_number_leaves_the_others_alone() {
     assert!(clean.iter().any(|v| *v > 0.0) && glow(f32::NAN) == clean);
 }
 
+/// One pixel of [`float_layer`].
+const SPOT: Rect = Rect::new(5, 16, 6, 17);
+
+/// A 32-bit layer of one tone with `spot` of it replaced, after Diffuse Glow.
+fn float_layer(alpha: bool, spot: Rect, pixel: &[f32], other: &[f32]) -> Vec<f32> {
+    let area = Rect::new(0, 0, 64, 32);
+    let mut s = Surface::new(photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::F32, alpha));
+    s.fill_rect(area, other);
+    s.fill_rect(spot, pixel);
+    let mut e = GalleryEffect::new(GalleryFilter::DiffuseGlow);
+    e.set("graininess", 0.0);
+    e.background = WHITE;
+    // Right of the replaced pixels.
+    apply_tiled(&s, &FilterParams::FilterGallery { effects: vec![e] }, area, area, None, 256, Some(area)).read_region(Rect::new(6, 0, 64, 32))
+}
+
+#[test]
+fn an_infinite_pixel_or_alpha_does_not_change_the_glow_around_it() {
+    let same = |got: Vec<f32>, want: &[f32]| got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-5);
+    let opaque = float_layer(false, SPOT, &[0.5; 3], &[0.5; 3]);
+    let covered = float_layer(true, SPOT, &[0.5, 0.5, 0.5, 0.6], &[0.5, 0.5, 0.5, 0.6]);
+    for broken in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert!(same(float_layer(false, SPOT, &[broken; 3], &[0.5; 3]), &opaque), "{broken}");
+        assert!(same(float_layer(true, SPOT, &[broken, broken, broken, 0.6], &[0.5, 0.5, 0.5, 0.6]), &covered), "{broken} with alpha");
+    }
+    assert!(same(float_layer(true, SPOT, &[0.5, 0.5, 0.5, f32::NAN], &[0.5, 0.5, 0.5, 0.6]), &covered), "an alpha that is no number");
+}
+
+#[test]
+fn a_layer_that_is_faint_all_over_glows_as_an_opaque_one() {
+    let colours = |alpha: f32| {
+        let out = float_layer(true, Rect::new(0, 0, 6, 32), &[1.0, 1.0, 1.0, alpha], &[0.0, 0.0, 0.0, alpha]);
+        out.as_chunks::<4>().0.iter().map(|p| p[0]).collect::<Vec<_>>()
+    };
+    let (faint, full) = (colours(1e-7), colours(1.0));
+    assert!(full.iter().any(|v| *v > 0.0), "the white strip glows");
+    assert!(faint.iter().zip(&full).all(|(a, b)| (a - b).abs() < 1e-5));
+}
+
 #[test]
 fn the_grain_is_even_noise_around_the_glow() {
     for (graininess, mean, brightest) in [(6.0, 9.0, 38.0), (10.0, 15.0, 63.0)] {

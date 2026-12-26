@@ -1001,3 +1001,26 @@ fn displace_admission_prices_its_source_not_a_frame_to_a_far_pixel() {
     let source = distort2::displace_source(&layer, canvas, frame, (10.0, 10.0), UndefinedAreas::Wrap);
     assert!(bytes >= source.data.len() as u64 * 4, "at least the source it reads");
 }
+
+/// A Filter Gallery worker holds its working copy over the whole window its stack reaches, and a
+/// stack with a Cutout also works over the whole image before the tiles and over each worker's
+/// window after it.
+#[test]
+fn gallery_admission_counts_the_working_copies() {
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().expect("thread pool");
+    let canvas = Rect::new(0, 0, 4096, 4096);
+    let glow = GalleryEffect::new(GalleryFilter::DiffuseGlow);
+    let cutout = GalleryEffect::new(GalleryFilter::Cutout);
+    let stack = |effects: &[&GalleryEffect]| FilterParams::FilterGallery { effects: effects.iter().map(|e| (*e).clone()).collect() };
+    let bytes = |p: &FilterParams| pool.install(|| working_bytes(p, canvas, canvas, 4));
+
+    let alone = stack(&[&glow]);
+    let Halo::Radius(reach) = alone.halo_for(canvas) else { panic!("Diffuse Glow has a radius halo") };
+    let window = (auto_tile(&alone, canvas) as u64 + 2 * reach as u64).pow(2);
+    // Source and working copy: 4 and 12 samples of f32 per pixel of each worker's window.
+    assert!(bytes(&alone) >= window * (4 + 12) * 4 * 4, "{}", bytes(&alone));
+
+    let lone = bytes(&stack(&[&cutout]));
+    assert!(bytes(&stack(&[&glow, &cutout])) >= lone + canvas.size().area() * 12 * 4);
+    assert!(bytes(&stack(&[&cutout, &glow])) >= lone + window * 12 * 4 * 4);
+}

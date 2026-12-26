@@ -1316,7 +1316,9 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
     // Result groups hold at most RESULT_BUDGET bytes of floats, and never more than the area.
     let base = area.size().area().saturating_mul(floats).min(RESULT_BUDGET as u64).saturating_mul(3);
     let windows = match params.halo_for(bounds) {
-        Halo::Bounds => base.saturating_add(global_source_bytes(params, area, bounds, channels)),
+        Halo::Bounds => {
+            base.saturating_add(global_source_bytes(params, area, bounds, channels)).saturating_add(gallery_cutout_bytes(params, area, bounds, tile, threads))
+        }
         Halo::Radius(r) => {
             // Field Blur runs in row bands of one window each (gallery::Bands).
             let bands = match params {
@@ -1327,12 +1329,36 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
                 base.saturating_add(bands.bytes)
             } else {
                 let side = tile.saturating_add((r.max(0) as u64).saturating_mul(2));
+                let window = side.saturating_mul(side);
                 let scratch = tile.saturating_mul(tile).saturating_mul(tile_buffers(params));
-                base.saturating_add(side.saturating_mul(side).saturating_add(scratch).saturating_mul(floats).saturating_mul(threads))
+                // A Filter Gallery worker's working copy and planes cover its whole window, not only the tile.
+                let working = window.saturating_mul((gallery_working_samples(params) as u64).saturating_mul(4));
+                let worker = window.saturating_add(scratch).saturating_mul(floats).saturating_add(working);
+                base.saturating_add(worker.saturating_mul(threads))
             }
         }
     };
     windows.saturating_add(shape_blur_bytes(params, bounds, tile, channels as u64, threads)).max(relight::prepared_bytes(params, area, bounds, channels as u64))
+}
+
+/// What a Filter Gallery stack with a Cutout works in beside its whole-image source (see
+/// [`artistic_fx::Prepared`]): first the effects up to the last Cutout run over that whole image,
+/// then each worker runs the effects after it over its own window. The two never overlap, so the
+/// larger one counts. A phase with no effects to run charges nothing.
+fn gallery_cutout_bytes(params: &FilterParams, area: Rect, bounds: Rect, tile: u64, threads: u64) -> u64 {
+    let FilterParams::FilterGallery { effects } = params else { return 0 };
+    let Some(last) = effects.iter().rposition(|e| e.filter == GalleryFilter::Cutout) else { return 0 };
+    let per_pixel = (gallery_working_samples(params) as u64).saturating_mul(4);
+    let image = bounds.union(&area).size().area();
+    let before = if last == 0 { 0 } else { image.saturating_mul(per_pixel) };
+    let rest = effects.get(last.saturating_add(1)..).unwrap_or_default();
+    let after = if rest.is_empty() {
+        0
+    } else {
+        let side = tile.saturating_add((artistic_fx::reach(rest).max(0) as u64).saturating_mul(2));
+        side.saturating_mul(side).min(image).saturating_mul(per_pixel).saturating_mul(threads)
+    };
+    before.max(after)
 }
 
 /// Tile-sized float buffers a radius filter's worker holds beside its source window. Shape Blur
