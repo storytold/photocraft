@@ -108,7 +108,7 @@ fn a_drag_is_one_recorded_step() {
     tool_event(&mut app, ToolEvent::Up { x: OVER_A[0], y: OVER_A[1] }, Modifiers::NONE);
     let steps = &app.session.journal[before..];
     assert_eq!(steps.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["layer.selectInRect"]);
-    assert_eq!(steps[0].1["width"], json!(OVER_A[0] - START[0]));
+    assert_eq!(steps[0].1["width"], json!(OVER_A[0] - START[0] + 2.0), "the box of the release, which reaches one pixel further on each side");
 }
 
 /// The app's canvas in a window, so keys and the transform box take their real path.
