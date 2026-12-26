@@ -1135,7 +1135,7 @@ fn image_assets_never_write_one_file_twice() {
     d.layer_mut(top).unwrap().name = "Logo.PNG".into();
     d.layer_mut(logo).unwrap().name = "logo.png, logo.png".into();
     let (files, errors) = generate_assets(&d, &dir);
-    assert_eq!(files.iter().map(|p| std::path::PathBuf::from(p.as_str())).collect::<Vec<_>>(), vec![std::path::Path::new(&dir).join("Logo.png")]);
+    assert_eq!(files.iter().map(|p| std::path::PathBuf::from(p.as_str())).collect::<Vec<_>>(), vec![std::path::Path::new(&dir).join("Logo.PNG")]);
     assert_eq!(decode(&files[0]).dimensions(), (4, 4), "the top layer keeps the file");
     assert_eq!(errors.len(), 2, "{errors:?}");
     assert!(errors.iter().all(|e| e["error"].as_str().unwrap().contains("another layer already writes this file")), "{errors:?}");
