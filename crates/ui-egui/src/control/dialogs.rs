@@ -385,7 +385,7 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
     {
         return Some(command);
     }
-    // Yes on the question before a built-in workspace is deleted is judged as that deletion.
+    // Yes on the question before a built-in workspace or all saved ones are deleted is judged as that deletion.
     if !answers_cancel(app, id)
         && let Some(command) = crate::workspace_ui::delete_question_command(app, id)
     {

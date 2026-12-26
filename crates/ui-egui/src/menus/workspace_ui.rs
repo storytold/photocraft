@@ -594,29 +594,53 @@ fn other_saved(set: &WorkspaceSet<String>) -> impl Iterator<Item = &NamedWorkspa
     set.saved.iter().filter(|w| w.id != set.current)
 }
 
-/// Deletes every saved workspace except the current one, with what they captured (#28123). Replies with their names.
-fn delete_all_saved(app: &mut PhotocraftApp) -> Result<Vec<String>, String> {
-    let (ids, names): (Vec<String>, Vec<String>) = other_saved(&app.workspaces.set).map(|w| (w.id.clone(), w.name.clone())).unzip();
+/// Deletes those of the saved workspaces `ids` that are still there and not current, with what they captured (#28123).
+/// Replies with their names.
+fn delete_saved(app: &mut PhotocraftApp, ids: &[String]) -> Result<Vec<String>, String> {
+    let (mut ids, names): (Vec<String>, Vec<String>) =
+        other_saved(&app.workspaces.set).filter(|w| ids.contains(&w.id)).map(|w| (w.id.clone(), w.name.clone())).unzip();
     if ids.is_empty() {
-        return Ok(names);
+        return Err(tl!("There is no saved workspace to delete.").to_owned());
     }
-    for id in &ids {
-        app.workspaces.set.delete(id).map_err(refused)?;
-    }
+    ids.retain(|id| app.workspaces.set.delete(id).is_ok());
     app.session.prefs.edit(|p| p.workspace_extras.retain(|id, _| !ids.contains(id)));
     store(app);
     Ok(names)
 }
 
-/// The question Delete Workspace… asks before it deletes a built-in workspace, or every saved one
-/// ([`ALL_SAVED_WORKSPACES`] as the id).
+/// What Delete Workspace… was confirmed with.
+#[derive(Clone)]
+enum Picked {
+    /// The workspace with this id.
+    One(String),
+    /// All Saved Workspaces: the saved ones that were not current when it was confirmed, so one that is saved or left
+    /// while the question is open stays.
+    AllSaved(Vec<String>),
+}
+
+impl Picked {
+    /// The dialog's answer `id`.
+    fn new(app: &PhotocraftApp, id: String) -> Self {
+        if id == ALL_SAVED_WORKSPACES { Self::AllSaved(other_saved(&app.workspaces.set).map(|w| w.id.clone()).collect()) } else { Self::One(id) }
+    }
+
+    /// The params `window.workspace.deleteWorkspace` deletes it with, which the automation policy judges.
+    fn params(&self, app: &PhotocraftApp) -> Value {
+        match self {
+            Self::One(id) => json!({"name": app.workspaces.set.find(id).map_or("", |w| w.name.as_str())}),
+            Self::AllSaved(_) => json!({"all": true}),
+        }
+    }
+}
+
+/// The question Delete Workspace… asks before it deletes a built-in workspace or all saved ones.
 pub(crate) struct DeleteBuiltin {
-    id: String,
+    picked: Picked,
 }
 
 /// Opens Delete Workspace… with `chosen` picked, else on the first workspace it can delete; a message when there is
 /// none.
-fn open_delete(app: &mut PhotocraftApp, chosen: Option<&str>) -> DialogId {
+fn open_delete(app: &mut PhotocraftApp, chosen: Option<&Picked>) -> DialogId {
     let set = app.workspaces.deletable();
     if set.saved.iter().all(|w| w.id == set.current) {
         return crate::dialogs::alerts::alert(app, tl!("There are no workspaces to delete. The current workspace cannot be deleted."));
@@ -624,66 +648,70 @@ fn open_delete(app: &mut PhotocraftApp, chosen: Option<&str>) -> DialogId {
     let mut dialog = HostedDeleteWorkspace::new(&set).all_saved(other_saved(&app.workspaces.set).next().is_some());
     if let Some(chosen) = chosen {
         // Refused when it is gone meanwhile; the dialog then starts as it always does.
-        let (field, value) = if chosen == ALL_SAVED_WORKSPACES { ("all", json!(true)) } else { ("name", json!(chosen)) };
+        let (field, value) = match chosen {
+            Picked::One(id) => ("name", json!(id)),
+            Picked::AllSaved(_) => ("all", json!(true)),
+        };
         let _ = dialog.set_json_field(app.ctx(), field, value);
     }
     app.framework.dialogs.open(dialog)
 }
 
-/// Asks before the built-in workspace `id`, or every saved one, is deleted.
-fn ask_delete_builtin(app: &mut PhotocraftApp, id: String) {
-    let name = app.workspaces.set.find(&id).map(|w| w.name.clone()).unwrap_or_default();
-    let question = if id == ALL_SAVED_WORKSPACES {
-        tl!("Delete all saved workspaces? They cannot be restored. The current workspace stays.")
-    } else {
-        tl!("Delete the workspace “{name}”? Changes to its layout are discarded. Restore Default Workspaces in Preferences › Workspace brings it back.")
+/// Asks before the picked built-in workspace, or all saved ones, are deleted.
+fn ask_delete_builtin(app: &mut PhotocraftApp, picked: Picked) {
+    let (question, name) = match &picked {
+        Picked::One(id) => (
+            tl!("Delete the workspace “{name}”? Changes to its layout are discarded. Restore Default Workspaces in Preferences › Workspace brings it back."),
+            app.workspaces.set.find(id).map(|w| w.name.clone()).unwrap_or_default(),
+        ),
+        Picked::AllSaved(_) => (tl!("Delete all saved workspaces? They cannot be restored. The current workspace stays."), String::new()),
     };
     let prompt = StandardPrompt::custom(crate::i18n::fmt(question, &[("name", &name)]))
         .title(tl!("Delete Workspace").to_owned())
         .button(PromptChoice::Proceed, tl!("Yes").to_owned())
         .button(PromptChoice::Cancel, tl!("No").to_owned())
-        .tag(DeleteBuiltin { id: id.clone() });
+        .tag(DeleteBuiltin { picked: picked.clone() });
     if crate::dialogs::alerts::open_prompt(app, prompt).is_err() {
-        open_delete(app, Some(&id));
+        open_delete(app, Some(&picked));
         crate::dialogs::alerts::report_error(app, tl!("Answer the open question first."));
     }
 }
 
-/// The id of what the open question `id` asks about, a workspace's or [`ALL_SAVED_WORKSPACES`]; `None` for another
-/// dialog.
-fn asked_about(app: &PhotocraftApp, id: DialogId) -> Option<&str> {
+/// What the open question `id` asks about; `None` for another dialog.
+fn asked_about(app: &PhotocraftApp, id: DialogId) -> Option<&Picked> {
     let ask = crate::dialogs::alerts::prompt_tag::<DeleteBuiltin>(app)?;
     let open = crate::dialogs::alerts::prompt_tagged::<DeleteBuiltin>(app) == Some(id);
-    open.then_some(ask.id.as_str())
-}
-
-/// The params `window.workspace.deleteWorkspace` deletes `id` with, a workspace's id or [`ALL_SAVED_WORKSPACES`].
-fn delete_params(app: &PhotocraftApp, id: &str) -> Value {
-    if id == ALL_SAVED_WORKSPACES {
-        return json!({"all": true});
-    }
-    json!({"name": app.workspaces.set.find(id).map_or("", |w| w.name.as_str())})
+    open.then_some(&ask.picked)
 }
 
 /// The command and params Yes on the open question `id` is judged as by the automation policy; `None` for another
 /// dialog.
 pub(crate) fn delete_question_command(app: &PhotocraftApp, id: DialogId) -> Option<(String, Value)> {
-    asked_about(app, id).map(|asked| ("window.workspace.deleteWorkspace".to_owned(), delete_params(app, asked)))
+    asked_about(app, id).map(|picked| ("window.workspace.deleteWorkspace".to_owned(), picked.params(app)))
 }
 
-/// Why Yes on the open question `id` cannot delete its workspace now. The control channel refuses the answer with it.
-/// `None` for another dialog.
+/// Why Yes on the open question `id` cannot delete its workspaces now, or OK on Delete Workspace… with All Saved
+/// Workspaces picked. The control channel refuses the answer with it. `None` for another dialog.
 pub(crate) fn delete_question_refusal(app: &PhotocraftApp, id: DialogId) -> Option<String> {
-    not_deletable(app, asked_about(app, id)?)
+    if let Some(picked) = asked_about(app, id) {
+        return not_deletable(app, picked);
+    }
+    let dialog = app.framework.dialogs.get::<HostedDeleteWorkspace<String>>().filter(|dialog| dialog.id() == id)?;
+    let all = dialog.json_fields().is_some_and(|fields| fields["all"] == true);
+    all.then(|| not_deletable(app, &Picked::new(app, ALL_SAVED_WORKSPACES.to_owned()))).flatten()
 }
 
-/// Why workspace `id`, picked in a dialog, cannot be deleted any more: it became the current one, or it is deleted. For
-/// [`ALL_SAVED_WORKSPACES`], that none but the current one is left.
-fn not_deletable(app: &PhotocraftApp, id: &str) -> Option<String> {
-    if id == ALL_SAVED_WORKSPACES {
-        let none_left = other_saved(&app.workspaces.set).next().is_none();
-        none_left.then(|| tl!("There is no saved workspace to delete.").to_owned())
-    } else if app.workspaces.set.current == id {
+/// Why what was picked in a dialog cannot be deleted any more: the workspace became the current one or is deleted, or
+/// none of the saved ones is left.
+fn not_deletable(app: &PhotocraftApp, picked: &Picked) -> Option<String> {
+    let id = match picked {
+        Picked::One(id) => id,
+        Picked::AllSaved(ids) => {
+            let left = other_saved(&app.workspaces.set).any(|w| ids.contains(&w.id));
+            return (!left).then(|| tl!("There is no saved workspace to delete.").to_owned());
+        }
+    };
+    if app.workspaces.set.current == *id {
         Some(tl!("The current workspace cannot be deleted.").to_owned())
     } else if app.workspaces.is_hidden(id) || app.workspaces.set.find(id).is_none() {
         Some(tl!("This workspace was already deleted.").to_owned())
@@ -692,39 +720,39 @@ fn not_deletable(app: &PhotocraftApp, id: &str) -> Option<String> {
     }
 }
 
-/// Deletes what a dialog picked, a workspace or every saved one; a refusal shows in the status.
-fn delete_picked(app: &mut PhotocraftApp, id: &str) {
-    let deleted = match not_deletable(app, id) {
-        Some(refusal) => Err(refusal),
-        None if id == ALL_SAVED_WORKSPACES => delete_all_saved(app).map(drop),
-        None => delete_id(app, id),
+/// Deletes what a dialog picked, a workspace or all saved ones; a refusal shows in the status.
+fn delete_picked(app: &mut PhotocraftApp, picked: &Picked) {
+    let deleted = match (not_deletable(app, picked), picked) {
+        (Some(refusal), _) => Err(refusal),
+        (None, Picked::One(id)) => delete_id(app, id),
+        (None, Picked::AllSaved(ids)) => delete_saved(app, ids).map(drop),
     };
     if let Err(error) = deleted {
         crate::dialogs::alerts::report_error(app, error);
     }
 }
 
-/// The `PROMPTS` row of the question: Yes deletes the workspace, No returns to Delete Workspace… with it still chosen.
+/// The `PROMPTS` row of the question: Yes deletes what it asks about, No returns to Delete Workspace… with that still chosen.
 /// `false` for another family's answer.
 pub(crate) fn answer_delete_builtin(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
-    let Some(DeleteBuiltin { id }) = answer.take_tag::<DeleteBuiltin>() else { return false };
+    let Some(DeleteBuiltin { picked }) = answer.take_tag::<DeleteBuiltin>() else { return false };
     if answer.choice != PromptChoice::Proceed {
-        open_delete(app, Some(&id));
+        open_delete(app, Some(&picked));
         return true;
     }
     // A Yes that automation gives with a synthetic key or click is judged as the deletion; a control request is judged
     // before it gets here. Refused, the question is asked again.
-    let params = delete_params(app, &id);
+    let params = picked.params(app);
     if app.automation_input
-        && not_deletable(app, &id).is_none()
+        && not_deletable(app, &picked).is_none()
         && let Some(authorize) = app.services.automation_command.as_ref()
         && let Err(error) = authorize("window.workspace.deleteWorkspace", &params)
     {
         crate::dialogs::alerts::report_error(app, error.to_string());
-        ask_delete_builtin(app, id);
+        ask_delete_builtin(app, picked);
         return true;
     }
-    delete_picked(app, &id);
+    delete_picked(app, &picked);
     true
 }
 
@@ -768,12 +796,17 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
     let parsed = WorkspaceCommands::from_ref(command)?;
     let name = command.params.get("name").and_then(Value::as_str).map(str::to_owned);
     let flag = |key: &str| command.params.get(key).and_then(Value::as_bool).unwrap_or(false);
-    if let (WorkspaceCommands::Delete, Some(all)) = (parsed, command.params.get("all")) {
-        match all.as_bool() {
-            None => return Some(Err("`all` must be true or false".into())),
-            Some(true) if command.params.get("name").is_some() => return Some(Err("give `name` or `all`, not both".into())),
-            Some(true) => return Some(delete_all_saved(app).map(|names| json!({"deleted": names}))),
-            Some(false) => {}
+    if parsed == WorkspaceCommands::Delete {
+        let all = command.params.get("all").filter(|all| !all.is_null());
+        if all.is_some_and(|all| !all.is_boolean()) {
+            return Some(Err("`all` must be true or false".into()));
+        }
+        if flag("all") {
+            if name.is_some_and(|name| !name.is_empty()) {
+                return Some(Err("give `name` or `all`, not both".into()));
+            }
+            let ids: Vec<String> = other_saved(&app.workspaces.set).map(|w| w.id.clone()).collect();
+            return Some(delete_saved(app, &ids).map(|names| json!({"deleted": names})));
         }
     }
     Some(match (parsed, name) {
@@ -806,11 +839,15 @@ pub fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     }
     while let Some(result) = app.framework.dialogs.take::<HostedDeleteWorkspace<String>>() {
         if let DialogResult::Ok(id) = result {
-            let asks = id == ALL_SAVED_WORKSPACES || app.workspaces.listed_builtin().any(|w| w.id == id);
-            if asks && not_deletable(app, &id).is_none() {
-                ask_delete_builtin(app, id);
+            let picked = Picked::new(app, id);
+            let asks = match &picked {
+                Picked::One(id) => app.workspaces.listed_builtin().any(|w| w.id == *id),
+                Picked::AllSaved(_) => true,
+            };
+            if asks && not_deletable(app, &picked).is_none() {
+                ask_delete_builtin(app, picked);
             } else {
-                delete_picked(app, &id);
+                delete_picked(app, &picked);
             }
         }
     }

@@ -4,7 +4,7 @@ use craft::behavior::dock::WorkspaceKeeps;
 use photocraft_engine::prefs::SavedPrefsExt as _;
 use serde_json::{Value, json};
 
-use super::save_keeping;
+use super::{save_keeping, select};
 use crate::control::{ControlRequest, Reply, handle};
 use crate::{PhotocraftApp, Services, menus};
 
@@ -63,7 +63,38 @@ fn the_entry_needs_a_saved_workspace_other_than_the_current_one() {
     let mut app = app(&["Current"]);
     // The built-in workspaces can still be deleted, so the list opens.
     let dialog = invoke(&mut app, json!({})).unwrap()["dialog"].clone();
-    assert!(control(&mut app, "ui.dialog.set", json!({"dialog": dialog, "field": "all", "value": true})).is_err());
+    let refused = control(&mut app, "ui.dialog.set", json!({"dialog": dialog, "field": "all", "value": true})).unwrap_err();
+    assert!(!refused.to_string().contains("unknown"), "the entry is there, greyed: {refused}");
+}
+
+/// Confirms Delete Workspace… with All Saved Workspaces picked.
+fn confirm_all(app: &mut PhotocraftApp) -> Result<Value, Value> {
+    let dialog = invoke(app, json!({})).unwrap()["dialog"].clone();
+    control(app, "ui.dialog.set", json!({"dialog": dialog, "field": "all", "value": true})).unwrap();
+    control(app, "ui.dialog.confirm", json!({"dialog": dialog})).map(|reply| reply["dialog"].clone())
+}
+
+#[test]
+fn yes_keeps_the_workspace_that_was_current_when_the_question_opened() {
+    let mut app = app(&["First", "Current"]);
+    let question = confirm_all(&mut app).unwrap();
+    select(&mut app, "essentials").unwrap();
+    control(&mut app, "ui.dialog.confirm", json!({"dialog": question, "choice": "yes"})).unwrap();
+    assert_eq!(saved(&app), ["Current"]);
+}
+
+#[test]
+fn the_policy_judges_ok_and_yes_as_deleting_all() {
+    let mut app = app(&["First", "Current"]);
+    let question = confirm_all(&mut app).unwrap();
+    app.services.automation_command = Some(Box::new(|command, params| {
+        let judged = command == "window.workspace.deleteWorkspace" && params == &json!({"all": true});
+        if judged { Err(photocraft_engine::EngineError::Other("denied".into())) } else { Ok(()) }
+    }));
+    assert!(control(&mut app, "ui.dialog.confirm", json!({"dialog": question, "choice": "yes"})).is_err());
+    control(&mut app, "ui.dialog.cancel", json!({"dialog": question})).unwrap();
+    assert!(confirm_all(&mut app).is_err());
+    assert_eq!(saved(&app).len(), 2);
 }
 
 #[test]
@@ -74,5 +105,6 @@ fn the_command_deletes_all_without_a_question() {
     }
     assert_eq!(saved(&app).len(), 3);
     assert_eq!(invoke(&mut app, json!({"all": true})), Ok(json!({"deleted": ["First", "Second"]})));
+    assert!(invoke(&mut app, json!({"all": true})).is_err(), "nothing is left to delete");
     assert_eq!(saved(&app), ["Current"]);
 }
