@@ -252,6 +252,29 @@ fn apply_type_convert_slot(app: &PhotocraftApp, rows: &mut Vec<Row>) {
     }
 }
 
+/// Window › Workspace: saved workspaces form a block above the presets, by name, checked while current. Built-in
+/// workspaces the user deleted are not listed.
+fn workspace_rows(app: &PhotocraftApp, rows: &mut Vec<Row>, perspective_crop: bool) {
+    let set = &app.workspaces.set;
+    if !set.saved.is_empty()
+        && let Some(first) = rows.iter().position(|i| i.command.id == "window.workspace.essentials")
+    {
+        let wp = ["Window", "Workspace"];
+        let entries = crate::workspace_ui::saved_by_name(set).into_iter().map(|w| {
+            let id = format!("window.workspace.{}", w.id);
+            Row::new(&wp, id.as_str(), w.name.clone()).kind(ItemKind::Check(set.current == w.id)).enabled(!perspective_crop)
+        });
+        // The separator parts them from the built-in ones, while any of those is left.
+        let separator = app.workspaces.listed_builtin().next().map(|_| Row::separator(&wp));
+        for (k, it) in entries.chain(separator).enumerate() {
+            rows.insert(first + k, it);
+        }
+    }
+    if !app.workspaces.deleted_builtin.is_empty() {
+        rows.retain(|row| !row.command.id.strip_prefix("window.workspace.").is_some_and(|id| app.workspaces.is_hidden(id)));
+    }
+}
+
 /// The rows before Edit › Menus customization: every command with its label, shortcut and state.
 /// The Keyboard Shortcuts Menus tab reads these, so hidden rows can be unhidden.
 pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
@@ -383,20 +406,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
             rows.insert(after + 1 + k, it);
         }
     }
-    // Window › Workspace: saved workspaces form a block above the presets, by name, checked while current.
-    let set = &app.workspaces.set;
-    if !set.saved.is_empty()
-        && let Some(first) = rows.iter().position(|i| i.command.id == "window.workspace.essentials")
-    {
-        let wp = ["Window", "Workspace"];
-        let entries = crate::workspace_ui::saved_by_name(set).into_iter().map(|w| {
-            let id = format!("window.workspace.{}", w.id);
-            Row::new(&wp, id.as_str(), w.name.clone()).kind(ItemKind::Check(set.current == w.id)).enabled(!perspective_crop)
-        });
-        for (k, it) in entries.chain(std::iter::once(Row::separator(&wp))).enumerate() {
-            rows.insert(first + k, it);
-        }
-    }
+    workspace_rows(app, &mut rows, perspective_crop);
     pixel_aspect_rows(app, &mut rows);
     // Keep the update command with the links, ahead of System Info and About.
     if let Some(at) = rows.iter().position(|i| i.command.id == "help.checkForUpdates") {
@@ -732,6 +742,9 @@ pub(crate) fn holdings(app: &PhotocraftApp) -> u64 {
     for workspace in &app.workspaces.set.saved {
         workspace.id.hash(&mut hasher);
     }
+    app.workspaces.deleted_builtin.hash(&mut hasher);
+    // A deleted workspace stays listed while it is current.
+    app.workspaces.set.current.hash(&mut hasher);
     photocraft_plugins::registry::revision().hash(&mut hasher);
     // Layer › New's Background entry and Layer › Create / Release Clipping Mask.
     app.session.active().is_none_or(|st| st.doc.background().is_some()).hash(&mut hasher);

@@ -982,16 +982,33 @@ by ID or label, and `onto` is accepted for `anchor`.
   - `window.workspace.newWorkspace {name, keyboardShortcuts?, menus?, toolbar?}` saves the layout under `name`.
     The three capture flags are `true` or `false` (default `false`) and count only together with `name`. Any
     other value, or any other field, is an error and nothing is saved.
-  - `window.workspace.deleteWorkspace {name}` deletes a saved workspace other than the current one.
+  - `window.workspace.deleteWorkspace {name}` deletes a saved or built-in workspace other than the current one,
+    without a question; a built-in one's changed layout is discarded.
+  - `window.workspace.deleteWorkspace {all: true}` deletes every saved workspace except the current one, without a
+    question, and replies `{deleted: [name, …]}`; it is an error with a `name` beside it and while no other
+    workspace is saved.
   - `window.workspace.resetWorkspace` returns the current workspace to its saved layout.
   - `window.workspace.lockWorkspace` toggles Lock Workspace, takes no parameters and replies `{locked}`.
+  - `workspace.restoreDefaults` (no parameters) lists every deleted built-in workspace again and replies
+    `{restored: [id, …]}`, each with its original layout; saved workspaces, the current one and changed layouts of
+    the other built-in ones stay as they are. When another running instance deletes the current workspace, it stays
+    listed and in use until it is left, and loses its changed layout then; restored before that, it keeps it.
 
-  Without `name`, `newWorkspace` and `deleteWorkspace` open their dialogs (`deleteWorkspace` a message when there
-  is no workspace to delete); a `name` that is not a string (`null` included) is an error. The last four also run
-  as `workspace.new`, `workspace.delete`, `workspace.reset` and `workspace.lock`. When those ids run they reply
+  Without `name`, `newWorkspace` and `deleteWorkspace` (without `all: true` too) open their dialogs
+  (`deleteWorkspace` a message when there is no workspace to delete); a `name` that is not a string (`null`
+  included) is an error. `newWorkspace`, `deleteWorkspace`, `resetWorkspace` and `lockWorkspace` also run as
+  `workspace.new`, `workspace.delete`, `workspace.reset` and `workspace.lock`. When those ids run they reply
   `null` and show a refusal only as the status message, so use the ids above to read the result. While a modal
   dialog is open or a Perspective Crop has all four corners they do not run, and the reply is a
   `command_disabled` error.
+
+  In the Delete Workspace… dialog, `ui.dialog.confirm` on a built-in workspace replies `{dialog}`, a Yes/No question
+  to answer with `ui.dialog.confirm {dialog, choice: "yes"|"no"}`; `no` (or `ui.dialog.cancel`) replies with the
+  `{dialog}` of the reopened Delete Workspace… dialog. That first confirm is refused while another question is open;
+  `yes` is judged as `window.workspace.deleteWorkspace`, and refused once the workspace is the current one or deleted.
+  `ui.dialog.set {dialog, field: "all", value: true}` picks its entry All Saved Workspaces, which is refused when no
+  other workspace was saved as the dialog opened. Its confirm replies the `{dialog}` of one Yes/No question for all of
+  them; `yes` deletes those that were saved then, and is refused once none of them is left.
 
 Panel IDs are stable across themes. Invalid IDs, non-finite or invalid geometry, and
 invalid destinations return an error without changing the arrangement.
