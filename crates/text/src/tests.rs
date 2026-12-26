@@ -3061,8 +3061,8 @@ fn works_without_craft_fonts() {
 }
 
 #[test]
-fn word_and_line_navigation() {
-    use crate::layout::{byte_index, char_index, hit_char, line_edge, line_index, line_step, word_boundary};
+fn word_boundaries() {
+    use crate::layout::word_boundary;
     assert_eq!(word_boundary("hello big world", 0, true), 5);
     assert_eq!(word_boundary("hello big world", 7, false), 6);
     assert_eq!(word_boundary("hello big world", 15, false), 10);
@@ -3080,7 +3080,11 @@ fn word_and_line_navigation() {
     assert_eq!(word_boundary("ab, cd", 0, true), 2);
     assert_eq!(word_boundary("ab, cd", 2, true), 6);
     assert_eq!(word_boundary("Größe", 0, true), 5);
+}
 
+#[test]
+fn word_and_line_navigation() {
+    use crate::layout::{byte_index, char_index, hit_char, line_edge, line_index, line_step};
     let mut e = TextEngine::new();
     let text = "AäB\ncd";
     for vertical in [false, true] {

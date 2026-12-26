@@ -14,7 +14,15 @@ use crate::shortcut_dispatch::tests::{app_harness, tap};
 fn open(h: &mut AppHarness) -> DialogId {
     let id = super::open(h.state_mut(), SHADOWS_HIGHLIGHTS).unwrap();
     h.run_steps(4);
+    show_more(h, id);
     id
+}
+
+/// Shows the rows past the compact form (Color, Midtone and the clips), which take no input while hidden.
+fn show_more(h: &mut AppHarness, id: DialogId) {
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, crate::dialogs::shadows_highlights_dialog::SHOW_MORE, json!(true)).unwrap();
+    h.run_steps(2);
 }
 
 fn set(h: &mut AppHarness, id: DialogId, values: &Value) {
@@ -71,6 +79,7 @@ fn save_and_shift_clear_change_both_reset_and_the_next_opening() {
     let recorded = json!({"highlightAmount":27});
     let id = crate::panels::actions::open_recorded_editor(h.state_mut(), SHADOWS_HIGHLIGHTS, &recorded).unwrap();
     h.run_steps(4);
+    show_more(&mut h, id);
     let mut expected = factory.clone();
     expected["highlightAmount"] = recorded["highlightAmount"].clone();
     check(&h, id, &expected);

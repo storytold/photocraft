@@ -311,30 +311,7 @@ pub fn specs() -> Vec<CommandSpec> {
             },
             run: |s, p| {
                 let kind = p.get("__kind").and_then(Value::as_str).unwrap_or("invert").to_string();
-                if kind == "blackWhite" {
-                    crate::adjust_cmds::black_white_refusal(s, p)?;
-                }
-                if kind == "brightnessContrast" {
-                    crate::adjust_cmds::brightness_contrast_empty_refusal(s, p)?;
-                }
-                if kind == "colorBalance" {
-                    crate::adjust_cmds::color_balance_refusal(s, p)?;
-                }
-                if kind == "posterize" {
-                    crate::adjust_cmds::posterize_empty_refusal(s, p)?;
-                }
-                if kind == "channelMixer" {
-                    crate::adjust_cmds::channel_mixer_refusal(s, p)?;
-                }
-                if kind == "hueSaturation" {
-                    crate::adjust_cmds::hue_saturation_refusal(s, p)?;
-                }
-                if kind == "selectiveColor" {
-                    crate::adjust_cmds::selective_color_refusal(s, p)?;
-                }
-                if kind == "threshold" {
-                    crate::adjust_cmds::threshold_refusal(s, p)?;
-                }
+                destructive_refusal(s, p, &kind)?;
                 let filled;
                 let p = if kind == "colorLookup" {
                     filled = lookup_defaults(p);
@@ -473,6 +450,21 @@ pub fn specs() -> Vec<CommandSpec> {
         journal: true,
     });
     v
+}
+
+/// What the Image > Adjustments command `kind` refuses about its params and target before it edits anything.
+fn destructive_refusal(s: &crate::Session, p: &Value, kind: &str) -> crate::Result<()> {
+    match kind {
+        "blackWhite" => crate::adjust_cmds::black_white_refusal(s, p),
+        "brightnessContrast" => crate::adjust_cmds::brightness_contrast_empty_refusal(s, p),
+        "colorBalance" => crate::adjust_cmds::color_balance_refusal(s, p),
+        "posterize" => crate::adjust_cmds::posterize_empty_refusal(s, p),
+        "channelMixer" => crate::adjust_cmds::channel_mixer_refusal(s, p),
+        "hueSaturation" => crate::adjust_cmds::hue_saturation_refusal(s, p),
+        "selectiveColor" => crate::adjust_cmds::selective_color_refusal(s, p),
+        "threshold" => crate::adjust_cmds::threshold_refusal(s, p),
+        _ => Ok(()),
+    }
 }
 
 /// `p` with Color Lookup's defaults: tetrahedral interpolation and dither on, as the reference application applies

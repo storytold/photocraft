@@ -649,6 +649,17 @@ pub(crate) fn several_box(doc: &Document, ids: &[LayerId]) -> photocraft_geom::R
 /// layer move when there is a selection; type, shapes, smart objects and groups move whole.
 fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document>, active: LayerId, ids: Vec<LayerId>, entry: Entry) -> Result<(), String> {
     use photocraft_engine::transform_cmds as tc;
+    // The Background among them refuses the same way, rather than being left out (#11101).
+    if tc::background_among(&doc, &ids).is_some() || ids.iter().any(|id| tc::locked_for_transform(&doc, *id)) {
+        if entry == Entry::Distorting {
+            use crate::canvas::CONTROLS_LOCKED;
+            let alert = craft::ui::dialog::Alert::new(tl!("PhotoCraft"), tl!(CONTROLS_LOCKED)).tone(craft::theme::variant::Tone::Bad, tl!("Error"));
+            crate::dialogs::alerts::show(app, alert);
+        } else {
+            crate::dialogs::alerts::alert(app, tl!(LOCKED));
+        }
+        return Err(LOCKED.into());
+    }
     let b = several_box(&doc, &ids);
     let path = app.session.active().and_then(|state| state.path.clone());
     let authorize = super::preview_authorization(app);

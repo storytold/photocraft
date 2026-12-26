@@ -1905,6 +1905,7 @@ fn gradient_overlay_half_opaque_box_gpu_matches_cpu() {
 
 /// An overlay with Align with Layer off spans the canvas, on the GPU as on the CPU, also next to an
 /// aligned overlay on the same layer.
+#[test]
 fn gradient_overlay_not_aligned_spans_the_canvas_gpu_matches_cpu() {
     let Some(mut g) = gpu() else { return };
     let gradient = |align: bool| Effect::GradientOverlay {

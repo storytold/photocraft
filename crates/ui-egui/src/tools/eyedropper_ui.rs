@@ -119,7 +119,12 @@ mod tests {
         // Right of the 40×40 document: the copy's black top-left corner.
         click(&mut app, 41.5, 1.5, egui::Modifiers::NONE);
         let [r, g, b] = crate::canvas::sampling::pasteboard_rgb(&app);
-        assert_eq!(fg(&app), [r, g, b, 1.0], "off the image without Pattern Preview: the pasteboard");
+        // The pasteboard as drawn: its fill, darkened a little by the page's shadow next to the image.
+        let picked = fg(&app);
+        assert!(
+            [r, g, b].iter().zip(picked).all(|(fill, got)| (fill - got).abs() <= 4.0 / 255.0),
+            "off the image without Pattern Preview: the pasteboard, got {picked:?}"
+        );
         app.ui.view.pattern_preview = true;
         // The copies cover the pasteboard, so a click there is on the image, not the pasteboard (#11755).
         assert!(!crate::canvas::sampling::off_image(&app, [41.5, 1.5]), "a copy is not the pasteboard");

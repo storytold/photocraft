@@ -574,7 +574,7 @@ impl PhotocraftApp {
         if let Some(dir) = last_used_dir(&self.ui.recent_files) {
             request = request.directory(dir);
         }
-        self.ask_file_limited(request, max, then)
+        self.ask_bytes_limited(request, max, then)
     }
 
     /// [`Self::pick_file_bytes_limited`] with the picker's `title` and the filter's name, as
@@ -591,11 +591,11 @@ impl PhotocraftApp {
         if let Some(dir) = last_used_dir(&self.ui.recent_files) {
             request = request.directory(dir);
         }
-        self.ask_file_limited(request, max, then)
+        self.ask_bytes_limited(request, max, then)
     }
 
     /// Asks `request` for one file of at most `max` bytes: see [`Self::pick_file_bytes_limited`].
-    fn ask_file_limited(
+    fn ask_bytes_limited(
         &mut self,
         request: PickRequest,
         max: u64,
