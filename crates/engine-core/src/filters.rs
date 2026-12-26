@@ -491,10 +491,10 @@ pub const SELECTED_AREA_EMPTY: &str = "Could not complete the command because th
 
 /// Whether the filter `id` is refused on an empty pixel layer. Other filters still run there: some, like Clouds, fill it.
 pub(crate) fn requires_pixels(id: &str) -> bool {
-    matches!(id, "filter.pixelate.crystallize" | "filter.noise.reduceNoise")
+    matches!(id, "filter.pixelate.crystallize" | "filter.pixelate.facet" | "filter.pixelate.fragment" | "filter.noise.reduceNoise")
 }
 
-/// Check the resolved pixel target before editing (#27719, #31760). Masks, channels and
+/// Check the resolved pixel target before editing (#27719, #30223, #31760). Masks, channels and
 /// an empty selected part of a painted layer still run.
 pub(crate) fn empty_layer_refusal(s: &Session, p: &Value) -> Result<()> {
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
@@ -863,13 +863,17 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: Some("Cmd+Alt+F"),
             params: "{}",
             enabled: |s| {
+                let last = last_filter(s);
                 // RAW Develop refuses more document modes than the other filters do. The mode comes first:
                 // a Type layer's reason offers to rasterize it, for a filter that would then refuse.
-                if last_filter(s).is_some_and(|(id, _)| id == crate::lens_cmds::RAW) {
+                if last.as_ref().is_some_and(|(id, _)| id == crate::lens_cmds::RAW) {
                     crate::lens_cmds::raw_mode(s)?;
                 }
-                has_filterable_layer(s)?;
-                last_filter(s).map(drop).ok_or_else(|| "no filter applied yet".into())
+                // On every ink of a Multichannel document it runs where the filter it repeats does (#27246).
+                if !last.as_ref().is_some_and(|(id, p)| crate::channel_cmds::filters_every_ink(s, id, p)) {
+                    has_filterable_layer(s)?;
+                }
+                last.map(drop).ok_or_else(|| "no filter applied yet".into())
             },
             run: |s, p| {
                 let (id, mut params) = last_filter(s).ok_or_else(|| EngineError::Other("no filter applied yet".into()))?;

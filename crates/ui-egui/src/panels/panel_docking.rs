@@ -877,7 +877,7 @@ fn shortcut_flyout_commands(app: &PhotocraftApp) -> Vec<(String, String, String,
     let mut rows = Vec::new();
     for entry in registry::PANELS {
         let items = match entry.id {
-            "properties" => super::properties::masks_flyout::shortcut_rows(),
+            "properties" => super::properties::shortcut_rows(),
             "layers" => super::layers_panel_ui::shortcut_rows(app),
             "actions" => super::actions::menu::shortcut_rows(),
             _ => (entry.rows)(app),
@@ -932,6 +932,8 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<crat
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
     let Some(entry) = registry::entry(id) else { return };
     (entry.body)(app, ui);
+    // A body can start or end a type edit (the canvas is one): the panel windows shown after it read the new state (#28596).
+    crate::type_tool::note_text_edit_open(app, ui.ctx());
 }
 
 /// The panels Shift+Tab shows in Full Screen Mode: every one but the toolbar, which stays hidden though it shares the
@@ -972,6 +974,8 @@ fn all_but_toolbar(app: &mut PhotocraftApp, ui: &egui::Ui) -> Option<Arc<Tracked
 /// once, when it commits: the area's `edit` says whether its gesture is still running.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bool) {
     let ctx = ui.ctx().clone();
+    // The floating panel windows' input hooks run as the area shows them: what the pass did to a type edit so far (#28596).
+    crate::type_tool::note_text_edit_open(app, &ctx);
     let locked = app.workspaces.set.locked;
     // A press in the options dialog of a style, or in the Color Picker on it, is not one beside the style's panel.
     let under_options = crate::type_panels_ui::options_dialog::current(app).is_some_and(|options| app.ui.flyout.as_deref() == Some(options.kind().panel()));
