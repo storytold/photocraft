@@ -202,8 +202,8 @@ fn the_column_gains_two_icons_and_the_panel_opens_on_the_canvas_side() {
         let inside = |rect: egui::Rect| column.iter().any(|c| c.contains_rect(rect)) && rect.width() < 60.0;
         h.query_all_by_label(label).map(|node| node.rect()).find(|rect| inside(*rect)).unwrap_or_else(|| panic!("an icon named {label}"))
     };
-    let (brushes, paragraph, character) = (icon("Brushes"), icon("Paragraph Styles"), icon("Character Styles"));
-    assert!(brushes.bottom() <= paragraph.top() && paragraph.bottom() <= character.top(), "{brushes:?} {paragraph:?} {character:?}");
+    let (history, paragraph, character) = (icon("History"), icon("Paragraph Styles"), icon("Character Styles"));
+    assert!(history.bottom() <= paragraph.top() && paragraph.bottom() <= character.top(), "{history:?} {paragraph:?} {character:?}");
     let panel = h.get_by_role_and_label(Role::TabPanel, "Character Styles").rect();
     assert!(panel.right() <= character.left(), "{panel:?} is on the canvas side of {character:?}");
 }
