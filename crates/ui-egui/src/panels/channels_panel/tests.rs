@@ -369,16 +369,15 @@ fn panel_menu_merge_channels_opens_its_dialog() {
     assert!(!app.dialog_open() && app.session.documents().len() == 1, "explicit params merge directly");
 }
 
-/// Two grayscale documents fill no mode: Merge Channels… is greyed and the dispatcher says why instead of opening
-/// the dialog; a third one enables it.
+/// One grayscale document fills no mode: Merge Channels… is greyed and the dispatcher says why instead of opening
+/// the dialog; a second one enables it (Multichannel, #32100).
 #[test]
-fn merge_channels_waits_for_three_grayscale_documents() {
+fn merge_channels_waits_for_two_grayscale_documents() {
     let mut app = app_with("grayscale");
     let ctx = app.ctx().clone();
-    app.run("file.new", json!({"width": 32, "height": 24, "mode": "grayscale"})).unwrap();
     let why = crate::menus::invoke(&mut app, &ctx, "channel.merge", json!({})).unwrap_err();
-    assert!(why.contains("three") && !app.dialog_open(), "{why}");
-    assert!(!enabled(&app, ChannelsCommands::MergeChannels), "two documents are not enough");
+    assert!(why.contains("two") && !app.dialog_open(), "{why}");
+    assert!(!enabled(&app, ChannelsCommands::MergeChannels), "one document is not enough");
     app.run("file.new", json!({"width": 32, "height": 24, "mode": "grayscale"})).unwrap();
-    assert!(enabled(&app, ChannelsCommands::MergeChannels), "three are");
+    assert!(enabled(&app, ChannelsCommands::MergeChannels), "two are");
 }
