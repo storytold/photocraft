@@ -193,7 +193,7 @@ fn run_frame(s: &mut Session, p: &Value) -> Result<Value> {
     let spec: FrameSpec = spec_from(m)?;
     let prims = render2::picture_frame(&spec, canvas(s)?);
     let name = render2::FRAME_STYLES[(spec.frame.clamp(1, render2::FRAME_STYLES.len() as u32) - 1) as usize];
-    draw(s, "Picture Frame…", p, prims, json!({ "frame": name }))
+    draw(s, "Picture Frame", p, prims, json!({ "frame": name }))
 }
 
 fn has_doc(s: &Session) -> std::result::Result<(), String> {

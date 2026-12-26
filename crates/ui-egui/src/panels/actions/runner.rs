@@ -254,6 +254,16 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
         let refused = fill_editor(app, dialog, &values);
         if id == "file.automate.batch" {
             crate::menus::view_cmds::dialogs::batch_keep_refused(app, dialog, refused);
+        } else if id == crate::filter_dialog::COLOR_HALFTONE {
+            // Preserve recorded screen angles outside the dialog's ±360 range when confirming untouched (#27322).
+            let angles = crate::filter_dialog::color_halftone_raw_angles(refused.iter().map(|(k, v)| (k.as_str(), v)));
+            if !angles.is_empty()
+                && let Some(form) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(dialog)
+            {
+                for (key, field) in angles {
+                    form.set_field(key, field);
+                }
+            }
         }
     }
     // A saved center belongs to the action even when the current method hides its row.
@@ -683,7 +693,14 @@ impl ActionRunner for ShellRunner<'_> {
             "select.findLayers" | "select.isolateLayers" | "select.allLayers" => app.run_typed(id, p.clone()),
             // The Mixer Brush's switches need the Mixer Brush selected, as their keys do (#13056).
             _ if crate::paint_mouse::is_mixer_toggle(id) => crate::paint_mouse::run_mixer_toggle(app, id, p.clone()),
-            _ if actions_cmds::saves_smart_contents(&app.session, id) => app.session.execute(actions_cmds::SAVE_CONTENTS, json!({})),
+            _ if id == actions_cmds::SAVE_CONTENTS || actions_cmds::saves_smart_contents(&app.session, id) => {
+                // The step's own parameters (`coalesce`) go on to an explicit Save Contents; the `file.save` alias has none.
+                let params = if id == actions_cmds::SAVE_CONTENTS { p.clone() } else { json!({}) };
+                // On a document that is no smart object's contents the command is refused whatever is drawn: the
+                // drawing stays the Pen's then.
+                let drawn = if app.session.is_enabled(actions_cmds::SAVE_CONTENTS) { crate::vector_ui::save_draft(app) } else { Ok(()) };
+                drawn.map_err(EngineError::Other).and_then(|()| app.session.execute(actions_cmds::SAVE_CONTENTS, params))
+            }
             _ if actions_cmds::shell_save_command(id) => {
                 // Write synchronously, so the next step doesn't meet a document locked by a
                 // background save.

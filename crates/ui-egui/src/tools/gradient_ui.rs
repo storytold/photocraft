@@ -198,7 +198,7 @@ fn edited_fill(app: &PhotocraftApp, layer: &Layer, canvas: Rect32, cmd: &str, p:
     }?;
     // As the command commits it: colours in the document's mode.
     Some(match app.session.active() {
-        Some(st) => cmds::fill_in_mode(edited, Some(f), &st.doc),
+        Some(st) => cmds::fill_in_mode(cmds::DocTones::of(&app.session).edited(edited, f), Some(f), &st.doc),
         None => edited,
     })
 }
