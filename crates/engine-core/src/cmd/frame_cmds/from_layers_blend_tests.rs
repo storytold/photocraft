@@ -101,3 +101,20 @@ fn framing_a_special_mode_below_full_fill_keeps_the_frame_normal() {
     let frame = s.active().unwrap().doc.layer(id).unwrap();
     assert_eq!((frame.blend, frame.children().unwrap()[0].blend), (BlendMode::Normal, BlendMode::Normal));
 }
+
+#[test]
+fn framing_a_special_mode_with_transparency_shapes_off_keeps_the_frame_normal() {
+    for (mode, shapes, expected) in [
+        (BlendMode::LinearBurn, false, BlendMode::Normal),
+        (BlendMode::ColorDodge, false, BlendMode::Normal),
+        (BlendMode::LinearBurn, true, BlendMode::LinearBurn),
+        (BlendMode::Multiply, false, BlendMode::Multiply),
+    ] {
+        let (s, id, _) = frame_one_source(|layer| {
+            layer.blend = mode;
+            layer.advanced.transparency_shapes = shapes;
+        });
+        let frame = s.active().unwrap().doc.layer(id).unwrap();
+        assert_eq!((frame.blend, frame.children().unwrap()[0].blend), (expected, expected), "{mode:?} {shapes}");
+    }
+}
