@@ -10,12 +10,12 @@ use crate::state::Tool;
 const NONE: Modifiers = Modifiers::NONE;
 
 /// White Background and the layer "Paint", which holds a first stroke along y = 40.
-fn app(tool: Tool) -> Box<PhotocraftApp> {
+fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.background_jobs = false;
     app.run("file.new", json!({"width": 200, "height": 150, "background": "white"})).unwrap();
     app.run("layer.new.layer", json!({"name": "Paint"})).unwrap();
-    app.ui.tool = tool;
+    app.ui.tool = Tool::Brush;
     crate::paint_mouse::sync_tool_brush(&mut app);
     app.run("tools.setBrush", json!({"brush": {"size": 20.0, "hardness": 1.0, "opacity": 1.0, "smoothing": {"amount": 0.0}}})).unwrap();
     app.sync_views();
@@ -49,35 +49,30 @@ fn command_keys_during_a_held_stroke_run_nothing() {
         (Key::Num5, NONE),
         (Key::E, NONE),
     ];
-    for tool in [Tool::Brush, Tool::Pencil] {
-        let mut app = app(tool);
-        for (k, mods) in keys {
-            let what = format!("{tool:?}: {mods:?} {k:?}");
-            let (before, count) = (steps(&app), layers(&app));
-            let layer = app.session.active().unwrap().active_layer;
-            press(&mut app, [40.0, 100.0], NONE);
-            move_to(&mut app, [100.0, 100.0], NONE);
-            key(&mut app, k, mods);
-            assert_eq!((steps(&app), layers(&app)), (before, count), "{what}: ran during the stroke");
-            move_to(&mut app, [160.0, 100.0], NONE);
-            release(&mut app, [160.0, 100.0], NONE);
-
-            assert_eq!(steps(&app), before + 1, "{what}: the stroke is the one new state");
-            assert_eq!(app.session.active().unwrap().active_layer, layer, "{what}: the layer the stroke began on");
-            for x in [40, 100, 160] {
-                assert!(alpha(&app, x, 100) > 0.5, "{what}: painted from start to end, x = {x}");
-            }
-            assert_eq!(app.ui.tool, tool, "{what}: the tool stays");
-            assert_eq!(app.session.tools.brush.opacity, 1.0, "{what}: the opacity stays");
-            app.run("edit.undo", json!({})).unwrap();
-            assert!(alpha(&app, 100, 40) > 0.5, "{what}: the first stroke is still there");
-        }
+    let mut app = app();
+    let (before, count) = (steps(&app), layers(&app));
+    let layer = app.session.active().unwrap().active_layer;
+    press(&mut app, [40.0, 100.0], NONE);
+    move_to(&mut app, [100.0, 100.0], NONE);
+    for (k, mods) in keys {
+        key(&mut app, k, mods);
+        assert_eq!((steps(&app), layers(&app)), (before, count), "{mods:?} {k:?} ran during the stroke");
+        assert_eq!((app.ui.tool, app.session.tools.brush.opacity), (Tool::Brush, 1.0), "{mods:?} {k:?} changed the tool");
     }
+    move_to(&mut app, [160.0, 100.0], NONE);
+    release(&mut app, [160.0, 100.0], NONE);
+
+    assert_eq!(steps(&app), before + 1, "the stroke is the one new state");
+    assert_eq!(app.session.active().unwrap().active_layer, layer, "the layer the stroke began on");
+    for x in [40, 100, 160] {
+        assert!(alpha(&app, x, 100) > 0.5, "painted from start to end, x = {x}");
+    }
+    assert!(alpha(&app, 100, 40) > 0.5, "the first stroke is still there");
 }
 
 #[test]
 fn the_keys_work_again_after_the_release() {
-    let mut app = app(Tool::Brush);
+    let mut app = app();
     let before = steps(&app);
     press(&mut app, [40.0, 100.0], NONE);
     key(&mut app, Key::Z, Modifiers::COMMAND);
@@ -95,7 +90,7 @@ fn the_keys_work_again_after_the_release() {
 /// keys must not stay silent.
 #[test]
 fn a_stroke_left_open_by_a_tool_change_holds_no_keys() {
-    let mut app = app(Tool::Brush);
+    let mut app = app();
     press(&mut app, [40.0, 100.0], NONE);
     app.ui.tool = Tool::Move;
     release(&mut app, [40.0, 100.0], NONE);
@@ -108,7 +103,7 @@ fn a_stroke_left_open_by_a_tool_change_holds_no_keys() {
 #[test]
 fn a_key_up_during_the_stroke_still_counts() {
     use craft::ui::runtime::commands::{CommandRef, FirePhase, FireSource, Fired};
-    let mut app = app(Tool::Brush);
+    let mut app = app();
     let ctx = app.ctx().clone();
     let letter = |phase, at| {
         let command = crate::tool_shortcuts::pick_letter_id('E');

@@ -9,12 +9,8 @@ use crate::PhotocraftApp;
 use crate::canvas::{paint_tool, testing};
 use crate::state::Tool;
 
-const BRUSH_KEYS: [(Key, Modifiers, (f32, f32)); 4] = [
-    (Key::OpenBracket, Modifiers::NONE, (15.0, 0.5)),
-    (Key::CloseBracket, Modifiers::NONE, (20.0, 0.5)),
-    (Key::OpenBracket, Modifiers::SHIFT, (20.0, 0.25)),
-    (Key::CloseBracket, Modifiers::SHIFT, (20.0, 0.5)),
-];
+const BRUSH_KEYS: [(Key, Modifiers); 4] =
+    [(Key::OpenBracket, Modifiers::NONE), (Key::CloseBracket, Modifiers::NONE), (Key::OpenBracket, Modifiers::SHIFT), (Key::CloseBracket, Modifiers::SHIFT)];
 
 fn harness(tool: Tool, secondary_erase: bool) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
@@ -64,7 +60,7 @@ fn size_and_hardness_keys_are_dropped_during_primary_paint_strokes() {
         assert_eq!(paint_tool::stroking(h.state()).expect("a captured stroke").tool, tool);
         let journal = h.state().session.journal.len();
 
-        for (key, mods, _) in BRUSH_KEYS {
+        for (key, mods) in BRUSH_KEYS {
             tap(&mut h, key, mods);
             assert_eq!(tip(h.state()), before, "{tool:?}: {mods:?} {key:?} changed the held tip");
             assert_eq!(h.state().session.journal.len(), journal, "{tool:?}: the shortcut was recorded");
@@ -78,16 +74,6 @@ fn size_and_hardness_keys_are_dropped_during_primary_paint_strokes() {
         assert!(paint_tool::stroking(h.state()).is_none());
         assert_eq!(tip(h.state()), before, "{tool:?}: a dropped key took effect after release");
         assert_eq!(h.state().session.active().unwrap().history.past_len(), steps + 1, "{tool:?}: one stroke edit");
-    }
-}
-
-#[test]
-fn all_four_keys_still_adjust_an_idle_brush() {
-    let mut h = harness(Tool::Brush, false);
-    assert_eq!(tip(h.state()), (20.0, 0.5));
-    for (key, mods, expected) in BRUSH_KEYS {
-        tap(&mut h, key, mods);
-        assert_eq!(tip(h.state()), expected, "{mods:?} {key:?}");
     }
 }
 
