@@ -118,7 +118,9 @@ pub fn aliased_outline(b: &BrushSettings, format: Option<PixelFormat>) -> Option
     b.noise = false;
     // On the grid, where a click at the origin lands: a square tip's block hangs on the dab's own point.
     let (x, y) = crate::grid_center(0.0, 0.0, b.size);
-    let mut dab = crate::Dab::round(Point::new(f64::from(x), f64::from(y)), (b.size / 2.0).max(0.5), 1.0);
+    // A bristle tip's print spans its reach in brush sizes, and a dab's radius is scaled by it (`DabBuilder::touch_down`).
+    let radius = (b.size / 2.0).max(0.5) * b.tip.reach();
+    let mut dab = crate::Dab::round(Point::new(f64::from(x), f64::from(y)), radius, 1.0);
     dab.angle = b.angle.to_radians();
     dab.roundness = b.roundness.clamp(0.01, 1.0);
     dab.flip_x = b.flip_x;
@@ -749,6 +751,13 @@ mod tests {
             BrushSettings { size: 9.0, square: true, ..Default::default() },
             BrushSettings { size: 12.5, square: true, ..Default::default() },
         ]);
+        // A bristle tip's print is wider than its Size (a fan's by 1.75 times, the other shapes' by 1.25): the click paints all of it.
+        for shape in crate::BristleShape::ALL {
+            for size in [6.0, 12.0] {
+                let tip = crate::BristleTip { shape, ..Default::default() };
+                brushes.push(BrushSettings { size, tip: TipShape::Bristle(tip).into(), ..Default::default() });
+            }
+        }
         for b in &brushes {
             for fmt in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F] {
                 let rings = aliased_outline(b, Some(fmt)).unwrap_or_default();
