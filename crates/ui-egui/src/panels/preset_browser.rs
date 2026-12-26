@@ -2252,7 +2252,22 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
             Act::Run("gradient.presets.apply".into(), gradient_ref(json!({"at": [x, y]}), key))
         }
         "shapes" if select => Act::CustomShapeTool,
-        "shapes" => Act::Run("shape.presets.place".into(), shape_place(app, key, at)),
+        "shapes" => {
+            if let Some(pos) = at {
+                let doc = &app.session.active()?.doc;
+                if doc.mode == photocraft_color::ColorMode::Indexed {
+                    return None;
+                }
+                if !doc.has_artboards() {
+                    let point = crate::canvas::document_display::doc_point_at(app, pos)?;
+                    if !doc.bounds().contains(point.x.floor() as i32, point.y.floor() as i32) {
+                        // A pasteboard drop still picks the shape for the tool.
+                        return Some(Act::CustomShapeTool);
+                    }
+                }
+            }
+            Act::Run("shape.presets.place".into(), shape_place(app, key, at))
+        }
         "toolPresets" if at.is_some() => return None,
         "toolPresets" => Act::ToolPreset(key.clone()),
         // A drop styles the active layer; a click the selected layers, Shift adding the effects.
@@ -3160,6 +3175,10 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
     }
     picked
 }
+
+#[cfg(test)]
+#[path = "shapes_drop_outside_tests.rs"]
+mod shapes_drop_outside_tests;
 
 #[cfg(test)]
 mod tests;
