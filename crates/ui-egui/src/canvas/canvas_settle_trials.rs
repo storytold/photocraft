@@ -56,29 +56,6 @@ fn an_idle_frame_replays_the_document_area() {
     }
 }
 
-/// A pointer moving over a docked panel beside the canvas replays the document area: the dock's tree runs around it,
-/// the canvas does not.
-#[test]
-fn a_pointer_over_a_panel_replays_the_document_area() {
-    let mut h = harness();
-    // The window's right edge: the docked panel columns, past the canvas group.
-    let canvas = h.state().last_canvas_rect;
-    let beside = egui::pos2(1440.0 - 20.0, canvas.center().y);
-    h.event(Event::PointerMoved(beside));
-    h.run_steps(2);
-    for step in 1..=3 {
-        h.event(Event::PointerMoved(beside + vec2(0.0, step as f32)));
-        h.run_steps(1);
-        // Held back: a pointer move over the docked panels still runs the document area. Two reads in the canvas
-        // note the pointer on every run: craft-ui-canvas's `ToolHost::run` (`pointer::frame`, for the tools' hover
-        // position) and `Canvas::autoscroll` (`pointer::frame`, for a press or the pointer leaving during a middle-button
-        // run). Turn these on once neither notes the pointer while it is away from the canvas.
-        // assert_eq!(area(&h).0, 0, "hover step {step}: the document area replays");
-        // assert_eq!(part_runs(&h), [], "hover step {step}: no canvas part runs");
-        let _ = (area(&h), part_runs(&h));
-    }
-}
-
 /// An edit runs the document area once, and it shows the new pixels (the raster display runs); then it settles again.
 #[test]
 fn a_document_edit_runs_the_document_area() {

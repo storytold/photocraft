@@ -538,8 +538,8 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     let erase = secondary == SecondaryUse::Erase || tool == Tool::Eraser || (clear && (tool != Tool::Pencil || app.held_erase));
     // A 1 px pencil line depends on the pixels, not where inside the pixel the click landed
     // (#4071). Snap both ends of the stroke to the aliased tip's grid.
-    // ⇧-click connects to the last endpoint, including its pen pressure (#2827), so the renderer
-    // interpolates size and opacity across the segment. A "Choose an object" press is no stroke: it
+    // ⇧-click connects to the last endpoint, including its pen pressure (#2827) and tilt (#28524), so the
+    // renderer interpolates size and opacity across the segment. A "Choose an object" press is no stroke: it
     // takes no anchor, so a ⇧-click stays the click and never becomes a rectangle (#17620).
     let connects = crate::stroke_constraint::connects(tool) && !crate::adjustment_brush::choosing(app, tool);
     crate::eraser_ui::track_history_press(app, mods.alt);
@@ -603,7 +603,7 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     crate::selection_brush_preview::clear(app);
     app.stylus.begin_stroke();
     if from.is_some() {
-        app.stylus.record_point();
+        app.stylus.connect_line();
     }
     crate::panels::region_versions::stroke_begins(app);
     app.live_stroke = if strokes_live(tool) { begin_live_stroke(app, &stroke) } else { None };
@@ -814,10 +814,19 @@ impl CanvasTool for PaintTool<'_> {
             // stroke keeps it too, as if the button were released there (#17608): pen strokes and Airbrush
             // (Build-up) were not measured and keep the discard, as do Mixer Brush and the other cancel reasons.
             // An Art History Brush stroke is kept with a mouse and a pen (#31976).
-            let keep_brush = app.stylus.feed.get().is_none() && !app.session.tools.brush.build_up;
+            // A mouse Pencil stroke is kept the same way as a Brush one (#33021); the Pencil has no Airbrush.
+            // A mouse Eraser stroke is kept the same way (#33097); its Pencil and Block modes have no Airbrush, so a
+            // setting left from Brush mode does not count. Erase to History runs as the History Brush and is discarded.
+            let mouse = app.stylus.feed.get().is_none();
+            let airbrush = app.session.tools.brush.build_up;
             let keeps = |stroke: &PaintStroke| match stroke.tool {
                 Tool::ArtHistoryBrush => true,
-                Tool::Brush => !stroke.pen && keep_brush,
+                Tool::Brush => mouse && !stroke.pen && !airbrush,
+                Tool::Pencil => !stroke.pen && mouse,
+                Tool::Eraser => {
+                    let no_airbrush = crate::eraser_ui::pencil_mode(app, stroke.tool) || crate::eraser_ui::block_mode(app, stroke.tool);
+                    mouse && !stroke.pen && (no_airbrush || !airbrush)
+                }
                 _ => false,
             };
             match state.stroke.take() {
@@ -827,7 +836,7 @@ impl CanvasTool for PaintTool<'_> {
                     app.trail = None;
                     crate::selection_brush_preview::clear(app);
                 }
-                // As `release` ends it. A Brush ⇧-click already holds its connecting point in the stroke's
+                // As `release` ends it. A Brush, Pencil or Eraser ⇧-click already holds its connecting point in the stroke's
                 // points (`background_connection` is only the Background Eraser's), and the live stroke stays
                 // for `finish`, whose commit reads its seed.
                 Some(mut stroke) if reason == CancelReason::Escape && keeps(&stroke) => {
