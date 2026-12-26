@@ -21,7 +21,7 @@ use crate::dynamics::{DabGenerator, grid_cell, pencil_pressure_floor_applies, pe
 use crate::reduced_tip::ReducedTip;
 use crate::retouch::{Footprint, alpha_index, over_native};
 use crate::rng::hash2;
-use crate::tile::{Mips, PatternImage};
+use crate::tile::{Mips, PatternImage, bilinear_zero};
 use crate::{Dab, StrokePoint, TipProfile};
 
 mod pencil_rim;
@@ -45,6 +45,27 @@ fn dither8(px: &mut [f32], x: i32, y: i32, seed: u64) {
     let d = (hash2(x, y, DITHER_SALT ^ seed) - 0.5) / 255.0;
     for v in px.iter_mut() {
         *v += d;
+    }
+}
+
+/// A row of a plain stroke in the brush colour `src` over the pixels `row` at `(x, y)`, three colours and alpha: Normal
+/// mode, coverage `cov` times `opacity`. The same bits as the general loop in [`StrokeRenderer::composite`], but without
+/// its tests per pixel, so that a pixel's channels are computed together.
+fn over_rgba_row(row: &mut [f32], cov: &[f32], src: [f32; 4], opacity: f32, (x, y): (i32, i32), dither: Option<u64>) {
+    for ((px, &c), x) in row.as_chunks_mut::<4>().0.iter_mut().zip(cov).zip(x..) {
+        let k = (c * opacity).min(1.0);
+        if k <= 0.0 {
+            continue;
+        }
+        let d = dither.map_or(0.0, |seed| (hash2(x, y, DITHER_SALT ^ seed) - 0.5) / 255.0);
+        let (da, rest) = (px[3], 1.0 - k);
+        let oa = k + da * rest;
+        let mut out = [0.0; 4];
+        for (out, (dst, src)) in out.iter_mut().zip(px.iter().zip(src)) {
+            *out = (src * k + *dst * da * rest) / oa + d;
+        }
+        out[3] = oa + d;
+        *px = out;
     }
 }
 
@@ -1870,6 +1891,24 @@ impl StrokeRenderer {
         (b, out)
     }
 
+    /// A tile of [`composite`](Self::composite) for an ordinary stroke in the colour `src`: four channels, alpha last.
+    fn composite_plain_tile(&self, item: &mut ((i32, i32), Rect, Vec<f32>), pre: &Surface, src: [f32; 4], bounds: Rect, dither: Option<u64>) {
+        let ((tx, ty), done, region) = item;
+        let Some(tile) = self.cov.tiles.get(&tile_key((*tx, *ty))) else { return };
+        let (x0, y0) = (*tx * COV_TILE, *ty * COV_TILE);
+        let tr = Rect::new(x0, y0, x0 + COV_TILE, y0 + COV_TILE).intersect(&bounds);
+        if tr.is_empty() {
+            return;
+        }
+        let opacity = self.ctx.brush.opacity.clamp(0.0, 1.0);
+        pre.read_region_into(tr, region);
+        for (row, y) in region.chunks_exact_mut(tr.width() as usize * 4).zip(tr.y0..) {
+            let start = ((y - y0) * COV_TILE + (tr.x0 - x0)) as usize;
+            over_rgba_row(row, &tile.cov[start..], src, opacity, (tr.x0, y), dither);
+        }
+        *done = tr;
+    }
+
     /// Composite the stroke buffer onto `target`, reading original pixels from `pre` (the
     /// pre-stroke surface; pass a clone of the target taken before the first `push`). With
     /// `all = false` only tiles changed since the last composite are processed (interactive use);
@@ -1931,6 +1970,20 @@ impl StrokeRenderer {
         // gradient to band and are not dithered: a Pencil line at partial opacity is one flat
         // colour, as in Photoshop, not grain that a tolerance-0 Magic Wand or Paint Bucket trips on.
         let dither = fmt.sample == SampleType::U8 && !b.aliased;
+        // The colour of an ordinary stroke on 8 or 16-bit RGB or Lab pixels with alpha, where coverage and opacity
+        // alone decide each pixel.
+        let plain = (a_idx == Some(3)
+            && n == 4
+            && fmt.sample != SampleType::F32
+            && b.color[3] == 1.0
+            && b.mode == BlendMode::Normal
+            && selection.is_none()
+            && self.dual.is_none()
+            && (self.ctx.texture.is_none() || b.texture.each_tip)
+            && covered.is_none()
+            && b.threshold_selection.is_none()
+            && !(lock_transparency || b.erase || b.behind || b.wet_edges || b.threshold_opacity || self.bitmap_threshold || self.per_dab_color))
+            .then(|| [src[0], src[1], src[2], src[3]]);
         let mut dmg = Rect::EMPTY;
         // Each tile composites into a buffer of its own (a large stroke's tiles in parallel, to
         // the same pixels); the writes to the target go one by one, in order. Batches keep the
@@ -2067,8 +2120,9 @@ impl StrokeRenderer {
                 }
                 *done = tr;
             };
-            for_each_item(&mut items, batch.len() * (COV_TILE * COV_TILE) as usize, |item| {
-                photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || composite_tile(item))
+            for_each_item(&mut items, batch.len() * (COV_TILE * COV_TILE) as usize, |item| match plain {
+                Some(src) => self.composite_plain_tile(item, pre, src, bounds, dither.then_some(b.seed)),
+                None => photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || composite_tile(item)),
             });
             // The tiles' rectangles are disjoint, so their writes go to the target in parallel
             // too: one thread converting a big dab's pixels back took as long as compositing
@@ -2460,6 +2514,30 @@ impl GeneralTip<'_> {
         }
     }
 
+    /// The pixels from `first` on of a [`row`](Self::row) of a plain sampled tip, the same bits for finite samples: where
+    /// the pixels lie in the tip first, several at a time, then their samples.
+    fn sampled_row(self, m: &Mips, dy: f32, first: usize, row: &mut [f32]) {
+        const LANES: usize = 16;
+        let Self { d, x0, cx, ro, level, inv_scale, tw, th, hot_x, hot_y, .. } = self;
+        let Some((w, h, texels)) = m.levels.get(level) else { return };
+        let (lw, lh) = (*w as f32, *h as f32);
+        for (i, out) in row.chunks_mut(LANES).enumerate() {
+            let start = x0 + (first + i * LANES) as i32;
+            let (mut us, mut vs) = ([0.0f32; LANES], [0.0f32; LANES]);
+            for (k, (su, sv)) in us.iter_mut().zip(&mut vs).enumerate() {
+                let (u, v) = self.to_tip((start + k as i32) as f32 + 0.5 - cx, dy);
+                let (px, py) = (u * inv_scale + hot_x, -(v / ro) * inv_scale + hot_y);
+                let outside = (px < -1.0) | (py < -1.0) | (px > tw + 1.0) | (py > th + 1.0);
+                // Two texels before the first one the sample is 0, as it is outside.
+                *su = if outside { -2.0 } else { px / tw * lw - 0.5 };
+                *sv = if outside { -2.0 } else { py / th * lh - 0.5 };
+            }
+            for (dst, (u, v)) in out.iter_mut().zip(us.into_iter().zip(vs)) {
+                *dst = bilinear_zero(*w, *h, texels, u, v).max(0.0) * d.alpha;
+            }
+        }
+    }
+
     /// Row `yy` of the dab's rectangle into `row` (and its depth into `depth_row`).
     #[inline(always)]
     fn row(self, yy: usize, row: &mut [f32], mut depth_row: Option<&mut [f32]>) {
@@ -2506,6 +2584,12 @@ impl GeneralTip<'_> {
             return;
         }
         let (first, end) = self.sampled_run(dy, row.len());
+        if let Some(m) = mips.filter(|_| !(aliased || noise || tex_tip || wet) && reduced.is_none() && depth_row.is_none()) {
+            if let Some(run) = row.get_mut(first..end) {
+                self.sampled_row(m, dy, first, run);
+            }
+            return;
+        }
         for (xx, dst) in row.iter_mut().enumerate().take(end).skip(first) {
             let x = x0 + xx as i32;
             let dx = x as f32 + 0.5 - cx;
