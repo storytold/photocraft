@@ -148,15 +148,18 @@ pub(super) fn content_aware_scale(s: &mut Session, p: &Value) -> Result<Value> {
                 // tile in another document neither hides this proof nor stops the new one.
                 if doc.selection.as_ref().and_then(Surface::readable_solid_selection).is_some() {
                     let moved = dst.intersect(&doc.bounds());
-                    let mut sel = Surface::new(PixelFormat::GRAY8);
-                    if !moved.is_empty() {
-                        let ones = crate::allocation::filled(moved.width() as usize * moved.height() as usize, 1.0, "moving the selection")?;
-                        // Never commit an empty selection over a box on the canvas.
-                        if !sel.try_write_solid_selection(moved, &ones).map_err(|e| EngineError::Other(e.to_string()))? {
+                    // A box wholly off the canvas leaves no selection, never an empty one.
+                    doc.selection = if moved.is_empty() {
+                        None
+                    } else {
+                        // A solid fill shares its full tiles: no buffer the size of the box.
+                        let mut sel = Surface::new(PixelFormat::GRAY8);
+                        sel.fill_rect(moved, &[1.0]);
+                        if sel.readable_solid_selection() != Some(moved) {
                             return Err(EngineError::Other("the selection could not be moved with the scaled pixels".into()));
                         }
-                    }
-                    doc.selection = Some(sel);
+                        Some(sel)
+                    };
                 }
                 Ok(())
             })?;

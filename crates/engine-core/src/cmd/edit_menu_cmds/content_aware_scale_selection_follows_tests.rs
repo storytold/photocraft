@@ -31,6 +31,20 @@ fn a_rectangular_selection_follows_the_scaled_box() {
 }
 
 #[test]
+fn a_box_moved_off_the_canvas_leaves_no_selection() {
+    let mut s = session();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 100, "height": 100})).unwrap();
+    s.execute("edit.contentAwareScale", json!({"scaleX": 50, "x": 500})).unwrap();
+    assert_eq!(sel_bounds(&s), None, "no selection, not an empty one");
+    assert!(s.undo());
+    assert_eq!(sel_bounds(&s), Some(Rect::new(0, 0, 100, 100)));
+    assert!(s.redo());
+    assert_eq!(sel_bounds(&s), None);
+    // The next scale takes the layer's content.
+    s.execute("edit.contentAwareScale", json!({"scaleX": 50})).unwrap();
+}
+
+#[test]
 fn without_a_selection_there_is_none_afterwards() {
     let mut s = session();
     s.execute("edit.contentAwareScale", json!({"scaleX": 50})).unwrap();
