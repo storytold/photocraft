@@ -139,6 +139,8 @@ fn range_unit(command: &str, p: Param) -> Param {
         p.decimals(0)
     } else if is_pixel_param_of(command, &p.key) {
         p.unit(UnitKind::Pixels)
+    } else if command == "filter.noise.reduceNoise" && matches!(p.key.as_str(), "preserveDetails" | "reduceColorNoise" | "sharpenDetails") {
+        p.unit(UnitKind::Percent)
     } else if p.key == "angle" {
         p.unit(UnitKind::Degrees)
     } else if p.key == "amount" && max <= 500.0 {
@@ -613,6 +615,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             if command == SCALE_EFFECTS && p.key == "scale" {
                 return scale_effects_row(p);
+            }
+            if command == "filter.noise.reduceNoise" && p.key == "removeJpegArtifact" {
+                p.label = Label::from(tl!("Remove JPEG Artifact"));
             }
             p = range_unit(command, p);
             round_corners_default(command, &mut p);
