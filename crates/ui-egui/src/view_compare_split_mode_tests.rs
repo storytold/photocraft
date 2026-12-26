@@ -390,6 +390,9 @@ fn picking_hand_again_does_not_bring_it_back() {
 #[test]
 fn only_a_close_of_its_own_document_that_is_allowed_ends_it() {
     let mut h = harness();
+    // Another unchanged document, which closes without a question. The first one has an edit, so its Close asks and
+    // shows it first, which is the shown document changing, not the Close.
+    h.state_mut().run("file.new", json!({"width": 50, "height": 50})).unwrap();
     h.state_mut().run("file.new", json!({"width": 50, "height": 50})).unwrap();
     h.run_steps(4);
     invoke(&mut h, COMMAND, json!({})).unwrap();
@@ -410,7 +413,9 @@ fn only_a_close_of_its_own_document_that_is_allowed_ends_it() {
     assert!(invoke(&mut h, "file.close", json!({"document": 9})).is_err());
     assert!(on(h.state()), "a Close of a document that is not open");
 
-    let _ = invoke(&mut h, "file.close", json!({"document": 0}));
+    let documents = h.state().session.documents().len();
+    invoke(&mut h, "file.close", json!({"document": 1})).unwrap();
+    assert_eq!(h.state().session.documents().len(), documents - 1, "the other document closed");
     assert!(on(h.state()), "another document's Close");
 }
 

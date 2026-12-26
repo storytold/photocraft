@@ -86,14 +86,15 @@ fn a_flat_export_is_a_copy_and_leaves_the_document_dirty() {
 fn before_follows_a_flat_save_over_the_own_file_through_revert() {
     let dir = tmp("flat-own");
     let path = dir.join("a.png");
-    before_follows_a_flat_save_over(path.to_str().unwrap(), Headless::trusted_local());
-    // A workspace path is relative to its roots, not to the process's folder.
+    before_follows_a_flat_save_over(path.to_str().unwrap(), Headless::trusted_local(), true);
+    // A workspace path is relative to its roots, not to the process's folder. A workspace session may not run
+    // `file.revert` (it reads an ambient path), so it checks the opened image right after the save.
     let workspace = AuthorizedWorkspace::new(Some(&dir), Some(&dir)).unwrap();
-    before_follows_a_flat_save_over("b.png", Headless::with_workspace(workspace));
+    before_follows_a_flat_save_over("b.png", Headless::with_workspace(workspace), false);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn before_follows_a_flat_save_over(path: &str, mut headless: Headless) {
+fn before_follows_a_flat_save_over(path: &str, mut headless: Headless, revert: bool) {
     let run = |h: &mut Headless, id: &str, p: serde_json::Value| h.handle("engine.execute", json!({"command": id, "params": p})).unwrap();
     headless.handle("doc.new", json!({"width": 12, "height": 8, "background": "white"})).unwrap();
     run(&mut headless, "select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4}));
@@ -105,7 +106,9 @@ fn before_follows_a_flat_save_over(path: &str, mut headless: Headless) {
     run(&mut headless, "image.imageRotation.180", json!({}));
     run(&mut headless, "layer.new.layer", json!({}));
     headless.handle("doc.save", json!({"path": path})).unwrap();
-    run(&mut headless, "file.revert", json!({}));
+    if revert {
+        run(&mut headless, "file.revert", json!({}));
+    }
     let dark =
         |at: [i32; 2], doc: &photocraft_doc::Document| photocraft_compose::render(doc, photocraft_geom::Rect::from_xywh(at[0], at[1], 1, 1)).px[0][0] < 0.5;
     let before = headless.session.before_image().unwrap();
