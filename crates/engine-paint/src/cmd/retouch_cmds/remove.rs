@@ -290,8 +290,9 @@ fn reaching_inside(doc: &Document, layers: &[Layer], prefix: &[usize], out: &mut
 /// The paths of the adjustment and filter layers above `target` that act on a layer inserted
 /// directly above it: in each stack from the target's own up to the document's, the layers after
 /// the one holding the target, unclipped or in the same clipping run as the new layer, and what a
-/// pass-through group among them holds. A layer inside a group that renders on its own, or clipped
-/// to another base, doesn't reach it.
+/// pass-through group among them holds (a clipped one when its children composite onto the
+/// clipping group's content). A layer inside a group that renders on its own, or clipped to
+/// another base, doesn't reach it.
 fn adjustments_reaching_above(doc: &Document, target: LayerId) -> Vec<Vec<usize>> {
     let mut out = Vec::new();
     let Some(path) = doc.path_of(target) else { return out };
@@ -308,6 +309,11 @@ fn adjustments_reaching_above(doc: &Document, target: LayerId) -> Vec<Vec<usize>
             match &l.content {
                 LayerContent::Adjustment(_) | LayerContent::Filter(_) => out.push(p),
                 LayerContent::Group(g) if !l.clipped && passes_through(doc, layers, j) => reaching_inside(doc, &g.children, &p, &mut out),
+                // A clipped group in the new layer's clipping run whose children composite onto the
+                // clipping group's content (as the compositor decides): they act on the new layer.
+                LayerContent::Group(g) if l.clipped && photocraft_compose::clipped_group_passes_through(l, doc.mode) => {
+                    reaching_inside(doc, &g.children, &p, &mut out);
+                }
                 _ => {}
             }
         }

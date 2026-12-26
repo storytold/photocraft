@@ -143,7 +143,8 @@ fn a_second_stroke_with_an_adjustment_above_the_target_does_not_apply_it_twice()
 }
 
 /// Which adjustment and filter layers above the target act on a new layer inserted right above it:
-/// the ones in its stack and in pass-through groups, unclipped or in its clipping run; not those
+/// the ones in its stack and in pass-through groups (clipped ones too, in its clipping run, when
+/// their children composite onto the clipping content), unclipped or in its clipping run; not those
 /// below it, those clipped to another base, or those inside a group that renders on its own.
 #[test]
 fn only_the_adjustments_that_act_on_the_new_layer_are_hidden() {
@@ -162,11 +163,35 @@ fn only_the_adjustments_that_act_on_the_new_layer_are_hidden() {
     isolated.blend = BlendMode::Normal;
     let through = Layer::group("Through", vec![raster("In through"), adj("In pass-through group")]);
     let filtered = Layer::group("Filtered", vec![raster("In filtered"), blur("In filtered group")]);
+    // Clipped groups in the target's clipping run: one whose children composite onto the clipping
+    // content acts on the new layer, one that renders on its own doesn't; a pass-through one
+    // clipped to another base doesn't either.
+    let mut clipped_through = Layer::group("Clipped through", vec![raster("In clipped through"), adj("In clipped pass-through group")]);
+    clipped_through.clipped = true;
+    let mut clipped_isolated = Layer::group("Clipped isolated", vec![adj("In clipped isolated group")]);
+    clipped_isolated.clipped = true;
+    clipped_isolated.blend = BlendMode::Normal;
+    let mut clipped_through_other = Layer::group("Clipped through, other base", vec![adj("In group clipped to another base")]);
+    clipped_through_other.clipped = true;
     let target = raster("Target");
     let tid = target.id;
     let (above, filter) = (adj("Above"), blur("Blur"));
-    let reaching = [clipped_to_target.id, above.id, filter.id, through.children().unwrap()[1].id];
-    for l in [adj("Below"), target, clipped_to_target, above, filter, through, isolated, filtered, raster("Other base"), clipped_to_other] {
+    let reaching = [clipped_to_target.id, clipped_through.children().unwrap()[1].id, above.id, filter.id, through.children().unwrap()[1].id];
+    for l in [
+        adj("Below"),
+        target,
+        clipped_to_target,
+        clipped_through,
+        clipped_isolated,
+        above,
+        filter,
+        through,
+        isolated,
+        filtered,
+        raster("Other base"),
+        clipped_to_other,
+        clipped_through_other,
+    ] {
         doc.layers.push(l);
     }
     let hidden: Vec<_> = adjustments_reaching_above(&doc, tid).into_iter().map(|p| doc.layer_at(&p).unwrap().id).collect();
