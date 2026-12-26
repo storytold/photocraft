@@ -53,10 +53,10 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let step = |ui: &mut egui::Ui, icon: &'static str, name: &str| {
             IconButton::new(IconId::new(icon)).label(Label::from(name.to_owned())).enabled(n > 1 && shown.is_some()).show(ui).clicked()
         };
-        if step(ui, "chevrons_left", tl!("Previous note")) {
+        if step(ui, "chevrons_left", tl!("Select previous note")) {
             moved = shown.map(|i| (i + n - 1) % n);
         }
-        if step(ui, "chevrons_right", tl!("Next note")) {
+        if step(ui, "chevrons_right", tl!("Select next note")) {
             moved = shown.map(|i| (i + 1) % n);
         }
         Text::new(Label::from(note_counter(shown, n))).show(ui);
