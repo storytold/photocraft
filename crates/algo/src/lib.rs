@@ -906,14 +906,16 @@ pub struct Ctx {
     pub alpha: bool,
 }
 
-/// Runs `f`, a filter applied to only some of the document's colour channels, so that High Pass
+/// Runs `f`, a filter applied to one of the document's colour channels alone, so that High Pass
 /// in a 16-bit Lab document keeps adding 0.5 to a and b (#30324).
-pub fn with_partial_channels<R>(f: impl FnOnce() -> R) -> R {
-    sharpen::with_partial_channels(f)
+pub fn with_one_channel<R>(f: impl FnOnce() -> R) -> R {
+    sharpen::with_one_channel(f)
 }
 
 /// Runs the filter kernel for `out` from `src` (which covers `out` grown by
 /// the halo, or the bounds for global filters). Returns interleaved samples.
+/// `ctx` has no sample depth, so High Pass adds 0.5 to a and b here also in 16-bit Lab, which the
+/// `apply` functions correct.
 pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     match params {
         FilterParams::Average => average::kernel(src, out, ctx),

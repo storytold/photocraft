@@ -63,29 +63,31 @@ pub(crate) fn smart_combine(amount: f32, reduce_noise: f32) -> impl Fn(f32, f32)
 }
 
 std::thread_local! {
-    static PARTIAL_CHANNELS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static ONE_CHANNEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Runs `f` for a filter applied to only some colour channels (the Channels panel targets a or b
-/// alone, say). High Pass there keeps adding 0.5 to every channel, as it did before #30324.
+/// Runs `f` for a filter applied to one colour channel alone (the Channels panel targets a or b,
+/// say). High Pass there keeps adding 0.5 to every channel, as it did before #30324.
 /// Read on the calling thread, which is where `apply` decides ([`lab_ab_mid`]).
-pub(crate) fn with_partial_channels<R>(f: impl FnOnce() -> R) -> R {
+pub(crate) fn with_one_channel<R>(f: impl FnOnce() -> R) -> R {
     struct Reset(bool);
     impl Drop for Reset {
         fn drop(&mut self) {
-            PARTIAL_CHANNELS.with(|c| c.set(self.0));
+            ONE_CHANNEL.with(|c| c.set(self.0));
         }
     }
-    let _reset = Reset(PARTIAL_CHANNELS.with(|c| c.replace(true)));
+    let _reset = Reset(ONE_CHANNEL.with(|c| c.replace(true)));
     f()
 }
 
-/// The stored middle of a and b where it is not 0.5: Lab at 16 bits keeps neutral at 128/255, which
-/// 0.5 misses by half a level of 8 bits. Other modes and depths (8-bit Lab rounds it away) keep
-/// adding 0.5, as does a filter run on only some channels ([`with_partial_channels`]).
+/// What High Pass adds to a and b instead of 0.5, or `None` for 0.5. Lab stores neutral a and b at
+/// 128/255 at every depth, and 0.5 misses that by half a level of 8 bits. Only 16-bit Lab is
+/// corrected: 8-bit Lab keeps its old result on purpose (rounding hides the offset on flat areas),
+/// 32-bit Lab and a run on one channel alone ([`with_one_channel`]) because they were not
+/// measured.
 pub(crate) fn lab_ab_mid(mode: photocraft_color::ColorMode, sample: photocraft_color::SampleType) -> Option<f32> {
     let lab16 = mode == photocraft_color::ColorMode::Lab && sample == photocraft_color::SampleType::U16;
-    (lab16 && !PARTIAL_CHANNELS.with(std::cell::Cell::get)).then_some(128.0 / 255.0)
+    (lab16 && !ONE_CHANNEL.with(std::cell::Cell::get)).then_some(128.0 / 255.0)
 }
 
 /// The value a residual is added to for channel `c`.

@@ -604,9 +604,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
     }
     let colors = crate::color_channels::target(s, p)?;
-    // A target that lists every colour channel filters as the composite does.
-    let color_count = s.active().map_or(0, |st| crate::channel_cmds::color_count(&st.doc));
-    let partial = colors.is_some_and(|c| c.len() < color_count);
+    let one_channel = colors.is_some_and(|c| c.len() == 1);
     if id == BOX_BLUR_ID {
         box_blur_empty_refusal(s, p)?;
     }
@@ -737,8 +735,8 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                     *surf = with_mode(&noisy, photocraft_color::ColorMode::Lab);
                 } else {
                     let run = || filter(surf, &fp, area, frame, selection.as_ref(), extent);
-                    // Only some channels are kept, so High Pass in 16-bit Lab keeps today's 0.5 middle (#30324).
-                    *surf = if partial { algo::with_partial_channels(run) } else { run() }?;
+                    // High Pass on a or b alone in 16-bit Lab was not measured: it keeps its 0.5 middle (#30324).
+                    *surf = if one_channel { algo::with_one_channel(run) } else { run() }?;
                 }
                 crate::color_channels::restrict_surface_in(&before, surf, colors, extent)?;
                 return Ok(fp);
