@@ -21,8 +21,9 @@ pub(super) fn has_shape_fill(s: &Session) -> std::result::Result<(), String> {
     active_shape(s)?.fill.as_ref().map(|_| ()).ok_or_else(|| "shape has no fill".into())
 }
 
+/// A shape without a stroke can be copied too: the copy holds "no stroke".
 pub(super) fn has_shape_stroke(s: &Session) -> std::result::Result<(), String> {
-    active_shape(s)?.stroke.as_ref().map(|_| ()).ok_or_else(|| "shape has no stroke".into())
+    active_shape(s).map(|_| ())
 }
 
 /// Whether the locks keep a shape layer's fill and stroke as they are.
@@ -66,15 +67,15 @@ pub(super) fn copy_shape_fill(s: &mut Session, _p: &Value) -> Result<Value> {
 
 pub(super) fn copy_shape_stroke(s: &mut Session, _p: &Value) -> Result<Value> {
     let shape = active_shape(s).map_err(EngineError::Other)?;
-    let stroke = shape.stroke.clone().ok_or_else(|| EngineError::Other("shape has no stroke".into()))?;
-    s.path_stroke_clipboard = Some((stroke, shape.use_aligned_rendering));
+    s.path_stroke_clipboard = Some((shape.stroke.clone(), shape.use_aligned_rendering));
     Ok(Value::Null)
 }
 
 pub(super) fn paste_shape_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let fill = s.path_fill_clipboard.clone().ok_or_else(|| EngineError::Other("no shape fill copied".into()))?;
     let id = layer_id(s, p)?;
-    with_shape(s, id, "Paste Fill", |shape, _| {
+    // The reference names the step "Set Shape Layer Fill"; the menu entry stays Paste Fill (#27738).
+    with_shape(s, id, "Set Shape Layer Fill", |shape, _| {
         shape.fill = Some(fill);
         Ok(())
     })?;
@@ -85,7 +86,7 @@ pub(super) fn paste_shape_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     let (stroke, use_aligned_rendering) = s.path_stroke_clipboard.clone().ok_or_else(|| EngineError::Other("no shape stroke copied".into()))?;
     let id = layer_id(s, p)?;
     with_shape(s, id, "Paste Complete Stroke", |shape, _| {
-        shape.stroke = Some(stroke);
+        shape.stroke = stroke;
         shape.use_aligned_rendering = use_aligned_rendering;
         Ok(())
     })?;
@@ -316,6 +317,88 @@ pub fn line_frame_scale(live: &LiveShape, new_length: f64, new_thickness: f64) -
     // would leave the outline resized but drop its live controls: no edit. A line that is
     // already not drawable that way resizes as before.
     (keeps_live(live, &m) || !keeps_live(live, &Affine::IDENTITY)).then_some(m)
+}
+
+/// The shortest a drag of an end makes a line, in pixels: as short as one with an arrowhead can be.
+const MIN_DRAGGED_LENGTH: f64 = 1.0;
+
+/// The shortest a drag of an end or a `scaleLength` makes `live`, `old` pixels long: 1 px or
+/// [`line_frame_min_size`], whichever is longer, and no longer than it is.
+fn shortest_dragged(live: &LiveShape, old: f64) -> f64 {
+    line_frame_min_size(live).map_or(0.0, |(min, _)| min).max(MIN_DRAGGED_LENGTH).min(old)
+}
+
+/// A live line made `factor` times as long along its own direction (`shape.edit` `scaleLength`), with the point `keep`
+/// names staying: "from", "to" or "middle". The weight and the arrowhead width stay; with an arrowhead on, its length
+/// scales with the line, past the 50,000 px an explicit length is held to, as a box transform scales it, and never under
+/// 0.1 px. It stops at [`shortest_dragged`].
+///
+/// `None` for another live shape, a degenerate line, another `keep`, or a result that is not finite. Never panics.
+fn line_length_scaled(live: &LiveShape, factor: f64, keep: &str) -> Option<LiveShape> {
+    let LineFrame { from: start, u, length: old, .. } = line_frame(live)?;
+    let new = (old * factor).max(shortest_dragged(live, old));
+    let scale = new / old;
+    // Where the new start is along the line, from the old one.
+    let first = match keep {
+        "from" => 0.0,
+        "to" => old - new,
+        "middle" => (old - new) / 2.0,
+        _ => return None,
+    };
+    if !scale.is_finite() {
+        return None;
+    }
+    let mut line = live.clone();
+    // The same length: the ends stay exactly as they are, not recomputed.
+    if (scale - 1.0).abs() < 1e-9 {
+        return Some(line);
+    }
+    let point = |d: f64| [start[0] + u[0] * d, start[1] + u[1] * d];
+    match &mut line {
+        LiveShape::Line { from, to, .. } => (*from, *to) = (point(first), point(first + new)),
+        LiveShape::ArrowLine { from, to, start, end, length: head, .. } => {
+            (*from, *to) = (point(first), point(first + new));
+            if *start || *end {
+                *head = (*head * scale).max(0.1);
+                if !head.is_finite() {
+                    return None;
+                }
+            }
+        }
+        _ => return None,
+    }
+    Some(line)
+}
+
+/// A live line whose end (`to`, or `from` when `moves_to` is false) is dragged to `at` (#33235): it only gets longer or
+/// shorter. The end goes to the projection of `at` on the line and the other end stays, or with `centred` (Alt) the
+/// midpoint stays and both ends move. A drag up to or past the other end stops at 1 px or at [`line_frame_min_size`],
+/// whichever is longer; a line that is shorter already gets no shorter.
+///
+/// Gives the line as dragged and the `shape.edit` `scaleLength` that makes it. That is relative to the line, so a
+/// recorded drag resizes the line it plays on rather than moving it to the recorded ends.
+///
+/// `None` (no edit) for another live shape, a degenerate line, a point that is not finite, or an end that does not
+/// move. Never panics.
+pub fn line_end_dragged(live: &LiveShape, moves_to: bool, at: [f64; 2], centred: bool) -> Option<(LiveShape, Value)> {
+    let LineFrame { from: start, u, length: old, .. } = line_frame(live)?;
+    let along = (at[0] - start[0]) * u[0] + (at[1] - start[1]) * u[1];
+    // The dragged end's distance from the end that stays.
+    let reach = if moves_to { along } else { old - along };
+    let wanted = if centred { 2.0 * reach - old } else { reach };
+    if !wanted.is_finite() {
+        return None;
+    }
+    let factor = wanted.max(shortest_dragged(live, old)) / old;
+    if (factor - 1.0).abs() < 1e-9 {
+        return None;
+    }
+    let keep = match (centred, moves_to) {
+        (true, _) => "middle",
+        (false, true) => "from",
+        (false, false) => "to",
+    };
+    Some((line_length_scaled(live, factor, keep)?, json!({"factor": factor, "keep": keep})))
 }
 
 /// Whether `m` scales a live line only along and across itself (a non-trivial [`line_frame_scale`]):
@@ -827,6 +910,9 @@ fn edit_gradient_stop(sh: &mut ShapeLayer, p: &Value, cmd: &str) -> Result<()> {
     Ok(())
 }
 
+/// The History name of a fill colour changed in Layer Content Options, the same as a Solid Color fill layer's (#27157).
+pub const MODIFY_COLOR_FILL: &str = "Modify Color Fill Layer";
+
 pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.edit";
     if p.get("historyName").is_some_and(|v| !v.is_null() && v.as_str() != Some("Edit Shape")) {
@@ -840,7 +926,25 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) => edit_history_name(s, id, p),
         // Path Selection's drag of the whole shape (#13290).
         Some(v) if v.as_str() == Some(super::paths::DRAG_PATHS) => super::paths::DRAG_PATHS,
-        Some(_) => return Err(bad(CMD, "`stepName` must be \"Drag Paths\"")),
+        // Layer Content Options' Color Picker (Solid Color) changing the fill, as a Solid Color fill layer's (#27157).
+        Some(v) if v.as_str() == Some(MODIFY_COLOR_FILL) && p.get("fill").is_some() => MODIFY_COLOR_FILL,
+        // The Line tool's end handles (#33235). A locked position refuses them, as it refuses the shape tools' box.
+        Some(v) if v.as_str() == Some(crate::transform_cmds::TRANSFORM_PATH) => {
+            if s.active().is_some_and(|st| st.doc.effective_locks(id).position) {
+                return Err(EngineError::Other("shape layer is locked".into()));
+            }
+            crate::transform_cmds::TRANSFORM_PATH
+        }
+        // The Curvature Pen's clicks on the shape layer it is drawing (#12752).
+        Some(v) => super::paths::PEN_STEP_NAMES.into_iter().find(|&n| v.as_str() == Some(n)).ok_or_else(|| {
+            bad(
+                CMD,
+                format!(
+                    "`stepName` must be \"Drag Paths\", \"Transform Path\", \"Modify Color Fill Layer\" with `fill`, or a Pen step name: \"{}\"",
+                    super::paths::PEN_STEP_NAMES.join("\", \"")
+                ),
+            )
+        })?,
     };
     with_shape(s, id, label, |sh, layer| {
         if let Some(v) = p.get("path") {
@@ -866,20 +970,36 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
             "arrowConcavity",
             "fillsBox",
         ];
-        if geom_keys.iter().any(|k| p.get(*k).is_some()) {
+        let has_geometry = geom_keys.iter().any(|k| p.get(*k).is_some());
+        let next = if let Some(v) = p.get("scaleLength").filter(|v| !v.is_null()) {
+            if has_geometry || p.get("path").is_some() {
+                return Err(bad(CMD, "give `scaleLength` or the shape's geometry, not both"));
+            }
+            let factor = v.get("factor").and_then(Value::as_f64).filter(|f| f.is_finite() && *f > 0.0);
+            let keep = v.get("keep").and_then(Value::as_str).filter(|k| matches!(*k, "from" | "to" | "middle"));
+            let (Some(factor), Some(keep)) = (factor, keep) else {
+                return Err(bad(CMD, "`scaleLength` takes a `factor` above 0 and `keep`: \"from\", \"to\" or \"middle\""));
+            };
+            let line = sh.live.as_ref().and_then(|live| line_length_scaled(live, factor, keep));
+            Some(line.ok_or_else(|| bad(CMD, "`scaleLength` needs a live line it can resize"))?)
+        } else if has_geometry {
             let kind = p.get("kind").and_then(Value::as_str).map(str::to_string).or_else(|| sh.live.as_ref().map(|l| live_kind(l).to_string()));
             let kind = kind.ok_or_else(|| bad(CMD, "this shape has no live-shape parameters; pass `kind` or `path`"))?;
             // Explicit radii on a plain rectangle keep it a (now rounded) rectangle.
             let kind = if kind == "rect" && radii(p).is_some_and(|r| r.iter().any(|v| *v > 0.0)) { "roundedRect".to_string() } else { kind };
-            let l = live_from_params(CMD, &kind, p, sh.live.as_ref())?;
-            // A transformed live shape's path may carry nonuniform corner scaling
-            // that its scalar radii cannot represent. Re-entering unchanged values
-            // must not regenerate the outline and silently discard that geometry.
-            if sh.live.as_ref() != Some(&l) {
-                sh.path = vector::shapes::live_path(&l);
-                sh.live = Some(l);
-                sh.psd_raw = None;
-            }
+            Some(live_from_params(CMD, &kind, p, sh.live.as_ref())?)
+        } else {
+            None
+        };
+        // A transformed live shape's path may carry nonuniform corner scaling
+        // that its scalar radii cannot represent. Re-entering unchanged values
+        // must not regenerate the outline and silently discard that geometry.
+        if let Some(l) = next
+            && sh.live.as_ref() != Some(&l)
+        {
+            sh.path = vector::shapes::live_path(&l);
+            sh.live = Some(l);
+            sh.psd_raw = None;
         }
         if let Some(m) = nums::<6>(p, "transform") {
             transform_shape(sh, &Affine { m });

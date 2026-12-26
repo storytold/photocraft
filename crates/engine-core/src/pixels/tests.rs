@@ -153,6 +153,45 @@ fn tiled_adjustment_matches_one_pass_over_the_content() {
     }
 }
 
+/// Image › Adjustments › Gradient Map on an 8-bit layer writes what its preview, an adjustment
+/// layer over that layer, shows: the slope-scaled dither, at the same document pixels (#14700).
+#[test]
+fn eight_bit_gradient_map_command_matches_its_adjustment_layer_preview() {
+    let fmt = PixelFormat::RGBA8;
+    let r = Rect::new(3, 5, 259, 13);
+    let mut s = Surface::new(fmt);
+    let ramp: Vec<f32> = (r.y0..r.y1)
+        .flat_map(|_| {
+            (r.x0..r.x1).flat_map(|x| {
+                let v = (x - r.x0) as f32 / 255.0;
+                from_rgba(&fmt, [v, v, v, 1.0])
+            })
+        })
+        .collect();
+    s.write_region(r, &ramp);
+    // A steep ramp, where the slope-scaled noise moves pixels several levels.
+    let adj = crate::adjust_params::from_params("gradientMap", &json!({"stops": [[0.4, "#000000"], [0.6, "#ffffff"]], "dither": true}), None, ColorMode::Rgb)
+        .unwrap();
+
+    let mut doc = Document::new("gradient map", Size::new(270, 20), ColorMode::Rgb, SampleType::U8);
+    let mut base = Layer::raster("ramp", fmt);
+    *base.surface_mut().unwrap() = s.clone();
+    doc.layers.push(base);
+    doc.layers.push(Layer::new("map", photocraft_doc::LayerContent::Adjustment(adj.clone())));
+    let preview = photocraft_compose::render(&doc, r);
+
+    adjust_surface(&mut s, &adj, None, ColorMode::Rgb).unwrap();
+    let got = s.read_region(r);
+    let level = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round();
+    let mut worst = 0.0f32;
+    for (p, q) in got.as_chunks::<4>().0.iter().zip(&preview.px) {
+        for ch in 0..3 {
+            worst = worst.max((level(p[ch]) - level(q[ch])).abs());
+        }
+    }
+    assert!(worst <= 1.0, "command and preview differ by {worst} levels");
+}
+
 #[test]
 fn an_empty_layer_is_left_alone() {
     let mut s = Surface::new(PixelFormat::RGBA8);

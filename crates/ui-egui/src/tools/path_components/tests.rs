@@ -17,6 +17,8 @@ use crate::vector_ui::pen_commit;
 fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
+    // The shape's contextual task bar (#29033) would take presses meant for the canvas.
+    app.ui.panels.context_task_bar = false;
     app.ui.tool = Tool::Pen;
     app.ui.tool_options.vector_mode = VectorMode::Shape;
     app
@@ -449,3 +451,5 @@ fn structural_selection_validation_is_cached_per_revision() {
     assert!(super::selected(&app).is_some());
     assert_eq!(computations(&app), 2, "only the next revision needs a new signature");
 }
+
+mod path_selection_several_paths_tests;
