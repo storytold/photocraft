@@ -625,9 +625,19 @@ impl PhotocraftApp {
                     crate::view_cmds::limit_activated_tab(self, before);
                 }
                 self.tell_side_results(id, reply);
+                // A Copy that runs as a job finds the area empty only later: its end alerts then.
+                if id == "edit.copy"
+                    && self.alerts_refusals()
+                    && let Some(job) = jobs_ui::pending_job(reply)
+                {
+                    self.jobs.alerting_copies.push(job);
+                }
             }
             Err(error) => {
                 let e = error.to_string();
+                if self.alerts_refusals() {
+                    self.alert_empty_area(&e);
+                }
                 if id == "file.scripts.imageProcessor" && e == "There were no source files that could be opened by PhotoCraft." {
                     crate::dialogs::alerts::alert(self, e.clone());
                 }
@@ -653,6 +663,22 @@ impl PhotocraftApp {
             self.session.edit_prefs(|prefs| prefs.script_events.enabled = true);
         }
         r
+    }
+
+    /// Whether a refusal may open an alert: the command was picked in the app, not sent by `engine.execute` or run as
+    /// a step of an action, which get the error alone.
+    fn alerts_refusals(&self) -> bool {
+        self.run_depth == 1 && !self.programmatic_playback
+    }
+
+    /// Opens the alert for a Copy or Cut `error` that says the selected area is empty (#29664); false for any other.
+    pub(crate) fn alert_empty_area(&mut self, error: &str) -> bool {
+        use photocraft_engine::edit_cmds::{EMPTY_AREA_COPY, EMPTY_AREA_CUT};
+        let empty = matches!(error, EMPTY_AREA_COPY | EMPTY_AREA_CUT);
+        if empty {
+            crate::dialogs::alerts::alert(self, refusal_status(error));
+        }
+        empty
     }
 
     /// Keep one view per document, in tab order: a view and its windows stay with their document
@@ -1154,6 +1180,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use crate::shortcut_dispatch::LAYER_LOCKED;
     use photocraft_engine::adjust_cmds::{BRIGHTNESS_CONTRAST_EMPTY, BRIGHTNESS_CONTRAST_UNAVAILABLE, exposure_mode_refusal_parts};
     use photocraft_engine::commands::GROUP_LOCKED;
+    use photocraft_engine::edit_cmds::{EMPTY_AREA_COPY, EMPTY_AREA_CUT};
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
     use photocraft_engine::filters::BOX_BLUR_EMPTY;
     use photocraft_engine::filters::SELECTED_AREA_EMPTY;
@@ -1182,6 +1209,8 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         SMART_CONTENTS_OPEN,
         COLOR_BALANCE_BITMAP_ALERT,
         SELECTED_AREA_EMPTY,
+        EMPTY_AREA_COPY,
+        EMPTY_AREA_CUT,
     ]
     .into_iter()
     .find_map(|reason| {
@@ -1195,6 +1224,8 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
             GROUP_LOCKED => tl!("Could not complete your request because its group is locked"),
             COLOR_BALANCE_BITMAP_ALERT => tl!("The command \"Color Balance\" is not currently available."),
             SELECTED_AREA_EMPTY => tl!("Could not complete the command because the selected area is empty."),
+            EMPTY_AREA_COPY => tl!("Copy found no pixels: the selected area is empty."),
+            EMPTY_AREA_CUT => tl!("Cut found no pixels: the selected area is empty."),
             SMART_CONTENTS_OPEN => {
                 tl!("a smart object's contents are open for editing; close the contents document (save it first to keep its edits) before converting it")
             }

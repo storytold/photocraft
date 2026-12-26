@@ -248,6 +248,8 @@ pub struct JobsUi {
     /// Ticked "Don't show again" boxes waiting for their background command: the preference is kept when the job is
     /// done, and forgotten when it fails or is cancelled.
     pub(crate) skip_when_done: Vec<(JobId, &'static str)>,
+    /// The background copies picked in the app: an empty selected area opens an alert when they end (#29664).
+    pub(crate) alerting_copies: Vec<JobId>,
     /// The Data Sets as Files runs waiting for their background exports (#13768), one per job: each asks about a
     /// missing image when its own job ends.
     pub(crate) data_sets: Vec<(JobId, crate::view_cmds::dialogs::DataSetsRun)>,
@@ -1042,6 +1044,9 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     let loads = app.jobs.panel_channel_loads.len();
     app.jobs.panel_channel_loads.retain(|id| *id != e.id);
     let panel_channel_load = app.jobs.panel_channel_loads.len() < loads;
+    let copies = app.jobs.alerting_copies.len();
+    app.jobs.alerting_copies.retain(|id| *id != e.id);
+    let alerting_copy = app.jobs.alerting_copies.len() < copies;
     // Taken however the job ended; kept below only when it is done.
     let skip = app.jobs.skip_when_done.iter().position(|(id, _)| *id == e.id).map(|index| app.jobs.skip_when_done.remove(index).1);
     let skip = skip.filter(|_| matches!(e.outcome, JobOutcome::Done(_)));
@@ -1192,7 +1197,12 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
                 app.jobs.close_after_saves = false;
             }
             app.sync_views();
-            notices::error(app, format!("{}: {err}", e.label));
+            if alerting_copy && app.alert_empty_area(&err) {
+                app.ui.status = crate::app::refusal_status(&err);
+                app.ui.status_error = true;
+            } else {
+                notices::error(app, format!("{}: {err}", e.label));
+            }
         }
         JobOutcome::Cancelled => {
             app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", &e.label)]);

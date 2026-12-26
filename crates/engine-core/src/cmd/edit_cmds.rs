@@ -437,6 +437,11 @@ fn marquee_bounds(mask: &Surface, canvas: Rect, pixels: Rect, check: &dyn Fn() -
 trait CopyWork: FnOnce(&dyn Fn() -> Result<()>) -> Result<Clip> + Send + 'static {}
 impl<F: FnOnce(&dyn Fn() -> Result<()>) -> Result<Clip> + Send + 'static> CopyWork for F {}
 
+/// Copy's and Cut's refusal of a selection that holds only transparent pixels of the active pixel
+/// layer (#29664). The shell shows it as an alert.
+pub const EMPTY_AREA_COPY: &str = "Copy found no pixels: the selected area is empty.";
+pub const EMPTY_AREA_CUT: &str = "Cut found no pixels: the selected area is empty.";
+
 /// Everything [`copy`] needs from the session, checked now; the returned work reads the pixels
 /// and builds the clip, on any thread.
 /// `check` is called between steps and tile batches; an error (a cancelled job) stops the work.
@@ -447,6 +452,8 @@ fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl Copy
     let canvas = d.doc.bounds();
     let selection = d.doc.selection.clone();
     let raster = merged || matches!(d.active_layer.and_then(|id| d.doc.layer(id)).map(|l| &l.content), Some(LayerContent::Raster(_)));
+    // Copy Merged, a copy without a selection and other kinds of layers keep the general message.
+    let empty_area = (raster && !merged && selection.is_some()).then_some(if what == "Cut" { EMPTY_AREA_CUT } else { EMPTY_AREA_COPY });
     let (resolution, doc_id) = (d.doc.resolution_dpi, d.doc.id);
     let (source, layers, pick) = if merged {
         let boards = d.doc.artboards().into_iter().map(|(id, _, b)| (id, b.rect)).collect();
@@ -496,8 +503,11 @@ fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl Copy
                 Clip { components: None, layers, bounds, ..clip }
             }
         };
-        if clip.bounds.is_empty() {
-            return Err(EngineError::Other("Could not copy: the selected area is empty".into()));
+        // A transparent pixel can still store a colour, which `bounds` counts. A Multichannel layer's
+        // samples are its inks, so there every stored sample is content.
+        let transparent = || empty_area.is_some() && clip.surface.format().mode != ColorMode::Multichannel && clip.surface.covered_bounds().is_empty();
+        if clip.bounds.is_empty() || transparent() {
+            return Err(EngineError::Other(empty_area.unwrap_or("Could not copy: the selected area is empty").into()));
         }
         let board = match pick {
             BoardPick::Known(board) => board,
