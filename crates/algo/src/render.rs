@@ -46,10 +46,12 @@ fn wrap_cells(period: Option<u32>, scale: u32, octave: u32) -> Option<i32> {
 /// The lattice cells octave 0 spans along an axis that tiles every `period` px when Clouds' own
 /// cells don't fit it (see [`wrap_cells`]) but the period is a multiple of 128 px, as the
 /// reference application's Clouds tile there (#30230): the whole number of cells nearest to the
-/// `4 · period / scale` that fall in it, at least 1, with the period. Along that axis the cells
-/// are then `period / n` px instead of `scale / 4` (a 384 × 256 render's 96 px cells become
-/// 85⅓ px down the 256 px side), so every octave wraps. `None` where the lattice fits as it is or
-/// the period isn't a multiple of 128 px; those axes keep [`wrap_cells`].
+/// `4 · period / scale` that fall in it, at least 2, with the period (one cell would map both
+/// of its lattice lines to the same hash and leave the largest octave flat along that axis).
+/// Along that axis the cells are then `period / n` px instead of `scale / 4` (a 384 × 256
+/// render's 96 px cells become 85⅓ px down the 256 px side), so every octave wraps. `None` where
+/// the lattice fits as it is or the period isn't a multiple of 128 px; those axes keep
+/// [`wrap_cells`].
 fn fitted_cells(period: Option<u32>, scale: u32) -> Option<(i32, u32)> {
     let p = period?;
     if scale == 0 || !p.is_multiple_of(128) || wrap_cells(Some(p), scale, 0).is_some() {
@@ -57,7 +59,7 @@ fn fitted_cells(period: Option<u32>, scale: u32) -> Option<(i32, u32)> {
     }
     let (p64, s64) = (u64::from(p), u64::from(scale));
     let n = (p64 * 8 + s64) / (s64 * 2);
-    Some((i32::try_from(n.max(1)).ok()?, p))
+    Some((i32::try_from(n.max(2)).ok()?, p))
 }
 
 /// [`clouds_at`] with its [`Lattice`] worked out for one point.
@@ -508,7 +510,8 @@ mod clouds_tests {
 
     /// 512 × 2047: a 512 px width whose lattice doesn't fit it (the cloud size is 2047 / 4 =
     /// 511.75 px, so 512 px hold 1.0005 cells). Before #30230 no octave wrapped and it kept a
-    /// seam; now its cells along x are fitted to one per 512 px and it tiles left to right. Down
+    /// seam; now its cells along x are fitted to two per 512 px (one would leave the largest
+    /// octave flat along x) and it tiles left to right. Down
     /// the 2047 px side nothing changed: the first column is still upstream's from before #8999
     /// (computed with its `clouds_value`, seed 7).
     #[test]
@@ -518,7 +521,9 @@ mod clouds_tests {
         let period = (tile_period(w), tile_period(h));
         assert_eq!(period, (Some(512), None));
         assert_eq!((0..8).find_map(|o| wrap_cells(period.0, scale, o)), None, "no octave fits as it is");
-        assert_eq!(fitted_cells(period.0, scale), Some((1, 512)));
+        assert_eq!(fitted_cells(period.0, scale), Some((2, 512)));
+        assert_eq!(fitted_cells(Some(128), cloud_scale(128, 1024)), Some((2, 128)), "never a single cell");
+        assert_eq!(fitted_cells(Some(128), cloud_scale(128, 2048)), Some((2, 128)), "never a single cell");
         assert_eq!(fitted_cells(Some(256), cloud_scale(256, 1024)), None, "fits as it is");
         assert_eq!(wrap_cells(Some(256), cloud_scale(256, 1024), 0), Some(1));
         let (seam, inside) = jumps(w, h);
