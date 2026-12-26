@@ -1,11 +1,11 @@
-//! Adaptive Wide Angle warps the whole pixel layer whatever is selected (#27516). Lens Correction, the RAW Develop Filter
-//! and a smart object's filter still take the selection.
+//! Adaptive Wide Angle (#27516) and Lens Correction (#30703) warp the whole pixel layer.
+//! RAW Develop and a smart object's filter still take the selection.
 
 use photocraft_doc::LayerContent;
 use photocraft_raster::{Surface, from_rgba};
-use serde_json::{Value, json};
+use serde_json::json;
 
-use super::{LENS, RAW, WIDE};
+use super::{RAW, WIDE};
 use crate::Session;
 
 const W: i32 = 120;
@@ -60,15 +60,19 @@ fn changed(s: &Session, before: &Surface) -> (usize, usize) {
 
 #[test]
 fn a_selection_does_not_change_the_result_on_a_pixel_layer() {
+    check_whole_layer(wide);
+}
+
+pub(super) fn check_whole_layer(apply: impl Fn(&mut Session)) {
     let mut whole = session(false);
-    wide(&mut whole);
+    apply(&mut whole);
     for feather in [0, 8] {
         let mut s = session(false);
         let before = pixels(&s);
         select_left_half(&mut s, feather);
         let selected = selection(&s);
         let steps = s.active().unwrap().history.past_len();
-        wide(&mut s);
+        apply(&mut s);
         assert!(pixels(&s) == pixels(&whole), "feather {feather}: the corner outside the selection is {:?}", pixels(&s).rgba(W - 2, 2));
         assert!(selected.is_some() && selection(&s) == selected, "feather {feather}: the selection stays");
         assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "feather {feather}: one undo step");
@@ -127,14 +131,11 @@ fn a_smart_object_still_hands_the_selection_to_the_smart_filter() {
 }
 
 #[test]
-fn lens_correction_and_the_raw_develop_filter_still_stay_inside_the_selection() {
-    let calls: [(&str, Value); 2] = [(LENS, json!({"distortion": 60})), (RAW, json!({"exposure": -1.0}))];
-    for (command, params) in calls {
-        let mut s = session(false);
-        let before = pixels(&s);
-        select_left_half(&mut s, 0);
-        s.execute(command, params).unwrap();
-        let (left, right) = changed(&s, &before);
-        assert!(left > 0 && right == 0, "{command}: {left} changed on the left, {right} on the right");
-    }
+fn the_raw_develop_filter_stays_inside_the_selection() {
+    let mut s = session(false);
+    let before = pixels(&s);
+    select_left_half(&mut s, 0);
+    s.execute(RAW, json!({"exposure": -1.0})).unwrap();
+    let (left, right) = changed(&s, &before);
+    assert!(left > 0 && right == 0, "{left} changed on the left, {right} on the right");
 }
