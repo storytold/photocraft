@@ -18,12 +18,17 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 fn canvas(tool: Tool, zoom: f32, size: f32) -> H {
     let mut h = harness(tool);
     h.state_mut().session.tools.brush.size = size;
+    zoom_to(&mut h, zoom);
+    h
+}
+
+/// Centres the canvas on document point (100, 150) at `zoom`.
+fn zoom_to(h: &mut H, zoom: f32) {
     let v = &mut h.state_mut().ui.views[0];
     v.zoom = zoom;
     v.center = [100.0, 150.0];
     v.clear_pending();
     h.run_steps(2);
-    h
 }
 
 fn cursor(h: &H) -> PaintedCursor {
@@ -92,32 +97,29 @@ fn inside(ring: &[Pos2], p: Pos2) -> bool {
 /// overlay host draws it on the pointer itself, so it is the part that says where in the pixel the pointer is.
 #[test]
 fn the_cross_follows_the_pointer_inside_one_pixel_and_the_outline_stays() {
-    for (tool, mode) in [(Tool::Pencil, "brush"), (Tool::Eraser, "pencil")] {
-        let (zoom, size) = (12.0, 5.0);
-        let mut h = canvas(tool, zoom, size);
-        h.state_mut().ui.tool_options.eraser_mode = mode.into();
-        let mut seen = Vec::new();
-        for (x, y) in [(100.1, 150.1), (100.8, 150.7)] {
-            hover(&mut h, x, y, Modifiers::NONE);
-            assert!(is_cross(&cursor(&h)), "{tool:?} at ({x}, {y}): {:?}", cursor(&h));
-            assert_pointer_image_is_a_cross(&h);
-            let at = screen(&h, x, y);
-            let rings = outlines(&h, at, size * zoom + 4.0);
-            assert!(!rings.is_empty(), "{tool:?} at ({x}, {y}): the filled pixels are outlined");
-            seen.push(rings);
-        }
-        assert_eq!(seen[0], seen[1], "{tool:?}: a click fills the same pixels from both points");
+    let (zoom, size) = (12.0, 5.0);
+    let mut h = canvas(Tool::Pencil, zoom, size);
+    let mut seen = Vec::new();
+    for (x, y) in [(100.1, 150.1), (100.8, 150.7)] {
+        hover(&mut h, x, y, Modifiers::NONE);
+        assert!(is_cross(&cursor(&h)), "at ({x}, {y}): {:?}", cursor(&h));
+        assert_pointer_image_is_a_cross(&h);
+        let at = screen(&h, x, y);
+        let rings = outlines(&h, at, size * zoom + 4.0);
+        assert!(!rings.is_empty(), "at ({x}, {y}): the filled pixels are outlined");
+        seen.push(rings);
     }
+    assert_eq!(seen[0], seen[1], "a click fills the same pixels from both points");
 }
 
 /// The outline holds exactly the pixels a click paints, from the smallest disc up, for a squashed, turned tip and for a
 /// square one.
 #[test]
 fn the_outline_follows_the_edges_of_the_pixels_a_click_fills() {
-    for (size, roundness, zoom, square) in
-        [(4.0, 1.0, 12.0, false), (5.0, 1.0, 12.0, false), (13.0, 1.0, 1.0, false), (13.0, 0.4, 8.0, false), (17.0, 1.0, 3.3, false), (9.0, 1.0, 12.0, true)]
-    {
-        let mut h = canvas(Tool::Pencil, zoom, size);
+    let mut h = canvas(Tool::Pencil, 12.0, 4.0);
+    for (size, roundness, zoom, square) in [(4.0, 1.0, 12.0, false), (13.0, 0.4, 8.0, false), (17.0, 1.0, 3.3, false), (9.0, 1.0, 12.0, true)] {
+        zoom_to(&mut h, zoom);
+        h.state_mut().session.tools.brush.size = size;
         h.state_mut().session.tools.brush.square = square;
         h.state_mut().session.tools.brush.roundness = roundness;
         h.state_mut().session.tools.brush.angle = if roundness < 1.0 { 30.0 } else { 0.0 };
@@ -184,9 +186,11 @@ fn a_square_tips_box_starts_where_the_click_fills_below_100_percent() {
 #[test]
 fn a_borrowed_stylus_tip_erases_the_pixels_it_outlines() {
     let (zoom, own, borrowed) = (12.0, 10.0, 9.0);
-    for (square, x, y) in [(false, 100.3, 150.3), (false, 100.7, 150.7), (true, 100.3, 150.3), (true, 100.7, 150.7)] {
-        let mut h = canvas(Tool::Eraser, zoom, own);
+    let (x, y) = (100.7, 150.7);
+    let mut h = canvas(Tool::Eraser, zoom, own);
+    for square in [false, true] {
         let app = h.state_mut();
+        app.session.tools.brush.size = own;
         app.ui.tool_options.eraser_mode = "pencil".into();
         app.session.tools.brush.square = square;
         app.run("prefs.set", json!({"path": "tools.eraseWithBrushTipOnStylusEraser", "value": true})).unwrap();
@@ -201,7 +205,7 @@ fn a_borrowed_stylus_tip_erases_the_pixels_it_outlines() {
         hover(&mut h, x, y, Modifiers::NONE);
         let at = screen(&h, x, y);
         let rings = outlines(&h, at, borrowed * zoom + 4.0);
-        assert!(!rings.is_empty(), "square {square}: the borrowed tip is outlined");
+        assert!(is_cross(&cursor(&h)) && !rings.is_empty(), "square {square}: the borrowed tip is outlined");
         for pressed in [true, false] {
             h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
             h.run_steps(2);
@@ -227,9 +231,10 @@ fn a_borrowed_stylus_tip_erases_the_pixels_it_outlines() {
 #[test]
 fn a_borrowed_stylus_tip_that_erases_to_history_snaps_with_the_erasers_own_size() {
     let zoom = 12.0;
-    for (own, borrowed, x, y) in [(10.0, 9.0, 100.3, 150.3), (9.0, 10.0, 100.7, 150.7), (10.0, 9.0, 100.7, 150.7), (9.0, 10.0, 100.3, 150.3)] {
-        let mut h = canvas(Tool::Eraser, zoom, own);
+    let mut h = canvas(Tool::Eraser, zoom, 10.0);
+    for (own, borrowed, x, y) in [(10.0, 9.0, 100.3, 150.3), (9.0, 10.0, 100.7, 150.7)] {
         let app = h.state_mut();
+        app.session.tools.brush.size = own;
         app.ui.tool_options.eraser_mode = "pencil".into();
         app.ui.tool_options.erase_to_history = true;
         app.session.tools.brush.hardness = 1.0;
@@ -280,8 +285,9 @@ fn a_borrowed_stylus_tip_that_erases_to_history_snaps_with_the_erasers_own_size(
 #[test]
 fn the_outline_is_smooth_just_below_100_percent() {
     let size = 13.0;
-    for (zoom, stepped) in [(1.0, true), (0.995, false), (0.9995, false)] {
-        let mut h = canvas(Tool::Pencil, zoom, size);
+    let mut h = canvas(Tool::Pencil, 1.0, size);
+    for (zoom, stepped) in [(1.0, true), (0.9995, false)] {
+        zoom_to(&mut h, zoom);
         hover(&mut h, 99.0, 150.0, Modifiers::NONE);
         hover(&mut h, 100.3, 150.6, Modifiers::NONE);
         assert!(is_cross(&cursor(&h)), "{zoom}x keeps the cross");

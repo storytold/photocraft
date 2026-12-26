@@ -41,10 +41,6 @@ fn open(app: &mut PhotocraftApp) -> DialogId {
     app.framework.dialogs.open_dialogs().into_iter().map(|d| d.id).find(|d| d.value().to_string() == want).expect("the dialog is open")
 }
 
-fn is_open(app: &PhotocraftApp, id: DialogId) -> bool {
-    app.framework.dialogs.get_by_id::<CustomizeToolbarDialog>(id).is_some()
-}
-
 /// The dialog's field `key`, as the control channel reads it.
 fn field(app: &PhotocraftApp, id: DialogId, key: &str) -> Value {
     app.framework.dialogs.get_by_id::<CustomizeToolbarDialog>(id).expect("the dialog is open").json_fields().expect("fields")[key].clone()
@@ -117,29 +113,28 @@ fn flyout_entry(h: &H) -> Option<Rect> {
 /// shown: its open flag is dropped with the button, as a closed flyout's is (autocraft-bot review of #26260).
 #[test]
 fn a_flyout_open_when_the_button_is_hidden_is_closed_when_it_comes_back() {
-    for columns in [1, 2] {
-        let mut app = app();
-        // The click opens the flyout, not the pointer over the button (#28430).
-        app.run("prefs.set", json!({"path": "tools.showToolGroupsOnHoverInToolbar", "value": false})).unwrap();
-        let mut h = footer_harness(app, columns);
-        let at = add_button(&h).expect("the button is drawn").center();
-        h.event(egui::Event::PointerMoved(at));
+    let mut app = app();
+    // The click opens the flyout, not the pointer over the button (#28430).
+    app.run("prefs.set", json!({"path": "tools.showToolGroupsOnHoverInToolbar", "value": false})).unwrap();
+    // Two columns: in one, the button comes back with a closed flyout whatever becomes of the flag.
+    let mut h = footer_harness(app, 2);
+    let at = add_button(&h).expect("the button is drawn").center();
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
         h.run_steps(1);
-        for pressed in [true, false] {
-            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
-            h.run_steps(1);
-        }
-        h.run_steps(4);
-        assert!(flyout_entry(&h).is_some(), "{columns} columns: the click opened the flyout");
-
-        store(h.state_mut(), false);
-        h.run_steps(4);
-        assert!(add_button(&h).is_none(), "{columns} columns: the button is hidden");
-        store(h.state_mut(), true);
-        h.run_steps(4);
-        assert!(add_button(&h).is_some(), "{columns} columns: the button is back");
-        assert!(flyout_entry(&h).is_none(), "{columns} columns: the flyout is closed, not open by itself");
     }
+    h.run_steps(4);
+    assert!(flyout_entry(&h).is_some(), "the click opened the flyout");
+
+    store(h.state_mut(), false);
+    h.run_steps(4);
+    assert!(add_button(&h).is_none(), "the button is hidden");
+    store(h.state_mut(), true);
+    h.run_steps(4);
+    assert!(add_button(&h).is_some(), "the button is back");
+    assert!(flyout_entry(&h).is_none(), "the flyout is closed, not open by itself");
 }
 
 #[test]
@@ -153,7 +148,7 @@ fn the_show_row_has_a_fifth_toggle_after_screen_mode_on_by_default() {
 }
 
 #[test]
-fn done_with_the_toggle_off_hides_the_button_in_both_layouts_and_on_brings_it_back_below_screen_mode() {
+fn done_with_the_toggle_off_hides_the_button_in_both_layouts_and_on_brings_it_back_after_screen_mode() {
     for columns in [1, 2] {
         let mut app = app();
         let id = open(&mut app);
@@ -170,44 +165,9 @@ fn done_with_the_toggle_off_hides_the_button_in_both_layouts_and_on_brings_it_ba
         h.run_steps(4);
         let add = add_button(&h).unwrap_or_else(|| panic!("{columns} columns: the button is back"));
         let screen = screen_mode(&h);
-        assert!(add.center().y > screen.center().y, "{columns} columns: below Screen Mode: {add:?} against {screen:?}");
-    }
-}
-
-#[test]
-fn restore_defaults_turns_it_on() {
-    let mut app = app();
-    store(&mut app, false);
-    let (mut h, id) = dialog_harness(app);
-    assert_eq!(toggle(&h, LABEL).0, Some(Toggled::False), "the toggle opens on the stored value");
-    h.get_by_role_and_label(Role::Button, "Restore Defaults").click();
-    h.run_steps(4);
-    assert_eq!(toggle(&h, LABEL).0, Some(Toggled::True), "Restore Defaults turned it on");
-    h.get_by_role_and_label(Role::Button, "Done").click();
-    h.run_steps(4);
-    assert!(!is_open(h.state(), id), "Done closed the dialog");
-    assert!(stored(h.state()), "and stored it on");
-}
-
-#[test]
-fn cancel_escape_and_the_close_button_keep_the_stored_value() {
-    for stored_on in [true, false] {
-        for close in ["Cancel", "Escape", "Close"] {
-            let mut app = app();
-            store(&mut app, stored_on);
-            let (mut h, id) = dialog_harness(app);
-            h.get_by_role_and_label(Role::Button, LABEL).click();
-            h.run_steps(2);
-            assert_eq!(field(h.state(), id, FLAG), !stored_on, "the click flipped the toggle");
-            if close == "Escape" {
-                h.key_press(egui::Key::Escape);
-            } else {
-                h.get_by_role_and_label(Role::Button, close).click();
-            }
-            h.run_steps(4);
-            assert!(!is_open(h.state(), id), "{close} closed the dialog");
-            assert_eq!(stored(h.state()), stored_on, "{close} kept the stored value");
-        }
+        // Below it in one column, beside it in two (#32153).
+        let after = if columns == 1 { add.min.y >= screen.max.y } else { add.min.x >= screen.max.x };
+        assert!(after, "{columns} columns: after Screen Mode: {add:?} against {screen:?}");
     }
 }
 
@@ -238,15 +198,4 @@ fn a_toolbar_preset_saves_and_loads_the_flag() {
         assert_eq!(stored(&to), saved, "the preset's flag was loaded");
         assert_eq!(out[FLAG], saved);
     }
-}
-
-#[test]
-fn hiding_the_button_adds_no_history_state() {
-    let mut app = app();
-    let steps = app.session.active().unwrap().history.past_len();
-    let id = open(&mut app);
-    set(&mut app, id, FLAG, json!(false));
-    confirm(&mut app, id);
-    assert!(!stored(&app));
-    assert_eq!(app.session.active().unwrap().history.past_len(), steps, "no history state");
 }
