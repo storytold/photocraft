@@ -478,8 +478,8 @@ fn full_layout(glyphs_icon: bool) -> Layout<String> {
     let expanded = Column::new(EXPANDED_GROUPS.iter().map(|key| workspace_group(key)).chain(std::iter::once(agent)).collect());
     let styles = Group::new(STYLE_GROUP.map(str::to_owned).to_vec(), 0);
     let icon_groups = LEGACY_GROUPS.iter().map(|(key, _)| *key).filter(|key| !EXPANDED_GROUPS.contains(key)).map(workspace_group);
-    let [width, height] = GLYPHS_FLYOUT;
-    let glyphs = Group::new(vec!["glyphs".to_owned()], 0).with_flyout_width(Some(width)).with_flyout_height(Some(height));
+    let mut glyphs = Group::new(vec!["glyphs".to_owned()], 0);
+    [glyphs.flyout_width, glyphs.flyout_height] = GLYPHS_FLYOUT.map(Some);
     let icons = Column::new(icon_groups.chain(std::iter::once(styles)).chain(glyphs_icon.then_some(glyphs)).collect()).with_iconic(true);
     let canvas =
         Node::split(Axis::Y, SplitSize::FixedSecond(TIMELINE_HEIGHT), Node::tabs(vec![CANVAS.to_owned()], 0), Node::tabs(vec!["timeline".to_owned()], 0));
