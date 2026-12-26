@@ -74,4 +74,6 @@ fn a_list_item_still_fits_one_line_in_its_new_box() {
     let after = super::layout_at(72.0, paragraph);
     assert!(after.clusters[0].x > 48.0, "the text starts at the distance it has in a box");
     assert_eq!(after.lines.len(), 1);
+    // A wrapped line would be cut by the box, not counted.
+    assert!(!after.overflows(&paragraph.text), "the new box must keep the whole item");
 }
