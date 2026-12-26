@@ -1,5 +1,6 @@
 //! #28311: each built-in workspace opens the panels its kind of work needs, in the reference application's groups.
 
+use photocraft_engine::prefs::SavedPrefsExt;
 use serde_json::{Value, json};
 
 use super::{LEGACY_GROUPS, NOTES, PANELS, TOOLBAR};
