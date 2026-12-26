@@ -315,13 +315,13 @@ fn w_and_h_show_zero_for_no_shape_and_the_live_size_while_drawing() {
 fn a_curved_shape_is_measured_along_its_curve() {
     let mut h = bar(Tool::CurvaturePen);
     pick_mode(&mut h, "Shape");
-    for at in [[200.0, 70.0], [300.0, 150.0], [200.0, 230.0]] {
+    for at in [[200.0, 70.0], [300.0, 120.0], [240.0, 230.0]] {
         testing::click(h.state_mut(), at, Modifiers::NONE);
     }
     h.run_steps(2);
     let drawn = super::pen_path(h.state().ui.pen.as_ref().expect("still being drawn"));
-    let ((_, y0, _, y1), height) = (drawn.control_bounds().unwrap(), field_number(&h, "H:"));
-    assert!(height < y1 - y0 - 1.0, "the open curve reads {height}, its handles span {}", y1 - y0);
+    let ((x0, _, x1, _), width) = (drawn.control_bounds().unwrap(), field_number(&h, "W:"));
+    assert!(width < x1 - x0 - 1.0, "the open curve reads {width}, its handles span {}", x1 - x0);
 
     testing::click(h.state_mut(), [200.0, 70.0], Modifiers::NONE); // close
     h.run_steps(3);
