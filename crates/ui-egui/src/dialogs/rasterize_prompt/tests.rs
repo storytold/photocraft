@@ -420,6 +420,22 @@ fn filters_with_their_own_window_open_after_the_prompt() {
     }
 }
 
+/// The Filter Gallery refuses a 16-bit document whatever the layer, so a type layer there greys the entry instead of
+/// offering to rasterize it for nothing (#30204). A filter that takes the depth still asks.
+#[test]
+fn the_gallery_does_not_offer_to_rasterize_in_an_unsupported_document() {
+    let mut app = app_with(Kind::Type);
+    app.run("image.mode.bits16", json!({})).unwrap();
+    assert_eq!(active_content(&app), "Type");
+    let before = past(&app);
+    assert!(!crate::menus::is_enabled(&app, "filter.filterGallery"));
+    assert!(menu(&mut app, "filter.filterGallery").is_err());
+    assert!(prompt(&app).is_none());
+    assert_eq!((active_content(&app), past(&app)), ("Type", before));
+    menu(&mut app, BLUR).unwrap();
+    assert!(prompt(&app).is_some());
+}
+
 /// Last Filter asks only when there is a filter to repeat, then repeats it on the rasterized layer.
 #[test]
 fn last_filter_on_a_type_layer_needs_a_filter_to_repeat() {
@@ -468,10 +484,8 @@ fn every_filter_live_on_pixels_asks_on_a_type_layer() {
     assert!(asked > 40, "{asked} filters");
 }
 
-/// CodeRabbit on #10469: with a type layer's mask targeted in the Layers panel, filters edit the
-/// mask, so none asks to rasterize the text. Gaussian Blur opens on the mask; Liquify and Camera
-/// Raw, whose dialogs preview the layer's pixels, stay greyed. Targeting the type layer itself
-/// brings the prompt back.
+/// A type layer's mask can be filtered without rasterizing the text. Targeting the type
+/// layer itself brings the prompt back.
 #[test]
 fn a_type_layers_targeted_mask_never_asks_to_rasterize() {
     use photocraft_engine::{distort_cmds::LIQUIFY, lens_cmds::RAW};
@@ -486,9 +500,13 @@ fn a_type_layers_targeted_mask_never_asks_to_rasterize() {
         assert!(filter_needs(&app, id).is_none(), "{id}: no rasterize prompt on the mask");
     }
     for id in [LIQUIFY, RAW] {
-        assert!(!crate::menus::is_enabled(&app, id), "{id}: greyed on a type layer's mask");
-        let _ = menu(&mut app, id);
+        assert!(crate::menus::is_enabled(&app, id), "{id}: live on a type layer's mask");
+        menu(&mut app, id).unwrap();
         assert!(prompt(&app).is_none(), "{id}: no prompt from the menu either");
+        assert_eq!(crate::distort_ui::modal_workspace(&app), Some(id));
+        crate::menus::invoke(&mut app, &ctx, id, json!({"ui": {"cancel": true}})).unwrap();
+        assert!(crate::distort_ui::modal_workspace(&app).is_none());
+        assert_eq!(active_content(&app), "Type");
     }
     assert!(crate::menus::is_enabled(&app, BLUR));
     menu(&mut app, BLUR).unwrap();

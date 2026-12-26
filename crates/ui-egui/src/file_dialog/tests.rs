@@ -415,9 +415,16 @@ fn layered_save_respects_explicit_jpeg_choices() {
     confirm_options(&mut app);
     assert_eq!(*written.borrow(), ["/exports/chosen.jpeg"]);
     assert_eq!(app.session.active().unwrap().path.as_deref(), Some("/pics/My image.JPEG"));
-    // Explicit command paths carry the same choice and bypass the picker: without a JPEG answer
-    // JPEG Options still asks, and a `quality` answers it.
-    for command in ["file.save", "file.saveAs"] {
+    // Save As with an explicit path refuses the JPEG instead: it can't keep the layers, and the
+    // copy is Save a Copy's (#26060).
+    let (mut app, files, written) = jpeg_app(Some("/pics/My image.JPEG"), true);
+    let refused = menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "/exports/chosen.jpg", "quality": 8})).unwrap_err();
+    assert!(refused.contains("Save a Copy"), "{refused}");
+    assert!(files.requests().is_empty() && parked(&app).is_none() && written.borrow().is_empty());
+    // File › Save's explicit path carries the same choice and bypasses the picker: without a JPEG
+    // answer JPEG Options still asks, and a `quality` answers it.
+    {
+        let command = "file.save";
         let (mut app, files, written) = jpeg_app(Some("/pics/My image.JPEG"), true);
         menus::invoke(&mut app, &ctx, command, json!({"path": "/exports/chosen.jpg"})).unwrap();
         assert!(!app.file_dialog_open() && files.requests().is_empty());
@@ -1111,8 +1118,49 @@ fn export_contents_suggests_the_contents_file_name() {
 }
 
 #[test]
+fn export_contents_of_a_linked_or_unknown_layer_opens_no_picker() {
+    let (mut app, files, written, [a, _]) = smart_app();
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let linked = dir.path().join("linked.pcraft");
+    // A call that names a layer and no path reaches the desktop handler, which refuses an unknown layer with the engine's
+    // reason before it opens a picker.
+    let err = menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", json!({"layer": 999_999})).unwrap_err();
+    assert!(!err.is_empty());
+    assert_eq!(files.open(), 0, "no picker for an unknown layer");
+    app.run("layer.smartObjects.convertToLinked", json!({"layer": a, "path": linked.to_str().unwrap()})).unwrap();
+    for params in [json!({}), json!({"layer": a})] {
+        let err = menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", params.clone()).unwrap_err();
+        assert!(err.contains("linked"), "{params}: {err}");
+        assert_eq!(files.open(), 0, "no picker for a linked smart object: {params}");
+    }
+    assert!(written.borrow().is_empty());
+}
+
+#[test]
+fn export_contents_naming_its_layer_asks_for_that_smart_object_or_writes_to_the_path() {
+    let (mut app, files, written, [a, _]) = smart_app();
+    let ctx = egui::Context::default();
+    // A pixel layer on top is the active one: only the named layer can be what is exported.
+    app.run("layer.new.layer", json!({})).unwrap();
+    assert!(menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", json!({})).is_err(), "the active pixel layer is refused");
+    assert_eq!(files.open(), 0);
+    menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", json!({"layer": a})).unwrap();
+    assert_eq!(asked_save(&files), "Layer 1.pcraft", "the picker is for the named smart object");
+    answer(&files, chose("/out/named.pcraft"));
+    app.poll_file_dialog();
+    assert_eq!(*written.borrow(), ["/out/named.pcraft"]);
+    // With a path the engine writes the file, and no picker opens.
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("direct.pcraft");
+    menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", json!({"layer": a, "path": out.to_str().unwrap()})).unwrap();
+    assert_eq!(files.open(), 0, "no picker when the call gives its path");
+    assert!(std::fs::metadata(&out).is_ok_and(|m| m.len() > 0));
+}
+
+#[test]
 fn convert_to_linked_asks_where_to_write_the_contents() {
-    let (mut app, files, _, ids) = smart_app();
+    let (mut app, files, _, [id, copy]) = smart_app();
     let ctx = egui::Context::default();
     let dir = std::env::temp_dir().join(format!("pcraft-convert-linked-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -1124,9 +1172,8 @@ fn convert_to_linked_asks_where_to_write_the_contents() {
     assert!(!app.ui.status_error, "{}", app.ui.status);
     assert!(std::fs::metadata(&path).is_ok_and(|m| m.len() > 0));
     std::fs::remove_dir_all(&dir).ok();
-    for id in ids {
-        assert_eq!(smart_source(&app, id), photocraft_doc::SmartSource::Linked { path: path.clone() });
-    }
+    assert_eq!(smart_source(&app, id), photocraft_doc::SmartSource::Linked { path });
+    assert!(matches!(smart_source(&app, copy), photocraft_doc::SmartSource::Embedded { .. }), "the copy stays embedded (#26917)");
 }
 
 #[test]
@@ -1331,24 +1378,25 @@ fn openraster_save_never_overwrites_what_it_cannot_hold() {
     assert!(!st.is_dirty());
 }
 
-/// Save As to OpenRaster of a document it can't hold writes a copy, as Photoshop does for formats
-/// that can't keep everything: the document keeps its file and its unsaved state. An automation
-/// save without a path won't overwrite such an .ora either.
+/// Save As to OpenRaster of a document it can't hold is refused and names Save a Copy (#26060):
+/// nothing is written, and the document keeps its file and its unsaved state. An automation save
+/// without a path won't overwrite such an .ora either.
 #[test]
-fn save_as_openraster_of_what_it_cannot_hold_is_a_copy() {
+fn save_as_openraster_of_what_it_cannot_hold_is_refused() {
     let (mut app, _files, written) = app();
     app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
     app.session.active_mut().unwrap().path = Some("/pics/art.psd".into());
     let ctx = egui::Context::default();
-    menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "/pics/copy.ora"})).unwrap();
-    assert_eq!(*written.borrow(), ["/pics/copy.ora"]);
+    let refused = menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "/pics/copy.ora"})).unwrap_err();
+    assert!(refused.contains("Save a Copy"), "{refused}");
+    assert!(written.borrow().is_empty(), "no copy is written");
     let st = app.session.active().unwrap();
     assert_eq!(st.path.as_deref(), Some("/pics/art.psd"), "the document keeps its file");
     assert!(st.is_dirty());
     app.session.active_mut().unwrap().path = Some("/pics/art.ora".into());
     let err = app.save_automation(None).unwrap_err();
     assert!(err.contains("OpenRaster"), "{err}");
-    assert_eq!(written.borrow().len(), 1);
+    assert!(written.borrow().is_empty());
 }
 
 #[cfg(not(target_arch = "wasm32"))]

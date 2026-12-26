@@ -7,22 +7,26 @@ use std::ops::RangeInclusive;
 
 use craft::behavior::{EditEvents, IconId, Selection};
 use craft::draw::ui::brush_presets::{BrushCardPart, BrushCardParts};
-use craft::draw::ui::brush_settings::{BrushSizeField, DynamicControl, DynamicControlRow, TipAngle, TipEllipse};
+use craft::draw::ui::brush_settings::{BrushSettingsWords, BrushSizeField, DynamicControl, DynamicControlRow, TipAngle, TipEllipse};
 use craft::theme::variant::Tone;
+use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, EditResponse, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Divider, Icon, Shade, Text};
 use craft::ui::form::{Field, SliderField, SliderFieldLayout};
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::patterns::presets::{PresetBrowser, PresetEvent, PresetState, PresetView};
+use craft::ui::patterns::presets::{PresetBrowser, PresetEvent, PresetRowMenu, PresetState, PresetView};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
-use craft::ui::runtime::env::UnitKind;
+use craft::ui::runtime::env::{Env, UnitKind};
+use craft::ui::style::{StyleCx, TypeRole};
+use craft::ui::text::{NumberField, RangeAlert};
 use egui::Ui;
 use photocraft_engine::BrushSettings;
 use photocraft_engine::paint::{self, BrushPreset, Control, Dynamic, MAX_BRUSH_SIZE, MaskMode, Pattern, PatternStyle, TipShape};
 
-use super::brush_panel::brushes::{BrushKey, brush_source, current_key};
+use super::brush_panel::SECTIONS;
+use super::brush_panel::brushes::{BrushKey, brush_source, current_key, pencil_tip_source};
 use super::preset_browser::pattern_picker;
 use crate::PhotocraftApp;
 use crate::eraser_ui;
@@ -62,8 +66,8 @@ const PATTERNS: [(PatternStyle, &str); 5] = [
     (PatternStyle::Wash, "Wash"),
 ];
 
-/// The largest dual brush tip, in pixels.
-const MAX_DUAL_SIZE: f64 = 2500.0;
+/// The Control row of Roundness Jitter, whose Minimum row opens no range alert.
+const ROUNDNESS_CONTROL: &str = "brush-round-ctl";
 /// The tip grids' height before they scroll.
 const GRID_HEIGHT: f32 = 104.0;
 /// The longest side of a tile made from a library pattern.
@@ -79,6 +83,11 @@ pub(crate) struct SectionOut {
     pub picked: Option<BrushKey>,
     /// The history key of the last edit of the pass (`history_keys::coalesce`), for `commit_keyed`.
     pub key: Option<String>,
+    /// How many edit events the pass took in, whether or not they have a key (a one-step `Set` has none).
+    #[cfg(test)]
+    pub events: usize,
+    /// A value typed outside its field's range and clamped, for the range alert.
+    pub out_of_range: Option<RangeAlert>,
 }
 
 impl SectionOut {
@@ -87,6 +96,16 @@ impl SectionOut {
     pub(crate) fn merge(&mut self, later: SectionOut) {
         self.picked = later.picked.or(self.picked.take());
         self.key = later.key.or(self.key.take());
+        #[cfg(test)]
+        {
+            self.events += later.events;
+        }
+        self.held(later.out_of_range);
+    }
+
+    /// Takes a field's out-of-range report, when it has one: the last one of the frame stands.
+    fn held(&mut self, alert: Option<RangeAlert>) {
+        self.out_of_range = alert.or(self.out_of_range.take());
     }
 
     /// Takes the edit events of `edit` into the pass's key; whether it held any.
@@ -99,6 +118,10 @@ impl SectionOut {
         let mut any = false;
         for event in events.iter() {
             self.key = history_keys::coalesce("brush", event);
+            #[cfg(test)]
+            {
+                self.events += 1;
+            }
             any = true;
         }
         any
@@ -150,6 +173,78 @@ const AMOUNT: Shown = Shown::percent(0.0, 100.0);
 /// Tilt is stored in degrees (±90, W3C Pointer Events); Photoshop shows it as ±100 %.
 const TILT: Shown = Shown { factor: 100.0 / 90.0, min: -100.0, max: 100.0, unit: Some(UnitKind::Percent) };
 
+/// The captions of the pages' number rows, each on one line with its field.
+pub(super) const ROW_CAPTIONS: [&str; 39] = [
+    "Size",
+    "Angle:",
+    "Roundness:",
+    "Hardness",
+    "Size Jitter",
+    "Minimum Diameter",
+    "Tilt Scale",
+    "Angle Jitter",
+    "Roundness Jitter",
+    "Minimum Roundness",
+    "Scatter",
+    "Count",
+    "Count Jitter",
+    "Pattern Size",
+    "Scale",
+    "Brightness",
+    "Contrast",
+    "Depth",
+    "Minimum Depth",
+    "Depth Jitter",
+    "Spacing",
+    "Foreground/Background Jitter",
+    "Hue Jitter",
+    "Saturation Jitter",
+    "Brightness Jitter",
+    "Purity",
+    "Opacity Jitter",
+    "Minimum",
+    "Flow Jitter",
+    "Wetness Jitter",
+    "Mix Jitter",
+    "Wet",
+    "Load",
+    "Mix",
+    "Flow",
+    "Tilt X",
+    "Tilt Y",
+    "Rotation",
+    "Pressure",
+];
+
+/// The widths of the Brush Settings panel's body in the interface language, density and font size of `cx`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct PanelWidths {
+    /// The least width: a number field and a short slider beside the section list, so the number rows and the Spacing
+    /// field stay inside the panel (#27443). A Control row set to Fade needs more: its row does not wrap, so at this
+    /// width its steps field and curve button can still leave the panel.
+    pub least: f32,
+    /// The width the panel opens with: the longest caption and its number field on one line beside the section list.
+    pub opening: f32,
+}
+
+impl PanelWidths {
+    /// The widths under `cx`.
+    pub(super) fn of(cx: &StyleCx<'_>) -> Self {
+        let (space, control) = (&cx.tokens.space, cx.control());
+        let widest = |role: TypeRole, names: &mut dyn Iterator<Item = &'static str>| names.map(|name| cx.text_width(role, tl!(name))).fold(0.0_f32, f32::max);
+        // A section row is its padded name between the columns of its enable box and its lock. The first row's name is
+        // in the strong weight, the widest face the list draws.
+        let names = widest(TypeRole::BodyStrong, &mut SECTIONS.iter().map(|(name, _)| *name));
+        let list = names + control.pad_x + space.pad.regular + 2.0 * (control.height + control.gap);
+        // The body's padding, and the line between the list and the page with a gap on each side.
+        let around = 2.0 * space.pad.regular + 2.0 * space.gap.inline + cx.tokens.stroke.thin;
+        // A page taller than the panel gives up its scroll bar's width.
+        let beside = list + around + cx.scroll_bar().thickness + control.number;
+        let caption = widest(TypeRole::Label, &mut ROW_CAPTIONS.iter().copied());
+        Self { least: (beside + space.gap.inline + control.icon).ceil(), opening: (beside + space.gap.item + caption).ceil() }
+    }
+}
+
 /// The tip a preset contributes to a tip grid: (shape, size, hardness, angle, roundness, spacing).
 pub fn preset_tip(p: &BrushPreset) -> (&TipShape, f32, f32, f32, f32, f32) {
     let b = &p.brush;
@@ -171,16 +266,22 @@ struct Pane<'a> {
     out: SectionOut,
     pressure_size: bool,
     pressure_opacity: bool,
-    /// The Eraser's Block mode erases a fixed square: the tip's Size and Spacing do not apply and show no value.
+    /// The Eraser's Block mode erases a fixed square and a `blank` page's tool uses no settings: the tip's Size and
+    /// Spacing do not apply and show no value.
     no_tip: bool,
+    /// The page is greyed for a tool that uses none of them (the Move tool, Color Replacement, Spot Healing): its number
+    /// fields show no value (#27445, #28358).
+    blank: bool,
 }
 
 impl Pane<'_> {
     /// A number row (caption, field, slider) showing `shown`; whether it was edited. Typed and dragged values
     /// land on whole units.
     fn number(&mut self, ui: &mut Ui, label: &str, shown: &mut f64, reset: f64, s: Shown, enabled: bool) -> bool {
-        let edit = number_field(label, shown, reset, s, enabled).show(ui);
-        self.out.note(&edit)
+        let field = number_field(label, shown, reset, s, enabled);
+        let row = if self.blank { field.blank_when_disabled() } else { field }.show(ui);
+        self.out.held(row.out_of_range);
+        self.out.note(&row.edit)
     }
 
     /// A row over the stored `v`, shown as `s` says. Only an edit writes `v`, so a fractional import stays as it is
@@ -194,6 +295,14 @@ impl Pane<'_> {
         true
     }
 
+    /// A [`field`](Self::field) whose range in the reference application is not measured: a typed value outside it is
+    /// held to it without the range alert.
+    fn field_without_alert(&mut self, ui: &mut Ui, label: &str, v: &mut f32, reset: f32, s: Shown, enabled: bool) {
+        let alert = self.out.out_of_range.take();
+        self.field(ui, label, v, reset, s, enabled);
+        self.out.out_of_range = alert;
+    }
+
     /// The Hardness row over the stored `hardness`. It applies to a computed round tip only: with a sampled tip it is
     /// disabled, its field is empty and its slider has no thumb, and the stored hardness is kept for a round tip picked
     /// later.
@@ -204,8 +313,9 @@ impl Pane<'_> {
             TipShape::Sampled(_) | TipShape::Stored(_) => true,
         };
         let (mut shown, reset) = (AMOUNT.show(*hardness), AMOUNT.show(reset));
-        let edit = number_field(tl!("Hardness"), &mut shown, reset, AMOUNT, !sampled).blank_when_disabled().show(ui);
-        if self.out.note(&edit) {
+        let row = number_field(tl!("Hardness"), &mut shown, reset, AMOUNT, !sampled).blank_when_disabled().show(ui);
+        self.out.held(row.out_of_range);
+        if self.out.note(&row.edit) {
             *hardness = AMOUNT.store(shown);
         }
     }
@@ -226,26 +336,33 @@ impl Pane<'_> {
         self.out.note(&edit)
     }
 
-    /// `label`'s select over the mask modes.
-    fn mode(&mut self, ui: &mut Ui, label: &str, mode: &mut MaskMode) {
-        let entries: Vec<Entry<MaskMode>> = MASK_MODES.iter().map(|(m, l)| Entry::new(*m, tl!(*l).to_string())).collect();
+    /// `label`'s select over the mask modes except those in `without`.
+    fn mode(&mut self, ui: &mut Ui, label: &str, mode: &mut MaskMode, without: &[MaskMode]) {
+        let entries: Vec<Entry<MaskMode>> = MASK_MODES.iter().filter(|(m, _)| !without.contains(m)).map(|(m, l)| Entry::new(*m, tl!(*l).to_string())).collect();
+        // A brush can store a mode its list leaves out: the closed field still names it (#27450).
+        let stored = MASK_MODES.iter().find(|(m, _)| *m == *mode).map_or("", |(_, l)| tl!(*l));
         Field::new(label.to_owned()).show(ui, |ui, _| {
-            let edit = Select::new(label.to_owned(), Bind::bound(&mut *mode), &entries).show(ui);
+            let edit = Select::new(label.to_owned(), Bind::bound(&mut *mode), &entries).unlisted_label(stored.to_owned()).show(ui);
             self.out.note(&edit);
         });
     }
 
     /// The tip grid: the presets' tips as a locked grid of the Brushes panel's rows. Returns the clicked preset's
-    /// key.
-    fn tip_grid(&mut self, ui: &mut Ui, id: &'static str, selected: Option<BrushKey>) -> Option<BrushKey> {
+    /// key. With `right_click_picks` a right-click picks the tip as a left click does and there is no menu (#27464).
+    /// With `pencil` the tips are drawn as the Pencil stamps them.
+    fn tip_grid(&mut self, ui: &mut Ui, id: &'static str, selected: Option<BrushKey>, right_click_picks: bool, pencil: bool) -> Option<BrushKey> {
         let parts = BrushCardParts::ALL.set(BrushCardPart::Name, false).set(BrushCardPart::Stroke, false);
-        let source = brush_source(&self.app.session.tools.presets, parts);
+        let presets = &self.app.session.tools.presets;
+        let source = if pencil { pencil_tip_source(presets, parts) } else { brush_source(presets, parts) };
         let mut state = PresetState::<BrushKey>::new();
         let mut browser = PresetBrowser::new(tl!("Brush tips"), Bind::bound(&mut state), &source)
             .browser_id(egui::Id::unique(id))
             .view_lock(PresetView::Grid)
             .toolbar(false)
             .room_height(GRID_HEIGHT);
+        if right_click_picks {
+            browser = browser.row_menu(PresetRowMenu::Off).secondary_picks(true);
+        }
         if let Some(key) = selected {
             browser = browser.selection(Bind::given(Selection::single(key)));
         }
@@ -277,6 +394,7 @@ impl Pane<'_> {
             row = row.restore(w.max(h) as f64);
         }
         let out = row.show(ui);
+        self.out.held(out.out_of_range);
         if self.out.note(&out.edit) {
             *size = (diameter as f32).clamp(1.0, max as f32);
         }
@@ -295,9 +413,9 @@ impl Pane<'_> {
     /// `angle` offers the direction controls (Photoshop only has them for Angle Jitter).
     fn control_row(&mut self, ui: &mut Ui, id: &'static str, d: &mut Dynamic, angle: bool) {
         let pressure_override = self.pressure_override(id);
-        // Flow and Opacity offer five controls (#17757). A saved controller remains in `d` until the user edits it.
-        let transfer = matches!(id, "brush-opacity-ctl" | "brush-flow-ctl");
-        let n = if transfer {
+        // Size, Flow and Opacity offer five controls (#17757, #27448). A saved controller remains in `d` until the user edits it.
+        let five = matches!(id, "brush-size-ctl" | "brush-opacity-ctl" | "brush-flow-ctl");
+        let n = if five {
             5
         } else if angle || matches!(d.control, Control::InitialDirection | Control::Direction) {
             8
@@ -319,7 +437,7 @@ impl Pane<'_> {
         let shaped = !d.curve.is_linear();
         let mut steps = f64::from(d.fade_steps);
         // The chooser restricts new selections, not editing a loaded Rotation response curve.
-        let preserve_rotation_curve = !angle && transfer;
+        let preserve_rotation_curve = !angle && five;
         let mut curve_toggled = false;
         if pressure_override {
             Row::new().show(ui, |ui, _| {
@@ -331,12 +449,47 @@ impl Pane<'_> {
                     });
                 });
             });
+        } else if self.blank && !angle && d.control == Control::Fade {
+            // The row's Fade steps field always shows a number, so the greyed page draws its own, empty, with the row's
+            // response curve toggle after it. Angle Jitter's Fade has neither, so it takes the row below.
+            Field::new(tl!("Control").to_owned()).show(ui, |ui, _| {
+                Row::new().show(ui, |ui, _| {
+                    let entries = [Entry::new(Control::Fade, tl!("Fade").to_owned())];
+                    Select::new(tl!("Control").to_owned(), Bind::given(Control::Fade), &entries).enabled(false).show(ui);
+                    NumberField::new(tl!("Fade steps").to_owned(), Bind::given(None)).enabled(false).show(ui);
+                    ToggleButton::new(tl!("Response curve").to_owned(), Bind::given(open || shaped))
+                        .icon(IconSpec::svg(IconId::new("spline")))
+                        .icon_only()
+                        .enabled(false)
+                        .show(ui);
+                });
+            });
+        } else if id == "brush-size-ctl"
+            && let Some((_, stored)) = CONTROLS[n..].iter().find(|(control, _)| *control == d.control)
+        {
+            // The framework's row shows an empty list for a stored control it does not offer; this one names it (#27448).
+            let entries: Vec<Entry<Control>> = CONTROLS[..n].iter().map(|(control, label)| Entry::new(*control, tl!(*label).to_owned())).collect();
+            let rotation = d.control == Control::Rotation;
+            let words = Env::of(ui).words::<BrushSettingsWords>();
+            Field::new(words.control.clone()).show(ui, |ui, _| {
+                Row::new().show(ui, |ui, _| {
+                    Select::new(words.control.clone(), Bind::bound(&mut d.control), &entries).unlisted_label(tl!(*stored).to_owned()).show(ui);
+                    if rotation {
+                        let toggle = ToggleButton::new(words.response_curve.clone(), Bind::given(open || shaped))
+                            .icon(IconSpec::svg(IconId::new("spline")))
+                            .icon_only()
+                            .show(ui);
+                        curve_toggled = !toggle.events.is_empty();
+                    }
+                });
+            });
         } else {
             let mut row = DynamicControlRow::new(&controls, Bind::bound(&mut d.control), Bind::bound(&mut steps)).curve(open, shaped);
             if preserve_rotation_curve {
                 row = row.curve_for_unoffered(Control::Rotation);
             }
             let result = row.show(ui);
+            self.out.held(result.steps_out_of_range);
             if self.out.note_events(&result.steps) {
                 d.fade_steps = steps.round().clamp(1.0, 9999.0) as u32;
             }
@@ -370,7 +523,11 @@ impl Pane<'_> {
         if let Some(label) = minimum {
             // The pressure toggle ignores the saved Minimum, so the field stays disabled while it is on.
             let enabled = d.control != Control::Off && !self.pressure_override(id);
-            self.field(ui, label, &mut d.minimum, reset.minimum, AMOUNT, enabled);
+            if id == ROUNDNESS_CONTROL {
+                self.field_without_alert(ui, label, &mut d.minimum, reset.minimum, AMOUNT, enabled);
+            } else {
+                self.field(ui, label, &mut d.minimum, reset.minimum, AMOUNT, enabled);
+            }
         }
     }
 
@@ -380,31 +537,32 @@ impl Pane<'_> {
         self.check(ui, tl!("Both Axes"), both_axes);
     }
 
-    /// The Spacing switch with its percent field (1 to 1000 %) beside it, enabled with the switch.
+    /// The Spacing switch over its slider and percent field (1 to 1000 %), enabled with the switch and without a value
+    /// while it is off (#28357); the stored one shows again with it. The field has the line to itself: beside the
+    /// switch it was pushed out of a narrow panel (#27443).
     fn spacing(&mut self, ui: &mut Ui, b: &mut BrushSettings, reset: f32) {
-        Row::new().show(ui, |ui, _| {
-            self.check(ui, tl!("Spacing"), &mut b.spacing_enabled);
-            let s = Shown::percent(1.0, 1000.0);
-            let mut shown = (f64::from(b.spacing) * s.factor).round().clamp(s.min, s.max);
-            let reset = (f64::from(reset) * s.factor).round().clamp(s.min, s.max);
-            let field = SliderField::new(tl!("Spacing"), Bind::bound(&mut shown).reset(reset), s.min..=s.max)
-                .layout(SliderFieldLayout::Inline)
-                .step(1.0)
-                .unit_kind(UnitKind::Percent)
-                .enabled(b.spacing_enabled);
-            let edit = self.tip_field(field).show(ui);
-            if self.out.note(&edit) {
-                b.spacing = ((shown / s.factor) as f32).clamp(0.01, 10.0);
-            }
-        });
+        self.check(ui, tl!("Spacing"), &mut b.spacing_enabled);
+        let s = Shown::percent(1.0, 1000.0);
+        let mut shown = (f64::from(b.spacing) * s.factor).round().clamp(s.min, s.max);
+        let reset = (f64::from(reset) * s.factor).round().clamp(s.min, s.max);
+        let field = SliderField::new(tl!("Spacing"), Bind::bound(&mut shown).reset(reset), s.min..=s.max)
+            .layout(SliderFieldLayout::Inline)
+            .step(1.0)
+            .unit_kind(UnitKind::Percent);
+        let field = if b.spacing_enabled { field } else { field.enabled(false).blank_when_disabled() };
+        let row = self.tip_field(field).show(ui);
+        self.out.held(row.out_of_range);
+        if self.out.note(&row.edit) {
+            b.spacing = ((shown / s.factor) as f32).clamp(0.01, 10.0);
+        }
     }
 
     /// Brush Tip Shape: the tip grid and the tip's own controls. Picking a tip copies the tip fields only (the
     /// dynamics sections stay as they are, as in Photoshop) and reports the preset's name so the caller can mark it
     /// current; the fields are also copied into the working brush so this frame's controls start from them.
-    fn tip_shape(&mut self, ui: &mut Ui, b: &mut BrushSettings, d: &BrushSettings) {
+    fn tip_shape(&mut self, ui: &mut Ui, b: &mut BrushSettings, d: &BrushSettings, tool: Tool) {
         let selected = current_key(&self.app.session.tools);
-        if let Some(key) = self.tip_grid(ui, "brush-tip-grid", selected)
+        if let Some(key) = self.tip_grid(ui, "brush-tip-grid", selected, true, tool == Tool::Pencil)
             && let Some((tip, size, hardness, angle, roundness, spacing)) = self.preset_tip(&key)
         {
             let tip_name = key.preset_in(&self.app.session.tools.presets).and_then(|p| p.brush.tip_name.clone());
@@ -413,13 +571,13 @@ impl Pane<'_> {
             return;
         }
         self.size(ui, &mut b.size, f64::from(MAX_BRUSH_SIZE), &b.tip.clone());
-        Row::new().show(ui, |ui, _| {
+        Row::new().wrap(true).show(ui, |ui, _| {
             self.check(ui, tl!("Flip X"), &mut b.flip_x);
             self.check(ui, tl!("Flip Y"), &mut b.flip_y);
         });
         let degrees = Shown::whole(-180.0, 180.0, Some(UnitKind::Degrees));
         self.field(ui, tl!("Angle:"), &mut b.angle, d.angle, degrees, true);
-        self.field(ui, tl!("Roundness:"), &mut b.roundness, d.roundness, Shown::percent(1.0, 100.0), true);
+        self.field(ui, tl!("Roundness:"), &mut b.roundness, d.roundness, Shown::percent(0.0, 100.0), true);
         let mut tip = TipAngle::new(f64::from(b.angle), f64::from(b.roundness));
         let edit = TipEllipse::new(tl!("Angle and roundness"), Bind::bound(&mut tip)).show(ui);
         if self.out.note(&edit) {
@@ -439,15 +597,15 @@ impl Pane<'_> {
         self.field(ui, tl!("Minimum Diameter"), &mut sd.size.minimum, dd.size.minimum, AMOUNT, minimum_enabled);
         // Tilt Scale applies with the size control on Pen Tilt (greyed out otherwise, like Photoshop).
         let tilt = sd.size.control == Control::PenTilt;
-        self.field(ui, tl!("Tilt Scale"), &mut sd.tilt_scale, dd.tilt_scale, Shown::percent(0.0, 200.0), tilt);
+        self.field_without_alert(ui, tl!("Tilt Scale"), &mut sd.tilt_scale, dd.tilt_scale, Shown::percent(0.0, 200.0), tilt);
         self.dynamic(ui, DynamicRow { id: "brush-angle-ctl", label: tl!("Angle Jitter"), angle: true, minimum: None }, &mut sd.angle, &dd.angle);
         self.dynamic(
             ui,
-            DynamicRow { id: "brush-round-ctl", label: tl!("Roundness Jitter"), angle: false, minimum: Some(tl!("Minimum Roundness")) },
+            DynamicRow { id: ROUNDNESS_CONTROL, label: tl!("Roundness Jitter"), angle: false, minimum: Some(tl!("Minimum Roundness")) },
             &mut sd.roundness,
             &dd.roundness,
         );
-        Row::new().show(ui, |ui, _| {
+        Row::new().wrap(true).show(ui, |ui, _| {
             self.check(ui, tl!("Flip X Jitter"), &mut sd.flip_x_jitter);
             self.check(ui, tl!("Flip Y Jitter"), &mut sd.flip_y_jitter);
         });
@@ -503,7 +661,12 @@ impl Pane<'_> {
         if let Pattern::Procedural { size, .. } = &mut tx.pattern {
             self.whole(ui, tl!("Pattern Size"), size, 128, 16.0..=1024.0, Some(UnitKind::Pixels));
         }
-        self.field(ui, tl!("Scale"), &mut tx.scale, dd.scale, Shown::percent(0.0, 1000.0), true);
+        // The row takes 1 to 1000 %; a stored scale below that still shows as it is stored (#27458).
+        let scale = Shown::percent(1.0, 1000.0);
+        let mut shown_scale = Shown { min: 0.0, ..scale }.show(tx.scale);
+        if self.number(ui, tl!("Scale"), &mut shown_scale, scale.show(dd.scale), scale, true) {
+            tx.scale = scale.store(shown_scale);
+        }
         let brightness = Shown { factor: 150.0, min: -150.0, max: 150.0, unit: None };
         self.field(ui, tl!("Brightness"), &mut tx.brightness, dd.brightness, brightness, true);
         // Photoshop's -50..100 contrast onto the model's -1..1.
@@ -513,7 +676,7 @@ impl Pane<'_> {
             tx.contrast = (if contrast < 0.0 { contrast / 50.0 } else { contrast / 100.0 }) as f32;
         }
         self.check(ui, tl!("Texture Each Tip"), &mut tx.each_tip);
-        self.mode(ui, tl!("Mode:"), &mut tx.mode);
+        self.mode(ui, tl!("Mode:"), &mut tx.mode, &[]);
         self.field(ui, tl!("Depth"), &mut tx.depth, dd.depth, AMOUNT, true);
         let each = tx.each_tip;
         Stack::new().enabled(each).show(ui, |ui, _| {
@@ -525,20 +688,22 @@ impl Pane<'_> {
 
     fn dual_brush(&mut self, ui: &mut Ui, b: &mut BrushSettings, d: &BrushSettings) {
         let (db, dd) = (&mut b.dual_brush, &d.dual_brush);
-        self.mode(ui, tl!("Mode:"), &mut db.mode);
+        self.mode(ui, tl!("Mode:"), &mut db.mode, &[MaskMode::Subtract, MaskMode::Height]);
         self.check(ui, tl!("Flip"), &mut db.flip);
         // The dual tip is a sub-setting, not a selection: no persistent highlight (a look-alike match would highlight
         // an arbitrary duplicate).
-        if let Some(key) = self.tip_grid(ui, "brush-dual-grid", None)
+        // Its right-click is not measured in the reference and keeps the menu.
+        if let Some(key) = self.tip_grid(ui, "brush-dual-grid", None, false, false)
             && let Some((tip, size, hardness, angle, roundness, spacing)) = self.preset_tip(&key)
         {
             (db.tip, db.size, db.hardness, db.angle, db.roundness, db.spacing) = (tip, size, hardness, angle, roundness, spacing);
         }
-        self.size(ui, &mut db.size, MAX_DUAL_SIZE, &db.tip.clone());
+        self.size(ui, &mut db.size, f64::from(MAX_BRUSH_SIZE), &db.tip.clone());
         let s = Shown::percent(1.0, 1000.0);
         let mut spacing = s.show(db.spacing);
-        let edit = self.tip_field(number_field(tl!("Spacing"), &mut spacing, s.show(dd.spacing), s, true)).show(ui);
-        if self.out.note(&edit) {
+        let row = self.tip_field(number_field(tl!("Spacing"), &mut spacing, s.show(dd.spacing), s, true)).show(ui);
+        self.out.held(row.out_of_range);
+        if self.out.note(&row.edit) {
             db.spacing = s.store(spacing);
         }
         self.scatter(ui, &mut db.scatter, &mut db.both_axes, dd.scatter);
@@ -625,20 +790,22 @@ pub(super) fn pressure_toggles_shown(tool: Tool) -> bool {
 
 /// Controls for section `i` (see [`crate::brush_panel::SECTIONS`]; the panel sends any other index back to 0).
 /// The tip grids read the preset library from `app`; the active `tool` determines which Transfer controls apply.
-/// Reports the name of a preset whose tip was picked in the Brush Tip Shape grid and the history key of the pass's
-/// last edit.
+/// Reports the name of a preset whose tip was picked in the Brush Tip Shape grid, the history key of the pass's last
+/// edit and a typed value its field held to the range.
 pub(crate) fn section_body(app: &mut PhotocraftApp, ui: &mut Ui, b: &mut BrushSettings, i: usize, tool: Tool) -> SectionOut {
     let defaults = BrushSettings::default();
-    let no_tip = eraser_ui::block_mode(app, tool);
+    let blank = super::brush_panel::no_brush_settings(tool) && !ui.is_enabled();
+    let no_tip = blank || eraser_ui::block_mode(app, tool);
     let mut pane = Pane {
         app,
         out: SectionOut::default(),
         pressure_size: pressure_toggles_shown(tool) && b.pressure_size,
         pressure_opacity: pressure_toggles_shown(tool) && b.pressure_opacity,
         no_tip,
+        blank,
     };
     match i {
-        0 => pane.tip_shape(ui, b, &defaults),
+        0 => pane.tip_shape(ui, b, &defaults, tool),
         1 => pane.shape_dynamics(ui, b, &defaults),
         2 => pane.scattering(ui, b, &defaults),
         3 => pane.texture(ui, b, &defaults),
@@ -654,12 +821,24 @@ pub(crate) fn section_body(app: &mut PhotocraftApp, ui: &mut Ui, b: &mut BrushSe
 mod tests;
 
 #[cfg(test)]
+#[path = "brush_settings_dual_mode_list_tests.rs"]
+mod brush_settings_dual_mode_list_tests;
+
+#[cfg(test)]
 #[path = "brush_pose_pressure_range_tests.rs"]
 mod brush_pose_pressure_range_tests;
 
 #[cfg(test)]
+#[path = "brush_settings_size_control_list_tests.rs"]
+mod brush_settings_size_control_list_tests;
+
+#[cfg(test)]
 #[path = "brush_control_pressure_lock_tests.rs"]
 mod brush_control_pressure_lock_tests;
+
+#[cfg(test)]
+#[path = "brush_settings_field_ranges_tests.rs"]
+mod brush_settings_field_ranges_tests;
 
 #[cfg(test)]
 #[path = "brush_pressure_toggles_brush_tests.rs"]
@@ -668,3 +847,11 @@ mod brush_pressure_toggles_brush_tests;
 #[cfg(test)]
 #[path = "brush_sections_sampled_hardness_tests.rs"]
 mod brush_sections_sampled_hardness_tests;
+
+#[cfg(test)]
+#[path = "brush_settings_spacing_off_tests.rs"]
+mod brush_settings_spacing_off_tests;
+
+#[cfg(test)]
+#[path = "brush_settings_right_click_tests.rs"]
+mod brush_settings_right_click_tests;

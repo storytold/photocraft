@@ -1,10 +1,17 @@
 //! Image › Trap (prepress). Trapping spreads each ink slightly into neighbouring inked areas so
 //! that, if the press misregisters the plates, the colours still overlap at an edge instead of
-//! leaving a white gap. We spread every ink by `width` px (grayscale dilation) but only *under*
-//! already-inked pixels, so internal colour edges get a trap band while the object-vs-paper edge is
-//! left alone. Clean-room approximation of Photoshop's Trap, which works on a flattened CMYK image.
+//! leaving a white gap. The lighter ink spreads `width` px (grayscale dilation) under the darker
+//! one, which does not move, and only *under* already-inked pixels, so internal colour edges get a
+//! trap band while the object-vs-paper edge is left alone.
+//!
+//! Lightness goes by ink, not by amount: yellow is the lightest, cyan and magenta are equal, black
+//! is the darkest, and a pixel counts as the darkest ink it holds. An ink spreads the full width
+//! into a pixel of a darker ink and not at all into one of a lighter ink. Cyan and magenta share the
+//! width, the odd pixel going to magenta. Clean-room approximation of Photoshop's Trap, which works on a flattened CMYK image.
 //!
 //! Operates on an interleaved buffer of `ch` channels per pixel (CMYK = inks 0..4, plus alpha).
+
+use std::cmp::Ordering;
 
 use crate::photo_util::par_rows;
 
@@ -114,29 +121,57 @@ fn dilate_channel_direct(src: &[f32], w: usize, h: usize, ch: usize, c: usize, r
     out
 }
 
+/// The inks' order from light to dark (see the module doc), C, M, Y, K.
+const DARKNESS: [u8; 4] = [1, 1, 0, 2];
+
+/// How far ink `c` spreads into a pixel holding `present` inks, for a trap of `width` px.
+fn reach(c: usize, present: [bool; 4], width: usize) -> usize {
+    let pixel = DARKNESS.iter().zip(present).filter(|(_, held)| *held).map(|(d, _)| *d).max();
+    match (pixel.map(|d| DARKNESS[c].cmp(&d)), c) {
+        (Some(Ordering::Less), _) => width,
+        // Cyan and magenta meet half way. An ink alone at its darkness has nothing to trap with.
+        (Some(Ordering::Equal), 0) if present[1] => width / 2,
+        (Some(Ordering::Equal), 1) if present[0] => width.div_ceil(2),
+        _ => 0,
+    }
+}
+
 /// Trap an interleaved CMYK(+alpha) buffer in place. `width` is the trap in px (>=1). Inks 0..4 are
-/// spread; any alpha channel (`ch > 4`) is untouched. A pixel keeps its original ink where it has
-/// no ink at all (paper), so only internal colour edges gain a trap band.
+/// spread, the lighter under the darker (see the module doc); any alpha channel (`ch > 4`) is
+/// untouched. A pixel keeps its original ink where it has no ink at all (paper), so only internal
+/// colour edges gain a trap band.
 pub fn trap(px: &mut [f32], w: usize, h: usize, ch: usize, width: usize) {
     if width == 0 || w == 0 || h == 0 || ch < 4 || w.checked_mul(h).and_then(|n| n.checked_mul(ch)) != Some(px.len()) {
         return;
     }
-    let inks = 4.min(ch);
-    let dil: Vec<Vec<f32>> = (0..inks).map(|c| dilate_channel(px, w, h, ch, c, width)).collect();
+    // Black, the darkest, never spreads.
+    let spreads: Vec<(usize, usize, Vec<f32>)> = [(0, width), (1, width), (2, width), (0, width / 2), (1, width.div_ceil(2))]
+        .into_iter()
+        .enumerate()
+        .filter(|&(n, (_, r))| r > 0 && (n < 3 || r != width))
+        .map(|(_, (c, r))| (c, r, dilate_channel(px, w, h, ch, c, r)))
+        .collect();
     par_rows(px, w, ch, |y, row| {
         for (x, pixel) in row.chunks_exact_mut(ch).enumerate() {
-            let i = if width <= 2 { y * w + x } else { x * h + y };
             // Printed where any ink is present.
-            let inked = (0..inks).any(|c| pixel[c] > 1e-4);
-            if !inked {
+            let present = [0, 1, 2, 3].map(|c| pixel[c] > 1e-4);
+            if present == [false; 4] {
                 continue;
             }
-            for c in 0..inks {
-                pixel[c] = pixel[c].max(dil[c][i]);
+            for (c, r, dilated) in &spreads {
+                if reach(*c, present, width) == *r {
+                    // Wide dilations come transposed (see `dilate_channel`).
+                    let i = if *r <= 2 { y * w + x } else { x * h + y };
+                    pixel[*c] = pixel[*c].max(dilated[i]);
+                }
             }
         }
     });
 }
+
+#[cfg(test)]
+#[path = "trap_spread_direction_tests.rs"]
+mod trap_spread_direction_tests;
 
 #[cfg(test)]
 mod tests {
@@ -163,8 +198,8 @@ mod tests {
     fn traps_the_internal_colour_edge() {
         let (mut px, w, h) = two_blocks();
         let ch = 4;
-        trap(&mut px, w, h, ch, 1);
-        // At the seam, cyan and magenta now overlap (both inks > 0) in a 1px band on each side.
+        trap(&mut px, w, h, ch, 2);
+        // At the seam, cyan and magenta now overlap (both inks > 0) in a band 2px wide in all.
         let at = |x: usize, y: usize, c: usize| px[(y * w + x) * ch + c];
         assert!(at(3, 0, 1) > 0.5, "magenta spread left into the cyan edge");
         assert!(at(4, 0, 0) > 0.5, "cyan spread right into the magenta edge");
@@ -226,8 +261,15 @@ mod linear_tests {
     #[test]
     fn trap_preserves_paper_alpha_and_spare_channels_exactly() {
         for (w, h, ch) in [(1, 31, 5), (47, 1, 4), (37, 29, 4), (37, 29, 5), (23, 19, 8)] {
-            for radius in [1, 3, 10, 128] {
-                let src: Vec<f32> = (0..w * h * ch).map(|i| if (i / ch) % 5 == 0 { 0.0 } else { ((i * 71 + i / ch * 103) % 65536) as f32 / 65535.0 }).collect();
+            for radius in [1usize, 3, 10, 128] {
+                let mut src: Vec<f32> =
+                    (0..w * h * ch).map(|i| if (i / ch) % 5 == 0 { 0.0 } else { ((i * 71 + i / ch * 103) % 65536) as f32 / 65535.0 }).collect();
+                // Most pixels lack some inks, so every pair of inks meets.
+                for (i, v) in src.iter_mut().enumerate() {
+                    if i % ch < 4 && (i / ch * 7 / 3) >> (i % ch) & 1 == 0 {
+                        *v = 0.0;
+                    }
+                }
                 let mut want = src.clone();
                 for y in 0..h {
                     for x in 0..w {
@@ -235,7 +277,27 @@ mod linear_tests {
                         if !(0..4).any(|c| src[index + c] > 1e-4) {
                             continue;
                         }
-                        for c in 0..4 {
+                        let held = |c: usize| src[index + c] > 1e-4;
+                        // Yellow under any other ink, cyan and magenta under black or, half each, under the other.
+                        let reach = [
+                            if held(3) {
+                                radius
+                            } else if held(1) {
+                                radius / 2
+                            } else {
+                                0
+                            },
+                            if held(3) {
+                                radius
+                            } else if held(0) {
+                                radius.div_ceil(2)
+                            } else {
+                                0
+                            },
+                            if held(0) || held(1) || held(3) { radius } else { 0 },
+                            0,
+                        ];
+                        for (c, radius) in reach.into_iter().enumerate() {
                             let mut m = 0.0f32;
                             for yy in y.saturating_sub(radius)..=y.saturating_add(radius).min(h - 1) {
                                 for xx in x.saturating_sub(radius)..=x.saturating_add(radius).min(w - 1) {

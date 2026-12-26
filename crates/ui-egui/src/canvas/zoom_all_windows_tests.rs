@@ -82,7 +82,6 @@ fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 1e-4
 }
 
-const OTHER: [f64; 2] = [3000.0, 2000.0];
 const CLICKED: [f64; 2] = [2000.0, 1500.0];
 
 #[test]
@@ -98,9 +97,9 @@ fn checkbox_is_saved_without_history_and_a_click_steps_every_shown_view() {
     click_active(&mut window, Modifiers::NONE);
     let after = cameras(&window);
     assert!(near(after[1].0, stop(before[1].0, 1, CLICKED)), "the clicked view steps in one stop: {:?} -> {:?}", before[1], after[1]);
-    assert!(near(after[0].0, stop(before[0].0, 1, OTHER)), "the other view steps in one stop: {:?} -> {:?}", before[0], after[0]);
+    assert!(near(after[0].0, before[0].0 * after[1].0 / before[1].0), "the other view zooms in by the same factor: {:?} -> {:?}", before[0], after[0]);
     assert!(after[0].0 > before[0].0 && after[1].0 > before[1].0, "both views zoom in");
-    assert!((after[0].0 - 0.5).abs() < 1e-3 && (after[1].0 - 2.0 / 3.0).abs() < 1e-3, "33.33 % -> 50 % and 50 % -> 66.67 %: {after:?}");
+    assert!((after[0].0 - 4.0 / 9.0).abs() < 1e-3 && (after[1].0 - 2.0 / 3.0).abs() < 1e-3, "33.33 % -> 44.44 % and 50 % -> 66.67 %: {after:?}");
     assert_eq!(after[0].1, before[0].1, "the other view keeps its own centre");
     assert_eq!(history_lengths(&window), history, "zooming adds no history state");
 }
@@ -113,7 +112,10 @@ fn alt_click_with_zoom_all_windows_steps_every_view_out() {
     click_active(&mut window, Modifiers::ALT);
     let after = cameras(&window);
     assert!(near(after[1].0, stop(before[1].0, -1, CLICKED)) && after[1].0 < before[1].0, "the clicked view steps out: {before:?} -> {after:?}");
-    assert!(near(after[0].0, stop(before[0].0, -1, OTHER)) && after[0].0 < before[0].0, "the other view steps out: {before:?} -> {after:?}");
+    assert!(
+        near(after[0].0, before[0].0 * after[1].0 / before[1].0) && after[0].0 < before[0].0,
+        "the other view zooms out by the same factor: {before:?} -> {after:?}"
+    );
     assert_eq!(after[0].1, before[0].1, "the other view keeps its own centre");
 }
 
@@ -200,11 +202,9 @@ fn full_screen_leaves_the_put_away_floating_windows() {
     // Every document floats; full screen shows the active one in the main area and puts the windows away.
     let mut app = floating_app(&[(5, 0, false), (6, 1, false)]);
     app.ui.view.screen_mode = craft::ui::shell::ScreenMode::FullScreen;
-    let mut visited = Vec::new();
-    super::each_other_view(&mut app, super::Source::Main { idx: 1, view: 0 }, |doc, _| visited.push(doc));
-    assert!(!visited.contains(&Some(0)), "the hidden window's document keeps its view: {visited:?}");
+    let first = ViewKey::first(app.session.documents()[0].doc.id);
+    let others = super::other_views(&mut app, super::Source::Main { idx: 1, view: 0 });
+    assert!(!others.contains(&first), "the hidden window's document keeps its view: {others:?}");
     app.ui.view.screen_mode = craft::ui::shell::ScreenMode::Standard;
-    let mut visited = Vec::new();
-    super::each_other_view(&mut app, super::Source::Window(6), |doc, _| visited.push(doc));
-    assert_eq!(visited, [Some(0)], "in Standard Screen Mode the other floating window follows");
+    assert_eq!(super::other_views(&mut app, super::Source::Window(6)), [first], "in Standard Screen Mode the other floating window follows");
 }

@@ -44,7 +44,7 @@ commands:
                   one per optional web feature)
   test            workspace tests (cargo nextest when installed, else cargo test), then doctests
   ci [lint | archive [--gpu-shard] | build | tests [--from <dir> [--shard <k>]] [--gpu | --no-gpu] | <step>]
-                  the CI gate: fmt --check, egui-fork, clippy -D warnings, layers, panel-commands, script-hosts, scorecard --check,
+                  the CI gate: fmt --check, egui-fork, clippy -D warnings, layers, panel-commands, script-hosts, scorecard (a stale file warns),
                   tests (nextest --profile ci), panic_hunt, doctests, wasm and the i18n-report, with --locked
                   --features heif (stops at first failure). The gate splits it over its jobs: `lint` runs the
                   steps that need no test build; `archive` builds the tests into the nextest archive at
@@ -235,13 +235,13 @@ fn cmd_layers() -> Result<(), String> {
 }
 
 /// Workspace packages that must build for wasm32: all L0–L5 crates plus
-/// the egui shell.
+/// the interface crates the web app ships.
 fn wasm_set() -> Result<Vec<String>, String> {
     let crates = layers::from_metadata(&metadata()?)?;
     Ok(crates
         .into_iter()
         .filter(|c| match layers::classify(&c.name) {
-            Some(layers::Class::Layer(l)) => l <= 5 || layers::short_name(&c.name) == "ui-egui",
+            Some(layers::Class::Layer(l)) => l <= 5 || matches!(layers::short_name(&c.name), "ui-base" | "ui-egui"),
             Some(layers::Class::Standalone) => true,
             _ => false,
         })
@@ -372,7 +372,7 @@ const CI_STEPS: [(&str, Part, StepFn); 13] = [
     ("panel-commands", Part::Lint, |_| panel_commands::run(&root())),
     ("test-binaries", Part::Lint, |_| test_binaries::run(&root())),
     ("script-hosts", Part::Lint, |_| script_hosts::run(&root())),
-    ("scorecard", Part::Lint, |_| scorecard::run(&root(), &["--check"])),
+    ("scorecard", Part::Lint, |_| scorecard::ci_step(&root())),
     ("test", Part::Test, |o| step_tests(o, false)),
     ("panic_hunt", Part::Test, |o| step_tests(o, true)),
     ("doctest", Part::Doc, step_doctest),

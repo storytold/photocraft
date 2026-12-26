@@ -11,6 +11,10 @@ use crate::state::Tool;
 #[path = "task_bar_free_transform_path_target_tests.rs"]
 mod task_bar_free_transform_path_target_tests;
 
+/// #28377: the same icon on a path that is active in the Paths panel but was not clicked.
+#[path = "task_bar_free_transform_unclicked_path_tests.rs"]
+mod task_bar_free_transform_unclicked_path_tests;
+
 /// The Edit › Free Transform row from `ui.menu.list`: `(label, shortcut)`.
 fn free_transform_row(app: &mut PhotocraftApp) -> (String, Option<String>) {
     let ctx = egui::Context::default();
