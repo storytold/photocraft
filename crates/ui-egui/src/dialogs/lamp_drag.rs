@@ -35,9 +35,11 @@ fn canvas(app: &PhotocraftApp) -> Option<[f64; 2]> {
 /// A press at `at`, in document pixels: puts the lamp there, just in front of what is seen there unless the press is
 /// `on_lamp`. `false` when the dialog is no longer the top one.
 pub(crate) fn press(app: &mut PhotocraftApp, at: [f64; 2], on_lamp: bool) -> bool {
-    let height = canvas(app)
-        .filter(|_| !on_lamp)
-        .and_then(|size| photocraft_engine::lamp_cmds::height_at(&app.session, (at[0] / size[0]) as f32, (at[1] / size[1]) as f32));
+    let seen = top_dialog(app).filter(|_| !on_lamp).zip(canvas(app));
+    let height = seen.and_then(|(dialog, size)| {
+        let params = crate::filter_dialog::command_params(PLACE_LAMPS, dialog.fields());
+        photocraft_engine::lamp_cmds::height_at(&app.session, &params, (at[0] / size[0]) as f32, (at[1] / size[1]) as f32)
+    });
     put(app, at, height)
 }
 

@@ -2531,12 +2531,11 @@ fn place_lamps_opens_on_the_depth_map_the_document_has() {
     assert_eq!(opens_on(&mut app), "none");
     app.run("layer.layerMask.revealAll", json!({})).unwrap();
     assert_eq!(opens_on(&mut app), "layerMask");
-    for name in ["Depth", "Other"] {
-        app.run("channel.new", json!({"name": name})).unwrap();
-    }
-    assert_eq!(opens_on(&mut app), "channel:0");
+    app.run("channel.newSpot", json!({"name": "Ink"})).unwrap();
+    assert_eq!(opens_on(&mut app), "layerMask", "a spot ink is no depth map");
+    app.run("channel.new", json!({"name": "Depth"})).unwrap();
+    assert_eq!(opens_on(&mut app), "channel:1");
     let id = open(&mut app, PLACE_LAMPS).unwrap();
-    set(&mut app, id, "depthMap", json!("channel:1"));
     let params = command_params(PLACE_LAMPS, &fields_of(&app, id));
     assert_eq!((&params["depthMap"], &params["depthChannel"]), (&json!("channel"), &json!(1)), "{params}");
 }

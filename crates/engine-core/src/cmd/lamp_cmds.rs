@@ -103,46 +103,63 @@ fn depth_map(doc: &Document, id: LayerId, p: &Value) -> Result<DepthMap> {
     }
 }
 
+/// Which photo a scene is of: the layer, and where its depth is read.
+#[derive(Clone, PartialEq)]
+struct Source {
+    layer: (DocId, LayerId),
+    /// The params `depthMap` and `depthChannel`.
+    map: [Value; 2],
+    inverted: bool,
+}
+
+impl Source {
+    fn of(layer: (DocId, LayerId), p: &Value) -> Source {
+        Source { layer, map: [p["depthMap"].clone(), p["depthChannel"].clone()], inverted: p["invert"] == true }
+    }
+}
+
 /// The scene last measured, kept while the lamp in it moves.
 struct Measured {
     /// The photo and its depth.
     of: u64,
-    layer: (DocId, LayerId),
+    source: Source,
     scene: Arc<Scene>,
 }
 
 static LAST_SCENE: Mutex<Option<Measured>> = Mutex::new(None);
 
-/// The scene in `photo`, a copy of `layer`, by the `depth` of its pixels. It is measured only when `last` is of
+/// The scene in `photo`, a copy of the layer of `source`, by the `depth` of its pixels. It is measured only when `last` is of
 /// another photo or depth. `None` when the photo is too thin to have a shape.
-fn scene_of(last: &Mutex<Option<Measured>>, layer: (DocId, LayerId), photo: &Reduced, depth: &[f32]) -> Option<Arc<Scene>> {
+fn scene_of(last: &Mutex<Option<Measured>>, source: Source, photo: &Reduced, depth: &[f32]) -> Option<Arc<Scene>> {
     let mut hash = std::hash::DefaultHasher::new();
     hash.write_usize(photo.size.0);
+    hash.write_u8(photo.linear.into());
     for v in photo.px.iter().flatten().chain(depth) {
         hash.write_u32(v.to_bits());
     }
     let of = hash.finish();
     let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(kept) = last.as_mut().filter(|kept| kept.of == of) {
-        kept.layer = layer;
+        kept.source = source;
         return Some(Arc::clone(&kept.scene));
     }
     let scene = Arc::new(Scene::from_depth(&photo.px, depth, photo.size.0, photo.size.1, photo.linear)?);
-    *last = Some(Measured { of, layer, scene: Arc::clone(&scene) });
+    *last = Some(Measured { of, source, scene: Arc::clone(&scene) });
     Some(scene)
 }
 
 /// The `height` that stands a lamp just in front of what the active layer shows at (`x`, `y`), fractions of the
-/// canvas. `None` until a preview has measured that layer; it never waits for one.
-pub fn height_at(s: &Session, x: f32, y: f32) -> Option<f64> {
+/// canvas, by the depth map the command's params `p` name. `None` until a preview has measured that; it never waits
+/// for one.
+pub fn height_at(s: &Session, p: &Value, x: f32, y: f32) -> Option<f64> {
     let d = s.active()?;
     let last = LAST_SCENE.try_lock().ok()?;
-    height_in(last.as_ref()?, (d.doc.id, d.active_layer?), x, y)
+    height_in(last.as_ref()?, &Source::of((d.doc.id, d.active_layer?), p), x, y)
 }
 
-fn height_in(kept: &Measured, layer: (DocId, LayerId), x: f32, y: f32) -> Option<f64> {
+fn height_in(kept: &Measured, source: &Source, x: f32, y: f32) -> Option<f64> {
     // Whole steps of the dialog's slider.
-    (kept.layer == layer).then(|| (f64::from(kept.scene.height_at(x, y)) * 100.0).round() / 100.0)
+    (kept.source == *source).then(|| (f64::from(kept.scene.height_at(x, y)) * 100.0).round() / 100.0)
 }
 
 /// A copy of an image, at most [`SCENE_SIDE`] a side.
@@ -172,7 +189,10 @@ fn reduced(surf: &Surface, canvas: Rect) -> Reduced {
 /// `surf`, a layer of an image that fills `canvas`, lit as `lighting` says. `scene` finds the scene in a reduced copy
 /// of it; without one the layer stays as it is.
 fn light_surface(surf: &Surface, canvas: Rect, lighting: &Lighting, scene: impl FnOnce(&Reduced) -> Option<Arc<Scene>>) -> Surface {
-    let (fmt, area) = (surf.format(), surf.content_bounds());
+    let fmt = surf.format();
+    // A layer can be one opaque colour without holding a single pixel.
+    let filled = !fmt.alpha || surf.default_pixel().last().is_some_and(|alpha| *alpha > 0.0);
+    let area = if filled { surf.content_bounds().union(&canvas) } else { surf.content_bounds() };
     let mut out = surf.clone();
     if area.is_empty() {
         return out;
@@ -204,8 +224,7 @@ fn place_lamps(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let lighting = Lighting::read(p)?;
     let map = depth_map(&d.doc, id, p)?;
-    let inverted = p["invert"] == true;
-    let layer = (d.doc.id, id);
+    let source = Source::of((d.doc.id, id), p);
     lens_cmds::run_filter(
         s,
         PLACE_LAMPS,
@@ -220,8 +239,8 @@ fn place_lamps(s: &mut Session, p: &Value) -> Result<Value> {
                     DepthMap::Transparency => photo.px.iter().map(|p| p[3]).collect(),
                     DepthMap::Surface(map) => reduced(map, canvas).px.iter().map(|p| p[0]).collect(),
                 };
-                let depth: Vec<f32> = if inverted { near.iter().map(|v| 1.0 - v).collect() } else { near };
-                scene_of(&LAST_SCENE, layer, photo, &depth)
+                let depth: Vec<f32> = if source.inverted { near.iter().map(|v| 1.0 - v).collect() } else { near };
+                scene_of(&LAST_SCENE, source, photo, &depth)
             })
         },
         |id, ms| json!({ "layer": id.0, "ms": ms }),

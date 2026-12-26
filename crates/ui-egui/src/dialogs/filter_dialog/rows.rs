@@ -267,12 +267,12 @@ pub(crate) fn depth_map_channels(app: &PhotocraftApp, fields: &mut DialogFields)
     }
 }
 
-/// Opens Place Lamps, which needs a depth map, on the one the document most likely has: its first alpha channel, else
-/// the active layer's mask.
+/// Opens Place Lamps, which needs a depth map, on the one the document most likely has: its first alpha channel that is
+/// no spot ink, else the active layer's mask.
 pub(crate) fn first_depth_map(app: &PhotocraftApp, fields: &mut DialogFields) {
     let Some(d) = app.session.active().filter(|_| fields.text("depthMap").is_none_or(|map| map == "none")) else { return };
-    if !d.doc.channels.is_empty() {
-        fields.set("depthMap", channel_choice(0));
+    if let Some(index) = d.doc.channels.iter().position(|channel| channel.spot.is_none()) {
+        fields.set("depthMap", channel_choice(index));
     } else if d.active_layer.and_then(|id| d.doc.layer(id)).is_some_and(|layer| layer.mask.is_some()) {
         fields.set("depthMap", "layerMask");
     }
