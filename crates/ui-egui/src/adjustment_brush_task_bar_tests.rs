@@ -80,18 +80,20 @@ fn bar_shows_under_the_canvas_with_dropdown_button_and_size_in_order() {
 
 #[test]
 fn other_tools_and_the_window_toggle_show_no_adjustment_brush_bar() {
-    let h = harness(Tool::Brush);
+    let mut h = harness(Tool::Brush);
     assert!(h.query_by_label(TASK_BAR_BUTTON).is_none(), "the Brush tool has no Apply to object");
     assert!(!super::task_bar_eligible(h.state()));
 
-    let mut h = harness(Tool::AdjustmentBrush);
+    h.state_mut().ui.tool = Tool::AdjustmentBrush;
+    h.run_steps(4);
+    assert!(h.query_by_label(TASK_BAR_BUTTON).is_some(), "the Adjustment Brush has it");
     h.state_mut().ui.panels.context_task_bar = false;
     h.run_steps(3);
     assert!(h.query_by_label(TASK_BAR_BUTTON).is_none(), "Window › Contextual Task Bar off: no bar");
     assert_eq!(inspect_task_bar(&mut h)["visible"], json!(false));
 
     // A Free Transform box has its own bar: the brush bar stays away while it is open.
-    let mut h = harness(Tool::AdjustmentBrush);
+    h.state_mut().ui.panels.context_task_bar = true;
     h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [100, 100, 120, 80], "fill": "#ff0000"})).unwrap();
     h.state_mut().sync_views();
     let ctx = h.ctx.clone();

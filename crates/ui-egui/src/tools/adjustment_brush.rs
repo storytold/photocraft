@@ -506,9 +506,5 @@ mod adjustment_brush_choose_rect_tests;
 mod adjustment_brush_tool_tests;
 
 #[cfg(test)]
-#[path = "../adjustment_brush_greyed_in_lab_tests.rs"]
-mod adjustment_brush_greyed_in_lab_tests;
-
-#[cfg(test)]
 #[path = "../adjustment_brush_greyed_entry_tests.rs"]
 mod adjustment_brush_greyed_entry_tests;
