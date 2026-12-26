@@ -39,6 +39,70 @@ const FULL_COMPOSITE_MEMBER: &str = "full_composite";
 /// Bytes a ZIP bundle may hold, central directory included, and entries it may hold: the
 /// format's 32-bit offsets and 16-bit counts.
 const ZIP_LIMIT: (u64, usize) = (u32::MAX as u64, u16::MAX as usize);
+
+/// What a save may write: the sizes a load with the format's own limits accepts. A load may allow
+/// less (its [`LoadOptions::max_total_bytes`] follows the machine's memory, and the browser's are
+/// lower); such a file still opens on a larger machine, so the save doesn't refuse it.
+#[derive(Clone, Copy)]
+struct SaveLimits {
+    manifest_bytes: usize,
+    blob_bytes: usize,
+    /// Decompressed tile and blob bytes in all, each distinct object counted once.
+    total_bytes: u64,
+}
+
+impl Default for SaveLimits {
+    fn default() -> Self {
+        let limits = craft_pcraft_format::Limits::default();
+        Self { manifest_bytes: limits.max_manifest_bytes, blob_bytes: limits.max_blob_bytes, total_bytes: limits.max_total_bytes }
+    }
+}
+
+impl SaveLimits {
+    /// Refuses a canvas or a pattern of a size a load would refuse.
+    fn check_sizes(doc: &Document) -> Result<()> {
+        let (w, h) = (doc.size.width, doc.size.height);
+        let side = crate::MAX_CANVAS_SIDE;
+        if w == 0 || h == 0 || w > side || h > side {
+            return Err(FormatError::CannotReopen(format!("its canvas is {w} × {h} pixels, and a side can be 1 to {side}")));
+        }
+        let edge = photocraft_doc::pattern::MAX_EDGE;
+        match doc.patterns.iter().find(|p| p.width == 0 || p.height == 0 || p.width > edge || p.height > edge) {
+            Some(p) => Err(FormatError::CannotReopen(format!("its pattern “{}” is {} × {} pixels, and a side can be 1 to {edge}", p.name, p.width, p.height))),
+            None => Ok(()),
+        }
+    }
+
+    /// Refuses objects a load would refuse.
+    fn check_objects(&self, objects: &BTreeMap<String, Object>) -> Result<()> {
+        let mut total = 0u64;
+        for object in objects.values() {
+            let len = object.content_len();
+            if matches!(object, Object::Blob(_)) && len > self.blob_bytes {
+                return Err(FormatError::CannotReopen(format!(
+                    "it holds an embedded file or data block of {}, and a .pcraft file can hold at most {} in one",
+                    mib(len as u64),
+                    mib(self.blob_bytes as u64)
+                )));
+            }
+            total = total.saturating_add(len as u64);
+        }
+        if total > self.total_bytes {
+            return Err(FormatError::CannotReopen(format!(
+                "its pixels and embedded data take {} uncompressed, and a .pcraft file can hold at most {}",
+                mib(total),
+                mib(self.total_bytes)
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// `bytes` in MiB, rounded up, so a size just past a limit doesn't read as the limit itself.
+fn mib(bytes: u64) -> String {
+    format!("{} MiB", bytes.div_ceil(1 << 20))
+}
+
 /// How long a directory save waits for another save of the same bundle to finish.
 #[cfg(all(test, windows))]
 const SAVE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -302,8 +366,8 @@ pub fn read_entry(file: &mut impl std::io::Read, len: u64, max: usize, path: &st
 
 /// The limits a manifest is checked against: craft-pcraft-format's item limit, the JSON nesting
 /// of [`convert::MAX_GROUP_DEPTH`] nested groups ([`craft_pcraft_format::manifest_depth`]) and at
-/// most `max_manifest_bytes` bytes. The saver checks the same nesting and items, so every bundle
-/// it writes loads again.
+/// most `max_manifest_bytes` bytes. The saver checks the same three, so every bundle it writes
+/// loads again.
 fn manifest_limits(max_manifest_bytes: usize) -> craft_pcraft_format::Limits {
     let mut limits = craft_pcraft_format::Limits::default();
     limits.max_manifest_bytes = max_manifest_bytes;
@@ -311,9 +375,24 @@ fn manifest_limits(max_manifest_bytes: usize) -> craft_pcraft_format::Limits {
     limits
 }
 
+/// The bytes the manifest takes for the maps embedded in Displace smart filters (hex text).
+fn displace_map_bytes(layers: &[LayerM]) -> usize {
+    layers
+        .iter()
+        .map(|layer| match &layer.content {
+            ContentM::Group { children, .. } => displace_map_bytes(children),
+            ContentM::Smart { smart_filters, .. } => {
+                smart_filters.iter().filter_map(|f| f.params.get("__displacePsd").and_then(serde_json::Value::as_str)).map(str::len).sum()
+            }
+            _ => 0,
+        })
+        .sum()
+}
+
 /// The manifest as a save writes it: `manifest`, followed by a `full_composite` member naming
-/// [`FULL_COMPOSITE`] when `full_composite` is set. Without it the bytes are `manifest`'s own.
-fn manifest_json(manifest: &Manifest, full_composite: bool) -> Result<Vec<u8>> {
+/// [`FULL_COMPOSITE`] when `full_composite` is set. Without it the bytes are `manifest`'s own. More
+/// than `max_bytes` is refused, as a load refuses it (#8266).
+fn manifest_json(manifest: &Manifest, full_composite: bool, max_bytes: usize) -> Result<Vec<u8>> {
     #[derive(serde::Serialize)]
     struct WithFullComposite<'a> {
         #[serde(flatten)]
@@ -331,8 +410,21 @@ fn manifest_json(manifest: &Manifest, full_composite: bool) -> Result<Vec<u8>> {
     } else {
         serde_json::to_vec_pretty(manifest)?
     };
-    // The nesting and the items only: a save checks no manifest size.
-    craft_pcraft_format::check_manifest(&json, &manifest_limits(usize::MAX))?;
+    if json.len() > max_bytes {
+        // The advice names the maps only when they are a tenth of the room or more.
+        let maps = displace_map_bytes(&manifest.document.layers);
+        let advice = if maps >= max_bytes / 10 {
+            format!("Displacement maps kept in Smart Objects' Displace filters take {} of this: rasterize or delete some of those layers", mib(maps as u64))
+        } else {
+            "Merge, rasterize or delete some layers".into()
+        };
+        return Err(FormatError::CannotReopen(format!(
+            "its layer structure and settings take {}, and a .pcraft file can hold at most {}. {advice}, or save as PSD",
+            mib(json.len() as u64),
+            mib(max_bytes as u64)
+        )));
+    }
+    craft_pcraft_format::check_manifest(&json, &manifest_limits(max_bytes))?;
     Ok(json)
 }
 
@@ -633,6 +725,7 @@ pub struct PcraftWriter {
     /// Compressed objects by bundle path (ZIP mode).
     compressed: HashMap<String, Arc<Vec<u8>>>,
     compressed_budget: usize,
+    limits: SaveLimits,
     directory: craft_pcraft_bundle::DirectoryBundleWriter,
     #[cfg(all(test, windows))]
     verified_directory: Option<DirectoryVerificationCache>,
@@ -650,6 +743,7 @@ impl Default for PcraftWriter {
             blob_hash_cache: HashMap::new(),
             compressed: HashMap::new(),
             compressed_budget: usize::MAX,
+            limits: SaveLimits::default(),
             directory: craft_pcraft_bundle::DirectoryBundleWriter::default(),
             #[cfg(all(test, windows))]
             verified_directory: None,
@@ -724,6 +818,7 @@ struct Prepared {
     model: Manifest,
     /// Whether `manifest` names the full-size composite.
     full_composite: bool,
+    max_manifest_bytes: usize,
     objects: BTreeMap<String, Object>,
     stats: SaveStats,
 }
@@ -737,11 +832,15 @@ fn scratch_ok(doc: &Document, generation: u64) -> Result<()> {
 }
 
 impl Prepared {
-    /// Takes the full-size composite out of the manifest when `previews` does not hold it.
-    fn match_previews(&mut self, previews: &[(&str, Vec<u8>)]) -> Result<()> {
+    /// Takes the full-size composite out of the manifest when `previews` does not hold it, and out
+    /// of `previews` when the manifest had no room to name it.
+    fn match_previews(&mut self, previews: &mut Vec<(&str, Vec<u8>)>) -> Result<()> {
+        if !self.full_composite {
+            previews.retain(|(name, _)| *name != FULL_COMPOSITE);
+        }
         if self.full_composite && !previews.iter().any(|(name, _)| *name == FULL_COMPOSITE) {
             self.full_composite = false;
-            self.manifest = manifest_json(&self.model, false)?;
+            self.manifest = manifest_json(&self.model, false, self.max_manifest_bytes)?;
             self.stats.manifest_bytes = self.manifest.len();
         }
         Ok(())
@@ -756,6 +855,14 @@ enum Object {
 impl Object {
     fn compressed(&self, compressor: &mut ObjectEncoder) -> Vec<u8> {
         compressor.object(self)
+    }
+
+    /// The length of [`Self::content`], without reading a tile back from the scratch disk.
+    fn content_len(&self) -> usize {
+        match self {
+            Object::Tile(tile, _) => tile.len(),
+            Object::Blob(blob) => blob.len(),
+        }
     }
 
     /// The bytes this object stores (tiles little-endian).
@@ -1131,6 +1238,12 @@ impl PcraftWriter {
         Self::default()
     }
 
+    /// A writer that refuses a manifest of more than `bytes`, for tests of a refused save.
+    #[cfg(test)]
+    pub(crate) fn with_manifest_limit(bytes: usize) -> Self {
+        Self { limits: SaveLimits { manifest_bytes: bytes, ..Default::default() }, ..Default::default() }
+    }
+
     /// How many compressed bytes of already-verified objects each directory save re-reads and
     /// re-checks (oldest-checked first; at least one object when the budget is non-zero). `0`
     /// trusts unchanged signatures entirely; `u64::MAX` re-verifies everything on every save.
@@ -1160,7 +1273,8 @@ impl PcraftWriter {
     }
 
     /// Validate nesting, bounded conversion reports and finite manifest data, then collect content-addressed objects
-    /// while pruning expired hash-cache entries. Preview encoding is scheduled separately by the save path.
+    /// while pruning expired hash-cache entries. A document that a load would refuse is refused here, before anything
+    /// is written ([`SaveLimits`]). Preview encoding is scheduled separately by the save path.
     fn prepare(&mut self, doc: &Document, opts: &SaveOptions) -> Result<Prepared> {
         doc.scratch_health().map_err(FormatError::corrupt)?;
         let generation = photocraft_raster::spill::read_error_generation();
@@ -1178,6 +1292,7 @@ impl PcraftWriter {
         self.hash_cache.retain(|_, (w, _)| w.strong_count() > 0);
         self.blob_hash_cache.retain(|_, (w, _)| w.strong_count() > 0);
         convert::check_nesting(&doc.layers)?;
+        SaveLimits::check_sizes(doc)?;
         let mut c = Collect { hash_cache: Some(&mut self.hash_cache), blob_hash_cache: Some(&mut self.blob_hash_cache), ..Default::default() };
         let document = convert::doc_m(doc, &mut c)?;
         // Reuse the existing shared build-version override; stable without it is byte-identical.
@@ -1186,8 +1301,16 @@ impl PcraftWriter {
         let mut model = Manifest::new(format!("photocraft-format {writer_version}"), document);
         model.thumbnail = opts.thumbnail.as_ref().map(|_| THUMB.to_owned());
         model.composite = opts.composite.as_ref().map(|_| COMPOSITE.to_owned());
-        let full_composite = opts.full_composite.is_some();
-        let manifest = manifest_json(&model, full_composite)?;
+        let max_manifest_bytes = self.limits.manifest_bytes;
+        let mut full_composite = opts.full_composite.is_some();
+        let manifest = match manifest_json(&model, full_composite, max_manifest_bytes) {
+            // The full-size composite is optional: a manifest that fits without naming it is saved so.
+            Err(FormatError::CannotReopen(_)) if full_composite => {
+                full_composite = false;
+                manifest_json(&model, false, max_manifest_bytes)?
+            }
+            manifest => manifest?,
+        };
         let stats = SaveStats { tiles_total: c.tiles.len(), blobs_total: c.blobs.len(), manifest_bytes: manifest.len(), ..Default::default() };
         let invalid = |h: &str| FormatError::corrupt(format!("invalid object hash `{h}`"));
         let mut objects = BTreeMap::new();
@@ -1197,8 +1320,9 @@ impl PcraftWriter {
         for (h, b) in c.blobs {
             objects.insert(blob_path(&h).ok_or_else(|| invalid(&h))?, Object::Blob(b));
         }
+        self.limits.check_objects(&objects)?;
         doc.scratch_health().map_err(FormatError::corrupt)?;
-        Ok(Prepared { manifest, model, full_composite, objects, stats })
+        Ok(Prepared { manifest, model, full_composite, max_manifest_bytes, objects, stats })
     }
 
     /// Save as a ZIP bundle in memory.
@@ -1224,7 +1348,7 @@ impl PcraftWriter {
         );
         let (mut p, mut fresh) = prepared?;
         let mut previews = previews?;
-        p.match_previews(&previews)?;
+        p.match_previews(&mut previews)?;
         let mut stats = p.stats;
         let mut entries = Vec::with_capacity(p.objects.len());
         let mut compressor: Option<ObjectEncoder> = None;
@@ -1259,7 +1383,7 @@ impl PcraftWriter {
             && let Some(at) = previews.iter().position(|(name, _)| *name == FULL_COMPOSITE)
         {
             previews.remove(at);
-            manifest = manifest_json(&p.model, false)?;
+            manifest = manifest_json(&p.model, false, p.max_manifest_bytes)?;
             stats.manifest_bytes = manifest.len();
         }
         // The shared bundle crate owns the ZIP wire format and validates every stored object.
@@ -1301,11 +1425,11 @@ impl PcraftWriter {
         let mut prepared = self.prepare(doc, opts)?;
         if let Some(recovery) = recovery {
             prepared.model.document.committed_recovery = Some(serde_json::to_value(recovery)?);
-            prepared.manifest = manifest_json(&prepared.model, prepared.full_composite)?;
+            prepared.manifest = manifest_json(&prepared.model, prepared.full_composite, prepared.max_manifest_bytes)?;
             prepared.stats.manifest_bytes = prepared.manifest.len();
         }
-        let previews = previews(opts)?;
-        prepared.match_previews(&previews)?;
+        let mut previews = previews(opts)?;
+        prepared.match_previews(&mut previews)?;
         let mut writer = craft_pcraft_bundle::ZipBundleWriter::default();
         writer.set_manifest(prepared.manifest.clone()).map_err(bundle_error)?;
         for (name, bytes) in previews {
@@ -1362,8 +1486,8 @@ impl PcraftWriter {
             validate_bundle_file(dir, &dir.join(path))?;
         }
         let mut p = self.prepare(doc, opts)?;
-        let previews = previews(opts)?;
-        p.match_previews(&previews)?;
+        let mut previews = previews(opts)?;
+        p.match_previews(&mut previews)?;
         let mut stats = p.stats;
         if self.verified_directory.as_ref().is_none_or(|cache| cache.directory != canonical_dir) {
             self.verified_directory = Some(DirectoryVerificationCache { directory: canonical_dir.clone(), ..Default::default() });
@@ -1836,6 +1960,8 @@ pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
 
 #[cfg(all(test, windows))]
 mod durability_tests;
+#[cfg(test)]
+mod save_limits_tests;
 
 #[cfg(test)]
 #[test]

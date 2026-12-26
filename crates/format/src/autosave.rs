@@ -104,8 +104,9 @@ impl Autosaver {
         let completed2 = completed.clone();
         // A thread that never started must not look like a working autosave: record the
         // failure where `last_result`/`flush` report it, so recovery health checks see it.
-        let spawned =
-            std::thread::Builder::new().name(format!("autosave-{key}")).spawn(move || worker(rx, bundle, sidecar, last2, completed2, committed_metadata));
+        let spawned = std::thread::Builder::new()
+            .name(format!("autosave-{key}"))
+            .spawn(move || worker(PcraftWriter::new(), rx, bundle, sidecar, last2, completed2, committed_metadata));
         let handle = match spawned {
             Ok(h) => Some(h),
             Err(e) => {
@@ -205,6 +206,7 @@ fn create_owner_only(dir: &Path) -> std::io::Result<()> {
 }
 
 fn worker(
+    mut writer: PcraftWriter,
     rx: Receiver<Job>,
     bundle: PathBuf,
     sidecar: PathBuf,
@@ -212,7 +214,6 @@ fn worker(
     completed: CompletedWrites,
     committed_metadata: bool,
 ) {
-    let mut writer = PcraftWriter::new();
     while let Ok(mut job) = rx.recv() {
         // Coalesce: skip to the newest queued snapshot.
         while let Ok(newer) = rx.try_recv() {
@@ -871,5 +872,34 @@ mod tests {
         sweep_orphans(&dir, std::time::Duration::ZERO);
         assert!(stale.is_file(), "files behind a linked tiles folder are not swept");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A snapshot that could not be opened again is reported as a failed autosave, and the
+    /// recovery copy written before it stays and opens (#8266).
+    #[test]
+    fn a_snapshot_too_large_to_reopen_is_reported_and_keeps_the_last_recovery_copy() {
+        let dir =
+            std::env::temp_dir().join(format!("pcraft-too-large-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let good = Document::new("good", photocraft_geom::Size::new(8, 8), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+        let mut grown = good.clone();
+        grown.name = "x".repeat(100_000);
+        let completed = CompletedWrites::default();
+        for (revision, doc) in [(1, good.clone()), (2, grown)] {
+            let (tx, rx) = mpsc::channel();
+            let info =
+                RecoveryInfo { key: "doc".into(), document_name: doc.name.clone(), original_path: None, update_file: None, saved_at: revision, revision };
+            tx.send(Job { snapshot: Arc::new(doc), info, opts: SaveOptions::default() }).unwrap();
+            drop(tx);
+            let writer = PcraftWriter::with_manifest_limit(50_000);
+            worker(writer, rx, dir.join("doc.pcraft"), dir.join("doc.json"), Arc::default(), completed.clone(), false);
+        }
+        let results = completed.lock().unwrap().clone();
+        assert_eq!(results[0], (1, Ok(())));
+        let (2, Err(why)) = &results[1] else { panic!("{results:?}") };
+        assert!(why.contains("the document was not saved, because the .pcraft file could not be opened again"), "{why}");
+        let entries = list_recovery(&dir);
+        assert_eq!((entries.len(), entries[0].info.revision), (1, 1));
+        assert_eq!(recover(&entries[0]).unwrap(), good);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
