@@ -13,6 +13,7 @@ use crate::menus::invoke;
 use crate::state::Tool;
 
 const TRANSFORM_LOCKED: &str = "Could not transform because the layer is locked.";
+const FREE_TRANSFORM_LOCKED: &str = "Could not complete the Free Transform command because the layer is locked.";
 
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
@@ -58,7 +59,7 @@ fn assert_refused(h: &mut AppHarness, message: &str, what: &str) {
 }
 
 #[test]
-fn a_handle_drag_and_a_menu_command_show_the_error_icon() {
+fn a_handle_drag_and_the_menu_commands_show_the_error_icon() {
     let mut h = background_and_a();
     let before = h.state().session.active().unwrap().doc.clone();
     // The controls frame the Background too: their bottom-right corner is the canvas's.
@@ -74,7 +75,11 @@ fn a_handle_drag_and_a_menu_command_show_the_error_icon() {
     assert_refused(&mut h, TRANSFORM_LOCKED, "handle drag");
 
     let ctx = h.ctx.clone();
-    assert!(invoke(h.state_mut(), &ctx, "edit.transform.scale", json!({})).is_err());
-    assert_refused(&mut h, TRANSFORM_LOCKED, "Scale");
+    for (id, message) in
+        [("edit.transform.scale", TRANSFORM_LOCKED), ("edit.transform.rotate", TRANSFORM_LOCKED), ("edit.freeTransform", FREE_TRANSFORM_LOCKED)]
+    {
+        assert!(invoke(h.state_mut(), &ctx, id, json!({})).is_err(), "{id}");
+        assert_refused(&mut h, message, id);
+    }
     assert!(h.state().session.active().unwrap().doc == before, "nothing changed");
 }

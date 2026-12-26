@@ -142,6 +142,7 @@ fn large_type_is_set_again_off_the_ui_frame_and_a_gesture_drops_the_job() {
     assert_eq!(h.state().transform_preview.as_ref().unwrap().textures.size(), before, "its texels never replace the moving ones");
     h.state_mut().ui.transform.as_mut().unwrap().edit_box(|b| *b = b.scaled_about_pivot(8.0, 8.0));
     h.run_steps(1);
+    assert_eq!(h.state().transform_preview.as_ref().unwrap().textures.size(), before, "the new gesture keeps the stretched texels too");
     assert!(sharp_type::running(h.state()), "the type is set again for the new gesture");
 
     // Frames as the app runs them install the result once the job is done: no test helper takes it.

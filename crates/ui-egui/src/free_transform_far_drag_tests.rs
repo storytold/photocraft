@@ -46,6 +46,26 @@ fn drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2], mods: Modifiers) 
 }
 
 #[test]
+fn free_transform_far_drag_commits_over_another_layers_pixels() {
+    let (mut app, paint, other) = app();
+    let before = app.session.active().unwrap().history.past_len();
+    let other_bounds = bounds(&app, other);
+    let from = [570.0, 230.0];
+    let to = [560.0, 315.0];
+    assert!(testing::to_screen(&app, from).x - testing::to_screen(&app, [210.0, 230.0]).x > 200.0);
+
+    drag(&mut app, from, to, Modifiers::NONE);
+
+    assert!(app.ui.transform.is_none(), "the far drag should commit the pending transform");
+    let active = app.session.active().unwrap();
+    assert_eq!(active.history.past_len(), before + 1);
+    assert_eq!(active.history.undo_label(), Some("Free Transform"));
+    assert_eq!(active.selected_layers(), vec![paint], "the same drag cannot select or move the layer under it");
+    assert_eq!(bounds(&app, other), other_bounds);
+    assert_eq!(bounds(&app, paint), photocraft_geom::Rect::new(150, 210, 210, 270), "only the pending scale was committed");
+}
+
+#[test]
 fn free_transform_far_drag_keeps_rotation_for_ctrl_and_nearby_presses() {
     let (mut app, _, _) = app();
     craft::ui::testing::windows::set_os(app.ctx(), craft::host::target::Os::Windows);
@@ -88,7 +108,7 @@ fn free_transform_far_press_over_the_background_commits() {
     assert!(view.rect.contains(under), "and on the canvas");
     let before = app.session.active().unwrap().history.past_len();
 
-    // The press applies it, before the pointer moves: a click does the same as a drag.
+    // The press applies it, before the pointer moves.
     testing::press(&mut app, at, Modifiers::NONE);
     assert!(app.ui.transform.is_none(), "the far press applies the transform");
     let to = [at[0] + 60.0, at[1] - 40.0];

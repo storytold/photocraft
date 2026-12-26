@@ -117,6 +117,7 @@ fn escape_on_a_focused_bar_button_ends_the_split_then_the_warp() {
     open_warp(&mut h);
     h.get_by_label("Split Warp Vertically").focus();
     h.run_steps(2);
+    assert!(h.get_by_label("Split Warp Vertically").is_focused());
     assert_eq!(armed(&h), None);
     press_escape(&mut h);
     assert!(h.state().ui.transform.is_none(), "Escape on the focused button cancels the warp");

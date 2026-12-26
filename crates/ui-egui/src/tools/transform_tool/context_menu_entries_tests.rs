@@ -144,7 +144,8 @@ fn rotate_90_clockwise_and_skew_keep_the_menu_and_check_nothing() {
     open_menu(&mut h);
     pick(&mut h, "Rotate 90° Clockwise");
     let t = h.state().ui.transform.as_ref().expect("the box stays open after a rotate step");
-    assert!(t.session.state().angle().abs() > 1.0, "Rotate 90° Clockwise turns the box");
+    let angle = t.session.state().angle();
+    assert!((angle - 90.0).abs() < 0.01, "Rotate 90° Clockwise turned the box by {angle}°");
     open_menu(&mut h);
     let turned = rows(&h);
     assert_eq!(groups(&turned), expected(), "after Rotate 90° Clockwise");
