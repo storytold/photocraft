@@ -101,9 +101,19 @@ struct IndexFile {
     version: u32,
     patterns: Vec<Entry>,
     /// Built-in patterns the user deleted (by id), as the brush index's `hidden_builtins`. Missing
-    /// in older files and left out when empty, so such an index is written as before.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// in older files and left out when empty, so such an index is written as before. A value of
+    /// the wrong type counts as missing: damage to this field doesn't hide the stored patterns.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_ids")]
     hidden_builtins: Vec<String>,
+}
+
+/// The strings of a JSON array; anything else is no ids.
+fn lenient_ids<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(match value {
+        serde_json::Value::Array(items) => items.into_iter().filter_map(|v| if let serde_json::Value::String(s) = v { Some(s) } else { None }).collect(),
+        _ => Vec::new(),
+    })
 }
 
 /// The store's view of the pattern files it owns.
@@ -333,6 +343,8 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
     }
     let have: HashSet<&str> = files.index.iter().map(|e| e.id.as_str()).collect();
     let mut written = Vec::with_capacity(want.len());
+    // An existing pattern whose new pixels couldn't be written: its pixels are still to be written.
+    let mut pixels_pending = false;
     for e in want {
         // Already on disk (a preview in the library included: its pixels never left the disk).
         if (have.contains(e.id.as_str()) && !pixels_changed) || files.skipped.contains(&e.file) || library.stored.contains_key(&e.id) {
@@ -343,9 +355,15 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
         match write_pattern(backend, p, &e, have.contains(e.id.as_str())) {
             Ok(()) => written.push(e),
             Err(err) => {
+                // The index still goes out, so the deleted built-ins are kept: a pattern that was
+                // indexed keeps its entry (its file is the old one), a new one is left out until
+                // a later sync writes it.
                 warnings.push(err);
+                if let Some(old) = files.index.iter().find(|old| old.id == e.id) {
+                    written.push(old.clone());
+                    pixels_pending = true;
+                }
                 files.failed.insert(e.id);
-                return;
             }
         }
     }
@@ -384,7 +402,9 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
     }
     files.index = index.patterns;
     files.hidden_builtins = index.hidden_builtins;
-    files.pixels_rev = library.pixels_rev;
+    if !pixels_pending {
+        files.pixels_rev = library.pixels_rev;
+    }
 }
 
 /// Remove the built-ins `files` names as deleted from `library` (attaching the store). A stored

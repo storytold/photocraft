@@ -8,7 +8,7 @@
 use serde_json::{Value, json};
 
 use crate::Session;
-use crate::preset_store::{MemBackend, PATTERNS_FILE, PresetStoreExt, open};
+use crate::preset_store::{MemBackend, PATTERNS_FILE, PresetBackend, PresetStoreExt, open};
 use crate::presets::PresetsExt;
 
 /// A session with `store` attached and nothing else loaded (a first start).
@@ -232,4 +232,64 @@ fn a_builtin_imported_before_the_store_attaches_is_kept() {
     // Still there once the store has saved (its index no longer names it as deleted).
     let u = restart(&settings(&t), &store, false);
     assert!(library_names(&u).iter().any(|n| n == "Dots"), "{:?}", library_names(&u));
+}
+
+/// A [`MemBackend`] that refuses to write pattern files (`.pat`), as the web build's storage does.
+#[derive(Clone, Default)]
+struct NoPatFiles(MemBackend);
+
+impl PresetBackend for NoPatFiles {
+    fn list(&self) -> Result<Vec<(String, u64)>, String> {
+        self.0.list()
+    }
+    fn read(&self, name: &str, max: u64) -> Result<Vec<u8>, String> {
+        self.0.read(name, max)
+    }
+    fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        if name.ends_with(".pat") {
+            return Err(format!("{name}: not allowed"));
+        }
+        self.0.write(name, bytes)
+    }
+    fn remove(&self, name: &str) -> Result<(), String> {
+        self.0.remove(name)
+    }
+}
+
+/// A pattern file that can't be written must not keep the deletion out of `patterns.json`: the
+/// built-in stays deleted after a restart, and the user's other patterns are not dropped.
+#[test]
+fn a_failed_pattern_file_write_does_not_lose_a_deleted_builtin() {
+    let store = NoPatFiles::default();
+    let mut s = crate::session();
+    let w = s.attach_preset_store(open(Box::new(store.clone())));
+    assert!(w.is_empty(), "{w:?}");
+    define_pattern(&mut s, "Grit", "#202020");
+    s.execute("pattern.presets.edit", json!({"action": "delete", "preset": "Dots"})).unwrap();
+    s.execute("pattern.presets.edit", json!({"action": "delete", "preset": "Grid"})).unwrap();
+    let saved = index(&store.0);
+    assert_eq!(saved["hidden_builtins"].as_array().map(Vec::len), Some(2), "{saved}");
+    assert_eq!(saved["patterns"].as_array().map(Vec::len), Some(0), "the unwritten pattern is not indexed");
+
+    let t = restart(&settings(&s), &store.0, false);
+    for gone in ["Dots", "Grid"] {
+        assert!(!library_names(&t).iter().any(|n| n == gone), "{gone} came back: {:?}", library_names(&t));
+    }
+}
+
+/// Damage to `hidden_builtins` alone (a value of the wrong type) must not make the stored
+/// patterns unreadable.
+#[test]
+fn a_damaged_deleted_builtins_field_keeps_the_stored_patterns() {
+    for bad in [json!("oops"), json!(5), json!({"a": 1}), json!(null), json!(["Dots", 3, null])] {
+        let store = MemBackend::default();
+        let mut s = first_start(&store);
+        define_pattern(&mut s, "Grit", "#202020");
+        let mut edited = index(&store);
+        edited["hidden_builtins"] = bad.clone();
+        store.files.lock().unwrap().insert(PATTERNS_FILE.into(), serde_json::to_vec_pretty(&edited).unwrap());
+
+        let t = restart(&settings(&s), &store, false);
+        assert!(library_names(&t).iter().any(|n| n == "Grit"), "{bad}: {:?}", library_names(&t));
+    }
 }
