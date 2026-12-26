@@ -637,6 +637,19 @@ fn take_divide(app: &mut PhotocraftApp) {
     }
 }
 
+impl PhotocraftApp {
+    /// Turns hidden slices back on in the active document after a command made one (#30830): with only one of View ›
+    /// Show › Slices and View › Extras off, both are on. With both off nothing changes (not measured).
+    pub(crate) fn reveal_slices(&mut self) {
+        self.sync_document_show();
+        let view = &mut self.ui.view;
+        if view.extras != view.show.slices {
+            view.extras = true;
+            view.show.slices = true;
+        }
+    }
+}
+
 #[cfg(test)]
 mod divide_selection_tests;
 
@@ -655,3 +668,6 @@ mod slice_auto_slice_overlay_tests;
 
 #[cfg(test)]
 mod options_unchanged_tests;
+
+#[cfg(test)]
+mod layer_slice_shows_slices_tests;
