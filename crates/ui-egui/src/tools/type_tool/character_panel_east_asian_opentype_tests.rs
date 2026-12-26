@@ -1,7 +1,7 @@
 //! The Character panel's East Asian OpenType buttons (#21404): Proportional Metrics, Kana and Roman Italics follow the
 //! eight OpenType buttons in the Type › OpenType menu's order and are enabled and pressed as their menu rows are: Kana
 //! and Roman Italics need Japanese text in a font that has the feature (`hkna` / `ital`), Proportional Metrics is
-//! greyed and pressed. A click writes the feature through the row's command.
+//! greyed and pressed. A pixel layer selected beside the type layer greys only the menu's rows (#32344). A click writes the feature through the row's command.
 
 use egui::accesskit::Toggled;
 use egui::{Rect, vec2};

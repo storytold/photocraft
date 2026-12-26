@@ -289,6 +289,13 @@ fn the_japanese_opentype_rows_follow_the_type_menu() {
     let ja = LayerId(made["layer"].as_u64().unwrap());
     app.run("layer.select", json!({"layer": ja.0, "mode": "replace"})).unwrap();
     assert!(!greyed(&app, C::Kana) && !greyed(&app, C::RomanItalics), "Japanese text in a font with both features");
+    // A pixel layer selected beside it greys the Type menu's rows, not these (#32344).
+    let pixel = app.run("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    app.run("layer.select", json!({"layer": ja.0, "mode": "add"})).unwrap();
+    assert!(!crate::menus::is_enabled(&app, "type.openType.kana"), "the Type menu's row is greyed");
+    assert!(!greyed(&app, C::Kana) && !greyed(&app, C::RomanItalics), "beside a pixel layer");
+    app.run("layer.delete", json!({"layer": pixel})).unwrap();
+    app.run("layer.select", json!({"layer": ja.0, "mode": "replace"})).unwrap();
     assert!(greyed(&app, C::ProportionalMetrics) && checked(&app, C::ProportionalMetrics), "Proportional Metrics stays greyed and checked");
     assert!(!checked(&app, C::Kana));
     fire(&mut app, C::Kana);
