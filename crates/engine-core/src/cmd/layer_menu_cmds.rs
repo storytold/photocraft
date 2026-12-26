@@ -220,22 +220,27 @@ fn apply_mask(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Layer › Layer Mask › From Transparency: the alpha becomes a layer mask and the pixels opaque,
 /// over the whole canvas. Fully transparent pixels turn white, whatever the background colour (#30516).
+/// Under an effect laid out over the layer's bounds only the pixels within them change.
 fn mask_from_transparency(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     s.edit("Add Layer Mask", |doc, _| {
         let (depth, canvas) = (doc.depth, doc.bounds());
-        // Effects laid out over the layer's bounds (an aligned Gradient Overlay) would stretch with
-        // a canvas-wide fill and change the picture, so such a layer keeps its bounds.
-        let keep_bounds = doc.layer(id).is_some_and(photocraft_compose::effects::spans_frame);
+        // Effects laid out over the bounds of the layer or a group around it (an aligned Gradient
+        // Overlay) would stretch with a canvas-wide fill and change the picture.
+        let path = doc.path_of(id).unwrap_or_default();
+        let keep_bounds = (1..=path.len()).filter_map(|n| doc.layer_at(path.get(..n)?)).any(photocraft_compose::effects::spans_frame);
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
         // Masks are attached to layer coordinates, including pixels temporarily off-canvas.
         // Clipping to document bounds loses their alpha permanently when moved back (#3043).
         let mut r = surf.content_bounds();
         // An opaque default pixel is content too, although no tile stores it.
-        if !surf.default_is_clear() {
+        let outside = if surf.default_is_clear() {
+            LayerMask::hide_all()
+        } else {
             r = r.union(&canvas);
-        }
-        let mut mask = crate::commands::mask_at_depth(LayerMask::hide_all(), depth)?;
+            LayerMask::reveal_all()
+        };
+        let mut mask = crate::commands::mask_at_depth(outside, depth)?;
         let fmt = surf.format();
         let white = photocraft_raster::from_rgba(&fmt, [1.0; 4]);
         // The layer's own channels, so that no colour goes through RGB and back.

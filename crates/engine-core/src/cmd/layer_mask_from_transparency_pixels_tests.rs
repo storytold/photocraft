@@ -1,9 +1,9 @@
 use photocraft_geom::Rect;
 use serde_json::json;
 
-/// #30516: what lies under the new mask is opaque, and white where the layer held nothing.
+/// #30516: what lies under the new mask is opaque, and white where the layer was fully transparent.
 #[test]
-fn from_transparency_leaves_white_under_the_mask_where_the_layer_was_empty() {
+fn from_transparency_leaves_white_under_the_mask_where_the_layer_was_transparent() {
     for depth in [8, 16, 32] {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 20, "height": 12, "depth": depth, "background": "transparent"})).unwrap();
@@ -57,21 +57,35 @@ fn from_transparency_shows_a_layer_whose_opaque_colour_is_its_default_pixel() {
     assert_eq!(photocraft_compose::flatten(&s.active().unwrap().doc).into_px()[0], blue);
 }
 
-/// An aligned Gradient Overlay spans the layer's bounds: the fill must not stretch it.
+/// An aligned Gradient Overlay on the layer or its group spans the layer's bounds: the fill must
+/// not stretch it.
 #[test]
 fn from_transparency_keeps_the_look_of_an_aligned_gradient_overlay() {
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 40, "height": 8, "background": "transparent"})).unwrap();
-    s.edit("setup", |doc, active| {
-        let fmt = doc.pixel_format();
-        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
-        surf.fill_rect(Rect::from_xywh(4, 2, 10, 4), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
-        Ok(())
-    })
-    .unwrap();
-    s.execute("layer.layerStyle.gradientOverlay", json!({"angle": 0.0})).unwrap();
-    let before = photocraft_compose::flatten(&s.active().unwrap().doc).into_px();
-    assert_ne!(before[3 * 40 + 5], before[3 * 40 + 12], "the overlay is drawn");
-    s.execute("layer.layerMask.fromTransparency", json!({})).unwrap();
-    assert_eq!(photocraft_compose::flatten(&s.active().unwrap().doc).into_px(), before);
+    for grouped in [false, true] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 40, "height": 8, "background": "transparent"})).unwrap();
+        s.edit("setup", |doc, active| {
+            let fmt = doc.pixel_format();
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            for x in [4, 12] {
+                surf.fill_rect(Rect::from_xywh(x, 2, 4, 4), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+            }
+            Ok(())
+        })
+        .unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        if grouped {
+            s.execute("layer.groupLayers", json!({})).unwrap();
+        }
+        s.execute("layer.layerStyle.gradientOverlay", json!({"angle": 0.0})).unwrap();
+        s.execute("layer.select", json!({"layer": id.0})).unwrap();
+        let before = photocraft_compose::flatten(&s.active().unwrap().doc).into_px();
+        assert_ne!(before[3 * 40 + 5], before[3 * 40 + 14], "the overlay is drawn");
+        s.execute("layer.layerMask.fromTransparency", json!({})).unwrap();
+        let doc = &s.active().unwrap().doc;
+        assert_eq!(photocraft_compose::flatten(doc).into_px(), before, "grouped: {grouped}");
+        let layer = doc.layer(id).unwrap();
+        assert!(layer.mask.is_some());
+        assert_eq!(layer.surface().unwrap().rgba(10, 3), [1.0; 4], "the gap within the bounds is white");
+    }
 }
