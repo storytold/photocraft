@@ -607,3 +607,18 @@ fn skin_rule() {
     let px = [0.86f32, 0.62, 0.5, 0.2, 0.4, 0.8];
     assert_eq!(skin_mask(2, 1, 3, &px), vec![1.0, 0.0]);
 }
+
+#[test]
+fn skin_protection_does_not_displace_visible_edges_for_hidden_colour() {
+    let blue = [0.0, 0.0, 1.0, 1.0];
+    let hidden = [0.86, 0.62, 0.5, 0.0];
+    let row = [blue, hidden, hidden, hidden, blue];
+    let mask = skin_mask(5, 1, 4, row.as_flattened());
+    // The central transparent pixel has zero energy. Protecting its hidden RGB would
+    // force the seam through one of the two opaque blue pixels instead.
+    let carved = carve(5, 1, 4, row.as_flattened(), Some(&mask), 4, 1);
+    assert_eq!(carved, [blue, hidden, hidden, blue].as_flattened());
+
+    let visible = [0.86, 0.62, 0.5, 0.25];
+    assert_eq!(skin_mask(1, 1, 4, &visible), skin_mask(1, 1, 3, &visible[..3]));
+}
