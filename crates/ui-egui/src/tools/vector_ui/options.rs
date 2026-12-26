@@ -240,41 +240,17 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
     // selection, so every entry stays greyed, as measured with no path or a single component.
     path_alignment_menu(app, ui);
     path_arrangement_menu(app, ui);
-    if tool == Tool::Pen {
+    if matches!(tool, Tool::Pen | Tool::FreeformPen) {
         Divider::vertical().show(ui);
-        // The gear's popover replaces the Rubber Band item (tools-03 D3).
-        let out = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options))
-            .show(ui, &mut open.path_options);
-        // The popover's opener is manual and the host owns `open`: the gear's click toggles it (#25230).
-        if clicked(&out.response) {
-            open.path_options = !open.path_options;
-            // The popover was drawn this frame with the old flag: draw it again with the new one.
-            ui.ctx().request_repaint();
-        }
-        // The colour swatch asks the host for its picker; OK stores the colour in the options the pen host reads.
-        if out.pick_color.is_some() {
-            let rgb = app.ui.tool_options.path_options.color.map_or([0.0; 3], |c| c.map(|v| f32::from(v) / 255.0));
-            if let Err(message) = crate::color_picker_ui::open_for_target(app, "pathOptionsColor", "Color Picker (Path Color)", rgb) {
-                crate::notices::error(app, message);
-            }
-        }
+        path_options_gear(app, ui, tool, open);
+    }
+    if tool == Tool::Pen {
         Checkbox::new(bind_tracked!(app.ui.tool_options => pen_auto_add_delete)).label(label(tl!("Auto Add/Delete"))).show(ui);
     }
     let enter = crate::shortcuts::pretty("Enter");
     match tool {
         Tool::FreeformPen => {
             Divider::vertical().show(ui);
-            // In a `Field`: a bare control's label only names it, it is not drawn (#16338).
-            let picked = Field::new(label(tl!("Curve Fit:")))
-                .show(ui, |ui, _| {
-                    let field = NumberField::new(label(tl!("Curve Fit:")), Bind::given(Some(f64::from(app.ui.tool_options.curve_fit))));
-                    field.range(0.5..=10.0).unit_kind(UnitKind::Pixels).show(ui).value().copied()
-                })
-                .inner
-                .flatten();
-            if let Some(Some(v)) = picked {
-                app.ui.tool_options.curve_fit = v as f32;
-            }
             let alt = crate::shortcuts::pretty("Alt");
             hint(ui, &crate::i18n::fmt(tl!("Drag: draw freehand · {alt}-click: straight segment · Release on the start point: close"), &[("alt", &alt)]));
         }
@@ -296,6 +272,42 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
     if app.ui.tool_options.vector_mode == VectorMode::Path {
         Divider::vertical().show(ui);
         make_buttons(app, ui);
+    }
+}
+
+/// The gear of the Pen and the Freeform Pen with its Path Options popover: Thickness and Color, then the Pen's Rubber
+/// Band or the Freeform Pen's Curve Fit (#12828).
+fn path_options_gear(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpen) {
+    let title = label(tl!("Set additional pen and path options"));
+    let mut fit = app.ui.tool_options.curve_fit;
+    // The gear's popover replaces the Rubber Band item (tools-03 D3).
+    let mut popover = PathOptionsPopover::new(title, bind_tracked!(app.ui.tool_options => path_options));
+    if tool == Tool::FreeformPen {
+        popover = popover.rubber_band(false).curve_fit(Bind::bound(&mut fit));
+    }
+    let out = popover.show(ui, &mut open.path_options);
+    // Only a change is written: every write moves the tool options' revision.
+    if fit != app.ui.tool_options.curve_fit {
+        app.ui.tool_options.curve_fit = fit;
+    }
+    // The popover's opener is manual and the host owns `open`: the gear's click toggles it (#25230).
+    if clicked(&out.response) {
+        open.path_options = !open.path_options;
+        // The popover was drawn this frame with the old flag: draw it again with the new one.
+        ui.ctx().request_repaint();
+    }
+    // The colour swatch asks the host for its picker; OK stores the colour in the options the pen host reads.
+    if out.pick_color.is_some() {
+        let rgb = app.ui.tool_options.path_options.color.map_or([0.0; 3], |c| c.map(|v| f32::from(v) / 255.0));
+        if let Err(message) = crate::color_picker_ui::open_for_target(app, "pathOptionsColor", "Color Picker (Path Color)", rgb) {
+            crate::notices::error(app, message);
+        }
+    }
+    if let Some(alert) = out.curve_fit_out_of_range {
+        crate::option_cells::range_alert(app, ui, &alert);
+    }
+    if let Some(alert) = out.curve_fit_invalid_entry {
+        crate::option_cells::invalid_entry_alert(app, ui, &alert);
     }
 }
 
