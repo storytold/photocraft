@@ -768,6 +768,10 @@ fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) ->
             }
             Some(app.run_typed("path.delete", json!({"name": "work", "historyName": "Delete Selection"})))
         }
+        // A path selected in the Paths panel, as one just drawn is, is copied whole, not the layer (#33960).
+        "edit.copy" if params.as_object().is_none_or(|o| o.is_empty()) && crate::path_components::copies_target(app) => {
+            Some(crate::path_components::copy_target(app))
+        }
         // Layer › New Adjustment Layer › <kind>… asks with the New Layer dialog first (#25572); with params it runs as is.
         // The Layers panel's adjustment button runs the command itself, so it makes the layer at once.
         adjustment if crate::new_layer_ui::asks_adjustment_first(adjustment, params) => {
@@ -1087,10 +1091,6 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             read.map_err(EngineError::Other)?;
             app.clip_read_for_paste = true;
             app.run_typed("edit.pasteSpecial.pasteInPlace", json!({}))
-        }
-        // A path selected in the Paths panel, as one just drawn is, is copied whole, not the layer (#33960).
-        "edit.copy" if params.as_object().is_none_or(|o| o.is_empty()) && crate::path_components::copies_target(app) => {
-            crate::path_components::copy_target(app)
         }
         // Layer › New › Layer… (⇧⌘N) asks first, as in Photoshop; with params it runs as is.
         crate::new_layer_ui::COMMAND if params.as_object().is_none_or(|o| o.is_empty()) || crate::new_layer_ui::from_footer_request(&params) => {

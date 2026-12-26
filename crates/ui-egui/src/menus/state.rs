@@ -381,7 +381,6 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         // on an explicit paste. The two Edit commands require an open document; New from Clipboard
         // does not. Text-only OS content greys these; unmeasured image kinds keep today's enablement (#18253).
         "edit.paste" | "edit.pasteSpecial.pasteInPlace" => app.session.is_enabled(id) || (os_clipboard_has_image(app) && app.session.active().is_some()),
-        "edit.copy" if crate::path_components::copies_target(app) => true,
         "file.newFromClipboard" => app.session.is_enabled(id) || os_clipboard_has_image(app),
         "select.selectAndMask" => app.session.is_enabled("select.refineEdge"),
         "type.editText" => app
@@ -410,9 +409,14 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         // `enable_rules::disabled` greys it with no Warp grid drawn.
         "edit.transform.toggleWarpGuides" => true,
         "edit.defineCustomShape" => define_custom_shape_enabled(app),
-        // A targeted layer mask enables what edits it (Invert on an adjustment layer's mask).
-        i => app.session.is_enabled_with(i, &app.with_mask_target(i, Value::Null)),
+        i => enabled_on_target(app, i),
     }
+}
+
+/// The engine's rule for `id` on what the shell targets: a targeted layer mask enables what edits it (Invert on an
+/// adjustment layer's mask), a path selected in the Paths panel Copy (#33960).
+fn enabled_on_target(app: &PhotocraftApp, id: &str) -> bool {
+    (id == "edit.copy" && crate::path_components::copies_target(app)) || app.session.is_enabled_with(id, &app.with_mask_target(id, Value::Null))
 }
 
 /// Image › Mode items that carry a checkmark.

@@ -388,9 +388,9 @@ fn copied_target(app: &PhotocraftApp) -> Option<(PathRef, &Path)> {
     (!path.subpaths.is_empty()).then_some((r, path))
 }
 
-/// Does Edit › Copy copy the path selected in the Paths panel; ask [`copies`] first.
+/// Does Edit › Copy copy the path selected in the Paths panel: not with components selected, which [`copies`] takes.
 pub(crate) fn copies_target(app: &PhotocraftApp) -> bool {
-    copied_target(app).is_some()
+    copied_target(app).is_some() && !copies(app)
 }
 
 /// Edit › Copy with a path selected in the Paths panel: copies all of it, or the components just pasted into it while
