@@ -957,7 +957,9 @@ fn a_refused_prompt_close_restores_its_enclosing_origin_context() {
     let origin = app.session.active().unwrap().doc.id;
     let ctx = app.ctx().clone();
     let request = CloseOrigin::capture(&app);
-    let enclosing = CloseOrigin { active: None, ..request };
+    // Differs from the request in every field, so a restore that keeps any part of the request's origin is caught.
+    let enclosing = CloseOrigin { active: None, tool: crate::state::Tool::Pencil, held: !request.held, stored: !request.stored };
+    assert_ne!(enclosing.tool, request.tool);
     app.close_request_active = Some(enclosing);
     let result = invoke_after_prompt(&mut app, &ctx, "file.close", json!({"document": 99}), request);
     assert!(result.is_err());
