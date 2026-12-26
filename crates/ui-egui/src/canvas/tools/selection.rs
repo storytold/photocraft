@@ -29,8 +29,7 @@ use crate::state::Tool;
 /// The snap targets of the selection tools, as in the reference application: a drawn rectangle or ellipse marquee's
 /// corners snap to guides, the grid and the document's centre, but not to other layers' edges and centres or the canvas
 /// edge (#16862), nor to the selection, which `snap_ui::options` leaves out of the targets (#28094); a dragged selection
-/// outline snaps to guides, the grid and the canvas edges but not to other layers' edges or centres (#16863). The
-/// Magnetic Lasso drags no selection.
+/// outline snaps to guides, the grid and the canvas edges but not to other layers' edges or centres (#16863).
 const SNAP: SelectSnap = SelectSnap::PHOTOSHOP;
 
 /// The state of every selection tool, kept across passes in `CanvasTools`.
@@ -68,13 +67,15 @@ impl Default for SelectionTools {
         lasso.snapping(SNAP);
         let mut polygon = PolygonLassoTool::new();
         polygon.snapping(SNAP);
+        // PLAN: assumed `PcEdges: Default` (tools-w64).
+        let mut magnetic = MagneticLassoTool::new(PcEdges::default());
+        magnetic.snapping(SNAP);
         Self {
             marquee,
             lasso,
             outline_canvas: None,
             polygon,
-            // PLAN: assumed `PcEdges: Default` (tools-w64).
-            magnetic: MagneticLassoTool::new(PcEdges::default()),
+            magnetic,
             wand: WandState::default(),
             lock_prompted: false,
             line_click_deselect: false,
