@@ -138,13 +138,25 @@ pub(crate) fn reduce_noise(src: &Image, out: Rect, ctx: &Ctx, spec: &DenoiseSpec
             for xx in 1..ww - 1 {
                 let (dx, dy) = ((win.x0 + xx as i32).rem_euclid(8), (win.y0 + yy as i32).rem_euclid(8));
                 if dx == 0 || dx == 7 || dy == 0 || dy == 7 {
-                    let mut a = 0.0;
+                    let alpha = |i: usize| if ctx.alpha { src.data[i * n + n - 1].clamp(0.0, 1.0) } else { 1.0 };
+                    let centre = yy * ww + xx;
+                    if alpha(centre) == 0.0 {
+                        continue;
+                    }
+                    let (mut sum, mut weight) = (0.0, 0.0);
                     for j in 0..3 {
                         for k in 0..3 {
-                            a += orig[(yy + j - 1) * ww + xx + k - 1];
+                            let i = (yy + j - 1) * ww + xx + k - 1;
+                            let a = alpha(i);
+                            if a > 0.0 {
+                                sum += orig[i] * a;
+                                weight += a;
+                            }
                         }
                     }
-                    yv[yy * ww + xx] = 0.5 * orig[yy * ww + xx] + 0.5 * a / 9.0;
+                    if weight > 0.0 {
+                        yv[centre] = 0.5 * orig[centre] + 0.5 * sum / weight;
+                    }
                 }
             }
         }
@@ -258,6 +270,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn jpeg_deblocking_uses_visible_luma_at_transparent_edges() {
+        let rect = Rect::new(0, 0, 16, 16);
+        let ctx = Ctx { bounds: rect, mode: ColorMode::Grayscale, alpha: true };
+        let spec = DenoiseSpec { strength: 0.0, preserve: 60.0, color: 0.0, sharpen: 0.0, jpeg: true };
+        let edge = |left| {
+            let mut src = Image::new(rect, 2);
+            for (i, px) in src.data.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                *px = if i % 16 < 8 { left } else { [1.0, 1.0] };
+            }
+            reduce_noise(&src, Rect::new(8, 4, 9, 5), &ctx, &spec)
+        };
+        assert_eq!(edge([0.0, 0.0]), edge([1.0, 0.0]));
+        assert_eq!(edge([0.0, 0.0]), [1.0, 1.0]);
+        assert!((edge([0.0, 0.5])[0] - 0.9).abs() < 1e-6);
+        assert!((edge([0.0, 1.0])[0] - 5.0 / 6.0).abs() < 1e-6);
     }
 
     #[test]
