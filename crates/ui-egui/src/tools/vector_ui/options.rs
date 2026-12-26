@@ -93,18 +93,8 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
         Divider::vertical().show(ui);
     }
     // Direct Selection shares the Path Selection bar (#13219).
-    if matches!(tool, Tool::PathSelection | Tool::DirectSelection) && !crate::direct_select::active_paths(app).is_empty() {
-        path_operations_menu(app, ui);
-        Divider::vertical().show(ui);
-    }
-    if tool == Tool::PathSelection {
-        path_selection_cells(app, ui, target, open);
-        Divider::vertical().show(ui);
-    }
-    if matches!(tool, Tool::PathSelection | Tool::DirectSelection) && target.is_none() {
-        if tool == Tool::PathSelection {
-            hint(ui, if app.ui.vector_mask_target { "Drag to move the targeted vector mask" } else { tl!("Drag to move the selected path") });
-        }
+    if matches!(tool, Tool::PathSelection | Tool::DirectSelection) {
+        path_selection_bar(app, ui, tool, target, open);
         return;
     }
     if tool == Tool::AddAnchorPoint {
@@ -190,6 +180,52 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
     }
 }
 
+/// The Path Selection bar, in the reference's order (#13808): the selected shape layer's cells (Fill, Stroke, stroke
+/// width, stroke type), then the Path operations button, then Align Edges, the gear and Constrain Path Dragging. With
+/// no shape layer selected, or with a saved path targeted, stroke width and stroke type show greyed and empty in
+/// place of the shape's cells. Direct Selection draws the same bar (#13219) without the last three controls and the
+/// hint.
+fn path_selection_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, target: Option<photocraft_doc::LayerId>, open: &mut BarOpen) {
+    let saved_path = matches!(super::path_ops::target_path(app), Some((crate::direct_select::PathRef::Saved(_), _)));
+    let shape = target.filter(|_| !saved_path);
+    if shape.is_some() {
+        // Path Selection edits the selected shape layer: the Shape tools' Path mode isn't its to show or change.
+        let mut mode = VectorMode::Shape;
+        VectorModeSelect::new(Bind::bound(&mut mode), &SHAPE_ONLY).show(ui);
+        Divider::vertical().show(ui);
+        crate::shape_options::options_bar(app, ui, tool, true);
+    } else {
+        greyed_stroke_cells(ui);
+    }
+    if !crate::direct_select::active_paths(app).is_empty() {
+        Divider::vertical().show(ui);
+        path_operations_menu(app, ui);
+    }
+    if tool != Tool::PathSelection {
+        return;
+    }
+    Divider::vertical().show(ui);
+    path_selection_cells(app, ui, target, open);
+    if target.is_none() {
+        Divider::vertical().show(ui);
+        hint(ui, if app.ui.vector_mask_target { "Drag to move the targeted vector mask" } else { tl!("Drag to move the selected path") });
+    }
+}
+
+/// Stroke width and stroke type with no shape to show: greyed, the width empty and the type showing no stroke.
+fn greyed_stroke_cells(ui: &mut egui::Ui) {
+    let words = craft::ui::runtime::env::Env::of(ui).words::<fw::ShapeWords>();
+    Row::new().enabled(false).show(ui, |ui, _| {
+        let side = SideLabel::new().kind(craft::ui::contract::LabelKind::Hidden);
+        let _ = Field::new(words.stroke_width.clone()).id_salt("stroke-width-greyed").side(side).show(ui, |ui, _| {
+            let _ = NumberField::new(words.stroke_width.clone(), Bind::given(None)).unit_kind(UnitKind::Pixels).show(ui);
+        });
+        let _ = craft::draw::ui::StrokeButton::new(words.stroke_style.clone(), Bind::given(craft::draw::ui::StrokeStyle::default()), Bind::given(false))
+            .stroked(false)
+            .show(ui);
+    });
+}
+
 /// The Path Selection bar's Align Edges, Path Options gear and Constrain Path Dragging, in that
 /// order after the path menus (#13279). Align Edges shows and edits the selected shape layer's
 /// flag; it is greyed with no shape layer selected, or while a saved path, the work path or a
@@ -209,8 +245,8 @@ fn path_selection_cells(app: &mut PhotocraftApp, ui: &mut egui::Ui, target: Opti
 /// `path_options` the path overlay draws with. The popover's opener is manual and the pinned
 /// craft-libs `PathOptionsPopover` doesn't apply the gear's click (storytold/craft-libs#2228 moves
 /// that into the pattern), so a click toggles `open` here; one the pattern already applied is not
-/// applied twice. The popover shows on the next pass. The colour swatch asks the host for its
-/// picker; OK stores the colour in the options the path overlay reads (#25246).
+/// applied twice. The popover shows on the next pass. Its Color swatch opens the Color Picker,
+/// whose OK stores the colour in `path_options` ([`PickTarget::PathOptionsColor`](crate::color_picker_ui::PickTarget)).
 fn path_options_gear(app: &mut PhotocraftApp, ui: &mut egui::Ui, open: &mut bool) -> craft::draw::ui::pen::PathOptionsOutput {
     let was = *open;
     let out = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options)).show(ui, open);
@@ -219,11 +255,11 @@ fn path_options_gear(app: &mut PhotocraftApp, ui: &mut egui::Ui, open: &mut bool
         // The popover was drawn this frame with the old flag: draw it again with the new one.
         ui.ctx().request_repaint();
     }
-    if out.pick_color.is_some() {
-        let rgb = app.ui.tool_options.path_options.color.map_or([0.0; 3], |c| c.map(|v| f32::from(v) / 255.0));
-        if let Err(message) = crate::color_picker_ui::open_for_target(app, "pathOptionsColor", "Color Picker (Path Color)", rgb) {
-            crate::notices::error(app, message);
-        }
+    if let Some(request) = &out.pick_color {
+        // With no colour of its own the gear draws in the theme's overlay line colour: the picker opens on that.
+        let shown = request.color.unwrap_or_else(|| Srgba::from(craft::ui::runtime::env::Env::of(ui).tokens.tokens().color.overlay.line));
+        // Main's title for this picker (#25246).
+        crate::color_picker_ui::open_for(app, "Color Picker (Path Color)", shown, None, crate::color_picker_ui::PickTarget::PathOptionsColor);
     }
     out
 }
