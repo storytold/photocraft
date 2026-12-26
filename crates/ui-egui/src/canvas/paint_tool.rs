@@ -68,6 +68,9 @@ pub(crate) struct PaintStroke {
     /// The pointer's last constrained position in the drag, also when the move was too small to add
     /// a point: Escape ends the stroke there, as a release would (#17608).
     pub(crate) pointer_at: Option<[f64; 2]>,
+    /// The view's rotation at the press for a Brush or Eraser stroke (`brush_cursor::tip_view_angle`), else 0. The
+    /// engine decides which tips turn by it.
+    pub(crate) view_angle: f64,
     /// The press came from a pen, by the pointer's own kind: with Windows Ink the tablet feed reads
     /// nothing, so the feed alone does not tell a pen from a mouse.
     pub(crate) pen: bool,
@@ -96,6 +99,7 @@ impl PaintStroke {
             line: false,
             background_mouse_line: false,
             pointer_at: None,
+            view_angle: 0.0,
             pen: false,
             automated: false,
             ended_edit: false,
@@ -569,6 +573,7 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     let mut stroke = PaintStroke::new(tool, from.map_or([x, y], |p| [p[0], p[1]]), points, mods, erase);
     stroke.clear = clear;
     stroke.line = from.is_some();
+    stroke.view_angle = cx.space().map_or(0.0, |space| crate::brush_cursor::tip_view_angle(app, tool, space.view.rotation));
     stroke.pen = pointer.kind == PointerKind::Pen;
     stroke.automated = app.automation_input && !super::tools::person_press(app.ctx());
     // A stored Clear or Behind that the target refuses paints as Normal (#17552), so it chains
@@ -945,7 +950,7 @@ impl CanvasTool for PaintTool<'_> {
                 }
             }
             // This tool owns the paint state while the canvas host runs.
-            crate::brush_cursor::cursor(app, cx, stroke)
+            crate::brush_cursor::cursor(app, cx, stroke, self.state.stroke.as_ref().map(|stroke| stroke.view_angle))
         })
     }
 
@@ -1031,3 +1036,7 @@ mod pencil_auto_erase_chain_end_tests;
 #[cfg(test)]
 #[path = "brush_resize_drag_cursor_tests.rs"]
 mod brush_resize_drag_cursor_tests;
+
+#[cfg(test)]
+#[path = "rotated_view_tip_angle_tests.rs"]
+mod rotated_view_tip_angle_tests;
