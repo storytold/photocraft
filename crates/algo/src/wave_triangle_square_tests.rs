@@ -5,7 +5,7 @@ fn triangle_and_square_start_at_the_corner_and_ignore_seed_for_fixed_ranges() {
     let bounds = Rect::new(13, -7, 141, 121);
     let ctx = Ctx { bounds, mode: ColorMode::Rgb, alpha: false };
     let mut src = Image::new(bounds, 3);
-    for (i, px) in src.data.chunks_exact_mut(3).enumerate() {
+    for (i, px) in src.data.as_chunks_mut::<3>().0.iter_mut().enumerate() {
         px[0] = (i % 128) as f32 / 127.0;
         px[1] = (i / 128) as f32 / 127.0;
     }
