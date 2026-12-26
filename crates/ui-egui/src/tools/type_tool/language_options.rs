@@ -55,6 +55,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, key: &str, params: &Value) -> Result<
         }
         let name = digit_name(style);
         defaults::apply_to_layers(app, json!({ "digits": name }), None, |_| true)?;
+        super::name_edit_history(app);
         return Ok(json!({ "digits": name }));
     }
     if !is_enabled(app, key) {
@@ -62,6 +63,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, key: &str, params: &Value) -> Result<
     }
     let upright = on.unwrap_or(!values::language_marks(app).1.upright);
     set_upright_roman(app, upright)?;
+    super::name_edit_history(app);
     Ok(json!(upright))
 }
 

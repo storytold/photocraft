@@ -62,7 +62,7 @@ fn digits_set_the_next_type_or_every_selected_layer() {
 }
 
 /// While text is edited a digit style sets the selected characters only and keeps the edit open; the check follows the
-/// caret.
+/// caret, where a pick sets the whole layer. All of it is one Edit Type Layer state.
 #[test]
 fn digits_set_the_selected_characters_of_an_edit() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -80,17 +80,26 @@ fn digits_set_the_selected_characters_of_an_edit() {
         mask: false,
         mask_start_mode: None,
     };
+    app.ui.tool = crate::state::Tool::Type;
     app.ui.text_edit = Some(edit(2, 0));
     let before = app.session.active().unwrap().history.past_len();
     pick(&mut app, HINDI);
     assert_eq!(app.ui.text_edit, Some(edit(2, 0)), "the edit stays open");
-    assert_eq!(app.session.active().unwrap().history.past_len(), before + 1);
+    let state = |app: &PhotocraftApp| {
+        let history = &app.session.active().unwrap().history;
+        (history.past_len(), history.undo_label().map(str::to_owned))
+    };
+    assert_eq!(state(&app), (before + 1, Some("Edit Type Layer".to_owned())));
     let LayerContent::Text(t) = &app.session.active().unwrap().doc.layer(id).unwrap().content else { panic!("a type layer") };
     let runs: Vec<_> = t.char_runs().iter().map(|r| (r.len, r.style.digits)).collect();
     assert_eq!(runs, [(2, Digits::ArabicIndic), (3, Digits::AsTyped)], "only the selected characters");
     assert_eq!(marks(&app, HINDI), (true, true));
     app.ui.text_edit = Some(edit(5, 5));
     assert_eq!(marks(&app, HINDI), (true, false), "the caret stands in digits as typed");
+    pick(&mut app, HINDI);
+    let LayerContent::Text(t) = &app.session.active().unwrap().doc.layer(id).unwrap().content else { panic!("a type layer") };
+    assert!(t.char_runs().iter().all(|r| r.style.digits == Digits::ArabicIndic), "at a caret: the whole layer");
+    assert_eq!(state(&app), (before + 1, Some("Edit Type Layer".to_owned())));
 }
 
 /// The roman row is checked while letters stand upright, live only for vertical type, and turns every selected vertical
@@ -125,7 +134,7 @@ fn the_roman_row_turns_vertical_type() {
     }
 }
 
-/// A bad `on` is refused and changes nothing, instead of switching the entry the other way.
+/// A bad `on` changes nothing: neither a value that is no boolean, nor switching off a digit style, which has no off.
 #[test]
 fn a_bad_on_is_refused() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
