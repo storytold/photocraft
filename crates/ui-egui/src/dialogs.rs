@@ -769,6 +769,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     layer_style::take,
     color_picker_ui::take,
     crate::type_panels_ui::color_picker::take,
+    crate::type_panels_ui::options_dialog::take,
     crate::type_panels_ui::spelling::take,
     color_range_ui::take,
     select_mask_ui::take,
@@ -834,6 +835,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if crate::guide_edit::sync(app) {
         ui.ctx().request_repaint();
     }
+    crate::type_panels_ui::options_dialog::check(app, ui.ctx());
     crate::type_panels_ui::color_picker::check(app, ui.ctx());
     palette::show(app, ui);
     crate::filter_dialog::reconcile_match_color(app);

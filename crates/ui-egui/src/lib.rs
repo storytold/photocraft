@@ -1899,4 +1899,20 @@ mod pattern_stamp_reset_defaults_tests;
 mod save_copy_extension_case_tests;
 
 #[cfg(test)]
+mod character_style_options_basic_tests;
+#[cfg(test)]
+mod character_style_options_dialog_tests;
+#[cfg(test)]
+mod character_style_options_values_tests;
+
+#[cfg(test)]
+mod character_style_options_preview_tests;
+
+#[cfg(test)]
+mod paragraph_style_options_dialog_tests;
+
+#[cfg(test)]
+mod paragraph_style_options_value_entry_tests;
+
+#[cfg(test)]
 mod view_pixel_aspect_label_tests;

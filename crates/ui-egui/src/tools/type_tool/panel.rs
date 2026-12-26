@@ -49,12 +49,15 @@ pub(crate) fn opentype_command(tag: &str) -> Option<&'static str> {
 
 /// [`EAST_ASIAN_OPENTYPE_BUTTONS`] as the Character controls draw them, pressed and enabled as the Type menu shows the
 /// same rows: Kana and Roman Italics need Japanese text in a font with the feature, Proportional Metrics is always on
-/// and greyed. A greyed button's tooltip says why.
-fn east_asian_opentype_rows(app: &PhotocraftApp) -> Vec<OpenTypeRow> {
+/// and greyed. A greyed button's tooltip says why. With `preview`, a preview of the target's document, Kana and Roman
+/// Italics are pressed as it has them.
+fn east_asian_opentype_rows(app: &PhotocraftApp, preview: Option<&photocraft_doc::Document>) -> Vec<OpenTypeRow> {
     EAST_ASIAN_OPENTYPE_BUTTONS
         .iter()
         .map(|&(tag, id, name, icon)| {
-            let row = OpenTypeRow::new(tag, tl!(name), icon).on(Some(crate::view_cmds::checked(app, id).unwrap_or(false)));
+            let previewed = (id != PROPORTIONAL_METRICS_COMMAND).then(|| values::japanese_toggle_in(app, preview, tag)).flatten();
+            let on = previewed.or_else(|| crate::view_cmds::checked(app, id)).unwrap_or(false);
+            let row = OpenTypeRow::new(tag, tl!(name), icon).on(Some(on));
             if crate::menus::is_enabled(app, id) {
                 row
             } else if id == PROPORTIONAL_METRICS_COMMAND {
@@ -115,14 +118,17 @@ fn type_sections(app: &mut PhotocraftApp, ui: &mut egui::Ui, character: bool, pa
 }
 
 fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit, anti_alias: bool) {
-    let shown = values::character_values(app);
+    // Properties shows the pending style of the Character Style Options dialog, as the canvas does (#28051).
+    let pending = if anti_alias { None } else { crate::type_panels_ui::color_picker::pending_doc(app) };
+    let pending = pending.as_deref();
+    let shown = values::character_values_in(app, pending);
     let families = fonts::families_unless_scanning();
-    let styles = values::style_names(app, &shown);
-    let face = values::face_axes(app);
+    let styles = values::style_names_in(app, pending, &shown);
+    let face = values::face_axes(app, pending);
     let mut font_state = fonts::font_state(app);
     let digits = values::digit_entries();
     let languages = values::language_entries();
-    let east_asian = east_asian_opentype_rows(app);
+    let east_asian = east_asian_opentype_rows(app, pending);
     // Size and leading shown in points go down to 0.01 pt, as `type.setStyle` takes them (#17864).
     let mut controls =
         CharacterControls::new(tl!("Character"), &shown, &families, &styles).unit(unit).fine_point_sizes(true).digits(&digits).languages(&languages);

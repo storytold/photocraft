@@ -973,9 +973,9 @@ fn all_but_toolbar(app: &mut PhotocraftApp, ui: &egui::Ui) -> Option<Arc<Tracked
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bool) {
     let ctx = ui.ctx().clone();
     let locked = app.workspaces.set.locked;
-    // The Color Picker of a style ends with its panel, so a press in the picker must not close that panel's flyout.
-    let under_picker = app.ui.type_panels.color_target.as_ref().is_some_and(|target| app.ui.flyout.as_deref() == Some(target.kind.panel()));
-    let auto_collapse = app.session.prefs().workspace.auto_collapse_icon_panels && !under_picker;
+    // A press in the options dialog of a style, or in the Color Picker on it, is not one beside the style's panel.
+    let under_options = crate::type_panels_ui::options_dialog::current(app).is_some_and(|options| app.ui.flyout.as_deref() == Some(options.kind().panel()));
+    let auto_collapse = app.session.prefs().workspace.auto_collapse_icon_panels && !under_options;
     // A flyout stays open only while its panel is in a column collapsed to icons.
     if app.ui.flyout.as_ref().is_some_and(|panel| !app.ui.docking.layout().opens_in_flyout(panel)) {
         app.ui.flyout = None;
