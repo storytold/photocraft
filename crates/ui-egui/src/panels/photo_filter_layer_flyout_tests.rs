@@ -130,6 +130,23 @@ fn reset_photo_filters_restores_the_values_at_targeting_as_one_modify_state() {
 }
 
 #[test]
+fn reset_photo_filters_works_on_a_layer_replaced_from_another_kind() {
+    let (mut app, _, _) = photo_filter_app();
+    let id = app.run("layer.newAdjustmentLayer.levels", json!({})).unwrap()["layer"].as_u64().unwrap();
+    app.ui.mask_target = false;
+    let mut h = harness(app);
+    // The panel showed Levels; the layer keeps its id as a Photo Filter.
+    h.state_mut().run("layer.replaceAdjustment", json!({"layer": id, "kind": "photoFilter"})).unwrap();
+    h.run_steps(4);
+    let start = values(h.state(), id);
+    h.state_mut().run("layer.setAdjustment", json!({"layer": id, "density": 80})).unwrap();
+    h.run_steps(2);
+    assert_ne!(values(h.state(), id), start);
+    fire(h.state_mut(), &reset());
+    assert_eq!(values(h.state(), id), start, "back to the values the replacement started with");
+}
+
+#[test]
 fn reset_photo_filters_with_nothing_to_restore_records_no_state() {
     // Before the panel has shown the layer there is no starting record.
     let (mut app, _, filter) = photo_filter_app();
