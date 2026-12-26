@@ -228,10 +228,24 @@ fn a_thumbnail_showing_an_error_still_samples() {
     PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
     let id = open(h.state_mut(), REPLACE_COLOR).unwrap();
     set(h.state_mut(), id, "labMinimum", FieldValue::Json(json!([0.0, -10.0, -10.0])));
-    // The taller dialog takes a few passes to reach its full height.
-    h.run_steps(10);
-    let mask = h.ctx.data(|d| d.get_temp::<Pictures>(pictures_id())).and_then(|p| p.mask).expect("a mask");
-    let error = mask.expect_err("recorded Lab bounds cannot be judged");
+    // The taller dialog takes a few passes to reach its full height: step until the message
+    // keeps its place between two passes.
+    let mut error = None;
+    let mut last = None;
+    let mut settled = false;
+    for _ in 0..30 {
+        h.run_steps(1);
+        let mask = h.ctx.data(|d| d.get_temp::<Pictures>(pictures_id())).and_then(|p| p.mask);
+        error = mask.and_then(Result::err);
+        let at = error.as_deref().and_then(|e| h.query_by_label(e)).map(|n| n.rect());
+        if at.is_some() && at == last {
+            settled = true;
+            break;
+        }
+        last = at;
+    }
+    assert!(settled, "the thumbnail's message never stopped moving");
+    let error = error.expect("recorded Lab bounds cannot be judged");
     // The message lies on the thumbnail, so a click on it is a click on the thumbnail.
     h.get_by_label(&error).click();
     h.run_steps(3);
