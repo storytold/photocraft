@@ -139,7 +139,9 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
             // (unchanged) post-OK document: the values run as their New Document result (#14530).
             crate::dialogs::calculations_ui::preview_request(app, &fields)?
         } else {
-            (key.clone(), app.with_mask_target(&key, crate::filter_dialog::params_of(&fields)))
+            let params = app.with_mask_target(&key, crate::filter_dialog::params_of(&fields));
+            let opened = crate::dialogs::params::opened_layer(app, &key);
+            (key.clone(), crate::filter_dialog::on_opened_layer(app, opened, &key, params))
         };
         (id, cmd, params)
     };
