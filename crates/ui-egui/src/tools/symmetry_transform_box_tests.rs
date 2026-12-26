@@ -96,6 +96,29 @@ fn transform_symmetry_opens_the_same_box_for_a_straight_and_a_path_symmetry() {
     assert!((mirror_x(&app, 40.0) - before).abs() < 1e-9, "undo puts the path symmetry back");
 }
 
+/// An axis centred on an odd-sized document sits on a half pixel. Its box opens on the whole pixels
+/// around it, so the pixel-grid rounding of a drag moves it only by whole pixels, and the reference
+/// point stays on the axis.
+#[test]
+fn a_centred_axis_on_an_odd_sized_document_opens_in_a_box_on_whole_pixels() {
+    let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 101, "height": 81})).unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::Brush;
+    let ctx = app.ctx().clone();
+    pick(&mut app, &ctx, SymmetryCommand::Mode(FwMode::Vertical));
+    let axis = preset(&app).expect("vertical symmetry").center[0];
+    assert_eq!(axis, 50.5, "the axis is centred on the odd width");
+    let t = app.ui.transform.as_ref().expect("the box is open");
+    let quad = t.quad_array();
+    for p in quad {
+        assert!((p[0] - p[0].round()).abs() < 1e-9 && (p[1] - p[1].round()).abs() < 1e-9, "every corner is on a whole pixel: {quad:?}");
+    }
+    let (left, right) = (quad[0][0].min(quad[2][0]), quad[0][0].max(quad[2][0]));
+    assert!(left < axis && axis < right, "the axis is inside the box: {quad:?}");
+    assert_eq!(t.session.pivot().x, axis, "the reference point is on the axis");
+}
+
 /// Make Symmetry Path on a Paths row replaces the symmetry an open box frames: the box closes, so
 /// its move never lands on the new symmetry's path.
 #[test]

@@ -683,9 +683,14 @@ pub struct SmartObject {
     /// Layer › Smart Objects › Stack Mode: when set, the source's top-level layers are combined
     /// per pixel with this statistic instead of composited.
     pub stack_mode: Option<StackMode>,
-    /// Explicit resampling choice for the placement. An imported PSD has no saved sampler,
-    /// so its original filter cache can be reused until a sampler is chosen.
+    /// Explicit resampling choice for the placement (the Properties panel's Interpolation menu). It wins over
+    /// General › Image Interpolation. An imported PSD has no saved sampler, so its original filter cache can be
+    /// reused until a sampler is chosen or the placement is drawn anew.
     pub interpolation: Option<photocraft_geom::Interpolation>,
+    /// The Image Interpolation preference the placement was last drawn anew with (a transform, a move, saved
+    /// contents). Redraws that keep the placement, such as adding a smart filter, repeat it, so a later change of
+    /// the preference leaves the pixels alone. `None` until the first of those.
+    pub drawn_interpolation: Option<photocraft_geom::Interpolation>,
     /// Distort / Perspective (or an imported placement whose corners aren't a parallelogram): the
     /// full projective map from source pixels to document pixels, row-major 3×3. It overrides
     /// `transform`, which then holds its affine approximation at the source origin.
@@ -710,13 +715,15 @@ impl SmartObject {
             warp: None,
             stack_mode: None,
             interpolation: None,
+            drawn_interpolation: None,
             perspective: None,
         }
     }
 
-    /// Resampling used to render the placement, including imported PSDs with no known sampler.
+    /// Resampling used to render the placement: the explicit choice, else the preference it was last drawn with,
+    /// else Bicubic (including imported PSDs with no known sampler).
     pub fn sampling(&self) -> photocraft_geom::Interpolation {
-        self.interpolation.unwrap_or_default()
+        self.interpolation.or(self.drawn_interpolation).unwrap_or_default()
     }
 
     /// Where the placed source lands (transform, perspective and warp), as JSON: the placement a

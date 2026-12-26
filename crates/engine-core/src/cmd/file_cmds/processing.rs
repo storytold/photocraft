@@ -86,8 +86,13 @@ pub(super) fn conditional_mode_change(s: &mut Session, p: &Value) -> Result<Valu
     if cur == to || !(from.iter().any(|f| f == "any" || f == cur)) {
         return Ok(json!({"changed": false, "mode": cur}));
     }
-    s.execute(&format!("image.mode.{to}"), json!({}))?;
-    Ok(json!({"changed": true, "mode": to}))
+    let converted = s.execute(&format!("image.mode.{to}"), json!({}))?;
+    let mut reply = json!({"changed": true, "mode": to});
+    // To Grayscale with one channel active keeps only that channel (#29064): say so.
+    if let Some(name) = converted.get("extracted") {
+        reply["extracted"] = name.clone();
+    }
+    Ok(reply)
 }
 
 /// One `[id, params]` / `{command, params}` / `{id, params}` step of an action.
@@ -678,6 +683,8 @@ pub(super) fn flatten_all_effects(s: &mut Session) -> Result<Value> {
             let px = bake(doc, l, true, false);
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
             l.content = LayerContent::Raster(px);
+            // The bake holds only the shown pixels; another variation would undo it.
+            l.generative = None;
             l.effects = Default::default();
             l.fill_opacity = 1.0;
             l.fill_cache = None;
@@ -707,6 +714,7 @@ pub(super) fn flatten_all_masks(s: &mut Session) -> Result<Value> {
             let px = bake(doc, l, false, true);
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
             l.content = LayerContent::Raster(px);
+            l.generative = None;
             l.mask = None;
             l.vector_mask = None;
             l.psd_blocks.retain(|(k, _)| !matches!(k, b"vmsk" | b"vsms"));

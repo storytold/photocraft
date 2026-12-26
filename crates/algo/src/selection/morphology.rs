@@ -93,6 +93,8 @@ pub(super) fn modify(m: &[f32], w: usize, h: usize, r: f32, kind: Kind) -> Vec<f
     if matches!(kind, Kind::Border) && r < EMPTY_DISTANCE && seeds.first().is_some_and(|first| seeds.iter().all(|seed| seed == first)) {
         return out;
     }
+    // Other shapes, wider bands and fractional ones were not measured: they keep the linear ramp (#26935).
+    let measured = matches!(kind, Kind::Border) && r <= 20.0 && r.fract() == 0.0 && is_one_rectangle(&seeds, cw);
     let distance = |seeds: &[bool]| {
         if r <= 5.0 { edt_bounded(seeds, cw, ch, r + 1.0) } else { edt(seeds, cw, ch) }
     };
@@ -107,6 +109,7 @@ pub(super) fn modify(m: &[f32], w: usize, h: usize, r: f32, kind: Kind) -> Vec<f
                 *out = match kind {
                     Kind::Expand => v.max((r + 1.0 - d).clamp(0.0, 1.0)),
                     Kind::Contract => 1.0 - (1.0 - v).max((r + 1.0 - d).clamp(0.0, 1.0)),
+                    Kind::Border if (*v >= 0.5) == (pass == 1) && measured => measured_border(*d, r, pass == 1),
                     Kind::Border if (*v >= 0.5) == (pass == 1) => (1.0 - (d - 1.0) / r).clamp(0.0, 1.0),
                     Kind::Border => *out,
                 };
@@ -119,6 +122,27 @@ pub(super) fn modify(m: &[f32], w: usize, h: usize, r: f32, kind: Kind) -> Vec<f
         }
     }
     out
+}
+
+/// Whether the selected pixels of `seeds`, rows of `w`, fill one rectangle.
+fn is_one_rectangle(seeds: &[bool], w: usize) -> bool {
+    let mut rows = seeds.chunks_exact(w).skip_while(|row| !row.contains(&true));
+    let Some(first) = rows.next() else { return false };
+    let runs = first.chunk_by(|a, b| a == b).filter(|run| run.first() == Some(&true)).count();
+    runs == 1 && rows.skip_while(|row| *row == first).all(|row| !row.contains(&true))
+}
+
+/// Border's strength `d` px from the other side of a rectangle's edge, for whole widths up to 20 px: it falls by a whole
+/// number of levels per pixel, and odd widths have a single full pixel, the first inside the edge (#26935).
+fn measured_border(d: f32, r: f32, inside: bool) -> f32 {
+    let odd = r % 2.0 == 1.0;
+    let steps = if odd && !inside { d } else { d - 1.0 };
+    let width = if odd { r + 1.0 } else { r };
+    // The rounded step can leave a few levels at the end of the band.
+    if steps >= width {
+        return 0.0;
+    }
+    ((255.0 - steps * (255.0 / width).round()) / 255.0).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
