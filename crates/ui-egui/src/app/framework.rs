@@ -967,6 +967,7 @@ impl PhotocraftApp {
         let latched = self.ui.shell.latched;
         let root = themed_root(&self.ui.theme, crate::prefs_ui::shown_highlight(self));
         crate::shortcut_dispatch::update_view_shortcut_target(self, ctx);
+        let earlier = self.framework.delivered.len();
         embed::before_input(ctx, |output: FrameOutput| {
             crate::shortcut_dispatch::record_chrome_toggles(ctx, &output.chrome_toggles);
             self.framework.fired.extend(output.fired);
@@ -975,6 +976,8 @@ impl PhotocraftApp {
             self.framework.refused |= output.refused;
             self.framework.frame_input(&mut self.session, ctx, root, gate, latched, shortcuts_repeat)
         });
+        let delivered = self.framework.delivered.get(earlier..).unwrap_or_default().to_vec();
+        crate::camera_raw_ui::ratings_delivered(self, ctx, &delivered);
     }
 
     #[cfg(test)]

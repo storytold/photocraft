@@ -298,6 +298,29 @@ fn a_reject_and_one_taken_back_are_recorded_and_given_back() {
     assert_eq!(app.raw_shelf.iter().map(|held| held.raw.marks.rating).collect::<Vec<_>>(), [-1, 0]);
 }
 
+/// The record holds what was given last: stars or none given to a rejected photo, or a reject over stars.
+#[test]
+fn the_last_of_stars_and_a_reject_is_the_one_recorded() {
+    let (shoot, mut app, ctx) = Shoot::new("last", 3);
+    for (i, rating) in [(0, xmp::REJECTED), (1, xmp::REJECTED), (2, 3)] {
+        std::fs::write(sidecar_path(&shoot.raws[i]), xmp::save_sidecar(&CameraRaw::default(), None, &Marks { rating, label: None })).unwrap();
+    }
+    shoot.review(&mut app, &ctx);
+    ui(&mut app, &ctx, json!({"set": {"rating": 4}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"show": 1}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"rating": 0}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"show": 2}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"rejected": true}})).unwrap();
+    super::save(&mut app);
+    assert_eq!(shoot.record(LIVE).iter().map(|photo| (photo.read_rating, photo.rating)).collect::<Vec<_>>(), [(-1, 4), (-1, 0), (3, -1)]);
+    drop(app);
+
+    let (mut app, _ctx) = shoot.start();
+    super::offer(&mut app);
+    super::reopen(&mut app);
+    assert_eq!(app.raw_shelf.iter().map(|held| held.raw.marks.rating).collect::<Vec<_>>(), [4, 0, -1]);
+}
+
 #[test]
 fn a_photo_or_sidecar_changed_since_gets_nothing_back_and_keeps_its_record() {
     let shoot = Shoot::crashed("changed");

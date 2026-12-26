@@ -583,7 +583,7 @@ fn set(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value) ->
         return err(e);
     }
     for (field, value) in map_request(app, id, field, value) {
-        if let Err(e) = app.framework.dialogs.set_json_field(ctx, id, &field, value) {
+        if let Err(e) = crate::camera_raw_ui::set_field(app, ctx, id, &field, value) {
             return err(e);
         }
     }
@@ -595,7 +595,7 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     let choice = p.get("choice").and_then(Value::as_str);
     if let Some(choice) = choice {
         for (field, value) in map_request(app, id, "choice", json!(choice)) {
-            if let Err(e) = app.framework.dialogs.set_json_field(ctx, id, &field, value) {
+            if let Err(e) = crate::camera_raw_ui::set_field(app, ctx, id, &field, value) {
                 return err(e);
             }
         }
@@ -695,7 +695,7 @@ fn wait_preview(app: &mut PhotocraftApp, ctx: &egui::Context) {
 
 fn apply_field(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, field: &str, value: &Value) -> Result<(), String> {
     for (field, value) in map_request(app, id, field, value.clone()) {
-        app.framework.dialogs.set_json_field(ctx, id, &field, value)?;
+        crate::camera_raw_ui::set_field(app, ctx, id, &field, value)?;
     }
     Ok(())
 }

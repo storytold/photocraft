@@ -78,7 +78,9 @@ mod save_images;
 mod sidecar;
 
 pub use filmstrip::HeldRaw;
-pub(crate) use filmstrip::{AfterOpen, show_carried};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use filmstrip::set_field;
+pub(crate) use filmstrip::{AfterOpen, ratings_delivered, show_carried};
 pub use menu::menu;
 pub use open::{
     REDEVELOP_JOB, RawOpen, Redevelop, on_redevelop_event, open, open_smart_filter, opened_without_dialog, queue_open_dialog, wants_open_dialog,
@@ -684,6 +686,8 @@ pub(crate) struct RawSession {
     /// How many tiles the open-time dialog's filmstrip got: the first places of the shelf. Kept here, as the workspace
     /// is already gone when a Cancel is acted on.
     pub(crate) tiles: usize,
+    /// The stars and the reject of each tile when they last agreed (`filmstrip::settle_ratings`).
+    pub(crate) ratings: Vec<(u8, bool)>,
     /// Settings when the dialog opened (stored settings of an edited smart filter): what OK validates against.
     pub(crate) original: CameraRaw,
     /// The develop the workspace reads.
@@ -861,6 +865,7 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
             break;
         }
     }
+    filmstrip::settle_ratings(app, ctx, None);
     let events = hosted_mut(app).map(Hosted::take_events).unwrap_or_default();
     for event in events {
         let outcome = match event {

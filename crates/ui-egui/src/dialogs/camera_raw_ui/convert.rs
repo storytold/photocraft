@@ -308,9 +308,9 @@ fn open_session(
     };
     let dyn_source: Arc<dyn RawDevelopSource> = source.clone();
     // A raw shown in place of another keeps the tiles the dialog opened with.
-    let tiles = match &app.raw {
-        Some(open) if showing_another => open.tiles,
-        _ => film.as_ref().map_or(0, |(items, _)| items.len()),
+    let (tiles, ratings) = match &app.raw {
+        Some(open) if showing_another => (open.tiles, open.ratings.clone()),
+        _ => film.as_ref().map(|(items, _)| (items.len(), items.iter().map(|item| (item.rating, item.rejected)).collect())).unwrap_or_default(),
     };
     if showing_another {
         let (_, current) = film.unwrap_or_default();
@@ -341,6 +341,7 @@ fn open_session(
         target,
         raw_open,
         tiles,
+        ratings,
         original,
         source,
         #[cfg(test)]

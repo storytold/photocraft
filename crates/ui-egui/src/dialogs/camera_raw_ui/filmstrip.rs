@@ -11,7 +11,11 @@ use super::{
     CameraRaw, FrameworkDemosaic, PhotocraftApp, ProxyBase, ProxyJob, RawOpen, Rect, Value, from_framework, hosted, image, json, to_framework,
     workspace_demosaic,
 };
-use craft::imaging::ui::raw_develop::{RawFilmItem, RawFilmMeta, RawLabel};
+use craft::imaging::ui::raw_develop::{RawDevelopCommands, RawDevelopWorkspace, RawFilmItem, RawFilmMeta, RawLabel};
+#[cfg(not(target_arch = "wasm32"))]
+use craft::ui::dialog::DialogId;
+use craft::ui::dialog::{FullWindowWorkspace as _, dialog_id};
+use craft::ui::runtime::commands::{CommandSet as _, FirePhase, Fired};
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_io::camera_raw_xmp::REJECTED;
 
@@ -170,8 +174,84 @@ pub(super) fn sync_marks(app: &mut PhotocraftApp) {
     }
 }
 
-/// The rating and label tile `item` gives a raw that has `marks`. A tile can show stars on a rejected photo, but a
-/// sidecar has one value for both: the reject is the one kept.
+/// Leaves each tile with stars or a reject, whichever the user gave last: `xmp:Rating` is one value for both, but the
+/// workspace keeps them apart. `rated` is what a rating command gave and to which tiles: taking the stars off a rejected
+/// photo changes nothing on its tile that would show it.
+pub(super) fn settle_ratings(app: &mut PhotocraftApp, ctx: &egui::Context, rated: Option<(&[usize], u8)>) {
+    let Some(session) = app.raw.as_ref().filter(|session| session.target == Target::OpenRaw) else { return };
+    let Some(items) = hosted(app).map(|shown| shown.workspace().items()) else { return };
+    let ratings: Vec<(u8, bool)> = items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| match (rated, session.ratings.get(i)) {
+            _ if !item.rejected => (item.rating, false),
+            (Some((tiles, stars)), _) if tiles.contains(&i) => (stars, false),
+            (_, Some(&(stars, true))) if item.rating != stars => (item.rating, false),
+            _ => (0, true),
+        })
+        .collect();
+    if items.iter().zip(&ratings).any(|(item, to)| (item.rating, item.rejected) != *to) {
+        let photos: Vec<Value> = items
+            .iter()
+            .zip(&ratings)
+            .map(|(item, (stars, rejected))| json!({"rating": stars, "label": item.label, "rejected": rejected, "markedForDeletion": item.delete}))
+            .collect();
+        if let Err(error) = app.framework.dialogs.set_json_field(ctx, dialog_id(RawDevelopWorkspace::KEY), "photos", Value::Array(photos)) {
+            log::warn!("the photos' ratings could not be settled: {error}");
+            return;
+        }
+        ctx.request_repaint();
+    }
+    if let Some(session) = app.raw.as_mut() {
+        session.ratings = ratings;
+    }
+}
+
+/// The tiles a rating acts on: the selected ones, in the grid view only those its filter shows.
+fn rating_targets(app: &PhotocraftApp) -> Vec<usize> {
+    let Some(shown) = hosted(app) else { return Vec::new() };
+    let mut targets = shown.workspace().selected();
+    let fields = shown.workspace().json_fields(&**shown.source()).unwrap_or(Value::Null);
+    if shown.workspace().items().len() > 1
+        && fields["browse"]["grid"] == json!(true)
+        && let Some(order) = fields["shownOrder"].as_array()
+    {
+        targets.retain(|tile| order.contains(&json!(tile)));
+    }
+    targets
+}
+
+/// Acts on the rating commands among `commands`, the ones the workspace ran in the last pass (a key or a menu row).
+pub(crate) fn ratings_delivered(app: &mut PhotocraftApp, ctx: &egui::Context, commands: &[Fired]) {
+    let mut marks = commands.iter().rev().filter(|fired| fired.phase == FirePhase::Press).filter_map(|fired| RawDevelopCommands::from_ref(&fired.command));
+    let last = marks.find(|command| *command == RawDevelopCommands::Reject || RawDevelopCommands::RATINGS.contains(command));
+    let stars = last.and_then(|last| RawDevelopCommands::RATINGS.iter().position(|command| *command == last)).and_then(|n| u8::try_from(n).ok());
+    if let Some(stars) = stars {
+        let tiles = rating_targets(app);
+        settle_ratings(app, ctx, Some((&tiles, stars)));
+    }
+}
+
+/// Sets `field` of dialog `id` for the automation surface. In RAW Develop a `rating` takes a reject away and
+/// `rejected` takes the stars away, as they do for a user; a photo of `photos` given both is rejected.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn set_field(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, field: &str, value: Value) -> Result<(), String> {
+    let stars = value.as_u64().filter(|_| field == "rating").and_then(|stars| u8::try_from(stars).ok());
+    app.framework.dialogs.set_json_field(ctx, id, field, value)?;
+    if id != dialog_id(RawDevelopWorkspace::KEY) {
+        return Ok(());
+    }
+    if field == "photos"
+        && let Some(session) = app.raw.as_mut()
+    {
+        session.ratings.clear();
+    }
+    let tiles = if stars.is_some() { rating_targets(app) } else { Vec::new() };
+    settle_ratings(app, ctx, stars.map(|stars| (tiles.as_slice(), stars)));
+    Ok(())
+}
+
+/// The rating and label tile `item` gives a raw that has `marks`. A rejected tile has no stars ([`settle_ratings`]).
 pub(super) fn tile_marks(marks: &photocraft_io::camera_raw_xmp::Marks, item: &RawFilmItem) -> photocraft_io::camera_raw_xmp::Marks {
     let mut marks = marks.clone();
     marks.rating = if item.rejected { REJECTED } else { item.rating.min(5).cast_signed() };

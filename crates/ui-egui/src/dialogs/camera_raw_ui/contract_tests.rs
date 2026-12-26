@@ -2881,3 +2881,128 @@ fn a_reject_that_cannot_be_saved_refuses_done_and_open() {
         }
     }
 }
+
+/// Puts photo 0 of `shoot` in a dialog that opens it with `rating`.
+fn reopen_rated(shoot: &mut Shoot, rating: i8) {
+    let dng = shoot.dng.clone();
+    let raw = shoot.raws[0].clone();
+    std::fs::write(sidecar_path(&raw), xmp::save_sidecar(&CameraRaw::default(), None, &Marks { rating, label: None })).unwrap();
+    open_read(&mut shoot.app, &raw, &dng);
+    filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
+    crate::canvas::testing::frame(&mut shoot.app);
+}
+
+/// A rating given in one of the ways a user or an agent can give it. 9 is a reject.
+fn rate(shoot: &mut Shoot, way: &str, rating: u8) {
+    use craft::imaging::ui::raw_develop::RawDevelopCommands;
+    use craft::ui::runtime::commands::{FireSource, fire};
+    let digits = [egui::Key::Num0, egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5];
+    match (way, rating) {
+        ("control", 9) => drop(shoot.ui(json!({"set": {"rejected": true}}))),
+        ("control", stars) => drop(shoot.ui(json!({"set": {"rating": stars}}))),
+        ("key", 9) => crate::canvas::testing::key(&mut shoot.app, egui::Key::Delete, egui::Modifiers::ALT),
+        ("key", stars) => crate::canvas::testing::key(&mut shoot.app, digits[usize::from(stars)], egui::Modifiers::NONE),
+        (_, 9) => assert!(fire(&shoot.ctx, RawDevelopCommands::Reject, FireSource::Menu)),
+        (_, stars) => assert!(fire(&shoot.ctx, RawDevelopCommands::RATINGS[usize::from(stars)], FireSource::Menu)),
+    }
+    for _ in 0..3 {
+        crate::canvas::testing::frame(&mut shoot.app);
+    }
+}
+
+/// `xmp:Rating` is one value: stars, or none, given to a rejected photo take the reject away, and a reject takes the
+/// stars away. The last one given shows on the tile and is saved.
+#[test]
+fn the_last_of_stars_and_a_reject_is_the_one_saved() {
+    let mut c = Clauses::default();
+    let cases: [(i8, &[u8], i64); 7] = [(-1, &[4], 4), (-1, &[0], 0), (3, &[9], -1), (3, &[9, 2], 2), (3, &[9, 3], 3), (3, &[9, 0], 0), (-1, &[5, 9], -1)];
+    for way in ["control", "key", "menu"] {
+        for commit in [false, true] {
+            for (n, (opened, given, saved)) in cases.into_iter().enumerate() {
+                let case = format!("{way}, Open: {commit}, opened with {opened}, given {given:?}");
+                let mut shoot = Shoot::new(&format!("last-{way}-{commit}-{n}"), "nef", &[Seed::Nothing]);
+                assert!(shoot.done().is_ok());
+                reopen_rated(&mut shoot, opened);
+                for rating in given {
+                    rate(&mut shoot, way, *rating);
+                }
+                let tile = super::describe(&shoot.app)["photos"][0].clone();
+                c.check(
+                    tile["rejected"] == json!(saved < 0) && tile["rating"] == json!(saved.max(0)),
+                    "the tile shows the last one",
+                    format!("{case}: {tile}"),
+                );
+                let reply = if commit { open_now(&mut shoot) } else { shoot.done() };
+                let found = rating_on_disk(&shoot, "", 0);
+                c.check(reply.is_ok() && found.unwrap_or(0) == saved, "the last one is saved", format!("{case}: {found:?} {reply:?}"));
+            }
+        }
+    }
+    c.finish();
+}
+
+/// Stars given to several selected photos reach the rejected ones among them, and only them; a request that states every
+/// photo keeps a reject it gives beside stars.
+#[test]
+fn stars_for_a_selection_take_its_rejects_away() {
+    let photo = |rating: u8, rejected: bool| json!({"rating": rating, "label": "approved", "rejected": rejected, "markedForDeletion": false});
+    let marks = |shoot: &Shoot| -> Vec<(u64, bool)> {
+        let photos = super::describe(&shoot.app)["photos"].clone();
+        let photos = photos.as_array().unwrap().iter();
+        photos.map(|p| (p["rating"].as_u64().unwrap(), p["rejected"].as_bool().unwrap())).collect()
+    };
+    for way in ["control", "key", "menu"] {
+        let mut shoot = Shoot::new(&format!("last-selected-{way}"), "nef", &[Seed::Nothing; 4]);
+        crate::canvas::testing::frame(&mut shoot.app);
+        shoot.ui(json!({"set": {"photos": [photo(4, true), photo(2, false), photo(0, true), photo(0, true)]}}));
+        assert_eq!(marks(&shoot), [(0, true), (2, false), (0, true), (0, true)], "{way}");
+        shoot.ui(json!({"set": {"select": [1, 2]}}));
+        rate(&mut shoot, way, 0);
+        assert_eq!(marks(&shoot), [(0, false), (0, false), (0, false), (0, true)], "{way}");
+        assert_eq!(super::describe(&shoot.app)["photos"][0]["label"], json!("approved"), "{way}: the label stays");
+        // Another photo shown keeps what the tiles had.
+        rate(&mut shoot, way, 9);
+        shoot.ui(json!({"set": {"show": 3}}));
+        rate(&mut shoot, way, 5);
+        assert_eq!(marks(&shoot), [(0, true), (0, true), (0, true), (5, false)], "{way}");
+        // In the grid view a mark leaves alone the photos the filter hides.
+        let mut tiles = super::describe(&shoot.app)["photos"].clone();
+        tiles[1]["markedForDeletion"] = json!(true);
+        shoot.ui(json!({"set": {"photos": tiles}}));
+        shoot.ui(json!({"set": {"select": [0, 1, 2]}}));
+        shoot.ui(json!({"set": {"browse": {"grid": true, "filter": {"delete": true}}}}));
+        rate(&mut shoot, way, 0);
+        assert_eq!(marks(&shoot), [(0, true), (0, false), (0, true), (5, false)], "{way}");
+    }
+}
+
+/// The star bar under the preview: a click on a star takes a reject away, and the keys go on working after it.
+#[test]
+fn the_star_bar_takes_a_reject_away() {
+    use craft::keymap::Mods;
+    use craft::ui::runtime::windows::WindowHost;
+    let mut shoot = Shoot::new("last-star-bar", "nef", &[Seed::Nothing]);
+    shoot.ctx.enable_accesskit();
+    let marks = |shoot: &Shoot| super::describe(&shoot.app)["photos"][0].clone();
+    for _ in 0..5 {
+        crate::canvas::testing::frame(&mut shoot.app);
+    }
+    let click = |shoot: &mut Shoot| {
+        let tree = shoot.app.canvas_tools.frames.as_mut().unwrap().tree();
+        let star = tree.update().nodes.iter().find(|(_, node)| node.role() == egui::accesskit::Role::RadioButton && node.label() == Some("4 stars"));
+        let star = star.and_then(|(_, node)| node.bounds()).expect("the star bar");
+        let star = egui::pos2(((star.x0 + star.x1) / 2.0) as f32, ((star.y0 + star.y1) / 2.0) as f32) / shoot.ctx.pixels_per_point();
+        WindowHost::of(&shoot.ctx).inject_click(egui::ViewportId::ROOT, star, craft::behavior::PointerButton::Primary, 1, Mods::NONE, false);
+        for _ in 0..8 {
+            crate::canvas::testing::frame(&mut shoot.app);
+        }
+    };
+    rate(&mut shoot, "key", 9);
+    assert_eq!(marks(&shoot)["rejected"], json!(true));
+    click(&mut shoot);
+    assert_eq!((marks(&shoot)["rejected"].clone(), marks(&shoot)["rating"].clone()), (json!(false), json!(4)), "a star clicked");
+    rate(&mut shoot, "key", 9);
+    assert_eq!((marks(&shoot)["rejected"].clone(), marks(&shoot)["rating"].clone()), (json!(true), json!(0)), "rejected again");
+    rate(&mut shoot, "key", 0);
+    assert_eq!((marks(&shoot)["rejected"].clone(), marks(&shoot)["rating"].clone()), (json!(false), json!(0)), "0 after the click");
+}
