@@ -113,6 +113,8 @@ pub struct DocState {
     /// pixel coordinates. Per-document view state, discarded when the document closes.
     /// Sampler commands record changes to this list in History.
     pub color_samplers: Vec<[f64; 2]>,
+    /// How each of them reads in the Info panel ([`Self::sampler_readout`]). View state, not history.
+    pub(crate) sampler_readouts: crate::sampler_readout::SamplerReadouts,
     /// Layer Mask Display Options (`channel.options {"channel":"mask"}`): this document's rubylith
     /// colour and opacity, for all its layer masks. Not history: undo leaves it.
     pub mask_overlay: photocraft_doc::MaskOverlay,
@@ -303,6 +305,7 @@ impl DocState {
             undo_show_only: Vec::new(),
             floating: None,
             color_samplers: Vec::new(),
+            sampler_readouts: Default::default(),
             mask_overlay,
             mask_overlay_own,
             snapshots: vec![first],
