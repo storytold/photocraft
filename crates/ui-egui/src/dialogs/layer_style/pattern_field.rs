@@ -17,13 +17,14 @@ use craft::imaging::layer_style::{EffectId, EffectKind, LayerStylePage, StyleVal
 use craft::imaging::ui::layer_style::HostedLayerStyle;
 use craft::ui::buttons::IconButton;
 use craft::ui::contract::{Entry, Props as _, Show as _, Trigger};
-use craft::ui::dialog::DialogId;
+use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::list::{ThumbPoints, ThumbSize};
 use craft::ui::menu::Menu;
 use craft::ui::patterns::presets::{DefaultOpen, PresetListStyle, PresetPicker, PresetView};
 use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::env::Label;
 use craft::ui::tile_grid::TileZoom;
+use photocraft_doc::Pattern;
 use photocraft_engine::presets::PresetsExt as _;
 use serde_json::{Value, json};
 
@@ -174,15 +175,15 @@ pub(super) fn take_pick(ctx: &egui::Context) -> Option<PatternGear> {
 }
 
 /// Once per pass, after the Layer Style dialog `dialog` ran: the gear row `picked` in it, run with the Patterns
-/// panel's commands. New defines a pattern as the panel's New does, Delete removes the field's pattern from the
-/// library, Import reads a `.pat` file into the library and Export writes the field's pattern to one. A library
+/// panel's commands. New defines a pattern as the panel's New does, Delete asks and then removes the field's pattern
+/// from the library, Import reads a `.pat` file into the library and Export writes the field's pattern to one. A library
 /// changed here shows in the field's popup at the next opening, as the dialog takes its patterns when it opens.
 pub(super) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, picked: Option<PatternGear>, dialog: DialogId) {
     let Some(picked) = picked else { return };
     match picked {
         PatternGear::New => run(app, "pattern.presets.new", json!({})),
         PatternGear::Delete => match field_pattern(app, dialog) {
-            Some((instance, pattern)) => delete(app, dialog, instance, pattern),
+            Some((instance, pattern)) => ask_to_delete(app, dialog, instance, pattern),
             None => report(app, tl!("Choose a pattern first.").to_string()),
         },
         PatternGear::Look(look) => {
@@ -226,14 +227,69 @@ fn first_shown(app: &PhotocraftApp) -> Option<String> {
         .or_else(|| patterns.iter().find(|pattern| !groups.iter().any(|group| group.items.contains(&pattern.id))).map(|pattern| pattern.id.clone()))
 }
 
-/// Delete Pattern…: `pattern` out of the library, as the Patterns panel deletes it. A pattern only the library held
-/// can no longer be applied, so the field moves to the picker's first pattern; OK would otherwise fail on it.
-fn delete(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectId, pattern: String) {
-    if let Err(error) = app.run("pattern.presets.edit", json!({"action": "delete", "preset": pattern})) {
+/// The question Delete Pattern… asks before it removes `pattern` from the library, kept as the prompt's tag.
+pub(super) struct PendingPatternDelete {
+    dialog: DialogId,
+    instance: EffectId,
+    /// The library's entry as it was when the question was asked.
+    pattern: Pattern,
+}
+
+/// Delete Pattern…: asks "Delete the pattern "<name>"?" with OK and Cancel, as the Tool Presets panel does. A pattern
+/// removed from the library cannot be restored by Cancel or Undo, so nothing is deleted before OK ([`answer_delete`]).
+/// `key` is the field's value, a pattern's id or name.
+fn ask_to_delete(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectId, key: String) {
+    let Some(pattern) = photocraft_doc::pattern::find(&app.session.patterns.items, &key, &key).cloned() else {
+        // Not in the library: the command deletes nothing and says why, so there is nothing to ask.
+        return run(app, "pattern.presets.edit", json!({"action": "delete", "preset": key}));
+    };
+    // The library's own name: a copy the document holds can carry another one, and OK leaves that copy alone.
+    let name = pattern.display_name().to_string();
+    let prompt = StandardPrompt::custom(crate::i18n::fmt(tl!("Delete the pattern \"{name}\"?"), &[("name", &name)]))
+        .title(tl!("Delete Pattern").to_owned())
+        .icon(IconId::new("warning"))
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .tag(PendingPatternDelete { dialog, instance, pattern });
+    // A child of Layer Style, so it closes with it. One question at a time: with another one open, say why nothing happened rather than drop the request.
+    if crate::dialogs::alerts::open_prompt_under(app, prompt, Some(dialog)).is_err() {
+        crate::dialogs::alerts::report_error(app, tl!("Answer the open question first, then delete the pattern again."));
+    }
+}
+
+/// The answer of [`ask_to_delete`]'s question: OK deletes the pattern, Cancel leaves the library and the field alone.
+/// A library entry renamed, replaced or removed while the question was open is not the one asked about, so OK refuses.
+pub(crate) fn answer_delete(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(PendingPatternDelete { dialog, instance, pattern }) = answer.take_tag::<PendingPatternDelete>() else { return false };
+    if answer.choice == PromptChoice::Proceed {
+        if app.session.patterns.items.contains(&pattern) {
+            delete(app, dialog, instance, &pattern);
+        } else {
+            crate::dialogs::alerts::report_error(app, tl!("The pattern changed. Choose it again to delete it."));
+        }
+    }
+    true
+}
+
+/// Delete Pattern…: `pattern` out of the library, as the Patterns panel deletes it. A field still naming a pattern only
+/// the library held can no longer be applied, so it moves to the picker's first pattern; OK would otherwise fail on it.
+/// A field given another value while the question was open keeps it; one holding a name does not turn into another library
+/// pattern of that name.
+fn delete(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectId, pattern: &Pattern) {
+    if let Err(error) = app.run("pattern.presets.edit", json!({"action": "delete", "preset": pattern.id})) {
         return report(app, error);
     }
-    let in_document = app.session.active().is_some_and(|s| s.doc.patterns.iter().any(|held| held.id == pattern));
-    if in_document {
+    let value = app
+        .framework
+        .dialogs
+        .get_by_id::<HostedLayerStyle>(dialog)
+        .and_then(|d| d.draft().style.effect(instance))
+        .and_then(|effect| effect.params.get("pattern"));
+    let Some(StyleValue::Text(now)) = value else { return };
+    let names_deleted = photocraft_doc::pattern::find(std::slice::from_ref(pattern), now, now).is_some();
+    // A copy the document holds still answers to it.
+    let in_document = app.session.active().is_some_and(|s| photocraft_doc::pattern::find(&s.doc.patterns, now, now).is_some());
+    if !names_deleted || in_document {
         return;
     }
     let next = first_shown(app).unwrap_or_default();
