@@ -266,7 +266,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         return crate::type_tool::target_text(app).is_some() && app.session.active_job().is_none();
     }
     // Filters stay live on a type layer: choosing one asks to rasterize it (#4303).
-    if crate::rasterize_prompt::filter_needs(app, id).is_some() {
+    if crate::rasterize_prompt::filter_needs(app, id, &Value::Null).is_some() {
         return true;
     }
     // Rulers, Flip Horizontal, Pattern Preview, Extras and Pixel Aspect Ratio are greyed with no document open (#19551).

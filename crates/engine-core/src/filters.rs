@@ -816,19 +816,25 @@ pub(crate) fn drawing_target_refusal(params: &Value) -> std::result::Result<(), 
     }
 }
 
+/// The refusal of a hidden `layer` (or one in a hidden group) for the repeat of `id`. Measured for Picture Frame. The
+/// other two keep drawing on a hidden layer, as they do from their own menu entries.
+pub(crate) fn drawing_hidden_refusal(s: &Session, id: &str, layer: photocraft_doc::LayerId) -> std::result::Result<(), String> {
+    if id == "filter.render.pictureFrame" && s.active().is_some_and(|state| !crate::hidden_target::shown(&state.doc, layer)) {
+        return Err(crate::hidden_target::HIDDEN.into());
+    }
+    Ok(())
+}
+
 /// Whether Last Filter may repeat `id` on the layer that `params` name, or on the active one. A drawing filter adds a
 /// layer of its own where it finds no pixels to draw on, and a repeat must not. It draws on the layer's pixels only,
 /// so a mask or channel target, named by the call or by the Channels panel, is refused rather than ignored.
-fn draws_on_this_layer(s: &Session, id: &str, params: &Value) -> std::result::Result<(), String> {
+pub(crate) fn draws_on_this_layer(s: &Session, id: &str, params: &Value) -> std::result::Result<(), String> {
     if !is_drawing_filter(id) {
         return Ok(());
     }
     drawing_target_refusal(&crate::channel_cmds::inject_target(s, id, params.clone()))?;
     let layer = crate::commands::layer_param(s, params).map_err(|e| e.to_string())?;
-    // Measured for Picture Frame. The other two keep drawing on a hidden layer, as they do from their own menu entries.
-    if id == "filter.render.pictureFrame" && s.active().is_some_and(|state| !crate::hidden_target::shown(&state.doc, layer)) {
-        return Err(crate::hidden_target::HIDDEN.into());
-    }
+    drawing_hidden_refusal(s, id, layer)?;
     match s.active().and_then(|state| state.doc.layer(layer)) {
         Some(layer) if matches!(layer.content, LayerContent::Raster(_)) && layer.generative.is_none() => Ok(()),
         _ => Err("this filter draws on a pixel layer only".into()),

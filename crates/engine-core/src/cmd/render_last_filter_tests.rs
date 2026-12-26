@@ -178,3 +178,37 @@ fn a_type_layer_with_its_mask_targeted_is_refused_before_it_is_rasterized() {
         assert!(!why.contains("active layer is a Type layer"), "{id}: {why}");
     }
 }
+
+#[test]
+fn a_hidden_type_layer_is_refused_before_it_is_rasterized() {
+    for (id, params) in filters() {
+        let mut s = session();
+        s.execute(id, params).unwrap();
+        s.execute("type.create", json!({"x": 10, "y": 40, "text": "Hello"})).unwrap();
+        s.execute("layer.setProps", json!({"visible": false})).unwrap();
+        let why = s.disabled_reason(LAST);
+        // Only Picture Frame is refused on a hidden layer; the others keep the Type-layer refusal.
+        assert_eq!(why.as_deref().is_some_and(|why| why.contains("hidden")), id == "filter.render.pictureFrame", "{id}: {why:?}");
+    }
+}
+
+#[test]
+fn a_call_naming_the_pixels_repeats_while_the_panel_targets_a_mask_or_channel() {
+    for (id, params) in filters() {
+        for panel in ["mask", "Alpha 1"] {
+            let mut s = session();
+            s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+            s.execute("channel.new", json!({"name": "Alpha 1", "fill": "black"})).unwrap();
+            s.execute(id, params.clone()).unwrap();
+            let layer = active(&s);
+            let drawn = pixels(&s, layer);
+            s.execute("edit.undo", json!({})).unwrap();
+            s.execute("channel.target", json!({"channel": panel})).unwrap();
+            let named = json!({"target": "pixels"});
+            assert!(!s.is_enabled(LAST), "{id}, {panel}: the panel's target alone is refused");
+            assert!(s.is_enabled_with(LAST, &named), "{id}, {panel}: the pixels named");
+            s.execute(LAST, named).unwrap();
+            assert!(pixels(&s, layer) == drawn, "{id}, {panel}: drawn on the layer's pixels");
+        }
+    }
+}

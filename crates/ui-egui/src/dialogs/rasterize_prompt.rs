@@ -333,7 +333,7 @@ pub fn open(app: &mut PhotocraftApp, kind: Kind, layer: photocraft_doc::LayerId,
 /// The active type layer when `id` is a filter that only needs it rasterized: the engine greys it
 /// for not being a pixel layer, and the layer is not locked. The flag says whether the filter also
 /// runs on a Smart Object, as a smart filter (Vanishing Point and a repeated drawing filter don't).
-pub fn filter_needs(app: &PhotocraftApp, id: &str) -> Option<(photocraft_doc::LayerId, bool)> {
+pub fn filter_needs(app: &PhotocraftApp, id: &str, params: &Value) -> Option<(photocraft_doc::LayerId, bool)> {
     if !id.starts_with("filter.") {
         return None;
     }
@@ -353,10 +353,10 @@ pub fn filter_needs(app: &PhotocraftApp, id: &str) -> Option<(photocraft_doc::La
     // The engine's reason for a type layer: "filters need a pixel layer (active layer is a Type
     // layer)" from filters::has_filterable_layer, which also takes Smart Objects, or a filter's own
     // wording ("Vanishing Point needs a pixel layer (…)", "active layer is a Type layer, not a pixel
-    // layer"). Any other reason (a job running) keeps the item grey. The target the menu sends
-    // counts: with the layer's mask targeted in the Layers panel the filter edits the mask, and
-    // rasterizing the text would be for nothing (#10469).
-    let reason = app.session.disabled_reason_with(id, &app.with_mask_target(id, Value::Null))?;
+    // layer"). Any other reason (a job running) keeps the item grey. The target the call sends
+    // counts, one it names as well as the menu's: with the layer's mask targeted in the Layers panel the filter edits
+    // the mask, and rasterizing the text would be for nothing (#10469).
+    let reason = app.session.disabled_reason_with(id, &app.with_mask_target(id, params.clone()))?;
     // A Smart Object takes the filter as a smart filter; the drawing filters Last Filter repeats (Flame, Picture Frame,
     // Tree) draw on pixels only, so converting would leave a Smart Object the repeat then refuses.
     let repeats_drawing = id == "filter.lastFilter"
@@ -367,7 +367,7 @@ pub fn filter_needs(app: &PhotocraftApp, id: &str) -> Option<(photocraft_doc::La
 
 /// A filter chosen on a type layer: open the prompt instead and return its answer to the caller.
 pub fn intercept_filter(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
-    let (layer, smart) = filter_needs(app, id)?;
+    let (layer, smart) = filter_needs(app, id, params)?;
     let mut prompt = StandardPrompt::custom(tl!(Kind::Type.message()).to_owned())
         .title(tl!("PhotoCraft").to_owned())
         .button(PromptChoice::Proceed, tl!("Rasterize").to_owned());

@@ -456,7 +456,7 @@ fn last_filter_repeating_a_drawing_filter_offers_no_smart_object() {
         app.run(filter, json!({})).unwrap();
         let text = app.session.active().unwrap().doc.layers.iter().find(|l| matches!(l.content, LayerContent::Text(_))).unwrap().id;
         app.run("layer.select", json!({"layer": text.0})).unwrap();
-        assert_eq!(filter_needs(&app, "filter.lastFilter"), Some((text, smart)), "{filter}");
+        assert_eq!(filter_needs(&app, "filter.lastFilter", &Value::Null), Some((text, smart)), "{filter}");
     }
 }
 
@@ -475,11 +475,34 @@ fn last_filter_repeating_a_drawing_filter_on_a_targeted_mask_asks_nothing() {
     app.ui.mask_target = true;
     app.sync_mask_targets();
     assert!(app.layer_mask_targeted());
-    assert!(filter_needs(&app, "filter.lastFilter").is_none(), "no rasterize prompt on the mask");
+    assert!(filter_needs(&app, "filter.lastFilter", &Value::Null).is_none(), "no rasterize prompt on the mask");
     assert!(!crate::menus::is_enabled(&app, "filter.lastFilter"), "greyed on the mask");
     app.ui.mask_target = false;
     app.sync_mask_targets();
-    assert!(filter_needs(&app, "filter.lastFilter").is_some(), "the type layer's pixels ask");
+    assert!(filter_needs(&app, "filter.lastFilter", &Value::Null).is_some(), "the type layer's pixels ask");
+}
+
+/// A call that names an alpha channel, or a hidden type layer, is refused by the engine: the question must not rasterize
+/// the text first. The same call naming the layer's pixels, or a visible layer, still asks.
+#[test]
+fn last_filter_repeating_a_drawing_filter_asks_nothing_it_would_refuse() {
+    for filter in ["filter.render.flame", "filter.render.pictureFrame", "filter.render.tree"] {
+        let mut app = app_with(Kind::Type);
+        app.run("channel.new", json!({"name": "Alpha 1", "fill": "black"})).unwrap();
+        app.run("channel.target", json!({"channel": "composite"})).unwrap();
+        app.run(filter, json!({})).unwrap();
+        let text = app.session.active().unwrap().doc.layers.iter().find(|l| matches!(l.content, LayerContent::Text(_))).unwrap().id;
+        app.run("layer.select", json!({"layer": text.0})).unwrap();
+        let last = "filter.lastFilter";
+        assert!(filter_needs(&app, last, &Value::Null).is_some(), "{filter}: the pixels ask");
+        assert!(filter_needs(&app, last, &json!({"target": "pixels"})).is_some(), "{filter}: the pixels named ask");
+        assert!(filter_needs(&app, last, &json!({"target": {"channel": 0}})).is_none(), "{filter}: the channel named");
+        assert!(intercept_filter(&mut app, last, &json!({"target": {"channel": 0}})).is_none(), "{filter}: no prompt for the channel");
+        assert!(prompt(&app).is_none(), "{filter}");
+        app.run("layer.setProps", json!({"layer": text.0, "visible": false})).unwrap();
+        // Only Picture Frame is refused on a hidden layer.
+        assert_eq!(filter_needs(&app, last, &Value::Null).is_none(), filter == "filter.render.pictureFrame", "{filter}: hidden");
+    }
 }
 
 /// Every Filter menu item live on a pixel layer is live on a type layer and gets there through the
@@ -523,7 +546,7 @@ fn a_type_layers_targeted_mask_never_asks_to_rasterize() {
     app.sync_mask_targets();
     assert!(app.layer_mask_targeted());
     for id in [LIQUIFY, RAW, BLUR] {
-        assert!(filter_needs(&app, id).is_none(), "{id}: no rasterize prompt on the mask");
+        assert!(filter_needs(&app, id, &Value::Null).is_none(), "{id}: no rasterize prompt on the mask");
     }
     for id in [LIQUIFY, RAW] {
         assert!(!crate::menus::is_enabled(&app, id), "{id}: greyed on a type layer's mask");
@@ -540,7 +563,7 @@ fn a_type_layers_targeted_mask_never_asks_to_rasterize() {
     app.ui.mask_target = false;
     app.sync_mask_targets();
     for id in [LIQUIFY, RAW, BLUR] {
-        assert!(filter_needs(&app, id).is_some(), "{id}: the type layer asks to rasterize");
+        assert!(filter_needs(&app, id, &Value::Null).is_some(), "{id}: the type layer asks to rasterize");
         assert!(crate::menus::is_enabled(&app, id), "{id}: live on the type layer");
     }
 }
