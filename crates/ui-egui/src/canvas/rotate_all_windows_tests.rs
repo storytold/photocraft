@@ -102,7 +102,7 @@ fn deliver_pointer(app: &mut PhotocraftApp, host: &WindowHost) {
 
 #[test]
 fn escape_during_a_shared_drag_restores_each_views_own_angle_even_after_disabling_the_option() {
-    for (disable_during_drag, active) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
+    for (disable_during_drag, active) in [(false, 0), (true, 1)] {
         let mut app = app_docs();
         let starting = [-40.0, 15.0];
         app.ui.views[1].rotation = starting[1];

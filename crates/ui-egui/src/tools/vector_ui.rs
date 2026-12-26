@@ -42,8 +42,8 @@ pub use path_ops::{
 pub(crate) use path_ops::{
     active_shape_path, active_type_path, delete_key_deletes_anchors, delete_key_edits_path, deselect_loaded_path, edit_path, free_transform_path,
     free_transform_point_anchors, free_transform_point_bounds, free_transform_points, outline_bounds, panel_path, path_selection_moving_layer,
-    path_selection_skips_locked, saved_path_components_selected, selected_work_path, targeted_vector_mask, task_bar_free_transform_path,
-    tool_free_transform_path, transforms_document_path, work_path_shown,
+    path_selection_pick, path_selection_skips_locked, saved_path_components_selected, select_picked_layer, selected_work_path, targeted_vector_mask,
+    task_bar_free_transform_path, tool_free_transform_path, transforms_document_path, work_path_shown,
 };
 #[cfg(test)]
 pub(crate) use paths_panel::apply as apply_paths_event;
