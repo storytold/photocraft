@@ -72,11 +72,12 @@ pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool) {
     (face(app), can_insert(app))
 }
 
-/// Font family and style the panel shows: its own choice, else the type selection's font.
+/// Font family and style the panel shows: its own choice, else the type selection's font. The style is the engine's
+/// untranslated `fontStyle`, as in the panel's style list.
 fn face(app: &PhotocraftApp) -> (String, String) {
     // PLAN: assumed `TypePanelsUi.glyph_face: Option<(String, String)>` (panels-w42), the panel's own pick.
     if let Some((family, style)) = &app.ui.type_panels.glyph_face {
-        return (family.clone(), if style.is_empty() { tl!("Regular").into() } else { style.clone() });
+        return (family.clone(), if style.is_empty() { "Regular".into() } else { style.clone() });
     }
     let layer = app.ui.text_edit.as_ref().map(|e| photocraft_doc::LayerId(e.layer)).or_else(|| app.session.active().and_then(|s| s.active_layer));
     if let Some(st) = app.session.active()
@@ -87,7 +88,7 @@ fn face(app: &PhotocraftApp) -> (String, String) {
         let family = if r.style.font_family.is_empty() { photocraft_text::fonts::DEFAULT_FAMILY.to_string() } else { r.style.font_family.clone() };
         return (family, type_tool::selected_style(&r.style));
     }
-    (photocraft_text::fonts::DEFAULT_FAMILY.into(), tl!("Regular").into())
+    (photocraft_text::fonts::DEFAULT_FAMILY.into(), "Regular".into())
 }
 
 /// Whether a glyph has somewhere to go: a text edit, or an active type layer.
@@ -116,24 +117,57 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let mut fonts = type_tool::font_state(app);
         fonts.settings.note_recent(&family);
         type_tool::finish_font_state(app, fonts);
-        app.ui.type_panels.glyph_face = Some((family, style));
+        app.ui.type_panels.glyph_face = Some((family.clone(), style.clone()));
     }
     if let Some(GlyphCell::Char(c)) = out.activated
-        && !insert(app, &c.to_string())
+        && !insert(app, &c.to_string(), Some((&family, &style)))
     {
         app.ui.status = tl!("Select a type layer or click into text to insert glyphs").into();
     }
 }
 
-/// Inserts `g` into the type being edited (replacing the selection), else at the end of the active type layer.
-/// Returns whether it was inserted.
-pub(crate) fn insert(app: &mut PhotocraftApp, g: &str) -> bool {
-    let p = if let Some(ed) = app.ui.text_edit.clone() {
+/// Whether a glyph picked in `family` and `style` must bring them along (#30288) when it goes into characters `range`
+/// of `layer` (default: the end of the active type layer). Not where the text there already has them, so its other
+/// font settings (a weight slider value, a missing face's name) stay, and not over a selection with several fonts,
+/// where the glyph takes the first one. `None` without a type layer.
+fn needs_font(app: &PhotocraftApp, (family, style): (&str, &str), layer: Option<u64>, range: Option<(usize, usize)>) -> Option<bool> {
+    let doc = app.session.active()?;
+    let id = layer.map(photocraft_doc::LayerId).or(doc.active_layer)?;
+    let photocraft_doc::LayerContent::Text(text) = &doc.doc.layer(id)?.content else { return None };
+    let len = text.text.len();
+    let byte = |chars: usize| text.text.char_indices().nth(chars).map_or(len, |(at, _)| at);
+    let (a, b) = range.map_or((len, len), |(a, b)| (byte(a), byte(b)));
+    // A caret takes the style before it, as `type.insertText` does.
+    let (from, to) = if a < b { (a, b) } else { (a.saturating_sub(1), a.max(1)) };
+    let mut end = 0;
+    let mut there = text.char_runs().into_iter().filter_map(|run| {
+        let start = end;
+        end += run.len;
+        // Empty text has one empty run: the style of what is typed first.
+        (len == 0 || (start < to && end > from)).then(|| {
+            let family = if run.style.font_family.is_empty() { photocraft_text::fonts::DEFAULT_FAMILY.into() } else { run.style.font_family.clone() };
+            (family, type_tool::selected_style(&run.style))
+        })
+    });
+    let first = there.next()?;
+    Some((first.0.as_str(), first.1.as_str()) != (family, style) && there.all(|other| other == first))
+}
+
+/// Inserts `g`, in `font` (a family and style, default: the font there), into the type being edited (replacing the selection), else at the end
+/// of the active type layer. Returns whether it was inserted.
+pub(crate) fn insert(app: &mut PhotocraftApp, g: &str, font: Option<(&str, &str)>) -> bool {
+    let edited = app.ui.text_edit.as_ref().map(|ed| (ed.layer, (ed.caret.min(ed.anchor), ed.caret.max(ed.anchor))));
+    let font = font.filter(|font| needs_font(app, *font, edited.map(|e| e.0), edited.map(|e| e.1)) == Some(true));
+    let mut p = if let Some(ed) = app.ui.text_edit.clone() {
         let (a, b) = (ed.caret.min(ed.anchor), ed.caret.max(ed.anchor));
         json!({ "layer": ed.layer, "text": g, "range": [a, b], "coalesce": ed.session })
     } else {
         json!({ "text": g })
     };
+    if let Some((family, style)) = font {
+        p["font"] = json!(family);
+        p["fontStyle"] = json!(style);
+    }
     let Some(r) = run(app, "type.insertText", p) else { return false };
     if let (Some(e), Some(c)) = (app.ui.text_edit.as_mut(), r["caret"].as_u64()) {
         e.caret = c as usize;
@@ -141,6 +175,10 @@ pub(crate) fn insert(app: &mut PhotocraftApp, g: &str) -> bool {
     }
     true
 }
+
+#[cfg(test)]
+#[path = "glyphs_insert_font_tests.rs"]
+mod insert_font_tests;
 
 #[cfg(test)]
 mod tests {
@@ -169,12 +207,12 @@ mod tests {
             mask: false,
             mask_start_mode: None,
         });
-        assert!(insert(&mut app, "→"));
-        assert!(insert(&mut app, "€"));
+        assert!(insert(&mut app, "→", None));
+        assert!(insert(&mut app, "€", None));
         assert_eq!(text_of_active(&app), "ab→€");
         assert_eq!(app.ui.text_edit.as_ref().map(|e| (e.caret, e.anchor)), Some((4, 4)));
         app.ui.text_edit = None;
-        assert!(insert(&mut app, "!"));
+        assert!(insert(&mut app, "!", None));
         assert_eq!(text_of_active(&app), "ab→€!");
     }
 }
