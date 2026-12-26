@@ -756,7 +756,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
                 // A mapped picture has no pixels past the document, and an overlay lies on the whole of it.
                 // The pixel grid reads the picture in document pixels where the zoom on screen (a zoom ease may run
                 // between the stored one and the target) is past its own threshold.
-                let grid_reads = app.ui.view.shows(app.ui.view.show.pixel_grid) && craft::ui::canvas_controls::PixelGrid::shows_at(space.zoom_device());
+                let grid_reads = app.ui.view.shows_item(app.ui.view.show.pixel_grid, |s| s.pixel_grid)
+                    && craft::ui::canvas_controls::PixelGrid::shows_at(space.zoom_device());
                 let whole = pattern || crate::crop_ui::shows_beyond_canvas(app) || overlay.is_some() || grid_reads;
                 let shown = (!whole).then(|| (view.zoom, super::textures::redraw_focus(&given, &drawn)));
                 CompositePrep::in_view_over_checker(app, ctx, idx, output, live.as_ref(), shown, (baked, cells.is_some())).map(Prepared::Cpu)
@@ -770,7 +771,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         // The grid reads the committed composite: with the GPU picture on there is no CPU one yet, and one with the
         // checkerboard mixed in has the cells' colours, which matters only at the zooms the grid draws at.
         let baked_grid = baked.is_some() && craft::ui::canvas_controls::PixelGrid::shows_at(space.zoom_device());
-        let grid_prep = (app.ui.view.shows(app.ui.view.show.pixel_grid) && (baked_grid || matches!(prepared, Some(Prepared::Gpu(_)))))
+        let grid_prep = (app.ui.view.shows_item(app.ui.view.show.pixel_grid, |s| s.pixel_grid) && (baked_grid || matches!(prepared, Some(Prepared::Gpu(_)))))
             .then(|| CompositePrep::new(app, ctx, idx, output, live.as_ref().filter(|_| matches!(prepared, Some(Prepared::Cpu(_))))))
             .flatten();
         // The canvas edge isn't outlined while the pixels past it show (Photoshop's crop preview), nor while the Crop
@@ -844,7 +845,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             space.paint_picture(ctx, layer_edge_shapes(&space.view, ppp, &edges));
         }
         // The grid is drawn over the picture.
-        if app.ui.view.shows(app.ui.view.show.pixel_grid) {
+        if app.ui.view.shows_item(app.ui.view.show.pixel_grid, |s| s.pixel_grid) {
             let own = grid_prep.map(|prep| prep.source(app));
             let source: Option<&dyn RasterSource> = own.as_ref().or(composite.as_ref()).map(|c| c as &dyn RasterSource);
             if let Some(source) = source {

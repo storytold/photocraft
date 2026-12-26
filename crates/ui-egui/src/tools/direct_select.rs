@@ -592,7 +592,7 @@ pub(crate) fn delete_key_added_anchors(app: &PhotocraftApp) -> Option<(PathRef, 
         && app.ui.transform.is_none()
         && ds.editing.is_none()
         && !ds.anchors.is_empty()
-        && app.ui.view.shows(app.active_show().target_path)
+        && app.ui.view.shows_item(app.active_show().target_path, |s| s.target_path)
         && still_valid(app, ds);
     let target = ds.target.filter(|target| usable && writable(app, target))?;
     Some((target, ds.anchors.clone()))

@@ -6,15 +6,18 @@
 //! whether that bar shows are in `Preferences::workspace_extras` by workspace id. [`ShellUi`] is the serialisable
 //! shell state of `UiState`.
 
-use craft::behavior::IconId;
 use craft::behavior::dock::{NamedWorkspace, WorkspaceChrome, WorkspaceError, WorkspaceKeeps, WorkspaceSet};
+use craft::behavior::{ColumnWidth, IconId};
 use craft::keymap::{CommandRef, Mods};
+use craft::ui::choice::Checkbox;
 use craft::ui::contract::overlay::{OverlayFit, ViewportShare};
-use craft::ui::contract::{Bind, CommandSet as _, Entry};
-use craft::ui::dialog::{ButtonPlace, DialogResult, PromptAnswer, PromptChoice, StandardPrompt};
+use craft::ui::contract::{Bind, CommandSet as _, Entry, Props as _, Show as _, ShowContainer as _};
+use craft::ui::dialog::{ButtonPlace, DialogResult, FieldRefusal, PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::docking::{WorkspaceAsk, WorkspaceCommands, run_workspace, workspace_states};
+use craft::ui::layout::{CellAlign, GridFit};
+use craft::ui::layout_components::{Grid, Stack};
 use craft::ui::patterns::dock::{HostedDeleteWorkspace, HostedNewWorkspace, NewWorkspace};
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
+use craft::ui::patterns::form_dialogs::{CustomContext, DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use craft::ui::runtime::commands::CommandState;
 use craft::ui::runtime::env::Label;
 use craft::ui::shell::OptionsBarPlace;
@@ -670,8 +673,8 @@ pub(crate) fn run_param(app: &mut PhotocraftApp, ctx: &egui::Context, result: Pa
 fn open_form(app: &mut PhotocraftApp, key: &'static str, title: &'static str, fields: DialogFields, params: Vec<Param>) -> Result<Value, String> {
     // PLAN: assumed dialogs-w2 `params::open_param(app, key, fields, captured: Value, build) -> DialogId`.
     let build = form_builder(key, title, params);
-    // Show Extras Options opens on the active document's own Show flags (#18534): remembered values from
-    // another document would load over them, and OK would apply them here.
+    // Show Extras Options opens on the choices in force (#31966): the values of an earlier OK would load over ones
+    // automation has set since.
     let id = if key == EXTRAS_OPTIONS {
         crate::dialogs::params::open_param_unsaved(app, key, fields, Value::Null, build)
     } else {
@@ -706,16 +709,54 @@ fn open_custom_par(app: &mut PhotocraftApp) -> Result<Value, String> {
 }
 
 fn open_extras(app: &mut PhotocraftApp) -> Result<Value, String> {
-    app.sync_document_show();
-    let show = serde_json::to_value(app.ui.view.show).unwrap_or_default();
+    let included = serde_json::to_value(app.ui.view.in_extras).unwrap_or_default();
     let mut fields = DialogFields::new();
-    let mut params = Vec::new();
-    for (key, label) in extras_options() {
-        let on = show.get(key).and_then(Value::as_bool).unwrap_or(false);
-        fields.set(key, FieldValue::Bool(on));
-        params.push(Param::new(key, label, ParamKind::bool(on)));
+    for (key, _) in extras_options() {
+        fields.set(key, FieldValue::Bool(included.get(key).and_then(Value::as_bool).unwrap_or(true)));
     }
+    let boxes = Param::custom("items", Label::Empty, extras_columns).full_width().companions(extras_options().map(|(key, _)| key)).on_set(set_extras_item);
+    let params = vec![
+        Param::content_line("checkedNote", tl!("View > Extras shows and hides the checked items.")),
+        Param::content_line("uncheckedNote", tl!("Unchecked items stay as they are.")),
+        boxes,
+    ];
     open_form(app, EXTRAS_OPTIONS, "Show Extras Options", fields, params)
+}
+
+/// The Show Extras Options checkboxes in two columns. Each column is drawn whole, so Tab goes down the first and then
+/// down the second.
+fn extras_columns(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomContext) -> egui::Response {
+    const COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::Content];
+    let items = extras_options();
+    let shown = Grid::new(COLUMNS).fit(GridFit::Fixed).cells(CellAlign::Top).show(ui, |ui, _| {
+        for column in items.chunks(items.len().div_ceil(COLUMNS.len())) {
+            Stack::new().show(ui, |ui, _| {
+                for (key, label) in column {
+                    let was = fields.bool(key).unwrap_or(false);
+                    let mut on = was;
+                    let check = Checkbox::new(Bind::bound(&mut on)).label(*label);
+                    match cx.part_key(key) {
+                        Some(part) => check.automation_key(part).show(ui),
+                        None => check.show(ui),
+                    };
+                    if on != was {
+                        fields.set(*key, FieldValue::Bool(on));
+                    }
+                }
+            });
+        }
+    });
+    shown.output
+}
+
+/// Automation sets one checkbox: only a known item, and only to true or false.
+fn set_extras_item(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
+    if !extras_options().iter().any(|(item, _)| *item == key) {
+        return Err(FieldRefusal::Unknown.message(key));
+    }
+    let on = value.as_bool().ok_or_else(|| FieldRefusal::Rejects(&value).message(key))?;
+    fields.set(key, FieldValue::Bool(on));
+    Ok(())
 }
 
 fn open_preview32(app: &mut PhotocraftApp) -> Option<Result<Value, String>> {
@@ -788,10 +829,10 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         RESET_PAR if params.is_null() || params.as_object().is_some_and(Map::is_empty) => open_reset_par(app),
         RESET_PAR => reset_par(app, params),
         EXTRAS_OPTIONS if no_params(params) => open_extras(app),
+        // The items View › Extras hides, for every document; the Show items keep their state (#31966).
         EXTRAS_OPTIONS => {
-            app.sync_document_show();
-            let mut show = serde_json::to_value(app.ui.view.show).unwrap_or_default();
-            if let (Some(o), Some(p)) = (show.as_object_mut(), params.as_object()) {
+            let mut included = serde_json::to_value(app.ui.view.in_extras).unwrap_or_default();
+            if let (Some(o), Some(p)) = (included.as_object_mut(), params.as_object()) {
                 for (k, v) in p {
                     if !o.contains_key(k) || !v.is_boolean() {
                         return Some(Err(format!("unknown Show item `{k}` ({})", o.keys().cloned().collect::<Vec<_>>().join("|"))));
@@ -799,22 +840,10 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
                     o.insert(k.clone(), v.clone());
                 }
             }
-            app.ui.view.show = serde_json::from_value(show.clone()).map_err(|e| e.to_string()).ok()?;
-            if let Some(p) = params.as_object() {
-                if p.contains_key("smart_guides") {
-                    app.ui.document_show.defaults.smart_guides = app.ui.view.show.smart_guides;
-                }
-                if p.contains_key("canvas_guides") {
-                    app.ui.document_show.defaults.canvas_guides = app.ui.view.show.canvas_guides;
-                }
-                if p.contains_key("artboard_guides") {
-                    app.ui.document_show.defaults.artboard_guides = app.ui.view.show.artboard_guides;
-                }
-                if p.contains_key("canvas_guides") || p.contains_key("artboard_guides") {
-                    app.ui.extras.guides = app.ui.view.show.canvas_guides || app.ui.view.show.artboard_guides;
-                }
-            }
-            Ok(show)
+            serde_json::from_value(included.clone()).map_err(|e| e.to_string()).map(|items| {
+                app.ui.view.in_extras = items;
+                included
+            })
         }
         _ => return None,
     })
@@ -1162,6 +1191,10 @@ fn extras_options() -> [(&'static str, &'static str); 13] {
 mod workspace_reset_captured_toolbar_tests;
 
 #[cfg(test)]
+#[path = "show_extras_options_layout_tests.rs"]
+mod show_extras_options_layout_tests;
+
+#[cfg(test)]
 #[path = "workspace_automation_params_tests.rs"]
 mod workspace_automation_params_tests;
 
@@ -1283,13 +1316,13 @@ mod tests {
         assert_eq!(crate::view_cmds::pixel_aspect_ratio(&app.ui.view.pixel_aspect), 1.25);
         assert_eq!(checked(&app, CUSTOM_PAR), Some(true));
 
-        // Every Show key reaches its flag; an unknown key is refused.
-        let before = serde_json::to_value(app.ui.view.show).unwrap();
+        // Every key reaches its Extras choice, all on at first; an unknown key is refused.
+        let before = serde_json::to_value(app.ui.view.in_extras).unwrap();
         let flipped: Map<String, Value> = extras_options().iter().map(|(k, _)| ((*k).to_owned(), json!(!before[*k].as_bool().unwrap()))).collect();
         ok(&mut app, EXTRAS_OPTIONS, Value::Object(flipped));
-        let after = serde_json::to_value(app.ui.view.show).unwrap();
+        let after = serde_json::to_value(app.ui.view.in_extras).unwrap();
         for (k, _) in extras_options() {
-            assert_eq!(after[k].as_bool(), before[k].as_bool().map(|b| !b), "{k}");
+            assert_eq!((&before[k], &after[k]), (&json!(true), &json!(false)), "{k}");
         }
         err(&mut app, EXTRAS_OPTIONS, json!({"bogus": true}));
     }

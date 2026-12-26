@@ -16,7 +16,7 @@ use super::{Color32, LayerContent, Pos2, Rect, Stroke, Vec2, vec2};
 /// During a Move drag the outline follows the offset of the displayed pixels (#2413).
 pub(crate) fn layer_edges(app: &PhotocraftApp, idx: usize) -> Option<BezPath> {
     let st = app.session.documents().get(idx)?;
-    if !app.ui.view.shows(app.document_show(Some(st.doc.id)).layer_edges) {
+    if !app.ui.view.shows_item(app.document_show(Some(st.doc.id)).layer_edges, |s| s.layer_edges) {
         return None;
     }
     let mut path = BezPath::new();
