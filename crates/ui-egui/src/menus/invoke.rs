@@ -1398,11 +1398,9 @@ fn paste_from_menu(app: &mut PhotocraftApp) -> EngineResult<Value> {
     app.clip_read_for_paste = true;
     let external = app.clip_external;
     let visible = !external
-        && app.session.active_index().zip(app.session.clipboard.as_ref()).is_some_and(|(i, clip)| {
-            let v = &app.ui.views[i];
-            let pz = app.point_zoom();
-            let (hw, hh) = (app.last_canvas_rect.width() / 2.0 / pz / app.ui.view.display_aspect(), app.last_canvas_rect.height() / 2.0 / pz);
-            let r = photocraft_geom::Rect::new((v.center[0] - hw) as i32, (v.center[1] - hh) as i32, (v.center[0] + hw) as i32, (v.center[1] + hh) as i32);
+        && drawn_view(app).zip(app.session.clipboard.as_ref()).is_some_and(|(shown, clip)| {
+            let v = shown.visible();
+            let r = photocraft_geom::Rect::new(v.x0 as i32, v.y0 as i32, v.x1 as i32, v.y1 as i32);
             !clip.bounds.intersect(&r).is_empty()
         });
     let own = !external && app.session.active().zip(app.session.clipboard.as_ref()).is_some_and(|(st, clip)| clip.source == Some(st.doc.id));
@@ -1415,12 +1413,21 @@ fn paste_from_menu(app: &mut PhotocraftApp) -> EngineResult<Value> {
     app.run_typed("edit.paste", p)
 }
 
+/// The camera the active document's canvas draws now: its last pass's view, which is the eased one while an animated
+/// zoom runs (the stored view already holds the zoom's target). Without a drawn pass, the stored view over the last
+/// canvas rect.
+fn drawn_view(app: &PhotocraftApp) -> Option<craft::behavior::CanvasView> {
+    crate::canvas::active_view(app).or_else(|| {
+        let view = app.session.active_index().and_then(|i| app.ui.views.get(i))?;
+        Some(view.canvas_view(app.last_canvas_rect, app.canvas_ppp(), app.ui.view.flip_horizontal, app.ui.view.display_aspect()))
+    })
+}
+
 /// Whether the active document's canvas shows all of the document. A corner may lie half a point
 /// outside, as a view fitted to the canvas rounds.
 fn whole_canvas_shows(app: &PhotocraftApp) -> bool {
-    let Some((view, doc)) = app.session.active_index().and_then(|i| app.ui.views.get(i)).zip(app.session.active().map(|st| &st.doc)) else { return false };
-    let rect = crate::canvas::active_view(app).map_or(app.last_canvas_rect, |shown| shown.rect);
-    let shown = view.canvas_view(rect, app.canvas_ppp(), app.ui.view.flip_horizontal, app.ui.view.display_aspect());
+    let Some((shown, doc)) = drawn_view(app).zip(app.session.active().map(|st| &st.doc)) else { return false };
+    let rect = shown.rect;
     let (w, h) = (f64::from(doc.size.width), f64::from(doc.size.height));
     [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].into_iter().all(|corner| rect.expand(0.5).contains(shown.to_screen(corner.into())))
 }
