@@ -229,6 +229,9 @@ pub struct ParagraphStyle {
     pub auto_leading: f32,
     pub direction: TextDirection,
     pub hyphenate: bool,
+    /// Roman hanging punctuation: in box text, the punctuation mark at either end of a line stands
+    /// outside the text edge and takes no room when lines are broken (#31472).
+    pub hanging_punctuation: bool,
     /// Applied paragraph style (id in [`crate::TextStyles`]); `None` = Basic Paragraph.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub style_sheet: Option<u32>,
@@ -249,6 +252,7 @@ impl Default for ParagraphStyle {
             auto_leading: 1.2,
             direction: TextDirection::Auto,
             hyphenate: false,
+            hanging_punctuation: false,
             style_sheet: None,
             list: None,
         }

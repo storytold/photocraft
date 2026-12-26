@@ -114,38 +114,42 @@ pub fn type_size_in_range(size: f64) -> bool {
     size.is_finite() && (TYPE_SIZE_MIN_PT as f32..=TYPE_SIZE_MAX_PT as f32).contains(&(size as f32))
 }
 
-/// Refuses an `autoLeading` below 0 % or above 500 %: negative values run lines upwards, huge ones push them out of the box.
-fn check_auto_leading(p: &Value) -> std::result::Result<(), String> {
+/// Refuses an `autoLeading` below 0 % or above 500 %: negative values run lines upwards, huge ones push them out of the box. Also a
+/// `hangingPunctuation` that is no boolean, which would set nothing.
+fn check_paragraph(p: &Value) -> std::result::Result<(), String> {
+    if p.get("hangingPunctuation").is_some_and(|v| !v.is_boolean()) {
+        return Err("hangingPunctuation must be true or false".into());
+    }
     match p.get("autoLeading").filter(|v| !v.is_null()) {
         Some(v) if !v.as_f64().is_some_and(|x| (0.0..=500.0).contains(&x)) => Err("autoLeading must be between 0 and 500 %".into()),
         _ => Ok(()),
     }
 }
 
-/// The `check_params` hook: an `autoLeading` outside 0 to 500 % is refused before a floating selection drops, so a
+/// The `check_params` hook: what [`check_paragraph`] refuses is refused before a floating selection drops, so a
 /// refused call changes nothing and adds no History step. The commands check it again when they run (direct callers).
 pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
     if !matches!(id, "type.create" | "type.createSelection" | "type.setStyle" | "type.edit") {
         return Ok(());
     }
-    // `type.edit` takes paragraph keys only in its `paragraph` object: a top-level or per-run `autoLeading` is not read.
+    // `type.edit` takes paragraph keys only in its `paragraph` object: a top-level or per-run one is not read.
     if id == "type.edit" {
         return match p.get("paragraph") {
-            Some(para) => check_auto_leading(para).map_err(|m| bad(id, format!("paragraph: {m}"))),
+            Some(para) => check_paragraph(para).map_err(|m| bad(id, format!("paragraph: {m}"))),
             None => Ok(()),
         };
     }
-    check_auto_leading(p).map_err(|m| bad(id, m))
+    check_paragraph(p).map_err(|m| bad(id, m))
 }
 
 /// Validates text metrics (size, tracking, leading, baseline shift, scales) that can otherwise
 /// exceed the rasterizer's supported range or overflow `f32`, which a .pcraft manifest cannot hold,
 /// and the superscript/subscript `baseline`, so a typo is an error rather than a reset to Normal.
-/// Also the paragraph `autoLeading`: for the places that take character and paragraph keys together
+/// Also the paragraph keys [`check_paragraph`] reads: for the places that take character and paragraph keys together
 /// (new layers, `type.setStyle`, the Type tool's defaults). Character-only places (a run, pasted text
-/// attributes) use [`check_char_metrics`], which does not read the paragraph-only field.
+/// attributes) use [`check_char_metrics`], which does not read the paragraph-only fields.
 pub fn check_size_tracking(p: &Value) -> std::result::Result<(), String> {
-    check_auto_leading(p)?;
+    check_paragraph(p)?;
     check_char_metrics(p)
 }
 
@@ -730,6 +734,10 @@ pub fn apply_para_props(s: &mut ParagraphStyle, p: &Value) -> bool {
     }
     if let Some(v) = p.get("hyphenate").and_then(Value::as_bool) {
         s.hyphenate = v;
+        any = true;
+    }
+    if let Some(v) = p.get("hangingPunctuation").and_then(Value::as_bool) {
+        s.hanging_punctuation = v;
         any = true;
     }
     if let Some(Ok(list)) = p.get("list").map(list_of) {
@@ -1570,7 +1578,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Type Layer",
             menu: &["Layer", "New"],
             shortcut: None,
-            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
+            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"hangingPunctuation":bool?,"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
             enabled: type_create_enabled,
             journal: true,
             run: |s, p| {
@@ -1688,7 +1696,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 check_char_metrics(p).map_err(|m| bad("type.edit", m))?;
                 if let Some(para) = p.get("paragraph") {
                     check_list(para).map_err(|m| bad("type.edit", format!("paragraph: {m}")))?;
-                    check_auto_leading(para).map_err(|m| bad("type.edit", format!("paragraph: {m}")))?;
+                    check_paragraph(para).map_err(|m| bad("type.edit", format!("paragraph: {m}")))?;
                 }
                 let mut pasted_styles = Vec::new();
                 if let Some(Value::Array(runs)) = p.get("runs") {
@@ -1844,7 +1852,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: Box::leak(
-                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":0..500 %,"direction":"auto|ltr|rtl","hyphenate":bool,"list":"none|bullet|numbered"|{{"bullet":text,"start":n=1,"tier":n=0}}|{{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}}|null (a marker drawn before each paragraph, not part of its text; numbered paragraphs that follow each other count up)}}"##)
+                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":0..500 %,"direction":"auto|ltr|rtl","hyphenate":bool,"hangingPunctuation":bool (box text: punctuation at a line's ends stands outside the text edge),"list":"none|bullet|numbered"|{{"bullet":text,"start":n=1,"tier":n=0}}|{{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}}|null (a marker drawn before each paragraph, not part of its text; numbered paragraphs that follow each other count up)}}"##)
                     .into_boxed_str(),
             ),
             enabled: has_doc,

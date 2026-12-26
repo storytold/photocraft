@@ -575,11 +575,12 @@ impl<'a> Para<'a> {
     /// line holds nothing but the soft hyphen: its hyphen would draw on no line) and whether the
     /// line has room for it.
     pub(super) fn hyphen_ends(&self, layout: &Layout<RunBrush>, slots: &[Slot]) -> Vec<LineEnd> {
-        layout.lines().enumerate().filter_map(|(li, line)| self.hyphen_end(&line, slots.get(li))).collect()
+        layout.lines().enumerate().filter_map(|(li, line)| self.hyphen_end(&line, slots.get(li), layout.is_rtl())).collect()
     }
 
-    /// The hyphenation point `line` ends at (see `hyphen_ends`), if it ends at one.
-    fn hyphen_end(&self, line: &parley::Line<'_, RunBrush>, slot: Option<&Slot>) -> Option<LineEnd> {
+    /// The hyphenation point `line` ends at (see `hyphen_ends`), if it ends at one. `rtl`: the
+    /// paragraph runs right to left.
+    fn hyphen_end(&self, line: &parley::Line<'_, RunBrush>, slot: Option<&Slot>, rtl: bool) -> Option<LineEnd> {
         let end = line.text_range().end;
         let at = end.saturating_sub(SOFT_HYPHEN.len());
         if !self.is_soft_hyphen(&(at..end)) {
@@ -602,7 +603,7 @@ impl<'a> Para<'a> {
             let m = line.metrics();
             let indent = if line.text_range().start == 0 { self.first_indent } else { 0.0 };
             let room = slot.map(|s| s.width).or(self.avail).map_or(f32::INFINITY, |w| (w - indent) / self.break_scale);
-            m.advance - m.trailing_whitespace + width.unwrap_or(0.0) <= room + HYPHEN_ROOM_SLACK
+            m.advance - m.trailing_whitespace + width.unwrap_or(0.0) <= room + self.leading_hang(line, rtl) + HYPHEN_ROOM_SLACK
         };
         Some(LineEnd { at: point, width, fits })
     }
@@ -612,7 +613,7 @@ impl<'a> Para<'a> {
     /// much taken off its width is as narrow as it gets.
     fn tight_line(&self, layout: &Layout<RunBrush>, slots: &[Slot], tight: &[(usize, f32)]) -> Option<(usize, (usize, f32))> {
         layout.lines().enumerate().find_map(|(li, line)| {
-            let end = self.hyphen_end(&line, slots.get(li)).filter(|e| !e.fits)?;
+            let end = self.hyphen_end(&line, slots.get(li), layout.is_rtl()).filter(|e| !e.fits)?;
             let width = end.width?;
             (tight_room(tight, li) < width).then_some((li, (end.at, width)))
         })
@@ -824,9 +825,10 @@ impl<'a> Para<'a> {
         }
         let Some(a) = &env.area else {
             let max = self.avail.map(|a| a / self.break_scale);
-            match max.filter(|_| !tight.is_empty()) {
-                Some(max) => break_tight(layout, max, tight),
-                None => layout.break_all_lines(max),
+            match max {
+                Some(max) if self.hangs_punctuation() => self.break_hanging(layout, max, tight),
+                Some(max) if !tight.is_empty() => break_tight(layout, max, tight),
+                _ => layout.break_all_lines(max),
             }
             return (Vec::new(), false);
         };
