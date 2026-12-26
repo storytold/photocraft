@@ -16,7 +16,7 @@ use craft::ui::style::TypeRole;
 use photocraft_engine::type_extra_cmds::{KANA_FEATURE_TAG, PROPORTIONAL_METRICS_COMMAND, ROMAN_ITALIC_FEATURE_TAG};
 
 use super::defaults::{apply, apply_defaults, formatting_params, opentype_props, target, target_text};
-use super::editing::edit_home;
+use super::editing::{edit_home, name_edit_history};
 use super::{PhotocraftApp, fonts, json, values};
 
 /// The Character panel's OpenType buttons, in Photoshop's order: (feature tag, command id,
@@ -231,6 +231,7 @@ fn list_buttons(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         None => apply(app, json!({ "list": list }), None),
     }
+    name_edit_history(app);
 }
 
 /// Type Options: anti-aliasing and orientation of the whole layer (the Type menu's commands).
