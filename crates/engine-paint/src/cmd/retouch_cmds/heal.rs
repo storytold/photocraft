@@ -591,10 +591,13 @@ pub fn history_mode(s: &Session, p: &Value) -> Result<BlendMode> {
     Ok(mode)
 }
 
-/// Whether a History Brush stroke scatters whole source pixels (#17839): Dissolve on pixels in an
-/// Indexed Color or Bitmap document. The commit and the live stroke share this condition.
+/// Whether a History Brush stroke scatters whole source pixels: Dissolve on a layer's pixels, in
+/// every colour mode as the Brush does. Erase to History scatters in Indexed Color and Bitmap
+/// documents only (#17839; not measured elsewhere). The commit and the live stroke share this
+/// condition.
 pub(super) fn history_brush_scatters(mode: BlendMode, p: &Value, doc_mode: photocraft_color::ColorMode) -> bool {
-    mode == BlendMode::Dissolve && super::targets_pixels(p) && matches!(doc_mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap)
+    use photocraft_color::ColorMode;
+    mode == BlendMode::Dissolve && super::targets_pixels(p) && (!flag(p, "eraseToHistory", false) || matches!(doc_mode, ColorMode::Indexed | ColorMode::Bitmap))
 }
 
 /// Whether a History Brush stroke with params `p` (not Erase to History) paints a mask whose locked

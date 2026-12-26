@@ -348,9 +348,8 @@ pub fn restore_coverage_threshold(target: &mut Surface, mix: &CoverageMix<'_>, p
     composite_coverage(target, mix, paint, blend, true, true, None)
 }
 
-/// [`restore_coverage`] in Dissolve mode for Indexed Color and Bitmap documents (#17839): each
-/// pixel is either left alone or replaced by its whole source pixel with probability
-/// `cov x opacity x selection`, never blended.
+/// [`restore_coverage`] in Dissolve mode (#17839): each pixel is either left alone or replaced by
+/// its whole source pixel with probability `cov x opacity x selection`, never blended.
 pub fn restore_coverage_dissolve(target: &mut Surface, mix: &CoverageMix<'_>, paint: &Region, seed: u64) -> Rect {
     composite_coverage(target, mix, paint, BlendMode::Dissolve, true, false, Some(seed))
 }
