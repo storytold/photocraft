@@ -1353,6 +1353,8 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
         crate::dialogs::canvas_input::tool_chosen(app);
     }
     crate::tool_memory::ended_by_tool(app);
+    // A second letter in the same frame must not bring the comparison back.
+    crate::canvas::compare_split::settle(app);
 }
 
 /// Runs the press of a command that is not a tool key: the framework's command sources first, else PhotoCraft's own
@@ -1414,6 +1416,11 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
                 app.ui.status = e;
                 app.ui.status_error = true;
             }
+            return;
+        }
+        // The anchor the Add Anchor Point tool just added goes with its segments, not the layer (#33039).
+        if let Some((path, anchors)) = crate::direct_select::delete_key_added_anchors(app) {
+            crate::direct_select::edits::delete_anchors(app, path, &anchors, true);
             return;
         }
         // A selected smart filter row: ⌫/Delete removes the filter, not its smart object (#4751).

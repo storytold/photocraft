@@ -565,6 +565,8 @@ impl PhotocraftApp {
         if suppress_events {
             self.session.edit_prefs(|prefs| prefs.script_events.enabled = false);
         }
+        // A Close held until a save ended skips the menus: its script must not edit a compared document either.
+        crate::canvas::compare_split::end_before_close(self, id, &params);
         // Long commands become background jobs when enabled (`jobs_ui`); the rest run inline.
         // The colour handoff (#28363) and History moves can end a shown mask and leave the panel's own target on it; see `end_mask_target_with_view`.
         let viewed_mask = self.mask_viewed_before(id, &params);
@@ -629,10 +631,9 @@ impl PhotocraftApp {
                 }
                 self.sync_views();
                 if let Some(before) = &before_activation {
-                    // Switching back before the next frame must not bring the comparison back.
-                    crate::canvas::compare_split::settle(self);
                     crate::view_cmds::limit_activated_tab(self, before);
                 }
+                crate::canvas::compare_split::settle_after(self, id);
                 self.tell_side_results(id, reply);
             }
             Err(error) => {

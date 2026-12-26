@@ -1362,6 +1362,7 @@ pub(crate) fn after_open(
         }
     }
     // Script events bound to "Open Document".
+    crate::canvas::compare_split::end_before_scripts(app, "openDocument");
     photocraft_engine::automate_cmds::document_opened(&mut app.session);
     app.sync_views();
     Ok(())
