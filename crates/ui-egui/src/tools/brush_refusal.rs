@@ -104,17 +104,22 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     alert_for_press(app, tool, hidden, PressContext::Stroke)
 }
 
-/// The alert of a tool that cannot work on the edit target, whatever layer is behind it.
-fn target_alert(app: &PhotocraftApp, tool: Tool) -> Option<String> {
+/// The alert of a tool that cannot work on the edit target. `hidden`: the layer behind it is hidden, which the
+/// Magic Eraser reports ahead of a mask or colour channel.
+fn target_alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     // The Color Replacement tool's target alerts come before the hidden and locked ones (#17782).
     if tool == Tool::ColorReplacement
         && let Some(why) = photocraft_engine::hidden_target::color_replacement_target(&app.session, &json!({"target": crate::canvas::paint_target(app)}))
     {
         return Some(tl!(why).to_owned());
     }
-    // The Magic Eraser has nothing to erase in Quick Mask (#31477), whatever layer is behind it.
+    // The Magic Eraser has nothing to erase in Quick Mask (#31477) or on an alpha channel (#34062), whatever layer is
+    // behind it, nor on a layer mask (#34062) or one colour channel (#34065). On a hidden layer those two were not measured and keep
+    // the hidden alert, as in the engine, which also leaves a locked or generative layer with one colour channel to its
+    // own refusal.
     if tool == Tool::MagicEraser
         && let Some(why) = photocraft_engine::eraser_cmds::magic_eraser_press_refusal(&app.session, &json!({"target": crate::canvas::paint_target(app)}))
+        && !(hidden && why == photocraft_engine::eraser_cmds::MAGIC_ERASER_MASK_ERROR)
     {
         return Some(crate::eraser_ui::alert_text(why).to_owned());
     }
@@ -210,7 +215,7 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
     if hidden && spot_healing_quiet(app, tool) {
         return None;
     }
-    if let Some(message) = target_alert(app, tool) {
+    if let Some(message) = target_alert(app, tool, hidden) {
         return Some(message);
     }
     // Visible and hidden Levels content get the same Eraser refusal before the hidden-layer fallback (#17710).
@@ -512,7 +517,8 @@ fn layer_refusal(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     if tool == Tool::Eraser && pixels_target(&target) {
         return (layer.locks.all && matches!(layer.content, photocraft_doc::LayerContent::Raster(_))).then_some(LOCKED);
     }
-    if target != json!("pixels") {
+    // Colour channels are the layer's pixels: the Magic Eraser reports the lock or the group there too (#34065).
+    if target != json!("pixels") && !(tool == Tool::MagicEraser && pixels_target(&target)) {
         // Lock All protects the mask; pixel, transparency and position locks do not.
         // The Eraser was measured only on a shown raster layer's mask (#17708).
         let measured_tool = matches!(tool, Tool::Brush | Tool::Pencil)

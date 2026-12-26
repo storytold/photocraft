@@ -1,5 +1,5 @@
 //! #31477: in Quick Mask the Magic Eraser is refused before it changes anything; it used to erase the layer behind
-//! the mask.
+//! the mask. The same for a layer mask and a saved alpha channel (#34062).
 
 use super::*;
 
@@ -44,5 +44,24 @@ fn leaving_quick_mask_or_naming_the_pixels_erases() {
     for s in [named, left] {
         let st = s.active().unwrap();
         assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(4, 4)[3], 0.0);
+    }
+}
+
+/// #34062: the targeted mask or channel refuses the click; naming the pixels still erases.
+#[test]
+fn a_layer_mask_or_alpha_channel_target_changes_nothing() {
+    for (target, want) in [("mask", MAGIC_ERASER_MASK_ERROR), ("alpha", MAGIC_ERASER_ALPHA_ERROR)] {
+        let mut s = session(8);
+        s.execute("select.editInQuickMaskMode", json!({})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+        s.execute("channel.new", json!({"name": "A1"})).unwrap();
+        s.execute("channel.target", json!({"channel": if target == "mask" { json!("mask") } else { json!({"alpha": 0}) }})).unwrap();
+        let (doc, steps) = (s.active().unwrap().doc.clone(), s.active().unwrap().history.past_len());
+        assert_eq!(s.execute("paint.magicEraser", json!({"x": 4, "y": 4})).unwrap_err().to_string(), want, "{target}");
+        let st = s.active().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&doc, &st.doc), "{target}: layer, mask and channel are untouched");
+        assert_eq!(st.history.past_len(), steps, "{target}: no History step");
+        s.execute("paint.magicEraser", json!({"x": 4, "y": 4, "target": "pixels"})).unwrap();
     }
 }
