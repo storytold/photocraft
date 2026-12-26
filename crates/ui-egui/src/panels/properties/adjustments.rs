@@ -211,9 +211,17 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
                     object.remove("coalesce");
                     object.remove("historyName");
                 }
-                if let Err(err) = app.run(SET_ADJUSTMENT, params) {
-                    app.ui.status = err;
-                    app.ui.status_error = true;
+                let doc = app.session.active().map(|s| s.doc.id);
+                match app.run(SET_ADJUSTMENT, params) {
+                    Ok(_) => {
+                        if let Some(doc) = doc {
+                            crate::panels::adjustment_bottom_row::reset_done(app, doc, id);
+                        }
+                    }
+                    Err(err) => {
+                        app.ui.status = err;
+                        app.ui.status_error = true;
+                    }
                 }
                 app.live_adjust = None;
             }
