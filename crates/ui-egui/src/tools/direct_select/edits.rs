@@ -521,10 +521,10 @@ fn nudge(app: &mut PhotocraftApp, r: PathRef, tool: Tool, anchors: &[[usize; 2]]
 }
 
 /// Whether ⌘/Ctrl held over a component of the path with no button down lent Path Selection to Direct Selection in the
-/// last pass (`VectorTools::hover_lent`). The overlay then showed no parts, so the anchor that had the keyboard focus
-/// lost it, and the keys it took (⌘A, ⌘ arrows) would fall to the app's own.
+/// pane under the pointer (`VectorTools::hover_lent`). The overlay then showed no parts, so the anchor that had the
+/// keyboard focus lost it, and the keys it took (⌘A, ⌘ arrows) would fall to the app's own.
 fn hover_lent(app: &PhotocraftApp) -> bool {
-    app.ui.tool == Tool::DirectSelection && app.canvas_tools.vector.hover_lent
+    app.ui.tool == Tool::DirectSelection && app.canvas_tools.vector.hover_lent.is_some()
 }
 
 /// ⌘A under [`hover_lent`], as the overlay's: every anchor of the path the selected anchors are on is selected, and the

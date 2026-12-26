@@ -120,3 +120,31 @@ fn the_anchors_left_by_a_ctrl_drag_take_the_arrows() {
     }
     assert_eq!(after[4..], before[4..], "the line stayed");
 }
+
+/// One document in two panes: ⌘/Ctrl held over a component in either one keeps ⌘A Direct Selection's, though the other
+/// pane, with no pointer on it, shows before or after.
+#[test]
+fn ctrl_held_in_either_of_two_panes_keeps_select_all() {
+    for pane in [0, 1] {
+        let mut app = app();
+        testing::shown(&mut app);
+        let ctx = testing::ctx(&app);
+        for id in ["window.arrange.newWindowForDocument", "window.arrange.twoUpVertical"] {
+            crate::menus::invoke(&mut app, &ctx, id, json!({})).unwrap();
+        }
+        testing::shown(&mut app);
+        let views = crate::canvas::tabs::docked_view_keys(&app);
+        assert_eq!(views.len(), 2, "{views:?}");
+        crate::canvas::document_windows::activate_view(&mut app, views[pane].1);
+        testing::click(&mut app, [120.0, 40.0], Modifiers::NONE);
+        assert_eq!(app.ui.direct_selection.anchors, [[0, 1]], "pane {pane}");
+        testing::modifiers(&mut app, Modifiers::COMMAND);
+        testing::key(&mut app, egui::Key::A, Modifiers::COMMAND);
+        assert!(app.session.active().unwrap().doc.selection.is_none(), "pane {pane}: no pixel selection was made");
+        assert_eq!(app.ui.direct_selection.anchors.len(), 6, "pane {pane}: every anchor of the path");
+        let before = anchors(&app, [0.0; 2]);
+        testing::key(&mut app, egui::Key::ArrowRight, Modifiers::COMMAND);
+        let after = anchors(&app, [0.0; 2]);
+        assert!(after.iter().zip(&before).all(|(after, before)| after[0] > before[0]), "pane {pane}: the anchors moved: {before:?} -> {after:?}");
+    }
+}

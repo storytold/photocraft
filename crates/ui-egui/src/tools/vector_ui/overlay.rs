@@ -172,6 +172,9 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
     let mods = craft::ui::runtime::pointer::mods(ui.ctx());
     let active = app.session.active().is_some_and(|st| st.doc.id == doc);
     let lent = app.canvas_tools.vector.path_selection_lent(app, ui.ctx(), active.then_some(view));
+    if active {
+        note_hover_lent(app, ui, view, lent);
+    }
     let (tool, shown) = plan(app, doc, mods, lent);
     if shown.is_empty() {
         if active {
@@ -238,6 +241,16 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
         keep_lent_focus(app, ui.ctx(), doc, output.edit.response.id, lent);
     }
     Some(BezierShown { output, refs })
+}
+
+/// Tells [`VectorTools::note_hover_lent`](crate::vector_ui::VectorTools::note_hover_lent) what this pane of the active
+/// document says: whether the pointer is on it (not on a floating window over it), and whether it lends Path Selection
+/// (`lent`) to Direct Selection with no press.
+fn note_hover_lent(app: &mut PhotocraftApp, ui: &egui::Ui, view: &CanvasView, lent: bool) {
+    let frame = craft::ui::runtime::pointer::frame(ui.ctx());
+    let over = frame.pos.is_some_and(|pos| view.rect.contains(pos) && ui.ctx().layer_id_at(pos).is_none_or(|top| top == ui.layer_id()));
+    let hover = lent && app.ui.tool == Tool::DirectSelection && app.canvas_tools.vector.path_selection.drag().is_none() && frame.press.is_none();
+    app.canvas_tools.vector.note_hover_lent(ui.scope_id(), over, hover);
 }
 
 /// Direct Selection's overlay declares no parts while it lends Path Selection (`lent`), so its focused part is dropped,

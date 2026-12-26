@@ -1090,16 +1090,17 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
             // An edit command the focused Find and Replace Text field did not take stays with it (#18268).
             let field_owns = matches!(bridged, Bridged::Edit(_)) && crate::dialogs::find_replace_ui::field_focused(app);
             if matches!(bridged, Bridged::Chrome(_) | Bridged::Edit(_) | Bridged::Stack(_)) && f.phase == FirePhase::Press && !field_owns {
+                let dry_run = ctx.data(|d| d.get_temp::<bool>(dry_run_id()).unwrap_or(false));
                 let home_paste = id == "edit.paste"
                     && f.source == FireSource::Key
                     && app.session.active().is_none()
                     && app.services.clipboard_get_image.is_some()
                     && !app.automation_input
-                    && !ctx.data(|d| d.get_temp::<bool>(dry_run_id()).unwrap_or(false))
+                    && !dry_run
                     && !text_input_owns_focus(ctx);
                 if home_paste {
                     paste_home_clipboard_image(app, ctx);
-                } else if id == "select.all" && f.source == FireSource::Key && crate::direct_select::edits::lent_select_all(app) {
+                } else if id == "select.all" && f.source == FireSource::Key && !dry_run && crate::direct_select::edits::lent_select_all(app) {
                     // Direct Selection's ⌘A over a component: the anchors of the path, not the canvas's pixels.
                 } else {
                     dispatch(app, ctx, id);
