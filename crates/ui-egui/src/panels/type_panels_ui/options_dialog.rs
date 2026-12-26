@@ -398,6 +398,8 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         if let Some(fonts) = fonts {
             crate::type_tool::finish_font_state(app, fonts);
         }
+        // Before the alerts: the picker opens only while the options are the top dialog.
+        let picker = if pick_color { color_picker::open(app, color_picker::Kind::Character, style).err() } else { None };
         let title = Label::from(tl!("Character Style Options"));
         if let Some((range, env)) = out_of_range {
             crate::dialogs::alerts::show(app, Alert::range(title.clone(), &range, &env));
@@ -405,7 +407,6 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         if let Some((range, env)) = invalid_size {
             crate::dialogs::alerts::show(app, Alert::restored(title, &range, &env));
         }
-        let picker = if pick_color { color_picker::open(app, color_picker::Kind::Character, style).err() } else { None };
         if let Some(error) = refusal.or(picker) {
             show_error(app, error);
         }
