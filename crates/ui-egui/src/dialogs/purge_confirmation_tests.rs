@@ -117,6 +117,52 @@ fn injected_enter_or_drawn_ok_is_judged_before_the_purge_runs() {
     assert_eq!(held(&app), (true, 2), "nothing was purged");
 }
 
+/// The box height of the text layer `id` in the active document.
+fn box_height(app: &PhotocraftApp, id: photocraft_doc::LayerId) -> f32 {
+    use photocraft_doc::{LayerContent, text::TextShape};
+    match &app.session.active().unwrap().doc.layer(id).unwrap().content {
+        LayerContent::Text(text) => match text.shape {
+            TextShape::Box { height, .. } => height,
+            ref shape => panic!("not a box: {shape:?}"),
+        },
+        _ => panic!("not a text layer"),
+    }
+}
+
+#[test]
+fn a_denied_injected_ok_leaves_a_held_type_box_drag_unapplied() {
+    use crate::canvas::{ToolEvent, tool_event};
+    let mut app = launch(&Arc::new(MemoryFiles::new()));
+    app.run("file.new", json!({"width": 1600, "height": 900})).unwrap();
+    app.sync_views();
+    app.ui.tool = crate::state::Tool::Type;
+    let layer =
+        app.run("type.create", json!({"text": "Hello", "size": 32, "x": 300, "y": 420, "box": [300, 300, 240, 180]})).unwrap()["layer"].as_u64().unwrap();
+    let id = photocraft_doc::LayerId(layer);
+    app.run("type.edit", json!({"layer": layer, "transform": [1.0, 0.0, 0.0, 1.0, 300.0, 300.0]})).unwrap();
+    let ctx = app.ctx().clone();
+    crate::type_tool::edit_active(&mut app, &ctx).unwrap();
+    // A background drag of the bottom-edge handle, held: the box it reached is not in the document yet.
+    app.background_jobs = true;
+    tool_event(&mut app, ToolEvent::Down { x: 420.0, y: 480.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Move { x: 420.0, y: 560.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    assert!(crate::type_box_preview::holds_drag(&app), "the drag is held");
+    let (height, steps) = (box_height(&app, id), app.session.active().unwrap().history.past_len());
+
+    menu(&mut app, "edit.purge.all");
+    assert!(asking(&app), "a held drag is a history step to come, so the purge asks");
+    app.services.automation_command =
+        Some(Box::new(|id, _| if id == "edit.purge.all" { Err(photocraft_engine::EngineError::Other("purge denied".into())) } else { Ok(()) }));
+    app.automation_input = true;
+    let question = alerts::prompt_tagged::<PurgeAsk>(&app).expect("the purge question is open");
+    assert!(app.framework.dialogs.confirm_by_id(&ctx, question));
+    crate::dialogs::prompts_take(&mut app, &ctx);
+    assert!(app.ui.status.contains("purge denied") && app.ui.status_error, "{}", app.ui.status);
+    assert_eq!(box_height(&app, id), height, "the drag's box was not applied");
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps, "no history step was added");
+    assert!(crate::type_box_preview::holds_drag(&app), "the drag is still held");
+}
+
 #[test]
 fn scripts_and_purges_with_nothing_to_lose_never_ask() {
     for id in ["edit.purge.clipboard", "edit.purge.histories", "edit.purge.all"] {
