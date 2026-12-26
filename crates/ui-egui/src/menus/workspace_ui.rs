@@ -506,7 +506,8 @@ fn check_new_params(params: &Value) -> Result<(), String> {
 }
 
 /// Runs the workspace command `command` and says what it did; `None` when it is not a workspace command. New and
-/// Delete with a `name` param act on it at once (the control protocol's form); without one they ask.
+/// Delete with a `name` param act on it at once (the control protocol's form); without one they ask. Wrong params of
+/// either are refused before anything runs.
 pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> Option<Result<Value, String>> {
     let parsed = WorkspaceCommands::from_ref(command)?;
     let checked = match parsed {

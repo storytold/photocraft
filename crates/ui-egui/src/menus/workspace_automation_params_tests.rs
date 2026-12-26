@@ -46,6 +46,8 @@ fn delete_workspace_refuses_a_name_that_is_not_a_string() {
 fn the_menu_id_shows_the_refusal_in_the_status_and_saves_nothing() {
     let mut app = app();
     for (field, value) in wrong_fields() {
+        app.ui.status.clear();
+        app.ui.status_error = false;
         invoke(&mut app, "workspace.new", with_field(field, value)).unwrap();
         assert!(app.ui.status_error, "{field}");
         assert!(app.ui.status.contains(field), "{}", app.ui.status);
@@ -59,7 +61,13 @@ fn documented_workspace_commands_run() {
     invoke(&mut app, "window.workspace.newWorkspace", json!({"name": "Retouch", "keyboardShortcuts": true, "menus": false, "toolbar": true})).unwrap();
     invoke(&mut app, "window.workspace.resetWorkspace", json!({})).unwrap();
     invoke(&mut app, "window.workspace.select", json!({"name": "painting"})).unwrap();
+    assert_eq!(app.workspaces.set.current, "painting");
     invoke(&mut app, "window.workspace.deleteWorkspace", json!({"name": "Retouch"})).unwrap();
+    assert!(app.workspaces.set.saved.is_empty());
+    invoke(&mut app, "workspace.new", json!({"name": "Retouch"})).unwrap();
+    assert_eq!(app.workspaces.set.saved.len(), 1);
+    invoke(&mut app, "window.workspace.painting", json!({})).unwrap();
+    invoke(&mut app, "workspace.delete", json!({"name": "Retouch"})).unwrap();
     assert!(app.workspaces.set.saved.is_empty());
     assert_eq!(invoke(&mut app, "window.workspace.lockWorkspace", json!({})).unwrap(), json!({"locked": true}));
     invoke(&mut app, "workspace.lock", json!({})).unwrap();
