@@ -11,10 +11,11 @@ fn app() -> Box<PhotocraftApp> {
     app
 }
 
-/// The enabled rows of Layer › Vector Mask.
+/// The enabled entries of Layer › Vector Mask (separators have an empty id).
 fn enabled(app: &PhotocraftApp) -> Vec<String> {
     let rows = crate::menus::menu_rows(app);
-    rows.iter().filter(|row| row.path == ["Layer", "Vector Mask"] && row.enabled).map(|row| row.command.id.clone()).collect()
+    let entries = rows.iter().filter(|row| row.path == ["Layer", "Vector Mask"] && !row.command.id.is_empty());
+    entries.filter(|row| row.enabled).map(|row| row.command.id.clone()).collect()
 }
 
 fn on_background(app: &PhotocraftApp) -> bool {
