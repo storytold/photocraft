@@ -7,7 +7,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use serde_json::json;
 
-use super::{MODES, properties};
+use super::properties;
 use crate::PhotocraftApp;
 
 fn greyed(setup: &[&str]) -> Vec<(String, bool)> {
@@ -25,7 +25,7 @@ fn greyed(setup: &[&str]) -> Vec<(String, bool)> {
     h.run_steps(4);
     h.get_by_role_and_label(Role::ComboBox, "Color Mode").click();
     h.run_steps(3);
-    MODES.iter().map(|(_, label, _)| ((*label).to_string(), h.get_by_role_and_label(Role::ListBoxOption, label).accesskit_node().is_disabled())).collect()
+    h.query_all_by_role(Role::ListBoxOption).map(|n| (n.accesskit_node().label().unwrap_or_default().to_string(), n.accesskit_node().is_disabled())).collect()
 }
 
 fn is_greyed(list: &[(String, bool)], label: &str) -> bool {
@@ -39,7 +39,8 @@ fn bitmap_and_duotone_are_greyed_in_an_rgb_document() {
     assert!(is_greyed(&list, "Duotone"));
     assert!(!is_greyed(&list, "RGB Color"), "the current mode stays pickable");
     assert!(!is_greyed(&list, "Grayscale"));
-    assert_eq!(list.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(), MODES.iter().map(|(_, l, _)| *l).collect::<Vec<_>>(), "order unchanged");
+    let shown: Vec<&str> = list.iter().map(|(l, _)| l.as_str()).collect();
+    assert_eq!(shown, ["Bitmap", "Grayscale", "Duotone", "Indexed Color", "RGB Color", "CMYK Color", "Lab Color", "Multichannel"], "order unchanged");
 }
 
 #[test]
