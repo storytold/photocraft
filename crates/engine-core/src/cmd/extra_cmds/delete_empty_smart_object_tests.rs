@@ -73,7 +73,8 @@ fn a_group_that_holds_only_an_empty_smart_object_goes_with_it() {
         Ok(())
     })
     .unwrap();
-    assert_eq!(delete_empty(&mut s), 1);
+    // The group and the smart object in it.
+    assert_eq!(delete_empty(&mut s), 2);
     assert!(!has(&s, empty));
     assert_eq!(s.active().unwrap().doc.layers.len(), 1);
 }
