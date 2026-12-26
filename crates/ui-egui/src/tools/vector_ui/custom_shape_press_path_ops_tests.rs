@@ -259,9 +259,15 @@ fn path_mode_presses_choose_the_work_path_operation() {
     let mut app = app();
     app.ui.tool_options.shape_mode = super::super::VectorMode::Path;
     let both = Modifiers { shift: true, alt: true, ..Modifiers::NONE };
-    // The first component combines whatever the press asks for.
-    for press in [Modifiers::ALT, Modifiers::ALT, Modifiers::SHIFT, Modifiers::NONE, both] {
-        drag(&mut app, [450.0, 250.0], [550.0, 350.0], press, press);
+    // The first component combines whatever the press asks for; the modifiers held later do not count.
+    for (press, live) in [
+        (Modifiers::ALT, Modifiers::ALT),
+        (Modifiers::ALT, Modifiers::NONE),
+        (Modifiers::SHIFT, Modifiers::ALT),
+        (Modifiers::NONE, Modifiers::SHIFT),
+        (both, both),
+    ] {
+        drag(&mut app, [450.0, 250.0], [550.0, 350.0], press, live);
     }
     let path = app.session.active().unwrap().doc.work_path.clone().unwrap();
     let ops: Vec<PathOp> = path.subpaths.iter().map(|sp| sp.op).collect();

@@ -384,7 +384,7 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
     p["historyName"] = json!(history);
     // With an operation other than New Layer the drag joins the active shape layer. The modifiers held
     // at the press ask for that operation for Line, Rectangle, Polygon, Triangle and Ellipse in Shape mode: the other
-    // Shape tools' rows in the same epic are open, and Path and Pixels mode keep the options bar's rule.
+    // Shape tools' rows in the same epic are open, and Pixels mode keeps the options bar's rule.
     if let Some(op) = drag_path_op(app, kind, press)
         && let Some(id) = super::options::selected_shape(&app.session)
     {
@@ -432,7 +432,8 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
 
 /// In Shape mode, the shared route uses the Line, Rectangle, Polygon, Triangle or Ellipse press operation first,
 /// then the options bar. The Custom Shape press operation ([`custom_press_path_op`], gated by
-/// [`custom_shape_press_target`]) is handled in [`finish_drag_pressed`] before this fallback.
+/// [`custom_shape_press_target`] in Shape mode; Path mode takes it for ⇧ or ⌥ alone, #33423) is handled
+/// in [`finish_drag_pressed`] before this fallback.
 fn drag_path_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option<&'static str> {
     press_path_op(app, kind, press)
         .or_else(|| triangle_press_op(app, kind, press))
