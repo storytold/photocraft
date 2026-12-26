@@ -514,6 +514,12 @@ fn pen_shift_drag_moves_only_the_pressed_anchor() {
     }
 }
 
+/// ⇧ turned the out handle of `knot`, dragged 25 px down from a horizontal one 30 px long, onto the 45° diagonal.
+fn assert_diagonal(knot: [[f64; 2]; 3]) {
+    let (x, y) = (knot[2][0] - knot[0][0], knot[2][1] - knot[0][1]);
+    assert!(x > 1.0 && (x - y).abs() < 1e-3, "Shift turns the handle: {knot:?}");
+}
+
 #[test]
 fn pen_shift_drag_on_a_visible_handle_keeps_drawing_without_selecting_the_endpoint() {
     let mut app = app(Tool::Pen);
@@ -523,7 +529,7 @@ fn pen_shift_drag_on_a_visible_handle_keeps_drawing_without_selecting_the_endpoi
     drag(&mut app, [130.0, 80.0], [130.0, 105.0], Modifiers::COMMAND | Modifiers::SHIFT);
     let knots = app.ui.pen.as_ref().expect("still drawing").triples();
     assert_eq!(knots.len(), 2);
-    assert!(![[130.0, 80.0], [130.0, 105.0]].contains(&knots[1][2]), "Shift turns the handle: {:?}", knots[1][2]);
+    assert_diagonal(knots[1]);
     assert_eq!(knots[1][0], [100.0, 80.0]);
     assert!(app.ui.direct_selection.anchors.is_empty(), "the endpoint is not selected");
 }
@@ -556,7 +562,8 @@ fn pen_command_click_on_the_last_anchor_selects_it_for_a_following_shift_gesture
     drag(&mut app, [130.0, 110.0], [130.0, 135.0], Modifiers::COMMAND | Modifiers::SHIFT);
     let knots = app.ui.pen.as_ref().expect("still drawing").triples();
     assert_eq!(knots.len(), 2);
-    assert!(![[130.0, 110.0], [130.0, 135.0]].contains(&knots[1][2]), "Shift turns the handle: {:?}", knots[1][2]);
+    assert_diagonal(knots[1]);
+    assert_eq!(app.ui.direct_selection.anchors, vec![[0, 1]], "the handle drag keeps the selection");
 }
 
 #[test]

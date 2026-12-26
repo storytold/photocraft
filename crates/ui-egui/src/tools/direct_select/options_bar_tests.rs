@@ -1,5 +1,5 @@
 //! #13219: Direct Selection's options bar is the Path Selection bar: the same controls in the same
-//! order, the Path operations button included, instead of a hint. Its operations act on the
+//! order but for Select:, the Path operations button included, instead of a hint. Its operations act on the
 //! components that have selected anchors.
 
 use egui::accesskit::Toggled;

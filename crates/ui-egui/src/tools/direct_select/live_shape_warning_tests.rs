@@ -156,10 +156,16 @@ fn handle_segment_copy_and_nudge_edits_of_a_live_shape_ask_first() {
         let (before, n) = (info(&mut app, layer), steps(&app));
         drag(&mut app, from, to, mods);
         let id = question(&app).unwrap_or_else(|| panic!("{what}: the drag asks"));
-        assert_eq!((info(&mut app, layer), steps(&app)), (before, n), "{what}: nothing changes before the answer");
+        assert_eq!((info(&mut app, layer), steps(&app)), (before.clone(), n), "{what}: nothing changes before the answer");
         answer_yes(&mut app, id, false);
         assert_eq!((&info(&mut app, layer)["live"], steps(&app)), (&Value::Null, n + 1), "{what}: Yes edits in one step");
-        assert_eq!(info(&mut app, layer)["path"]["subpaths"].as_array().unwrap().len() == 2, mods.alt, "{what}: only ⌥ copies");
+        let subpaths = info(&mut app, layer)["path"]["subpaths"].as_array().unwrap().clone();
+        assert_eq!(subpaths.len() == 2, mods.alt, "{what}: only ⌥ copies");
+        if mods.alt {
+            let y = |subpath: &Value| subpath["knots"][0]["anchor"][1].as_f64().unwrap();
+            let original = y(&before["path"]["subpaths"][0]);
+            assert_eq!([y(&subpaths[0]), y(&subpaths[1])], [original, original + 40.0], "the original stays, the copy moves");
+        }
         assert!(app.session.undo());
     }
 

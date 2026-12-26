@@ -30,6 +30,7 @@ fn alt_shift_locks_a_handle_drag_of_direct_selection_and_the_pen_only() {
         (Tool::DirectSelection, ALT, ALT, false),
         (Tool::DirectSelection, Modifiers::SHIFT, Modifiers::SHIFT, false),
         (Tool::Pen, BOTH, BOTH, true),
+        (Tool::Pen, ALT, BOTH, true),
         (Tool::Pen, ALT, ALT, false),
         (Tool::AddAnchorPoint, BOTH, BOTH, false),
     ] {
@@ -50,6 +51,8 @@ fn alt_shift_locks_a_handle_drag_of_direct_selection_and_the_pen_only() {
         }
         if end == ALT {
             assert!(close(k.in_ctrl, p(660.0, 125.0)), "{what}: the handle follows the pointer: {k:?}");
+        } else if !locks {
+            assert!(close(k.in_ctrl, p(625.0, 125.0)), "{what}: the framework's turn: {k:?}");
         }
         assert!(app.session.undo());
     }
