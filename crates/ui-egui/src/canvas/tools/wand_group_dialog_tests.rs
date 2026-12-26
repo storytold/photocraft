@@ -119,14 +119,17 @@ fn floating_bitmap_app() -> Box<PhotocraftApp> {
 #[test]
 fn a_drag_from_on_a_floating_piece_moves_the_outline_in_a_bitmap_document() {
     let mut app = floating_bitmap_app();
+    // Unsnapped, so the outline moves by exactly the drag.
+    app.ui.extras.snap = false;
+    let floating = |app: &PhotocraftApp| photocraft_engine::float_cmds::floating(app.session.active().unwrap()).is_some();
     tool_event(&mut app, ToolEvent::Down { x: 10.0, y: 10.0, pressure: 1.0 }, Modifiers::NONE);
+    assert!(floating(&app), "the press alone keeps the piece");
     tool_event(&mut app, ToolEvent::Move { x: 24.0, y: 10.0, pressure: 1.0 }, Modifiers::NONE);
+    assert!(!floating(&app), "the first move drops the piece");
     tool_event(&mut app, ToolEvent::Up { x: 24.0, y: 10.0 }, Modifiers::NONE);
     assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
-    let doc = app.session.active().unwrap();
-    assert!(photocraft_engine::float_cmds::floating(doc).is_none(), "the piece is dropped");
-    let bounds = doc.doc.selection.as_ref().map(|s| s.content_bounds()).expect("the outline stays");
-    assert!(bounds.x0 > 4 && bounds.width() == 16, "the outline moved right from the piece: {bounds:?}");
+    let bounds = app.session.active().unwrap().doc.selection.as_ref().map(|s| s.content_bounds());
+    assert_eq!(bounds, Some(photocraft_geom::Rect::new(18, 4, 34, 20)), "the outline moved from the piece by the drag");
 }
 
 /// The drag above snaps the bounds the outline has once the piece drops: the moved pixels' where they are shown, and the
