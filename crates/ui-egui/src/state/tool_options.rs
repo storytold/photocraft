@@ -586,8 +586,15 @@ pub struct ToolOptions {
     #[serde(default = "fifty")]
     pub sponge_flow: f32,
     pub vibrance: bool,
-    /// Blur/Sharpen/Smudge strength %, Sharpen protect detail, Smudge finger painting.
+    /// Blur › Strength % (#33405). Sharpen and Smudge have their own. Stored under a new key, so the `strength`
+    /// of an older file is known to be from when the three shared it (`tool_memory::upgrade`).
+    #[serde(rename = "blur_strength")]
     pub strength: f32,
+    /// Sharpen › Strength % (#33405).
+    pub sharpen_strength: f32,
+    /// Smudge › Strength % (#33405).
+    pub smudge_strength: f32,
+    /// Sharpen protect detail, Smudge finger painting.
     pub protect_detail: bool,
     pub finger_painting: bool,
     /// Blur �?� Mode (#12642): Normal, Darken, Lighten, Hue, Saturation, Color or Luminosity.
@@ -1207,6 +1214,8 @@ impl Default for ToolOptions {
             sponge_flow: 50.0,
             vibrance: true,
             strength: 50.0,
+            sharpen_strength: 50.0,
+            smudge_strength: 50.0,
             protect_detail: true,
             finger_painting: false,
             blur_mode: photocraft_color::BlendMode::Normal,
