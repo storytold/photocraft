@@ -567,6 +567,13 @@ fn set_paste_label(app: &PhotocraftApp, ed: &TextEdit, name: &'static str) {
     app.ctx().data_mut(|data| data.insert_temp(paste_label_key(), label));
 }
 
+/// Edit > Undo's name after Paste Text Attributes changed the open edit (#28249).
+pub(crate) fn name_attributes_paste(app: &PhotocraftApp) {
+    if let Some(ed) = &app.ui.text_edit {
+        set_paste_label(app, ed, "Undo Paste Formatting");
+    }
+}
+
 pub(crate) fn plain_paste_enabled(app: &PhotocraftApp) -> bool {
     use craft::ui::runtime::commands::ClipboardHandle;
     let editing = app.ui.text_edit.is_some();
@@ -626,7 +633,7 @@ pub(crate) fn plain_paste(app: &mut PhotocraftApp) -> Result<serde_json::Value, 
     Ok(reply)
 }
 
-/// Edit > Undo's name right after a paste (with or without formatting) into the open edit.
+/// Edit > Undo's name right after a paste (of text or of its formatting) into the open edit.
 pub(crate) fn plain_paste_undo_label(app: &PhotocraftApp) -> Option<&'static str> {
     let ed = app.ui.text_edit.as_ref()?;
     let st = app.session.active()?;
@@ -653,3 +660,7 @@ mod missing_glyph_runs_tests;
 #[cfg(test)]
 #[path = "paste_undo_name_tests.rs"]
 mod paste_undo_name_tests;
+
+#[cfg(test)]
+#[path = "paste_attributes_undo_name_tests.rs"]
+mod paste_attributes_undo_name_tests;
