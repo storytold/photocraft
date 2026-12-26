@@ -136,7 +136,9 @@ fn title(kind: Kind) -> &'static str {
 fn rows(kind: Kind, spot: bool) -> Vec<Param> {
     let mut rows = Vec::new();
     if matches!(kind, Kind::Channel | Kind::New | Kind::Spot) {
-        rows.push(Param::new("name", tl!("Name:"), ParamKind::text("")).max_chars(NAME_MAX_CHARS));
+        let name = Param::new("name", tl!("Name:"), ParamKind::text(""));
+        // New Spot Channel's length was not measured (#31188), so it keeps taking any length.
+        rows.push(if kind == Kind::Spot { name } else { name.max_chars(NAME_MAX_CHARS) });
     }
     if !matches!(kind, Kind::LayerMask | Kind::Spot) {
         let mut options = vec![("masked".to_string(), tl!("Masked Areas").into()), ("selected".to_string(), tl!("Selected Areas").into())];

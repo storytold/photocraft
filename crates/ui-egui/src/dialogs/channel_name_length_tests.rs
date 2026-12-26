@@ -71,10 +71,27 @@ fn channel_options_name_stops_at_255_characters() {
 }
 
 #[test]
-fn new_spot_channel_name_stops_at_255_characters() {
-    check(harness(|app| {
+fn new_spot_channel_name_keeps_taking_any_length() {
+    let mut h = harness(|app| {
         open_new_spot(app).unwrap();
-    }));
+    });
+    replace_name(&mut h, egui::Event::Paste("a".repeat(1000)));
+    assert_eq!(name(&h), "a".repeat(1000), "New Spot Channel's length was not measured, so it is not limited");
+}
+
+#[test]
+fn ok_in_channel_options_keeps_a_name_longer_than_the_limit() {
+    let long = "n".repeat(LIMIT + 40);
+    let mut h = harness(|app| {
+        app.run("channel.options", json!({"channel": 0, "name": long.clone()})).unwrap();
+        open(app, &json!(0)).unwrap();
+    });
+    assert_eq!(name(&h), long, "the dialog shows the whole name");
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let channels = &h.state().session.active().unwrap().doc.channels;
+    assert_eq!(channels.first().map(|c| c.name.clone()), Some(long), "OK without touching the name keeps it");
+    assert_eq!(channels.len(), 1);
 }
 
 #[test]
