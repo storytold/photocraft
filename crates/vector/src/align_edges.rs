@@ -61,9 +61,15 @@ fn painted_bounds(shape: &ShapeLayer, tol: f64) -> Option<(Bounds, Bounds)> {
 /// whole pixels. `None` for non-finite input.
 fn fit_axis(lo: f64, hi: f64, plo: f64, phi: f64) -> Option<(f64, f64)> {
     let size = phi - plo;
-    // A half rounds up (10.5 -> 11, 20.5 -> 21), as measured.
-    let start = (plo + 0.5).floor();
-    let mut target = (size + 0.5).floor();
+    // A half rounds up, including below zero. A transform can leave the
+    // painted edge or extent just short of a half by a few rounding errors.
+    let round_half_up = |v: f64| {
+        let shifted = v + 0.5;
+        let nearest = shifted.round();
+        if (shifted - nearest).abs() < 1e-9 { nearest } else { shifted.floor() }
+    };
+    let start = round_half_up(plo);
+    let mut target = round_half_up(size);
     if target < 1.0 {
         // Thinner than half a pixel: keep its size rather than collapse it to nothing.
         target = size;
@@ -138,6 +144,20 @@ mod tests {
         assert!((b.0 - 10.0).abs() < 1e-9 && (b.2 - 31.0).abs() < 1e-9, "{b:?}");
         let b = bounds(&aligned_path(&rect_shape(-10.5, -3.5, 20.0, 2.0), 0.01).unwrap());
         assert_eq!((b.0, b.1), (-10.0, -3.0), "a half rounds up below zero too");
+    }
+
+    #[test]
+    fn a_half_turn_keeps_a_half_pixel_edge_on_the_same_pixel() {
+        let mut shape = rect_shape(0.5, 0.5, 100.0, 100.0);
+        let before = bounds(&aligned_path(&shape, 0.01).unwrap());
+        let turn = Affine::translate(-50.5, -50.5).then(&Affine::rotate(std::f64::consts::PI)).then(&Affine::translate(50.5, 50.5));
+        shape.path = shape.path.transform(&turn);
+        let after = bounds(&aligned_path(&shape, 0.01).unwrap());
+        assert!((after.0 - before.0).abs() < 1e-9 && (after.1 - before.1).abs() < 1e-9, "{before:?} -> {after:?}");
+
+        let below = rect_shape(0.49999, 0.49999, 100.0, 100.0);
+        let b = bounds(&aligned_path(&below, 0.01).unwrap());
+        assert!(b.0.abs() < 1e-9 && b.1.abs() < 1e-9, "{b:?}");
     }
 
     #[test]
