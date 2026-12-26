@@ -1,6 +1,6 @@
-//! #17609: with the Brush tool and no stroke, Escape leaves the selection alone and adds no
-//! History state. It still resets a rotated view and leaves a full screen mode first; other tools
-//! keep the idle Escape deselect (#2674).
+//! With the Brush (#17609), the Content-Aware Move tool (#33338), a marquee (#33060) or the Lasso (#34073) and
+//! nothing in progress, Escape leaves the selection alone and adds no History state. It still resets a rotated
+//! view and leaves Full Screen Mode first; tools not on the list keep the idle Escape deselect (#2674).
 
 use egui::{Key, vec2};
 use egui_kittest::Harness;
@@ -84,7 +84,10 @@ fn marquee_and_lasso_escape_keeps_the_selection_and_adds_no_history_state() {
 
 #[test]
 fn other_tools_still_deselect_on_escape() {
-    let mut h = harness(Tool::Eyedropper);
-    escape(&mut h);
-    assert_eq!(selection_bounds(&h), None, "Escape deselects as before");
+    // The Polygonal and the Magnetic Lasso are not on the list: only the Lasso was measured (#34073).
+    for tool in [Tool::Eyedropper, Tool::PolygonLasso, Tool::MagneticLasso] {
+        let mut h = harness(tool);
+        escape(&mut h);
+        assert_eq!(selection_bounds(&h), None, "{tool:?}: Escape deselects as before");
+    }
 }

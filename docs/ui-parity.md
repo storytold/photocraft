@@ -121,7 +121,7 @@ Triangle and Curvature Pen (minus legacy Rounded Rectangle and Targeted Adjustme
 | Polygonal Lasso ⇧ snaps to 45° | done | #2352, #2396 |
 | Autoscroll at the window edge while selecting | missing | #2231 |
 | Single-pixel rows and columns kept on release | done | #2391, #2562 |
-| Esc deselects / ⌘Z undoes the last selection | partial | Esc deselects when nothing else needs cancelling (#2674, #2765); ⌘Z of a selection step not re-checked (#1432 was closed with a Pen-anchor answer) |
+| Esc deselects / ⌘Z undoes the last selection | partial | Esc deselects when nothing else needs cancelling (#2674, #2765), except with the Brush, Pencil, Selection Brush, Move, Content-Aware Move, marquee and Lasso tools, which keep the selection (#17609, #33022, #20341, #28387, #33338, #33060, #34073); ⌘Z of a selection step not re-checked (#1432 was closed with a Pen-anchor answer) |
 | Select › Modify live preview | missing | #1752 |
 | Marching ants as Photoshop draws them: device pixels, every edge equally thick (1 px at 100 %, 2 px up to 200 %), black/white dashes 4× the thickness, slanted dash ends, same look for drag previews and committed selections | done | `ants.rs`, `tests/it/marching_ants_pixels.rs` (#7489) |
 
