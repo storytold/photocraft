@@ -22,21 +22,21 @@ fn saved(app: &PhotocraftApp) -> Vec<&str> {
 #[test]
 fn the_command_says_which_characters_it_refuses_and_keeps_spaces() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
-    let mut refusal = |name: &str| invoke(&mut app, "workspace.new", json!({"name": name})).unwrap_err();
+    let mut refusal = |name: &str| invoke(&mut app, "window.workspace.newWorkspace", json!({"name": name})).unwrap_err();
     let (special, period) = (refusal("a&b"), refusal("Painting."));
     assert!(special.contains("& / : \\") && period.contains("period"), "{special} {period}");
     assert_eq!(refusal("a.b/c"), special, "one message, for the first rule");
     assert!(saved(&app).is_empty());
 
     for name in ["Mine", " Mine ", "a*?\"<>|"] {
-        invoke(&mut app, "workspace.new", json!({"name": name})).unwrap();
+        invoke(&mut app, "window.workspace.newWorkspace", json!({"name": name})).unwrap();
     }
     assert_eq!(saved(&app), ["Mine", " Mine ", "a*?\"<>|"]);
     let spaced = app.workspaces.set.saved[1].id.clone();
     invoke(&mut app, "window.workspace.select", json!({"name": " Mine "})).unwrap();
     assert_eq!(app.workspaces.set.current, spaced);
     invoke(&mut app, "window.workspace.select", json!({"name": "Mine"})).unwrap();
-    invoke(&mut app, "workspace.delete", json!({"name": " Mine "})).unwrap();
+    invoke(&mut app, "window.workspace.deleteWorkspace", json!({"name": " Mine "})).unwrap();
     assert_eq!(saved(&app), ["Mine", "a*?\"<>|"], "the one with the spaces is deleted");
 }
 
@@ -74,6 +74,6 @@ fn a_workspace_saved_under_a_refused_name_loads_shows_its_full_name_and_can_be_d
     }
 
     invoke(h.state_mut(), "window.workspace.essentials", json!({})).unwrap();
-    invoke(h.state_mut(), "workspace.delete", json!({"name": "a&b.c"})).unwrap();
+    invoke(h.state_mut(), "window.workspace.deleteWorkspace", json!({"name": "a&b.c"})).unwrap();
     assert!(saved(h.state()).is_empty());
 }

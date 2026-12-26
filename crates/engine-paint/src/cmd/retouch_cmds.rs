@@ -686,5 +686,11 @@ mod dodge_airbrush_tests;
 mod burn_airbrush_tests;
 
 #[cfg(test)]
+mod burn_build_up_tests;
+
+#[cfg(test)]
+mod dodge_build_up_tests;
+
+#[cfg(test)]
 #[path = "../eraser_block_history_smoothing_tests.rs"]
 mod eraser_block_history_smoothing_tests;
