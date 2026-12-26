@@ -1321,7 +1321,10 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
         if content_aware {
             filled = crate::crop_fill::fill_uncovered(doc, *active, &crate::crop_fill::Coverage::crop(r, original.width, original.height), layer_0)?;
         }
-        doc.selection = None;
+        // crop_doc already translated the selection to the new origin.
+        if tool_frame || target.size.is_some() {
+            doc.selection = None;
+        }
         target.apply(doc)
     })?;
     if filled && let Some(st) = s.active_mut() {
@@ -2412,3 +2415,7 @@ mod image_size_layer_edge_tests;
 
 #[cfg(test)]
 mod trim_bitmap_tests;
+
+#[cfg(test)]
+#[path = "image_crop_keeps_selection_tests.rs"]
+mod image_crop_keeps_selection_tests;
