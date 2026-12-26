@@ -526,3 +526,6 @@ mod maximum_radius_clamp_tests;
 
 #[cfg(test)]
 mod guides_from_hidden_layer_tests;
+
+#[cfg(test)]
+mod wind_modes_tests;

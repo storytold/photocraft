@@ -318,6 +318,9 @@ impl Session {
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
             return Err(why.into());
         }
+        if let Some(why) = wind_mode_refusal(self, spec.id, params) {
+            return Err(why.into());
+        }
         if let Some(why) = commands::fill_several_layers_refusal(self, spec.id, params) {
             return Err(why.into());
         }
@@ -724,6 +727,26 @@ fn bitmap_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static
         "image.adjustments.colorBalance" => r#"The command "Color Balance" is not currently available."#,
         _ => "not available in Bitmap mode",
     })
+}
+
+/// Wind is not available in 16-bit or 32-bit RGB documents (#32466; Indexed Color and Bitmap are
+/// refused above). A targeted layer mask, alpha channel or Quick Mask is not measured in the
+/// reference application and keeps its previous behaviour.
+fn wind_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
+    const WIND: &str = "filter.stylize.wind";
+    let is_wind = id == WIND || (id == "filter.lastFilter" && crate::filters::last_filter(s).is_some_and(|(last, _)| last == WIND));
+    if !is_wind || channel_cmds::gray_target(params).is_some() {
+        return None;
+    }
+    let doc = &s.active()?.doc;
+    if doc.mode != photocraft_color::ColorMode::Rgb {
+        return None;
+    }
+    match doc.depth {
+        photocraft_color::SampleType::U16 => Some("not available in 16-bit RGB documents"),
+        photocraft_color::SampleType::F32 => Some("not available in 32-bit RGB documents"),
+        photocraft_color::SampleType::U8 => None,
+    }
 }
 
 #[cfg(test)]
