@@ -1,5 +1,5 @@
 //! #27825: a right click on an inactive tab of a panel opened from its icon opens that tab's menu, and the pop-out keeps
-//! the panel it shows; its rows act on the clicked tab. The dock's own cases are tested in craft-libs.
+//! the panel it shows; its Close closes the clicked panel only. The dock's own cases are tested in craft-libs.
 
 use egui::accesskit::{Role, Toggled};
 use egui::{Event, Modifiers, PointerButton, Pos2};
@@ -62,11 +62,14 @@ fn menu_rows(h: &AppHarness) -> Vec<(String, bool, Pos2)> {
     let is_row = |role| matches!(role, Role::MenuItem | Role::MenuItemCheckBox | Role::MenuItemRadio);
     let menu = h.query_all_by_role(Role::Menu).find(|menu| menu.query_by_label("Interface Options…").is_some()).expect("the tab's menu is open");
     let rows = menu.children_recursive().filter(|row| is_row(row.accesskit_node().role()));
-    rows.map(|row| {
-        let node = row.accesskit_node();
-        (node.label().unwrap_or_default().to_string(), node.toggled() == Some(Toggled::True), row.rect().center())
-    })
-    .collect()
+    let mut rows: Vec<_> = rows
+        .map(|row| {
+            let node = row.accesskit_node();
+            (node.label().unwrap_or_default().to_string(), node.toggled() == Some(Toggled::True), row.rect().center())
+        })
+        .collect();
+    rows.sort_by(|a, b| a.2.y.total_cmp(&b.2.y));
+    rows
 }
 
 fn pick(h: &mut AppHarness, name: &str) {
@@ -74,7 +77,7 @@ fn pick(h: &mut AppHarness, name: &str) {
     click(h, at, PointerButton::Primary);
 }
 
-/// Also with Auto-Collapse Iconic Panels, where a press beside the pop-out closes it: one in its tab's menu does not.
+/// Also with Auto-Collapse Iconic Panels, where a press beside the pop-out closes it.
 #[test]
 fn a_right_click_on_a_pop_outs_inactive_tab_opens_its_menu_and_keeps_the_shown_panel() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
@@ -94,17 +97,24 @@ fn a_right_click_on_a_pop_outs_inactive_tab_opens_its_menu_and_keeps_the_shown_p
         pick(&mut h, "Close");
         assert_eq!(layers_group(&h), rest, "Close closes Channels only, auto-collapse: {auto_collapse}");
         assert!(shows_layers(&h), "and the pop-out stays open on Layers, auto-collapse: {auto_collapse}");
+        assert!(h.state().ui.docking.layout().place(&"channels".to_owned()).is_none(), "Channels is closed, not moved");
+
+        let paths = h.get_by_role_and_label(Role::Tab, "Paths").rect().center();
+        click(&mut h, paths, PointerButton::Primary);
+        assert_eq!(h.state().ui.flyout.as_deref(), Some("paths"), "a left click still switches the pop-out");
     }
 }
 
 #[test]
 fn close_tab_group_on_a_pop_outs_inactive_tab_closes_the_whole_group() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let mut h = channels_menu_open(false);
-    let group = layers_group(&h);
-    pick(&mut h, "Close Tab Group");
-    let layout = h.state().ui.docking.layout();
-    let left: Vec<&String> = group.iter().filter(|panel| layout.place(*panel).is_some()).collect();
-    assert!(left.is_empty(), "the group's panels are closed: {left:?}");
-    assert_eq!(h.state().ui.flyout, None, "and so is the pop-out");
+    for auto_collapse in [false, true] {
+        let mut h = channels_menu_open(auto_collapse);
+        let panels = |h: &AppHarness| h.state().ui.docking.layout().panels().into_iter().cloned().collect::<Vec<String>>();
+        let group = layers_group(&h);
+        let others: Vec<String> = panels(&h).into_iter().filter(|panel| !group.contains(panel)).collect();
+        pick(&mut h, "Close Tab Group");
+        assert_eq!(panels(&h), others, "the group's panels are closed and no others, auto-collapse: {auto_collapse}");
+        assert_eq!(h.state().ui.flyout, None, "and so is the pop-out");
+    }
 }
