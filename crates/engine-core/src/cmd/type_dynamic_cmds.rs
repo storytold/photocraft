@@ -116,7 +116,7 @@ fn block(s: &mut Session, p: &Value) -> Result<Value> {
         match t.shape {
             TextShape::Path { .. } => return Err(EngineError::Other("release the type layer from its path first".into())),
             TextShape::Point => {
-                point_to_box(t, dpi);
+                point_to_box(t, dpi, false);
             }
             TextShape::Box { .. } | TextShape::Area { .. } => {}
         }
