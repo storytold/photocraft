@@ -1,17 +1,126 @@
 //! The Glyphs panel body: the framework's `GlyphsPanel` over PhotoCraft's text engine.
 
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 
-use craft::font_manager::glyphs::{CATEGORIES, GlyphCell, GlyphSource, GlyphsPanel};
+use craft::font_manager::glyphs::{CATEGORIES, CellInfo, GlyphCell, GlyphSource, GlyphsPanel};
 use craft::ui::contract::Bind;
+use photocraft_doc::text::{CharStyle, FontFeature};
+use photocraft_text::glyphs::Alternate;
 use serde_json::json;
 
 use super::run;
 use crate::PhotocraftApp;
 use crate::type_tool;
 
+/// The category that lists the selected character with its alternates (#30303), a [`CATEGORIES`] id.
+const ALTERNATES: &str = "Alternates for Selection";
+
 /// The glyph cells of the shared text engine. It holds no lock between calls.
-pub(crate) struct PhotoGlyphs;
+#[derive(Default)]
+pub(crate) struct PhotoGlyphs {
+    /// The one selected character, with its style, while [`ALTERNATES`] shows. The panel's face is that character's then.
+    selected: Option<(char, CharStyle)>,
+    /// The characters whose alternates this pass read for the cells' marks.
+    reads: AtomicUsize,
+    /// Marks this pass left for the next one: it had read [`READS`] characters, or a job held the text engine.
+    unread: AtomicBool,
+}
+
+/// The most characters one pass reads the alternates of for the cells' marks, so that a font with much work for each
+/// does not hold up the pass.
+const READS: usize = 32;
+
+/// The alternates read so far in one face: the panel asks for every shown cell in every pass.
+#[derive(Default)]
+struct KnownAlternates {
+    /// The face, and the source's revision it was read at.
+    face: (String, String),
+    revision: u64,
+    of: HashMap<char, Arc<Vec<Alternate>>>,
+}
+
+static KNOWN: LazyLock<Mutex<KnownAlternates>> = LazyLock::new(Mutex::default);
+
+/// Runs `read` on the known alternates of the face, emptied when they are another face's or the fonts changed.
+fn known<T>(source: &PhotoGlyphs, family: &str, style: &str, read: impl FnOnce(&mut KnownAlternates) -> T) -> T {
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let revision = source.revision();
+    if known.revision != revision || known.face.0 != family || known.face.1 != style {
+        *known = KnownAlternates { face: (family.into(), style.into()), revision, of: HashMap::new() };
+    }
+    read(&mut known)
+}
+
+impl PhotoGlyphs {
+    /// The style that selects the face: the selected character's own while its alternates show, whose names need not
+    /// say all of it (a weight, a font the family lacks).
+    fn face_style(&self, family: &str, style: &str) -> CharStyle {
+        match &self.selected {
+            Some((_, st)) => CharStyle { features: Vec::new(), caps: Default::default(), ..st.clone() },
+            None => char_style_for(family, style),
+        }
+    }
+
+    /// The alternates of `c` in the face.
+    fn alternates_of(&self, family: &str, style: &str, c: char) -> Arc<Vec<Alternate>> {
+        known(self, family, style, |known| {
+            let read = || {
+                let st = self.face_style(family, style);
+                Arc::new(photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.alternate_glyphs(&st, c))
+            };
+            Arc::clone(known.of.entry(c).or_insert_with(read))
+        })
+    }
+
+    /// Whether `c` has alternates in the face, for its cell's mark. No, for now, when the pass may not read them.
+    fn has_alternates(&self, family: &str, style: &str, c: char) -> bool {
+        if let Some(all) = known(self, family, style, |known| known.of.get(&c).cloned()) {
+            return !all.is_empty();
+        }
+        // Only the check waits for no lock; a job that takes the engine right after it is as rare as short.
+        let free = !matches!(photocraft_text::shared().try_lock(), Err(std::sync::TryLockError::WouldBlock));
+        if !free || self.reads.fetch_add(1, Ordering::Relaxed) >= READS {
+            self.unread.store(true, Ordering::Relaxed);
+            return false;
+        }
+        !self.alternates_of(family, style, c).is_empty()
+    }
+
+    /// The character and the alternates that glyph `gid` of the face is listed under: the selected character's, else
+    /// the lowest character's.
+    fn owner_of_glyph(&self, family: &str, style: &str, gid: u32) -> Option<(char, Arc<Vec<Alternate>>)> {
+        let selected = self.selected.as_ref().map(|(c, _)| *c);
+        known(self, family, style, |known| {
+            let owners = known.of.iter().filter(|(_, all)| all.iter().any(|a| a.glyph == gid));
+            owners.min_by_key(|(c, _)| (Some(**c) != selected, **c)).map(|(c, all)| (*c, Arc::clone(all)))
+        })
+    }
+
+    /// `c` and its alternates as cells: an alternate with a code point of its own is that character, any other its
+    /// glyph. Empty without alternates.
+    fn alternate_cells(&self, family: &str, style: &str, c: char) -> Vec<GlyphCell> {
+        let alternates = self.alternates_of(family, style, c);
+        if alternates.is_empty() {
+            return Vec::new();
+        }
+        std::iter::once(GlyphCell::Char(c)).chain(alternates.iter().map(|a| a.encoded.map_or(GlyphCell::Glyph(a.glyph), GlyphCell::Char))).collect()
+    }
+}
+
+/// The feature settings of `alternates`.
+fn features_of(alternates: &[Alternate]) -> Vec<FontFeature> {
+    alternates.iter().map(|a| a.feature.clone()).collect()
+}
+
+/// Changes when the fonts do.
+fn fonts_revision() -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (photocraft_text::fonts::shared_generation(), photocraft_text::served::generation()).hash(&mut hasher);
+    hasher.finish()
+}
 
 /// The style of `family`'s named face `style`, as the engine's face lookup takes it.
 fn char_style_for(family: &str, style: &str) -> photocraft_doc::text::CharStyle {
@@ -27,23 +136,32 @@ fn in_category(c: char, category: &str) -> bool {
         "Latin" => ["Basic Latin", "Latin 1", "Latin Extended-A", "Latin Extended-B"].iter().any(|name| photocraft_text::glyphs::in_category(c, name)),
         "Letterlike Symbols" => (0x2100..=0x214F).contains(&u),
         "Superscripts and Subscripts" => (0x2070..=0x209F).contains(&u) || matches!(u, 0xB9 | 0xB2 | 0xB3),
-        // Alternates belong to a text selection's glyph, which the engine does not list per face.
-        "Alternates for Selection" => false,
         other => photocraft_text::glyphs::in_category(c, other),
     }
 }
 
 impl GlyphSource for PhotoGlyphs {
-    /// The face's mapped characters in the category; the engine lists no unencoded glyphs.
+    /// The face's mapped characters in the category, or the selected character with its alternates; the engine lists
+    /// no other unencoded glyphs.
     fn cells(&self, family: &str, style: &str, category: &str) -> Vec<GlyphCell> {
+        if category == ALTERNATES {
+            return self.selected.as_ref().map(|(c, _)| self.alternate_cells(family, style, *c)).unwrap_or_default();
+        }
         let st = char_style_for(family, style);
         let charmap = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.charmap_for_style(&st);
         charmap.into_iter().filter(|c| category == CATEGORIES[0] || in_category(*c, category)).map(GlyphCell::Char).collect()
     }
 
     fn glyph(&self, family: &str, style: &str, cell: GlyphCell, px: u32) -> Option<egui::ColorImage> {
-        let GlyphCell::Char(c) = cell else { return None };
-        let st = char_style_for(family, style);
+        let (c, st) = match cell {
+            GlyphCell::Char(c) => (c, self.face_style(family, style)),
+            GlyphCell::Glyph(gid) => {
+                let (c, all) = self.owner_of_glyph(family, style, gid)?;
+                let alternate = all.iter().find(|a| a.glyph == gid)?;
+                (c, type_tool::alternate_style(&self.face_style(family, style), &features_of(&all), &alternate.feature))
+            }
+            _ => return None,
+        };
         let (n, alpha) = {
             let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
             photocraft_text::glyphs::preview(&mut eng, &st, c, px)
@@ -61,19 +179,54 @@ impl GlyphSource for PhotoGlyphs {
 
     fn revision(&self) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (photocraft_text::fonts::shared_generation(), photocraft_text::served::generation()).hash(&mut hasher);
+        let selected = self.selected.as_ref().map(|(c, st)| (c, &st.font_family, st.weight, st.italic, &st.postscript_name));
+        (fonts_revision(), selected).hash(&mut hasher);
         hasher.finish()
+    }
+
+    fn describe(&self, family: &str, style: &str, cell: GlyphCell) -> CellInfo {
+        let mut info = CellInfo::default();
+        match cell {
+            GlyphCell::Char(c) => info.has_alternates = self.has_alternates(family, style, c),
+            // An alternate without a code point is named by the character it stands for.
+            GlyphCell::Glyph(gid) => info.name = self.owner_of_glyph(family, style, gid).map(|(c, _)| c.to_string()),
+            _ => {}
+        }
+        info
+    }
+
+    fn alternates(&self, family: &str, style: &str, cell: GlyphCell) -> Vec<GlyphCell> {
+        let GlyphCell::Char(c) = cell else { return Vec::new() };
+        self.alternate_cells(family, style, c)
     }
 }
 
-/// What the panel shows of the document: the font of the type being edited or of the active type layer, and whether
-/// a glyph has somewhere to go.
-pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool) {
-    (face(app), can_insert(app))
+/// The one selected character while the panel lists its alternates: its index, the character and its style.
+fn listed_character(app: &PhotocraftApp) -> Option<(usize, char, CharStyle)> {
+    if app.ui.type_panels.glyph_settings.category != ALTERNATES {
+        return None;
+    }
+    type_tool::selected_character(app)
 }
 
-/// Font family and style the panel shows: its own choice, else the type selection's font.
+/// The family and style of a character style, as the panel names them.
+fn face_of(style: &CharStyle) -> (String, String) {
+    let family = if style.font_family.is_empty() { photocraft_text::fonts::DEFAULT_FAMILY.to_string() } else { style.font_family.clone() };
+    (family, type_tool::selected_style(style))
+}
+
+/// What the panel shows of the document: the font of the type being edited or of the active type layer, and whether
+/// a glyph has somewhere to go, and the character whose alternates it lists.
+pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool, Option<char>) {
+    (face(app), can_insert(app), listed_character(app).map(|(_, c, _)| c))
+}
+
+/// Font family and style the panel shows: the font of the character whose alternates it lists, else its own choice,
+/// else the type selection's font.
 fn face(app: &PhotocraftApp) -> (String, String) {
+    if let Some((_, _, style)) = listed_character(app) {
+        return face_of(&style);
+    }
     // PLAN: assumed `TypePanelsUi.glyph_face: Option<(String, String)>` (panels-w42), the panel's own pick.
     if let Some((family, style)) = &app.ui.type_panels.glyph_face {
         return (family.clone(), if style.is_empty() { tl!("Regular").into() } else { style.clone() });
@@ -84,8 +237,7 @@ fn face(app: &PhotocraftApp) -> (String, String) {
         && let Some(photocraft_doc::LayerContent::Text(tl)) = st.doc.layer(id).map(|l| &l.content)
         && let Some(r) = tl.char_runs().first()
     {
-        let family = if r.style.font_family.is_empty() { photocraft_text::fonts::DEFAULT_FAMILY.to_string() } else { r.style.font_family.clone() };
-        return (family, type_tool::selected_style(&r.style));
+        return face_of(&r.style);
     }
     (photocraft_text::fonts::DEFAULT_FAMILY.into(), tl!("Regular").into())
 }
@@ -104,25 +256,60 @@ fn can_insert(app: &PhotocraftApp) -> bool {
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let (mut family, mut style) = face(app);
     let can = can_insert(app);
-    let families = type_tool::families_unless_scanning();
-    let styles = type_tool::styles_unless_scanning(&family);
-    let out =
-        GlyphsPanel::new(tl!("Glyphs"), &PhotoGlyphs, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut app.ui.type_panels.glyph_settings))
-            .families(&families)
-            .styles(&styles)
-            .can_insert(can)
-            .show(ui);
+    let listed = listed_character(app);
+    // The alternates are those of the selected character's own font, so the panel offers no other one then.
+    let (families, styles) =
+        if listed.is_some() { Default::default() } else { (type_tool::families_unless_scanning(), type_tool::styles_unless_scanning(&family)) };
+    let source = PhotoGlyphs { selected: listed.as_ref().map(|(_, c, st)| (*c, st.clone())), ..Default::default() };
+    let out = GlyphsPanel::new(tl!("Glyphs"), &source, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut app.ui.type_panels.glyph_settings))
+        .families(&families)
+        .styles(&styles)
+        .can_insert(can)
+        .show(ui);
     if out.font_changed {
         let mut fonts = type_tool::font_state(app);
         fonts.settings.note_recent(&family);
         type_tool::finish_font_state(app, fonts);
-        app.ui.type_panels.glyph_face = Some((family, style));
+        app.ui.type_panels.glyph_face = Some((family.clone(), style.clone()));
     }
-    if let Some(GlyphCell::Char(c)) = out.activated
+    if source.unread.load(Ordering::Relaxed) {
+        ui.ctx().request_repaint();
+    }
+    if out.alternate.is_some() {
+        // What a pick in the popup writes is not measured (#30303), so it writes nothing and says where a pick does.
+        app.ui.status = tl!("Nothing changed. To use an alternate, select its character and double-click it in Alternates for Selection").into();
+        app.ui.status_error = false;
+    }
+    let Some(cell) = out.activated else { return };
+    if let Some((at, c, st)) = listed
+        && (matches!(cell, GlyphCell::Glyph(_)) || cell == GlyphCell::Char(c))
+    {
+        let alternates = source.alternates_of(&family, &style, c);
+        if let Err(e) = pick_alternate(app, at, &st, &alternates, cell) {
+            app.ui.status = e;
+            app.ui.status_error = true;
+        }
+    } else if let GlyphCell::Char(c) = cell
         && !insert(app, &c.to_string())
     {
         app.ui.status = tl!("Select a type layer or click into text to insert glyphs").into();
     }
+}
+
+/// Changes the glyph of the selected character `at`, in `style`, and not the text: to the alternate `cell` shows, or
+/// with the character's own cell back to its own glyph. Nothing where the character has that glyph already.
+fn pick_alternate(app: &mut PhotocraftApp, at: usize, style: &CharStyle, alternates: &[Alternate], cell: GlyphCell) -> Result<(), String> {
+    let offered = features_of(alternates);
+    let set: Vec<&FontFeature> = style.features.iter().filter(|f| f.value > 0 && type_tool::picks_alternate(f, &offered)).collect();
+    let GlyphCell::Glyph(gid) = cell else {
+        return if set.is_empty() { Ok(()) } else { type_tool::set_alternate(app, at, style, &offered, None, json!({})) };
+    };
+    let chosen = alternates.iter().find(|a| a.glyph == gid).map(|a| &a.feature).ok_or_else(|| tl!("That alternate is not offered").to_string())?;
+    if set == [chosen] && !style.ligatures {
+        return Ok(());
+    }
+    // The reference application turns the standard ligatures of the character off with the alternate.
+    type_tool::set_alternate(app, at, style, &offered, Some(chosen), json!({ "ligatures": false }))
 }
 
 /// Inserts `g` into the type being edited (replacing the selection), else at the end of the active type layer.
@@ -142,6 +329,10 @@ pub(crate) fn insert(app: &mut PhotocraftApp, g: &str) -> bool {
     }
     true
 }
+
+#[cfg(test)]
+#[path = "glyphs_alternates_tests.rs"]
+mod alternates_tests;
 
 #[cfg(test)]
 mod tests {
