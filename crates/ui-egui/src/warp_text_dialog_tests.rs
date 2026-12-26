@@ -220,3 +220,41 @@ fn confirming_warp_text_is_one_undoable_step() {
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(warp(app), before);
 }
+
+/// #32432: Warp Text on text that is all Faux Bold asks first; its dialog then removes Faux Bold with the warp.
+#[test]
+fn faux_bold_text_is_asked_about_and_loses_it_with_the_warp_in_one_step() {
+    use crate::dialogs::{alerts, warp_text_faux_bold_prompt::WarpFauxBold};
+
+    let mut app = app_with_type();
+    app.run("type.setStyle", json!({"fauxBold": true})).unwrap();
+    let faux_bold = |app: &PhotocraftApp| crate::type_tool::target_text(app).unwrap().char_runs().iter().all(|run| run.style.faux_bold);
+    let ask = |app: &mut PhotocraftApp| {
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(app, &ctx, "type.warpText", json!({})).unwrap();
+        alerts::prompt_tagged::<WarpFauxBold>(app).expect("the question opens")
+    };
+
+    let question = ask(&mut app);
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.cancel_by_id(&ctx, question);
+    crate::dialogs::take_results(&mut app, &ctx);
+    assert!(no_dialog_open(&app), "Cancel opens no dialog");
+
+    // OK with Style None keeps Faux Bold; with a style it goes, in the warp's step.
+    for (style, bold) in [("none", true), ("arc", false)] {
+        let question = ask(&mut app);
+        confirm(&mut app, question);
+        let id = app.framework.dialogs.get::<HostedParamDialog>().map(craft::ui::dialog::StackDialog::id).expect("the dialog opens");
+        assert!(faux_bold(&app) && warp(&app).is_none(), "nothing changes before the dialog's OK");
+        let before = steps(&app);
+        set(&mut app, id, "style", json!(style));
+        confirm(&mut app, id);
+        assert_eq!((faux_bold(&app), warp(&app).is_some()), (bold, !bold), "{style}");
+        if !bold {
+            assert_eq!(steps(&app), before + 1, "one step");
+        }
+    }
+    app.run("edit.undo", json!({})).unwrap();
+    assert!(faux_bold(&app) && warp(&app).is_none(), "one undo brings back both");
+}

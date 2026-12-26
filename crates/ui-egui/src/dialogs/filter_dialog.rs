@@ -439,14 +439,19 @@ fn document_derived(command: &str, key: &str) -> bool {
         || command == "view.proofSetup"
 }
 
+/// The parameter of `type.warpText` that removes Faux Bold with the warp. It is no row of the dialog (#32432).
+const REMOVE_FAUX_BOLD: &str = "removeFauxBold";
+
 /// The values of a recorded step that `command`'s form has no row for but its answer must keep:
 /// New Artboard from Layers hides Background and Color, and a step recorded with another
-/// background still makes that artboard.
+/// background still makes that artboard. A Warp Text step that removed Faux Bold still removes it.
 pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Value> {
-    if command != "layer.new.artboardFromLayers" {
-        return Map::new();
-    }
-    ["background", "color"].into_iter().filter_map(|key| recorded.get(key).map(|value| (key.to_owned(), value.clone()))).collect()
+    let keys: &[&str] = match command {
+        "layer.new.artboardFromLayers" => &["background", "color"],
+        "type.warpText" => &[REMOVE_FAUX_BOLD],
+        _ => return Map::new(),
+    };
+    keys.iter().copied().filter_map(|key| recorded.get(key).map(|value| (key.to_owned(), value.clone()))).collect()
 }
 
 /// Add the `hidden` values to the editor's answer `params`, unless the answer already has the key.
@@ -546,6 +551,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         .filter(|p| {
             // This answer belongs to the confirmation, never a remembered form setting.
             if command == CONVERT_PROFILE && p.key == "adjustmentLayers" {
+                return false;
+            }
+            // The question before the dialog answers this one (#32432).
+            if command == "type.warpText" && p.key == REMOVE_FAUX_BOLD {
                 return false;
             }
             // These optional profile sources belong to scripting and the batch chooser. The
@@ -1499,7 +1508,14 @@ pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> 
         crate::dialogs::alerts::alert(app, message);
         return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
     }
-    open_as(app, command, previews(command), None)
+    open_as(app, command, previews(command), None, &Map::new())
+}
+
+/// Warp Text's dialog after its question about Faux Bold was answered with OK: its OK removes Faux Bold with the
+/// warp (#32432).
+pub(crate) fn open_warp_text_removing_faux_bold(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    let fixed = Map::from_iter([(REMOVE_FAUX_BOLD.to_owned(), json!(true))]);
+    open_as(app, "type.warpText", previews("type.warpText"), None, &fixed)
 }
 
 /// [`open`] for a recorded step that names its `layer`: Convert to Frame's Width and Height read
@@ -1512,7 +1528,7 @@ pub(crate) fn open_for_layer(app: &mut PhotocraftApp, command: &str, layer: Opti
         crate::dialogs::alerts::alert(app, message);
         return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
     }
-    open_as(app, command, previews(command), layer)
+    open_as(app, command, previews(command), layer, &Map::new())
 }
 
 /// Edit-menu Define Brush Preset reports an empty source before asking for a name.
@@ -1535,16 +1551,24 @@ pub(crate) fn open_define_brush_preset(app: &mut PhotocraftApp) -> Result<Dialog
 /// canvas still places a preview that changes the document's size (#1436); its tests reach that path through here.
 #[doc(hidden)]
 pub fn open_previewing(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
-    open_as(app, command, true, None)
+    open_as(app, command, true, None, &Map::new())
 }
 
-fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
+/// `fixed` holds values the command needs that no row edits.
+fn open_as(
+    app: &mut PhotocraftApp,
+    command: &str,
+    preview: bool,
+    layer: Option<photocraft_doc::LayerId>,
+    fixed: &Map<String, Value>,
+) -> Result<DialogId, String> {
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
     let mut params = params(app, command, spec.params);
     if command == "layer.frame.convert" && layer.is_some() {
         params = params.into_iter().map(|p| crate::menus::frame_convert_row(app, layer, &p.key).unwrap_or(p)).collect();
     }
     let mut fields = fields(app, command, &params);
+    overlay(&params, fixed, &mut fields);
     let params = if command == "edit.definePattern" { super::define_pattern_dialog::rows(app, &fields, params)? } else { params };
     let params = if command == super::define_brush_dialog::COMMAND { brush_name_row(app, &fields, params) } else { params };
     let captured = if command == MATCH_COLOR {
@@ -1865,6 +1889,10 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     if command == CONVERT_PROFILE && fields.bool(CONVERT_FLATTEN_ENABLED) == Some(false) {
         // The greyed checkbox is display-only: keep its remembered value but never flatten this document.
         map.insert("flatten".into(), json!(false));
+    }
+    // OK with Style None removes the warp only, and Faux Bold stays (#32432).
+    if command == "type.warpText" && map.get("style").and_then(Value::as_str) == Some("none") {
+        map.remove(REMOVE_FAUX_BOLD);
     }
     apply_whole_expand_radius(command, fields, &mut map);
     apply_match_color_selection_params(command, fields, &mut map);
