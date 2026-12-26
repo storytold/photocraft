@@ -381,6 +381,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         // on an explicit paste. The two Edit commands require an open document; New from Clipboard
         // does not. Text-only OS content greys these; unmeasured image kinds keep today's enablement (#18253).
         "edit.paste" | "edit.pasteSpecial.pasteInPlace" => app.session.is_enabled(id) || (os_clipboard_has_image(app) && app.session.active().is_some()),
+        "edit.copy" if crate::path_components::copies_target(app) => true,
         "file.newFromClipboard" => app.session.is_enabled(id) || os_clipboard_has_image(app),
         "select.selectAndMask" => app.session.is_enabled("select.refineEdge"),
         "type.editText" => app
