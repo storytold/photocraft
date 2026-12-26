@@ -51,33 +51,35 @@ fn build(w: f64, h: f64) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog
 }
 
 /// Open the dialog on the box an Alt+drag drew: top-left `(x, y)`, size `w` × `h`, in document
-/// pixels and exactly as dragged (the fields keep the decimals). The top-left, the document the drag
-/// was made in and the settings the new layer is built from are captured for [`run`]: OK creates the
-/// text only while that document is still the active one, and with the tool and options that were
-/// active at the drag.
+/// pixels and exactly as dragged (the fields keep the decimals). The top-left, the drag's release
+/// point `release` (where a size of 0 makes point text, #29454), the document the drag was made in
+/// and the settings the new layer is built from are captured for [`run`]: OK creates the text only
+/// while that document is still the active one, and with the tool and options that were active at
+/// the drag.
 ///
 /// The settings are snapshotted at the drag's release and carried here rather than read at OK,
 /// because the reference application's dialog is modal: nothing can change the tool (horizontal or
 /// vertical) or its options between the Alt+drag and OK, so the box always uses what was active at
 /// the drag. A control that changes them while the dialog happens to be open therefore cannot leak
 /// into the new layer (#12044).
-pub(crate) fn open(app: &mut PhotocraftApp, at: [f64; 2], w: f64, h: f64, s: &crate::type_tool::TypeSnapshot) -> DialogId {
-    open_with(app, at, w, h, false, s)
+pub(crate) fn open(app: &mut PhotocraftApp, at: [f64; 2], w: f64, h: f64, release: [f64; 2], s: &crate::type_tool::TypeSnapshot) -> DialogId {
+    open_with(app, at, w, h, release, false, s)
 }
 
 /// Open the dialog centred on `(x, y)` — the Vertical Type Mask tool's Alt+drag start (#12090):
 /// the fields prefill the size to place, `(w, h)` is twice the dragged size there, and OK centres
 /// the box on `(x, y)`, so fields edited in the dialog keep the box centred on the drag start.
-pub(crate) fn open_centred(app: &mut PhotocraftApp, at: [f64; 2], w: f64, h: f64, s: &crate::type_tool::TypeSnapshot) -> DialogId {
-    open_with(app, at, w, h, true, s)
+pub(crate) fn open_centred(app: &mut PhotocraftApp, at: [f64; 2], w: f64, h: f64, release: [f64; 2], s: &crate::type_tool::TypeSnapshot) -> DialogId {
+    open_with(app, at, w, h, release, true, s)
 }
 
-/// The shared open: `centred` goes into the captured state next to the anchor point. `s` is the
-/// drag's own snapshot, read at its release: the gesture that opens the dialog is the one whose
-/// settings and mask mode its OK creates with (#12044, #12508).
-fn open_with(app: &mut PhotocraftApp, at: [f64; 2], w: f64, h: f64, centred: bool, s: &crate::type_tool::TypeSnapshot) -> DialogId {
+/// The shared open: `centred` goes into the captured state next to the anchor point and `release`
+/// next to it. `s` is the drag's own snapshot, read at its release: the gesture that opens the
+/// dialog is the one whose settings and mask mode its OK creates with (#12044, #12508).
+fn open_with(app: &mut PhotocraftApp, at: [f64; 2], w: f64, h: f64, release: [f64; 2], centred: bool, s: &crate::type_tool::TypeSnapshot) -> DialogId {
     let captured = json!({
         "at": [at[0], at[1]],
+        "release": [release[0], release[1]],
         "centred": centred,
         "document": app.session.active().map(|st| json!(st.doc.id)).unwrap_or(Value::Null),
         "settings": s,
@@ -106,18 +108,38 @@ pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     };
     // `open_with` always captures the anchor rule; the default keeps the plain top-left rule.
     let centred = captured.get("centred").and_then(Value::as_bool).unwrap_or(false);
-    // #12090: a centred drag places the box by its centre on the captured point, so fields
-    // edited in the dialog keep it centred there; the plain rule puts the top-left at it.
-    let (x, y) = if centred { (x - w / 2.0, y - h / 2.0) } else { (x, y) };
     // The settings are the ones the drag had, not the ones the app has now: the reference dialog is
     // modal, so a control that switched the tool or edited the options while it was open has no say
     // in this layer (#12044).
-    let Ok(settings) = serde_json::from_value(captured.get("settings").cloned().unwrap_or(Value::Null)) else {
+    let Ok(settings) = serde_json::from_value::<crate::type_tool::TypeSnapshot>(captured.get("settings").cloned().unwrap_or(Value::Null)) else {
         crate::dialogs::alerts::report_error(app, "the Paragraph Text Size dialog has no settings snapshot");
         return;
     };
-    let mut p = crate::type_tool::create_params(app, true, &settings);
-    p["box"] = json!([x, y, w, h]);
+    // #29454: with a width or height of 0, the reference application's Horizontal Type tool dialog
+    // makes point text, placed where the mouse was released instead of a box. The vertical type and
+    // mask tools' behavior with 0 was not measured and keeps today's rule (`type.create` refuses a
+    // box of size 0). A negative size was not measured either and keeps today's refusal.
+    let point = (w == 0.0 || h == 0.0) && settings.tool == crate::state::Tool::Type;
+    let p = if point {
+        let release = captured.get("release").and_then(Value::as_array);
+        let (Some(rx), Some(ry)) =
+            (release.as_ref().and_then(|a| a.first()).and_then(Value::as_f64), release.as_ref().and_then(|a| a.get(1)).and_then(Value::as_f64))
+        else {
+            crate::dialogs::alerts::report_error(app, "the Paragraph Text Size dialog has no release point");
+            return;
+        };
+        let mut p = crate::type_tool::create_params(app, false, &settings);
+        p["x"] = json!(rx);
+        p["y"] = json!(ry);
+        p
+    } else {
+        // #12090: a centred drag places the box by its centre on the captured point, so fields
+        // edited in the dialog keep it centred there; the plain rule puts the top-left at it.
+        let (x, y) = if centred { (x - w / 2.0, y - h / 2.0) } else { (x, y) };
+        let mut p = crate::type_tool::create_params(app, true, &settings);
+        p["box"] = json!([x, y, w, h]);
+        p
+    };
     // A refused create already said why in the status bar, as the gesture's own create does.
     if crate::type_tool::create_layer(app, p, None, &settings).is_ok() {
         crate::type_tool::focus_editor(ctx);
@@ -126,3 +148,7 @@ pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "paragraph_text_size/zero_size_tests.rs"]
+mod zero_size_tests;
