@@ -1480,3 +1480,7 @@ mod lens_batch_overlap_tests;
 #[cfg(test)]
 #[path = "wide_angle_selection_tests.rs"]
 mod wide_angle_selection_tests;
+
+#[cfg(test)]
+#[path = "lens_last_filter_tests.rs"]
+mod lens_last_filter_tests;
