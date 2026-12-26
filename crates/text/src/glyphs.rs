@@ -344,8 +344,30 @@ pub fn preview_glyph(engine: &mut crate::TextEngine, style: &CharStyle, id: u32,
     // A laid-out character sets the face up (variations, synthetic bold and slant); the glyph then takes its place.
     let charmap = font.charmap();
     let mapped = |c: &char| charmap.map(*c).is_some_and(|g| g.to_u32() != 0);
-    let probe = ['A', 'a', '0'].into_iter().find(mapped).or_else(|| mapped_chars(&font).map(|(c, _)| c).find(|c| c.is_alphanumeric())).unwrap_or('A');
-    let mut layout = char_layout(engine, style, probe, px as f32);
+    // A face with no letter or digit takes a listed character it maps (not the space), so the layout stays in the
+    // listed face and keeps its coordinates and synthesis. A character that lays out no glyph (a zero-width one the
+    // shaper drops) is passed over for the next; only when none lays out does the unmapped 'A' stand in.
+    let probes = ['A', 'a', '0']
+        .into_iter()
+        .find(mapped)
+        .into_iter()
+        .chain(mapped_chars(&font).map(|(c, _)| c).filter(|c| c.is_alphanumeric()).take(1))
+        .chain(mapped_chars(&font).map(|(c, _)| c).filter(|&c| c != ' ' && is_listed(c)).take(8))
+        .chain(std::iter::once('A'));
+    let mut layout = None;
+    let mut tried = Vec::new();
+    for probe in probes {
+        if tried.contains(&probe) {
+            continue;
+        }
+        tried.push(probe);
+        let candidate = char_layout(engine, style, probe, px as f32);
+        if !candidate.glyphs.is_empty() {
+            layout = Some(candidate);
+            break;
+        }
+    }
+    let mut layout = layout?;
     let mut glyph = *layout.glyphs.first()?;
     let mut face = layout.faces.get(glyph.face as usize)?.clone();
     let same_file = face.font.data.id() == listed.data.id() || face.font.data.as_ref() == listed.data.as_ref();
@@ -441,17 +463,18 @@ mod tests {
     #[test]
     fn a_glyph_id_draws_what_its_character_draws() {
         let mut eng = crate::TextEngine::new();
-        // A weight off the variable face's default, so the coordinates count too (#30302).
-        let st = CharStyle { font_family: crate::fonts::DEFAULT_FAMILY.into(), weight: 700, ..Default::default() };
-        let face = eng.fonts.nearest_face(crate::fonts::DEFAULT_FAMILY, 700, false).unwrap();
+        // The family has no italic, so the slant the layout adds must reach the glyph too (#30302).
+        let st = CharStyle { font_family: crate::fonts::DEFAULT_FAMILY.into(), weight: 700, italic: true, ..Default::default() };
+        let face = eng.fonts.nearest_face(crate::fonts::DEFAULT_FAMILY, 700, true).unwrap();
         let font = font_ref(&face).unwrap();
         let id = font.charmap().map('W').unwrap().to_u32();
-        // Shaping rounds the advance to whole font units, which moves the centred glyph by a hair; another weight or
-        // glyph is far off.
+        // The two may be centred a hair apart; another weight, slant or glyph is far off.
         let far = |a: &[u8], b: &[u8]| a.len() != b.len() || a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > 8);
         let by_id = preview_glyph(&mut eng, &st, id, 32).unwrap().1;
         assert!(!far(&by_id, &preview(&mut eng, &st, 'W', 32).1));
-        assert!(far(&by_id, &preview(&mut eng, &CharStyle { weight: 400, ..st.clone() }, 'W', 32).1));
+        for other in [CharStyle { weight: 400, ..st.clone() }, CharStyle { italic: false, ..st.clone() }] {
+            assert!(far(&by_id, &preview(&mut eng, &other, 'W', 32).1));
+        }
         assert_eq!(preview_glyph(&mut eng, &st, u32::MAX, 32), None);
 
         // The listed characters' glyphs and the unlisted ones are the whole font.
