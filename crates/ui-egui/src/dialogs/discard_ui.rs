@@ -1,6 +1,6 @@
 //! Save / Don't Save / Cancel prompt for actions that would throw away unsaved changes: closing
 //! documents and leaving the app (File › Exit or the window's close button). Revert can be undone, so it asks only while
-//! an edit is open that is not in the history yet, such as a Free Transform.
+//! an edit is open that is not in the history yet, such as a Free Transform, or while another question is up.
 //!
 //! egui is immediate-mode, so the action is parked in [`Prompt`] while the modal is up and re-run
 //! once every affected document has been answered. Cancel at any point drops it. Documents are

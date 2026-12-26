@@ -320,7 +320,7 @@ fn apply_to_all_is_only_offered_while_several_documents_are_left() {
     make_dirty(&mut app, 0);
     make_dirty(&mut app, 1);
     assert!(!intercept(&mut app, "file.revert", &Value::Null), "a revert asks nothing (#29992)");
-    // Only an open Free Transform makes it ask.
+    // An open Free Transform makes it ask.
     open_transform(&mut app);
     let h = prompt_for(app, "file.revert", craft::host::target::Os::Windows);
     assert!(question_fields(&h).get("applyToAll").is_none(), "a revert never offers it");
@@ -357,7 +357,7 @@ fn confirming_revert_reloads_the_tab_the_prompt_was_opened_for() {
     let target = doc_id(&app, 0);
     let other = app.session.documents()[1].doc.clone();
     let dirty_layers = app.session.documents()[0].doc.layers.len();
-    // Without an open Free Transform a revert asks nothing (#29992).
+    // Without an open edit a revert asks nothing (#29992).
     open_transform(&mut app);
 
     let mut h = prompt_for(app, "file.revert", craft::host::target::Os::Windows);
@@ -415,7 +415,7 @@ fn a_file_removed_under_the_revert_question_gives_the_reason() {
     let path = file.to_string_lossy().into_owned();
     make_dirty(&mut app, 0);
     app.session.active_mut().unwrap().path = Some(path.clone());
-    // Without an open Free Transform a revert asks nothing (#29992).
+    // Without an open edit a revert asks nothing (#29992).
     open_transform(&mut app);
     let mut h = prompt_for(app, "file.revert", craft::host::target::Os::Windows);
     std::fs::remove_file(&file).unwrap();

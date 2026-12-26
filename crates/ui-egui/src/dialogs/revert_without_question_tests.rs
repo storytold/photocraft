@@ -36,10 +36,13 @@ fn a_changed_document_is_reverted_at_once_in_one_step_that_undo_takes_back() {
 #[test]
 fn closing_and_leaving_still_ask() {
     let folder = tempfile::tempdir().unwrap();
-    for command in ["file.close", "file.closeAll", "file.closeOthers", EXIT] {
+    for (command, asked) in [("file.close", &[0][..]), ("file.closeAll", &[0, 1]), ("file.closeOthers", &[1]), (EXIT, &[0, 1])] {
         let mut app = two_changed(&folder);
         assert!(intercept(&mut app, command, &Value::Null), "{command}");
-        assert!(app.discard.is_some_and(|prompt| prompt.id == command && !prompt.docs.is_empty()), "{command}");
+        let prompt = app.discard.take().expect(command);
+        let mut docs: Vec<_> = prompt.docs.iter().filter_map(|&doc| index_of(&app, doc)).collect();
+        docs.sort_unstable();
+        assert_eq!((prompt.id.as_str(), &docs[..]), (command, asked));
     }
 }
 
@@ -58,6 +61,17 @@ fn an_open_free_transform_still_makes_it_ask() {
         assert_eq!(crate::transform_tool::unsaved_transform(h.state()), moved);
         assert!(h.state().session.documents()[0].doc == changed);
     }
+}
+
+/// Nor were other edits that are not in the history yet, such as a path being drawn.
+#[test]
+fn a_path_being_drawn_still_makes_it_ask() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = two_changed(&folder);
+    let owner = crate::vector_ui::capture_pen_owner(&app);
+    app.ui.pen = Some(crate::vector_ui::PenPath::corners(&[[1.0, 1.0], [6.0, 1.0]], owner));
+    assert!(intercept(&mut app, "file.revert", &Value::Null));
+    assert!(app.discard.as_ref().is_some_and(|prompt| prompt.id == "file.revert"));
 }
 
 /// Another question that is up is answered first, as before.
