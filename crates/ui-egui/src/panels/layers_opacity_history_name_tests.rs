@@ -20,9 +20,9 @@ fn assert_history(app: &PhotocraftApp, before: usize, name: &str) {
     assert_eq!(history.past_len(), before + 1, "one edit adds one state");
     assert_eq!(history.entries().last().map(String::as_str), Some(name));
     assert_eq!(history.undo_label(), Some(name));
-    let undo = crate::menus::base_rows(app).into_iter().find(|row| row.command.id == "edit.undo").unwrap();
-    let expected_undo = if name == "Master Opacity Change" { "Undo Master Opacity Change" } else { "Undo" };
-    assert_eq!(undo.label, expected_undo);
+    let undo = crate::menus::menu_rows(app).into_iter().find(|row| row.command.id == "edit.undo").unwrap();
+    // Every step names Undo (#31826), the Fill one too.
+    assert_eq!(undo.label, format!("Undo {name}"));
     assert_eq!(super::step_icon(name), IconId::new("layers"));
 }
 
@@ -75,15 +75,15 @@ fn cached_undo(app: &mut PhotocraftApp) -> String {
 #[test]
 fn the_menu_cache_follows_opacity_fill_undo_and_redo() {
     let mut app = app();
-    assert_eq!(cached_undo(&mut app), "Undo");
+    assert_eq!(cached_undo(&mut app), "Undo New Layer");
     app.run("layer.setProps", json!({"opacity": 0.4})).unwrap();
     assert_eq!(cached_undo(&mut app), "Undo Master Opacity Change");
     app.run("layer.setProps", json!({"fill": 0.3})).unwrap();
-    assert_eq!(cached_undo(&mut app), "Undo");
+    assert_eq!(cached_undo(&mut app), "Undo Fill Opacity Change");
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(cached_undo(&mut app), "Undo Master Opacity Change");
     app.run("edit.redo", json!({})).unwrap();
-    assert_eq!(cached_undo(&mut app), "Undo");
+    assert_eq!(cached_undo(&mut app), "Undo Fill Opacity Change");
 }
 
 #[test]

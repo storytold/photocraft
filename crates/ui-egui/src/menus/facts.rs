@@ -85,8 +85,10 @@ struct SessionFacts {
     mask_targeted: bool,
     /// The Actions library: the list, recording and playing (library edits are undone from Edit › Undo).
     actions: (u64, Option<(usize, usize)>, u8),
-    /// Edit › Undo's Actions-library or layer-opacity label, including the tool-history routing it follows.
-    undo_label: Option<&'static str>,
+    /// Edit › Undo's label, which names the current state or the last Actions library change (#31826).
+    undo_label: Option<String>,
+    /// Edit › Redo's label, which names the next state (#31826).
+    redo_label: Option<String>,
     /// The installed plug-ins' revision: a plug-in's menu item needs it installed.
     plugins: u64,
     /// The shared font engine once its scan is done, by its generation: Type › OpenType rows read the features of the
@@ -286,6 +288,7 @@ impl<'a> RuleFacts<'a> {
                 mask_targeted: s.tools.mask_targeted,
                 actions: (s.actions().list.revision(), s.recording.target, s.recording.playing),
                 undo_label: super::state::undo_menu_label(app),
+                redo_label: super::state::redo_menu_label(app),
                 plugins: photocraft_plugins::registry::revision(),
                 fonts: (photocraft_text::shared_if_built().map(|_| photocraft_text::fonts::shared_generation()), crate::view_cmds::opentype_deferral()),
             },
