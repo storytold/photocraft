@@ -1285,6 +1285,15 @@ pub(crate) fn row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'sta
             return label;
         }
     }
+    // The marquees' menu with a selection over one shape layer (#27743). The other selection tools keep their labels.
+    if menu.has_selection
+        && matches!(menu.tool, Tool::RectMarquee | Tool::EllipseMarquee | Tool::SingleRowMarquee | Tool::SingleColumnMarquee)
+        && matches!(command, "layer.new.layerViaCopy" | "layer.new.layerViaCut")
+        && !several_layers_selected(app)
+        && app.session.active().is_some_and(|st| st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))))
+    {
+        return if command == "layer.new.layerViaCopy" { "Shape Layer Via Copy" } else { "Shape Layer Via Cut" };
+    }
     if menu.tool == Tool::AddAnchorPoint {
         return add_anchor_row_label(app, menu, label, command);
     }
@@ -1530,15 +1539,14 @@ fn direct_point_at(app: &PhotocraftApp, menu: &CanvasToolMenu, doc: [f64; 2], ta
 /// anchors of the targeted path selected they read **Fill Subpath…** / **Stroke Subpath…** for one
 /// subpath, **Fill Subpaths…** / **Stroke Subpaths…** for several, and **Free Transform Points**.
 /// With no path targeted the transform row reads **Free Transform**. Fill and Stroke act on the
-/// subpaths they name (#33081). Of the transform row only the label follows the selection:
-/// `path.transform` takes no anchor selection yet, so it still acts on the whole path.
+/// subpaths they name (#33081); the transform row opens the box over the selected anchors (#33087).
 fn add_anchor_row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'static str, command: &str) -> &'static str {
     if !menu.has_path {
         return if command == "path.transform" { "Free Transform" } else { label };
     }
     match command {
         "path.fill" | "path.stroke" => anchor_paint_label(app, menu, label, command),
-        "path.transform" if anchor_subpaths(app, menu).is_some() => "Free Transform Points",
+        "path.transform" if crate::vector_ui::free_transform_points(app) => "Free Transform Points",
         _ => label,
     }
 }
@@ -3095,7 +3103,8 @@ fn listed(menu: &CanvasToolMenu, command: &str) -> bool {
 const NO_PATH: &str = "No path is available for this action";
 
 fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, command: &str) -> Result<(), String> {
-    if command == "path.transform" && direct_menu_subpath(menu).is_some() {
+    let added_points = menu.tool == Tool::AddAnchorPoint && crate::vector_ui::free_transform_points(app);
+    if command == "path.transform" && (added_points || direct_menu_subpath(menu).is_some()) {
         // Use the same selected-anchor box and commit as Ctrl+T (#13209), not the Pen's
         // whole-path numeric transform dialog.
         return crate::menus::invoke(app, ctx, "edit.freeTransform", json!({})).map(|_| ());
@@ -3263,6 +3272,8 @@ pub fn entries(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Vec<Entry<String>>
                 "Stroke Subpath…" => tl!("Stroke Subpath…"),
                 "Stroke Subpaths…" => tl!("Stroke Subpaths…"),
                 "Rasterize Vector Mask" => tl!("Rasterize Vector Mask"),
+                "Shape Layer Via Copy" => tl!("Shape Layer Via Copy"),
+                "Shape Layer Via Cut" => tl!("Shape Layer Via Cut"),
                 // `layer_menu_ui::layer_count_label`'s labels, likewise (#12358).
                 "Duplicate Layer…" => tl!("Duplicate Layer…"),
                 "Delete Layer" => tl!("Delete Layer"),
@@ -3612,6 +3623,9 @@ mod star_canvas_menu_tests;
 
 #[cfg(test)]
 mod quick_selection_menu_tests;
+
+#[cfg(test)]
+mod shape_via_copy_label_tests;
 
 #[cfg(test)]
 mod document_switch_tests;

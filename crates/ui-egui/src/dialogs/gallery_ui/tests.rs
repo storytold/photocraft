@@ -2,7 +2,7 @@ use super::*;
 
 fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    app.session.execute("file.new", json!({"width": 90, "height": 60, "depth": 16})).unwrap();
+    app.session.execute("file.new", json!({"width": 90, "height": 60})).unwrap();
     app.session.execute("layer.new.layer", json!({})).unwrap();
     app.session
         .edit("paint", |doc, active| {
@@ -229,7 +229,7 @@ fn native_component_gallery_previews_match_commit_and_capture_the_target() {
 fn photo_app() -> Box<PhotocraftApp> {
     let (w, h) = (240, 160);
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    app.session.execute("file.new", json!({"width": w, "height": h, "depth": 16})).unwrap();
+    app.session.execute("file.new", json!({"width": w, "height": h})).unwrap();
     app.session.execute("layer.new.layer", json!({})).unwrap();
     app.session
         .edit("paint", |doc, active| {
@@ -331,7 +331,8 @@ fn a_region_renders_the_same_pixels_as_the_full_result() {
         let part = preview_pixels(&source.src, source.canvas, &params, region, 1, &Interrupt::NONE).unwrap();
         let part = part.read_region(Rect::new(0, 0, region.width() as i32, region.height() as i32));
         let worst = full.iter().zip(&part).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-        assert!(worst < 1e-3, "{}: region differs from the full result by {worst}", f.key());
+        // Both sides round to the 8-bit document, so a value on the edge may land one level apart.
+        assert!(worst < 1.5 / 255.0, "{}: region differs from the full result by {worst}", f.key());
     }
 }
 
@@ -585,6 +586,19 @@ fn gallery_paints_fixed_thumbnails_on_empty_and_painted_layers() {
         assert_eq!(empty.size, painted.size, "Artistic tile {slot} changed size on reopening");
         assert!(empty.pixels == painted.pixels, "Artistic tile {slot} changed pixels on reopening");
     }
+}
+
+/// The window opens by the menu entry, a shortcut or `ui.menu.invoke` alike, so `open` itself refuses
+/// a document the command refuses: OK would be refused there and the work lost.
+#[test]
+fn the_gallery_does_not_open_in_a_document_it_refuses() {
+    let mut app = app();
+    open(&mut app).unwrap();
+    app.gallery = None;
+    app.run("image.mode.bits16", json!({})).unwrap();
+    let why = open(&mut app).unwrap_err();
+    assert!(why.contains("16-bit"), "{why}");
+    assert!(app.gallery.is_none());
 }
 
 #[test]
