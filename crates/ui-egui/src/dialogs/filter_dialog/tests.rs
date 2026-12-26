@@ -1829,6 +1829,10 @@ fn proxy_previews_never_clamp_pixel_sized_params() {
     let halftone = |r: f64, k: u32| preview_factor("filter.pixelate.colorHalftone", &json!({"maxRadius": r}), k);
     assert_eq!((halftone(13.0, 3), halftone(17.0, 4), halftone(12.0, 4), halftone(16.0, 4), halftone(13.4, 3)), (1, 1, 3, 4, 1));
     assert_eq!((halftone(8.5, 4), halftone(200.0, 4), halftone(f64::NAN, 4)), (1, 1, 4));
+    // Where a full-size preview is too slow (the web build), those radii keep a reduced one; 12 px still previews exactly.
+    let inline = |r: f64| planned_factor("filter.pixelate.colorHalftone", &json!({"maxRadius": r}), 4, false);
+    assert!(inline(13.0) > 1 && inline(17.0) > 1 && inline(8.5) > 1);
+    assert_eq!(inline(12.0), halftone(12.0, 4));
     assert_eq!(preview_factor("filter.blur.gaussianBlur", &json!({"radius": 8.0}), 4), 4, "unclamped filters keep the proxy");
     // Hostile params never panic and leave the factor alone; a full-size document stays at 1.
     assert_eq!(preview_factor("filter.pixelate.pointillize", &json!({"cellSize": "x"}), 4), 4);
