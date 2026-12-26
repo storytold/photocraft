@@ -54,14 +54,15 @@ fn modes(count: usize) -> Vec<(String, &'static str)> {
 }
 
 /// The documents that can be merged, by document id and name: the open grayscale ones of the
-/// active document's size, the active one first, as the engine picks them without params.
+/// active document's size, in the order they were opened, as the engine picks them without params (#32095).
 fn sources(app: &PhotocraftApp) -> Vec<Source> {
     let Some(active) = app.session.active() else { return Vec::new() };
     let docs = app.session.documents();
     let fits = |i: usize| docs.get(i).filter(|d| d.doc.mode == ColorMode::Grayscale && d.doc.size == active.doc.size);
-    let current = app.session.active_index();
-    let others = (0..docs.len()).filter(|i| Some(*i) != current);
-    current.into_iter().chain(others).filter_map(|i| fits(i).map(|d| (d.doc.id.0, d.doc.name.clone()))).collect()
+    let order = app.session.document_opening_order();
+    let opened = order.iter().filter_map(|id| docs.iter().position(|d| d.doc.id == *id));
+    let rest = (0..docs.len()).filter(|i| !order.contains(&docs[*i].doc.id));
+    opened.chain(rest).filter_map(|i| fits(i).map(|d| (d.doc.id.0, d.doc.name.clone()))).collect()
 }
 
 fn sources_of(captured: &Value) -> Vec<Source> {
@@ -230,13 +231,13 @@ mod tests {
         app.run("file.new", json!({"width": 9, "height": 8, "mode": "grayscale"})).unwrap();
         app.run("file.new", json!({"width": 8, "height": 8, "mode": "rgb"})).unwrap();
         app.session.set_active(2);
-        let ids = [id(&app, 2), id(&app, 0), id(&app, 1)];
+        let ids = [id(&app, 0), id(&app, 1), id(&app, 2)];
         let offered = sources(&app);
-        assert_eq!(offered.iter().map(|s| s.0).collect::<Vec<_>>(), ids, "the active one first");
+        assert_eq!(offered.iter().map(|s| s.0).collect::<Vec<_>>(), ids, "in the order they opened, the active one too (#32095)");
         let f = open_fields(&offered);
         assert_eq!(f.text("mode"), Some("rgb"));
         assert_eq!(picks(&f), ids, "one each, none repeated");
-        assert_eq!(params(&app, &offered, &f).unwrap(), json!({"mode": "rgb", "documents": [2, 0, 1]}));
+        assert_eq!(params(&app, &offered, &f).unwrap(), json!({"mode": "rgb", "documents": [0, 1, 2]}));
         assert!(open(&mut PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default())).is_none());
     }
 
