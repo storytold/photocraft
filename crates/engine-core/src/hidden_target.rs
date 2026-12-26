@@ -1,8 +1,8 @@
 //! Photoshop refuses to paint on or move a hidden layer (#571): the painting and retouching
 //! tools, the Paint Bucket, the Gradient and the Move tool stop with "the target layer is hidden"
 //! instead of changing pixels nobody can see. A layer inside a hidden group is hidden too, except to
-//! Burn on a pixel layer's pixels (#33248). An alpha channel or Quick Mask target has no layer. An
-//! Eraser stroke checks an ordinary alpha channel's own visibility instead.
+//! Burn on a pixel layer's pixels, not its colour channels (#33248). An alpha channel or Quick Mask
+//! target has no layer. An Eraser stroke checks an ordinary alpha channel's own visibility instead.
 
 use photocraft_doc::{Document, LayerContent, LayerId};
 use serde_json::Value;
@@ -167,7 +167,7 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     }
     // `altSwap`: a stroke of the Dodge tool with ⌥ held, which was not measured.
     let burn = id == "paint.burn" && params.get("altSwap").and_then(Value::as_bool) != Some(true);
-    if burn && burns_in_hidden_group(layer, target) {
+    if burn && burns_in_hidden_group(s, &params, layer, target) {
         return None;
     }
     // The Art History Brush's text was measured on a layer's pixels and its layer mask (#18337);
@@ -193,10 +193,11 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
 }
 
 /// Whether Burn works on `target` of `layer` although a group around it is hidden: a pixel layer's pixels, with the
-/// layer's own eye on (#33248). Masks and other layer kinds were not measured and stay refused.
-fn burns_in_hidden_group(layer: &photocraft_doc::Layer, target: Target) -> bool {
+/// layer's own eye on (#33248). Masks, other layer kinds and colour channels (an explicit `target` of colours, or
+/// colour rows selected in the Channels panel) were not measured and stay refused.
+fn burns_in_hidden_group(s: &Session, params: &Value, layer: &photocraft_doc::Layer, target: Target) -> bool {
     let pixel_layer = matches!(layer.content, LayerContent::Raster(_)) && layer.frame.is_none() && layer.video.is_none() && layer.generative.is_none();
-    layer.visible && target == Target::Pixels && pixel_layer
+    layer.visible && target == Target::Pixels && pixel_layer && matches!(crate::color_channels::target(s, params), Ok(None))
 }
 
 /// Why Stroke Path with `params` must not run: the pixels of a layer whose own eye is off (#29335), with

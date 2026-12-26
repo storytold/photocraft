@@ -67,7 +67,18 @@ fn burn_works_on_a_pixel_layer_in_a_hidden_group() {
         let e = s.execute(cmd, params.clone()).unwrap_err().to_string();
         assert!(e.contains(HIDDEN), "{cmd} {params}: {e}");
     }
+    // Colour channels were not measured: an explicit target and the Channels panel's selection stay refused.
     let steps = s.active().unwrap().history.past_len();
+    for target in [json!({"colors": [0]}), json!({"colors": [0, 1]}), json!({"color": 2})] {
+        let params = json!({"points": [[10, 10]], "size": 9, "target": target});
+        let e = s.execute("paint.burn", params).unwrap_err().to_string();
+        assert!(e.contains(HIDDEN), "{target}: {e}");
+    }
+    s.execute("channel.target", json!({"channel": "red"})).unwrap();
+    let e = s.execute("paint.burn", json!({"points": [[10, 10]], "size": 9})).unwrap_err().to_string();
+    assert!(e.contains(HIDDEN), "red channel targeted: {e}");
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "the refused strokes changed nothing");
     s.execute("paint.burn", click("pixels")).unwrap();
     assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
     s.execute("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
