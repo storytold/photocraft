@@ -1476,6 +1476,60 @@ fn a_group_write_that_cannot_succeed_is_not_retried_until_the_presets_change() {
     assert!(s.preset_store().unwrap().groups.contains_key(&group_file_name("Short")));
 }
 
+/// A [`MemBackend`] that refuses the index file while `fail` is set.
+#[derive(Clone, Default)]
+struct FlakyIndex {
+    mem: MemBackend,
+    fail: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl PresetBackend for FlakyIndex {
+    fn list(&self) -> Result<Vec<(String, u64)>, String> {
+        self.mem.list()
+    }
+    fn read(&self, name: &str, max: u64) -> Result<Vec<u8>, String> {
+        self.mem.read(name, max)
+    }
+    fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        if name == INDEX_FILE && self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(format!("{name}: disk error"));
+        }
+        self.mem.write(name, bytes)
+    }
+    fn remove(&self, name: &str) -> Result<(), String> {
+        self.mem.remove(name)
+    }
+}
+
+/// A failed index write leaves the revision pending, so the next command writes the order again, and the failure is
+/// warned once.
+#[test]
+fn a_failed_index_write_is_retried_by_the_next_command() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let backend = FlakyIndex::default();
+    let mut s = crate::session();
+    s.attach_preset_store(open(Box::new(backend.clone())));
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("First", "", tip8(8, 8, 1)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    let _ = s.preset_store_mut().unwrap().take_warnings();
+    backend.fail.store(true, SeqCst);
+    // A user preset ahead of the built-ins is not the default order: the index records it.
+    std::sync::Arc::make_mut(&mut *s.tools.presets).insert(0, sampled("Second", "", tip8(8, 8, 2)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    assert_eq!(s.preset_store_mut().unwrap().take_warnings().len(), 1, "the failure is warned");
+    assert_ne!(s.preset_store().unwrap().synced_rev, Some(s.tools.presets_rev), "the failed index write leaves the revision pending");
+    assert_eq!(s.preset_store().unwrap().stuck_rev, None, "so the next command tries again");
+    s.sync_preset_store();
+    assert!(s.preset_store_mut().unwrap().take_warnings().is_empty(), "the same failure is not warned again");
+    backend.fail.store(false, SeqCst);
+    s.sync_preset_store();
+    assert_eq!(s.preset_store().unwrap().synced_rev, Some(s.tools.presets_rev));
+    let index = backend.mem.read(INDEX_FILE, 1 << 20).unwrap();
+    assert!(String::from_utf8_lossy(&index).contains("Second"), "the retry wrote the order with the new name");
+}
+
 /// A group write that keeps failing doesn't write and delete the group's new tips again after
 /// every command; once it can be written, the tips are kept.
 #[test]

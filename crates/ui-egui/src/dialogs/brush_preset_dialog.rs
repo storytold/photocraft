@@ -9,6 +9,7 @@ use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamK
 use craft::ui::primitives::textures::TextureCache;
 use craft::ui::runtime::env::Label;
 use egui::{Color32, pos2, vec2};
+use photocraft_engine::brush_preset_cmds::{MAX_FOLDER_DEPTH, MAX_NAME};
 use photocraft_paint::{BrushPreset, BrushSettings, TipShape};
 use serde_json::json;
 
@@ -236,6 +237,16 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     photocraft_engine::brush_defs::validate_brush(&brush, "brush.presets.save").map_err(|e| Label::from(e.to_string()))
 }
 
+/// Whether `brush.presets.save` takes the group and folder path as a place as they are: it trims them, refuses a name
+/// longer than [`MAX_NAME`] characters, an empty folder name and a path deeper than [`MAX_FOLDER_DEPTH`]. A name
+/// stored with spaces round it or over the limit (the store loads them) would be refused or find another group.
+fn group_place_fits(group: &str, folder: &[String]) -> bool {
+    group == group.trim()
+        && group.chars().count() <= MAX_NAME
+        && folder.len() <= MAX_FOLDER_DEPTH
+        && folder.iter().all(|f| !f.is_empty() && f == f.trim() && f.chars().count() <= MAX_NAME)
+}
+
 /// OK: save the preset with the boxes as chosen. It becomes the current brush, as in Photoshop.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let f = &result.fields;
@@ -259,10 +270,11 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
         // stored under the name it is given, so it gets that of the last preset the row shows. A group or folder emptied
         // while the dialog was open is no place: the new one goes to the end, and does not bring the group back.
         // The command trims the group's name, so a name stored with spaces round it is no place it could find: the new
-        // one goes to the end, and does not land in another group of the trimmed name.
+        // one goes to the end, and does not land in another group of the trimmed name. A group or folder name the
+        // command refuses (too long, a path too deep) is no place either: the save would fail and make no preset.
         Ok(Some(BrushKey::Folder { group, folder })) => {
             if let Some(last) = last_in_group(&app.session.tools.presets, &group, &folder)
-                && last.group == last.group.trim()
+                && group_place_fits(&last.group, &folder)
             {
                 p["group"] = json!(last.group);
                 p["folder"] = json!(folder);

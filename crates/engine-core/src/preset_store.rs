@@ -1290,7 +1290,17 @@ impl PresetStore {
             let r = if empty && self.index.is_none() { Ok(()) } else { want.encode().and_then(|b| self.backend.write(INDEX_FILE, &b)) };
             match r {
                 Ok(()) => self.index = Some(want),
-                Err(e) => self.warnings.push(format!("Couldn't save the brush preset index: {e}")),
+                Err(e) => {
+                    // The old index stays on disk, and a name it lacks sorts to the end at the next start: the
+                    // revision stays pending, so the next command writes the index again (a failed encode was
+                    // refused above, so this is a disk error, which a retry may get past).
+                    pending = true;
+                    self.retry_wanted = true;
+                    let message = format!("Couldn't save the brush preset index: {e}");
+                    if self.sync_warned.insert(message.clone()) {
+                        self.warnings.push(message);
+                    }
+                }
             }
         }
         if !pending {

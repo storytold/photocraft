@@ -270,3 +270,35 @@ fn a_place_the_command_would_trim_to_another_name_sends_the_new_preset_to_the_en
         assert!(h.state().session.tools.presets.last().is_some_and(|p| p.group.is_empty()), "{place:?}: not into a group");
     }
 }
+
+/// The command refuses a group or folder name over its limit; the store loads such names. A place with one sends the
+/// new preset to the end, and the save still makes a preset.
+#[test]
+fn a_group_or_folder_name_the_command_refuses_sends_the_new_preset_to_the_end() {
+    use photocraft_engine::brush_preset_cmds::MAX_NAME;
+    let row = |name: &str, group: &str, folder: &[&str]| photocraft_paint::BrushPreset {
+        name: name.into(),
+        brush: BrushSettings::default(),
+        builtin: false,
+        group: group.into(),
+        folder: folder.iter().map(|f| f.to_string()).collect(),
+        captures: Default::default(),
+    };
+    let long = "g".repeat(MAX_NAME + 1);
+    for (group, folder) in [(long.as_str(), Vec::new()), ("G", vec![long.clone()])] {
+        let mut h = harness();
+        let ctx = h.ctx.clone();
+        let folders: Vec<&str> = folder.iter().map(String::as_str).collect();
+        *h.state_mut().session.tools.presets = std::sync::Arc::new(vec![row("A", group, &folders), row("C", "Other", &[])]);
+        let place = BrushKey::Folder { group: group.into(), folder: folder.clone() };
+        let id = open_at(h.state_mut(), None, Some(place.clone()));
+        h.run_steps(3);
+        set(h.state_mut(), id, "name", json!("N")).unwrap();
+        h.run_steps(2);
+        crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+        h.run_steps(3);
+        let names: Vec<_> = h.state().session.tools.presets.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["A", "C", "N"], "{place:?}");
+        assert!(h.state().session.tools.presets.last().is_some_and(|p| p.group.is_empty()), "{place:?}: not into a group");
+    }
+}
