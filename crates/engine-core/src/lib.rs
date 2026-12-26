@@ -443,6 +443,8 @@ pub struct Session {
 #[cfg(test)]
 mod actions_record_purge_tests;
 #[cfg(test)]
+mod add_noise_lab_tests;
+#[cfg(test)]
 mod bitmap_new_channel_tests;
 #[cfg(test)]
 mod bitmap_quick_mask_tests;
@@ -452,6 +454,8 @@ mod blur_filter_kernel_tests;
 mod box_blur_empty_layer_tests;
 #[cfg(test)]
 mod clone_source_closed_document_tests;
+#[cfg(test)]
+mod displace_map_depth_tests;
 #[cfg(test)]
 mod displace_map_modes_tests;
 #[cfg(test)]
@@ -496,12 +500,16 @@ mod raw_develop_list_range_tests;
 #[cfg(test)]
 mod second_keys_zoom_actions_tests;
 #[cfg(test)]
+mod sharpen_edges_32_bit_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 mod box_blur_script_radius_tests;
 #[cfg(test)]
 mod dense_budget_tests;
+#[cfg(test)]
+mod despeckle_32_bit_tests;
 #[cfg(test)]
 mod new_layer_cmyk_neutral_tests;
 #[cfg(test)]
