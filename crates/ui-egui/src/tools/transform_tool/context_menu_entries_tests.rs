@@ -139,8 +139,12 @@ fn a_pixel_layers_box_menu_lists_the_measured_entries_greys_nine_and_checks_none
 }
 
 #[test]
-fn skew_keeps_the_menu_and_checks_nothing() {
+fn rotate_90_clockwise_turns_the_box_and_skew_keeps_the_menu_and_checks_nothing() {
     let mut h = boxed(false);
+    open_menu(&mut h);
+    pick(&mut h, "Rotate 90° Clockwise");
+    let t = h.state().ui.transform.as_ref().expect("the box stays open after a rotate step");
+    assert!(t.session.state().angle().abs() > 1.0, "Rotate 90° Clockwise turns the box");
     open_menu(&mut h);
     pick(&mut h, "Skew");
     let t = h.state().ui.transform.as_ref().expect("the box stays open after choosing Skew");
