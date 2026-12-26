@@ -169,7 +169,23 @@ impl crate::DocState {
         self.path = Some(path);
         self.source_filename = None;
         self.saved_revision = self.revision;
+        self.before.saved = self.doc.canvas_state;
         renamed
+    }
+
+    /// Completes a copy of the document in canvas state `written`, written to `path`. One over the document's own file
+    /// changes the canvas Revert goes back to, and nothing else: the document stays as unsaved as it was. The state is
+    /// the one of the document that was written, which an edit since may have left.
+    pub fn copied_to(&mut self, path: &str, written: photocraft_doc::CanvasState) {
+        if self.path.as_deref().is_some_and(|own| same_file(path, own)) {
+            self.own_file_rewritten(written);
+        }
+    }
+
+    /// [`Self::copied_to`] for a caller that knows the copy went over the document's own file, as one does whose paths
+    /// are not the file system's.
+    pub fn own_file_rewritten(&mut self, written: photocraft_doc::CanvasState) {
+        self.before.saved = written;
     }
 
     /// Gives `restored`, a document from history, the file identity [`Self::saved_to`] changes outside history.

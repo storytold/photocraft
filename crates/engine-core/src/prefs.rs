@@ -2568,6 +2568,9 @@ pub struct Preferences {
     /// The Color panel's options (what it shows, its ramp, Web colors, which chip it edits),
     /// kept across restarts as Photoshop keeps them. JSON owned by the shell.
     pub color_panel: Value,
+    /// View › Compare with Original: how it shows the opened image and whether its Zoom tool or its Hand was in use,
+    /// kept for the next use. JSON owned by the shell; null before the first change.
+    pub compare_view: Value,
     /// The Actions panel's set folders by name: `true` collapsed, `false` opened. Kept across restarts,
     /// one key per set so saves of two running instances merge set by set.
     pub collapsed_action_sets: BTreeMap<String, bool>,

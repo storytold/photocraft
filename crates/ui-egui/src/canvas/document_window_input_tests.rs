@@ -475,6 +475,29 @@ fn a_second_enter_closes_the_gradient_picker_in_the_window() {
     });
 }
 
+/// Enter in the window that shows the compared document ends the comparison (#28252), and the main window's View
+/// dropdown keeps its first Esc while that window's own passes run.
+#[test]
+fn enter_in_the_window_ends_the_comparison_and_the_main_windows_dropdown_keeps_its_esc() {
+    use crate::canvas::compare_split::{COMMAND, on};
+    in_each_window(Tool::Brush, |d| {
+        let ctx = d.h.ctx.clone();
+        crate::menus::invoke(d.h.state_mut(), &ctx, COMMAND, json!({})).unwrap();
+        d.steps(4);
+        d.h.get_by_role_and_label(Role::ComboBox, "View").focus();
+        d.steps(4);
+        assert!(d.h.get_by_role_and_label(Role::ComboBox, "View").is_focused());
+        d.h.key_press(Key::Escape);
+        d.steps(4);
+        assert!(on(d.app()), "the first Esc only leaves the dropdown");
+        assert!(!d.h.get_by_role_and_label(Role::ComboBox, "View").is_focused());
+
+        d.press(Key::Enter, Modifiers::NONE);
+        assert!(!on(d.app()));
+        assert_eq!(d.app().ui.tool, Tool::Brush);
+    });
+}
+
 /// #27170: a press elsewhere in the main window that ends a field's edit says nothing about the next press in the
 /// floating window: that click on the pasteboard is a stroke and adds its state.
 #[test]

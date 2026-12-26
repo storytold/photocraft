@@ -7,9 +7,11 @@
 //! inks (`Document::duotone`), which display and flat export render through. Like Photoshop the
 //! conversions flatten (Indexed, Bitmap) and require a grayscale source (Bitmap, Duotone).
 
+use crate::before_image_cmds::CanvasStep;
 use crate::color_cmds::ColorExt;
 use craft_cms::{ColorSpace, TransformOptions};
 use photocraft_algo::quantize::{self, BitmapMethod, Dither, Forced, HalftoneShape, PaletteKind};
+use photocraft_algo::resample::Resample;
 use photocraft_algo::transform::{Homography, Interp};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::adjust::CurvePoint;
@@ -162,6 +164,7 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
         let a = turn.affine(f64::from(st.doc.size.width), f64::from(st.doc.size.height));
         let half = Affine::translate(0.5, 0.5);
         s.set_canvas_map(a, half.then(&a).then(&Affine::translate(-0.5, -0.5)));
+        s.set_canvas_step(CanvasStep::Turn(turn));
         let size = s.edit("Rotate Canvas", |doc, _| {
             // Clear the selection before the exact turn so it is dropped in the same history step.
             doc.selection = None;
@@ -185,103 +188,111 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
         s.set_canvas_map(a, Affine::translate(0.5, 0.5).then(&a).then(&Affine::translate(-0.5, -0.5)));
     }
     let interp = Interp::parse(str_or(p, "interpolation", "bicubic"));
-    let edit = move |doc: &mut Document, _: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
-        let old = doc.size;
-        let new = rotated_size(old, deg);
-        let (sn, cs) = deg.to_radians().sin_cos();
-        let (cx, cy) = (f64::from(old.width) / 2.0, f64::from(old.height) / 2.0);
-        let a = rotation_affine(old, new, deg, image_rotation && turn_sits_flush(doc));
-        let h = Homography([a.m[0], a.m[2], a.m[4], a.m[1], a.m[3], a.m[5], 0.0, 0.0, 1.0]);
-        doc.size = new;
-        super::image_cmds::clear_psd_rects(&mut doc.layers);
-        let canvas = doc.bounds();
-        let fmt = doc.pixel_format();
-        let dpi = doc.resolution_dpi;
-        let background_id = doc.background().map(|l| l.id);
-        let transparent_index = doc.mode == ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some());
-        // Type in a font that isn't installed turns its own pixels, as it can't re-render (#8860): transform_layer
-        // warps them with the layer (#7278).
-        for l in doc.layers.iter_mut() {
-            let background = Some(l.id) == background_id;
-            if background {
-                // The Background stays a Background: rotated pixels over the background colour.
-                // A generative Background's variations turn too, so picking another one shows it turned.
-                for surf in super::image_cmds::background_surfaces(l) {
-                    let src = surf.content_bounds();
-                    let mut rotated = photocraft_algo::transform::warp_surface(surf, src, &h, interp)?;
-                    if interp == Interp::Bicubic {
-                        clamp_float_overshoot(surf, &mut rotated, &h);
-                    }
-                    if transparent_index {
-                        // The Index layer's clear pixels stay clear: no background colour under them.
-                        *surf = rotated;
-                    } else {
-                        let mut base = Surface::new(fmt);
-                        let fill = photocraft_raster::from_rgba(&fmt, bg);
-                        // One shared tile per full tile, not a canvas-sized float buffer.
-                        base.fill_rect(canvas, &fill);
-                        crate::transform_cmds::composite_over(&mut base, &rotated);
-                        base.prune();
-                        *surf = base;
-                    }
-                }
-                if let Some(m) = l.mask.as_mut() {
-                    m.surface = crate::transform_cmds::warp_gray(&m.surface, &h, interp)?;
-                }
-            } else {
-                let mut before = Vec::new();
-                if interp == Interp::Bicubic {
-                    pixel_surfaces(l, &mut before);
-                }
-                // Rotating the whole image moves locked layers too, including inside groups.
-                with_released_movement_locks(l, |l| crate::transform_cmds::transform_layer(None, photocraft_doc::Locks::default(), l, &h, Some(a), interp))?;
-                clamp_layer_overshoot(l, &before, &h);
-                // Free Transform moves only linked masks; the whole image turns them all (#9201).
-                warp_unlinked_masks(l, &h, interp)?;
-            }
-            // What Free Transform leaves alone: unlinked vector masks, gradient angles, artboards…
-            crate::canvas_geom::transform_layer_geometry(l, &a, false, dpi);
-        }
-        let guides_before = doc.guides.clone();
-        crate::canvas_geom::keeping_count_points(doc, |doc| crate::canvas_geom::transform_doc_marks(doc, &a));
-        for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
-            ch.surface = crate::transform_cmds::warp_gray(&ch.surface, &h, interp)?;
-        }
-        if image_rotation {
-            doc.selection = None;
-        } else if let Some(sel) = &doc.selection {
-            doc.selection = Some(crate::transform_cmds::warp_gray(sel, &h, Interp::Bilinear)?).filter(|s| !s.content_bounds().is_empty());
-        }
-        // Type, shapes and smart objects re-render from their new geometry; type in a missing
-        // font keeps its turned pixels.
-        crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::All);
-        // #14508: the turn keeps its guides. A right angle goes through transform_doc_marks
-        // above, which swaps orientation and position exactly as the reference measures
-        // (90° clockwise: a vertical guide at x=100 becomes a horizontal one at y=100). Any
-        // other angle follows the measured rule: each guide's edge point (the vertical guide's
-        // point on the top edge, the horizontal one's on the left) turns about the old centre
-        // while the UNROUNDED turned bounding box sits flush at the new canvas's origin - on a
-        // 400x300 canvas turned 30° that lands x=100 at 236.60 and y=50 at 43.30, both within
-        // 0.15 px of the reference's 236.49 and 43.19 (the exact rule is not settled, so no
-        // further refinement is guessed). With flush Image Rotation, the pixels share that
-        // unrounded origin. Indexed and artboard documents still centre the pixels in the
-        // rounded canvas, which can leave a subpixel offset from the guides. Guide colours
-        // stay cleared, and off-canvas guides keep their transformed positions. Turned Crop
-        // and Straighten with cropping enabled centre the content and drop guides (keep_guides=false).
-        if !keep_guides {
-            doc.guides = Default::default();
-        } else if sn.abs() > 1e-9 && cs.abs() > 1e-9 {
-            let (ow, oh) = (f64::from(old.width), f64::from(old.height));
-            let gw = ow * cs.abs() + oh * sn.abs();
-            let gh = ow * sn.abs() + oh * cs.abs();
-            let txf = gw / 2.0 - (cs * cx - sn * cy);
-            let tyf = gh / 2.0 - (sn * cx + cs * cy);
-            doc.guides.vertical = guides_before.vertical.iter().map(|x| cs * *x + txf).collect();
-            doc.guides.horizontal = guides_before.horizontal.iter().map(|y| cs * *y + tyf).collect();
-        }
-        Ok(new)
-    };
+    let flush = image_rotation && s.active().is_some_and(|d| turn_sits_flush(&d.doc));
+    s.set_canvas_step(CanvasStep::Rotate { degrees: deg, flush, interp, image_rotation, keep_guides });
+    let edit =
+        move |doc: &mut Document, _: &mut Option<LayerId>, _: &crate::jobs::JobCtx| turn_document(doc, deg, flush, interp, bg, image_rotation, keep_guides);
     crate::jobs::edit_job(s, "Rotate Canvas", edit, |size| json!({"width": size.width, "height": size.height}))
+}
+
+/// Turns the whole document by `deg` degrees clockwise onto a canvas that holds it, the Background over `bg`: the body of
+/// [`rotate_arbitrary_with`], which says what `image_rotation` and `keep_guides` decide. `flush`: see [`rotation_affine`].
+/// Returns the new size.
+pub(crate) fn turn_document(doc: &mut Document, deg: f64, flush: bool, interp: Interp, bg: [f32; 4], image_rotation: bool, keep_guides: bool) -> Result<Size> {
+    let old = doc.size;
+    let new = rotated_size(old, deg);
+    let (sn, cs) = deg.to_radians().sin_cos();
+    let (cx, cy) = (f64::from(old.width) / 2.0, f64::from(old.height) / 2.0);
+    let a = rotation_affine(old, new, deg, flush);
+    let h = Homography([a.m[0], a.m[2], a.m[4], a.m[1], a.m[3], a.m[5], 0.0, 0.0, 1.0]);
+    doc.size = new;
+    super::image_cmds::clear_psd_rects(&mut doc.layers);
+    let canvas = doc.bounds();
+    let fmt = doc.pixel_format();
+    let dpi = doc.resolution_dpi;
+    let background_id = doc.background().map(|l| l.id);
+    let transparent_index = doc.mode == ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some());
+    // Type in a font that isn't installed turns its own pixels, as it can't re-render (#8860): transform_layer
+    // warps them with the layer (#7278).
+    for l in doc.layers.iter_mut() {
+        let background = Some(l.id) == background_id;
+        if background {
+            // The Background stays a Background: rotated pixels over the background colour.
+            // A generative Background's variations turn too, so picking another one shows it turned.
+            for surf in super::image_cmds::background_surfaces(l) {
+                let src = surf.content_bounds();
+                let mut rotated = photocraft_algo::transform::warp_surface(surf, src, &h, interp)?;
+                if interp == Interp::Bicubic {
+                    clamp_float_overshoot(surf, &mut rotated, &h);
+                }
+                if transparent_index {
+                    // The Index layer's clear pixels stay clear: no background colour under them.
+                    *surf = rotated;
+                } else {
+                    let mut base = Surface::new(fmt);
+                    let fill = photocraft_raster::from_rgba(&fmt, bg);
+                    // One shared tile per full tile, not a canvas-sized float buffer.
+                    base.fill_rect(canvas, &fill);
+                    crate::transform_cmds::composite_over(&mut base, &rotated);
+                    base.prune();
+                    *surf = base;
+                }
+            }
+            if let Some(m) = l.mask.as_mut() {
+                m.surface = crate::transform_cmds::warp_gray(&m.surface, &h, interp)?;
+            }
+        } else {
+            let mut before = Vec::new();
+            if interp == Interp::Bicubic {
+                pixel_surfaces(l, &mut before);
+            }
+            // Rotating the whole image moves locked layers too, including inside groups.
+            with_released_movement_locks(l, |l| crate::transform_cmds::transform_layer(None, photocraft_doc::Locks::default(), l, &h, Some(a), interp))?;
+            clamp_layer_overshoot(l, &before, &h);
+            // Free Transform moves only linked masks; the whole image turns them all (#9201).
+            warp_unlinked_masks(l, &h, interp)?;
+        }
+        // What Free Transform leaves alone: unlinked vector masks, gradient angles, artboards…
+        crate::canvas_geom::transform_layer_geometry(l, &a, false, dpi);
+    }
+    let guides_before = doc.guides.clone();
+    crate::canvas_geom::keeping_count_points(doc, |doc| crate::canvas_geom::transform_doc_marks(doc, &a));
+    for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
+        ch.surface = crate::transform_cmds::warp_gray(&ch.surface, &h, interp)?;
+    }
+    if image_rotation {
+        doc.selection = None;
+    } else if let Some(sel) = &doc.selection {
+        doc.selection = Some(crate::transform_cmds::warp_gray(sel, &h, Interp::Bilinear)?).filter(|s| !s.content_bounds().is_empty());
+    }
+    // Type, shapes and smart objects re-render from their new geometry; type in a missing
+    // font keeps its turned pixels.
+    crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::All);
+    // #14508: the turn keeps its guides. A right angle goes through transform_doc_marks
+    // above, which swaps orientation and position exactly as the reference measures
+    // (90° clockwise: a vertical guide at x=100 becomes a horizontal one at y=100). Any
+    // other angle follows the measured rule: each guide's edge point (the vertical guide's
+    // point on the top edge, the horizontal one's on the left) turns about the old centre
+    // while the UNROUNDED turned bounding box sits flush at the new canvas's origin - on a
+    // 400x300 canvas turned 30° that lands x=100 at 236.60 and y=50 at 43.30, both within
+    // 0.15 px of the reference's 236.49 and 43.19 (the exact rule is not settled, so no
+    // further refinement is guessed). With flush Image Rotation, the pixels share that
+    // unrounded origin. Indexed and artboard documents still centre the pixels in the
+    // rounded canvas, which can leave a subpixel offset from the guides. Guide colours
+    // stay cleared, and off-canvas guides keep their transformed positions. Turned Crop
+    // and Straighten with cropping enabled centre the content and drop guides (keep_guides=false).
+    if !keep_guides {
+        doc.guides = Default::default();
+    } else if sn.abs() > 1e-9 && cs.abs() > 1e-9 {
+        let (ow, oh) = (f64::from(old.width), f64::from(old.height));
+        let gw = ow * cs.abs() + oh * sn.abs();
+        let gh = ow * sn.abs() + oh * cs.abs();
+        let txf = gw / 2.0 - (cs * cx - sn * cy);
+        let tyf = gh / 2.0 - (sn * cx + cs * cy);
+        doc.guides.vertical = guides_before.vertical.iter().map(|x| cs * *x + txf).collect();
+        doc.guides.horizontal = guides_before.horizontal.iter().map(|y| cs * *y + tyf).collect();
+    }
+    Ok(new)
 }
 
 /// The pixel layers of `l` and its descendants as they are before a turn (tiles are shared, not copied).
@@ -933,6 +944,13 @@ fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32) -> Result<Value> 
         let (sx, sy) = (f64::from(nw) / f64::from(ow.max(1)), f64::from(nh) / f64::from(oh.max(1)));
         s.set_sampler_map(photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] });
     }
+    s.set_canvas_step(CanvasStep::Resize {
+        cmd: CMD,
+        resolution: Some(dpi),
+        resample: Some((Size::new(nw, nh), Resample::Nearest)),
+        scale_styles: true,
+        noise: None,
+    });
     let view_before = crate::channel_cmds::view_before_step(s);
     s.edit("Bitmap", |doc, active| {
         // The whole image converts and the selection goes with this step (#29000). Quick Mask is left as it was.
@@ -941,7 +959,7 @@ fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32) -> Result<Value> 
         }
         if (nw, nh) != (doc.size.width, doc.size.height) {
             // Whole pixels repeat or drop out: smoothing first would leave hard edges ragged.
-            crate::image_cmds::resample_doc(doc, CMD, nw, nh, photocraft_algo::resample::Resample::Nearest)?;
+            crate::image_cmds::resample_doc(doc, CMD, nw, nh, Resample::Nearest)?;
         }
         doc.resolution_dpi = dpi;
         let w = doc.size.width as usize;

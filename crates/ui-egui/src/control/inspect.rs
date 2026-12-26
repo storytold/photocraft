@@ -113,7 +113,11 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     // that takes its place in the next draw.
     let (crop, text, image) =
         (crate::crop_task_bar::eligible(app), crate::tools::type_tool::task_bar::eligible(app), crate::tools::place_action_bar::eligible(app));
+    let comparing = crate::canvas::compare_split::on(app);
     let still = match app.ui.task_bar_track.context {
+        crate::state::TaskBarContext::Compare { .. } => crate::tools::compare_task_bar::eligible(app),
+        // The comparison has the only bar while it is on.
+        _ if comparing => false,
         crate::state::TaskBarContext::Crop { .. } => crop,
         crate::state::TaskBarContext::Text { .. } => text,
         crate::state::TaskBarContext::Image { .. } => image,
@@ -123,14 +127,13 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         crate::state::TaskBarContext::Selection { .. } => crate::tools::selection_task_bar::eligible(app),
         _ => crop || text || image || crate::tools::selection_task_bar::eligible(app),
     };
-    let task_bar_rect = app
-        .ui
-        .task_bar_shown
-        .filter(|_| still)
-        .or_else(|| crate::transform_task_bar::shown_rect(app, app.ctx()))
-        .or_else(|| crate::shape_task_bar::shown_rect(app, app.ctx()))
-        .or_else(|| crate::tools::gradient_task_bar::shown_rect(app, app.ctx()));
-    let frame_bar = if task_bar_rect.is_none() { crate::frame_tool::task_bar::shown(app, ctx) } else { None };
+    let other_bar = || {
+        crate::transform_task_bar::shown_rect(app, app.ctx())
+            .or_else(|| crate::shape_task_bar::shown_rect(app, app.ctx()))
+            .or_else(|| crate::tools::gradient_task_bar::shown_rect(app, app.ctx()))
+    };
+    let task_bar_rect = app.ui.task_bar_shown.filter(|_| still).or_else(|| if comparing { None } else { other_bar() });
+    let frame_bar = if task_bar_rect.is_none() && !comparing { crate::frame_tool::task_bar::shown(app, ctx) } else { None };
     let task_bar_rect = task_bar_rect.or_else(|| frame_bar.as_ref().map(|(rect, _)| [rect.min.x, rect.min.y, rect.max.x, rect.max.y]));
     // The contextual task bar's visibility, screen points, and saved location (#10890).
     let mut task_bar = json!({
@@ -168,6 +171,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         "scratch": photocraft_raster::spill::stats(),
         "memory": photocraft_raster::memory::stats(),
         "tool": app.ui.tool,
+        "compareSplit": crate::canvas::compare_split::report(app),
         "selectionMode": app.ui.selection_mode(),
         "toolOptions": tool_options,
         "artboardTool": app.ui.artboard_tool,

@@ -130,7 +130,8 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     let right_end = (right_end, super::options_bar::grip_enabled(app));
     // A Layer Style page that a drag on the image edits puts its hint in the bar: the Gradient Overlay and Drop Shadow
     // one, or the Satin one. A page change runs no command, so each hint is in the version.
-    let hint = (crate::layer_style::canvas_drag_hint(app), crate::dialogs::canvas_input::drag_hint(app));
+    let compare = crate::canvas::compare_split::view(app);
+    let hint = (crate::layer_style::canvas_drag_hint(app), crate::dialogs::canvas_input::drag_hint(app), compare);
     let view = (bar_view(app), new_type_size(app));
     version(app, (view, sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar(), hint))
 }
@@ -258,7 +259,7 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             // The missing-font badges need the scan's result (#18326).
             let fonts = crate::type_tool::families_key();
             // Remove strokes (#12545) and a Type Mask's editing lifetime disable the panel without a command.
-            let shut = crate::retouch_ui::bar::strokes_wait(app) || crate::type_tool::mask_editing(app);
+            let shut = crate::retouch_ui::bar::strokes_wait(app) || crate::type_tool::mask_editing(app) || crate::canvas::compare_split::on(app);
             // A transform box opens, changes and closes without a document edit; what it holds in the header still
             // changes (#17889, #20038).
             let transform_hold = super::layers::transform_hold(app);
@@ -570,6 +571,7 @@ fn previews(app: &PhotocraftApp) -> u64 {
             crate::gradient_ui::canvas_key(app),
             crate::layers_panel_ui::reorder_canvas_key(app),
             crate::cam_preview::canvas_key(app),
+            crate::canvas::compare_split::canvas_key(app),
         ),
     );
     let followed = (

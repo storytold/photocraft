@@ -1227,6 +1227,19 @@ pub struct Document {
     /// artboard. The render still lays their effects out as inside one (see
     /// [`Document::in_artboard`]). Empty in a document being edited.
     pub from_artboard: Vec<LayerId>,
+    /// The canvas changes (rotation, Image Size, Crop…) between the document as opened and this one.
+    pub canvas_state: CanvasState,
+}
+
+/// Names the canvas changes a document has had since it was opened, 0 for none; the session that has it open keeps what
+/// they were. Not saved, and not content: documents that differ only here are equal.
+#[derive(Clone, Copy, Debug, Default, craft_ui_macros::PlainData)]
+pub struct CanvasState(pub u32);
+
+impl PartialEq for CanvasState {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// The encoder settings a document's file was opened or saved with: what File › Save and the
@@ -1306,6 +1319,7 @@ impl Document {
             timeline: None,
             file_encoding: FileEncoding::default(),
             from_artboard: Vec::new(),
+            canvas_state: CanvasState::default(),
         }
     }
 
