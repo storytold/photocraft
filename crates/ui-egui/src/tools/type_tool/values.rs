@@ -836,8 +836,8 @@ pub(crate) fn apply_character_events(app: &mut PhotocraftApp, events: &[EditEven
     super::options_bar::finish_size_gestures(app, events);
 }
 
-/// Applies the Paragraph controls' events in order, one history step per gesture. Inside a text edit they are part of
-/// its one Edit Type Layer state, also when they open it (#31465).
+/// Applies the Paragraph controls' events in order, one history step per gesture. In an edit of an existing
+/// type layer they are part of its one Edit Type Layer state, also when they open it (#31465).
 pub(crate) fn apply_paragraph_events(app: &mut PhotocraftApp, events: &[EditEvent<ParagraphChange>]) {
     begin_gestures(app, events);
     let mut pending = Vec::new();
