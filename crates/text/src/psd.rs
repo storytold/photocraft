@@ -37,7 +37,7 @@ pub use edit::{set_text_index, text_index, txt2_object_count};
 use import::MAX_ENGINE_RUNS;
 pub use import::{
     OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, apply_txt2, apply_txt2_frame, apply_txt2_path, parse_txt2, refine_legacy_point_origin,
-    restore_dynamic_text, text_layer_from_tysh,
+    resolve_unstored_composers, restore_dynamic_text, text_layer_from_tysh,
 };
 pub(crate) use import::{arr_f, char_style, para_style, postscript_for, utf16_to_byte_lengths};
 
@@ -215,6 +215,19 @@ mod nonfinite_tests {
         assert_eq!(para_style(&[], &d, 1.0).start_indent_pt, 0.0);
         let d = parse(b"<< /FontSize 24.0 >>").unwrap();
         assert_eq!(char_style(&[], &d, &[], 1.0).size_pt, 24.0);
+    }
+
+    /// A paragraph's `EveryLineComposer` flag is read from the file; a paragraph without one
+    /// takes the single-line composer, the reference application's default.
+    #[test]
+    fn every_line_composer_flag_is_read() {
+        let off = parse(b"<< /EveryLineComposer false >>").unwrap();
+        assert!(!para_style(&[], &off, 1.0).every_line_composer);
+        let on = parse(b"<< /EveryLineComposer true >>").unwrap();
+        assert!(para_style(&[], &on, 1.0).every_line_composer);
+        assert!(!para_style(&[], &parse(b"<< /Justification 0 >>").unwrap(), 1.0).every_line_composer);
+        // The sheet's value is the base for a run without its own.
+        assert!(para_style(&[Some(&on)], &parse(b"<< /Justification 0 >>").unwrap(), 1.0).every_line_composer);
     }
 
     /// #9470: `BaselineDirection` sets vertical type's roman text upright (1, what Photoshop's

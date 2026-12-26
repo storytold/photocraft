@@ -411,6 +411,7 @@ impl Session {
         while self.docs.iter().any(|st| st.doc.id == doc.id) || crate::registry::hooks().doc_id_reserved.iter().any(|reserved| reserved(self, doc.id)) {
             doc.id = photocraft_doc::DocId::fresh();
         }
+        resolve_unstored_composers(&mut doc.layers);
         self.open_document_order.push(doc.id);
         let mut st = DocState::new(doc, path);
         // A new document, or a file without its own, takes the Layer Mask Display Options last
@@ -611,6 +612,19 @@ static RELEASE_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::Atom
 /// Where closed documents go to be freed ([`release_elsewhere`]); `None` until the first close.
 #[cfg(not(target_arch = "wasm32"))]
 static RELEASER: std::sync::Mutex<Option<std::sync::mpsc::Sender<Closed>>> = std::sync::Mutex::new(None);
+
+/// A type layer loaded from a native file saved before paragraphs stored their composer takes it
+/// from its kept PSD data (see [`photocraft_doc::TextLayer::composer_unstored`]).
+pub(crate) fn resolve_unstored_composers(layers: &mut [photocraft_doc::Layer]) {
+    for layer in layers {
+        if let photocraft_doc::LayerContent::Text(t) = &mut layer.content {
+            photocraft_text::psd::resolve_unstored_composers(t);
+        }
+        if let Some(children) = layer.children_mut() {
+            resolve_unstored_composers(children);
+        }
+    }
+}
 
 /// Free `closed` on the release thread: one thread frees closed documents one after another, so
 /// closing many at once (Close All) starts no more threads than closing one. The thread starts
