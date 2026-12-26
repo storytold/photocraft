@@ -51,6 +51,27 @@ fn a_spot_channels_ink_names_the_picker() {
 }
 
 #[test]
+fn the_picker_names_the_dialogs_channel_after_a_document_switch() {
+    let after_switch = |channel: usize| {
+        titles(
+            |app| {
+                let dialog = open(app, &json!(channel)).unwrap();
+                // The new active document has a spot channel where the first has its alpha, and the reverse.
+                app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+                app.run("channel.newSpot", json!({"name": "Ink"})).unwrap();
+                app.run("channel.new", json!({"name": "Alpha"})).unwrap();
+                dialog
+            },
+            None,
+        )
+    };
+    let spot = after_switch(1);
+    assert!(has(&spot, "Color Picker (Spot Color)"), "a spot channel's options: {spot:?}");
+    let alpha = after_switch(0);
+    assert!(has(&alpha, "Color Picker (Color)"), "an alpha channel's options: {alpha:?}");
+}
+
+#[test]
 fn an_alpha_channels_picker_keeps_its_title() {
     let new_channel = titles(|app| open_new_channel(app).unwrap(), None);
     assert!(has(&new_channel, "Color Picker (Color)"), "New Channel: {new_channel:?}");

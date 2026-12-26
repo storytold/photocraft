@@ -558,13 +558,12 @@ fn channel_color_name(app: &PhotocraftApp, parent: &str) -> Option<&'static str>
     if parent != channel_options_ui::COMMAND {
         return None;
     }
-    let channel = &params::captured(app, channel_options_ui::COMMAND)["channel"];
-    if channel.as_str() == Some("mask") {
+    let captured = params::captured(app, channel_options_ui::COMMAND);
+    if captured["channel"].as_str() == Some("mask") {
         return Some(tl!("Mask Color"));
     }
-    let index = usize::try_from(channel.as_u64()?).ok()?;
-    let channel = app.session.active()?.doc.channels.get(index)?;
-    channel.spot.is_some().then(|| tl!("Spot Color"))
+    // From the values the dialog opened with: the active document can be another by now.
+    (captured["opening"]["indicates"] == "spot").then(|| tl!("Spot Color"))
 }
 
 /// Opens the colour child of `parent`'s `request`; its OK waits for [`answer_for`].
