@@ -1,5 +1,5 @@
-//! #28316: with the Background among several selected layers, Edit > Transform > Scale and Rotate say
-//! "Could not transform because the layer is locked.", and every locked-layer alert of a transform has the error icon.
+//! #28316: every locked-layer alert of a transform has the error icon. Which text each command shows is checked in
+//! `locked_alert_text_tests`.
 
 use egui::accesskit::Role;
 use egui::{Key, Modifiers, PointerButton};
@@ -59,22 +59,7 @@ fn assert_refused(h: &mut AppHarness, message: &str, what: &str) {
 }
 
 #[test]
-fn the_menu_commands_refuse_the_background_with_their_text_and_the_error_icon() {
-    let mut h = background_and_a();
-    let before = h.state().session.active().unwrap().doc.clone();
-    for (id, message) in
-        [("edit.transform.scale", TRANSFORM_LOCKED), ("edit.transform.rotate", TRANSFORM_LOCKED), ("edit.freeTransform", FREE_TRANSFORM_LOCKED)]
-    {
-        let ctx = h.ctx.clone();
-        // An automation caller reads the text the alert shows.
-        assert_eq!(invoke(h.state_mut(), &ctx, id, json!({})), Err(message.to_string()), "{id}");
-        assert_refused(&mut h, message, id);
-    }
-    assert!(h.state().session.active().unwrap().doc == before, "nothing changed");
-}
-
-#[test]
-fn dragging_a_transform_handle_shows_the_error_icon() {
+fn a_handle_drag_and_the_menu_commands_show_the_error_icon() {
     let mut h = background_and_a();
     let before = h.state().session.active().unwrap().doc.clone();
     // The controls frame the Background too: their bottom-right corner is the canvas's.
@@ -88,5 +73,13 @@ fn dragging_a_transform_handle_shows_the_error_icon() {
     h.run_steps(2);
     h.event(egui::Event::PointerButton { pos: inside, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     assert_refused(&mut h, TRANSFORM_LOCKED, "handle drag");
+
+    let ctx = h.ctx.clone();
+    for (id, message) in
+        [("edit.transform.scale", TRANSFORM_LOCKED), ("edit.transform.rotate", TRANSFORM_LOCKED), ("edit.freeTransform", FREE_TRANSFORM_LOCKED)]
+    {
+        assert!(invoke(h.state_mut(), &ctx, id, json!({})).is_err(), "{id}");
+        assert_refused(&mut h, message, id);
+    }
     assert!(h.state().session.active().unwrap().doc == before, "nothing changed");
 }

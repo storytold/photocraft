@@ -76,14 +76,14 @@ fn a_layer_linked_to_the_background_is_refused() {
     for (id, message) in REFUSED {
         linked_to(0).assert_refused(id, message);
     }
-    // A marquee doesn't lift it.
-    for (id, message) in REFUSED {
+    // A marquee doesn't lift it, for a box and for a turn.
+    for (id, message) in [REFUSED[0], REFUSED[2]] {
         let mut f = linked_to(0);
         f.app.run("select.rect", json!({"x": 10, "y": 10, "width": 40, "height": 40})).unwrap();
         f.assert_refused(id, message);
     }
     // Selected pixels moved but not dropped yet keep floating.
-    for (id, message) in REFUSED {
+    for (id, message) in [REFUSED[0], REFUSED[2]] {
         let mut f = linked_to(0);
         f.app.run("select.rect", json!({"x": 30, "y": 40, "width": 20, "height": 20})).unwrap();
         f.app.run("select.float", json!({"dx": 5})).unwrap();

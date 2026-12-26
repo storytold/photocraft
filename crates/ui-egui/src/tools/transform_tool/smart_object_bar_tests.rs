@@ -14,15 +14,12 @@ const SKEW: &str = "Horizontal skew";
 const INTERPOLATION: &str = "Interpolation";
 const ANTI_ALIAS: &str = "Anti-alias";
 
-fn harness(smart: bool) -> AppHarness {
+fn harness() -> AppHarness {
     let mut h = Harness::builder().with_size(egui::vec2(2400.0, 1000.0)).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
         app.run("shape.create", json!({"kind": "rect", "rect": [100, 100, 100, 80], "fill": "#ff0000"})).unwrap();
-        if smart {
-            app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
-        }
         app
     });
     // The Properties panel of a smart object has its own Interpolation menu (#12802); these tests look at the options bar.
@@ -43,36 +40,33 @@ fn shown(h: &AppHarness, label: &str) -> bool {
 }
 
 #[test]
-fn a_smart_object_bar_swaps_skew_and_interpolation_for_a_greyed_anti_alias_box() {
-    let mut pixels = harness(false);
-    open(&mut pixels, "edit.freeTransform");
-    assert!(shown(&pixels, SKEW) && shown(&pixels, INTERPOLATION), "a shape layer keeps the skew fields and the Interpolation menu");
-    assert!(!shown(&pixels, ANTI_ALIAS));
+fn a_smart_object_gets_the_smart_object_bar_warped_or_not_while_a_shape_and_a_mask_do_not() {
+    let mut h = harness();
+    open(&mut h, "edit.freeTransform");
+    assert!(shown(&h, SKEW) && shown(&h, INTERPOLATION), "a shape layer keeps the skew fields and the Interpolation menu");
+    assert!(!shown(&h, ANTI_ALIAS));
+    crate::transform_tool::cancel(h.state_mut());
 
-    let mut smart = harness(true);
-    open(&mut smart, "edit.freeTransform");
-    assert!(!shown(&smart, SKEW) && !shown(&smart, INTERPOLATION));
-    let anti_alias = smart.get_by_role_and_label(Role::CheckBox, ANTI_ALIAS);
-    assert!(anti_alias.accesskit_node().is_disabled(), "the Anti-alias box is greyed");
-}
-
-#[test]
-fn a_warped_smart_object_still_gets_the_smart_object_bar_while_its_mask_does_not() {
-    let mut smart = harness(true);
-    smart.state_mut().run("edit.transform.warp", json!({"style": "arc", "bend": 30})).unwrap();
-    smart.run_steps(2);
-    open(&mut smart, "edit.freeTransform");
-    assert!(smart.state().ui.transform.as_ref().unwrap().placed.is_none(), "a stored warp opens without a placed box");
-    assert!(!shown(&smart, SKEW) && !shown(&smart, INTERPOLATION));
-    let anti_alias = smart.get_by_role_and_label(Role::CheckBox, ANTI_ALIAS);
-    assert!(anti_alias.accesskit_node().is_disabled());
-    crate::transform_tool::cancel(smart.state_mut());
+    h.state_mut().run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    for warped in [false, true] {
+        if warped {
+            h.state_mut().run("edit.transform.warp", json!({"style": "arc", "bend": 30})).unwrap();
+            h.run_steps(2);
+        }
+        open(&mut h, "edit.freeTransform");
+        let placed = h.state().ui.transform.as_ref().unwrap().placed.is_some();
+        assert_eq!(placed, !warped, "only a stored warp opens without a placed box");
+        assert!(!shown(&h, SKEW) && !shown(&h, INTERPOLATION), "warped: {warped}");
+        let anti_alias = h.get_by_role_and_label(Role::CheckBox, ANTI_ALIAS);
+        assert!(anti_alias.accesskit_node().is_disabled(), "the Anti-alias box is greyed, warped: {warped}");
+        crate::transform_tool::cancel(h.state_mut());
+    }
 
     // Transforming an unlinked layer mask on that smart object keeps the ordinary pixel/mask bar.
-    smart.state_mut().run("layer.layerMask.revealAll", json!({})).unwrap();
-    smart.state_mut().run("layer.layerMask.linked", json!({"linked": false})).unwrap();
-    smart.state_mut().ui.mask_target = true;
-    open(&mut smart, "edit.freeTransform");
-    assert!(shown(&smart, SKEW) && shown(&smart, INTERPOLATION));
-    assert!(!shown(&smart, ANTI_ALIAS));
+    h.state_mut().run("layer.layerMask.revealAll", json!({})).unwrap();
+    h.state_mut().run("layer.layerMask.linked", json!({"linked": false})).unwrap();
+    h.state_mut().ui.mask_target = true;
+    open(&mut h, "edit.freeTransform");
+    assert!(shown(&h, SKEW) && shown(&h, INTERPOLATION));
+    assert!(!shown(&h, ANTI_ALIAS));
 }
