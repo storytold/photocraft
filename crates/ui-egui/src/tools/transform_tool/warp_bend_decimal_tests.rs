@@ -83,4 +83,6 @@ fn every_field_shows_one_decimal_and_the_committed_layer_follows_a_typed_one() {
     for (got, want) in [(b.x0, 142), (b.y0, 130), (b.x1, 658), (b.y1, 450)] {
         assert!((got - want).abs() <= 1, "Bend 12.345 covers 142,130-658,450: {b:?}");
     }
+    let back = commit_bend(&mut arc(), "-20.5");
+    assert!(back.y1 > b.y1 && back.y0 >= 150 - 1, "a negative Bend arches down: {back:?}");
 }
