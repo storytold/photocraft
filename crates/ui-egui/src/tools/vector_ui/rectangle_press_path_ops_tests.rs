@@ -255,8 +255,9 @@ fn unmeasured_presses_keep_the_options_bar_rule_for_every_shape() {
     app.ui.tool_options.shape_mode = VectorMode::Pixels;
     app.ui.tool_options.shape_path_op = "exclude".into();
     for (kind, geometry) in &kinds {
-        let layers = counts(&app).0;
+        let (layers, components) = (counts(&app).0, active(&app).1.path.subpaths.len());
         super::shapes::finish_drag_pressed(&mut app, *kind, geometry, Mods::NONE, shift);
+        assert_eq!(active(&app).1.path.subpaths.len(), components + 1, "{kind:?} in Pixels mode");
         assert_eq!(counts(&app).0, layers, "{kind:?} in Pixels mode");
         assert_eq!(active(&app).1.path.subpaths.last().map(|s| s.op), Some(PathOp::Exclude), "{kind:?} in Pixels mode");
     }
