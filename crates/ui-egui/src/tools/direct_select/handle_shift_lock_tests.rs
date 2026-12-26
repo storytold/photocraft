@@ -12,11 +12,13 @@ use crate::PhotocraftApp;
 use crate::canvas::testing;
 use crate::state::Tool;
 
-/// The corner path's end anchor (600,100) with its in-handle (500,200) shown by a ⌘-click, in `tool`.
+/// The corner path's end anchor (600,100) with its in-handle (500,200) shown by a Direct Selection click (a ⌘-click in the
+/// Pen and Convert Point), in `tool`.
 fn with_shown_handles(tool: Tool) -> Box<PhotocraftApp> {
     let mut app = app(tool);
-    testing::click(&mut app, [600.0, 100.0], Modifiers::COMMAND);
-    assert_eq!(app.ui.direct_selection.anchors, vec![[2, 1]], "⌘-click shows the handles");
+    let mods = if tool == Tool::DirectSelection { Modifiers::NONE } else { Modifiers::COMMAND };
+    testing::click(&mut app, [600.0, 100.0], mods);
+    assert_eq!(app.ui.direct_selection.anchors, vec![[2, 1]], "the click shows the handles");
     app
 }
 
