@@ -549,6 +549,9 @@ pub struct UiState {
     /// canvas with a painting tool (`crate::color_hud`).
     #[serde(default)]
     pub color_hud: Option<crate::color_hud::Hud>,
+    /// The hue the HUD Color Picker showed last: a grey, black or white foreground keeps it for the next opening.
+    #[serde(skip)]
+    pub color_hud_hue: f32,
     /// Selection-tool context menu opened by a plain canvas right-click.
     #[serde(default)]
     pub canvas_tool_menu: Option<crate::canvas_tool_menu::CanvasToolMenu>,
@@ -875,6 +878,7 @@ impl Default for UiState {
             gradient_opacity_stops: false,
             tool_preset_picker_size: None,
             color_hud: None,
+            color_hud_hue: 0.0,
             canvas_tool_menu: None,
             selected_guide: None,
             brush_tool: Tool::Brush,
