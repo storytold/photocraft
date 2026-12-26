@@ -930,8 +930,40 @@ fn set_all_effects(s: &mut Session, enabled: bool) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// What `delete_where` does when `find` names every top-level layer.
+#[derive(Clone, Copy, PartialEq)]
+enum LastLayer {
+    /// Refuse: a document must keep at least one layer (Delete Hidden Layers).
+    Refuse,
+    /// Keep the topmost top-level layer, delete what is inside it that `find` names, and say nothing (#30025).
+    Keep,
+}
+
+/// With [`LastLayer::Keep`]: when `doomed` covers every top-level layer, the topmost one is spared.
+fn spare_last(doc: &Document, doomed: &mut Vec<LayerId>) {
+    if !doc.layers.is_empty()
+        && doc.layers.iter().all(|l| doomed.contains(&l.id))
+        && let Some(top) = doc.top_layer()
+    {
+        doomed.retain(|id| *id != top);
+    }
+}
+
 /// Remove every layer `find` names (whole subtrees), keeping at least one layer.
-fn delete_where(s: &mut Session, label: &str, find: fn(&Document) -> Vec<LayerId>) -> Result<Value> {
+fn delete_where(s: &mut Session, label: &str, find: fn(&Document) -> Vec<LayerId>, last: LastLayer) -> Result<Value> {
+    if last == LastLayer::Keep
+        && let Some(st) = s.active()
+    {
+        // Nothing to delete and nothing to record: a lone empty layer or group, or a lone Background.
+        let doc = &st.doc;
+        let mut doomed = find(doc);
+        let everything = !doc.layers.is_empty() && doc.layers.iter().all(|l| doomed.contains(&l.id));
+        spare_last(doc, &mut doomed);
+        let lone_background = matches!(doc.layers.as_slice(), [l] if doc.is_background(l.id));
+        if doomed.is_empty() && (everything || lone_background) {
+            return Ok(json!({"deleted": 0}));
+        }
+    }
     let n = s.edit(label, |doc, active| {
         fn rec(ls: &mut Vec<Layer>, doomed: &HashSet<LayerId>) -> usize {
             let before = ls.len();
@@ -947,7 +979,10 @@ fn delete_where(s: &mut Session, label: &str, find: fn(&Document) -> Vec<LayerId
         let backup = doc.layers.clone();
         // The clip groups of the doomed layers, read before they go (clip_group rule 3: layers
         // clipped to a deleted base are released).
-        let doomed = find(doc);
+        let mut doomed = find(doc);
+        if last == LastLayer::Keep {
+            spare_last(doc, &mut doomed);
+        }
         let before = crate::clip_group::Before::read(doc, &doomed);
         let bound = crate::variables_cmds::bound_layers(doc);
         let n = rec(&mut doc.layers, &doomed.into_iter().collect());
@@ -1693,12 +1728,14 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("layer.delete.hiddenLayers", "Hidden Layers", &["Layer", "Delete"], None, "{}", has_doc, |s, _| delete_where(
             s,
             "Delete Hidden Layers",
-            hidden_layers
+            hidden_layers,
+            LastLayer::Refuse
         )),
         spec!("file.scripts.deleteAllEmptyLayers", "Delete All Empty Layers", &["File", "Scripts"], None, "{}", has_doc, |s, _| delete_where(
             s,
             "Delete All Empty Layers",
-            empty_layers
+            empty_layers,
+            LastLayer::Keep
         )),
         spec!(
             "layer.ungroupLayers",
@@ -1743,6 +1780,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod delete_empty_last_layer_tests;
 #[cfg(test)]
 mod delete_empty_locked_tests;
 #[cfg(test)]
