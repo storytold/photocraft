@@ -1188,7 +1188,11 @@ impl Para<'_> {
             }
             // Under upright letters the hyphen is turned, its stroke centred under the last letter.
             // Letters turned along the column share their baseline with it.
-            let turned = if is_hyphen && class == VClass::Upright as u8 { vm.as_ref().map(|v| (v, last_letter_middle(out, &state.vinfo, &range, self.env.styles))) } else { None };
+            let turned = if is_hyphen && class == VClass::Upright as u8 {
+                vm.as_ref().map(|v| (v, last_letter_middle(out, &state.vinfo, &range, self.env.styles)))
+            } else {
+                None
+            };
             let turned = turned.map(|(v, letter)| {
                 let stretch = self.env.styles.get(gr.style().brush.0 as usize).map_or(1.0, |s| s.vertical_scale);
                 v.ink_middle(id).unwrap_or(0.0) * if stretch > 0.0 { stretch } else { 1.0 } - letter

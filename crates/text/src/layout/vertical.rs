@@ -103,7 +103,6 @@ impl<'a> VMetrics<'a> {
     }
 
     fn vertical_origin(&self, gid: u32) -> Option<f32> {
-        use skrifa::MetadataProvider;
         use skrifa::raw::TableProvider;
         let f = self.font.as_ref()?;
         let g = skrifa::GlyphId::new(gid);
