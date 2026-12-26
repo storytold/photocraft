@@ -620,6 +620,10 @@ mod tab_title_multichannel_tests;
 mod tab_unsaved_mark_spacing_tests;
 
 #[cfg(test)]
+#[path = "document_tab_shrink_tests.rs"]
+mod document_tab_shrink_tests;
+
+#[cfg(test)]
 #[path = "document_tab_background_title_tests.rs"]
 mod document_tab_background_title_tests;
 
