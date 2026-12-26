@@ -1509,6 +1509,8 @@ impl Session {
         let mut opts = import_options(self.prefs());
         // An interactive raw open keeps its sensor data for the Camera Raw dialog it may show.
         opts.keep_raw = confirm_damage && self.prefs().raw_defaults.open_in_camera_raw;
+        // An interactive caller shows what is damaged and asks before the document opens.
+        opts.salvage_pcraft = confirm_damage;
         opts.psd_high_memory_approved = approve_high_memory;
         opts.psd_approved_estimate = approved_estimate;
         let test_memory_scope = photocraft_io::memory::TestMemoryScope::capture();
@@ -1641,7 +1643,7 @@ impl Session {
                     let document_fonts = document_fonts.families;
                     crate::file_cmds::tag_exr_colorspace(s, &name_a, &mut r.document);
                     crate::file_cmds::raw_defaults(s, &r.warnings, &mut r.document);
-                    let raw = r.warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE));
+                    let raw = photocraft_io::raw::was_developed(&r.warnings);
                     let damaged = confirm_damage && damaged;
                     let question = s.color().open_question(&r.document).filter(|_| !raw);
                     if damaged || question.is_some() {

@@ -233,6 +233,27 @@ pub fn load_from_bytes_with(bytes: &[u8], opts: &LoadOptions) -> Result<Document
     store::load(&src, opts)
 }
 
+/// What of a document [`load_from_bytes_salvaging`] could not read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Damage {
+    /// The part it belongs to, such as `layer "Sky"` or `channel "Alpha 1"`.
+    pub part: String,
+    /// How many of the part's tiles (256×256 pixels each) are blank instead.
+    pub tiles: usize,
+}
+
+/// [`load_from_bytes`] for a file a person wants back although some of it is damaged: a tile that is
+/// missing or doesn't match its hash is left blank and reported instead of failing the load.
+/// Everything else (the manifest, embedded data, the limits) fails as usual. The decoders report a
+/// tile they ran out of memory for like a damaged one, so that is taken for damage too.
+///
+/// The document no longer holds all that the file does, so the caller must say what is missing and
+/// must not write the document over the file.
+pub fn load_from_bytes_salvaging(bytes: &[u8], opts: &LoadOptions) -> Result<(Document, Vec<Damage>)> {
+    let src = store::ZipSource::new(bytes)?;
+    store::load_salvaging(&src, opts)
+}
+
 /// Load while reporting the tile/blob bytes already counted by the native loader.
 /// Nested-document consumers can share a byte allowance across embedded bundles, rather than
 /// granting the full per-bundle allowance at every nesting level. This is not process RSS.

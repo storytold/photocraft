@@ -42,7 +42,8 @@ pub struct DocState {
     /// Anchor of range selection (the last plainly or command-clicked layer).
     pub layer_anchor: Option<LayerId>,
     pub path: Option<String>,
-    /// Original filename supplied when this document was admitted from bytes, when it has no path.
+    /// The filename Save suggests while the document has no path: the original one when it was
+    /// admitted from bytes, another one when its file is damaged and must stay as it is.
     /// Transient session metadata, not part of the document or its history.
     pub source_filename: Option<String>,
     /// An Affinity document (or its preview) must not acquire the native source as its Save path.

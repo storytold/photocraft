@@ -54,8 +54,9 @@ pub(crate) trait Sink {
 }
 
 pub(crate) trait Fetch {
-    /// Canonical (little-endian) tile bytes of the given expected length.
-    fn tile(&mut self, hash: &str, len: usize) -> Result<Vec<u8>>;
+    /// Canonical (little-endian) tile bytes of the given expected length. The inner error says that the stored tile
+    /// itself is missing or damaged; the outer one is a limit or a manifest that can't be right about the tile.
+    fn tile(&mut self, hash: &str, len: usize) -> Result<Result<Vec<u8>>>;
     fn blob(&mut self, hash: &str) -> Result<Arc<Vec<u8>>>;
     /// Fetch an optional display payload without allocating beyond its stricter limit.
     fn blob_bounded(&mut self, hash: &str, limit: usize) -> Result<Arc<Vec<u8>>>;
@@ -411,6 +412,32 @@ pub(crate) struct Loader<'a> {
     /// budget once per distinct tile and hands every reference the same copy-on-write `Arc`
     /// (#3315). Grouped by sample type: in-memory byte order depends on it.
     pub tiles: std::collections::HashMap<SampleType, std::collections::HashMap<Hash, Arc<Tile>>>,
+    /// Leave damaged tiles blank and note them here, rather than fail the load.
+    pub salvage: Option<&'a mut Salvage>,
+}
+
+/// The damaged tiles a salvaging load came across.
+#[derive(Default)]
+pub(crate) struct Salvage {
+    /// The part of the document being read.
+    part: String,
+    pub damage: Vec<crate::Damage>,
+    /// Tiles already found damaged, by the length they were read at: one can be referenced many times.
+    bad: std::collections::HashMap<Hash, usize>,
+    /// How many tiles were left blank so far.
+    blank: usize,
+    /// Stored ids of the layers whose own pixels are blank in places.
+    layers: std::collections::HashSet<u64>,
+}
+
+impl Salvage {
+    fn note(&mut self) {
+        self.blank += 1;
+        match self.damage.last_mut() {
+            Some(last) if last.part == self.part => last.tiles += 1,
+            _ => self.damage.push(crate::Damage { part: self.part.clone(), tiles: 1 }),
+        }
+    }
 }
 
 impl Loader<'_> {
@@ -443,12 +470,14 @@ impl Loader<'_> {
         // Both edges of a tile's rectangle must fit in i32 (`TileCoord::rect` multiplies by the
         // tile size): -8388608 ..= 8388606. A damaged manifest can name any index (#938).
         let fits = |i: i32| i.checked_mul(TILE_SIZE).is_some() && i.checked_add(1).and_then(|e| e.checked_mul(TILE_SIZE)).is_some();
+        // The places a damaged tile left blank: `s` holds nothing there.
+        let mut blank = std::collections::HashSet::new();
         for t in &m.tiles {
             if !fits(t.tx) || !fits(t.ty) {
                 return Err(FormatError::corrupt(format!("tile ({}, {}) is outside the coordinate range", t.tx, t.ty)));
             }
             let c = TileCoord::new(t.tx, t.ty);
-            if s.tile(c).is_some() {
+            if s.tile(c).is_some() || blank.contains(&c) {
                 return Err(FormatError::corrupt(format!("duplicate tile ({}, {})", t.tx, t.ty)));
             }
             if let Some(tile) = self.tiles.get(&f.sample).and_then(|m| m.get(&t.hash)) {
@@ -460,7 +489,26 @@ impl Loader<'_> {
                 s.put_tiles([(c, tile.clone())]);
                 continue;
             }
-            let mut bytes = self.fetch.tile(&t.hash, len)?;
+            if let Some(salvage) = self.salvage.as_deref_mut()
+                && let Some(&known) = salvage.bad.get(&t.hash)
+            {
+                if known != len {
+                    return Err(FormatError::corrupt(format!("tile {} is referenced with different sizes", t.hash)));
+                }
+                salvage.note();
+                blank.insert(c);
+                continue;
+            }
+            let mut bytes = match (self.fetch.tile(&t.hash, len)?, self.salvage.as_deref_mut()) {
+                (Ok(bytes), _) => bytes,
+                (Err(_), Some(salvage)) => {
+                    salvage.bad.insert(t.hash.clone(), len);
+                    salvage.note();
+                    blank.insert(c);
+                    continue;
+                }
+                (Err(e), None) => return Err(e),
+            };
             swap_to_le(&mut bytes, f.sample);
             s.tile_mut(c).bytes_mut().copy_from_slice(&bytes);
             if let Some(tile) = s.tile(c) {
@@ -468,6 +516,13 @@ impl Loader<'_> {
             }
         }
         Ok(s)
+    }
+
+    /// Name the part read from here on, for [`Salvage`].
+    fn reading(&mut self, part: impl FnOnce() -> String) {
+        if let Some(salvage) = self.salvage.as_deref_mut() {
+            salvage.part = part();
+        }
     }
 
     fn opt_surface(&mut self, m: &Option<SurfaceM>) -> Result<Option<Surface>> {
@@ -550,9 +605,11 @@ impl Loader<'_> {
     /// One layer, given its already converted group children.
     #[inline(never)]
     fn layer_with(&mut self, m: &LayerM, children: Vec<Layer>) -> Result<Layer> {
+        self.reading(|| format!("layer \"{}\"", m.name));
         // Unusable frame metadata is dropped rather than making the whole document unreadable;
         // the group and its vector mask still load.
         let frame = m.frame.clone().filter(|f| f.valid() && matches!(m.content, ContentM::Group { .. }));
+        let blank = self.salvage.as_deref().map_or(0, |salvage| salvage.blank);
         let content = match &m.content {
             ContentM::Raster { surface } => LayerContent::Raster(self.surface(surface)?),
             ContentM::Group { expanded, artboard, frame_stroke, .. } => {
@@ -661,13 +718,16 @@ impl Loader<'_> {
                 psd_raw: self.opt_blob(psd_raw)?,
                 filters_enabled: *filters_enabled,
                 filter_mask: match filter_mask {
-                    Some(mm) => Some(LayerMask {
-                        surface: self.surface(&mm.surface)?,
-                        enabled: mm.enabled,
-                        linked: mm.linked,
-                        density: mm.density,
-                        feather: mm.feather,
-                    }),
+                    Some(mm) => {
+                        self.reading(|| format!("the smart filter mask of layer \"{}\"", m.name));
+                        Some(LayerMask {
+                            surface: self.surface(&mm.surface)?,
+                            enabled: mm.enabled,
+                            linked: mm.linked,
+                            density: mm.density,
+                            feather: mm.feather,
+                        })
+                    }
                     None => None,
                 },
                 warp: warp.clone().filter(|w| w.mesh.as_ref().is_none_or(|m| m.is_valid())),
@@ -678,12 +738,17 @@ impl Loader<'_> {
             }),
             ContentM::Filter { filter } => LayerContent::Filter(filter.clone()),
         };
+        if let Some(salvage) = self.salvage.as_deref_mut().filter(|salvage| salvage.blank > blank) {
+            salvage.layers.insert(m.id);
+        }
+        self.reading(|| format!("the mask of layer \"{}\"", m.name));
         let mask = match &m.mask {
             Some(mm) => {
                 Some(LayerMask { surface: self.surface(&mm.surface)?, enabled: mm.enabled, linked: mm.linked, density: mm.density, feather: mm.feather })
             }
             None => None,
         };
+        self.reading(|| format!("layer \"{}\"", m.name));
         let fill_cache = match &m.fill_cache {
             Some(fc) => Some(FillCache { fill: fc.fill.clone(), surface: self.surface(&fc.surface)? }),
             None => None,
@@ -792,6 +857,7 @@ impl Loader<'_> {
             if p.width > max || p.height > max {
                 return Err(FormatError::LimitExceeded(format!("pattern `{}` is {}×{} px (max {max} per side)", p.name, p.width, p.height)));
             }
+            self.reading(|| format!("pattern \"{}\"", p.name));
             patterns.push(Pattern {
                 id: p.id.clone(),
                 name: p.name.clone(),
@@ -824,6 +890,7 @@ impl Loader<'_> {
                 vd.layer = self.id_map.get(&vd.layer.0).copied().unwrap_or(LayerId(u64::MAX - vd.layer.0.min(u64::MAX / 2)));
             }
         }
+        self.reading(|| "the selection".into());
         let id = if self.preserve_ids { DocId(m.id) } else { DocId::fresh() };
         let mut doc = Document {
             id,
@@ -866,8 +933,11 @@ impl Loader<'_> {
         };
         // Saved only while they held for the layer as saved, so they pair with its pixels as
         // loaded. Optional side data: indices of a layer the file doesn't hold, or damaged ones,
-        // are dropped (Color Table then maps by nearest colour) rather than failing the open.
-        doc.color_indices = m.color_indices.as_ref().and_then(|c| {
+        // are dropped (Color Table then maps by nearest colour) rather than failing the open. They
+        // wouldn't pair with their layer's blank tiles either, and are never salvaged.
+        let salvage = self.salvage.take();
+        let intact = |layer: u64| salvage.as_ref().is_none_or(|salvage| !salvage.layers.contains(&layer));
+        doc.color_indices = m.color_indices.as_ref().filter(|c| intact(c.layer)).and_then(|c| {
             let layer = *self.id_map.get(&c.layer)?;
             let pixels = doc.layer(layer)?.surface()?.clone();
             Some(ColorIndices { layer, pixels, indices: self.surface(&c.indices).ok()? })
@@ -876,6 +946,7 @@ impl Loader<'_> {
     }
 
     fn channel(&mut self, c: &ChannelM) -> Result<AlphaChannel> {
+        self.reading(|| format!("channel \"{}\"", c.name));
         Ok(AlphaChannel { name: c.name.clone(), surface: self.surface(&c.surface)?, spot: c.spot, color: c.color, opacity: c.opacity, indicates: c.indicates })
     }
 }

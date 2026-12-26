@@ -1,7 +1,8 @@
-//! Interactive opening confirmations: damaged PSD data and Color Settings questions.
+//! Interactive opening confirmations: damaged PSD or `.pcraft` data and Color Settings questions.
 //! A decoded file is held back while its standard, agent-accessible dialog asks what to do.
 //! Damage confirmation comes first; Continue admits the file normally once any profile question
-//! is answered, with no persistent save restriction. Cancelling damage discards just that file;
+//! is answered, with no persistent save restriction for a PSD; a damaged `.pcraft` opens read-only,
+//! so Save asks for a new name and the damaged file stays. Cancelling damage discards just that file;
 //! cancelling a profile question retains its existing behaviour of cancelling the whole queue.
 //! Files that finish reading while a prompt is up wait their turn.
 
@@ -30,9 +31,9 @@ pub(crate) struct MemoryTag {
 /// A file read and decoded, waiting to open.
 pub struct Held {
     pub doc: Document,
-    /// The source is read-only (an Affinity file): Save doesn't write back to it.
+    /// The source is read-only (an Affinity file, a damaged `.pcraft`): Save doesn't write back to it.
     pub read_only: bool,
-    /// Ask whether to continue before adding a damaged PSD or showing its profile prompt.
+    /// Ask whether to continue before adding a damaged file or showing its profile prompt.
     /// Discarded after the answer: it does not become a document or save restriction.
     pub damage_pending: bool,
     pub name: String,
@@ -327,20 +328,45 @@ pub fn answer_remembering(app: &mut PhotocraftApp, action: &str) -> Result<Value
     r
 }
 
-/// Shows the framework's damaged-file prompt for the first damaged PSD waiting in the open queue,
+/// Shows the framework's damaged-file prompt for the first damaged file waiting in the open queue,
 /// with its decoding warnings. Another family's prompt being open leaves the file waiting: the
 /// next `take` pass tries again.
 fn show_damage(app: &mut PhotocraftApp) {
     let Some(front) = app.held_opens.front().filter(|h| h.damage_pending) else { return };
+    let consequence = if front.read_only {
+        tl!(
+            "If you continue, the damaged areas are blank. Save asks for a new name, so the original file stays as it is. If the computer was low on memory, close other files and open it again first."
+        )
+    } else {
+        tl!("If you continue, saving over the original may permanently discard unreadable data. Save a copy to keep the original.")
+    };
     let prompt = StandardPrompt::damaged_file(front.name.clone())
-        .paragraph(tl!("If you continue, saving over the original may permanently discard unreadable data. Save a copy to keep the original."))
-        .lines(front.warnings.iter().cloned().map(Label::from))
+        .paragraph(consequence)
+        .lines(damage_lines(&front.warnings).into_iter().map(Label::from))
         .tag(DamageTag);
     let _ = alerts::open_prompt(app, prompt);
 }
 
+/// The question's lines: the warnings, or the first of them and how many more there are, so a file
+/// damaged in many places leaves room for the buttons.
+pub(crate) fn damage_lines(warnings: &[String]) -> Vec<String> {
+    const MOST: usize = 20;
+    let mut lines: Vec<_> = warnings.iter().take(MOST).cloned().collect();
+    if let Some(more) = warnings.len().checked_sub(MOST).filter(|&more| more > 0) {
+        lines.push(crate::i18n::fmt(tl!("and {n} more"), &[("n", &more.to_string())]));
+    }
+    lines
+}
+
+/// The name for what could be read of the damaged file `name`.
+pub(crate) fn recovered_name(name: &str) -> String {
+    let stem = std::path::Path::new(name).file_stem().unwrap_or_default().to_string_lossy();
+    format!("{}.{}", crate::i18n::fmt(tl!("{name} (recovered)"), &[("name", &stem)]), photocraft_format::EXTENSION)
+}
+
 /// Continue or discard this file only, then move the queue forward. Accepting does not
-/// mark the document read-only: Save, Export, scripts and web downloads work normally.
+/// mark the document read-only (a `.pcraft` file's import already did, and it gets a new name): Save, Export, scripts and
+/// web downloads work normally.
 pub(crate) fn answer_damage(app: &mut PhotocraftApp, accept: bool) -> Result<Value, String> {
     let Some(front) = app.held_opens.front_mut().filter(|h| h.damage_pending) else {
         return Err("no damaged PSD is waiting for confirmation".into());
@@ -348,6 +374,10 @@ pub(crate) fn answer_damage(app: &mut PhotocraftApp, accept: bool) -> Result<Val
     let name = front.name.clone();
     if accept {
         front.damage_pending = false;
+        // The document's own name, so that a crash recovery copy doesn't suggest the original's.
+        if front.read_only {
+            front.doc.name = recovered_name(&name);
+        }
     } else {
         app.held_opens.pop_front();
         if let Some(pos) = app.prompt_order.iter().position(|p| *p == PromptKind::Open) {
