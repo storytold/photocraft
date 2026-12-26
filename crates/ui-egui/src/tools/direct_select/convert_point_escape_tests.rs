@@ -119,7 +119,7 @@ fn convert_point_escape_puts_the_shape_path_and_the_work_path_away() {
     escape(&mut app);
     assert!(paths.iter().all(|path| shown(&app, *path).is_none()), "both outlines are hidden");
     assert_eq!(app.ui.selected_path, None);
-    assert!(!crate::vector_ui::work_path_shown(&app), "the path commands of the menus do not reach it either");
+    assert_eq!(crate::vector_ui::active_path_name(&app), None, "the path commands of the menus reach neither");
     for [x, y] in corners {
         drag(&mut app, [x, y], [x + 40.0, y - 30.0], Modifiers::NONE);
     }
@@ -138,6 +138,7 @@ fn convert_point_escape_puts_the_shape_path_and_the_work_path_away() {
     app.sync_views();
     assert!(shown(&app, PathRef::Layer(id)).is_some(), "the changed shape path is shown again");
     assert!(shown(&app, PathRef::Work).is_none());
+    assert_eq!(crate::vector_ui::active_path_name(&app).as_deref(), Some("layer"));
     let n = steps(&app);
 
     // So does selecting the Work Path in the Paths panel, and it converts again.
