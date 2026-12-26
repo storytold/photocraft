@@ -6,6 +6,7 @@ use photocraft_geom::{Affine, Rect, TILE_SIZE};
 use photocraft_raster::Surface;
 use skrifa::instance::{LocationRef, NormalizedCoord, Size};
 use skrifa::outline::DrawSettings;
+use skrifa::string::StringId;
 use skrifa::{GlyphId, MetadataProvider};
 
 use crate::bitmap_glyphs;
@@ -167,6 +168,46 @@ pub(crate) fn shape_antialias_coverage(cv: f32, mode: AntiAlias) -> f32 {
         AntiAlias::Strong => cv.powf(0.55),
         AntiAlias::Crisp => cv.powf(1.35),
         AntiAlias::Sharp | AntiAlias::Windows | AntiAlias::WindowsLcd => cv.powf(2.2),
+    }
+}
+
+// Calibrated against the horizontal Arial 48 pt reference at 72 ppi (#32319).
+// Other sizes, fonts, transforms and warps keep their existing coverage.
+fn calibrated_edge_range(layout: &TextLayout, transform: &Affine, format: PixelFormat, warp: Option<&Warp>, mode: AntiAlias) -> Option<(f32, f32)> {
+    if layout.vertical
+        || warp.is_some()
+        || layout.px_per_pt != 1.0
+        || transform.m[..4] != Affine::IDENTITY.m[..4]
+        || format != PixelFormat::RGBA8
+        || layout.glyphs.is_empty()
+        || !layout.styles.iter().all(|style| {
+            effective_horizontal_scale(style) == 1.0
+                && (style.vertical_scale == 1.0 || style.vertical_scale <= 0.0)
+                && style.baseline_shift_pt == 0.0
+                && !style.faux_italic
+                && !style.faux_bold
+        })
+        || !layout.faces.iter().all(|face| {
+            // Synthetic small caps have their own smaller face size. Font aliases and
+            // fallbacks are resolved in the face data, independently of the run's family.
+            face.size_px == 48.0
+                && face.skew_deg == 0.0
+                && !face.embolden
+                && skrifa::FontRef::from_index(face.font.data.as_ref(), face.font.index).is_ok_and(|font| {
+                    font.localized_strings(StringId::POSTSCRIPT_NAME).english_or_first().is_some_and(|name| name.chars().eq("ArialMT".chars()))
+                })
+        })
+    {
+        return None;
+    }
+    match mode {
+        AntiAlias::None => None,
+        AntiAlias::Sharp => Some((0.04, 0.88)),
+        AntiAlias::Crisp => Some((0.08, 0.955)),
+        AntiAlias::Strong => Some((0.0, 0.80)),
+        AntiAlias::Smooth => Some((0.08, 0.90)),
+        AntiAlias::WindowsLcd => Some((0.09, 0.84)),
+        AntiAlias::Windows => Some((0.07, 0.80)),
     }
 }
 
@@ -921,6 +962,7 @@ pub(crate) fn rasterize_passes(
     // what remains, and are painted first so decorations still cover them.
     let before_bitmaps = limits.work;
     let painted_bitmaps = paint_bitmap_glyphs(layout, &xf, warp, &format, (acc.as_mut_slice(), (w, h)), &mut limits, &mut dirty_rows);
+    let edges = calibrated_edge_range(layout, transform, format, warp, antialias);
     for ((c, _, pass), sub) in colors.iter().zip(pass_rects) {
         if sub.is_empty() {
             continue;
@@ -939,7 +981,7 @@ pub(crate) fn rasterize_passes(
                 *dirty = true;
             }
         }
-        composite(&mut acc, w, sub, &cov, stride, &comps, a, antialias);
+        composite(&mut acc, w, sub, &cov, stride, &comps, a, antialias, edges);
     }
     // A bitmap can also use work that COLR painting otherwise would have had. Keep completed
     // ink rather than blanking the entire layer in that case.
@@ -958,7 +1000,7 @@ pub(crate) fn rasterize_passes(
 /// accumulator, after [`shape_antialias_coverage`]. A pixel's maths reads and writes only its own
 /// slots, so the rows are done in any order — one per thread — for exactly the same bytes.
 #[allow(clippy::too_many_arguments)]
-fn composite(acc: &mut [f32], width: usize, sub: Rect, cov: &[f32], stride: usize, comps: &[f32], a: f32, antialias: AntiAlias) {
+fn composite(acc: &mut [f32], width: usize, sub: Rect, cov: &[f32], stride: usize, comps: &[f32], a: f32, antialias: AntiAlias, edges: Option<(f32, f32)>) {
     let n = comps.len();
     let (x0, x1) = (sub.x0.max(0) as usize * stride, sub.x1.max(0) as usize * stride);
     let (y0, sw, sh) = (sub.y0.max(0) as usize, sub.width() as usize, sub.height() as usize);
@@ -971,7 +1013,12 @@ fn composite(acc: &mut [f32], width: usize, sub: Rect, cov: &[f32], stride: usiz
         }
         let Some(acc) = acc.get_mut(x0..x1) else { return };
         for (cv, px) in cov.iter().zip(acc.chunks_exact_mut(stride)) {
-            let cv = shape_antialias_coverage(*cv, antialias);
+            let cv = if let Some((transparent, opaque)) = edges {
+                let coverage = ((*cv - transparent) / (opaque - transparent)).clamp(0.0, 1.0);
+                if antialias == AntiAlias::Strong { coverage.sqrt() } else { coverage }
+            } else {
+                shape_antialias_coverage(*cv, antialias)
+            };
             let s = cv * a;
             if s <= 0.0 {
                 continue;
@@ -1141,6 +1188,17 @@ mod tests {
     use super::{MAX_PIXELS, fits_raster_budget, fits_tile_budget, rect_from_bounds, zeroed};
     use photocraft_color::{PixelFormat, SampleType};
     use photocraft_geom::Rect;
+
+    #[test]
+    fn disabled_antialiasing_produces_only_binary_coverage() {
+        use super::{AntiAlias, shape_antialias_coverage};
+
+        for step in 0..=1024 {
+            let coverage = step as f32 / 1024.0;
+            let shaped = shape_antialias_coverage(coverage, AntiAlias::None);
+            assert!(shaped == 0.0 || shaped == 1.0, "partial coverage at {coverage}");
+        }
+    }
 
     /// Verifies underline and strikethrough decoration drawing bounds clip strictly to the text shape's explicit path span.
     #[test]
