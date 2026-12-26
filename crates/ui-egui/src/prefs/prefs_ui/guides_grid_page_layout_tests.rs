@@ -79,7 +79,7 @@ fn guides_grid_and_slices_groups_hold_their_rows_in_order() {
     assert!(tops.is_sorted_by(|a, b| a < b), "top to bottom {rows:?}: {tops:?}");
 }
 
-/// Every colour row is drawn by one function, so one row with Custom… and the one without it stand for all.
+/// One function draws the guide, grid and slice colour rows, so one row with Custom… and the one without it stand for them.
 #[test]
 fn the_rows_list_their_colours_and_styles_and_ok_saves_the_picks() {
     let mut h = page(json!({
@@ -103,12 +103,10 @@ fn the_rows_list_their_colours_and_styles_and_ok_saves_the_picks() {
 
     pick(&mut h, "Canvas guide color", "Green");
     assert_eq!(shown(&h, "Canvas guide color").as_deref(), Some("Green"));
-    // The artboard rows edit their own settings, not the canvas guides'.
-    pick(&mut h, "Artboard guide color", "Yellow");
-    pick(&mut h, "Artboard guide style", "Dashed Lines");
-    assert_eq!(shown(&h, "Canvas guide style").as_deref(), Some("Lines"));
     pick(&mut h, "Canvas guide style", "Dashed Lines");
     pick(&mut h, "Grid style", "Dots");
+    h.get_by_role_and_label(Role::CheckBox, "Show Slice Numbers").click();
+    h.run_steps(3);
     h.get_by_label("Choose smart guide color").click();
     h.run_steps(3);
     let picker = h.state().top_dialog().expect("the smart guide colour picker");
@@ -119,10 +117,9 @@ fn the_rows_list_their_colours_and_styles_and_ok_saves_the_picks() {
     ok(&mut h);
     let saved = &h.state().session.prefs().guides_grid_and_slices;
     assert_eq!(saved.guide_color, "#4aff4a");
-    assert_eq!(saved.artboard_guide_color, "#ffff4a");
-    assert_eq!(saved.artboard_guide_style, GuideLineStyle::Dashed);
     assert_eq!(saved.smart_guide_color, "#123456");
     assert_eq!(saved.slice_color, "#123abc", "a colour the list lacks is kept");
+    assert!(!saved.show_slice_numbers);
     assert_eq!(saved.guide_style, GuideLineStyle::Dashed);
     assert_eq!(saved.grid_style, LineStyle::Dots);
 }

@@ -33,6 +33,11 @@ fn advance_clock(h: &mut H, seconds: f64) {
     h.input_mut().time = None;
 }
 
+/// A description or tooltip without the window's restart note and its last full stop.
+fn plain(text: &str) -> &str {
+    text.strip_suffix("Applies at next launch.").unwrap_or(text).trim_end().trim_end_matches('.')
+}
+
 /// The tooltips shown once the pointer has rested on `label`'s check box past the tooltip delay.
 fn hover(h: &mut H, label: &str) -> Vec<String> {
     h.hover_at(egui::pos2(5.0, 995.0));
@@ -53,7 +58,7 @@ fn every_workspace_checkbox_has_its_own_tooltip_respecting_the_preference() {
     // A check box's tip is its accessible description, so the tree names them all without a hover.
     let controls: Vec<(String, String)> = h
         .query_all_by_role(Role::CheckBox)
-        .filter_map(|node| Some((node.accesskit_node().label()?, node.accesskit_node().description().unwrap_or_default())))
+        .filter_map(|node| Some((node.accesskit_node().label()?, plain(&node.accesskit_node().description().unwrap_or_default()).to_string())))
         .collect();
     assert!(controls.len() >= 6, "the Workspace checkboxes: {controls:?}");
     assert!(controls.iter().any(|(label, _)| label.eq_ignore_ascii_case("Remember workspace changes")), "the PhotoCraft setting is present");
@@ -64,7 +69,7 @@ fn every_workspace_checkbox_has_its_own_tooltip_respecting_the_preference() {
     let (label, tip) = &controls[0];
     let shown = hover(&mut h, label);
     assert_eq!(shown.len(), 1, "{label}: {shown:?}");
-    assert_eq!(shown[0].trim_end_matches('.'), tip.trim_end_matches('.'), "{label}: the accessible description explains the setting too");
+    assert_eq!(plain(&shown[0]), tip, "{label}: the accessible description explains the setting too");
     h.state_mut().run("prefs.set", json!({"path": "notifications.showTooltips", "value": false})).unwrap();
     h.run_steps(3);
     let shown = hover(&mut h, label);

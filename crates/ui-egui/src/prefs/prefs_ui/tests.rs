@@ -1388,7 +1388,7 @@ fn damaged_cases() -> (Vec<Loaded>, Vec<Case>) {
     }));
     // A tool-colour preset with an invalid channel is refused and leaves the remembered colours alone.
     let mut restarts = Vec::new();
-    for bad_channel in [json!(1e100), json!("red")] {
+    for bad_channel in [json!(1e100), json!("red"), json!(true), json!({}), json!([])] {
         restarts.push(Case {
             name: "tool colours after an invalid preset",
             seed: None,
@@ -1894,27 +1894,27 @@ fn tool_colors_keep_the_background_profile_across_history_churn_and_restart() {
     for i in 0..photocraft_engine::ToolState::CMYK_PICKS {
         enter("foreground", [0.5, i as f32 / photocraft_engine::ToolState::CMYK_PICKS as f32, 0.1, 0.2]);
     }
-    let open_picker = |app: &mut PhotocraftApp| {
-        app.run("file.new", json!({"width":8, "height":8, "mode":"rgb"})).unwrap();
-        let id = color_picker_ui::open(app, "background");
-        let picked = color_picker_ui::testing::current(app, id).unwrap();
+    let check = |app: Box<PhotocraftApp>| {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
+        h.state_mut().run("file.new", json!({"width":8, "height":8, "mode":"rgb"})).unwrap();
+        let id = color_picker_ui::open(h.state_mut(), "background");
+        h.run_steps(6);
+        let picked = color_picker_ui::testing::current(h.state(), id).unwrap();
         assert!(same_inks(inks_of(&picked).expect("background inks should be visible"), typed));
-        id
+        // The model can keep the inks even when the displayed fields have re-separated them.
+        let shown = ["Cyan", "Magenta", "Yellow", "Black"].map(|name| {
+            h.get_by_role_and_label(Role::SpinButton, name).accesskit_node().value().unwrap().trim().trim_end_matches('%').trim().parse::<u8>().unwrap()
+        });
+        assert_eq!(shown, typed.map(|v| (v * 100.0).round() as u8));
+        crate::dialogs::testing::cancel(h.state_mut(), id).unwrap();
+        h
     };
-    let id = open_picker(&mut app);
-    crate::dialogs::testing::cancel(&mut app, id).unwrap();
-    crate::tool_memory::save_on_exit(&mut app).unwrap();
-
-    // The model can keep the inks even when the displayed fields have re-separated them, so read the fields once.
-    use egui::accesskit::Role;
-    use egui_kittest::kittest::{NodeT, Queryable};
-    let mut h = crate::input::shortcut_dispatch::tests::app_harness(app_on(&store));
-    open_picker(h.state_mut());
-    h.run_steps(6);
-    let shown = ["Cyan", "Magenta", "Yellow", "Black"].map(|name| {
-        h.get_by_role_and_label(Role::SpinButton, name).accesskit_node().value().unwrap().trim().trim_end_matches('%').trim().parse::<u8>().unwrap()
-    });
-    assert_eq!(shown, typed.map(|v| (v * 100.0).round() as u8));
+    let mut h = check(app);
+    crate::tool_memory::save_on_exit(h.state_mut()).unwrap();
+    drop(h);
+    check(app_on(&store));
 }
 
 #[test]
@@ -2439,24 +2439,30 @@ fn reset_section_on_type_keeps_the_favourite_fonts() {
     assert_eq!(stored(&store)["type"]["favoriteFonts"], json!(["Bebas Neue"]));
 }
 
-/// The inactive artboard guides' row is live only while its check box is ticked, and keeps its choices when it is not.
-/// The rows' lists and swatches are `guides_grid_page_layout_tests`' matter.
+/// Artboard settings share the Preferences draft, including changes from the window's colour picker.
 #[test]
 fn artboard_guide_controls_gate_inactive_edits_and_keep_choices_on_reopen() {
     use crate::color_picker_ui::{self, PickWindow};
     use egui::accesskit::Role;
     use egui_kittest::kittest::{NodeT, Queryable};
     let (_, store) = app_with_store();
-    let mut h = prefs_harness(&store, "guidesGridAndSlices", vec2(1280.0, 900.0), |app| {
-        app.run("prefs.set", json!({"path": "guidesGridAndSlices.showInactiveArtboardGuides", "value": true})).unwrap();
-    });
+    let mut h = prefs_harness(&store, "guidesGridAndSlices", vec2(1280.0, 900.0), |_| {});
     let inactive = ["Inactive artboard guide color", "Inactive artboard guide style", "Choose inactive artboard guide color"];
+    for label in inactive {
+        assert!(h.get_by_label(label).accesskit_node().is_disabled(), "{label}");
+    }
+    h.get_by_label("Show Inactive Artboard Guides").click();
+    h.run_steps(3);
     for label in inactive {
         assert!(!h.get_by_label(label).accesskit_node().is_disabled(), "{label}");
     }
     h.get_by_role_and_label(Role::ComboBox, inactive[0]).click();
     h.run_steps(2);
     h.get_by_label("Green").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::ComboBox, "Artboard guide style").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::ListBoxOption, "Dashed Lines").click();
     h.run_steps(2);
     h.get_by_role_and_label(Role::ComboBox, inactive[0]).click();
     h.run_steps(2);
@@ -2467,16 +2473,28 @@ fn artboard_guide_controls_gate_inactive_edits_and_keep_choices_on_reopen() {
     h.run_steps(3);
     h.get_by_label("Show Inactive Artboard Guides").click();
     h.run_steps(3);
-    for label in inactive {
-        assert!(h.get_by_label(label).accesskit_node().is_disabled(), "{label}");
-    }
+    assert!(h.get_by_label(inactive[0]).accesskit_node().is_disabled());
     assert_eq!(h.get_by_label(inactive[0]).accesskit_node().value().as_deref(), Some("Green"));
+    h.get_by_label("Show Inactive Artboard Guides").click();
+    h.run_steps(3);
+    h.get_by_label("Choose artboard guide color").click();
+    h.run_steps(3);
+    assert!(color_picker_ui::window_picker_open(h.state(), PickWindow::Preferences));
+    let dialog = h.state().top_dialog().expect("artboard colour picker");
+    color_picker_ui::testing::set_color(h.state_mut(), dialog, "#123456");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(!color_picker_ui::window_picker_open(h.state(), PickWindow::Preferences));
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Artboard guide color").accesskit_node().value().as_deref(), Some("Custom…"));
     h.get_by_label("OK").click();
     h.run_steps(4);
     let reopened = app_on(&store);
     let prefs = &reopened.session.prefs().guides_grid_and_slices;
-    assert!(!prefs.show_inactive_artboard_guides);
+    assert_eq!(prefs.artboard_guide_color, "#123456");
+    assert_eq!(prefs.artboard_guide_style, prefs::GuideLineStyle::Dashed);
+    assert!(prefs.show_inactive_artboard_guides);
     assert_eq!(prefs.inactive_artboard_guide_color, "#4aff4a");
+    assert_eq!(prefs.inactive_artboard_guide_style, prefs::GuideLineStyle::Dashed);
 }
 
 /// #13588: a scratch disk's Browse… asks for a folder and fills that disk's path in the window's draft only; a
@@ -2586,8 +2604,17 @@ fn the_compositing_checkboxes_persist_their_choice() {
 
     let (_, files) = app_with_store();
     let mut h = prefs_harness(&files, "performance", vec2(1400.0, 1000.0), |_| {});
-    // Both are ticked on a new install, edit the draft only and are saved by OK.
-    for label in ["Foreground Composite Caching", "Multithreaded compositing"] {
+    let read = |app: &PhotocraftApp| {
+        let performance = &app.session.prefs().performance;
+        (performance.foreground_composite_caching, performance.multithreaded_compositing)
+    };
+    // Both are ticked on a new install. Each edits the draft only and OK saves it, one at a time so a mix-up shows.
+    for (label, before, after) in [("Foreground Composite Caching", (true, true), (false, true)), ("Multithreaded compositing", (false, true), (false, false))]
+    {
+        if !crate::prefs_ui::window_open(h.state()) {
+            crate::prefs_ui::open_preferences(h.state_mut(), "performance");
+            h.run_steps(5);
+        }
         let checkbox = h.get_by_role_and_label(Role::CheckBox, label);
         assert_eq!(checkbox.accesskit_node().toggled(), Some(Toggled::True), "{label}");
         checkbox.scroll_to_me();
@@ -2595,15 +2622,12 @@ fn the_compositing_checkboxes_persist_their_choice() {
         h.get_by_role_and_label(Role::CheckBox, label).click();
         h.run_steps(3);
         assert_eq!(h.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled(), Some(Toggled::False), "{label}");
+        assert_eq!(read(h.state()), before, "{label} edits the draft");
+        crate::dialogs::testing::confirm(h.state_mut(), craft::ui::dialog::dialog_id("photocraft.preferences")).unwrap();
+        save_preferences(h.state_mut()).unwrap();
+        assert_eq!(read(&app_on(&files)), after, "{label}");
+        h.run_steps(3);
     }
-    let read = |app: &PhotocraftApp| {
-        let performance = &app.session.prefs().performance;
-        (performance.foreground_composite_caching, performance.multithreaded_compositing)
-    };
-    assert_eq!(read(h.state()), (true, true), "the check boxes edit the draft");
-    crate::dialogs::testing::confirm(h.state_mut(), craft::ui::dialog::dialog_id("photocraft.preferences")).unwrap();
-    save_preferences(h.state_mut()).unwrap();
-    assert_eq!(read(&app_on(&files)), (false, false));
 }
 
 /// #18831: Performance shows the graphics settings, and their advanced dialog the GPU Backend choice, on every system, not
