@@ -769,12 +769,19 @@ impl PhotocraftApp {
     }
 
     /// A step of several saves waits for `doc` to hear whether it still has its file: says so, and looks again shortly.
-    pub(crate) fn wait_for_held(&mut self, doc: DocId) {
+    /// Esc stops the wait, which `true` tells; the document stays held until its file answers.
+    pub(crate) fn wait_for_held(&mut self, doc: DocId) -> bool {
+        if crate::window_keys::take_escape(&self.ctx) {
+            self.ui.status = tl!("Stopped waiting for the file to answer").into();
+            self.ui.status_error = false;
+            return true;
+        }
         if let Some(st) = self.session.documents().iter().find(|st| st.doc.id == doc) {
-            self.ui.status = crate::i18n::fmt(tl!("Waiting for the file of {name} to answer"), &[("name", &st.doc.name)]);
+            self.ui.status = crate::i18n::fmt(tl!("Waiting for the file of {name} to answer (Esc stops waiting)"), &[("name", &st.doc.name)]);
             self.ui.status_error = false;
         }
         self.ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        false
     }
 
     /// Applies the answers that came after their save had stopped waiting.
@@ -794,8 +801,8 @@ impl PhotocraftApp {
     }
 
     fn apply_other_files(&mut self, answered: Vec<other_files::Answered>) {
-        // The documents detached, under the file written over them.
-        let mut over: Vec<(String, Vec<String>)> = Vec::new();
+        // The documents detached, under the file written over them and whether that was known.
+        let mut over: Vec<(String, bool, Vec<String>)> = Vec::new();
         for answer in answered {
             // Another file, and never held: nothing to change.
             if answer.written_over.is_none() && !answer.held {
@@ -808,22 +815,30 @@ impl PhotocraftApp {
             // No revision ever equals this, so the document reads as unsaved until saved again.
             st.saved_revision = u64::MAX;
             let name = st.doc.name.clone();
-            match over.iter_mut().find(|(written, _)| *written == path) {
-                Some((_, detached)) => detached.push(name),
-                None => over.push((path, vec![name])),
+            match over.iter_mut().find(|(written, unsure, _)| *written == path && *unsure == answer.unsure) {
+                Some((_, _, detached)) => detached.push(name),
+                None => over.push((path, answer.unsure, vec![name])),
             }
         }
-        for (path, detached) in over {
+        for (path, unsure, detached) in over {
             let name = file_open::display_name(&path);
-            let title = {
+            let title = if unsure {
+                let template = "Could not check whether {name} was saved over from another tab";
+                crate::i18n::fmt(tl!(template), &[("name", name.as_str())])
+            } else {
                 let template = "{name} was saved over from another tab";
                 crate::i18n::fmt(tl!(template), &[("name", name.as_str())])
             };
             let lines = detached
                 .iter()
                 .map(|doc| {
-                    let template = "\"{doc}\" no longer has a file and is marked unsaved: save it under a new name to keep it";
-                    crate::i18n::fmt(tl!(template), &[("doc", doc.as_str())])
+                    if unsure {
+                        let template = "\"{doc}\" no longer has a file, as it could not be told whether the file was saved over, and is marked unsaved: save it under a new name to keep it";
+                        crate::i18n::fmt(tl!(template), &[("doc", doc.as_str())])
+                    } else {
+                        let template = "\"{doc}\" no longer has a file and is marked unsaved: save it under a new name to keep it";
+                        crate::i18n::fmt(tl!(template), &[("doc", doc.as_str())])
+                    }
                 })
                 .collect();
             notices::post(self, title, lines, craft::theme::variant::Tone::Neutral, None);
@@ -1190,7 +1205,7 @@ mod tests {
     #[test]
     fn a_server_that_is_off_does_not_hold_up_a_save() {
         static ASKED_OFF: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        fn same_file(own: &str, path: &str) -> bool {
+        fn same_file(own: &str, path: &str) -> Option<bool> {
             if own == "off" {
                 ASKED_OFF.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 loop {
@@ -1198,7 +1213,7 @@ mod tests {
                 }
             }
             assert_ne!(own, path, "the same spelling needs no look at the disk");
-            own.trim_start_matches("link to ") == path
+            Some(own.trim_start_matches("link to ") == path)
         }
         let bound = ["off", "a", "link to b", "b"].iter().zip(1..).map(|(own, id)| (DocId(id), own.to_string())).collect();
         let mut files = other_files::OtherFiles::default();
@@ -1214,16 +1229,52 @@ mod tests {
         assert_eq!(ASKED_OFF.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
+    /// A file that could not be read is not taken for another file, and an answer read before a later write of the file says
+    /// nothing about that write.
+    #[test]
+    fn an_unread_file_or_a_later_write_is_not_taken_for_another_file() {
+        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        static RELEASED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        fn same_file(own: &str, _: &str) -> Option<bool> {
+            match own {
+                "unread" => None,
+                // The first look at it finds another file, the later one, after the file was written again, the same.
+                _ if CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 => {
+                    while !RELEASED.load(std::sync::atomic::Ordering::SeqCst) {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Some(false)
+                }
+                _ => Some(true),
+            }
+        }
+        let mut files = other_files::OtherFiles::default();
+        files.same_file = same_file;
+        let ctx = egui::Context::default();
+        files.written("b", DocId(0), vec![(DocId(1), "unread".into()), (DocId(2), "moved".into())]);
+        let mut answers = files.wait("b", &ctx);
+        assert_eq!(answers.len(), 1, "only the file that could not be read has answered");
+        assert_eq!((answers[0].doc, answers[0].written_over.as_deref(), answers[0].unsure), (DocId(1), Some("b"), true));
+        files.written("b", DocId(0), Vec::new());
+        RELEASED.store(true, std::sync::atomic::Ordering::SeqCst);
+        answers.clear();
+        while !files.is_idle() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            answers.extend(files.poll(&ctx));
+        }
+        assert_eq!((answers[0].doc, answers[0].written_over.as_deref(), answers[0].unsure), (DocId(2), Some("b"), false));
+    }
+
     /// #32920: a document whose file answers after the save has stopped waiting is not closed without asking or saved over that
     /// file meanwhile, and is detached or given its file back by the answer.
     #[test]
     fn a_late_answer_settles_the_held_document() {
         static ANSWER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        fn same_file(own: &str, path: &str) -> bool {
+        fn same_file(own: &str, path: &str) -> Option<bool> {
             while !ANSWER.load(std::sync::atomic::Ordering::SeqCst) {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            own == format!("link to {path}")
+            Some(own == format!("link to {path}"))
         }
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.other_files.same_file = same_file;

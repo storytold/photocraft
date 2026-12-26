@@ -219,10 +219,12 @@ fn sync(app: &mut PhotocraftApp, wanted: Option<usize>) {
 }
 
 /// A new revision for a document swapped in by Preview: everything is redrawn, a clean document
-/// stays clean.
+/// stays clean. One that stopped being clean since (a save over its file took it, which does not move the
+/// revision) stays so.
 fn shown(st: &mut photocraft_engine::DocState, was_clean: bool) {
+    let keep_clean = was_clean && st.at_saved_revision();
     st.revision += 1;
-    if was_clean {
+    if keep_clean {
         st.saved_revision = st.revision;
     }
     st.last_damage = None;

@@ -19,8 +19,9 @@ const RETRY: std::time::Duration = std::time::Duration::from_millis(250);
 struct Waiting {
     doc: DocId,
     own: String,
-    /// The files written that `own` has still to be compared with.
-    written: Vec<String>,
+    /// The files written that `own` has still to be compared with, each with the write it was last written by (see
+    /// [`OtherFiles::written`]): a comparison started before that write says nothing about it.
+    written: Vec<(String, u64)>,
     held: bool,
 }
 
@@ -28,6 +29,9 @@ struct Waiting {
 struct Check {
     own: String,
     path: String,
+    /// The writes made when it started: the answer holds for those of `path` up to this one, not for a later write, after
+    /// which the file or its names may be other than the thread read them.
+    write: u64,
 }
 
 /// What became of the start of a check.
@@ -37,25 +41,30 @@ enum Started {
     #[cfg(not(target_arch = "wasm32"))]
     NoThread,
     #[cfg(target_arch = "wasm32")]
-    Answered(bool),
+    Answered(Option<bool>),
 }
 
 /// What became of a waiting document.
 pub(crate) struct Answered {
     pub(crate) doc: DocId,
     pub(crate) held: bool,
-    /// The written file that is the document's own; `None` when none of them is.
+    /// The written file that is, or may be, the document's own; `None` when none of them is.
     pub(crate) written_over: Option<String>,
+    /// `written_over` is not known to be the document's own: the files could not be read, so it is held to be, in case.
+    pub(crate) unsure: bool,
 }
 
 pub(crate) struct OtherFiles {
-    pub(crate) same_file: fn(&str, &str) -> bool,
+    /// Whether two files are the same, `None` when they could not be read: not the same as a file that is another one.
+    pub(crate) same_file: fn(&str, &str) -> Option<bool>,
     waiting: Vec<Waiting>,
+    /// How many files have been written, to tell a comparison from a write that came after it.
+    writes: u64,
     /// At most one for each `own`: a file that never answers keeps one thread however often is saved, and takes none
     /// from the files that do answer.
     running: Vec<Check>,
-    sender: Sender<(String, bool)>,
-    answers: Receiver<(String, bool)>,
+    sender: Sender<(String, Option<bool>)>,
+    answers: Receiver<(String, Option<bool>)>,
     answered: Vec<Answered>,
 }
 
@@ -63,8 +72,9 @@ impl Default for OtherFiles {
     fn default() -> Self {
         let (sender, answers) = channel();
         Self {
-            same_file: |own, path| photocraft_engine::file_cmds::same_file(own, path),
+            same_file: |own, path| photocraft_engine::file_cmds::same_file_checked(own, path),
             waiting: Vec::new(),
+            writes: 0,
             running: Vec::new(),
             sender,
             answers,
@@ -77,11 +87,13 @@ impl OtherFiles {
     /// `path` was just written by `saver`: each of `bound` (a document and its file), and each document still waiting from
     /// an earlier save but `saver`, is to be compared with it.
     pub(crate) fn written(&mut self, path: &str, saver: DocId, bound: Vec<(DocId, String)>) {
+        self.writes += 1;
         let bound = bound.into_iter().filter(|(doc, _)| !self.waiting.iter().any(|w| w.doc == *doc)).collect::<Vec<_>>();
         self.waiting.extend(bound.into_iter().map(|(doc, own)| Waiting { doc, own, written: Vec::new(), held: false }));
         for waiting in self.waiting.iter_mut().filter(|w| w.doc != saver) {
-            if !waiting.written.iter().any(|p| p == path) {
-                waiting.written.push(path.to_string());
+            match waiting.written.iter_mut().find(|(p, _)| p == path) {
+                Some((_, write)) => *write = self.writes,
+                None => waiting.written.push((path.to_string(), self.writes)),
             }
         }
     }
@@ -92,7 +104,7 @@ impl OtherFiles {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let until = std::time::Instant::now() + WAIT;
-            while self.waiting.iter().any(|w| w.written.iter().any(|p| p == path)) {
+            while self.waiting.iter().any(|w| w.written.iter().any(|(p, _)| p == path)) {
                 let Ok((own, same)) = self.answers.recv_timeout(until.saturating_duration_since(std::time::Instant::now())) else { break };
                 self.answer(&own, same);
                 self.ask(ctx);
@@ -117,18 +129,18 @@ impl OtherFiles {
         let mut i = 0;
         while let Some(waiting) = self.waiting.get(i) {
             // A file written under the document's own spelling needs no look at the disk.
-            if waiting.written.contains(&waiting.own) {
+            if waiting.written.iter().any(|(p, _)| *p == waiting.own) {
                 let own = waiting.own.clone();
-                self.settle(i, Some(own));
+                self.settle(i, Some(own), false);
                 continue;
             }
             let busy = self.running.iter().any(|c| c.own == waiting.own);
-            let Some(path) = waiting.written.first().filter(|_| !busy).cloned() else {
+            let Some(path) = waiting.written.first().filter(|_| !busy).map(|(p, _)| p.clone()) else {
                 i += 1;
                 continue;
             };
             let own = waiting.own.clone();
-            self.running.push(Check { own: own.clone(), path: path.clone() });
+            self.running.push(Check { own: own.clone(), path: path.clone(), write: self.writes });
             match self.start(own.clone(), path, ctx) {
                 #[cfg(not(target_arch = "wasm32"))]
                 Started::OnThread => i += 1,
@@ -169,19 +181,23 @@ impl OtherFiles {
         Started::Answered((self.same_file)(&own, &path))
     }
 
-    fn answer(&mut self, own: &str, same: bool) {
+    /// `same` is what the thread found out about `own` and the file it compared it with. A file that could not be read
+    /// ends the wait as a match would, since a document left bound to a file that may be written over is the worse
+    /// mistake. A waiting document that came, or whose file was written again, after the thread started has to be
+    /// compared afresh: that is for [`Self::ask`] to start.
+    fn answer(&mut self, own: &str, same: Option<bool>) {
         let Some(at) = self.running.iter().position(|c| c.own == own) else { return };
-        let path = self.running.swap_remove(at).path;
+        let Check { path, write, .. } = self.running.swap_remove(at);
         let mut i = 0;
         while let Some(waiting) = self.waiting.get_mut(i) {
-            if waiting.own != own || !waiting.written.contains(&path) {
+            if waiting.own != own || !waiting.written.iter().any(|(p, w)| *p == path && *w <= write) {
                 i += 1;
-            } else if same {
-                self.settle(i, Some(path.clone()));
+            } else if same != Some(false) {
+                self.settle(i, Some(path.clone()), same.is_none());
             } else {
-                waiting.written.retain(|p| *p != path);
+                waiting.written.retain(|(p, _)| *p != path);
                 if waiting.written.is_empty() {
-                    self.settle(i, None);
+                    self.settle(i, None, false);
                 } else {
                     i += 1;
                 }
@@ -189,9 +205,9 @@ impl OtherFiles {
         }
     }
 
-    fn settle(&mut self, at: usize, written_over: Option<String>) {
+    fn settle(&mut self, at: usize, written_over: Option<String>, unsure: bool) {
         let Waiting { doc, held, .. } = self.waiting.remove(at);
-        self.answered.push(Answered { doc, held, written_over });
+        self.answered.push(Answered { doc, held, written_over, unsure });
     }
 
     /// Holds each document that is still waiting and not yet held; `hold` returns `None` when there is no such document.

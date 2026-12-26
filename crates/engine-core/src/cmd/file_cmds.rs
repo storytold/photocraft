@@ -70,7 +70,7 @@ pub use paths::sanitize;
 pub use paths::stem;
 pub use paths::{
     extension, holds, holds_at, is_openable_image, is_template, layered_extension, list_images, losses_at, mockup_export_loses_editability,
-    portable_device_name, same_destination, same_file, same_kept_destination, saves_in_place, template_name, untitled_name,
+    portable_device_name, same_destination, same_file, same_file_checked, same_kept_destination, saves_in_place, template_name, untitled_name,
 };
 pub(crate) use paths::{file_name, forward_slashes, is_windows_device_name, read_file, read_file_limited, write_file};
 pub(crate) use place_steps::PlaceSteps;

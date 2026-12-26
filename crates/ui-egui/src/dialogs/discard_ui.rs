@@ -439,7 +439,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
         // Held until an earlier save hears whether it lives in the file written: a Save now would ask for a name.
         Some((Answer::Save, false, _)) if app.other_files.holds(doc) => {
-            app.wait_for_held(doc);
+            // Esc ends the pending close.
+            if app.wait_for_held(doc) {
+                app.discard = None;
+            }
             return;
         }
         Some((answer, false, from_control)) => {
@@ -484,7 +487,9 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 if let Some(p) = app.discard.as_mut() {
                     p.auto_answered = None;
                 }
-                app.wait_for_held(doc);
+                if app.wait_for_held(doc) {
+                    app.discard = None;
+                }
                 return;
             }
         }

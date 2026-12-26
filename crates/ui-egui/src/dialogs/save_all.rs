@@ -126,17 +126,20 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             save(app, ctx, doc);
         }
         None => {
+            let held = app.other_files.any_held();
             // Before the wait, in which the user may turn to another tab.
             let active = if run.queue.is_empty() { run.active.take() } else { None };
             if let Some(i) = active.and_then(|doc| index_of(app, doc)) {
                 app.session.set_active(i);
             }
-            match app.other_files.any_held() {
-                Some(held) => app.wait_for_held(held),
-                None => {
-                    ctx.request_repaint();
-                    finish(app);
-                }
+            // Esc ends the run, which reports the documents still held as not saved.
+            let stop = held.is_some_and(|held| app.wait_for_held(held));
+            if stop && let Some(i) = app.save_all.as_mut().and_then(|run| run.active.take()).and_then(|doc| index_of(app, doc)) {
+                app.session.set_active(i);
+            }
+            if stop || held.is_none() {
+                ctx.request_repaint();
+                finish(app);
             }
         }
     }

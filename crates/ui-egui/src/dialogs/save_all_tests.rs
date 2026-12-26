@@ -178,11 +178,11 @@ fn a_document_whose_file_a_later_save_took_is_reported_unsaved() {
 #[test]
 fn the_report_waits_to_hear_whose_file_a_save_took() {
     static ANSWER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    fn same_file(own: &str, _: &str) -> bool {
+    fn same_file(own: &str, _: &str) -> Option<bool> {
         while !ANSWER.load(std::sync::atomic::Ordering::SeqCst) {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        own == "/link/a.psd"
+        Some(own == "/link/a.psd")
     }
     let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
     let mut h = app_with(files.clone(), &[(Some("/link/a.psd"), false), (None, true), (Some("/share/c.psd"), true)], &written);

@@ -310,11 +310,11 @@ fn apply_to_all_discards_the_rest_without_asking_again() {
 #[test]
 fn save_applied_to_all_waits_for_a_document_whose_file_has_not_answered() {
     static ANSWER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    fn same_file(_: &str, _: &str) -> bool {
+    fn same_file(_: &str, _: &str) -> Option<bool> {
         while !ANSWER.load(std::sync::atomic::Ordering::SeqCst) {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        false
+        Some(false)
     }
     let mut app = app_with_docs_over(2, Some(Arc::new(ScriptedFiles::held())));
     app.other_files.same_file = same_file;
