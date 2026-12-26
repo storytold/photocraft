@@ -1430,6 +1430,40 @@ fn equalize_step_with_a_selection_opens_its_choices() {
     assert!(gray(&app, 12, 1) < 0.05 && gray(&app, 12, 12) > 0.95, "outside the selection too");
 }
 
+/// A recorded `selectedAreaOnly` shows in the step's dialog and OK unchanged runs it as recorded (#30381): the
+/// recorded bool is not refused by, nor overwrites, the dialog's radio choice.
+#[test]
+fn equalize_step_dialog_opens_and_runs_its_recorded_choice() {
+    for (only, shown) in [(false, "entire"), (true, "selected")] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 8})).unwrap();
+        app.run("edit.fill", json!({"color": [0.4, 0.4, 0.4]})).unwrap();
+        app.run("select.rect", json!({"x": 0, "y": 8, "width": 16, "height": 8})).unwrap();
+        app.run("edit.fill", json!({"color": [0.5, 0.5, 0.5]})).unwrap();
+        app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
+        let mut action = new_action("Equalize", vec![(crate::equalize_ui::COMMAND.into(), json!({ "selectedAreaOnly": only }))]);
+        action.dialogs.insert(0);
+        add_action(&mut app, action);
+        let gray = |app: &PhotocraftApp, x: i32, y: i32| {
+            let st = app.session.active().unwrap();
+            st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().pixel(x, y)[0]
+        };
+
+        let result = play(&mut app, &json!({"action": "Equalize"})).unwrap();
+        let id = result["paused"]["dialog"].as_u64().unwrap();
+        assert_eq!(dialog_fields(&app, id)["selectedAreaOnly"], shown, "recorded {only}");
+        answer_ok(&mut app, id).unwrap();
+        let outside = gray(&app, 12, 1);
+        if only {
+            assert!((outside - 0.4).abs() < 0.01, "recorded true leaves the outside alone: {outside}");
+        } else {
+            assert!(outside < 0.05, "recorded false maps the outside too: {outside}");
+        }
+    }
+}
+
 /// An 8×6 document, a Child action whose first step (a blur) shows its dialog and whose
 /// second step adds a "Suffix" layer, and recording into Owner started.
 fn recording_with_dialog_child() -> Box<PhotocraftApp> {
