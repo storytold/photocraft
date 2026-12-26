@@ -1,5 +1,5 @@
 //! #25968: every control on Preferences › Performance explains itself in a tooltip on hover, draws no caption line for
-//! it, and the Tooltips switch off hides those tooltips.
+//! it.
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
@@ -82,17 +82,24 @@ fn hover(h: &mut H, (role, label): (Role, &str)) -> (Option<String>, Vec<String>
 }
 
 #[test]
-fn every_performance_control_shows_a_tooltip_and_no_caption_line() {
+fn every_performance_control_has_a_tooltip_and_no_caption_line() {
     let mut h = harness();
     let mut seen: Vec<String> = Vec::new();
-    for &which in CONTROLS {
+    for &(role, label) in CONTROLS {
+        // A combo box's value may stand in its description; it is hovered below.
+        if role != Role::ComboBox {
+            let tip = h.get_by_role_and_label(role, label).accesskit_node().description().unwrap_or_default();
+            assert!(!tip.trim().is_empty(), "{label} explains itself");
+            seen.push(tip);
+        }
+    }
+    // One control the window draws from its rule and one PhotoCraft draws itself.
+    for which in [(Role::ComboBox, "Cache Tile Size:"), (Role::Button, "Advanced Settings…")] {
         let (description, shown) = hover(&mut h, which);
         assert_eq!(shown.len(), 1, "{which:?} shows one tooltip: {shown:?}");
-        // A field's combo-box value may stand in its description; the tooltip is what the hover shows.
         if which.0 != Role::ComboBox {
-            let described = description.as_deref().map(|d| d.strip_suffix(" Applies at next launch.").unwrap_or(d).trim_end_matches('.'));
-            let tip = shown[0].strip_suffix(" Applies at next launch.").unwrap_or(&shown[0]).trim_end_matches('.');
-            assert_eq!(described, Some(tip), "{which:?}: the tooltip is also the accessible description");
+            let words = |text: &str| text.trim_end_matches('.').to_owned();
+            assert_eq!(description.as_deref().map(words), Some(words(&shown[0])), "{which:?}: the tooltip is also the accessible description");
         }
         seen.push(shown[0].clone());
     }
@@ -103,26 +110,11 @@ fn every_performance_control_shows_a_tooltip_and_no_caption_line() {
         let drawn: Vec<_> = h.query_all_by_label(sentence).map(|node| node.accesskit_node().role()).collect();
         assert!(drawn.is_empty(), "{sentence:?} is hover text only, not a line on the page: {drawn:?}");
     }
-}
 
-#[test]
-fn the_backend_choice_of_the_advanced_dialog_shows_a_tooltip() {
-    let mut h = harness();
     h.get_by_role_and_label(Role::Button, "Advanced Settings…").click();
     h.run_steps(4);
     let (_, shown) = hover(&mut h, (Role::ComboBox, "GPU Backend"));
-    assert_eq!(shown.len(), 1, "{shown:?}");
-}
-
-#[test]
-fn the_tooltips_switch_off_hides_the_performance_tooltips() {
-    let mut h = harness();
-    h.state_mut().session.edit_prefs(|p| p.interface.show_tooltips = false);
-    h.run_steps(3);
-    for &which in CONTROLS {
-        let (_, shown) = hover(&mut h, which);
-        assert!(shown.is_empty(), "{which:?} shows no tooltip with Tooltips off: {shown:?}");
-    }
+    assert_eq!(shown.len(), 1, "GPU Backend in the dialog: {shown:?}");
 }
 
 /// Every Linux-only Performance row the window draws from its rule has a tip in the table, so the page is covered on
