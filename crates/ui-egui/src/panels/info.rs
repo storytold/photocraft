@@ -43,6 +43,50 @@ const DASH: &str = "–";
 /// The Info panel's two equal halves.
 const HALVES: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
 
+/// Where the canvas keeps the viewport and the number of the frame it last measured the pointer's place in
+/// ([`note_hover_frame`]).
+fn hover_frame_id() -> egui::Id {
+    egui::Id::unique("info-hover-frame")
+}
+
+/// The viewport of the canvas that measured the pointer, and the number of the root viewport's frame it measured in. The
+/// root's count is the one clock the viewports share: every other window is run from inside the root's pass.
+type HoverFrame = (egui::ViewportId, u64);
+
+/// The canvas of the active document's own view measured the pointer's place in this pass.
+pub(crate) fn note_hover_frame(ctx: &egui::Context) {
+    let stamp: HoverFrame = (ctx.viewport_id(), ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT));
+    ctx.data_mut(|data| data.insert_temp(hover_frame_id(), stamp));
+}
+
+/// The viewport that shows the canvas, whose input a canvas drag is made of: a floating Info panel can be an OS window
+/// of its own (the dock opens native windows on every desktop build), where the pointer, buttons and keys belong to the
+/// window with the canvas. The panel's own viewport while no canvas has measured the pointer.
+fn canvas_viewport(ctx: &egui::Context) -> egui::ViewportId {
+    ctx.data(|data| data.get_temp::<HoverFrame>(hover_frame_id())).map_or_else(|| ctx.viewport_id(), |(viewport, _)| viewport)
+}
+
+/// The modifiers held in the viewport that shows the canvas ([`canvas_viewport`]).
+fn canvas_mods(ctx: &egui::Context) -> craft::keymap::Mods {
+    use craft::ui::runtime::pointer;
+
+    match canvas_viewport(ctx) {
+        viewport if viewport == ctx.viewport_id() => pointer::mods(ctx),
+        viewport => pointer::mods_in(ctx, viewport),
+    }
+}
+
+/// Whether the canvas has measured the pointer's place already in this frame of the app, so [`hover_pixel`] is not the
+/// place of an earlier frame.
+///
+/// The stamp holds the root viewport's frame number, which every window shares, so it answers for a panel in any window
+/// and a canvas in any window: a docked panel draws before the canvas (the dock's tree holds it), a floating one after it
+/// (the dock's windows follow the tree), and the canvas of a floating document window is drawn after the dock, so a panel
+/// in the app window or in an OS window of its own of that layout draws before it.
+fn canvas_measured_first(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<HoverFrame>(hover_frame_id())).is_some_and(|(_, frame)| frame == ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT))
+}
+
 /// The active document's pixel under the pointer, if the pointer is over the image.
 pub(crate) fn hover_pixel(app: &PhotocraftApp) -> Option<(i32, i32)> {
     let size = app.session.active()?.doc.size;
@@ -682,11 +726,40 @@ fn zooms_in(app: &PhotocraftApp) -> bool {
     app.ui.tool_options.zoom_in || crate::spring_tools::holds(app, crate::state::Tool::Zoom)
 }
 
-/// What the Zoom tool's Info hint reads from the app rather than the pointer and keys: the options bar's direction,
-/// which it changes without a command, and whether a canvas drag is on, whose end shows the hint for the keys held
-/// then. The Info panel's version holds it, so the panel does not replay a stale hint.
-pub(crate) fn zoom_hint_inputs(app: &PhotocraftApp) -> Option<(bool, bool)> {
-    (app.ui.tool == crate::state::Tool::Zoom).then(|| (zooms_in(app), crate::canvas::tools::in_gesture(app)))
+/// What the Zoom and Hand tools' Info hints read from the app rather than the pointer and keys: the options bar's zoom
+/// direction, which it changes without a command, whether a canvas drag is on, whose end shows the hint for the
+/// keys held then, and whether the canvas has turned the selected Hand off, which a dialog's page, an eyedropper or the
+/// HUD Color Picker does without a command, whether a button is pressed in this frame or down, and the keys the Hand's
+/// hint reads: the Hand's panel then runs in the press frame, which is where it reads the keys the drag keeps its line
+/// of, and in the frame of the release, which ends the kept line. The buttons and the keys are those of the viewport
+/// that shows the canvas, which a panel in an OS window of its own does not get in its own input. The Info panel's
+/// version holds it, so the panel does not replay a stale hint.
+pub(crate) fn zoom_hint_inputs(app: &PhotocraftApp) -> Option<ZoomHintInputs> {
+    use crate::state::Tool;
+
+    matches!(app.ui.tool, Tool::Zoom | Tool::Hand).then(|| {
+        let hand = app.ui.tool == Tool::Hand;
+        let ctx = app.ctx();
+        let canvas = canvas_viewport(ctx);
+        let mods = canvas_mods(ctx);
+        (
+            zooms_in(app),
+            crate::canvas::tools::in_gesture(app),
+            hand && hand_is_off(app),
+            hand.then(|| ctx.input_for(canvas, |input| (input.pointer.any_pressed(), input.pointer.any_down()))),
+            hand.then_some((mods.alt, mods.cmd || mods.ctrl)),
+        )
+    })
+}
+
+/// [`zoom_hint_inputs`]: the zoom direction, a drag, the Hand turned off, the Hand's press and held button, and its Alt
+/// and Ctrl.
+pub(crate) type ZoomHintInputs = (bool, bool, bool, Option<(bool, bool)>, Option<(bool, bool)>);
+
+/// Whether the canvas has turned off what the selected Hand does: a dialog's pick takes the drag, a transform box holds
+/// the canvas (one still committing in the background included), or the HUD Color Picker is up.
+fn hand_is_off(app: &PhotocraftApp) -> bool {
+    app.ui.transform.is_some() || crate::color_hud::is_open(&app.ui) || crate::dialogs::canvas_input::armed(app).is_some()
 }
 
 /// A held Hand or a Move press supersedes the Rotate View hint.
@@ -708,6 +781,112 @@ fn zoom_can_step(app: &PhotocraftApp, inward: bool) -> bool {
     next as f32 != zoom
 }
 
+/// The Info line for the Hand tool: a drag scrolls the image.
+fn hand_line() -> &'static str {
+    if cfg!(target_os = "macos") {
+        tl!("Drag to scroll the image in any direction.  Option and Command give more options")
+    } else {
+        tl!("Drag to scroll the image in any direction.  Alt and Ctrl give more options")
+    }
+}
+
+/// The Info line for a click that zooms in with no Alt held.
+fn zoom_in_line() -> &'static str {
+    if cfg!(target_os = "macos") {
+        tl!("Click to zoom in, or drag a marquee to zoom to that area.  Option and Command give more options.")
+    } else {
+        tl!("Click to zoom in, or drag a marquee to zoom to that area.  Alt and Ctrl give more options.")
+    }
+}
+
+/// The hint `tool` keeps while a mouse button is down: the one of its press frame, which reads the keys the press
+/// brings. Another button pressed meanwhile does not start over. The outer `None` means there is none to keep. The
+/// buttons are those of the viewport that shows the canvas.
+fn pressed_hint(ui: &egui::Ui, key: egui::Id, tool: crate::state::Tool) -> Option<Option<&'static str>> {
+    use egui::PointerButton::{Extra1, Extra2, Middle, Primary, Secondary};
+
+    // A button down since an earlier frame: `any_pressed` is also true for a second button's press.
+    let held = ui.ctx().input_for(canvas_viewport(ui.ctx()), |input| {
+        [Primary, Secondary, Middle, Extra1, Extra2].into_iter().any(|button| input.pointer.button_down(button) && !input.pointer.button_pressed(button))
+    });
+    if !held {
+        return None;
+    }
+    ui.ctx().data(|data| data.get_temp::<PressedHint>(key)).filter(|(of, _)| *of == tool).map(|(_, hint)| hint)
+}
+
+/// The tool that showed a hint, and the hint.
+type PressedHint = (crate::state::Tool, Option<&'static str>);
+
+/// The Hand tool's Info hint over the image (#28541): Alt lends the Zoom tool zooming out and Ctrl zooming in, with
+/// Alt first when both are held, as the canvas does. While the mouse button is down the hint stays what it was at the
+/// press. The Ctrl and Alt lines stay empty when the zoom is at its limit in their direction; the plain Hand line shows
+/// at any zoom. Off the image, and while the canvas has turned the Hand off (a dialog's pick, a transform that is still
+/// committing, the HUD Color Picker), the hint is not measured and stays empty.
+fn hand_hint(app: &PhotocraftApp, ui: &egui::Ui, key: egui::Id) -> Option<&'static str> {
+    let tool = crate::state::Tool::Hand;
+    let sizing = ui.is_sizing_pass();
+    let candidate_key = key.with("hand-press-candidate");
+    let frame = ui.ctx().cumulative_frame_nr();
+    // The line of the press frame, before the pointer's place was checked (see below), for the frame after it only.
+    let candidate = ui
+        .ctx()
+        .data(|data| data.get_temp::<PressCandidate>(candidate_key))
+        .filter(|(of, _, pressed_in)| *of == tool && *pressed_in + 1 >= frame)
+        .map(|(_, line, _)| line);
+    if !sizing {
+        ui.ctx().data_mut(|data| data.remove::<PressCandidate>(candidate_key));
+    }
+    // The HUD Color Picker takes its press from the Hand. The panel can first run after the press, when the line kept is
+    // still the hover's, so this comes before the kept line.
+    if crate::color_hud::is_open(&app.ui) {
+        if !sizing {
+            ui.ctx().data_mut(|data| data.insert_temp::<PressedHint>(key, (tool, None)));
+        }
+        return None;
+    }
+    if let Some(kept) = pressed_hint(ui, key, tool) {
+        // The canvas sets the pointer's place after a docked panel has drawn, so a pointer that reached the image in
+        // the frame of the press left the press frame's line measured off the image (or the reverse). The frame after
+        // it reads the place of the press: the line of the press frame's keys is kept or dropped by that. Only a panel
+        // that drew before the canvas leaves a candidate (see `canvas_measured_first`); one drawn after it has read the
+        // place of the press already.
+        let Some(line) = candidate else { return kept };
+        let hint = hover_pixel(app).map(|_| line);
+        if !sizing {
+            ui.ctx().data_mut(|data| data.insert_temp::<PressedHint>(key, (tool, hint)));
+        }
+        return hint;
+    }
+    let mods = canvas_mods(ui.ctx());
+    let line = (!hand_is_off(app)).then(|| {
+        if mods.alt {
+            zoom_can_step(app, false).then(|| tl!("Zoom out"))
+        } else if mods.cmd || mods.ctrl {
+            zoom_can_step(app, true).then(zoom_in_line)
+        } else {
+            Some(hand_line())
+        }
+    });
+    let line = line.flatten();
+    let hint = hover_pixel(app).and(line);
+    if !sizing {
+        let ctx = ui.ctx();
+        // A floating panel draws after the canvas and has read the place of the press already.
+        let candidate_line = line.filter(|_| ctx.input_for(canvas_viewport(ctx), |input| input.pointer.any_pressed()) && !canvas_measured_first(ctx));
+        ctx.data_mut(|data| {
+            data.insert_temp::<PressedHint>(key, (tool, hint));
+            if let Some(line) = candidate_line {
+                data.insert_temp::<PressCandidate>(candidate_key, (tool, line, frame));
+            }
+        });
+    }
+    hint
+}
+
+/// The line a press frame's keys give the Hand tool, whatever the pointer's place was then, and the frame of the press.
+type PressCandidate = (crate::state::Tool, &'static str, u64);
+
 /// The Zoom tool's Info hint (#17963): the zoom in or out a click makes over the image, flipped by Alt, or the
 /// general line off the image and when the click cannot zoom further (#17964). Space alone is the temporary Hand tool
 /// and shows its hint (#17965); Ctrl is the temporary Move tool, whose hint is its own item. While the mouse button is
@@ -716,10 +895,7 @@ fn zoom_hint(app: &PhotocraftApp, ui: &egui::Ui, key: egui::Id) -> Option<&'stat
     use craft::ui::runtime::{keys, pointer};
 
     let ctx = ui.ctx();
-    // The press frame reads the keys it brings; the frames after it keep that hint.
-    if ui.input(|input| input.pointer.any_down() && !input.pointer.any_pressed())
-        && let Some(hint) = ctx.data(|data| data.get_temp::<Option<&'static str>>(key))
-    {
+    if let Some(hint) = pressed_hint(ui, key, crate::state::Tool::Zoom) {
         return hint;
     }
 
@@ -733,11 +909,7 @@ fn zoom_hint(app: &PhotocraftApp, ui: &egui::Ui, key: egui::Id) -> Option<&'stat
     } else if app.hover_doc.is_none() {
         Some(general)
     } else if space && !command && !mods.alt {
-        Some(if cfg!(target_os = "macos") {
-            tl!("Drag to scroll the image in any direction.  Option and Command give more options")
-        } else {
-            tl!("Drag to scroll the image in any direction.  Alt and Ctrl give more options")
-        })
+        Some(hand_line())
     } else {
         // Alt flips the mode; Ctrl+Space zooms in and Alt+Space out, whatever the mode.
         let inward = if mods.alt { !(mode_in || space) } else { mode_in || space };
@@ -745,16 +917,13 @@ fn zoom_hint(app: &PhotocraftApp, ui: &egui::Ui, key: egui::Id) -> Option<&'stat
             (false, _, _) => general,
             (true, true, true) => tl!("Zoom in"),
             (true, false, true) => tl!("Zoom out"),
-            (true, true, false) if cfg!(target_os = "macos") => {
-                tl!("Click to zoom in, or drag a marquee to zoom to that area.  Option and Command give more options.")
-            }
-            (true, true, false) => tl!("Click to zoom in, or drag a marquee to zoom to that area.  Alt and Ctrl give more options."),
+            (true, true, false) => zoom_in_line(),
             (true, false, false) if cfg!(target_os = "macos") => tl!("Click to zoom out. Option and Command give more options."),
             (true, false, false) => tl!("Click to zoom out. Alt and Ctrl give more options."),
         })
     };
     if !ui.is_sizing_pass() {
-        ctx.data_mut(|data| data.insert_temp(key, hint));
+        ctx.data_mut(|data| data.insert_temp::<PressedHint>(key, (crate::state::Tool::Zoom, hint)));
     }
     hint
 }
@@ -899,6 +1068,7 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
             crate::magnetic_lasso_ui::info_hint(pointer::mods(ui.ctx()), outline_open)
         }
         crate::state::Tool::Zoom => [zoom_hint(app, ui, zoom_hint_key), None],
+        crate::state::Tool::Hand => [hand_hint(app, ui, zoom_hint_key), None],
         crate::state::Tool::Type => type_hint(app),
         crate::state::Tool::PerspectiveCrop => perspective_crop_hint(app),
         _ => [None, None],
@@ -907,8 +1077,12 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
     if !ui.is_sizing_pass() {
         let key = ui.scope_id().with("info-tool-hint");
         let previous = ui.ctx().data_mut(|data| {
-            if !has_document || app.ui.tool != crate::state::Tool::Zoom {
-                data.remove::<Option<&'static str>>(zoom_hint_key);
+            if !has_document || !matches!(app.ui.tool, crate::state::Tool::Zoom | crate::state::Tool::Hand) {
+                data.remove::<PressedHint>(zoom_hint_key);
+                data.remove::<PressCandidate>(zoom_hint_key.with("hand-press-candidate"));
+            } else if app.ui.tool == crate::state::Tool::Hand && matches!(transform, Some(Some(_))) {
+                // A press under the transform box is not the Hand's: it keeps no line if the box closes before the release.
+                data.insert_temp::<PressedHint>(zoom_hint_key, (crate::state::Tool::Hand, None));
             }
             let previous = data.get_temp::<Option<&'static str>>(key).flatten();
             data.insert_temp(key, first);
@@ -994,6 +1168,10 @@ mod info_zoom_hint_limits_tests;
 #[cfg(test)]
 #[path = "../info_temporary_hand_hint_tests.rs"]
 mod info_temporary_hand_hint_tests;
+
+#[cfg(test)]
+#[path = "../info_hand_tool_hint_tests.rs"]
+mod info_hand_tool_hint_tests;
 
 #[cfg(test)]
 #[path = "info_magic_wand_hint_tests.rs"]
