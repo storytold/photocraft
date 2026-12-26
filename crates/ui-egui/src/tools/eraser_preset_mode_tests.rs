@@ -90,3 +90,28 @@ fn a_script_event_pick_under_another_tool_does_not_reach_the_eraser_later() {
     app.run("tools.setBrush", json!({"brush": {"size": 12}})).unwrap();
     assert_eq!(app.ui.tool_options.eraser_mode, "brush", "a later command leaves the mode alone");
 }
+
+/// Picks of both modes within one script end the Shift-click line, though the Eraser's mode ends where it was.
+#[test]
+fn a_script_that_picks_both_eraser_modes_ends_the_shift_click_line() {
+    use photocraft_engine::automate_cmds::ScriptBinding;
+
+    let mut app = PhotocraftApp::with_context(egui::Context::default(), photocraft_engine::Session::new(), Default::default());
+    app.run("brush.presets.save", json!({"name": "Pencil", "eraserMode": "pencil"})).unwrap();
+    app.run("brush.presets.save", json!({"name": "Brush", "eraserMode": "brush"})).unwrap();
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let doc = app.session.active().unwrap().doc.id;
+    app.ui.tool = Tool::Eraser;
+    app.ui.tool_options.eraser_mode = "brush".into();
+    for (picks, line_kept) in [(vec!["Brush"], true), (vec!["Pencil", "Brush"], false)] {
+        let steps: Vec<_> = picks.iter().map(|name| json!(["tools.setBrush", {"preset": name}])).collect();
+        app.session.edit_prefs(|prefs| {
+            prefs.script_events.enabled = true;
+            prefs.script_events.bindings = vec![ScriptBinding { event: "openDocument".into(), script: None, steps: Some(json!(steps)), name: "pick".into() }];
+        });
+        app.last_stroke_end = Some((doc, [1.0, 1.0, 1.0]));
+        crate::jobs_ui::after_open(&mut app, doc, "opened.png", None, &[], None).unwrap();
+        assert_eq!(app.ui.tool_options.eraser_mode, "brush");
+        assert_eq!(app.last_stroke_end.is_some(), line_kept, "{picks:?}");
+    }
+}

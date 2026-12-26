@@ -2436,8 +2436,9 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(pattern) = picked_pattern.filter(|id| s.patterns.items.iter().any(|p| &p.id == id)) {
             s.tools.picked_pattern = Some(pattern);
         }
-        if picked_eraser_mode.is_some() {
-            s.tools.picked_eraser_mode = picked_eraser_mode;
+        if let Some(mode) = picked_eraser_mode {
+            s.tools.picked_eraser_mode_switched |= s.tools.picked_eraser_mode.is_some_and(|pending| pending != mode);
+            s.tools.picked_eraser_mode = Some(mode);
         }
     }
     let mut before = std::mem::replace(&mut *s.tools.brush, b);

@@ -559,6 +559,9 @@ pub struct ToolState {
     pub picked_pattern: Option<String>,
     /// The Eraser mode of the preset picked last that has one, for the shell to take as `picked_pattern` (#28241).
     pub picked_eraser_mode: Option<photocraft_paint::PresetEraserMode>,
+    /// Picks still pending named both Eraser modes, so the mode changed on the way to `picked_eraser_mode`, even when
+    /// that is the mode the Eraser already has (#28241).
+    pub picked_eraser_mode_switched: bool,
     /// Which case-insensitive name match was picked. Commands given only a name pick the first.
     pub current_preset_occurrence: usize,
     /// The remembered group (None for a factory brush) and occurrence within it,
@@ -809,6 +812,7 @@ impl Default for ToolState {
             followed_presets: Vec::new(),
             picked_pattern: None,
             picked_eraser_mode: None,
+            picked_eraser_mode_switched: false,
             current_preset_occurrence: 0,
             pending_preset_entry: None,
             brush_rev: 0,

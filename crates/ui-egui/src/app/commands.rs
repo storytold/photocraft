@@ -215,23 +215,29 @@ impl PhotocraftApp {
     }
 
     /// What a picked brush preset hands the tools, taken once the command that picked it has run. Every path that runs
-    /// a pick calls this when its step ends: a command, an action step of any kind, and the script events the shell
-    /// fires (Start Application, Open Document, Save Document), whose scripts run on the session. A value left pending
-    /// would apply at a later command, under whatever tool is active then (#28230, #28241).
+    /// a pick calls this when its step ends: a command, an action step of any kind, the script events the shell fires
+    /// (Start Application, Open Document, Save Document), and a background job's finishing step (Print fires its script
+    /// event there), whether a frame or a resumed action applies it. These scripts run on the session. A value left
+    /// pending would apply at a later command, under whatever tool is active then (#28230, #28241).
     pub(crate) fn apply_picked_preset_captures(&mut self) {
-        // A preset saved with Include Pattern was picked: its pattern is the Pattern Stamp's again, if the library still
-        // has it. Another tool leaves the Pattern Stamp's choice alone (#28230).
+        // A preset saved with Include Pattern was picked: its pattern is the Pattern Stamp's again. Another tool leaves
+        // the Pattern Stamp's choice alone (#28230). The pick checked that the library had the pattern. A script that
+        // deleted it since leaves the ID, as separate commands would, and the stroke falls back.
         if let Some(pattern) = self.session.tools.picked_pattern.take()
             && self.ui.tool == state::Tool::PatternStamp
-            && self.session.patterns.items.iter().any(|p| p.id == pattern)
         {
             self.ui.tool_options.pattern_stamp_pattern = Some(pattern);
         }
         // So is the mode of a preset made with the Eraser. Block was not measured: it stays (#28241).
+        let switched = std::mem::take(&mut self.session.tools.picked_eraser_mode_switched);
         if let Some(mode) = self.session.tools.picked_eraser_mode.take()
             && self.ui.tool == state::Tool::Eraser
             && !crate::eraser_ui::block_mode(self, state::Tool::Eraser)
         {
+            // Picks of both modes changed it on the way, which ends the Shift-click line as separate picks would.
+            if switched {
+                self.last_stroke_end = None;
+            }
             crate::canvas::strokes::set_eraser_mode(self, mode.name());
         }
     }

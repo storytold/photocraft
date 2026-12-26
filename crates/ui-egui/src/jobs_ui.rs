@@ -751,6 +751,9 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // A background job is journaled as it ends, after `run` returned: remember its values here (#29517).
     let journal_from = app.session.journal.len();
     let events = app.session.poll_jobs();
+    // A finishing step's script event (Print) may have picked a preset: it applies to the tool active now, before
+    // handling the events changes anything.
+    app.apply_picked_preset_captures();
     crate::filter_dialog::remember_runs(app, journal_from);
     on_events(app, ctx, events);
     // Jobs that just ended freed slots: queued batch opens start now (#23908).
