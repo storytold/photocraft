@@ -608,7 +608,12 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     let r = match (action.as_str(), at) {
         ("rename", Some((gi, i))) if gi == stored => {
             let to = req_str(p, "name", CMD)?;
+            // A qualified edit can still reach the custom shape after a rename to a shared name.
+            let collides = str_param(p, "group").is_none() && find(&s.presets().shapes, to, None).is_some();
             let c = s.edit_state.custom_shapes.get_mut(i).ok_or_else(|| bad(CMD, format!("no custom shape {i}")))?;
+            if c.name != to && collides {
+                return Err(bad(CMD, format!("a preset named \"{to}\" already exists")));
+            }
             c.name = to.to_string();
             json!({"name": to})
         }

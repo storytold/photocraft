@@ -263,6 +263,55 @@ fn preset_drops_map_through_the_ruler_inset() {
     assert!((doc.x - 32.0).abs() < 1.0 && (doc.y - 24.0).abs() < 1.0, "the centre of the rect inside the rulers is the view's centre: {doc:?}");
 }
 
+// ------------------------------------------------------------------ Custom Shape picker (#13468)
+
+fn add_shape(app: &mut PhotocraftApp, name: &str) {
+    app.run("shape.presets.new", json!({"name": name, "path": "M 0 0 L 10 0 L 10 10 L 0 10 Z"})).unwrap();
+}
+
+fn has_shape(app: &PhotocraftApp, name: &str) -> bool {
+    photocraft_engine::presets::shapes::all_groups(&app.session).iter().any(|g| g.items.iter().any(|s| s.name == name))
+}
+
+/// The picker's own right-click events (native Rename/Move to/Delete) run the matching engine command, and the
+/// Custom Shape tool's current shape follows a rename of itself and clears on its own delete, leaving another
+/// shape's rename or delete alone.
+#[test]
+fn picker_events_run_their_command_and_the_current_shape_follows_or_clears() {
+    let mut app = app();
+    add_shape(&mut app, "A");
+    add_shape(&mut app, "B");
+    app.ui.presets_ui.custom_shape = "A".into();
+
+    apply_picker_events(&mut app, vec![PresetEvent::rename(item("B"), "C")]);
+    assert!(has_shape(&app, "C") && !has_shape(&app, "B"), "the rename ran");
+    assert_eq!(app.ui.presets_ui.custom_shape, "A", "renaming another shape leaves the current one alone");
+
+    apply_picker_events(&mut app, vec![PresetEvent::Delete(item("C"))]);
+    assert!(!has_shape(&app, "C"), "the delete ran");
+    assert_eq!(app.ui.presets_ui.custom_shape, "A", "deleting another shape leaves the current one alone");
+
+    apply_picker_events(&mut app, vec![PresetEvent::rename(item("A"), "Z")]);
+    assert!(has_shape(&app, "Z"));
+    assert_eq!(app.ui.presets_ui.custom_shape, "Z", "the current shape follows its own rename");
+
+    apply_picker_events(&mut app, vec![PresetEvent::Delete(item("Z"))]);
+    assert!(!has_shape(&app, "Z"));
+    assert!(app.ui.presets_ui.custom_shape.is_empty(), "the current shape clears on its own delete");
+}
+
+/// #13725 review: the gear menu's Rename/Delete enable for a built-in shape the same as a custom one, and disable
+/// when the name doesn't exist at all.
+#[test]
+fn shape_picker_rename_target_exists_covers_builtin_and_custom_shapes() {
+    let mut app = app();
+    add_shape(&mut app, "A");
+    let data = shape_picker_data(&app.session);
+    assert!(shape_picker_rename_target_exists(&data, &item("Heart")), "a built-in shape enables Rename/Delete");
+    assert!(shape_picker_rename_target_exists(&data, &item("A")), "a custom shape enables Rename/Delete");
+    assert!(!shape_picker_rename_target_exists(&data, &item("Nope")), "a nonexistent shape disables them");
+}
+
 /// Runs one egui pass of `ctx` with `f`.
 fn pass(ctx: &egui::Context, f: impl FnMut(&mut egui::Ui)) {
     let mut out = ctx.run_ui(egui::RawInput::default(), f);
@@ -394,6 +443,17 @@ fn the_patterns_are_held_until_the_library_changes() {
     let grown = held_patterns(&mut app);
     assert!(!Arc::ptr_eq(&first, &grown));
     assert!(grown.iter().any(|pattern| pattern.id == "held-test-extra"));
+}
+
+#[test]
+fn text_only_and_small_list_use_different_list_styles() {
+    pass(&egui::Context::default(), |ui| {
+        let env = Env::of(ui);
+        let (_, _, text) = picker_look(PickerView::TextOnly, &env);
+        let (_, _, small) = picker_look(PickerView::SmallList, &env);
+        assert!(matches!(text, PresetListStyle::TextOnly));
+        assert!(!matches!(small, PresetListStyle::TextOnly));
+    });
 }
 
 #[test]

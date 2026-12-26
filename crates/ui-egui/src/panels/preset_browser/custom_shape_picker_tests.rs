@@ -94,6 +94,7 @@ fn groups_start_closed_and_expansion_survives_escape_and_reopen() -> Result<(), 
     assert!(h.query_all_by_label(first.as_str()).next().is_none(), "first open hides the folder's thumbnails");
     click_group(&mut h, &group);
     assert!(h.query_all_by_label(first.as_str()).next().is_some());
+    assert!(h.state().ui.presets_ui.browsers[SHAPE_PICKER].toggled.contains(&PresetKey::Group(group.clone())));
     escape(&mut h);
     open(&mut h, false);
     assert!(h.query_all_by_label(first.as_str()).next().is_some(), "the same folder stays expanded");
@@ -205,16 +206,20 @@ fn the_lower_right_grip_resizes_the_popup_and_the_extent_is_retained() -> Result
 }
 
 #[test]
-fn shape_group_keys_round_trip_without_changing_other_picker_toggles() {
+fn a_shape_name_with_the_old_group_prefix_is_selectable() -> Result<(), String> {
+    let (mut h, _, _, _) = picker(false)?;
+    h.state_mut().session.presets_mut().shapes.clear();
+    h.state_mut().run("shape.presets.new", json!({"name": "group:Icons", "group": "Icons", "path": "M 0 0 L 8 0 L 8 8 Z"}))?;
+    h.run_steps(3);
+    click_group(&mut h, "Icons");
+    click(&mut h, "group:Icons", PointerButton::Primary);
+    assert_eq!(h.state().ui.presets_ui.shape(), "group:Icons");
+    Ok(())
+}
+
+#[test]
+fn keeping_a_generic_picker_view_leaves_its_group_toggles_in_place() {
     let mut presets = PresetUi::default();
-    let mut state = PresetState::new();
-    state.toggled.insert(format!("{SHAPE_GROUP}Synthetic group"));
-    state.filter = "synthetic".into();
-    keep_picker_state(&mut presets, SHAPE_PICKER, state);
-    assert!(presets.browsers[SHAPE_PICKER].toggled.contains(&PresetKey::Group("Synthetic group".into())));
-    let restored = picker_state(&presets, SHAPE_PICKER);
-    assert!(restored.toggled.contains(&format!("{SHAPE_GROUP}Synthetic group")));
-    assert_eq!(restored.filter, "synthetic");
     let unrelated = presets.browsers.entry("gradientPicker".into()).or_default();
     unrelated.toggled.insert(PresetKey::Group("Unrelated".into()));
     keep_picker_state(&mut presets, "gradientPicker", PresetState::new());

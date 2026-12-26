@@ -54,6 +54,9 @@ pub struct PresetUi {
     /// like `groupOrder`: a panel's entry that no longer parses is dropped, not the whole saved UI state.
     #[serde(deserialize_with = "lenient_browsers", skip_serializing_if = "BTreeMap::is_empty")]
     pub browsers: BTreeMap<String, craft::ui::patterns::presets::PresetState<super::preset_browser::PresetKey>>,
+    /// The options-bar Custom Shape picker's view, chosen in its gear menu.
+    #[serde(rename = "shapePickerView", alias = "shape_picker_view", deserialize_with = "lenient_shape_view")]
+    pub shape_picker_view: PickerView,
     /// The view a gradient preset picker's gear menu chose, by picker key (#18646); a picker with no entry shows Small
     /// Thumbnail. Read leniently like `browsers`.
     #[serde(rename = "pickerViews", deserialize_with = "lenient_picker_views", skip_serializing_if = "BTreeMap::is_empty")]
@@ -96,6 +99,12 @@ impl PickerView {
 fn lenient_picker_views<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, PickerView>, D::Error> {
     let v = Value::deserialize(d)?;
     Ok(v.as_object().into_iter().flatten().filter_map(|(picker, view)| Some((picker.clone(), serde_json::from_value(view.clone()).ok()?))).collect())
+}
+
+/// Any value that is not a view name gives the default instead of failing the saved UI state.
+fn lenient_shape_view<'de, D: serde::Deserializer<'de>>(d: D) -> Result<PickerView, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).unwrap_or_default())
 }
 
 /// Read `groupOrder` keeping what makes sense: non-object values, non-list entries and non-string

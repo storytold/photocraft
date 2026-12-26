@@ -1243,6 +1243,12 @@ fn shape_place(app: &PhotocraftApp, key: &str, at: Option<Pos2>) -> Value {
     params
 }
 
+/// The id `shape_picker`'s own `PresetBrowser` shows under, so a gear-menu Rename can ask it to start renaming a row
+/// (`PresetBrowser::request_rename`), as a right-click's own Rename does.
+fn shape_picker_browser_id() -> egui::Id {
+    egui::Id::unique("shapePickerBrowser")
+}
+
 /// The pickers' view state, from the panel state's `browsers` (keyed by preset kind there, by `String` here).
 fn picker_state(presets: &PresetUi, id: &str) -> PresetState<String> {
     let mut state = PresetState::new();
@@ -1250,30 +1256,16 @@ fn picker_state(presets: &PresetUi, id: &str) -> PresetState<String> {
         state.view = saved.view;
         state.zoom = saved.zoom;
         state.filter = saved.filter.clone();
-        if id == SHAPE_PICKER {
-            state.toggled = saved
-                .toggled
-                .iter()
-                .filter_map(|key| match key {
-                    PresetKey::Group(name) => Some(format!("{SHAPE_GROUP}{name}")),
-                    PresetKey::Item(_) | PresetKey::GradientFolder(_) => None,
-                })
-                .collect();
-        }
     }
     state
 }
 
 /// Keeps the view state of a picker's popover in `browsers[id]`.
-// Other pickers retain their existing view-only policy; Shape folders map their stable prefixed keys explicitly.
 fn keep_picker_state(presets: &mut PresetUi, id: &str, state: PresetState<String>) {
     let saved = presets.browsers.entry(id.to_string()).or_default();
     saved.view = state.view;
     saved.zoom = state.zoom;
     saved.filter = state.filter;
-    if id == SHAPE_PICKER {
-        saved.toggled = state.toggled.into_iter().filter_map(|key| key.strip_prefix(SHAPE_GROUP).map(|name| PresetKey::Group(name.to_owned()))).collect();
-    }
 }
 
 /// Options-bar shape picker for the Custom Shape tool.
@@ -1287,29 +1279,42 @@ const SHAPE_PICKER: &str = "shapePicker";
 /// The Shape picker: the options bar's field, or with `at` the popover a right-click on the canvas opens there with no
 /// field (#13463). A pick sets the Custom Shape tool's shape. Returns whether the popover is still open.
 fn show_shape_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: Option<Pos2>) -> bool {
-    let source = PresetSource::new(shape_picker_data(&app.session), PresetFns::new(shape_rows));
-    let mut value = Some(app.ui.presets_ui.shape().to_string());
-    let before = value.clone();
-    let mut state = picker_state(&app.ui.presets_ui, SHAPE_PICKER);
+    let data = shape_picker_data(&app.session);
+    let mut value = Some(PresetKey::Item(app.ui.presets_ui.shape().to_string()));
+    let has_target = value.as_ref().is_some_and(|key| shape_picker_rename_target_exists(&data, key));
+    let picker_view = app.ui.presets_ui.shape_picker_view;
+    let (view, zoom, list_style) = picker_look(picker_view, &Env::of(ui));
+    let source = PresetSource::new(data, PresetFns::new(shape_rows));
+    let mut state = app.ui.presets_ui.browsers.get(SHAPE_PICKER).cloned().unwrap_or_default();
+    state.view = view;
+    state.zoom = zoom;
+    let mut gear = None;
     let mut open = true;
     let picker = PresetPicker::new(tl!("Shape"), Bind::bound(&mut value), &source, Bind::bound(&mut state))
         .columns(5)
+        .view(view)
+        .list_style(list_style)
+        .thumb_range(THUMB_RANGE)
         .default_open(DefaultOpen::None)
         .keep_open()
-        .resizable(craft::ui::runtime::memory::SaveKey::new("photocraft.shapePicker.size"));
-    // The picked value comes back through `value`.
-    let shown = match at {
-        Some(at) => picker.at(at).opened(Bind::bound(&mut open)).show(ui).open,
-        None => {
-            let _ = picker.show(ui);
-            true
-        }
+        .resizable(craft::ui::runtime::memory::SaveKey::new("photocraft.shapePicker.size"))
+        .browser_id(shape_picker_browser_id())
+        .toolbar(true)
+        .search(false)
+        .tools(|ui: &mut egui::Ui| gear = shape_gear_menu(ui, picker_view, has_target).or(gear));
+    let picked = match at {
+        Some(at) => picker.at(at).opened(Bind::bound(&mut open)).show(ui),
+        None => picker.show(ui),
     };
-    keep_picker_state(&mut app.ui.presets_ui, SHAPE_PICKER, state);
-    if let Some(picked) = value.filter(|picked| before.as_ref() != Some(picked) && !picked.starts_with(SHAPE_GROUP)) {
-        app.ui.presets_ui.custom_shape = picked;
+    app.ui.presets_ui.browsers.insert(SHAPE_PICKER.to_owned(), state);
+    if let Some(PresetKey::Item(key)) = picked.picked {
+        app.ui.presets_ui.custom_shape = key;
     }
-    open && shown
+    if let Some(action) = gear {
+        run_shape_gear(app, ui, action);
+    }
+    apply_picker_events(app, picked.events);
+    at.is_none() || (open && picked.open)
 }
 
 /// Where the canvas Shape picker is open, in screen points: kept for the session in the context's memory.
@@ -1341,14 +1346,84 @@ pub(crate) fn show_shape_popover(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     }
 }
 
-/// The key prefix of a shape group's row in the shape picker.
-const SHAPE_GROUP: &str = "group:";
+/// A row of the Custom Shape picker's gear menu (#13468).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ShapeGearAction {
+    Rename,
+    Delete,
+    View(PickerView),
+    AppendDefaults,
+    Import,
+    /// Always disabled: there is no shape export command yet.
+    Export,
+}
+
+/// The gear menu acts on the selected row, including built-in presets and uniquely keyed duplicate names.
+fn shape_picker_rename_target_exists((groups, top): &ShapePickerData, key: &PresetKey) -> bool {
+    let PresetKey::Item(key) = key else { return false };
+    top.iter().chain(groups.iter().flat_map(|(_, shapes)| shapes)).any(|shape| &shape.key == key)
+}
+
+fn shape_gear_menu(ui: &mut egui::Ui, view: PickerView, has_target: bool) -> Option<ShapeGearAction> {
+    let label = tl!("Custom Shape Options").to_string();
+    let button = IconButton::new(IconId::new("settings")).label(label.clone()).popup(PopupKind::Menu).show(ui);
+    let mut entries = vec![
+        Entry::new(ShapeGearAction::Rename, tl!("Rename Shape…").to_string()).enabled(has_target),
+        Entry::new(ShapeGearAction::Delete, tl!("Delete Shape").to_string()).enabled(has_target),
+        Entry::separator(),
+    ];
+    entries.extend(PickerView::ALL.map(|each| Entry::new(ShapeGearAction::View(each), tl!(each.label()).to_string()).checked(each == view)));
+    entries.extend([
+        Entry::separator(),
+        Entry::new(ShapeGearAction::AppendDefaults, tl!("Append Default Shapes…").to_string()),
+        Entry::new(ShapeGearAction::Import, tl!("Import Shapes…").to_string()),
+        Entry::new(ShapeGearAction::Export, tl!("Export Selected Shapes…").to_string()).enabled(false),
+    ]);
+    Menu::new(label).opened_by(&button, Trigger::Press).pick(ui, &entries).picked
+}
+
+fn run_shape_gear(app: &mut PhotocraftApp, ui: &egui::Ui, picked: ShapeGearAction) {
+    let cur = PresetKey::Item(app.ui.presets_ui.shape().to_string());
+    match picked {
+        ShapeGearAction::Rename => PresetBrowser::request_rename(ui.ctx(), shape_picker_browser_id(), &cur),
+        ShapeGearAction::Delete => apply_picker_events(app, vec![PresetEvent::Delete(cur)]),
+        ShapeGearAction::View(v) => app.ui.presets_ui.shape_picker_view = v,
+        ShapeGearAction::AppendDefaults => drop(run(app, "shape.presets.reset", json!({"append": true}))),
+        ShapeGearAction::Import => {
+            let r = app.pick_file_bytes_filtered(&["csh"], |app, name, bytes| {
+                let mut p = json!({"data": photocraft_engine::paint::tile::b64_encode(&bytes)});
+                let stem = std::path::Path::new(&name).file_stem().map(|s| s.to_string_lossy().trim().to_string()).filter(|s| !s.is_empty());
+                if let Some(stem) = stem {
+                    p["group"] = json!(stem);
+                }
+                app.run("shape.presets.importCsh", p)
+            });
+            if let Err(e) = r
+                && e != crate::file_dialog::CANCELLED
+            {
+                app.ui.status = e;
+                app.ui.status_error = true;
+            }
+        }
+        ShapeGearAction::Export => {}
+    }
+}
+
+/// Run the picker's context edits through the Shapes panel's command and selection handling.
+fn apply_picker_events(app: &mut PhotocraftApp, events: Vec<PresetEvent<PresetKey>>) {
+    let events: Vec<_> =
+        events.into_iter().filter(|event| matches!(event, PresetEvent::Rename { .. } | PresetEvent::Delete(_) | PresetEvent::MoveTo { .. })).collect();
+    let ctx = app.ctx().clone();
+    apply(app, &ctx, SHAPES, &[], &[], events);
+}
+
+type ShapePickerData = (Vec<(String, Vec<Swatch>)>, Vec<Swatch>);
 
 /// What the Shape picker lists: the library's groups with their swatches, and the Define Custom Shape results, which sit
 /// at the top level after the last group, as in the reference application (#14296). They come from their own list, not
 /// from a group's name, so a library group named like them keeps its folder. Each swatch has its [`shape_keys`] key,
 /// so two shapes of one name stay apart (#14291).
-fn shape_picker_data(session: &photocraft_engine::Session) -> (Vec<(String, Vec<Swatch>)>, Vec<Swatch>) {
+fn shape_picker_data(session: &photocraft_engine::Session) -> ShapePickerData {
     let all = photocraft_engine::presets::shapes::all_groups(session);
     let keys = shape_keys(&all, photocraft_engine::presets::shapes::has_custom_shapes(session));
     let library = session.presets().shapes.len();
@@ -1363,13 +1438,15 @@ fn shape_picker_data(session: &photocraft_engine::Session) -> (Vec<(String, Vec<
 }
 
 /// The Shape picker's rows: each library group with its shapes, then the defined shapes at the top level.
-fn shape_rows((groups, top): &(Vec<(String, Vec<Swatch>)>, Vec<Swatch>), _: &Env) -> Vec<PresetRow<String>> {
+fn shape_rows((groups, top): &ShapePickerData, _: &Env) -> Vec<PresetRow<PresetKey>> {
     let row = |shape: &Swatch, depth| {
-        PresetRow::item(shape.key.clone(), shape.name.clone(), depth).tooltip(shape.name.clone()).preview_face(ThumbAspect::SQUARE, shape.face(2.0))
+        PresetRow::item(PresetKey::Item(shape.key.clone()), shape.name.clone(), depth)
+            .tooltip(shape.name.clone())
+            .preview_face(ThumbAspect::SQUARE, shape.face(2.0))
     };
     let mut rows = Vec::new();
     for (group, shapes) in groups {
-        rows.push(PresetRow::group(format!("{SHAPE_GROUP}{group}"), group.clone(), 0));
+        rows.push(PresetRow::group(PresetKey::Group(group.clone()), group.clone(), 0));
         rows.extend(shapes.iter().map(|shape| row(shape, 1)));
     }
     rows.extend(top.iter().map(|shape| row(shape, 0)));
