@@ -129,7 +129,8 @@ fn is_pixel_param(key: &str) -> bool {
 fn range_unit(command: &str, p: Param) -> Param {
     let ParamKind::Range { max, .. } = p.kind else { return p };
     if command == "filter.sharpen.unsharpMask" && p.key == "radius" {
-        p.decimals(1).unit_label(Label::from(tl!("px")))
+        // A typed value rounds to tenths. Snapped to the step instead, 2.55 went down to 2.5 (#32361).
+        p.decimals(1).typed_decimals(1).unit_label(Label::from(tl!("px")))
     } else if command == SHADOWS_HIGHLIGHTS && matches!(p.key.as_str(), "blackClip" | "whiteClip") {
         // Black Clip and White Clip keep thousandths of a percent; Up and Down step 0.001, Shift ten times that (#26556).
         p.decimals(SHADOWS_HIGHLIGHTS_CLIP_DECIMALS).arrow_step(SHADOWS_HIGHLIGHTS_CLIP_STEP).unit(UnitKind::Percent)
@@ -663,7 +664,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             p = crystallize_size_row(command, p);
             // Gaussian Blur takes tenths of a pixel (its command runs 0.1 to 1000), not whole pixels (#21811).
             if command == "filter.blur.gaussianBlur" && p.key == "radius" {
-                p = p.decimals(GAUSSIAN_BLUR_RADIUS_DECIMALS);
+                // A typed value rounds to them. Snapped to the step instead, 2.55 went down to 2.5 (#30276).
+                p = p.decimals(GAUSSIAN_BLUR_RADIUS_DECIMALS).typed_decimals(GAUSSIAN_BLUR_RADIUS_DECIMALS as usize);
             }
             p = feather_radius_row(command, p);
             if command == "image.rotation.arbitrary" && p.key == "angle" {
