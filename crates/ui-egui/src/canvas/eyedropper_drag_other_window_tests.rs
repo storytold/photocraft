@@ -253,15 +253,14 @@ fn a_waiting_colour_leaves_a_swatch_of_another_bank_or_model_alone() {
     }
 }
 
-/// In Quick Mask, targeting a layer mask swaps only the pair put aside: the waiting colour still lands.
+/// In Quick Mask, targeting an alpha channel swaps only the pair put aside: the waiting colour still lands.
 #[test]
-fn a_waiting_colour_lands_in_quick_mask_after_a_layer_mask_is_targeted() {
+fn a_waiting_colour_lands_in_quick_mask_after_an_alpha_channel_is_targeted() {
     let mut desktop = Desktop::new();
     desktop.h.state_mut().ui.views[0].zoom = 0.5;
     let app = desktop.h.state_mut();
-    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("channel.new", json!({"name": "Alpha 1"})).unwrap();
     app.run("channel.target", json!({"channel": "composite"})).unwrap();
-    app.ui.mask_target = false;
     app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
     desktop.steps(2);
     let a = desktop.at(false, [250.0, 200.0]);
@@ -276,11 +275,11 @@ fn a_waiting_colour_lands_in_quick_mask_after_a_layer_mask_is_targeted() {
     desktop.steps(2);
     let waiting = desktop.h.state().session.tools.foreground;
     assert!(!desktop.h.state().session.tools.mask_swatches_active());
-    desktop.h.state_mut().run("channel.target", json!({"channel": "mask"})).unwrap();
+    desktop.h.state_mut().run("channel.target", json!({"channel": "Alpha 1"})).unwrap();
     desktop.answer_screenshots();
     desktop.steps(2);
     let tools = &desktop.h.state().session.tools;
-    assert!(tools.quick_mask_on && tools.mask_swatches_active(), "the layer mask is still targeted");
+    assert!(tools.quick_mask_on && tools.mask_swatches_active(), "the alpha channel is still targeted");
     // Quick Mask keeps greys: B's is not A's.
     assert_ne!(tools.foreground, waiting, "B's colour landed");
 }
