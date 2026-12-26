@@ -1784,3 +1784,7 @@ mod layer_from_background_greyed_mode_tests;
 #[cfg(test)]
 #[path = "paste_style_resolution_tests.rs"]
 mod paste_style_resolution_tests;
+
+#[cfg(test)]
+#[path = "reveal_all_fill_tests.rs"]
+mod reveal_all_fill_tests;
