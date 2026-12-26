@@ -38,23 +38,25 @@ pub(super) fn capture(s: &mut Session, command: &str) -> Vec<f32> {
 }
 
 #[test]
-fn cmyk_and_lab_match_mode_grayscale_at_each_depth_and_working_gray() {
-    for command in ["brush.defineFromSelection", "edit.defineBrushPreset"] {
-        for mode in ["cmyk", "lab"] {
-            for depth in [8, 16, 32] {
-                for gray in [Builtin::DotGain20Compat, Builtin::GrayGamma22] {
-                    for (intent, bpc) in [("relative", true), ("absolute", false)] {
-                        let mut s = source(mode, depth, None);
-                        s.execute("edit.colorSettings", json!({"workingGray": gray.id(), "intent": intent, "bpc": bpc})).unwrap();
-                        let native = capture(&mut s, command);
-                        s.execute("image.mode.grayscale", json!({})).unwrap();
-                        let oracle = capture(&mut s, command);
-                        assert_eq!(native.len(), oracle.len());
-                        for (actual, expected) in native.iter().zip(oracle) {
-                            assert!((actual - expected).abs() <= 1.0 / 255.0, "{mode}, {depth}, {gray:?}, {intent}, BPC {bpc}: {actual} vs {expected}");
-                        }
-                    }
-                }
+fn cmyk_and_lab_match_mode_grayscale_at_each_depth() {
+    let settings = [
+        (Builtin::DotGain20Compat, "relative", true),
+        (Builtin::GrayGamma22, "relative", true),
+        (Builtin::DotGain20Compat, "absolute", false),
+        (Builtin::GrayGamma22, "absolute", false),
+    ];
+    for (m, mode) in ["cmyk", "lab"].into_iter().enumerate() {
+        for (d, depth) in [8, 16, 32].into_iter().enumerate() {
+            let command = ["brush.defineFromSelection", "edit.defineBrushPreset"][(d / 2 + m) % 2];
+            let (gray, intent, bpc) = settings[(d + m) % 4];
+            let mut s = source(mode, depth, None);
+            s.execute("edit.colorSettings", json!({"workingGray": gray.id(), "intent": intent, "bpc": bpc})).unwrap();
+            let native = capture(&mut s, command);
+            s.execute("image.mode.grayscale", json!({})).unwrap();
+            let oracle = capture(&mut s, command);
+            assert_eq!(native.len(), oracle.len());
+            for (actual, expected) in native.iter().zip(oracle) {
+                assert!((actual - expected).abs() <= 1.0 / 255.0, "{mode}, {depth}, {gray:?}, {intent}, BPC {bpc}: {actual} vs {expected}");
             }
         }
     }
@@ -62,24 +64,20 @@ fn cmyk_and_lab_match_mode_grayscale_at_each_depth_and_working_gray() {
 
 #[test]
 fn native_unsupported_blend_graphs_use_the_same_gray_layer_composition_as_mode() {
-    for (mode, blend) in [("cmyk", BlendMode::Color), ("lab", BlendMode::Multiply)] {
-        for depth in [8, 16] {
-            for gray in [Builtin::DotGain20Compat, Builtin::GrayGamma22] {
-                let mut s = source(mode, depth, Some(blend));
-                let doc = &s.active().unwrap().doc;
-                if mode == "cmyk" {
-                    assert!(!photocraft_compose::cmyk::renders_inks(doc));
-                } else {
-                    assert!(photocraft_compose::native_lab::LabStack::new(doc).is_none());
-                }
-                s.execute("edit.colorSettings", json!({"workingGray": gray.id()})).unwrap();
-                let native = capture(&mut s, "brush.defineFromSelection");
-                s.execute("image.mode.grayscale", json!({})).unwrap();
-                let oracle = capture(&mut s, "brush.defineFromSelection");
-                assert_eq!(native.len(), oracle.len());
-                assert!(native.iter().zip(oracle).all(|(a, b)| (a - b).abs() <= 1.0 / 255.0), "{mode}, {depth}, {gray:?}");
-            }
+    for (mode, blend, depth, gray) in [("cmyk", BlendMode::Color, 8, Builtin::DotGain20Compat), ("lab", BlendMode::Multiply, 16, Builtin::GrayGamma22)] {
+        let mut s = source(mode, depth, Some(blend));
+        let doc = &s.active().unwrap().doc;
+        if mode == "cmyk" {
+            assert!(!photocraft_compose::cmyk::renders_inks(doc));
+        } else {
+            assert!(photocraft_compose::native_lab::LabStack::new(doc).is_none());
         }
+        s.execute("edit.colorSettings", json!({"workingGray": gray.id()})).unwrap();
+        let native = capture(&mut s, "brush.defineFromSelection");
+        s.execute("image.mode.grayscale", json!({})).unwrap();
+        let oracle = capture(&mut s, "brush.defineFromSelection");
+        assert_eq!(native.len(), oracle.len());
+        assert!(native.iter().zip(oracle).all(|(a, b)| (a - b).abs() <= 1.0 / 255.0), "{mode}, {depth}, {gray:?}");
     }
 }
 

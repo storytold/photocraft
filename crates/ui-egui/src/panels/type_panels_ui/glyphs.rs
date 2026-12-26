@@ -123,7 +123,8 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 pub(crate) fn insert(app: &mut PhotocraftApp, g: &str) -> bool {
     let Some(ed) = app.ui.text_edit.clone() else { return false };
     let (a, b) = (ed.caret.min(ed.anchor), ed.caret.max(ed.anchor));
-    let p = json!({ "layer": ed.layer, "text": g, "range": [a, b], "coalesce": ed.session });
+    // A glyph in a text edit is part of the edit's one state, named like typing (#30295).
+    let p = json!({ "layer": ed.layer, "text": g, "range": [a, b], "coalesce": ed.session, "label": "Edit Type Layer" });
     let Some(r) = run(app, "type.insertText", p) else { return false };
     if let (Some(e), Some(c)) = (app.ui.text_edit.as_mut(), r["caret"].as_u64()) {
         e.caret = c as usize;
@@ -172,3 +173,7 @@ mod tests {
 #[cfg(test)]
 #[path = "glyphs_outside_edit_tests.rs"]
 mod outside_edit_tests;
+
+#[cfg(test)]
+#[path = "glyphs_history_tests.rs"]
+mod history_tests;

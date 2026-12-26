@@ -58,6 +58,7 @@ pub use scratch::system_temp_dir;
 pub mod select_mask_edits;
 pub mod shell_commands;
 pub mod shortcut_sets;
+mod silent_path;
 mod slots;
 pub mod snap;
 mod state;
@@ -443,6 +444,8 @@ pub struct Session {
 #[cfg(test)]
 mod actions_record_purge_tests;
 #[cfg(test)]
+mod add_noise_lab_tests;
+#[cfg(test)]
 mod bitmap_new_channel_tests;
 #[cfg(test)]
 mod bitmap_quick_mask_tests;
@@ -452,6 +455,8 @@ mod blur_filter_kernel_tests;
 mod box_blur_empty_layer_tests;
 #[cfg(test)]
 mod clone_source_closed_document_tests;
+#[cfg(test)]
+mod displace_map_depth_tests;
 #[cfg(test)]
 mod displace_map_modes_tests;
 #[cfg(test)]
@@ -468,6 +473,8 @@ mod group_layers_starts_open_tests;
 mod group_modes_gray_lab16_tests;
 #[cfg(test)]
 mod group_modes_rgb32_lab8_tests;
+#[cfg(test)]
+mod image_assets_empty_layer_tests;
 #[cfg(test)]
 mod locked_group_child_message_tests;
 #[cfg(test)]
@@ -490,7 +497,11 @@ mod crystallize_last_size_tests;
 #[cfg(test)]
 mod extrude_script_values_tests;
 #[cfg(test)]
+mod raw_develop_list_range_tests;
+#[cfg(test)]
 mod second_keys_zoom_actions_tests;
+#[cfg(test)]
+mod sharpen_edges_32_bit_tests;
 #[cfg(test)]
 mod tests;
 
@@ -499,7 +510,11 @@ mod box_blur_script_radius_tests;
 #[cfg(test)]
 mod dense_budget_tests;
 #[cfg(test)]
+mod despeckle_32_bit_tests;
+#[cfg(test)]
 mod new_layer_cmyk_neutral_tests;
+#[cfg(test)]
+mod offset_selection_tests;
 
 #[cfg(test)]
 mod clone_source_link_tests;
@@ -515,5 +530,8 @@ mod black_white_layer_unclamped_weights_tests;
 mod dust_and_scratches_script_values_tests;
 #[cfg(test)]
 mod guide_color_at_creation_tests;
+#[cfg(test)]
+mod maximum_radius_clamp_tests;
+
 #[cfg(test)]
 mod guides_from_hidden_layer_tests;
