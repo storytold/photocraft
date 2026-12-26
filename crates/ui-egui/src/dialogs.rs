@@ -176,7 +176,7 @@ pub(crate) mod params {
             ..ParamFamily::new(super::manage_missing_fonts::owns, super::manage_missing_fonts::run)
         },
         ParamFamily { check: Some(history_copy::check), document: Some(history_copy::document), ..ParamFamily::new(history_copy::owns, history_copy::run) },
-        ParamFamily { check: Some(raw_options_ui::check), ..ParamFamily::new(raw_options_ui::owns, raw_options_ui::run) },
+        ParamFamily { check: Some(raw_options_ui::check), footer: Some(raw_options_ui::footer), ..ParamFamily::new(raw_options_ui::owns, raw_options_ui::run) },
         ParamFamily::new(history_options_ui::owns, history_options_ui::run),
         ParamFamily { check: Some(brush_preset_dialog::check), ..ParamFamily::new(brush_preset_dialog::owns, brush_preset_dialog::run) },
         ParamFamily::new(crate::panels::preset_panels::new_tool_preset::owns, crate::panels::preset_panels::new_tool_preset::run_ok),

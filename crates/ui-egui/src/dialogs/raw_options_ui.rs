@@ -8,7 +8,9 @@
 //! without the dialog; Cancel and Escape open nothing. Automation never sees the dialog: it passes
 //! the fields itself.
 //!
-//! Not measured, so not offered: what Swap and Guess do, and what the reader refuses (shown greyed
+//! Swap (#29366) exchanges the Width and Height fields and keeps the dialog open; the other fields stay.
+//!
+//! Not measured, so not offered: what Guess does, and what the reader refuses (shown greyed
 //! out): a Count other than 1, with Interleaved and Last Channel is Transparency, 16 and 32 bits with
 //! their Byte Order, and Retain When Saving.
 //!
@@ -17,8 +19,9 @@
 
 use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
+use craft::ui::sections::{DialogRole, FooterButton};
 use photocraft_io::photoshop_raw::{ByteOrder, MAX_SIDE, RawLayout};
 use serde_json::{Value, json};
 
@@ -29,6 +32,9 @@ use crate::dialogs::params;
 
 /// The dialog's key.
 pub const KIND: &str = "rawOptions";
+
+/// The id of the Swap footer button.
+pub(crate) const SWAP: &str = "swap";
 
 /// Whether the hosted dialog with `key` is Raw Options.
 pub(crate) fn owns(key: &str) -> bool {
@@ -167,7 +173,9 @@ pub(crate) fn open(app: &mut PhotocraftApp, asked: Value, name: &str, len: u64) 
     let describe = describe(name, len);
     let captured = json!({"asked": asked, "bytes": len});
     params::open_param_unsaved(app, KIND, fields_of(&layout), captured, move |fields: &mut DialogFields| {
-        ParamDialog::command(KIND, tl!("Raw Options"), rows(&describe, &layout, len)).values(Bind::bound(fields))
+        ParamDialog::command(KIND, tl!("Raw Options"), rows(&describe, &layout, len))
+            .values(Bind::bound(fields))
+            .extra_buttons(vec![(SWAP.to_owned(), FooterButton::new(tl!("Swap").to_string(), DialogRole::Other).letter('S').stays_open(true))])
     })
 }
 
@@ -222,6 +230,22 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     Ok(())
 }
 
+/// Swap: Width and Height exchange their values as they stand (a blank one moves too); nothing else changes and the
+/// dialog stays open. The values are written unchecked, so no range alert follows (#29366).
+pub(crate) fn footer(app: &mut PhotocraftApp, _ctx: &egui::Context, id: DialogId, action: &str) {
+    if action != SWAP {
+        return;
+    }
+    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return };
+    let (width, height) = (dialog.fields().get("width").cloned(), dialog.fields().get("height").cloned());
+    for (key, value) in [("width", height), ("height", width)] {
+        match value {
+            Some(value) => dialog.set_field(key, value),
+            None => dialog.clear_field(key),
+        }
+    }
+}
+
 /// OK: opens the file with the fields as set, reporting what [`check`] let through and the engine refuses (an image
 /// smaller than the file, a file that changed meanwhile) on the status line. The dialog has closed by then.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
@@ -240,3 +264,7 @@ mod tests;
 #[cfg(test)]
 #[path = "raw_options_stays_open_tests.rs"]
 mod stays_open_tests;
+
+#[cfg(test)]
+#[path = "raw_options_swap_tests.rs"]
+mod swap_tests;
