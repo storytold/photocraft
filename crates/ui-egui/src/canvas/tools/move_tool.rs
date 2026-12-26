@@ -512,16 +512,17 @@ fn exact_lines(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect
 
 /// With Smart Guides on, the equal gaps `moved` (the box at the offset the drag commits) makes with the layers beside it
 /// in a row or a column, as the reference application marks them: an arrow across each gap with its length in the ruler
-/// unit beside it (#16854, #19830). A single layer's gaps are marked whether or not anything pulls: also with Snap or
-/// Snap To › Layers off, or the suspend key held (#28342). There a group, several layers and a mask moved alone are not
-/// measured and mark none. A dragged point-type layer has no box here ([`follow`]) and marks none in any state.
-fn equal_gaps(app: &PhotocraftApp, units: &Units, moved: kurbo::Rect, mods: Mods) -> Vec<Measure> {
+/// unit beside it (#16854, #19830). At 100 % a single layer's gaps are marked whether or not anything pulls: also with
+/// Snap or Snap To › Layers off, or the suspend key held (#28342). There a group, several layers, a mask moved alone and
+/// other zoom levels are not measured and mark none. A dragged point-type layer has no box here ([`follow`]) and marks
+/// none in any state. `zoom` is the zoom of the canvas the drag runs on (see [`start_lines`]).
+fn equal_gaps(app: &PhotocraftApp, units: &Units, moved: kurbo::Rect, mods: Mods, zoom: f32) -> Vec<Measure> {
     let Some(idx) = app.session.active_index() else { return Vec::new() };
     let options = crate::canvas::snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
     let Some(st) = app.session.documents().get(idx) else { return Vec::new() };
     let suspended = craft::ui::canvas::snap_suspended(mods, craft::keymap::Platform::current(), options.suspend, false);
     let snapping = options.on && options.layers && !suspended;
-    if !options.smart_guides || !(snapping || drags_one_layer(app, st)) {
+    if !options.smart_guides || !(snapping || (zoom == 1.0 && drags_one_layer(app, st))) {
         return Vec::new();
     }
     let (dpi, size) = (f64::from(st.doc.resolution_dpi), st.doc.size);
@@ -819,7 +820,7 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
         // Measured for layers; a floating selection keeps today's lines alone. The host shows only the pass's last
         // move's marks and keeps them while the drag rests.
         if run.kind == Kind::Layers {
-            cx.add_measures(equal_gaps(app, &cx.units(), moved, pointer.mods));
+            cx.add_measures(equal_gaps(app, &cx.units(), moved, pointer.mods, shown_zoom));
             // Outlined only while the other guides are: Snap on, and the suspend key not held.
             let options = snap_ui::options(app, app.session.active().map(|st| st.doc.id));
             let suspended = craft::ui::canvas::snap_suspended(pointer.mods, craft::keymap::Platform::current(), options.suspend, false);

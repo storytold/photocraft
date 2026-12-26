@@ -121,6 +121,19 @@ fn smart_guides_off_marks_nothing() {
 }
 
 #[test]
+fn another_zoom_marks_nothing() {
+    // Only 100 % is measured.
+    for state in UNSNAPPED {
+        let mut app = document(&[A, C, [600, 400, 150, 120]], state);
+        app.ui.views[0].zoom = 0.5;
+        app.ui.views[0].clear_pending();
+        let (measures, dropped) = drag_b(&mut app, state, [600, 107]);
+        assert_eq!(dropped, [600, 107], "{state:?}: B is where 100 % marks both gaps");
+        assert!(measures.is_empty(), "{state:?}: {measures:?}");
+    }
+}
+
+#[test]
 fn the_background_is_no_neighbour() {
     // Two layers 40 px apart, B dropped left of the canvas 40 px before them: the canvas edge is nearer to B.
     let layers = [[20, 100, 40, 100], [100, 100, 40, 100], [600, 400, 40, 120]];
