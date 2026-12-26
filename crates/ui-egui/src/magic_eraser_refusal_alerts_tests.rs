@@ -60,6 +60,18 @@ fn a_group_is_active() {
     refused(&mut app, "Could not use the magic eraser because the pixels in a group cannot be edited without merging the group.");
 }
 
+/// #34065: one colour channel selected is refused; a hidden layer keeps its own alert.
+#[test]
+fn one_colour_channel() {
+    let mut app = app(Tool::MagicEraser);
+    app.run("channel.target", json!({"channel": "red"})).unwrap();
+    app.sync_views();
+    refused(&mut app, photocraft_engine::eraser_cmds::MAGIC_ERASER_COMPOSITE_ERROR);
+    let id = active(&app);
+    app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
+    refused(&mut app, "Could not use the magic eraser because the target layer is hidden.");
+}
+
 #[test]
 fn quick_mask() {
     let mut app = app(Tool::MagicEraser);
