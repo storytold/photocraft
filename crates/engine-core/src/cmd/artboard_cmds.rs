@@ -911,7 +911,12 @@ fn set_several(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(cmd, format!("`{key}` does not apply to `layers`")));
     }
     let background = background_param(p, cmd)?;
-    let (width, height) = (int(p, "width"), int(p, "height"));
+    // A side that is given but is not a number is refused, not taken as left out.
+    let side = |key: &str| match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => int(p, key).map(Some).ok_or_else(|| bad(cmd, format!("`{key}` must be a number"))),
+    };
+    let (width, height) = (side("width")?, side("height")?);
     let resize = width.is_some() || height.is_some();
     if background.is_none() && !resize {
         return Err(bad(cmd, "`layers` needs a `width`, `height` or `background`"));
