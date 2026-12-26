@@ -1499,28 +1499,28 @@ pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> 
         crate::dialogs::alerts::alert(app, message);
         return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
     }
-    refuse_locked_warp_text(app, command, &Value::Null)?;
+    if command == "type.warpText"
+        && let Some(targets) = crate::type_tool::formatting_params(app)
+    {
+        refuse_locked_warp_text(app, &targets)?;
+    }
     open_as(app, command, previews(command), None)
 }
 
-/// Warp Text on a type layer with a locked position: the alert says so instead of the dialog (#32434). A recorded
-/// step's `params` can name their own layers; without them it is the type the menu entry would change.
-pub(crate) fn refuse_locked_warp_text(app: &mut PhotocraftApp, command: &str, params: &Value) -> Result<(), String> {
-    if command != "type.warpText" {
-        return Ok(());
-    }
-    let named = ["layer", "layers"].iter().any(|key| params.get(key).is_some_and(|layer| !layer.is_null()));
-    let targets = if named { Some(params.clone()) } else { crate::type_tool::formatting_params(app) };
-    let Some(message) = targets.and_then(|targets| photocraft_engine::type_extra_cmds::warp_text_refusal(&app.session, &targets)) else {
+/// Warp Text on a type layer with a locked position: the alert says so instead of the dialog (#32434).
+/// `params` name the layers as the command reads them.
+fn refuse_locked_warp_text(app: &mut PhotocraftApp, params: &Value) -> Result<(), String> {
+    let Some(message) = photocraft_engine::type_extra_cmds::warp_text_refusal(&app.session, params) else {
         return Ok(());
     };
     crate::dialogs::alerts::alert(app, tl!(message));
     Err(message.into())
 }
 
-/// Warp Text for a recorded step, whatever layer is selected: Record Again only edits the step's settings, and playback
-/// has asked [`refuse_locked_warp_text`] about the step's own layers.
-pub(crate) fn open_recorded_warp_text(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+/// Warp Text for a recorded step, played or recorded again: OK runs the step, so the layers its own `params` target
+/// decide, not the ones a menu entry would change.
+pub(crate) fn open_recorded_warp_text(app: &mut PhotocraftApp, params: &Value) -> Result<DialogId, String> {
+    refuse_locked_warp_text(app, params)?;
     open_as(app, "type.warpText", previews("type.warpText"), None)
 }
 

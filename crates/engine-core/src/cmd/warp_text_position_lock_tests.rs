@@ -46,6 +46,8 @@ fn a_locked_position_refuses_the_warp_for_one_layer_and_for_several() {
     let (mut s, [locked, free]) = session();
     lock_position(&mut s, locked);
     assert!(s.is_enabled("type.warpText"), "the entry stays enabled");
+    // The key a warp recorded while its text was edited keeps.
+    refused(&mut s, json!({"style": "arc", "layer": locked.0, "coalesce": "type-1"}));
     let one = refused(&mut s, json!({"style": "arc"}));
     let several = refused(&mut s, json!({"style": "arc", "layers": [locked.0, free.0]}));
     assert!(one.contains(super::WARP_TEXT_LOCKED), "{one}");

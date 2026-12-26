@@ -286,3 +286,29 @@ fn image_size_record_again_keeps_or_edits_reduce_noise_on_the_step() {
         assert_eq!(action.steps[0].params["resample"], json!("preserveDetails"));
     }
 }
+
+/// #32434: Record Again runs the step on OK, so a step on a position-locked type layer answers with the alert at once
+/// and stays; a step on another layer is recorded again although the locked one is selected.
+#[test]
+fn warp_text_record_again_is_judged_by_the_steps_own_layer() {
+    let mut h = harness("type.warpText", json!({"style": "arc", "bend": 10}));
+    let app = h.state_mut();
+    app.run("type.create", json!({"x": 1, "y": 5, "text": "A", "size": 4})).unwrap();
+    let free = app.session.active().unwrap().active_layer.unwrap();
+    app.run("type.create", json!({"x": 1, "y": 5, "text": "B", "size": 4})).unwrap();
+    app.run("layer.lockLayers", json!({"position": true})).unwrap();
+    let step = |h: &Harness<'static, Box<PhotocraftApp>>| h.state().session.actions().list.actions()[0].steps[0].params.clone();
+    let stored = step(&h);
+
+    let alert = open(&mut h);
+    assert_eq!(number(&h, alert, "bend"), None, "the alert, not the editor");
+    confirm(&mut h, alert).unwrap();
+    assert_eq!(step(&h), stored);
+
+    let own = ActionStep::new("type.warpText", json!({"style": "arc", "bend": 10, "layer": free.0}));
+    h.state_mut().session.actions_mut().list.replace_step(0, 0, own).unwrap();
+    let editor = open(&mut h);
+    set_field(&mut h, editor, "bend", json!(30));
+    confirm(&mut h, editor).unwrap();
+    assert_eq!(step(&h)["bend"].as_f64(), Some(30.0));
+}
