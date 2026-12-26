@@ -1,8 +1,9 @@
 //! #29730: Edit > Transform > Again repeats the newest Rotate or Flip of a layer, with the same
 //! matrix about the same point.
 
-use photocraft_doc::LayerId;
-use photocraft_geom::Rect;
+use photocraft_color::{ColorMode, SampleType};
+use photocraft_doc::{Document, LayerId};
+use photocraft_geom::{Rect, Size};
 use serde_json::json;
 
 use crate::Session;
@@ -168,6 +169,23 @@ fn a_document_of_another_size_does_not_repeat_the_turn() {
     s.execute("document.activate", json!({"document": 0})).unwrap();
     s.execute(AGAIN, json!({})).unwrap();
     assert_eq!(bounds(&s, a), A, "back in the first document");
+}
+
+/// A stored id is no opening: a file of another size that carries the id of the closed turned document
+/// does not take its turn.
+#[test]
+fn another_file_with_the_stored_id_of_the_turned_document_does_not_repeat_the_turn() {
+    for (size, repeats) in [((500, 700), false), ((1000, 700), true)] {
+        let (mut s, _, _) = session();
+        s.execute("edit.transform.rotate90Cw", json!({})).unwrap();
+        let id = s.active().unwrap().doc.id;
+        s.execute("file.close", json!({"save": "discard"})).unwrap();
+        let mut doc = Document::new("Other", Size::new(size.0, size.1), ColorMode::Rgb, SampleType::U8);
+        doc.id = id;
+        s.add_document(doc, None);
+        assert_eq!(s.active().unwrap().doc.id, id, "the fixture: the stored id is kept");
+        assert_eq!(s.is_enabled(AGAIN), repeats, "{size:?}");
+    }
 }
 
 /// What Again itself ran after a turn keeps to these documents too.

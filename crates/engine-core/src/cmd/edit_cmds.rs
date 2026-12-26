@@ -1399,8 +1399,9 @@ struct Preset {
     place: usize,
     command: String,
     params: Value,
-    /// The document it ran in, and the canvas its point was worked out on.
-    doc: DocId,
+    /// The opening of the document it ran in (a stored id can be shared by other files), and the canvas
+    /// its point was worked out on.
+    doc: crate::DocInstance,
     canvas: Rect,
 }
 
@@ -1427,7 +1428,7 @@ pub(crate) fn remember_preset_transform(s: &mut Session, place: usize, command: 
 }
 
 fn note_preset_transform(s: &mut Session, place: usize, command: String, params: Value, canvas: Rect) {
-    let Some(doc) = s.active().map(|d| d.doc.id) else { return };
+    let Some(doc) = s.active().and_then(|d| s.instance_of(d.doc.id)) else { return };
     s.slot_or_default_mut::<PresetTransforms>().0.push(Preset { place, command, params, doc, canvas });
 }
 
@@ -1450,7 +1451,7 @@ struct LastTransform<'a> {
 /// The newest transform of the session, a box's or a Rotate's or Flip's. A document of another size
 /// than the one of the Rotate or Flip was not measured and does not take that one's point.
 fn last_transform(s: &Session) -> Result<LastTransform<'_>> {
-    let here = |preset: &Preset| s.active().is_some_and(|d| d.doc.id == preset.doc || d.doc.bounds() == preset.canvas);
+    let here = |preset: &Preset| s.active().is_some_and(|d| s.instance_of(d.doc.id) == Some(preset.doc) || d.doc.bounds() == preset.canvas);
     let mut presets = s.slot_or_default::<PresetTransforms>().0.iter().rev().peekable();
     let mut place = transforms(s).count();
     for (id, params) in transforms(s).rev() {
