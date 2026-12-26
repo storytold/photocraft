@@ -5,6 +5,7 @@ use egui::{Event, Modifiers, PointerButton, Pos2};
 use serde_json::json;
 
 use super::tests::{AppHarness, canvas_at, drag, guides, harness_with_passes, ruler_at, steps};
+use crate::PhotocraftApp;
 use crate::canvas::testing;
 use crate::state::Tool;
 
@@ -88,6 +89,67 @@ fn a_double_click_during_text_editing_or_a_transform_places_a_guide() {
         assert_eq!(page(&h), None, "{command}");
         assert_eq!(guides(h.state()).1.len(), 1, "{command}: the guide is placed");
         assert!(running(&h), "{command} goes on");
+    }
+}
+
+/// Two filtered Smart Objects, both selected: Free Transform composites their unfiltered pixels on a worker. The
+/// harness polls no jobs, so the box stays in preparation.
+fn prepare_a_transform(h: &mut AppHarness) {
+    let app = h.state_mut();
+    let mut first = None;
+    for y in [22, 60] {
+        app.run("type.create", json!({"text": "Hello", "size": 14, "x": 4, "y": y})).unwrap();
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        app.run("filter.blur.gaussianBlur", json!({"radius": 2.0})).unwrap();
+        first = first.or(app.session.active().unwrap().active_layer);
+    }
+    app.run("layer.select", json!({"layer": first.unwrap().0, "mode": "add"})).unwrap();
+    app.background_jobs = true;
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+}
+
+fn draw_a_crop(h: &mut AppHarness, tool: Tool) {
+    h.state_mut().ui.tool = tool;
+    h.run_steps(2);
+    let (from, to) = (canvas_at(h, 40.0, 20.0), canvas_at(h, 160.0, 80.0));
+    drag(h, from, &steps(from, to), Modifiers::NONE, true);
+    h.run_steps(2);
+}
+
+/// The Transform On Drop box of Content-Aware Move.
+fn drop_a_patch(h: &mut AppHarness) {
+    let app = h.state_mut();
+    app.run("select.rect", json!({"x": 8, "y": 8, "width": 16, "height": 16})).unwrap();
+    app.ui.tool = Tool::ContentAwareMove;
+    assert!(crate::cam_transform::begin(app, [20, 8]), "the dropped patch gets a box");
+}
+
+/// An edit's name, how it opens, whether it still waits and whether it outlives a placed guide.
+type Edit = (&'static str, fn(&mut AppHarness), fn(&PhotocraftApp) -> bool, bool);
+
+#[test]
+fn a_double_click_during_a_preparing_transform_a_crop_or_a_dropped_patch_places_a_guide() {
+    let edits: [Edit; 4] = [
+        // The guide changes the document, so what was made for the one before it is dropped, as with a dragged guide:
+        // the box still being prepared (when it lands) and the patch's box.
+        ("a transform being prepared", prepare_a_transform, |app| app.transform_preparing.is_some() && app.ui.transform.is_none(), false),
+        ("a crop", |h| draw_a_crop(h, Tool::Crop), crate::crop_ui::pending, true),
+        ("a perspective crop", |h| draw_a_crop(h, Tool::PerspectiveCrop), crate::perspective_crop_ui::pending, true),
+        ("a dropped patch", drop_a_patch, crate::cam_transform::active, false),
+    ];
+    for (edit, open, waits, outlives_the_guide) in edits {
+        let mut h = canvas(false);
+        open(&mut h);
+        h.run_steps(2);
+        assert!(waits(h.state()), "{edit} waits");
+        let at = ruler_at(&h, true, 60.0, 40.0);
+        click(&mut h, at, 2);
+        assert_eq!(page(&h), None, "{edit}");
+        assert_eq!(guides(h.state()).1.len(), 1, "{edit}: the guide is placed");
+        if outlives_the_guide {
+            assert!(waits(h.state()), "{edit} goes on");
+        }
     }
 }
 
