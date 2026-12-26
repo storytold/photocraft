@@ -113,8 +113,16 @@ fn convex_hull(mut pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
 
 /// The centres of a photo's pixels along its edge (#29943). `cells` are the pixels of the working copy that show the
 /// photo, each of `k` x `k` px. One that is only just covered by it is not among them, so the ones beside them are
-/// searched too, but only for pixels that hang together with the photo and are no thin line: the rest is dust.
-fn edge_pixels(cells: impl Iterator<Item = usize>, sw: usize, k: usize, [w, h]: [usize; 2], is_photo: impl Fn(usize, usize) -> bool) -> Vec<[f64; 2]> {
+/// searched too, but only for pixels that hang together with the photo and are no thin line: the rest is dust. Those `in_line`
+/// belong to a dark line along the edge of the scan.
+fn edge_pixels(
+    cells: impl Iterator<Item = usize>,
+    sw: usize,
+    k: usize,
+    [w, h]: [usize; 2],
+    is_photo: impl Fn(usize, usize) -> bool,
+    in_line: impl Fn(usize, usize) -> bool,
+) -> Vec<[f64; 2]> {
     let sh = h.div_ceil(k);
     let around = |x: usize, y: usize, w: usize, h: usize| {
         (y.saturating_sub(1)..(y + 2).min(h)).flat_map(move |y| (x.saturating_sub(1)..(x + 2).min(w)).map(move |x| (x, y)))
@@ -130,7 +138,8 @@ fn edge_pixels(cells: impl Iterator<Item = usize>, sw: usize, k: usize, [w, h]: 
     if points.is_empty() {
         points = pixels().filter(|&(x, y)| is_photo(x, y)).collect();
     }
-    let beside: std::collections::HashSet<(usize, usize)> = edge.iter().flat_map(|&(x, y)| around(x, y, sw, sh)).filter(|cell| !cells.contains(cell)).collect();
+    let beside: std::collections::HashSet<(usize, usize)> =
+        edge.iter().flat_map(|&(x, y)| around(x, y, sw, sh)).filter(|&(x, y)| !cells.contains(&(x, y)) && !in_line(x, y)).collect();
     let solid = |x: usize, y: usize| around(x, y, w, h).all(|(x, y)| is_photo(x, y));
     let mut seen = std::collections::HashSet::new();
     let mut next = 0;
@@ -225,9 +234,17 @@ pub fn find_photos(w: usize, h: usize, rgba: &[[f32; 4]]) -> Vec<FoundPhoto> {
     let thr = otsu(&dist).max(0.04);
     let mask: Vec<bool> = dist.iter().map(|d| *d > thr).collect();
     let r = ((sw.max(sh) / 200) as i64).max(1);
-    // A photo may go on beyond the scan's edge: shrinking back must not take it off there.
-    let mask = morph(sw, sh, &morph(sw, sh, &mask, r, true, false), r, false, true);
-    let mask = morph(sw, sh, &morph(sw, sh, &mask, 1, false, false), 1, true, false);
+    let grown = morph(sw, sh, &mask, r, true, false);
+    let opened = |m: &[bool]| morph(sw, sh, &morph(sw, sh, m, 1, false, false), 1, true, false);
+    // A photo may go on beyond the scan's edge: shrinking back must not take it off there. A dark line along the edge,
+    // such as the shadow of the lid, does go: a cell at the edge stays only where the photo goes on straight inwards.
+    let whole = opened(&morph(sw, sh, &grown, r, false, true));
+    let inner = opened(&morph(sw, sh, &grown, r, false, false));
+    let inwards = |v: usize, len: usize| if len > 2 * r as usize { v.clamp(r as usize, len - 1 - r as usize) } else { v };
+    let goes_on = |x: usize, y: usize| inner[inwards(y, sh) * sw + inwards(x, sw)];
+    let mask: Vec<bool> = (0..sw * sh).map(|i| whole[i] && goes_on(i % sw, i / sw)).collect();
+    // The widest line that goes has two cells more than `r`.
+    let in_line = |x: usize, y: usize| x.min(sw - 1 - x).min(y.min(sh - 1 - y)) < r as usize + 2 && !goes_on(x, y);
     // Connected components (8-connected).
     let mut label = vec![u32::MAX; sw * sh];
     let mut comps: Vec<Vec<usize>> = Vec::new();
@@ -266,7 +283,7 @@ pub fn find_photos(w: usize, h: usize, rgba: &[[f32; 4]]) -> Vec<FoundPhoto> {
             let is_photo = |x: usize, y: usize| rgba.get(y * w + x).is_some_and(|p| distance(p) > thr);
             // Without what was only filled in between the photo and the edge of the scan, or a speck.
             let shown = c.iter().copied().filter(|&i| dist[i] > thr);
-            let hull = convex_hull(edge_pixels(shown, sw, k, [w, h], is_photo));
+            let hull = convex_hull(edge_pixels(shown, sw, k, [w, h], is_photo, in_line));
             let (center, wd, ht, ang) = min_rect(&hull);
             // From the centres of the outermost pixels to their edges.
             FoundPhoto { center, width: wd + 1.0, height: ht + 1.0, angle: ang, area: c.len() as f64 / total }

@@ -96,6 +96,23 @@ fn lines_and_dust_beside_a_photo_stay_out_of_it() {
     assert!((801.0..805.0).contains(&f.width) && (601.0..605.0).contains(&f.height), "{f:?}");
 }
 
+/// The shadow of the lid is a few pixels wide. It went before photos kept their whole size, and still has to.
+#[test]
+fn a_dark_band_along_the_edge_stays_out_of_a_photo_that_touches_it() {
+    for (w, h, bands) in [(800, 600, [2, 3, 5, 6]), (3100, 2300, [4, 8, 12, 16])] {
+        let (pw, ph) = (w as f64 / 4.0, h as f64 / 4.0);
+        let photo = ([pw / 2.0, h as f64 / 2.0], pw, ph, 0.0, 90.0);
+        let clean = find(w, h, &scan(w, h, &[photo]));
+        for band in bands {
+            let mut px = scan(w, h, &[photo]);
+            for y in 0..h {
+                px[y * w..y * w + band].fill([0.1, 0.1, 0.1, 1.0]);
+            }
+            assert_eq!(find(w, h, &px), clean, "{band} px on {w} x {h}");
+        }
+    }
+}
+
 /// A photo printed in dots: no two dots touch, and the light side of the photo still belongs to it.
 #[test]
 fn a_photo_made_of_dots_is_found_whole() {
