@@ -1391,7 +1391,11 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             app.run(id, target)
         })()),
         command if formats_type(command) && ["layer", "layers", "range"].iter().all(|key| params.get(key).is_none()) => Some((|| {
-            let Some(mut target) = crate::type_tool::formatting_params(app) else { return app.run(id, params.clone()) };
+            let Some(mut target) = crate::type_tool::formatting_params(app) else {
+                // With no document open a Type › OpenType row sets the Type tool's own style: `invoke_typed` keeps the reply
+                // (#32346). No command runs here, so a recording gets no step.
+                return crate::view_cmds::opentype_choice_without_document(app, id, params).map_or_else(|| app.run(id, params.clone()), Ok);
+            };
             if let Some(properties) = params.as_object() {
                 for (key, value) in properties {
                     target[key] = value.clone();

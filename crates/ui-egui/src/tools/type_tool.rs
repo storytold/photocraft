@@ -30,7 +30,7 @@ mod keyboard_return;
 mod layout;
 pub(crate) mod missing_font_alert;
 mod options_bar;
-pub(crate) use defaults::{apply_defaults, follow_anti_alias, remember_opentype_result};
+pub(crate) use defaults::{apply_defaults, follow_anti_alias, remember_opentype_result, style_without_document};
 pub(crate) use options_bar::{new_type_size, remember_size_choice};
 mod panel;
 mod pointer;

@@ -121,6 +121,8 @@ struct UiRuleFacts<'a> {
     warp_pick: (bool, bool),
     /// The typed text being edited: Cut and Copy follow its selection, the Type menu its style.
     text_edit: Option<&'a crate::state::TextEdit>,
+    /// With no document open, the Type tool's font and style settings, hashed: Type › OpenType shows them (#32346).
+    new_type: Option<u64>,
     /// The Pen draft's and the Crop tool's own Undo and Redo, and whether a crop is pending.
     pen: (Option<bool>, Option<bool>),
     crop: (Option<bool>, Option<bool>, bool),
@@ -298,6 +300,13 @@ impl<'a> RuleFacts<'a> {
                     .map(|t| (t.session.revision(), t.content_aware.is_some(), t.layers.len(), crate::transform_tool::committing(app).is_some())),
                 warp_pick: (crate::transform_tool::picked_inner_anchor(app), crate::transform_tool::picked_split_point(app)),
                 text_edit: ui.text_edit.as_ref(),
+                new_type: active.is_none().then(|| {
+                    use std::hash::{Hash, Hasher};
+                    let o = &ui.tool_options;
+                    let mut hasher = std::hash::DefaultHasher::new();
+                    (&o.type_font, &o.type_style, &o.type_style_defaults).hash(&mut hasher);
+                    hasher.finish()
+                }),
                 pen: (crate::vector_ui::pen_history_enabled(app, "edit.undo"), crate::vector_ui::pen_history_enabled(app, "edit.redo")),
                 crop: (crate::crop_ui::is_enabled(app, "edit.undo"), crate::crop_ui::is_enabled(app, "edit.redo"), crate::crop_ui::pending(app)),
                 perspective_crop: crate::perspective_crop_ui::menu_document(app).is_some(),

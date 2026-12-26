@@ -251,6 +251,11 @@ pub(super) fn default_styles_font_as_named(app: &PhotocraftApp) -> (photocraft_d
     default_styles_with(app, false)
 }
 
+/// The character style of new type while no document is open, for the Type › OpenType menu (#32346). `None` with a document.
+pub(crate) fn style_without_document(app: &PhotocraftApp) -> Option<photocraft_doc::text::CharStyle> {
+    app.session.active().is_none().then(|| default_styles_font_as_named(app).0)
+}
+
 fn default_styles_with(app: &PhotocraftApp, find_font: bool) -> (photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle) {
     let (mut c, mut para) = <(photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle)>::default();
     let mut p = default_style_params(app, &app.ui.tool_options);

@@ -1890,3 +1890,71 @@ fn japanese_opentype_checkmark_reads_every_selected_type_layer() {
     menu(&mut app, &ctx, kana, json!({})).unwrap();
     assert_eq!(checked(&app, kana), Some(true), "and the next click back on");
 }
+
+/// #32346: with no document open the Type › OpenType rows follow the font and style of new type and show and set its
+/// settings; with a document and no type layer they are greyed, as before.
+#[test]
+fn opentype_rows_without_a_document_set_new_type() {
+    const FAMILY: &str = "OpenType No Document Mono";
+    const JAPANESE: &str = "OpenType No Document Japanese";
+    let (fractions, discretionary, kana) = ("type.openType.fractions", "type.openType.discretionaryLigatures", "type.openType.kana");
+    let (mut app, ctx) = app_with(0);
+    {
+        // Only the SemiBold face has discretionary ligatures.
+        let mut engine = photocraft_text::shared().lock().unwrap();
+        engine.register_font_data_as(photocraft_text::fonts::JETBRAINS_MONO_REGULAR.to_vec(), FAMILY);
+        engine.register_font_data_as(photocraft_text::fonts::INTER_SEMIBOLD.to_vec(), FAMILY);
+        let renames = [(b"ss01", b"hkna"), (b"ss02", b"jp78"), (b"ss03", b"expt")];
+        engine.register_font_data(photocraft_testkit::fonts::face_with_features(&photocraft_text::fonts::INTER_REGULAR, JAPANESE, &renames).unwrap());
+    }
+    crate::type_tool::apply_defaults(&mut app, &json!({"font": FAMILY, "fontStyle": "Regular", "language": "en"}));
+    let enabled = |app: &PhotocraftApp, id: &str| settled(|| crate::menus::is_enabled(app, id));
+    let held_menu_is_current = |app: &mut PhotocraftApp| {
+        settled(|| {
+            let held = (*crate::menus::model(app, &ctx).bar).clone();
+            held == crate::menus::fresh_bar(app)
+        })
+    };
+    assert!(enabled(&app, fractions));
+    assert!(!enabled(&app, discretionary), "the Regular face has none");
+    assert_eq!(opentype_submenu_enabled(&app), Some(true));
+    assert_eq!((checked(&app, fractions), checked(&app, "type.openType.standardLigatures")), (Some(false), Some(true)));
+
+    for (params, on) in [(json!({}), true), (json!({}), false), (json!({"on": true}), true), (json!({"on": true}), true)] {
+        menu(&mut app, &ctx, fractions, params).unwrap();
+        assert_eq!(checked(&app, fractions), Some(on));
+        assert!(held_menu_is_current(&mut app), "the held menu is built again for the new setting");
+    }
+    assert!(menu(&mut app, &ctx, fractions, json!({"on": "false"})).is_err());
+
+    crate::type_tool::apply_defaults(&mut app, &json!({"font": JAPANESE}));
+    assert!(enabled(&app, discretionary), "the other font has them");
+    assert!(held_menu_is_current(&mut app), "and for the new font");
+    crate::type_tool::apply_defaults(&mut app, &json!({"font": FAMILY}));
+    assert!(held_menu_is_current(&mut app), "and for the first font again");
+    crate::type_tool::apply_defaults(&mut app, &json!({"fontStyle": "SemiBold"}));
+    assert!(enabled(&app, discretionary), "the SemiBold face has them");
+    assert!(held_menu_is_current(&mut app), "and for the new style");
+
+    // The Japanese rows also need the language, and the Character panel's buttons for them work like the rows.
+    crate::type_tool::apply_defaults(&mut app, &json!({"font": JAPANESE, "fontStyle": "Regular"}));
+    assert!(!enabled(&app, kana));
+    crate::type_tool::apply_defaults(&mut app, &json!({"language": "ja"}));
+    assert!(enabled(&app, kana));
+    assert!(held_menu_is_current(&mut app), "and for the new language");
+    let (jp78, expert) = ("type.openType.japanese78", "type.openType.japaneseExpert");
+    for (id, marks) in [(jp78, (true, false)), (expert, (false, true)), (expert, (false, false))] {
+        menu(&mut app, &ctx, id, json!({})).unwrap();
+        assert_eq!((checked(&app, jp78), checked(&app, expert)), (Some(marks.0), Some(marks.1)), "one form at a time");
+    }
+    (app.ui.status, app.ui.status_error) = ("refused".into(), true);
+    crate::type_tool::toggle_opentype(&mut app, kana, false);
+    assert_eq!(checked(&app, kana), Some(true));
+    assert!(!app.ui.status_error, "the choice clears an earlier failure");
+
+    app.run("file.new", json!({"width": 100, "height": 80})).unwrap();
+    app.sync_views();
+    assert!(!enabled(&app, fractions));
+    let new_type = crate::type_tool::create_params(&app, false, &crate::type_tool::TypeSnapshot::live(&app));
+    assert_eq!((&new_type["features"]["frac"], &new_type["features"]["hkna"]), (&json!(true), &json!(true)));
+}
