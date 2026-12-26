@@ -169,6 +169,8 @@ fn a_paste_before_the_purge_keeps_the_copy_known_on_a_clipboard_that_premultipli
     assert_ne!(os.lock().unwrap().as_ref().unwrap().2[0], bytes[0], "the fake clipboard changes the sampled byte");
 
     invoke(&mut app, "edit.paste").unwrap();
+    let (w, h, seen) = os.lock().unwrap().clone().unwrap();
+    assert_eq!(app.os_clip_sig, Some(super::clip_signature(w, h, &seen)), "the next read stops at the signature");
     invoke(&mut app, "edit.purge.clipboard").unwrap();
     assert_eq!(enabled(&app), [false; 3]);
 }

@@ -341,6 +341,8 @@ impl PhotocraftApp {
         // An OS clipboard that premultiplies alpha changes the straight bytes the signature samples:
         // our own copy is then recognised by its full hash (#29695).
         if self.session.clipboard.is_some() && self.os_clip_ours.is_some_and(|ours| ours == full_hash(w, h, &bytes)) {
+            // Remember what the OS clipboard shows of it, so the next read stops at the signature.
+            self.os_clip_sig = Some(sig);
             return Ok((false, true));
         }
         if self.is_purged_copy(w, h, &bytes) {
