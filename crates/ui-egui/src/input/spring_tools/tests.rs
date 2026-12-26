@@ -556,3 +556,27 @@ fn birds_eye_floating_status_keeps_raw_zoom_for_only_the_gesture_host() {
 
 #[path = "../spring_timing_pref_tests.rs"]
 mod spring_timing_pref_tests;
+
+/// #33029: the held tool's key coming up does not drop Remove strokes that wait; the previous tool returns once they
+/// are applied.
+#[test]
+fn a_held_remove_tool_keeps_its_waiting_strokes_when_its_letter_comes_up() {
+    let mut h = harness(Tool::Brush);
+    h.state_mut().ui.tool_options.remove_after_each_stroke = false;
+    h.state_mut().ui.group_tools.insert(0, Tool::Remove);
+    down(&mut h, Key::J);
+    wait(&mut h, LONG_HOLD_SECS);
+    assert_eq!(h.state().ui.tool, Tool::Remove, "J holds Remove");
+    for (x, y) in [(40.0, 40.0), (40.0, 80.0)] {
+        crate::canvas::tool_event(h.state_mut(), crate::canvas::ToolEvent::Down { x, y, pressure: 1.0 }, Modifiers::NONE);
+        crate::canvas::tool_event(h.state_mut(), crate::canvas::ToolEvent::Up { x: x + 60.0, y }, Modifiers::NONE);
+    }
+    assert_eq!(h.state().remove_pending.len(), 2, "two strokes wait");
+    up(&mut h, Key::J);
+    h.run_steps(4);
+    assert_eq!((h.state().ui.tool, h.state().remove_pending.len()), (Tool::Remove, 2), "the strokes still wait on the held tool");
+    assert!(crate::retouch_ui::remove_pending_commit(h.state_mut()));
+    h.run_steps(4);
+    assert_eq!(h.state().ui.tool, Tool::Brush, "the previous tool comes back once nothing waits");
+    assert_eq!(h.state().ui.spring, None);
+}
