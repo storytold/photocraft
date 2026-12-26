@@ -7,7 +7,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 
-use super::super::custom_paper_tests::{app_with_document_in_en_us, click, harness, set_fields};
+use super::super::custom_paper_tests::{app_with_document_in_en_us, assert_no_system_listing, click, harness, set_fields};
 use super::{DescriptionDialog, HostedPrint};
 use crate::PhotocraftApp;
 
@@ -50,6 +50,7 @@ fn reopen_print(h: &mut H) {
     assert!(h.state().framework.dialogs.get::<HostedPrint>().is_none(), "the Print dialog was answered");
     let app = h.state_mut();
     let id = photocraft_engine::print_cmds::with_spooler(|| super::open_print(app));
+    assert_no_system_listing();
     // Never a job, as the fixtures set it.
     set_fields(h.state_mut(), id, json!({"dryRun": true}));
     // A new dialog draws its first pass hidden while it sizes itself, as at the harness start.
@@ -66,6 +67,7 @@ fn revision(h: &H) -> u64 {
 #[test]
 fn ok_keeps_the_text_for_the_print_dialog_and_done_writes_it_as_one_undoable_change() {
     let mut h = print_dialog_describing("Harbour at dawn");
+    let before = revision(&h);
     let values = press_edit(&mut h);
     assert_eq!(values["description"], json!("Harbour at dawn"), "{values}");
     let field = h.query_all_by_label("Description").find(|node| node.accesskit_node().role() == Role::MultilineTextInput);
@@ -79,6 +81,7 @@ fn ok_keeps_the_text_for_the_print_dialog_and_done_writes_it_as_one_undoable_cha
     h.key_press(Key::Escape);
     h.run_steps(3);
     assert!(dialog_values(&h).is_none(), "Escape closes the Edit Description dialog");
+    assert_eq!(revision(&h), before, "Escape leaves the document as it was");
     let values = press_edit(&mut h);
     assert_eq!(values["description"], json!("Harbour at dawn"), "Escape stages nothing: {values}");
 
@@ -127,9 +130,9 @@ fn cancel_and_a_whitespace_only_edit_write_nothing() {
 }
 
 /// The text belongs to the document Edit... was pressed on, even if another one became active meanwhile (an automation
-/// client's `document.activate`): it is not written to the other one, the write there does not count as done (so a Print
-/// is not sent without the confirmed text), an untouched OK on the other one leaves it staged, and Done writes it once
-/// its own document is active again (CodeRabbit on #26337).
+/// client's `document.activate`): an untouched OK on the other one leaves it staged, and Done writes it once its own
+/// document is active again. A Print answered while the other one is active writes to neither and is not sent, so no
+/// job goes out without the confirmed text (CodeRabbit on #26337).
 #[test]
 fn text_typed_for_one_document_is_written_to_that_document_only() {
     let mut h = print_dialog_describing("Harbour at dawn");
@@ -138,23 +141,39 @@ fn text_typed_for_one_document_is_written_to_that_document_only() {
     type_over(&mut h, "Pier at dusk");
     h.state_mut().run("file.new", json!({"width": 50, "height": 50, "name": "Other"})).expect("a second document");
     h.state_mut().run("file.fileInfo", json!({ "description": "Other's own" })).expect("File Info on the second");
-    assert_ne!(h.state().session.active().expect("a document").doc.id, first);
+    let other = h.state().session.active().expect("a document").doc.id;
+    assert_ne!(other, first);
     click(&mut h, "OK");
-    let staged = |h: &H| h.state().framework.dialogs.get::<HostedPrint>().expect("the Print dialog").fields().clone();
-    let fields = staged(&h);
-    assert!(!super::write_pending_description(h.state_mut(), &fields), "the text was not written");
-    assert_eq!(description(&h), "Other's own", "the active document is not written to");
-    let state = h.state().session.tracked(first).expect("the first document is still open");
-    assert_eq!(photocraft_engine::file_cmds::read_file_info(state.doc.metadata.xmp.as_deref())["description"], json!("Harbour at dawn"));
-
     press_edit(&mut h);
     click(&mut h, "OK");
-    assert_eq!(staged(&h).text(super::DESCRIPTION_PENDING), Some("Pier at dusk"), "the first document's text is still staged");
-    let index = h.state().session.documents().iter().position(|state| state.doc.id == first).expect("the first document is open");
+    assert_eq!(staged(&h).as_deref(), Some("Pier at dusk"), "the first document's text is still staged");
+    activate(&mut h, first);
+    click(&mut h, "Done");
+    assert_eq!(description(&h), "Pier at dusk", "it is written to the first document");
+
+    reopen_print(&mut h);
+    press_edit(&mut h);
+    type_over(&mut h, "Lamps at night");
+    click(&mut h, "OK");
+    activate(&mut h, other);
+    click(&mut h, "Print");
+    assert!(h.state().framework.dialogs.get::<HostedPrint>().is_none(), "Print answers the dialog");
+    assert!(h.state().ui.status_error && h.state().ui.status.contains("nothing was printed"), "the print is not sent: {}", h.state().ui.status);
+    assert_eq!(description(&h), "Other's own", "the active document is not written to");
+    activate(&mut h, first);
+    assert_eq!(description(&h), "Pier at dusk", "nor is the first one");
+}
+
+/// The text the open Print dialog holds for its answer.
+fn staged(h: &H) -> Option<String> {
+    h.state().framework.dialogs.get::<HostedPrint>().expect("the Print dialog").fields().text(super::DESCRIPTION_PENDING).map(str::to_owned)
+}
+
+/// Makes the open document `id` the active one.
+fn activate(h: &mut H, id: photocraft_doc::DocId) {
+    let index = h.state().session.documents().iter().position(|state| state.doc.id == id).expect("the document is open");
     assert!(h.state_mut().session.set_active(index));
     h.run_steps(3);
-    click(&mut h, "Done");
-    assert_eq!(description(&h), "Pier at dusk", "and it is written to the first document");
 }
 
 /// A policy that refuses the command `denied` and lets the others through.
@@ -214,6 +233,7 @@ fn a_clients_field_edit_and_a_refused_print_leave_the_description_unwritten() {
     h.state_mut().framework.dialogs.set_json_field(&ctx, id, "description", json!("Pier at dusk")).expect("the field takes the text");
     h.run_steps(3);
     click(&mut h, "OK");
+    assert_eq!(staged(&h).as_deref(), Some("Pier at dusk"), "OK takes the client's text");
     click(&mut h, "Done");
     assert_eq!(description(&h), "Harbour at dawn", "a person's OK does not give the client's text the local user's authority");
 }

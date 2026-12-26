@@ -50,14 +50,14 @@ fn package_asks_for_a_folder_every_time_and_packages_into_it_unless_cancelled() 
     let packaged = |app: &PhotocraftApp| app.session.journal.iter().filter(|(id, _)| id == "file.package").map(|(_, p)| p["dir"].clone()).collect::<Vec<_>>();
     assert_eq!(packaged(&app), [json!(dest.path().to_string_lossy())], "file.package ran with that dir");
 
-    let status = app.ui.status.clone();
+    app.ui.status.clear();
     package(&mut app);
     let asked = files.requests();
     assert_eq!(asked.len(), 2);
     assert_eq!(asked[1].directory.as_deref(), Some(home.path()), "not the folder picked last time");
     assert_eq!((entries(dest.path()), entries(home.path())), (written, Vec::new()), "Cancel writes nothing");
     assert_eq!(packaged(&app).len(), 1, "Cancel does not run file.package");
-    assert!(!app.ui.status_error && app.ui.status == status, "Cancel says nothing: {:?}", app.ui.status);
+    assert!(!app.ui.status_error && app.ui.status.is_empty(), "Cancel says nothing: {:?}", app.ui.status);
 }
 
 /// #13098: the package folder is the document's name with " Folder" appended, in the interface

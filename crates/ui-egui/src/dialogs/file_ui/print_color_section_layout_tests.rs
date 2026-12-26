@@ -110,7 +110,7 @@ fn managed_colors_show_the_profile_and_driver_warning_without_an_installed_print
 
 #[test]
 fn remembered_separations_open_as_managed_colors_only_on_a_non_cmyk_document() {
-    for (mode, handling) in [("rgb", "photocraftManages"), ("cmyk", "separations")] {
+    for (mode, handling) in [("grayscale", "photocraftManages"), ("cmyk", "separations")] {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         *app.session.printer_source_mut() = Some(Arc::new(Vec::new));
         photocraft_engine::print_cmds::remember_print(&mut app.session, &json!({"colorHandling": "separations"}));
@@ -123,17 +123,17 @@ fn remembered_separations_open_as_managed_colors_only_on_a_non_cmyk_document() {
     }
 }
 
-/// #19048: an untagged document that is not Lab names itself untagged, as the status bar does,
-/// not by its bare mode name.
+/// #19048: an untagged document names itself untagged, as the status bar does, not by its bare mode name; Lab needs no
+/// profile, so it reads "Lab Color".
 #[test]
-fn document_profile_says_untagged_for_an_untagged_document_other_than_lab() {
+fn document_profile_names_an_untagged_document() {
     use photocraft_doc::{ColorMode, Document, SampleType};
+    let (app, _) = app_with_document(json!({"width": 120, "height": 80, "mode": "grayscale", "profile": "none"}), None);
     for (mode, expected) in [(ColorMode::Rgb, "Untagged RGB"), (ColorMode::Cmyk, "Untagged CMYK"), (ColorMode::Lab, "Lab Color")] {
         let mut doc = Document::new("Untagged", photocraft_geom::Size::new(8, 8), mode, SampleType::U8);
         doc.icc_profile = None;
         assert_eq!(crate::panels::chrome_ui::profile_name(&doc), expected);
     }
-    let (app, _) = app_with_document(json!({"width": 120, "height": 80, "mode": "grayscale", "profile": "none"}), None);
     let h = harness(app);
     assert!(h.query_all_by_label(PROFILE).next().is_some());
     assert!(text_y(&h, "Untagged Gray").is_some(), "the Document Profile row shows that name");

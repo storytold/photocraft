@@ -102,9 +102,18 @@ pub(super) fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str) {
     h.run_steps(3);
 }
 
-/// The dropdown virtualizes its rows. Wheel down the print catalog until the wanted option's access node is
-/// visible, then choose it through the actual popup.
-fn choose_paper(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str) {
+enum PaperMenuDirection {
+    TowardEarlierSizes,
+    TowardLaterSizes,
+}
+
+/// The dropdown virtualizes its rows. Wheel toward the wanted option in the print catalog order
+/// until its access node is visible, then choose it through the actual popup.
+fn choose_paper(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str, direction: PaperMenuDirection) {
+    let lines = match direction {
+        PaperMenuDirection::TowardEarlierSizes => 3.0,
+        PaperMenuDirection::TowardLaterSizes => -3.0,
+    };
     for _ in 0..40 {
         if h.query_by_label(label).is_some() {
             break;
@@ -114,7 +123,7 @@ fn choose_paper(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str) {
         h.event(Event::MouseWheel {
             source: egui::MouseWheelSource::Unknown,
             unit: egui::MouseWheelUnit::Line,
-            delta: vec2(0.0, -3.0),
+            delta: vec2(0.0, lines),
             phase: egui::TouchPhase::Move,
             modifiers: Modifiers::NONE,
         });
@@ -168,16 +177,21 @@ fn custom_paper_ui_edits_reach_the_layout_and_the_pdf() {
     // ("Letter", "A4", …), while the dialog stores the engine key ("letter", "a4", …).
     click(&mut h, "Letter");
     assert!(shown(&h, "A4"), "the real preset menu must be open");
-    choose_paper(&mut h, "Custom");
+    // #8307: the Japanese papers are listed by their customary names.
+    assert!(shown(&h, "はがき (100 × 148 mm)"), "the paper menu must list the Japanese postcard");
+    choose_paper(&mut h, "Custom", PaperMenuDirection::TowardLaterSizes);
     assert_eq!(fields(&h, id)["paper"], json!([612.0, 792.0]), "Custom starts at the current preset dimensions");
     enter_length(&mut h, "Paper Width", "7.25");
     enter_length(&mut h, "Paper Height", "9.25");
     assert_eq!(fields(&h, id)["paper"], json!([522.0, 666.0]), "the engine takes points, not the displayed units");
-    set_fields(h.state_mut(), id, json!({"paper": "a4"}));
-    h.run_steps(3);
+    click(&mut h, "Custom");
+    choose_paper(&mut h, "A4", PaperMenuDirection::TowardEarlierSizes);
+    assert_eq!(fields(&h, id)["paper"], "a4");
     assert!(!shown(&h, "Paper Width"), "a preset is not editable custom paper");
-    set_fields(h.state_mut(), id, json!({"paper": "custom", "orientation": "landscape"}));
-    h.run_steps(3);
+    click(&mut h, "A4");
+    choose_paper(&mut h, "Custom", PaperMenuDirection::TowardLaterSizes);
+    click(&mut h, "Portrait");
+    click(&mut h, "Landscape");
     let edited = fields(&h, id);
     assert_eq!(edited["paper"], json!([522.0, 666.0]), "neither a preset nor the orientation rewrites the custom dimensions");
     let preview = photocraft_engine::print_cmds::layout(&h.state().session.active().unwrap().doc, &Value::Object(edited), "file.print").unwrap();

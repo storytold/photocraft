@@ -84,6 +84,7 @@ fn bleed_after_ok(h: &mut H, id: DialogId, unit: &str, width: &str) -> f64 {
 #[test]
 fn ok_sets_the_bleed_in_inches_in_each_unit_and_cancel_keeps_it() {
     let (mut h, id) = print_dialog();
+    assert_eq!(fields(&h, id)["bleed"], json!(0.0), "a print has no bleed until one is set");
     // A different bleed per unit, so each OK changes it.
     for (unit, width, inches) in [("in", "0.25", 0.25), ("mm", "12.7", 0.5), ("pt", "54", 0.75)] {
         let bleed = bleed_after_ok(&mut h, id, unit, width);
@@ -134,11 +135,11 @@ fn stated_limit(alert: &str) -> f64 {
 
 /// The refusal speaks in the Bleed dialog's unit, without the engine's command id or its inches. The limit it gives is
 /// a width that dialog takes, and the next hundredth is refused: the shown limit is the widest, so it is not rounded up
-/// to what the engine's own check refuses. The image is 792 px at 72 ppi printed at 10%, 1.1 in on a side, so half of it
+/// to what the engine's own check refuses. The shorter side is 792 px at 72 ppi printed at 10%, 1.1 in, so half of it
 /// (0.55 in, 13.97 mm, 39.6 pt) is a width of two decimals in every unit, and one the engine refuses.
 #[test]
 fn a_refused_bleed_names_the_widest_one_taken_in_the_dialogs_unit_and_keeps_the_bleed() {
-    let (mut h, id) = print_dialog_with(json!({"width": 792, "height": 792, "resolution": 72, "name": "Bleed"}), json!({"scale": 10.0}));
+    let (mut h, id) = print_dialog_with(json!({"width": 1584, "height": 792, "resolution": 72, "name": "Bleed"}), json!({"scale": 10.0}));
     for (unit, width, per_inch) in [("mm", "76.2", 25.4), ("pt", "216", 72.0), ("in", "3", 1.0)] {
         let alert = refusal_alert(&mut h, id, unit, width);
         close_alert(&mut h);

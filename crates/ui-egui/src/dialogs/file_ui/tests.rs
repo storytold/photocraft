@@ -606,15 +606,21 @@ fn save_for_web_authorizes_generated_palette_before_opening_a_picker() {
         if p.get("colorTable").is_some() { Err(photocraft_engine::EngineError::Other("palette denied".into())) } else { Ok(()) }
     }
     let mut app = app();
+    let ctx = app.ctx().clone();
     let id = open_web(&mut app).expect("an open document");
     set_option(&mut app, id, "format", json!(WebFormat::Gif));
-    app.automation_input = true;
-    app.services.automation_command = Some(Box::new(deny_palette));
     app.services.write = Some(Box::new(|_, _| panic!("denied palette must not write")));
-    let mut app = press_save(app);
-    let ctx = app.ctx().clone();
-    take(&mut app, &ctx);
-    assert_eq!(app.ui.status, "palette denied");
+    for synthetic_input in [false, true] {
+        app.automation_input = synthetic_input;
+        app.session.authorize = (!synthetic_input).then_some(deny_palette);
+        if synthetic_input {
+            app.services.automation_command = Some(Box::new(deny_palette));
+        }
+        app.ui.status.clear();
+        app = press_save(app);
+        take(&mut app, &ctx);
+        assert_eq!(app.ui.status, "palette denied");
+    }
 }
 
 /// The printer list handed to the dialog: the system's printers by name with `_` shown as a space, and a saved

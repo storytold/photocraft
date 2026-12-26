@@ -62,7 +62,7 @@ fn printed_settings(app: &mut PhotocraftApp, id: DialogId) -> Value {
 }
 
 #[test]
-fn settings_chosen_in_properties_go_with_the_print_until_others_are_chosen() {
+fn settings_chosen_in_properties_go_with_the_print_and_reopen_there() {
     let (mut app, id) = opened();
     let chosen = driver_settings(7);
     let mut asked = None;
@@ -77,6 +77,7 @@ fn settings_chosen_in_properties_go_with_the_print_until_others_are_chosen() {
     let mut reopened = None;
     properties(&mut app, |job| {
         reopened = job.driver_settings.as_ref().map(|s| (s.printer().to_string(), s.dev_mode().to_hex()));
+        job.driver_settings = Some(craft_print::DriverSettings::new("Studio", driver_settings(9)));
         Ok(false)
     });
     assert_eq!(reopened, Some(("Studio".to_string(), chosen.to_hex())), "Properties… opens on the settings chosen before");
@@ -146,12 +147,12 @@ fn choose(app: &mut PhotocraftApp, settings: craft_print::rgb::DevMode) {
 #[test]
 fn a_paper_chosen_in_properties_becomes_the_layout_paper() {
     let (mut app, id) = opened();
-    choose(&mut app, paper_settings(9, None)); // DMPAPER_A4
-    let a4 = ("a4".to_string(), 595.28, 841.89);
-    assert_eq!(paper_rows(&mut app, id), a4);
+    choose(&mut app, paper_settings(11, None)); // DMPAPER_A5
+    let a5 = ("a5".to_string(), 419.53, 595.28);
+    assert_eq!(paper_rows(&mut app, id), a5);
     for settings in [paper_settings(300, None), paper_settings(300, Some((0, 1500))), paper_settings(0, Some((-1000, -1500)))] {
         choose(&mut app, settings.clone());
-        assert_eq!(paper_rows(&mut app, id), a4, "the paper is kept");
+        assert_eq!(paper_rows(&mut app, id), a5, "the paper is kept");
         assert_eq!(printed_settings(&mut app, id), json!(settings.to_hex()), "the settings still go with the print");
     }
     // A driver form of its own (a code past DMPAPER_USER) with the exact size in dmPaperWidth/dmPaperLength.
