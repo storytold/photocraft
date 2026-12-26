@@ -246,6 +246,40 @@ fn dragging_selected_boards_takes_a_linked_layer_along() {
     }
 }
 
+/// The Background selected with two boards does not stop an ⌥-drag: its copy is an ordinary layer, so all three are
+/// copied in one "Move" step and the Background stays.
+#[test]
+fn an_alt_drag_of_two_boards_and_the_background_copies_all_three() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    let background = app.session.active().unwrap().doc.background().unwrap().id;
+    let ids = [[50, 50, 200, 200], [400, 120, 100, 100]].map(|rect| {
+        let params = json!({"rect": rect});
+        app.run("layer.new.artboard", params).unwrap()["layer"].as_u64().unwrap()
+    });
+    assert!(app.session.active().unwrap().doc.background().is_some_and(|b| b.id == background), "the boards leave the Background");
+    app.run("layer.select", json!({"layers": [ids[0], ids[1], background.0]})).unwrap();
+    app.sync_views();
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    app.ui.tool = Tool::Artboard;
+    testing::shown(&mut app);
+    let (steps, layers) = {
+        let st = app.session.active().unwrap();
+        (st.history.past_len(), st.doc.layers.len())
+    };
+    alt_drag_first_label(&mut app, ids[0]);
+    let st = app.session.active().unwrap();
+    let copies = st.selected_layers().to_vec();
+    assert_eq!(copies.len(), 3, "a copy of each");
+    assert!(copies.iter().all(|copy| copy.0 != background.0 && !ids.contains(&copy.0)), "the copies are selected");
+    assert_eq!(st.doc.layers.len(), layers + 3);
+    assert!(st.doc.is_background(background), "the Background stays");
+    assert_eq!((st.history.past_len(), st.history.undo_label()), (steps + 1, Some("Move")));
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), layers, "one Undo takes the copies away");
+}
+
 /// Boards that can't move are not copied either: the failed ⌥-drag leaves no Duplicate in the history or for an Action
 /// being recorded.
 #[test]

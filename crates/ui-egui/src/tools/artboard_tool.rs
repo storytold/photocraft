@@ -532,11 +532,14 @@ fn copy_boards(app: &mut PhotocraftApp, one: Option<(LayerId, [i64; 4])>, dx: i6
 /// [`copy_boards`] without the history's limit: the copy, its move, and the fold of both into the one "Move" state.
 fn copy_and_move(app: &mut PhotocraftApp, one: Option<(LayerId, [i64; 4])>, dx: i64, dy: i64) -> Result<Value, String> {
     // Layers that can't move are refused before the copy: the copy's step would discard the Redo states, and taking
-    // it back does not bring them back. The engine's move refuses the same layers, with the same words.
+    // it back does not bring them back. The move runs on the copies, so the refusal is the engine's for them: the
+    // copy of the Background is an ordinary layer without locks, so the Background does not block the drag, while
+    // the copies of the other layers keep their locks.
     if one.is_none()
         && let Some(st) = app.session.active()
         && let Some(layer) = photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers())
             .into_iter()
+            .filter(|&id| !st.doc.is_background(id))
             .filter_map(|id| st.doc.layer(id))
             .find(|layer| photocraft_engine::layer_multi_cmds::locked_for_move(&st.doc, layer.id))
     {
