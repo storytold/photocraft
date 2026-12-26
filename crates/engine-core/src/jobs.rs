@@ -2855,6 +2855,54 @@ mod tests;
 mod box_blur_multichannel_tests;
 
 #[cfg(test)]
+#[path = "twirl_multichannel_tests.rs"]
+mod twirl_multichannel_tests;
+
+#[cfg(test)]
+#[path = "ripple_multichannel_tests.rs"]
+mod ripple_multichannel_tests;
+
+#[cfg(test)]
+#[path = "shear_multichannel_tests.rs"]
+mod shear_multichannel_tests;
+
+#[cfg(test)]
+#[path = "spherize_multichannel_tests.rs"]
+mod spherize_multichannel_tests;
+
+#[cfg(test)]
+#[path = "wave_multichannel_tests.rs"]
+mod wave_multichannel_tests;
+
+#[cfg(test)]
+#[path = "zigzag_multichannel_tests.rs"]
+mod zigzag_multichannel_tests;
+
+#[cfg(test)]
+#[path = "trace_contour_multichannel_tests.rs"]
+mod trace_contour_multichannel_tests;
+
+#[cfg(test)]
+#[path = "emboss_multichannel_tests.rs"]
+mod emboss_multichannel_tests;
+
+#[cfg(test)]
+#[path = "unsharp_mask_multichannel_tests.rs"]
+mod unsharp_mask_multichannel_tests;
+
+#[cfg(test)]
+#[path = "offset_multichannel_tests.rs"]
+mod offset_multichannel_tests;
+
+#[cfg(test)]
+#[path = "mosaic_multichannel_tests.rs"]
+mod mosaic_multichannel_tests;
+
+#[cfg(test)]
+#[path = "pixelate_multichannel_tests.rs"]
+mod pixelate_multichannel_tests;
+
+#[cfg(test)]
 #[path = "../../io/tests/support/recovery_psd.rs"]
 pub(crate) mod psd_open_fixture;
 
