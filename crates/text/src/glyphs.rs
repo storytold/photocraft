@@ -458,7 +458,8 @@ mod tests {
         let offsets = g.len();
         g.resize(g.len() + 2 * usize::from(lookups), 0);
         // Lookup 0: an alternate substitution of 'A' into `alternates` glyphs.
-        put16(&mut g, offsets, g.len() - ll);
+        let at = g.len() - ll;
+        put16(&mut g, offsets, at);
         for v in [3, 0, 1, 8] {
             push16(&mut g, v);
         }
@@ -472,8 +473,9 @@ mod tests {
         // The single lookups, every subtable offset aliasing the identity subtable placed after them.
         let mut single_at = Vec::new();
         for i in 1..lookups {
-            put16(&mut g, offsets + 2 * usize::from(i), g.len() - ll);
-            single_at.push(g.len());
+            let at = g.len();
+            put16(&mut g, offsets + 2 * usize::from(i), at - ll);
+            single_at.push(at);
             for v in [1, 0, subtables] {
                 push16(&mut g, v);
             }
