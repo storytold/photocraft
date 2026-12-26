@@ -512,15 +512,21 @@ fn name_new_type_face(fonts: &mut photocraft_text::FontDb, style: &mut photocraf
     }
     if let Some(face) = fonts.named_face(&style.font_family, &style.font_style) {
         (style.weight, style.italic, style.postscript_name) = (face.weight.round() as u16, face.italic, face.postscript_name);
-    } else {
-        let guess = photocraft_text::fonts::guess_from_postscript(&format!("X-{}", style.font_style.replace(' ', "")));
-        (style.weight, style.italic, style.postscript_name) = (guess.weight, guess.italic, None);
+        return;
     }
+    let name = style.font_style.to_lowercase();
+    let italic = name.contains("italic") || name.contains("oblique");
+    let (weight, italic) = match fonts.named_style_instance(&style.font_family, &style.font_style, italic) {
+        Some(instance) => (instance.weight, instance.italic),
+        None => (photocraft_text::fonts::guess_from_postscript(&format!("X-{}", style.font_style.replace(' ', ""))).weight, italic),
+    };
+    (style.weight, style.italic, style.postscript_name) = (weight, italic, None);
 }
 
 /// What choosing the Type › OpenType row `id` gives with no document open, as the engine's reply on a type layer reads:
-/// `remember_opentype_result` stores it in the Type tool's settings (#32346). `None` when the engine is to answer.
-pub(crate) fn opentype_choice_without_document(app: &PhotocraftApp, id: &str, params: &Value) -> Option<Value> {
+/// `remember_opentype_result` stores it in the Type tool's settings (#32346). No command runs, so an earlier failure in
+/// the status bar is cleared here, as a command's success does. `None` when the engine is to answer.
+pub(crate) fn opentype_choice_without_document(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Value> {
     use photocraft_engine::type_extra_cmds::{JapaneseForm, japanese_form_of};
     let (style, tag) = opentype_without_document(app, id)?;
     // Only a switch may be given: the engine refuses any other call without a document.
@@ -531,6 +537,10 @@ pub(crate) fn opentype_choice_without_document(app: &PhotocraftApp, id: &str, pa
     };
     if is_enabled(app, id) != Some(true) {
         return None;
+    }
+    if app.ui.status_error {
+        app.ui.status.clear();
+        app.ui.status_error = false;
     }
     let was_on = new_type_shows(&style, tag);
     let on = switch.unwrap_or(!was_on);
