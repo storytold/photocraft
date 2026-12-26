@@ -1280,19 +1280,19 @@ impl PuppetSolver {
         self.energy_with(v, &rots, pin_dst)
     }
 
-    /// Triangle draw order (back to front) for pins with depths.
+    /// Triangle draw order (back to front). At equal depth keep each pin's
+    /// region together in pin order, so a fold cannot alternate between the
+    /// two sides according to the mesh's triangle numbering (#31163).
     pub fn draw_order(&self, depths: &[i32], pin_src: &[[f64; 2]]) -> Vec<usize> {
         let mut order: Vec<usize> = (0..self.mesh.tris.len()).collect();
-        if depths.iter().all(|d| *d == 0) || pin_src.is_empty() {
+        if pin_src.len() < 2 {
             return order;
         }
-        let depth_of = |t: usize| {
+        order.sort_by_cached_key(|&t| {
             let c = self.mesh.tris[t].iter().fold([0.0, 0.0], |a, &i| [a[0] + self.mesh.verts[i][0] / 3.0, a[1] + self.mesh.verts[i][1] / 3.0]);
             let k = (0..pin_src.len()).min_by(|&a, &b| dist2(pin_src[a], c).total_cmp(&dist2(pin_src[b], c))).unwrap_or(0);
-            depths.get(k).copied().unwrap_or(0)
-        };
-        let d: Vec<i32> = order.iter().map(|&t| depth_of(t)).collect();
-        order.sort_by_key(|&t| d[t]);
+            (depths.get(k).copied().unwrap_or(0), k)
+        });
         order
     }
 }
@@ -1500,6 +1500,10 @@ fn render_mask_with(mask: &Surface, mesh: &PuppetMesh, deformed: &[[f64; 2]], or
     out.prune();
     Some(out)
 }
+
+#[cfg(test)]
+#[path = "puppet_fold_order_tests.rs"]
+mod puppet_fold_order_tests;
 
 #[cfg(test)]
 mod tests {
