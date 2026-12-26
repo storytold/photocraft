@@ -460,7 +460,7 @@ pub(crate) fn lens_blur(src: &Image, out: Rect, ctx: &Ctx, spec: &LensSpec) -> V
         Some(if spec.invert { 1.0 - d } else { d })
     };
     let focal = spec.focal.clamp(0.0, 255.0) / 255.0;
-    let amount = spec.noise.clamp(0.0, 100.0) / 100.0 * 0.25;
+    let amount = spec.noise.clamp(0.0, 100.0) / 100.0;
     let mut acc = [0.0f64; MAXC];
     let mut acc2 = [0.0f64; MAXC];
     let mut px = [0.0f32; MAXC];
@@ -493,7 +493,7 @@ pub(crate) fn lens_blur(src: &Image, out: Rect, ctx: &Ctx, spec: &LensSpec) -> V
                         Distribution::Gaussian => {
                             let u1 = hash01(x, y, ch * 2 + 301, spec.seed).max(1e-7);
                             let u2 = hash01(x, y, ch * 2 + 302, spec.seed);
-                            (-2.0 * u1.ln()).sqrt() * (TAU * u2).cos() * amount * 0.5
+                            (-2.0 * u1.ln()).sqrt() * (TAU * u2).cos() * amount
                         }
                     };
                 }

@@ -58,6 +58,8 @@ mod image;
 pub mod inpaint;
 pub mod lcp;
 pub mod lens;
+#[cfg(test)]
+mod lens_blur_noise_tests;
 mod lens_flare;
 mod lens_flare_data;
 pub mod liquify;
