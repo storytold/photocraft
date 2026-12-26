@@ -259,7 +259,7 @@ fonts use the same size, including fonts loaded after the preference changes.
 
 ## Localisation
 
-Strings in code stay English and are the default lookup keys. `crates/ui-egui/src/i18n.rs` maps
+Strings in code stay English and are the default lookup keys. `crates/ui-base/src/i18n.rs` maps
 them to display text at render time through the `craft-i18n` crate, from the catalogs of
 storytold/craft-i18n (`locales/<code>/photocraft.tsv` over the shared `common.tsv`), embedded at
 build time from the commit in `craft-i18n.rev`. Command ids, menu paths used for logic, the control channel,

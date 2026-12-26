@@ -9,6 +9,10 @@ use super::{DOCUMENT_ITEM, PhotocraftApp, Value};
 #[cfg(test)]
 #[path = "paste_enabled_by_clipboard_tests.rs"]
 mod paste_enabled_by_clipboard_tests;
+
+#[cfg(test)]
+#[path = "close_others_enabled_tests.rs"]
+mod close_others_enabled_tests;
 #[cfg(test)]
 #[path = "type_load_default_styles_tests.rs"]
 mod type_load_default_styles_tests;
@@ -256,6 +260,12 @@ fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
+    can_run(app, id) && !crate::view_cmds::nothing_to_correct(app, id)
+}
+
+/// Whether a shortcut or a direct request may run `id`: [`is_enabled`], and Pixel Aspect Ratio Correction also while its
+/// row is greyed at a factor of 1, where the command still changes the stored switch (#27926).
+pub(crate) fn can_run(app: &PhotocraftApp, id: &str) -> bool {
     !crate::transform_tool::greys_layer_menu(app, id) && is_enabled_after_transform(app, id)
 }
 
@@ -264,6 +274,11 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
 pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool {
     if let Some(on) = leading_rule(app, id) {
         return on;
+    }
+    // Close Others has something to close only with more than one document open, as in the reference (#29985).
+    // The engine's own check, which recorded and automated steps go through, stays as it is.
+    if id == "file.closeOthers" && app.session.documents().len() < 2 {
+        return false;
     }
     // Draft Pen points can be undone even when the document has no History entries; Redo would
     // put a finished Pen path back beside its own edited draft. Step Backward/Forward alike.
@@ -349,6 +364,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         | "window.panel.minimize"
         | "window.panel.iconic" => !app.workspaces.set.locked,
         "file.open" | "file.exit" | "file.clearRecent" | "file.removeRecent" | "help.about" | "help.systemInfo" | "edit.search" | "updates.status" => true,
+        "help.performanceReport" => cfg!(not(target_arch = "wasm32")),
         "help.checkForUpdates" => app.updates_rt.available(),
         crate::agent_panel::COMMAND => crate::agent_panel::offered(app),
         i if i.starts_with("file.openRecent.") => true,
@@ -603,6 +619,12 @@ pub(crate) fn reveal_label() -> &'static str {
     } else {
         "Show in Folder"
     }
+}
+
+/// Window › Workspace's reset entry for the built-in workspace with the English `name`: the switcher's text around the
+/// name, both translated, not the command id's Reset Workspace (#27190).
+pub(super) fn translated_reset_label(lang: crate::i18n::Lang, name: &str) -> String {
+    crate::i18n::tr(lang, "Reset {}").replacen("{}", crate::i18n::tr(lang, name), 1)
 }
 
 /// Translate the fixed command label and substitute the currently configured export format.

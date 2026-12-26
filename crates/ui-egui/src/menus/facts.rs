@@ -285,7 +285,7 @@ impl<'a> RuleFacts<'a> {
                 undo_label: super::state::undo_menu_label(app),
                 redo_label: super::state::redo_menu_label(app),
                 plugins: photocraft_plugins::registry::revision(),
-                fonts: (photocraft_text::try_shared().map(|_| photocraft_text::fonts::shared_generation()), crate::view_cmds::opentype_deferral()),
+                fonts: (photocraft_text::shared_if_built().map(|_| photocraft_text::fonts::shared_generation()), crate::view_cmds::opentype_deferral()),
             },
             ui: UiRuleFacts {
                 tool: ui.tool as u64,
