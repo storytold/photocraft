@@ -1086,6 +1086,8 @@ mod smudge_alt_finger_tests;
 mod sponge_bar_angle_pressure_tests;
 #[cfg(test)]
 mod wand_no_pixels_warning_tests;
+#[cfg(test)]
+mod wave_slider_scale_tests;
 
 #[cfg(test)]
 mod lifecycle_tests;
