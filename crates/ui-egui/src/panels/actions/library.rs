@@ -200,7 +200,7 @@ pub(crate) fn edit_undo_label(app: &PhotocraftApp) -> Option<&'static str> {
     if crate::vector_ui::pen_can_undo(app)
         || crate::transform_tool::is_enabled(app, "edit.undo").is_some()
         || crate::crop_ui::is_enabled(app, "edit.undo").is_some()
-        || crate::cam_transform::active(app)
+        || crate::cam_transform::is_enabled(app, "edit.undo").is_some()
         || idle(app, UNDO).is_err()
     {
         return None;
