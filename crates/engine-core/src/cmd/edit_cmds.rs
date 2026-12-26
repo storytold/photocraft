@@ -1393,6 +1393,7 @@ fn layer_via(s: &mut Session, cut: bool, pixels: bool) -> Result<Value> {
 }
 
 fn merge_visible(s: &mut Session) -> Result<Value> {
+    let selected = crate::layer_multi_cmds::selected(s);
     s.edit("Merge Visible", |doc, active| {
         let visible: Vec<usize> = doc.layers.iter().enumerate().filter(|(_, l)| l.visible).map(|(i, _)| i).collect();
         // With hidden siblings and a single visible non-group layer, record the step
@@ -1409,12 +1410,29 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         let lowest = visible[0];
         let base = doc.layers[lowest].clone();
         let is_background = lowest == 0 && doc.is_background(base.id);
+        let mut position = lowest;
+        let mut name = base.name.clone();
+        if !is_background {
+            let top = *visible.last().ok_or_else(|| EngineError::Other("no visible layers".into()))?;
+            let shown = active.and_then(|id| doc.path_of(id)).filter(|path| doc.shown_at(path));
+            if active.is_none() || (shown.is_some() && selected.len() > 1 && selected.contains(&doc.layers[top].id)) {
+                position = top;
+                name = doc.layers[top].name.clone();
+            } else if selected.len() <= 1
+                && let Some(path) = shown
+                && let (Some(&root), Some(layer)) = (path.first(), doc.layer_at(&path))
+            {
+                // A child contributes its name, but the result replaces its root group.
+                position = root;
+                name = layer.name.clone();
+            }
+        }
         // Composite of visible layers only (hidden ones stay where they are).
         let mut solo = doc.clone();
         solo.layers.retain(|l| l.visible);
         let fmt = doc.pixel_format();
         let fmt = if is_background { fmt } else { PixelFormat::new(fmt.mode, fmt.sample, true) };
-        let mut merged = Layer::raster(base.name.clone(), fmt);
+        let mut merged = Layer::raster(name, fmt);
         merged.locks = base.locks;
         // When the visible stack becomes a single Background, its history source is the original Background.
         if is_background && visible.len() == doc.layers.len() {
@@ -1424,7 +1442,7 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         let mid = merged.id;
         let mut out = Vec::with_capacity(doc.layers.len());
         for (i, l) in doc.layers.drain(..).enumerate() {
-            if i == lowest {
+            if i == position {
                 out.push(merged.clone());
             } else if !l.visible {
                 out.push(l);
@@ -2434,6 +2452,10 @@ mod transform_again_after_presets_tests;
 #[cfg(test)]
 #[path = "merge_visible_single_tests.rs"]
 mod merge_visible_single_tests;
+
+#[cfg(test)]
+#[path = "merge_visible_name_tests.rs"]
+mod merge_visible_name_tests;
 
 #[cfg(test)]
 #[path = "image_auto_channel_target_tests.rs"]
