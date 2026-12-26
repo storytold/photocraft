@@ -275,6 +275,7 @@ pub(super) fn update_assets(s: &mut Session, index: usize, dir: &str) -> (Vec<St
     let Some(named) = named else { return (files, errors) };
     let dpi = f64::from(doc.resolution_dpi.max(1.0));
     let open: Vec<DocId> = s.documents().iter().map(|d| d.doc.id).collect();
+    let fresh: std::collections::HashMap<_, _> = written.iter().filter_map(|new| Some((asset_key(&new.file).ok()?, new.stamp))).collect();
     let mut kept = std::mem::take(&mut s.file_menu.written_assets);
     kept.retain(|old| {
         if old.doc != doc.id || old.dir != dir {
@@ -287,12 +288,17 @@ pub(super) fn update_assets(s: &mut Session, index: usize, dir: &str) -> (Vec<St
             let assets = parse_asset_name(&l.name, dpi);
             !assets.is_empty() && assets.iter().all(|a| a.file != old.asset)
         });
-        if !renamed || asset_key(&old.file).is_ok_and(|key| named.contains(&key)) {
+        // In its parts, since a layer can write its folder with either separator.
+        let Ok(parts) = asset_path_components(&old.file) else { return false };
+        let now = stamp(&parts.iter().fold(std::path::PathBuf::from(dir), |path, part| path.join(part)));
+        let key = parts.join("/").to_lowercase();
+        // The same name in another case: one file or two, as the file system has it.
+        let other_case = fresh.get(&key);
+        if !renamed || (other_case.is_none() && named.contains(&key)) {
             return true;
         }
-        // Gone already, or not the file that was written: forgotten either way.
-        let path = std::path::Path::new(dir).join(&old.file);
-        if old.stamp.is_none() || stamp(&path) != old.stamp {
+        // Gone already, not the file that was written, or the one just written: forgotten in each case.
+        if old.stamp.is_none() || now != old.stamp || other_case.is_some_and(|new| *new == now) {
             return false;
         }
         let removed = asset_output_path(dir, &old.file).and_then(|(path, _)| std::fs::remove_file(path).map_err(other));

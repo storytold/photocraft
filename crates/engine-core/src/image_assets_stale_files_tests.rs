@@ -71,6 +71,16 @@ fn renaming_or_deleting_a_layer_removes_its_old_file() {
 }
 
 #[test]
+fn a_folder_with_a_backslash_and_a_new_case_leave_no_old_file() {
+    let (mut s, dir, id) = session(&["sub\\red.png", "Blue.png"]);
+    rename(&mut s, id[0], "sub\\red2.png");
+    rename(&mut s, id[1], "blue.png");
+    assets(&mut s, dir.path());
+    let files: Vec<String> = listed(dir.path()).iter().map(|file| file.to_lowercase()).collect();
+    assert_eq!(files, ["blue.png", "sub/red2.png"]);
+}
+
+#[test]
 fn a_hidden_layer_and_a_file_another_layer_names_keep_theirs() {
     let (mut s, dir, id) = session(&["red.png", "other.png"]);
     run(&mut s, "layer.setProps", json!({"layer": id[0].0, "visible": false}));
