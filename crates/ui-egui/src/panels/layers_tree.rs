@@ -209,6 +209,12 @@ pub(crate) fn no_model(app: &PhotocraftApp) {
     let _ = craft::ui::runtime::derived::derived(app.ctx(), model_id(), &(), || Model::None);
 }
 
+/// Drops the kept model once each time a document opened or closed: the panel derives it again when it is drawn, and
+/// while it is not (Home, a hidden panel) the model would keep a closed document with all its pixels.
+pub(crate) fn follow_documents(app: &PhotocraftApp) {
+    let _ = craft::ui::runtime::derived::derived(app.ctx(), model_id().with("documents"), &app.session.documents_generation(), || no_model(app));
+}
+
 /// Text being edited through the mask preview is omitted from the Layers panel.
 fn working_text(app: &PhotocraftApp) -> Option<u64> {
     app.ui.text_edit.as_ref().filter(|ed| ed.mask).map(|ed| ed.layer).or_else(|| {

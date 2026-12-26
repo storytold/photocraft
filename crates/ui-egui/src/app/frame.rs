@@ -252,6 +252,7 @@ impl PhotocraftApp {
             ui.disable();
             ui.set_opacity(1.0);
         }
+        panels::layers_tree::follow_documents(self);
         // Home is only the menu bar and the Home content; the saved panel prefs are untouched.
         let home = self.home_screen_up();
         let panels_on = &self.ui.panels;
