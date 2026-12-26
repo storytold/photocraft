@@ -2,6 +2,8 @@
 //! by craft-pathops' boolean, so what stays of a curve is a piece of that curve and the anchors
 //! outside the overlaps survive (Merge Shape Components, #33964).
 
+use std::collections::HashMap;
+
 use craft_geom::{Anchor, AnchorKind, FillRule as GeomRule, PathData, Point as GeomPoint, SubPath};
 use craft_pathops::{BoolOp, DEFAULT_PRECISION, try_boolean_checked};
 use photocraft_doc::{FillRule, Knot, Path, PathOp, Subpath};
@@ -55,8 +57,35 @@ pub fn combined_outlines(path: &Path) -> Option<Path> {
         }
         acc = apply(&acc, run.first()?, onto)?;
     }
-    let subpaths = acc.0.subpaths.iter().enumerate().map(|(i, sp)| from_geom(sp, if i == 0 { PathOp::Combine } else { PathOp::Exclude })).collect();
+    // The boolean derives a knot's kind from its handles, which can differ from the flag the user's knot
+    // carries (a corner with collinear handles, a smooth knot with a retracted handle): a knot that came
+    // through untouched keeps its own flag.
+    let mut flags: HashMap<[u64; 6], bool> = HashMap::new();
+    for k in path.subpaths.iter().flat_map(|sp| &sp.knots) {
+        flags.entry(key(k)).or_insert(k.smooth);
+    }
+    let subpaths = acc
+        .0
+        .subpaths
+        .iter()
+        .enumerate()
+        .map(|(i, sp)| {
+            let mut sp = from_geom(sp, if i == 0 { PathOp::Combine } else { PathOp::Exclude });
+            for k in &mut sp.knots {
+                if let Some(&smooth) = flags.get(&key(k)) {
+                    k.smooth = smooth;
+                }
+            }
+            sp
+        })
+        .collect();
     Some(Path { subpaths, fill_rule: FillRule::NonZero, inverted: path.inverted })
+}
+
+/// A knot's anchor and handles as exact bits (`-0.0` read as `0.0`), to find a knot the boolean left alone.
+fn key(k: &Knot) -> [u64; 6] {
+    let bits = |v: f64| (v + 0.0).to_bits();
+    [k.anchor.x, k.anchor.y, k.in_ctrl.x, k.in_ctrl.y, k.out_ctrl.x, k.out_ctrl.y].map(bits)
 }
 
 fn apply(a: &Area, b: &Area, op: BoolOp) -> Option<Area> {

@@ -754,3 +754,31 @@ fn a_shape_may_draw_only_with_alpha_the_document_stores() {
     let clear = ShapeLayer { fill: Some(faint(0.0)), stroke: Some(ShapeStroke { width: 0.0, ..Default::default() }), ..Default::default() };
     assert!(!shape_may_draw(&clear, SampleType::F32), "a clear fill and no stroke");
 }
+
+/// A knot the boolean leaves alone keeps the flag it had: a corner whose handles happen to be collinear
+/// stays a corner, a smooth knot stays smooth, and edits that follow the flag behave as before.
+#[test]
+fn combined_outlines_keep_the_smooth_flag_of_untouched_knots() {
+    use crate::shapes::ellipse;
+    let mut a = ellipse(0.0, 0.0, 100.0, 60.0);
+    // The left knot is a corner with collinear handles.
+    a.subpaths[0].knots[3].smooth = false;
+    let mut b = ellipse(50.0, 20.0, 100.0, 60.0);
+    b.subpaths[0].op = PathOp::Combine;
+    a.subpaths.extend(b.subpaths);
+    let merged = combine::combined_outlines(&a).expect("combinable");
+    let left = merged.subpaths[0].knots.iter().find(|k| k.anchor.x == 0.0).expect("left anchor survives");
+    assert!(!left.smooth, "the corner stays a corner");
+    let top = merged.subpaths[0].knots.iter().find(|k| k.anchor.x == 50.0 && k.anchor.y == 0.0).expect("top anchor survives");
+    assert!(top.smooth, "the smooth knot stays smooth");
+}
+
+/// Knots made by the combination (the crossings) are not looked up in the input.
+#[test]
+fn combined_rectangles_get_corner_knots() {
+    use crate::shapes::rect;
+    let mut a = rect(0.0, 0.0, 10.0, 10.0);
+    a.subpaths.extend(rect(5.0, 5.0, 10.0, 10.0).subpaths);
+    let merged = combine::combined_outlines(&a).expect("combinable");
+    assert!(merged.subpaths[0].knots.iter().all(|k| !k.smooth));
+}
