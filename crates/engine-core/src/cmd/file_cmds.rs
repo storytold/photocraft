@@ -487,7 +487,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Flatten All Masks",
             &["File", "Scripts"],
             None,
-            "{} (pixel layers; masks on other layer kinds are left)",
+            "{} (pixel layers, and in RGB 8-bit also type, smart object and solid colour fill layers; masks on other layer kinds, and on layers too large to render, are left)",
             has_doc,
             |s, _| flatten_all_masks(s)
         ),
@@ -522,6 +522,10 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("view.clearCanvasGuides", "Clear Canvas Guides", &["View"], None, "{}", has_doc, |s, _| clear_canvas_guides(s)),
     ]
 }
+
+#[cfg(test)]
+#[path = "file_cmds/flatten_masks_layer_kinds_tests.rs"]
+mod flatten_masks_layer_kinds_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/load_dicom_files_tests.rs"]
