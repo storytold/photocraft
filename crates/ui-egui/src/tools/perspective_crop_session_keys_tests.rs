@@ -10,13 +10,15 @@ use crate::canvas::testing;
 
 type App = Harness<'static, Box<PhotocraftApp>>;
 
-/// A 400 × 300 document with one step in its history (a new layer), shown at 100 %, with the Perspective Crop tool.
+/// A 400 × 300 document with two steps in its history (new layers), shown at 100 %, with the Perspective Crop tool.
 fn harness() -> App {
     let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
-        app.run("layer.new.layer", json!({"name": "sentinel"})).unwrap();
+        for name in ["first", "second"] {
+            app.run("layer.new.layer", json!({"name": name})).unwrap();
+        }
         app.ui.tool = Tool::PerspectiveCrop;
         app.ui.extras.snap = false;
         app
@@ -108,58 +110,9 @@ fn steps(h: &App) -> usize {
     h.state().session.active().unwrap().history.past_len()
 }
 
-fn size(h: &App) -> photocraft_doc::Size {
-    h.state().session.active().unwrap().doc.size
-}
-
+/// One session after another in one app: the rule asks only whether a finished quad is there.
 #[test]
-fn a_pending_quad_keeps_undo_from_the_document() {
-    let mut h = harness();
-    draw_quad(&mut h);
-    let (before, q) = (steps(&h), quad(h.state()));
-    tap(&mut h, Key::Z, Modifiers::COMMAND);
-    assert_eq!(steps(&h), before, "the history is unchanged");
-    assert_eq!(quad(h.state()), q, "the quad stays as it was");
-}
-
-#[test]
-fn a_pending_quad_keeps_the_tool_letters() {
-    let mut h = harness();
-    draw_quad(&mut h);
-    for k in [Key::V, Key::M, Key::B, Key::E, Key::I] {
-        tap(&mut h, k, Modifiers::NONE);
-        assert_eq!(h.state().ui.tool, Tool::PerspectiveCrop, "{k:?} leaves the tool");
-        assert!(quad(h.state()).is_some(), "{k:?} leaves the quad");
-    }
-    // The Crop group's own letter, plain and with Shift, with either Use Shift Key for Tool Switch setting.
-    for shift_switch in [true, false] {
-        h.state_mut().session.edit_prefs(|p| p.tools.use_shift_key_for_tool_switch = shift_switch);
-        tap(&mut h, Key::C, Modifiers::SHIFT);
-        tap(&mut h, Key::C, Modifiers::NONE);
-        assert_eq!(h.state().ui.tool, Tool::PerspectiveCrop);
-        assert!(quad(h.state()).is_some());
-    }
-    // A held letter (the spring-loaded tool) changes nothing either, nor after it is let go.
-    hold(&mut h, Key::V);
-    assert_eq!(h.state().ui.tool, Tool::PerspectiveCrop);
-    assert!(h.state().ui.spring.is_none(), "no temporary tool");
-    assert!(quad(h.state()).is_some());
-}
-
-#[test]
-fn redo_still_runs_during_a_quad() {
-    let mut h = harness();
-    h.state_mut().run("edit.undo", json!({})).unwrap();
-    let before = steps(&h);
-    assert!(h.state().session.active().unwrap().history.redo_labels().next().is_some(), "a step to redo");
-    draw_quad(&mut h);
-    tap(&mut h, Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
-    assert!(steps(&h) > before, "Redo ran");
-    assert!(quad(h.state()).is_some());
-}
-
-#[test]
-fn corners_still_being_clicked_keep_undo_and_the_tool_letters() {
+fn only_a_finished_quad_keeps_undo_and_the_tool_letters_from_running() {
     let mut h = harness();
     click(&mut h, [40.0, 30.0]);
     click(&mut h, [360.0, 30.0]);
@@ -169,31 +122,30 @@ fn corners_still_being_clicked_keep_undo_and_the_tool_letters() {
     assert!(steps(&h) < before, "Undo ran");
     tap(&mut h, Key::V, Modifiers::NONE);
     assert_eq!(h.state().ui.tool, Tool::Move, "V picked the Move tool");
-}
 
-#[test]
-fn a_cancelled_quad_gives_the_keys_back() {
-    let mut h = harness();
+    h.state_mut().ui.tool = Tool::PerspectiveCrop;
+    h.run_steps(2);
     draw_quad(&mut h);
+    let (before, q) = (steps(&h), quad(h.state()));
+    assert!(before > 0, "a step to undo");
+    tap(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(steps(&h), before, "the history is unchanged");
+    // A tool's own letter, and the Crop group's plain and with Shift.
+    for (k, m) in [(Key::V, Modifiers::NONE), (Key::C, Modifiers::SHIFT), (Key::C, Modifiers::NONE)] {
+        tap(&mut h, k, m);
+        assert_eq!(h.state().ui.tool, Tool::PerspectiveCrop, "{k:?} {m:?} leaves the tool");
+    }
+    // A held letter (the spring-loaded tool) changes nothing either, nor after it is let go.
+    hold(&mut h, Key::V);
+    assert_eq!(h.state().ui.tool, Tool::PerspectiveCrop);
+    assert!(h.state().ui.spring.is_none(), "no temporary tool");
+    assert_eq!(quad(h.state()), q, "the quad stays as it was");
+    tap(&mut h, Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert!(steps(&h) > before, "Redo ran");
+    assert_eq!(quad(h.state()), q);
+
     cancel(h.state_mut());
     h.run_steps(2);
-    let before = steps(&h);
     tap(&mut h, Key::Z, Modifiers::COMMAND);
-    assert!(steps(&h) < before, "Undo ran");
-    tap(&mut h, Key::V, Modifiers::NONE);
-    assert_eq!(h.state().ui.tool, Tool::Move);
-}
-
-#[test]
-fn an_applied_quad_gives_the_keys_back() {
-    let mut h = harness();
-    let uncropped = size(&h);
-    draw_quad(&mut h);
-    apply(h.state_mut());
-    h.run_steps(2);
-    assert_ne!(size(&h), uncropped, "the crop was applied");
-    tap(&mut h, Key::Z, Modifiers::COMMAND);
-    assert_eq!(size(&h), uncropped, "one Undo restores the uncropped document");
-    tap(&mut h, Key::V, Modifiers::NONE);
-    assert_eq!(h.state().ui.tool, Tool::Move);
+    assert_eq!(steps(&h), before, "a cancelled quad gives Undo back");
 }

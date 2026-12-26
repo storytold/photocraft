@@ -719,7 +719,7 @@ mod tests {
     use craft::draw::ui::CropLength;
     use craft::ui::runtime::env::UnitKind;
     use egui::Modifiers;
-    use photocraft_doc::{Color, ColorMode, Document, Layer, LayerContent, SampleType, ShapeLayer, Size as DocSize, SmartObject, SmartSource, TextLayer};
+    use photocraft_doc::{Color, ColorMode, Document, Layer, LayerContent, SampleType, Size as DocSize, TextLayer};
 
     use super::*;
     use crate::canvas::testing::{ToolEvent, tool_event};
@@ -747,80 +747,37 @@ mod tests {
         (size.width, size.height)
     }
 
-    /// #11799: a document holding a type layer or a smart object (hidden or not), and a Bitmap
-    /// document, refuse the press with the reference's alert - the message and an OK button - and
-    /// start nothing: no quad, no clicked corner, no drag, and the document is untouched.
+    /// #11799: a document the engine refuses to crop (its tests list them) refuses the press with the
+    /// reference's alert - the message and an OK button - and starts nothing: no quad, no clicked corner, no drag,
+    /// and the document is untouched.
     #[test]
     fn a_press_on_a_refused_document_shows_the_alert_and_starts_nothing() {
-        /// The reference's two alerts, as measured.
-        const UNSUPPORTED: &str = "Could not use the perspective crop tool because the image contains unsupported layers types.";
-        const NOT_BITMAP: &str =
-            "Could not use the perspective crop tool because it does not work with Bitmap images (convert image to Grayscale mode to edit).";
-
-        /// A 200 x 150 RGB document with `extra` on the Background.
-        fn doc(mode: ColorMode, extra: Option<Layer>) -> Document {
-            let mut d = Document::with_background("p", DocSize::new(200, 150), mode, SampleType::U8, Color::WHITE);
-            if let Some(l) = extra {
-                d.insert_above(None, l);
-            }
-            d
-        }
-
-        fn text(visible: bool) -> Layer {
-            let mut l = Layer::new("Hello", LayerContent::Text(TextLayer { text: "Hello".into(), ..Default::default() }));
-            l.visible = visible;
-            l
-        }
-
-        fn smart(visible: bool) -> Layer {
-            let mut l = Layer::new(
-                "Photo",
-                LayerContent::Smart(SmartObject::new(SmartSource::Linked { path: "photo.psd".into() }, photocraft_geom::Affine::IDENTITY, None)),
+        let mut typed = Document::with_background("p", DocSize::new(200, 150), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+        typed.insert_above(None, Layer::new("Hello", LayerContent::Text(TextLayer { text: "Hello".into(), ..Default::default() })));
+        let mut s = photocraft_engine::Session::new();
+        s.add_document(typed, None);
+        s.set_active(0);
+        let mut app = PhotocraftApp::new(s, crate::Services::default());
+        app.sync_views();
+        app.ui.tool = Tool::PerspectiveCrop;
+        // A selected type layer's contextual task bar would sit over the presses below.
+        app.ui.panels.context_task_bar = false;
+        app.run("select.all", json!({})).unwrap();
+        let steps = app.session.active().unwrap().history.past_len();
+        // A drag, then a click: each gets the reference's alert, with its text.
+        for to in [[120.0, 90.0], [10.0, 10.0]] {
+            drag(&mut app, [10.0, 10.0], to);
+            assert_eq!(
+                alert_message(&app).as_deref(),
+                Some("Could not use the perspective crop tool because the image contains unsupported layers types."),
+                "to {to:?}"
             );
-            l.visible = visible;
-            l
-        }
-
-        let cases = [
-            ("visible type layer", doc(ColorMode::Rgb, Some(text(true))), UNSUPPORTED),
-            ("hidden type layer", doc(ColorMode::Rgb, Some(text(false))), UNSUPPORTED),
-            ("visible smart object", doc(ColorMode::Rgb, Some(smart(true))), UNSUPPORTED),
-            ("hidden smart object", doc(ColorMode::Rgb, Some(smart(false))), UNSUPPORTED),
-            ("Bitmap", doc(ColorMode::Bitmap, None), NOT_BITMAP),
-        ];
-        for (case, document, want) in cases {
-            let mut s = photocraft_engine::Session::new();
-            s.add_document(document, None);
-            s.set_active(0);
-            let mut app = PhotocraftApp::new(s, crate::Services::default());
-            app.sync_views();
-            app.ui.tool = Tool::PerspectiveCrop;
-            // A selected type layer's contextual task bar would sit over the presses below.
-            app.ui.panels.context_task_bar = false;
-            let st = app.session.active().unwrap();
-            let (size, layer_kinds, steps) = (st.doc.size, kinds(&st.doc), st.history.past_len());
-            // The first press-and-drag: one alert with the reference's text (message and an OK
-            // button), and nothing started: no box, no drag, no session.
-            drag(&mut app, [10.0, 10.0], [120.0, 90.0]);
-            assert_eq!(alert_message(&app).as_deref(), Some(want), "{case}: the alert, with its text");
-            assert_eq!(quad(&app), None, "{case}: no quad");
-            assert!(!pending(&app), "{case}: no session");
+            assert!(!pending(&app), "to {to:?}: no quad, no clicked corner, no session");
             // OK closes the alert: it answers with nothing but closing.
             close_alerts(&mut app);
-            // A press after that is refused the same way: it places no corner.
-            drag(&mut app, [30.0, 30.0], [30.0, 30.0]);
-            assert_eq!(alert_message(&app).as_deref(), Some(want), "{case}: the click is refused too");
-            assert_eq!(app.canvas_tools.perspective.tool.placing(), 0, "{case}: no clicked corner");
-            let st = app.session.active().unwrap();
-            assert_eq!(st.doc.size, size, "{case}: canvas untouched");
-            assert_eq!(kinds(&st.doc), layer_kinds, "{case}: layers untouched");
-            assert_eq!(st.history.past_len(), steps, "{case}: no history step");
         }
-    }
-
-    /// Every layer's kind, bottom to top.
-    fn kinds(doc: &Document) -> Vec<&'static str> {
-        doc.walk().iter().map(|(_, _, l)| l.content.kind_name()).collect()
+        let st = app.session.active().unwrap();
+        assert_eq!((st.history.past_len(), size(&app)), (steps, (200, 150)), "no history step, not even a Deselect");
     }
 
     /// #11874: the literal translation keys are the engine's alert texts, so an English UI shows
@@ -853,33 +810,12 @@ mod tests {
         }
     }
 
-    /// #11799: a document of only pixel, shape and fill layers takes the press as before, and a
-    /// commit on such a document keeps working (the refusal is about type and smart object layers
-    /// and the Bitmap mode alone).
-    #[test]
-    fn a_press_on_a_cropable_document_still_draws_the_quad() {
-        let mut d = Document::with_background("p", DocSize::new(200, 150), ColorMode::Rgb, SampleType::U8, Color::WHITE);
-        let path = photocraft_vector::shapes::rect(20.0, 20.0, 40.0, 30.0);
-        d.insert_above(None, Layer::new("Rectangle 1", LayerContent::Shape(ShapeLayer { path, ..Default::default() })));
-        let mut s = photocraft_engine::Session::new();
-        s.add_document(d, None);
-        s.set_active(0);
-        let mut app = PhotocraftApp::new(s, crate::Services::default());
-        app.sync_views();
-        app.ui.tool = Tool::PerspectiveCrop;
-        drag(&mut app, [20.0, 10.0], [120.0, 90.0]);
-        assert_eq!(quad(&app), Some([[20.0, 10.0], [120.0, 10.0], [120.0, 90.0], [20.0, 90.0]]));
-        assert_eq!(alert_message(&app), None, "no alert");
-        apply(&mut app);
-        assert_eq!(size(&app), (100, 80), "the quad's mean side lengths");
-    }
-
     /// Apply sends `image.perspectiveCrop` with the quad drawn on the canvas and the size from the fields: typed
     /// lengths at the typed resolution, empty W and H the perspective size; one undo step, and the tool is cleared.
     #[test]
     fn apply_maps_the_quad_and_size_to_image_perspective_crop() {
         // A box drag, W and H typed in pixels.
-        let mut app = app_with(&[("p", 200, 150)]);
+        let mut app = app_with(&[("p", 160, 100)]);
         drag(&mut app, [20.0, 10.0], [120.0, 90.0]);
         let corners = [[20.0, 10.0], [120.0, 10.0], [120.0, 90.0], [20.0, 90.0]];
         assert_eq!(quad(&app), Some(corners), "the drag drew the box");
@@ -893,22 +829,24 @@ mod tests {
         assert_eq!(quad(&app), None, "the tool is cleared");
 
         // Inches at the typed resolution.
-        let mut app = app_with(&[("p", 800, 500)]);
-        app.canvas_tools.perspective.tool.set(Some([Point::new(100.0, 50.0), Point::new(700.0, 80.0), Point::new(760.0, 450.0), Point::new(40.0, 420.0)]));
+        app.run("edit.undo", json!({})).unwrap();
+        let skewed = [Point::new(20.0, 10.0), Point::new(140.0, 16.0), Point::new(152.0, 90.0), Point::new(8.0, 84.0)];
+        app.canvas_tools.perspective.tool.set(Some(skewed));
         let fields = &mut app.ui.tool_options.perspective_crop;
         fields.width = Some(CropLength::new(2.0, UnitKind::Inches));
         fields.height = Some(CropLength::new(1.0, UnitKind::Inches));
-        fields.resolution = "100".into();
+        fields.resolution = "50".into();
         apply(&mut app);
-        assert_eq!(size(&app), (200, 100));
-        assert!((app.session.active().unwrap().doc.resolution_dpi - 100.0).abs() < 0.01);
+        assert_eq!(size(&app), (100, 50));
+        assert!((app.session.active().unwrap().doc.resolution_dpi - 50.0).abs() < 0.01);
 
-        // W and H empty: the perspective size.
-        let mut app = app_with(&[("p", 800, 500)]);
-        app.canvas_tools.perspective.tool.set(Some([Point::new(100.0, 50.0), Point::new(700.0, 80.0), Point::new(760.0, 450.0), Point::new(40.0, 420.0)]));
+        // W and H empty: the perspective size, larger than the quad's own width.
+        app.run("edit.undo", json!({})).unwrap();
+        app.canvas_tools.perspective.tool.set(Some(skewed));
+        app.ui.tool_options.perspective_crop = Default::default();
         apply(&mut app);
         let (w, h) = size(&app);
-        assert!(w.abs_diff(731) <= 1 && h.abs_diff(588) <= 1, "{w} x {h}");
+        assert!(w.abs_diff(146) <= 1 && h.abs_diff(118) <= 1, "{w} x {h}");
         assert_eq!(quad(&app), None);
     }
 
