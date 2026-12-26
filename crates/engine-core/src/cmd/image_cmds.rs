@@ -1217,8 +1217,7 @@ fn crop(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Image › Reveal All's crop: as `image.crop` with Delete Cropped Pixels off, but the Background
-/// stays a Background and an extension takes the background colour (Reveal All keeps its own
-/// behaviour; only the Crop tool's was measured, #10867).
+/// stays a Background and an RGB extension takes white (#30428).
 pub(crate) fn crop_keeping_background(s: &mut Session, p: &Value) -> Result<Value> {
     crop_with(s, p, true)
 }
@@ -1303,7 +1302,11 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
         return Err(EngineError::Other("nothing to crop: pass x/y/width/height or make a selection".into()));
     }
     s.set_sampler_map(target.sampler_map(r));
-    let extension = crop_extension(s);
+    let extension = if keep_background && s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb) {
+        [1.0; 4]
+    } else {
+        crop_extension(s)
+    };
     // Only the Crop tool's frame (an explicit rectangle) resizes a canvas-sized artboard; a
     // selection crop leaves boards as they are.
     let tool_frame = explicit.is_some();
