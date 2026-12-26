@@ -3676,6 +3676,57 @@ fn a_wrapped_dab_bigger_than_the_canvas_stays_on_it() {
 }
 
 #[test]
+fn a_wrapped_clone_stroke_completes_through_live_retouch() {
+    let mut s = session(WRAP.0, WRAP.1, 8, "rgb");
+    paint_layer(&mut s, |x, _| if x < 12 { [0.0, 0.0, 0.0, 1.0] } else { [1.0; 4] });
+    s.execute("tools.setBrush", json!({"brush": {"buildUp": true, "buildUpRate": 1000.0}})).unwrap();
+    let points = vec![[24, 18]; 100];
+    let params = json!({"points": points, "source": [4, 18], "size": 1000, "hardness": 100, "flow": 10, "wrap": true});
+
+    // Clone Stamp's command points are untimed here, so repeats do not create held Airbrush dabs.
+    // The following timed test covers grouping those repeated dabs.
+    let live = LiveRetouch::begin(&s, "paint.cloneStamp", &params).unwrap_or_else(|e| panic!("live Clone Stamp: {e}"));
+    let id = s.active().unwrap().active_layer.unwrap();
+    let red = live.doc.layer(id).unwrap().surface().unwrap().rgba(24, 18)[0];
+    assert!(red < 1.0 && red > 0.8, "the live Clone Stamp applies the low-flow source pixel: {red}");
+}
+
+#[test]
+fn repeated_timed_airbrush_dabs_stay_within_the_coverage_budget() {
+    let mut s = session(WRAP.0, WRAP.1, 8, "rgb");
+    paint_layer(&mut s, |_, _| [1.0; 4]);
+    let before = s.active().unwrap().doc.clone();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let mut after = (*before).clone();
+    let mut points = Vec::new();
+    for i in 0..100 {
+        let mut point = StrokePoint::new(24.0, 18.0, 1.0);
+        point.time = f64::from(i);
+        points.push(point);
+    }
+    let stroke = Stroke { brush: BrushSettings { size: 1000.0, flow: 0.1, build_up: true, build_up_rate: 1000.0, ..BrushSettings::default() }, points };
+    let surface = after.layer_mut(id).unwrap().surface_mut().unwrap();
+    let format = surface.format();
+    let channels = format.channels();
+    let mut source_pixel = vec![0.0; channels];
+    if let Some(alpha) = alpha_index(&format) {
+        source_pixel[alpha] = 1.0;
+    }
+    let damage = periodic::stroke(&before, surface, &stroke, None, false, BlendMode::Normal, false, "paint.cloneStamp", format, |_, rect| {
+        let mut source = Region::new(rect, channels);
+        for y in rect.y0..rect.y1 {
+            for x in rect.x0..rect.x1 {
+                source.px_mut(x, y).copy_from_slice(&source_pixel);
+            }
+        }
+        Ok(source)
+    })
+    .unwrap();
+    assert!(!damage.is_empty());
+    assert!(after.layer(id).unwrap().surface().unwrap().rgba(24, 18)[0] < 0.1);
+}
+
+#[test]
 fn the_tools_the_reference_application_does_not_wrap_stop_at_the_canvas_edge() {
     // Measured in the reference application: in Pattern Preview the Clone Stamp and Healing
     // Brush carry a stroke on across the canvas edges, but Blur … Sponge, Color Replacement,
