@@ -28,9 +28,11 @@ fn add_video(s: &mut Session, path: &str) -> LayerId {
     LayerId(s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": path})).unwrap()["layer"].as_u64().unwrap())
 }
 
-fn first_frame_red(s: &Session, id: LayerId) -> f32 {
-    let video = s.active().unwrap().doc.layer(id).unwrap().video.clone().unwrap();
-    video.frames[0].pixel(1, 1)[0]
+/// Red of the layer's first footage frame, and of the picture the layer shows.
+fn frame_and_shown_red(s: &Session, id: LayerId) -> (f32, f32) {
+    let layer = s.active().unwrap().doc.layer(id).unwrap();
+    let frame = &layer.video.as_ref().unwrap().frames[0];
+    (frame.pixel(1, 1)[0], layer.surface().unwrap().pixel(1, 1)[0])
 }
 
 fn name(s: &Session, id: LayerId) -> String {
@@ -78,9 +80,11 @@ fn a_layer_named_after_its_file_keeps_its_name_and_the_new_one_still_reloads() {
     .unwrap();
     let new = add_video(&mut s, &path);
     assert_eq!((name(&s, old), name(&s, new)), ("vf30 1".to_string(), "Layer 1".to_string()));
-    let before = first_frame_red(&s, new);
+    let before = frame_and_shown_red(&s, new);
     footage_of_gray("reload", 200);
     s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
-    assert!(first_frame_red(&s, new) > before, "the new footage is shown");
-    assert_eq!(first_frame_red(&s, old), before, "the other layer keeps its frame");
+    let after = frame_and_shown_red(&s, new);
+    assert!(after.0 > before.0, "the frame holds the new footage");
+    assert!(after.1 > before.1, "the new footage is shown");
+    assert_eq!(frame_and_shown_red(&s, old), before, "the other layer keeps its frame and picture");
 }
