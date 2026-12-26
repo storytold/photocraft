@@ -58,11 +58,15 @@ pub fn combined_outlines(path: &Path) -> Option<Path> {
         acc = apply(&acc, run.first()?, onto)?;
     }
     // The boolean derives a knot's kind from its handles, which can differ from the flag the user's knot
-    // carries (a corner with collinear handles, a smooth knot with a retracted handle): a knot that came
-    // through untouched keeps its own flag.
-    let mut flags: HashMap<[u64; 6], bool> = HashMap::new();
+    // carries (a corner with collinear handles, a smooth knot with a retracted handle). A knot that still
+    // sits on an input anchor keeps that knot's flag, whatever the cuts did to its handles or the winding
+    // did to their order.
+    let mut index: HashMap<(i64, i64), Vec<Input>> = HashMap::new();
     for k in path.subpaths.iter().flat_map(|sp| &sp.knots) {
-        flags.entry(key(k)).or_insert(k.smooth);
+        let a =
+            Anchor::with_handles(GeomPoint::new(k.anchor.x, k.anchor.y), GeomPoint::new(k.in_ctrl.x, k.in_ctrl.y), GeomPoint::new(k.out_ctrl.x, k.out_ctrl.y));
+        let handles = usize::from(a.has_in()) + usize::from(a.has_out());
+        index.entry(cell(k.anchor)).or_default().push(Input { at: k.anchor, smooth: k.smooth, handles });
     }
     let subpaths = acc
         .0
@@ -70,22 +74,51 @@ pub fn combined_outlines(path: &Path) -> Option<Path> {
         .iter()
         .enumerate()
         .map(|(i, sp)| {
-            let mut sp = from_geom(sp, if i == 0 { PathOp::Combine } else { PathOp::Exclude });
-            for k in &mut sp.knots {
-                if let Some(&smooth) = flags.get(&key(k)) {
-                    k.smooth = smooth;
-                }
+            let mut out = from_geom(sp, if i == 0 { PathOp::Combine } else { PathOp::Exclude });
+            for (k, a) in out.knots.iter_mut().zip(&sp.anchors) {
+                let Some(input) = nearest_input(&index, k.anchor) else { continue };
+                // A smooth knot another curve met (a crossing on it) is a corner now: its handles are two
+                // curves' that don't line up, or an edge of the other shape took one of them.
+                let handles = usize::from(a.has_in()) + usize::from(a.has_out());
+                let met = a.kind != AnchorKind::Smooth && (handles == 2 || handles < input.handles);
+                k.smooth = input.smooth && !met;
             }
-            sp
+            out
         })
         .collect();
     Some(Path { subpaths, fill_rule: FillRule::NonZero, inverted: path.inverted })
 }
 
-/// A knot's anchor and handles as exact bits (`-0.0` read as `0.0`), to find a knot the boolean left alone.
-fn key(k: &Knot) -> [u64; 6] {
-    let bits = |v: f64| (v + 0.0).to_bits();
-    [k.anchor.x, k.anchor.y, k.in_ctrl.x, k.in_ctrl.y, k.out_ctrl.x, k.out_ctrl.y].map(bits)
+/// A knot of the input: where it is, its flag and how many of its handles stand out of the anchor.
+struct Input {
+    at: Point,
+    smooth: bool,
+    handles: usize,
+}
+
+/// Two anchors this close (per axis) are the same one: the boolean recomputes points in floating point.
+const SAME_ANCHOR: f64 = 1e-6;
+
+/// The grid cell of an anchor, [`SAME_ANCHOR`] wide.
+fn cell(p: Point) -> (i64, i64) {
+    ((p.x / SAME_ANCHOR).floor() as i64, (p.y / SAME_ANCHOR).floor() as i64)
+}
+
+/// The input knot nearest to `at` within [`SAME_ANCHOR`], if there is one.
+fn nearest_input(index: &HashMap<(i64, i64), Vec<Input>>, at: Point) -> Option<&Input> {
+    let (cx, cy) = cell(at);
+    let mut best: Option<(f64, &Input)> = None;
+    for x in [cx.saturating_sub(1), cx, cx.saturating_add(1)] {
+        for y in [cy.saturating_sub(1), cy, cy.saturating_add(1)] {
+            for input in index.get(&(x, y)).into_iter().flatten() {
+                let d = (input.at.x - at.x).abs().max((input.at.y - at.y).abs());
+                if d <= SAME_ANCHOR && best.is_none_or(|(b, _)| d < b) {
+                    best = Some((d, input));
+                }
+            }
+        }
+    }
+    best.map(|(_, input)| input)
 }
 
 fn apply(a: &Area, b: &Area, op: BoolOp) -> Option<Area> {

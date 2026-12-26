@@ -782,3 +782,46 @@ fn combined_rectangles_get_corner_knots() {
     let merged = combine::combined_outlines(&a).expect("combinable");
     assert!(merged.subpaths[0].knots.iter().all(|k| !k.smooth));
 }
+
+/// The flag follows a knot whose handle a crossing shortened: the first ellipse's top knot is cut by the
+/// second one, and a corner with collinear handles there stays a corner.
+#[test]
+fn combined_outlines_keep_the_flag_of_a_knot_next_to_a_crossing() {
+    use crate::shapes::ellipse;
+    let mut a = ellipse(0.0, 0.0, 100.0, 60.0);
+    a.subpaths[0].knots[0].smooth = false;
+    a.subpaths.extend(ellipse(50.0, 20.0, 100.0, 60.0).subpaths.into_iter().map(|s| s.with_op(PathOp::Combine)));
+    let merged = combine::combined_outlines(&a).expect("combinable");
+    let top = merged.subpaths[0].knots.iter().find(|k| k.anchor.x == 50.0 && k.anchor.y == 0.0).expect("top anchor survives");
+    assert!(!top.smooth, "the corner stays a corner");
+}
+
+/// A hole winds the other way, which swaps the handles of its knots: the flags still follow the anchors.
+#[test]
+fn combined_outlines_keep_the_flags_of_a_hole() {
+    use crate::shapes::ellipse;
+    let mut a = ellipse(0.0, 0.0, 200.0, 120.0);
+    let mut hole = ellipse(50.0, 30.0, 100.0, 60.0).subpaths.remove(0).with_op(PathOp::Subtract);
+    hole.knots[3].smooth = false;
+    // One handle retracted on a smooth knot: the boolean sees a corner there.
+    hole.knots[1].out_ctrl = hole.knots[1].anchor;
+    a.subpaths.push(hole);
+    let merged = combine::combined_outlines(&a).expect("combinable");
+    assert_eq!(merged.subpaths.len(), 2);
+    let flag = |x: f64, y: f64| merged.subpaths[1].knots.iter().find(|k| k.anchor.x == x && k.anchor.y == y).expect("hole anchor").smooth;
+    assert!(!flag(50.0, 60.0), "the corner stays a corner");
+    assert!(flag(150.0, 60.0), "the smooth knot with a retracted handle stays smooth");
+    assert!(flag(100.0, 30.0));
+}
+
+/// A crossing that lands on a smooth anchor joins two curves: it is a corner, whatever the input flag.
+#[test]
+fn combined_outlines_make_a_crossing_on_a_smooth_anchor_a_corner() {
+    use crate::shapes::{ellipse, rect};
+    // The ellipse's bottom anchor, (50, 60), is where the rectangle's top edge crosses it.
+    let mut a = ellipse(0.0, 0.0, 100.0, 120.0);
+    a.subpaths.extend(rect(0.0, 60.0, 100.0, 60.0).subpaths.into_iter().map(|s| s.with_op(PathOp::Intersect)));
+    let merged = combine::combined_outlines(&a).expect("combinable");
+    let left = merged.subpaths[0].knots.iter().find(|k| k.anchor.x == 0.0 && k.anchor.y == 60.0).expect("left anchor");
+    assert!(!left.smooth, "a smooth anchor cut by the rectangle's edge is a corner");
+}
