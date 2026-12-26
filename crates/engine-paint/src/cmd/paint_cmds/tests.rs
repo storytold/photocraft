@@ -456,3 +456,24 @@ fn bucket_after_clearing_a_hard_selection_leaves_no_ring() {
         }
     }
 }
+
+#[test]
+fn a_bucket_click_without_memory_for_its_buffers_is_refused() {
+    for depth in [8, 16] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 40, "height": 30, "depth": depth})).unwrap();
+        for all in [false, true] {
+            for pattern in [false, true] {
+                let before = s.active().unwrap().doc.clone();
+                crate::allocation::fail_next_for_test();
+                let contents = if pattern { "pattern" } else { "foreground" };
+                let error = s
+                    .execute("paint.bucket", json!({"x": 10, "y": 10, "antiAlias": false, "sampleAllLayers": all, "contents": contents}))
+                    .unwrap_err()
+                    .to_string();
+                assert!(error.contains("not enough memory"), "{depth}-bit, all {all}, pattern {pattern}: {error}");
+                assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc), "the document changed");
+            }
+        }
+    }
+}

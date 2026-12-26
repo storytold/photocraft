@@ -153,12 +153,48 @@ pub fn sample_rgba8(s: &Session, all_layers: bool) -> Result<(Rect, Vec<[u8; 4]>
     let area = d.doc.bounds();
     let layer = d.active_layer.and_then(|id| d.doc.layer(id)).and_then(|l| l.surface());
     match (all_layers, layer) {
-        (false, Some(surf)) => Ok((area, sel::rgba8_image(surf, area))),
-        _ => {
-            let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-            Ok((area, photocraft_compose::render(&d.doc, area).px.iter().map(|p| p.map(q)).collect()))
+        (false, Some(surf)) => {
+            check_region_memory(area, 0)?;
+            Ok((area, sel::rgba8_image(surf, area)))
         }
+        _ => Ok((area, composite_rgba8(&d.doc, 0, |_| Ok(()))?)),
     }
+}
+
+/// What the buffers of a colour region search are for, in its out-of-memory message.
+pub const REGION_PURPOSE: &str = "finding the similar colours";
+
+/// Refuses a colour region search over `area` whose buffers the system can't give: an RGBA8 copy, the
+/// marks and the mask, with `extra` bytes a pixel beside them. They are allocated where running out of
+/// memory ends the process, so this asks for as much first.
+pub fn check_region_memory(area: Rect, extra: usize) -> Result<()> {
+    let px = (area.width() as usize).saturating_mul(area.height() as usize);
+    crate::allocation::capacity::<u8>(px.saturating_mul(6 + extra), REGION_PURPOSE).map(drop)
+}
+
+/// The document's composite as 8-bit RGBA over the canvas. It is composited in bands, each also given
+/// to `band`, so a large canvas never needs its full float composite (4 GB at 16384 x 16384) at once.
+/// The search's memory is asked for first, see [`check_region_memory`] for `extra`. A canvas over the
+/// renderer's pixel cap gives no pixels, as [`photocraft_compose::render`] does, so no region is found.
+pub fn composite_rgba8(doc: &photocraft_doc::Document, extra: usize, mut band: impl FnMut(&photocraft_compose::Buffer) -> Result<()>) -> Result<Vec<[u8; 4]>> {
+    use photocraft_compose::RenderBandsError;
+    let area = doc.bounds();
+    if u64::from(area.width()) * u64::from(area.height()) > photocraft_compose::MAX_RENDER_PIXELS {
+        return Ok(Vec::new());
+    }
+    check_region_memory(area, extra)?;
+    let mut img = crate::allocation::capacity((area.width() as usize).saturating_mul(area.height() as usize), REGION_PURPOSE)?;
+    let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    photocraft_compose::try_render_bands(doc, area, 0, |b| {
+        band(&b)?;
+        img.extend(b.px.iter().map(|p| p.map(q)));
+        Ok(())
+    })
+    .map_err(|e| match e {
+        RenderBandsError::Allocation(e) => crate::allocation::error(REGION_PURPOSE, &e.to_string()),
+        RenderBandsError::Sink(e) => e,
+    })?;
+    Ok(img)
 }
 
 /// The colour channels targeted in the Channels panel (one or several, never all of them), which

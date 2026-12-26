@@ -171,17 +171,14 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
         } else if !aa && !locked && rgb(SampleType::U16) {
             let d = s.active().ok_or(EngineError::NoDocument)?;
             let area = d.doc.bounds();
-            let rendered = photocraft_compose::render(&d.doc, area);
-            let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
             let mut stored = photocraft_raster::Surface::new(photocraft_color::PixelFormat::new(ColorMode::Rgb, SampleType::U16, true));
-            // A canvas over the renderer's pixel cap comes back empty: no region, as at 8 bits.
-            let region = stored.try_write_region(area, rendered.px.as_flattened()).ok().and_then(|()| {
-                let img: Vec<[u8; 4]> = rendered.px.iter().map(|p| p.map(q)).collect();
-                drop(rendered);
-                photocraft_algo::selection::bucket_region_rgba8(&img, Some(&stored), area, (x, y), tol, contiguous, aa)
-            });
-            drop(stored);
-            region
+            // `stored` takes 8 bytes a pixel more.
+            let img = crate::selection_cmds::composite_rgba8(&d.doc, 8, |band| {
+                stored
+                    .try_write_region(band.rect, band.px.as_flattened())
+                    .map_err(|e| crate::allocation::error(crate::selection_cmds::REGION_PURPOSE, &e.to_string()))
+            })?;
+            photocraft_algo::selection::bucket_region_rgba8(&img, Some(&stored), area, (x, y), tol, contiguous, aa)
         } else {
             let (area, img) = crate::selection_cmds::sample_rgba8(s, true)?;
             let region = photocraft_algo::selection::wand_region(&img, area, (x, y), tol, contiguous, aa);
@@ -222,6 +219,18 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
         let mut probe = (*s.active().ok_or(EngineError::NoDocument)?.doc).clone();
         crate::channel_cmds::target_surface(&mut probe, layer, p)?;
         return Ok(json!({ "filled": false }));
+    }
+    // A pattern is rendered over the whole canvas as floats beside the region's buffers; with All Layers
+    // the search is over, and its mask is already in memory: nothing of its 6 bytes a pixel is still to come.
+    if let Some(d) = s.active().filter(|_| !all || (pattern.is_some() && region.is_some())) {
+        crate::selection_cmds::check_region_memory(
+            d.doc.bounds(),
+            match (pattern.is_some(), all) {
+                (true, true) => 10,
+                (true, false) => 16,
+                (false, _) => 0,
+            },
+        )?;
     }
     let doc_mode = s.active().map(|d| d.doc.mode);
     let filled = photocraft_algo::paint::in_document_mode(doc_mode, || {
