@@ -121,6 +121,21 @@ fn a_held_letter_gives_the_previous_tool_back() {
 }
 
 #[test]
+fn a_spring_return_restores_the_stroke_before_the_next_frame() {
+    let mut h = harness(Tool::EllipseShape);
+    h.state_mut().ui.tool_options.stroke_width = 4.0;
+    down(&mut h, Key::E);
+    assert_eq!(h.state().ui.tool, Tool::Eraser);
+    assert_eq!(h.state().ui.tool_options.stroke_width, 0.0, "the held tool uses its own stroke group");
+    let released_at = h.state().ui.spring.as_ref().unwrap().since + LONG_HOLD_SECS;
+    let ctx = h.state().ctx().clone();
+    released(h.state_mut(), 'E', released_at);
+    tick(h.state_mut(), &ctx);
+    assert_eq!(h.state().ui.tool, Tool::EllipseShape);
+    assert_eq!(h.state().ui.tool_options.stroke_width, 4.0, "the restored tool can draw immediately with its own width");
+}
+
+#[test]
 fn a_brush_preset_survives_a_held_letter_but_not_a_tap() {
     let mut h = harness(Tool::Brush);
     let name = "Spring highlight Brush";

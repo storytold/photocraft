@@ -258,6 +258,25 @@ fn the_platform_pen_end_switches_to_the_eraser_and_back() {
     assert_eq!(app.ui.tool, Tool::Brush);
 }
 
+#[test]
+fn a_pen_tip_return_restores_the_shape_stroke_before_the_next_frame() {
+    use crate::state::Tool;
+    let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.session.execute("file.new", serde_json::json!({"width": 60, "height": 60})).unwrap();
+    crate::tool_memory::select(&mut app, Tool::EllipseShape);
+    app.ui.tool_options.stroke_width = 4.0;
+    let pen_end = |eraser| Some(PenSample { pressure: 0.5, eraser, ..Default::default() });
+    app.stylus.feed.set(pen_end(true));
+    assert!(Stylus::sync_eraser_tool(&mut app));
+    assert_eq!(app.ui.tool, Tool::Eraser);
+    app.sync_views();
+    assert_eq!(app.ui.tool_options.stroke_width, 0.0, "the eraser was active for a frame");
+    app.stylus.feed.set(pen_end(false));
+    assert!(Stylus::sync_eraser_tool(&mut app));
+    assert_eq!(app.ui.tool, Tool::EllipseShape);
+    assert_eq!(app.ui.tool_options.stroke_width, 4.0, "the restored tool can draw immediately with its own width");
+}
+
 /// The pen's eraser end is a tool switch like any other: Add New Artboard's placing mode ends
 /// (#11386), and coming back to the Artboard tool on the tip leaves it off.
 #[test]

@@ -9,9 +9,9 @@ use crate::PhotocraftApp;
 use crate::panels::preset_browser;
 use crate::state::Tool;
 
-/// Options a tool preset neither stores nor applies, though Reset Tool resets them: the
-/// Gradient / Classic gradient mode sits outside the reference application's tool presets (#17494).
-const NOT_IN_PRESETS: &[&str] = &["gradient_classic"];
+/// Options a tool preset neither stores nor applies: Gradient / Classic sits outside tool presets (#17494),
+/// and internal stroke-group memory belongs to preferences, not to any individual tool preset.
+const NOT_IN_PRESETS: &[&str] = &["gradient_classic", "shape_stroke_memory"];
 
 /// Resize Windows to Fit lives in Preferences › Zoom Resizes Windows, not in [`crate::state::ToolOptions`].
 /// A Zoom preset still stores and restores it under this key (#18192).
@@ -318,7 +318,11 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
     }
     if let Ok(mut opts) = serde_json::from_value(cur) {
         crate::tool_memory::drop_default_edges(&mut opts);
+        let changed_stroke = app.ui.tool_options.shape_stroke_differs(&opts);
         *app.ui.tool_options = opts;
+        if changed_stroke {
+            app.ui.tool_options.shape_stroke_edited();
+        }
         // A preset that switches Auto Erase ends the Pencil's chain, as the options bar does.
         if app.ui.tool_options.pencil_auto_erase != auto_erase_before {
             app.last_pencil_auto_erase = None;
@@ -552,7 +556,10 @@ mod tests {
         assert_eq!(stored["selection_feather"], json!({"rectMarquee": 5.0}));
         assert!(stored.keys().all(|k| !k.starts_with("crop") && !k.starts_with("move")), "{stored:?}");
         let mut flipped = serde_json::to_value(&app.ui.tool_options).unwrap();
+        // Exercise unrelated user options without constructing a contradictory active-group flag.
+        let group = flipped.as_object_mut().unwrap().remove("shape_stroke_memory").unwrap();
         flip_bools(&mut flipped);
+        flipped["shape_stroke_memory"] = group;
         flipped["selection_feather"] = json!({"rectMarquee": 1.0, "lasso": 2.0});
         *app.ui.tool_options = serde_json::from_value(flipped.clone()).unwrap();
         select(&mut app, &name);

@@ -11,6 +11,8 @@ use craft::ui::contract::PlainData;
 use super::tool::Tool;
 use super::{Deserialize, Serialize};
 
+mod stroke_memory;
+
 /// Object Selection › gear › Object Finder Mode (#12857).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PlainData)]
 pub enum ObjectFinderMode {
@@ -642,6 +644,9 @@ pub struct ToolOptions {
     /// tab) instead of the foreground / background colour; `None` = the colour.
     pub shape_fill_gradient: Option<photocraft_doc::Fill>,
     pub shape_stroke_gradient: Option<photocraft_doc::Fill>,
+    /// The fresh/reset Ellipse and Rectangle stroke, isolated from the other tools' legacy shared style.
+    /// Legacy preference records explicitly restore shared stroke memory; other missing keys use the factory value.
+    pub(crate) shape_stroke_memory: Option<stroke_memory::StrokeMemory>,
     pub corner_radius: f32,
     /// The unit the Shape bar's stroke width shows, picked from its units menu or named by a typed length (#16812);
     /// the width itself stays in pixels.
@@ -1224,6 +1229,7 @@ impl Default for ToolOptions {
             shape_stroke: Default::default(),
             shape_fill_gradient: None,
             shape_stroke_gradient: None,
+            shape_stroke_memory: Some(Default::default()),
             corner_radius: 0.0,
             shape_stroke_width_unit: UnitKind::Pixels,
             shape_radius_unit: UnitKind::Pixels,
