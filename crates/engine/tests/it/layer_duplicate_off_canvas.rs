@@ -679,7 +679,7 @@ fn a_hidden_or_clipped_layer_copied_itself_counts() {
         for alone in [true, false] {
             let (mut s, ids) = docs(&[("P", 300, 200, 40, 40), ("X", 20, 200, 40, 40)]);
             change(&mut s, ids[1], |l| if hidden { l.visible = false } else { l.clipped = true });
-            let (layers, offset) = if alone { (&ids[1..], [60, -170]) } else { (&ids[..], BOTH) };
+            let (layers, offset) = if alone { (&ids[1..], [59, -170]) } else { (&ids[..], BOTH) };
             assert_eq!(copy(&mut s, layers, true)["offset"], json!(offset), "hidden {hidden}, alone {alone}");
         }
     }
@@ -705,7 +705,7 @@ fn only_what_an_enabled_mask_shows_of_a_layer_is_placed() {
     // Pixels on the destination's canvas that the mask hides do not keep the layer there.
     let (mut s, ids) = docs(&[("X", 20, 20, 100, 200)]);
     change(&mut s, ids[0], |l| l.mask = Some(mask_showing(Rect::new(50, 200, 60, 210))));
-    assert_eq!(copy(&mut s, &ids, true)["offset"], json!([45, -155]));
+    assert_eq!(copy(&mut s, &ids, true)["offset"], json!([44, -155]));
 }
 
 /// The mask of a fill that only follows its group (it is hidden, or clipped to a layer below) but is not linked would

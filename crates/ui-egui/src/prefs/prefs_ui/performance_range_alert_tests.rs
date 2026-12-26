@@ -70,10 +70,10 @@ fn ok_on_the_alert(h: &mut H) {
 #[test]
 fn counts_typed_past_their_range_keep_the_closest_end_and_alert_once() {
     let cases = [
-        ("History states", "historyStates", "0", 1, "An integer between 1 and 1000 is required. Closest value inserted."),
-        ("History states", "historyStates", "5000", 1000, "An integer between 1 and 1000 is required. Closest value inserted."),
-        ("Cache levels", "cacheLevels", "0", 1, "An integer between 1 and 8 is required. Closest value inserted."),
-        ("Cache levels", "cacheLevels", "9", 8, "An integer between 1 and 8 is required. Closest value inserted."),
+        ("History States", "historyStates", "0", 1, "An integer between 1 and 1000 is required. Closest value inserted."),
+        ("History States", "historyStates", "5000", 1000, "An integer between 1 and 1000 is required. Closest value inserted."),
+        ("Cache Levels", "cacheLevels", "0", 1, "An integer between 1 and 8 is required. Closest value inserted."),
+        ("Cache Levels", "cacheLevels", "9", 8, "An integer between 1 and 8 is required. Closest value inserted."),
     ];
     for (label, key, typed, end, message) in cases {
         let mut h = window();
@@ -115,7 +115,7 @@ fn the_memory_field_alerts_past_its_range() {
 fn letters_keep_the_previous_value_without_an_alert() {
     let mut h = window();
     let before = drafted(&h, "historyStates");
-    type_into(&mut h, "History states", "abc");
+    type_into(&mut h, "History States", "abc");
     assert!(alerts(&h).is_empty(), "{:?}", alerts(&h));
     assert_eq!(drafted(&h, "historyStates"), before);
 }
@@ -124,7 +124,7 @@ fn letters_keep_the_previous_value_without_an_alert() {
 #[test]
 fn a_fraction_in_the_range_raises_no_alert() {
     let mut h = window();
-    type_into(&mut h, "Cache levels", "2.5");
+    type_into(&mut h, "Cache Levels", "2.5");
     assert!(alerts(&h).is_empty(), "{:?}", alerts(&h));
     let kept = drafted(&h, "cacheLevels").as_u64().unwrap();
     assert!((2..=3).contains(&kept), "{kept}");
