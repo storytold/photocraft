@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use craft::behavior::geometry::Constraint;
 use craft::color_ui::ui::EyedropperOptions;
 use craft::draw::ui::crop::{CropSettings, CropSizeFields};
 use craft::draw::ui::{PathOptionsSettings, TransformSettings, VectorMode};
@@ -340,6 +341,70 @@ pub const REMOVE_OVERLAY_COLOR: [f32; 3] = [236.0 / 255.0, 90.0 / 255.0, 170.0 /
 
 /// The Remove tool's overlay opacity on a fresh start, in percent (measured, #17078).
 pub const REMOVE_OVERLAY_OPACITY: f32 = 50.0;
+
+/// A marquee's Style with its Width and Height. The Rectangular and the Elliptical Marquee each keep their own (#33536).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, PlainData)]
+#[serde(default)]
+pub struct MarqueeOptions {
+    /// "normal" | "fixedRatio" | "fixedSize", with the ratio or size in `width` and `height`.
+    pub style: String,
+    pub width: f32,
+    pub height: f32,
+    /// The Width and Height Fixed Ratio and Fixed Size each keep while the other Style (or Normal)
+    /// is picked: switching back shows them again, with no conversion (#18144).
+    pub ratio: [f32; 2],
+    pub size: [f32; 2],
+    /// The unit Fixed Size's Width shows (a [`photocraft_engine::prefs::Unit`] name, picked by
+    /// right-clicking it); the size itself stays in pixels (#7910).
+    pub unit: String,
+    /// Height's own unit (#18145); `None` (settings saved when both fields shared one) is Width's.
+    /// Read it through [`Self::height_unit`].
+    pub height_unit: Option<String>,
+}
+
+impl Default for MarqueeOptions {
+    /// Normal, with 1 : 1 and 64 x 64 px kept for the other Styles.
+    fn default() -> Self {
+        Self { style: default_marquee_style(), width: 1.0, height: 1.0, ratio: [1.0, 1.0], size: [64.0, 64.0], unit: "pixels".into(), height_unit: None }
+    }
+}
+
+impl MarqueeOptions {
+    /// Picks the Style: the Width and Height of the Style left are kept for it, and a
+    /// Fixed Ratio or Fixed Size picked shows the pair it kept (Normal shows 1 and 1) (#18144).
+    pub(crate) fn set_style(&mut self, style: &str) {
+        if style == self.style {
+            return;
+        }
+        let held = [self.width, self.height];
+        match self.style.as_str() {
+            "fixedRatio" => self.ratio = held,
+            "fixedSize" => self.size = held,
+            _ => {}
+        }
+        [self.width, self.height] = match style {
+            "fixedRatio" => self.ratio,
+            "fixedSize" => self.size,
+            _ => [1.0, 1.0],
+        };
+        self.style = style.into();
+    }
+
+    /// The Style, Width and Height as a drag's constraint.
+    pub(crate) fn constraint(&self) -> Constraint {
+        let (w, h) = (f64::from(self.width), f64::from(self.height));
+        match self.style.as_str() {
+            "fixedRatio" => Constraint::Ratio(w, h),
+            "fixedSize" => Constraint::Size(w, h),
+            _ => Constraint::Free,
+        }
+    }
+
+    /// The unit Fixed Size's Height shows: its own, else (settings from before #18145) Width's.
+    pub fn height_unit(&self) -> &str {
+        self.height_unit.as_deref().unwrap_or(&self.unit)
+    }
+}
 
 /// A colour of new type set by a tool preset (#31825). It holds while the foreground colour is the one it was set
 /// over: a new foreground colour is the colour of new type again.
@@ -699,27 +764,12 @@ pub struct ToolOptions {
     /// only stores its value: what it changes while dragging was not measured.
     #[serde(default)]
     pub path_constrain_dragging: bool,
-    /// Marquee options bar: "normal" | "fixedRatio" | "fixedSize", with the ratio or size.
-    #[serde(default = "default_marquee_style")]
-    pub marquee_style: String,
-    #[serde(default = "one")]
-    pub marquee_width: f32,
-    #[serde(default = "one")]
-    pub marquee_height: f32,
-    /// The Width and Height Fixed Ratio and Fixed Size each keep while the other Style (or Normal)
-    /// is picked: switching back shows them again, with no conversion (#18144).
-    #[serde(default = "ratio_start")]
-    pub marquee_ratio: [f32; 2],
-    #[serde(default = "size_start")]
-    pub marquee_size: [f32; 2],
-    /// The unit Fixed Size's Width shows (a [`photocraft_engine::prefs::Unit`] name, picked by
-    /// right-clicking it); the size itself stays in pixels (#7910).
-    #[serde(default = "default_marquee_unit")]
-    pub marquee_unit: String,
-    /// Height's own unit (#18145); `None` (settings saved when both fields shared one) is Width's.
-    /// Read it through [`Self::marquee_height_unit`].
+    /// The Rectangular and the Elliptical Marquee's own Style, Width and Height (#33536); read them through
+    /// [`Self::marquee`].
     #[serde(default)]
-    pub marquee_height_unit: Option<String>,
+    pub rect_marquee: MarqueeOptions,
+    #[serde(default)]
+    pub ellipse_marquee: MarqueeOptions,
     /// Slice tool options bar: the same Styles as the marquee's, with the ratio or the size in px
     /// (#8360).
     #[serde(default = "default_marquee_style")]
@@ -894,22 +944,8 @@ fn default_marquee_style() -> String {
     "normal".into()
 }
 
-fn default_marquee_unit() -> String {
-    "pixels".into()
-}
-
 fn one() -> f32 {
     1.0
-}
-
-/// Fixed Ratio's pair after a tool reset: 1 : 1.
-fn ratio_start() -> [f32; 2] {
-    [1.0, 1.0]
-}
-
-/// Fixed Size's pair after a tool reset: 64 x 64 px.
-fn size_start() -> [f32; 2] {
-    [64.0, 64.0]
 }
 
 fn fifty() -> f32 {
@@ -1009,26 +1045,6 @@ impl SampleAllLayers {
 }
 
 impl ToolOptions {
-    /// Picks the marquee's Style: the Width and Height of the Style left are kept for it, and a
-    /// Fixed Ratio or Fixed Size picked shows the pair it kept (Normal shows 1 and 1) (#18144).
-    pub(crate) fn set_marquee_style(&mut self, style: &str) {
-        if style == self.marquee_style {
-            return;
-        }
-        let held = [self.marquee_width, self.marquee_height];
-        match self.marquee_style.as_str() {
-            "fixedRatio" => self.marquee_ratio = held,
-            "fixedSize" => self.marquee_size = held,
-            _ => {}
-        }
-        [self.marquee_width, self.marquee_height] = match style {
-            "fixedRatio" => self.marquee_ratio,
-            "fixedSize" => self.marquee_size,
-            _ => [1.0, 1.0],
-        };
-        self.marquee_style = style.into();
-    }
-
     /// Tools whose options bars offer New, Add, Subtract and Intersect.
     pub(crate) fn has_selection_mode(tool: Tool) -> bool {
         matches!(
@@ -1098,9 +1114,21 @@ impl ToolOptions {
         }
     }
 
-    /// The unit Fixed Size's Height shows: its own, else (settings from before #18145) Width's.
-    pub fn marquee_height_unit(&self) -> &str {
-        self.marquee_height_unit.as_deref().unwrap_or(&self.marquee_unit)
+    /// `tool`'s Style, Width and Height, or `None` for a tool without them (the single-line marquees too).
+    pub(crate) fn marquee(&self, tool: Tool) -> Option<&MarqueeOptions> {
+        match tool {
+            Tool::RectMarquee => Some(&self.rect_marquee),
+            Tool::EllipseMarquee => Some(&self.ellipse_marquee),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn marquee_mut(&mut self, tool: Tool) -> Option<&mut MarqueeOptions> {
+        match tool {
+            Tool::RectMarquee => Some(&mut self.rect_marquee),
+            Tool::EllipseMarquee => Some(&mut self.ellipse_marquee),
+            _ => None,
+        }
     }
 }
 
@@ -1252,13 +1280,8 @@ impl Default for ToolOptions {
             pen_auto_add_delete: true,
             path_options: PathOptionsSettings::default(),
             path_constrain_dragging: false,
-            marquee_style: default_marquee_style(),
-            marquee_width: 1.0,
-            marquee_height: 1.0,
-            marquee_ratio: ratio_start(),
-            marquee_size: size_start(),
-            marquee_unit: default_marquee_unit(),
-            marquee_height_unit: None,
+            rect_marquee: MarqueeOptions::default(),
+            ellipse_marquee: MarqueeOptions::default(),
             slice_style: default_marquee_style(),
             slice_width: 1.0,
             slice_height: 1.0,

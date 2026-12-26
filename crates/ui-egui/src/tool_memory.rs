@@ -28,7 +28,7 @@ use photocraft_engine::BrushSettings;
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
-use crate::state::{Tool, ToolOptions};
+use crate::state::{MarqueeOptions, Tool, ToolOptions};
 
 /// The tool whose brush the session brush is, the other painting tools' brushes, and the pattern Reset Tool gave the
 /// Brush.
@@ -717,6 +717,7 @@ pub(crate) fn upgrade(value: &mut Value) {
     upgrade_transform(o);
     upgrade_shared_fill(o);
     upgrade_selection_edges(o);
+    upgrade_marquee(o);
     if let Some(v) = o.remove("pen_rubber_band").filter(Value::is_boolean) {
         put(o, &["path_options"], "rubberBand", v);
     }
@@ -893,6 +894,27 @@ fn upgrade_selection_edges(o: &mut Map<String, Value>) {
     }
 }
 
+/// The Rectangular and the Elliptical Marquee shared one Style, Width and Height (#33536): each starts from what it
+/// showed. A tool preset then applies only its own tool's.
+fn upgrade_marquee(o: &mut Map<String, Value>) {
+    for key in ["style", "width", "height", "ratio", "size", "unit", "height_unit"] {
+        if let Some(v) = o.remove(&format!("marquee_{key}")) {
+            for marquee in MARQUEES {
+                put(o, &[marquee], key, v.clone());
+            }
+        }
+    }
+}
+
+/// The [`ToolOptions`] fields that hold a [`MarqueeOptions`].
+const MARQUEES: [&str; 2] = ["rect_marquee", "ellipse_marquee"];
+
+/// Whether `value` reads as the field `key` of a [`MarqueeOptions`]; a number too large for it does not.
+fn marquee_field_reads(key: &str, value: &Value) -> bool {
+    let Ok(options) = serde_json::from_value::<MarqueeOptions>(json!({ key: value })) else { return false };
+    serde_json::to_value(options).is_ok_and(|back| back.get(key).is_some_and(|back| nulls(back) <= nulls(value)))
+}
+
 fn upgrade_transform(o: &mut Map<String, Value>) {
     for (old, key) in [("transform_reference_point", "showReferencePoint"), ("transform_relative_position", "relativePosition")] {
         if let Some(v) = o.remove(old).filter(Value::is_boolean) {
@@ -914,20 +936,21 @@ fn upgrade_transform(o: &mut Map<String, Value>) {
     }
 }
 
-/// Drops the per-tool Feather and Anti-alias entries that don't read, in an object of tool options:
-/// one bad entry in a hand-edited or damaged file doesn't discard the other tools' values.
+/// Drops the per-tool Feather and Anti-alias entries and the marquee fields that don't read, in an object of tool
+/// options: one bad entry in a hand-edited or damaged file doesn't discard the other values.
 pub(crate) fn drop_unreadable_edges(o: &mut Map<String, Value>) {
     for (field, entries) in o {
-        let reads: fn(&Value) -> bool = match field.as_str() {
-            "selection_feather" => |v| v.as_f64().is_some_and(|v| v.abs() <= f64::from(f32::MAX)),
-            "selection_anti_aliases" => Value::is_boolean,
+        let reads: fn(&str, &Value) -> bool = match field.as_str() {
+            "selection_feather" => |_, v| v.as_f64().is_some_and(|v| v.abs() <= f64::from(f32::MAX)),
+            "selection_anti_aliases" => |_, v| v.is_boolean(),
+            name if MARQUEES.contains(&name) => marquee_field_reads,
             _ => continue,
         };
         if let Value::Object(entries) = entries {
-            entries.retain(|tool, v| {
-                let ok = reads(v);
+            entries.retain(|entry, v| {
+                let ok = reads(entry, v);
                 if !ok {
-                    log::warn!("Ignoring the unreadable tool option `{field}.{tool}`: {v}");
+                    log::warn!("Ignoring the unreadable tool option `{field}.{entry}`: {v}");
                 }
                 ok
             });
@@ -987,14 +1010,19 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     fit(&mut o.curve_fit, 0.5, 10.0, d.curve_fit);
     // The marquee's and the Slice tool's Width and Height are a ratio or a size in px, as their
     // Style says.
-    let (lo, hi) = style_range(&o.marquee_style).into_inner();
-    fit(&mut o.marquee_width, lo, hi, d.marquee_width);
-    fit(&mut o.marquee_height, lo, hi, d.marquee_height);
-    // The pairs Fixed Ratio and Fixed Size keep while another Style is picked.
-    for (pair, style, def) in [(&mut o.marquee_ratio, "fixedRatio", d.marquee_ratio), (&mut o.marquee_size, "fixedSize", d.marquee_size)] {
-        let (lo, hi) = style_range(style).into_inner();
-        for (side, def) in pair.iter_mut().zip(def) {
-            fit(side, lo, hi, def);
+    for (marquee, d) in [(&mut o.rect_marquee, &d.rect_marquee), (&mut o.ellipse_marquee, &d.ellipse_marquee)] {
+        if !matches!(marquee.style.as_str(), "normal" | "fixedRatio" | "fixedSize") {
+            marquee.style.clone_from(&d.style);
+        }
+        let (lo, hi) = style_range(&marquee.style).into_inner();
+        fit(&mut marquee.width, lo, hi, d.width);
+        fit(&mut marquee.height, lo, hi, d.height);
+        // The pairs Fixed Ratio and Fixed Size keep while another Style is picked.
+        for (pair, style, def) in [(&mut marquee.ratio, "fixedRatio", d.ratio), (&mut marquee.size, "fixedSize", d.size)] {
+            let (lo, hi) = style_range(style).into_inner();
+            for (side, def) in pair.iter_mut().zip(def) {
+                fit(side, lo, hi, def);
+            }
         }
     }
     if !matches!(o.slice_style.as_str(), "normal" | "fixedRatio" | "fixedSize") {

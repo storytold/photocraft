@@ -24,7 +24,7 @@ fn rig() -> (Fixture, App) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width":64,"height":48})).unwrap();
     app.ui.tool = Tool::RectMarquee;
-    app.ui.tool_options.marquee_style = "fixedRatio".into();
+    app.ui.tool_options.rect_marquee.style = "fixedRatio".into();
     let app = Rc::new(RefCell::new(app));
     let shown = Rc::clone(&app);
     let (i18n, _) = I18n::new(&[], &["en"]);
@@ -57,8 +57,8 @@ fn width_after(text: &str) -> f32 {
     f.click(&target).key(Key::A, Modifiers::COMMAND).type_text(text);
     f.key(Key::Enter, Modifiers::NONE).settle();
     let o = &app.borrow().ui.tool_options;
-    assert_eq!(o.marquee_style, "fixedRatio", "{text:?}: the style stays");
-    o.marquee_width
+    assert_eq!(o.rect_marquee.style, "fixedRatio", "{text:?}: the style stays");
+    o.rect_marquee.width
 }
 
 fn near(a: f32, b: f64) -> bool {
@@ -98,7 +98,7 @@ fn automation_takes_the_same_range_and_rounding() {
     let mut call = |params: serde_json::Value| {
         let (req, _rx) = crate::control::ControlRequest::new("ui.set", params);
         match crate::control::handle(&mut app, &ctx, &req) {
-            crate::control::Reply::Done(v) => (v["ok"] == true).then(|| (app.ui.tool_options.marquee_width, app.ui.tool_options.marquee_height)),
+            crate::control::Reply::Done(v) => (v["ok"] == true).then(|| (app.ui.tool_options.rect_marquee.width, app.ui.tool_options.rect_marquee.height)),
             _ => panic!("expected an immediate reply"),
         }
     };
@@ -110,7 +110,10 @@ fn automation_takes_the_same_range_and_rounding() {
 /// Saved options with a ratio of 999.999 come back as 999.999, not cut to the old 999.
 #[test]
 fn a_saved_ratio_of_999_999_survives_a_reload() {
-    let mut o = crate::state::ToolOptions { marquee_style: "fixedRatio".into(), marquee_width: 999.999, marquee_height: 999.5, ..Default::default() };
+    let mut o = crate::state::ToolOptions {
+        rect_marquee: crate::state::MarqueeOptions { style: "fixedRatio".into(), width: 999.999, height: 999.5, ..Default::default() },
+        ..Default::default()
+    };
     crate::tool_memory::sanitize(&mut o);
-    assert!(near(o.marquee_width, 999.999) && near(o.marquee_height, 999.5), "got {} : {}", o.marquee_width, o.marquee_height);
+    assert!(near(o.rect_marquee.width, 999.999) && near(o.rect_marquee.height, 999.5), "got {} : {}", o.rect_marquee.width, o.rect_marquee.height);
 }

@@ -13,7 +13,8 @@
 //! are shared by the tools that show them (Strength by Blur, Sharpen and Smudge). Resetting one of
 //! those tools resets the shared field too. Sample All Layers is kept per tool, and so are the
 //! Tolerance, Anti-alias and Contiguous of the Magic Wand, Paint Bucket and Magic Eraser (#27099) and
-//! the marquees' and lassos' Feather and Anti-alias: resetting a tool resets only its own.
+//! the marquees' and lassos' Feather and Anti-alias, and the marquees' Style (#33536): resetting a tool resets only
+//! its own.
 //! [`reset_options`] lists the fields of each tool. The selection tools also go back to New
 //! Selection, and the painting tools (the ones with a brush in the options bar) get their starting
 //! brush (`paint_mouse::fresh_brush`: the Brush tool's 13 px soft round, the default brush for the
@@ -347,9 +348,8 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             transform,
             warp_guides
         ),
-        Tool::RectMarquee | Tool::EllipseMarquee => {
-            reset!(marquee_style, marquee_width, marquee_height, marquee_ratio, marquee_size, marquee_unit, marquee_height_unit)
-        }
+        Tool::RectMarquee => reset!(rect_marquee),
+        Tool::EllipseMarquee => reset!(ellipse_marquee),
         // Feather and Anti-alias are the tool's own entries (`PER_TOOL_FIELDS`); these have no other option.
         Tool::SingleRowMarquee | Tool::SingleColumnMarquee | Tool::Lasso | Tool::PolygonLasso => &[],
         Tool::MagneticLasso => reset!(magnetic),
