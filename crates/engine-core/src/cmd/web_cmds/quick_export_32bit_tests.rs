@@ -18,7 +18,7 @@ fn tag_gamma_srgb(session: &mut Session) {
 
 fn document(depth: u32, background: &str, alpha: f32) -> Session {
     let mut session = crate::session();
-    session.execute("file.new", json!({"width": 4, "height": 1, "depth": depth, "background": background})).unwrap();
+    session.execute("file.new", json!({"width": 4, "height": 1, "depth": depth, "background": background, "profile": "none"})).unwrap();
     session
         .edit("Paint samples", |doc, _| {
             let fmt = doc.pixel_format();
@@ -86,7 +86,7 @@ fn quick_jpeg_encodes_untagged_rgb32_when_srgb_conversion_is_enabled() {
         [(32, true, false, 96_u8), (32, false, false, 30), (32, true, true, 30), (16, true, false, 30), (8, true, false, 30)]
     {
         let mut session = crate::session();
-        session.execute("file.new", json!({"width": 16, "height": 16, "depth": depth, "background": "white"})).unwrap();
+        session.execute("file.new", json!({"width": 16, "height": 16, "depth": depth, "background": "white", "profile": "none"})).unwrap();
         session
             .edit("Paint a neutral midtone", |doc, _| {
                 let fmt = doc.pixel_format();
@@ -115,7 +115,7 @@ fn quick_jpeg_encodes_untagged_rgb32_when_srgb_conversion_is_enabled() {
 fn quick_jpeg_mattes_translucent_rgb32_before_the_srgb_transfer() {
     for (background, convert_to_srgb, expected) in [("transparent", true, 188_u8), ("white", true, 188), ("transparent", false, 128)] {
         let mut session = crate::session();
-        session.execute("file.new", json!({"width": 16, "height": 16, "depth": 32, "background": background})).unwrap();
+        session.execute("file.new", json!({"width": 16, "height": 16, "depth": 32, "background": background, "profile": "none"})).unwrap();
         session
             .edit("Paint half-transparent black", |doc, _| {
                 let fmt = doc.pixel_format();
