@@ -1,6 +1,6 @@
 //! Save / Don't Save / Cancel prompt for actions that would throw away unsaved changes: closing
-//! documents and leaving the app (File › Exit or the window's close button). Revert can be undone, so it asks only when
-//! it would drop an open Free Transform.
+//! documents and leaving the app (File › Exit or the window's close button). Revert can be undone, so it asks only while
+//! an edit is open that is not in the history yet, such as a Free Transform.
 //!
 //! egui is immediate-mode, so the action is parked in [`Prompt`] while the modal is up and re-run
 //! once every affected document has been answered. Cancel at any point drops it. Documents are
@@ -82,17 +82,13 @@ fn target_tab(app: &PhotocraftApp, params: &Value) -> Option<usize> {
 }
 
 /// The command's target document and the unsaved documents it would discard, in the order they are asked about (empty
-/// for commands that discard nothing).
+/// for commands that discard nothing). Revert is a step in the history that Undo takes back (#29992), so its document
+/// counts only while an edit is open that is not in the history yet, or while another question is up.
 fn discarded(app: &PhotocraftApp, id: &str, params: &Value) -> (Option<DocId>, Vec<DocId>) {
     let target = target_tab(app, params).and_then(|i| app.session.documents().get(i)).map(|d| d.doc.id);
     let mut docs = closing_order(app, id, params);
-    if id == "file.revert" {
-        // Revert is a step in the history that Undo takes back (#29992). A Free Transform is not in it yet.
-        let transform = crate::transform_tool::unsaved_transform(app);
-        docs.retain(|&doc| Some(doc) == transform);
-    } else {
-        docs.retain(|&doc| is_unsaved(app, doc));
-    }
+    let asks = id != "file.revert" || edit_open(app) || app.discard.is_some();
+    docs.retain(|&doc| asks && is_unsaved(app, doc));
     (target, docs)
 }
 

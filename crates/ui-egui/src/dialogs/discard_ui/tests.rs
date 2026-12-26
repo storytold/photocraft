@@ -326,13 +326,19 @@ fn apply_to_all_is_only_offered_while_several_documents_are_left() {
     assert!(question_fields(&h).get("applyToAll").is_none(), "a revert never offers it");
 }
 
-/// Free Transform over new pixels on the active layer of the active document, moved, so that it holds an unsaved change.
-fn open_transform(app: &mut PhotocraftApp) {
+/// Free Transform over new pixels on the active layer of the active document, not changed yet.
+fn open_untouched_transform(app: &mut PhotocraftApp) {
     let ctx = app.ctx().clone();
     app.run("select.rect", json!({"x": 1, "y": 1, "width": 4, "height": 4})).unwrap();
     app.run("edit.fill", json!({"color": "#000000"})).unwrap();
     app.run("select.deselect", json!({})).unwrap();
     crate::transform_tool::begin(app, &ctx).expect("Free Transform opens");
+    assert_eq!(crate::transform_tool::unsaved_transform(app), None);
+}
+
+/// [`open_untouched_transform`], then moved, so that it holds an unsaved change.
+fn open_transform(app: &mut PhotocraftApp) {
+    open_untouched_transform(app);
     app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.moved(craft::behavior::kurbo::Vec2::new(2.0, 0.0)));
     assert_eq!(crate::transform_tool::unsaved_transform(app), app.active_doc_id().ok());
 }
@@ -418,6 +424,7 @@ fn a_file_removed_under_the_revert_question_gives_the_reason() {
     let app = h.state();
     assert!(app.discard.is_none());
     assert!(app.session.documents()[0].is_dirty(), "the changes are kept");
+    assert!(crate::transform_tool::unsaved_transform(app).is_some(), "the moved box is kept");
     assert_eq!(app.ui.status, format!("{path} is not a file on disk"));
     assert!(app.ui.status_error);
 }
