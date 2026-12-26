@@ -33,6 +33,12 @@ fn a_grid_whose_images_hold_every_column_and_row_has_none() {
     assert!(!page.contains("spacer") && !files.iter().any(|f| f.contains("spacer")), "{files:?}");
 }
 
+#[test]
+fn a_slice_named_spacer_keeps_its_name_on_a_page_without_spacers() {
+    let (page, files) = export(&[json!({"rect": [50, 25, 100, 100], "name": "spacer"})], json!({}));
+    assert!(page.contains("/spacer.gif") && files.iter().any(|f| f.ends_with("/spacer.gif")), "{files:?}");
+}
+
 /// The second slice crosses the edge between two columns, and nothing else is as wide as the column between them.
 #[test]
 fn a_column_or_row_without_an_image_of_its_own_size_keeps_them() {

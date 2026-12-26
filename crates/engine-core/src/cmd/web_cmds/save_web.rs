@@ -380,11 +380,20 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     let mut files = Vec::new();
     let mut cells: Vec<(Rect, String, String)> = Vec::new();
     let mut total = 0usize;
+    // Whether the HTML table needs spacer images, known before any file is named: its cells are the slices with a piece
+    // on the canvas. Which cells hold a column or row open when some have no image is not known: those tables keep their
+    // spacers.
+    let spaced = html && {
+        let cells: Vec<(&ResolvedSlice, Rect)> = all.iter().map(|r| (r, piece_for(r))).filter(|(_, piece)| !piece.is_empty()).collect();
+        let images_only = cells.iter().all(|(r, _)| picked(r) && r.kind != SliceKind::NoImage);
+        let rects: Vec<Rect> = cells.iter().map(|(_, piece)| *piece).collect();
+        rects.len() > 1 && (!images_only || needs_spacer(&rects))
+    };
     // Output names are unique (case-insensitively, for macOS and Windows file systems): two
-    // slices named alike, or names that sanitize alike, must not overwrite each other. The HTML
-    // page's spacer image is reserved.
+    // slices named alike, or names that sanitize alike, must not overwrite each other. The name
+    // of the HTML page's spacer image is reserved when the page has one.
     let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
-    if html {
+    if spaced {
         used.insert("spacer.gif".into());
     }
     let mut unique = |stem: &str, ext: &str| {
@@ -412,15 +421,10 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     // text goes into its first piece only. In the HTML, a slice that isn't exported stays as an
     // empty cell, so the exported ones keep their place in the table.
     let mut texted = std::collections::HashSet::new();
-    // Whether every cell so far holds an image.
-    let mut images_only = true;
     for (r, reserved) in all.iter().zip(reserved) {
         let piece = piece_for(r);
         if piece.is_empty() {
             continue;
-        }
-        if !picked(r) || r.kind == SliceKind::NoImage {
-            images_only = false;
         }
         if !picked(r) {
             if html {
@@ -458,9 +462,6 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     }
     let mut html_path = None;
     if html {
-        let rects: Vec<Rect> = cells.iter().map(|(r, _, _)| *r).collect();
-        // Which cells hold a column or row open when some have no image is not known: those tables keep their spacers.
-        let spaced = cells.len() > 1 && (!images_only || needs_spacer(&rects));
         let spacer = spaced.then(|| if images.is_empty() { "spacer.gif".to_string() } else { format!("{images}/spacer.gif") });
         if let Some(sp) = &spacer {
             let gif = photocraft_codecs::web::encode_gif_indexed(1, 1, &[0], &[[0, 0, 0]], Some(0), false).map_err(other)?;
