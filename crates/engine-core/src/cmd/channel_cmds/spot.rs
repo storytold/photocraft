@@ -59,16 +59,16 @@ pub(super) fn merge_spot(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// Whether `doc` has a single layer (a Background or a normal one; a group counts as a layer,
-/// so a lone group is refused too). As in the reference application only such an image can be
-/// split: the split closes the original, so a layered one would lose its layers. A Multichannel
-/// document may have no layer at all: its image is its channels.
-pub(super) fn is_flat(doc: &Document) -> bool {
-    match doc.layers.as_slice() {
-        [] => doc.mode == ColorMode::Multichannel,
-        [l] => l.children().is_none(),
-        _ => false,
+/// Why `doc` can't be split. As in the reference application only an image with a single layer (a
+/// Background or a normal one; a group counts as a layer, so a lone group is refused too) can be:
+/// the split closes the original, so a layered one would lose its layers. A Multichannel document
+/// would lose any layer with content, since its image is its channels.
+pub(super) fn split_refusal(doc: &Document) -> Option<&'static str> {
+    if doc.mode == ColorMode::Multichannel {
+        return (!doc.is_multichannel_inks_only()).then_some("a layer of a Multichannel image is in none of its channels: the split would lose it");
     }
+    let flat = matches!(doc.layers.as_slice(), [l] if l.children().is_none());
+    (!flat).then_some("only a single-layer image can be split: flatten the image first")
 }
 
 /// The names of the colour channels Split Channels makes documents of: none in a Multichannel document, where the RGB
@@ -77,13 +77,11 @@ pub(super) fn split_colors(doc: &Document) -> &'static [&'static str] {
     if doc.mode == ColorMode::Multichannel { &[] } else { color_names(edit_mode(doc)) }
 }
 
-pub(super) const NOT_FLAT: &str = "only a single-layer image can be split: flatten the image first";
-
 /// Split Channels: one grayscale document per colour and alpha channel; closes the original.
 pub(super) fn split(s: &mut Session, p: &Value) -> Result<Value> {
     let idx = s.active_index().ok_or(EngineError::NoDocument)?;
-    if !s.documents().get(idx).is_some_and(|d| is_flat(&d.doc)) {
-        return Err(bad("channel.split", NOT_FLAT));
+    if let Some(why) = s.documents().get(idx).and_then(|d| split_refusal(&d.doc)) {
+        return Err(bad("channel.split", why));
     }
     let doc = s.documents()[idx].doc.clone();
     let area = doc.bounds();
@@ -93,7 +91,11 @@ pub(super) fn split(s: &mut Session, p: &Value) -> Result<Value> {
     let inks = if mode == ColorMode::Cmyk { photocraft_compose::cmyk::render_cmyk(&doc, doc.bounds()) } else { None };
     let names = split_colors(&doc);
     let (px, n) = match inks {
-        _ if names.is_empty() => (Vec::new(), 1),
+        // The channels alone: each is read whole, and once more as the gray and alpha of its document.
+        _ if names.is_empty() => {
+            crate::allocation::check_dense(area, 12, "splitting the channels")?;
+            (Vec::new(), 1)
+        }
         Some(buf) => {
             let n = doc.pixel_format().channels();
             let px: Vec<f32> = buf.px.iter().flat_map(|p| p.iter().copied().take(n)).collect();

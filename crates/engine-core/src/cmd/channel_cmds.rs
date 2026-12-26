@@ -64,8 +64,8 @@ fn has_spot(s: &Session) -> std::result::Result<(), String> {
 }
 fn can_split(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
-    if !is_flat(&d.doc) {
-        Err(spot::NOT_FLAT.into())
+    if let Some(why) = spot::split_refusal(&d.doc) {
+        Err(why.into())
     } else if spot::split_colors(&d.doc).len() + d.doc.channels.len() < 2 {
         Err("only one channel to split".into())
     } else {
@@ -158,7 +158,7 @@ pub use refs::{Blending, ChanRef, parse_ref};
 pub use selection::BITMAP_QUICK_MASK_REFUSAL;
 pub(crate) use selection::admit_quick_mask;
 use selection::{load_channel, load_selection, quick_mask, save_selection};
-use spot::{is_flat, merge, merge_spot, mergeable, split};
+use spot::{merge, merge_spot, mergeable, split};
 pub use targeting::Target;
 pub use targeting::color_restriction;
 pub use targeting::edits_channel;

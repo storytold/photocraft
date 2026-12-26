@@ -55,19 +55,53 @@ fn a_single_channel_is_refused_as_in_grayscale() {
     assert_eq!(s.documents().len(), 1);
 }
 
-/// The split closes the document, and none of the new ones would hold the text.
+#[track_caller]
+fn refused(s: &mut Session, why: &str) {
+    let before = s.active().unwrap().doc.clone();
+    let reply = s.execute("channel.split", json!({}));
+    assert!(reply.as_ref().is_err_and(|e| e.to_string().contains(why)), "{reply:?}");
+    assert!(s.documents().len() == 1 && s.active().unwrap().doc == before, "it stays open as it was");
+}
+
+/// The split closes the document, and none of the new ones would hold what is on the layer.
 #[test]
-fn a_document_with_a_layer_above_the_background_is_refused() {
+fn a_document_with_a_layer_of_its_own_is_refused() {
+    let layered = |alone: bool| {
+        let mut s = session();
+        s.edit("layer", |doc, active| {
+            let mut layer = photocraft_doc::Layer::raster("Stamp", doc.pixel_format());
+            layer.surface_mut().unwrap().fill_rect(Rect::new(1, 1, 3, 3), &[1.0, 0.0, 0.0, 1.0]);
+            *active = Some(layer.id);
+            if alone {
+                doc.layers = vec![layer].into();
+            } else {
+                doc.layers.push(layer);
+            }
+            Ok(())
+        })
+        .unwrap();
+        s
+    };
+    // Flattened, the layer is in the pixels of the Background, but still in no channel.
+    let mut flattened = layered(false);
+    flattened.execute("layer.flattenImage", json!({})).unwrap();
+    assert_eq!(flattened.active().unwrap().doc.layers.len(), 1);
+    for mut s in [layered(false), layered(true), flattened] {
+        assert!(s.disabled_reason("channel.split").is_some_and(|why| why.contains("in none of its channels")));
+        refused(&mut s, "in none of its channels");
+    }
+}
+
+/// Its channels are empty tiles, but the split reads them whole.
+#[test]
+fn a_canvas_past_the_working_memory_is_refused() {
     let mut s = session();
-    s.edit("type", |doc, _| {
-        let layer = photocraft_doc::Layer::raster("Type", doc.pixel_format());
-        doc.layers.push(layer);
+    s.edit("enlarge", |doc, _| {
+        doc.size = photocraft_geom::Size::new(300_000, 300_000);
         Ok(())
     })
     .unwrap();
-    assert!(s.disabled_reason("channel.split").is_some_and(|why| why.contains("flatten")));
-    assert!(s.execute("channel.split", json!({})).is_err());
-    assert_eq!((s.documents().len(), s.active().unwrap().doc.layers.len()), (1, 2), "it stays open with its layers");
+    refused(&mut s, "MB");
 }
 
 /// The document Calculations makes has no layer at all.
