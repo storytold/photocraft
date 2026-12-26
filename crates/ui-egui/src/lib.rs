@@ -1568,6 +1568,8 @@ mod options_bar_size_stroke_rounding_tests;
 mod options_bar_strict_field_invalid_entry_tests;
 #[cfg(test)]
 mod options_fields_apply_on_commit_tests;
+#[cfg(test)]
+mod type_options_bar_size_letters_tests;
 
 #[cfg(test)]
 mod options_bar_lead_centred_tests;
