@@ -30,7 +30,7 @@ fn op_value(op: PathOp) -> &'static str {
 
 /// The path Path Selection selects in: the targeted vector mask or the active shape layer's
 /// path, else the Work Path (`active_paths`, front first).
-fn target(app: &PhotocraftApp) -> Option<(PathRef, Path)> {
+pub(crate) fn target(app: &PhotocraftApp) -> Option<(PathRef, Path)> {
     active_paths(app).into_iter().next()
 }
 
