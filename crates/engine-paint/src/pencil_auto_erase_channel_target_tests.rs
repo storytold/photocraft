@@ -135,8 +135,10 @@ fn other_modes_and_depths_switch_and_keep_the_untargeted_components() {
         ("rgb", 32, [one(3), vec![vec![1, 2]]].concat()),
         ("cmyk", 8, [one(4), vec![vec![0, 1], vec![1, 3]]].concat()),
         ("cmyk", 16, [one(4), vec![vec![0, 1]]].concat()),
+        ("cmyk", 32, [one(4), vec![vec![0, 1]]].concat()),
         ("lab", 8, one(3)),
         ("lab", 16, one(3)),
+        ("lab", 32, one(3)),
     ];
     for (mode, depth, targets) in cases {
         for colors in targets {
