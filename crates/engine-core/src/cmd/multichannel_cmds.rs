@@ -221,6 +221,10 @@ fn remap_view(s: &mut Session, before: &ChannelView, map: &[Option<usize>]) {
     if let ChannelTarget::Alpha(t) = before.target {
         v.target = map.get(t).copied().flatten().map_or(ChannelTarget::Composite, ChannelTarget::Alpha);
     }
+    if !before.other_alphas.is_empty() {
+        // The old numbers were checked against the new channels and may have read as every ink.
+        v.all_inks = false;
+    }
     v.other_alphas = before.other_alphas.iter().filter_map(|t| map.get(*t).copied().flatten()).collect();
     // The channel `target` named left: another one of the set takes its place.
     if v.target == ChannelTarget::Composite && !v.other_alphas.is_empty() {

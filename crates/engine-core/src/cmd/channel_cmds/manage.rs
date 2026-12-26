@@ -1,11 +1,12 @@
 use super::limit::admit_channel;
 use super::planes::{channel_format, color_count, edit_mode, next_alpha_name, plane_surface, read_plane};
 use super::refs::{ChanRef, alpha_index, bad, doc_index, gray_plane, parse_ref};
-use super::selection::{uniform, unselected_surface};
+use super::selection::{selects_nothing, unselected_surface};
 use super::targeting::{invert_region, target};
 use super::view::{ChannelTarget, QuickMaskOptions, RedoView, color_names, composite_name, fix_view, keep_view_for_undo_and_redo, touch, view_before_step};
 use super::{
-    AlphaChannel, Color, ColorIndicates, ColorMode, DocState, Document, EngineError, Layer, PixelFormat, Result, Session, Surface, Value, json, list, sel,
+    AlphaChannel, Color, ColorIndicates, ColorMode, DocState, Document, EngineError, LAST_CHANNEL, Layer, PixelFormat, Result, Session, Surface, Value,
+    is_last_channel, json, list, sel,
 };
 use crate::mask_view_cmds::{LayerMaskView, MaskViewMode};
 
@@ -259,13 +260,19 @@ pub(super) fn delete_channel(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => alpha_index(doc, p, "channel", cmd)?,
         None => {
             let view = &s.active().ok_or(EngineError::NoDocument)?.channel_view;
-            view.refuse_all_inks(cmd)?;
+            // With one channel left, every ink is that channel: the last-channel refusal below is the reason.
+            if !is_last_channel(doc) {
+                view.refuse_all_inks(cmd)?;
+            }
             match view.target {
                 ChannelTarget::Alpha(i) => i,
                 _ => return Err(bad(cmd, "missing `channel`")),
             }
         }
     };
+    if is_last_channel(doc) {
+        return Err(bad(cmd, LAST_CHANNEL));
+    }
     // `edit` validates the view against the shorter channel list before we can remap it.
     // Keep the original indices and eyes so a surviving final channel is not discarded.
     let mut view = s.active().ok_or(EngineError::NoDocument)?.channel_view.clone();
@@ -495,7 +502,7 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
                         if unselected
                             && q.indicates == ColorIndicates::SelectedAreas
                             && o.indicates == ColorIndicates::MaskedAreas
-                            && uniform(&read_plane(&q.surface, area), 0.0)
+                            && selects_nothing(&read_plane(&q.surface, area))
                         {
                             q.surface = unselected_surface(area, fmt, o.indicates);
                         }

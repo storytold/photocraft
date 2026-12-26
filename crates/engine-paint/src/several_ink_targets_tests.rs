@@ -84,23 +84,31 @@ fn a_fill_writes_the_colour_channels_and_the_spot_channel() {
     assert_eq!((image(&s), levels(&s)), ([0.0, 0.0, 0.0], vec![128.0, 128.0]));
 }
 
-/// An ink and an alpha channel get the same level of a colour, and each pass is journaled as one channel: played back
-/// with both targeted, it does not paint both again.
+/// The targeted channels get the same level of a colour, and each pass is journaled as one channel: played back with
+/// all of them targeted, it does not paint them again.
 #[test]
 fn a_translucent_colour_gives_equal_levels_and_plays_back_the_same() {
-    let mut s = document();
-    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
-    s.execute("image.mode.multichannel", json!({})).unwrap();
-    target(&mut s, json!({"alpha": 3}), json!({"alpha": 4}));
-    let from = s.journal.len();
-    s.execute("paint.stroke", json!({"points": [[4, 4]], "size": 6, "hardness": 1.0, "opacity": 0.5, "color": "#dc1e1e"})).unwrap();
-    let painted = levels(&s);
-    assert_eq!(painted[3], painted[4]);
-    assert!(painted[3] > 0.0 && painted[3] < 255.0);
-    let steps = s.journal[from..].to_vec();
-    s.execute("edit.undo", json!({})).unwrap();
-    for (id, params) in steps {
-        s.execute(&id, params).unwrap();
+    // Every ink, then Ink and Alpha 1.
+    for targets in [vec![0, 1, 2, 3], vec![3, 4]] {
+        let mut s = document();
+        s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+        s.execute("image.mode.multichannel", json!({})).unwrap();
+        if targets.len() == 2 {
+            target(&mut s, json!({"alpha": 3}), json!({"alpha": 4}));
+        }
+        let from = s.journal.len();
+        s.execute("paint.stroke", json!({"points": [[4, 4]], "size": 6, "hardness": 1.0, "opacity": 0.5, "color": "#dc1e1e"})).unwrap();
+        let painted = levels(&s);
+        assert!(painted[3] > 0.0 && painted[3] < 255.0);
+        if targets.len() == 2 {
+            assert_eq!(painted[3], painted[4]);
+        }
+        let steps = s.journal[from..].to_vec();
+        assert_eq!(steps.len(), targets.len());
+        s.execute("edit.undo", json!({})).unwrap();
+        for (id, params) in steps {
+            s.execute(&id, params).unwrap();
+        }
+        assert_eq!(levels(&s), painted, "{targets:?}");
     }
-    assert_eq!(levels(&s), painted);
 }

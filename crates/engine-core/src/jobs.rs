@@ -2027,9 +2027,10 @@ impl Session {
         let live_commit = self.live_commit.take();
         self.sync_scratch_state();
         self.sync_mask_overlays();
-        // A refused Exact conversion, Fill or Fill Path must also undo its automatic floating-selection drop:
-        // their refusals (a palette that doesn't fit, a pattern too large to render, memory) say the
-        // document was not changed. The fill keys run Fill, so its refusals are theirs too (#27910).
+        // A refused Exact conversion, Fill, Fill Path or Replace Color must also undo its automatic
+        // floating-selection drop: their refusals (a palette that doesn't fit, a pattern too large
+        // to render, an empty target layer, memory) say the document was not changed. The fill keys
+        // run Fill, so its refusals are theirs too (#27910).
         // Crystallize and Reduce Noise too, for their empty-layer refusal (#27719, #31760): `admit`
         // judges the layer before the drop, and a drop that could not allocate a tile can leave it empty.
         // Trim too: `admit` judges the Background before the drop, and the dropped piece can make it cover
@@ -2040,6 +2041,7 @@ impl Session {
         let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
             || matches!(id, "edit.fill" | "path.fill")
             || crate::channel_cmds::FILL_KEY_IDS.contains(&id)
+            || id == crate::adjust_cmds::REPLACE_COLOR_ID
             || id == "image.trim"
             || requires_pixels
             || posterize
@@ -2343,7 +2345,7 @@ impl Session {
             st.channel_view.all_inks = false;
             others = std::mem::take(&mut st.channel_view.other_alphas);
         }
-        let result = self.run_on_inks(id, &params, inks, !others.is_empty(), &key, &mut last);
+        let result = self.run_on_inks(id, &params, inks, &key, &mut last);
         match result {
             Ok(()) => {
                 if let Some(st) = self.docs.get_mut(index).filter(|d| d.doc.id == checkpoint.doc.id) {
@@ -2365,10 +2367,10 @@ impl Session {
         }
     }
 
-    fn run_on_inks(&mut self, id: &str, params: &Value, inks: &[usize], several: bool, key: &str, last: &mut Value) -> Result<()> {
+    fn run_on_inks(&mut self, id: &str, params: &Value, inks: &[usize], key: &str, last: &mut Value) -> Result<()> {
         for &ink in inks {
             let mut each = if params.is_object() { params.clone() } else { json!({}) };
-            each["target"] = if several { crate::channel_cmds::one_of_channels(inks, ink) } else { json!({ "channel": ink }) };
+            each["target"] = crate::channel_cmds::one_of_channels(inks, ink);
             each["coalesce"] = json!(key);
             match self.dispatch(id, each, false)? {
                 Started::Done(v) => *last = v,

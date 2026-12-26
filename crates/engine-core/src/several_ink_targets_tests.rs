@@ -98,6 +98,10 @@ fn the_set_follows_its_channels() {
     extend(&mut s, &json!({"alpha": 0}), &json!({"alpha": 1})).unwrap();
     run(&mut s, "image.mode.cmyk", json!({}));
     assert_eq!(several(&mut s), json!([0, 1]), "another colour mode keeps the channels");
+    // Black comes first; the old numbers, 0 and 1, are now every ink.
+    run(&mut s, "image.mode.grayscale", json!({}));
+    run(&mut s, "image.mode.multichannel", json!({}));
+    assert_eq!(several(&mut s), json!([1, 2]), "Ink and Alpha 1");
 }
 
 /// A command that would change only the first of the channels says so instead.

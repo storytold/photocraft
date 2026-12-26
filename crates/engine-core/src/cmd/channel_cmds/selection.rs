@@ -361,8 +361,13 @@ pub(super) fn unselected_surface(area: Rect, fmt: PixelFormat, indicates: ColorI
 }
 
 /// Every pixel of `vals` reads as `target` on the 8-bit grid.
-pub(super) fn uniform(vals: &[f32], target: f32) -> bool {
+fn uniform(vals: &[f32], target: f32) -> bool {
     vals.iter().all(|v| (v - target).abs() <= 0.5 / 255.0)
+}
+
+/// Whether a mask of `vals` selects nothing. A 32-bit Quick Mask can hold values below zero (#28221).
+pub(super) fn selects_nothing(vals: &[f32]) -> bool {
+    vals.iter().all(|v| *v <= 0.5 / 255.0)
 }
 
 /// The selection a Quick Mask channel turns back into. All white is Select All, unless Quick
@@ -450,7 +455,7 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
         let no_pixels = match s.edit("Exit Quick Mask", |doc, _| {
             let Some(q) = doc.quick_mask.take() else { return Ok(false) };
             doc.selection = selection_from(doc, &q);
-            Ok(!doc.quick_mask_unselected && doc.selection.is_none() && uniform(&read_plane(&q.surface, doc.bounds()), 0.0))
+            Ok(!doc.quick_mask_unselected && doc.selection.is_none() && selects_nothing(&read_plane(&q.surface, doc.bounds())))
         }) {
             Ok(no_pixels) => no_pixels,
             Err(e) => {

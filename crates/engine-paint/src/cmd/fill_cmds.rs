@@ -21,7 +21,8 @@ use crate::commands::{cmyk_param, color_param, layer_param, parse_blend};
 use crate::content_sampling::{content_aware, content_aware_options};
 pub use crate::pixel_fill::greyed_modes;
 use crate::pixel_fill::{
-    AlphaPaint, Blend, Source, alpha_paint_into, blend_into, check_mode_available, keep_in_color_table, lab8_source, snap_black_white, table_color,
+    AlphaPaint, Blend, Source, alpha_paint_into, blend_into, blend_into_float_quick_mask, check_mode_available, keep_in_color_table, lab8_source,
+    snap_black_white, table_color,
 };
 use crate::{EngineError, Result, Session};
 
@@ -386,7 +387,8 @@ fn fill_on_target(s: &mut Session, p: &Value) -> Result<Value> {
     let ink_grey = |c| if inks { Some(crate::channel_cmds::multichannel_grey(s, c)) } else { crate::brush_cmds::ink_grey(s, p, c) };
     let remembered = if contents == "color" { remembered_color(s, p, &source) } else { None };
     // A colour filled into the Quick Mask of a Grayscale, CMYK or Lab document becomes its grey through the grey
-    // profile, as the reference writes it: (200,30,30) gives 104, not the RGB weights' 81 (#17487); RGB takes 0.30/0.59/0.11 (#17485).
+    // profile, as the reference writes it: (200,30,30) gives 104, not the RGB weights' 81 (#17487); RGB takes 0.30/0.59/0.11
+    // (#17485), on the 0..=255 grid at 8 bit and the 0..=32768 grid at 16 bit (#28220).
     let source = match source {
         Source::Color(c) | Source::Cmyk { rgba: c, .. } if matches!(contents, "foreground" | "background" | "color") => {
             ink_grey(c).or_else(|| quick_mask_gray(s, p, c)).map_or(source, Source::Color)
@@ -458,6 +460,7 @@ fn apply(s: &mut Session, id: Option<photocraft_doc::LayerId>, p: &Value, area: 
             let opacity_steps =
                 target == crate::channel_cmds::Target::QuickMask && doc.mode == ColorMode::Rgb && doc.depth != SampleType::U8 && how.mode == BlendMode::Normal;
             let spot = crate::channel_cmds::is_spot_target(doc, p);
+            let float_quick_mask = target == crate::channel_cmds::Target::QuickMask && doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32;
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             if spot {
                 let blend =
@@ -469,7 +472,8 @@ fn apply(s: &mut Session, id: Option<photocraft_doc::LayerId>, p: &Value, area: 
                 return alpha_paint_into(surf, area, source, sel.as_ref(), paint, how.opacity);
             }
             let lab8 = lab8_source(surf, source, how.mode, how.opacity);
-            blend_into(
+            let blend = if float_quick_mask { blend_into_float_quick_mask } else { blend_into };
+            blend(
                 surf,
                 area,
                 lab8.as_ref().unwrap_or(source),
@@ -657,13 +661,14 @@ fn selected_path(s: &Session, p: &Value) -> Result<photocraft_doc::Path> {
     path.cloned().ok_or_else(|| EngineError::Other(NONE.into()))
 }
 
-/// The reference application refuses Fill on a mask, an alpha channel or the Quick Mask with a colour-only blend mode or
-/// Preserve Transparency, and on the Quick Mask with History contents too; the target stays as it was (#17489, #27910).
-fn is_color_only(mode: BlendMode) -> bool {
+/// The blend modes that need colour: a mask or a channel can't take them.
+pub(super) fn is_color_only(mode: BlendMode) -> bool {
     use BlendMode::*;
     matches!(mode, Hue | Saturation | Color | Luminosity | DarkerColor | LighterColor)
 }
 
+/// The reference application refuses Fill on a mask, an alpha channel or the Quick Mask with a colour-only blend mode or
+/// Preserve Transparency, and on the Quick Mask with History contents too; the target stays as it was (#17489, #27910).
 fn check_gray_target(target: crate::channel_cmds::Target, contents: &str, mode: BlendMode, preserve: bool) -> Result<()> {
     use crate::channel_cmds::Target;
     let place = match target {
@@ -697,7 +702,8 @@ fn half_gray(doc: &photocraft_doc::Document, p: &Value) -> f32 {
 }
 
 /// The grey a colour takes in the Quick Mask of an 8- or 16-bit Grayscale, CMYK or Lab document (the Grayscale
-/// document's own swatch grey), or of an RGB document at any depth (0.30 R + 0.59 G + 0.11 B, #17485, #28216). None
+/// document's own swatch grey), or of an RGB document at any depth (0.30 R + 0.59 G + 0.11 B on the depth's own grid,
+/// #17485, #28216, #28220; see `rgb_quick_mask_gray`). None
 /// elsewhere: other 32-bit documents and the remaining modes, which were not measured, keep the channel's own conversion.
 fn quick_mask_gray(s: &Session, p: &Value, c: [f32; 4]) -> Option<[f32; 4]> {
     let doc = &s.active()?.doc;
@@ -712,9 +718,11 @@ fn quick_mask_gray(s: &Session, p: &Value, c: [f32; 4]) -> Option<[f32; 4]> {
     }
 }
 
-/// An RGB colour's grey in the Quick Mask: 0.30 R + 0.59 G + 0.11 B, so pure red gives 77 where the channel's own
-/// Rec.601 conversion gives 76 (#17485). 8 and 16 bit work in whole levels, so the .5 cases round up. 32 bit keeps the
-/// sum of the sRGB numbers unrounded (#28216); greys and colours outside 0..1 keep the channel's own conversion.
+/// An RGB colour's grey in the Quick Mask as the reference application writes it: 0.30 R + 0.59 G + 0.11 B. 8 and 16 bit
+/// round in whole levels, so the .5 cases round up. 8 bit weighs on the 0..=255 grid, so pure red gives 77 where the
+/// channel's own Rec.601 conversion gives 76 (#17485). 16 bit weighs on the 0..=32768 grid and scales the result to
+/// the 16-bit level, so pure red gives 9830/32768 = 19660/65535, a selection of 76 (#28220). 32 bit keeps the sum of the
+/// sRGB numbers unrounded (#28216); greys and colours outside 0..1 keep the channel's own conversion.
 fn rgb_quick_mask_gray(depth: SampleType, c: [f32; 4]) -> Option<[f32; 4]> {
     let g = match depth {
         SampleType::U8 => {
@@ -722,8 +730,11 @@ fn rgb_quick_mask_gray(depth: SampleType, c: [f32; 4]) -> Option<[f32; 4]> {
             ((30 * lv(c[0]) + 59 * lv(c[1]) + 11 * lv(c[2]) + 50) / 100) as f32 / 255.0
         }
         SampleType::U16 => {
-            let lv = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as u32;
-            ((30 * lv(c[0]) + 59 * lv(c[1]) + 11 * lv(c[2]) + 50) / 100) as f32 / 65535.0
+            // Weighed on the 0..=32768 grid, as measured: red is 9830/32768, just under 76.5/255, and selects 76 (#28220).
+            // Scaled to the 16-bit level in integers: grey 128 lies so near a half that float error rounds it up.
+            let lv = |v: f32| (v.clamp(0.0, 1.0) * 32768.0).round() as u32;
+            let w = (30 * lv(c[0]) + 59 * lv(c[1]) + 11 * lv(c[2]) + 50) / 100;
+            ((w * 65535 + 16384) / 32768) as f32 / 65535.0
         }
         SampleType::F32 => {
             let [r, gr, b, _] = c;
@@ -788,6 +799,10 @@ mod duotone_grey_value_tests;
 mod fill_quick_mask_mode_gray_tests;
 
 #[cfg(test)]
+#[path = "../fill_quick_mask_red_16_bit_tests.rs"]
+mod fill_quick_mask_red_16_bit_tests;
+
+#[cfg(test)]
 mod target_kind_rounding_tests;
 
 #[cfg(test)]
@@ -820,6 +835,10 @@ mod fill_multichannel_16_bit_tests;
 #[cfg(test)]
 #[path = "../fill_quick_mask_gray_weights_tests.rs"]
 mod fill_quick_mask_gray_weights_tests;
+
+#[cfg(test)]
+#[path = "../fill_quick_mask_subtract_32_bit_command_tests.rs"]
+mod fill_quick_mask_subtract_32_bit_command_tests;
 
 #[cfg(test)]
 #[path = "../fill_quick_mask_opacity_steps_command_tests.rs"]
