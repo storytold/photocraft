@@ -35,7 +35,8 @@ fn info_app(tool: Tool) -> Box<PhotocraftApp> {
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
     app.run("type.create", json!({"text": "Hello", "x": 50.0, "y": 80.0, "size": 24.0})).unwrap();
     crate::tool_memory::select(&mut app, tool);
-    for panel in ["navigator", "histogram", "info"] {
+    // Brushes is the group below, so the splitter under Info can grow it.
+    for panel in ["brushes", "navigator", "histogram", "info"] {
         panel_docking::show_panel(&mut app, panel, Some(true)).unwrap();
     }
     app.run("window.panel.iconic", json!({"panel": "info", "iconic": false})).unwrap();

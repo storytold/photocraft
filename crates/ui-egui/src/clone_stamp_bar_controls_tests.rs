@@ -124,7 +124,8 @@ fn closing_docked_clone_source_invalidates_the_memoized_options_bar() {
         h.run_steps(5);
         assert_eq!(toggled(&h, SOURCE), Some(Toggled::True));
         if tool == Tool::CloneStamp {
-            assert_eq!(toggled(&h, BRUSH), Some(Toggled::True));
+            // Clone Source opened over it from the icons: Brush Settings is an icon again.
+            assert_eq!(toggled(&h, BRUSH), Some(Toggled::False));
         } else {
             assert!(h.query_by_role_and_label(Role::Button, BRUSH).is_none());
         }
@@ -141,7 +142,7 @@ fn closing_docked_clone_source_invalidates_the_memoized_options_bar() {
         h.run_steps(5);
         assert_eq!(toggled(&h, SOURCE), Some(Toggled::False));
         if tool == Tool::CloneStamp {
-            assert_eq!(toggled(&h, BRUSH), Some(Toggled::True));
+            assert_eq!(toggled(&h, BRUSH), Some(Toggled::False));
         } else {
             assert!(h.query_by_role_and_label(Role::Button, BRUSH).is_none());
         }

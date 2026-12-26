@@ -25,7 +25,8 @@ fn harness() -> H {
     app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
     app.run("select.deselect", json!({})).unwrap();
     crate::tool_memory::select(&mut app, Tool::Pencil);
-    for panel in ["navigator", "histogram", "info"] {
+    // Brushes is the group below, so the splitter under Info can grow it.
+    for panel in ["brushes", "navigator", "histogram", "info"] {
         panel_docking::show_panel(&mut app, panel, Some(true)).unwrap();
     }
     app.run("window.panel.iconic", json!({"panel": "info", "iconic": false})).unwrap();

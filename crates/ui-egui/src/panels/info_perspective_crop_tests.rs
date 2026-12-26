@@ -39,7 +39,8 @@ fn harness() -> H {
     app.ui.panels.context_task_bar = false;
     app.ui.extras.snap = false;
     crate::tool_memory::select(&mut app, Tool::PerspectiveCrop);
-    for panel in ["navigator", "histogram", "info"] {
+    // Brushes is the group below, so the splitter under Info can grow it.
+    for panel in ["brushes", "navigator", "histogram", "info"] {
         panel_docking::show_panel(&mut app, panel, Some(true)).unwrap();
     }
     app.run("window.panel.iconic", json!({"panel": "info", "iconic": false})).unwrap();

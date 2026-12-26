@@ -436,6 +436,7 @@ fn placing_color_sampler_in_docked_workspace_leaves_info_panel_open() {
     let (mut app, _) = app();
     app.ui.tool = Tool::ColorSampler;
     // Dock the Info panel in an expanded column and close it.
+    crate::panel_docking::show_panel(&mut app, "info", Some(true)).unwrap();
     app.run("window.panel.move", json!({"panel": "info", "anchor": "layers", "zone": "top"})).unwrap();
     let _ = crate::panel_docking::show_panel(&mut app, "info", Some(false));
     assert!(!crate::panel_docking::is_checked(&app, "info"));

@@ -14,6 +14,7 @@ const HINT: &str = "Click image to choose new color";
 fn app_with_info_panel() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 64, "height": 48, "background": "white"})).unwrap();
+    panel_docking::show_panel(&mut app, "info", Some(true)).unwrap();
     app.run("window.panel.iconic", json!({"panel": "info", "iconic": false})).unwrap();
     panel_docking::show_panel(&mut app, "info", Some(true)).unwrap();
     app
@@ -75,6 +76,7 @@ fn info_panel_hints_only_while_the_open_picker_samples_the_image() {
     app.run("file.new", json!({"width": 64, "height": 48, "background": "white"})).unwrap();
     app.run("prefs.set", json!({"values": {"general.colorPicker": "system"}})).unwrap();
     app.system_picks.fake = Some(Vec::new());
+    panel_docking::show_panel(&mut app, "info", Some(true)).unwrap();
     app.run("window.panel.iconic", json!({"panel": "info", "iconic": false})).unwrap();
     panel_docking::show_panel(&mut app, "info", Some(true)).unwrap();
     let mut h = app_harness(app);

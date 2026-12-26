@@ -29,7 +29,8 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 240, "height": 160})).unwrap();
     app.ui.tool = Tool::Eyedropper;
-    for panel in ["navigator", "histogram", "info"] {
+    // Brushes is the group below, so the splitter under Info can grow it.
+    for panel in ["brushes", "navigator", "histogram", "info"] {
         panel_docking::show_panel(&mut app, panel, Some(true)).unwrap();
     }
     app.run("window.panel.iconic", json!({"panel": "info", "iconic": false})).unwrap();
