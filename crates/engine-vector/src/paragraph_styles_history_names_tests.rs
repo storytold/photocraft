@@ -59,10 +59,6 @@ fn redefine_clears_the_overrides_and_then_modifies_the_style() {
     // Without an override that the style takes, Redefine stays one state: the italic is past the text it samples.
     s.execute("type.setStyle", json!({"layer": layer, "range": [4, 7], "italic": true})).unwrap();
     assert_eq!(names(&mut s, "type.paragraphStyle.redefine", json!({"id": style})), ["Redefine Paragraph Style"]);
-    // Text in Basic Paragraph was not measured either.
-    s.execute("type.paragraphStyle.apply", json!({"id": 0})).unwrap();
-    assert_eq!(names(&mut s, "type.paragraphStyle.redefine", json!({"id": style})), ["Redefine Paragraph Style"]);
-    assert!(s.undo() && s.undo());
     s.execute("type.setStyle", json!({"align": "right"})).unwrap();
     let before = look(&s, layer);
 
@@ -80,4 +76,27 @@ fn redefine_clears_the_overrides_and_then_modifies_the_style() {
     assert_eq!((between.0.char_runs(), between.0.paragraph_runs(), &between.1), (clean.0.char_runs(), clean.0.paragraph_runs(), &before.1));
     assert!(s.undo());
     assert_eq!(look(&s, layer), before);
+}
+
+/// Not measured, so Redefine stays the one state it was, also with an override that the style takes.
+#[test]
+fn redefine_keeps_its_name_where_it_was_not_measured() {
+    for case in ["another style", "a paragraph in Basic Paragraph", "a layer that is not active"] {
+        let (mut s, layer, style) = styled();
+        s.execute("type.setStyle", json!({"align": "right"})).unwrap();
+        let mut p = json!({"id": style, "layer": layer});
+        match case {
+            "another style" => {
+                let other = json!({"name": "Other", "attrs": {"size": 30}, "fromSelection": false});
+                p["id"] = s.execute("type.paragraphStyle.new", other).unwrap()["id"].clone();
+            }
+            "a paragraph in Basic Paragraph" => {
+                s.execute("type.paragraphStyle.apply", json!({"id": 0, "layer": layer, "range": [8, 13]})).unwrap();
+            }
+            _ => {
+                s.execute("type.create", json!({"x": 10, "y": 90, "text": "Second"})).unwrap();
+            }
+        }
+        assert_eq!(names(&mut s, "type.paragraphStyle.redefine", p), ["Redefine Paragraph Style"], "{case}");
+    }
 }

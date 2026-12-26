@@ -1068,9 +1068,9 @@ fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     if paragraph {
         cleared = target_ranges(s, p)?;
         let overridden = current(s, p).is_some_and(|c| c["paragraphOverride"] == true || c["characterOverride"] == true);
-        // One active layer in named styles was measured.
+        // The style of the text itself was measured, on one active layer in named styles.
         let active = s.active().is_some_and(|d| d.active_layer == Some(layer));
-        two_states &= id != 0 && active && overridden && in_named_paragraph_styles(s, &cleared);
+        two_states &= id != 0 && para.style_sheet == Some(id) && active && overridden && in_named_paragraph_styles(s, &cleared);
         let char_keys: HashSet<String> = run.style_sheet.and_then(|c| st.char_style(c)).map(|d| d.attrs.keys().cloned().collect()).unwrap_or_default();
         let c_over: StyleAttrs = st.char_overrides(&run, Some(id).filter(|i| *i != 0), FAMILY).into_iter().filter(|(k, _)| !char_keys.contains(k)).collect();
         let base_para = st.resolve_para(Some(id));
