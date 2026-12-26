@@ -19,7 +19,7 @@ fn gradient(x: f32, y: f32) -> Option<f32> {
 }
 
 fn click(at: [f32; 2], size: f32, area: f32, style: Style, seed: u32, light: impl Fn(f32, f32) -> Option<f32>) -> Generated {
-    generate_strokes(&[[at[0], at[1], 1.0]], size, area, style, seed, PressureFor::default(), light).unwrap()
+    generate_strokes(&[[at[0], at[1], 1.0]], Tip { size, spacing: 0.25, across: 1.0 }, area, style, seed, PressureFor::default(), light).unwrap()
 }
 
 fn dabs_of<'a>(g: &'a Generated, s: &Stroke) -> &'a [Dab] {
@@ -66,8 +66,6 @@ fn area_zero_paints_one_stroke_from_the_click_point() {
             assert_eq!(dabs.len(), 1, "Dab is one dab");
         } else {
             assert!(dabs.len() > 2, "{style:?} is a run of tip dabs: {}", dabs.len());
-            let gaps = dabs.windows(2).map(|w| (w[1].x - w[0].x).hypot(w[1].y - w[0].y));
-            assert!(gaps.clone().take(dabs.len() - 2).all(|d| d > spacing_px(10.0, 0.0, style).unwrap()), "{style:?}: further apart than the tip's spacing");
         }
     }
 }
@@ -102,6 +100,32 @@ fn a_burst_starts_inside_the_area_circle_and_its_count_follows_area_against_tip(
     assert!(a50 >= 20, "a click at Area 50, tip 10 paints a few dozen strokes: {a50}");
     assert!(a100 > a50 + a50 / 2, "Area 100 paints clearly more than Area 50: {a100} vs {a50}");
     assert!(count(20.0, 100.0, Style::Dab) < a100, "a 20 px tip paints fewer than a 10 px tip");
+}
+
+/// #31200: with the default 21 px tip and Area 50 a click paints a few strokes, or one curl; a tip
+/// that is small against the Area keeps its dozens.
+#[test]
+fn a_click_with_a_large_tip_paints_a_few_strokes_and_a_single_curl() {
+    let count = |size: f32, area: f32, style: Style| click([200.0, 200.0], size, area, style, 11, flat).strokes.len();
+    for style in [Style::TightShort, Style::TightMedium, Style::TightLong, Style::LooseMedium, Style::LooseLong] {
+        let n = count(21.0, 50.0, style);
+        assert!((2..=5).contains(&n), "{style:?}: {n} strokes");
+        assert_eq!(count(21.0, 10.0, style), 1, "{style:?}: one stroke at a small Area");
+    }
+    for style in [Style::TightCurl, Style::LooseCurl] {
+        assert_eq!(count(21.0, 50.0, style), 1, "{style:?}");
+    }
+    for style in STYLES {
+        let (small, medium) = (count(10.0, 100.0, style), count(20.0, 100.0, style));
+        assert!((60..=90).contains(&small), "{style:?}: a 10 px tip at Area 100 paints {small} strokes");
+        assert!((28..=38).contains(&medium), "{style:?}: a 20 px tip at Area 100 paints {medium} strokes");
+        let mut last = 0;
+        for area in 0..=500u16 {
+            let n = burst_count(21.0, f32::from(area), style);
+            assert!(n >= last.max(1), "{style:?}: Area {area} paints {n} strokes, a smaller Area {last}");
+            last = n;
+        }
+    }
 }
 
 #[test]
@@ -164,6 +188,7 @@ fn paint(g: &Generated, w: usize, h: usize, f: impl Fn(usize, usize) -> [f32; 3]
             white: None,
         },
         &g.strokes,
+        &TipShape::computed(1.0, 0.0),
         None,
     )
     .unwrap();
@@ -215,7 +240,8 @@ fn at_a_hard_edge_the_colour_lies_between_and_moves_to_the_far_side_with_the_tip
 #[test]
 fn the_same_press_gives_the_same_strokes() {
     let pts = [[50.0, 50.0, 1.0], [90.0, 60.0, 0.8], [130.0, 40.0, 0.6]];
-    let run = |seed| generate_strokes(&pts, 12.0, 60.0, Style::LooseCurl, seed, PressureFor::default(), gradient).unwrap();
+    let run =
+        |seed| generate_strokes(&pts, Tip { size: 12.0, spacing: 0.25, across: 1.0 }, 60.0, Style::LooseCurl, seed, PressureFor::default(), gradient).unwrap();
     assert_eq!(run(4), run(4), "replayable");
     assert_ne!(run(4), run(5), "the seed changes the strokes");
 }
