@@ -6,18 +6,20 @@ const RED: [f32; 4] = [210.0 / 255.0, 40.0 / 255.0, 40.0 / 255.0, 1.0];
 
 #[test]
 fn a_shaded_red_disc_wider_than_the_search_area_is_left_alone() {
-    let mut px = vec![[1.0; 4]; 201 * 201];
-    for (i, p) in px.iter_mut().enumerate() {
-        let distance = ((i % 201) as f32 - 100.0).hypot((i / 201) as f32 - 100.0);
-        if distance <= 90.0 {
-            let green = 0.1 + 0.4 * distance / 90.0;
-            *p = [1.0, green, green, 1.0];
+    for rim_green in [0.5, 0.85] {
+        let mut px = vec![[1.0; 4]; 201 * 201];
+        for (i, p) in px.iter_mut().enumerate() {
+            let distance = ((i % 201) as f32 - 100.0).hypot((i / 201) as f32 - 100.0);
+            if distance <= 90.0 {
+                let green = 0.1 + (rim_green - 0.1) * distance / 90.0;
+                *p = [1.0, green, green, 1.0];
+            }
         }
+        let before = px.clone();
+        let changed = apply_in_window(&mut px, (201, 201), (100, 100), (0, 0), search_radius(800, 600), 50.0, 50.0);
+        assert_eq!(changed, 0);
+        assert!(px == before);
     }
-    let before = px.clone();
-    let changed = apply_in_window(&mut px, (201, 201), (100, 100), (0, 0), search_radius(800, 600), 50.0, 50.0);
-    assert_eq!(changed, 0);
-    assert!(px == before);
 }
 
 #[test]
