@@ -1,9 +1,10 @@
 //! #28396: Enter over text that is no number ("abc", "a7b") in the Type options bar's size field opens the invalid-entry
 //! alert once and the field shows the old size again. Each case sets its own region, so the machine's locale does not
-//! matter. The other decimal mark ("12.5" under a decimal comma) is in `options_bar_strict_field_invalid_entry_tests`.
+//! matter. Letters left by a click elsewhere, or entered with a Type unit other than points, open no alert. The other
+//! decimal mark ("12.5" under a decimal comma) is in `options_bar_strict_field_invalid_entry_tests`.
 
 use egui::accesskit::Role;
-use egui::{Key, Modifiers, vec2};
+use egui::{Key, Modifiers, PointerButton, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
@@ -44,8 +45,8 @@ fn field_text(h: &H) -> String {
     field.accesskit_node().value().unwrap_or_default()
 }
 
-/// Selects the size field's text, types `text` and commits it with Enter.
-fn enter(h: &mut H, text: &str) {
+/// Selects the size field's text and types `text` over it.
+fn type_over(h: &mut H, text: &str) {
     h.query_all_by_role(Role::SpinButton)
         .find(|n| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == "Set font size"))
         .expect("the size field")
@@ -55,6 +56,11 @@ fn enter(h: &mut H, text: &str) {
     h.run_steps(1);
     h.event(egui::Event::Text(text.into()));
     h.run_steps(1);
+}
+
+/// Types `text` over the size and commits it with Enter.
+fn enter(h: &mut H, text: &str) {
+    type_over(h, text);
     h.key_press(Key::Enter);
     h.run_steps(4);
 }
@@ -82,5 +88,30 @@ fn letters_in_the_type_size_open_the_invalid_entry_alert_once_and_bring_the_size
             assert_eq!(h.state().ui.tool_options.type_size, 50.0, "{region} {typed}: the size is kept");
             assert_eq!(field_text(&h), before, "{region} {typed}: the field still shows the old size");
         }
+    }
+}
+
+#[test]
+fn letters_left_by_a_click_or_entered_in_another_type_unit_open_no_alert() {
+    let mut h = bar("en-US");
+    let before = field_text(&h);
+    type_over(&mut h, "abc");
+    assert_ne!(field_text(&h), before, "the field holds the typed letters");
+    let empty = pos2(1200.0, 600.0);
+    h.event(egui::Event::PointerMoved(empty));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: empty, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(2);
+    }
+    assert!(messages(&h).is_empty(), "a click elsewhere: {:?}", messages(&h));
+    assert_eq!(field_text(&h), before, "a click elsewhere brings the old size back");
+
+    for unit in ["pixels", "millimeters"] {
+        let mut h = bar("en-US");
+        h.state_mut().run("prefs.set", json!({"path": "unitsAndRulers.typeUnits", "value": unit})).unwrap();
+        h.run_steps(4);
+        enter(&mut h, "abc");
+        assert!(messages(&h).is_empty(), "{unit}: {:?}", messages(&h));
+        assert_eq!(h.state().ui.tool_options.type_size, 50.0, "{unit}: the size is kept");
     }
 }

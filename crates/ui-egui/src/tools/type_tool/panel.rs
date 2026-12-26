@@ -145,7 +145,7 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
     fonts::finish_font_state(app, font_state);
     values::apply_character_events(app, &out.edits);
     // A typed value outside a field's range committed the closest limit (#17864); text that is not a valid number
-    // kept the size (#17865). Either opens its alert once.
+    // kept the size (#17865). Either opens its alert once; letters left by a click elsewhere or Tab open none.
     if let Some(alert) = out.invalid_size.take() {
         crate::tools::option_cells::invalid_entry_alert(app, ui, &alert);
     } else if let Some(alert) = out.out_of_range.take() {

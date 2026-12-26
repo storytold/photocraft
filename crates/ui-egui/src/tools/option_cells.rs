@@ -259,9 +259,10 @@ pub(crate) fn range_alert(app: &mut PhotocraftApp, ui: &egui::Ui, alert: &RangeA
 }
 
 /// Opens the invalid-entry alert for `alert` (#19767): a strict field took text with the region's
-/// other decimal mark and kept the number in front of it. "Invalid numeric entry. A number between
-/// {low} and {high} is required. Restored last valid value.", the range worded as [`range_alert`]
-/// words it, in the field's current unit.
+/// other decimal mark and kept the number in front of it, or refused text that
+/// is no number and kept its value (#28396). "Invalid numeric entry. A number between {low} and {high}
+/// is required. Restored last valid value.", the range worded as [`range_alert`] words it, in the
+/// field's current unit.
 pub(crate) fn invalid_entry_alert(app: &mut PhotocraftApp, ui: &egui::Ui, alert: &RangeAlert) {
     let _ = crate::dialogs::alerts::show(app, Alert::restored(tl!("PhotoCraft"), alert, &Env::of(ui)));
 }
