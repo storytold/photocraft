@@ -753,8 +753,9 @@ fn vdesc(d: Descriptor) -> Vec<u8> {
 /// is written back; Use Legacy on writes no key, the layout of older files, and reads back on.
 #[test]
 fn vibrance_use_legacy_key() {
+    // The reference's key order: `useLegacy` before the values (#28978).
     let current =
-        vdesc(Descriptor::new("null").with("vibrance", Value::Integer(40)).with("Strt", Value::Integer(-20)).with("useLegacy", Value::Boolean(false)));
+        vdesc(Descriptor::new("null").with("useLegacy", Value::Boolean(false)).with("vibrance", Value::Integer(40)).with("Strt", Value::Integer(-20)));
     let adj = Adjustment::Vibrance { vibrance: 40.0, saturation: -20.0, temperature: 0.0, tint: 0.0, use_legacy: false };
     assert_eq!(parse(b"vibA", &current, None, Channels::Rgb), adj);
     assert_eq!(write(&adj), vec![(*b"vibA", current)]);
@@ -781,13 +782,14 @@ fn vibrance_golden_block() {
         parse(b"vibA", &only, None, Channels::Rgb),
         Adjustment::Vibrance { vibrance: 0.0, saturation: 10.0, temperature: 0.0, tint: 0.0, use_legacy: true }
     );
-    // #18836: a `vibA` that carries temperature and tint reads both, and the writer puts them back.
+    // #18836: a `vibA` that carries temperature and tint reads both, and the writer puts them back, first, as the
+    // reference orders them (#28978).
     let warm = vdesc(
         Descriptor::new("null")
-            .with("vibrance", Value::Integer(20))
-            .with("Strt", Value::Integer(-5))
             .with("temperature", Value::Integer(60))
-            .with("tint", Value::Integer(-40)),
+            .with("tint", Value::Integer(-40))
+            .with("vibrance", Value::Integer(20))
+            .with("Strt", Value::Integer(-5)),
     );
     let adj = Adjustment::Vibrance { vibrance: 20.0, saturation: -5.0, temperature: 60.0, tint: -40.0, use_legacy: true };
     assert_eq!(parse(b"vibA", &warm, None, Channels::Rgb), adj);
@@ -1085,4 +1087,21 @@ fn black_white_weights_beyond_f32_read_as_the_bound() {
     let bytes = craft_psd::descriptor::VersionedDescriptor::new(desc).to_bytes();
     let Some(Adjustment::BlackWhite { weights, .. }) = parse_black_white(&bytes) else { panic!("a Black & White block") };
     assert_eq!(weights, [1e6, -1e6, 1e6, -1e6, 1e6, -1e6]);
+}
+
+/// Stripes has no PSD method code: the block holds the stripes themselves, last colour included.
+#[test]
+fn gradient_map_keeps_stripes_on_save() {
+    let source = photocraft_doc::adjust::GradientSource {
+        stops: vec![(0.0, [1.0, 0.0, 0.0]), (1.0, [0.0, 0.0, 1.0])],
+        midpoints: vec![0.5],
+        smoothness: 1.0,
+        method: "stripes".into(),
+    };
+    let stops = crate::gradient_bake::bake_source(&source);
+    let adj = Adjustment::GradientMap { stops, reverse: false, dither: false, source: Some(source) };
+    let Adjustment::GradientMap { stops, .. } = parse(b"grdm", &write(&adj)[0].1, None, Channels::Rgb) else { panic!("a gradient map") };
+    let (last, held) = stops.split_last().expect("stops");
+    assert_eq!((last.0, last.1), (held.last().expect("held").0, [0.0, 0.0, 1.0]));
+    assert!(last.0 < 1.0 && held.iter().all(|(_, c)| *c == [1.0, 0.0, 0.0]), "a hard step before the end: {stops:?}");
 }
