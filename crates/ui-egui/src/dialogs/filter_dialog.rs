@@ -719,6 +719,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     if command == super::shadows_highlights_dialog::COMMAND {
         list = super::shadows_highlights_dialog::rows(list);
     }
+    if command == warp_text_styles::COMMAND {
+        list = greyed_without_warp_style(list);
+    }
     if command == CONVERT_PROFILE && convert_profile_option_state(app).is_some() {
         for param in &mut list {
             if param.key == "dither" {
@@ -732,6 +735,18 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         }
     }
     list
+}
+
+/// Warp Text's rows below Style take input only with a style; with None they are greyed and their numbers empty, as in
+/// the reference application (#32425).
+fn greyed_without_warp_style(list: Vec<Param>) -> Vec<Param> {
+    let styles: Vec<String> = match list.iter().find(|p| p.key == warp_text_styles::KEY).map(|p| &p.kind) {
+        Some(ParamKind::Choice { options, .. }) => options.iter().map(|(id, _)| id.clone()).filter(|id| id != "none").collect(),
+        _ => return list,
+    };
+    list.into_iter()
+        .map(|p| if p.key == warp_text_styles::KEY { p } else { p.enabled_when_in(warp_text_styles::KEY, styles.iter().cloned()).blank_when_disabled() })
+        .collect()
 }
 
 /// The read-only shape swatch beside Name, shared by the Edit menu and Pen path dialog. Not a full-width row: one of
@@ -3323,6 +3338,10 @@ mod define_brush_empty_area_before_name_tests;
 #[cfg(test)]
 #[path = "filter_dialog/warp_text_styles_tests.rs"]
 mod warp_text_styles_tests;
+
+#[cfg(test)]
+#[path = "warp_text_none_controls_tests.rs"]
+mod warp_text_none_controls_tests;
 
 #[cfg(test)]
 #[path = "color_settings_preview_tests.rs"]
