@@ -1071,7 +1071,12 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         if is_background && visible.len() == doc.layers.len() {
             merged.id = base.id;
         }
-        *crate::pixels_mut(&mut merged)? = crate::pixels::composite_layers(&solo, fmt, is_background.then_some([1.0, 1.0, 1.0]))?;
+        // A Background stops at the canvas; a layer keeps pixels past it, as the other merges do (#5067).
+        *crate::pixels_mut(&mut merged)? = if is_background {
+            crate::pixels::composite_layers(&solo, fmt, Some([1.0, 1.0, 1.0]))?
+        } else {
+            crate::pixels::composite_layers_uncropped(&solo, fmt)?
+        };
         let mid = merged.id;
         let mut out = Vec::with_capacity(doc.layers.len());
         for (i, l) in doc.layers.drain(..).enumerate() {
@@ -1919,3 +1924,7 @@ mod edit_paste_special_history_tests;
 #[cfg(test)]
 #[path = "layer_via_appearance_tests.rs"]
 mod layer_via_appearance_tests;
+
+#[cfg(test)]
+#[path = "merge_visible_off_canvas_tests.rs"]
+mod merge_visible_off_canvas_tests;
