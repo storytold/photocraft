@@ -86,7 +86,7 @@ fn fill_fields(app: &PhotocraftApp) -> DialogFields {
 
 /// An earlier Fill remembered Pattern at 40 % Multiply, under the key the dialog remembers its values by
 /// (`dialogs::params::memory_scope`).
-fn remember_another_fill(app: &PhotocraftApp) {
+pub(super) fn remember_another_fill(app: &PhotocraftApp) {
     let mut saved = DialogFields::new();
     saved.set("contents", "pattern");
     saved.set("mode", "multiply");

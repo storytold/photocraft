@@ -5,6 +5,7 @@ use egui::{Key, Modifiers};
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::input::shortcut_dispatch::delete_key_background_fill_tests::remember_another_fill;
 use crate::input::shortcut_dispatch::delete_key_command;
 use crate::input::shortcut_dispatch::tests::{app_harness, tap};
 
@@ -45,6 +46,17 @@ fn the_keys_on_a_spot_channel_open_fill_and_cancel_changes_nothing() {
     }
 }
 
+/// With a channel targeted the key's Fill starts on the last used Contents, as Edit › Fill does.
+#[test]
+fn the_keys_fill_on_a_colour_channel_keeps_the_remembered_contents() {
+    let mut app = spot_targeted(&[]);
+    app.run("channel.target", json!({"channel": "Red"})).unwrap();
+    remember_another_fill(&app);
+    let mut h = app_harness(app);
+    tap(&mut h, Key::Backspace, Modifiers::NONE);
+    assert_eq!(fill_contents(h.state()).as_deref(), Some("pattern"));
+}
+
 /// The targets and documents that open Fill over the Background, and those that clear without a dialog.
 #[test]
 fn the_background_decides_between_fill_and_clear_for_a_channel() {
@@ -59,16 +71,21 @@ fn the_background_decides_between_fill_and_clear_for_a_channel() {
     app.run("layer.new.layer", json!({"name": "Layer 1"})).unwrap();
     app.run("channel.target", json!({"channel": "Ink"})).unwrap();
     assert_eq!(command(&app), "edit.clear");
-    // The Background active with a second layer selected: `edit.fill` refuses a colour channel there.
+    // The Background active with a second layer selected.
     let background = app.session.active().unwrap().doc.layers[0].id;
     app.run("layer.select", json!({"layer": background.0, "mode": "add"})).unwrap();
-    app.run("channel.target", json!({"channel": "Red"})).unwrap();
-    let st = app.session.active().unwrap();
-    assert_eq!((st.active_layer, st.selected_layers().len()), (Some(background), 2));
-    assert_eq!(command(&app), "edit.clear");
+    for channel in ["Ink", "Red"] {
+        app.run("channel.target", json!({"channel": channel})).unwrap();
+        let st = app.session.active().unwrap();
+        assert_eq!((st.active_layer, st.selected_layers().len()), (Some(background), 2));
+        assert_eq!(command(&app), "edit.clear", "{channel}");
+    }
 
     for modes in [&["image.mode.indexedColor"][..], &["image.mode.grayscale", "image.mode.duotone"]] {
-        assert_eq!(command(&spot_targeted(modes)), "edit.clear", "{modes:?}");
+        let app = spot_targeted(modes);
+        let st = app.session.active().unwrap();
+        assert!(st.active_layer.is_some_and(|id| st.doc.is_background(id)), "{modes:?}");
+        assert_eq!(command(&app), "edit.clear", "{modes:?}");
     }
     let mut inks = spot_targeted(&["image.mode.multichannel"]);
     for ink in ["Ink", "Cyan"] {

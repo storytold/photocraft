@@ -812,10 +812,11 @@ fn held_by_action(taken: &[Chord], key: &str) -> bool {
 /// Delete's key (Delete / Backspace) with nothing selected deletes the selected layers, of any
 /// kind, as in Photoshop (#1077): Edit › Clear only clears pixel layers, so on an adjustment, fill,
 /// type or shape layer the key did nothing. A selection or a single channel keeps Clear,
-/// except over the Background (below). So does Quick Mask; with nothing selected in it, its row active and a layer
+/// except with a selection over the Background (below). So does Quick Mask; with nothing selected in it, its row active and a layer
 /// active, the layer is deleted too (#28363).
 /// With the Background active, a selection opens Fill for its pixels and for a targeted channel (#18438, #28474), but
-/// not under a path tool nor in Indexed Color and Bitmap. A channel also clears in Multichannel and Duotone.
+/// not under a path tool nor in Indexed Color and Bitmap. A channel also clears in Multichannel and Duotone, and
+/// with several layers selected.
 /// With the active layer's mask targeted the key edits the mask, never the layer's pixels: a
 /// selection is filled with the background colour in the mask (Photoshop's Delete on a mask), and
 /// with no selection the mask itself is deleted, as Layer › Layer Mask › Delete, unless several
@@ -850,13 +851,12 @@ pub(crate) fn delete_key_command(app: &PhotocraftApp, id: String) -> String {
     // where `edit.fill` refuses Content-Aware, keep clearing to the background colour.
     // The path tools own Delete: it deletes the selected path or anchors, so it never opens Fill under them.
     // A colour, alpha or spot channel targeted over the Background opens Fill too, except in the modes above and in
-    // Multichannel and Duotone, which clear at once (#28474). With several layers selected `edit.fill` refuses a colour
-    // channel, so that keeps clearing.
-    let channel = match st.channel_view.target {
-        photocraft_engine::channel_cmds::ChannelTarget::Alpha(_) => true,
-        photocraft_engine::channel_cmds::ChannelTarget::Color(_) => !several,
-        _ => false,
-    } && !matches!(st.doc.mode, photocraft_doc::ColorMode::Multichannel | photocraft_doc::ColorMode::Duotone);
+    // Multichannel and Duotone, which clear at once (#28474). With several layers selected a channel
+    // keeps clearing: `edit.fill` refuses a colour channel there.
+    let channel =
+        matches!(st.channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::Color(_) | photocraft_engine::channel_cmds::ChannelTarget::Alpha(_))
+            && !several
+            && !matches!(st.doc.mode, photocraft_doc::ColorMode::Multichannel | photocraft_doc::ColorMode::Duotone);
     if st.doc.selection.is_some()
         && (composite || channel)
         && !path_tool_owns_delete(app.ui.tool)
