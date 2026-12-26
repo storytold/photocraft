@@ -1363,6 +1363,8 @@ mod paste_shortcut_copied_files_tests;
 #[cfg(test)]
 mod smart_object_transform_preview_method_tests;
 #[cfg(test)]
+mod trace_contour_range_alert_tests;
+#[cfg(test)]
 mod transform_blend_tests;
 #[cfg(test)]
 mod transform_clip_tests;
@@ -1553,6 +1555,9 @@ mod new_doc_remember_tests;
 mod hidden_layer_tests;
 #[cfg(test)]
 mod layer_content_options_multi_select_tests;
+
+#[cfg(test)]
+mod lock_layers_initial_state_tests;
 
 #[cfg(test)]
 mod warp_text_dialog_tests;

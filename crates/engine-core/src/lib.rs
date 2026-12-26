@@ -58,6 +58,7 @@ pub use scratch::system_temp_dir;
 pub mod select_mask_edits;
 pub mod shell_commands;
 pub mod shortcut_sets;
+mod silent_path;
 mod slots;
 pub mod snap;
 mod state;
@@ -473,7 +474,11 @@ mod group_modes_gray_lab16_tests;
 #[cfg(test)]
 mod group_modes_rgb32_lab8_tests;
 #[cfg(test)]
+mod image_assets_default_sizes_tests;
+#[cfg(test)]
 mod image_assets_empty_layer_tests;
+#[cfg(test)]
+mod image_assets_question_mark_tests;
 #[cfg(test)]
 mod locked_group_child_message_tests;
 #[cfg(test)]
@@ -509,6 +514,8 @@ mod box_blur_script_radius_tests;
 #[cfg(test)]
 mod dense_budget_tests;
 #[cfg(test)]
+mod despeckle_32_bit_tests;
+#[cfg(test)]
 mod new_layer_cmyk_neutral_tests;
 #[cfg(test)]
 mod offset_selection_tests;
@@ -532,3 +539,6 @@ mod maximum_radius_clamp_tests;
 
 #[cfg(test)]
 mod guides_from_hidden_layer_tests;
+
+#[cfg(test)]
+mod vector_mask_load_empty_tests;

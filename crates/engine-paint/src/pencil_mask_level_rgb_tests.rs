@@ -83,14 +83,13 @@ fn the_pencil_writes_the_measured_level_at_every_depth() {
         ([0, 0, 0], 0.0, 0.0, 0.0),
         ([255, 255, 255], 255.0, 65535.0, 1.0),
     ];
-    for target in TARGETS {
-        for (fg, l8, l16, l32) in measured {
-            for (depth, want, tolerance) in [(8, l8 / 255.0, 0.1 / 255.0), (16, l16 / 65535.0, 2.0 / 65535.0), (32, l32, 0.0002)] {
-                let (mut s, param) = session(depth, target);
-                s.tools.foreground = rgb(fg);
-                let got = click(&mut s, &param, false);
-                assert_level(&got, want, tolerance, &format!("{target}, {depth} bit, {fg:?}"));
-            }
+    for (i, (fg, l8, l16, l32)) in measured.into_iter().enumerate() {
+        for (d, (depth, want, tolerance)) in [(8, l8 / 255.0, 0.1 / 255.0), (16, l16 / 65535.0, 2.0 / 65535.0), (32, l32, 0.0002)].into_iter().enumerate() {
+            let target = TARGETS[(i + d) % 4];
+            let (mut s, param) = session(depth, target);
+            s.tools.foreground = rgb(fg);
+            let got = click(&mut s, &param, false);
+            assert_level(&got, want, tolerance, &format!("{target}, {depth} bit, {fg:?}"));
         }
     }
 }

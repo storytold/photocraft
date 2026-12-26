@@ -221,7 +221,7 @@ impl Session {
     }
 
     /// [`Self::disabled_reason_with`] for the catalogue entry `spec` of `id`.
-    fn spec_disabled_reason(&self, spec: &commands::CommandSpec, id: &str, params: &Value) -> Option<String> {
+    pub(crate) fn spec_disabled_reason(&self, spec: &commands::CommandSpec, id: &str, params: &Value) -> Option<String> {
         hidden_target::menu_refusal(self, id, params)
             .map(String::from)
             .or_else(|| self.precondition(spec, &channel_cmds::inject_target(self, id, params.clone())).err())
@@ -277,6 +277,11 @@ impl Session {
         if spec.id == "layer.smartFilter.deleteFilterMask" && params.get("ifPresent").and_then(Value::as_bool) == Some(true) {
             return smart_cmds::smart_layer_active(self);
         }
+        // Older files can still have off-canvas pixels on a lone Background (#7086).
+        // Keep explicit Reveal All calls working without scanning pixels to build the menu.
+        if spec.id == "image.revealAll" && params.is_object() {
+            return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
+        }
         // Artboard from Group run directly (a script or a recorded action, which pass an object)
         // on a layer that is not a plain group does nothing without an error; the menu, which
         // asks without params, stays greyed (#14560).
@@ -315,6 +320,16 @@ impl Session {
         if spec.id.starts_with("layer.align.") && params.get("to").and_then(Value::as_str) == Some("canvas") {
             let d = self.active().ok_or_else(|| "no document open".to_string())?;
             return if d.selected_layers().is_empty() { Err("no layer selected".into()) } else { Ok(()) };
+        }
+        // A repeat uses the current target too. Keep grayscale targets and rendering
+        // of previously stored smart filters independent of the RGB restriction (#30194).
+        const DESPECKLE: &str = "filter.noise.despeckle";
+        if matches!(spec.id, DESPECKLE | "filter.lastFilter")
+            && self.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Rgb && st.doc.depth == photocraft_color::SampleType::F32)
+            && channel_cmds::gray_target(params).is_none()
+            && (spec.id == DESPECKLE || crate::filters::last_filter(self).is_some_and(|(id, _)| id == DESPECKLE))
+        {
+            return Err("not available in 32-bit documents".into());
         }
         if let Some(why) = indexed_filter_refusal(self, spec.id, params) {
             return Err(why.into());

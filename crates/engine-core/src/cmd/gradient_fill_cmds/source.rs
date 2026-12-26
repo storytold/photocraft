@@ -225,7 +225,7 @@ fn printed(rgb: [f32; 3], space: &Arc<CmykSpace>) -> [f32; 3] {
 }
 
 /// [`fill_in_mode`] with the built-in conversions.
-fn converted(f: Fill, mode: ColorMode) -> Fill {
+pub(super) fn converted(f: Fill, mode: ColorMode) -> Fill {
     let baked = matches!(&f, Fill::Gradient { stops, opacity_stops, interpolation: Some(src), .. }
         if gradient_bake::interpolation_matches(src, stops, opacity_stops));
     if !baked {
