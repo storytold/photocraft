@@ -132,7 +132,7 @@ fn preset_size(name: &str) -> Option<(u32, u32)> {
 }
 
 fn background_param(p: &Value, cmd: &str) -> Result<Option<ArtboardBackground>> {
-    let custom = if p.get("color").is_some() {
+    let custom = if p.get("color").is_some_and(|v| !v.is_null()) {
         let c = color_param(cmd, p, "color", [1.0; 4])?;
         Some(ArtboardBackground::Custom(Color::rgba(c[0], c[1], c[2], c[3])))
     } else {
@@ -916,6 +916,15 @@ fn set_several(s: &mut Session, p: &Value) -> Result<Value> {
     // A value of the wrong type is refused, not taken as left out.
     if p.get("background").is_some_and(|v| !v.is_null() && !v.is_string()) {
         return Err(bad(cmd, "`background` must be a string"));
+    }
+    let is_color = match p.get("color") {
+        None | Some(Value::Null) => true,
+        Some(Value::String(hex)) => crate::commands::parse_hex(hex).is_some(),
+        Some(Value::Array(rgb)) => rgb.len() >= 3 && rgb.iter().all(Value::is_number),
+        Some(_) => false,
+    };
+    if !is_color {
+        return Err(bad(cmd, "`color` must be \"#rrggbb\" or [r, g, b]"));
     }
     let background = background_param(p, cmd)?;
     let side = |key: &str| match p.get(key) {

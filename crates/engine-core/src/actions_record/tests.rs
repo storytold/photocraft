@@ -465,6 +465,8 @@ fn a_recorded_edit_of_several_artboards_finds_them_by_name_on_another_document()
     let board = |s: &mut Session, name: &str, x: i32| {
         s.execute("layer.new.artboard", json!({"name": name, "rect": [x, 0, 20, 20]})).unwrap()["layer"].as_u64().unwrap()
     };
+    // An ordinary layer of a board's name neither keeps the name out of the recording nor is taken for the board.
+    new_layer(&mut s, "Left");
     let ids = [board(&mut s, "Left", 0), board(&mut s, "Right", 40)];
     s.execute("actions.record", json!({"name": "Size boards"})).unwrap();
     s.execute("layer.artboard.set", json!({"layers": ids, "width": 30})).unwrap();
@@ -473,7 +475,6 @@ fn a_recorded_edit_of_several_artboards_finds_them_by_name_on_another_document()
     s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
     new_layer(&mut s, "Unrelated");
     let ids = [board(&mut s, "Left", 0), board(&mut s, "Right", 40)];
-    // An ordinary layer of the same name, above the board, is not taken for it.
     new_layer(&mut s, "Left");
     let played = s.execute("actions.play", json!({"action": "Size boards"})).unwrap();
     assert!(played.get("failed").is_none(), "{played}");
