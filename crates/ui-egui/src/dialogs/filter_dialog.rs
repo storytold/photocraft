@@ -48,6 +48,8 @@ pub(crate) const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
 pub(crate) const GLOBAL_LIGHT: &str = "layer.layerStyle.globalLight";
 /// The Radius Round Corners' dialog opens at, in px.
 const ROUND_CORNERS_RADIUS: f64 = 10.0;
+pub(crate) const COLOR_HALFTONE: &str = "filter.pixelate.colorHalftone";
+const COLOR_HALFTONE_CHANNELS: [&str; 4] = ["channel1", "channel2", "channel3", "channel4"];
 const CONVERT_PROFILE: &str = "edit.convertToProfile";
 const CONVERT_DITHER_ENABLED: &str = "__convertDitherEnabled";
 const CONVERT_FLATTEN_ENABLED: &str = "__convertFlattenEnabled";
@@ -81,6 +83,18 @@ fn dust_and_scratches_scale(command: &str, p: &mut Param) {
             "threshold" => *scale = SliderScale::Table(DUST_THRESHOLD_TRACK),
             _ => {}
         }
+    }
+}
+
+/// Narrows Color Halftone's four screen-angle rows to -360..=360 degrees in the dialog; the
+/// command keeps -10000..10000 for scripts and recorded actions (#27322).
+fn color_halftone_angle_range(command: &str, p: &mut Param) {
+    if command == COLOR_HALFTONE
+        && COLOR_HALFTONE_CHANNELS.contains(&p.key.as_str())
+        && let ParamKind::Range { min, max, .. } = &mut p.kind
+    {
+        *min = -360.0;
+        *max = 360.0;
     }
 }
 
@@ -617,6 +631,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             p = range_unit(command, p);
             round_corners_default(command, &mut p);
             dust_and_scratches_scale(command, &mut p);
+            color_halftone_angle_range(command, &mut p);
             if let ParamKind::Choice { options, .. } = &mut p.kind {
                 // The profile menus also list the profiles installed in the system, by description.
                 options.extend(rows::installed_choices(command, &p.key, &installed).into_iter().map(|(path, description)| (path, Label::from(description))));
@@ -1767,6 +1782,25 @@ pub(crate) fn radial_center_percent(recorded: &Map<String, Value>) -> Option<[f6
     (x.is_some() || y.is_some()).then(|| [x.unwrap_or(0.5) * 100.0, y.unwrap_or(0.5) * 100.0])
 }
 
+/// The Color Halftone screen angles (`channel1`–`channel4`) among `values` that fit the command's own range
+/// (`-10000..=10000`). Callers pass the recorded values the narrower dialog rows refused (#27322).
+pub(crate) fn color_halftone_raw_angles<'a>(values: impl IntoIterator<Item = (&'a str, &'a Value)>) -> Vec<(String, FieldValue)> {
+    let mut values = values.into_iter().filter(|(key, _)| COLOR_HALFTONE_CHANNELS.contains(key)).peekable();
+    if values.peek().is_none() {
+        return Vec::new();
+    }
+    let Some(spec) = photocraft_engine::commands::find(COLOR_HALFTONE) else {
+        return Vec::new();
+    };
+    let raw = Param::parse_list(spec.params);
+    values
+        .filter_map(|(key, value)| {
+            let param = raw.iter().find(|p| p.key == key)?;
+            Some((param.key.clone(), field_for(param, value)?))
+        })
+        .collect()
+}
+
 /// Opens `command`'s dialog to edit a smart filter: the schema defaults overlaid by the `recorded`
 /// parameters (a key the filter never recorded keeps its default), with the smart-filter `target`
 /// `{layer, index, guard}` as the dialog's captured value. It remembers nothing.
@@ -1786,6 +1820,12 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
         recorded
     };
     overlay(&params, recorded, &mut opening);
+    if command == COLOR_HALFTONE {
+        // Preserve recorded screen angles that fit the command's wider range when confirming untouched (#27322).
+        for (key, field) in color_halftone_raw_angles(recorded.iter().filter(|(k, _)| !opening.contains(k)).map(|(k, v)| (k.as_str(), v))) {
+            opening.set(key, field);
+        }
+    }
     // The rows show Color and Midtone as whole numbers, so OK sends what they show.
     if command == super::shadows_highlights_dialog::COMMAND {
         super::shadows_highlights_dialog::whole_signed(&mut opening);
@@ -3163,6 +3203,9 @@ pub struct FilterPreviewKey {
 mod artboard_from_layers_fields_tests;
 #[cfg(test)]
 mod artboard_from_layers_size_range_tests;
+#[cfg(test)]
+#[path = "color_halftone_angle_range_tests.rs"]
+mod color_halftone_angle_range_tests;
 #[cfg(test)]
 #[path = "convert_profile_options_tests.rs"]
 mod convert_profile_options_tests;
