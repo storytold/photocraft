@@ -281,6 +281,7 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
         with: None,
     },
     prompt!(crate::dialogs::preset_group_prompt::PresetClash, &[("new", "proceed"), ("replace", "alternate"), CANCEL]),
+    prompt!(crate::workspace_ui::ReplaceAsk, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::live_shape_prompt::LiveShapeAsk, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::assign_profile_layers_alert::AssignProfileAsk, &[("ok", "proceed"), CANCEL]),
     prompt!(crate::dialogs::warp_grid_prompt::WarpGridAsk, &[("ok", "proceed"), CANCEL]),
@@ -383,6 +384,10 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
         && let Some(command) = crate::dialogs::warp_grid_prompt::command_of(app, id)
     {
         return Some(command);
+    }
+    // Yes on New Workspace's question is judged as the save that replaces the workspace.
+    if is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id) {
+        return if answers_cancel(app, id) { None } else { crate::workspace_ui::replace_question_command(app) };
     }
     // Scratch Disk Preferences has no dialog key, so it is judged here, before the key is read, as the preference
     // change its OK runs.
@@ -621,6 +626,13 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     {
         return err(refusal);
     }
+    // OK on New Workspace… with a saved workspace's name asks first, and the reply names that question. While another
+    // question is open it could not ask, so the dialog stays.
+    let replaces = key_of(app, id).as_deref() == Some("workspace.new")
+        && fields_of(app, id)["name"].as_str().is_some_and(|name| crate::workspace_ui::replaces_saved(app, name));
+    if replaces && crate::dialogs::alerts::prompt_open(app) {
+        return err(tl!("Answer the open question first."));
+    }
     // Preferences writes its changes as Apply does before it closes, so a change the engine refuses is the reply's error
     // and the window stays open with it, instead of an OK that saved nothing (#26500). A window with a dialog open over
     // it cannot close, so it writes nothing either.
@@ -639,7 +651,11 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     super::run_waiting_command(app, wait_param(p), |app| {
         crate::dialogs::confirm(app, ctx, id)
             .map_err(|message| crate::file_info_ui::take_control_refusal(app, id).unwrap_or(photocraft_engine::EngineError::Other(message)))?;
-        let question = sizes_grid.then(|| crate::dialogs::alerts::prompt_tagged::<crate::dialogs::warp_grid_prompt::WarpGridAsk>(app)).flatten();
+        let question = if replaces {
+            crate::dialogs::alerts::prompt_tagged::<crate::workspace_ui::ReplaceAsk>(app)
+        } else {
+            sizes_grid.then(|| crate::dialogs::alerts::prompt_tagged::<crate::dialogs::warp_grid_prompt::WarpGridAsk>(app)).flatten()
+        };
         Ok(match question {
             _ if unsaved => json!({"open": app.discard.is_some(), "fileDialog": app.file_dialog_open()}),
             Some(question) => json!({"dialog": question.value().to_string()}),
