@@ -20,6 +20,24 @@ A save writes `composite/full.png` only when it is asked to: *Save Full-Size Com
 
 The manifest is versioned and describes the document tree. Tiles and blobs are content-addressed. Loaders verify ZIP entry bounds and CRCs; document content also uses stored hashes to detect mismatched or corrupted tile/blob content. Unsupported newer format versions fail explicitly.
 
+## Saved undo history
+
+With *Save History in Document* on (Preferences › Performance, off by default), a save also keeps the undo history, so the steps are in the History panel again when the file is opened.
+
+**Such a file still holds everything the earlier steps removed**: an erased face, a deleted layer, the text you painted over. Anyone who opens it can undo back to it.
+
+To share a document without its history:
+
+1. Turn *Save History in Document* off in Preferences › Performance.
+2. Choose *File › Save a Copy* and share the copy. It has no history. The document you are working on keeps its own steps, and so does its file until you save it with the preference off.
+3. Turn the preference on again if you want later saves to keep the history.
+
+Saving with the preference off also removes the history from a file that had one. The other formats (PSD, TIFF, PNG and so on) never contain it.
+
+In the bundle, the optional `history` member of `manifest.json` names the blob that lists the states, oldest first: each state's History panel label, the layers it targeted, the layers its step showed or hid, and the blob with its manifest, in the same schema as `manifest.json` and migrated the same way. The states' tiles and blobs are the bundle's own content-addressed objects, so pixels a step did not change are stored once. Only the newest states whose extra data fits *History in Document (MB)* are written; redo states are not. A history that would take the bundle past the limits of a ZIP file or the load limits below is left out, and the save goes on without it.
+
+The rest of the manifest is the same with or without a history, and versions that don't know the member open the document as before. When one of them saves a directory bundle, its manifest names no history, so the states go with the other unreferenced objects. A history that has a newer `history_version`, does not parse or decode, references missing objects, would exceed the load limits, or can't keep the file's ids is dropped, and the document opens without it. Opening restores the history as the document's undo history, within *History States* and *Memory Usage*; a colour conversion on open drops it. Save a Copy follows the preference like Save and Save As, except that a copy without its layers or alpha channels has no history. Embedding a `.pcraft` file in another document (Place Embedded, Open as Smart Object, Replace Contents, Embed Linked, Variables) leaves its history behind: the embedded file is written again without it.
+
 ## Implemented load limits
 
 Default `LoadOptions` apply these maximums:

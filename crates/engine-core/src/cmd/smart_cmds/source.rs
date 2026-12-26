@@ -32,6 +32,19 @@ pub fn source_bytes(meta: &Metadata, src: &SmartSource) -> Option<(String, Arc<V
     })
 }
 
+/// The bytes the file `name` is embedded as. A `.pcraft` file with a saved undo history (#6053) is
+/// written again without it, with its previews as a save writes them: the earlier pixel states would
+/// otherwise travel inside every file the parent is saved to. Other files are embedded as they are.
+pub(crate) fn embeddable(name: &str, bytes: Arc<Vec<u8>>) -> Result<Arc<Vec<u8>>> {
+    if !photocraft_format::saved_history::is_in(&bytes) {
+        return Ok(bytes);
+    }
+    let failed = |e: String| other(format!("{name}: cannot embed the .pcraft file without its saved history: {e}"));
+    let (doc, _) = photocraft_format::load_from_bytes_measured(&bytes, &Default::default()).map_err(|e| failed(e.to_string()))?;
+    let written = photocraft_io::export(&doc, photocraft_format::EXTENSION, &Default::default()).map_err(|e| failed(e.to_string()))?;
+    Ok(Arc::new(written.bytes))
+}
+
 /// Memory-only resolution also covers Photoshop's embedded files addressed by a `Linked` UUID.
 pub(super) fn embedded_source_bytes(meta: &Metadata, src: &SmartSource) -> Option<(String, Arc<Vec<u8>>)> {
     match src {

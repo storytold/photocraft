@@ -89,7 +89,7 @@ pub(super) fn import_result_with(name: &str, bytes: &[u8], opts: &photocraft_io:
 /// File › Open's job learns it (`photocraft_io::import_for_open`), so an interactive caller can ask.
 pub(super) fn import_result_for_open(name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions) -> Result<(photocraft_io::ImportResult, bool)> {
     crate::allocation::checkpoint("importing document")?;
-    let (r, damaged) = photocraft_io::import_for_open(name, bytes, opts).map_err(|e| crate::error::io_open_error(name, e))?;
+    let (mut r, damaged) = photocraft_io::import_for_open(name, bytes, opts).map_err(|e| crate::error::io_open_error(name, e))?;
     // Auxiliary imports return only a document and cannot surface the preview's fidelity warning.
     // Open has its own warning-preserving path; never silently place or process a thumbnail.
     if r.preview_only {
@@ -97,6 +97,9 @@ pub(super) fn import_result_for_open(name: &str, bytes: &[u8], opts: &photocraft
             "{name}: only this Affinity file's embedded preview could be read; open it with File › Open to see the warning, or export PSD or PNG from Affinity before using it here"
         )));
     }
+    // A saved undo history (#6053) belongs to a document opened in its own tab, not to one
+    // placed, reverted to or processed: don't carry it along.
+    r.document.saved_history = None;
     Ok((r, damaged))
 }
 

@@ -12,6 +12,8 @@
 //! save.lock                directory bundles only: held while a save runs (empty)
 //! ```
 //!
+//! With an undo history ([`saved_history`]), the manifest names the blob that lists its states.
+//!
 //! A bundle is either a ZIP archive (STORE entries) or a directory with the
 //! same layout. Saving is incremental: [`PcraftWriter`] remembers what it
 //! already compressed/wrote, so only new tiles are encoded. Directory saves
@@ -35,6 +37,7 @@ pub mod manifest;
 mod migrate;
 mod noreplace;
 pub mod read;
+pub mod saved_history;
 mod store;
 pub mod zip;
 

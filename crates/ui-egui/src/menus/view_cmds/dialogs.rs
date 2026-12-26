@@ -2915,11 +2915,7 @@ pub(crate) fn suggested_copy_name(doc_name: &str, has_file: bool, copy_suffix: &
 fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
     // The copy holds the committed text and its name, not the layer's provisional "Layer N" (#12047).
     crate::type_tool::commit_before_reading(app);
-    // It keeps the Layer Mask Display Options the document shows, also inherited ones.
-    if let Some(index) = app.session.active_index() {
-        app.session.own_mask_overlay(index);
-    }
-    let doc = app.session.active().ok_or("no document")?.doc.clone();
+    let doc = copy_to_save(app)?;
     let has_file = app.session.active().is_some_and(|d| d.path.is_some());
     let handling = &app.session.prefs().file_handling;
     // The web build's download name keeps its lower-case extension (#25909).
@@ -2964,6 +2960,17 @@ fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
         app.session.journal.push(("file.saveACopy".into(), step));
         Ok(r)
     })
+}
+
+/// The active document as Save a Copy writes it: as every save writes it, so with Save History
+/// in Document on a `.pcraft` copy keeps the undo history (#6053). It keeps the Layer Mask Display Options the
+/// document shows, also inherited ones, as the command's does.
+pub(crate) fn copy_to_save(app: &mut PhotocraftApp) -> Result<std::sync::Arc<photocraft_doc::Document>, String> {
+    if let Some(index) = app.session.active_index() {
+        app.session.own_mask_overlay(index);
+    }
+    let st = app.session.active().ok_or("no document")?;
+    Ok(app.session.active_index().and_then(|i| app.session.document_to_save(i)).unwrap_or_else(|| st.doc.clone()))
 }
 
 /// Writes `doc` to `path` as a copy (Save a Copy, and its replayed action step): the document's

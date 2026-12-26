@@ -414,6 +414,7 @@ impl Session {
             doc.id = photocraft_doc::DocId::fresh();
         }
         self.open_document_order.push(doc.id);
+        let saved = doc.saved_history.take();
         let mut st = DocState::new(doc, path);
         // A new document, or a file without its own, takes the Layer Mask Display Options last
         // confirmed in any document.
@@ -429,6 +430,9 @@ impl Session {
         if !self.prefs.get().history_options.automatically_create_first_snapshot {
             st.snapshots_mut().clear();
             st.open_snapshot = None;
+        }
+        if let Some(saved) = saved {
+            super::saved_history::restore(&mut st, &saved);
         }
         self.pcraft_caches.insert(st.doc.id, Default::default());
         self.next_document_instance = self.next_document_instance.wrapping_add(1);

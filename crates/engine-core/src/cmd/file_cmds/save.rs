@@ -663,13 +663,14 @@ fn copy_path_in_folder(d: &crate::DocState, p: &Value) -> Result<String> {
 
 /// Flattens `doc`, a Save a Copy without its layers, to one layer; the desktop app's replay of the step does it too.
 /// Refused before it starts when its canvas doesn't fit in memory: in the browser a failed allocation loses the
-/// open document.
+/// open document. The history a save put in the copy (#6053) goes: it does not lead to the flattened image.
 pub fn flatten_copy(doc: &mut Document) -> Result<()> {
     let fmt = doc.pixel_format();
     check_flattenable(doc, "file.saveACopy")?;
     crate::memory_gate::ensure_for_save("flatten the copy", crate::memory_gate::flatten_need(doc))?;
     let px = flattened(doc, fmt);
     doc.layers = vec![Layer::new("Background", LayerContent::Raster(px))].into();
+    doc.saved_history = None;
     Ok(())
 }
 
@@ -693,7 +694,9 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
         s.own_mask_overlay(index);
     }
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let mut doc = (*d.doc).clone();
+    // The copy is written as a save writes the document: with Save History in Document on, a
+    // `.pcraft` copy keeps the undo history (#6053).
+    let mut doc = (*s.active_index().and_then(|i| s.document_to_save(i)).unwrap_or_else(|| d.doc.clone())).clone();
     if p.get("layers").and_then(Value::as_bool) == Some(false) {
         // "Layers" unchecked in Save a Copy: write the flattened image.
         flatten_copy(&mut doc)?;
@@ -708,6 +711,8 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
             .ok_or_else(|| EngineError::BadParams { cmd: "file.saveACopy".into(), msg: format!("`alphaChannels` must be true or false, got {v}") })?,
     };
     if !alpha_channels {
+        // Its earlier states hold the channels the copy leaves out.
+        doc.saved_history = None;
         photocraft_io::tiff_layers::drop_alpha_channels_for_copy(&mut doc, &path, opts.tiff_layers);
     }
     let warnings = save_doc(&doc, &path, opts)?;
