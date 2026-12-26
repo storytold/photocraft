@@ -9,7 +9,7 @@ use photocraft_color::ColorMode;
 use photocraft_geom::Rect;
 
 use crate::Ctx;
-use crate::fxutil::{MAXC, box_blur_n, gauss_blur_n, rgba, set_rgba};
+use crate::fxutil::{MAXC, box_blur_n, rgba, set_rgba};
 use crate::image::Image;
 
 pub(crate) struct DenoiseSpec {
@@ -22,12 +22,32 @@ pub(crate) struct DenoiseSpec {
 
 const MAX_LUMA_R: usize = 5;
 const MAX_CHROMA_R: usize = 9;
-/// Sharpen Details adds back most of a difference in luma of up to about this size and little of a much larger one.
-const SHARPEN_LIMIT: f32 = 35.0 / 255.0;
+/// Passes of Sharpen Details; each reads one pixel further.
+const SHARPEN_PASSES: usize = 3;
 
 /// Pixels read beyond an output tile (two box passes per guided filter, plus sharpening).
 pub(crate) fn reach() -> f32 {
-    (2 * MAX_LUMA_R + 2 * MAX_CHROMA_R + 6) as f32
+    (2 * MAX_LUMA_R + 2 * MAX_CHROMA_R + 2 * SHARPEN_PASSES) as f32
+}
+
+/// Sharpen Details, `amount` 0 to 1: each pass adds a share of the difference from the mean of the four neighbours.
+/// The passes and the share are fitted to the noise, lines, dots and edges measured for #31741 at 10 to 100 %. The
+/// effect is proportional to the contrast, so a stronger line stays stronger than a fainter one.
+fn sharpen_luma(luma: &mut [f32], w: usize, h: usize, amount: f32) {
+    let share = 0.95 * amount.powf(2.2);
+    let mut before = vec![0.0f32; luma.len()];
+    for _ in 0..SHARPEN_PASSES {
+        before.copy_from_slice(luma);
+        for (y, row) in luma.chunks_exact_mut(w).enumerate() {
+            let here = &before[y * w..][..w];
+            let above = &before[y.saturating_sub(1) * w..][..w];
+            let below = &before[(y + 1).min(h - 1) * w..][..w];
+            for (x, v) in row.iter_mut().enumerate() {
+                let around = above[x] + below[x] + here[x.saturating_sub(1)] + here[(x + 1).min(w - 1)];
+                *v += share * (here[x] - around / 4.0);
+            }
+        }
+    }
 }
 
 /// Shared first and second moments of a guide (two filtered channels).
@@ -168,16 +188,8 @@ pub(crate) fn reduce_noise(src: &Image, out: Rect, ctx: &Ctx, spec: &DenoiseSpec
         let eps = (0.01 + 0.05 * col).powi(2);
         guided_chroma(&yv, [&mut c1, &mut c2], ww, wh, r.min(MAX_CHROMA_R), eps, col);
     }
-    // Sharpen Details: unsharp mask on luma, fitted to the values measured for #31741. The strength is gentle up to the
-    // default and steep towards 100 %, and an edge gets less of it than noise, so its halo stays light.
     if sh > 0.0 {
-        let strength = 1.94 * sh + 9.06 * sh.powi(4);
-        let mut bl = yv.clone();
-        gauss_blur_n(&mut bl, ww, wh, 1, 1.0);
-        for (v, b) in yv.iter_mut().zip(bl) {
-            let detail = *v - b;
-            *v += detail * strength * (-(detail / SHARPEN_LIMIT).powi(2)).exp();
-        }
+        sharpen_luma(&mut yv, ww, wh, sh);
     }
     let mut res = src.crop(out);
     for (i, p) in res.chunks_exact_mut(n).enumerate() {

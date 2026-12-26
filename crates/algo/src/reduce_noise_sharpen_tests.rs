@@ -90,6 +90,27 @@ fn the_default_keeps_the_noise_and_a_light_halo() {
     assert!(dark > 29.0 - 2.0 && light < 228.0 + 2.0, "a halo no stronger than 29 and 228: {dark} and {light}");
 }
 
+/// A light area with one-pixel lines: the effect follows the contrast, so the order of the lines stays.
+#[test]
+fn a_stronger_line_is_sharpened_more() {
+    // The brightness of a line on 220, before and after 25 % in the reference application.
+    let lines = [(180.0, 178.0), (140.0, 134.0), (100.0, 92.0), (60.0, 51.0)];
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, false));
+    let area = Rect::new(0, 0, 100, 12);
+    let line_x = |i: usize| 20 * (i as i32 + 1);
+    for y in area.y0..area.y1 {
+        for x in area.x0..area.x1 {
+            let level = (0..lines.len()).find(|&i| line_x(i) == x).map_or(220.0, |i| lines[i].0);
+            s.write_pixel(x, y, &[level / 255.0; 3]);
+        }
+    }
+    let after = apply(&s, &filter(25.0), area, area, None);
+    for (i, (before, measured)) in lines.into_iter().enumerate() {
+        let level = brightness(&after, Rect::new(line_x(i), 6, line_x(i) + 1, 7))[0];
+        assert!((level - measured).abs() < 4.0, "the line of {before} becomes {level}, not {measured}");
+    }
+}
+
 #[test]
 fn the_effect_grows_steadily_from_nothing() {
     let before = picture();
