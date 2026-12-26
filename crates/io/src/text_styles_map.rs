@@ -32,6 +32,8 @@ pub fn import(doc: &mut Document) -> Vec<String> {
             && styles.basic.char_attrs.is_empty()
         {
             (styles.basic.para_attrs, styles.basic.char_attrs) = (para_attrs, char_attrs);
+            // As for the named styles, whose own family would otherwise come with this face name.
+            styles.basic.char_attrs.remove("postscript_name");
         }
         let cmap = merge_character_sheets(&sh, &mut styles, &mut char_ids, &mut warnings);
         let mut pmap: HashMap<usize, u32> = HashMap::new();

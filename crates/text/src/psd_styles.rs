@@ -171,7 +171,8 @@ fn valid_attrs(entry: Option<&E>, applied: impl Fn(&StyleAttrs) -> Option<StyleA
     items.iter().filter_map(one).collect()
 }
 
-/// Our own entry of a named sheet: the names of the attributes the style sets. The data
+/// Our own entry of a named sheet: the names of the attributes the style sets and the data can hold
+/// (a paragraph style's others are in [`MORE_ATTRS`]). The data
 /// alone does not tell them: one font name holds family, weight and slant, whichever are set.
 const SET_ATTRS: &str = "PhotoCraftSetAttributes";
 
