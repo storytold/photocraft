@@ -41,11 +41,16 @@ fn render_s_drawings_are_greyed_on_a_group_but_still_draw_on_a_new_layer() {
     let mut app = app();
     app.run("layer.new.groupFromLayers", json!({"name": "G"})).unwrap();
     let group = app.session.active().unwrap().active_layer.unwrap();
+    for item in crate::menu_catalog::CATALOG.iter().filter(|c| c.0 == ["Filter", "Render"] && c.3 != "---") {
+        assert!(!is_enabled(&app, item.3), "{} is greyed on a group", item.3);
+    }
     for id in ["filter.render.flame", "filter.render.pictureFrame", "filter.render.tree"] {
-        assert!(!is_enabled(&app, id), "{id} is greyed on a group");
-        let drawn = app.run(id, json!({"newLayer": true})).unwrap();
-        assert_eq!(drawn["newLayer"], true, "{id} drew on a new layer");
-        assert!(is_enabled(&app, id), "{id} is live on the pixel layer it made");
-        app.run("layer.select", json!({"layer": group.0})).unwrap();
+        for params in [json!({"newLayer": true}), json!({})] {
+            assert!(!is_enabled(&app, id), "{id} is greyed on a group");
+            let drawn = app.run(id, params).unwrap();
+            assert_eq!(drawn["newLayer"], true, "{id} drew on a new layer");
+            assert!(is_enabled(&app, id), "{id} is live on the pixel layer it made");
+            app.run("layer.select", json!({"layer": group.0})).unwrap();
+        }
     }
 }

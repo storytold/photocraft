@@ -10,9 +10,10 @@ use photocraft_doc::{ColorMode, Document, Fill, Layer, LayerContent, LayerId, Sa
 /// Filter items Photoshop greys while the layer's pixels are locked (measured in Photoshop
 /// 28.0.0). Lock All and Lock Image Pixels grey every filter but Render's Flame, Picture Frame and
 /// Tree, which keep their state; Lock Image Pixels also keeps Convert for Smart Filters. On a smart
-/// object (which has no pixel lock) Lock All greys them all. A lock held by a group, a targeted
-/// mask, channel or Quick Mask, and type, shape or fill layers were not measured, so they keep
-/// their state; the engine still refuses an edit of locked pixels.
+/// object (which has no pixel lock) Lock All greys them all. Lighting Effects was not
+/// measured by itself and follows the other filters. A lock held by a group, a targeted mask, channel
+/// or Quick Mask, and type, shape or fill layers were not measured, so they keep their state; the
+/// engine still refuses an edit of locked pixels.
 pub(crate) fn locked_layer_blocks(id: &str, l: &Layer, target: &serde_json::Value) -> bool {
     if !id.starts_with("filter.") || !edits_pixels(target) {
         return false;
@@ -39,10 +40,10 @@ fn is_locked_drawing(id: &str) -> bool {
 }
 
 /// Flame, Picture Frame and Tree are greyed on a group, as the rest of the Render submenu is (#30208). Only the menu
-/// state: the commands draw on a new layer there, so scripts and `newLayer: true` still run. A targeted mask, channel
-/// or Quick Mask was not measured and keeps its state.
+/// state: the commands draw on a new layer there, so scripts and `newLayer: true` still run. An artboard, and a targeted
+/// mask, alpha channel or Quick Mask, were not measured and keep their state.
 fn group_blocks_drawing(id: &str, l: &Layer, target: &serde_json::Value) -> bool {
-    is_locked_drawing(id) && matches!(l.content, LayerContent::Group(_)) && edits_pixels(target)
+    is_locked_drawing(id) && matches!(l.content, LayerContent::Group(_)) && l.artboard().is_none() && edits_pixels(target)
 }
 
 /// The alert `id` answers with instead of opening its dialog on the active layer: Flame, Picture
