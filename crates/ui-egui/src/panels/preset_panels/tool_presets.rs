@@ -170,12 +170,12 @@ fn run_selection_with_action_brush(app: &mut PhotocraftApp, params: Value, defer
         app.session.tools.brush_changed();
     }
     if let Some(stored) = reply["options"].get("toolOptions").filter(|o| o.is_object()) {
-        apply_tool_options(app, tool, stored.clone());
+        apply_tool_options(app, tool, stored.clone(), reply["options"].get("foreground").is_some());
     }
     Ok(reply)
 }
 
-fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: Value) {
+fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: Value, foreground_included: bool) {
     let crop_before = app.ui.tool_options.crop.clone();
     // A preset saved by an older build holds the old option keys: read them once, here.
     crate::tool_memory::upgrade(&mut stored);
@@ -225,7 +225,9 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
     }
     if let Ok(opts) = serde_json::from_value(cur) {
         *app.ui.tool_options = opts;
-        if sets_mask_mode {
+        // A preset that includes its colour keeps it: the engine has set the swatches, and a grey or a colour
+        // can't round-trip through the Subtract flag.
+        if sets_mask_mode && !foreground_included {
             crate::adjustment_brush::apply_stored_mode(app);
         }
         // A preset that switches Auto Erase ends the Pencil's chain, as the options bar does.

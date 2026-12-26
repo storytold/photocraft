@@ -68,8 +68,9 @@ fn follow_kind(app: &mut PhotocraftApp) {
     app.ui.tool_options.adjustment_brush_followed = app.session.active().and_then(|st| st.active_layer).map(|l| l.0);
 }
 
-/// The selected adjustment layer's kind, where the dropdown has yet to take it over.
-fn kind_to_follow(app: &PhotocraftApp) -> Option<&'static str> {
+/// The selected adjustment layer's kind, where the dropdown has yet to take it over. Inspection reports it as the
+/// dropdown's kind until an options bar follows it.
+pub fn kind_to_follow(app: &PhotocraftApp) -> Option<&'static str> {
     let active = app.session.active().and_then(|st| st.active_layer).map(|l| l.0);
     if app.ui.tool_options.adjustment_brush_followed == active {
         return None;
