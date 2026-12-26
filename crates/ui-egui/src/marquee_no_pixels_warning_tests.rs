@@ -48,8 +48,16 @@ fn alerts(app: &PhotocraftApp) -> usize {
 /// Cross the drag threshold before returning to the tiny final bounds: this is a genuine
 /// pointer gesture, not a click, a direct commit call, or an automation selection.
 fn drag_from(app: &mut PhotocraftApp, origin: f64, width: f64, height: f64, mods: Modifiers) {
+    let tool = app.ui.tool;
     tool_event(app, ToolEvent::Down { x: origin, y: origin, pressure: 1.0 }, mods);
     tool_event(app, ToolEvent::Move { x: origin + 15.0, y: origin + 15.0, pressure: 1.0 }, mods);
+    assert_eq!(app.ui.tool, tool, "the fixture keeps its selected tool through the press and move");
+    assert!(
+        crate::canvas::testing::in_gesture(app),
+        "the threshold-crossing move captures a real canvas drag: tool={tool:?}, origin={origin}, status={:?}, last command={:?}",
+        app.ui.status,
+        app.session.journal.last()
+    );
     tool_event(app, ToolEvent::Move { x: origin + width, y: origin + height, pressure: 1.0 }, mods);
     assert_eq!(alerts(app), 0, "the warning waits for release");
     tool_event(app, ToolEvent::Up { x: origin + width, y: origin + height }, mods);
@@ -64,6 +72,7 @@ fn drag(app: &mut PhotocraftApp, width: f64, height: f64, mods: Modifiers) {
 /// even before the independent one-pixel geometry correction.
 fn empty_drag(app: &mut PhotocraftApp, width: f64, height: f64, mods: Modifiers) {
     crate::canvas::testing::shown(app);
+    assert!(!crate::tools::place_action_bar::eligible(app), "the contextual bar cannot capture this gesture");
     let view = crate::canvas::testing::view(app).unwrap();
     for at in [Point::new(100.1, 100.1), Point::new(115.1, 115.1), Point::new(100.1 + width, 100.1 + height)] {
         assert!(view.rect.contains(view.to_screen(at)), "off-document input remains inside the actual canvas body");
@@ -177,6 +186,34 @@ fn clicks_nonempty_results_and_other_tools_keep_their_behavior() {
     empty_drag(&mut add, 1.0, 4.0, Modifiers::SHIFT);
     assert!(!no_selection(&add), "adding an empty ellipse preserves the old selection");
     assert_eq!(alerts(&add), 0, "the actual combined result is nonempty");
+}
+
+#[test]
+fn fixed_size_intersect_clicks_commit_without_warning_but_drags_still_warn() {
+    for depth in [8, 16] {
+        for dragged in [false, true] {
+            let mut app = app(depth);
+            app.run("select.rect", json!({"x": 2, "y": 2, "width": 4, "height": 4})).unwrap();
+            app.ui.tool_options.marquee_style = "fixedSize".into();
+            app.ui.tool_options.marquee_width = 8.0;
+            app.ui.tool_options.marquee_height = 8.0;
+            app.ui.set_selection_mode(3);
+            let before = history(&app).0;
+            if dragged {
+                drag(&mut app, 12.0, 12.0, Modifiers::NONE);
+            } else {
+                crate::canvas::testing::click(&mut app, [20.1, 20.1], Modifiers::NONE);
+            }
+            let (command, params) = app.session.journal.last().unwrap();
+            assert_eq!(command, "select.rect", "the fixed-size click still commits its selection");
+            assert_eq!(params["ellipse"], true);
+            assert_eq!(params["mode"], "intersect");
+            assert_eq!((params["width"].as_i64(), params["height"].as_i64()), (Some(8), Some(8)));
+            assert!(no_selection(&app), "the disjoint intersection is empty");
+            assert_eq!(history(&app), (before + 1, Some("Elliptical Marquee".into())));
+            assert_eq!(alerts(&app), usize::from(dragged), "only a real drag warns, depth={depth}");
+        }
+    }
 }
 
 #[test]
