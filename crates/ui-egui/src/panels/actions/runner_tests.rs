@@ -1443,13 +1443,20 @@ fn equalize_step_dialog_opens_and_runs_its_recorded_choice() {
         app.run("select.rect", json!({"x": 0, "y": 8, "width": 16, "height": 8})).unwrap();
         app.run("edit.fill", json!({"color": [0.5, 0.5, 0.5]})).unwrap();
         app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
-        let mut action = new_action("Equalize", vec![(crate::equalize_ui::COMMAND.into(), json!({ "selectedAreaOnly": only }))]);
+        let mut action = new_action(
+            "Equalize",
+            vec![(crate::equalize_ui::COMMAND.into(), json!({ "selectedAreaOnly": only })), ("layer.new.layer".into(), json!({"name": "After"}))],
+        );
         action.dialogs.insert(0);
         add_action(&mut app, action);
-        let gray = |app: &PhotocraftApp, x: i32, y: i32| {
-            let st = app.session.active().unwrap();
-            st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().pixel(x, y)[0]
-        };
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        let gray = |app: &PhotocraftApp, x: i32, y: i32| app.session.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().pixel(x, y)[0];
+
+        // Cancel ends the action at the dialog.
+        let result = play(&mut app, &json!({"action": "Equalize"})).unwrap();
+        answer_cancel(&mut app, result["paused"]["dialog"].as_u64().unwrap()).unwrap();
+        assert!(app.paused_playbacks.paused.is_empty(), "nothing waits after Cancel");
+        assert_eq!(app.session.active().unwrap().active_layer, Some(layer), "the next step did not run");
 
         let result = play(&mut app, &json!({"action": "Equalize"})).unwrap();
         let id = result["paused"]["dialog"].as_u64().unwrap();
@@ -1461,6 +1468,10 @@ fn equalize_step_dialog_opens_and_runs_its_recorded_choice() {
         } else {
             assert!(outside < 0.05, "recorded false maps the outside too: {outside}");
         }
+        // OK goes on with the step after Equalize.
+        let st = app.session.active().unwrap();
+        assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "After");
+        assert!(app.paused_playbacks.paused.is_empty(), "nothing waits after OK");
     }
 }
 

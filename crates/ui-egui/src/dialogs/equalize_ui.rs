@@ -139,15 +139,35 @@ pub fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label>
 }
 
 /// OK: equalizes with the chosen scope and, once that worked, keeps the choice for the next opening in
-/// this app run.
+/// this app run. An Action paused at the dialog goes on with its next step, or ends when Equalize failed.
 pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let only = result.fields.text(KEY) != Some(ENTIRE);
-    match app.run(COMMAND, json!({ KEY: only })) {
-        // The app's own context, which `open` reads: a confirm over the control channel can pass another one.
-        Ok(_) => app.ctx().data_mut(|d| {
-            d.insert_temp(last_choice_id(), only);
-        }),
-        Err(e) => crate::dialogs::alerts::report_error(app, e),
+    let token = crate::actions::token_of(app, result.id);
+    match crate::actions::run_step_dialog(app, result.id, COMMAND, json!({ KEY: only })) {
+        Ok(_) => {
+            // The app's own context, which `open` reads: a confirm over the control channel can pass another one.
+            app.ctx().data_mut(|d| {
+                d.insert_temp(last_choice_id(), only);
+            });
+            if let Some(token) = token
+                && let Err(e) = crate::actions::resume(app, token)
+            {
+                crate::dialogs::alerts::report_error(app, e);
+            }
+        }
+        Err(e) => {
+            if let Some(token) = token {
+                crate::actions::abandoned(app, token);
+            }
+            crate::dialogs::alerts::report_error(app, e);
+        }
+    }
+}
+
+/// Cancel: an Action paused at the dialog ends there.
+pub fn cancel(app: &mut PhotocraftApp, _ctx: &egui::Context, dialog: DialogId) {
+    if let Some(token) = crate::actions::token_of(app, dialog) {
+        crate::actions::stopped(app, token);
     }
 }
 
