@@ -988,7 +988,7 @@ const LASSO_REACH_MIN: i32 = 1024;
 /// canvas keeps its mask bounded.
 const LASSO_REACH_MAX: i32 = 8192;
 
-/// The area a lasso polygon `pts` is rasterised over (#18117): `canvas` widened to the polygon's
+/// The area a lasso polygon `pts` is rasterised over (#18117) unless `clipToCanvas` is set: `canvas` widened to the polygon's
 /// points, up to the canvas's own width and height past each edge (within
 /// [`LASSO_REACH_MIN`]..=[`LASSO_REACH_MAX`]). A polygon inside the canvas gets the canvas itself,
 /// and one past its right or bottom edge keeps the canvas's left and top edges, so their coverage

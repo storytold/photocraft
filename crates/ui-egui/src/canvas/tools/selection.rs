@@ -1003,8 +1003,8 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
             if tool == Tool::PolygonLasso {
                 params["polygonal"] = json!(true);
             }
-            // The Lasso adds only what lies on the canvas (#34074); the Polygonal Lasso without a feather keeps the
-            // rest too (#18117). Subtract and Intersect still reach a selection's part past the canvas.
+            // The Lasso adds only what lies on the canvas (#34074). Without a feather, its Subtract and Intersect
+            // still reach a selection's part past the canvas, and the Polygonal Lasso keeps the rest too (#18117).
             if tool == Tool::Lasso && matches!(op, SelectionOperation::New | SelectionOperation::Add) {
                 params["clipToCanvas"] = json!(true);
             }

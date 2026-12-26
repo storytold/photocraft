@@ -22,7 +22,7 @@ fn selection(app: &PhotocraftApp) -> Option<Rect> {
 }
 
 /// An 80 x 60 document with the Lasso active.
-fn lasso_app() -> PhotocraftApp {
+fn lasso_app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 80, "height": 60})).unwrap();
     app.sync_views();
@@ -37,30 +37,43 @@ fn a_lasso_past_the_canvas_edge_selects_only_canvas_pixels() {
     // Over the bottom right corner, then moved inward: the part past the canvas does not come in.
     drag(&mut app, &[[60.0, 40.0], [100.0, 40.0], [100.0, 80.0], [60.0, 80.0]]);
     assert_eq!(selection(&app), Some(Rect::new(60, 40, 80, 60)));
+    assert!(crate::dialogs::alerts::alerts(&app).is_empty());
     drag(&mut app, &[[70.0, 50.0], [50.0, 40.0], [40.0, 30.0]]);
     assert_eq!(selection(&app), Some(Rect::new(30, 20, 50, 40)));
 }
 
 #[test]
-fn a_lasso_that_encloses_no_canvas_pixels_warns() {
+fn a_lasso_that_encloses_no_canvas_pixels_deselects_and_warns() {
     // Right of the canvas, past its top right corner, and left of it with a side on the edge.
-    for outline in [[[81.0, 10.0], [85.0, 10.0], [85.0, 30.0]], [[70.0, -20.0], [100.0, -20.0], [100.0, 20.0]], [[-30.0, 10.0], [0.0, 10.0], [0.0, 40.0]]] {
+    let outlines = [[[81.0, 10.0], [85.0, 10.0], [85.0, 30.0]], [[70.0, -20.0], [100.0, -20.0], [100.0, 20.0]], [[-30.0, 10.0], [0.0, 10.0], [0.0, 40.0]]];
+    for (outline, selected) in outlines.into_iter().flat_map(|outline| [(outline, false), (outline, true)]) {
         let mut app = lasso_app();
+        if selected {
+            app.run("select.rect", json!({"x": 20, "y": 20, "width": 10, "height": 10})).unwrap();
+        }
         let steps = app.session.active().unwrap().history.past_len();
         drag(&mut app, &outline);
-        assert_eq!(selection(&app), None, "{outline:?}");
+        assert_eq!(selection(&app), None, "{outline:?} {selected}");
         let history = &app.session.active().unwrap().history;
-        assert_eq!((history.past_len(), history.undo_label()), (steps + 1, Some("Lasso")), "{outline:?}");
-        assert_eq!(crate::dialogs::alerts::alerts(&app).len(), 1, "{outline:?}");
+        assert_eq!((history.past_len(), history.undo_label()), (steps + 1, Some("Lasso")), "{outline:?} {selected}");
+        assert_eq!(crate::dialogs::alerts::alerts(&app).len(), 1, "{outline:?} {selected}");
     }
 }
 
+/// The Lasso adds nothing past the canvas, but keeps or removes what is already selected there.
 #[test]
-fn a_subtracting_lasso_removes_the_part_past_the_canvas() {
-    let mut app = lasso_app();
-    app.run("select.lasso", json!({"points": [[60, 10], [100, 10], [100, 30], [60, 30]]})).unwrap();
-    assert_eq!(selection(&app), Some(Rect::new(60, 10, 100, 30)));
-    app.ui.set_selection_mode(2); // Subtract
-    drag(&mut app, &[[80.0, 0.0], [110.0, 0.0], [110.0, 40.0], [80.0, 40.0]]);
-    assert_eq!(selection(&app), Some(Rect::new(60, 10, 80, 30)));
+fn a_lasso_changes_a_selection_that_reaches_past_the_canvas() {
+    let modes = [
+        ("add", 1, [70.0, 5.0], Rect::new(60, 5, 100, 40)),
+        ("subtract", 2, [80.0, 0.0], Rect::new(60, 10, 80, 30)),
+        ("intersect", 3, [50.0, 0.0], Rect::new(60, 10, 100, 30)),
+    ];
+    for (name, mode, [x, y], expected) in modes {
+        let mut app = lasso_app();
+        app.run("select.lasso", json!({"points": [[60, 10], [100, 10], [100, 30], [60, 30]]})).unwrap();
+        assert_eq!(selection(&app), Some(Rect::new(60, 10, 100, 30)));
+        app.ui.set_selection_mode(mode);
+        drag(&mut app, &[[x, y], [110.0, y], [110.0, 40.0], [x, 40.0]]);
+        assert_eq!(selection(&app), Some(expected), "{name}");
+    }
 }
