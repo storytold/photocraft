@@ -195,6 +195,64 @@ fn clicking_either_tile_of_two_shapes_of_one_name_stores_its_own_key() {
     }
 }
 
+/// A defined custom shape the tool has chosen stays the tool's when a library shape later gets its name (here a New
+/// shape, which checks its name against the library only): the stored key names the shape by group and position.
+#[test]
+fn a_chosen_defined_shape_is_kept_when_a_library_shape_gets_its_name() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[10, 10], [90, 10], [50, 80]]}]}})).unwrap();
+    app.run("edit.defineCustomShape", json!({"name": "Tent"})).unwrap();
+    let ctx = egui::Context::default();
+    apply(app, &ctx, SHAPES, &[], &[], vec![PresetEvent::select(PresetKey::Item("Tent".into()), craft::keymap::Mods::NONE)]);
+    let stored = app.ui.presets_ui.custom_shape.clone();
+    assert!(stored != "Tent", "a defined shape is keyed by its group and position: {stored}");
+    let square = photocraft_doc::vector::Path::new(vec![photocraft_doc::vector::Subpath::polygon(&[(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)])]);
+    app.run("shape.presets.new", json!({"name": "Tent", "path": photocraft_engine::vector_cmds::path_json(&square)})).unwrap();
+    h.run_steps(4);
+    let app = h.state();
+    assert_eq!(app.ui.presets_ui.custom_shape, stored, "the new shape changes no choice");
+    assert_eq!(field(&h), "Tent", "the field still shows the chosen shape");
+    assert_eq!(knots(&chosen_shape(app).unwrap().path), 3, "the tool still draws the defined triangle, not the library square");
+    assert_eq!(draw(h.state_mut()).0, 3);
+}
+
+/// The Shapes panel's selected row after an append: the stored `Diamond` is a name two rows share now, so the panel
+/// frames the first Diamond's row by that row's own key.
+#[test]
+fn the_shapes_panel_selection_stays_on_a_row_after_the_append() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    app.ui.presets_ui.selected.insert(SHAPES.id.into(), SHAPE.into());
+    app.run("shape.presets.reset", json!({"append": true})).unwrap();
+    let found = places(&app);
+    assert_eq!(found.len(), 2, "the append adds a second {SHAPE}: {found:?}");
+    let groups = all_groups(&app.session);
+    let names = vec![groups[found[0].0].name.clone(), groups[found[1].0].name.clone()];
+    crate::theme::install_fonts(app.ctx());
+    crate::theme::apply(app.ctx(), &crate::theme::AppTheme::pro());
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(vec2(1200.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| super::shapes_panel(app, ui), app);
+    h.run_steps(4);
+    for group in &names {
+        let (target_node, target_tree) = h.get_by_role_and_label(egui::accesskit::Role::Heading, group).accesskit_node().locate();
+        h.event(egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Expand,
+            target_node,
+            target_tree,
+            data: None,
+        }));
+        h.run_steps(3);
+    }
+    let tiles: Vec<_> = h.query_all_by_label(SHAPE).collect();
+    assert_eq!(tiles.len(), 2, "the panel lists both {SHAPE} rows");
+    let selected = tiles.iter().filter(|node| node.accesskit_node().is_selected() == Some(true)).count();
+    assert_eq!(selected, 1, "one {SHAPE} row is framed as the selection");
+}
+
 /// A Shapes panel move of the chosen shape into the appended group keeps the tool on it, as before.
 #[test]
 fn moving_the_chosen_shape_after_the_append_keeps_it_chosen() {
