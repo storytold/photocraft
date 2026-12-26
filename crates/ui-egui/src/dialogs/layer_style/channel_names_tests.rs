@@ -1,5 +1,5 @@
 //! #14858: the Blending Options page names the Channels check boxes and the Blend If entries as the reference
-//! application does in CMYK, Lab and Grayscale documents. Lab lists no Gray and opens on Lightness, and its Gray
+//! application does in RGB, CMYK, Lab and Grayscale documents. Lab lists no Gray and opens on Lightness, and its Gray
 //! range survives OK; Grayscale shows the "Channels:" label without a check box, unless a script excluded its channel.
 use craft::imaging::layer_style::BlendIfRange;
 use egui::accesskit::Role;
@@ -59,6 +59,13 @@ fn open_page(h: &mut Harness<'static, Box<PhotocraftApp>>) -> Page {
     h.key_press(egui::Key::Escape);
     h.run_steps(4);
     Page { id, channels: checks.into_iter().map(|(_, l)| l).collect(), shown, entries: options.into_iter().map(|(_, l)| l).collect() }
+}
+
+/// The one check of the RGB Channels labels (the page reads them from `channel_names`); the RGB Blend If entries are
+/// in `blend_if_color_tests`.
+#[test]
+fn rgb_names_its_channels_r_g_b() {
+    assert_eq!(super::channel_names(photocraft_color::ColorMode::Rgb), ["R", "G", "B"]);
 }
 
 #[test]
