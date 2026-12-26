@@ -16,19 +16,13 @@ const SHOW: &str = "Show count group";
 const FOLDER: &str = "Create a new count group";
 const TRASH: &str = "Delete the currently selected count group";
 
-/// A 100 × 100 document with the Count tool and `groups` count groups (the first with a marker).
+/// A 100 × 100 document with the Count tool and `groups` count groups (none, or one with a marker).
 fn app(groups: usize) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 100, "height": 100})).unwrap();
     app.ui.tool = Tool::Count;
     if groups > 0 {
         app.run("count.add", json!({"x": 10, "y": 10})).unwrap();
-    }
-    for _ in 1..groups {
-        app.run("count.newGroup", json!({})).unwrap();
-    }
-    if groups > 0 {
-        app.run("count.setGroup", json!({"group": 0, "active": true})).unwrap();
     }
     app
 }
@@ -91,41 +85,23 @@ fn a_count_tool_without_a_document_has_no_editable_group_defaults() {
 /// The eye and the folder stay live in every row.
 #[test]
 fn count_bar_greys_what_cannot_act() {
-    struct Row {
-        groups: usize,
-        hide_current: bool,
-        /// The group made current after the setup, when not the first.
-        current: Option<u64>,
-        combo_disabled: bool,
-        trash_disabled: bool,
-        clear_disabled: bool,
-    }
-    let rows = [
-        Row { groups: 0, hide_current: false, current: None, combo_disabled: true, trash_disabled: true, clear_disabled: true },
-        Row { groups: 1, hide_current: false, current: None, combo_disabled: false, trash_disabled: true, clear_disabled: false },
-        Row { groups: 1, hide_current: true, current: None, combo_disabled: false, trash_disabled: true, clear_disabled: true },
-        Row { groups: 2, hide_current: false, current: None, combo_disabled: false, trash_disabled: false, clear_disabled: false },
-        Row { groups: 2, hide_current: false, current: Some(1), combo_disabled: false, trash_disabled: false, clear_disabled: true },
+    let mut h = harness(app(0));
+    // Each step's edits, then whether the group dropdown, the trash and Clear are greyed, and the eye's name.
+    type Step<'a> = (&'a str, &'a [(&'a str, serde_json::Value)], [bool; 3], &'a str);
+    let steps: [Step<'_>; 5] = [
+        ("no group", &[], [true, true, true], EYE),
+        ("one group with a marker", &[("count.add", json!({"x": 10, "y": 10}))], [false, true, false], HIDE),
+        ("the group hidden", &[("count.setGroup", json!({"visible": false}))], [false, true, true], SHOW),
+        ("a second, empty group", &[("count.setGroup", json!({"visible": true})), ("count.newGroup", json!({}))], [false, false, true], HIDE),
+        ("the first group current again", &[("count.setGroup", json!({"group": 0, "active": true}))], [false, false, false], HIDE),
     ];
-    for (n, row) in rows.iter().enumerate() {
-        let mut a = app(row.groups);
-        if row.hide_current {
-            a.run("count.setGroup", json!({"visible": false})).unwrap();
+    for (at, edits, greyed, eye) in steps {
+        for (id, params) in edits {
+            h.state_mut().run(id, params.clone()).unwrap();
         }
-        if let Some(group) = row.current {
-            a.run("count.setGroup", json!({"group": group, "active": true})).unwrap();
-        }
-        let h = harness(a);
-        let at = |what: &str| format!("row {n} ({} groups, hidden {}, current {:?}): {what}", row.groups, row.hide_current, row.current);
-        assert_eq!(combo_disabled(&h), row.combo_disabled, "{}", at("group dropdown"));
-        assert_eq!(disabled(&h, TRASH), row.trash_disabled, "{}", at("trash"));
-        assert_eq!(disabled(&h, "Clear"), row.clear_disabled, "{}", at("Clear"));
-        let eye = match (row.groups, row.hide_current) {
-            (0, _) => EYE,
-            (_, true) => SHOW,
-            _ => HIDE,
-        };
-        assert!(!disabled(&h, eye) && !disabled(&h, FOLDER), "{}", at("eye and folder"));
+        h.run_steps(2);
+        assert_eq!([combo_disabled(&h), disabled(&h, TRASH), disabled(&h, "Clear")], greyed, "{at}: group dropdown, trash, Clear");
+        assert!(!disabled(&h, eye) && !disabled(&h, FOLDER), "{at}: eye and folder");
     }
 }
 

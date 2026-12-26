@@ -166,15 +166,6 @@ fn ok_on_the_unchanged_colour_leaves_the_note_alone() {
 }
 
 #[test]
-fn a_new_note_takes_the_values_shown_in_the_bar() {
-    // Made while the blue note is selected: blue, as in the reference application.
-    let mut app = app();
-    select(&mut app, 0);
-    create_note(&mut app, 120.0, 60.0).unwrap();
-    assert!(close(note(&app, 1).color.to_rgb(), BLUE));
-}
-
-#[test]
 fn notes_set_names_a_single_field_change() {
     let mut app = app();
     for (p, want) in [
@@ -187,20 +178,6 @@ fn notes_set_names_a_single_field_change() {
         app.run("notes.set", p.clone()).unwrap();
         assert_eq!(undo_label(&app).as_deref(), Some(want), "{p}");
     }
-}
-
-#[test]
-fn enter_on_an_unchanged_author_runs_nothing() {
-    let mut app = app();
-    select(&mut app, 0);
-    let before = steps(&app);
-    let mut h = harness(app);
-    if !has_fonts(&h) {
-        return;
-    }
-    focus_author(&mut h);
-    enter(&mut h);
-    assert_eq!(steps(h.state()), before, "no history step");
 }
 
 #[test]

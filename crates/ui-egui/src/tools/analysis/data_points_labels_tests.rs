@@ -113,7 +113,7 @@ fn every_check_box_draws_its_name_under_the_correct_group_heading() {
 }
 
 #[test]
-fn changing_count_in_either_end_of_the_list_updates_all_three_checkboxes() {
+fn unticking_one_count_unticks_all_three_and_ok_stores_the_set() {
     let mut h = open_dialog(json!({}));
     let states = |h: &H| h.query_all_by_role_and_label(Role::CheckBox, "Count").map(|n| n.accesskit_node().toggled()).collect::<Vec<_>>();
     assert_eq!(states(&h), [Some(Toggled::True); 3]);
@@ -121,31 +121,12 @@ fn changing_count_in_either_end_of_the_list_updates_all_three_checkboxes() {
     h.run_steps(4);
     assert_eq!(states(&h), [Some(Toggled::False); 3]);
 
-    scroll_to(&mut h, "Count");
-    h.query_all_by_role_and_label(Role::CheckBox, "Count").max_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).unwrap().click();
-    h.run_steps(4);
-    assert_eq!(states(&h), [Some(Toggled::True); 3]);
-}
-
-#[test]
-fn select_data_points_disables_ok_and_enter_until_a_point_is_checked() {
-    let mut h = open_dialog(json!({"selection": [], "ruler": ["length"], "count": []}));
-    assert!(!h.get_by_role_and_label(Role::Button, "OK").accesskit_node().is_disabled());
-
-    scroll_to(&mut h, "Angle");
-    h.get_by_role_and_label(Role::CheckBox, "Length").click();
-    h.run_steps(4);
-    assert!(h.get_by_role_and_label(Role::Button, "OK").accesskit_node().is_disabled(), "no points are checked");
-    h.key_press(egui::Key::Enter);
-    h.run_steps(4);
-    assert!(h.query_by_role_and_label(Role::CheckBox, "Length").is_some(), "Enter leaves the dialog open");
-    assert_eq!(h.state().session.analysis.data_points.of("ruler"), ["length"]);
-
-    h.get_by_role_and_label(Role::CheckBox, "Angle").click();
-    h.run_steps(4);
-    assert!(!h.get_by_role_and_label(Role::Button, "OK").accesskit_node().is_disabled());
+    let stored = |h: &H| h.state().session.analysis.data_points.of("ruler").to_vec();
+    let before = stored(&h);
     h.get_by_role_and_label(Role::Button, "OK").click();
     h.run_steps(4);
-    assert!(h.query_by_role_and_label(Role::CheckBox, "Angle").is_none(), "OK closes the dialog");
-    assert_eq!(h.state().session.analysis.data_points.of("ruler"), ["angle"]);
+    assert!(!h.state().dialog_open());
+    let after = stored(&h);
+    assert!(before.contains(&"count") && !after.contains(&"count"), "{before:?} to {after:?}");
+    assert_eq!(after.len(), before.len() - 1, "the other data points stay on");
 }

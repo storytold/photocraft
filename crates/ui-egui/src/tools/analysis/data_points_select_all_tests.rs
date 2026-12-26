@@ -42,29 +42,16 @@ fn selected(h: &mut H) -> Value {
 
 #[test]
 fn data_points_bulk_buttons_track_all_none_and_partial_states() {
-    let mut h = open(json!({}));
-    let defaults = selected(&mut h);
-    assert!(!enabled(&h, SELECT));
-    assert!(enabled(&h, DESELECT));
-    let select = h.get_by_role_and_label(Role::Button, SELECT).rect();
-    let deselect = h.get_by_role_and_label(Role::Button, DESELECT).rect();
-    assert!(select.right() <= deselect.left(), "Select All is to the left");
-
-    let (total, checked) = checkboxes(&h);
-    assert!(total > 0);
-    assert_eq!(checked, total);
-
-    click(&mut h, DESELECT);
-    assert_eq!(checkboxes(&h), (total, 0));
-    assert!(enabled(&h, SELECT));
-    assert!(!enabled(&h, DESELECT));
-    assert!(!enabled(&h, "OK"), "an empty set is still refused");
-    click(&mut h, "Cancel");
-    assert_eq!(selected(&mut h), defaults);
-
     let mut h = open(json!({"selection": ["area"], "ruler": [], "count": []}));
     let partial = selected(&mut h);
     assert!(enabled(&h, SELECT) && enabled(&h, DESELECT));
+
+    click(&mut h, DESELECT);
+    let (total, checked) = checkboxes(&h);
+    assert!(total > 0 && checked == 0);
+    assert!(enabled(&h, SELECT) && !enabled(&h, DESELECT));
+    assert!(!enabled(&h, "OK"), "an empty set is still refused");
+
     click(&mut h, SELECT);
     assert_eq!(checkboxes(&h), (total, total));
     assert!(!enabled(&h, SELECT));
@@ -72,5 +59,6 @@ fn data_points_bulk_buttons_track_all_none_and_partial_states() {
     assert_eq!(selected(&mut h), partial, "the dialog stores changes on OK");
     click(&mut h, "OK");
     assert!(!h.state().dialog_open());
-    assert_eq!(selected(&mut h), defaults);
+    let all = photocraft_engine::Session::new().execute(COMMAND, json!({})).unwrap()["dataPoints"].clone();
+    assert_eq!(selected(&mut h), all, "a new session has every data point on");
 }

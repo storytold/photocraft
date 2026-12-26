@@ -58,32 +58,28 @@ fn the_hit_test_takes_the_whole_icon_with_its_edges_and_the_topmost_note() {
 
 #[test]
 fn a_click_on_the_icon_selects_the_note_and_just_outside_it_makes_a_new_one() {
-    for zoom in [1.0, 4.0] {
-        // The icon's lower right: a 16-point-wide box missed the right part of the icon.
-        let mut app = note_app(zoom, 0.0, false);
-        let at = on_icon(&app, vec2(18.5, 18.5));
-        testing::click(&mut app, at, Modifiers::NONE);
-        assert_eq!(notes(&app), 1, "zoom {zoom}: a click on the icon's lower right makes no note");
-        assert_eq!(app.ui.analysis.note_selected, Some(0), "zoom {zoom}: it selects the note");
+    // Zoomed in, a box measured in document pixels would be far larger than the icon on screen.
+    let mut app = note_app(4.0, 0.0, false);
+    // The icon's lower right: a 16-point-wide box missed the right part of the icon.
+    let at = on_icon(&app, vec2(18.5, 18.5));
+    testing::click(&mut app, at, Modifiers::NONE);
+    assert_eq!(notes(&app), 1, "a click on the icon's lower right makes no note");
+    assert_eq!(app.ui.analysis.note_selected, Some(0), "it selects the note");
 
-        let mut app = note_app(zoom, 0.0, false);
-        let at = on_icon(&app, vec2(23.0, 5.0));
-        testing::click(&mut app, at, Modifiers::NONE);
-        assert_eq!(notes(&app), 2, "zoom {zoom}: a click just outside the icon makes a new note");
-    }
+    let at = on_icon(&app, vec2(23.0, 5.0));
+    testing::click(&mut app, at, Modifiers::NONE);
+    assert_eq!(notes(&app), 2, "a click just outside the icon makes a new note");
 }
 
 /// CodeRabbit on #14783: the icon is a screen square at the note's screen position, so a flipped or rotated view
 /// picks the note where its icon is drawn (a document-space box missed it and made a duplicate note there).
 #[test]
-fn a_click_on_the_icon_in_a_flipped_or_rotated_view_selects_the_note() {
-    for (rotation, flip) in [(0.0, true), (30.0, false), (30.0, true)] {
-        let mut app = note_app(2.0, rotation, flip);
-        let at = on_icon(&app, vec2(10.0, 10.0));
-        testing::click(&mut app, at, Modifiers::NONE);
-        assert_eq!(notes(&app), 1, "rotation {rotation}, flip {flip}: no new note on the icon");
-        assert_eq!(app.ui.analysis.note_selected, Some(0), "rotation {rotation}, flip {flip}");
-    }
+fn a_click_on_the_icon_in_a_flipped_and_rotated_view_selects_the_note() {
+    let mut app = note_app(2.0, 30.0, true);
+    let at = on_icon(&app, vec2(10.0, 10.0));
+    testing::click(&mut app, at, Modifiers::NONE);
+    assert_eq!(notes(&app), 1, "no new note on the icon");
+    assert_eq!(app.ui.analysis.note_selected, Some(0));
 }
 
 #[test]

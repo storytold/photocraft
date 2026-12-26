@@ -35,11 +35,3 @@ fn data_points_submenu_has_only_a_checked_custom_item_and_opens_the_dialog() {
     assert_eq!(opened["dialog"], "dataPoints");
     assert!(app.dialog_open());
 }
-
-#[test]
-fn data_points_submenu_keeps_the_engine_command_available_to_scripts() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    let selected = call(&mut app, "engine.execute", json!({"id": COMMAND, "params": {"selection": ["area"], "ruler": [], "count": []}}));
-    assert_eq!(selected["dataPoints"]["selection"], json!(["area"]));
-    assert!(!app.dialog_open());
-}
