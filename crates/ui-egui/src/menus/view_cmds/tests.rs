@@ -567,6 +567,10 @@ fn the_rows_follow_the_type_layer_selected_first_and_any_run_of_it() {
         app.run("layer.select", json!({"layer": added, "mode": "toggle"})).unwrap();
         assert!(!enabled(&app), "the Dutch layer was selected first");
     }
+    // A Shift-click range has no click order: any of its layers offers the row.
+    app.run("layer.select", json!({"layer": dutch})).unwrap();
+    app.run("layer.select", json!({"layer": english, "mode": "range"})).unwrap();
+    assert!(enabled(&app), "the range holds an English layer");
     // One layer in two languages: Dutch first, English after.
     let mixed = make(&mut app, 250, "Breuk Fraction", "nl");
     app.run("type.setStyle", json!({"layer": mixed, "range": [6, 14], "language": "en"})).unwrap();
