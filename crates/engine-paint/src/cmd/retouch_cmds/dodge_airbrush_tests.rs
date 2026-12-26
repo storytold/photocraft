@@ -259,6 +259,52 @@ fn the_build_up_never_lightens_past_white_and_its_steps_shrink() {
 }
 
 #[test]
+fn a_held_highlights_dodge_does_not_darken_a_colour() {
+    // #12680: Protect Tones scales a colour pushed above white back, which must not add up over a hold.
+    let mut s = grey();
+    airbrush(&mut s, true);
+    s.execute("edit.fill", json!({"contents": "color", "color": "#dcaa8c"})).unwrap();
+    let mut p = dodge(&held_points(20), 50.0);
+    p["range"] = json!("highlights");
+    s.execute("paint.dodge", p).unwrap();
+    let c = rgb_at(&s, 30, 20);
+    assert!(c[0] == 255 && c[1] >= 170 && c[2] >= 140, "220,170,140 held became {c:?}");
+}
+
+#[test]
+fn a_held_highlights_dodge_darkens_no_further_than_one_full_dab() {
+    // #12680: one dab at 100 % leaves this colour's green and blue below where they were, so the
+    // hold may take them that far and no further, in the core and on a soft tip's edge.
+    let filled = || {
+        let mut s = grey();
+        s.execute("edit.fill", json!({"contents": "color", "color": "#e6331a"})).unwrap();
+        s
+    };
+    let highlights = |mut p: Value| {
+        p["range"] = json!("highlights");
+        p
+    };
+    let mut s = filled();
+    let from = rgb_at(&s, 30, 20);
+    s.execute("paint.dodge", highlights(dodge(&held_points(0), 100.0))).unwrap();
+    let floor = rgb_at(&s, 30, 20);
+    assert!(floor[1] < from[1] && floor[2] < from[2], "{from:?} -> {floor:?}");
+
+    let held = |params: Value, x: i32| {
+        let mut s = filled();
+        airbrush(&mut s, true);
+        s.execute("paint.dodge", highlights(params)).unwrap();
+        rgb_at(&s, x, 20)
+    };
+    assert_eq!(held(dodge(&held_points(20), 50.0), 30), floor);
+    let edge = held(dodge_soft(&held_points(20), 50.0), 45);
+    assert!((1..3).all(|i| edge[i] >= floor[i] && edge[i] < from[i]), "from {from:?}, floor {floor:?}, edge {edge:?}");
+    // Red is the largest channel and only rises under Highlights: it stays between its original value
+    // and white.
+    assert!((from[0]..=255).contains(&edge[0]), "red at the soft edge: from {from:?}, edge {edge:?}");
+}
+
+#[test]
 fn airbrush_off_leaves_a_moving_stroke_at_one_pass() {
     // With the toggle off a stroke is still the capped one pass of #12681, and the times its points
     // may carry change nothing: going back over the spot in the same stroke adds nothing, on the way
