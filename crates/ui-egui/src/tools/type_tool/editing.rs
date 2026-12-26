@@ -947,8 +947,8 @@ pub(crate) fn end_undone_mask(app: &mut PhotocraftApp, mask: Option<(String, pho
 /// Take the mask's working layer `worker` out of every undone state, so no redo or click on a later
 /// History state brings it back (#33252): a state whose step changed that layer and nothing
 /// [`changes_more_than`] sees (the session's own) goes, another command's step made while the mask
-/// was open (Canvas Size, Select All, a new guide) stays without it. Returns whether an undone state
-/// held the layer.
+/// was open (Canvas Size, Select All, a new guide) stays without it, unless that leaves the document
+/// without a layer: then it goes too. Returns whether an undone state held the layer.
 fn strip_undone(st: &mut photocraft_engine::DocState, worker: LayerId) -> bool {
     use photocraft_engine::UndoneState;
     let current = st.doc.clone();
@@ -960,7 +960,13 @@ fn strip_undone(st: &mut photocraft_engine::DocState, worker: LayerId) -> bool {
         } else {
             let mut doc = state.clone();
             doc.remove(worker);
-            UndoneState::Replace(std::sync::Arc::new(doc))
+            if doc.layers.is_empty() {
+                // The worker was the only layer left (the step deleted the others): no redo may
+                // bring back a document without a layer.
+                UndoneState::Discard
+            } else {
+                UndoneState::Replace(std::sync::Arc::new(doc))
+            }
         }
     })
 }
@@ -1011,16 +1017,24 @@ fn cancel_mask(app: &mut PhotocraftApp, ed: &TextEdit) {
     }
 }
 
-/// Did the step from `before` to `after` change the canvas (its size or resolution) or a layer other
-/// than `layer`? Showing or hiding a layer need not be a step of its own, so a difference in
-/// visibility does not count.
-fn changes_more_than(before: &photocraft_doc::Document, after: &photocraft_doc::Document, layer: LayerId) -> bool {
+/// Did the step from `before` to `after` change the canvas (its size or resolution), the selection,
+/// or a layer other than `layer` (a group's own fields too)? Showing or hiding a layer need not be a
+/// step of its own, so a difference in visibility does not count, nor does a group being expanded.
+pub(super) fn changes_more_than(before: &photocraft_doc::Document, after: &photocraft_doc::Document, layer: LayerId) -> bool {
     let others = |doc: &photocraft_doc::Document| {
         let rest = doc.walk().into_iter().filter(|(_, _, l)| l.id != layer);
-        // A group is compared by its layers, which the walk lists too.
-        rest.map(|(_, _, l)| (l.id, (!l.is_group()).then(|| photocraft_doc::Layer { visible: true, ..l.clone() }))).collect::<Vec<_>>()
+        rest.map(|(_, _, l)| {
+            let mut own = photocraft_doc::Layer { visible: true, ..l.clone() };
+            // A group is compared by its own fields: its layers are listed by the walk too.
+            if let photocraft_doc::LayerContent::Group(group) = &mut own.content {
+                group.children.clear();
+                group.expanded = true;
+            }
+            (l.id, own)
+        })
+        .collect::<Vec<_>>()
     };
-    before.size != after.size || before.resolution_dpi != after.resolution_dpi || others(before) != others(after)
+    before.size != after.size || before.resolution_dpi != after.resolution_dpi || before.selection != after.selection || others(before) != others(after)
 }
 
 /// Undo the session's history step, if it is still the latest. A Type Mask session can own more

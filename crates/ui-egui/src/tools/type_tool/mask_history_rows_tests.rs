@@ -339,3 +339,55 @@ fn an_undone_type_mask_with_a_held_transform_leaves_no_layer_to_redo() {
     let _ = app.run("edit.redo", json!({}));
     assert_eq!(app.session.active().unwrap().doc.layers.len(), layers, "Redo changes no layer");
 }
+
+/// #33252: a redo that would leave the document without a layer is not kept. The mask's working layer
+/// counts as one while it is open, so the only original layer can be deleted; undoing that and
+/// cancelling the mask must not leave a Redo that brings the document back with no layer.
+#[test]
+fn cancelling_a_type_mask_keeps_no_redo_of_a_document_without_layers() {
+    for non_linear in [false, true] {
+        let what = format!("non-linear={non_linear}");
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 800, "height": 400})).unwrap();
+        app.sync_views();
+        app.ui.extras.snap = false;
+        app.ui.tool = Tool::HorizontalTypeMask;
+        app.session.active_mut().unwrap().history.non_linear = non_linear;
+        let layers = app.session.active().unwrap().doc.layers.len();
+        assert_eq!(layers, 1, "{what}: the document has one layer");
+        type_mask(&mut app, false);
+        let original = app.session.active().unwrap().doc.layers[0].id;
+        app.run("layer.delete", json!({"layer": original.0})).unwrap();
+        assert!(app.ui.text_edit.is_some(), "{what}: the mask stays open over the deletion");
+        app.run("edit.undo", json!({})).unwrap();
+        assert!(app.ui.text_edit.is_some(), "{what}: only the deletion is undone");
+        cancel(&mut app);
+        assert!(app.ui.text_edit.is_none(), "{what}: the session ended");
+        assert!(!app.session.active().unwrap().history.can_redo(), "{what}: nothing to redo");
+        let _ = app.run("edit.redo", json!({}));
+        assert_eq!(app.session.active().unwrap().doc.layers.len(), layers, "{what}: Redo leaves the document its layer");
+    }
+}
+
+/// #33252: what another command's step changes besides the layers (a group's own fields, the
+/// selection) tells it from the mask's own steps; expanding a group does not.
+#[test]
+fn a_step_of_a_group_or_the_selection_is_more_than_the_masks() {
+    let mut app = new_app(Tool::HorizontalTypeMask);
+    app.run("layer.new.group", json!({})).unwrap();
+    let doc = |app: &PhotocraftApp| app.session.active().unwrap().doc.clone();
+    let group = doc(&app).walk().into_iter().find(|(_, _, l)| l.is_group()).map(|(_, _, l)| l.id).expect("a group");
+    let worker = photocraft_doc::LayerId(u64::MAX);
+    let before = doc(&app);
+    assert!(!super::editing::changes_more_than(&before, &before.clone(), worker), "no step is no change");
+    app.run("layer.renameLayer", json!({"layer": group.0, "name": "Renamed"})).unwrap();
+    let renamed = doc(&app);
+    assert!(super::editing::changes_more_than(&before, &renamed, worker), "a group's rename is another command's");
+    app.run("select.all", json!({})).unwrap();
+    assert!(super::editing::changes_more_than(&renamed, &doc(&app), worker), "a selection is another command's");
+    let mut collapsed = (*renamed).clone();
+    if let Some(photocraft_doc::LayerContent::Group(g)) = collapsed.layer_mut(group).map(|l| &mut l.content) {
+        g.expanded = !g.expanded;
+    }
+    assert!(!super::editing::changes_more_than(&renamed, &collapsed, worker), "expanding a group is no step");
+}
