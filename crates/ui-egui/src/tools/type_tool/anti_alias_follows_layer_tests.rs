@@ -8,7 +8,7 @@ use photocraft_doc::text::AntiAlias;
 use serde_json::json;
 
 use super::mask_replace_selection_tests::click;
-use super::{commit, text_layer, values};
+use super::{cancel, commit, text_layer, values};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
@@ -78,6 +78,13 @@ fn new_text_starts_with_the_method_of_the_last_active_text_layer() {
     assert_eq!(app.ui.tool_options.type_aa, "crisp");
     app.ui.tool_options.type_aa = "sharp".into();
     frame(&mut app);
+    assert_eq!(app.ui.tool_options.type_aa, "sharp");
+    // Cancelled new text makes that layer active again, which is no choice of the user's (#31404).
+    assert_eq!(new_text(&mut app, 80.0), AntiAlias::Sharp);
+    frame(&mut app);
+    cancel(&mut app);
+    frame(&mut app);
+    assert_eq!(app.session.active().unwrap().active_layer, Some(LayerId(crisp)));
     assert_eq!(app.ui.tool_options.type_aa, "sharp");
 
     // Both Windows methods reach new text too; the stored name must not fall back to Smooth.

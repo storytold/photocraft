@@ -212,6 +212,12 @@ pub(crate) fn follow_anti_alias(app: &mut PhotocraftApp) {
     }
 }
 
+/// The active text layer is active again without the user's choice, after new text that left no layer: the tool keeps
+/// its method.
+pub(super) fn keep_anti_alias(app: &mut PhotocraftApp) {
+    app.ui.type_aa_followed = active_anti_alias(app);
+}
+
 /// The layer [`follow_anti_alias`] follows, with its document source and method.
 fn active_anti_alias(app: &PhotocraftApp) -> Option<(u64, u64, &'static str)> {
     let st = app.session.active_tracked()?;
