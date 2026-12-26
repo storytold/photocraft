@@ -1140,6 +1140,14 @@ pub(crate) fn shape_at(groups: &[photocraft_engine::presets::Group<ShapePreset>]
     exact().or_else(|| groups.iter().enumerate().find_map(|(gi, g)| g.items.iter().position(|s| s.name == name).map(|ii| (gi, ii))))
 }
 
+/// The Shape picker's row key of the Custom Shape tool's shape `key`: the [`shape_keys`] key of the shape [`shape_at`]
+/// finds, which is the one the tool draws. The tool keeps the key it was given, so a name keeps naming its first shape
+/// once another shape has that name too (appending the default shapes, Define Custom Shape, #30929), and the field
+/// still shows it. `key` itself while no shape has its name.
+pub(crate) fn picker_shape_key(groups: &[photocraft_engine::presets::Group<ShapePreset>], has_custom: bool, key: &str) -> String {
+    shape_at(groups, has_custom, key).and_then(|(gi, ii)| shape_keys(groups, has_custom).get(gi)?.get(ii).cloned()).unwrap_or_else(|| key.to_string())
+}
+
 /// The shape the Custom Shape tool draws: the one the Shapes panel or the picker chose last ([`shape_at`]).
 pub(crate) fn chosen_shape(app: &PhotocraftApp) -> Option<ShapePreset> {
     let mut groups = photocraft_engine::presets::shapes::all_groups(&app.session);
@@ -1288,7 +1296,10 @@ const SHAPE_PICKER: &str = "shapePicker";
 /// field (#13463). A pick sets the Custom Shape tool's shape. Returns whether the popover is still open.
 fn show_shape_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: Option<Pos2>) -> bool {
     let source = PresetSource::new(shape_picker_data(&app.session), PresetFns::new(shape_rows));
-    let mut value = Some(app.ui.presets_ui.shape().to_string());
+    let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
+    let has_custom = photocraft_engine::presets::shapes::has_custom_shapes(&app.session);
+    // The row of the shape the tool draws, also when its key is a name another shape now shares (#30929).
+    let mut value = Some(picker_shape_key(&groups, has_custom, app.ui.presets_ui.shape()));
     let before = value.clone();
     let mut state = picker_state(&app.ui.presets_ui, SHAPE_PICKER);
     let mut open = true;
@@ -3167,6 +3178,10 @@ mod tests;
 #[cfg(test)]
 #[path = "preset_browser/custom_shape_duplicate_tests.rs"]
 mod custom_shape_duplicate_tests;
+
+#[cfg(test)]
+#[path = "preset_browser/custom_shape_key_after_append_tests.rs"]
+mod custom_shape_key_after_append_tests;
 
 #[cfg(test)]
 #[path = "shape_picker_groups_tests.rs"]
