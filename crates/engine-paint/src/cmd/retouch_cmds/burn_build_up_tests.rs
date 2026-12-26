@@ -71,6 +71,18 @@ fn a_32_bit_click_leaves_a_channel_the_first_dab_leaves_alone_with_airbrush_on_o
 }
 
 #[test]
+fn a_16_bit_first_dab_is_not_snapped_to_a_limit_within_a_level() {
+    // A pixel's first dab keeps what the curve gives. Here that is the level the pixel has, though
+    // the 100 % dab's limit is less than a 16-bit level away and rounds to the level below.
+    let level = 65335.0 / 65535.0;
+    let mut s = session(80, 24, 16, "rgb");
+    paint_layer(&mut s, |_, _| [level, level, level, 1.0]);
+    s.execute("paint.burn", json!({"points": [[40, 12]], "size": 20, "hardness": 100, "exposure": 1, "range": "shadows", "protectTones": false})).unwrap();
+    let px = rgba(&s, 40, 12);
+    assert_eq!((px[0] * 65535.0).round(), 65335.0, "the first dab keeps the curve's result: {px:?}");
+}
+
+#[test]
 fn a_32_bit_burn_keeps_a_channel_whose_limit_is_not_finite() {
     // Protect Tones scales a colour above white by `v * nl / l`, which overflows to infinity for a
     // channel this large: the first dab leaves it alone, and so must the dabs after it.

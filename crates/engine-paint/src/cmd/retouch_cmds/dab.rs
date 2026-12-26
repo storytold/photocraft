@@ -229,8 +229,9 @@ fn build_up_step(o: f32, toned: f32, limit: f32) -> (f32, f32) {
 /// The dabs the airbrush's clock lays while the pointer is held still ([`photocraft_paint::Dab::timed`],
 /// #12665) build up in the same way. Any other dab on the centre of the one before (the second dab
 /// an airbrush press starts with, the stamps of Scattering's Count with Scatter 0) only adds the
-/// coverage the stroke doesn't have there yet, at the share the pixel's dab before it used (the
-/// first dab's, for a click), so where the tip covers a pixel fully a click tones the same with
+/// coverage the dabs of its own centre don't have there yet (not the coverage other centres of the
+/// stroke gave the pixel), at the share the pixel's dab before it used (the first dab's, for a
+/// click), so where the tip covers a pixel fully a click tones the same with
 /// Airbrush on or off, and a channel the first dab leaves alone stays alone on the rest of the tip.
 ///
 /// `later`, when given, is the curve that sets the share of the dabs after a pixel's first, where it
@@ -249,15 +250,26 @@ fn build_up_stroke(fmt: PixelFormat, limit: BoxedTone, later: Option<BoxedTone>,
         step: [f32; 3],
         /// The share the pixel's latest dab used, which a repeat dab on the same centre carries on.
         last: [f32; 3],
+        /// The coverage of the same-centre group of dabs the pixel's latest dab was in, and the id
+        /// of that group.
+        group: f32,
+        gid: u32,
     }
-    const UNTOUCHED: Px = Px { cov: -1.0, now: [0.0; 3], limit: [0.0; 3], step: [0.0; 3], last: [0.0; 3] };
+    const UNTOUCHED: Px = Px { cov: -1.0, now: [0.0; 3], limit: [0.0; 3], step: [0.0; 3], last: [0.0; 3], group: 0.0, gid: 0 };
     let mut cells: std::collections::HashMap<(i32, i32), Vec<Px>> = std::collections::HashMap::new();
     // Closer to the limit than this is at the limit, so later dabs have nothing to do there: less
     // than a 16-bit level, and nothing in a float document, which stores finer steps.
     let done = if fmt.sample == SampleType::F32 { 0.0 } else { 1e-5 };
     let mut last_center: Option<photocraft_geom::Point> = None;
+    let mut groups = 0u32;
     Box::new(move |work, fp| {
         let repeat = last_center.replace(fp.dab.center) == Some(fp.dab.center) && !fp.dab.timed;
+        // A dab that is not a repeat starts a new group of same-centre dabs; a repeat joins the
+        // group of the dab before it. Id 0 is no group, which a fresh pixel carries.
+        if !repeat {
+            groups = groups.checked_add(1).unwrap_or(1);
+        }
+        let gid = groups.max(1);
         for (key, cr, part) in tone_cells(fp.rect.intersect(&work.rect)) {
             let cell = cells.entry(key).or_insert_with(|| vec![UNTOUCHED; (TONE_CELL * TONE_CELL) as usize]);
             for y in part.y0..part.y1 {
@@ -281,11 +293,17 @@ fn build_up_stroke(fmt: PixelFormat, limit: BoxedTone, later: Option<BoxedTone>,
                     }
                     let cov = p.cov;
                     p.cov += add * (1.0 - cov);
+                    // The coverage of the same-centre group the dab belongs to, before and after it:
+                    // a dab that starts a group on this pixel (a pixel the group has not touched yet,
+                    // also when the stroke's earlier centres have) has none before it.
+                    let before = if p.gid == gid { p.group } else { 0.0 };
+                    p.group = before + add * (1.0 - before);
+                    p.gid = gid;
                     let from = p.now;
                     // A repeat dab goes on with the share the pixel's dab before it used (the first
                     // dab's, where that was its first), so the two together are one dab of their
                     // combined coverage.
-                    if !repeat || cov == 0.0 {
+                    if before == 0.0 {
                         p.last = step;
                     }
                     let used = p.last;
@@ -295,9 +313,11 @@ fn build_up_stroke(fmt: PixelFormat, limit: BoxedTone, later: Option<BoxedTone>,
                         if from[c] == p.limit[c] || !from[c].is_finite() || !p.limit[c].is_finite() {
                             continue;
                         }
-                        let share = if repeat { used[c] * (p.cov - cov) / (1.0 - used[c] * cov).max(1e-6) } else { step[c] * add };
+                        let share = if before > 0.0 { used[c] * (p.group - before) / (1.0 - used[c] * before).max(1e-6) } else { step[c] * add };
                         p.now[c] = from[c] + (p.limit[c] - from[c]) * share;
-                        if share >= 1.0 || (p.limit[c] - p.now[c]).abs() < done {
+                        // The first dab keeps its own result: snapping it to a limit within a 16-bit
+                        // level could round it to another level than the curve gives.
+                        if share >= 1.0 || (cov > 0.0 && (p.limit[c] - p.now[c]).abs() < done) {
                             p.now[c] = p.limit[c];
                         }
                     }
