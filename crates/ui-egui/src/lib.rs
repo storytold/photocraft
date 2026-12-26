@@ -665,6 +665,9 @@ pub struct PhotocraftApp {
     pub(crate) color_range: Option<color_range_ui::Preview>,
     /// Image › Adjustments dialog preview through a temporary clipped adjustment layer.
     pub(crate) adjust_preview: Option<adjust_preview::AdjustPreview>,
+    /// Legacy Brightness/Contrast's mean-luma pivot measured on the full-size document, and what it
+    /// was measured for (`adjust_preview::mean_pivot_at_full_size`, #14346).
+    pub(crate) mean_pivot: Option<(adjust_preview::MeanPivotKey, Option<f32>)>,
     /// The Properties panel's live adjustment-layer drag: its damage region and coverage
     /// (`adjust_preview::live_key`), and how fast its steps draw, which decides what a slow drag's canvas keeps while
     /// the pointer moves (`adjust_preview::live_shown`, #6978).

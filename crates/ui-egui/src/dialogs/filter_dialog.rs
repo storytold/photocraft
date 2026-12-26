@@ -2811,6 +2811,10 @@ pub(crate) fn ask_displace_map(app: &mut PhotocraftApp, command: String, result:
     })
 }
 
+/// The preview parameter that carries legacy Brightness/Contrast's pivot measured on the full-size
+/// document into [`preview_document_for_target`] (`filter_preview::with_legacy_pivot`).
+pub(crate) const LEGACY_PIVOT_PARAM: &str = "legacyPivot";
+
 /// Compute a preview document: run `command` with `params` on the proxy (scaled) copy of `doc`.
 pub fn preview_document(doc: &Document, active: Option<photocraft_doc::LayerId>, command: &str, params: &Value, k: u32) -> Option<Document> {
     preview_document_with(doc, active, command, params, k, None)
@@ -2876,6 +2880,10 @@ pub(crate) fn preview_document_for_target(
     } else {
         None
     };
+    // Legacy Brightness/Contrast's preview on a proxy carries the pivot measured on the full-size
+    // document (set by the canvas preview, `filter_preview::with_legacy_pivot`): the proxy's
+    // box-averaged pixels would move the mean OK pivots at (#14346).
+    let legacy_pivot = p.as_object_mut().and_then(|o| o.remove(LEGACY_PIVOT_PARAM)).map(|v| v.as_f64().map(|pivot| pivot as f32));
     if is_smart_edit(command) {
         let layer = match params.get("layer") {
             Some(id) => photocraft_doc::LayerId(id.as_u64()?),
@@ -2907,6 +2915,7 @@ pub(crate) fn preview_document_for_target(
         s.tools.background = background;
     }
     s.set_inline_job_ctx(cancel.cloned());
+    s.set_preview_legacy_contrast_pivot(legacy_pivot);
     let doc_id = proxy.id;
     s.add_document(proxy, None);
     // Bitmap's Output resolution resamples the image: the preview keeps the canvas's size and

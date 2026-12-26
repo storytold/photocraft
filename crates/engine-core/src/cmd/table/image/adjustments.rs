@@ -14,7 +14,11 @@ pub fn specs() -> Vec<CommandSpec> {
             "Light…",
             r##"{"exposure":-5..5=0,"contrast":-100..100=0,"highlights":-100..100=0,"shadows":-100..100=0,"whites":-100..100=0,"blacks":-100..100=0} (exposure in stops; all but exposure, blacks and a negative whites follow the image below the layer; 8 and 16-bit RGB: in 32-bit RGB, Grayscale, CMYK and Lab a Brightness/Contrast layer with this contrast is made; an adjustment layer only, no Image > Adjustments command)"##,
         ),
-        ("brightnessContrast", "Brightness/Contrast…", r##"{"brightness":-150..150=0,"contrast":-50..100=0,"legacy":bool=false}"##),
+        (
+            "brightnessContrast",
+            "Brightness/Contrast…",
+            r##"{"brightness":-150..150=0,"contrast":-50..100=0,"legacy":bool=false} (Use Legacy widens contrast to -100..100. Recorded Action steps below -50 require an engine that supports this extended range. Older engines reject those steps during playback. Direct edits to 8-bit RGB layer pixels in RGB documents pivot at the adjusted pixels' mean luma, with a threshold at 100 and a flat fill at -100. Other targets retain the fixed pivot.)"##,
+        ),
         (
             "grain",
             "Grain…",

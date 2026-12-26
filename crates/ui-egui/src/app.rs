@@ -185,6 +185,7 @@ impl PhotocraftApp {
             kept: Default::default(),
             color_range: None,
             adjust_preview: None,
+            mean_pivot: None,
             live_adjust_preview: None,
             levels_clipping: None,
             #[cfg(not(target_arch = "wasm32"))]

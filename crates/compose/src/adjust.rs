@@ -28,7 +28,7 @@ pub use channels::{
     lab_channel_adjustment, lab_hue_saturation, lab_stored_op, legacy_brightness_contrast_params, legacy_layer_ink, mix_inks, stored_channel_adjustment,
     stored_channels, threshold_white,
 };
-use channels::{apply_lab, gray_from_srgb_lightness, legacy_brightness_contrast, legacy_brightness_contrast_hdr};
+use channels::{apply_lab, gray_from_srgb_lightness, legacy_brightness_contrast, legacy_brightness_contrast_hdr, legacy_brightness_contrast_pivoted};
 pub use color::{
     BalanceCurve, VIBRANCE_BOOST, VIBRANCE_GREY, bayer4, black_white_gray, color_balance_channel, colorize_saturation, hdr_saturation_factor, hsl_to_rgb,
     hue_range_tables, hue_saturation, hue_saturation_in, lut3d_sample, photo_filter_matrix, range_lightness, rgb_to_hsl, selective_color,
@@ -602,6 +602,15 @@ mod tone_tests;
 
 #[cfg(test)]
 mod hue_saturation_range_multiply_tests;
+
+/// Legacy Brightness/Contrast with contrast about `pivot` (0..1) instead of [`LEGACY_PIVOT`]: what
+/// the destructive Image > Adjustments command applies to an 8-bit RGB layer, with `pivot` the
+/// mean luma of the pixels it changes (#14346). Contrast 100 is a threshold at the pivot and
+/// contrast -100 fills with it. Pixels with no alpha are left alone, as in [`apply_depth`].
+pub fn apply_legacy_brightness_contrast_pivoted(buf: &mut Buffer, brightness: f32, contrast: f32, pivot: f32) {
+    let f = legacy_brightness_contrast_pivoted(brightness, contrast, pivot);
+    map_rgb(buf, |px| px.map(&f));
+}
 
 /// Where the destructive command's legacy Brightness/Contrast scales contrast around: 128 of 255
 /// (measured: contrast 80 keeps 128 at 128; a 0.5 pivot moved it to 130).

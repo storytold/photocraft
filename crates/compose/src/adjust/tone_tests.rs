@@ -1119,3 +1119,87 @@ fn other_modes_and_adjustments_keep_the_screen_colour_path() {
     }
     assert!(t.px[0][1] == 2.0);
 }
+
+/// Contrast 100 with Use Legacy is a threshold in whole levels: a pixel that reaches the pivot
+/// after brightness is white, one level short of it is black, for every level and brightness
+/// (the f32 values divided by 255 round differently on the two sides of the comparison).
+#[test]
+fn legacy_contrast_100_threshold_compares_whole_levels() {
+    let white_at = |v: u32, b: i32, p: u32| {
+        let mut buf = Buffer::filled(crate::Rect::new(0, 0, 1, 1), [v as f32 / 255.0, v as f32 / 255.0, v as f32 / 255.0, 1.0]);
+        apply_legacy_brightness_contrast_pivoted(&mut buf, b as f32, 100.0, p as f32 / 255.0);
+        buf.px[0][0] > 0.5
+    };
+    for p in 1..=255u32 {
+        for b in -150..=150i32 {
+            let v = p as i32 - b;
+            if (1..=255).contains(&v) {
+                assert!(white_at(v as u32, b, p), "level {v} + {b} reaches pivot {p}");
+                assert!(!white_at(v as u32 - 1, b, p), "level {} + {b} is short of pivot {p}", v - 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn legacy_contrast_100_threshold_rounds_a_fractional_brightness() {
+    let white_at = |v: u32, b: f32| {
+        let mut buf = Buffer::filled(crate::Rect::new(0, 0, 1, 1), [v as f32 / 255.0, v as f32 / 255.0, v as f32 / 255.0, 1.0]);
+        apply_legacy_brightness_contrast_pivoted(&mut buf, b, 100.0, 100.0 / 255.0);
+        buf.px[0][0] > 0.5
+    };
+    for b in [0.4, -0.4] {
+        assert!(white_at(100, b), "brightness {b} is a whole 0");
+        assert!(!white_at(99, b), "brightness {b} is a whole 0");
+    }
+}
+
+#[test]
+fn legacy_pivoted_fractional_contrast_below_100_keeps_the_pivot_gray() {
+    for (level, expected) in [(127.0, 0.0), (128.0, 128.0), (129.0, 255.0)] {
+        let v = level / 255.0;
+        let mut buf = Buffer::filled(crate::Rect::new(0, 0, 1, 1), [v, v, v, 1.0]);
+        apply_legacy_brightness_contrast_pivoted(&mut buf, 0.0, 99.5, 128.0 / 255.0);
+        assert_eq!((buf.px[0][0] * 255.0).round(), expected, "level {level}");
+    }
+}
+
+#[test]
+fn legacy_pivoted_brightness_lands_exactly_on_the_pivot_just_below_100() {
+    let v = 64.0 / 255.0;
+    let mut buf = Buffer::filled(crate::Rect::new(0, 0, 1, 1), [v, v, v, 1.0]);
+    apply_legacy_brightness_contrast_pivoted(&mut buf, -10.0, 99.99999, 54.0 / 255.0);
+    assert_eq!((buf.px[0][0] * 255.0).round(), 54.0);
+}
+
+#[test]
+fn legacy_pivoted_negative_contrast_applies_brightness_first() {
+    for (contrast, expected) in [(-50.0, 44.0), (-100.0, 38.0)] {
+        let mut buf = Buffer::filled(crate::Rect::new(0, 0, 1, 1), [0.0, 0.0, 0.0, 1.0]);
+        apply_legacy_brightness_contrast_pivoted(&mut buf, 50.0, contrast, 38.0 / 255.0);
+        assert_eq!(buf.px[0].map(|channel| (channel * 255.0).round()), [expected, expected, expected, 255.0]);
+    }
+}
+
+/// With negative contrast the two legacy curves add brightness at different points (#14346): the
+/// destructive command's mean-pivot curve adds it before contrast, as both curves do for positive
+/// contrast, while the fixed-pivot curve of adjustment layers and smart filters adds it after
+/// contrast, so documents saved with them render as before.
+#[test]
+fn legacy_brightness_meets_negative_contrast_in_each_curves_order() {
+    let (brightness, input, pivot) = (40.0f32, 60.0f32, LEGACY_PIVOT * 255.0);
+    let level = |buf: Buffer| (buf.px[0][0] * 255.0).round();
+    let gray = || Buffer::filled(crate::Rect::new(0, 0, 1, 1), [input / 255.0, input / 255.0, input / 255.0, 1.0]);
+    for contrast in [-60.0f32, -30.0, 30.0, 60.0] {
+        let gain = if contrast >= 0.0 { 1.0 / (1.0 - contrast / 100.0) } else { 1.0 + contrast / 100.0 };
+        let before = ((input + brightness - pivot) * gain + pivot).round();
+        let after = ((input - pivot) * gain + pivot + brightness).round();
+        assert_ne!(before, after, "contrast {contrast} tells the orders apart");
+        let mut pivoted = gray();
+        apply_legacy_brightness_contrast_pivoted(&mut pivoted, brightness, contrast, LEGACY_PIVOT);
+        assert_eq!(level(pivoted), before, "mean-pivot curve, contrast {contrast}");
+        let mut fixed = gray();
+        apply_depth(&Adjustment::BrightnessContrast { brightness, contrast, legacy: true }, &mut fixed, Transfer::Srgb, None);
+        assert_eq!(level(fixed), if contrast < 0.0 { after } else { before }, "fixed-pivot curve, contrast {contrast}");
+    }
+}
