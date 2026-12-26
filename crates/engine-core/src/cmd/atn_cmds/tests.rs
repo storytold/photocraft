@@ -3694,6 +3694,15 @@ fn transform_with_background_is_not_exported_without_it() {
     assert_eq!(skipped, vec![Skipped { action: "Probe".into(), step: 0, id: "edit.transform".into() }]);
 }
 
+/// `keepRadii` is read by `edit.transform` only: it keeps that step out of an actions file, and a selection step that
+/// carries it still exports.
+#[test]
+fn keep_radii_blocks_only_the_edit_transform_export() {
+    let relative = json!({"dx": 3, "dy": 2, "scaleX": 50, "interpolation": "nearest", "keepRadii": true});
+    assert!(transform_to("edit.transform", &relative).is_none());
+    assert!(transform_to("select.transformSelection", &relative).is_some());
+}
+
 /// Apply Image's optional blending mask has no `.atn` mapping: a strict export must refuse the
 /// step rather than drop the mask and widen the edit to the whole layer.
 #[test]

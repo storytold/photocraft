@@ -1754,8 +1754,9 @@ fn transform_doc(
             check_budget(area, h, &format!("layer \"{}\"", l.name), surf.format())?;
         }
     }
-    // A size typed in Properties leaves the corners of a rectangle as they are (#31376).
-    let keep_radii = flag(p, "keepRadii")? && !h.is_identity();
+    // A size typed in Properties leaves the corners of a rectangle as they are (#31376). A move alone draws nothing anew.
+    let resizes = affine.is_some_and(|a| (a.m[0] - 1.0).abs() > 1e-9 || (a.m[3] - 1.0).abs() > 1e-9);
+    let keep_radii = flag(p, "keepRadii")? && resizes;
     let mut taken = Vec::new();
     for &id in ids {
         let group = group_locks(doc, id);
