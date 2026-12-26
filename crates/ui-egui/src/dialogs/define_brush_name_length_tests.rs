@@ -24,12 +24,14 @@ fn a_pasted_name_keeps_its_first_240_utf16_units_and_ok_stores_exactly_them() {
     h.run_steps(2);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.run_steps(2);
-    h.input_mut().events.push(egui::Event::Paste(format!("{}{}", "A".repeat(100), "😀".repeat(150))));
+    h.input_mut().events.push(egui::Event::Paste(format!("{}{}", "A".repeat(101), "😀".repeat(150))));
     h.run_steps(4);
-    // 100 units of A and 70 pairs; a character typed after them does not fit either.
-    h.input_mut().events.push(egui::Event::Text("Z".to_owned()));
-    h.run_steps(2);
-    let expected = format!("{}{}", "A".repeat(100), "😀".repeat(70));
+    // 101 units of A and 69 pairs leave one unit: the first character typed after them fits, the second does not.
+    for typed in ["Y", "Z"] {
+        h.input_mut().events.push(egui::Event::Text(typed.to_owned()));
+        h.run_steps(2);
+    }
+    let expected = format!("{}{}Y", "A".repeat(101), "😀".repeat(69));
     let fields = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields();
     assert_eq!(fields.text("name"), Some(expected.as_str()));
     let ctx = h.ctx.clone();

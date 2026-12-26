@@ -109,8 +109,8 @@ fn remember(app: &mut PhotocraftApp, command: &str, radius: f64) {
 fn a_radius_is_sent_as_the_tenths_the_field_shows() {
     let (mut h, id) = dialog(FEATHER, |_| {});
     // The window shows the dialog's texts (#27217).
-    assert!(h.query_all_by_label("Feather Selection").next().is_some(), "the window's title");
     let bounds = window(&h);
+    assert!(h.query_all_by_label("Feather Selection").any(|n| bounds.contains(n.rect().center())), "the window's title");
     let names = |role| -> Vec<String> {
         let inside = h.query_all_by_role(role).filter(|n| bounds.contains(n.rect().center()));
         inside.map(|n| n.accesskit_node().label().unwrap_or_default().trim_end_matches(':').to_owned()).collect()
@@ -137,7 +137,8 @@ fn a_radius_is_sent_as_the_tenths_the_field_shows() {
     assert_eq!(shown(&h), radius.to_string(), "dragged: the field shows what OK sends");
 
     set(h.state_mut(), id, "radius", json!(2.5)).unwrap();
-    assert_eq!(sent(&h, id, FEATHER), 2.5, "a script's fraction is kept");
+    h.run_steps(3);
+    assert_eq!((shown(&h).as_str(), sent(&h, id, FEATHER)), ("2.5", 2.5), "a script's fraction is kept");
 }
 
 /// A slider position kept with more digits than the field shows.

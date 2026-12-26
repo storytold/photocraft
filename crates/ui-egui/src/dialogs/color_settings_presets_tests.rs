@@ -97,13 +97,14 @@ fn ok_stores_the_setup_and_cancel_discards_it() {
     show(&mut app, 2);
     crate::dialogs::testing::cancel(&mut app, id).unwrap();
     assert_eq!(app.session.color().settings, ColorSettings::default());
-    // OK: the setup's name and values.
+    // OK: the setup's name and values, also without a draw in between.
+    let expected = preset_setup(&ColorSettings::default(), "North America General Purpose 2", "srgb").unwrap();
     let id = open_dialog(&mut app, 1);
     dialog_set(&mut app, id, "preset", json!("North America General Purpose 2"));
-    show(&mut app, 2);
     crate::dialogs::testing::confirm(&mut app, id).unwrap();
     let c = &app.session.color().settings;
     assert_eq!(c.preset, "North America General Purpose 2");
+    assert_eq!((&c.working_rgb, &c.working_cmyk), (&expected.working_rgb, &expected.working_cmyk));
     assert_eq!((c.ask_on_mismatch, c.ask_on_paste, c.ask_on_missing), (false, false, false));
     // Opened again, it shows that setup; an edit then OK stores Custom.
     let id = open_dialog(&mut app, 1);

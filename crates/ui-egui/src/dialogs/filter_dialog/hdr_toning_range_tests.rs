@@ -135,6 +135,8 @@ fn whole_number_fields_round_and_decimal_fields_keep_two_places() {
         type_field(&mut h, label, typed);
         assert_eq!(val(&h, id, key), want, "{label} {typed}");
     }
+    type_field(&mut h, "Exposure", "1");
+    assert_eq!(val(&h, id, "exposure"), 1.0);
     type_field(&mut h, "Exposure", "-0.004");
     let v = val(&h, id, "exposure");
     assert!(v == 0.0 && v.is_sign_positive(), "rounds to a plain zero: {v}");

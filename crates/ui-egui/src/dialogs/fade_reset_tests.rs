@@ -133,7 +133,9 @@ fn reset_after_a_mode_change_and_typing_100_returns_to_the_last_confirmed_values
     set(&mut h, id, 20, "normal");
     click(&mut h, "OK");
     let id = invert_and_open_fade(&mut h);
-    set(&mut h, id, 100, "normal");
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "opacity", json!(100)).unwrap();
+    h.run_steps(2);
+    assert_eq!(values(&h, id), at(100.0, "normal"));
     alt_reset(&mut h);
     assert_eq!(values(&h, id), at(20.0, "normal"));
 }
