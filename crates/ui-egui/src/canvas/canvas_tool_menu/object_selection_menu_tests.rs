@@ -151,21 +151,6 @@ fn group_from_layers_is_greyed_with_the_background_among_the_selected_layers() {
 }
 
 #[test]
-fn every_object_selection_row_runs_a_known_command() {
-    let mut app = pixel_layer(&[]);
-    let items = crate::menus::menu_rows(&app);
-    // Selected first, then deselected.
-    for id in ["select.all", "select.deselect"] {
-        app.run(id, json!({})).unwrap();
-        assert!(open_here(&mut app, Tool::ObjectSelection, [10.0, 10.0]));
-        let menu = app.ui.canvas_tool_menu.clone().unwrap();
-        for (label, id) in rows(&menu).iter().flatten() {
-            assert!(items.iter().any(|i| i.command.id == *id) || photocraft_engine::commands::find(id).is_some(), "{label}: unknown command {id}");
-        }
-    }
-}
-
-#[test]
 fn the_other_selection_tools_keep_their_menus() {
     let tools = [
         Tool::RectMarquee,

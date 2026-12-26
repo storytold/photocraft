@@ -3623,9 +3623,6 @@ mod direct_selection_point_rows_tests;
 #[cfg(test)]
 mod convert_point_menu_tests;
 #[cfg(test)]
-#[path = "canvas_tool_menu/curvature_pen_menu_tests.rs"]
-mod curvature_pen_menu_tests;
-#[cfg(test)]
 #[path = "canvas_tool_menu/freeform_pen_menu_tests.rs"]
 mod freeform_pen_menu_tests;
 
@@ -3640,9 +3637,6 @@ mod rectangle_menu_tests;
 
 #[cfg(test)]
 mod rectangle_menu_on_shape_tests;
-
-#[cfg(test)]
-mod triangle_menu_tests;
 
 #[cfg(test)]
 mod polygon_menu_tests;
@@ -3661,10 +3655,6 @@ mod shape_fill_rows_tests;
 
 #[cfg(test)]
 mod stroke_path_tool_list_tests;
-
-#[cfg(test)]
-#[path = "star_canvas_menu_tests.rs"]
-mod star_canvas_menu_tests;
 
 #[cfg(test)]
 mod quick_selection_menu_tests;

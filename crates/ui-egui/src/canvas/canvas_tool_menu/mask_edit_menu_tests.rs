@@ -1,5 +1,5 @@
 //! #12084: the right-click menu while a Type Mask is edited has no type layer rows: no Rasterize Type, Create Work
-//! Path, Convert to Shape, Horizontal or Vertical. The Type tool's edit menu keeps them.
+//! Path, Convert to Shape, Horizontal or Vertical. The Type tool's own edit menu is in `type_edit_menu_rows_tests`.
 
 use egui::Modifiers;
 use serde_json::json;
@@ -40,15 +40,5 @@ fn a_type_mask_edit_has_no_type_layer_rows() {
         for row in ["Select All", "Faux Bold", "Warp Text…"] {
             assert!(shown.iter().any(|l| l == row), "{tool:?}: {row} stays: {shown:?}");
         }
-    }
-}
-
-/// The Type tool's edit menu follows the measured order of #19575: the layer rows (Rasterize Type, Create Work Path,
-/// Convert to Shape, the orientation) live in the type layer menu, the edit menu keeps its Convert row and Warp Text.
-#[test]
-fn the_type_tools_edit_menu_keeps_its_own_rows() {
-    let (_, shown) = edit_menu(Tool::Type);
-    for row in ["Select All", "Faux Bold", "Convert to Paragraph Text", "Warp Text…"] {
-        assert!(shown.iter().any(|l| l == row), "the Type tool keeps {row}: {shown:?}");
     }
 }

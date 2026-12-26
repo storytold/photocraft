@@ -1,6 +1,5 @@
 //! #13463: a right-click on the canvas with the Custom Shape tool opens the Shape picker at the pointer, never a
-//! context menu, in every measured state (a pixel layer, a custom shape layer under or away from the pointer, Shift
-//! held, Path mode). Escape closes it; the Line tool keeps its own menu.
+//! context menu, also in Path mode and with Shift held. Escape closes it.
 
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
@@ -42,34 +41,6 @@ fn a_right_click_opens_the_shape_picker_at_the_pointer_not_a_menu() {
     assert!(!picker_open(&h), "Escape closes it");
 }
 
-#[test]
-fn every_measured_state_opens_the_picker() {
-    // Shift held.
-    let mut h = custom_shape();
-    let p = screen_of(h.state(), [150.0, 100.0]);
-    right_click(&mut h, p, Modifiers::SHIFT);
-    assert!(picker_open(&h) && !menu_open(&h), "Shift");
-    // A custom shape layer, inside it and away from it.
-    let mut h = custom_shape();
-    let name = h.state().ui.presets_ui.shape().to_string();
-    h.state_mut().run("shape.presets.place", json!({"preset": name, "rect": [100, 60, 100, 80]})).unwrap();
-    h.run_steps(2);
-    for at in [[150.0, 100.0], [20.0, 20.0]] {
-        let p = screen_of(h.state(), at);
-        right_click(&mut h, p, Modifiers::NONE);
-        assert!(picker_open(&h) && !menu_open(&h), "shape layer, at {at:?}");
-        h.key_press(Key::Escape);
-        h.run_steps(2);
-    }
-    // Path mode.
-    let mut h = custom_shape();
-    h.state_mut().ui.tool_options.shape_mode = craft::draw::ui::VectorMode::Path;
-    h.run_steps(2);
-    let p = screen_of(h.state(), [150.0, 100.0]);
-    right_click(&mut h, p, Modifiers::NONE);
-    assert!(picker_open(&h) && !menu_open(&h), "Path mode");
-}
-
 /// Command / Ctrl + right-click keeps the layer picker for every tool: the Shape picker doesn't take it over
 /// (CodeRabbit on #16181).
 #[test]
@@ -94,17 +65,6 @@ fn a_right_click_outside_the_image_keeps_the_pasteboard_menu() {
 }
 
 #[test]
-fn the_line_tool_keeps_its_menu() {
-    let mut h = custom_shape();
-    h.state_mut().ui.tool = Tool::Line;
-    h.run_steps(2);
-    let p = screen_of(h.state(), [150.0, 100.0]);
-    right_click(&mut h, p, Modifiers::NONE);
-    assert!(!picker_open(&h), "no Shape picker");
-    assert!(menu_open(&h), "the Line tool's menu");
-}
-
-#[test]
 fn a_pick_in_the_popover_sets_the_tools_shape() {
     use egui_kittest::kittest::{NodeT, Queryable};
     let mut h = custom_shape();
@@ -115,7 +75,10 @@ fn a_pick_in_the_popover_sets_the_tools_shape() {
         .find(|(_, name)| *name != current)
         .expect("another shape");
     let p = screen_of(h.state(), [150.0, 100.0]);
-    right_click(&mut h, p, Modifiers::NONE);
+    // Path mode and Shift open the same picker.
+    h.state_mut().ui.tool_options.shape_mode = craft::draw::ui::VectorMode::Path;
+    right_click(&mut h, p, Modifiers::SHIFT);
+    assert!(!menu_open(&h), "no context menu");
     // This is thumbnail-selection setup, so use the grid's explicit Expand action on its actual header.
     let headers: Vec<_> = h
         .query_all_by_label(&group)

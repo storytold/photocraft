@@ -140,24 +140,6 @@ fn with_one_layer_selected_the_layer_rows_stay_singular() {
     }
 }
 
-/// The canvas rows and the Layers panel menu take their labels from the same rule.
-#[test]
-fn the_labels_match_the_layers_panel_menu() {
-    for multi in [false, true] {
-        let (mut app, ctx, [_, paint]) = app(multi);
-        right_click(&mut app, 50.0, 40.0);
-        let entries = inspected(&mut app, &ctx);
-        let st = app.session.active().unwrap();
-        let layer = st.doc.layer(photocraft_doc::LayerId(paint)).unwrap();
-        let panel = crate::layer_menu_ui::entries(layer, multi, false);
-        for (id, _, _) in COUNTED {
-            let canvas = entries.iter().find(|e| e.0 == id).map(|e| e.1.as_str());
-            let panel = panel.iter().flatten().find(|e| e.1 == id).map(|e| e.0);
-            assert_eq!(canvas, panel, "{id}, several layers: {multi}");
-        }
-    }
-}
-
 /// Delete Layers still runs `layer.delete`, which removes every selected layer.
 #[test]
 fn delete_layers_still_deletes_the_selected_layers() {

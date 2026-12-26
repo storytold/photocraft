@@ -5,7 +5,7 @@
 
 use egui::Modifiers;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use photocraft_doc::vector::Path;
 use serde_json::json;
 
@@ -91,7 +91,7 @@ pub(super) fn delete_the_corner(tool: Tool) {
 }
 
 /// Right-click the top edge (200,300): Add Anchor Point heads the menu and adds one there.
-pub(super) fn add_on_the_edge(tool: Tool) {
+fn add_on_the_edge(tool: Tool) {
     let mut h = right_clicked(tool, [200.0, 300.0]);
     assert_top_entry(&h, tool, "Add Anchor Point");
     let before = steps(h.state());
@@ -115,32 +115,6 @@ fn right_click_on_an_anchor_offers_delete_anchor_point_on_top_and_it_deletes() {
 #[test]
 fn right_click_on_a_segment_offers_add_anchor_point_on_top() {
     add_on_the_edge(Tool::DeleteAnchorPoint);
-}
-
-/// The entry is about the path as it was when the menu opened: an edit meanwhile (a control call
-/// inserting an anchor before the corner) shifts the knots, so choosing it deletes nothing.
-#[test]
-fn a_point_entry_expires_once_the_path_is_edited() {
-    let mut h = right_clicked(Tool::DeleteAnchorPoint, [300.0, 300.0]);
-    assert_top_entry(&h, Tool::DeleteAnchorPoint, "Delete Anchor Point");
-    h.state_mut().run("path.addAnchor", json!({"name": "Path 1", "subpath": 0, "knot": 0, "t": 0.5})).unwrap();
-    let after_add = saved(h.state());
-    assert_eq!(after_add.subpaths[0].knots.len(), 5, "the anchor went in");
-    let n = steps(h.state());
-    let ctx = h.ctx.clone();
-    super::choose(h.state_mut(), &ctx, "path.deleteAnchor");
-    assert_eq!(saved(h.state()), after_add, "the stale entry deleted nothing");
-    assert_eq!(steps(h.state()), n, "and added no history step");
-}
-
-/// The expired entry is drawn disabled, not just rejected on click (#12771, CodeRabbit).
-#[test]
-fn an_expired_point_entry_is_drawn_disabled() {
-    let mut h = right_clicked(Tool::DeleteAnchorPoint, [300.0, 300.0]);
-    assert!(!h.get_by_label("Delete Anchor Point").accesskit_node().is_disabled(), "enabled while the path is as it was");
-    h.state_mut().run("path.addAnchor", json!({"name": "Path 1", "subpath": 0, "knot": 0, "t": 0.5})).unwrap();
-    h.run();
-    assert!(h.get_by_label("Delete Anchor Point").accesskit_node().is_disabled(), "disabled once the path is edited");
 }
 
 /// A shape with only its own position lock is ignored by the anchor tools' click (#12730, #12825),

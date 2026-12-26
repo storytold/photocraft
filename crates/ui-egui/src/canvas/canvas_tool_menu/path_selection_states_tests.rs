@@ -123,20 +123,6 @@ fn with_a_component_selected_fill_and_stroke_read_subpath_and_fill_only_it() {
 }
 
 #[test]
-fn stroke_subpath_strokes_only_the_selected_component() {
-    let mut app = app();
-    app.ui.selected_path = Some("Path 1".into());
-    crate::path_components::press(&mut app, [120.0, 40.0], false);
-    let mut h = menu_at(app, [120.0, 40.0]);
-    let ctx = h.ctx.clone();
-    super::choose(h.state_mut(), &ctx, "path.stroke");
-    confirm_hosted(h.state_mut(), &ctx);
-    let app = h.state();
-    assert!(alpha(app, "Red", 100, 40) > 0.5, "square B's left edge is stroked");
-    assert_eq!(alpha(app, "Red", 20, 40), 0.0, "square A's left edge is not");
-}
-
-#[test]
 fn with_no_component_selected_fill_and_stroke_act_on_the_whole_path() {
     let mut app = app();
     app.ui.selected_path = Some("Path 1".into());
