@@ -140,17 +140,15 @@ fn every_tools_control_has_its_own_tooltip_shown_on_hover_and_no_caption_line() 
     }
 
     // Either of the two older switches turns them off.
-    h.state_mut().session.edit_prefs(|p| p.interface.show_tooltips = false);
-    h.run_steps(3);
-    let (_, shown) = hover(&mut h, GRAPH);
-    assert!(shown.is_empty(), "the graph shows no tooltip with Interface's switch off: {shown:?}");
-    h.state_mut().session.edit_prefs(|p| {
-        p.interface.show_tooltips = true;
-        p.tools.show_tooltips = false;
-    });
-    h.run_steps(3);
-    for which in hovered {
-        let (_, shown) = hover(&mut h, which);
-        assert!(shown.is_empty(), "{which:?} shows no tooltip with Tooltips off: {shown:?}");
+    for (interface_on, tools_on) in [(false, true), (true, false)] {
+        h.state_mut().session.edit_prefs(|p| {
+            p.interface.show_tooltips = interface_on;
+            p.tools.show_tooltips = tools_on;
+        });
+        h.run_steps(3);
+        for which in hovered {
+            let (_, shown) = hover(&mut h, which);
+            assert!(shown.is_empty(), "{which:?}: Interface {interface_on}, Tools {tools_on}: {shown:?}");
+        }
     }
 }

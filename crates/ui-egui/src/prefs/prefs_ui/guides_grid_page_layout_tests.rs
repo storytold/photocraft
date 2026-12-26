@@ -96,6 +96,7 @@ fn the_rows_list_their_colours_and_styles_and_ok_saves_the_picks() {
     assert_eq!(shown(&h, "Slice line color").as_deref(), Some("#123abc"), "a colour the list lacks reads as it is stored");
     assert!(group(&h, "Slices").query_all_by_role(Role::ColorWell).next().is_none(), "Slices has no swatch");
     assert!(group(&h, "Grid").query_all_by_role(Role::ColorWell).next().is_some(), "the grid colour has its swatch");
+    assert!(h.query_by_label("Choose canvas guide color").is_some(), "the canvas guide colour has its swatch");
     // Smart Guides has a colour and a swatch but no style on its row.
     let smart = h.get_by_role_and_label(Role::ComboBox, "Smart guide color").rect();
     let on_row = h.query_all_by_role(Role::ComboBox).filter(|n| (n.rect().center().y - smart.center().y).abs() < smart.height() / 2.0).count();
@@ -104,6 +105,7 @@ fn the_rows_list_their_colours_and_styles_and_ok_saves_the_picks() {
     pick(&mut h, "Canvas guide color", "Green");
     assert_eq!(shown(&h, "Canvas guide color").as_deref(), Some("Green"));
     pick(&mut h, "Canvas guide style", "Dashed Lines");
+    pick(&mut h, "Grid color", "Black");
     pick(&mut h, "Grid style", "Dots");
     h.get_by_role_and_label(Role::CheckBox, "Show Slice Numbers").click();
     h.run_steps(3);
@@ -118,6 +120,7 @@ fn the_rows_list_their_colours_and_styles_and_ok_saves_the_picks() {
     let saved = &h.state().session.prefs().guides_grid_and_slices;
     assert_eq!(saved.guide_color, "#4aff4a");
     assert_eq!(saved.smart_guide_color, "#123456");
+    assert_eq!(saved.grid_color, "#000000");
     assert_eq!(saved.slice_color, "#123abc", "a colour the list lacks is kept");
     assert!(!saved.show_slice_numbers);
     assert_eq!(saved.guide_style, GuideLineStyle::Dashed);
