@@ -47,6 +47,11 @@ fn it_asks_once_for_all_picked_styles_and_no_keeps_them() {
     press(&mut h, Key::Enter);
     assert_eq!(names(&h), ["Quiet"]);
     assert!(!h.state().dialog_open(), "no second question");
+
+    let id = h.state().session.active().unwrap().doc.text_styles.paragraph[0].id;
+    h.state_mut().run("type.paragraphStyle.delete", json!({"id": id})).unwrap();
+    assert!(!h.state().dialog_open(), "the command itself does not ask");
+    assert!(names(&h).is_empty());
 }
 
 #[test]
@@ -61,7 +66,7 @@ fn a_style_renamed_meanwhile_is_kept() {
     press(&mut h, Key::Enter);
     assert!(!h.state().dialog_open());
     assert_eq!(names(&h), ["Louder", "Quiet", "Plain"]);
-    assert!(h.state().ui.status_error, "the status bar says why");
+    assert_eq!((h.state().ui.status.as_str(), h.state().ui.status_error), ("The document changed. Please request deletion again.", true));
 }
 
 #[test]
@@ -73,10 +78,7 @@ fn dont_show_again_is_the_panels_own_until_the_warnings_are_reset() {
     trash(&mut h);
     click(&mut h, Role::CheckBox, SKIP);
     press(&mut h, Key::Enter);
-    pick(&mut h, &["Quiet"]);
-    trash(&mut h);
-    assert!(!h.state().dialog_open());
-    assert_eq!(names(&h), ["Plain"], "deleted without a question");
+    assert_eq!(names(&h), ["Quiet", "Plain"]);
     drop(h);
 
     let (mut h, _) = launch(&files, "characterStyles");
@@ -88,6 +90,10 @@ fn dont_show_again_is_the_panels_own_until_the_warnings_are_reset() {
     drop(h);
 
     let (mut h, _) = launch(&files, "paragraphStyles");
+    pick(&mut h, &["Quiet"]);
+    trash(&mut h);
+    assert!(!h.state().dialog_open());
+    assert_eq!(names(&h), ["Loud", "Plain"], "deleted without a question");
     h.state_mut().run(RESET_WARNING_DIALOGS, json!({})).unwrap();
     pick(&mut h, &["Loud"]);
     trash(&mut h);
