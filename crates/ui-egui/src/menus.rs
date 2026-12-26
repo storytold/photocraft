@@ -257,6 +257,9 @@ mod type_work_path_ends_edit_tests;
 mod arrange_menu_icons_tests;
 
 #[cfg(test)]
+mod distribute_menu_icons_tests;
+
+#[cfg(test)]
 mod workspace_menu_entries_tests;
 
 #[cfg(test)]

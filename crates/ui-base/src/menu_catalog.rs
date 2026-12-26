@@ -899,3 +899,16 @@ pub const ARRANGE_ICONS: &[(&str, &str)] = &[
     ("window.arrange.sixUp", "arrange-six-up"),
     ("window.arrange.consolidateAllToTabs", "arrange-consolidate-all-to-tabs"),
 ];
+
+/// The icons of the Layer › Distribute entries, by command id: the ones the same commands have in the Move tool's
+/// options bar (the framework's `AlignAction`, #30490).
+pub const DISTRIBUTE_ICONS: &[(&str, &str)] = &[
+    ("layer.distribute.topEdges", "distribute_top"),
+    ("layer.distribute.verticalCenters", "distribute_vcenter"),
+    ("layer.distribute.bottomEdges", "distribute_bottom"),
+    ("layer.distribute.leftEdges", "distribute_left"),
+    ("layer.distribute.horizontalCenters", "distribute_hcenter"),
+    ("layer.distribute.rightEdges", "distribute_right"),
+    ("layer.distribute.horizontally", "distribute_horizontal"),
+    ("layer.distribute.vertically", "distribute_vertical"),
+];
