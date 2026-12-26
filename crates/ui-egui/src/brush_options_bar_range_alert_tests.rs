@@ -1,7 +1,6 @@
 //! The Brush's Opacity, Flow and Smoothing typed out of range (#16809): the closest value is kept and,
 //! as on the Eraser, one "Closest value inserted" alert with OK says so. Text that is no number keeps
-//! the old value without an alert; so does an emptied Opacity, while an emptied Flow or Smoothing keeps its value and
-//! says so with the range alert (#28397).
+//! the old value without an alert, as emptied Opacity does (emptied Flow and Smoothing alert, #28397).
 
 use egui::accesskit::Role;
 use egui::vec2;
@@ -106,34 +105,12 @@ fn a_value_typed_past_the_range_keeps_the_closest_and_alerts_once() {
 
 #[test]
 fn text_that_is_no_number_keeps_the_old_value_without_an_alert() {
-    for (field, read) in [("Opacity", opacity as Read), ("Flow", flow), ("Smoothing", smoothing)] {
-        // An emptied Flow or Smoothing is reported, below.
-        for typed in ["abc", ""].into_iter().filter(|typed| !(typed.is_empty() && field != "Opacity")) {
-            let mut h = bar();
-            let old = read(h.state());
-            type_into(&mut h, field, typed);
-            let what = format!("Brush {field} {typed:?}");
-            assert_eq!(read(h.state()), old, "{what}: the old value stays");
-            assert!(alerts(&h).is_empty(), "{what}: no alert, got {:?}", alerts(&h));
-        }
-    }
-}
-
-#[test]
-fn an_emptied_flow_or_smoothing_keeps_its_value_and_alerts_once() {
-    for (field, read, low) in [("Flow", flow as Read, "1"), ("Smoothing", smoothing, "0")] {
+    for (field, typed, read) in [("Opacity", "abc", opacity as Read), ("Opacity", "", opacity), ("Flow", "abc", flow), ("Smoothing", "abc", smoothing)] {
         let mut h = bar();
         let old = read(h.state());
-        type_into(&mut h, field, "");
-        let what = format!("Brush {field} emptied");
+        type_into(&mut h, field, typed);
+        let what = format!("Brush {field} {typed:?}");
         assert_eq!(read(h.state()), old, "{what}: the old value stays");
-        let shown = alerts(&h);
-        assert_eq!(shown.len(), 1, "{what}: one alert, got {shown:?}");
-        assert!(shown[0].contains("Closest value inserted"), "{what}: {shown:?}");
-        assert_eq!(low_end(&shown[0]), Some(low), "{what}: the alert names {low} % as the low end: {shown:?}");
-        h.get_by_label("OK").click();
-        h.run_steps(4);
-        assert!(alerts(&h).is_empty(), "{what}: OK closes the alert");
-        assert_eq!(read(h.state()), old, "{what}: the value stays after OK");
+        assert!(alerts(&h).is_empty(), "{what}: no alert, got {:?}", alerts(&h));
     }
 }

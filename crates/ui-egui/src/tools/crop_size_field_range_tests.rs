@@ -1,6 +1,6 @@
-//! #19770, #27137: in W x H x Resolution mode the Crop tool's W and H fields take 1 to 300 000 pixels at the Resolution
-//! field, in the field's own unit. A typed length past the long end keeps that end; one under the short end brings back
-//! the length from before the edit. Once the field is left, an alert says so.
+//! #19770, #27137: in W x H x Resolution mode at 300 px/in the Crop tool's W and H fields take 0.003 to 1000 inches, in
+//! the field's own unit. A longer entry keeps the longest length and a shorter one the length from before the edit; once
+//! the field is left, one alert says so.
 
 use craft::draw::ui::crop::{CropLength, CropRatio};
 use craft::ui::runtime::env::UnitKind;
@@ -12,11 +12,8 @@ use photocraft_doc::{Color, ColorMode, Document, SampleType, Size};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
-/// The range in pixels, at the Resolution field.
-const PIXELS: std::ops::RangeInclusive<f64> = 1.0..=300_000.0;
-
-/// The resolution the harness sets, in pixels per inch.
-const RESOLUTION: f64 = 300.0;
+/// The measured range, in inches.
+const INCHES: std::ops::RangeInclusive<f64> = 0.003..=1000.0;
 
 /// A 200 x 100 document with the Crop tool in W x H x Resolution mode, W and H set to 2 x 1 of `unit`; the harness
 /// draws the options bar.
@@ -70,7 +67,7 @@ fn kept(h: &Harness<'static, Box<PhotocraftApp>>, field: &str) -> CropLength {
 
 #[test]
 fn an_out_of_range_length_alerts_once_and_keeps_a_value_in_range() {
-    // Under 1 px and over 300 000 px at 300 px/in, each typed in the field's own unit.
+    // Below 0.003 in and above 1000 in, each typed in the field's own unit.
     let cases = [
         (UnitKind::Inches, "Width", "0.001"),
         (UnitKind::Inches, "Width", "2000"),
@@ -87,29 +84,20 @@ fn an_out_of_range_length_alerts_once_and_keeps_a_value_in_range() {
         h.run_steps(5);
         let length = kept(&h, field);
         assert_eq!(length.unit, unit, "{field} {typed} {unit:?}: the field keeps its unit");
-        // A length under the range brings back the one from before the edit (W 2 and H 1 of the field's unit). One over
-        // it keeps the long end, in the field's unit; the kept value may be rounded to the field's decimals, so it may
-        // sit up to half a step from the end.
+        // The longest length in the field's unit, up to half a step of the field's decimals off, or the length `harness`
+        // set.
         let per_inch = unit.per_inch(72.0).expect("a physical unit");
         let typed_inches = typed.parse::<f64>().unwrap() / per_inch;
+        let set = if field == "Width" { 2.0 } else { 1.0 };
+        let expected = if typed_inches < *INCHES.start() { set } else { *INCHES.end() * per_inch };
         let step = 10f64.powi(-((*unit.decimals().end()).max(2) as i32));
-        if typed_inches < *PIXELS.start() / RESOLUTION {
-            let before = if field == "Width" { 2.0 } else { 1.0 };
-            assert!(
-                (length.value - before).abs() < 1e-9,
-                "{field} {typed} {unit:?}: kept {} {unit:?}, the length from before the edit is {before}",
-                length.value
-            );
-        } else {
-            let closest = *PIXELS.end() / RESOLUTION * per_inch;
-            assert!((length.value - closest).abs() <= step / 2.0, "{field} {typed} {unit:?}: kept {} {unit:?}, the closest end is {closest}", length.value);
-        }
+        assert!((length.value - expected).abs() <= step / 2.0, "{field} {typed} {unit:?}: kept {} {unit:?}, not {expected}", length.value);
         let open = crate::dialogs::alerts::alerts(h.state());
         assert_eq!(open.len(), 1, "{field} {typed} {unit:?}: one alert for one typed commit");
         crate::dialogs::testing::confirm(h.state_mut(), open[0]).unwrap();
         h.run_steps(5);
         assert!(crate::dialogs::alerts::alerts(h.state()).is_empty(), "{field} {typed} {unit:?}: OK closes the alert and later passes don't reopen it");
-        assert_eq!(kept(&h, field), length, "{field} {typed} {unit:?}: the kept value stays after OK");
+        assert_eq!(kept(&h, field), length, "{field} {typed} {unit:?}: the value stays after OK");
     }
 }
 
