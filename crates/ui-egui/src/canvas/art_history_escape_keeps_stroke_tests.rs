@@ -1,4 +1,4 @@
-//! #31976: Escape during an Art History Brush drag ends the stroke there and keeps it as one history state.
+//! #31976, #33987: Escape during an Art History Brush or History Brush drag ends the stroke there and keeps it as one history state.
 
 use egui::Modifiers;
 use serde_json::json;
@@ -112,4 +112,49 @@ fn escape_keeps_a_pen_stroke_too() {
     settle(&mut app);
     assert_eq!(restored(&app), kept, "the release paints nothing");
     assert_eq!(steps(&app), before + 1, "one state for the stroke");
+}
+
+/// #33987: a mouse History Brush stroke is kept the same way, with the pixels a release there gives. Not measured, so
+/// still dropped: Airbrush, and the Eraser's Erase to History, which paints as the History Brush.
+#[test]
+fn escape_keeps_the_history_brush_stroke_like_a_release_there() {
+    let dragging = |tool: Tool, airbrush: bool| {
+        let mut app = app();
+        app.ui.tool = tool;
+        app.ui.tool_options.erase_to_history = tool == Tool::Eraser;
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        app.run("tools.setBrush", json!({"brush": {"size": 20.0, "hardness": 1.0, "smoothing": {"amount": 0.0}}})).unwrap();
+        app.session.tools.brush.build_up = airbrush;
+        press(&mut app, [40.0, 70.0], NONE);
+        move_to(&mut app, [120.0, 70.0], NONE);
+        assert_eq!(crate::canvas::paint_tool::stroking(&app).map(|s| s.tool), Some(Tool::HistoryBrush));
+        app
+    };
+    let mut released = dragging(Tool::HistoryBrush, false);
+    release(&mut released, [120.0, 70.0], NONE);
+
+    let mut app = dragging(Tool::HistoryBrush, false);
+    let before = steps(&app);
+    key(&mut app, egui::Key::Escape, NONE);
+    assert_eq!(steps(&app), before + 1, "Escape commits the stroke");
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("History Brush"));
+    move_to(&mut app, [300.0, 70.0], NONE);
+    release(&mut app, [360.0, 70.0], NONE);
+    assert_eq!(steps(&app), before + 1, "the release adds no state");
+    assert!(restored(&app).contains(&80), "the restored part stays");
+    assert_eq!(restored(&app), restored(&released), "it ends where a release there would");
+
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(restored(&app), Vec::<i32>::new(), "one Undo removes the stroke");
+    press(&mut app, [200.0, 70.0], NONE);
+    move_to(&mut app, [240.0, 70.0], NONE);
+    release(&mut app, [240.0, 70.0], NONE);
+    assert_eq!(steps(&app), before + 1, "the next stroke is one state");
+    assert!(restored(&app).contains(&220), "and paints");
+
+    for (tool, airbrush) in [(Tool::HistoryBrush, true), (Tool::Eraser, false)] {
+        let mut app = dragging(tool, airbrush);
+        key(&mut app, egui::Key::Escape, NONE);
+        assert_eq!(steps(&app), before, "{tool:?}, Airbrush {airbrush}: the stroke is dropped");
+    }
 }
