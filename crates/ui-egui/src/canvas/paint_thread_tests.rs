@@ -24,7 +24,7 @@ fn app_for(tool: Tool) -> Box<PhotocraftApp> {
 }
 
 /// The pen moves along the stroke to x 120, one pass per move. Each pass feeds the live stroke and,
-/// with `LIVE_STROKE_WAIT` at `Duration::MAX` in tests, waits until it has painted, so the moves run
+/// with `live_stroke_wait` giving `Duration::MAX` in tests, waits until it has painted, so the moves run
 /// before the thread is held: a pass would wait for a held step for ever.
 fn move_along(app: &mut PhotocraftApp) {
     for x in (30..=120).step_by(10) {
@@ -77,7 +77,7 @@ fn a_restarted_preview_queues_the_held_points_instead_of_rendering_them() {
         let stroke = state.stroke.as_ref().expect("a stroke is held");
         let held = stroke.points.len();
         assert!(held > 2, "{tool:?}: the drag holds several points");
-        let live = super::strokes::begin_live_stroke(&app, stroke).unwrap_or_else(|| panic!("{tool:?}: the preview restarts"));
+        let live = super::strokes::begin_live_stroke(&mut app, stroke).unwrap_or_else(|| panic!("{tool:?}: the preview restarts"));
         assert!(live.fed() < held, "{tool:?}: {} of {held} held points were rendered at the restart", live.fed());
         app.canvas_tools.paint = state;
     }

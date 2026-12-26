@@ -100,7 +100,10 @@ fn native_color_in(st: &DocState, at: [f64; 2], size: u32, zoom: f64, source: Sa
 /// other documents, a channel or mask view, and stacks the Lab compositor leaves to the RGB one.
 pub(crate) fn native_lab(app: &PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource) -> Option<[f32; 3]> {
     let st = app.session.active()?;
-    if st.channel_view.target != ChannelTarget::Composite || st.doc.quick_mask.is_some() || photocraft_engine::mask_view_cmds::current(st).is_some() {
+    if st.channel_view.target != ChannelTarget::Composite
+        || st.channel_view.quick_mask_takes_composite(&st.doc)
+        || photocraft_engine::mask_view_cmds::current(st).is_some()
+    {
         return None;
     }
     let zoom = f64::from(app.current_zoom());
@@ -112,7 +115,7 @@ pub(crate) fn native_pick(app: &PhotocraftApp, at: [f64; 2], size: SampleSize, s
     if inactive_source(app).is_some() {
         return None;
     }
-    if eyedropper_mask_source(app, source).is_some() || super::paint_target(app) != json!("pixels") {
+    if eyedropper_mask_source(app, source).is_some() || !picks_in_colour(app) {
         return None;
     }
     native_color(app, at, size, source)
@@ -152,7 +155,7 @@ fn inactive_pick_from(
     let mask_source = matches!(source, SampleSource::Current | SampleSource::CurrentAndBelow) || !view.layer_mask.is_some_and(|v| v.filter);
     let source = SampleLayers::parse(source.id())?;
     let shown_mask = view.shown_layer_mask(&st.doc);
-    let plane = if view.target == ChannelTarget::Composite
+    let plane = if view.quick_mask_targeted(&st.doc)
         && let Some(channel) = &st.doc.quick_mask
     {
         Some(&channel.surface)
@@ -204,8 +207,15 @@ fn sample_color_at_zoom(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize,
     }
 }
 
+/// Whether a pick from the image keeps its colour: the paint target is pixels, or an adjustment layer's own content,
+/// which only painting sends on to the layer's mask (#32923). A selected colour channel still picks a grey.
+fn picks_in_colour(app: &PhotocraftApp) -> bool {
+    super::paint_target(app) == json!("pixels")
+        || (crate::brush_refusal::adjustment_content_targeted(app) && app.session.active().is_some_and(|st| st.channel_view.target == ChannelTarget::Composite))
+}
+
 /// What the Eyedropper picks at document point `at`: the targeted raster mask's value when the mask
-/// source applies, else the colour (grey unless the paint target is pixels).
+/// source applies, else the colour (grey unless [`picks_in_colour`]).
 pub fn pick(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource) -> Option<[f32; 3]> {
     if let Some(target) = inactive_source(app) {
         return scoped_pick(app, target, at, size, source).map(|(rgb, _)| rgb);
@@ -213,8 +223,7 @@ pub fn pick(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source: Sam
     if let Some((surface, canvas)) = targeted_mask_source(app) {
         return sample_gray_plane(surface, canvas, at, size.pixels());
     }
-    sample_color(app, at, size, source)
-        .map(|rgb| if super::paint_target(app) == json!("pixels") { rgb } else { [photocraft_color::convert::rgb_to_gray(rgb); 3] })
+    sample_color(app, at, size, source).map(|rgb| if picks_in_colour(app) { rgb } else { [photocraft_color::convert::rgb_to_gray(rgb); 3] })
 }
 
 /// Whether document point `at` lies off the active document's image, on the pasteboard around it.
@@ -230,7 +239,7 @@ pub fn samples_mask(app: &PhotocraftApp, source: SampleSource) -> bool {
     eyedropper_mask_source(app, source).is_some()
 }
 
-/// The pasteboard's colour as the canvas draws it (#11755): the canvas colour of the active document's slot in
+/// The pasteboard's plain fill (#11755), without the pattern, shadow and border line the canvas draws over it: the canvas colour of the active document's slot in
 /// Preferences › Interface (`prefs_ui::pasteboard_slot`), else black in Full Screen Mode and the theme's canvas surface otherwise (`document_display::pasteboard_color`).
 pub fn pasteboard_rgb(app: &PhotocraftApp) -> [f32; 3] {
     let color = match crate::prefs_ui::pasteboard_color(app) {
@@ -322,7 +331,7 @@ fn targeted_mask_source(app: &PhotocraftApp) -> Option<(&photocraft_raster::Surf
     let st = app.session.active()?;
     // Painting can implicitly edit an adjustment's mask even with its content thumbnail selected.
     let targeted = app.ui.mask_target || st.channel_view.target == ChannelTarget::LayerMask || mask_view_cmds::current(st).is_some_and(|v| !v.filter);
-    if !targeted || st.doc.quick_mask.is_some() || !app.layer_mask_targeted() {
+    if !targeted || st.channel_view.quick_mask_takes_composite(&st.doc) || !app.layer_mask_targeted() {
         return None;
     }
     let mask = st.doc.layer(st.active_layer?)?.mask.as_ref()?;
