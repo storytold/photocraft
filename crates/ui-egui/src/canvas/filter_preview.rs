@@ -131,6 +131,8 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         };
         (id, cmd, params)
     };
+    // A paused action step's editor previews the layers its OK changes, not the selected ones.
+    let params = crate::actions::with_step_receiver(app, id, params);
     crate::actions::authorize_panel_preview(app, id, &cmd, &params).ok()?;
     // A dialog automation drove previews only what the policy lets it confirm: the preview reads
     // the same files (a Displace map, a Color Lookup file) and the client can screenshot it.

@@ -2692,6 +2692,31 @@ fn a_warp_text_step_with_its_dialog_on_warps_its_recorded_layers_not_the_selecti
     assert!(!is_warped(&app, locked), "the selected, locked layer is not");
 }
 
+/// #32434: the canvas preview of a paused Warp Text step shows the layer its OK warps, the recorded one, not the
+/// selected one, whether the step names it in `layers` or in `layer`.
+#[test]
+fn a_paused_warp_text_step_previews_its_recorded_layer_not_the_selection() {
+    for key in ["layers", "layer"] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let [recorded, selected] = two_type_layers_the_selected_one_locked(&mut app);
+        let mut params = json!({"style": "arc"});
+        params[key] = if key == "layer" { json!(recorded) } else { json!([recorded]) };
+        let mut action = new_action("Warp", vec![("type.warpText".into(), params)]);
+        action.dialogs.insert(0);
+        add_action(&mut app, action);
+        play(&mut app, &json!({"action": "Warp"})).unwrap();
+        let ctx = app.ctx().clone();
+        crate::canvas::ensure_filter_preview(&mut app, 0, &ctx);
+        let preview = app.filter_preview.as_ref().and_then(|p| p.result.clone()).unwrap_or_else(|| panic!("{key}: a preview"));
+        let warped = |id: u64| match &preview.layer(photocraft_doc::LayerId(id)).unwrap().content {
+            photocraft_doc::LayerContent::Text(text) => text.warp.is_some(),
+            _ => panic!("a type layer"),
+        };
+        assert!(warped(recorded), "{key}: the recorded layer is warped in the preview");
+        assert!(!warped(selected), "{key}: the selected layer is not");
+    }
+}
+
 /// #32434: a Record Again whose Warp Text the run would refuse for a position lock says so at OK, with the editor and
 /// the stored step as they were: the settings are not lost.
 #[test]

@@ -40,6 +40,8 @@ fn subject(app: &PhotocraftApp, dialog: &HostedParamDialog) -> Option<Subject> {
         return None;
     }
     let params = app.with_mask_target(key, crate::filter_dialog::command_params(key, dialog.fields()));
+    // The same receiver as the canvas preview, so both plan the same factor.
+    let params = crate::actions::with_step_receiver(app, dialog.id(), params);
     Some(Subject { command: key.to_owned(), params, previewed: crate::smart_ui::preview_command(key, key, &captured).to_owned() })
 }
 

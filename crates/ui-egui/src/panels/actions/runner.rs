@@ -1273,16 +1273,31 @@ pub(crate) fn run_paused(app: &mut PhotocraftApp, token: u64, command: &str, par
     run_paused_command(app, token, command, params)
 }
 
-/// [`run_step_dialog`] for the playback `token` names, which Check Spelling holds itself.
-fn run_paused_command(app: &mut PhotocraftApp, token: u64, command: &str, params: Value) -> Result<Value, String> {
-    let paused = app.paused_playbacks.paused.get(&token).ok_or("this dialog doesn't belong to a paused action")?;
-    let mut params = params;
+/// Give the editor answer `params` the receiver the paused step names, which the editor has no rows for: `layer`
+/// unless the answer names one, and `layers` in place of the selection the editor opened on (Warp Text).
+fn add_step_receiver(paused: &PausedPlayback, params: &mut Value) {
     if let (Some(layer), Some(object)) = (&paused.explicit_layer, params.as_object_mut()) {
         object.entry("layer").or_insert_with(|| layer.clone());
     }
     if let (Some(layers), Some(object)) = (&paused.explicit_layers, params.as_object_mut()) {
         object.insert("layers".into(), layers.clone());
     }
+}
+
+/// The `params` a preview of `dialog` runs: on the receiver OK will use when a paused step opened it
+/// ([`add_step_receiver`]), else as they are.
+pub(crate) fn with_step_receiver(app: &PhotocraftApp, dialog: DialogId, mut params: Value) -> Value {
+    if let Some(paused) = token_of(app, dialog).and_then(|token| app.paused_playbacks.paused.get(&token)) {
+        add_step_receiver(paused, &mut params);
+    }
+    params
+}
+
+/// [`run_step_dialog`] for the playback `token` names, which Check Spelling holds itself.
+fn run_paused_command(app: &mut PhotocraftApp, token: u64, command: &str, params: Value) -> Result<Value, String> {
+    let paused = app.paused_playbacks.paused.get(&token).ok_or("this dialog doesn't belong to a paused action")?;
+    let mut params = params;
+    add_step_receiver(paused, &mut params);
     crate::filter_dialog::add_hidden_values(&mut params, &paused.hidden);
     check_menu_editor(app, paused, command, &params)?;
     if let Some(receiver) = paused.filter_receiver
