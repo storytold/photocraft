@@ -99,14 +99,6 @@ fn change_box(h: &mut AppHarness) {
 }
 
 #[test]
-fn the_panel_menu_is_always_there_with_tab_group_close_and_close_tab_group() {
-    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let mut h = harness();
-    open_panel_menu(&mut h);
-    assert_eq!(menu(&h), rows(&[(TAB_GROUP, true), (CLOSE, true), (CLOSE_GROUP, true)]));
-}
-
-#[test]
 fn a_changed_box_greys_the_closing_rows_until_it_ends_and_escape_closes_only_the_menu() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = harness();

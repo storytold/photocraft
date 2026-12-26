@@ -86,7 +86,7 @@ fn open_panel_menu(h: &mut AppHarness, panel: &str) {
 }
 
 #[test]
-fn a_docked_panel_menu_starts_with_the_tab_group_submenu_of_its_tabs() {
+fn a_docked_panel_menu_starts_with_the_tab_group_submenu_and_picking_a_tab_shows_it() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = harness();
     let strip = tab_strip(&h, "Layers");
@@ -102,17 +102,9 @@ fn a_docked_panel_menu_starts_with_the_tab_group_submenu_of_its_tabs() {
     assert_eq!(labels, strip.iter().map(String::as_str).collect::<Vec<_>>(), "the submenu lists the group's tabs in tab order");
     let checked: Vec<&str> = tabs.iter().filter(|row| row.checked).map(|row| row.label.as_str()).collect();
     assert_eq!(checked, ["Layers"], "only the active tab is checked");
-}
 
-#[test]
-fn picking_a_tab_in_the_submenu_makes_it_the_active_one() {
-    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let mut h = harness();
-    let other = tab_strip(&h, "Layers").into_iter().find(|label| label != "Layers").expect("another tab in the Layers group");
-    open_panel_menu(&mut h, "Layers");
-    let tab_group = menu_rows(&h, TAB_GROUP)[0].at;
-    hover(&mut h, tab_group);
-    let row = menu_rows(&h, "Layers").into_iter().find(|row| row.label == other).expect("the other tab's row");
+    let other = strip.into_iter().find(|label| label != "Layers").expect("another tab in the Layers group");
+    let row = tabs.into_iter().find(|row| row.label == other).expect("the other tab's row");
     click(&mut h, row.at);
     h.run_steps(4);
     assert!(h.query_by_role_and_label(Role::TabPanel, &other).is_some(), "{other} is the shown panel now");
