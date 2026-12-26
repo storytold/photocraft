@@ -310,15 +310,25 @@ pub fn preview_glyph(engine: &mut crate::TextEngine, style: &CharStyle, id: u32,
     // A laid-out character sets the face up (variations, synthetic bold and slant); the glyph then takes its place.
     let charmap = font.charmap();
     let mapped = |c: &char| charmap.map(*c).is_some_and(|g| g.to_u32() != 0);
-    // A face with no letter or digit takes any listed character it maps (not the space, which may lay out no glyph), so
-    // the layout stays in the listed face and keeps its coordinates and synthesis.
-    let probe = ['A', 'a', '0']
+    // A face with no letter or digit takes a listed character it maps (not the space), so the layout stays in the
+    // listed face and keeps its coordinates and synthesis. A character that lays out no glyph (a zero-width one the
+    // shaper drops) is passed over for the next; only when none lays out does the unmapped 'A' stand in.
+    let probes = ['A', 'a', '0']
         .into_iter()
         .find(mapped)
-        .or_else(|| mapped_chars(&font).map(|(c, _)| c).find(|c| c.is_alphanumeric()))
-        .or_else(|| mapped_chars(&font).map(|(c, _)| c).find(|&c| c != ' ' && is_listed(c)))
-        .unwrap_or('A');
-    let mut layout = char_layout(engine, style, probe, px as f32);
+        .into_iter()
+        .chain(mapped_chars(&font).map(|(c, _)| c).filter(|c| c.is_alphanumeric()).take(1))
+        .chain(mapped_chars(&font).map(|(c, _)| c).filter(|&c| c != ' ' && is_listed(c)).take(8))
+        .chain(std::iter::once('A'));
+    let mut layout = None;
+    for probe in probes {
+        let candidate = char_layout(engine, style, probe, px as f32);
+        if !candidate.glyphs.is_empty() {
+            layout = Some(candidate);
+            break;
+        }
+    }
+    let mut layout = layout?;
     let mut glyph = *layout.glyphs.first()?;
     let mut face = layout.faces.get(glyph.face as usize)?.clone();
     let same_file = face.font.data.id() == listed.data.id() || face.font.data.as_ref() == listed.data.as_ref();
