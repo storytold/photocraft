@@ -30,6 +30,7 @@ fn merge_uses_the_target_name_and_position_and_keeps_hidden_layers() {
         (None, Some("Kid1"), false, "Kid1", &["Hid", "Kid1"]),
         (None, None, false, "Top", &["Hid", "Top"]),
         (None, Some("Clip"), true, "Top", &["Hid", "Top"]),
+        (None, Some("Hid"), true, "Layer 0", &["Layer 0", "Hid"]),
         (Some(false), Some("Top"), false, "Top", &["Background", "Hid", "Top"]),
         (Some(true), Some("Top"), false, "Background", &["Background", "Hid"]),
     ] {

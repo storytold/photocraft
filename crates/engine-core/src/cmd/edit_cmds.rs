@@ -1065,12 +1065,12 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         let mut name = base.name.clone();
         if !is_background {
             let top = *visible.last().ok_or_else(|| EngineError::Other("no visible layers".into()))?;
-            if active.is_none() || (selected.len() > 1 && selected.contains(&doc.layers[top].id)) {
+            let shown = active.and_then(|id| doc.path_of(id)).filter(|path| doc.shown_at(path));
+            if active.is_none() || (shown.is_some() && selected.len() > 1 && selected.contains(&doc.layers[top].id)) {
                 position = top;
                 name = doc.layers[top].name.clone();
             } else if selected.len() <= 1
-                && let Some(path) = active.and_then(|id| doc.path_of(id))
-                && doc.shown_at(&path)
+                && let Some(path) = shown
                 && let (Some(&root), Some(layer)) = (path.first(), doc.layer_at(&path))
             {
                 // A child contributes its name, but the result replaces its root group.
