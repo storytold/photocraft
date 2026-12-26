@@ -21,9 +21,10 @@ fn styles(h: &AppHarness) -> &[ParagraphStyleDef] {
     &h.state().session.active().unwrap().doc.text_styles.paragraph
 }
 
-/// Whether the text overrides its style.
-fn overridden(h: &mut AppHarness) -> bool {
-    h.state_mut().run("type.paragraphStyle.list", json!({})).unwrap()["current"]["paragraphOverride"] == json!(true)
+/// The text's paragraph style, and whether the text overrides it.
+fn current(h: &mut AppHarness) -> (Option<u64>, Option<bool>) {
+    let list = h.state_mut().run("type.paragraphStyle.list", json!({})).unwrap();
+    (list["current"]["paragraph"].as_u64(), list["current"]["paragraphOverride"].as_bool())
 }
 
 #[test]
@@ -49,14 +50,15 @@ fn the_paragraph_styles_panel_has_four_bottom_buttons_greyed_without_a_document(
 fn clear_override_and_redefine_run_the_paragraph_commands() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = centred();
-    assert!(overridden(&mut h));
+    let loud = Some(u64::from(styles(&h)[0].id));
+    assert_eq!(current(&mut h), (loud, Some(true)));
     click(&mut h, BUTTONS[0]);
-    assert!(!overridden(&mut h), "Clear Override");
+    assert_eq!(current(&mut h), (loud, Some(false)), "Clear Override");
     assert_eq!(styles(&h)[0].para_attrs.get("align"), None, "the style keeps its alignment");
 
     let mut h = centred();
     click(&mut h, BUTTONS[1]);
-    assert!(!overridden(&mut h), "Redefine");
+    assert_eq!(current(&mut h), (loud, Some(false)), "Redefine");
     assert_eq!(styles(&h)[0].para_attrs.get("align").and_then(Value::as_str), Some("Center"), "the style takes the text's alignment");
 }
 
@@ -66,9 +68,10 @@ fn both_menus_still_open_style_options_and_duplicate_a_paragraph_style() {
     for row in [false, true] {
         let mut h = centred();
         pick(&mut h, row, "Style Options…");
-        assert!(h.state().ui.type_panels.options.is_some(), "row menu: {row}");
+        assert_eq!(h.state().ui.type_panels.options, Some((true, styles(&h)[0].id)), "row menu: {row}");
         let mut h = centred();
         pick(&mut h, row, "Duplicate Style");
-        assert_eq!(styles(&h).len(), 2, "row menu: {row}");
+        let [loud, copy] = styles(&h) else { panic!("one more style, row menu: {row}") };
+        assert_eq!((&copy.char_attrs, &copy.para_attrs), (&loud.char_attrs, &loud.para_attrs), "row menu: {row}");
     }
 }
