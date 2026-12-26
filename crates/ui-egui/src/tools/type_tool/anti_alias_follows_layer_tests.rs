@@ -113,3 +113,48 @@ fn new_text_starts_with_the_method_of_the_last_active_text_layer() {
         run(&mut app, "layer.select", json!({"layer": crisp}));
     }
 }
+
+/// Clearing new text and choosing the layer that was active before by its Layers row: the row click is a choice of the
+/// user's, so that layer's method is the tool's, although the layer was active again already.
+#[test]
+fn a_layers_row_click_after_empty_new_text_takes_that_layers_method() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "depth": 32})).unwrap();
+    let crisp = app.run("type.create", json!({"text": "Abc", "size": 24, "x": 40, "y": 200})).unwrap()["layer"].as_u64().unwrap();
+    app.run("type.edit", json!({"layer": crisp, "antialias": "crisp"})).unwrap();
+    app.ui.tool = Tool::Type;
+    run(&mut app, "layer.select", json!({"layer": crisp}));
+    assert_eq!(app.ui.tool_options.type_aa, "crisp");
+    app.ui.tool_options.type_aa = "sharp".into();
+    frame(&mut app);
+    new_text(&mut app, 540.0);
+    let id = app.ui.text_edit.as_ref().unwrap().layer;
+    run(&mut app, "type.edit", json!({"layer": id, "text": ""}));
+
+    crate::type_tool::commit_before_selecting(&mut app, &[crisp], false);
+    run(&mut app, "layer.select", json!({"layer": crisp}));
+    assert!(app.ui.text_edit.is_none());
+    assert_eq!(app.ui.tool_options.type_aa, "crisp");
+}
+
+/// Cancel that keeps the new layer (another step of its own comes after the session's creation): the method the undo
+/// restores on that layer is followed, not kept as the tool's.
+#[test]
+fn cancel_that_keeps_the_new_layer_follows_its_restored_method() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "depth": 32})).unwrap();
+    app.ui.tool = Tool::Type;
+    frame(&mut app);
+    assert_eq!(new_text(&mut app, 80.0), AntiAlias::Sharp);
+    super::host::type_text(&mut app, "Word");
+    let ed = app.ui.text_edit.as_ref().unwrap();
+    let (id, session) = (ed.layer, ed.session.clone());
+    run(&mut app, "layer.setProps", json!({"layer": id, "opacity": 0.5}));
+    run(&mut app, "type.edit", json!({"layer": id, "antialias": "none", "coalesce": session}));
+    assert_eq!(app.ui.tool_options.type_aa, "none");
+    cancel(&mut app);
+    frame(&mut app);
+    let layer = text_layer(&app.session.active().unwrap().doc, LayerId(id)).expect("the layer is kept");
+    assert_eq!(layer.antialias, AntiAlias::Sharp);
+    assert_eq!(app.ui.tool_options.type_aa, "sharp");
+}

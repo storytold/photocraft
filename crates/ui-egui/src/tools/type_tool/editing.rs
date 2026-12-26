@@ -500,6 +500,9 @@ pub fn commit_with(app: &mut PhotocraftApp, _mods: egui::Modifiers) {
 pub(crate) fn commit_before_selecting(app: &mut PhotocraftApp, selected: &[u64], toggle: bool) {
     let switches = toggle || (selected.len() > 1 && app.ui.text_edit.as_ref().is_some_and(|ed| !selected.contains(&ed.layer)));
     commit_ending(app, !switches);
+    // The row click is the user's choice, also of the layer that new text which left none made active again: the tool
+    // takes its method (#28616).
+    app.ui.type_aa_followed = None;
 }
 
 /// End a matching nonempty ordinary Type creation before Lock All makes its target uneditable.
@@ -737,7 +740,7 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         if current_text(app, LayerId(ed.layer)).is_some() {
             cancel_mask(app, &ed);
         }
-        super::chosen_preset::new_text_gone(app, &ed.session);
+        super::chosen_preset::new_text_gone(app, &ed.session, true);
         return;
     }
     // #17919: a Multichannel document prints the glyphs into its active inks in the same step.
@@ -763,7 +766,7 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
     }
     if text.trim().is_empty() && ed.created {
         let _ = app.run("layer.delete", json!({"layer": ed.layer}));
-        super::chosen_preset::new_text_gone(app, &ed.session);
+        super::chosen_preset::new_text_gone(app, &ed.session, true);
     } else if ed.created {
         let name = photocraft_engine::type_cmds::layer_name(&text);
         let _ = app.run("type.edit", json!({"layer": ed.layer, "name": name, "coalesce": ed.session}));
@@ -1030,7 +1033,8 @@ pub fn cancel(app: &mut PhotocraftApp) {
         undo_session(app, &ed);
     }
     if ed.created {
-        super::chosen_preset::new_text_gone(app, &ed.session);
+        // A step of its own can keep the new layer (#12047): its method, restored by the undo, is then to be followed.
+        super::chosen_preset::new_text_gone(app, &ed.session, ed.mask || current_text(app, LayerId(ed.layer)).is_none());
     }
 }
 
