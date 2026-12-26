@@ -292,7 +292,9 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
     let new_path = crate::filters_ext::map_path(&new).is_some();
     let (displace, edited_params, color_balance_choice, label) = {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-        let sm = smart(doc, layer_param(s, p)?)?;
+        let id = layer_param(s, p)?;
+        super::lock_all(s, &[id])?;
+        let sm = smart(doc, id)?;
         let f = sm.smart_filters.get(filter_index(CMD, p, sm)?).ok_or_else(|| bad(CMD, "no smart filter at this index"))?;
         if f.command == DISPLACE {
             super::mockup::validate_filter_edit(&f.params, &new, replace)?;

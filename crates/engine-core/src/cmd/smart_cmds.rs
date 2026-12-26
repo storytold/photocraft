@@ -431,6 +431,34 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
 fn has_smart_filters(s: &Session) -> std::result::Result<(), String> {
     if active_smart(s)?.smart_filters.is_empty() { Err("the smart object has no smart filters".into()) } else { Ok(()) }
 }
+/// Edit Smart Filter: not on a locked smart object, refused before a floating selection drops (#31333).
+fn has_editable_smart_filters(s: &Session) -> std::result::Result<(), String> {
+    has_smart_filters(s)?;
+    none_locked(s, s.active().and_then(|d| d.active_layer).as_slice())
+}
+/// Edit Smart Filter naming its layer is judged on that smart object, not on the active layer, as the run does
+/// (it makes the named layer active first): its filters and its Lock All decide. `None` for other commands and
+/// calls that name no layer (the active layer's check stands); a `layer` that cannot be resolved is refused with the
+/// lookup's error.
+pub(crate) fn explicit_filter_edit_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    if id != "layer.smartFilter.setParams" {
+        return None;
+    }
+    // A `layer` that names nothing is refused with its reason, as the run does; only a call without one falls back to
+    // the active layer's check.
+    let layer = match crate::commands::explicit_layer(s, p) {
+        Ok(Some(layer)) => layer,
+        Ok(None) => return None,
+        Err(e) => return Some(Err(e.to_string())),
+    };
+    let d = s.active()?;
+    Some(match d.doc.layer(layer).map(|l| &l.content) {
+        None => Err(format!("no layer with id {}", layer.0)),
+        Some(LayerContent::Smart(sm)) if sm.smart_filters.is_empty() => Err("the smart object has no smart filters".into()),
+        Some(LayerContent::Smart(_)) => none_locked(s, &[layer]),
+        Some(other) => Err(format!("the named layer is {} {} layer, not a smart object", other.article(), other.kind_name())),
+    })
+}
 /// Delete Filter Mask with `ifPresent` needs only a smart object.
 pub(crate) fn smart_layer_active(s: &Session) -> std::result::Result<(), String> {
     active_smart(s).map(|_| ())
@@ -803,7 +831,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Edit Smart Filter",
             &[],
             r##"{"layer":id?,"index":u32?,"params":{…} (merged),"replace":bool=false (params replace the stored ones instead; a Blur Gallery filter keeps its recorded pinSpace unless they set one; a stored record with none is canvas, so a replacing client sends pinSpace canvas to move a filter to canvas space, and one copying such a record adds it)}"##,
-            has_smart_filters,
+            has_editable_smart_filters,
             set_filter_params
         ),
         spec!("layer.smartFilter.delete", "Delete Smart Filter", &[], r##"{"layer":id?,"index":u32?}"##, has_smart_filters, delete_filter),
@@ -834,6 +862,8 @@ mod document_wide_enabled_tests;
 mod edit_history_name_tests;
 #[cfg(test)]
 mod export_contents_enabled_tests;
+#[cfg(test)]
+mod filter_edit_lock_all_tests;
 #[cfg(test)]
 mod history_names_tests;
 #[cfg(test)]
