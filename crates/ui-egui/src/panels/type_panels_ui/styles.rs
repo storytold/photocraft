@@ -49,9 +49,46 @@ pub(crate) fn character_source_states(app: &PhotocraftApp, name: &'static str) -
     })
 }
 
-/// The Paragraph Styles panel menu's rows.
-pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
-    TextStylesPanel::panel_rows()
+/// The Paragraph Styles panel menu's rows, in the reference application's groups (#31500). Rename Style (#31499) goes
+/// before Duplicate Style and Load Paragraph Styles… (#31490) after Redefine Style.
+pub(crate) fn paragraph_panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
+    let command = |command: TextStyleCommand| PanelRow::Command(command.into());
+    let [load, save] = DEFAULT_TYPE_STYLES.map(paragraph_row);
+    vec![
+        PanelRow::Labelled(tl!("New Paragraph Style").to_string().into(), TextStyleCommand::New.into()),
+        command(TextStyleCommand::Options),
+        PanelRow::Separator,
+        command(TextStyleCommand::Duplicate),
+        command(TextStyleCommand::Delete),
+        command(TextStyleCommand::Redefine),
+        PanelRow::Separator,
+        command(TextStyleCommand::ClearOverride),
+        PanelRow::Separator,
+        PanelRow::Labelled(tl!("Load Default Type Styles").to_string().into(), load),
+        PanelRow::Labelled(tl!("Save Default Type Styles").to_string().into(), save),
+    ]
+}
+
+/// The Type menu's command `id` as a row of the Paragraph Styles panel menu. A command has one state in all menus, and
+/// [`character_source_states`] greys these while several character styles are selected, so this row is a command of its
+/// own: its parameter only tells the two apart, and [`paragraph_run_fired`] runs the Type menu's command without it.
+fn paragraph_row(id: &str) -> CommandRef {
+    CommandRef::with_params(id, json!({ "panel": "paragraphStyles" }))
+}
+
+/// The states of the [`paragraph_row`]s: enabled when the Type menu's entries are.
+pub(crate) fn paragraph_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
+    let enabled = DEFAULT_TYPE_STYLES.map(|id| crate::menus::is_enabled(app, id));
+    derived_states(app, name, &enabled, || {
+        DEFAULT_TYPE_STYLES.into_iter().zip(enabled).map(|(id, on)| (paragraph_row(id), CommandState::new().enabled(on))).collect()
+    })
+}
+
+/// Runs a [`paragraph_row`] as the Type menu's entry; the panel's other commands come back to it as [`run_fired`] says.
+pub(crate) fn paragraph_run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    let Some(id) = DEFAULT_TYPE_STYLES.into_iter().find(|id| *command == paragraph_row(id)) else { return false };
+    crate::shortcut_dispatch::dispatch(app, ctx, id);
+    true
 }
 
 /// The panel's commands come back to it as actions, scoped to the focused panel.
@@ -161,8 +198,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
             }
             app.ui.type_panels.options = None;
         }
-        // PLAN: SelectUnused needs an engine query of the unused styles (`{prefix}.unused` returning their ids,
-        // for `style_selection`); `type_styles_cmds.rs` has none yet.
+        // Neither panel menu lists Select All Unused.
         _ => {}
     }
 

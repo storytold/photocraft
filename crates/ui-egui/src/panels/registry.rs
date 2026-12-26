@@ -267,8 +267,9 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         )
     },
     PanelEntry {
-        rows: super::type_panels_ui::styles::panel_rows,
-        run: super::type_panels_ui::styles::run_fired,
+        rows: super::type_panels_ui::styles::paragraph_panel_rows,
+        states: super::type_panels_ui::styles::paragraph_source_states,
+        run: super::type_panels_ui::styles::paragraph_run_fired,
         ..floating(
             "paragraphStyles",
             || tl!("Paragraph Styles").to_string(),
