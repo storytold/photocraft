@@ -86,6 +86,28 @@ pub fn path_to_records(p: &Path, w: u32, h: u32) -> PathData {
     PathData::from_subpaths(&subs, p.inverted)
 }
 
+/// Whether `p` has a knot or handle whose PSD 8.24 fixed-point fraction (x and y each divided by
+/// the canvas width and height) is outside the `i32` range, so [`path_to_records`] would clamp it:
+/// past 128 canvas widths or heights from the origin (#29306).
+pub fn path_past_psd_limit(p: &Path, w: u32, h: u32) -> bool {
+    let (w, h) = (f64::from(w.max(1)), f64::from(h.max(1)));
+    let past = |v: f64| {
+        let f = (v * 16_777_216.0).round();
+        !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&f)
+    };
+    p.subpaths.iter().any(|s| s.knots.iter().any(|k| [k.anchor, k.in_ctrl, k.out_ctrl].iter().any(|q| past(q.x / w) || past(q.y / h))))
+}
+
+/// The warning for a path `what` names that a PSD path record cannot store as it is (#29306): its
+/// points past the 8.24 fixed-point range are held to it instead of reported silently.
+pub(crate) fn path_limit_warning(what: &str, p: &Path, w: u32, h: u32) -> Option<String> {
+    path_past_psd_limit(p, w, h).then(|| {
+        format!(
+            "{what} lies too far from the canvas origin to be saved as it is: PSD path coordinates stop at about 128 canvas widths or heights, so its points past that limit were held to it"
+        )
+    })
+}
+
 /// Path from a saved-path / work-path resource.
 pub fn path_from_resource(data: &[u8], w: u32, h: u32) -> Option<Path> {
     PathData::from_bytes(data).ok().map(|p| path_from_records(&p, w, h))
@@ -698,6 +720,67 @@ mod tests {
         }
         assert_eq!(op_from_psd(-1), PathOp::Join);
         assert_eq!(op_from_psd(7), PathOp::Combine);
+    }
+
+    #[test]
+    fn a_knot_past_the_psd_fixed_point_limit_is_reported_and_a_near_one_is_not() {
+        // 100 px canvas: the 8.24 fraction limit is 128 widths, about 12,800 px.
+        let near = Path::new(vec![Subpath::polyline(&[(10.0, 10.0), (12_700.0, 10.0), (10.0, 12_700.0)])]);
+        assert!(!path_past_psd_limit(&near, 100, 100), "a knot inside the limit is not reported");
+        assert_eq!(path_limit_warning("saved path \"Near\"", &near, 100, 100), None);
+        // Inside the limit every knot stays within the 8.24 rounding of its coordinate.
+        let near_back = path_from_records(&path_to_records(&near, 100, 100), 100, 100);
+        for (got, want) in near_back.subpaths[0].knots.iter().zip(&near.subpaths[0].knots) {
+            assert!((got.anchor.x - want.anchor.x).abs() < 0.001 && (got.anchor.y - want.anchor.y).abs() < 0.001, "{got:?} vs {want:?}");
+        }
+        let past = Path::new(vec![Subpath::polyline(&[(10.0, 10.0), (13_000.0, 10.0), (10.0, 10.0)])]);
+        assert!(path_past_psd_limit(&past, 100, 100), "a knot past the limit is reported");
+        let warning = path_limit_warning("saved path \"Far\"", &past, 100, 100).expect("a warning");
+        assert!(warning.contains("saved path \"Far\""), "{warning}");
+        // Its stored record has the clamped coordinate, which is why the warning exists.
+        let rec = path_to_records(&past, 100, 100);
+        let back = path_from_records(&rec, 100, 100);
+        assert!(back.subpaths[0].knots[1].anchor.x < 12_800.0, "the stored knot was clamped: {}", back.subpaths[0].knots[1].anchor.x);
+        // A handle past the limit is reported too, even when its anchor is inside.
+        let far_handle = Path::new(vec![Subpath {
+            closed: true,
+            op: PathOp::Combine,
+            knots: vec![Knot::smooth(Point::new(10.0, 10.0), Point::new(10.0, 10.0), Point::new(13_000.0, 10.0))],
+        }]);
+        assert!(path_past_psd_limit(&far_handle, 100, 100), "a handle past the limit is reported");
+        // The height axis has its own limit.
+        let tall = Path::new(vec![Subpath::polyline(&[(10.0, 10.0), (10.0, -12_900.0), (10.0, 10.0)])]);
+        assert!(path_past_psd_limit(&tall, 100, 100), "a knot past the negative height limit is reported");
+    }
+
+    #[test]
+    fn saving_a_document_with_a_far_path_warns_and_a_near_path_roundtrips() {
+        // A 100 x 100 document with a saved path past the limit and a work path inside it.
+        let mut doc = photocraft_doc::Document::with_background(
+            "Path limit",
+            photocraft_geom::Size::new(100, 100),
+            photocraft_color::ColorMode::Rgb,
+            photocraft_color::SampleType::U8,
+            Color::WHITE,
+        );
+        let near = Path::new(vec![Subpath::polyline(&[(10.0, 10.0), (80.0, 20.0), (20.0, 70.0)])]);
+        let far = Path::new(vec![Subpath::polyline(&[(10.0, 10.0), (13_000.0, 10.0), (10.0, 70.0)])]);
+        doc.paths = vec![
+            photocraft_doc::NamedPath { name: "Far".into(), path: far, ..Default::default() },
+            photocraft_doc::NamedPath { name: "Near".into(), path: near.clone(), ..Default::default() },
+        ];
+        doc.work_path = Some(near.clone());
+        let (_, warnings) = crate::document_to_psd_with(&doc, &crate::PsdExportOptions::default()).unwrap();
+        let path_warnings: Vec<&String> = warnings.iter().filter(|w| w.contains("too far from the canvas origin")).collect();
+        assert_eq!(path_warnings.len(), 1, "only the far path is reported: {warnings:?}");
+        assert!(path_warnings[0].contains("saved path \"Far\""), "{}", path_warnings[0]);
+        // The near path round-trips through the PSD file (the 8.24 rounding is under 0.001 px).
+        let file = crate::document_to_psd(&doc).unwrap();
+        let opened = crate::import("path-limit.psd", &file.to_bytes().unwrap()).unwrap().document;
+        let near_back = opened.paths.iter().find(|p| p.name == "Near").expect("Near is saved").path.clone();
+        let near_rec = path_to_records(&near, 100, 100);
+        assert_eq!(path_to_records(&near_back, 100, 100), near_rec);
+        assert_eq!(opened.work_path.as_ref().map(|p| path_to_records(p, 100, 100)), Some(near_rec));
     }
 
     fn vmsk_with(initial_fill: bool, ops: &[i16]) -> Vec<u8> {

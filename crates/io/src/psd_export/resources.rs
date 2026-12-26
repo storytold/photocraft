@@ -53,13 +53,21 @@ pub(crate) fn path_resources(doc: &Document, warnings: &mut Vec<String>) -> Vec<
     for (i, p) in doc.paths.iter().take(max).enumerate() {
         let data = match &p.psd_raw {
             Some(r) if path_from_resource(r, w, h).as_ref() == Some(&p.path) => r.to_vec(),
-            _ => path_to_records(&p.path, w, h).to_bytes(),
+            _ => {
+                if let Some(warning) = crate::vector_map::path_limit_warning(&format!("saved path \"{}\"", p.name), &p.path, w, h) {
+                    warnings.push(warning);
+                }
+                path_to_records(&p.path, w, h).to_bytes()
+            }
         };
         let mut r = ImageResource::new(crate::vector_map::SAVED_PATHS.start() + i as u16, data);
         r.name = legacy_name(&p.name);
         out.push(r);
     }
     if let Some(wp) = &doc.work_path {
+        if let Some(warning) = crate::vector_map::path_limit_warning("the work path", wp, w, h) {
+            warnings.push(warning);
+        }
         out.push(ImageResource::new(WORK_PATH, path_to_records(wp, w, h).to_bytes()));
     }
     let raw_clip = doc.metadata.psd_resources.iter().find(|(id, _, _)| *id == CLIPPING_PATH);
