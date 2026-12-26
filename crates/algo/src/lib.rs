@@ -1354,7 +1354,7 @@ fn soft_disc_bytes(params: &FilterParams, tile: u64, threads: u64) -> u64 {
     let (FilterParams::Minimum { radius, preserve: Preserve::Roundness } | FilterParams::Maximum { radius, preserve: Preserve::Roundness }) = params else {
         return 0;
     };
-    let side = tile.saturating_add(2 * (radius.max(0.0).ceil() as u64 + 1));
+    let side = tile.saturating_add((radius.max(0.0).ceil() as u64).saturating_add(1).saturating_mul(2));
     side.saturating_mul(side).saturating_mul(4).saturating_mul(threads)
 }
 
