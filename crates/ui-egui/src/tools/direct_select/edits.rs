@@ -218,7 +218,7 @@ fn delete_in_order(app: &mut PhotocraftApp, path: PathRef, mut order: Vec<[usize
                 ..Default::default()
             },
             None => segments
-                .then(|| rest_of_subpaths(app, path, &order, &counts))
+                .then(|| rest_of_subpaths(app, path, &order, &counts, refused.is_some()))
                 .flatten()
                 .unwrap_or_else(|| DirectSelection { target: Some(path), ..Default::default() }),
         };
@@ -276,21 +276,29 @@ fn anchor_count(app: &PhotocraftApp, path: PathRef) -> usize {
     super::path_of(app, &path).map_or(0, |path| path.subpaths.iter().map(|sub| sub.knots.len()).fold(0, usize::saturating_add))
 }
 
-/// The selection after ⌫ / Delete removed `deleted` from `path`, highest first; `counts` is the number of subpaths
-/// before the first removal and after each. It is every anchor left in the subpaths that lost one, in both halves of
-/// one that split, with only those shown, so the next Delete removes the rest of them (#33084). `None` with another
-/// tool, when an anchor was refused, when nothing of these subpaths is left, and when they are all that is left of a
-/// path that can't be emptied (only a saved path can).
-fn rest_of_subpaths(app: &PhotocraftApp, path: PathRef, deleted: &[[usize; 2]], counts: &[usize]) -> Option<DirectSelection> {
-    if !repeats_delete(app.ui.tool) || counts.len() != deleted.len().saturating_add(1) {
+/// The selection after ⌫ / Delete removed the first anchors of `order` from `path`, highest first; `counts` is the
+/// number of subpaths before the first removal and after each one that went through. It is every anchor left in the
+/// subpaths that lost one, in both halves of one that split, with only those shown, so the next Delete removes the
+/// rest of them (#33084). When the engine `refused` the anchor after those, its subpath is selected too, also when
+/// they are all that is left of a path that can't be emptied: the refusal is why they are still there. `None` with
+/// another tool, when `counts` does not fit `order`, when nothing of these subpaths is left, and, with no refusal,
+/// when they are all that is left of a path that can't be emptied (only a saved path can).
+fn rest_of_subpaths(app: &PhotocraftApp, path: PathRef, order: &[[usize; 2]], counts: &[usize], refused: bool) -> Option<DirectSelection> {
+    let done = counts.len().saturating_sub(1);
+    if !repeats_delete(app.ui.tool) || (!refused && done != order.len()) || (refused && done >= order.len()) {
         return None;
     }
+    let deleted = order.get(..done)?;
     // How many subpaths each one that lost an anchor is now: none, itself or its halves.
     let mut parts = std::collections::BTreeMap::new();
     for ([subpath, _], count) in deleted.iter().zip(counts.windows(2)) {
         let &[before, after] = count else { continue };
         let now = parts.entry(*subpath).or_insert(1usize);
         *now = now.saturating_add(after).saturating_sub(before);
+    }
+    // The refused anchor's subpath is one of those left, and has the highest index of what is still to go.
+    if refused && let Some([subpath, _]) = order.get(done) {
+        parts.entry(*subpath).or_insert(1usize);
     }
     let current = super::path_of(app, &path)?;
     let mut rest: Vec<usize> = Vec::new();
@@ -303,7 +311,7 @@ fn rest_of_subpaths(app: &PhotocraftApp, path: PathRef, deleted: &[[usize; 2]], 
         }
         next = end;
     }
-    if rest.len() == current.subpaths.len() && !matches!(path, PathRef::Saved(_)) {
+    if !refused && rest.len() == current.subpaths.len() && !matches!(path, PathRef::Saved(_)) {
         return None;
     }
     let anchors: Vec<[usize; 2]> =
