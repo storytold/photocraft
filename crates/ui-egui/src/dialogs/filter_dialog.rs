@@ -970,10 +970,24 @@ const SHADOWS_RESET_MARK: &str = "__shadowsResetChanged";
 
 fn apply_shadows_defaults(ctx: &egui::Context, params: &[Param], fields: &mut DialogFields) {
     if let Some(saved) = MemoryStage::peek_saved::<Option<DialogFields>>(ctx, &SaveKey::new(SHADOWS_DEFAULTS)) {
-        for (key, value) in ParamDialog::remembered(params, &saved).iter() {
-            fields.set(key, value.clone());
+        // Only values the rows take: a stored one past a row's range must not reach the command.
+        for (key, value) in shadows_settings(&saved).iter() {
+            if params.iter().any(|param| param.key == key && param.accepts(key, value)) {
+                fields.set(key, value.clone());
+            }
         }
     }
+}
+
+/// The ten settings among `fields`. Color and Midtone are custom rows, which `ParamDialog::remembered` leaves out.
+fn shadows_settings(fields: &DialogFields) -> DialogFields {
+    let mut settings = DialogFields::new();
+    for key in SHADOWS_HIGHLIGHTS_SETTINGS {
+        if let Some(value) = fields.get(key) {
+            settings.set(key, value.clone());
+        }
+    }
+    settings
 }
 
 /// Only the ten schema rows participate. In particular, the editing target stays with this opening. A save or clear takes
@@ -989,14 +1003,14 @@ fn shadows_defaults_row(params: Vec<Param>, reset_target: impl Fn(&egui::Context
         let button = Button::new(label).show(ui);
         if button.clicked() {
             let saved = if shift {
-                for param in &params {
+                for param in params.iter().filter(|param| SHADOWS_HIGHLIGHTS_SETTINGS.contains(&param.key.as_str())) {
                     if let Some(value) = param.kind.default_value() {
                         fields.set(param.key.clone(), value);
                     }
                 }
                 None
             } else {
-                Some(ParamDialog::remembered(&params, fields))
+                Some(shadows_settings(fields))
             };
             set_saved_value(ui.ctx(), &SaveKey::new(SHADOWS_DEFAULTS), saved);
             match reset_target(ui.ctx()).get(SHADOWS_RESET_MARK) {
