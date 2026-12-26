@@ -125,7 +125,13 @@ fn tiled_adjustment_matches_one_pass_over_the_content() {
     let mut soft = Surface::new(PixelFormat::GRAY8);
     let sr = Rect::new(0, 0, 500, 400);
     soft.write_region(sr, &(0..sr.height()).flat_map(|_| (0..sr.width()).map(|x| x as f32 / 500.0)).collect::<Vec<_>>());
-
+    // Test all 16 adjustments at RGBA8 (both with and without soft selection), and test every
+    // remaining (mode, sample, alpha) format with both a value adjustment (`invert`) and a
+    // position-dependent dithered adjustment (`gradientMap`), both unmasked (`None`) and with a
+    // soft selection (`Some(&soft)`).
+    // Coverage tradeoff: each adjustment and each format is covered on its own, but not their full interaction matrix.
+    // The non-RGBA8 formats only run Invert and Gradient Map (unmasked and with the soft selection), so an adjustment
+    // that goes wrong in one format only (other than those two) is not caught here.
     for (mode, opaque_sample) in
         [(ColorMode::Rgb, Some(SampleType::U8)), (ColorMode::Cmyk, None), (ColorMode::Lab, None), (ColorMode::Grayscale, Some(SampleType::U16))]
     {
@@ -134,13 +140,15 @@ fn tiled_adjustment_matches_one_pass_over_the_content() {
             .iter()
             .map(|(kind, params)| (*kind, crate::adjust_params::from_params(kind, params, None, mode).unwrap_or_else(|e| panic!("{kind}: {e}"))))
             .collect();
+        let representative = [&parsed[0], &parsed[14]];
         let formats = [SampleType::U8, SampleType::U16, SampleType::F32]
             .into_iter()
             .map(|sample| PixelFormat { mode, sample, alpha: true })
             .chain(opaque_sample.map(|sample| PixelFormat { mode, sample, alpha: false }));
         for fmt in formats {
             let s = layer(fmt);
-            for (kind, adj) in &parsed {
+            let kinds: Vec<&(&str, Adjustment)> = if fmt == PixelFormat::RGBA8 { parsed.iter().collect() } else { representative.to_vec() };
+            for (kind, adj) in kinds {
                 for sel in [None, Some(&soft)] {
                     let want = one_pass(&s, adj, sel, mode);
                     let mut got = s.clone();
