@@ -1346,7 +1346,12 @@ pub(crate) fn cancel_canvas_gesture(app: &mut PhotocraftApp, ctx: &egui::Context
 /// Whether a painting stroke is being drawn with its gesture still running, on any canvas. The stroke's record alone can
 /// outlive the gesture: after a tool change in mid-stroke the release goes to the new tool (#27470).
 pub(crate) fn stroke_held(app: &PhotocraftApp) -> bool {
-    app.canvas_tools.paint.stroke.is_some() && app.canvas_tools.gesture_on.is_some_and(|(_, host)| ToolHost::in_gesture(app.ctx(), host.canvas_id()))
+    app.canvas_tools.paint.stroke.is_some() && gesture_held(app)
+}
+
+/// Whether a tool's gesture is running, on any canvas.
+pub(crate) fn gesture_held(app: &PhotocraftApp) -> bool {
+    app.canvas_tools.gesture_on.is_some_and(|(_, host)| ToolHost::in_gesture(app.ctx(), host.canvas_id()))
 }
 
 /// Whether the active document's own canvas has a gesture running, for the readers with no `Context` at hand.

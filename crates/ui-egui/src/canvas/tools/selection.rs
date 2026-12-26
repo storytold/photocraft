@@ -126,6 +126,11 @@ impl SelectionTools {
         [self.lasso.phase(), self.polygon.phase(), self.magnetic.phase()].iter().any(|p| matches!(p, SelectPhase::Outline { .. }))
     }
 
+    /// A Lasso outline is open: its button is held, or Alt keeps it open between straight segments.
+    pub(crate) fn lasso_open(&self) -> bool {
+        matches!(self.lasso.phase(), SelectPhase::Outline { .. })
+    }
+
     /// A Polygonal or Magnetic Lasso outline being drawn hides the selection it replaces.
     pub(crate) fn replaces_selection(&self) -> bool {
         self.polygon.replaces_selection() || self.magnetic.replaces_selection()
@@ -158,7 +163,7 @@ impl SelectionTools {
     pub(super) fn creating(&self, tool: Tool, mods: Mods) -> bool {
         match which(tool) {
             Which::Marquee => matches!(self.marquee.phase(), SelectPhase::Marquee { .. }),
-            Which::Lasso => matches!(self.lasso.phase(), SelectPhase::Outline { .. }),
+            Which::Lasso => self.lasso_open(),
             Which::Magnetic => matches!(self.magnetic.phase(), SelectPhase::Outline { .. }),
             Which::Polygon => mods.alt && matches!(self.polygon.phase(), SelectPhase::Outline { .. }),
             Which::Wand => false,
