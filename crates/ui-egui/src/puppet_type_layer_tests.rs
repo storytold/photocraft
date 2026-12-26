@@ -118,3 +118,36 @@ fn ok_after_a_switch_to_another_layer_or_document_rasterizes_nothing() {
         assert!(app.ui.status_error && app.distort.puppet.is_none(), "other document {other_document}");
     }
 }
+
+/// Remove strokes that come in while the question is open hold the pin warp: OK rasterizes nothing.
+#[test]
+fn ok_with_remove_strokes_waiting_rasterizes_nothing() {
+    let mut app = app_with(Kind::Type);
+    menu(&mut app, PUPPET).unwrap();
+    let id = prompt(&app).expect("the question opens");
+    app.ui.tool = crate::Tool::Remove;
+    app.remove_pending.push(json!({}));
+    assert!(crate::retouch_ui::wait::blocks(&app, PUPPET));
+    let before = past(&app);
+    answer(&mut app, id);
+    assert_eq!((active_content(&app), past(&app)), ("Type", before), "OK rasterizes nothing");
+    assert!(app.ui.status_error && app.distort.puppet.is_none(), "{}", app.ui.status);
+    assert!(!listed(&mut app), "greyed");
+}
+
+/// A refusal only the invoke sees (an automation policy that came in while the question was open) takes the rasterize
+/// step back: the layer stays editable text and no session opens.
+#[test]
+fn a_late_refusal_of_the_session_takes_the_rasterize_step_back() {
+    let mut app = app_with(Kind::Type);
+    menu(&mut app, PUPPET).unwrap();
+    let id = prompt(&app).expect("the question opens");
+    app.automation_input = true;
+    app.services.automation_command =
+        Some(Box::new(|command, _| if command == PUPPET { Err(photocraft_engine::EngineError::Other("denied pin warp".into())) } else { Ok(()) }));
+    let before = past(&app);
+    answer(&mut app, id);
+    assert_eq!((active_content(&app), past(&app)), ("Type", before), "the rasterize step is taken back");
+    assert!(app.ui.status_error && app.distort.puppet.is_none(), "{}", app.ui.status);
+    assert!(app.ui.status.contains("denied pin warp"), "{}", app.ui.status);
+}

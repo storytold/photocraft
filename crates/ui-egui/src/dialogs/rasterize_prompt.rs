@@ -428,7 +428,8 @@ pub fn intercept_filter(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
 
 /// The active type layer when `id` is the pin warp and only needs it rasterized (#29675): nothing is selected, and the
 /// layer itself is the target, shown and free of locks. A hidden or locked type layer, one whose mask or path is
-/// targeted and one whose text is being edited were not measured and stay greyed, as the engine greys them.
+/// targeted and one whose text is being edited were not measured and stay greyed, as the engine greys them. Waiting
+/// Remove strokes, a pending crop and a running job grey it too, so OK's re-check refuses them before anything is written.
 pub fn pin_warp_needs(app: &PhotocraftApp, id: &str) -> Option<photocraft_doc::LayerId> {
     if id != PUPPET || app.ui.transform.is_some() || app.ui.text_edit.is_some() || app.distort.puppet.is_some() || app.distort.perspective.is_some() {
         return None;
@@ -440,7 +441,12 @@ pub fn pin_warp_needs(app: &PhotocraftApp, id: &str) -> Option<photocraft_doc::L
     let doc = &app.session.active()?.doc;
     let shown = doc.path_of(layer).is_some_and(|path| doc.shown_at(&path));
     // The engine names the layer's kind before a running job, and a pending crop greys the item by itself.
-    if app.session.job_conflict_reason(id).is_some() || crate::crop_ui::blocks(app, id) || crate::perspective_crop_ui::blocks_menu(app, id) {
+    // Waiting Remove strokes grey the item and make the invoke refuse it, so OK must not rasterize first.
+    if app.session.job_conflict_reason(id).is_some()
+        || crate::crop_ui::blocks(app, id)
+        || crate::perspective_crop_ui::blocks_menu(app, id)
+        || crate::retouch_ui::wait::blocks(app, id)
+    {
         return None;
     }
     if doc.selection.is_some() || !shown || doc.effective_locks(layer) != photocraft_doc::Locks::default() {
@@ -597,7 +603,9 @@ fn rasterize_then_move(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64
 /// for (no opaque pixels) is refused before anything is written, so it stays editable.
 fn rasterize_then_pin_warp(app: &mut PhotocraftApp, ctx: &egui::Context, params: Value, layer: u64) -> Result<Value, String> {
     if pin_warp_needs(app, PUPPET).map(|id| id.0) != Some(layer) {
-        return Err("nothing was rasterized: the layer, the selection or the target changed, or a job, a crop or another edit is open".into());
+        return Err(
+            "nothing was rasterized: the layer, the selection or the target changed, or a job, a crop, waiting Remove strokes or another edit is open".into()
+        );
     }
     if let Some(doc) = app.session.active().map(|st| &st.doc)
         && let Some(photocraft_doc::LayerContent::Text(text)) = doc.layer(photocraft_doc::LayerId(layer)).map(|l| &l.content)
@@ -614,8 +622,29 @@ fn rasterize_then_pin_warp(app: &mut PhotocraftApp, ctx: &egui::Context, params:
             }
         }
     }
+    let toggle_greyed = app.session.active().is_some_and(|st| st.history.undo_or_redo_last());
     let rasterized = app.run(Kind::Type.command(), json!({ "layer": layer }))?;
-    let session = crate::menus::invoke(app, ctx, PUPPET, params)?;
+    let session = match crate::menus::invoke(app, ctx, PUPPET, params) {
+        Ok(session) => session,
+        Err(err) => {
+            // A refusal the re-check above cannot see (an automation policy, say) must not leave the text rasterized
+            // with no session: the rasterize step is taken back, so the layer stays editable text.
+            if app.distort.puppet.is_none() {
+                let before = app.ui.status.clone();
+                let before_error = app.ui.status_error;
+                // Taking back the rasterize step is not an Edit › Undo: Toggle Last State stays as it was.
+                if app.session.step_back()
+                    && toggle_greyed
+                    && let Some(st) = app.session.active_mut()
+                {
+                    st.history.note_undo_or_redo();
+                }
+                app.ui.status = before;
+                app.ui.status_error = before_error;
+            }
+            return Err(err);
+        }
+    };
     Ok(json!({ "rasterized": rasterized, "session": session }))
 }
 
