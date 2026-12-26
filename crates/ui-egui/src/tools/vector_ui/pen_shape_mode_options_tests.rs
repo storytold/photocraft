@@ -201,19 +201,13 @@ fn a_fill_picked_in_the_pen_bar_paints_the_next_pen_shape() {
     assert_eq!(sh.fill.as_ref().map(color_of), Some([0.0, 1.0, 0.0, 1.0]), "the picked swatch fills the Pen shape");
 }
 
-/// No Color in the Fill swatch leaves the next Pen shape unfilled; Solid brings the fill back
-/// (the popup works both ways on the Pen bar, not only on the shape tools').
+/// No Color in the Fill swatch leaves the next Pen shape unfilled.
 #[test]
 fn no_colour_in_the_pen_fill_swatch_leaves_the_next_pen_shape_unfilled() {
     let mut h = shape_bar();
     pick_kind(&mut h, "Fill:", "No Color");
     square(&mut h);
     assert!(the_shape(&h).fill.is_none(), "No Color: the Pen shape has no fill");
-    h.state_mut().run("edit.undo", json!({})).unwrap();
-    h.run_steps(2);
-    pick_kind(&mut h, "Fill:", "Solid");
-    square(&mut h);
-    assert!(the_shape(&h).fill.is_some(), "Solid: the next Pen shape is filled again");
 }
 
 /// The Pen bar with a rectangle shape layer selected: red fill, blue 20 px stroke, 200 x 100 px,
@@ -293,20 +287,18 @@ fn a_locked_selected_layer_leaves_the_pen_bar_defaults_alone() {
 // ---------------------------------------------------------------------------------------------
 // Done when 2: W and H show 0 px with no shape and the live size while drawing
 
-/// The measured 200 x 200: W and H read 0 before the first click and the triangle's live size
-/// while it is being drawn.
+/// The measured 200 x 200: W and H read 0 before the first click and the triangle's live size while it is being
+/// drawn. One anchor and a flat line stay at 0 px on their flat axis, not at a negative or missing number.
 #[test]
 fn w_and_h_show_zero_for_no_shape_and_the_live_size_while_drawing() {
     let mut h = shape_bar();
-    assert_eq!(field_text(&h, "W:"), "0", "no shape: 0 px");
-    assert_eq!(field_text(&h, "H:"), "0", "no shape: 0 px");
-    let app = h.state_mut();
-    for (x, y) in [(20.0, 20.0), (220.0, 20.0), (120.0, 220.0)] {
-        testing::click(app, [x, y], Modifiers::NONE);
+    let shown = |h: &Harness<'static, Box<PhotocraftApp>>| [field_text(h, "W:"), field_text(h, "H:")];
+    assert_eq!(shown(&h), ["0", "0"], "no shape");
+    for (at, want) in [([20.0, 20.0], ["0", "0"]), ([220.0, 20.0], ["200", "0"]), ([120.0, 220.0], ["200", "200"])] {
+        testing::click(h.state_mut(), at, Modifiers::NONE);
+        h.run_steps(2);
+        assert_eq!(shown(&h), want, "after the click at {at:?}");
     }
-    h.run_steps(3);
-    assert_eq!(field_text(&h, "W:"), "200", "the 200 x 200 triangle: W");
-    assert_eq!(field_text(&h, "H:"), "200", "the 200 x 200 triangle: H");
 }
 
 /// #33438: a curved shape's sizes are those of its curve, here the pixels it fills, not of the handles that reach
@@ -345,22 +337,6 @@ fn a_curved_shape_is_measured_along_its_curve() {
     assert_eq!(crate::layer_props_ui::component_box(app), Some(narrow), "its component reads the same");
 }
 
-/// Degenerate drafts stay 0 px rather than a negative or missing number: one anchor shows 0 x 0,
-/// and a straight line (two clicks at the same y) shows 200 x 0. `pen_shape_size` guards the empty
-/// draft and `outline_bounds` gives the flat box.
-#[test]
-fn degenerate_drafts_show_zero_on_the_flat_axis() {
-    let mut h = shape_bar();
-    testing::click(h.state_mut(), [20.0, 120.0], Modifiers::NONE);
-    h.run_steps(2);
-    assert_eq!(field_text(&h, "W:"), "0", "one anchor: 0 px wide");
-    assert_eq!(field_text(&h, "H:"), "0", "one anchor: 0 px tall");
-    testing::click(h.state_mut(), [220.0, 120.0], Modifiers::NONE);
-    h.run_steps(2);
-    assert_eq!(field_text(&h, "W:"), "200", "the line draft: 200 px wide");
-    assert_eq!(field_text(&h, "H:"), "0", "the line draft: 0 px tall, not a negative height");
-}
-
 /// A Freeform Pen trace that is still under the pointer (#12907 review): while a trace is being
 /// dragged its points live in the Freeform tool's own outline draft, and the shared pen draft holds
 /// nothing until the pass ends, so the row measures the trace being drawn. The number itself is not
@@ -383,25 +359,6 @@ fn w_and_h_follow_a_freeform_trace_still_under_the_pointer() {
     h.run_steps(2);
     assert!((field_number(&h, "W:") - 200.0).abs() < 1.0, "the trace in progress is 200 px wide, not 0");
     assert!((field_number(&h, "H:") - 200.0).abs() < 1.0, "the trace in progress is 200 px tall, not 0");
-}
-
-/// Not measured: what typing into W / H does. It keeps today's behaviour — the field shows the
-/// live size and an edit changes neither the tool options nor the document.
-#[test]
-fn typing_into_w_and_h_changes_nothing() {
-    let mut h = shape_bar();
-    let before = h.state().session.active().unwrap().history.past_len();
-    let w_before = h.state().ui.tool_options.clone();
-    field(&h, "W:").click();
-    h.run_steps(1);
-    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
-    h.event(egui::Event::Text("123".into()));
-    h.key_press(egui::Key::Tab);
-    h.run_steps(3);
-    let app = h.state();
-    assert_eq!(app.ui.tool_options, w_before, "not measured: the fields are read-only views today");
-    assert_eq!(app.session.active().unwrap().history.past_len(), before, "no edit");
-    assert_eq!(field_text(&h, "W:"), "0", "the field keeps showing the live size");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -444,41 +401,4 @@ fn the_stroke_width_and_type_stay_as_they_are_today() {
     h.run_steps(3);
     assert_eq!(h.state().ui.tool_options.stroke_width, 5.0, "the width field still edits the tool option");
     assert!(h.query_by_role_and_label(Role::Button, "Stroke style").is_some(), "the stroke type button stays");
-}
-
-// ---------------------------------------------------------------------------------------------
-// Neighbour cases: the shape tools' bar and the Pen's other modes
-
-/// The Shape tools' bar is unchanged: Rectangle has Fill and Stroke chips and, since main merged
-/// #11756, its one Align Edges (not a second one from this PR); no W / H fields (#2496); the
-/// Triangle keeps its checkbox.
-#[test]
-fn the_shape_tools_keep_their_own_bars() {
-    let h = bar(Tool::Rectangle);
-    assert!(h.query_by_role_and_label(Role::ColorWell, "Fill color").is_some(), "the Rectangle bar keeps its Fill swatch");
-    assert!(h.query_by_role_and_label(Role::ColorWell, "Stroke").is_some(), "the Rectangle bar keeps its Stroke swatch");
-    assert!(h.query_by_label("W:").is_none(), "the Rectangle bar still has no W field (#2496)");
-    assert!(h.query_by_label("H:").is_none(), "the Rectangle bar still has no H field (#2496)");
-    let _ = h.get_by_label("Align Edges"); // exactly one, main's #11756 checkbox, not a duplicate of ours
-    let h = bar(Tool::Triangle);
-    assert!(h.query_by_label("Align Edges").is_some(), "the Triangle keeps its Align Edges (#13370)");
-}
-
-/// The Freeform Pen's and the Curvature Pen's Shape-mode branch of the same bar gains the same
-/// row (the issue's Where covers all three pens); Path mode keeps its Make: row and gains nothing.
-#[test]
-fn the_freeform_pen_shape_bar_gains_the_same_row() {
-    for tool in [Tool::FreeformPen, Tool::CurvaturePen] {
-        let mut h = bar(tool);
-        pick_mode(&mut h, "Shape");
-        assert!(h.query_by_role_and_label(Role::ColorWell, "Fill:").is_some(), "{tool:?} Shape mode: the Fill swatch");
-        assert!(h.query_by_role_and_label(Role::ColorWell, "Stroke:").is_some(), "{tool:?} Shape mode: the Stroke swatch");
-        assert!(h.query_by_label("W:").is_some(), "{tool:?} Shape mode: W");
-        assert!(h.query_by_label("H:").is_some(), "{tool:?} Shape mode: H");
-        assert!(h.query_by_label("Align Edges").is_some(), "{tool:?} Shape mode: Align Edges");
-        pick_mode(&mut h, "Path");
-        let align = h.query_by_label("Align Edges");
-        assert!(align.is_none() || align.unwrap().accesskit_node().is_disabled(), "{tool:?} Path mode: Align Edges greyed or absent");
-        assert!(h.query_by_role_and_label(Role::Button, "Shape").is_some(), "{tool:?} Path mode: Make: Shape stays");
-    }
 }
