@@ -133,7 +133,7 @@ fn a_selected_part_of_a_blended_clipped_layer_previews_as_committed() {
 /// A mode set while the box is open shows from then on, and so does Normal set again.
 #[test]
 fn a_blend_mode_set_in_the_group_under_the_box_shows() {
-    for (moving, back) in [(Moving::Base, true), (Moving::Clipped, false)] {
+    for (moving, back) in [(Moving::Base, false), (Moving::Base, true), (Moving::Clipped, false)] {
         let (mut app, id) = with_layers(base_and_clipped().into(), moving, None);
         open_box(&mut app);
         move_box(&mut app, 32.0, 20.0);

@@ -264,7 +264,7 @@ fn a_half_opaque_layer_is_faded_once() {
 /// A style given to the layer while the box is open, before its group gets a mask, is drawn once.
 #[test]
 fn a_style_added_before_the_group_mask_is_drawn_once() {
-    for kind in ["pixels", "smart object"] {
+    for kind in ["pixels", "type", "smart object"] {
         let (mut app, _) = document(kind);
         let around = group(&mut app, |_| {});
         open_box(&mut app);

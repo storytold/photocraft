@@ -88,10 +88,14 @@ fn free_transform_far_press_over_the_background_commits() {
     assert!(view.rect.contains(under), "and on the canvas");
     let before = app.session.active().unwrap().history.past_len();
 
-    // The press applies it, so a click takes the same way.
-    drag(&mut app, at, [at[0] + 60.0, at[1] - 40.0], Modifiers::NONE);
-
+    // The press applies it, before the pointer moves: a click does the same as a drag.
+    testing::press(&mut app, at, Modifiers::NONE);
     assert!(app.ui.transform.is_none(), "the far press applies the transform");
+    let to = [at[0] + 60.0, at[1] - 40.0];
+    testing::move_to(&mut app, to, Modifiers::NONE);
+    testing::release(&mut app, to, Modifiers::NONE);
+
+    assert!(app.ui.transform.is_none(), "and the drag opens no new box");
     let active = app.session.active().unwrap();
     assert_eq!(active.history.past_len(), before + 1);
     assert_eq!(active.history.undo_label(), Some("Free Transform"));

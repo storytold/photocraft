@@ -84,6 +84,8 @@ fn a_smart_object_reopens_with_its_size_angle_and_middle() {
         ([[180.0, 50.0], [320.0, 50.0], [300.0, 150.0], [200.0, 150.0]], [250.0, 100.0, 140.0, 100.0, 0.0]),
     ];
     let mut h = harness();
+    open(&mut h);
+    assert_shows(&h, [250.0, 100.0, 100.0, 100.0, 0.0]);
     for (quad, want) in measured {
         commit_and_reopen(&mut h, quad);
         assert_shows(&h, want);
@@ -96,15 +98,20 @@ fn typing_the_shown_values_changes_nothing() {
     let quad = [[190.0, 45.0], [310.0, 62.0], [330.0, 170.0], [205.0, 140.0]];
     let mut h = harness();
     commit_and_reopen(&mut h, quad);
+    let before = *h.state().ui.transform.as_ref().unwrap().session.state();
     for label in FIELDS {
-        // The fields show hundredths, so a typed value may round the box by as much.
         let value = text(&h, label);
+        // Another value moves the box, so what is typed does reach the field.
+        let off = type_and_measure(&mut h, label, "42");
+        assert!(off > 1.0, "42 typed into {label} moved the corners by {off} only");
+        h.state_mut().ui.transform.as_mut().unwrap().edit_box(|state| *state = before);
+        h.run_steps(3);
+        assert_eq!(text(&h, label), value, "{label} shows the box that was put back");
+
+        // The fields show hundredths, so a typed value may round the box by as much.
         let off = type_and_measure(&mut h, label, &value);
         assert!(off < 0.03, "{value} typed into {label} moved a corner by {off}");
     }
-    // Another value moves the box, so what is typed does reach the field.
-    let off = type_and_measure(&mut h, "Width", "42");
-    assert!(off > 1.0, "42 typed into the width moved the corners by {off} only");
 }
 
 /// Types `value` into the bar's field `label`; how far the box's corners moved at most, along X or Y.

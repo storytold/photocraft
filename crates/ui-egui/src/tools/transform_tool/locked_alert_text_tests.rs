@@ -64,8 +64,9 @@ fn refused_with(setup: Setup, id: &str) -> Vec<String> {
 
 #[test]
 fn skew_distort_and_perspective_say_could_not_transform() {
-    // The three commands share one entry.
-    for (setup, id) in [(background_and_a as Setup, "edit.transform.skew"), (a_and_locked_b, "edit.transform.perspective")] {
+    for (setup, id) in
+        [(background_and_a as Setup, "edit.transform.skew"), (a_and_locked_b, "edit.transform.distort"), (a_and_locked_b, "edit.transform.perspective")]
+    {
         assert_eq!(refused_with(setup, id), [TRANSFORM_LOCKED], "{id}");
     }
 }

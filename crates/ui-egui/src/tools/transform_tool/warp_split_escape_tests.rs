@@ -73,8 +73,14 @@ fn escape_ends_the_split_then_the_warp(h: &mut H) {
 }
 
 #[test]
-fn escape_after_a_click_on_split_ends_only_the_split_but_cancel_and_a_cylinder_end_the_warp() {
+fn escape_ends_only_an_armed_split_but_cancel_and_a_cylinder_end_the_warp() {
     let mut h = warping();
+    // The canvas holds the key focus from the start of the warp, so its own Escape runs.
+    h.state_mut().transform_preview.as_mut().unwrap().split = Some(WarpSplit::Vertical);
+    h.run_steps(2);
+    escape_ends_the_split_then_the_warp(&mut h);
+
+    open_warp(&mut h);
     click(&mut h, "Split Warp Vertically");
     escape_ends_the_split_then_the_warp(&mut h);
 
@@ -106,6 +112,14 @@ fn escape_on_a_focused_bar_button_ends_the_split_then_the_warp() {
     h.run_steps(4);
     assert!(h.get_by_label("Split Warp Vertically").is_focused(), "a key press leaves the focus on the button");
     escape_ends_the_split_then_the_warp(&mut h);
+
+    // With no split armed the first Escape cancels.
+    open_warp(&mut h);
+    h.get_by_label("Split Warp Vertically").focus();
+    h.run_steps(2);
+    assert_eq!(armed(&h), None);
+    press_escape(&mut h);
+    assert!(h.state().ui.transform.is_none(), "Escape on the focused button cancels the warp");
 }
 
 /// An open list or popup of the bar, and a field being typed in, take the first Escape.
@@ -123,11 +137,11 @@ fn escape_closes_an_open_list_or_popup_and_leaves_a_field_first() {
         h.run_steps(10);
         assert_eq!(popups(&h), 0, "Escape closes {label}");
         assert!(warp(&h).is_some(), "and keeps the warp");
+        press_escape(&mut h);
+        assert!(h.state().ui.transform.is_none(), "the next Escape cancels the warp from {label}");
+        open_warp(&mut h);
     }
-    press_escape(&mut h);
-    assert!(h.state().ui.transform.is_none(), "the next Escape cancels the warp from the button");
 
-    open_warp(&mut h);
     h.get_by_role_and_label(Role::SpinButton, "Bend").focus();
     h.run_steps(2);
     h.event(Event::Text("7".into()));

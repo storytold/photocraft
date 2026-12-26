@@ -9,6 +9,7 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::canvas::testing;
+use crate::menus::invoke;
 use crate::state::Tool;
 
 const TRANSFORM_LOCKED: &str = "Could not transform because the layer is locked.";
@@ -57,7 +58,7 @@ fn assert_refused(h: &mut AppHarness, message: &str, what: &str) {
 }
 
 #[test]
-fn dragging_a_transform_handle_shows_the_error_icon() {
+fn a_handle_drag_and_a_menu_command_show_the_error_icon() {
     let mut h = background_and_a();
     let before = h.state().session.active().unwrap().doc.clone();
     // The controls frame the Background too: their bottom-right corner is the canvas's.
@@ -71,5 +72,9 @@ fn dragging_a_transform_handle_shows_the_error_icon() {
     h.run_steps(2);
     h.event(egui::Event::PointerButton { pos: inside, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     assert_refused(&mut h, TRANSFORM_LOCKED, "handle drag");
+
+    let ctx = h.ctx.clone();
+    assert!(invoke(h.state_mut(), &ctx, "edit.transform.scale", json!({})).is_err());
+    assert_refused(&mut h, TRANSFORM_LOCKED, "Scale");
     assert!(h.state().session.active().unwrap().doc == before, "nothing changed");
 }

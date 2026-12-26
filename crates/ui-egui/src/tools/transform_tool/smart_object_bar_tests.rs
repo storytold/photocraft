@@ -40,7 +40,7 @@ fn shown(h: &AppHarness, label: &str) -> bool {
 }
 
 #[test]
-fn a_warped_smart_object_gets_the_smart_object_bar_while_a_shape_and_its_mask_do_not() {
+fn a_smart_object_gets_the_smart_object_bar_warped_or_not_while_a_shape_and_a_mask_do_not() {
     let mut h = harness();
     open(&mut h, "edit.freeTransform");
     assert!(shown(&h, SKEW) && shown(&h, INTERPOLATION), "a shape layer keeps the skew fields and the Interpolation menu");
@@ -48,14 +48,19 @@ fn a_warped_smart_object_gets_the_smart_object_bar_while_a_shape_and_its_mask_do
     crate::transform_tool::cancel(h.state_mut());
 
     h.state_mut().run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
-    h.state_mut().run("edit.transform.warp", json!({"style": "arc", "bend": 30})).unwrap();
-    h.run_steps(2);
-    open(&mut h, "edit.freeTransform");
-    assert!(h.state().ui.transform.as_ref().unwrap().placed.is_none(), "a stored warp opens without a placed box");
-    assert!(!shown(&h, SKEW) && !shown(&h, INTERPOLATION));
-    let anti_alias = h.get_by_role_and_label(Role::CheckBox, ANTI_ALIAS);
-    assert!(anti_alias.accesskit_node().is_disabled(), "the Anti-alias box is greyed");
-    crate::transform_tool::cancel(h.state_mut());
+    for warped in [false, true] {
+        if warped {
+            h.state_mut().run("edit.transform.warp", json!({"style": "arc", "bend": 30})).unwrap();
+            h.run_steps(2);
+        }
+        open(&mut h, "edit.freeTransform");
+        let placed = h.state().ui.transform.as_ref().unwrap().placed.is_some();
+        assert_eq!(placed, !warped, "only a stored warp opens without a placed box");
+        assert!(!shown(&h, SKEW) && !shown(&h, INTERPOLATION), "warped: {warped}");
+        let anti_alias = h.get_by_role_and_label(Role::CheckBox, ANTI_ALIAS);
+        assert!(anti_alias.accesskit_node().is_disabled(), "the Anti-alias box is greyed, warped: {warped}");
+        crate::transform_tool::cancel(h.state_mut());
+    }
 
     // Transforming an unlinked layer mask on that smart object keeps the ordinary pixel/mask bar.
     h.state_mut().run("layer.layerMask.revealAll", json!({})).unwrap();
