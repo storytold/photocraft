@@ -2084,6 +2084,12 @@ impl Session {
             *self.docs[index] = state.into_inner();
             self.action_history = action_history;
         }
+        // The image staged for Vanishing Point's next call belongs to this one dispatch: the command takes
+        // it, and a call refused before it runs (a mode or depth, a target, a job, bad params) must not
+        // leave it for a later call, which may be on another document.
+        if id == crate::vp_cmds::VP {
+            self.vanishing_paste = None;
+        }
         self.sync_mask_overlays();
         result
     }

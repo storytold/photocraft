@@ -62,3 +62,13 @@ fn unmeasured_modes_keep_their_behaviour() {
         assert!(s.is_enabled(VP), "{name}");
     }
 }
+
+/// The image staged for the next call is dropped with a call refused before the command runs, so a
+/// later paste on another document reads the clipboard, not the stale image.
+#[test]
+fn a_refused_call_leaves_no_staged_paste_image() {
+    let mut s = doc("rgb", 32);
+    s.vanishing_paste = Some(photocraft_raster::Surface::new(s.active().unwrap().doc.pixel_format()));
+    assert!(run(&mut s).is_err());
+    assert!(s.vanishing_paste.is_none(), "the refused call left its image staged");
+}
