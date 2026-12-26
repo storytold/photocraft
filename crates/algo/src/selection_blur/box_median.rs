@@ -70,7 +70,7 @@ impl<'a> Columns<'a> {
     fn count(&mut self, y: usize, times: usize, remove: bool) {
         let times = times as u32;
         let row = &self.levels[y * self.gw + self.first..][..self.held];
-        for ((v, singles), blocks) in row.iter().zip(self.singles.chunks_exact_mut(256)).zip(self.blocks.chunks_exact_mut(16)) {
+        for ((v, singles), blocks) in row.iter().zip(self.singles.as_chunks_mut::<256>().0).zip(self.blocks.as_chunks_mut::<16>().0) {
             for n in [&mut singles[usize::from(*v)], &mut blocks[usize::from(*v >> 4)]] {
                 *n = if remove { *n - times } else { *n + times };
             }
