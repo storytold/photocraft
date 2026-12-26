@@ -8,11 +8,11 @@ use crate::PhotocraftApp;
 use crate::input::shortcut_dispatch::delete_key_command;
 use crate::input::shortcut_dispatch::tests::{app_harness, tap};
 
-/// A flat document of `mode` with a selection and the spot channel "Ink" targeted.
-fn spot_targeted(mode: Option<&str>) -> Box<PhotocraftApp> {
+/// A flat document, converted by `modes` in turn, with a selection and the spot channel "Ink" targeted.
+fn spot_targeted(modes: &[&str]) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 60, "height": 40, "background": "white"})).unwrap();
-    if let Some(mode) = mode {
+    for mode in modes {
         app.run(mode, json!({})).unwrap();
     }
     app.run("channel.newSpot", json!({"name": "Ink", "fromSelection": false})).unwrap();
@@ -29,7 +29,7 @@ fn fill_contents(app: &PhotocraftApp) -> Option<String> {
 
 #[test]
 fn the_keys_on_a_spot_channel_open_fill_and_cancel_changes_nothing() {
-    let mut h = app_harness(spot_targeted(None));
+    let mut h = app_harness(spot_targeted(&[]));
     let state = |app: &PhotocraftApp| {
         let st = app.session.active().unwrap();
         (st.history.entries(), st.doc.channels[0].surface.sample_channel(15, 15, 0))
@@ -50,14 +50,27 @@ fn the_keys_on_a_spot_channel_open_fill_and_cancel_changes_nothing() {
 fn the_background_decides_between_fill_and_clear_for_a_channel() {
     let command = |app: &PhotocraftApp| delete_key_command(app, "edit.clear".into());
 
-    let mut app = spot_targeted(None);
-    app.run("channel.target", json!({"channel": "Red"})).unwrap();
-    assert_eq!(command(&app), crate::fill_ui::COMMAND);
+    let mut app = spot_targeted(&[]);
+    app.run("channel.new", json!({"name": "Alpha 1"})).unwrap();
+    for channel in ["Alpha 1", "Red"] {
+        app.run("channel.target", json!({"channel": channel})).unwrap();
+        assert_eq!(command(&app), crate::fill_ui::COMMAND, "{channel}");
+    }
     app.run("layer.new.layer", json!({"name": "Layer 1"})).unwrap();
     app.run("channel.target", json!({"channel": "Ink"})).unwrap();
     assert_eq!(command(&app), "edit.clear");
+    // The Background active with a second layer selected: `edit.fill` refuses a colour channel there.
+    let background = app.session.active().unwrap().doc.layers[0].id;
+    app.run("layer.select", json!({"layer": background.0, "mode": "add"})).unwrap();
+    app.run("channel.target", json!({"channel": "Red"})).unwrap();
+    let st = app.session.active().unwrap();
+    assert_eq!((st.active_layer, st.selected_layers().len()), (Some(background), 2));
+    assert_eq!(command(&app), "edit.clear");
 
-    let mut inks = spot_targeted(Some("image.mode.multichannel"));
+    for modes in [&["image.mode.indexedColor"][..], &["image.mode.grayscale", "image.mode.duotone"]] {
+        assert_eq!(command(&spot_targeted(modes)), "edit.clear", "{modes:?}");
+    }
+    let mut inks = spot_targeted(&["image.mode.multichannel"]);
     for ink in ["Ink", "Cyan"] {
         inks.run("channel.target", json!({"channel": ink})).unwrap();
         assert_eq!(command(&inks), "edit.clear", "{ink}");
