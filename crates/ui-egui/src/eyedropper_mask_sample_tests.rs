@@ -101,6 +101,13 @@ fn composite_modes_and_pixel_targets_still_sample_the_image() {
     let before = app.session.tools.foreground;
     click(&mut app, 4.5, 4.5, Modifiers::NONE);
     assert_eq!(app.session.tools.foreground, before, "the adjustment alone has no image pixels");
+    // The colour shown, red inverted, not its grey (#32923).
+    for mode in ["all", "currentAndBelow"] {
+        set_source(&mut app, mode);
+        app.run("tools.setColors", json!({"foreground": "#222222"})).unwrap();
+        click(&mut app, 4.5, 4.5, Modifiers::NONE);
+        assert_eq!(app.session.tools.foreground, [0.0, 1.0, 1.0, 1.0], "{mode}");
+    }
 
     let mut app = app_with_mask(false);
     app.run("channel.target.composite", json!({})).unwrap();

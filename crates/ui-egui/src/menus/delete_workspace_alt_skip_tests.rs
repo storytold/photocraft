@@ -74,9 +74,12 @@ fn alt_at_the_click_on_ok_deletes_without_the_question() {
 fn an_alt_click_by_automation_asks_where_the_policy_refuses_the_deletion() {
     let mut h = harness();
     let pos = open(&mut h, "name", json!("Retouch"));
-    h.state_mut().services.automation_command = Some(Box::new(|command, _| {
-        if command == "window.workspace.deleteWorkspace" { Err(photocraft_engine::EngineError::Other("denied".into())) } else { Ok(()) }
-    }));
+    h.state_mut().services.automation_command =
+        Some(Box::new(
+            |command, _| {
+                if command == "window.workspace.deleteWorkspace" { Err(photocraft_engine::EngineError::Other("denied".into())) } else { Ok(()) }
+            },
+        ));
     let ctx = h.ctx.clone();
     let (request, _reply) = ControlRequest::new("ui.click", json!({"x": pos.x, "y": pos.y, "alt": true}));
     assert!(matches!(handle(h.state_mut(), &ctx, &request), Reply::AfterInput));
