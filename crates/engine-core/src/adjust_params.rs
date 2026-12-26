@@ -1056,8 +1056,24 @@ fn levels(r: &Reader<'_>, base: Option<&Adjustment>, mode: ColorMode) -> Result<
         }
     }
     for (i, key) in channel_keys(space).iter().enumerate() {
-        if let (Some(o), Some(c)) = (r.object(key)?, chans.get(i).cloned()) {
-            chans[i] = read(&o, &c)?;
+        if let Some(c) = chans.get(i).cloned() {
+            // An unnamed channel outside the documented ranges is read over itself too, as the
+            // composite is above: a stored record a hostile file's unbounded `levl` words left
+            // there is clamped on any edit, not kept until its channel is named. One inside the
+            // ranges is kept verbatim, as a partial update promises.
+            let stored_ok = (0.0..=253.0 / 255.0).contains(&c.in_black)
+                && c.in_white >= c.in_black + 2.0 / 255.0
+                && c.in_white <= 1.0
+                && (0.01..=9.99).contains(&c.gamma)
+                && (0.0..=1.0).contains(&c.out_black)
+                && (0.0..=1.0).contains(&c.out_white);
+            let null = Value::Null;
+            let empty = Reader { cmd: r.cmd, p: &null };
+            chans[i] = match r.object(key)? {
+                Some(o) => read(&o, &c)?,
+                None if stored_ok => c,
+                None => read(&empty, &c)?,
+            };
         }
     }
     let [c0, c1, c2, black] = chans;
@@ -2205,6 +2221,9 @@ mod tests;
 
 #[cfg(test)]
 mod brightness_contrast_limits_tests;
+
+#[cfg(test)]
+mod levels_stored_channel_tests;
 
 #[cfg(test)]
 mod gradient_map_default_gradient_tests;
