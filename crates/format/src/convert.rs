@@ -290,6 +290,39 @@ fn shown_gray_from_legacy(ch: &mut AlphaChannel) {
     }
 }
 
+/// The original Anno block survives additions and deletions. Once positions in the
+/// list no longer correspond, use only identities unique on both sides. Include
+/// non-Lab records in the index so a similar RGB note cannot be mistaken for a Lab one.
+fn legacy_note_matches(notes: &[photocraft_doc::Note], texts: &[craft_psd::annotations::Text<'_>]) -> Vec<Option<usize>> {
+    use std::collections::HashMap;
+
+    if notes.len() == texts.len() {
+        return (0..notes.len()).map(Some).collect();
+    }
+    let mut by_note = HashMap::new();
+    for (i, n) in notes.iter().enumerate() {
+        let key = (n.position.map(f64::to_bits), n.popup.map(f64::to_bits), n.author.as_str(), n.modified.as_str(), n.text.as_str());
+        by_note.entry(key).and_modify(|v| *v = None).or_insert(Some(i));
+    }
+    let mut matches = vec![None; notes.len()];
+    let mut seen = vec![false; notes.len()];
+    let latin1 = |bytes: &[u8]| bytes.iter().copied().map(char::from).collect::<String>();
+    for (index, t) in texts.iter().enumerate() {
+        let position = [t.icon[1], t.icon[0]].map(|v| f64::from(v).to_bits());
+        let popup = [t.popup[1], t.popup[0], t.popup[3], t.popup[2]].map(|v| f64::from(v).to_bits());
+        let author = latin1(t.author);
+        let modified = latin1(t.modified);
+        let text = photocraft_doc::Note::decode_psd_text(t.data);
+        let key = (position, popup, author.as_str(), modified.as_str(), text.as_str());
+        if let Some(&Some(i)) = by_note.get(&key) {
+            // A second or later record makes this identity ambiguous.
+            matches[i] = (!seen[i]).then_some(index);
+            seen[i] = true;
+        }
+    }
+    matches
+}
+
 /// Recover Lab notes from the first retained PSD annotation block. Only replace the exact
 /// RGB fallback of the corresponding record, leaving edited colours and the block intact.
 fn restore_legacy_lab_notes(doc: &mut Document) {
@@ -298,11 +331,10 @@ fn restore_legacy_lab_notes(doc: &mut Document) {
     let Some((_, _, raw)) = doc.metadata.psd_global_blocks.iter().find(|(_, k, _)| k == b"Anno") else { return };
     let Ok(records) = craft_psd::annotations::read(raw, Default::default()) else { return };
     let Ok(texts) = records.iter().filter_map(|r| r.text().transpose()).collect::<craft_psd::Result<Vec<_>>>() else { return };
-    if texts.len() != doc.notes.len() {
-        return;
-    }
+    let matches = legacy_note_matches(&doc.notes, &texts);
     let unit = |v: u16| f32::from(v) / 65535.0;
-    for (note, t) in doc.notes.iter_mut().zip(texts) {
+    for (note, index) in doc.notes.iter_mut().zip(matches) {
+        let Some(t) = index.and_then(|i| texts.get(i)) else { continue };
         let [l, a, b, _] = t.color;
         if t.color_space != 7
             || note.color != Color::rgb(unit(l), unit(a), unit(b))

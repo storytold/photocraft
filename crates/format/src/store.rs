@@ -1564,6 +1564,23 @@ fn legacy_lab_note_colors_recover_once() {
     assert_eq!(loaded.notes[2..], doc.notes[2..], "keep RGB, a one-step colour edit and replacement notes");
     assert_eq!(loaded.metadata.psd_global_blocks, doc.metadata.psd_global_blocks);
 
+    // Deleting a note does not remove its original Anno record. The surviving UTF-16
+    // note shifts to slot zero. The other "note" could be either a Lab or an RGB record.
+    let mut fewer = json.clone();
+    fewer["document"]["notes"].as_array_mut().unwrap().remove(0);
+    let deleted = read_manifest_bytes(&serde_json::to_vec(&fewer).unwrap(), &opts).unwrap();
+    let (after_delete, _) = load_manifest(&src, &opts, &deleted).unwrap();
+    assert_eq!(after_delete.notes, loaded.notes[1..]);
+    assert_eq!(after_delete.metadata.psd_global_blocks, doc.metadata.psd_global_blocks);
+
+    // A newly added note with the same identity makes the match ambiguous.
+    let mut more = json;
+    more["document"]["notes"].as_array_mut().unwrap().push(serde_json::to_value(&doc.notes[1]).unwrap());
+    let added = read_manifest_bytes(&serde_json::to_vec(&more).unwrap(), &opts).unwrap();
+    let (after_add, _) = load_manifest(&src, &opts, &added).unwrap();
+    assert_eq!(after_add.notes[..6], doc.notes);
+    assert_eq!(after_add.notes[6], doc.notes[1]);
+
     // A user can now choose the very same dark red intentionally.
     loaded.notes[0].color = old_rgb;
     let saved = crate::save_to_bytes(&loaded, &SaveOptions::default()).unwrap();

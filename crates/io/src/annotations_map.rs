@@ -532,6 +532,21 @@ mod tests {
         assert!(rgb.iter().all(|v| *v > 0.99), "{rgb:?}");
         let [r, g, b] = notes[1].color.to_rgb();
         assert!(b > g && g > r, "Lab (50, -20, -40) should be blue, got {r}, {g}, {b}");
+        // Little CMS, D50 Lab to sRGB, relative colorimetric, clipped to the display range.
+        for (actual, expected) in [r, g, b].into_iter().zip([0.0, 0.5125, 0.7323]) {
+            assert!((actual - expected).abs() < 0.001, "Lab (50, -20, -40) gave {r}, {g}, {b}");
+        }
+
+        let mut d = Document::new("n", photocraft_doc::Size::new(10, 10), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8);
+        d.notes = notes;
+        let raw = vec![(*b"8BIM", ANNO, Arc::new(block))];
+        assert!(Arc::ptr_eq(&export_blocks(&d, raw.clone()).unwrap()[0].2, &raw[0].2));
+        // A deleted note forces a rewrite. The surviving colour must stay white.
+        d.notes.pop();
+        let exported = export_blocks(&d, raw).unwrap();
+        let kept = parse_anno(&exported[0].2).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].color.to_rgb().iter().all(|v| *v > 0.99));
     }
 
     #[test]
