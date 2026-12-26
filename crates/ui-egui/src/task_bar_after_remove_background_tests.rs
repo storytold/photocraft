@@ -242,6 +242,18 @@ fn no_bar_with_a_selection_or_with_the_bar_hidden() {
 }
 
 #[test]
+fn no_bar_for_a_hidden_layer_and_it_returns_when_the_layer_is_shown() {
+    let (mut h, id) = harness();
+    assert!(shown(&h), "the bar shows for the visible layer");
+    run(&mut h, "layer.hideLayers", json!({"layer": id.0}));
+    assert!(!h.state().session.active().unwrap().doc.layer(id).unwrap().visible, "the layer is hidden");
+    assert!(!shown(&h) && !crate::tools::cutout_task_bar::eligible(h.state()), "a hidden layer is not on the canvas: no bar");
+    assert_eq!(inspect_task_bar(&mut h)["visible"], json!(false));
+    run(&mut h, "layer.showLayers", json!({"layer": id.0}));
+    assert!(shown(&h), "showing the layer again brings the bar back");
+}
+
+#[test]
 fn fill_background_adds_background_1_below_the_layer_on_ok_and_nothing_on_cancel() {
     let (mut h, id) = harness();
     h.state_mut().run("tools.setColors", json!({"foreground": "#ff8800"})).unwrap();
