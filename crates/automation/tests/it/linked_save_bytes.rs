@@ -18,6 +18,7 @@ fn a_linked_smart_object_is_not_read_into_the_bytes() {
         psd_raw: None,
         filters_enabled: true,
         filter_mask: None,
+        filter_mask_deleted: false,
         warp: None,
         stack_mode: None,
         interpolation: Default::default(),

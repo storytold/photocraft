@@ -237,6 +237,10 @@ fn confirm(app: &mut PhotocraftApp, ask: PathEdit) -> Result<(), String> {
         }
         return Ok(());
     }
+    // A refused deletion is an `Err` here, so a ticked "Don't show again" is not kept for it.
+    if let Some(done) = crate::direct_select::edits::delete_selected_after_question(app, r, &ask.params) {
+        return done;
+    }
     app.run(ask.command, ask.params)?;
     // The anchors shift: a Direct Selection on this path would point at the wrong ones.
     if app.ui.direct_selection.target.as_ref() == Some(&r) {
