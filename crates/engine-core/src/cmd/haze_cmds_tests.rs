@@ -129,3 +129,20 @@ fn a_smart_filter_on_too_large_a_canvas_is_an_error_unless_it_changes_nothing() 
     assert!(error.to_string().contains("too large"), "{error}");
     assert_eq!(pixels(&render(0).unwrap().unwrap()), pixels(&surface));
 }
+
+#[test]
+fn a_smart_filter_keeps_the_colour_under_transparent_pixels_outside_the_selection() {
+    let mut s = hazy();
+    let hidden = Rect::new(W - 8, H - 8, W, H);
+    s.edit("clear", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surface.write_region(hidden, &[1.0, 0.0, 0.0, 0.0].repeat(64));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": W / 2, "height": H})).unwrap();
+    let selection = s.active().unwrap().doc.selection.clone().unwrap();
+    let (surface, canvas) = (active_surface(&s), Rect::new(0, 0, W, H));
+    let out = crate::filters::apply_filter_to_surface(CLEAR_HAZE, &json!({"amount": 100}), &surface, canvas, Some(&selection), canvas).unwrap().unwrap();
+    assert_eq!(out.read_region(hidden), surface.read_region(hidden));
+}
