@@ -372,7 +372,9 @@ pub enum Adjustment {
         /// The gradient as rendered: linear sRGB stops.
         stops: Vec<(f32, [f32; 3])>,
         reverse: bool,
-        /// Ordered dither of ±½ an 8-bit step to hide banding.
+        /// Dither to hide banding: in 8-bit documents, position-hashed noise that grows with the
+        /// gradient's slope (#14700); at other depths, and in 8-bit Lab and Grayscale documents
+        /// (which map by lightness), an ordered dither of ±½ an 8-bit step.
         #[serde(default)]
         dither: bool,
         /// The gradient as Photoshop's Gradient Editor holds it, when the map has one (#8351):
