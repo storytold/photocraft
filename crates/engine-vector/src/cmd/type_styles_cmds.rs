@@ -180,6 +180,14 @@ fn check_style_values(obj: &Map<String, Value>) -> std::result::Result<(), Strin
             return Err(format!("{key} must be between -{max} and {max} pt"));
         }
     }
+    // Auto leading: the panel key in percent, the model value as a multiple of the type size (#29173).
+    for (key, most, unit) in [("autoLeading", 500.0, " %"), ("auto_leading", 5.0, "")] {
+        if let Some(v) = obj.get(key)
+            && !v.as_f64().is_some_and(|x| (0.0..=most).contains(&x))
+        {
+            return Err(format!("{key} must be between 0 and {most}{unit}"));
+        }
+    }
     if let Some(v) = obj.get("caps")
         && !v.as_str().is_some_and(|word| CAPS_WORDS.contains(&word))
     {
