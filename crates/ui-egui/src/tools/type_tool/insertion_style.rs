@@ -283,6 +283,8 @@ fn run_props(
         "color": [rgb[0], rgb[1], rgb[2], style.color.alpha],
         "tracking": style.tracking,
         "baselineShift": style.baseline_shift_pt,
+        "diacriticX": style.diacritic_x,
+        "diacriticY": style.diacritic_y,
         "horizontalScale": style.horizontal_scale * 100.0,
         "verticalScale": style.vertical_scale * 100.0,
         "underline": style.underline,
@@ -344,7 +346,7 @@ fn run_props(
 /// Removes the metric keys `type.edit` would refuse (an imported size or a scaled leading outside its limits), so the
 /// pasted run inherits that metric from the caret's style instead of the whole paste being refused.
 fn drop_out_of_limit_metrics(run: &mut serde_json::Value) {
-    for key in ["size", "tracking", "leading", "baselineShift", "horizontalScale", "verticalScale", "kerning"] {
+    for key in ["size", "tracking", "leading", "baselineShift", "diacriticX", "diacriticY", "horizontalScale", "verticalScale", "kerning"] {
         let Some(value) = run.get(key).cloned() else { continue };
         let probe = json!({ key: value });
         let refused = photocraft_engine::type_cmds::check_size_tracking(&probe).is_err() || photocraft_engine::type_cmds::check_kerning(&probe).is_err();

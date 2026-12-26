@@ -84,6 +84,9 @@ pub struct FontVariation {
     pub value: f32,
 }
 
+/// The vertical diacritic position that leaves the marks where the font puts them.
+pub const DIACRITIC_Y_DEFAULT: f32 = 100.0;
+
 /// Character style (Photoshop's Character panel).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default)]
@@ -136,6 +139,11 @@ pub struct CharStyle {
     /// (`BaselineDirection` 1, what Photoshop's Vertical Type tool sets, #9470). CJK text stands
     /// upright either way.
     pub rotate_roman: bool,
+    /// How far the marks of Arabic and Hebrew text move to the right, in 1/1000 em (#32331).
+    pub diacritic_x: f32,
+    /// How far Arabic vowel marks stand from their letter, in 1/1000 em: [`DIACRITIC_Y_DEFAULT`] is where the font
+    /// puts them, more is further away (#32331).
+    pub diacritic_y: f32,
     /// Applied character style (id in [`crate::TextStyles`]); `None` = "None". Attributes above
     /// stay fully resolved; differences from the style are local overrides.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -172,6 +180,8 @@ impl Default for CharStyle {
             language: None,
             digits: Digits::AsTyped,
             rotate_roman: false,
+            diacritic_x: 0.0,
+            diacritic_y: DIACRITIC_Y_DEFAULT,
             style_sheet: None,
         }
     }

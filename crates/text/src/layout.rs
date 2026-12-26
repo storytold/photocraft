@@ -28,6 +28,7 @@ use crate::fonts::FontDb;
 
 mod area;
 pub(crate) mod block;
+mod diacritics;
 mod hyphen;
 pub(crate) mod lines;
 mod navigate;

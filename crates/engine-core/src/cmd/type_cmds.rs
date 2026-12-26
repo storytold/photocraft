@@ -93,6 +93,9 @@ pub const TRACKING_MAX: f64 = 10_000.0;
 /// Photoshop's horizontal and vertical scale range, in percent.
 pub const SCALE_MAX_PERCENT: f64 = 1000.0;
 
+/// The range of the horizontal and vertical diacritic positions, in 1/1000 em (whole numbers).
+pub const DIACRITIC_MAX: f64 = 1000.0;
+
 /// Validates the `kerning` key of character params: a number in [`KERN_MIN`]..=[`KERN_MAX`] or
 /// `"metrics"`, `"optical"`, `"off"` (`"none"`, `"0"`).
 pub fn check_kerning(p: &Value) -> std::result::Result<(), String> {
@@ -214,6 +217,13 @@ fn check_char_metrics(p: &Value) -> std::result::Result<(), String> {
         && v.as_str().and_then(digits_of).is_none()
     {
         return Err(format!("digits must be one of {DIGIT_NAMES}"));
+    }
+    for key in ["diacriticX", "diacriticY"] {
+        if let Some(v) = p.get(key)
+            && !v.as_f64().is_some_and(|x| x.abs() <= DIACRITIC_MAX && x.fract() == 0.0)
+        {
+            return Err(format!("{key} must be a whole number between -{DIACRITIC_MAX} and {DIACRITIC_MAX} (1/1000 em)"));
+        }
     }
     for key in ["horizontalScale", "verticalScale"] {
         if let Some(v) = p.get(key) {
@@ -550,6 +560,14 @@ fn apply_char_values(s: &mut CharStyle, p: &Value) -> bool {
     }
     if let Some(v) = f32p(p, "baselineShift") {
         s.baseline_shift_pt = v;
+        hit(true);
+    }
+    if let Some(v) = f32p(p, "diacriticX") {
+        s.diacritic_x = v;
+        hit(true);
+    }
+    if let Some(v) = f32p(p, "diacriticY") {
+        s.diacritic_y = v;
         hit(true);
     }
     if let Some(v) = f32p(p, "horizontalScale") {
@@ -1601,7 +1619,7 @@ pub fn name_selection_commit(s: &mut Session) {
     }
 }
 
-const CHAR_PARAMS: &str = r##""font":str,"fontStyle":str,"weight":100..900,"italic":bool,"size":0.01..=1296 pt,"color":"#rrggbb"|[r,g,b,a],"tracking":-1000..=10000 (1/1000 em),"leading":pt|"auto","baselineShift":pt,"horizontalScale":%,"verticalScale":%,"underline":bool,"strikethrough":bool,"fauxBold":bool,"fauxItalic":bool,"kerning":1/1000em (manual, after each character)|"metrics"|"optical"|"off","caps":"normal|small|all","baseline":"normal|superscript|subscript","ligatures":bool,"discretionaryLigatures":bool,"rotateRoman":bool (vertical type: roman text turned 90° clockwise along the column; false = upright),"features":{"ss01":1},"variations":{"wght":650},"language":str,"digits":"asTyped|western|contextual|devanagari|bengali|gurmukhi|gujarati|odia|tamil|telugu|kannada|malayalam|arabicIndic|persian""##;
+const CHAR_PARAMS: &str = r##""font":str,"fontStyle":str,"weight":100..900,"italic":bool,"size":0.01..=1296 pt,"color":"#rrggbb"|[r,g,b,a],"tracking":-1000..=10000 (1/1000 em),"leading":pt|"auto","baselineShift":pt,"diacriticX":-1000..=1000 (whole 1/1000 em, Arabic and Hebrew marks to the right),"diacriticY":-1000..=1000 (whole 1/1000 em, Arabic vowel marks away from their letter, 100 = where the font puts them),"horizontalScale":%,"verticalScale":%,"underline":bool,"strikethrough":bool,"fauxBold":bool,"fauxItalic":bool,"kerning":1/1000em (manual, after each character)|"metrics"|"optical"|"off","caps":"normal|small|all","baseline":"normal|superscript|subscript","ligatures":bool,"discretionaryLigatures":bool,"rotateRoman":bool (vertical type: roman text turned 90° clockwise along the column; false = upright),"features":{"ss01":1},"variations":{"wght":650},"language":str,"digits":"asTyped|western|contextual|devanagari|bengali|gurmukhi|gujarati|odia|tamil|telugu|kannada|malayalam|arabicIndic|persian""##;
 
 /// The Type commands: create and edit type layers, set styles, fill paths, and the queries about them.
 pub fn specs() -> Vec<CommandSpec> {

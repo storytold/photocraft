@@ -256,6 +256,8 @@ pub fn preview(engine: &mut crate::TextEngine, style: &CharStyle, c: char, px: u
     st.strikethrough = false;
     st.tracking = 0.0;
     st.baseline_shift_pt = 0.0;
+    st.diacritic_x = 0.0;
+    st.diacritic_y = photocraft_doc::text::DIACRITIC_Y_DEFAULT;
     let layer = TextLayer { runs: vec![TextRun { len: text.len(), style: st }], text, ..Default::default() };
     let layout = engine.layout(&layer, 72.0);
     let w = layout.bounds().map_or(0.0, |b| b[2] - b[0]);

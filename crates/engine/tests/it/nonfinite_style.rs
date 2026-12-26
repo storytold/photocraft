@@ -54,3 +54,18 @@ fn non_numeric_leading_is_refused() {
     }
     assert_eq!(s.active().unwrap().history.past_len(), past, "no history step");
 }
+
+/// #32331: the diacritic positions are whole numbers within the range the panel names.
+#[test]
+fn diacritic_positions_take_whole_numbers_in_range() {
+    let (mut s, id) = fixture();
+    s.execute("type.setStyle", json!({"layer": id, "diacriticX": -1000, "diacriticY": 1000})).unwrap();
+    for key in ["diacriticX", "diacriticY"] {
+        for value in [json!(1001), json!(-1001), json!(0.5), json!("10")] {
+            let r = s.execute("type.setStyle", json!({"layer": id, key: value}));
+            assert!(matches!(r, Err(EngineError::BadParams { .. })), "{key}={value}: {r:?}");
+        }
+    }
+    let info = s.execute("type.info", json!({"layer": id})).unwrap().to_string();
+    assert!(info.contains("\"diacritic_x\":-1000.0") && info.contains("\"diacritic_y\":1000.0"), "{info}");
+}

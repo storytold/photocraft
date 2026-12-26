@@ -18,8 +18,8 @@ use serde_json::{Map, Value, json};
 
 use crate::commands::CommandSpec;
 use crate::type_cmds::{
-    KERN_MAX, KERN_MIN, LEADING_MAX_PT, LEADING_MIN_PT, SCALE_MAX_PERCENT, apply_char_props, apply_para_props, check_kerning, check_list, check_list_marker,
-    check_size_tracking, refresh_at, type_size_in_range,
+    DIACRITIC_MAX, KERN_MAX, KERN_MIN, LEADING_MAX_PT, LEADING_MIN_PT, SCALE_MAX_PERCENT, apply_char_props, apply_para_props, check_kerning, check_list,
+    check_list_marker, check_size_tracking, refresh_at, type_size_in_range,
 };
 use crate::{EngineError, Result, Session};
 
@@ -118,6 +118,8 @@ fn perturbed_char() -> CharStyle {
         language: Some("\u{1}".into()),
         digits: Digits::Malayalam,
         rotate_roman: true,
+        diacritic_x: -1.0,
+        diacritic_y: -1.0,
         style_sheet: None,
     }
 }
@@ -236,6 +238,14 @@ fn check_style_values(obj: &Map<String, Value>) -> std::result::Result<(), Strin
     }
     if let Some(kerning) = obj.get("kerning") {
         check_kerning(&serde_json::json!({ "kerning": kerning }))?;
+    }
+    // By their panel keys and by their model field names.
+    for key in ["diacriticX", "diacriticY", "diacritic_x", "diacritic_y"] {
+        if let Some(v) = obj.get(key)
+            && !v.as_f64().is_some_and(|x| x.abs() <= DIACRITIC_MAX && x.fract() == 0.0)
+        {
+            return Err(format!("{key} must be a whole number between -{DIACRITIC_MAX} and {DIACRITIC_MAX} (1/1000 em)"));
+        }
     }
     Ok(())
 }

@@ -1,6 +1,6 @@
-use craft::behavior::{EditEvent, IconId, Mixed};
+use craft::behavior::{ColumnWidth, EditEvent, IconId, Mixed};
 use craft::text::ui::DocUnit;
-use craft::text::ui::character::{CharacterControls, OpenTypeRow, ParagraphControls};
+use craft::text::ui::character::{CharacterChange, CharacterControls, CharacterValues, CharacterWords, OpenTypeRow, ParagraphControls};
 use craft::text::ui::type_bar::TypeBarChange;
 use craft::text::ui::type_options::{TextAntiAlias, TextOrientation, TypeOptionWords};
 use craft::ui::buttons::ToggleButton;
@@ -8,11 +8,12 @@ use craft::ui::choice::Segmented;
 use craft::ui::contract::{Bind, Entry, GlyphLabel, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
 use craft::ui::display::Text;
 use craft::ui::form::Field;
-use craft::ui::layout_components::Row;
+use craft::ui::layout_components::{Grid, Row};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::Env;
 use craft::ui::sections::Section;
 use craft::ui::style::TypeRole;
+use craft::ui::text::{NumberField, NumberPick};
 use photocraft_engine::type_extra_cmds::{KANA_FEATURE_TAG, PROPORTIONAL_METRICS_COMMAND, ROMAN_ITALIC_FEATURE_TAG};
 
 use super::defaults::{apply, apply_defaults, formatting_params, opentype_props, target, target_text};
@@ -158,6 +159,56 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
     }
     if anti_alias {
         anti_alias_select(app, ui);
+        if app.ui.view.language_features == "middleEasternFeatures" {
+            diacritic_fields(app, ui, &shown);
+        }
+    }
+}
+
+/// The preset positions of [`diacritic_fields`], those of the reference application.
+const DIACRITIC_PRESETS: [i32; 9] = [-100, -50, -20, -10, 0, 10, 20, 50, 100];
+
+/// The Character panel's horizontal and vertical diacritic positions, its last row with Middle Eastern Features
+/// (#32331): whole thousandths of an em.
+fn diacritic_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, shown: &CharacterValues) {
+    const COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
+    let words = Env::of(ui).words::<CharacterWords>();
+    let presets: Vec<Entry<NumberPick>> = DIACRITIC_PRESETS.iter().map(|&v| Entry::new(NumberPick::Number(f64::from(v)), v.to_string())).collect();
+    let range = -photocraft_engine::type_cmds::DIACRITIC_MAX..=photocraft_engine::type_cmds::DIACRITIC_MAX;
+    // A value being typed stays with the text it was typed for.
+    let edited =
+        (app.session.active_tracked().map(|st| st.source()), target(app).map(|(layer, _)| layer), app.ui.text_edit.as_ref().map(|ed| ed.session.as_str()));
+    let edit_target = egui::Id::unique("photocraft.diacritics").with(edited);
+    type Change = fn(f32) -> CharacterChange;
+    let fields: [(_, _, _, Change); 2] = [
+        (words.diacritic_x.clone(), "Á↔", shown.diacritic_x, CharacterChange::DiacriticX),
+        (words.diacritic_y.clone(), "Á↕", shown.diacritic_y, CharacterChange::DiacriticY),
+    ];
+    let mut edits: Vec<EditEvent<CharacterChange>> = Vec::new();
+    let mut alert = None;
+    Grid::new(&COLUMNS).fill_width().show(ui, |ui, _| {
+        for &(ref label, mark, value, change) in &fields {
+            let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text(mark)));
+            let value = value.map_or(Mixed::Mixed, |v| Mixed::Same(Some(f64::from(v))));
+            let field = Field::new(label.clone()).side(side).show(ui, |ui, _| {
+                NumberField::new(label.clone(), Bind::given(value))
+                    .range(range.clone())
+                    .commit_decimals(0)
+                    .presets(&presets)
+                    .scrub_by_label()
+                    .sizing(Sizing::FillWidth)
+                    .edit_target(edit_target.with(mark))
+                    .show(ui)
+            });
+            let Some(out) = field.inner else { continue };
+            alert = out.out_of_range.or(alert.take());
+            let events = out.edit.events.into_iter().filter(|event| !matches!(event.value(), Some(None)));
+            edits.extend(events.map(|event| event.map(|v| change(v.unwrap_or_default().round() as f32))));
+        }
+    });
+    values::apply_character_events(app, &edits);
+    if let Some(alert) = alert {
+        crate::tools::option_cells::range_alert(app, ui, &alert);
     }
 }
 
@@ -260,6 +311,10 @@ mod character_panel_leading_auto_display_tests;
 #[cfg(test)]
 #[path = "character_panel_preset_lists_tests.rs"]
 mod character_panel_preset_lists_tests;
+
+#[cfg(test)]
+#[path = "character_panel_diacritics_tests.rs"]
+mod character_panel_diacritics_tests;
 
 #[cfg(test)]
 #[path = "character_panel_digits_tests.rs"]
