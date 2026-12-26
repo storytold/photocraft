@@ -695,6 +695,9 @@ impl CanvasStep {
                 }
             }
             Self::Perspective { corners, map, size, interp, resolution } => {
+                // The merge below draws a knockout layer down to the Background, which the compositor knows by its
+                // locks; the hole it would cut instead is merged into the pixels. The merged layer is a normal one.
+                lock_background(doc, background, true);
                 // Type, shapes and smart objects can't follow the map as they are: one picture does.
                 let area = crop_source(doc, corners, *size)?;
                 if crate::perspective_crop_cmds::is_rectangle(corners) {
@@ -772,6 +775,9 @@ fn read(s: &mut Session, p: &Value) -> Result<Value> {
 fn open(s: &mut Session, _: &Value) -> Result<Value> {
     let before = s.before_image()?;
     let mut doc = (*before).clone();
+    // View and tool state of the file, not its picture: also when no canvas change made `before` a copy without them.
+    doc.selection = None;
+    doc.quick_mask = None;
     if s.active().is_some_and(|st| !Arc::ptr_eq(st.opened_document(), &before)) {
         // Its Background can have transparent area by now, which only a normal layer has.
         let background = doc.background().map(|l| l.id);

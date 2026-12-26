@@ -240,12 +240,13 @@ impl DocState {
         format!("{}/{}{dots}", channel.unwrap_or(mode.short_name()), self.doc.depth.bits())
     }
 
-    /// Trim the history to its budget, counting the tiles only History panel snapshots and the kept opened document
-    /// ([`Self::before_image`]) hold against it too (#4530). Returns how many states were dropped.
+    /// Trim the history to its budget, counting the tiles only History panel snapshots hold against it too (#4530). The
+    /// kept opened document ([`Self::before_image`]) does not: it costs no undo state, as without the first snapshot it
+    /// is the only thing that would hold the opened pixels once the history dropped them. [`Self::memory_bytes`] still
+    /// counts it. Returns how many states were dropped.
     pub fn trim_history(&mut self) -> usize {
-        // The before image last made costs no undo state: it can be made again, so it goes when memory is short.
-        let snaps: Vec<&Document> =
-            self.snapshots.iter().map(|s| &*s.doc).chain(self.type_steps.documents().map(|d| &**d)).chain([&**self.before.opened()]).collect();
+        // The before image last made costs no undo state either: it can be made again, so it goes when memory is short.
+        let snaps: Vec<&Document> = self.snapshots.iter().map(|s| &*s.doc).chain(self.type_steps.documents().map(|d| &**d)).collect();
         let dropped = self.history.trim_with(&self.inputs.doc, &snaps);
         let max = self.history.max_bytes;
         if dropped > 0 || (max > 0 && self.before.is_held() && self.memory_bytes() > max) {

@@ -326,6 +326,49 @@ fn the_commands_describe_and_open_before() {
     assert!(crate::session().execute("document.before", json!({})).is_err(), "no document");
 }
 
+/// The selection a file came with is view and tool state, not the picture: the new document of `document.openBefore` has
+/// none, also when no canvas change made "before" the opened document itself.
+#[test]
+fn the_new_document_of_open_before_has_no_selection() {
+    let mut s = crate::session();
+    s.add_document(picture(), None);
+    run(&mut s, "select.rect", json!({"x": 10, "y": 15, "width": 20, "height": 20}));
+    let mut doc = picture();
+    doc.selection = s.active().unwrap().doc.selection.clone();
+    assert!(doc.selection.is_some(), "the file came with a selection");
+    let mut s = crate::session();
+    s.add_document(doc, None);
+    assert!(s.active().unwrap().doc.selection.is_some());
+    run(&mut s, "document.openBefore", json!({}));
+    let copy = &s.active().unwrap().doc;
+    assert!(copy.selection.is_none() && copy.quick_mask.is_none());
+}
+
+/// A Perspective Crop merges the document into one picture; a knockout layer still shows the Background in it.
+#[test]
+fn a_knockout_shows_the_background_after_a_perspective_crop_in_before() {
+    for knockout in [Knockout::Shallow, Knockout::Deep] {
+        let mut doc = Document::with_background("page", Size::new(80, 60), ColorMode::Rgb, SampleType::U8, Color::rgba(1.0, 0.0, 0.0, 1.0));
+        let mut pixels = Layer::raster("Pixels", PixelFormat::RGBA8);
+        pixels.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 80, 60), &GREEN);
+        doc.layers.push(pixels);
+        let mut top = Layer::raster("Hole", PixelFormat::RGBA8);
+        top.surface_mut().unwrap().fill_rect(Rect::new(20, 20, 60, 40), &GREEN);
+        top.fill_opacity = 0.0;
+        top.advanced.knockout = knockout;
+        doc.layers.push(top);
+        let centre = |doc: &Document| photocraft_compose::render(doc, Rect::from_xywh(30, 25, 1, 1)).px[0];
+        let red = |p: [f32; 4]| p[0] > 0.9 && p[1] < 0.1 && p[3] > 0.9;
+        assert!(red(centre(&doc)), "{knockout:?}: the opened image shows the Background through both layers");
+        let mut s = crate::session();
+        s.add_document(doc, None);
+        run(&mut s, "image.perspectiveCrop", json!({"corners": [[0, 0], [80, 0], [80, 60], [0, 60]], "width": 80, "height": 60}));
+        let was = before(&s);
+        let at = photocraft_compose::render(&was, Rect::from_xywh(30, 25, 1, 1)).px[0];
+        assert!(red(at), "{knockout:?}: {at:?}");
+    }
+}
+
 /// A refused canvas change, and one taken back with its compound step, leave before where it was.
 #[test]
 fn a_failed_change_does_not_move_before() {
