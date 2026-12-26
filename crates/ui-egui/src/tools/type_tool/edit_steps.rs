@@ -37,17 +37,25 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<Value, Stri
         return None;
     }
     let ed = app.ui.text_edit.as_ref()?;
-    let (layer, session) = (LayerId(ed.layer), ed.session.clone());
+    let (layer, session, created) = (LayerId(ed.layer), ed.session.clone(), ed.created);
     let before = current_text(app, layer).unwrap_or_default();
-    let r = app.run("type.editStep", json!({"session": session, "direction": direction}));
+    // #31117: consecutive typing is one Undo step, and the placeholder a new text started with
+    // comes back selected when the step brings the very start back.
+    let r = app.run("type.editStep", json!({"session": session, "direction": direction, "typing": true}));
     let after = current_text(app, layer).unwrap_or_default();
-    // The caret goes to the end of what the step changed, as after typing it. A style change
-    // leaves the text as it was, and the selection it was made on stays.
     if before != after
         && let Some(ed) = app.ui.text_edit.as_mut()
     {
-        let at = changed_end(&before, &after);
-        (ed.anchor, ed.caret) = (at, at);
+        // The caret goes to the end of what the step changed, as after typing it. A style change
+        // leaves the text as it was, and the selection it was made on stays. At the very start of
+        // a new text the placeholder the layer was created with is selected again, so typing
+        // replaces it.
+        if created && changed_start(&before, &after) == 0 && !after.is_empty() {
+            (ed.anchor, ed.caret) = (0, after.chars().count());
+        } else {
+            let at = changed_end(&before, &after);
+            (ed.anchor, ed.caret) = (at, at);
+        }
     }
     Some(r)
 }
@@ -56,6 +64,11 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<Value, Stri
 /// answer to the history.
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     has_step(app, id).then_some(true)
+}
+
+/// The character index in `after` where the span that differs from `before` starts.
+fn changed_start(before: &str, after: &str) -> usize {
+    before.chars().zip(after.chars()).take_while(|(x, y)| x == y).count()
 }
 
 /// The character index in `after` just past the span that differs from `before`.
@@ -69,3 +82,7 @@ fn changed_end(before: &str, after: &str) -> usize {
 #[cfg(test)]
 #[path = "edit_steps_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "typing_undo_unit_tests.rs"]
+mod typing_undo_unit_tests;

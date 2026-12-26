@@ -55,7 +55,10 @@ fn undo_while_editing_new_text_takes_back_only_the_last_change() {
     }
     h.run_steps(2);
     let id = h.state().ui.text_edit.as_ref().expect("the click opens a new text").layer;
-    typed(&mut h, "Hello");
+    // Typing separated by a deletion is a step of its own (#31117): "HelloX" is one step, then
+    // deleting and typing "X" again makes another.
+    typed(&mut h, "HelloX");
+    press(&mut h, Modifiers::NONE, Key::Backspace);
     typed(&mut h, "X");
     assert_eq!(text(&h, id).as_deref(), Some("HelloX"));
 
