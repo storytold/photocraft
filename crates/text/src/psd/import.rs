@@ -307,9 +307,14 @@ pub const TXT2_DIACRITIC_Y: &str = "87";
 /// The horizontal and vertical diacritic positions of a `Txt2` style: whole numbers within the range the reference
 /// application keeps, the default where the style has none.
 pub(super) fn txt2_diacritics(style: &E) -> (f32, f32) {
-    let read =
-        |key: &str, default: f32| style.get(key).and_then(E::as_f64).filter(|v| v.is_finite()).map_or(default, |v| v.clamp(-1000.0, 1000.0).round() as f32);
-    (read(TXT2_DIACRITIC_X, 0.0), read(TXT2_DIACRITIC_Y, photocraft_doc::text::DIACRITIC_Y_DEFAULT))
+    let read = |key: &str| style.get(key).and_then(E::as_f64).map_or(f32::NAN, |v| v as f32);
+    stored_diacritics(read(TXT2_DIACRITIC_X), read(TXT2_DIACRITIC_Y))
+}
+
+/// The two positions as a file keeps them: whole numbers within the range, the default for one that is no number.
+pub(super) fn stored_diacritics(x: f32, y: f32) -> (f32, f32) {
+    let whole = |v: f32, default: f32| if v.is_finite() { v.clamp(-1000.0, 1000.0).round() } else { default };
+    (whole(x, 0.0), whole(y, photocraft_doc::text::DIACRITIC_Y_DEFAULT))
 }
 
 /// The `Txt2` style key holding the Stylistic Sets as a bit mask: bit n is set n + 1

@@ -202,7 +202,7 @@ fn diacritic_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, shown: &Characte
             let Some(out) = field.inner else { continue };
             alert = out.out_of_range.or(alert.take());
             let events = out.edit.events.into_iter().filter(|event| !matches!(event.value(), Some(None)));
-            edits.extend(events.map(|event| event.map(|v| change(v.unwrap_or_default() as f32))));
+            edits.extend(events.map(|event| event.map(|v| change(v.unwrap_or_default().round() as f32))));
         }
     });
     values::apply_character_events(app, &edits);

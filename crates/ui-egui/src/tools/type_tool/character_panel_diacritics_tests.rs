@@ -43,8 +43,8 @@ fn middle_eastern_features_show_two_positions_that_restyle_the_selected_layer() 
     for field in [X, Y] {
         assert!(below(field).top() >= select.bottom(), "{field} stands under the anti-aliasing select");
     }
-    let shows = |text: &str| f.texts().iter().any(|t| t.text == text);
-    assert!(shows("0") && shows("100"), "the defaults show");
+    let shows = |field: &str, text: &str| f.texts().iter().any(|t| t.text == text && below(field).intersects(t.rect));
+    assert!(shows(X, "0") && shows(Y, "100"), "each field shows its own default");
     let steps = app.borrow().session.active().unwrap().history.entries().len();
     for (field, text) in [(X, "-250"), (Y, "300")] {
         let target = f.by_label(field).unwrap_or_else(|| panic!("the {field} field"));

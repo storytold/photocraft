@@ -4,7 +4,7 @@ use super::edit::{
 };
 use super::import::{
     DYNAMIC_LAYOUTS, DYNAMIC_POSITIONS, DYNAMIC_PREFIX, OPENTYPE_KEYS, TXT2_DIACRITIC_X, TXT2_DIACRITIC_Y, TXT2_FEATURES, TXT2_STYLISTIC_SETS, dynamic_text,
-    kern_units, manual, object_frame, pair_runs, parse_txt2, postscript_for, real, txt2_diacritics,
+    kern_units, manual, object_frame, pair_runs, parse_txt2, postscript_for, real, stored_diacritics, txt2_diacritics,
 };
 use super::{
     AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, Orientation, ParagraphStyle, TextAlign, TextLayer, TextShape,
@@ -276,8 +276,9 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
         }
         let sets = (0..20).filter(|n| feature(&format!("ss{:02}", n + 1)) == Some(true)).fold(0i64, |m, n| m | 1 << n);
         style.set(TXT2_STYLISTIC_SETS, E::Int(sets));
-        style.set(TXT2_DIACRITIC_X, real(s.diacritic_x.clamp(-1000.0, 1000.0)));
-        style.set(TXT2_DIACRITIC_Y, real(s.diacritic_y.clamp(-1000.0, 1000.0)));
+        let (diacritic_x, diacritic_y) = stored_diacritics(s.diacritic_x, s.diacritic_y);
+        style.set(TXT2_DIACRITIC_X, real(diacritic_x));
+        style.set(TXT2_DIACRITIC_Y, real(diacritic_y));
         style.set("11", E::Int(txt2_mode(s)));
         run.set("1", E::Int(n));
         out.push(run);
@@ -307,7 +308,8 @@ impl std::error::Error for Txt2Error {}
 /// on every key [`txt2_style_runs`] writes, the auto-kern mode aside ([`with_modes`] refits that
 /// on its own): font (by name, through `fonts`, the block's font list), size, faux bold and
 /// italic, leading, scales, tracking, fill colour and the OpenType keys. A key the file's run
-/// lacks, or holds as another type, is no evidence of an edit and is skipped, so an unedited
+/// lacks, or holds as another type, is no evidence of an edit and is skipped (the diacritic
+/// positions and the stylistic sets aside, which count as their defaults), so an unedited
 /// save still gets the file's block back byte for byte (#2374); a key that disagrees means the
 /// layer's style was edited since the file was written (#8415).
 fn txt2_style_matches(layer: &TextLayer, model: &E, fonts: &[E], dpi: f32) -> bool {
@@ -383,8 +385,7 @@ fn txt2_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
         return false;
     }
     // A missing key is the default, as import reads it, so a run without one still has to be rewritten for a set position.
-    let (x, y) = txt2_diacritics(style);
-    if (x - s.diacritic_x).abs() > 0.01 || (y - s.diacritic_y).abs() > 0.01 {
+    if txt2_diacritics(style) != stored_diacritics(s.diacritic_x, s.diacritic_y) {
         return false;
     }
     if let Some(paint) = style.get("53").and_then(|p| p.get("0")) {

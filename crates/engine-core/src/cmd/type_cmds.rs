@@ -194,9 +194,9 @@ fn check_char_metrics(p: &Value) -> std::result::Result<(), String> {
     }
     for key in ["diacriticX", "diacriticY"] {
         if let Some(v) = p.get(key)
-            && !v.as_f64().is_some_and(|x| x.is_finite() && x.abs() <= DIACRITIC_MAX)
+            && !v.as_f64().is_some_and(|x| x.abs() <= DIACRITIC_MAX && x.fract() == 0.0)
         {
-            return Err(format!("{key} must be between -{DIACRITIC_MAX} and {DIACRITIC_MAX} (1/1000 em)"));
+            return Err(format!("{key} must be a whole number between -{DIACRITIC_MAX} and {DIACRITIC_MAX} (1/1000 em)"));
         }
     }
     for key in ["horizontalScale", "verticalScale"] {
@@ -537,11 +537,11 @@ fn apply_char_values(s: &mut CharStyle, p: &Value) -> bool {
         hit(true);
     }
     if let Some(v) = f32p(p, "diacriticX") {
-        s.diacritic_x = v.round();
+        s.diacritic_x = v;
         hit(true);
     }
     if let Some(v) = f32p(p, "diacriticY") {
-        s.diacritic_y = v.round();
+        s.diacritic_y = v;
         hit(true);
     }
     if let Some(v) = f32p(p, "horizontalScale") {
