@@ -208,14 +208,7 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
             match doc.paths.iter_mut().find(|q| q.name == n) {
                 Some(q) => {
                     q.path = merge(Some(&q.path), path)?;
-                    // A symmetry path edited into one that gives no symmetry is no longer the active one,
-                    // whether or not its symmetry is in force: it has none to give.
-                    if q.symmetry.as_ref().is_some_and(|sym| sym.active)
-                        && !crate::symmetry_cmds::gives_symmetry(q)
-                        && let Some(sym) = q.symmetry.as_mut()
-                    {
-                        sym.active = false;
-                    }
+                    end_lost_symmetry(q);
                 }
                 None => doc.paths.push(NamedPath { name: n, path: merge(None, path)?, psd_raw: None, symmetry: None }),
             }
@@ -435,6 +428,34 @@ fn map_selected_points(path: &Path, anchors: &[[usize; 2]], map: &PathMap) -> Re
     Ok(out)
 }
 
+/// A symmetry path edited into one that gives no symmetry is no longer the active one, whether or not
+/// its symmetry is in force: it has none to give.
+fn end_lost_symmetry(named: &mut NamedPath) {
+    if named.symmetry.as_ref().is_some_and(|sym| sym.active)
+        && !crate::symmetry_cmds::gives_symmetry(named)
+        && let Some(sym) = named.symmetry.as_mut()
+    {
+        sym.active = false;
+    }
+}
+
+/// The History step name of a `path.transform`: Edit › Transform's rotations of a whole path are
+/// named Rotate (#29734).
+fn transform_step_name(p: &Value) -> Result<&'static str> {
+    let anchors = p.get("anchors").is_some_and(|v| !v.is_null());
+    match p.get("stepName") {
+        None | Some(Value::Null) if anchors => Ok("Transform Points"),
+        None | Some(Value::Null) => Ok("Transform Path"),
+        Some(name) if name.as_str() == Some(crate::transform_cmds::ROTATE) && !anchors => Ok(crate::transform_cmds::ROTATE),
+        Some(_) => Err(bad("path.transform", "`stepName` must be \"Rotate\", and not with `anchors`")),
+    }
+}
+
+/// The `check_params` hook: a wrong `stepName` is refused before a floating selection drops.
+pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == "path.transform" { transform_step_name(p).map(|_| ()) } else { Ok(()) }
+}
+
 pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.transform";
     let name = p.get("name").and_then(Value::as_str).unwrap_or("work").to_owned();
@@ -532,7 +553,7 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
         PathMap::Projective(h) => json!({ "name": name, "homography": h.0 }),
         PathMap::Warp(_) => json!({ "name": name, "warp": true }),
     };
-    let label = if anchors.is_some() { "Transform Points" } else { "Transform Path" };
+    let label = transform_step_name(p)?;
     if !vector_mask
         && let Some(id) = layer_id
         && s.active().and_then(|d| d.doc.layer(id)).is_some_and(|layer| matches!(layer.content, LayerContent::Shape(_)))
@@ -555,6 +576,10 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
         })?;
         return Ok(out);
     }
+    // The painting symmetry taken from the path moves with it, as with `path.set`. A layer's path does
+    // not: `paint.transformSymmetry` moves that one.
+    let source = if is_work(Some(&name)) { "work" } else { name.as_str() };
+    let follows = layer_id.is_none() && crate::symmetry_cmds::follows_path(s, source);
     s.edit(label, |doc, _| {
         let path = path_mut(doc, &name, layer_id)?;
         *path = match &anchors {
@@ -565,8 +590,16 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
                 PathMap::Warp(w) => map_path(path, None, Some(w))?,
             },
         };
+        if layer_id.is_none()
+            && let Some(named) = doc.paths.iter_mut().find(|q| q.name == name)
+        {
+            end_lost_symmetry(named);
+        }
         Ok(())
     })?;
+    if follows {
+        crate::symmetry_cmds::follow_path_edit(s, source);
+    }
     Ok(out)
 }
 
@@ -622,13 +655,14 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.toSelection")?;
     // Validate before rasterizing or touching selection history. An unchecked feather value
-    // could silently become zero (negative/string), or expand into an excessive blur.
+    // could silently become zero (string), or expand into an excessive blur.
     let feather = match p.get("feather") {
         None => 0.0,
         Some(v) => v
             .as_f64()
-            .filter(|n| n.is_finite() && (0.0..=1000.0).contains(n))
-            .ok_or_else(|| bad("path.toSelection", "`feather` must be a finite number within 0..1000"))? as f32,
+            .filter(|n| n.is_finite() && *n <= 1000.0)
+            .ok_or_else(|| bad("path.toSelection", "`feather` must be a finite number, at most 1000"))?
+            .clamp(0.0, 250.0) as f32,
     };
     let aa = match p.get("antiAlias") {
         None => true,
@@ -651,6 +685,8 @@ pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
         mask = sel::feather(&mask, area.width() as usize, area.height() as usize, feather);
     }
     let selected = s.edit("Make Selection", |doc, _| {
+        // With nothing selected there is nothing to combine with: every mode selects the path.
+        let mode = if doc.selection.is_none() { SelectionMode::Replace } else { mode };
         doc.selection = sel::combine(doc.selection.as_ref(), &mask, area, mode);
         Ok(doc.selection.is_some())
     })?;
@@ -675,7 +711,7 @@ pub(super) fn select_to_work_path(s: &mut Session, p: &Value) -> Result<Value> {
     let area = d.doc.bounds();
     let sel_surface = d.doc.selection.as_ref().ok_or_else(|| EngineError::Other("no selection".into()))?;
     let mask = sel::mask_from_surface(Some(sel_surface), area);
-    let path = vector::trace::trace_mask(&mask, area, 0.0, tol);
+    let path = vector::trace::trace_outline(&mask, area, 0.0, tol);
     let knots: usize = path.subpaths.iter().map(|s| s.knots.len()).sum();
     let subpaths = path.subpaths.len();
     s.edit("Make Work Path", |doc, _| {

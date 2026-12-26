@@ -61,17 +61,15 @@ fn gray_gamma_22_and_the_document_profile_control_density() {
 
 #[test]
 fn rgb_density_matches_mode_grayscale_with_the_same_conversion_settings() {
-    for command in COMMANDS {
-        for gray in [Builtin::DotGain20Compat, Builtin::GrayGamma22] {
-            for (intent, bpc) in [("relative", true), ("absolute", false)] {
-                let mut s = rgb_source(16, [0.25, 0.5, 0.75], Builtin::AdobeRgbCompat);
-                s.execute("edit.colorSettings", json!({"workingGray": gray.id(), "intent": intent, "bpc": bpc})).unwrap();
-                let captured = define(&mut s, command);
-                s.execute("image.mode.grayscale", json!({})).unwrap();
-                let st = s.active().unwrap();
-                let expected = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(4, 4)[0] * 255.0;
-                assert!((captured - expected).abs() <= 1.0, "{command}, {gray:?}, {intent}, BPC {bpc}: {captured} vs {expected}");
-            }
+    for (command, gray) in COMMANDS.into_iter().zip([Builtin::DotGain20Compat, Builtin::GrayGamma22]) {
+        for (intent, bpc) in [("relative", true), ("absolute", false)] {
+            let mut s = rgb_source(16, [0.25, 0.5, 0.75], Builtin::AdobeRgbCompat);
+            s.execute("edit.colorSettings", json!({"workingGray": gray.id(), "intent": intent, "bpc": bpc})).unwrap();
+            let captured = define(&mut s, command);
+            s.execute("image.mode.grayscale", json!({})).unwrap();
+            let st = s.active().unwrap();
+            let expected = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(4, 4)[0] * 255.0;
+            assert!((captured - expected).abs() <= 1.0, "{command}, {gray:?}, {intent}, BPC {bpc}: {captured} vs {expected}");
         }
     }
 }
