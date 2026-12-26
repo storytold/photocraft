@@ -144,6 +144,15 @@ fn shown(h: &MetaHarness) -> ExportMetadata {
     h.state().framework.dialogs.get::<HostedExportAs>().expect("Export As is open").options().metadata
 }
 
+/// With nothing remembered the dialog writes no metadata.
+#[test]
+fn a_fresh_dialog_opens_on_none() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.add_document(doc(), None);
+    open(app.as_mut()).unwrap();
+    assert_eq!(app.framework.dialogs.get::<HostedExportAs>().expect("Export As is open").options().metadata, ExportMetadata::None);
+}
+
 #[test]
 fn a_remembered_exif_opens_on_copyright() {
     let mut remembered = ExportOptions::default();
