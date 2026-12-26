@@ -110,9 +110,24 @@ impl FontDb {
 }
 
 /// The GSUB features whose substitutes are a glyph's alternates, in the order a glyph's alternates are listed:
-/// access all alternates, stylistic alternates, then the stylistic sets.
+/// access all alternates, stylistic alternates, the stylistic sets, then ordinals.
 fn alternate_features() -> impl Iterator<Item = String> {
-    ["aalt".to_string(), "salt".to_string()].into_iter().chain((1..=20).map(|n| format!("ss{n:02}")))
+    ["aalt".to_string(), "salt".to_string()].into_iter().chain((1..=20).map(|n| format!("ss{n:02}"))).chain([ORDINALS.to_string()])
+}
+
+/// The ordinals feature. A superior letter it reaches is set by it also where `aalt` lists the same glyph, as the
+/// reference application sets one (#30303).
+const ORDINALS: &str = "ordn";
+
+/// An alternate glyph of a character in a face.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Alternate {
+    /// The alternate's glyph id in the face.
+    pub glyph: u32,
+    /// The feature setting that shapes the character as this glyph.
+    pub feature: FontFeature,
+    /// The character the face maps to this glyph, if any; not one of the private use areas, which name no character.
+    pub encoded: Option<char>,
 }
 
 /// Whether `tag` is one of the features [`FontDb::glyph_alternates`] reads.
@@ -126,23 +141,41 @@ impl FontDb {
     /// alternate glyph is listed once, under the first feature that reaches it, and never the glyph `c` maps to.
     /// Empty when the face has no alternates for `c`, does not map it, or cannot be read.
     pub fn glyph_alternates(&mut self, style: &CharStyle, c: char) -> Vec<FontFeature> {
+        self.read_face(style, |font| alternates_in(font, c)).unwrap_or_default()
+    }
+
+    /// [`glyph_alternates`](Self::glyph_alternates) with each alternate's glyph and the character it is mapped to.
+    pub fn alternate_glyphs(&mut self, style: &CharStyle, c: char) -> Vec<Alternate> {
+        self.read_face(style, |font| {
+            let found = alternate_glyphs_in(font, c);
+            if found.is_empty() {
+                return Vec::new();
+            }
+            let private = |c: char| matches!(u32::from(c), 0xE000..=0xF8FF | 0xF_0000..);
+            let mut encoded = std::collections::HashMap::new();
+            for (u, g) in font.charmap().mappings() {
+                if let Some(c) = char::from_u32(u).filter(|c| !private(*c))
+                    && found.iter().any(|(glyph, _)| *glyph == g.to_u32())
+                {
+                    encoded.entry(g.to_u32()).or_insert(c);
+                }
+            }
+            found.into_iter().map(|(glyph, feature)| Alternate { glyph, feature, encoded: encoded.get(&glyph).copied() }).collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// Runs `read` on the face `style` selects. `None` when it cannot be read.
+    fn read_face<T>(&mut self, style: &CharStyle, read: impl FnOnce(&skrifa::FontRef<'_>) -> T) -> Option<T> {
         let mut style = style.clone();
         self.select_named_face(&mut style);
         let family = if style.font_family.is_empty() || !self.has_family(&style.font_family) { crate::fonts::DEFAULT_FAMILY } else { &style.font_family };
-        let Some(info) = self.family_info(family) else {
-            return Vec::new();
-        };
+        let info = self.family_info(family)?;
         let italic = if style.italic { FontStyle::Italic } else { FontStyle::Normal };
-        let Some(font) = info.match_font(FontWidth::default(), italic, FontWeight::new(f32::from(style.weight.clamp(1, 1000))), true) else {
-            return Vec::new();
-        };
-        let Some(blob) = font.load(Some(&mut self.fcx.source_cache)) else {
-            return Vec::new();
-        };
-        let Ok(font) = skrifa::FontRef::from_index(blob.as_ref(), font.index()) else {
-            return Vec::new();
-        };
-        alternates_in(&font, c)
+        let font = info.match_font(FontWidth::default(), italic, FontWeight::new(f32::from(style.weight.clamp(1, 1000))), true)?;
+        let blob = font.load(Some(&mut self.fcx.source_cache))?;
+        let font = skrifa::FontRef::from_index(blob.as_ref(), font.index()).ok()?;
+        Some(read(&font))
     }
 }
 
@@ -161,6 +194,11 @@ const MAX_ALTERNATE_STEPS: usize = 1 << 20;
 
 /// The alternates of `c` in `font` ([`FontDb::glyph_alternates`]).
 fn alternates_in(font: &skrifa::FontRef<'_>, c: char) -> Vec<FontFeature> {
+    alternate_glyphs_in(font, c).into_iter().map(|(_, feature)| feature).collect()
+}
+
+/// The alternates of `c` in `font`, each with its glyph id.
+fn alternate_glyphs_in(font: &skrifa::FontRef<'_>, c: char) -> Vec<(u32, FontFeature)> {
     let Some(glyph) = font.charmap().map(c).filter(|g| g.to_u32() != 0) else {
         return Vec::new();
     };
@@ -169,12 +207,13 @@ fn alternates_in(font: &skrifa::FontRef<'_>, c: char) -> Vec<FontFeature> {
         return Vec::new();
     };
     let mut seen = std::collections::HashSet::from([glyph.to_u32()]);
-    let mut out = Vec::new();
+    let mut out: Vec<(u32, FontFeature)> = Vec::new();
     let mut steps = MAX_ALTERNATE_STEPS;
     for tag in alternate_features() {
         if steps == 0 {
             break;
         }
+        let Ok(wanted) = skrifa::Tag::new_checked(tag.as_bytes()) else { continue };
         // A feature can have a record per script and language system; their lookups are read together, once each.
         // The records and indices read count against the budget: aliased records can name the same
         // index list tens of thousands of times.
@@ -186,7 +225,7 @@ fn alternates_in(font: &skrifa::FontRef<'_>, c: char) -> Vec<FontFeature> {
                 break;
             }
             steps -= 1;
-            if record.feature_tag().to_string() != tag {
+            if record.feature_tag() != wanted {
                 continue;
             }
             let Ok(feature) = record.feature(features.offset_data()) else { continue };
@@ -245,9 +284,14 @@ fn alternates_in(font: &skrifa::FontRef<'_>, c: char) -> Vec<FontFeature> {
             continue;
         }
         for (value, g) in states {
+            // A single substitution applies at any value (1).
+            let feature = FontFeature { tag: tag.clone(), value: value.unwrap_or(1) };
             if seen.insert(g) {
-                // A single substitution applies at any value (1).
-                out.push(FontFeature { tag: tag.clone(), value: value.unwrap_or(1) });
+                out.push((g, feature));
+            } else if tag == ORDINALS
+                && let Some((_, listed)) = out.iter_mut().find(|(glyph, _)| *glyph == g)
+            {
+                *listed = feature;
             }
         }
     }
