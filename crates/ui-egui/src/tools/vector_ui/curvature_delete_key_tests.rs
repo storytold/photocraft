@@ -119,6 +119,31 @@ fn delete_with_every_anchor_of_the_active_shape_layer_selected_deletes_the_layer
     }
 }
 
+/// The same with the keyboard on the path overlay (a click on an anchor gives it): ⌘A selects every anchor and the
+/// overlay's own Delete deletes the layer or the Work Path whole, with no error and no one-anchor path left.
+#[test]
+fn overlay_delete_with_every_anchor_selected_deletes_the_path_whole() {
+    for shape in [true, false] {
+        let mut app = app();
+        let layer = shape.then(|| {
+            crate::vector_ui::make_shape(&mut app).unwrap();
+            app.session.active().unwrap().active_layer.unwrap()
+        });
+        click(&mut app, [400.0, 300.0]);
+        testing::key(&mut app, egui::Key::A, Modifiers::COMMAND);
+        assert_eq!(app.ui.direct_selection.anchors.len(), 3, "shape {shape}: ⌘A selects every anchor");
+        let n = app.session.active().unwrap().history.past_len();
+        press(&mut app, egui::Key::Delete);
+        let st = app.session.active().unwrap();
+        assert!(!app.ui.status_error, "shape {shape}: no error: {}", app.ui.status);
+        match layer {
+            Some(layer) => assert!(st.doc.layer(layer).is_none(), "the shape layer is deleted"),
+            None => assert!(st.doc.work_path.is_none(), "the Work Path is deleted"),
+        }
+        assert_eq!(st.history.past_len(), n + 1, "shape {shape}: one step");
+    }
+}
+
 #[test]
 fn without_a_selected_anchor_delete_removes_the_work_path_not_the_layer() {
     for key in [egui::Key::Delete, egui::Key::Backspace] {

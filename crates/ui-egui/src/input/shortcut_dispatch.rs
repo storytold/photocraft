@@ -1316,7 +1316,8 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
                 app.ui.status_error = true;
                 return;
             }
-            None => {}
+            // The whole Work Path or shape layer goes, as with no anchor selected.
+            Some(crate::vector_ui::CurvatureDelete::Whole(_)) | None => {}
         }
         // A finished work path shown by a Pen or Path Selection, or the path or segment Direct Selection targets:
         // ⌫/Delete edits the path, as in Photoshop (#5702, #12695, #13203), never Edit › Clear on the pixels under it.
