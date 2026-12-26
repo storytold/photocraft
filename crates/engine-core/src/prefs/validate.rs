@@ -61,8 +61,9 @@ pub const LINUX_ONLY: &[&str] = &["performance.linuxDisplayServer", "performance
 
 /// Preferences that only do something on Windows; the dialog doesn't show them elsewhere. They still
 /// load, save and round-trip on every platform. The system Color Picker is the Windows colour dialog:
-/// macOS, Linux and the web build have none, so choosing it there would silently keep the app's own.
-pub const WINDOWS_ONLY: &[&str] = &["general.colorPicker"];
+/// macOS, Linux and the web build have none, so choosing it there would silently keep the app's own. The menu
+/// alignment Align UI according to OS settings follows (#26021) is a Windows setting too.
+pub const WINDOWS_ONLY: &[&str] = &["general.colorPicker", "workspace.alignUiToOsSettings"];
 
 pub(super) const GRIDLINE_EVERY: &str = "guidesGridAndSlices.gridlineEvery";
 pub(super) const GRID_UNIT: &str = "guidesGridAndSlices.gridUnit";

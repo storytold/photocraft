@@ -369,6 +369,9 @@ impl Session {
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
             return Err(why.into());
         }
+        if sharpen_edges_refused(self, spec.id, params) {
+            return Err("not available in 32-bit documents".into());
+        }
         if let Some(why) = commands::fill_several_layers_refusal(self, spec.id, params) {
             return Err(why.into());
         }
@@ -448,6 +451,7 @@ impl Session {
             .or_else(|| smart_cmds::explicit_convert_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_replace_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_export_enabled(self, spec.id, params))
+            .or_else(|| crate::layer_menu_cmds::explicit_mask_from_transparency_enabled(self, spec.id, params))
             .or_else(|| crate::slice_cmds::combine_enabled(self, spec.id, params))
             .or_else(|| crate::slice_cmds::arrange_enabled(self, spec.id, params))
             .unwrap_or_else(|| (spec.enabled)(self))
@@ -760,6 +764,22 @@ fn makes_selection(params: &Value) -> bool {
     params.get("edits").and_then(Value::as_array).is_some_and(|edits| {
         edits.iter().any(|e| matches!(e.get("tool").and_then(Value::as_str), Some("quick" | "brush" | "lasso" | "object" | "subject" | "invert")))
     })
+}
+
+/// Last Filter repeats on the current target. Only RGB pixels have the measured depth restriction (#30251).
+fn sharpen_edges_refused(s: &Session, id: &str, params: &Value) -> bool {
+    const EDGES: &str = "filter.sharpen.sharpenEdges";
+    if !matches!(id, EDGES | "filter.lastFilter")
+        || !s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Rgb && st.doc.depth == photocraft_color::SampleType::F32)
+    {
+        return false;
+    }
+    if id == EDGES {
+        return channel_cmds::gray_target(params).is_none();
+    }
+    // A repeat is redirected before dispatch, so resolve the target as the repeated filter does.
+    crate::filters::repeat_last_filter(s, id, params)
+        .is_some_and(|(filter, p)| filter == EDGES && channel_cmds::gray_target(&channel_cmds::inject_target(s, EDGES, p)).is_none())
 }
 
 /// The image of an Indexed Color document takes no filter: the whole Filter menu is greyed there

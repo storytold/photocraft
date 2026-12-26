@@ -1,8 +1,9 @@
 //! Photoshop refuses to paint on or move a hidden layer (#571): the painting and retouching
 //! tools, the Paint Bucket, the Gradient and the Move tool stop with "the target layer is hidden"
-//! instead of changing pixels nobody can see. A layer inside a hidden group is hidden too. An alpha
-//! channel or Quick Mask target has no layer. An Eraser stroke checks an ordinary alpha channel's
-//! own visibility instead.
+//! instead of changing pixels nobody can see. A layer inside a hidden group is hidden too, except to
+//! Dodge and Burn without Alt on a pixel layer's pixels (#33248, #33523), and to the Eraser on a group's mask or a
+//! smart object's filter mask (#28515). An alpha channel or Quick Mask target has no layer. An Eraser stroke checks an
+//! ordinary alpha channel's own visibility instead.
 //!
 //! The filters, Fill, Stroke, Cut and Clear are refused too, and greyed in the menus (#10476, #27088).
 //! For them only the layer's own eye counts: the reference application still runs them on a layer that
@@ -255,6 +256,11 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     if visible || (DRAWS_OVER_NON_PIXELS.contains(&id) && !matches!(layer.content, LayerContent::Raster(_))) {
         return None;
     }
+    // `altSwap`: a stroke of the other tool with ⌥ held, which was not measured.
+    let tones = matches!(id, "paint.dodge" | "paint.burn") && params.get("altSwap").and_then(Value::as_bool) != Some(true);
+    if tones && tones_in_hidden_group(layer, target) {
+        return None;
+    }
     // The Art History Brush's text was measured on a layer's pixels and its layer mask (#18337);
     // alpha channels and the Quick Mask keep the shared text (not measured).
     Some(match id {
@@ -277,10 +283,17 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     })
 }
 
+/// Whether Dodge and Burn work on `target` of `layer` although a group around it is hidden: a pixel layer's pixels, with the
+/// layer's own eye on (#33248, #33523). Masks and other layer kinds were not measured and stay refused.
+fn tones_in_hidden_group(layer: &photocraft_doc::Layer, target: Target) -> bool {
+    let pixel_layer = matches!(layer.content, LayerContent::Raster(_)) && layer.frame.is_none() && layer.video.is_none() && layer.generative.is_none();
+    layer.visible && target == Target::Pixels && pixel_layer
+}
+
 /// Why Stroke Path with `params` must not run: the pixels of a layer whose own eye is off (#29335), with
-/// every tool. Only that was measured: a layer hidden by its group, and a targeted mask, alpha channel
-/// or Quick Mask, keep today's behaviour, in which the tools that run their own command refuse a
-/// hidden target there and the Brush, Pencil and Eraser paint.
+/// every tool. Only that was measured. A layer hidden by its group, and a targeted mask, alpha channel
+/// or Quick Mask, are not refused here: the tools that run their own command follow [`refusal`] for it
+/// (Dodge and Burn work on a layer in a hidden group), and the Brush, Pencil and Eraser paint.
 fn path_stroke_hidden(s: &Session, params: &Value) -> Option<&'static str> {
     let params = crate::channel_cmds::inject_target(s, "path.stroke", params.clone());
     if target_of(&params) != Target::Pixels {

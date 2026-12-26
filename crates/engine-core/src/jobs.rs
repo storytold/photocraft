@@ -2085,6 +2085,8 @@ impl Session {
         let requires_pixels = crate::filters::requires_pixels(id);
         // Posterize too: a piece dropped beside the canvas can leave its layer empty (#25893).
         let posterize = id == crate::adjust_cmds::POSTERIZE_ID;
+        // Displace too, for its refusal of a map file that is not 8 bits per channel (#29512), which
+        // leaves the document as it was.
         // View edits and geometry commands also validate arguments (such
         // as a Warp mesh) after admission, when a float has already dropped.
         let checkpoint = if crate::float_cmds::view_edits_document(id)
@@ -2097,6 +2099,7 @@ impl Session {
             || id == "image.trim"
             || requires_pixels
             || posterize
+            || id == "filter.distort.displace"
         {
             self.active.and_then(|index| {
                 self.docs
