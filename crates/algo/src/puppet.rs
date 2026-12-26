@@ -1416,25 +1416,13 @@ pub fn puppet_warp_with_mask_with(
     mask: Option<&Surface>,
     ctl: &Interrupt,
 ) -> Result<Option<(Surface, Option<Surface>)>, Cancelled> {
-    Ok(puppet_warp_with_masks(src, bounds, w, interp, [mask], ctl)?.map(|(pixels, [mask])| (pixels, mask)))
-}
-
-/// Solve once for the pixels and all accompanying masks, including a selection.
-pub fn puppet_warp_with_masks<const N: usize>(
-    src: &Surface,
-    bounds: Rect,
-    w: &PuppetWarp,
-    interp: Interp,
-    masks: [Option<&Surface>; N],
-    ctl: &Interrupt,
-) -> Result<Option<(Surface, [Option<Surface>; N])>, Cancelled> {
     ctl.check()?;
     let (solver, v, order) = deform(src, bounds, w, ITERATIONS);
     ctl.check()?;
     // No triangles (an expansion that shrinks every pixel away): nothing to warp. Rendering the
     // empty mesh would drop every pixel of the layer.
     if solver.mesh.tris.is_empty() {
-        return Ok(Some((src.clone(), masks.map(|mask| mask.cloned()))));
+        return Ok(Some((src.clone(), mask.cloned())));
     }
     let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
     for p in &v {
@@ -1448,12 +1436,10 @@ pub fn puppet_warp_with_masks<const N: usize>(
     // The mask's renders only check for a cancel: progress is the layer's.
     let cancelled = || ctl.cancelled();
     let quiet = Interrupt::cancel_only(&cancelled);
-    let mut moved = std::array::from_fn(|_| None);
-    for (out, mask) in moved.iter_mut().zip(masks) {
-        if let Some(m) = mask {
-            *out = Some(render_mask_with(m, &solver.mesh, &v, &order, interp, &quiet).ok_or(Cancelled)?);
-        }
-    }
+    let moved = match mask {
+        Some(m) => Some(render_mask_with(m, &solver.mesh, &v, &order, interp, &quiet).ok_or(Cancelled)?),
+        None => None,
+    };
     Ok(Some((out, moved)))
 }
 

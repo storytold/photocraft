@@ -59,3 +59,19 @@ fn moving_the_selection_off_canvas_does_not_deselect() {
     assert!(selection.pixel(130, 30)[0] > 0.99);
     assert!(selection.pixel(30, 30)[0] < 0.01);
 }
+
+#[test]
+fn a_selection_larger_than_the_content_becomes_what_the_moved_pixels_cover() {
+    // Measured in the reference application: nothing stays selected where the selection lay over
+    // transparent pixels, and half-transparent pixels are half selected afterwards.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 1000, "height": 700, "background": "transparent"})).unwrap();
+    crate::tests::fill_active(&mut s, Some(Rect::new(400, 150, 600, 450)), "#0000ff");
+    crate::tests::fill_active(&mut s, Some(Rect::new(200, 150, 400, 450)), "#ff000080");
+    s.execute("select.rect", json!({"x": 150, "y": 100, "width": 350, "height": 300})).unwrap();
+    s.execute(PUPPET, json!({"pins": [{"src": [400, 300], "dst": [480, 350]}]})).unwrap();
+    let selection = s.active().unwrap().doc.selection.as_ref().unwrap();
+    for (x, y, expected) in [(160, 110, 0.0), (210, 160, 0.0), (240, 390, 0.0), (300, 220, 0.5), (450, 300, 0.5), (500, 300, 1.0), (590, 300, 0.0)] {
+        assert!((selection.pixel(x, y)[0] - expected).abs() < 0.02, "{x},{y}: {}", selection.pixel(x, y)[0]);
+    }
+}

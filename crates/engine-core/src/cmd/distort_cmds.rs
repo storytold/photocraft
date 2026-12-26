@@ -14,9 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use photocraft_algo::liquify::{LiquifyField, LiquifyStroke, apply_liquify, apply_liquify_with, auto_cell};
 use photocraft_algo::perspective::{PerspectiveMap, Plane, Straighten, straighten};
-use photocraft_algo::puppet::{
-    PuppetDensity, PuppetMesh, PuppetMode, PuppetPin, PuppetWarp, puppet_warp_with_mask_with, puppet_warp_with_masks, warp_with_mesh_with,
-};
+use photocraft_algo::puppet::{PuppetDensity, PuppetMesh, PuppetMode, PuppetPin, PuppetWarp, puppet_warp_with_mask_with, warp_with_mesh_with};
 use photocraft_algo::transform::Interp;
 use photocraft_algo::warp::{Fold, Outline, warp_mesh_gray_checked, warp_mesh_surface_checked};
 use photocraft_color::PixelFormat;
@@ -424,6 +422,7 @@ fn check_locks(l: &Layer, group: Locks, position: bool) -> Result<()> {
 /// Deforms a linked layer mask the same way, limited to the selection when there is one.
 type MaskFn = Option<Box<dyn Fn(&Surface, Option<&Surface>, &Interrupt) -> Result<Surface> + Send>>;
 /// Deforms a layer's pixels (with the selection and canvas); `None` when they would not change.
+/// A warp that carries the selection along leaves the moved one in its place.
 /// An `Err` leaves the layer as it was.
 type LayerFn = Box<dyn Fn(&Surface, &mut Option<Surface>, Rect, &Interrupt) -> Result<Option<Surface>> + Send>;
 /// Work run on the worker before a smart object records its smart filter (Liquify measures its
@@ -678,16 +677,17 @@ fn puppet(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
                 return Ok(x.clone());
             }
             let too_far = || bad(&name, "the pins stretch the content too far: the result would cover more than 2^30 pixels");
-            let (out, [mask, selection]) =
-                puppet_warp_with_masks(x, b, &w, it, [linked.as_ref(), sel.as_ref()], ctl).map_err(|_| EngineError::Cancelled)?.ok_or_else(too_far)?;
+            let (out, mask) = puppet_warp_with_mask_with(x, b, &w, it, linked.as_ref(), ctl).map_err(|_| EngineError::Cancelled)?.ok_or_else(too_far)?;
             *left.lock().unwrap_or_else(PoisonError::into_inner) = mask;
-            moved_selection = selection;
+            // The selection becomes what the moved pixels cover, as a move leaves it: its part
+            // over transparent pixels goes, and soft pixels stay softly selected (#31167).
+            if let Some(sel) = sel.as_ref() {
+                moved_selection = Some(crate::float_cmds::piece_outline(&out, sel.format().sample)?);
+            }
             Ok(out)
         })?;
-        if let Some(selection) = moved_selection {
-            // The selection can have nonzero default coverage or lie off canvas.
-            // Neither case means that the document should become deselected.
-            *sel = Some(selection);
+        if moved_selection.is_some() {
+            *sel = moved_selection.filter(|s| !s.content_bounds().is_empty());
         }
         Ok(Some(pixels))
     });
