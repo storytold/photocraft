@@ -254,7 +254,9 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     let _authorization = crate::jobs::render_authorization_scope(s.authorize);
     // Settings are checked first, so a refused export leaves a floating selection where it is.
     let st = WebSettings::from_params(p, cmd)?;
-    // So are the slices: committing a floating move doesn't change them.
+    // So are the slices: committing a floating move doesn't change them. The re-fit after the last edit may have had
+    // to leave a layer-based one as it was, so it runs again before any of them is read.
+    let slices_current = crate::slice_cmds::refresh(s);
     let pick = slice_pick(p, cmd, &s.active().ok_or(EngineError::NoDocument)?.doc)?;
     // So is the HTML table's size, which depends on the slices alone: an oversized one is refused
     // before the floating move is committed, so the refusal changes nothing.
@@ -350,6 +352,9 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     }
     let dir =
         dir.map(str::to_string).or_else(|| single.and_then(|f| std::path::Path::new(f).parent().map(|d| d.to_string_lossy().into_owned()))).unwrap_or_default();
+    if !slices_current {
+        warnings.push(crate::slice_cmds::STALE_SLICES_WARNING.into());
+    }
     let html = p.get("html").and_then(Value::as_bool).unwrap_or(false);
     let images = web_images_folder(p.get("imagesFolder").and_then(Value::as_str).unwrap_or("images"), cmd)?;
     let trusted_slice_html = p.get("trustedSliceHtml").and_then(Value::as_bool).unwrap_or(false);

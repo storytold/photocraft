@@ -147,3 +147,19 @@ fn vector_mask_effects_and_clipping_keep_today_s_bounds() {
         assert_eq!(rects[0], rects[1], "{name}");
     }
 }
+
+/// A change no command's re-fit has followed (as when that re-fit couldn't read the mask): the listing and Save for Web
+/// re-fit before they read the slice.
+#[test]
+fn listing_and_save_for_web_refit_the_slice_before_reading_it() {
+    let (mut s, id) = session_with_layer();
+    add_mask(&mut s, MASK_RECT);
+    s.execute("layer.newLayerBasedSlice", json!({})).unwrap();
+    mask_mut(&mut s, id, |m| m.enabled = false);
+    let listed = s.execute("slice.list", json!({})).unwrap();
+    assert!(listed["slices"].as_array().unwrap().iter().any(|sl| sl["origin"] == "layer" && sl["rect"] == json!([50, 50, 100, 80])), "{listed}");
+
+    mask_mut(&mut s, id, |m| m.enabled = true);
+    crate::web_cmds::save_for_web_with_writer(&mut s, &json!({"dir": "out", "slices": "user"}), &mut |_, _| Ok(())).unwrap();
+    assert_eq!(slice_rect(&s), Rect::new(50, 50, 100, 90));
+}

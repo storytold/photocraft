@@ -6,6 +6,8 @@
 //! (`photocraft_doc::slices::resolve`). Layer-based slices follow their layer: after every
 //! command [`refresh`] re-fits them to the layer's bounds including layer effects, plus outsets,
 //! without a history step of their own (the change is implied by the edit that moved the layer).
+//! `slice.list` and Save for Web run it again before they read the slices, and warn
+//! ([`STALE_SLICES_WARNING`]) when one couldn't be measured.
 //! Slices are addressed by stored id (`"slice"`) or by their displayed number (`"number"`).
 
 use std::sync::Arc;
@@ -136,14 +138,14 @@ fn masked(l: &Layer, bounds: Rect) -> Rect {
     if revealed.is_empty() { bounds } else { revealed }
 }
 
-/// Whether a layer mask of `l` (or of a layer inside it, for a group) has scratch pixels that can't be read.
-/// Free while no tile in the process has failed.
-fn mask_unreadable(l: &Layer) -> bool {
-    if l.mask.as_ref().is_some_and(|m| m.surface.scratch_health().is_err()) {
+/// Whether the pixels or layer mask of `l` (or of a layer inside it, for a group) have scratch tiles that can't be
+/// read. Free while no tile in the process has failed.
+fn unreadable(l: &Layer) -> bool {
+    if l.surface().into_iter().chain(l.mask.as_ref().map(|m| &m.surface)).any(|s| s.scratch_health().is_err()) {
         return true;
     }
     match &l.content {
-        LayerContent::Group(g) => g.children.iter().any(mask_unreadable),
+        LayerContent::Group(g) => g.children.iter().any(unreadable),
         _ => false,
     }
 }
@@ -156,21 +158,25 @@ fn layer_slice_rect(doc: &Document, s: &Slice) -> Option<Rect> {
 }
 
 /// Re-fits layer-based slices of the active document to their layers; drops slices whose layer
-/// was deleted (as Photoshop does). A slice whose layer mask can't be read from scratch is left as it is. Not a history step. Runs after every command, so it reads through `active` and
-/// borrows the document to change only when a slice moves: the borrow moves its `Tracked` revision.
-pub(crate) fn refresh(s: &mut Session) {
-    let Some(st) = s.active() else { return };
+/// was deleted (as Photoshop does). A slice whose layer pixels or mask can't be read from scratch is left as it is, and
+/// so is one measured while a scratch read failed or recovered: then this returns `false`. Not a history step. Runs
+/// after every command, so it reads through `active` and borrows the document to change only when a slice moves: the
+/// borrow moves its `Tracked` revision.
+pub(crate) fn refresh(s: &mut Session) -> bool {
+    let Some(st) = s.active() else { return true };
     if !st.doc.slices.list.iter().any(|sl| sl.origin == SliceOrigin::Layer) {
-        return;
+        return true;
     }
     let doc = &st.doc;
+    let mut current = true;
     let mut changes: Vec<(u32, Option<Rect>)> = Vec::new();
     for sl in doc.slices.list.iter().filter(|sl| sl.origin == SliceOrigin::Layer) {
         let generation = photocraft_raster::spill::read_error_generation();
         let r = layer_slice_rect(doc, sl);
-        // Measuring a mask whose scratch pixels can't be read (or failed meanwhile) would shrink the slice to
+        // Measuring pixels or a mask the scratch disk can't give back (or failed to meanwhile) would shrink the slice to
         // placeholder zeros: keep the slice as it is until the pixels are readable again.
-        if r.is_some() && (photocraft_raster::spill::check_since(generation).is_err() || sl.layer.and_then(|id| doc.layer(id)).is_some_and(mask_unreadable)) {
+        if r.is_some() && (photocraft_raster::spill::check_since(generation).is_err() || sl.layer.and_then(|id| doc.layer(id)).is_some_and(unreadable)) {
+            current = false;
             continue;
         }
         if r != Some(sl.rect) {
@@ -178,9 +184,9 @@ pub(crate) fn refresh(s: &mut Session) {
         }
     }
     if changes.is_empty() {
-        return;
+        return current;
     }
-    let Some(st) = s.active_mut() else { return };
+    let Some(st) = s.active_mut() else { return current };
     let doc = Arc::make_mut(st.doc_mut());
     for (id, r) in changes {
         match r {
@@ -192,7 +198,11 @@ pub(crate) fn refresh(s: &mut Session) {
             None => doc.slices.list.retain(|sl| sl.id != id),
         }
     }
+    current
 }
+
+/// What `slice.list` and Save for Web add to their warnings when [`refresh`] left a slice as it was.
+pub(crate) const STALE_SLICES_WARNING: &str = "a layer-based slice may be out of date: a scratch disk read error kept it from being measured";
 
 // ---------- params ----------
 
@@ -761,6 +771,8 @@ fn divide(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn list(s: &mut Session) -> Result<Value> {
+    // The run after the last edit may have had to leave a layer-based slice as it was.
+    let current = refresh(s);
     let d = s.active().ok_or(EngineError::NoDocument)?;
     // One entry per slice, in reading order of its first piece: auto slices as they resolve, a
     // stored slice once with its pieces; slices wholly covered by later ones follow.
@@ -778,7 +790,10 @@ fn list(s: &mut Session) -> Result<Value> {
     for sl in d.doc.slices.list.iter().filter(|sl| !listed.contains(&sl.id) && !sl.rect.intersect(&canvas).is_empty()) {
         all.extend(stored_json(&d.doc, sl.id, &resolved));
     }
-    let warnings: Vec<String> = slices::overflow_warning(&d.doc).into_iter().collect();
+    let mut warnings: Vec<String> = slices::overflow_warning(&d.doc).into_iter().collect();
+    if !current {
+        warnings.push(STALE_SLICES_WARNING.into());
+    }
     Ok(json!({"slices": all, "locked": s.file_menu.slices_locked, "warnings": warnings}))
 }
 

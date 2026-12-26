@@ -167,3 +167,54 @@ fn a_prefix_cache_does_not_keep_composites_of_unreadable_scratch_tiles() {
     spill::configure(None, 0).unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A layer-based slice whose layer pixels and mask can't be read keeps its rectangle through later re-fits, and the
+/// listing says it may be out of date.
+#[test]
+fn an_unreadable_layer_slice_is_kept_and_listed_with_a_warning() {
+    spill::use_test_volume_space();
+    let _scratch = crate::lock(&crate::PROCESS);
+    let dir = std::env::temp_dir().join(format!("photocraft-engine-slice-scratch-{}", std::process::id()));
+    let mut session = Session::new();
+    session.execute("file.new", serde_json::json!({"width": 600, "height": 400})).unwrap();
+    session
+        .edit("Paint", |d, active| {
+            let mut layer = Layer::raster("art", d.pixel_format());
+            layer.surface_mut().unwrap().fill_rect(Rect::new(50, 50, 150, 130), &[1.0; 4]);
+            *active = Some(d.insert_above(None, layer));
+            Ok(())
+        })
+        .unwrap();
+    session.execute("select.rect", serde_json::json!({"x": 50, "y": 50, "width": 50, "height": 40})).unwrap();
+    session.execute("layer.layerMask.revealSelection", serde_json::json!({})).unwrap();
+    session.execute("layer.newLayerBasedSlice", serde_json::json!({})).unwrap();
+    let mut list = |when: &str| {
+        let listed = session.execute("slice.list", serde_json::json!({})).unwrap();
+        let slice = listed["slices"].as_array().unwrap().iter().find(|s| s["origin"] == "layer").cloned();
+        assert_eq!(slice.map(|s| s["rect"].clone()), Some(serde_json::json!([50, 50, 50, 40])), "{when}");
+        listed["warnings"].to_string()
+    };
+    assert!(!list("readable").contains("out of date"));
+
+    spill::configure_for_tests(&dir, 1).unwrap();
+    spill::evict_all_for_tests();
+    let mut file = spill::scratch_handle_for_tests().unwrap();
+    let mut good = Vec::new();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.read_to_end(&mut good).unwrap();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&vec![0; good.len()]).unwrap();
+    file.sync_all().unwrap();
+    assert!(list("unreadable").contains("out of date"));
+
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&good).unwrap();
+    file.sync_all().unwrap();
+    // The run that reads the tiles back may not trust itself yet; the next one does.
+    list("recovering");
+    assert!(!list("recovered").contains("out of date"));
+
+    drop((session, file));
+    spill::configure(None, 0).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
