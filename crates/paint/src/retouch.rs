@@ -735,6 +735,12 @@ pub struct Smudge {
     /// For a Mode other than Normal: the pixels as they were before the stroke first reached
     /// them, in cells of [`ORIGIN_CELL`]² × (R, G, B, alpha); a NaN red marks a pixel not reached yet.
     origin: std::collections::HashMap<(i32, i32), Vec<f32>>,
+    /// Opt-in measured transport area; legacy callers retain the original dab arithmetic.
+    transport: Option<Rect>,
+    previous: Option<(photocraft_geom::Point, Rect)>,
+    /// Transport resolution scales with the tip, so a large brush never subdivides per image pixel.
+    transport_step: f64,
+    hard_finger_start: bool,
 }
 
 /// Side of the cells of [`Smudge`]'s pre-stroke pixels (dense cells, as a map lookup per pixel is slow).
@@ -784,7 +790,52 @@ impl Smudge {
             carry: None,
             mode: BlendMode::Normal,
             origin: Default::default(),
+            transport: None,
+            previous: None,
+            transport_step: f64::from(max_brush_size.max(20.0)) / 20.0,
+            hard_finger_start: false,
         }
+    }
+
+    /// Enable short-step, pre-deposition pickup within an explicitly admitted area.
+    /// Hosts choose the measured format and brush settings; no colour assumptions live here.
+    /// `hard_finger_start` admits uniform initial Finger Painting inside a hard round tip only.
+    pub fn with_stroke_decay(mut self, bounds: Option<Rect>, hard_finger_start: bool) -> Self {
+        self.transport = bounds;
+        self.hard_finger_start = hard_finger_start;
+        self
+    }
+
+    /// The bounded area a transport dab may write, shared with live working-tile runners.
+    /// Disjoint stamps and edge-crossing neighbourhoods retain their original current-dab path.
+    pub fn transport_rect(
+        previous: Option<(photocraft_geom::Point, Rect)>,
+        center: photocraft_geom::Point,
+        rect: Rect,
+        radius: i32,
+        bounds: Rect,
+    ) -> Option<Rect> {
+        let (before, previous_rect) = previous.unwrap_or((center, rect));
+        let distance = (center.x - before.x).hypot(center.y - before.y);
+        if radius < 0 || !distance.is_finite() || distance > f64::from(radius) || rect.is_empty() {
+            return None;
+        }
+        let swept = previous_rect.union(&rect);
+        let mut read = swept;
+        for point in [before, center] {
+            if !point.x.is_finite() || !point.y.is_finite() {
+                return None;
+            }
+            let (x, y) = (point.x.floor() as i32, point.y.floor() as i32);
+            read = read.union(&Rect::new(
+                x.saturating_sub(radius),
+                y.saturating_sub(radius),
+                x.saturating_add(radius).saturating_add(1),
+                y.saturating_add(radius).saturating_add(1),
+            ));
+        }
+        // Include both pickups: a live runner must not discard trailing transport writes.
+        bounds.contains_rect(&read).then(|| read.intersect(&bounds))
     }
 
     /// Mix in premultiplied space using alpha channel `a` (the format's [`alpha_index`]).
@@ -807,13 +858,15 @@ impl Smudge {
     /// Apply one dab to the working copy.
     pub fn dab(&mut self, work: &mut Region, fp: &Footprint) {
         let (r, n) = (self.radius, work.ch);
-        if n == 0 {
+        if n == 0 || work.rect.is_empty() {
             return;
         }
         let side = (2 * r + 1) as usize;
         let (cx, cy) = (fp.dab.center.x.floor() as i32, fp.dab.center.y.floor() as i32);
         let wr = work.rect;
         let alpha = self.alpha.filter(|a| *a < n);
+        let previous = self.previous.replace((fp.dab.center, fp.rect));
+        let transport = self.transport.and_then(|bounds| Self::transport_rect(previous, fp.dab.center, fp.rect, r, bounds));
         let blend = (self.mode != BlendMode::Normal && (3..=16).contains(&n) && alpha.is_none_or(|a| a >= 3)).then_some(self.mode);
         let mut cell: Option<((i32, i32), &mut Vec<f32>)> = None;
         let carry = self.carry.get_or_insert_with(|| {
@@ -841,6 +894,11 @@ impl Smudge {
             }
             c
         });
+        if transport.is_some() && self.strength > 0.0 && self.strength < 1.0 && self.mode == BlendMode::Normal && n <= 16 {
+            let hard_start = previous.is_none() && self.finger.is_some() && self.hard_finger_start;
+            transport_smudge(work, fp, carry, r, previous.map(|p| p.0), (self.strength, self.transport_step, alpha, hard_start));
+            return;
+        }
         // Lay down the carried colour.
         for y in fp.rect.y0.max(wr.y0)..fp.rect.y1.min(wr.y1) {
             for x in fp.rect.x0.max(wr.x0)..fp.rect.x1.min(wr.x1) {
@@ -908,6 +966,86 @@ impl Smudge {
             }
         }
     }
+}
+
+/// At most eight samples per input dab; ordinary 25%-spacing tips take about five.
+/// The existing carry buffer is reused, with only one pixel of stack scratch.
+fn transport_smudge(
+    work: &mut Region,
+    fp: &Footprint,
+    carry: &mut [f32],
+    radius: i32,
+    previous: Option<photocraft_geom::Point>,
+    mix: (f32, f64, Option<usize>, bool),
+) {
+    let (strength, unit, alpha, hard_start) = mix;
+    let (n, rect) = (work.ch, work.rect);
+    let Some(side) = usize::try_from(radius).ok().and_then(|r| r.checked_mul(2)?.checked_add(1)) else { return };
+    let start = previous.unwrap_or(fp.dab.center);
+    let (dx, dy) = (fp.dab.center.x - start.x, fp.dab.center.y - start.y);
+    let distance = dx.hypot(dy);
+    let count = (distance / unit).ceil().clamp(1.0, 8.0) as u32;
+    let share = if distance > 0.0 { (distance / (f64::from(count) * unit)) as f32 } else { 1.0 };
+    let deposit = 1.0 - (1.0 - strength).powf(share);
+    let keep = strength.powf(share);
+    for step in 1..=count {
+        let t = f64::from(step) / f64::from(count);
+        let (at_x, at_y) = (start.x + dx * t, start.y + dy * t);
+        let (cx, cy) = (at_x.floor() as i32, at_y.floor() as i32);
+        for qy in 0..side {
+            let y = cy.saturating_add(qy as i32).saturating_sub(radius);
+            if y < rect.y0 || y >= rect.y1 {
+                continue;
+            }
+            for qx in 0..side {
+                let x = cx.saturating_add(qx as i32).saturating_sub(radius);
+                if x < rect.x0 || x >= rect.x1 {
+                    continue;
+                }
+                let Some(q) = qy.checked_mul(side).and_then(|q| q.checked_add(qx)?.checked_mul(n)) else { return };
+                let Some(cell) = q.checked_add(n).and_then(|end| carry.get_mut(q..end)) else { continue };
+                let mut before = [0.0; 16];
+                before[..n].copy_from_slice(work.px(x, y));
+                // Finger Painting starts at the selected Strength throughout a hard tip's nominal disc.
+                // Keep the outer shoulder, soft tips and subsequent transport samples unchanged.
+                let in_disc = hard_start && (f64::from(x) + 0.5 - at_x).powi(2) + (f64::from(y) + 0.5 - at_y).powi(2) <= f64::from(fp.dab.radius).powi(2);
+                let coverage =
+                    if in_disc { fp.dab.alpha } else { translated_coverage(fp, f64::from(x) + fp.dab.center.x - at_x, f64::from(y) + fp.dab.center.y - at_y) };
+                // Pickup uses the pixel BEFORE this deposit, so overlap cannot reinforce itself.
+                if coverage > 0.0 {
+                    lay_down(work.px_mut(x, y), cell, alpha, coverage * deposit);
+                }
+                premultiply(&mut before[..n], alpha);
+                for (carried, source) in cell.iter_mut().zip(&before[..n]) {
+                    *carried = *carried * keep + *source * (1.0 - keep);
+                }
+            }
+        }
+    }
+}
+
+/// Translate the already-rasterized tip without allocating a footprint for each transport step.
+fn translated_coverage(fp: &Footprint, x: f64, y: f64) -> f32 {
+    let (x, y) = (x - f64::from(fp.rect.x0), y - f64::from(fp.rect.y0));
+    let (ix, iy) = (x.floor() as i64, y.floor() as i64);
+    let (tx, ty) = ((x - ix as f64) as f32, (y - iy as f64) as f32);
+    let sample = |x: i64, y: i64| {
+        if x < 0 || y < 0 || x >= i64::from(fp.rect.width()) || y >= i64::from(fp.rect.height()) {
+            return 0.0;
+        }
+        usize::try_from(y)
+            .ok()
+            .and_then(|y| y.checked_mul(fp.rect.width() as usize))
+            .and_then(|i| i.checked_add(x as usize))
+            .and_then(|i| fp.cov.get(i))
+            .copied()
+            .unwrap_or(0.0)
+    };
+    let (x1, y1) = (ix.saturating_add(1), iy.saturating_add(1));
+    if tx == 0.0 && ty == 0.0 {
+        return sample(ix, iy);
+    }
+    (sample(ix, iy) * (1.0 - tx) + sample(x1, iy) * tx) * (1.0 - ty) + (sample(ix, y1) * (1.0 - tx) + sample(x1, y1) * tx) * ty
 }
 
 /// Premultiply a straight pixel in place (no-op without alpha).
