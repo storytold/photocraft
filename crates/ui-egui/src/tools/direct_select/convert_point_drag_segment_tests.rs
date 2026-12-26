@@ -12,11 +12,11 @@ use crate::PhotocraftApp;
 use crate::canvas::testing;
 use crate::state::Tool;
 
-const BOTTOM_EDGE: [f64; 2] = [200.0, 500.0];
+pub(super) const BOTTOM_EDGE: [f64; 2] = [200.0, 500.0];
 
 /// The reference document: 800×600 px with a saved path, targeted in the Paths panel: a closed
 /// corner square, an open straight line and an open S-curve of two smooth points.
-fn app(tool: Tool) -> Box<PhotocraftApp> {
+pub(super) fn app(tool: Tool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", json!({"width": 800, "height": 600})).unwrap();
     let path = json!({"subpaths": [
@@ -34,12 +34,12 @@ fn app(tool: Tool) -> Box<PhotocraftApp> {
     app
 }
 
-fn path(app: &PhotocraftApp) -> Path {
+pub(super) fn path(app: &PhotocraftApp) -> Path {
     app.session.active().unwrap().doc.paths[0].path.clone()
 }
 
 /// `p` with knots `which` (all when `None`) moved by `d`, handles included.
-fn moved(p: &Path, which: Option<&[[usize; 2]]>, d: [f64; 2]) -> Path {
+pub(super) fn moved(p: &Path, which: Option<&[[usize; 2]]>, d: [f64; 2]) -> Path {
     let mut p = p.clone();
     for (s, sub) in p.subpaths.iter_mut().enumerate() {
         for (k, kn) in sub.knots.iter_mut().enumerate() {
@@ -56,7 +56,7 @@ fn moved(p: &Path, which: Option<&[[usize; 2]]>, d: [f64; 2]) -> Path {
 /// `a` and `b` are the same path to within the view's `f32` mapping of a pointer to document pixels: a drag's
 /// delta carries rounding below a thousandth of a pixel.
 #[track_caller]
-fn assert_same_path(a: &Path, b: &Path, what: &str) {
+pub(super) fn assert_same_path(a: &Path, b: &Path, what: &str) {
     assert_eq!(a.subpaths.len(), b.subpaths.len(), "{what}: subpaths");
     for (sa, sb) in a.subpaths.iter().zip(&b.subpaths) {
         assert_eq!((sa.closed, sa.knots.len()), (sb.closed, sb.knots.len()), "{what}: shape");
