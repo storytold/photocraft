@@ -5,6 +5,7 @@ use egui::{Key, Modifiers};
 use photocraft_doc::{LayerContent, LayerId};
 use serde_json::json;
 
+use crate::shortcuts::TEXT_ATTRIBUTES_KEY_OWNER as FILTER;
 use crate::state::{StyledTextClipboard, Tool};
 use crate::{PhotocraftApp, Services};
 
@@ -34,7 +35,15 @@ fn the_shared_key_pastes_text_attributes_only_while_type_is_edited() {
     let press = |h: &mut egui_kittest::Harness<'static, Box<PhotocraftApp>>| {
         crate::shortcut_dispatch::tests::tap(h, Key::V, Modifiers { command: true, alt: true, ..Modifiers::NONE });
     };
+    // On macOS the menu bar would take the key first, so the filter's row has none while type is edited.
+    let menu_has_key = |h: &mut egui_kittest::Harness<'static, Box<PhotocraftApp>>| {
+        let ctx = h.ctx.clone();
+        let bar = crate::menus::native_menu::laid_out(h.state_mut(), &ctx).bar;
+        bar.items().into_iter().find(|item| item.command.id == FILTER).expect("the filter's row").shortcut.is_some()
+    };
     let selection = |app: &PhotocraftApp| app.ui.text_edit.as_ref().map(|ed| (ed.anchor, ed.caret));
+
+    assert!(!menu_has_key(&mut h));
 
     // An image is on the clipboard now: the text copied before is not pasted from, and no question opens.
     press(&mut h);
@@ -43,16 +52,27 @@ fn the_shared_key_pastes_text_attributes_only_while_type_is_edited() {
     assert_eq!(selection(h.state()), Some((0, 2)));
 
     has_text.set(true);
-    crate::menus::forget_clipboard_kinds(&ctx);
     press(&mut h);
     assert_eq!(text(h.state()).text, "Base");
     assert_eq!(underlined(h.state()), [true, true, false, false]);
     assert!(!h.state().dialog_open());
     assert_eq!(selection(h.state()), Some((0, 2)));
 
+    // The document's mode greys the filter; the key still pastes and does not report the filter.
+    h.state_mut().session.active_mut().unwrap().doc.mode = photocraft_doc::ColorMode::Indexed;
+    h.run_steps(2);
+    assert!(!crate::menus::is_enabled(h.state(), FILTER));
+    let ed = h.state_mut().ui.text_edit.as_mut().unwrap();
+    (ed.anchor, ed.caret) = (2, 4);
+    press(&mut h);
+    assert_eq!(underlined(h.state()), [true; 4]);
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+    h.state_mut().session.active_mut().unwrap().doc.mode = photocraft_doc::ColorMode::Rgb;
+
     // Without an edit the key is the filter's, which asks to rasterize the type layer.
     crate::type_tool::commit(h.state_mut());
     h.run_steps(2);
+    assert!(menu_has_key(&mut h));
     press(&mut h);
     assert!(h.state().dialog_open());
 }

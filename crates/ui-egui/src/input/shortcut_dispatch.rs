@@ -1360,7 +1360,7 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
 fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     let id = f.command.id.as_str();
     if pastes_text_attributes(app, f) {
-        crate::canvas_tool_menu::paste_text_attributes_key(app, ctx);
+        paste_text_attributes(app, ctx);
         return;
     }
     let delete = id == EditCommands::Delete.id();
@@ -1456,20 +1456,33 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     dispatch_as(app, ctx, &command, f.alt_variant);
 }
 
-/// Whether `f` is the press of ⌥⌘V while it is Paste Text Attributes. The filter's menu row and a further key the user
-/// gave it still open the filter.
+/// Whether `f` is ⌥⌘V while it is Paste Text Attributes. The filter's menu row still opens the filter.
 fn pastes_text_attributes(app: &PhotocraftApp, f: &Fired) -> bool {
-    f.source == FireSource::Key
-        && f.phase == FirePhase::Press
-        && f.command.id == super::shortcuts::TEXT_ATTRIBUTES_KEY_OWNER
-        && f.mods.cmd
-        && f.mods.alt
-        && super::shortcuts::text_attributes_key(app)
+    f.source == FireSource::Key && f.command.id == super::shortcuts::TEXT_ATTRIBUTES_KEY_OWNER && super::shortcuts::text_attributes_key(app)
+}
+
+/// Runs Paste Text Attributes for its key; nothing behind an open menu or dialog.
+fn paste_text_attributes(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    use crate::canvas_tool_menu::{PASTE_TEXT_ATTRIBUTES, paste_text_attributes_key};
+    if menu_open(ctx) || app.dialog_open() {
+        return;
+    }
+    let dry_run = ctx.data(|d| d.get_temp::<bool>(dry_run_id())).unwrap_or(false);
+    let outcome = match if dry_run { Ok(()) } else { paste_text_attributes_key(app, ctx) } {
+        Ok(()) => Outcome::Ran,
+        Err(e) => {
+            app.ui.status = crate::app::refusal_status(&e);
+            app.ui.status_error = true;
+            Outcome::Failed(e)
+        }
+    };
+    record(ctx, PASTE_TEXT_ATTRIBUTES, outcome);
 }
 
 /// Says on the status bar why each key press the runtime declined ran nothing, as a greyed menu row's shortcut does
 /// ([`dispatch_as`], which runs a greyed row's command that still runs directly, [`crate::menus::can_run`]). A command
-/// the menus still enable is left alone: it runs only through its fired press.
+/// the menus still enable is left alone: it runs only through its fired press. The greyed filter's key still pastes text
+/// attributes while type is being edited ([`pastes_text_attributes`]).
 pub(crate) fn report_declined(app: &mut PhotocraftApp, ctx: &egui::Context, declined: &[Fired]) {
     for f in declined {
         if held_by_stroke(app, f) {
@@ -1480,8 +1493,12 @@ pub(crate) fn report_declined(app: &mut PhotocraftApp, ctx: &egui::Context, decl
         let command_id = if id.starts_with(crate::actions::SHORTCUT_PREFIX) { "actions.play" } else { id };
         if !crate::menus::is_enabled(app, command_id) {
             // The filter is greyed (its document's mode, say), but the key is not the filter's now.
-            if pastes_text_attributes(app, f) && !menu_open(ctx) && !app.dialog_open() {
-                crate::canvas_tool_menu::paste_text_attributes_key(app, ctx);
+            if pastes_text_attributes(app, f) {
+                if f.phase == FirePhase::Press {
+                    app.commands_run += 1;
+                    ctx.request_repaint();
+                    paste_text_attributes(app, ctx);
+                }
                 continue;
             }
             dispatch_as(app, ctx, &command, f.alt_variant);

@@ -159,11 +159,12 @@ pub fn default_shortcut(id: &str) -> Option<String> {
 /// The filter whose default key, ⌥⌘V, is Paste Text Attributes while type is being edited (#28244).
 pub(crate) const TEXT_ATTRIBUTES_KEY_OWNER: &str = "filter.vanishingPoint";
 
-/// Whether ⌥⌘V is Paste Text Attributes now: type is being edited and the filter still has that key. A key the user
-/// gave the filter instead, a type mask and type on a path keep the filter's command: they are not measured.
+/// Whether ⌥⌘V is Paste Text Attributes now: type is being edited and ⌥⌘V is the filter's only key, as by
+/// default. Keys the user set for the filter, a type mask and type on a path keep the filter's command: they are not
+/// measured.
 pub(crate) fn text_attributes_key(app: &PhotocraftApp) -> bool {
     let own_key = default_shortcut(TEXT_ATTRIBUTES_KEY_OWNER).and_then(|key| Chord::parse(&key).ok());
-    if own_key.is_none() || chord(app, TEXT_ATTRIBUTES_KEY_OWNER) != own_key {
+    if own_key.is_none() || chord(app, TEXT_ATTRIBUTES_KEY_OWNER) != own_key || !effective_alternates(app, TEXT_ATTRIBUTES_KEY_OWNER).is_empty() {
         return false;
     }
     let Some(ed) = crate::type_tool::active_edit(app).filter(|ed| !ed.mask) else { return false };
