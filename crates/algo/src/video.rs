@@ -150,12 +150,14 @@ const NTSC_GAMMA: f32 = 2.2;
 /// Exponent of the scale factor `(NTSC_TARGET / chroma)^NTSC_POWER`.
 const NTSC_POWER: f32 = 2.212_3;
 
-/// NTSC Colors: darkens strongly saturated colours toward black. Each pixel is
+/// NTSC Colors: darkens strongly saturated colours toward black. Each pixel's RGB colour is
 /// gamma-encoded (`x^(1/2.2)`) and its YIQ chroma `C = √(I² + Q²)` measured; above
-/// [`NTSC_LIMIT`] all three stored channels are multiplied by `(NTSC_TARGET / C)^NTSC_POWER`
-/// (< 1), so hue and channel ratios stay and no channel gets brighter. Everything else,
-/// and the alpha, is left untouched. Values outside 0..1 (32-bit) are encoded with their
-/// sign kept, so the result stays finite.
+/// [`NTSC_LIMIT`] its R, G and B are multiplied by `(NTSC_TARGET / C)^NTSC_POWER` (< 1).
+/// In an RGB document these are the stored channels, so their ratios stay and each moves
+/// toward zero. In other modes the colour is scaled in RGB and converted back, so this does
+/// not hold for the stored channels. A pixel not above the limit is left untouched, and so
+/// is the alpha. RGB values outside 0..1 (32-bit) are encoded with their sign kept, so the
+/// result stays finite.
 pub(crate) fn ntsc(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     let n = src.ch;
     let native = ctx.mode == ColorMode::Rgb;

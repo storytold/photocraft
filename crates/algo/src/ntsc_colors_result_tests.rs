@@ -1,6 +1,6 @@
 //! #30254: NTSC Colors changes only strongly saturated colours, as the reference application does,
-//! and scales a changed colour toward black (all channels by one factor), so no channel gets
-//! brighter. Measured values from the issue.
+//! and scales a changed colour toward black (in an RGB document all channels by one factor, so
+//! none gets brighter). Measured values from the issue.
 
 use photocraft_color::{PixelFormat, SampleType};
 
