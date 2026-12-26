@@ -61,12 +61,17 @@ class ReuseTested(unittest.TestCase):
 
 
 class Train:
-    """Cars `h1` to `h3`, each built on the one before it, landed on `m0` as the merges `m1` to `m3`."""
+    """Cars `h1` to `h<n>`, each built on the one before it, landed on `m0` as the merges `m1` to `m<n>`."""
 
-    def __init__(self):
-        self.trees = {'m0': 'T0', 'h1': 'T1', 'm1': 'T1', 'h2': 'T2', 'm2': 'T2', 'h3': 'T3', 'm3': 'T3'}
-        self.parents = {'m0': [], 'h1': ['m0'], 'm1': ['m0', 'h1'], 'h2': ['h1'], 'm2': ['m1', 'h2'],
-                        'h3': ['h2'], 'm3': ['m2', 'h3']}
+    def __init__(self, cars=3):
+        self.trees = {'m0': 'T0'}
+        self.parents = {'m0': []}
+        for car in range(1, cars + 1):
+            self.trees |= {f'h{car}': f'T{car}', f'm{car}': f'T{car}'}
+            self.parents[f'h{car}'] = [f'h{car - 1}' if car > 1 else 'm0']
+            self.parents[f'm{car}'] = [f'm{car - 1}', f'h{car}']
+        self.pulls = {}
+        self.result = 'success'
 
     def ancestors(self, sha):
         return {sha}.union(*(self.ancestors(parent) for parent in self.parents[sha]))
@@ -75,7 +80,18 @@ class Train:
         path = path.split('?per_page')[0]
         if path.startswith('compare/'):
             main, head = path[8:].split('...')
+            if main == head:
+                return {'status': 'identical'}
             return {'status': 'ahead' if main in self.ancestors(head) else 'diverged'}
+        if path.startswith('git/trees/'):
+            return {'tree': [{'path': '.github', 'sha': 'W'}]}
+        if path.endswith('/pulls'):
+            return []
+        if path.startswith('actions/workflows/ci.yml/runs?event=pull_request&head_sha='):
+            head = path.split('&head_sha=')[1].split('&')[0]
+            return {'workflow_runs': [{'id': 7, 'html_url': 'https://run/7'}] if head in self.pulls else []}
+        if path == 'actions/runs/7/jobs':
+            return {'jobs': [{'name': reuse.PASSED, 'conclusion': self.result, 'html_url': 'https://job/1'}]}
         sha = path.removeprefix('git/commits/')
         return {'tree': {'sha': self.trees[sha]}, 'parents': [{'sha': p} for p in self.parents[sha]]}
 
@@ -84,6 +100,26 @@ class StackedCars(unittest.TestCase):
     def test_a_car_contains_the_merges_of_the_cars_below_it(self):
         self.assertTrue(reuse.contains(Train(), 'h2', 'm1'), 'the second car')
         self.assertTrue(reuse.contains(Train(), 'h3', 'm2'), 'the third car')
+
+    def test_a_commit_contains_itself(self):
+        self.assertTrue(reuse.contains(Train(), 'h1', 'h1'), 'the same commit is identical, not ahead')
+
+    def test_a_train_is_followed_only_up_to_the_car_limit(self):
+        limit = reuse.MAX_CARS
+        train = Train(limit + 2)
+        self.assertTrue(reuse.contains(train, f'h{limit + 1}', f'm{limit}'), 'the limit of merges below')
+        self.assertFalse(reuse.contains(train, f'h{limit + 2}', f'm{limit + 1}'), 'one merge past the limit')
+
+    def test_a_push_of_a_stacked_car_reuses_the_run_of_its_car(self):
+        train = Train()
+        train.pulls = {'h3'}
+        self.assertIsInstance(reuse.find(train, 'm3', 'm2'), tuple)
+        train.parents['h3'] = ['m0']
+        self.assertIsInstance(reuse.find(train, 'm3', 'm2'), str, 'not built on the car below')
+        train = Train()
+        train.pulls = {'h3'}
+        train.trees['m2'] = 'T2 and more'
+        self.assertIsInstance(reuse.find(train, 'm3', 'm2'), str, 'the merge below added files')
 
     def test_a_car_does_not_contain_files_that_landed_beside_it(self):
         train = Train()
