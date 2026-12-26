@@ -743,7 +743,7 @@ impl CanvasStep {
                 }
                 if let Some((size, f)) = resample {
                     check_resample(doc, *size, 0)?;
-                    image_cmds::resample_doc(doc, "image.crop", size.width, size.height, *f)?;
+                    canvas_geom::keeping_count_points(doc, |doc| image_cmds::resample_doc(doc, "image.crop", size.width, size.height, *f))?;
                 }
                 if let Some(dpi) = resolution {
                     doc.resolution_dpi = *dpi;
