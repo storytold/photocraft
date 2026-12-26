@@ -1116,7 +1116,10 @@ const GENERAL_HELP: [(&str, &str); 11] = [
     ("exportClipboard", "Copied pixels can be pasted into other apps too."),
     ("resizeImageDuringPlace", "Fits a placed image that is larger than the document to the document's size."),
     ("alwaysCreateSmartObjectsWhenPlacing", "Placed files become Smart Objects; off, they become pixel layers."),
-    ("createNewLayerWhenBrushing", "Painting on a Smart Object or type layer goes into a new layer above it; off, PhotoCraft asks to rasterize it."),
+    (
+        "createNewLayerWhenBrushing",
+        "Painting on a Smart Object, type, fill, shape or adjustment layer with the Brush goes into a new layer above it; off, PhotoCraft asks to rasterize the layer or says why it cannot paint.",
+    ),
     ("automaticallyCheckUpdates", "Looks for a newer release once each time PhotoCraft starts."),
 ];
 

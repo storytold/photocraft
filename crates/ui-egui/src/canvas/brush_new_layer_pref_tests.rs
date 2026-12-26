@@ -1,6 +1,6 @@
-//! #25924: with Preferences › General › Create new layer when brushing on, a Brush stroke on a Smart Object or type
-//! layer paints into a new pixel layer directly above it, in one "Brush Tool" history step, instead of asking to
-//! rasterize. Off, the Rasterize question opens as before.
+//! #25924, #31693: with Preferences › General › Create new layer when brushing on, a Brush stroke on a Smart Object,
+//! type, fill, shape or adjustment layer paints into a new pixel layer directly above it, in one "Brush Tool" history
+//! step, instead of asking to rasterize or refusing. Off, the Rasterize question or the alert opens as before.
 
 use egui::Modifiers;
 use serde_json::json;
@@ -81,6 +81,8 @@ fn assert_new_layer_above(mut app: Box<PhotocraftApp>, target: &str) {
     assert_eq!(last_step(&app), "Brush Tool");
     assert!(app.session.undo());
     assert_eq!(stack(&app), (before, Some(active)), "{target}: one Undo takes the layer and the stroke away");
+    stroke(&mut app);
+    assert_eq!(stack(&app), (after, now), "{target}: painting again after the Undo adds the layer again");
 }
 
 #[test]
@@ -252,4 +254,67 @@ fn a_stroke_ended_by_a_document_switch_leaves_its_document_a_step_of_its_own() {
     }
     let held = app.session.document_mut(first).and_then(|st| st.coalesce.clone());
     assert!(held.as_deref().is_none_or(|key| !key.starts_with("brushNewLayer-")), "the document the stroke began on forgets the step: {held:?}");
+}
+
+/// Adds one of the layers of #31693 above the Smart Object, with its content targeted, not its mask.
+fn add_content_layer(app: &mut PhotocraftApp, command: &str) {
+    let params = match command {
+        "layer.newFillLayer.solidColor" => json!({"color": "#00ff00"}),
+        "shape.create" => json!({"kind": "rect", "rect": [10, 10, 60, 40]}),
+        _ => json!({}),
+    };
+    app.run(command, params).unwrap();
+    app.sync_views();
+    // A new shape layer has no mask that could be the target.
+    if command != "shape.create" {
+        app.run("channel.target.composite", json!({})).unwrap();
+    }
+}
+
+/// The commands that add those layers.
+const CONTENT_LAYERS: [&str; 3] = ["layer.newFillLayer.solidColor", "shape.create", "layer.newAdjustmentLayer.levels"];
+
+#[test]
+fn on_a_stroke_on_a_fill_shape_or_adjustment_layer_paints_a_new_layer_above_it() {
+    for command in CONTENT_LAYERS {
+        let app = app_with(true, |app| add_content_layer(app, command));
+        let (kinds, active) = stack(&app);
+        let target = kinds[active.unwrap()];
+        assert_ne!(target, "Smart Object", "{command}");
+        assert_new_layer_above(app, target);
+    }
+}
+
+#[test]
+fn on_the_mask_of_a_fill_or_adjustment_layer_is_still_painted() {
+    for command in ["layer.newFillLayer.solidColor", "layer.newAdjustmentLayer.levels"] {
+        let mut app = app_with(true, |app| add_content_layer(app, command));
+        app.run("channel.target.layerMask", json!({})).unwrap();
+        app.run("tools.setColors", json!({"foreground": "#000000"})).unwrap();
+        let before = stack(&app);
+        stroke(&mut app);
+        assert_eq!(stack(&app), before, "{command}: no layer added");
+        let st = app.session.active().unwrap();
+        let mask = st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().unwrap();
+        assert!(mask.surface.pixel(100, 26)[0] < 0.5, "{command}: the mask is painted black");
+    }
+}
+
+/// These kinds were not measured locked: the alert as before, and nothing is added.
+#[test]
+fn a_locked_fill_shape_or_adjustment_layer_keeps_its_alert() {
+    let locked = |command, name| {
+        app_with(true, |app| {
+            add_content_layer(app, command);
+            lock(app, name);
+        })
+    };
+    for (command, words) in CONTENT_LAYERS.into_iter().zip(["layer is locked", "layer is locked", "not directly editable"]) {
+        assert_refused(locked(command, "all"), words);
+        // Lock Image Pixels has no alert of its own for the Brush.
+        let mut pixels = locked(command, "pixels");
+        let before = stack(&pixels);
+        stroke(&mut pixels);
+        assert_eq!(stack(&pixels), before, "{command}: no layer added");
+    }
 }

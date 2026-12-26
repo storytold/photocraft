@@ -153,6 +153,7 @@ pub(crate) struct GradientSmartObjectAlert;
 /// prompt, or drop the press (the Remove tool on a type layer), and return true (the tool must not
 /// see the press). The Remove tool on a Smart Object layer is the one press that goes on without an
 /// answer: its fill lands on a new layer above the smart object, which keeps its content (#12555).
+/// A Brush press that [`press_paints_new_layer`] accepts goes on too, on the new layer it adds.
 /// The Classic gradient (the only Gradient mode that gets here, see [`paints_pixels`]) does not
 /// offer to rasterize a type layer or a Smart Object: it says why it cannot paint and changes
 /// nothing, as the reference does (#12016). Shape and fill layers were not measured and still ask.
@@ -187,19 +188,27 @@ pub fn intercept(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64, pressure: 
     true
 }
 
-/// Whether a press of `tool` now would paint a new layer above the active Smart Object or type layer instead of asking
-/// to rasterize: Preferences › General › Create new layer when brushing (#25924). Its cursor is then not refused
-/// (#28282). The layer's own locks do not matter, as it stays as it is (#31702); a lock on a group around it does, as
-/// the new layer would be in that group too.
+/// Whether a press of `tool` now paints a new layer above the active one: Preferences › General › Create new layer when
+/// brushing (#25924), on a Smart Object, type, fill or shape layer instead of asking to rasterize, and on an adjustment
+/// layer's content instead of the alert (#31693). Its cursor is then not refused (#28282). A Smart Object's or type
+/// layer's own locks do not matter, as it stays as it is (#31702); a lock on a group around it does, as the new layer
+/// would be in that group too. The other kinds were not measured locked and keep the alert, and a generative layer still
+/// asks.
 pub(crate) fn press_paints_new_layer(app: &PhotocraftApp, tool: Tool) -> bool {
     if tool != Tool::Brush || !app.session.prefs().general.create_new_layer_when_brushing {
         return false;
     }
-    let Some((Kind::SmartObject | Kind::Type, layer)) = target(app) else { return false };
-    let Some(doc) = app.session.active().map(|st| &st.doc) else { return false };
-    let Some(path) = doc.path_of(layer) else { return false };
-    let around = path.split_last().map_or_else(photocraft_doc::Locks::default, |(_, group)| doc.locks_at(group));
-    !around.all && !around.pixels
+    let Some(st) = app.session.active() else { return false };
+    let Some(path) = st.active_layer.and_then(|id| st.doc.path_of(id)) else { return false };
+    let (own_locks_matter, paintable) = match target(app) {
+        Some((Kind::SmartObject | Kind::Type, _)) => (false, true),
+        Some((Kind::Fill | Kind::Shape, _)) => (true, true),
+        Some((Kind::Generative, _)) => (true, false),
+        None => (true, crate::brush_refusal::adjustment_content_targeted(app)),
+    };
+    let locked = if own_locks_matter { Some(path.as_slice()) } else { path.split_last().map(|(_, group)| group) };
+    let locks = locked.map_or_else(photocraft_doc::Locks::default, |path| st.doc.locks_at(path));
+    paintable && !locks.all && !locks.pixels
 }
 
 /// The coalesce keys of the steps Brush presses open with a new layer (#25924). Each press's key carries the
@@ -209,10 +218,10 @@ const NEW_LAYER_KEY: &str = "brushNewLayer-";
 /// The step's name once the stroke has joined it, as the reference application names it (#25924).
 const BRUSH_STEP: &str = "Brush Tool";
 
-/// Preferences › General › Create new layer when brushing (#25924): a Brush press on a Smart Object or type layer adds
-/// a pixel layer directly above it, which becomes the active layer, and the press paints there. The new layer opens a
-/// history step that the stroke joins ([`brush_new_layer_step`]). False when the layer could not be added: the press is
-/// then dropped, with the engine's reason in the status bar.
+/// Preferences › General › Create new layer when brushing (#25924): a Brush press that
+/// [`press_paints_new_layer`] accepts adds a pixel layer directly above the active one, which becomes the active layer,
+/// and the press paints there. The new layer opens a history step that the stroke joins ([`brush_new_layer_step`]).
+/// False when the layer could not be added: the press is then dropped, with the engine's reason in the status bar.
 fn brush_on_new_layer(app: &mut PhotocraftApp) -> bool {
     let Some(revision) = app.session.active().map(|st| st.revision) else { return false };
     match app.run("layer.new.layer", json!({ "coalesce": format!("{NEW_LAYER_KEY}{revision}") })) {
