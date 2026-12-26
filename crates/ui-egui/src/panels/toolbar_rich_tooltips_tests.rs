@@ -87,6 +87,14 @@ fn rich_tooltips_off_shows_the_plain_label() {
 }
 
 #[test]
+fn quiet_mode_shows_the_plain_label() {
+    let mut h = toolbar(json!({"notifications.quietMode": true}));
+    let texts = hover_brush(&mut h);
+    assert!(texts.iter().any(|t| t == PLAIN), "quiet mode turns the card off and the plain label shows: {texts:?}");
+    assert!(!texts.iter().any(|t| t == NAME || t == ABOUT), "no card: {texts:?}");
+}
+
+#[test]
 fn tooltips_off_keeps_the_card_while_rich_tooltips_is_on() {
     let mut h = toolbar(json!({"notifications.showTooltips": false}));
     let texts = hover_brush(&mut h);
