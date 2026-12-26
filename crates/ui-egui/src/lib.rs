@@ -770,9 +770,9 @@ pub struct PhotocraftApp {
     pub(crate) raw_options_check: Option<crate::dialogs::raw_options_ui::Check>,
     /// Last mirrored or imported OS image; this can predate the current internal copy.
     os_clip_sig: Option<u64>,
-    /// Hash of the copy of ours that `os_clip_sig` describes; `None` when that is another application's image.
+    /// Hash of the last copy we exported; `None` once another image was imported or the copy was purged.
     os_clip_ours: Option<u64>,
-    /// Hash of our copy on the OS clipboard when Edit › Purge ran, which is not pasted again (#29695).
+    /// Hash of the last copy exported before Edit › Purge ran, not pasted again until the next export (#29695).
     os_clip_purged: Option<u64>,
     /// Last observed SVG bytes, to distinguish an unchanged OS source from a newer internal copy.
     os_clip_svg: Option<std::sync::Arc<Vec<u8>>>,

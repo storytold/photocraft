@@ -73,6 +73,11 @@ fn a_purged_copy_is_not_pasted_back_from_the_os_clipboard() {
         app.run("path.copyComponents", json!({"name": "Saved", "subpaths": [0]})).unwrap();
         assert_eq!(enabled(&app), [true, true, false], "{purge}, then path components copied");
 
+        // A script's purge runs on the session alone.
+        app.run("edit.copy", json!({})).unwrap();
+        app.session.execute(purge, json!({})).unwrap();
+        assert!(app.run("edit.paste", json!({})).is_err(), "{purge} in a script");
+
         // The same pixels copied again are a new copy.
         app.run("edit.copy", json!({})).unwrap();
         assert_eq!(enabled(&app), [true; 3]);

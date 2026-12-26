@@ -11,12 +11,13 @@ fn holds_pixels(w: u32, h: u32, bytes: &[u8]) -> bool {
 }
 
 /// A hash of every pixel: a purged copy must not be taken for another image that differs only
-/// between the bytes [`clip_signature`] samples. The colour of a pixel that is not opaque is left
-/// out, as an OS clipboard that premultiplies alpha changes it.
+/// between the bytes [`clip_signature`] samples. Colours count premultiplied, as an OS clipboard
+/// that premultiplies alpha changes the straight ones.
 fn full_hash(w: u32, h: u32, px: &[u8]) -> u64 {
     let size = (u64::from(w) << 32) | u64::from(h);
     px.as_chunks::<4>().0.iter().fold(size, |hash, &[r, g, b, a]| {
-        let pixel = u32::from_le_bytes(if a == 255 { [r, g, b, a] } else { [0, 0, 0, a] });
+        let premultiplied = |c: u8| ((u32::from(c) * u32::from(a) + 127) / 255) as u8;
+        let pixel = u32::from_le_bytes([premultiplied(r), premultiplied(g), premultiplied(b), a]);
         (hash.rotate_left(5) ^ u64::from(pixel)).wrapping_mul(0x9e37_79b9_7f4a_7c15)
     })
 }
@@ -203,9 +204,14 @@ impl PhotocraftApp {
         }
     }
 
-    /// Whether this OS image is our own copy, purged since (#29695).
+    /// Whether this OS image is our own copy, purged since (#29695). A purge inside a script is
+    /// known only by the session clipboard it emptied.
     fn is_purged_copy(&self, w: u32, h: u32, bytes: &[u8]) -> bool {
-        self.os_clip_purged.is_some_and(|purged| purged == full_hash(w, h, bytes))
+        let ours = self.os_clip_ours.filter(|_| self.session.clipboard.is_none());
+        (self.os_clip_purged.is_some() || ours.is_some()) && {
+            let hash = Some(full_hash(w, h, bytes));
+            self.os_clip_purged == hash || ours == hash
+        }
     }
 
     /// Command `id` succeeded. When it was Edit › Purge › Clipboard or All (#29695), a copy still
@@ -313,16 +319,9 @@ impl PhotocraftApp {
             return Ok((false, true));
         }
         if self.is_purged_copy(w, h, &bytes) {
-            if self.clip_external {
-                // Another application's image pasted since the purge is no longer there.
-                photocraft_engine::path_edit_cmds::pixels_clipboard_clearing(&mut self.session);
-                *self.session.clipboard = None;
-                self.clip_external = false;
-                self.clip_unmirrored = true;
-            }
             // The window was away since the purge, but nothing newer was copied: grey Paste again.
             crate::menus::note_clipboard_purged(self);
-            return Ok((false, false));
+            return Ok((false, self.session.clipboard.is_some()));
         }
         let r = photocraft_geom::Rect::new(0, 0, w as i32, h as i32);
         let mut surface = photocraft_raster::Surface::from_interleaved(photocraft_color::PixelFormat::RGBA8, r, &bytes);
