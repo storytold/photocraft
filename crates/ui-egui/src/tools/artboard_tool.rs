@@ -467,34 +467,35 @@ fn move_selected(app: &mut PhotocraftApp, dx: i64, dy: i64) -> Result<Value, Str
 /// copies are selected, and the copy and its move are one history state named "Move", as with the Move tool's ⌥-drag
 /// (#25457).
 fn copy_boards(app: &mut PhotocraftApp, one: Option<(LayerId, [i64; 4])>, dx: i64, dy: i64) -> Result<Value, String> {
-    let past_len = |app: &PhotocraftApp| app.session.active().map(|st| st.history.past_len());
-    let Some(before) = past_len(app) else { return Ok(json!({})) };
+    if app.session.active().is_none() {
+        return Ok(json!({}));
+    }
+    let journal = app.session.journal.len();
     let copied = match one {
         Some((id, _)) => app.run("layer.duplicate", json!({"layer": id.0, "inPlace": true})),
         None => app.run("layer.duplicate", json!({"inPlace": true})),
     }?;
-    // The state just before the copy's: in non-linear history the copy's step also moved the later states in front of
-    // it, and those must stay.
-    let from = past_len(app).and_then(|n| n.checked_sub(1)).unwrap_or(before).max(before);
+    // The copy's state, by its id: the move's step takes it as its past state. A count of steps would not do, as at
+    // the history's limit a new step drops the oldest and the count stays, and in non-linear history the copy's step
+    // also moved the later states in front of it.
+    let copy_state = app.session.active().and_then(|st| st.history.row_id(st.history.past_len()));
     let Some(copy) = copied["layer"].as_u64() else { return Ok(copied) };
     let moved = match one {
         Some((_, at)) => app.run("layer.artboard.set", json!({"layer": copy, "x": at[0].saturating_add(dx), "y": at[1].saturating_add(dy)})),
         None => move_selected(app, dx, dy),
     };
     if moved.is_err() {
-        // No copies left on top of the originals.
+        // No copies left on top of the originals, and no Duplicate left for an Action being recorded.
         app.session.rollback();
+        app.session.journal.truncate(journal);
         return moved;
     }
     if let Some(st) = app.session.active_mut() {
-        while st.history.past_len() > from + 1 {
-            if !st.history.purge_last() {
-                break;
-            }
+        let past = st.history.past_len();
+        if past > 0 && st.history.row_id(past - 1) == copy_state {
+            st.history.purge_last();
         }
-        if st.history.past_len() == from + 1 {
-            st.history.set_current_label(tl!("Move"));
-        }
+        st.history.set_current_label(tl!("Move"));
     }
     moved
 }

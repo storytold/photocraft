@@ -133,7 +133,80 @@ fn dragging_one_of_two_selected_boards_moves_both() {
         let r = before[i];
         drag(&mut app, [f64::from(r.x1) - 1.0, f64::from(r.y0 + r.y1) / 2.0], 20.0, Modifiers::NONE);
         assert_eq!(boards(&app), before.map(|r| r.translate(20, 20)), "from the edge of board {i}");
+        assert_eq!(selected(&app), ids.map(LayerId).to_vec(), "the selection after the edge of board {i}");
+        assert_eq!(history(&app), (start + 2 + i, Some("Move".to_owned())), "one Move step for the edge of board {i}");
         app.run("layer.select", json!({"layers": ids})).unwrap();
         app.ui.tool = Tool::Artboard;
     }
+}
+
+/// Two selected boards in an 800 × 600 document, the Artboard tool active; the app and the boards' ids.
+fn two_selected_boards() -> (PhotocraftApp, [u64; 2]) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "transparent"})).unwrap();
+    let ids = [[50, 50, 200, 200], [400, 120, 100, 100]].map(|rect| {
+        let params = json!({"rect": rect});
+        app.run("layer.new.artboard", params).unwrap()["layer"].as_u64().unwrap()
+    });
+    app.run("layer.select", json!({"layers": ids})).unwrap();
+    app.sync_views();
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    app.ui.tool = Tool::Artboard;
+    testing::shown(&mut app);
+    (*app, ids)
+}
+
+/// An ⌥-drag of the first board's label by 40 pixels.
+fn alt_drag_first_label(app: &mut PhotocraftApp, first: u64) {
+    let zoom = testing::view(app).unwrap().zoom;
+    let rect = app.session.active().unwrap().doc.layer(LayerId(first)).unwrap().artboard().unwrap().rect;
+    let (x, y) = (f64::from(rect.x0) + 8.0 / zoom, f64::from(rect.y0) - 10.0 / zoom);
+    tool_event(app, ToolEvent::Down { x, y, pressure: 1.0 }, Modifiers::ALT);
+    tool_event(app, ToolEvent::Move { x: x + 20.0, y: y + 20.0, pressure: 1.0 }, Modifiers::ALT);
+    tool_event(app, ToolEvent::Move { x: x + 40.0, y: y + 40.0, pressure: 1.0 }, Modifiers::ALT);
+    tool_event(app, ToolEvent::Up { x: x + 40.0, y: y + 40.0 }, Modifiers::ALT);
+}
+
+/// With the history full, an ⌥-drag of two selected boards is still one "Move" step: one Undo takes the copies away.
+#[test]
+fn an_alt_drag_of_two_boards_is_one_step_with_the_history_full() {
+    let (mut app, ids) = two_selected_boards();
+    let steps = {
+        let st = app.session.active_mut().unwrap();
+        st.history.max_states = st.history.past_len() + 1;
+        st.history.past_len()
+    };
+    alt_drag_first_label(&mut app, ids[0]);
+    let st = app.session.active().unwrap();
+    let copies = st.selected_layers().to_vec();
+    assert_eq!(copies.len(), 2);
+    assert!(copies.iter().all(|copy| !ids.contains(&copy.0)), "the copies are selected");
+    // The copy's step and the move's each dropped the oldest state; folding them leaves one of those gone.
+    assert_eq!((st.history.past_len(), st.history.undo_label()), (steps - 1, Some("Move")));
+    app.run("edit.undo", json!({})).unwrap();
+    let doc = &app.session.active().unwrap().doc;
+    assert!(copies.iter().all(|copy| doc.layer(*copy).is_none()), "one Undo takes both copies away");
+    assert!(ids.iter().all(|id| doc.layer(LayerId(*id)).is_some()));
+}
+
+/// Boards that can't move are not copied either: the failed ⌥-drag leaves no Duplicate in the history or for an Action
+/// being recorded.
+#[test]
+fn an_alt_drag_of_position_locked_boards_leaves_nothing_behind() {
+    let (mut app, ids) = two_selected_boards();
+    for id in ids {
+        app.run("layer.setProps", json!({"layer": id, "locks": {"position": true}})).unwrap();
+    }
+    app.run("layer.select", json!({"layers": ids})).unwrap();
+    let (steps, journal, layers) = {
+        let st = app.session.active().unwrap();
+        (st.history.past_len(), app.session.journal.len(), st.doc.layers.len())
+    };
+    alt_drag_first_label(&mut app, ids[0]);
+    let st = app.session.active().unwrap();
+    assert_eq!((st.history.past_len(), app.session.journal.len(), st.doc.layers.len()), (steps, journal, layers));
+    let mut selected = st.selected_layers().to_vec();
+    selected.sort_unstable();
+    assert_eq!(selected, ids.map(LayerId).to_vec());
 }
