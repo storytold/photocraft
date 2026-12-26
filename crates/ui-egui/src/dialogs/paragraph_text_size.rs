@@ -1,13 +1,15 @@
 //! Paragraph Text Size: Alt+drag with the Type tool sizes the new paragraph box in a hosted
-//! parameter dialog instead of committing the drag (#12044). Width and Height open in document
-//! pixels with the size that was dragged, decimals kept (a ~100 px drag prefills 99.5), and the box
-//! keeps its top-left where the drag started. OK runs the same `type.create` a plain drag does, so
-//! the placeholder text lands selected exactly as it does there; Cancel closes the dialog and
-//! creates nothing.
+//! parameter dialog instead of committing the drag (#12044). Width and Height open with the size that
+//! was dragged, and the box keeps its top-left where the drag started. OK runs the same
+//! `type.create` a plain drag does, so the placeholder text lands selected exactly as it does there;
+//! Cancel closes the dialog and creates nothing.
 //!
-//! Only what the ticket measured is here. No field rule was measured — no unit menu, no minimum,
-//! no maximum — so the number goes to `type.create` as typed and the engine refuses a box it
-//! cannot make. A drag upwards or to the left of its start keeps today's rule (the box is the
+//! The fields show the ruler unit (inches when the rulers show percent) with up to two decimals and
+//! take any typed length unit, which then stays in the field; there is no unit menu (#29451). The
+//! values behind them, which automation sets and reads, are always document pixels.
+//!
+//! No minimum and no maximum is applied, so the number goes to `type.create` as typed and the engine
+//! refuses a box it cannot make. A drag upwards or to the left of its start keeps today's rule (the box is the
 //! rectangle between the two points), and Cancel beyond closing the dialog is not specified.
 //!
 //! The Vertical Type Mask tool's rule (#12090) reuses this dialog: a drag with no selection is
@@ -22,8 +24,10 @@
 //! than at OK, because the reference application's dialog is modal — the layer keeps what was active
 //! at the drag (#12044).
 
+use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamResult};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, GuideLength, GuideUnits, Param, ParamDialog, ParamResult};
+use craft::ui::runtime::env::{LengthUnits, UnitKind};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -34,24 +38,45 @@ use crate::dialogs::params;
 const KEY: &str = "type.paragraphTextSize";
 const WIDTH: &str = "width";
 const HEIGHT: &str = "height";
+/// The most decimals a field shows, in any unit.
+const DECIMALS: usize = 2;
 
 /// Whether `key` is the Paragraph Text Size dialog's.
 pub fn owns(key: &str) -> bool {
     key == KEY
 }
 
-/// The two rows, Width and Height in document pixels, opening at the size that was dragged. One
-/// decimal shows a dragged half pixel (99.5) as such; no range is measured, so the field keeps the
-/// number typed and `type.create` refuses a box it cannot make.
-fn build(w: f64, h: f64) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
-    move |_fields: &mut DialogFields| {
-        let rows = vec![Param::number(WIDTH, tl!("Width"), w, 1.0, 1), Param::number(HEIGHT, tl!("Height"), h, 1.0, 1)];
-        ParamDialog::new(KEY, tl!("Paragraph Text Size"), rows)
+/// The unit the fields open in: the ruler unit, inches when the rulers show percent (#29451).
+fn field_unit(units: &GuideUnits) -> UnitKind {
+    if units.ruler == UnitKind::Percent { UnitKind::Inches } else { units.ruler }
+}
+
+/// `px` document pixels rounded to what a field shows in its opening unit, back in pixels: OK without an
+/// edit makes a box of the size shown (1.4 in is 100.8 px), not of the drag's exact one. A side too small to show, which
+/// would round to 0, keeps its dragged size, so OK can still make the box.
+fn as_shown(px: f64, units: &GuideUnits) -> f64 {
+    let unit = field_unit(units);
+    let scale = 10f64.powi(DECIMALS as i32);
+    // The extent sizes percent only, which no field shows.
+    units
+        .from_pixels(px, unit, units.width_px)
+        .and_then(|shown| units.to_pixels(GuideLength::new((shown * scale).round() / scale, unit), units.width_px))
+        .filter(|rounded| *rounded > 0.0)
+        .unwrap_or(px)
+}
+
+/// The two rows, Width and Height, kept in document pixels and shown in the ruler unit or the unit last
+/// typed. The arrows step by that unit's own step. No range is measured, so `type.create` refuses a box it cannot make.
+fn build(w: f64, h: f64, lengths: LengthUnits) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
+    move |fields: &mut DialogFields| {
+        let row =
+            |key, label, px| Param::number(key, label, px, lengths.shown.step(), DECIMALS as u32).length(lengths).length_decimals(DECIMALS).keep_typed_unit();
+        ParamDialog::new(KEY, tl!("Paragraph Text Size"), vec![row(WIDTH, tl!("Width"), w), row(HEIGHT, tl!("Height"), h)]).values(Bind::bound(fields))
     }
 }
 
 /// Open the dialog on the box an Alt+drag drew: top-left `(x, y)`, size `w` × `h`, in document
-/// pixels and exactly as dragged (the fields keep the decimals). The top-left, the document the drag
+/// pixels (the fields round the size to what they show). The top-left, the document the drag
 /// was made in and the settings the new layer is built from are captured for [`run`]: OK creates the
 /// text only while that document is still the active one, and with the tool and options that were
 /// active at the drag.
@@ -82,8 +107,11 @@ fn open_with(app: &mut PhotocraftApp, at: [f64; 2], w: f64, h: f64, centred: boo
         "document": app.session.active().map(|st| json!(st.doc.id)).unwrap_or(Value::Null),
         "settings": s,
     });
+    let units = crate::dialogs::guide_layout_ui::guide_units(app);
+    let (w, h) = (as_shown(w, &units), as_shown(h, &units));
+    let lengths = LengthUnits::new(UnitKind::Pixels, field_unit(&units), units.pixels_per_inch);
     let fields = DialogFields::from_pairs([(WIDTH, FieldValue::Number(w)), (HEIGHT, FieldValue::Number(h))]);
-    params::open_param_unsaved(app, KEY, fields, captured, build(w, h))
+    params::open_param_unsaved(app, KEY, fields, captured, build(w, h, lengths))
 }
 
 /// OK: create the paragraph text the dialog sized, the same layer a plain drag of the same box
@@ -126,3 +154,6 @@ pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod units_tests;
