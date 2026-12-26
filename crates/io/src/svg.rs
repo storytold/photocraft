@@ -1475,7 +1475,7 @@ impl Conv {
                         self.note("depth", "SVG: groups nested too deeply were rasterised".to_string());
                     }
                     let name = self.name(g.id(), 1);
-                    out.extend(self.raster_layer(node, name, parent));
+                    out.extend(self.raster_layer(node, name, parent, false));
                     return;
                 }
                 // A group that only carries a transform (baked into its paths by usvg) or that
@@ -1513,7 +1513,7 @@ impl Conv {
             usvg::Node::Image(i) => {
                 self.note("image", "SVG: embedded images are pixel layers".to_string());
                 let name = self.name(i.id(), 2);
-                out.extend(self.raster_layer(node, name, parent));
+                out.extend(self.raster_layer(node, name, parent, false));
             }
             usvg::Node::Text(t) => {
                 // The outlines are in the text element's own space.
@@ -1567,7 +1567,7 @@ impl Conv {
         if p.fill().is_some_and(|f| is_pattern(f.paint())) || p.stroke().is_some_and(|s| is_pattern(s.paint())) {
             self.note("pattern", "SVG: pattern paints were rasterised, so those shapes are not editable".to_string());
             let name = self.name(p.id(), 0);
-            return self.raster_layer(node, name, parent);
+            return self.raster_layer(node, name, parent, false);
         }
         // A path has no transform of its own: its data is in its parent's space.
         let ts = parent.post_concat(self.global);
@@ -1585,14 +1585,14 @@ impl Conv {
         if !self.holds_gradients(p, ts, &path, data.bounds()) {
             let label = self.name(p.id(), 0);
             let (warnings, noted, omitted) = (self.warnings.len(), self.noted.len(), self.content_omitted);
-            if let Some(layer) = self.raster_layer(node, label.clone(), parent) {
+            if let Some(layer) = self.raster_layer(node, label.clone(), parent, true) {
                 self.note(
                     "gradient",
                     "SVG: linear gradients that repeat or can't be laid out on their shape were rasterised, so those shapes are not editable".to_string(),
                 );
                 return Some(layer);
             }
-            // Too large to rasterise, or off the canvas: nothing is lost, since the shape stays.
+            // No room to rasterise it, or off the canvas: nothing is lost, since the shape stays.
             self.warnings.truncate(warnings);
             self.noted.truncate(noted);
             self.content_omitted = omitted;
@@ -1730,8 +1730,11 @@ impl Conv {
     }
 
     /// The node rendered by resvg into a pixel layer over its box with strokes, clipped to the canvas.
-    /// `parent` is the absolute transform of the node's parent group.
-    fn raster_layer(&mut self, node: &usvg::Node, name: String, parent: tiny_skia::Transform) -> Option<Layer> {
+    /// `parent` is the absolute transform of the node's parent group. A node `with_fallback` (a
+    /// shape that can stay editable) counts its whole tiles as scratch too, as that shape's
+    /// optional cache does: it must not take allowance, which later artwork may need, where the
+    /// cache would have been left out.
+    fn raster_layer(&mut self, node: &usvg::Node, name: String, parent: tiny_skia::Transform, with_fallback: bool) -> Option<Layer> {
         // Where the node lands, from its box in its parent's space (as usvg computes its absolute
         // box, but through `parent`, which is right inside text too).
         let bb = match node {
@@ -1758,7 +1761,7 @@ impl Conv {
         // The layer keeps whole tiles over its box, however narrow the box.
         let logical = pixels;
         let pixels = Rect::new(x0, y0, x1, y1).tile_count() * (photocraft_geom::TILE_SIZE as u64).pow(2);
-        if !self.can_retain_pixels(pixels, logical) {
+        if !self.can_retain_pixels(pixels, if with_fallback { pixels } else { logical }) {
             self.content_omitted = true;
             return None;
         }

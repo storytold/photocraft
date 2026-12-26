@@ -116,3 +116,32 @@ fn a_repeated_gradient_that_ends_just_inside_a_long_shape_still_starts_over() {
     let opened = open_like_the_drawing(svg, Rect::new(3990, 1, 3999, 7), 0.02);
     assert!(!is_shape(&opened));
 }
+
+#[test]
+fn a_gradient_is_not_rasterised_where_its_cache_would_be_left_out() {
+    // Little to rasterise, but eight whole tiles to keep.
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="2000">
+      <defs><linearGradient id="g" x2="0" y2="0.25" spreadMethod="reflect"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient></defs>
+      <rect width="1" height="2000" fill="url(#g)"/>
+    </svg>"##;
+    let parsed = parse(svg.as_bytes()).unwrap();
+    let document = Document::new("gradient.svg", Size::new(8, 2000), ColorMode::Rgb, SampleType::U8);
+    // Room for the 2000 pixels of the box as scratch, not for the eight tiles.
+    let held = MAX_PEAK_PIXEL_BYTES - (8 << 20);
+    let mut conv = Conv {
+        fmt: document.pixel_format(),
+        canvas: document.bounds(),
+        global: tiny_skia::Transform::identity(),
+        max_group_depth: None,
+        warnings: Vec::new(),
+        noted: Vec::new(),
+        content_omitted: false,
+        counts: [0; 4],
+        pixel_budget: MAX_PIXEL_BYTES,
+        retained_pixel_bytes: held,
+    };
+    let layers = conv.convert_children(parsed.tree.root().children(), 0, 0, parsed.tree.root().abs_transform());
+    assert!(matches!(layers.as_slice(), [Layer { content: LayerContent::Shape(shape), .. }] if shape.cache.is_none()), "{:?}", conv.warnings);
+    assert!(!conv.content_omitted);
+    assert_eq!((conv.pixel_budget, conv.retained_pixel_bytes), (MAX_PIXEL_BYTES, held));
+}
