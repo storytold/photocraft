@@ -1529,7 +1529,7 @@ pub struct LiveStroke {
     /// The tone of the ink channel the stroke paints on (#28466), turned over as the stroke gets to it: it holds its own
     /// start instead of `pre`, and `doc` gets each change as ink.
     tone: Option<InkTone>,
-    /// A step on the ink's tone failed, so the tone may hold pixels that were never the channel's: the stroke refuses more
+    /// A step on the tone of this ink or of one in `plates` failed, so the tone may hold pixels that were never the channel's: the stroke refuses more
     /// points and its commit renders afresh.
     tone_failed: bool,
     colors: Option<crate::color_channels::ColorChannels>,
@@ -1781,7 +1781,7 @@ impl LiveStroke {
         check_coords(pts, &self.cmd)?;
         self.check_tone()?;
         self.points.extend_from_slice(pts);
-        // Until this step went through; storing the ink clears it.
+        // Until this step went through on every ink; the end of it clears this.
         self.tone_failed = self.tone.is_some();
         let generation = photocraft_raster::spill::read_error_generation();
         let cmyk = self.cmyk.clone();
@@ -1845,7 +1845,6 @@ impl LiveStroke {
             tone.check_read(dmg, generation)?;
             let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.layer, &self.params)?;
             tone.store(surf, dmg)?;
-            self.tone_failed = false;
         }
         // The preview shows the pixels the commit keeps (see `stroke_with`).
         let table = paint_color_table(&self.doc, &self.params).or_else(|| self.bitmap_bw.then(bitmap_bw_table));
@@ -1860,6 +1859,7 @@ impl LiveStroke {
             dmg = dmg.union(&plate.push(pts)?);
         }
         self.show_plates();
+        self.tone_failed = false;
         Ok(dmg)
     }
 }

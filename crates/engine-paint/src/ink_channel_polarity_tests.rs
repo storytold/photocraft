@@ -321,3 +321,20 @@ fn a_stroke_turns_only_the_tiles_it_covers_and_paints_as_on_the_whole_tone() {
         }
     }
 }
+
+/// When one ink of a stroke on every ink fails, the whole stroke has failed: it takes no more points and is not offered
+/// to the commit, which would show the inks out of step.
+#[test]
+fn a_stroke_on_every_ink_stays_failed_when_one_ink_fails() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 24, "height": 24, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    let mut live = LiveStroke::begin(&s, &click("#000000", json!({}))).unwrap();
+    live.plates.last_mut().unwrap().1.tone_failed = true;
+    let point = [photocraft_paint::StrokePoint::new(16.0, 12.0, 1.0)];
+    assert!(live.push(&point).is_err());
+    let points = live.points.len();
+    assert!(live.push(&point).is_err());
+    assert_eq!(live.points.len(), points, "a failed stroke takes no more points");
+    assert!(live.into_commit().is_err());
+}
