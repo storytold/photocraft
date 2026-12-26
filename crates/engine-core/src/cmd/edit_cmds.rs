@@ -947,7 +947,7 @@ fn in_place_offset(clip: &Clip, doc: &Document) -> (i32, i32) {
 /// The painted bounds of a layer copied whole, with what lies beyond the canvas: a shape from its
 /// path, stroke and feather ([`crate::damage::shape_pixel_bounds`]; its cache ends at the canvas),
 /// a group from what its visible layers show (see below), a frame from its own edges, any other
-/// layer from its surface, and one without pixels (a fill, an adjustment) from what its mask shows.
+/// layer from its surface, and one without pixels (a fill, an adjustment) from what its pixel or vector mask shows.
 /// Empty when nothing is found, and then the clipboard pixels are measured. A shape that shows
 /// everywhere has no extent of its own: alone it leaves the measure to the clipboard pixels, in a
 /// group it counts with its cache.
@@ -998,9 +998,9 @@ fn whole_layer_bounds(layer: &Layer, copied: &Document) -> Rect {
         if in_group || layer.is_group() {
             return limited(content, mask_limit(layer));
         }
-        // A mask that hides what it was not painted on has an extent; one that shows it has none.
-        let mask = layer.mask.as_ref().filter(|mask| content.is_empty() && mask.enabled && mask.surface.default_pixel().iter().all(|&v| v == 0.0));
-        mask.map_or(content, |mask| mask.surface.content_bounds())
+        // A layer without pixels (a fill, an adjustment) has the extent of its masks, a pixel mask
+        // or a vector mask; masks that show everywhere give it none.
+        if content.is_empty() { mask_limit(layer).unwrap_or(content) } else { content }
     }
     bounds(layer, copied, false)
 }

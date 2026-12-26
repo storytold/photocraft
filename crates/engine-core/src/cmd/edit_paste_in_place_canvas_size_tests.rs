@@ -246,6 +246,26 @@ fn a_masked_fill_across_the_canvas_edge_moves_like_its_mask() {
     assert_eq!(mask.surface.content_bounds(), Rect::from_xywh(750, 150, 100, 100), "its middle is on the right edge again");
 }
 
+/// A fill whose vector mask is a square across the canvas edge moves like the square.
+#[test]
+fn a_vector_masked_fill_across_the_canvas_edge_moves_like_its_path() {
+    let mut s = crate::session();
+    new_document(&mut s, SOURCE, 72.0);
+    s.execute("layer.newFillLayer.solidColor", json!({"color": "#ff0000"})).unwrap();
+    s.edit("mask", |doc, a| {
+        let square = photocraft_doc::Subpath::polygon(&[(350.0, 50.0), (450.0, 50.0), (450.0, 150.0), (350.0, 150.0)]);
+        doc.layer_mut(a.unwrap()).unwrap().vector_mask = Some(photocraft_doc::VectorMask::new(photocraft_doc::Path::new(vec![square])));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    new_document(&mut s, (800, 600), 72.0);
+    s.execute("edit.pasteSpecial.pasteInPlace", json!({})).unwrap();
+    let st = s.active().unwrap();
+    let mask = st.doc.layer(st.active_layer.unwrap()).unwrap().vector_mask.as_ref().unwrap();
+    assert_eq!(mask.path.control_bounds().unwrap(), (750.0, 150.0, 850.0, 250.0), "its middle is on the right edge again");
+}
+
 #[test]
 fn the_same_size_and_unmeasured_cases_keep_the_coordinates() {
     type Setup = fn(&mut Session);
