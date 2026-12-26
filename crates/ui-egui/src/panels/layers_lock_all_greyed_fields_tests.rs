@@ -67,17 +67,21 @@ fn lock_all_greys_the_fields_and_partial_locks_leave_them_live() {
     assert!(h.query_all_by_label("Darken").next().is_none(), "the greyed blend mode opens no list");
     assert_eq!(layer_and_history(&h), before, "the locked layer is unchanged");
 
-    // Lock All off, one partial lock at a time; the last one stays on while the fields take typing again.
+    // Lock All off, one partial lock at a time. Opacity goes back to 100% with each lock, so a refused edit cannot pass
+    // on the value an earlier lock's typing left; the last lock stays on while Fill takes typing again.
     for lock in ["position", "pixels", "transparency"] {
         let mut locks = json!({"all": false, "position": false, "pixels": false, "transparency": false});
         locks[lock] = json!(true);
-        set_locks(&mut h, locks);
+        h.state_mut().run("layer.setProps", json!({"locks": locks, "opacity": 1.0})).unwrap();
+        h.run_steps(4);
         assert_disabled(&h, false, lock);
+        assert!((layer_and_history(&h).1 - 1.0).abs() < 1e-3, "Opacity starts at 100% with {lock} locked");
+        type_40(&mut h, "Opacity");
+        assert!((layer_and_history(&h).1 - 0.4).abs() < 1e-3, "Opacity takes typing with {lock} locked");
     }
-    type_40(&mut h, "Opacity");
     type_40(&mut h, "Fill");
-    let (_, opacity, fill, _) = layer_and_history(&h);
-    assert!((opacity - 0.4).abs() < 1e-3 && (fill - 0.4).abs() < 1e-3, "both take typing again: {opacity}, {fill}");
+    let (_, _, fill, _) = layer_and_history(&h);
+    assert!((fill - 0.4).abs() < 1e-3, "Fill takes typing again: {fill}");
     let at = h.get_by_role_and_label(Role::ComboBox, "Blend Mode").rect().center();
     click(&mut h, at, Modifiers::NONE);
     assert!(h.query_all_by_label("Darken").next().is_some(), "the blend mode opens its list again");

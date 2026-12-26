@@ -5,7 +5,7 @@ use craft::ui::patterns::form_dialogs::HostedParamDialog;
 use egui::accesskit::{Role, Toggled};
 use egui::{Modifiers, Pos2};
 use egui_kittest::kittest::{NodeT, Queryable};
-use photocraft_doc::text::{Orientation, TextShape};
+use photocraft_doc::text::{AntiAlias, Orientation, TextShape};
 use photocraft_doc::{LayerContent, TextLayer};
 use serde_json::json;
 
@@ -79,8 +79,28 @@ fn submenu(rows: &[MenuRow<String>], name: &str) -> Vec<(String, bool)> {
 
 /// Picks the entry `name` in the menu of the row of `TARGET`, which the right-click has made the active layer.
 fn pick_entry(app: &mut PhotocraftApp, name: &str) {
+    pick_in(app, None, name);
+}
+
+/// Picks the entry `name` in the submenu `submenu` of the row menu of `TARGET`.
+fn pick_submenu_entry(app: &mut PhotocraftApp, submenu: &str, name: &str) {
+    pick_in(app, Some(submenu), name);
+}
+
+fn pick_in(app: &mut PhotocraftApp, submenu: Option<&str>, name: &str) {
     select(app, &[TARGET]);
-    let command = rows(app, TARGET)
+    let menu = rows(app, TARGET);
+    let entries: &[MenuRow<String>] = match submenu {
+        None => &menu,
+        Some(title) => menu
+            .iter()
+            .find_map(|row| match row {
+                MenuRow::Submenu(label, inner) if label.as_str() == title => Some(inner.as_slice()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no submenu {title}")),
+    };
+    let command = entries
         .iter()
         .find_map(|row| match row {
             MenuRow::Entry(entry) | MenuRow::Shortcut(entry, _) if entry.label().as_str() == name && entry.is_enabled() => entry.value().cloned(),
@@ -160,6 +180,12 @@ fn a_type_rows_entries_follow_the_clicked_layer_and_its_shape() {
     for mode in ["None", "Sharp", "Crisp", "Strong", "Smooth", "Windows LCD", "Windows"] {
         assert!(modes.iter().any(|m| m == mode), "{mode}: {modes:?}");
     }
+
+    let other_antialias = text(&app, OTHER).antialias;
+    assert_ne!(other_antialias, AntiAlias::Sharp, "the other layer starts with a different anti-aliasing");
+    pick_submenu_entry(&mut app, ANTI_ALIASING, "Sharp");
+    assert_eq!(text(&app, TARGET).antialias, AntiAlias::Sharp);
+    assert_eq!(text(&app, OTHER).antialias, other_antialias, "the pick edits the clicked layer only");
 
     pick_entry(&mut app, PARAGRAPH);
     assert!(matches!(text(&app, TARGET).shape, TextShape::Box { .. }));
