@@ -478,6 +478,207 @@ fn confirming_mask_options_elsewhere_keeps_a_running_job_valid() {
     assert_eq!(st.doc.mask_overlay, Some(st.mask_overlay), "synced once the job ended");
 }
 
+/// A filter job on a document of one group and one layer, with a timeline, held at its end until the caller waits
+/// for it: started, but not applied. Returns the group and the job.
+fn filter_job_beside_a_group(s: &mut Session) -> (u64, JobId) {
+    let textured = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.group", json!({})).unwrap();
+    let group = s.active().unwrap().doc.layers.iter().find(|l| l.is_group()).unwrap().id.0;
+    s.execute("layer.setExpanded", json!({"layer": group, "expanded": true})).unwrap();
+    s.execute("timeline.create", json!({"duration": 48, "fps": 12.0})).unwrap();
+    s.select_layer(textured).unwrap();
+    let id = job(s.start("filter.blur.gaussianBlur", json!({"radius": 4.0})).unwrap());
+    (group, id)
+}
+
+fn group_open(s: &Session, group: u64) -> bool {
+    matches!(&s.active().unwrap().doc.layer(photocraft_doc::LayerId(group)).unwrap().content, photocraft_doc::LayerContent::Group(g) if g.expanded)
+}
+
+fn layer_pixels(s: &Session, layer: LayerId) -> Vec<[f32; 4]> {
+    let surface = s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap();
+    (0..40)
+        .map(|i| {
+            let mut p = [0.0; 4];
+            surface.read_pixel(i * 7, i * 4, &mut p);
+            p
+        })
+        .collect()
+}
+
+fn playhead(s: &Session) -> usize {
+    s.active().unwrap().doc.timeline.as_ref().unwrap().current
+}
+
+/// Closing a group while a filter runs is a view change (no history step): the filter's result still applies, and the
+/// group stays as the user left it.
+#[test]
+fn a_group_closed_while_a_filter_runs_keeps_its_result() {
+    let mut s = session(300, 200);
+    let (group, id) = filter_job_beside_a_group(&mut s);
+    let steps = s.active().unwrap().history.past_len();
+    s.execute("layer.setExpanded", json!({"layer": group, "expanded": false})).unwrap();
+    s.wait_job(id).unwrap();
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("Gaussian Blur"));
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "one step, the filter's");
+    assert!(!group_open(&s, group), "the group stays closed");
+    // Collapse All Groups is a history step, so it waits for the job as every edit does.
+    s.execute("layer.setExpanded", json!({"layer": group, "expanded": true})).unwrap();
+    let id = job(s.start("filter.blur.gaussianBlur", json!({"radius": 4.0})).unwrap());
+    let err = s.execute("layer.setExpanded", json!({"all": true, "expanded": false})).unwrap_err();
+    assert!(matches!(&err, EngineError::Disabled(_, why) if why.contains("still running")), "{err}");
+    s.wait_job(id).unwrap();
+    assert!(group_open(&s, group));
+}
+
+/// Dragging the playhead moves it many times: only the last move is kept for the job, beside the groups' changes.
+#[test]
+fn a_job_keeps_only_the_last_playhead_move() {
+    let mut s = session(300, 200);
+    let (group, id) = filter_job_beside_a_group(&mut s);
+    s.execute("layer.setExpanded", json!({"layer": group, "expanded": false})).unwrap();
+    for frame in 1..=20 {
+        s.execute("timeline.setFrame", json!({"frame": frame})).unwrap();
+    }
+    assert_eq!(s.jobs.running[0].view_changes.len(), 2);
+    s.wait_job(id).unwrap();
+    assert_eq!((group_open(&s, group), playhead(&s)), (false, 20));
+}
+
+/// Undo and Redo of the filter's step keep the view as it was changed while the filter ran.
+#[test]
+fn undo_and_redo_keep_the_view_changed_while_a_filter_ran() {
+    let mut s = session(300, 200);
+    let (group, id) = filter_job_beside_a_group(&mut s);
+    let layer = s.active().unwrap().active_layer.unwrap();
+    let pixels = |s: &Session| layer_pixels(s, layer);
+    let sharp = pixels(&s);
+    s.execute("layer.setExpanded", json!({"layer": group, "expanded": false})).unwrap();
+    s.execute("timeline.setFrame", json!({"frame": 7})).unwrap();
+    s.wait_job(id).unwrap();
+    let blurred = pixels(&s);
+    assert_ne!(sharp, blurred);
+    for _ in 0..2 {
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!((group_open(&s, group), playhead(&s)), (false, 7), "undone");
+        assert_eq!(pixels(&s), sharp);
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!((group_open(&s, group), playhead(&s)), (false, 7), "redone");
+        assert_eq!(pixels(&s), blurred);
+    }
+}
+
+/// A group closed while the job that removes it runs: the job's result stands, without the group.
+#[test]
+fn a_group_changed_while_a_job_removes_it_stays_removed() {
+    // Merged.
+    let mut s = session(64, 64);
+    s.execute("layer.groupLayers", json!({})).unwrap();
+    let group = s.active().unwrap().doc.layers.iter().find(|l| l.is_group()).unwrap().id;
+    s.select_layer(group).unwrap();
+    let open = group_open(&s, group.0);
+    let id = job(s.start("layer.mergeLayers", json!({})).unwrap());
+    s.execute("layer.setExpanded", json!({"layer": group.0, "expanded": !open})).unwrap();
+    s.wait_job(id).unwrap();
+    assert!(!s.active().unwrap().doc.walk().iter().any(|(_, _, l)| l.is_group()), "merged");
+    // Deleted.
+    s.execute("edit.undo", json!({})).unwrap();
+    let delete = move |s: &mut Session, ()| s.edit("Delete Group", |doc, _| doc.remove(group).map(|_| json!({})).ok_or(EngineError::NoLayer(group)));
+    let id = job(s.start_job("test.delete", json!({}), "Delete", true, |_| Ok(()), delete).unwrap());
+    s.execute("layer.setExpanded", json!({"layer": group.0, "expanded": open})).unwrap();
+    s.wait_job(id).unwrap();
+    assert!(s.active().unwrap().doc.layer(group).is_none(), "deleted");
+}
+
+/// A filter that changed nothing offers no Fade of the step before it, also when the view changed while it ran.
+#[test]
+fn a_filter_without_an_edit_does_not_offer_to_fade_an_older_step() {
+    let mut s = session(64, 64);
+    s.execute("timeline.create", json!({"duration": 48, "fps": 12.0})).unwrap();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 2.0})).unwrap();
+    assert!(s.is_enabled("edit.fade"));
+    let id = job(s.start_job("filter.test.nothing", json!({}), "Nothing", true, |_| Ok(()), |_, ()| Ok(json!({}))).unwrap());
+    s.execute("timeline.setFrame", json!({"frame": 3})).unwrap();
+    s.wait_job(id).unwrap();
+    assert!(!s.is_enabled("edit.fade"), "the blur is no longer the last thing done");
+}
+
+/// Every job on the document keeps its result: one that leaves the document alone, as a save does, and a filter.
+#[test]
+fn a_view_change_keeps_the_results_of_all_jobs_on_the_document() {
+    let mut s = session(64, 64);
+    s.execute("layer.new.group", json!({})).unwrap();
+    let group = s.active().unwrap().doc.layers.iter().find(|l| l.is_group()).unwrap().id.0;
+    let open = group_open(&s, group);
+    let gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reads = s.start_job("test.reads", json!({}), "Reads", true, |_| Ok(()), |_, ()| Ok(json!({}))).unwrap();
+    let jobs = [job(reads), gated_job(&mut s, &gate)];
+    s.execute("layer.setExpanded", json!({"layer": group, "expanded": !open})).unwrap();
+    gate.store(true, std::sync::atomic::Ordering::Relaxed);
+    for id in jobs {
+        s.wait_job(id).unwrap();
+    }
+    assert_eq!(group_open(&s, group), !open);
+}
+
+/// #30098: moving the playhead of a document without video layers changes no pixel: the result of a filter that runs
+/// meanwhile still applies, and the playhead stays where it was moved to.
+#[test]
+fn a_playhead_moved_while_a_filter_runs_keeps_its_result() {
+    let mut s = session(300, 200);
+    let (_, id) = filter_job_beside_a_group(&mut s);
+    s.execute("timeline.setFrame", json!({"frame": 3})).unwrap();
+    s.execute("timeline.nextFrame", json!({})).unwrap();
+    s.wait_job(id).unwrap();
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("Gaussian Blur"));
+    assert_eq!(playhead(&s), 4);
+}
+
+/// With video layers the playhead decides which pixels the layers show, which the job may be computing from: the move
+/// waits, and the job's result applies to the frame it was made on. What changes the timeline itself waits in any
+/// document; reading it never does.
+#[test]
+fn the_playhead_of_video_layers_waits_for_a_running_filter() {
+    let mut s = session(64, 64);
+    s.execute("timeline.create", json!({"duration": 8, "fps": 12.0})).unwrap();
+    s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    let gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let id = gated_job(&mut s, &gate);
+    for (command, params) in [
+        ("timeline.setFrame", json!({"frame": 3})),
+        ("timeline.nextFrame", json!({})),
+        ("timeline.previousFrame", json!({})),
+        ("timeline.create", json!({})),
+        ("timeline.delete", json!({})),
+        ("timeline.setProps", json!({"fps": 24.0})),
+    ] {
+        let err = s.execute(command, params).unwrap_err();
+        assert!(matches!(&err, EngineError::Disabled(_, why) if why.contains("still running")), "{command}: {err}");
+    }
+    s.execute("timeline.info", json!({})).unwrap();
+    gate.store(true, std::sync::atomic::Ordering::Relaxed);
+    s.wait_job(id).unwrap();
+    s.execute("timeline.setFrame", json!({"frame": 3})).unwrap();
+    assert_eq!(playhead(&s), 3);
+}
+
+/// A document whose layers changed under a running job still discards the job's result, also after a view change.
+#[test]
+fn a_view_change_does_not_let_a_result_apply_over_an_edit() {
+    let mut s = session(300, 200);
+    let (group, id) = filter_job_beside_a_group(&mut s);
+    // Straight through the session, as nothing the user can run gets here.
+    s.edit("Rename", |doc, _| {
+        doc.layers[0].name = "edited".into();
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.setExpanded", json!({"layer": group, "expanded": false})).unwrap();
+    let err = s.wait_job(id).unwrap_err();
+    assert!(err.to_string().contains("the document changed while it ran"), "{err}");
+    assert_eq!(s.active().unwrap().doc.layers[0].name, "edited");
+}
+
 /// The Frame tool asks for a job conflict separately from a mode refusal (#13886): a running job
 /// keeps its status message, while the Bitmap/Indexed refusal stays silent.
 #[test]
