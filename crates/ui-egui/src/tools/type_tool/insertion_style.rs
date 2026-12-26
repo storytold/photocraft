@@ -259,22 +259,14 @@ fn remember_range(app: &mut PhotocraftApp, a: usize, b: usize) {
 /// resolutions the lengths keep their size in pixels, so their points are converted (#28248); automatic leading stays
 /// automatic.
 pub(crate) fn attributes_to_paste(app: &PhotocraftApp) -> (Option<photocraft_doc::text::CharStyle>, Option<photocraft_doc::text::ParagraphStyle>) {
+    use photocraft_engine::canvas_geom;
     let Some(clip) = &app.ui.styled_text_clipboard else { return (None, None) };
     let mut character = clip.runs.first().map(|(_, style)| style.clone());
     let mut paragraph = clip.paragraph.clone();
-    let (from, to) = (clip.resolution_dpi, app.session.active().map_or(clip.resolution_dpi, |st| st.doc.resolution_dpi));
-    let scale = from / to;
-    if from != to && scale.is_finite() && scale > 0.0 {
-        if let Some(c) = &mut character {
-            c.size_pt *= scale;
-            c.leading_pt = c.leading_pt.map(|pt| pt * scale);
-            c.baseline_shift_pt *= scale;
-        }
-        if let Some(p) = &mut paragraph {
-            for pt in [&mut p.first_line_indent_pt, &mut p.start_indent_pt, &mut p.end_indent_pt, &mut p.space_before_pt, &mut p.space_after_pt] {
-                *pt *= scale;
-            }
-        }
+    let target = app.session.active().map_or(clip.resolution_dpi, |st| st.doc.resolution_dpi);
+    if let Some(k) = canvas_geom::type_points_ratio(clip.resolution_dpi, target) {
+        character.iter_mut().for_each(|style| canvas_geom::scale_char_points(style, k));
+        paragraph.iter_mut().for_each(|style| canvas_geom::scale_paragraph_points(style, k));
     }
     (character, paragraph)
 }

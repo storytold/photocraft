@@ -11,7 +11,7 @@ use crate::{PhotocraftApp, Services};
 fn edit_text(app: &mut PhotocraftApp, resolution: u32) -> u64 {
     app.run("file.new", json!({"width": 200, "height": 100, "resolution": resolution})).unwrap();
     assert_eq!(app.session.active().unwrap().doc.resolution_dpi, resolution as f32);
-    let layer = app.run("type.create", json!({"text": "Text", "size": 10, "x": 20, "y": 50})).unwrap()["layer"].as_u64().unwrap();
+    let layer = app.run("type.create", json!({"text": "Text", "size": 10, "leading": 20, "x": 20, "y": 50})).unwrap()["layer"].as_u64().unwrap();
     app.ui.tool = Tool::Type;
     app.ui.text_edit = Some(crate::state::TextEdit {
         layer,
