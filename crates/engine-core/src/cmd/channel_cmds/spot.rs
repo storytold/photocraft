@@ -62,9 +62,13 @@ pub(super) fn merge_spot(s: &mut Session, p: &Value) -> Result<Value> {
 /// Whether `doc` has a single layer (a Background or a normal one; a group counts as a layer,
 /// so a lone group is refused too). As in the reference application only such an image can be
 /// split: the split closes the original, so a layered one would lose its layers. A Multichannel
-/// document has channels only, whether a layer shows them or not.
+/// document may have no layer at all: its image is its channels.
 pub(super) fn is_flat(doc: &Document) -> bool {
-    doc.mode == ColorMode::Multichannel || matches!(doc.layers.as_slice(), [l] if l.children().is_none())
+    match doc.layers.as_slice() {
+        [] => doc.mode == ColorMode::Multichannel,
+        [l] => l.children().is_none(),
+        _ => false,
+    }
 }
 
 /// The names of the colour channels Split Channels makes documents of: none in a Multichannel document, where the RGB

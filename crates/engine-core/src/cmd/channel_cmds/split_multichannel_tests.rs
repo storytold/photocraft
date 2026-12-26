@@ -55,6 +55,21 @@ fn a_single_channel_is_refused_as_in_grayscale() {
     assert_eq!(s.documents().len(), 1);
 }
 
+/// The split closes the document, and none of the new ones would hold the text.
+#[test]
+fn a_document_with_a_layer_above_the_background_is_refused() {
+    let mut s = session();
+    s.edit("type", |doc, _| {
+        let layer = photocraft_doc::Layer::raster("Type", doc.pixel_format());
+        doc.layers.push(layer);
+        Ok(())
+    })
+    .unwrap();
+    assert!(s.disabled_reason("channel.split").is_some_and(|why| why.contains("flatten")));
+    assert!(s.execute("channel.split", json!({})).is_err());
+    assert_eq!((s.documents().len(), s.active().unwrap().doc.layers.len()), (1, 2), "it stays open with its layers");
+}
+
 /// The document Calculations makes has no layer at all.
 #[test]
 fn a_document_without_layers_splits_too() {
