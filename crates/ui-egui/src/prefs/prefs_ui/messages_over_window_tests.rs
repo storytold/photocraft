@@ -138,8 +138,7 @@ impl Desktop {
 fn the_reset_questions_and_the_no_copy_warning_show_and_answer_in_the_preferences_window() {
     type Answer = fn(&mut Desktop, &str, &str);
     let click: Answer = |desktop, question, how| desktop.click_answer(question, how);
-    // Each question once with a button and once with a key, each answer once. The second question has a document under
-    // the window.
+    // Each question once with a button and once with a key, each answer once: all rounds but the first have a document under the window.
     let rounds: [((&str, &str), &str, Answer); 4] = [
         (WARNINGS, "OK", click),
         (WARNINGS, "Escape", |desktop, _, _| desktop.key(Key::Escape)),
@@ -148,7 +147,7 @@ fn the_reset_questions_and_the_no_copy_warning_show_and_answer_in_the_preference
     ];
     let mut desktop = Desktop::new("general");
     for ((button, question), how, answer) in rounds {
-        if question == ON_QUIT.1 && desktop.h.state().session.active().is_none() {
+        if how == "Escape" {
             desktop.h.state_mut().run("file.new", json!({"width": 64, "height": 48})).expect("a document");
             desktop.steps(3);
         }

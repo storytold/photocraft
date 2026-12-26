@@ -138,6 +138,7 @@ fn grid_size_and_colors_preview_until_cancel_and_apply_or_ok_keeps_them_while_ga
     crate::dialogs::testing::confirm(h.state_mut(), dialog_id("photocraft.preferences")).unwrap();
     h.run_steps(3);
     assert_grid(&h, DARK, 16.0);
+    assert!(!window_open(h.state()));
     let kept = &h.state().session.prefs().transparency_and_gamut;
     assert_eq!((kept.colors(), kept.grid_size), (DARK, CheckerSize::Large));
 }

@@ -150,7 +150,7 @@ fn the_page_list_puts_notifications_between_workspace_and_tools() {
 // --- the page's rows ----------------------------------------------------------------------------
 
 /// The page shows top to bottom: the intro line, the System alerts info row and its description, and
-/// the Tooltips check box and its description; every line is painted once. The intro must be text a
+/// the Tooltips check box, whose help is no painted line; the intro and Tooltips are painted once. The intro must be text a
 /// viewer SEES (inside its clip rect), not merely a shape in the frame (#17388). The System alerts row has the info
 /// glyph and no control; Enable quiet mode and Rich Tooltips follow Tooltips (#17389, #17390), and settings nothing
 /// reads yet have no row.

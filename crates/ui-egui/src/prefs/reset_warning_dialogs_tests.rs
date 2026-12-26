@@ -142,11 +142,10 @@ fn closing_preferences_does_not_consume_the_pending_reset_confirmation() {
     let mut h = harness(&Arc::new(MemoryFiles::new()), None);
     let ctx = h.ctx.clone();
     let id = craft::ui::dialog::dialog_id("photocraft.preferences");
-    // Cancel drops the window's draft and OK saves it.
     for ok in [false, true] {
-        seed(h.state_mut());
         super::open_preferences(h.state_mut(), "general");
         h.run_steps(4);
+        seed(h.state_mut());
         // The General button has emitted its request when the host also closes Preferences.
         ctx.data_mut(|data| data.insert_temp(reset_warning_dialogs_id(), true));
         let dialogs = &mut h.state_mut().framework.dialogs;

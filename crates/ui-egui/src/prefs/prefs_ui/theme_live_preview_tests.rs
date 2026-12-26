@@ -252,6 +252,7 @@ fn a_pick_that_no_longer_applies_does_not_stay_while_a_saved_theme_loads() {
     crate::prefs_ui::sync_appearance(h.state_mut(), &ctx);
     assert_ne!(h.state().ui.theme, light_gray, "the superseded pick stays on screen");
     assert_eq!(h.state().ui.theme.id(), &sample, "the pick that replaced it shows");
+    assert!(!h.state().ui.theme.is_dark(), "in its light look");
 }
 
 /// Once it is the saved look, a pick is what a loading theme keeps on screen, like any other saved theme.
