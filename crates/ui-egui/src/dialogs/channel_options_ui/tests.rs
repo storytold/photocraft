@@ -190,6 +190,24 @@ fn new_selected_areas_channel_starts_white_and_a_black_fill_blackens_only_the_se
     }
 }
 
+/// New Channel gives an emptied or "Alpha N" name the automatic one and keeps any other as typed (#31187).
+#[test]
+fn new_channel_numbers_alpha_names_itself() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    app.run("channel.options", json!({"channel": 0, "name": "Alpha 3"})).unwrap();
+    let typed = ["", "Alpha 1", "Alpha 9", "Alpha 09", "Alpha", "Alpha 9x", "Alpha  9", "Alpha 9 ", "alpha 1", " "];
+    for name in typed {
+        let id = open_new_channel(&mut app).unwrap();
+        crate::dialogs::testing::show(&mut app);
+        assert!(values(&app, id).text("name").is_some_and(|offered| offered.starts_with("Alpha ")));
+        set(&mut app, id, "name", json!(name));
+        crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    }
+    let names: Vec<String> = app.session.active().unwrap().doc.channels.iter().skip(1).map(|c| c.name.to_string()).collect();
+    assert_eq!(names, ["Alpha 4", "Alpha 5", "Alpha 6", "Alpha 7", "Alpha", "Alpha 9x", "Alpha  9", "Alpha 9 ", "alpha 1", " "]);
+}
+
 /// #32064: Quick Mask Options' Opacity shows its %, and the range alert still names plain bounds.
 #[test]
 fn quick_mask_opacity_shows_percent_and_its_range_alert_does_not() {

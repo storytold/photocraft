@@ -311,8 +311,23 @@ fn moving_type_guides(app: &PhotocraftApp) -> Option<PointTypeGuides> {
     point_type_guides(&st.doc, st.doc.layer(*id)?)
 }
 
-/// The press at `p` on the canvas showing `view`: Auto-Select's pick, the refusals, then the kind of drag it starts.
-fn press_at(app: &mut PhotocraftApp, view: &craft::behavior::CanvasView, p: [f64; 2], mods: Mods, style: ConstrainStyle) -> (ToolAction, Option<Run>) {
+/// The zoom of the canvas `cx` is in this pass, as the app keeps a view's zoom (`1.0` is 100 %): the view that was
+/// pressed, which is not the front view until the pass ends.
+fn pressed_zoom(cx: &ToolContext<'_>) -> f32 {
+    let Some(space) = cx.space() else { return 1.0 };
+    let ppp = if space.pixels_per_point.is_finite() && space.pixels_per_point > 0.0 { space.pixels_per_point } else { 1.0 };
+    (space.view.zoom * f64::from(ppp)) as f32
+}
+
+/// The press at `p` on the canvas showing `view` at `zoom`: Auto-Select's pick, the refusals, then the kind of drag it starts.
+fn press_at(
+    app: &mut PhotocraftApp,
+    view: &craft::behavior::CanvasView,
+    p: [f64; 2],
+    zoom: f32,
+    mods: Mods,
+    style: ConstrainStyle,
+) -> (ToolAction, Option<Run>) {
     // The Cmd stand-in for a painting tool, or the Move tool itself.
     let standing_in = app.ui.tool != Tool::Move;
     // A selection tool's ⌘ press that moves the layer is refused on a locked layer before any pick or marquee
@@ -324,8 +339,7 @@ fn press_at(app: &mut PhotocraftApp, view: &craft::behavior::CanvasView, p: [f64
         return (ToolAction::Claimed, Some(run));
     }
     let marquee = |app: &mut PhotocraftApp, add: bool, auto: bool, clear: bool| {
-        // PLAN: assumed `move_box::begin(app, p, add, move_auto_select, clear_on_empty)` as today.
-        crate::move_box::begin(app, p, add, auto, clear);
+        crate::move_box::begin(app, p, zoom, add, auto, clear);
         (ToolAction::Claimed, Some(Run::plain(Kind::Marquee, p)))
     };
     // A press inside the selection keeps the active layer and drags its selected pixels. One outside it is an ordinary
@@ -505,13 +519,13 @@ const EXACT: f64 = 1e-6;
 /// offset the drag commits) that line up exactly with another layer's, as in the reference application: nothing
 /// pulls, the line only marks the coincidence (#16857). Snap on draws its lines through `snap_rect`; Smart Guides off
 /// or the suspend key held draws none.
-fn exact_lines(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect, mods: Mods, moving_pixels: bool) {
+fn exact_lines(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect, start: [f64; 4], mods: Mods, moving_pixels: bool) {
     let Some(idx) = app.session.active_index() else { return };
     let options = crate::canvas::snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
     if options.on || !options.smart_guides || craft::ui::canvas::snap_suspended(mods, craft::keymap::Platform::current(), options.suspend, false) {
         return;
     }
-    let targets = crate::canvas::snap_ui::move_snap_targets(app, idx, options, moving_pixels);
+    let targets = crate::canvas::snap_ui::move_snap_targets(app, idx, options, moving_pixels, Some(start));
     let (_, lines) = targets.snap_rect_of(moved, EXACT, SnapKinds::ALL);
     cx.add_snapped(lines);
 }
@@ -520,7 +534,7 @@ fn exact_lines(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect
 /// layers beside it in a row or a column, as the reference application marks them: an arrow across each gap with its
 /// length in the ruler unit beside it (#16854, #19830). The suspend key held marks none; Snap off is not measured and marks
 /// none either.
-fn equal_gaps(app: &PhotocraftApp, units: &Units, moved: kurbo::Rect, mods: Mods) -> Vec<Measure> {
+fn equal_gaps(app: &PhotocraftApp, units: &Units, moved: kurbo::Rect, start: [f64; 4], mods: Mods) -> Vec<Measure> {
     let Some(idx) = app.session.active_index() else { return Vec::new() };
     let options = crate::canvas::snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
     if !options.on || !options.smart_guides || craft::ui::canvas::snap_suspended(mods, craft::keymap::Platform::current(), options.suspend, false) {
@@ -529,7 +543,7 @@ fn equal_gaps(app: &PhotocraftApp, units: &Units, moved: kurbo::Rect, mods: Mods
     let Some(st) = app.session.documents().get(idx) else { return Vec::new() };
     let (dpi, size) = (f64::from(st.doc.resolution_dpi), st.doc.size);
     let ur = &app.session.prefs().units_and_rulers;
-    let targets = crate::canvas::snap_ui::move_snap_targets(app, idx, options, false);
+    let targets = crate::canvas::snap_ui::move_snap_targets(app, idx, options, false, Some(start));
     let label = |gap: &EqualGap| {
         let extent = f64::from(if gap.along == Axis::Y { size.height } else { size.width });
         crate::prefs::ruler_length(units, ur, gap.len(), dpi, extent)
@@ -546,7 +560,7 @@ fn held_lines(app: &PhotocraftApp, moved: kurbo::Rect, start: [f64; 4], mods: Mo
     if !(options.on || options.smart_guides) || craft::ui::canvas::snap_suspended(mods, craft::keymap::Platform::current(), options.suspend, false) {
         return Vec::new();
     }
-    let mut lines = snap_ui::move_snap_targets(app, idx, options, false).snap_rect_of(moved, EXACT, SnapKinds::ALL).1;
+    let mut lines = snap_ui::move_snap_targets(app, idx, options, false, Some(start)).snap_rect_of(moved, EXACT, SnapKinds::ALL).1;
     // The lines above are those of `moved` itself, so no rounding parts them from the start's.
     lines.extend(start_lines(app, moved, start, mods, zoom, OtherLines::RoundedBy(kurbo::Vec2::ZERO)));
     lines
@@ -580,12 +594,18 @@ fn start_lines(app: &PhotocraftApp, moved: kurbo::Rect, start: [f64; 4], mods: M
     if !lines.is_empty() {
         let (others, rounded) = match other {
             OtherLines::Drawn(lines) => (lines.to_vec(), kurbo::Vec2::ZERO),
-            OtherLines::RoundedBy(rounded) => (snap_ui::move_snap_targets(app, idx, options, false).snap_rect_of(moved, EXACT, SnapKinds::ALL).1, rounded),
+            OtherLines::RoundedBy(rounded) => {
+                (snap_ui::move_snap_targets(app, idx, options, false, Some(start)).snap_rect_of(moved, EXACT, SnapKinds::ALL).1, rounded)
+            }
         };
         // With Snap off `exact_lines` draws the others at `moved` itself.
         let drawn = |along: Axis| !options.on || if along == Axis::Y { rounded.x.abs() < EXACT } else { rounded.y.abs() < EXACT };
+        // The points other artboards repeat the start at belong to it: its line runs on from the start to them (#28347).
+        let points = snap_ui::board_points(app, start);
+        let at_point = |line: &SnapLine| points.iter().any(|p| (if line.along == Axis::X { p.y } else { p.x } - line.position).abs() < EXACT);
         lines.retain(|line| {
-            !(drawn(line.along) && others.iter().any(|o| o.kind.is_smart() && o.along == line.along && (o.position - line.position).abs() < EXACT))
+            at_point(line)
+                || !(drawn(line.along) && others.iter().any(|o| o.kind.is_smart() && o.along == line.along && (o.position - line.position).abs() < EXACT))
         });
     }
     let start = kurbo::Rect::new(start[0], start[1], start[2], start[3]);
@@ -644,7 +664,7 @@ fn snap_moving_type(
         return none;
     };
     let (delta, reach) = if options.on { (delta, reach) } else { (kurbo::Vec2::new(delta.x.round(), delta.y.round()), EXACT) };
-    let targets = snap_ui::move_snap_targets(app, idx, options, false);
+    let targets = snap_ui::move_snap_targets(app, idx, options, false, None);
     let [x0, y0, x1, y1] = guides.glyphs;
     let edges = targets.snap_rect_edges_of(kurbo::Rect::new(x0, y0, x1, y1) + delta, reach, SnapKinds::ALL, &[Axis::Y, Axis::X]);
     let center = box_rect.map(|[x0, y0, x1, y1]| {
@@ -754,9 +774,9 @@ fn snap_moving_type(
 }
 
 /// Use the host's exact snap reach and modifiers with targets rebuilt after a deferred press.
-fn snap_after_pick(app: &PhotocraftApp, cx: &mut ToolContext<'_>, snap: &Snap, moved: kurbo::Rect, moving_pixels: bool) -> kurbo::Vec2 {
+fn snap_after_pick(app: &PhotocraftApp, cx: &mut ToolContext<'_>, snap: &Snap, moved: kurbo::Rect, start: [f64; 4], moving_pixels: bool) -> kurbo::Vec2 {
     let (Some(idx), Some(reach)) = (app.session.active_index(), snap.reach(cx.mods, false)) else { return kurbo::Vec2::ZERO };
-    let targets = crate::canvas::snap_ui::move_snap_targets(app, idx, snap.options(), moving_pixels);
+    let targets = crate::canvas::snap_ui::move_snap_targets(app, idx, snap.options(), moving_pixels, Some(start));
     let (offset, lines) = targets.snap_rect_of(moved, reach, SnapKinds::ALL);
     cx.add_snapped(lines);
     offset
@@ -786,7 +806,7 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
     } else if let Some(b) = run.box_rect.filter(|_| !run.unsnapped) {
         let moved = kurbo::Rect::new(b[0], b[1], b[2], b[3]) + delta;
         delta += match pre_pick_snap {
-            Some(snap) => snap_after_pick(app, cx, snap, moved, run.kind == Kind::Pixels),
+            Some(snap) => snap_after_pick(app, cx, snap, moved, b, run.kind == Kind::Pixels),
             None => cx.snap_rect(moved),
         };
     }
@@ -806,7 +826,7 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
     }
     if let Some(b) = run.box_rect.filter(|_| run.type_guides.is_none() && !run.unsnapped) {
         let moved = kurbo::Rect::new(b[0], b[1], b[2], b[3]) + kurbo::Vec2::new(run.delta[0], run.delta[1]);
-        exact_lines(app, cx, moved, pointer.mods, run.kind == Kind::Pixels);
+        exact_lines(app, cx, moved, b, pointer.mods, run.kind == Kind::Pixels);
         if run.kind != Kind::Pixels {
             let rounded = kurbo::Vec2::new(run.delta[0], run.delta[1]) - delta;
             cx.add_snapped(start_lines(app, moved, b, pointer.mods, shown_zoom, OtherLines::RoundedBy(rounded)));
@@ -814,7 +834,7 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
         // Measured for layers; a floating selection keeps today's lines alone. The host shows only the pass's last
         // move's marks and keeps them while the drag rests.
         if run.kind == Kind::Layers {
-            cx.add_measures(equal_gaps(app, &cx.units(), moved, pointer.mods));
+            cx.add_measures(equal_gaps(app, &cx.units(), moved, b, pointer.mods));
             // Outlined only while the other guides are: Snap on, and the suspend key not held.
             let options = snap_ui::options(app, app.session.active().map(|st| st.doc.id));
             let suspended = craft::ui::canvas::snap_suspended(pointer.mods, craft::keymap::Platform::current(), options.suspend, false);
@@ -872,10 +892,11 @@ impl CanvasTool for MoveRun<'_> {
                 return ToolAction::Done;
             }
         }
+        let zoom = pressed_zoom(cx);
         let (action, run) = self.scope.with_app(|app| {
             // Asked before the press: Auto-Select's marquee clears the layer selection.
             let background = lone_background(app, [at.x, at.y], pointer.mods);
-            let (action, mut run) = press_at(app, &space.view, [at.x, at.y], pointer.mods, style);
+            let (action, mut run) = press_at(app, &space.view, [at.x, at.y], zoom, pointer.mods, style);
             // Only from the modes the copy takes: a Duotone drag stays one the lock refuses, at the first move.
             let background = background.filter(|_| app.session.active().is_some_and(|st| photocraft_engine::layer_copy_cmds::layered(st.doc.mode)));
             if let Some(run) = run.as_mut().filter(|_| background.is_some()) {
@@ -895,7 +916,8 @@ impl CanvasTool for MoveRun<'_> {
         let Some(space) = cx.space() else { return };
         if let Some(PendingDrag { at, mods, .. }) = self.state.pending_drag.take() {
             let style = ConstrainStyle::new(f64::from(cx.slop), f64::from(cx.slop));
-            let (_, run) = self.scope.with_app(|app| press_at(app, &space.view, at, mods, style));
+            let zoom = pressed_zoom(cx);
+            let (_, run) = self.scope.with_app(|app| press_at(app, &space.view, at, zoom, mods, style));
             self.state.run = run;
             self.refresh_snap = true;
         }
