@@ -292,6 +292,11 @@ fn render_ramp_into<const N: usize>(f: &Fill, rect: Rect, frame: Rect, ramp: Opt
         let (_, len) = gradient_units(*angle, w, h);
         (w / 2.0 + offset.0 * w, h / 2.0 + offset.1 * h, sin, cos, len * scale.max(1e-3) / 2.0)
     });
+    // A fractional centre rounded onto an Angle fill's start ray can flip the last
+    // colour to the first. Use local coordinates if the frame fits at the origin.
+    let local_angle = (*style == GradientStyle::Angle && *offset != (0.0, 0.0) && (frame.x0 != 0 || frame.y0 != 0))
+        .then(|| Rect::from_size(frame.size()))
+        .filter(|local| local.size() == frame.size());
     let row = |y: i32, out: &mut [[f32; N]]| {
         for (i, p) in out.iter_mut().enumerate() {
             let x = rect.x0 + i as i32;
@@ -305,6 +310,10 @@ fn render_ramp_into<const N: usize>(f: &Fill, rect: Rect, frame: Rect, ramp: Opt
                 let reach = if *style == GradientStyle::Radial { (along * along + across * across).sqrt() } else { along.abs() + across.abs() };
                 let t = (reach / radius).clamp(0.0, 1.0);
                 if *reverse { 1.0 - t } else { t }
+            } else if let Some(local) = local_angle {
+                let x = (i64::from(x) - i64::from(frame.x0)) as f32 + 0.5;
+                let y = (i64::from(y) - i64::from(frame.y0)) as f32 + 0.5;
+                crate::effects::gradient_t(*style, *angle, *scale, *reverse, *offset, local, x, y)
             } else {
                 crate::effects::gradient_t(*style, *angle, *scale, *reverse, *offset, frame, x as f32 + 0.5, y as f32 + 0.5)
             };
@@ -383,6 +392,26 @@ pub fn from_handles(style: GradientStyle, from: [f32; 2], to: [f32; 2], frame: R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translating_an_offset_angle_fill_keeps_both_sides_of_the_start_ray() {
+        use photocraft_doc::Color;
+
+        // At y = 190000 a float's spacing is 1/64 px. The two centres 0.004 px
+        // either side of the sample would both round onto the start ray.
+        for offset_y in [0.0, 0.125, 0.126, 0.124] {
+            let mut fill = Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], 0.0, 1.0, GradientStyle::Angle, false);
+            if let Fill::Gradient { offset, .. } = &mut fill {
+                *offset = (0.0, offset_y);
+            }
+            let sample = |y| render(&fill, Rect::from_xywh(3, y + 2, 1, 1), Rect::from_xywh(0, y, 4, 4))[0];
+            let dy = 0.5 - 4.0 * f64::from(offset_y);
+            let expected = (dy.atan2(1.5) / std::f64::consts::TAU).rem_euclid(1.0) as f32;
+            let near = sample(0);
+            assert!((near[0] - expected).abs() < 1e-6, "offset {offset_y}: {near:?}");
+            assert_eq!(sample(190_000), near, "offset {offset_y}");
+        }
+    }
 
     #[test]
     fn small_mask_aligned_ellipses_keep_their_ramp_far_from_the_canvas_origin() {

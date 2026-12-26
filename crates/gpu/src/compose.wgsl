@@ -975,13 +975,13 @@ fn adjust(c: vec3<f32>) -> vec3<f32> {
 
 // ---- fills ----------------------------------------------------------------------------------
 
-fn gradient_t(d: vec2<i32>) -> f32 {
+fn gradient_t(d: vec2<f32>, origin: vec2<f32>) -> f32 {
     // p0 = (angle°, scale, reverse, style), p1 = frame (x0, y0, w, h)
     let w = max(op.p1.z, 1.0);
     let h = max(op.p1.w, 1.0);
-    // p2.xy: centre offset as a fraction of the bounds (gradient overlays; 0 for fills).
-    let cx = op.p1.x + w / 2.0 + op.p2.x * w;
-    let cy = op.p1.y + h / 2.0 + op.p2.y * h;
+    // p2.xy: centre offset as a fraction of the bounds.
+    let cx = origin.x + w / 2.0 + op.p2.x * w;
+    let cy = origin.y + h / 2.0 + op.p2.y * h;
     let a = radians(op.p0.x);
     let s = sin(a);
     let c = cos(a);
@@ -990,8 +990,8 @@ fn gradient_t(d: vec2<i32>) -> f32 {
     let overlay = i32(op.p0.w) >= 8;
     let style = i32(op.p0.w) % 8;
     let corner_px = select(0.0, 0.5, overlay && (style == 1 || style == 2 || style == 4));
-    let dx = f32(d.x) + 0.5 - corner_px - cx;
-    let dy = f32(d.y) + 0.5 - corner_px - cy;
+    let dx = d.x + 0.5 - corner_px - cx;
+    let dy = d.y + 0.5 - corner_px - cy;
     let along = dx * c - dy * s;
     let across = dx * s + dy * c;
     let len = max(sqrt((c * w) * (c * w) + (s * h) * (s * h)), 1.0) * max(op.p0.y, 1e-3);
@@ -1062,8 +1062,11 @@ fn layer_texel(d: vec2<i32>) -> vec4<f32> {
         var t: f32;
         if (ratio > 1.0 && (style == 1 || style == 4)) {
             t = ellipse_fill_t(d, style, ratio);
+        } else if (style == 2 && any(op.p2.xy != vec2<f32>(0.0))) {
+            // Preserve which side of the start ray the pixel lies on, as in gradient_fill.
+            t = gradient_t(vec2<f32>(d) - op.p1.xy, vec2<f32>(0.0));
         } else {
-            t = gradient_t(d);
+            t = gradient_t(vec2<f32>(d), op.p1.xy);
         }
         var c = vec4(lut(0, t), lut(1, t), lut(2, t), lut(3, t));
         // p2.w: dither (gradient fills), rounded to p2.z levels on integer documents.
@@ -1508,7 +1511,7 @@ fn glow_jitter(t: f32, amount: f32, d: vec2<i32>) -> f32 {
 fn fx_color(d: vec2<i32>) -> vec4<f32> {
     let kind = i32(op.p2.z);
     if (kind == 1) {
-        let t = gradient_t(d);
+        let t = gradient_t(vec2<f32>(d), op.p1.xy);
         let c = vec4(lut(0, t), lut(1, t), lut(2, t), lut(3, t));
         if (op.p3.x > 0.5) {
             // effects::paint_gradient: the Gradient Fill noise, rounded to p3.y levels on integer documents.
