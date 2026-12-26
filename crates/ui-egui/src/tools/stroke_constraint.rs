@@ -3,9 +3,10 @@
 //! - ⇧ while dragging a painting stroke keeps it on a straight line at 0°, 45° or 90° from where
 //!   the constraint began (the stroke's start, or the point where ⇧ went down mid-stroke). The
 //!   direction locks once the pointer has moved a few screen points.
-//! - ⇧ while dragging with the **Brush** (#11889) or the **Eraser** in any mode (#17668) locks to
-//!   the dominant axis. Exact diagonal drags paint only their start dab. The **Background Eraser**
-//!   (#18054) locks to the dominant axis through the press, retaining its exact diagonal behaviour.
+//! - ⇧ while dragging with the **Brush** (#11889) or the **Eraser** in any mode (#17668), Erase to
+//!   History included (#28497), locks to the dominant axis. Exact diagonal drags paint only their
+//!   start dab. The **Background Eraser** (#18054) locks to the dominant axis through the press,
+//!   retaining its exact diagonal behaviour.
 //! - ⇧-click after a stroke paints a straight line from the end of the previous stroke to the
 //!   click. The line is part of the new stroke, so it is one `paint.stroke` and one undo step.
 //!   The endpoint remembers pen pressure so size and opacity interpolate between the strokes.
@@ -497,12 +498,13 @@ mod tests {
         // Undo removes just the last line.
         app.session.undo();
         assert!(alpha(&app, 100, 60) == 0.0 && alpha(&app, 60, 60) > 0.9);
-        // The line start survives the undo (as in Photoshop). With smoothing on, the line still
-        // runs from (100, 20) exactly to the click.
+        // The next line starts at the end of the last stroke still in effect, (100, 100), as measured
+        // (#31941). With smoothing on, it still runs from there exactly to the click.
         app.session.tools.brush.smoothing.amount = 0.6;
         tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 100.0, pressure: 1.0 }, shift);
         tool_event(&mut app, ToolEvent::Up { x: 20.0, y: 100.0 }, shift);
-        assert!(alpha(&app, 20, 100) > 0.9 && alpha(&app, 40, 80) > 0.9 && alpha(&app, 90, 30) > 0.9);
+        assert_eq!(last_stroke_points(&app), vec![[100.0, 100.0], [20.0, 100.0]]);
+        assert!(alpha(&app, 20, 100) > 0.9 && alpha(&app, 40, 100) > 0.9 && alpha(&app, 90, 30) == 0.0);
     }
 
     #[test]
@@ -699,6 +701,10 @@ mod tests {
 #[cfg(test)]
 #[path = "eraser_shift_drag_axis_tests.rs"]
 mod eraser_shift_drag_axis_tests;
+
+#[cfg(test)]
+#[path = "eraser_history_shift_drag_tests.rs"]
+mod eraser_history_shift_drag_tests;
 
 #[cfg(test)]
 #[path = "stroke_constraint_background_eraser_axis_tests.rs"]

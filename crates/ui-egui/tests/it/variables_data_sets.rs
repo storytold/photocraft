@@ -73,6 +73,11 @@ fn cancel(h: &mut H, id: &str) {
     h.run_steps(3);
 }
 
+/// The names of the document's history states, oldest first.
+fn history(h: &H) -> Vec<String> {
+    h.state().session.active().unwrap().history.entries()
+}
+
 fn read_pixel(h: &mut H) -> Value {
     h.state_mut().run("document.pixel", json!({"x": 4, "y": 4})).unwrap()
 }
@@ -119,7 +124,9 @@ fn apply_replaces_pixels_before_ok_and_keeps_the_dialog_open() {
     confirm(&mut h, &id);
     assert_eq!(read_pixel(&mut h), pixel, "OK does not apply again");
     h.state_mut().run("edit.undo", json!({})).unwrap();
-    assert_eq!(read_pixel(&mut h), json!([1.0, 1.0, 1.0, 1.0]), "one history entry");
+    assert_eq!(read_pixel(&mut h), pixel, "OK's own state changed no pixels");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(read_pixel(&mut h), json!([1.0, 1.0, 1.0, 1.0]), "one Apply Data Set entry");
 }
 
 /// Duplicate labels must not change which row the Data Sets page's Apply sends to the engine.
@@ -141,7 +148,9 @@ fn variables_editor_ok_only_saves_configuration() {
     for menu in ["image.variables.define", "image.variables.dataSets"] {
         let (_dir, mut h, id) = pixel_replacement_harness();
         let state = inspect(&mut h, &id);
+        let steps = history(&h).len();
         cancel(&mut h, &id);
+        assert_eq!(history(&h).len(), steps, "{menu}: Cancel adds no state");
         let reopened = open(&mut h, menu);
         set(&mut h, &reopened, "defs", state["defs"].clone());
         set(&mut h, &reopened, "dataSets", state["dataSets"].clone());
@@ -150,7 +159,47 @@ fn variables_editor_ok_only_saves_configuration() {
         assert!(!h.state().dialog_open());
         assert_eq!(h.state().session.active().unwrap().doc.variables.data_sets.len(), 1, "{menu}");
         assert_eq!(read_pixel(&mut h), json!([1.0, 1.0, 1.0, 1.0]), "{menu}");
+        assert_eq!(history(&h)[steps..], ["Edit Variables"], "{menu}: OK saves both pages as one state");
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(h.state().session.active().unwrap().doc.variables, Default::default(), "{menu}");
     }
+}
+
+/// Apply saves pending edits as their own state, so Undo can take them back; with none it adds only its own.
+#[test]
+fn apply_adds_an_edit_state_only_for_pending_edits() {
+    let (_dir, mut h, _id) = pixel_replacement_harness();
+    let steps = history(&h).len();
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+    assert_eq!(history(&h)[steps..], ["Edit Variables", "Apply Data Set"]);
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+    assert_eq!(history(&h)[steps..], ["Edit Variables", "Apply Data Set", "Apply Data Set"]);
+}
+
+/// The page shows a default for a value the data set lacks; Apply stores that value, so what it applies is what shows.
+#[test]
+fn apply_stores_the_defaults_shown_for_a_sparse_data_set() {
+    let (_dir, mut h, id) = pixel_replacement_harness();
+    cancel(&mut h, &id);
+    let layer = h.state().session.active().unwrap().active_layer.unwrap().0;
+    let params = json!({"defs": [{"name": "show", "layer": layer, "type": "visibility"}], "dataSets": [{"name": "Sparse", "values": []}]});
+    h.state_mut().run("image.variables.define", params).unwrap();
+    // The page shows Visible, so Apply has to show the hidden layer again.
+    h.state_mut().run("layer.setProps", json!({"layer": layer, "visible": false})).unwrap();
+    open(&mut h, "image.variables.dataSets");
+    let steps = history(&h).len();
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+    let doc = &h.state().session.active().unwrap().doc;
+    let stored: Vec<_> = doc.variables.data_sets[0].values.iter().map(|v| (v.variable.as_str(), &v.value)).collect();
+    assert_eq!(stored, [("show", &photocraft_doc::variables::Value::Visibility(true))]);
+    assert!(doc.layers[0].visible, "the default shown is the one applied");
+    assert_eq!(history(&h)[steps..], ["Edit Variables", "Apply Data Set"]);
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+    assert_eq!(history(&h)[steps + 2..], ["Apply Data Set"], "the set is complete now");
 }
 
 /// A failed request reports once; correcting it can be applied and kept when Cancel closes.

@@ -105,9 +105,9 @@ fn the_alert_is_listed_and_confirmed_over_the_control_channel() {
 }
 
 #[test]
-fn the_brush_keeps_todays_lock_image_pixels() {
+fn the_brush_names_itself_for_lock_image_pixels() {
     let mut app = app(Tool::Brush);
     app.run("layer.lockLayers", json!({"pixels": true})).unwrap();
     stroke(&mut app);
-    assert!(alerts(&app).is_empty(), "the Brush has no Lock Image Pixels alert: {:?}", alerts(&app));
+    assert_eq!(alerts(&app), ["Could not use the brush tool because the layer is locked."]);
 }
