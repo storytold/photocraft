@@ -95,22 +95,25 @@ fn layers_composite_over_white_before_the_page() {
 
 #[test]
 fn topmost_solid_shape_is_exported_as_a_vector_path() {
-    use photocraft_doc::{Fill, Path, ShapeLayer, Subpath};
-    let mut d = doc(ColorMode::Rgb);
-    let shape = ShapeLayer {
-        path: Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (2.0, 0.0), (2.0, 1.0)])]),
-        fill: Some(Fill::Solid(photocraft_color::Color::rgb(1.0, 0.0, 0.0))),
-        ..Default::default()
-    };
-    d.layers.push(Layer::new("Shape", LayerContent::Shape(shape)));
-    let out = export(&d, true, &Interrupt::NONE).unwrap();
-    check_structure(&out.bytes);
-    let content = stream_after(&out.bytes, "/Contents 4 0 R");
-    let content = String::from_utf8(content).unwrap();
-    assert!(content.contains("1 0 0 rg\n"));
-    assert!(content.contains("0 0 m\n"));
-    assert!(content.contains("h\nf\n"));
-    assert_eq!(stream_after(&out.bytes, "/Subtype /Image"), vec![255; 4 * 2 * 3]);
+    use photocraft_doc::{Fill, Path, PathOp, ShapeLayer, Subpath};
+    // A shape made from a traced selection outline stores exclude on its only subpath.
+    for op in [PathOp::Combine, PathOp::Exclude] {
+        let mut d = doc(ColorMode::Rgb);
+        let shape = ShapeLayer {
+            path: Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (2.0, 0.0), (2.0, 1.0)]).with_op(op)]),
+            fill: Some(Fill::Solid(photocraft_color::Color::rgb(1.0, 0.0, 0.0))),
+            ..Default::default()
+        };
+        d.layers.push(Layer::new("Shape", LayerContent::Shape(shape)));
+        let out = export(&d, true, &Interrupt::NONE).unwrap();
+        check_structure(&out.bytes);
+        let content = stream_after(&out.bytes, "/Contents 4 0 R");
+        let content = String::from_utf8(content).unwrap();
+        assert!(content.contains("1 0 0 rg\n"));
+        assert!(content.contains("0 0 m\n"));
+        assert!(content.contains("h\nf\n"));
+        assert_eq!(stream_after(&out.bytes, "/Subtype /Image"), vec![255; 4 * 2 * 3]);
+    }
 }
 
 #[test]

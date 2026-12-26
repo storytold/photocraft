@@ -38,6 +38,46 @@ pub fn trace_mask(values: &[f32], rect: Rect, outside: f32, tolerance: f64) -> P
     Path::new(subpaths)
 }
 
+/// Operations of a Work Path traced from the selection `values` (row-major over `rect`):
+/// every subpath excludes, unless the selection is one rectangle, which keeps combining.
+pub fn set_work_path_ops(path: &mut Path, values: &[f32], rect: Rect) {
+    if !is_one_rectangle(values, rect.width() as usize) {
+        for s in &mut path.subpaths {
+            s.op = PathOp::Exclude;
+        }
+    }
+}
+
+/// Whether the non-zero part of `values` is a single fully selected rectangle. Its outermost
+/// rows and columns may be partial (anti-aliased edges between pixels); a feathered or evenly
+/// partly selected area is not one.
+fn is_one_rectangle(values: &[f32], width: usize) -> bool {
+    if width == 0 {
+        return false;
+    }
+    // The strongest value of every column and row.
+    let mut columns = vec![0.0f32; width];
+    let mut rows = Vec::new();
+    for row in values.chunks_exact(width) {
+        rows.push(row.iter().fold(0.0f32, |m, &v| m.max(v)));
+        for (c, &v) in columns.iter_mut().zip(row) {
+            *c = c.max(v);
+        }
+    }
+    // A rectangle's profile is full everywhere between its first and last selected entry.
+    let span = |profile: &[f32]| -> bool {
+        let (Some(first), Some(last)) = (profile.iter().position(|&v| v > 0.0), profile.iter().rposition(|&v| v > 0.0)) else {
+            return false;
+        };
+        let full = |v: &f32| *v >= 1.0;
+        profile.get(first..=last).is_some_and(|p| p.iter().any(full)) && profile.get(first + 1..last).is_none_or(|p| p.iter().all(full))
+    };
+    // Each pixel is then the product of its two profiles, up to 8-bit rounding.
+    span(&columns)
+        && span(&rows)
+        && values.chunks_exact(width).zip(&rows).all(|(row, &r)| row.iter().zip(&columns).all(|(&v, &c)| (v - r * c).abs() <= 2.0 / 255.0))
+}
+
 /// Closed iso-contours at 0.5 through pixel centres.
 pub fn contours(values: &[f32], rect: Rect, outside: f32) -> Vec<Vec<P>> {
     if rect.is_empty() {
@@ -1012,6 +1052,10 @@ mod tests {
 #[cfg(test)]
 #[path = "trace_freeform_anchor_tests.rs"]
 mod trace_freeform_anchor_tests;
+
+#[cfg(test)]
+#[path = "trace_operation_tests.rs"]
+mod trace_operation_tests;
 
 #[cfg(test)]
 #[path = "trace_touching_areas_tests.rs"]

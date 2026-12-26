@@ -323,11 +323,17 @@ pub fn delete_anchor_and_segments(path: &mut Path, [s, k]: [usize; 2]) -> Result
     } else if sp.knots.is_empty() {
         sp.knots = after;
     } else if !after.is_empty() {
-        let rest = Subpath { closed: false, knots: after, op: sp.op };
+        let rest = Subpath { closed: false, knots: after, op: split_op(s, sp.op) };
         let at = s.checked_add(1).ok_or_else(|| format!("no subpath after {s}"))?;
         path.subpaths.insert(at, rest);
     }
     Ok(false)
+}
+
+/// The operation of the half split off subpath `s`, which stores `op`. A first subpath stored as
+/// exclude (a traced selection outline) is applied as combine, so its second half combines too.
+fn split_op(s: usize, op: PathOp) -> PathOp {
+    if s == 0 && op == PathOp::Exclude { PathOp::Combine } else { op }
 }
 
 /// Why open subpath `s` can't split in two before knot `end`, the second half keeping its op,
@@ -336,7 +342,7 @@ pub fn delete_anchor_and_segments(path: &mut Path, [s, k]: [usize; 2]) -> Result
 /// [`PathOp::Join`] subpath after the first (both halves stay in its component), or a Combine
 /// subpath that is a component of its own and whose halves don't overlap. Not a subpath that
 /// subtracts, intersects or excludes, the first subpath with another stored op (it acts as
-/// Combine, the copy wouldn't), or one a Join subpath after it belongs with. Overlapping halves
+/// Combine, the copy wouldn't; one stored as Exclude can, see [`split_op`]), or one a Join subpath after it belongs with. Overlapping halves
 /// are refused because one component sums their winding numbers while two are each filled on
 /// their own and united: where their windings cancel (a reversed half inside the other) or,
 /// under even-odd, wherever they overlap, the fill would change.
@@ -346,7 +352,7 @@ fn split_refusal(path: &Path, s: usize, end: usize) -> Option<&'static str> {
         return None;
     }
     let next_joins = s.checked_add(1).and_then(|n| path.subpaths.get(n)).is_some_and(|n| n.op == PathOp::Join);
-    if sp.op != PathOp::Combine || next_joins {
+    if split_op(s, sp.op) != PathOp::Combine || next_joins {
         return Some(
             "deleting this segment would split a shape component that subtracts, intersects, excludes or joins other subpaths; that isn't supported yet",
         );
@@ -390,7 +396,7 @@ pub fn delete_segment(path: &mut Path, [s, k]: [usize; 2]) -> Result<(), String>
         return Err(why.into());
     }
     // Open: `end` = `k + 1` < len.
-    let rest = Subpath { closed: false, knots: sp.knots.split_off(end), op: sp.op };
+    let rest = Subpath { closed: false, knots: sp.knots.split_off(end), op: split_op(s, sp.op) };
     let at = s.checked_add(1).ok_or_else(|| format!("no subpath after {s}"))?;
     path.subpaths.insert(at, rest);
     Ok(())
@@ -936,6 +942,10 @@ mod tests {
             assert_eq!(p.subpaths.iter().map(|sp| sp.op).collect::<Vec<_>>(), [PathOp::Combine, op, op], "{op:?}");
             assert_eq!(p.components().iter().map(|r| r.end).collect::<Vec<_>>(), ends, "{op:?}");
         }
+        // A traced outline stores exclude on its first subpath, which still splits.
+        let mut p = Path::new(vec![line(PathOp::Exclude)]);
+        delete_segment(&mut p, [0, 0]).unwrap();
+        assert_eq!(p.subpaths.iter().map(|sp| sp.op).collect::<Vec<_>>(), [PathOp::Exclude, PathOp::Combine]);
     }
 
     #[test]
@@ -981,6 +991,11 @@ mod tests {
         let mut p = line();
         delete_anchor_and_segments(&mut p, [0, 1]).unwrap();
         assert_eq!(p, Path::new(vec![Subpath::polyline(&[(0.0, 0.0)]), Subpath::polyline(&[(20.0, 0.0), (30.0, 0.0)])]));
+        // The half split off a traced outline, which stores exclude on its first subpath, combines.
+        let mut p = line();
+        p.subpaths[0].op = PathOp::Exclude;
+        delete_anchor_and_segments(&mut p, [0, 1]).unwrap();
+        assert_eq!(p.subpaths.iter().map(|sp| sp.op).collect::<Vec<_>>(), [PathOp::Exclude, PathOp::Combine]);
     }
 
     #[test]
