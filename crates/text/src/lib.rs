@@ -444,6 +444,8 @@ mod baseline_shift_caret_tests;
 #[cfg(test)]
 mod block_tests;
 #[cfg(test)]
+mod character_direction_tests;
+#[cfg(test)]
 mod color_tests;
 #[cfg(test)]
 mod hyphen_tests;

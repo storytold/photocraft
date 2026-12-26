@@ -337,6 +337,7 @@ fn run_props(
         Digits::ArabicIndic => "arabicIndic",
         Digits::Persian => "persian",
     });
+    run["characterDirection"] = json!(style.character_direction.name());
     drop_out_of_limit_metrics(&mut run);
     run
 }

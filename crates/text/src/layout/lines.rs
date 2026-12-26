@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use parley::{PositionedLayoutItem, Run};
-use photocraft_doc::text::{CharStyle, Kerning, TextAlign};
+use photocraft_doc::text::{CharStyle, CharacterDirection, Kerning, TextAlign};
 use skrifa::instance::NormalizedCoord;
 
 use super::area::{LineMetrics, line_metrics};
@@ -173,7 +173,9 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
             let first = gl.next().map(|g| g.id);
             let last = gl.last().map(|g| g.id).or(first);
             let prefix = c.text_range().end <= para.prefix.len();
+            let control = para.is_direction_control(&c.text_range());
             let blank = prefix
+                || control
                 || match &hidden {
                     Some(h) => h.binary_search(&c.text_range().start).is_ok(),
                     None => first.is_none() || c.is_space_or_nbsp(),
@@ -190,7 +192,7 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
                 rtl: c.is_rtl(),
                 blank,
                 // Point text already counts a visible ligature's continuation as drawn.
-                ink: !blank || (!prefix && hidden.is_none() && c.is_ligature_continuation() && !c.is_space_or_nbsp()),
+                ink: !blank || (!prefix && !control && hidden.is_none() && c.is_ligature_continuation() && !c.is_space_or_nbsp()),
                 upright: env.vertical && c.first_style().brush.1 != VClass::Rotate as u8,
                 space: c.is_space_or_nbsp() && para.tabs.binary_search(&c.text_range().start).is_err(),
                 advance: c.advance() * hs,
@@ -278,12 +280,14 @@ fn hidden_clusters(run: &Run<'_, RunBrush>, para: &Para<'_>) -> Vec<usize> {
 /// Both characters of a pair kern optically: a mode change splits shaping runs, which ends
 /// automatic kerning, as with Metrics.
 fn optical_pair(st: &CharStyle, next: &CharStyle, a: &KernSlot, b: &KernSlot) -> bool {
+    // Letters forced to run right to left are drawn side by side like others.
+    let forced = |s: &CharStyle| s.character_direction == CharacterDirection::Rtl;
     st.kerning == Kerning::Optical
         && next.kerning == Kerning::Optical
         && st.kern == 0.0
         && next.kern == 0.0
-        && !a.rtl
-        && !b.rtl
+        && (!a.rtl || forced(st))
+        && (!b.rtl || forced(next))
         && !a.blank
         && !b.blank
         && !a.upright
@@ -601,23 +605,47 @@ impl Para<'_> {
         for j in 0..slots.len().saturating_sub(1) {
             let a = &slots[j];
             // A hyphenation point's soft hyphen isn't a character: the pair is the letters around it.
-            let Some(b) = slots[j + 1..].iter().find(|s| !self.is_hidden_soft_hyphen(&s.text_range)) else {
+            let Some(b) = slots[j + 1..].iter().find(|s| !self.is_hidden_soft_hyphen(&s.text_range) && !self.is_direction_control(&s.text_range)) else {
                 continue;
             };
             // No kerning after the direction mark or the list marker: they aren't the text's.
-            if a.start < self.lead() || self.is_soft_hyphen(&a.text_range) {
+            if a.start < self.lead() || self.is_soft_hyphen(&a.text_range) || self.is_direction_control(&a.text_range) {
                 continue;
             }
             let st = &env.styles[env.style_at(self.map_offset(a.start))];
             let next = &env.styles[env.style_at(self.map_offset(b.start))];
-            let mut units = if st.kern.is_finite() { st.kern } else { 0.0 };
+            let owner = self.kern_owner(slots, a, b);
+            let kern = env.styles[env.style_at(self.map_offset(owner.start))].kern;
+            let manual = if kern.is_finite() { kern / 1000.0 * owner.size } else { 0.0 };
+            let mut units = 0.0;
             // The drawn hyphen isn't the glyph shaped for the soft hyphen: no optical pair with it.
             if optical_pair(st, next, a, b) && !self.is_soft_hyphen(&b.text_range) {
                 units += optical_kern(optical, st, a, b).unwrap_or(0.0);
             }
-            kern_px[j] = units / 1000.0 * a.size;
+            kern_px[j] = manual + units / 1000.0 * a.size;
         }
         kern_px
+    }
+
+    /// The character whose manual kerning lies between the neighbours `a` and `b` of a line: the one
+    /// on the left, except beside letters forced to run right to left. Kerning goes between a
+    /// character and the next one of the text; where such letters start or end, it is that of the
+    /// character before the place where they do.
+    fn kern_owner<'s>(&self, slots: &'s [KernSlot], a: &'s KernSlot, b: &'s KernSlot) -> &'s KernSlot {
+        let env = self.env;
+        let forced = |s: &KernSlot| env.styles[env.style_at(self.map_offset(s.start))].character_direction == CharacterDirection::Rtl;
+        if !forced(a) && !forced(b) {
+            return a;
+        }
+        let (earlier, later) = if a.start < b.start { (a, b) } else { (b, a) };
+        if earlier.text_range.end == later.text_range.start {
+            return earlier;
+        }
+        let text = |s: &&KernSlot| s.start >= self.lead() && !self.is_soft_hyphen(&s.text_range) && !self.is_direction_control(&s.text_range);
+        match slots.iter().filter(text).filter(|s| s.start < later.start).max_by_key(|s| s.start) {
+            Some(before) if forced(before) != forced(later) => before,
+            _ => earlier,
+        }
     }
 
     /// Whether whole-pixel spacing rounds the spacing of `s`, on a line whose last ink ends at text
@@ -818,7 +846,10 @@ impl Para<'_> {
         if f.last || matches!(line.break_reason(), parley::BreakReason::None | parley::BreakReason::Explicit) {
             return;
         }
-        if !f.rtl && self.break_scale == 1.0 && slots.iter().all(|s| s.growth == 0.0) {
+        // Letters forced to run right to left hang their last space on the left, as such a line does.
+        let rtl =
+            f.rtl || slots.iter().any(|s| s.rtl && self.env.styles[self.env.style_at(self.map_offset(s.start))].character_direction == CharacterDirection::Rtl);
+        if !rtl && self.break_scale == 1.0 && slots.iter().all(|s| s.growth == 0.0) {
             return;
         }
         let (Some(first), Some(last)) = (slots.iter().position(|s| s.ink), slots.iter().rposition(|s| s.ink)) else { return };
@@ -828,7 +859,7 @@ impl Para<'_> {
         if spaces.is_empty() || !rest.is_finite() {
             return;
         }
-        let change = if f.rtl && rest < 0.0 { rest.max(-self.overfill(line, slots, hangs, &spaces)) } else { rest.max(0.0) };
+        let change = if rtl && rest < 0.0 { rest.max(-self.overfill(line, slots, hangs, &spaces)) } else { rest.max(0.0) };
         let step = change / spaces.len() as f32;
         for j in spaces {
             if let Some(k) = kern_px.get_mut(j) {
@@ -1114,7 +1145,7 @@ impl Para<'_> {
                 {
                     owner.advance += a;
                 }
-            } else if r.end > self.lead() || self.lead() == 0 {
+            } else if !self.is_direction_control(&r) && (r.end > self.lead() || self.lead() == 0) {
                 out.clusters.push(ClusterInfo {
                     range: self.map_offset(r.start)..self.map_offset(r.end),
                     x: cx,
@@ -1148,6 +1179,10 @@ impl Para<'_> {
             let mut slot = cursor.as_deref().and_then(|c| c.glyph_slot.get(c.emitted)).copied();
             if let Some(c) = cursor.as_deref_mut() {
                 c.before_glyph(lc.kern_px, &mut state.extra);
+            }
+            if self.is_direction_control(&source_range) {
+                pen += g.advance;
+                continue;
             }
             let mut id = g.id;
             let mut range = self.map_offset(source_range.start)..self.map_offset(source_range.end);

@@ -52,6 +52,28 @@ pub enum Digits {
     Persian,
 }
 
+/// The direction characters are forced to run in, whatever their script (#32334). The stored text
+/// keeps its order; only the drawing changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub enum CharacterDirection {
+    /// Each character's own direction (Unicode bidi rules).
+    #[default]
+    Default,
+    Ltr,
+    Rtl,
+}
+
+impl CharacterDirection {
+    /// The value's name in the type commands (`characterDirection`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Ltr => "ltr",
+            Self::Rtl => "rtl",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum Caps {
     #[default]
@@ -131,6 +153,8 @@ pub struct CharStyle {
     pub language: Option<String>,
     /// Digit style: which script's digits 0–9 are drawn with.
     pub digits: Digits,
+    /// Forces the characters to run left to right or right to left.
+    pub character_direction: CharacterDirection,
     /// Vertical type: roman text (Latin, digits) runs rotated 90° clockwise along the column
     /// (PSD `BaselineDirection` 2) instead of standing upright one character per em
     /// (`BaselineDirection` 1, what Photoshop's Vertical Type tool sets, #9470). CJK text stands
@@ -171,6 +195,7 @@ impl Default for CharStyle {
             variations: Vec::new(),
             language: None,
             digits: Digits::AsTyped,
+            character_direction: CharacterDirection::Default,
             rotate_roman: false,
             style_sheet: None,
         }

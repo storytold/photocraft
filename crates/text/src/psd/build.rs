@@ -7,8 +7,8 @@ use super::import::{
     pair_runs, parse_txt2, postscript_for, real,
 };
 use super::{
-    AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, Orientation, ParagraphStyle, TextAlign, TextLayer, TextShape,
-    TySh, UnicodeString, dnum, ed, engine_data, enum_value, enumv, parse_tysh, write_tysh,
+    AntiAlias, Caps, CharStyle, CharacterDirection, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, Orientation, ParagraphStyle, TextAlign,
+    TextLayer, TextShape, TySh, UnicodeString, dnum, ed, engine_data, enum_value, enumv, parse_tysh, write_tysh,
 };
 use photocraft_doc::text::{DynamicLayout, DynamicText};
 
@@ -32,6 +32,18 @@ fn fill_color(c: &Color) -> (i64, Vec<E>) {
 fn flag_feature(s: &CharStyle, tag: &str) -> Option<bool> {
     s.features.iter().find(|f| f.tag == tag).map(|f| f.value == 1)
 }
+
+/// The character direction as EngineData's `CharacterDirection` and [`TXT2_DIRECTION`] store it.
+fn direction_code(s: &CharStyle) -> i64 {
+    match s.character_direction {
+        CharacterDirection::Default => 0,
+        CharacterDirection::Ltr => 1,
+        CharacterDirection::Rtl => 2,
+    }
+}
+
+/// The `Txt2` style key of the character direction. A run without it has the default direction.
+pub(super) const TXT2_DIRECTION: &str = "69";
 
 pub(crate) fn style_sheet_data(s: &CharStyle, font: usize, k: f32) -> E {
     let (color_type, values) = fill_color(&s.color);
@@ -67,6 +79,7 @@ pub(crate) fn style_sheet_data(s: &CharStyle, font: usize, k: f32) -> E {
             }),
         ),
         ("BaselineDirection".into(), E::Int(if s.rotate_roman { 2 } else { 1 })),
+        ("CharacterDirection".into(), E::Int(direction_code(s))),
         ("Underline".into(), E::Bool(s.underline)),
         ("Strikethrough".into(), E::Bool(s.strikethrough)),
         ("Ligatures".into(), E::Bool(s.ligatures)),
@@ -219,8 +232,8 @@ fn char_spans(layer: &TextLayer) -> Vec<(usize, i64)> {
 /// `<< /0 << /0 << /6 style >> >> /1 length >>`, every key Photoshop wrote) with its style set
 /// from the run's own: font (`/0`, an index into `fonts`, the block's `/0 /1 /0` font list, which
 /// a missing font is appended to), size (`/1`), faux bold and italic, leading, scales and tracking
-/// (`/2`–`/8`, EngineData's order), fill colour (`/53`), the OpenType keys and the auto-kern mode
-/// (`/11`). Photoshop reads the character style from here rather than from EngineData, and quit
+/// (`/2`–`/8`, EngineData's order), fill colour (`/53`), the OpenType keys, the auto-kern mode
+/// (`/11`) and the character direction (`/69`). Photoshop reads the character style from here rather than from EngineData, and quit
 /// on a run holding only the auto-kern mode. `None` when `base` has no style dictionary or is
 /// larger than a template may be (it is copied once per run).
 fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, seed_empty: bool) -> Result<Option<Vec<E>>, Txt2Error> {
@@ -234,7 +247,7 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
     // back would keep the file's old style runs, so the edit would not reach the saved file.
     let compacted;
     // Each run can gain up to TXT2_ADDED_KEYS keys the template may lack (size, leading, features...).
-    const TXT2_ADDED_KEYS: usize = 18;
+    const TXT2_ADDED_KEYS: usize = 19;
     const TXT2_ADDED_KEY_BYTES: usize = 32;
     let base = if copies_fit_plus(base, spans.len(), TXT2_ADDED_KEYS, TXT2_ADDED_KEY_BYTES) {
         base
@@ -282,6 +295,9 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
         let sets = (0..20).filter(|n| feature(&format!("ss{:02}", n + 1)) == Some(true)).fold(0i64, |m, n| m | 1 << n);
         style.set(TXT2_STYLISTIC_SETS, E::Int(sets));
         style.set("11", E::Int(txt2_mode(s)));
+        if direction_code(s) != 0 || style.get(TXT2_DIRECTION).is_some() {
+            style.set(TXT2_DIRECTION, E::Int(direction_code(s)));
+        }
         run.set("1", E::Int(n));
         out.push(run);
     }
@@ -388,6 +404,9 @@ fn txt2_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
         return false;
     }
     if !(number("6", s.horizontal_scale) && number("7", s.vertical_scale) && number("8", s.tracking.round())) {
+        return false;
+    }
+    if style.get(TXT2_DIRECTION).and_then(E::as_i64).unwrap_or(0) != direction_code(s) {
         return false;
     }
     if let Some(paint) = style.get("53").and_then(|p| p.get("0")) {
@@ -753,7 +772,8 @@ fn td_refit_entry(entries: &mut [E], at: usize, layer: &TextLayer, text: &str, f
         }
     }
     if let Some(entry) = entries.get(at) {
-        matches &= td_reopens_txt2_only(layer, entry);
+        // The key of a character direction in these entries is not known: the numbered object says it.
+        matches &= td_reopens_txt2_only(layer, entry) && layer.char_runs().iter().all(|r| direction_code(&r.style) == 0);
     }
     (changed, matches)
 }

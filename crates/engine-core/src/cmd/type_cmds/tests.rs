@@ -1287,6 +1287,22 @@ fn digits_take_the_arabic_script_styles_and_keep_the_typed_text() {
     }
 }
 
+/// #32334: `characterDirection` sets a layer or a range as one Set Character Style step, and `type.info` reports it.
+#[test]
+fn character_direction_is_set_on_a_range_and_reported() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 5, "y": 50, "text": "Hello World", "size": 30})).unwrap()["layer"].as_u64().unwrap();
+    let steps = s.active().unwrap().history.entries().len();
+    s.execute("type.setStyle", json!({"layer": id, "range": [6, 11], "characterDirection": "rtl"})).unwrap();
+    assert_eq!(s.active().unwrap().history.entries().len(), steps + 1);
+    assert_eq!(s.active().unwrap().history.entries().last().unwrap().label, "Set Character Style");
+    let info = s.execute("type.info", json!({"layer": id})).unwrap();
+    assert_eq!(info["text"], "Hello World", "the stored text stays");
+    let runs: Vec<_> = info["runs"].as_array().unwrap().iter().map(|r| (r["start"].as_u64().unwrap(), r["style"]["character_direction"].clone())).collect();
+    assert_eq!(runs, [(0, json!("Default")), (6, json!("Rtl"))]);
+    assert!(s.execute("type.setStyle", json!({"layer": id, "characterDirection": "auto"})).is_err());
+}
+
 /// Decrease at the smallest size and Increase at the largest change nothing, so they add no history step (#26176);
 /// nor do the keys at their own limits (a shown 1 pt, a refused 5 pt step).
 #[test]
