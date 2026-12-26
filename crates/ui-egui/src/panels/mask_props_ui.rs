@@ -73,6 +73,18 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Laye
     mask_section(app, ui, layer, &section, sh.density, sh.feather);
 }
 
+fn feather_scale(key: &str) -> SliderScale {
+    if key == "vector-mask" {
+        SliderScale::Table(&[(0.0, 0.0), (4.6, 0.25), (36.2, 0.5), (159.7, 0.75), (867.1, 0.97), (1000.0, 1.0)])
+    } else {
+        SliderScale::Power(3.0)
+    }
+}
+
+#[cfg(test)]
+#[path = "mask_feather_curve_tests.rs"]
+mod mask_feather_curve_tests;
+
 /// A section of Density (%) and Feather (px) fields writing one undoable edit per gesture: the value lives on
 /// the mask, not in its pixels. The gesture's id keys the coalescing, so two drags are two undo steps.
 fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, section: &MaskSection, density: f32, feather: f32) {
@@ -87,7 +99,7 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
                 // Feather's track is curved like Photoshop's, so a few px can be dragged to (#6545).
                 let rows = [
                     ("density", tl!("Density"), f64::from(density) * 100.0, 100.0, 100.0, UnitKind::Percent, SliderScale::Linear),
-                    ("feather", tl!("Feather"), f64::from(feather), 1000.0, 0.0, UnitKind::Pixels, SliderScale::Power(3.0)),
+                    ("feather", tl!("Feather"), f64::from(feather), 1000.0, 0.0, UnitKind::Pixels, feather_scale(section.key)),
                 ];
                 for (field, label, value, max, reset, unit, scale) in rows {
                     let out = SliderField::new(label, Bind::given(value).reset(reset), 0.0..=max).scale(scale).unit_kind(unit).show(ui);
