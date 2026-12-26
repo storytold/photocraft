@@ -32,10 +32,8 @@ fn raster(d: &Document, name: &str, bounds: Rect, color: [f32; 4]) -> Layer {
     layer
 }
 
-/// The scene is the measured 800 × 500 one at half size: the fills' cost grows with the canvas, and
-/// turned controls must fit under the 1 MiB transform limit that the preference test can set
-/// process-wide.
-const DIVISOR: i32 = 2;
+/// The scene is the measured 800 × 500 one at a tenth of its size: the fills' cost grows with the canvas.
+const DIVISOR: i32 = 10;
 
 /// The measured scene, with a deliberately different crop extension colour.
 fn scene() -> (Session, Layers) {
@@ -76,7 +74,7 @@ fn frame(turned: bool) -> Value {
     json!({"x":0,"y":0,"width":900/divisor,"height":500/divisor,"angle":if turned { 10 } else { 0 },"deleteCroppedPixels":true})
 }
 
-/// Samples the same relative point inside the new strip in both fixture sizes.
+/// A point inside the new strip.
 fn extension_sample() -> (i32, i32) {
     (850 / DIVISOR, 400 / DIVISOR)
 }
@@ -110,8 +108,8 @@ fn unchanged(d: &Document, plain: &Document, ids: &[LayerId]) {
 /// Every pixel of `id` inside `area` (the old canvas) is the plain crop's.
 fn covered_as_plain(d: &Document, plain: &Document, id: LayerId, area: Rect) {
     let (got, want) = (d.layer(id).unwrap().surface().unwrap(), plain.layer(id).unwrap().surface().unwrap());
-    for y in (area.y0..area.y1).step_by(7) {
-        for x in (area.x0..area.x1).step_by(7) {
+    for y in area.y0..area.y1 {
+        for x in area.x0..area.x1 {
             assert_eq!(got.rgba(x, y), want.rgba(x, y), "layer {id:?} at ({x},{y}) differs from the plain crop");
         }
     }
@@ -154,10 +152,10 @@ fn straight_crop_fills_the_active_layer_over_a_background_colour_strip() {
     undo_redo(&mut s, &before);
 }
 
-/// The corners far from the active layer's pixels are filled from those pixels too, and the turn
-/// leaves every other layer as the plain crop does.
+/// The strip and corners a turned frame uncovers are the active layer's too: the turn leaves every
+/// other layer as the plain crop does.
 #[test]
-fn turned_crop_fills_corners_far_from_the_active_layers_pixels() {
+fn turned_crop_fills_the_active_layer_and_leaves_other_layers_at_plain_crop() {
     let (mut s, ids) = scene();
     select(&mut s, ids.edge);
     let before = doc(&s).clone();
@@ -178,8 +176,8 @@ fn turned_crop_fills_corners_far_from_the_active_layers_pixels() {
 #[test]
 fn no_fill_or_content_aware_off_keeps_the_crop_history_name() {
     for (p, aware) in [
-        (json!({"x":20,"y":20,"width":40,"height":30}), true),
-        (json!({"x":20,"y":20,"width":40,"height":30,"angle":10}), true),
+        (json!({"x":20,"y":10,"width":40,"height":30}), true),
+        (json!({"x":20,"y":10,"width":40,"height":30,"angle":10}), true),
         (frame(false), false),
         (frame(true), false),
     ] {
