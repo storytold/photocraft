@@ -43,15 +43,17 @@ fn flag(p: &Value, k: &str, d: bool) -> bool {
 
 // ---------- params ----------
 
-/// Lens Correction settings from params; `exif` resolves `"profile":"auto"`.
-pub fn lens_params(cmd: &str, p: &Value, frame: Rect, info: Option<&exif::CameraInfo>) -> Result<LensCorrection> {
-    lens_params_with_profile(cmd, p, frame, info, None)
+/// Lens Correction settings from params; `exif` resolves `"profile":"auto"`. `mode` is the colour
+/// mode of the pixels to correct (Auto Scale depends on it).
+pub fn lens_params(cmd: &str, p: &Value, frame: Rect, mode: ColorMode, info: Option<&exif::CameraInfo>) -> Result<LensCorrection> {
+    lens_params_with_profile(cmd, p, frame, mode, info, None)
 }
 
 fn lens_params_with_profile(
     cmd: &str,
     p: &Value,
     frame: Rect,
+    mode: ColorMode,
     info: Option<&exif::CameraInfo>,
     resolved: Option<&lens::LensProfile>,
 ) -> Result<LensCorrection> {
@@ -90,7 +92,7 @@ fn lens_params_with_profile(
         lc.angle += lens::straighten_angle(a, b);
     }
     if flag(p, "autoScale", false) {
-        lc.scale = lens::auto_scale(&lc, frame);
+        lc.scale = lens::auto_scale(&lc, frame, mode);
     }
     Ok(lc)
 }
@@ -174,7 +176,7 @@ pub(crate) fn edited_lens_params(s: &Session, previous: &Value, patch: &Value, r
         }
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
         let info = camera_info(doc);
-        let lc = lens_params(LENS, &params, doc.bounds(), info.as_ref())?;
+        let lc = lens_params(LENS, &params, doc.bounds(), doc.pixel_format().mode, info.as_ref())?;
         let focal = if lc.profile.as_ref().is_some_and(|profile| profile.lcp.is_some()) { None } else { profile_focal(LENS, &params, info.as_ref())? };
         params = resolved_lens_params(&params, &lc, focal);
     }
@@ -499,7 +501,7 @@ fn mix_by_selection(old: &Surface, new: &Surface, sel: &Surface) -> Surface {
 /// Smart-filter hook: re-applies a stored filter of this module (`None` for other ids).
 pub fn apply_to_surface(id: &str, params: &Value, surf: &Surface, canvas: Rect) -> Option<Surface> {
     match id {
-        LENS => Some(lens::correct(surf, canvas, &lens_params(id, params, canvas, None).ok()?)),
+        LENS => Some(lens::correct(surf, canvas, &lens_params(id, params, canvas, surf.format().mode, None).ok()?)),
         WIDE => Some(wideangle::apply(surf, canvas, &wide_params(id, params, None).ok()?, Interp::Bicubic)),
         RAW => Some(camera_raw_surface(surf, canvas, &raw_params(id, params).ok()?, &camera_raw::DevelopInputs::default())),
         _ => None,
@@ -683,8 +685,9 @@ fn lens_correction(s: &mut Session, p: &Value) -> Result<Value> {
 fn lens_correction_with_profile(s: &mut Session, p: &Value, resolved: Option<&lens::LensProfile>) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let frame = st.doc.bounds();
+    let mode = st.doc.pixel_format().mode;
     let info = camera_info(&st.doc);
-    let lc = lens_params_with_profile(LENS, p, frame, info.as_ref(), resolved)?;
+    let lc = lens_params_with_profile(LENS, p, frame, mode, info.as_ref(), resolved)?;
     let focal = if lc.profile.as_ref().is_some_and(|profile| profile.lcp.is_some()) { None } else { profile_focal(LENS, p, info.as_ref())? };
     let stored = resolved_lens_params(p, &lc, focal);
     let (profile, angle, scale, float_bg) = (lc.profile.as_ref().map(|p| p.name.clone()), lc.angle, lc.scale, matches!(lc.edge, EdgeMode::Transparency));
@@ -976,7 +979,7 @@ mod tests {
             s.precheck(LENS, &result["params"]).unwrap();
             let mut malformed = result["params"].clone();
             malformed["_lcpProfile"]["distortion"]["focal"] = json!([0, 1]);
-            assert!(lens_params(LENS, &malformed, Rect::new(0, 0, 120, 80), None).is_err());
+            assert!(lens_params(LENS, &malformed, Rect::new(0, 0, 120, 80), ColorMode::Rgb, None).is_err());
             assert!(result["params"].get("profileXml").is_none());
             let st = s.active().unwrap();
             let src = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
@@ -990,9 +993,9 @@ mod tests {
             json!({"matchBestProfile": false}),
             json!({"matchBestProfile": "yes"}),
         ] {
-            assert!(lens_params(LENS, &p, frame, None).is_err(), "{p}");
+            assert!(lens_params(LENS, &p, frame, ColorMode::Rgb, None).is_err(), "{p}");
         }
-        let auto = lens_params(LENS, &json!({"matchBestProfile": true, "profileXml": xml}), frame, None).unwrap();
+        let auto = lens_params(LENS, &json!({"matchBestProfile": true, "profileXml": xml}), frame, ColorMode::Rgb, None).unwrap();
         assert!(auto.profile.is_none(), "no lens metadata leaves the image unchanged");
     }
 
@@ -1163,7 +1166,7 @@ mod tests {
             let mut names = Vec::new();
             for focal in [24.0, 85.0] {
                 let info = exif::CameraInfo { focal_length_35mm: Some(focal), ..Default::default() };
-                let lc = lens_params(LENS, &params, frame, Some(&info)).unwrap();
+                let lc = lens_params(LENS, &params, frame, ColorMode::Rgb, Some(&info)).unwrap();
                 assert_eq!(profile_focal(LENS, &params, Some(&info)).unwrap(), Some(focal));
                 names.push(lc.profile.unwrap().name);
             }
@@ -1305,7 +1308,7 @@ mod tests {
             // Re-rendering from the stored params gives the pixels the command rendered.
             let d = s.active().unwrap();
             let LayerContent::Smart(sm) = &d.doc.layer(LayerId(r["layer"].as_u64().unwrap())).unwrap().content else { panic!("smart") };
-            let original = lens::correct(&src, frame, &lens_params(LENS, &p, frame, info.as_ref()).unwrap());
+            let original = lens::correct(&src, frame, &lens_params(LENS, &p, frame, ColorMode::Rgb, info.as_ref()).unwrap());
             let rerender = apply_to_surface(LENS, &sm.smart_filters[0].params, &src, frame).unwrap();
             assert!(original == rerender, "re-render differs for {p}");
         }
