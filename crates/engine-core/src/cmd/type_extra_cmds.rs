@@ -178,13 +178,27 @@ pub fn point_text_targets(s: &Session, id: &str, p: &Value) -> Vec<LayerId> {
 }
 
 /// The precondition of a convert command that names its `"layer"`: that layer alone decides, also
-/// while it is one of several selected ones (#27881).
+/// while it is one of several selected ones (#27881). Warp Text on the layers or the range a call names isn't greyed by
+/// a lock on another selected layer (#32433): the run checks the locks of the layers it changes.
 pub(crate) fn named_convert_enabled(id: &str, s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    if id == "type.warpText" {
+        let named = ["layer", "layers", "range"].iter().any(|key| p.get(key).is_some_and(|v| !v.is_null()));
+        return named.then(|| has_format_target(s));
+    }
     p.get("layer").filter(|l| !l.is_null())?;
     match id {
         "type.createWorkPath" => Some(work_path_target(s, p).map(|_| ())),
         _ => convert_enabled(s, id, p),
     }
+}
+
+/// The precondition of Warp Text, which the menu reads: type layers are selected and none of them has Lock All of its own
+/// (#32433). A lock that comes from a group is left to the run, which refuses it.
+fn has_warp_target(s: &Session) -> std::result::Result<(), String> {
+    let ids = format_targets(s, &Value::Null).map_err(|e| e.to_string())?;
+    let doc = &s.active().ok_or("no document open")?.doc;
+    let locked = ids.into_iter().find(|id| doc.layer(*id).is_some_and(|l| l.locks.all));
+    locked.map_or(Ok(()), |id| check_text_unlocked(doc, id).map_err(|e| e.to_string()))
 }
 
 // ---------- helpers ----------
@@ -2106,7 +2120,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Warp Text…",
             &["Type"],
             r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (an inline edit's selection; the warp applies to the whole layer),"style":"none|arc|arcLower|arcUpper|arch|bulge|shellLower|shellUpper|flag|wave|fish|rise|fisheye|inflate|squeeze|twist"="arc","orientation":"horizontal|vertical"="horizontal","bend":-100..100=50,"horizontalDistortion":-100..100=0,"verticalDistortion":-100..100=0}"##,
-            has_format_target,
+            has_warp_target,
             warp_text
         ),
         spec!(
@@ -2202,6 +2216,10 @@ mod type_convert_point_wrap_tests;
 #[cfg(test)]
 #[path = "type_convert_point_overflow_tests.rs"]
 mod type_convert_point_overflow_tests;
+
+#[cfg(test)]
+#[path = "warp_text_locked_tests.rs"]
+mod warp_text_locked_tests;
 
 #[cfg(test)]
 #[path = "type_extra_cmds/tests.rs"]
