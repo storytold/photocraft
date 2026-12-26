@@ -292,8 +292,9 @@ fn escape_to_canvas(app: &PhotocraftApp, ctx: &egui::Context, raw: &egui::RawInp
 
 /// The arrow keys of rows a click focused go to the tool, as they do with the canvas focused: the Move tool nudges the
 /// selected layers, a selection tool moves the outline (`move_mods::arrow_key`). A click on a row does not take the
-/// arrows from the canvas in the reference application. A key the tool does not use stays for the rows, and rows
-/// reached with Tab keep their arrows. Runs on the frame's raw input, before the rows' key focus takes the keys.
+/// arrows from the canvas in the reference application. A key the tool does not use stays for the rows, an arrow with
+/// Ctrl, Cmd or Alt bound to a command of the canvas or the app runs it ([`canvas_shortcut`]), and rows reached with
+/// Tab keep their arrows. Runs on the frame's raw input, before the rows' key focus takes the keys.
 ///
 /// The rows must still hold the focus the panel's last drawn pass saw, so another control that took the focus keeps
 /// its keys. An open Free Transform or symmetry box leaves the rows their arrows: the box's own keys belong to the
@@ -345,6 +346,7 @@ pub(crate) fn arrows_to_tool(app: &mut PhotocraftApp, ctx: &egui::Context, raw: 
     let platform = craft::keymap::Platform::current();
     let time = raw.time.unwrap_or_else(|| ctx.input(|i| i.time));
     let outline_open = app.canvas_tools.selection.outline_open();
+    let mut shortcut = false;
     raw.events.retain(|event| {
         let egui::Event::Key { key, pressed: true, modifiers, .. } = event else { return true };
         let direction = match key {
@@ -355,8 +357,34 @@ pub(crate) fn arrows_to_tool(app: &mut PhotocraftApp, ctx: &egui::Context, raw: 
             _ => return true,
         };
         let mods = craft::keymap::Mods::from_egui(modifiers, platform);
-        !crate::move_mods::arrow_key(app, direction, mods, time, outline_open)
+        let bound = canvas_shortcut(ctx, *key, mods);
+        shortcut |= bound;
+        bound || !crate::move_mods::arrow_key(app, direction, mods, time, outline_open)
     });
+    // The rows would take the arrow as a move of their own: the canvas gets the keys back, as for Escape.
+    if let Some(rows) = rows_focus.filter(|_| shortcut) {
+        ctx.memory_mut(|m| m.surrender_focus(rows));
+    }
+}
+
+/// Whether the keymap binds an arrow with Ctrl, Cmd or Alt to an app command or one of the canvas's, enabled or not: the
+/// focused canvas leaves such an arrow to its command (#27028). A key only a panel binds stays the tool's.
+fn canvas_shortcut(ctx: &egui::Context, key: egui::Key, mods: craft::keymap::Mods) -> bool {
+    use craft::ui::canvas::ViewCommands;
+    use craft::ui::runtime::commands::{CommandSet as _, keymap};
+    if !(mods.cmd || mods.ctrl || mods.alt) {
+        return false;
+    }
+    let (Some(keymap), Some(key)) = (keymap(ctx), craft::keymap::Key::from_egui(key)) else { return false };
+    let platform = keymap.platform();
+    let want = craft::keymap::Chord::new(mods, key).effective(platform);
+    keymap.catalog().iter().any(|def| {
+        keymap.bindings(&def.command).iter().any(|binding| {
+            let scope = binding.scope.as_ref().unwrap_or(&def.scope);
+            let of_canvas = *scope == craft::keymap::Scope::app() || scope.as_str() == ViewCommands::SCOPE.name();
+            of_canvas && binding.trigger.single_chord().is_some_and(|chord| chord.effective(platform) == want)
+        })
+    })
 }
 
 /// A Layers panel with no document, selection or rows.

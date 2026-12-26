@@ -749,6 +749,71 @@ fn cmd_arrows_nudge_with_the_tools_that_lend_the_pointer_to_move() {
     }
 }
 
+/// #27028: a shortcut the user gave ⌘→ runs once the canvas has the keys, and nudges nothing; ⌘←, bound to nothing, still
+/// nudges. An open type box keeps both for its caret.
+#[test]
+fn a_custom_cmd_arrow_shortcut_runs_with_the_canvas_focused() {
+    let mut h = harness(Tool::Type);
+    h.state_mut().session.prefs.edit(|p| p.shortcuts.insert("view.zoomIn".into(), "Cmd+Right".into()));
+    let id =
+        photocraft_doc::LayerId(h.state_mut().run("type.create", json!({"text": "HO", "size": 60, "x": 100, "y": 150})).unwrap()["layer"].as_u64().unwrap());
+    h.run_steps(2);
+    let press = |h: &mut Harness<'static, Box<PhotocraftApp>>, k: Key| {
+        key(h, k, true, Modifiers::COMMAND);
+        key(h, k, false, Modifiers::COMMAND);
+        (zoom(h), text_offset(h, id).0)
+    };
+    let (z0, x0) = (zoom(&h), text_offset(&h, id).0);
+    click(&mut h, 115.0, 130.0, Modifiers::NONE);
+    assert!(h.state().ui.text_edit.is_some(), "editing");
+    assert_eq!(press(&mut h, Key::ArrowRight), (z0, x0), "the type box keeps the bound arrow");
+    key(&mut h, Key::Enter, true, Modifiers::COMMAND);
+    key(&mut h, Key::Enter, false, Modifiers::COMMAND);
+    // The press gives the canvas the keys.
+    click(&mut h, 115.0, 130.0, Modifiers::COMMAND);
+    assert_eq!(press(&mut h, Key::ArrowLeft), (z0, x0 - 1.0), "the unbound arrow nudges");
+    let (zoomed, x) = press(&mut h, Key::ArrowRight);
+    assert!(zoomed > z0, "the bound arrow zooms in");
+    assert_eq!(x, x0 - 1.0, "and nudges nothing");
+}
+
+/// The Layers panel's own ⇧⌥→ (Show All Effects) leaves the key to the focused canvas: with the Move tool it makes a copy
+/// and moves it (#27028).
+#[test]
+fn shift_alt_arrow_on_the_canvas_copies_the_layer_with_the_layers_panel_shown() {
+    let mut h = harness(Tool::Move);
+    let id = with_layer(&mut h);
+    click(&mut h, 130.0, 130.0, Modifiers::NONE);
+    let (n, x) = (layer_count(&h), bounds(&h, id).x0);
+    key(&mut h, Key::ArrowRight, true, Modifiers::SHIFT | Modifiers::ALT);
+    key(&mut h, Key::ArrowRight, false, Modifiers::SHIFT | Modifiers::ALT);
+    let copy = h.state().session.active().unwrap().active_layer.unwrap();
+    assert_eq!(layer_count(&h), n + 1, "a copy");
+    assert!(bounds(&h, copy).x0 > x, "the copy moved");
+    assert_eq!(bounds(&h, id).x0, x, "the original stayed");
+}
+
+/// ⌘← given to Zoom Out nudges nothing once the document is at its smallest zoom, where the command is disabled (#27028).
+#[test]
+fn a_custom_zoom_out_arrow_moves_nothing_at_the_smallest_zoom() {
+    let mut h = harness(Tool::Move);
+    h.state_mut().session.prefs.edit(|p| p.shortcuts.insert("view.zoomOut".into(), "Cmd+Left".into()));
+    let id = with_layer(&mut h);
+    click(&mut h, 130.0, 130.0, Modifiers::NONE);
+    let x = bounds(&h, id).x0;
+    for _ in 0..40 {
+        if crate::menus::zoom_out_at_minimum(h.state()) {
+            break;
+        }
+        key(&mut h, Key::ArrowLeft, true, Modifiers::COMMAND);
+        key(&mut h, Key::ArrowLeft, false, Modifiers::COMMAND);
+    }
+    assert!(crate::menus::zoom_out_at_minimum(h.state()), "the arrow zooms out to the smallest zoom");
+    key(&mut h, Key::ArrowLeft, true, Modifiers::COMMAND);
+    key(&mut h, Key::ArrowLeft, false, Modifiers::COMMAND);
+    assert_eq!(bounds(&h, id).x0, x, "the layer stayed");
+}
+
 /// An open type box counts as editing whatever is in it, as in the reference app: ⌘ held is not the Move
 /// tool, ⌘-arrows and ⌘⌥-arrows leave the text layer where it is (no nudge, no copy), a ⌘ press
 /// on a guide does not take it, and the box stays open on `layer`.
