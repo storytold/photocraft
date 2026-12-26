@@ -158,7 +158,9 @@ fn paragraph_text(env: &Env<'_>, prefix: &str, range: &Range<usize>, content_end
     let mut direction = CharacterDirection::Default;
     for (i, ch) in content.char_indices() {
         let si = env.style_at(range.start + i);
-        let next = env.styles[si].character_direction;
+        // A character of several code points runs as its first one does.
+        let joined = i > 0 && (super::block::extends(ch) || ptext.ends_with('\u{200D}'));
+        let next = if joined { direction } else { env.styles[si].character_direction };
         if hyphens.next_if(|&&h| h <= range.start + i).is_some_and(|&h| h == range.start + i) {
             // After a synthetic small cap the soft hyphen takes its size: the hyphen it draws at a
             // line end matches the letters, and no change of size splits the word's shaping.
@@ -651,18 +653,22 @@ impl<'a> Para<'a> {
                 && (ideographic_space_break(before, after) == Some(true) || ends.binary_search(&o).is_ok())
         };
         // The characters a line may or may not start with, by their number in the paragraph text:
-        // each control, and the character after it.
+        // each control, the character after it, and what follows the spaces there: Unicode's rules
+        // look back over spaces.
         let mut starts: Vec<(usize, bool)> = Vec::with_capacity(at.len() * 2);
+        let (mut counted, mut chars) = (0, 0);
         for (i, &o) in at.iter().enumerate() {
-            let n = plain[..o].chars().count() + i;
-            if i == 0 || at[i - 1] != o {
-                starts.push((n, breaks_at(o)));
-            } else {
-                starts.push((n, false));
+            chars += plain[counted..o].chars().count();
+            counted = o;
+            let n = chars + i;
+            starts.push((n, (i == 0 || at[i - 1] != o) && breaks_at(o)));
+            let next = at.get(i + 1).copied();
+            if next == Some(o) {
+                continue;
             }
-            if at.get(i + 1) != Some(&o) {
-                starts.push((n + 1, false));
-            }
+            starts.push((n + 1, false));
+            let spaces = plain[o..].bytes().take_while(|b| *b == b' ').count();
+            starts.extend((1..=spaces).take_while(|s| next.is_none_or(|next| o + s < next)).map(|s| (n + 1 + s, breaks_at(o + s))));
         }
         // Parley asks about each pair of neighbours once, in order.
         let asked = std::sync::atomic::AtomicUsize::new(0);
@@ -840,13 +846,13 @@ impl<'a> Para<'a> {
             b.push(StyleProperty::WordBreak(parley::WordBreak::KeepAll), range);
         }
         for range in self.direction_controls() {
-            // The controls go with the character after them. They have its style or that of the
-            // character before, whichever is smaller, so no line is higher for them.
-            let (before, after) = (env.style_at(self.map_offset(range.start).saturating_sub(1).max(self.start)), env.style_at(self.map_offset(range.end)));
-            let ri = if env.styles[before].size_pt < env.styles[after].size_pt { before } else { after };
+            // The controls go with the character after them, in its style, and are too small to
+            // make its line any higher.
+            let ri = env.style_at(self.map_offset(range.end));
             for p in style_props(&env.styles[ri], env.k, &self.fallback, ri as u32, env.small_caps[ri], env.vertical) {
                 b.push(p, range.clone());
             }
+            b.push(StyleProperty::FontSize(env.styles[ri].size_pt * env.k * 0.01), range.clone());
             b.push(StyleProperty::TextWrapMode(parley::style::TextWrapMode::NoWrap), range.clone());
             // Letter spacing would give it an advance.
             b.push(StyleProperty::LetterSpacing(0.0), range);

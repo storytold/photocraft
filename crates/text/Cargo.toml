@@ -23,9 +23,9 @@ craft-font-manager = { workspace = true }
 parley = { version = "0.11", default-features = false, features = ["std"] }
 skrifa = "0.47"
 # Line break and grapheme classes: where a Dynamic Text line may break.
+icu_properties = { version = "2.1.2", default-features = false, features = ["compiled_data"] }
 # Where a line may break around text with a character direction.
 unicode-linebreak = "0.1.5"
-icu_properties = { version = "2.1.2", default-features = false, features = ["compiled_data"] }
 # Decodes the embedded PNG strikes of colour emoji fonts.
 photocraft-codecs = { workspace = true }
 # Hyphenation points per language (Paragraph › Hyphenate).

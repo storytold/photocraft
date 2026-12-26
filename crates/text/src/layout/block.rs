@@ -694,7 +694,7 @@ fn breaking_space(c: char) -> bool {
 }
 
 /// Whether `c` belongs to the character before it.
-fn extends(c: char) -> bool {
+pub(super) fn extends(c: char) -> bool {
     use GraphemeClusterBreak as G;
     matches!(CodePointMapData::<G>::new().get(c), G::Extend | G::SpacingMark | G::ZWJ)
 }

@@ -614,28 +614,38 @@ impl Para<'_> {
             }
             let st = &env.styles[env.style_at(self.map_offset(a.start))];
             let next = &env.styles[env.style_at(self.map_offset(b.start))];
-            // Manual kerning goes between a character and the next one of the text, which letters
-            // forced to run right to left have on their left.
-            let forced = a.rtl && b.rtl && st.character_direction == CharacterDirection::Rtl && next.character_direction == CharacterDirection::Rtl;
-            // After their last letter comes the text that follows them, at their right end.
-            let ends = a.rtl && !b.rtl && st.character_direction == CharacterDirection::Rtl;
-            let owner = if forced {
-                b
-            } else if ends {
-                slots.iter().filter(|s| s.start < b.start && !self.is_direction_control(&s.text_range)).max_by_key(|s| s.start).unwrap_or(a)
-            } else {
-                a
-            };
+            let owner = self.kern_owner(slots, a, b);
             let kern = env.styles[env.style_at(self.map_offset(owner.start))].kern;
-            let manual = if kern.is_finite() { kern * owner.size } else { 0.0 };
+            let manual = if kern.is_finite() { kern / 1000.0 * owner.size } else { 0.0 };
             let mut units = 0.0;
             // The drawn hyphen isn't the glyph shaped for the soft hyphen: no optical pair with it.
             if optical_pair(st, next, a, b) && !self.is_soft_hyphen(&b.text_range) {
                 units += optical_kern(optical, st, a, b).unwrap_or(0.0);
             }
-            kern_px[j] = (manual + units * a.size) / 1000.0;
+            kern_px[j] = manual + units / 1000.0 * a.size;
         }
         kern_px
+    }
+
+    /// The character whose manual kerning lies between the neighbours `a` and `b` of a line: the one
+    /// on the left, except beside letters forced to run right to left. Kerning goes between a
+    /// character and the next one of the text; where such letters start or end, it is that of the
+    /// character before the place where they do.
+    fn kern_owner<'s>(&self, slots: &'s [KernSlot], a: &'s KernSlot, b: &'s KernSlot) -> &'s KernSlot {
+        let env = self.env;
+        let forced = |s: &KernSlot| env.styles[env.style_at(self.map_offset(s.start))].character_direction == CharacterDirection::Rtl;
+        if !forced(a) && !forced(b) {
+            return a;
+        }
+        let (earlier, later) = if a.start < b.start { (a, b) } else { (b, a) };
+        if earlier.text_range.end == later.text_range.start {
+            return earlier;
+        }
+        let text = |s: &&KernSlot| s.start >= self.lead() && !self.is_soft_hyphen(&s.text_range) && !self.is_direction_control(&s.text_range);
+        match slots.iter().filter(text).filter(|s| s.start < later.start).max_by_key(|s| s.start) {
+            Some(before) if forced(before) != forced(later) => before,
+            _ => earlier,
+        }
     }
 
     /// Whether whole-pixel spacing rounds the spacing of `s`, on a line whose last ink ends at text

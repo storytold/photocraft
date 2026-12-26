@@ -62,6 +62,10 @@ fn right_to_left_reverses_the_letters_and_the_caret_follows() {
     assert!((gap(&mut e, 1, 1, 2) - 8.0).abs() < 0.01, "b's kerning lies between b and c");
     assert!(gap(&mut e, 1, 1, 3).abs() < 0.01, "and not between b and d");
     assert!((gap(&mut e, 2, 1, 3) - 4.0).abs() < 0.01, "c's kerning lies before d");
+    // An accent stays on its letter when the direction starts between them.
+    let accent = "xe\u{301}y";
+    let whole = e.layout(&layer(accent, &[(1, Own), (3, Rtl), (1, Own)]), 72.0).glyphs.len();
+    assert_eq!(e.layout(&layer(accent, &[(1, Own), (1, Rtl), (2, Own), (1, Own)]), 72.0).glyphs.len(), whole);
     // Left to right turns Hebrew letters into typed order.
     let hebrew = "אבג";
     let own = ids(&e.layout(&layer(hebrew, &[(6, Own)]), 72.0), 0..6);
@@ -82,7 +86,7 @@ fn a_psd_keeps_each_runs_direction() {
     let reset = TextLayer { runs: layer("abcd", &[(4, Own)]).runs, psd_raw: Some(std::sync::Arc::new(tysh)), ..back };
     let tysh = crate::psd::build_tysh(&reset, 72.0, None).unwrap();
     assert_eq!(directions(&crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap()), [(4, Own)]);
-    // The document's text block wins over the layer's own data, also when it says the default.
+    // The document's text block wins over the layer's own data.
     let indexed = crate::psd::set_text_index(&crate::psd::build_tysh(&layer("abcd", &[(4, Own)]), 72.0, None).unwrap(), 0).unwrap();
     let mut read = crate::psd::text_layer_from_tysh(&indexed, 72.0).unwrap();
     crate::psd::apply_txt2(&mut read, &indexed, &crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &layer("abcd", &runs))], None)).unwrap());
@@ -117,11 +121,13 @@ fn wrapped_lines_break_and_justify_as_without_a_direction() {
     for (text, start, width, size) in [
         ("aa bb cc dd ee", 3, 90.0, 20.0),
         ("aa !bb cc", 3, 45.0, 20.0),
-        ("aa ( bb", 5, 60.0, 20.0),
+        ("aa ( bb", 5, 65.0, 20.0),
         ("一二三四五六", 6, 60.0, 20.0),
         ("文字 】文", 7, 60.0, 20.0),
         ("一二三", 0, 5.0, 20.0),
         ("가나다라 마바", 6, 90.0, 20.0),
+        ("aa (  bb", 5, 75.0, 20.0),
+        ("x\u{3}aa bb cc", 5, 50.0, 20.0),
         ("aa bb", 3, 80.0, 40.0),
     ] {
         for align in [TextAlign::Left, TextAlign::JustifyLeft] {
