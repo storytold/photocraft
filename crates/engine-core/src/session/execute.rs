@@ -584,23 +584,19 @@ impl Session {
         // keeps both lists, for Undo and Redo. A mapped edit (the four above) gives the exact map; any other
         // size change falls back to dropping whatever is now outside.
         let mut samplers_removed = 0;
-        let samplers_before = st.color_samplers.clone();
+        let (samplers_before, sampler_ids_before) = (st.color_samplers.clone(), st.sampler_ids());
         // The points sit on pixel centres (#11725), so they follow the geometry map, the one the
         // symmetry gets: `sampler_map` is that map shifted for pixel indices (a flip or rotation).
         if let Some(a) = sampler_map.and(symmetry_map) {
             let bounds = st.doc.bounds();
-            let n = st.color_samplers.len();
-            st.color_samplers.retain_mut(|p| {
+            samplers_removed = st.retain_samplers(|p| {
                 let q = a.apply(photocraft_geom::Point::new(p[0], p[1]));
                 *p = [q.x, q.y];
                 bounds.contains(q.x.floor() as i32, q.y.floor() as i32)
             });
-            samplers_removed = n - st.color_samplers.len();
         } else if st.doc.size != before.size {
             let bounds = st.doc.bounds();
-            let n = st.color_samplers.len();
-            st.color_samplers.retain(|p| bounds.contains(p[0].floor() as i32, p[1].floor() as i32));
-            samplers_removed = n - st.color_samplers.len();
+            samplers_removed = st.retain_samplers(|p| bounds.contains(p[0].floor() as i32, p[1].floor() as i32));
         }
         // The painting symmetry stays on its pixels too (Photoshop keeps it as a path).
         let symmetry_before = st.symmetry.clone();
@@ -656,7 +652,7 @@ impl Session {
             let redo = channel_cmds::RedoView::ChangeMode { before: channel_cmds::color_count(&before), after: channel_cmds::color_count(&st.doc) };
             channel_cmds::keep_step_view(st, from, Some(view), Some(redo));
         }
-        st.note_moved_samplers(&samplers_before);
+        st.note_dropped_samplers(&samplers_before, &sampler_ids_before);
         // The state the edit made keeps the symmetry in force, so Undo puts back one it moved and
         // Redo moves it again. An unrecorded edit that moved it leaves it on the current state.
         if record || symmetry_before != st.symmetry {
