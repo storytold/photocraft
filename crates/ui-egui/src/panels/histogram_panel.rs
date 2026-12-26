@@ -246,11 +246,11 @@ pub fn channel_label(mode: ColorMode, channel: HistChannel) -> &'static str {
 
 /// The level of `channel` at a straight RGBA 0..1 pixel, as the histogram bins it (the Color
 /// Sampler marks).
-pub fn channel_level(mode: ColorMode, channel: HistChannel, rgba: [f32; 4]) -> u8 {
+pub fn channel_level(mode: ColorMode, depth: photocraft_doc::SampleType, channel: HistChannel, rgba: [f32; 4]) -> u8 {
     use HistChannel::*;
     let rgb = [rgba[0], rgba[1], rgba[2]].map(|v| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) });
     let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let lum = || q(rgb.iter().zip(tone::LUMINOSITY).map(|(v, w)| v * w).sum());
+    let lum = || tone::luminosity_bin(mode == ColorMode::Rgb && depth == photocraft_doc::SampleType::U8, rgb) as u8;
     match (tone_space(mode), channel) {
         (_, Luminosity) => lum(),
         (ToneSpace::Rgb, Red) => q(rgb[0]),
@@ -574,12 +574,13 @@ fn scope_channels(h: &Histograms, mode: ColorMode) -> Vec<ScopeChannel<'_>> {
 /// The Color Samplers' ticks on the plot: each sampler's level in `channel` (the composite while Colors shows).
 fn sampler_markers(app: &mut PhotocraftApp, mode: ColorMode, channel: HistChannel) -> Vec<(f32, Label)> {
     let mark_channel = if channel == HistChannel::Colors { HistChannel::Composite } else { channel };
+    let depth = app.session.active().map_or(photocraft_doc::SampleType::U8, |state| state.doc.depth);
     crate::panels::sampler_readouts(app)
         .iter()
         .filter_map(|v| {
             let rgb = v["rgb"].as_array()?.iter().filter_map(Value::as_f64).map(|c| (c / 255.0) as f32).collect::<Vec<_>>();
             let (&red, &green, &blue) = (rgb.first()?, rgb.get(1)?, rgb.get(2)?);
-            Some((f32::from(channel_level(mode, mark_channel, [red, green, blue, 1.0])), Label::from(v["number"].to_string())))
+            Some((f32::from(channel_level(mode, depth, mark_channel, [red, green, blue, 1.0])), Label::from(v["number"].to_string())))
         })
         .collect()
 }

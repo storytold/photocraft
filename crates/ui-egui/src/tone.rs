@@ -317,6 +317,7 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
     if region.is_empty() {
         return level;
     }
+    let eight_bit_rgb = d.mode == photocraft_doc::ColorMode::Rgb && d.depth == photocraft_doc::SampleType::U8;
     let _ = photocraft_compose::render_bands(&d, region, 0, |band| -> Result<(), ()> {
         // Selection coverage per band pixel (≥ ½ counts), sampled from the mask in document
         // coordinates: each band pixel is one document pixel at `rect` + index (a masked
@@ -331,7 +332,7 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
             let count = |px: &[[f32; 4]], mask: Option<&[bool]>| {
                 let mut part = vec![[0u32; 256]; h.len()];
                 let mut n = 0u64;
-                count_pixels(px, mask, space, &mut part, &mut n);
+                count_pixels(px, mask, space, eight_bit_rgb, &mut part, &mut n);
                 (part, n)
             };
             match sel_pass.as_deref() {
@@ -348,7 +349,7 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
         let (part, n) = {
             let mut part = vec![[0u32; 256]; h.len()];
             let mut n = 0u64;
-            count_pixels(&band.px, sel_pass.as_deref(), space, &mut part, &mut n);
+            count_pixels(&band.px, sel_pass.as_deref(), space, eight_bit_rgb, &mut part, &mut n);
             (part, n)
         };
         *pixels = pixels.saturating_add(n);
@@ -378,12 +379,28 @@ fn add_bins(mut a: (Vec<[u32; 256]>, u64), b: (Vec<[u32; 256]>, u64)) -> (Vec<[u
 /// Luminosity weights (the Histogram panel's Luminosity channel).
 pub const LUMINOSITY: [f32; 3] = [0.30, 0.59, 0.11];
 
+/// The weights as whole numbers over 2^14, the ones measured for the Threshold adjustment (#26664).
+const LUMINOSITY_Q14: [usize; 3] = [4915, 9667, 1802];
+
+/// The Luminosity level of a straight RGB pixel (0..1 samples). With `whole_levels` (an 8-bit RGB document) it is
+/// `(4915 R + 9667 G + 1802 B + 8192) >> 14` on the 8-bit levels, which puts pure red at 76 and cyan at 179 and every
+/// neutral grey at its own level (#30400). Otherwise it rounds the weighted sum of the samples, as before.
+pub fn luminosity_bin(whole_levels: bool, rgb: [f32; 3]) -> usize {
+    let level = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as usize;
+    if whole_levels {
+        let [r, g, b] = rgb.map(level);
+        ((LUMINOSITY_Q14[0] * r + LUMINOSITY_Q14[1] * g + LUMINOSITY_Q14[2] * b + 8192) >> 14).min(255)
+    } else {
+        level(rgb.iter().zip(LUMINOSITY).map(|(v, w)| v * w).sum())
+    }
+}
+
 /// Counts straight-alpha composite pixels into `h` (one histogram per channel of `space`, then
 /// luminosity when `h` has room for it); transparent pixels stay out of the bins. `sel`, when
 /// given, keeps only the pixels whose mask coverage is ≥ ½ (the Histogram panel's
 /// [`HistScope::Selection`]); `n` counts every kept pixel — the transparent ones too, which is
 /// what the panel's Pixels statistic reports.
-fn count_pixels(px: &[[f32; 4]], sel: Option<&[bool]>, space: ToneSpace, h: &mut [[u32; 256]], n: &mut u64) {
+fn count_pixels(px: &[[f32; 4]], sel: Option<&[bool]>, space: ToneSpace, eight_bit_rgb: bool, h: &mut [[u32; 256]], n: &mut u64) {
     let bin = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as usize;
     let lum_at = match space {
         ToneSpace::Rgb => 4,
@@ -405,7 +422,7 @@ fn count_pixels(px: &[[f32; 4]], sel: Option<&[bool]>, space: ToneSpace, h: &mut
             continue;
         }
         let rgb = [p[0], p[1], p[2]].map(|v| v.clamp(0.0, 1.0));
-        add(lum_at, bin(rgb.iter().zip(LUMINOSITY).map(|(v, w)| v * w).sum()));
+        add(lum_at, luminosity_bin(eight_bit_rgb && space == ToneSpace::Rgb, rgb));
         match space {
             ToneSpace::Rgb => {
                 let q = [p[0], p[1], p[2]].map(bin);
