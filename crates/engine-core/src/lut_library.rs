@@ -333,6 +333,7 @@ impl LutLibrary {
         commit: &mut dyn FnMut() -> bool,
     ) -> Result<InstallReport, String> {
         let meta = fs::symlink_metadata(src).map_err(|e| format!("{}: {e}", src.display()))?;
+        self.check_lockable()?;
         if meta.is_file() && src.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
             // Outside the library, so the extracted folder is never mistaken for part of it.
             let unzipped = std::env::temp_dir().join(format!("photocraft-luts-unzip-{}", unique_suffix()));
@@ -388,6 +389,7 @@ impl LutLibrary {
         let pack = self.installed_name(&pack);
         self.may_publish(&pack, opts.replace)?;
         fs::create_dir_all(&self.root).map_err(|e| format!("{}: {e}", self.root.display()))?;
+        self.check_lockable()?;
         let budget = self.budget_for(&pack, cap)?;
         let known = if opts.allow_duplicates { HashMap::new() } else { self.known_hashes(Some(&pack)) };
         let stage = self.stage_dir();

@@ -197,3 +197,47 @@ fn the_name_and_the_room_are_checked_again_before_publishing() {
     assert!(e.contains("would grow past"), "{e}");
     assert!(race("room", "q", each * 100).is_ok());
 }
+
+/// skylartaylor and FredApps (photocraft#1171): without file locks nothing keeps two writers apart,
+/// so nothing may be written, and what an interrupted replacement left stays where it is.
+#[test]
+fn a_library_that_cannot_be_locked_is_left_as_it_is() {
+    let base = temp("no-locks");
+    put(&base, "src/a.cube", &cube("a"));
+    put(&base, "new/b.cube", &cube("b"));
+    let mut lib = LutLibrary::new(base.join("lib"));
+    go(&lib, &base.join("src"), "p", false).unwrap();
+    lib.install_with(&base.join("src"), &InstallOptions { pack: Some("q".into()), allow_duplicates: true, ..InstallOptions::default() }, &mut |_, _| true)
+        .unwrap();
+    let backup = ".replaced-1-1-q";
+    fs::rename(lib.root().join("q"), lib.root().join(backup)).unwrap();
+
+    lock::NO_FILE_LOCKS.set(true);
+    LutLibrary::open(lib.root());
+    let mut steps = 0;
+    let mut install = |lib: &LutLibrary, pack: &str, replace| {
+        lib.install(&base.join("new"), Some(pack), replace, &mut |_, _| {
+            steps += 1;
+            true
+        })
+    };
+    let refused = [
+        install(&lib, "new", false).map(drop),
+        install(&lib, "p", true).map(drop),
+        install(&LutLibrary::new(base.join("first")), "new", false).map(drop),
+        lib.remove_pack("p"),
+    ];
+    let listed = files(&lib, "p");
+    let left = leftovers(&lib);
+    lock::NO_FILE_LOCKS.set(false);
+
+    for r in refused {
+        let e = r.unwrap_err();
+        assert!(e.contains("does not support file locks") && e.contains("Choose a library location"), "{e}");
+    }
+    assert_eq!(listed, ["a.cube"], "listing needs no lock");
+    assert_eq!(left, [backup]);
+    assert_eq!(lib.list().unwrap().len(), 1);
+    // Once the library can be locked, the interrupted replacement is put back.
+    assert_eq!(files(&LutLibrary::open(lib.root()), "q"), ["a.cube"]);
+}
