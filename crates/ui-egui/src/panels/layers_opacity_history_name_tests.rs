@@ -20,7 +20,7 @@ fn assert_history(app: &PhotocraftApp, before: usize, name: &str) {
     assert_eq!(history.past_len(), before + 1, "one edit adds one state");
     assert_eq!(history.entries().last().map(String::as_str), Some(name));
     assert_eq!(history.undo_label(), Some(name));
-    let undo = crate::menus::base_rows(app).into_iter().find(|row| row.command.id == "edit.undo").unwrap();
+    let undo = crate::menus::menu_rows(app).into_iter().find(|row| row.command.id == "edit.undo").unwrap();
     // Every step names Undo (#31826), the Fill one too.
     assert_eq!(undo.label, format!("Undo {name}"));
     assert_eq!(super::step_icon(name), IconId::new("layers"));

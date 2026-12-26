@@ -29,6 +29,10 @@ fn undo_and_redo_name_the_step() {
     assert_eq!(labels(&mut app), ("Undo Ripple".into(), "Redo".into()), "nothing to redo: plain");
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(labels(&mut app), ("Undo Fill".into(), "Redo Ripple".into()));
+    // The Menus tab of Keyboard Shortcuts and Menus lists the commands, not the step at hand.
+    let commands = crate::menus::base_rows(&app);
+    let command = |id: &str| crate::menus::row(&commands, id).unwrap().label.clone();
+    assert_eq!((command("edit.undo"), command("edit.redo")), ("Undo".into(), "Redo".into()));
     app.run("edit.redo", json!({})).unwrap();
     assert_eq!(labels(&mut app), ("Undo Ripple".into(), "Redo".into()));
 }

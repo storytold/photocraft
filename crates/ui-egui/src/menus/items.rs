@@ -439,7 +439,6 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
         item.label = "Release Clipping Mask".into();
         item.enabled = is_enabled(app, "layer.releaseClippingMask");
     }
-    name_undo_redo(app, &mut rows);
     legacy_undo_block(app, &mut rows);
     for row in &mut rows {
         decorate(row);
@@ -495,6 +494,7 @@ fn pixel_aspect_rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
 }
 
 /// Edit › Undo names the most recent change, a document's or the Actions library's, and Redo the next one (#31826).
+/// Only in the menus: the Menus tab of Keyboard Shortcuts and Menus lists the commands, so it keeps plain Undo and Redo.
 fn name_undo_redo(app: &PhotocraftApp, rows: &mut [Row]) {
     for (id, label) in [("edit.undo", super::state::undo_menu_label(app)), ("edit.redo", super::state::redo_menu_label(app))] {
         if let Some(label) = label
@@ -539,6 +539,7 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
     {
         item.label = label;
     }
+    name_undo_redo(app, &mut rows);
     // Each menu that lost an item ends with Show All Menu Items, but the one shown whole (#14333).
     let show_all = |path: &[String]| {
         let at: Vec<&str> = path.iter().map(String::as_str).collect();

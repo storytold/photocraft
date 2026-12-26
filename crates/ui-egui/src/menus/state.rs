@@ -150,7 +150,7 @@ pub(super) fn redo_menu_label(app: &PhotocraftApp) -> Option<String> {
         return None;
     }
     let history = &app.session.active()?.history;
-    let next = history.row_id(history.entries().len())?;
+    let next = history.row_id(history.past_len() + 1)?;
     if !history.can_redo() || history.is_kept_source(next) {
         return None;
     }
