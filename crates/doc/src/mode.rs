@@ -81,12 +81,13 @@ impl ColorIndices {
     }
 
     /// Whether the indices hold for `layer`, whose pixels are now `pixels`: it is the recorded
-    /// layer and has the very tiles recorded, at the same places. A damaged file can name another
-    /// format for the indices: they don't hold then, rather than give wrong ones.
+    /// layer with the same default pixel and the very tiles recorded, at the same places.
+    /// A damaged file can name another format for the indices. Reject those indices too.
     pub fn holds(&self, layer: LayerId, pixels: &Surface) -> bool {
         layer == self.layer
             && self.indices.format() == PixelFormat::GRAY8
             && pixels.format() == self.pixels.format()
+            && pixels.default_bytes() == self.pixels.default_bytes()
             && pixels.tile_count() == self.pixels.tile_count()
             && pixels.tiles().zip(self.pixels.tiles()).all(|((a, x), (b, y))| a == b && Arc::ptr_eq(x, y))
     }
@@ -251,6 +252,30 @@ impl StackMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_tiles_do_not_prove_the_indices_of_unallocated_pixels() {
+        use photocraft_geom::TILE_SIZE;
+
+        let id = LayerId::fresh();
+        let mut black = Surface::with_default(PixelFormat::RGBA8, &[0.0, 0.0, 0.0, 1.0]);
+        // Two red pixels enclose an entire unallocated tile within the layer's bounds.
+        let end = 2 * TILE_SIZE;
+        for x in [0, end] {
+            black.write_pixel(x, 0, &[1.0, 0.0, 0.0, 1.0]);
+        }
+        let mut indices = vec![1; end as usize + 1];
+        indices[0] = 2;
+        indices[end as usize] = 2;
+        let saved = ColorIndices::new(id, &black, black.content_bounds(), &indices).unwrap();
+        let gap = Rect::new(TILE_SIZE, 0, TILE_SIZE + 1, 1);
+        assert_eq!(saved.known(id, &black, gap), Some(vec![1]));
+
+        let mut white = Surface::with_default(PixelFormat::RGBA8, &[1.0; 4]);
+        white.put_tiles(black.tiles().map(|(c, tile)| (*c, Arc::clone(tile))));
+        assert_ne!(black.pixel(TILE_SIZE, 0), white.pixel(TILE_SIZE, 0));
+        assert_eq!(saved.known(id, &white, gap), None);
+    }
 
     #[test]
     fn color_table_nearest() {
