@@ -75,3 +75,35 @@ fn merge_visible_keeps_off_canvas_pixels_beside_a_hidden_layer_and_undoes() {
     assert_eq!(layers(&s).iter().map(|l| l.id).collect::<Vec<_>>(), before, "undo brings the layers back");
     assert!(layers(&s).iter().filter_map(crate::damage::layer_bounds).any(|b| b.x0 < 0), "undo brings back the off-canvas pixels");
 }
+
+/// A Clarity or a filter layer reads neighbouring pixels. Merging it with a layer that goes past the
+/// canvas must leave the picture on the canvas as it was, and still keep the pixels past it.
+#[test]
+fn merge_visible_keeps_the_picture_at_the_canvas_edge_under_layers_that_read_neighbours() {
+    use photocraft_doc::{Adjustment, FilterLayer, LayerContent};
+    let clarity = LayerContent::Adjustment(Adjustment::ClarityDehaze { clarity: 100.0, dehaze: 0.0 });
+    let blur = LayerContent::Filter(FilterLayer { command: "filter.blur.gaussianBlur".into(), params: json!({"radius": 8.0}) });
+    for (name, content) in [("Clarity", clarity), ("Blur", blur)] {
+        let mut s = transparent_doc();
+        let id = painted(&mut s, Rect::new(-60, -40, 160, 120));
+        s.edit("paint", |doc, _| {
+            let px = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+            px.fill_rect(Rect::new(0, 0, 100, 80), &[0.45, 0.45, 0.45, 1.0]);
+            px.fill_rect(Rect::new(20, 0, 50, 80), &[0.6, 0.6, 0.6, 1.0]);
+            doc.layers.push(Layer::new(name, content));
+            Ok(())
+        })
+        .unwrap();
+        let shown = |s: &Session| {
+            let d = &s.active().unwrap().doc;
+            photocraft_compose::render(d, d.bounds())
+        };
+        let before = shown(&s);
+        s.execute("layer.mergeVisible", json!({})).unwrap();
+        assert_eq!(layers(&s).len(), 1, "{name}: one merged layer");
+        assert!(bounds(&layers(&s)[0]).x0 < 0, "{name}: the pixels past the canvas are kept");
+        let after = shown(&s);
+        let worst = before.px.iter().zip(&after.px).flat_map(|(a, b)| (0..4).map(move |c| (a[c] - b[c]).abs())).fold(0.0f32, f32::max);
+        assert!(worst < 0.01, "{name}: the picture changed by up to {worst}");
+    }
+}

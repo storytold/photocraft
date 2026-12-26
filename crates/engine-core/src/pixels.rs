@@ -51,14 +51,29 @@ fn check_render_area(area: Rect, format: photocraft_color::PixelFormat) -> crate
 }
 
 /// [`composite_layers`] without cropping to the canvas: pixels of the layers that lie outside it are kept
-/// (merging layers must not lose them, #5067).
+/// (merging layers must not lose them, #5067). Inside the canvas the result is what the canvas shows, also
+/// under a layer that reads neighbouring pixels: there it reads none from past the canvas.
 pub fn composite_layers_uncropped(solo: &Document, format: photocraft_color::PixelFormat) -> crate::Result<Surface> {
     let area = layer_composite_bounds_uncropped(solo);
     if area.is_empty() {
         return Ok(Surface::new(format));
     }
     check_render_area(area, format)?;
-    Ok(photocraft_compose::composite_to_surface(solo, area, format, None))
+    let mut out = photocraft_compose::composite_to_surface(solo, area, format, None);
+    let inside = area.intersect(&solo.bounds());
+    let reads_neighbours = photocraft_compose::spatial_margin_in(&solo.layers) > 0 || photocraft_compose::has_filter_layers(solo);
+    if reads_neighbours && !inside.is_empty() && inside != area {
+        let shown = photocraft_compose::composite_to_surface(solo, inside, format, None);
+        let rows = photocraft_compose::band_rows_for(inside.width(), 0).max(1);
+        let (mut y, mut px) = (inside.y0, Vec::new());
+        while y < inside.y1 {
+            let band = Rect::new(inside.x0, y, inside.x1, y.saturating_add(rows).min(inside.y1));
+            shown.read_region_into(band, &mut px);
+            out.write_region(band, &px);
+            y = band.y1;
+        }
+    }
+    Ok(out)
 }
 
 pub(crate) fn layer_composite_bounds_uncropped(solo: &Document) -> Rect {
