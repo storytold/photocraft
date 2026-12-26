@@ -29,10 +29,9 @@ fn newly_created_layer_masks_follow_document_depth() {
                 ("layer.layerMask.hideAll", false),
                 ("layer.layerMask.revealSelection", true),
             ] {
-                // Invert is refused in RGB 32-bit.
-                if command.ends_with("invert") && mode == "rgb" && depth == 32 {
-                    continue;
-                }
+                // Invert is refused in 32-bit RGB and Grayscale (#28271), so there the adjustment layer is a Levels.
+                let refused = command.ends_with("invert") && matches!(mode, "rgb" | "gray") && depth == 32;
+                let command = if refused { "layer.newAdjustmentLayer.levels" } else { command };
                 let mut s = session(depth, mode);
                 if selected {
                     s.execute("select.rect", json!({"x": 8, "y": 6, "width": 40, "height": 32, "antiAlias": false})).unwrap();
