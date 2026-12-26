@@ -74,6 +74,17 @@ fn answer(h: &mut H, choice: &str, skip: bool) {
     h.run_steps(3);
 }
 
+/// The reply to `method` with `params` on the open question, over the control channel.
+fn control(h: &mut H, method: &str, mut params: Value) -> Value {
+    params["dialog"] = json!(alerts::prompt_tagged::<DeleteComp>(h.state()).unwrap().value().to_string());
+    let ctx = h.ctx.clone();
+    let (request, _reply) = crate::control::ControlRequest::new(method, params);
+    match crate::control::handle(h.state_mut(), &ctx, &request) {
+        crate::control::Reply::Done(value) => value,
+        _ => panic!("{method}: expected an immediate reply"),
+    }
+}
+
 #[test]
 fn yes_deletes_the_comp_in_one_step_and_selects_none() {
     let mut h = harness();
@@ -228,4 +239,73 @@ fn the_command_never_asks() {
     let deleted: Value = h.state_mut().run("layerComp.delete", json!({"comp": "Cool"})).unwrap();
     assert!(deleted["deleted"].is_u64() && !asking(&h));
     assert_eq!(names(h.state()), ["Plain", "Warm"]);
+}
+
+/// A document closed and opened again has the same id and revision, but it is not the one the question was about.
+#[test]
+fn a_late_yes_deletes_nothing_in_a_reopened_document() {
+    let mut h = harness();
+    let file = h.state().session.active().unwrap().doc.clone();
+    let reopen = |h: &mut H| {
+        let session = &mut h.state_mut().session;
+        let open = session.active_index().unwrap();
+        session.close(open);
+        session.add_document((*file).clone(), None);
+        let st = session.active().unwrap();
+        (st.doc.id, st.revision)
+    };
+    let first = reopen(&mut h);
+    let cool = comp(h.state(), "Cool");
+    comps_ui::select(h.state_mut(), Some(cool));
+    h.run_steps(2);
+    trash(&mut h, Modifiers::NONE);
+    assert!(asking(&h));
+    assert_eq!(reopen(&mut h), first, "the same id and revision");
+    answer(&mut h, "proceed", true);
+    assert_eq!(names(h.state()), ["Cool", "Plain", "Warm"]);
+    assert!(h.state().ui.status_error && !alerts::dismissed(h.state(), PREF));
+}
+
+/// The control channel hears that nothing was deleted, and the question stays open for a No.
+#[test]
+fn a_control_yes_that_cannot_delete_is_refused() {
+    let mut h = harness();
+    trash(&mut h, Modifiers::NONE);
+    h.state_mut().run("layerComp.rename", json!({"comp": "Cool", "name": "Renamed"})).unwrap();
+    let reply = control(&mut h, "ui.dialog.confirm", json!({"choice": "yes"}));
+    assert_eq!((&reply["ok"], &reply["error"]), (&json!(false), &json!("The document changed before the comp could be deleted.")));
+    assert!(asking(&h));
+    assert_eq!(control(&mut h, "ui.dialog.confirm", json!({"choice": "no"}))["ok"], true);
+    assert!(!asking(&h));
+
+    trash(&mut h, Modifiers::NONE);
+    h.state_mut().session.start("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap();
+    let running = h.state().session.job_conflict_reason("layerComp.delete").expect("a job runs on the document");
+    let reply = control(&mut h, "ui.dialog.confirm", json!({"choice": "yes"}));
+    assert_eq!((&reply["ok"], &reply["error"]), (&json!(false), &json!(running)));
+    assert!(asking(&h));
+    assert_eq!(names(h.state()), ["Renamed", "Plain", "Warm"]);
+}
+
+/// Yes over the control channel is judged as `layerComp.delete` is when sent directly; a No is not judged.
+#[test]
+fn a_control_yes_follows_the_automation_command_policy() {
+    let mut h = harness();
+    let cool = comp(h.state(), "Cool");
+    trash(&mut h, Modifiers::NONE);
+    h.state_mut().services.automation_command = Some(Box::new(move |id, params| {
+        assert_eq!((id, params), ("layerComp.delete", &json!({"comp": cool})));
+        Err(photocraft_engine::EngineError::Other("deletions denied".into()))
+    }));
+    let reply = control(&mut h, "ui.dialog.confirm", json!({"choice": "yes"}));
+    assert_eq!((&reply["ok"], &reply["error"]), (&json!(false), &json!("deletions denied")));
+    assert!(asking(&h));
+    assert_eq!(control(&mut h, "ui.dialog.set", json!({"field": "choice", "value": "no"}))["ok"], true);
+    assert_eq!(control(&mut h, "ui.dialog.confirm", json!({}))["ok"], true, "the No held by the question");
+    assert_eq!((names(h.state()).len(), asking(&h)), (3, false));
+
+    trash(&mut h, Modifiers::NONE);
+    h.state_mut().services.automation_command = Some(Box::new(|_, _| Ok(())));
+    assert_eq!(control(&mut h, "ui.dialog.confirm", json!({"choice": "yes"}))["ok"], true);
+    assert_eq!((names(h.state()), asking(&h)), (vec!["Plain", "Warm"], false));
 }

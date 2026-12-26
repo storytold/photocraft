@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
-/// The comp footer and row actions act on: the panel selection if it was made on this document and is still
+/// The comp footer and row actions act on, and Layer Comps to Files exports as the selected one: the panel selection if it was made on this document and is still
 /// valid, else the last applied comp. Comp ids are numbered per document, so a selection made on another one
 /// is not this document's.
 pub fn target(app: &PhotocraftApp) -> Option<u32> {

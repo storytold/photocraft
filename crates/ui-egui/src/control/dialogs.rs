@@ -379,9 +379,10 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
         return (!answers_cancel(app, id)).then(|| ("file.revert".into(), json!({})));
     }
     // The grid change that OK on the Warp Grid question runs is judged as the command it stands for, by the answer the
-    // question holds (a choice the request gave is set by now, one it left out is the one set before).
+    // question holds (a choice the request gave is set by now, one it left out is the one set before). So is the
+    // deletion that Yes on the Layer Comps question runs.
     if !answers_cancel(app, id)
-        && let Some(command) = crate::dialogs::warp_grid_prompt::command_of(app, id)
+        && let Some(command) = crate::dialogs::warp_grid_prompt::command_of(app, id).or_else(|| crate::dialogs::delete_layer_comp_prompt::command_of(app, id))
     {
         return Some(command);
     }
@@ -616,9 +617,10 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
         return super::control_error(error);
     }
     // OK on the Warp Grid question applies its grid when it is answered: a warp edited since it was asked leaves the
-    // question open with the refusal as the reply, as a command that fails does.
+    // question open with the refusal as the reply, as a command that fails does. So does Yes on the Layer Comps
+    // question for a document that changed.
     if !answers_cancel(app, id)
-        && let Some(refusal) = crate::dialogs::warp_grid_prompt::refusal(app, id)
+        && let Some(refusal) = crate::dialogs::warp_grid_prompt::refusal(app, id).or_else(|| crate::dialogs::delete_layer_comp_prompt::refusal(app, id))
     {
         return err(refusal);
     }

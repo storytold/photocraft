@@ -2,6 +2,8 @@
 //! never asks.
 
 use craft::behavior::IconId;
+#[cfg(not(target_arch = "wasm32"))]
+use craft::ui::dialog::DialogId;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use photocraft_doc::DocId;
 use serde_json::json;
@@ -12,6 +14,7 @@ use crate::panels::comps_ui;
 
 /// Its "Don't show again", under `Preferences::dialogs`.
 pub const PREF: &str = "layerComp.delete.confirmation";
+const COMMAND: &str = "layerComp.delete";
 
 /// The comp the open question is about. The id counts only at `revision` of this opening of `document`: a deleted
 /// comp's id can go to a new one, and a closed document's id to another opening of it.
@@ -55,16 +58,37 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     true
 }
 
-/// Deletes the comp from the document it was asked about and leaves none selected.
-fn run(app: &mut PhotocraftApp, asked: DeleteComp) -> Result<(), String> {
+/// The command and params the open question `id`'s Yes is judged as by the automation policy; `None` for another dialog.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn command_of(app: &PhotocraftApp, id: DialogId) -> Option<(String, serde_json::Value)> {
+    asked_in(app, id).map(|asked| (COMMAND.to_owned(), json!({"comp": asked.comp})))
+}
+
+/// Why Yes on the open question `id` cannot delete its comp now. The control channel answers with it and leaves the
+/// question open, so it reports no success for a comp that stays. `None` for another dialog or a comp that can go.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn refusal(app: &PhotocraftApp, id: DialogId) -> Option<String> {
+    let asked = asked_in(app, id)?;
+    stale(app, asked).err().or_else(|| app.session.job_conflict_reason(COMMAND))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn asked_in(app: &PhotocraftApp, id: DialogId) -> Option<&DeleteComp> {
+    alerts::prompt_tag::<DeleteComp>(app).filter(|_| alerts::prompt_tagged::<DeleteComp>(app) == Some(id))
+}
+
+fn stale(app: &PhotocraftApp, asked: &DeleteComp) -> Result<(), String> {
     let unchanged = app
         .session
         .active()
         .is_some_and(|st| (st.doc.id, st.revision) == (asked.document, asked.revision) && app.session.document_serial(st.doc.id) == asked.opening);
-    if !unchanged {
-        return Err(tl!("The document changed before the comp could be deleted.").into());
-    }
-    app.run("layerComp.delete", json!({"comp": asked.comp}))?;
+    if unchanged { Ok(()) } else { Err(tl!("The document changed before the comp could be deleted.").into()) }
+}
+
+/// Deletes the comp from the document it was asked about and leaves none selected.
+fn run(app: &mut PhotocraftApp, asked: DeleteComp) -> Result<(), String> {
+    stale(app, &asked)?;
+    app.run(COMMAND, json!({"comp": asked.comp}))?;
     comps_ui::clear_selection(app);
     Ok(())
 }
