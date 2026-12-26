@@ -134,6 +134,10 @@ choice!(
     /// The interface density the Craft suite shares (Preferences › Interface › Size).
     UiDensity { Compact = "compact", Comfortable = "comfortable" } default Compact
 );
+choice!(
+    /// The colour of selected rows in lists (Preferences › Interface › Highlight Color): the theme's own, or blue.
+    HighlightColor { Default = "default", Blue = "blue" } default Default
+);
 choice!(CanvasColor { Default = "default", Black = "black", DarkGray = "darkGray", MediumGray = "mediumGray", LightGray = "lightGray", Custom = "custom" } default Default);
 choice!(CanvasBorder { DropShadow = "dropShadow", Line = "line", None = "none" } default DropShadow);
 choice!(UiScale { Auto = "auto", P75 = "75", P80 = "80", P85 = "85", P90 = "90", P95 = "95", P100 = "100", P105 = "105", P110 = "110", P115 = "115", P120 = "120", P125 = "125", P150 = "150", P175 = "175", P200 = "200", P250 = "250", P300 = "300" } default Auto);
@@ -547,6 +551,8 @@ pub struct Interface {
     pub favorite_themes: Vec<String>,
     /// Compact or Comfortable controls, shared with the other Craft apps like the mode and themes (#17096).
     pub density: UiDensity,
+    /// Selected list rows, right after the themes.
+    pub highlight_color: HighlightColor,
     /// Pasteboard colour of the Standard slot ([`PasteboardSlot::Standard`]; `canvasCustomColor` when "custom").
     pub canvas_color: CanvasColor,
     pub canvas_custom_color: String,
@@ -689,6 +695,7 @@ impl Default for Interface {
             light_theme: "craft.pro".into(),
             favorite_themes: Vec::new(),
             density: UiDensity::Compact,
+            highlight_color: HighlightColor::Default,
             canvas_color: CanvasColor::Default,
             canvas_custom_color: "#6090c0".into(),
             full_screen_with_menus_canvas_color: CanvasColor::Default,
@@ -726,6 +733,10 @@ pub struct Workspace {
     pub open_documents_as_tabs: bool,
     pub enable_floating_document_window_docking: bool,
     pub large_tabs: bool,
+    /// Align UI according to OS settings (#26021): the menu bar's menus open to the left of their title's right edge
+    /// while Windows is set to right-handed menus. A menu with no room there, and every menu while this is off or on
+    /// another system, opens from its title's left edge.
+    pub align_ui_to_os_settings: bool,
     pub enable_narrow_options_bar: bool,
     pub remember_workspace_changes: bool,
 }
@@ -738,6 +749,7 @@ impl Default for Workspace {
             open_documents_as_tabs: true,
             enable_floating_document_window_docking: true,
             large_tabs: false,
+            align_ui_to_os_settings: false,
             enable_narrow_options_bar: false,
             remember_workspace_changes: true,
         }
@@ -1135,11 +1147,12 @@ impl Default for Export {
     }
 }
 
-/// [`Performance::memory_usage_mb`]'s default.
+/// [`Performance::memory_usage_mb`]'s default, the limit where the machine's memory is unknown. Where it is known this
+/// value means that no limit in MB is set, and [`Performance::memory_usage_percent`] is the limit.
 pub const DEFAULT_MEMORY_USAGE_MB: u32 = 8192;
 
-/// [`Performance::memory_usage_percent`]'s default, in percent of the machine's memory: also the
-/// share History is capped at when the percent is unset.
+/// [`Performance::memory_usage_percent`]'s default, in percent of the memory the process can
+/// reach ([`crate::memory::reachable_memory`]): also the limit when the percent is unset.
 pub const DEFAULT_MEMORY_USAGE_PERCENT: u8 = 70;
 
 /// The most Memory Usage the web build honours, in MB: a wasm module's linear memory tops out at
@@ -1155,6 +1168,12 @@ const SMALL_ADDRESS_SPACE: bool = cfg!(target_pointer_width = "32");
 /// Separate from the target check so native tests exercise both.
 fn honoured_memory_usage_mb(stored: u32, web: bool) -> u32 {
     if web { stored.min(WASM_MEMORY_USAGE_CAP_MB) } else { stored }
+}
+
+/// The whole percent of `ram` bytes nearest to `mb` MB, 1-100.
+fn nearest_memory_percent(mb: u32, ram: u64) -> u8 {
+    let percent = (f64::from(mb) * f64::from(1 << 20) * 100.0 / ram as f64).round();
+    percent.clamp(1.0, 100.0) as u8
 }
 
 /// The smallest Effect Cache the Preferences dialog and `prefs.set` accept, in MB.
@@ -1183,10 +1202,15 @@ fn effect_cache_budget_bytes_for(stored: u32, small: bool) -> u64 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Performance {
-    /// Memory PhotoCraft may use, in MB: bounds each document's pixels plus its History (the
-    /// oldest states are dropped beyond it), and the result of one transform.
+    /// Memory PhotoCraft may use, in MB, where the machine's memory is unknown (the browser). Elsewhere it is the
+    /// setting of older installs: loading or setting it turns it into the nearest [`Performance::memory_usage_percent`]
+    /// ([`Performance::adopt_memory_percent`]), and resetting it restores that percent's default. The settings file
+    /// keeps a loaded limit until Memory Usage is changed or reset.
     pub memory_usage_mb: u32,
-    /// Percent of physical RAM for the complete process; None preserves the legacy MB limit.
+    /// Memory PhotoCraft may use, in percent of the memory it can reach (the installed RAM, or the memory cgroup's limit
+    /// where that is lower: [`crate::memory::reachable_memory`]): bounds the process, each document's pixels plus its
+    /// History (the oldest states are dropped beyond it), the result of one transform and the automatic GPU budget.
+    /// None is the default.
     #[serde(default)]
     pub memory_usage_percent: Option<u8>,
     /// Undo steps kept per document (History panel states).
@@ -1243,35 +1267,48 @@ impl Performance {
         self.rendering_mode.unwrap_or_else(|| if !self.use_gpu || self.gpu_backend == GpuBackend::Cpu { RenderingMode::Cpu } else { RenderingMode::Auto })
     }
 
-    /// [`Performance::memory_usage_mb`] as the build can honour it: capped on the web, where the
-    /// stored preference (a saved 8192 still loads) is larger than the module's address space.
+    /// Memory Usage in whole MB on this machine ([`Self::memory_limit_for`]).
     pub fn effective_memory_usage_mb(&self) -> u32 {
-        honoured_memory_usage_mb(self.memory_usage_mb, cfg!(target_arch = "wasm32"))
+        u32::try_from(self.memory_limit_for(crate::memory::reachable_memory()) >> 20).unwrap_or(u32::MAX)
+    }
+
+    /// The one limit of Preferences › Performance › Memory Usage where the process can reach `ram` bytes, in bytes:
+    /// `ram / 100 * percent` (integer division, so it rounds down), at most the share the process may take
+    /// ([`photocraft_raster::memory::MAX_PROCESS_PERCENT`]). `None` and `Some(0)` mean unknown and give
+    /// [`Performance::memory_usage_mb`], capped on the web, where a saved 8192 is larger than the module's address
+    /// space. A limit in MB that was not turned into a percent yet still holds.
+    fn memory_limit_for(&self, ram: Option<u64>) -> u64 {
+        let mb = u64::from(honoured_memory_usage_mb(self.memory_usage_mb, cfg!(target_arch = "wasm32"))) << 20;
+        let Some(ram) = ram.filter(|&r| r > 0) else { return mb };
+        let share = |percent: u8| ram / 100 * u64::from(percent.clamp(1, photocraft_raster::memory::MAX_PROCESS_PERCENT));
+        if self.memory_usage_mb == DEFAULT_MEMORY_USAGE_MB {
+            share(self.memory_usage_percent.unwrap_or(DEFAULT_MEMORY_USAGE_PERCENT))
+        } else {
+            mb.min(share(self.memory_usage_percent.unwrap_or(100)))
+        }
+    }
+
+    /// Turns a limit in MB, as older installs stored it, into the nearest percent of the `ram` bytes the process can
+    /// reach; of two stored limits the lower one stays. Nothing changes when the memory is unknown or no MB limit is set.
+    fn adopt_memory_percent(&mut self, ram: Option<u64>) {
+        let Some(ram) = ram.filter(|&r| r > 0) else { return };
+        if self.memory_usage_mb != DEFAULT_MEMORY_USAGE_MB {
+            let percent = nearest_memory_percent(self.memory_usage_mb, ram);
+            self.memory_usage_percent = Some(self.memory_usage_percent.map_or(percent, |p| p.min(percent)));
+            self.memory_usage_mb = DEFAULT_MEMORY_USAGE_MB;
+        }
     }
 
     /// Pixel memory a document and its History may hold (Memory Usage), in bytes: beyond it
-    /// the oldest history states are dropped. Never more than the Memory Usage percent
-    /// ([`Performance::memory_usage_percent`], [`DEFAULT_MEMORY_USAGE_PERCENT`] when unset) of
-    /// this machine's memory when it is known ([`crate::memory::physical_memory`]): the 8 GB
-    /// default would otherwise let History fill an 8 GB machine. When the machine's memory is
-    /// unknown or reported as 0, the stored preference is used unchanged.
+    /// the oldest history states are dropped.
     pub fn history_budget_bytes(&self) -> usize {
-        self.history_budget_for(crate::memory::physical_memory())
+        self.history_budget_for(crate::memory::reachable_memory())
     }
 
-    /// [`Self::history_budget_bytes`] on a machine with `ram` bytes: the smaller of the
-    /// preference and `ram / 100 * percent` (integer division, so it rounds down; the percent
-    /// clamped to 1-95, as [`photocraft_raster::memory::budgets`] does for the process ceiling). `None` and `Some(0)`
-    /// mean unknown and give the preference. Saturates at `usize::MAX` on 32-bit targets.
+    /// [`Self::history_budget_bytes`] where the process can reach `ram` bytes; `None` and `Some(0)` mean unknown. Saturates at
+    /// `usize::MAX` on 32-bit targets.
     pub fn history_budget_for(&self, ram: Option<u64>) -> usize {
-        let pref = (self.effective_memory_usage_mb() as usize).saturating_mul(1 << 20);
-        match ram.filter(|&r| r > 0) {
-            Some(ram) => {
-                let percent = u64::from(self.memory_usage_percent.unwrap_or(DEFAULT_MEMORY_USAGE_PERCENT).clamp(1, 95));
-                pref.min(usize::try_from(ram / 100 * percent).unwrap_or(usize::MAX))
-            }
-            None => pref,
-        }
+        usize::try_from(self.memory_limit_for(ram)).unwrap_or(usize::MAX)
     }
 
     /// The byte limit History enforces now: none (only History States) while the scratch disk
@@ -1301,7 +1338,7 @@ impl Performance {
 }
 
 impl Default for Performance {
-    /// What a new install starts with, [`DEFAULT_MEMORY_USAGE_MB`] of Memory Usage among it.
+    /// What a new install starts with, [`DEFAULT_MEMORY_USAGE_PERCENT`] of the reachable memory among it.
     fn default() -> Self {
         Self {
             memory_usage_mb: DEFAULT_MEMORY_USAGE_MB,
@@ -2092,6 +2129,23 @@ impl Default for HistoryOptions {
     }
 }
 
+/// Edit › Search's own Preferences page (#26540).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SearchOptions {
+    /// Location coach marks: holding the pointer over a result shows a callout at the tool or menu in the window
+    /// (#26896).
+    pub location_coach_marks: bool,
+    /// Quick select: Enter in the search field takes the best match instead of showing all results.
+    pub quick_select: bool,
+}
+
+impl Default for SearchOptions {
+    fn default() -> Self {
+        Self { location_coach_marks: true, quick_select: false }
+    }
+}
+
 /// Edit › Menus: hidden items and item colours, by command id, and hidden or coloured submenus,
 /// by submenu id ([`MenuCustomization::submenu_id`], "Edit > Paste Special", #14338).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -2451,6 +2505,8 @@ pub struct Preferences {
     pub integrations: Integrations,
     /// History panel › History Options… (`history.options`).
     pub history_options: HistoryOptions,
+    /// Edit › Search › Preferences.
+    pub search: SearchOptions,
     /// Edit › Keyboard Shortcuts: command id → shortcut (`Cmd+Shift+N` notation); an empty
     /// string removes the default shortcut.
     pub shortcuts: BTreeMap<String, String>,
@@ -2540,8 +2596,9 @@ pub struct Preferences {
     /// Each painting tool's own brush (the Brush, the Eraser, the retouching tools…; see the
     /// shell's `paint_mouse::sync_tool_brush`), saved as the user changes them and restored at
     /// launch, as Photoshop keeps every tool's brush between sessions (#6212): `{"owner": tool,
-    /// "brushes": {tool: brush}}`, where `owner` is the tool whose brush `last_brush` holds and
-    /// the brushes are shaped by `brush_cmds::remembered_settings`. JSON owned by the shell.
+    /// "brushes": {tool: brush}, "resetPattern": id}`, where `owner` is the tool whose brush `last_brush` holds, the
+    /// brushes are shaped by `brush_cmds::remembered_settings` and `resetPattern`, left out when there is none, is the
+    /// library pattern Reset Tool gave the Brush's texture. JSON owned by the shell.
     pub tool_brushes: Value,
     /// Last selected tool, restored at launch. A tool-name string owned and validated by the
     /// shell; null in older files. Kept separate from tool options so neither overwrites the other.
@@ -2708,6 +2765,18 @@ impl Preferences {
         if page || matches!(path, "interface" | "interface.showTooltips" | "tools" | "tools.showTooltips") {
             next.sync_tooltips(page);
         }
+        // A limit in MB from an older client: the percent is the one limit where the machine's memory is known. The
+        // default is no limit, and what the key reads back as, so writing it back changes nothing.
+        if path == "performance.memoryUsageMb"
+            && next.performance.memory_usage_mb != DEFAULT_MEMORY_USAGE_MB
+            && let Some(ram) = crate::memory::reachable_memory()
+        {
+            next.performance.memory_usage_percent = Some(nearest_memory_percent(next.performance.memory_usage_mb, ram));
+            next.performance.memory_usage_mb = DEFAULT_MEMORY_USAGE_MB;
+        } else if path == "performance" {
+            // The whole section can hold both limits, as a file can.
+            next.performance.adopt_memory_percent(crate::memory::reachable_memory());
+        }
         if !defer_gridline_range
             && (matches!(path, validate::GRIDLINE_EVERY | "guidesGridAndSlices")
                 || self.guides_grid_and_slices.grid_unit != next.guides_grid_and_slices.grid_unit)
@@ -2776,6 +2845,11 @@ impl Preferences {
             self.sync_tooltips(true);
         } else {
             self.notifications.show_tooltips = page_tooltips;
+        }
+        // Where the machine's memory is known, a limit set in MB is held as the percent, so resetting the MB key has
+        // to reset that too, or the limit would stay.
+        if path == "performance.memoryUsageMb" && crate::memory::reachable_memory().is_some() {
+            self.performance.memory_usage_percent = Some(DEFAULT_MEMORY_USAGE_PERCENT);
         }
         if matches!(path, validate::GRIDLINE_EVERY | validate::GRID_UNIT) {
             // Resetting just one field can pair its default with a unit or spacing outside that unit's range.
@@ -2942,6 +3016,10 @@ mod maximize_default_tests;
 #[cfg(test)]
 #[path = "prefs/gamut_warning_default_tests.rs"]
 mod gamut_warning_default_tests;
+
+#[cfg(test)]
+#[path = "prefs/memory_usage_field_tests.rs"]
+mod memory_usage_field_tests;
 
 #[cfg(test)]
 #[path = "prefs/raw_defaults_resolution_tests.rs"]
