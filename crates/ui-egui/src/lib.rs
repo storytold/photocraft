@@ -1915,6 +1915,9 @@ mod character_style_options_preview_tests;
 mod paragraph_style_options_dialog_tests;
 
 #[cfg(test)]
+mod paragraph_style_options_justification_tests;
+
+#[cfg(test)]
 mod paragraph_style_options_value_entry_tests;
 
 #[cfg(test)]

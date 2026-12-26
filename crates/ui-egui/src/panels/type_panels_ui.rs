@@ -14,6 +14,7 @@ use crate::PhotocraftApp;
 pub(crate) mod character_styles_load;
 pub(crate) mod color_picker;
 pub(crate) mod glyphs;
+mod justification_page;
 pub(crate) mod options_dialog;
 pub(crate) mod spelling;
 pub(crate) mod style_options;

@@ -18,6 +18,7 @@ use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::form_dialogs::{FormDialog, SectionList};
 use craft::ui::runtime::env::{Env, Label};
 use craft::ui::text::RangeAlert;
+use photocraft_doc::text::ParagraphStyle;
 use photocraft_doc::text_styles::{ParagraphStyleDef, StyleAttrs};
 use photocraft_doc::{Color, DocId, TextStyles};
 use photocraft_engine::type_styles_cmds::edited_styles;
@@ -25,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::color_picker::{self, Kind};
+use super::justification_page;
 use super::style_options::{Edit, edit_of, option_values};
 use crate::PhotocraftApp;
 use crate::type_tool::FontSourceState;
@@ -56,14 +58,19 @@ pub(crate) enum Page {
     Advanced,
     OpenType,
     Indents,
+    Justification,
     Hyphenation,
 }
 
 impl Page {
-    /// The pages of a style of `kind`. A paragraph style's OpenType Features (#29170), Composition (#29171) and
-    /// Justification (#29173) have no settings here yet, so they are not listed.
+    /// The pages of a style of `kind`. A paragraph style's OpenType Features (#29170) and Composition (#29171)
+    /// have no settings here yet, so they are not listed.
     fn all(kind: Kind) -> &'static [Page] {
-        if kind.paragraph() { &[Page::Basic, Page::Advanced, Page::Indents, Page::Hyphenation] } else { &[Page::Basic, Page::Advanced, Page::OpenType] }
+        if kind.paragraph() {
+            &[Page::Basic, Page::Advanced, Page::Indents, Page::Justification, Page::Hyphenation]
+        } else {
+            &[Page::Basic, Page::Advanced, Page::OpenType]
+        }
     }
 
     fn title(self) -> &'static str {
@@ -72,11 +79,12 @@ impl Page {
             Page::Advanced => tl!("Advanced Character Formats"),
             Page::OpenType => tl!("OpenType Features"),
             Page::Indents => tl!("Indents and Spacing"),
+            Page::Justification => tl!("Justification"),
             Page::Hyphenation => tl!("Hyphenation"),
         }
     }
 
-    /// The style attributes the page sets for a style of `kind`. A paragraph style's kerning, case, position and Roman
+    /// The style attributes the page sets for a style of `kind`; [`justification_page`] shows the Justification page's own. A paragraph style's kerning, case, position and Roman
     /// alignment follow with #29170.
     fn rows(self, kind: Kind) -> &'static [StyleAttribute] {
         match self {
@@ -107,7 +115,7 @@ impl Page {
                 StyleAttribute::UprightRoman,
             ],
             Page::Advanced => &[StyleAttribute::BaselineShift],
-            Page::OpenType => &[],
+            Page::OpenType | Page::Justification => &[],
             Page::Indents => &[
                 StyleAttribute::Align,
                 StyleAttribute::StartIndent,
@@ -163,6 +171,8 @@ pub(crate) struct TextStyleOptionsDialog {
     out_of_range: Option<(RangeAlert, Env)>,
     /// The entry of the size or an indent that was no number in this pass, until [`take`] opens its alert.
     invalid_entry: Option<(RangeAlert, Env)>,
+    /// The field of the Justification page left empty in this pass, until [`take`] opens its alert.
+    emptied: Option<(RangeAlert, Env)>,
     /// Why the last edit was refused, until [`take`] shows it in the status line.
     refusal: Option<String>,
     /// OK waits here for [`take`] to run the command, so a command that fails leaves the dialog open with its edits.
@@ -306,7 +316,21 @@ impl StackDialog for TextStyleOptionsDialog {
 
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<()>> {
         let TextStyleOptionsDialog {
-            kind, styles, opening, pending, page, preview, unit, fonts, pick_color, out_of_range, invalid_entry, refusal, held, ..
+            kind,
+            styles,
+            opening,
+            pending,
+            page,
+            preview,
+            unit,
+            fonts,
+            pick_color,
+            out_of_range,
+            invalid_entry,
+            emptied,
+            refusal,
+            held,
+            ..
         } = self;
         let kind = *kind;
         let title = Label::from(title(kind));
@@ -367,7 +391,19 @@ impl StackDialog for TextStyleOptionsDialog {
                                     edits.extend(edit_of(&entry, kind.paragraph(), after));
                                 }
                             }
-                            if shown_page.rows(kind).is_empty() {
+                            if shown_page == Page::Justification {
+                                let style: ParagraphStyle = serde_json::from_value(entry["resolved"]["paragraph"].clone()).unwrap_or_default();
+                                let changed = justification_page::show(ui, &style);
+                                if !changed.attrs.is_empty() {
+                                    edits.push(Edit::Set(json!({ "attrs": changed.attrs })));
+                                }
+                                if let Some(range) = changed.out_of_range {
+                                    *out_of_range = Some((range, Env::of(ui)));
+                                }
+                                if let Some(range) = changed.emptied {
+                                    *emptied = Some((range, Env::of(ui)));
+                                }
+                            } else if shown_page.rows(kind).is_empty() {
                                 Notice::new(Tone::Info, tl!("There are no OpenType settings here yet.")).layout(NoticeLayout::Centred).show(ui);
                             }
                         },
@@ -516,6 +552,7 @@ pub(crate) fn open_kind(app: &mut PhotocraftApp, kind: Kind, id: u32) -> Result<
         pick_color: false,
         out_of_range: None,
         invalid_entry: None,
+        emptied: None,
         refusal: None,
         held: HeldAnswer::new(),
     };
@@ -552,7 +589,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some(open) = app.framework.dialogs.get_mut::<TextStyleOptionsDialog>() {
         let (kind, style, fonts, refusal) = (open.kind, open.style(), open.fonts.take(), open.refusal.take());
         let pick_color = std::mem::take(&mut open.pick_color);
-        let (out_of_range, invalid_entry) = (open.out_of_range.take(), open.invalid_entry.take());
+        let (out_of_range, invalid_entry, emptied) = (open.out_of_range.take(), open.invalid_entry.take(), open.emptied.take());
         if let Some(fonts) = fonts {
             crate::type_tool::finish_font_state(app, fonts);
         }
@@ -561,7 +598,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             crate::dialogs::alerts::show_under(app, Alert::range(title.clone(), &range, &env), parent);
         }
         if let Some((range, env)) = invalid_entry {
-            crate::dialogs::alerts::show_under(app, Alert::restored(title, &range, &env), parent);
+            crate::dialogs::alerts::show_under(app, Alert::restored(title.clone(), &range, &env), parent);
+        }
+        if let Some((range, env)) = emptied {
+            crate::dialogs::alerts::show_under(app, Alert::invalid_entry(title, &range, &env), parent);
         }
         let picker = if pick_color { color_picker::open(app, kind, style).err() } else { None };
         if let Some(error) = refusal.or(picker) {

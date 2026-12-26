@@ -30,7 +30,7 @@ fn a_double_click_opens_the_dialog_on_its_pages_and_new_does_not() {
     let at = row(&h, "Strong");
     pointer(&mut h, at, Modifiers::NONE, 2);
     assert!(is_open(&h) && has(&h, "Paragraph Style Options"));
-    let tops: Vec<f32> = ["Basic Character Formats", "Advanced Character Formats", "Indents and Spacing", "Hyphenation"]
+    let tops: Vec<f32> = ["Basic Character Formats", "Advanced Character Formats", "Indents and Spacing", "Justification", "Hyphenation"]
         .map(|page| {
             let named = |n: &egui_kittest::Node<'_>| n.accesskit_node().label().as_deref() == Some(page);
             h.query_all_by_role(Role::ListItem).chain(h.query_all_by_role(Role::ListBoxOption)).find(named).expect(page).rect().top()
