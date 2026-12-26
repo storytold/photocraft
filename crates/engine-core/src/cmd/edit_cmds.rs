@@ -34,15 +34,16 @@ fn takes_whole(d: &crate::DocState, id: LayerId) -> bool {
     d.doc.selection.is_none() && d.selected_layers().len() <= 1 && crate::layer_copy_cmds::layered(d.doc.mode) && d.doc.layer(id).is_some()
 }
 
-/// Whether `clip` is one pixel layer taken whole ([`takes_whole`]). Its pixels are the clip's own,
-/// so it is placed as copied pixels are, and Paste Into / Outside paste those pixels (#29629).
-fn whole_pixel_layer(clip: &Clip) -> bool {
+/// Whether `clip` is one pixel layer taken whole ([`takes_whole`]). The clip holds its pixels within
+/// the canvas too: it is placed by them, as copied pixels are, and Paste Into / Outside, masks and
+/// channels take them instead of the layer (#29629).
+pub(crate) fn whole_pixel_layer(clip: &Clip) -> bool {
     matches!(clip.layers.as_deref().map(|copies| copies.layers.as_slice()), Some([only]) if matches!(only.content, LayerContent::Raster(_)))
 }
 
 /// Whether `clip` holds whole layers that are placed as layers, not as their pixels
-/// ([`whole_pixel_layer`]). Paste Into and Paste Outside paste only these as layers.
-pub(crate) fn placed_as_layers(clip: &Clip) -> bool {
+/// ([`whole_pixel_layer`]).
+fn placed_as_layers(clip: &Clip) -> bool {
     clip.layers.is_some() && !whole_pixel_layer(clip)
 }
 
@@ -758,10 +759,8 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
         let painted = clip.source == Some(d.doc.id);
         paste_offset(&clip, d.doc.id, canvas, p, in_place, selection, painted)
     });
-    // Paste Into / Outside (`"clampToCanvas": false`) take a whole pixel layer's pixels.
-    let into = p.get("clampToCanvas").and_then(Value::as_bool) == Some(false);
     if mode.is_none()
-        && let Some(layers) = clip.layers.as_deref().filter(|_| crate::layer_copy_cmds::layered(d.doc.mode) && !(into && whole_pixel_layer(&clip)))
+        && let Some(layers) = clip.layers.as_deref().filter(|_| crate::layer_copy_cmds::layered(d.doc.mode))
     {
         return paste_layers(s, layers, dx, dy, board);
     }

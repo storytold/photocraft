@@ -42,7 +42,8 @@ fn a_pixel_layer_pastes_as_a_copy_of_the_layer() {
     s.execute("edit.paste", json!({})).unwrap();
     assert_eq!(names(&s), ["Background", "Blue", "Blue"]);
     assert_eq!(s.active().unwrap().active_layer, s.active().unwrap().doc.layers.last().map(|l| l.id), "above the active layer");
-    assert_eq!((active(&s).opacity, active(&s).blend), (0.5, BlendMode::Multiply));
+    assert_eq!((active(&s).opacity, active(&s).blend, bounds(&s)), (0.5, BlendMode::Multiply, Rect::new(60, 30, 80, 50)));
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("Duplicate Layer"));
 
     // In another document it is centred on the selection, as copied pixels are.
     s.execute("file.new", json!({"width": 90, "height": 60, "background": "white"})).unwrap();
@@ -66,7 +67,8 @@ fn a_background_pastes_as_a_normal_layer_of_its_name() {
     assert!(doc.is_background(background) && s.active().unwrap().active_layer != Some(background));
 }
 
-/// Paste Into takes the pixels of a layer copied whole, also of a locked one, which would refuse the mask.
+/// Paste Into takes the pixels of a layer copied whole, also of a locked one, which would refuse the mask. The
+/// clipboard keeps the layer for the next Paste.
 #[test]
 fn paste_into_takes_the_pixels() {
     let mut s = session();
@@ -79,4 +81,6 @@ fn paste_into_takes_the_pixels() {
     assert!(active(&s).mask.is_some());
     assert_eq!(bounds(&s), Rect::new(10, 10, 30, 30));
     assert_eq!(s.active().unwrap().history.undo_label(), Some("Paste Into"));
+    s.execute("edit.paste", json!({})).unwrap();
+    assert_eq!(active(&s).name, "Blue");
 }
