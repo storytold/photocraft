@@ -6,15 +6,18 @@
 //! whether that bar shows are in `Preferences::workspace_extras` by workspace id. [`ShellUi`] is the serialisable
 //! shell state of `UiState`.
 
-use craft::behavior::IconId;
 use craft::behavior::dock::{NamedWorkspace, WorkspaceChrome, WorkspaceError, WorkspaceKeeps, WorkspaceSet};
+use craft::behavior::{ColumnWidth, IconId};
 use craft::keymap::{CommandRef, Mods};
+use craft::ui::choice::Checkbox;
 use craft::ui::contract::overlay::{OverlayFit, ViewportShare};
-use craft::ui::contract::{Bind, CommandSet as _, Entry};
+use craft::ui::contract::{Bind, CommandSet as _, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::{ButtonPlace, DialogResult, PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::docking::{WorkspaceAsk, WorkspaceCommands, run_workspace, workspace_states};
+use craft::ui::layout::{CellAlign, GridFit};
+use craft::ui::layout_components::{Grid, Stack};
 use craft::ui::patterns::dock::{HostedDeleteWorkspace, HostedNewWorkspace, NewWorkspace};
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
+use craft::ui::patterns::form_dialogs::{CustomContext, DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use craft::ui::runtime::commands::CommandState;
 use craft::ui::runtime::env::Label;
 use craft::ui::shell::OptionsBarPlace;
@@ -674,13 +677,52 @@ fn open_custom_par(app: &mut PhotocraftApp) -> Result<Value, String> {
 fn open_extras(app: &mut PhotocraftApp) -> Result<Value, String> {
     let included = serde_json::to_value(app.ui.view.in_extras).unwrap_or_default();
     let mut fields = DialogFields::new();
-    let mut params = Vec::new();
-    for (key, label) in extras_options() {
-        let on = included.get(key).and_then(Value::as_bool).unwrap_or(true);
-        fields.set(key, FieldValue::Bool(on));
-        params.push(Param::new(key, label, ParamKind::bool(on)));
+    for (key, _) in extras_options() {
+        fields.set(key, FieldValue::Bool(included.get(key).and_then(Value::as_bool).unwrap_or(true)));
     }
+    let boxes = Param::custom("items", Label::Empty, extras_columns).full_width().companions(extras_options().map(|(key, _)| key)).on_set(set_extras_item);
+    let params = vec![
+        Param::content_line("checkedNote", tl!("View > Extras shows and hides the checked items.")),
+        Param::content_line("uncheckedNote", tl!("Unchecked items stay as they are.")),
+        boxes,
+    ];
     open_form(app, EXTRAS_OPTIONS, "Show Extras Options", fields, params)
+}
+
+/// The Show Extras Options checkboxes in two columns. Each column is drawn whole, so Tab goes down the first and then
+/// down the second.
+fn extras_columns(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomContext) -> egui::Response {
+    const COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::Content];
+    let items = extras_options();
+    let shown = Grid::new(COLUMNS).fit(GridFit::Fixed).cells(CellAlign::Top).show(ui, |ui, _| {
+        for column in items.chunks(items.len().div_ceil(COLUMNS.len())) {
+            Stack::new().show(ui, |ui, _| {
+                for (key, label) in column {
+                    let was = fields.bool(key).unwrap_or(false);
+                    let mut on = was;
+                    let check = Checkbox::new(Bind::bound(&mut on)).label(*label);
+                    match cx.part_key(key) {
+                        Some(part) => check.automation_key(part).show(ui),
+                        None => check.show(ui),
+                    };
+                    if on != was {
+                        fields.set(*key, FieldValue::Bool(on));
+                    }
+                }
+            });
+        }
+    });
+    shown.output
+}
+
+/// Automation sets one checkbox: only a known item, and only to true or false.
+fn set_extras_item(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
+    if !extras_options().iter().any(|(item, _)| *item == key) {
+        return Err(format!("`{key}` is not a Show Extras Options item"));
+    }
+    let on = value.as_bool().ok_or_else(|| format!("`{key}` takes true or false"))?;
+    fields.set(key, FieldValue::Bool(on));
+    Ok(())
 }
 
 fn open_preview32(app: &mut PhotocraftApp) -> Option<Result<Value, String>> {
@@ -1113,6 +1155,10 @@ fn extras_options() -> [(&'static str, &'static str); 13] {
 #[cfg(test)]
 #[path = "workspace_reset_captured_toolbar_tests.rs"]
 mod workspace_reset_captured_toolbar_tests;
+
+#[cfg(test)]
+#[path = "show_extras_options_layout_tests.rs"]
+mod show_extras_options_layout_tests;
 
 #[cfg(test)]
 #[path = "workspace_id_clash_tests.rs"]
