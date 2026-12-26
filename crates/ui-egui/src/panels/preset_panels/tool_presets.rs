@@ -69,7 +69,8 @@ pub(crate) fn reconcile_selection(app: &mut PhotocraftApp) {
         app.ui.presets_ui.tool_selection = None;
         return;
     };
-    // A key that was put back or set without its row (the brush picker's Escape) stands for the row it names now.
+    // A key set without a row of its own, or with a row captured for another key, stands for the row it names now.
+    // The brush picker's Escape is not such a case: `restore_selection` sets the key together with its stored row.
     if app.ui.presets_ui.tool_selection.as_ref().is_none_or(|s| &s.key != key) {
         let key = key.clone();
         remember_selection(app, &key);
