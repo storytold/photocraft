@@ -606,12 +606,14 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
     let amount = num(p, "amount", 75.0).clamp(0.0, 100.0) / 100.0;
     let transparency = p.get("transparency").and_then(Value::as_bool).unwrap_or(true);
     let matte = indexed_matte(s, p)?;
+    let tool_matte = matches!(p.get("matte").and_then(Value::as_str), Some("foreground" | "background"));
     let settings = &s.color().settings;
     let default_gray = settings.working_gray == craft_cms::Builtin::DotGain20Compat.id();
     let options = TransformOptions { intent: settings.intent(), bpc: settings.bpc, ..Default::default() };
     let view_before = crate::channel_cmds::view_before_step(s);
     let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
         crate::channel_cmds::admit_mode(doc, ColorMode::Indexed)?;
+        let mut matte = matte;
         let mut px = composite(doc, !transparency && matte.is_none(), CMD)?;
         // The composite repeats the stored gray sample. Convert it to the RGB space
         // used by Indexed Color before building the palette or blending a matte.
@@ -621,6 +623,11 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
                 let destination = crate::color_cmds::working_profile(ColorMode::Rgb);
                 let transform = craft_cms::cached(&source, &destination, options).map_err(|e| bad(CMD, e.to_string()))?;
                 let mut rgb = [0.0; 16];
+                // Tool swatches were resolved in the document's gray profile.
+                if tool_matte && let Some(color) = matte.as_mut() {
+                    transform.eval(&color[..1], &mut rgb).map_err(|e| bad(CMD, e.to_string()))?;
+                    color.copy_from_slice(&rgb[..3]);
+                }
                 for pixel in &mut px {
                     transform.eval(&pixel[..1], &mut rgb).map_err(|e| bad(CMD, e.to_string()))?;
                     pixel[..3].copy_from_slice(&rgb[..3]);

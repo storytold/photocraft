@@ -43,3 +43,21 @@ fn exact_rgb_keeps_the_stored_color() {
     s.execute("image.mode.indexedColor", json!({"palette":"exact", "dither":"none"})).unwrap();
     assert_eq!(s.active().unwrap().doc.layers[0].surface().unwrap().rgba(0, 0), before);
 }
+
+#[test]
+fn matching_tool_matte_keeps_a_partial_edge_the_same_gray() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 2, "height": 1, "mode": "gray", "background": "transparent"})).unwrap();
+    s.tools.foreground = [0.5, 0.5, 0.5, 1.0];
+    let doc = &s.active().unwrap().doc;
+    let gray = indexed_matte_from_working_rgb(&s, doc, s.tools.foreground).unwrap()[0];
+    s.edit("edge", |doc, _| {
+        let surface = doc.layers[0].surface_mut().unwrap();
+        surface.write_pixel(0, 0, &[gray, 1.0]);
+        surface.write_pixel(1, 0, &[gray, 0.5]);
+        Ok(())
+    }).unwrap();
+    s.execute("image.mode.indexedColor", json!({"palette":"exact", "dither":"none", "matte":"foreground"})).unwrap();
+    let pixels = s.active().unwrap().doc.layers[0].surface().unwrap();
+    assert!((pixels.rgba(0, 0)[0] - pixels.rgba(1, 0)[0]).abs() <= 1.0 / 255.0);
+}
