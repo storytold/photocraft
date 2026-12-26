@@ -458,6 +458,14 @@ fn triangle_press_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Optio
     }
 }
 
+/// Whether an Ellipse or Line press with Shift alone finds the active layer hidden or under Lock All.
+/// It then joins nothing and the options bar decides: New Layer makes a new layer (#33970). Not
+/// measured, so unchanged: Alt, Shift+Alt, a partial lock, and a lock or hiding by the layer's group.
+fn shift_press_skips_active_layer(app: &PhotocraftApp, press: Mods) -> bool {
+    let layer = app.session.active().and_then(|st| st.doc.layer(st.active_layer?));
+    press.shift && !press.alt && layer.is_some_and(|layer| layer.locks.all || !layer.visible)
+}
+
 /// Ellipse press modifiers choose only the component operation (#13227). The framework still
 /// computes live geometry from the modifiers held during the drag. Unmeasured modes, mixed
 /// selections and Ctrl/Cmd chords retain the options bar's rule.
@@ -466,7 +474,7 @@ fn ellipse_press_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option
         return None;
     }
     let st = app.session.active()?;
-    if st.selected_layers().len() != 1 || super::options::selected_shape(&app.session).is_none() {
+    if st.selected_layers().len() != 1 || super::options::selected_shape(&app.session).is_none() || shift_press_skips_active_layer(app, press) {
         return None;
     }
     match (press.shift, press.alt) {
@@ -498,6 +506,10 @@ fn press_path_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option<&'
     // The engine applies inversion to the whole path, including an appended component.
     // For Line's press shortcut, retain the options-bar behavior on inverted targets.
     if kind == ShapeKind::Line && matches!(&st.doc.layer(id)?.content, photocraft_doc::LayerContent::Shape(shape) if shape.path.inverted) {
+        return None;
+    }
+    // Rectangle and Polygon are not measured on a locked or hidden layer.
+    if kind == ShapeKind::Line && shift_press_skips_active_layer(app, press) {
         return None;
     }
     match (press.shift, press.alt) {
