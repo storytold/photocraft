@@ -29,6 +29,13 @@ fn auto_commands_stretch_the_targeted_inks_in_one_step() {
             for (index, channel) in d.doc.channels.iter().enumerate() {
                 if single && index != 1 {
                     assert_eq!(channel.surface, before.channels[index].surface);
+                } else if !single && command == "image.autoContrast" {
+                    let low = before.channels[index].surface.pixel(12, 2)[0];
+                    let high = before.channels[index].surface.pixel(2, 2)[0];
+                    let range = (207.0 - 95.0) / 255.0;
+                    let mapped = |v: f32| (v - 95.0 / 255.0) / range;
+                    assert!((channel.surface.pixel(12, 2)[0] - mapped(low)).abs() <= 1.0 / 255.0);
+                    assert!((channel.surface.pixel(2, 2)[0] - mapped(high)).abs() <= 1.0 / 255.0);
                 } else {
                     assert_eq!(channel.surface.pixel(2, 2)[0], 1.0);
                     assert_eq!(channel.surface.pixel(12, 2)[0], 0.0);
@@ -50,4 +57,15 @@ fn flat_inks_do_not_create_a_history_state() {
         assert_eq!(s.active().unwrap().history.past_len(), steps);
         assert_eq!(s.active().unwrap().doc, before);
     }
+}
+
+#[test]
+fn explicit_color_indices_only_stretch_the_named_inks() {
+    let mut s = bands(false);
+    let before = s.active().unwrap().doc.clone();
+    s.execute("image.autoTone", json!({"target":{"colors":[0, 2]}})).unwrap();
+    let channels = &s.active().unwrap().doc.channels;
+    assert_eq!(channels[1].surface, before.channels[1].surface);
+    assert_ne!(channels[0].surface, before.channels[0].surface);
+    assert_ne!(channels[2].surface, before.channels[2].surface);
 }
