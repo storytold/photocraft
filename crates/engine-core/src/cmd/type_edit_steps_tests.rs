@@ -339,16 +339,18 @@ fn a_step_sets_the_folded_entry_of_a_new_text_made_without_the_key() {
 #[test]
 fn a_watched_entry_is_found_after_steps_before_it() {
     let mut s = session();
-    let id = s.execute("type.create", json!({"x": 10, "y": 50, "text": "", "size": 20, "coalesce": "type-1"})).unwrap()["layer"].as_u64().unwrap();
-    append(&mut s, id, "type-1", "Hello");
-    append(&mut s, id, "type-1", "X");
+    // An existing text, after another step: each change is an entry of its own.
+    let id = s.execute("type.create", json!({"x": 10, "y": 50, "text": "Hi", "size": 20})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("type.create", json!({"x": 10, "y": 80, "text": "Other", "size": 20})).unwrap();
+    append(&mut s, id, "type-2", "!");
+    append(&mut s, id, "type-2", "?");
     let len = s.journal.len();
     s.journal.push(("watched".into(), json!({})));
     for (job, directions) in [(1, &["back"][..]), (2, &["forward", "back", "forward"])] {
         let job = crate::jobs::JobId(job);
         s.watch_journal_entry(job, s.journal.len() - 1);
         for direction in directions {
-            step(&mut s, "type-1", direction);
+            step(&mut s, "type-2", direction);
         }
         let at = s.unwatch_journal_entry(job).unwrap();
         assert_eq!(s.journal[at].0, "watched", "{directions:?}: {:?}", s.journal);
