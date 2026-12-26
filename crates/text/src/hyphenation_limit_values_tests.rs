@@ -232,6 +232,53 @@ fn a_layer_the_kept_block_cannot_take_does_not_stop_the_others() {
     assert_eq!(crate::psd::keep_txt2(&[(0, &big), (1, &small)], Some(&file)), kept);
 }
 
+/// A save with no block to keep cannot take capitalized words off into one: the count names the
+/// layers that lose it, and not the ones that have nothing to lose. Same for a layer the kept block
+/// has no object for, or an object of other text.
+#[test]
+fn layers_the_kept_block_has_no_object_for_are_counted() {
+    let off = ParagraphStyle { hyphenate_capitalized: false, ..Default::default() };
+    let capitalized_off = boxed("One", 20.0, 100.0, off.clone());
+    let plain = boxed("Two", 20.0, 100.0, ParagraphStyle::default());
+    assert_eq!(crate::psd::keep_txt2_counting(&[(0, &capitalized_off), (1, &plain)], None), (Vec::new(), 1));
+
+    let block = crate::psd::build_txt2(&[(0, &capitalized_off)], None);
+    // No object at slot 1 of the block.
+    assert_eq!(crate::psd::keep_txt2_counting(&[(0, &capitalized_off), (1, &capitalized_off)], Some(&block)).1, 1);
+    assert_eq!(crate::psd::keep_txt2_counting(&[(0, &capitalized_off), (1, &plain)], Some(&block)).1, 0);
+    // An object whose text is no longer the layer's.
+    let mut edited = capitalized_off.clone();
+    edited.text = "Other".into();
+    edited.paragraphs[0].len = 5;
+    assert_eq!(crate::psd::keep_txt2_counting(&[(0, &edited)], Some(&block)).1, 1);
+    // A block that is not one.
+    assert_eq!(crate::psd::keep_txt2_counting(&[(0, &capitalized_off)], Some(b"junk")).1, 1);
+}
+
+/// An object whose paragraph run list is empty is given runs when capitalized words are off, in a
+/// rebuilt block and in a kept one: the setting would be lost on reopen otherwise.
+#[test]
+fn an_empty_paragraph_run_list_is_given_runs_for_capitalized_words() {
+    let off = ParagraphStyle { hyphenate_capitalized: false, ..Default::default() };
+    let layer = boxed("One\nTwo", 20.0, 100.0, off.clone());
+    let block = crate::psd::build_txt2(&[(0, &layer)], None);
+    let mut file = crate::psd::parse_txt2(&block).unwrap();
+    let Some(E::Array(objects)) = file.get_mut("1").and_then(|o| o.get_mut("1")) else { panic!("text objects") };
+    objects[0].get_mut("0").and_then(|m| m.get_mut("5")).unwrap().set("0", E::Array(vec![]));
+    let E::Dict(items) = &file else { panic!("a dictionary") };
+    let file = crate::engine_data::write_bare(items);
+    let capitalized = |block: &[u8]| txt2_paragraphs(block).iter().map(|p| p.1.get("15").and_then(E::as_bool)).collect::<Vec<_>>();
+
+    let all_off = |block: &[u8]| {
+        let runs = capitalized(block);
+        !runs.is_empty() && runs.iter().all(|c| *c == Some(false))
+    };
+    assert!(all_off(&crate::psd::build_txt2(&[(0, &layer)], Some(&file))));
+    let (kept, refused) = crate::psd::keep_txt2_counting(&[(0, &layer)], Some(&file));
+    assert!(all_off(&kept));
+    assert_eq!(refused, 0);
+}
+
 /// The import reads a limited number of paragraph runs, and capitalized words are only in them: a
 /// layer with more paragraphs than that gets fewer runs, and settings that differ between more
 /// pieces than the import reads are refused rather than lost past its limit.

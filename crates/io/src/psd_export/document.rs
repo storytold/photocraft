@@ -225,7 +225,7 @@ fn export_supported_document(
             let (block, refused) = photocraft_text::psd::keep_txt2_counting(&text_layers, previous.as_deref());
             if refused > 0 {
                 ex.warnings.push(format!(
-                    "the hyphenation settings of {refused} type layer(s) were not written to the file's text block: the paragraph runs are too large or too many to split"
+                    "the hyphenation settings of {refused} type layer(s) were not written to the file's text block (no object for the layer, or its paragraph runs are too large or too many to split): capitalized words may hyphenate again on reopen"
                 ));
             }
             block

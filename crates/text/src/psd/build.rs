@@ -794,6 +794,15 @@ fn txt2_hyphenation(p: &ParagraphStyle) -> [(&'static str, E); 7] {
 /// they still are, or when the split would leave more runs than the import reads, rather than one
 /// paragraph's settings written over the others. The model is not left half written then.
 fn set_txt2_hyphenation(model: &mut E, layer: &TextLayer) -> Result<(), Txt2Error> {
+    // Capitalized words kept whole are only in the paragraph runs. A model that has none (the bare
+    // one a file with only the older Photoshop's objects gets, or one whose run list is empty) is
+    // given them, or the setting would not be saved.
+    if layer.paragraphs.iter().any(|p| !p.style.hyphenate_capitalized) && !matches!(model.path(&["5", "0"]), Some(E::Array(runs)) if !runs.is_empty()) {
+        let text = model.get("0").and_then(E::as_str).unwrap_or_default().to_string();
+        let mut paragraphs = model.get("5").filter(|p| matches!(p, E::Dict(_))).cloned().unwrap_or_else(E::dict);
+        paragraphs.set("0", default_paragraph_runs(&text));
+        model.set("5", paragraphs);
+    }
     // Each paragraph run's end in UTF-16 units of the engine text (its last `\r` belongs to the last run).
     let mut ends: Vec<(i64, [(&'static str, E); 7])> = Vec::new();
     let (mut byte, mut at) = (0usize, 0i64);
@@ -985,24 +994,38 @@ pub fn keep_txt2(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>) -> Vec<
 /// [`keep_txt2`], and the number of layers whose hyphenation settings the block could not take:
 /// their paragraph runs lose the settings they held (the layer's own type data then says them
 /// on reopen, but for capitalized words, which only the block can hold) instead of keeping the
-/// values from before the edit.
+/// values from before the edit. A layer that has no object in the block to take them (no block,
+/// no object at its slot, or text the object no longer has) is counted when it keeps capitalized
+/// words off, the one setting only the block can hold.
 pub fn keep_txt2_counting(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>) -> (Vec<u8>, usize) {
-    let Some(previous) = previous else { return (Vec::new(), 0) };
+    let Some(previous) = previous else { return (Vec::new(), objects.iter().filter(|(_, l)| holds_capitalized_off(l)).count()) };
     let (block, refused) = refresh_txt2_hyphenation(objects, previous);
     (block.unwrap_or_else(|| previous.to_vec()), refused)
+}
+
+/// Whether `layer` keeps capitalized words whole off in some paragraph, a setting only the shared
+/// text block holds.
+fn holds_capitalized_off(layer: &TextLayer) -> bool {
+    layer.paragraphs.iter().any(|p| !p.style.hyphenate_capitalized)
 }
 
 /// [`keep_txt2`]'s block, or `None` when it would be `previous` itself, with the number of layers
 /// whose settings could not be written.
 fn refresh_txt2_hyphenation(objects: &[(i32, &TextLayer)], previous: &[u8]) -> (Option<Vec<u8>>, usize) {
-    let Some(mut block) = parse_txt2(previous) else { return (None, 0) };
+    let lost = || objects.iter().filter(|(_, l)| holds_capitalized_off(l)).count();
+    let Some(mut block) = parse_txt2(previous) else { return (None, lost()) };
     let before = block.clone();
-    let Some(E::Array(slots)) = block.get_mut("1").and_then(|o| o.get_mut("1")) else { return (None, 0) };
+    let Some(E::Array(slots)) = block.get_mut("1").and_then(|o| o.get_mut("1")) else { return (None, lost()) };
     let mut refused = 0;
     for (index, layer) in objects {
-        let Some(model) = usize::try_from(*index).ok().and_then(|i| slots.get_mut(i)).and_then(|o| o.get_mut("0")) else { continue };
+        let Some(model) = usize::try_from(*index).ok().and_then(|i| slots.get_mut(i)).and_then(|o| o.get_mut("0")) else {
+            refused += usize::from(holds_capitalized_off(layer));
+            continue;
+        };
         let text = model.get("0").and_then(E::as_str).unwrap_or_default();
-        if text.strip_suffix('\r').unwrap_or(text).replace('\r', "\n") == layer.text {
+        if text.strip_suffix('\r').unwrap_or(text).replace('\r', "\n") != layer.text {
+            refused += usize::from(holds_capitalized_off(layer));
+        } else {
             // A refused layer leaves the other layers' objects alone, and its own settings are
             // taken out of the block rather than left to be read over the layer's new ones.
             let mut updated = model.clone();
@@ -1194,14 +1217,6 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
                 })
                 .collect()
         });
-        // Capitalized words kept whole are only in the paragraph runs. An object that has none (the
-        // bare one a file with only the older Photoshop's objects gets) is given them, or the setting
-        // would not be saved.
-        if layer.paragraphs.iter().any(|p| !p.style.hyphenate_capitalized) && !matches!(model.path(&["5", "0"]), Some(E::Array(_))) {
-            let mut paragraphs = model.get("5").filter(|p| matches!(p, E::Dict(_))).cloned().unwrap_or_else(E::dict);
-            paragraphs.set("0", default_paragraph_runs(&text));
-            model.set("5", paragraphs);
-        }
         model.set("0", E::String(text));
         set_txt2_hyphenation(&mut model, layer)?;
         match model.get_mut("6") {
