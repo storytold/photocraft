@@ -125,7 +125,7 @@ fn tile_rects(r: Rect) -> impl Iterator<Item = Rect> {
     rows.flat_map(move |cy| cols.clone().map(move |cx| Rect::new((cx * t) as i32, (cy * t) as i32, ((cx + 1) * t) as i32, ((cy + 1) * t) as i32).intersect(&r)))
 }
 
-const TOO_SPARSE: &str = "the adjustment would have to fill too large an area around the pixels the layer holds";
+pub(crate) const TOO_SPARSE: &str = "the adjustment would have to fill too large an area around the pixels the layer holds";
 
 /// Refuse adjustments that would materialize too much previously unstored pixel data.
 pub(crate) fn check_adjustment_tile_budget(area: Rect, stored: usize, format: &photocraft_color::PixelFormat) -> Result<(), String> {
@@ -139,11 +139,24 @@ pub(crate) fn check_adjustment_tile_budget(area: Rect, stored: usize, format: &p
 /// than four full-layer copies, and the result is the same as one pass over the whole region.
 pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surface>, mode: photocraft_color::ColorMode) -> Result<(), String> {
     use rayon::prelude::*;
+    let fmt = s.format();
+    if selection.is_none() && fmt == photocraft_color::PixelFormat::RGBA8 && mode == fmt.mode && s.default_bytes()[3] == 0 && map_rgba8(s, adj)? {
+        return Ok(());
+    }
+    let gray = (selection.is_none() && fmt.mode == mode && matches!(fmt, photocraft_color::PixelFormat::GRAY8 | photocraft_color::PixelFormat::GRAYA8))
+        .then(|| gray_channel_table(fmt, adj))
+        .flatten();
+    if let Some(table) = &gray
+        && fmt.alpha
+        && s.default_bytes()[1] == 0
+    {
+        map_transparent_tiles(s, |[v, a]| [if a == 0 { v } else { table[v as usize] }, a])?;
+        return Ok(());
+    }
     let r = s.content_bounds();
     if r.is_empty() {
         return Ok(());
     }
-    let fmt = s.format();
     // Two distant tiles make the content bounds a grid of millions of tiles that hold nothing.
     // Past a budget a transparent default needs only the stored tiles adjusted (the gaps stay
     // transparent); an opaque default would change under the adjustment everywhere in that grid,
@@ -174,11 +187,27 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
     }
     let done: Vec<_> = taken
         .into_par_iter()
-        .flat_map_iter(|(tc, tile)| {
+        .flat_map_iter(|(tc, mut tile)| {
+            let rect = tc.rect();
+            let tr = rect.intersect(&r);
+            if let Some(table) = &gray {
+                let n = fmt.channels();
+                let x = (tr.x0 - rect.x0) as usize * n;
+                let mut data = std::sync::Arc::make_mut(&mut tile).bytes_mut();
+                for row in data.chunks_exact_mut(TILE_SIZE as usize * n).skip((tr.y0 - rect.y0) as usize).take(tr.height() as usize) {
+                    for px in row[x..x + tr.width() as usize * n].chunks_exact_mut(n) {
+                        if !fmt.alpha || px[1] != 0 {
+                            px[0] = table[px[0] as usize];
+                        }
+                    }
+                }
+                drop(data);
+                return vec![(tc, tile)];
+            }
             // A one-tile surface, so `adjusted` reads and writes this tile only.
             let mut one = Surface::new(fmt);
             one.put_tiles([(tc, tile)]);
-            let tr = tc.rect().intersect(&r);
+
             let out = adjusted(&one, tr, adj, selection, mode);
             one.write_region(tr, &out);
             photocraft_raster::scratch::give(out);
@@ -192,6 +221,123 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
         }
     }
     Ok(())
+}
+
+/// Dense storage can be mapped without finding exact bounds. For a sparse surface
+/// retain the bounded path's tile layout: small gaps inside the old bounds acquire
+/// a shared default tile, while large gaps stay absent. Neither needs a pixel pass.
+fn map_transparent_tiles<const N: usize>(surface: &mut Surface, map: impl Fn([u8; N]) -> [u8; N] + Sync) -> Result<bool, String> {
+    map_transparent_tiles_with(surface, |s| s.map_stored_pixels(&map))
+}
+
+fn map_transparent_tiles_with(surface: &mut Surface, map: impl FnOnce(&mut Surface) -> Result<bool, String>) -> Result<bool, String> {
+    let mut missing = Vec::new();
+    if surface.tile_bounds().tile_count() != surface.tile_count() as u64 {
+        let r = surface.content_bounds();
+        let stored = surface.tiles().filter(|(coord, _)| !coord.rect().intersect(&r).is_empty()).count();
+        if !r.is_empty() && unstored_bytes(r, stored as u64, &surface.format()) <= MAX_UNSTORED_BYTES {
+            missing.extend(r.tiles().filter(|coord| surface.tile(*coord).is_none()));
+        }
+    }
+    if !map(surface)? {
+        return Ok(false);
+    }
+    if !missing.is_empty() {
+        let blank = surface.solid_tile(&surface.default_pixel());
+        surface.put_tiles(missing.into_iter().map(|coord| (coord, blank.clone())));
+    }
+    Ok(true)
+}
+
+/// All supported maps preserve a transparent pixel's hidden RGB, including the
+/// surface default and every pixel outside the exact content bounds.
+fn map_rgba8(surface: &mut Surface, adj: &Adjustment) -> Result<bool, String> {
+    match adj {
+        Adjustment::Invert => map_transparent_tiles(surface, |[r, g, b, a]| {
+            let mask = if a == 0 { 0 } else { u8::MAX };
+            [r ^ mask, g ^ mask, b ^ mask, a]
+        }),
+        Adjustment::Threshold { level } => {
+            let cutoff = 100.0 * (level * 255.0).round() - 50.0;
+            map_transparent_tiles(surface, |[r, g, b, a]| {
+                if a == 0 {
+                    return [r, g, b, a];
+                }
+                let sum = 30 * u32::from(r) + 59 * u32::from(g) + 11 * u32::from(b);
+                let v = if sum as f32 > cutoff { 255 } else { 0 };
+                [v, v, v, a]
+            })
+        }
+        Adjustment::HueSaturation { .. } => {
+            let Some(hue) = adjust::ByteHue::prepare(adj) else { return Ok(false) };
+            map_transparent_tiles_with(surface, |s| s.map_stored_pixels_adaptive(adjust::ByteHue::use_palette, || hue.mapper(), |p| hue.pixel(p)))
+        }
+        _ => {
+            let Some([red, green, blue]) = byte_channel_table(adj) else { return Ok(false) };
+            map_transparent_tiles(surface, |[r, g, b, a]| if a == 0 { [r, g, b, a] } else { [red[r as usize], green[g as usize], blue[b as usize], a] })
+        }
+    }
+}
+
+/// A gray output can combine three independently adjusted RGB channels. Sample the
+/// actual grayscale conversion and document transfer, including channel-specific settings.
+fn gray_channel_table(fmt: photocraft_color::PixelFormat, adj: &Adjustment) -> Option<[u8; 256]> {
+    use photocraft_doc::adjust::ToneSpace;
+    if !matches!(
+        adj,
+        Adjustment::Invert
+            | Adjustment::Threshold { .. }
+            | Adjustment::Posterize { .. }
+            | Adjustment::BrightnessContrast { .. }
+            | Adjustment::Exposure { .. }
+            | Adjustment::Levels { space: ToneSpace::Rgb, .. }
+            | Adjustment::Curves { space: ToneSpace::Rgb, .. }
+    ) {
+        return None;
+    }
+    let n = fmt.channels();
+    let bytes = adjusted_ramp(fmt, adj);
+    Some(std::array::from_fn(|i| bytes[i * n]))
+}
+
+/// Sample each channel once through the general path. Only adjustments whose RGB output
+/// depends independently on the corresponding input channel can use a neutral ramp.
+fn byte_channel_table(adj: &Adjustment) -> Option<[[u8; 256]; 3]> {
+    use photocraft_color::PixelFormat;
+    use photocraft_doc::adjust::ToneSpace;
+
+    match adj {
+        Adjustment::Posterize { levels } => {
+            return Some([std::array::from_fn(|i| (adjust::posterize(i as f32 / 255.0, *levels) * 255.0).round() as u8); 3]);
+        }
+        Adjustment::Levels { space: ToneSpace::Rgb, .. }
+        | Adjustment::Curves { space: ToneSpace::Rgb, .. }
+        | Adjustment::BrightnessContrast { .. }
+        | Adjustment::ColorBalance { .. }
+        | Adjustment::Exposure { .. } => {}
+        _ => return None,
+    }
+    let bytes = adjusted_ramp(PixelFormat::RGBA8, adj);
+    Some(std::array::from_fn(|ch| std::array::from_fn(|i| bytes[i * 4 + ch])))
+}
+
+fn adjusted_ramp(fmt: photocraft_color::PixelFormat, adj: &Adjustment) -> Vec<u8> {
+    let rect = Rect::new(0, 0, 256, 1);
+    let px = (0..=255u8)
+        .map(|i| {
+            let v = f32::from(i) / 255.0;
+            [v, v, v, 1.0]
+        })
+        .collect();
+    let mut buf = Buffer { rect, px };
+    adjust::apply_in(adj, &mut buf, adjust::Transfer::for_document(fmt.mode, fmt.sample), None, fmt.mode);
+    let mut bytes = vec![0; 256 * fmt.channels()];
+    for (&px, dst) in buf.px.iter().zip(bytes.chunks_exact_mut(fmt.channels())) {
+        let mut channels = [0.0; 8];
+        let n = photocraft_raster::from_rgba_into(&fmt, px, &mut channels);
+        photocraft_raster::encode_pixel(&fmt, &channels[..n], dst);
+    }
+    bytes
 }
 
 #[cfg(test)]

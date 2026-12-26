@@ -121,6 +121,51 @@ pub struct Tile {
     cell: Arc<spill::Cell>,
 }
 
+/// Source and destination for a contiguous group of stored pixels. The append
+/// case maps straight into reserved storage on a scratch-pool miss.
+enum PixelBlock<'a, const N: usize> {
+    InPlace(&'a mut [[u8; N]]),
+    Copy(&'a [[u8; N]], &'a mut [[u8; N]]),
+    Append(&'a [[u8; N]], &'a mut Vec<u8>),
+}
+
+impl<const N: usize> PixelBlock<'_, N> {
+    fn source(&self) -> &[[u8; N]] {
+        match self {
+            Self::InPlace(pixels) => pixels,
+            Self::Copy(pixels, _) | Self::Append(pixels, _) => pixels,
+        }
+    }
+
+    #[inline]
+    fn apply(self, mut map: impl FnMut([u8; N]) -> [u8; N]) {
+        match self {
+            Self::InPlace(pixels) => {
+                for p in pixels {
+                    *p = map(*p);
+                }
+            }
+            Self::Copy(src, dst) => {
+                let (groups, tail) = src.as_chunks::<4>();
+                let (out, rest) = dst.as_chunks_mut::<4>();
+                for (d, group) in out.iter_mut().zip(groups) {
+                    *d = group.map(&mut map);
+                }
+                for (d, &p) in rest.iter_mut().zip(tail) {
+                    *d = map(p);
+                }
+            }
+            Self::Append(src, dst) => {
+                let (groups, tail) = src.as_chunks::<4>();
+                for group in groups {
+                    dst.extend_from_slice(group.map(&mut map).as_flattened());
+                }
+                dst.extend(tail.iter().copied().flat_map(map));
+            }
+        }
+    }
+}
+
 impl Tile {
     /// Fill a new tile with one encoded pixel, reporting size or allocation failures.
     fn try_filled(format: &PixelFormat, pixel: &[u8]) -> Result<Self, AllocationError> {
@@ -218,13 +263,19 @@ impl Tile {
             return None;
         }
         let ts = TILE_SIZE as usize;
+        let bytes = self.bytes();
+        // Two non-default pixels on opposite corners prove both extents. Dense tiles
+        // then need only these two reads, including when history computes edit damage.
+        if bpp.checked_mul(ts * ts) == Some(bytes.len()) && bytes[..bpp] != *dp && bytes[bytes.len() - bpp..] != *dp {
+            return Some((0, 0, TILE_SIZE as u16, TILE_SIZE as u16));
+        }
         // A row of `dp`, compared block by block: an untouched row (most rows of a soft brush
         // stroke's tiles) costs a few slice compares instead of one per pixel. A pixel differs
         // where any of its bytes does, so the first and last differing bytes give the first and
         // last differing pixels.
         let blank = dp.repeat(ts);
         let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
-        for (y, row) in self.bytes().chunks_exact(ts * bpp).enumerate() {
+        for (y, row) in bytes.chunks_exact(ts * bpp).enumerate() {
             let Some(first) = first_difference(row, &blank) else { continue };
             let Some(last) = last_difference(row, &blank) else { continue };
             x0 = x0.min(first / bpp);
@@ -849,7 +900,7 @@ impl Surface {
     pub fn tile_count(&self) -> usize {
         self.tiles.len()
     }
-    pub fn tiles(&self) -> impl Iterator<Item = (&TileCoord, &Arc<Tile>)> {
+    pub fn tiles(&self) -> impl DoubleEndedIterator<Item = (&TileCoord, &Arc<Tile>)> {
         self.tiles.iter()
     }
     /// The next stored tile in coordinate order, for bounded, resumable surface walks.
@@ -989,6 +1040,111 @@ impl Surface {
             }
         }
         Some(r)
+    }
+
+    /// Apply a pointwise byte operation to every stored pixel, including tile padding.
+    /// Missing tiles and the default pixel are untouched. Returns `Ok(false)` for the wrong
+    /// pixel width, or `Err` if a stored tile could not be read from scratch storage. Callers
+    /// mapping an unbounded surface must preserve its default.
+    pub fn map_stored_pixels<const N: usize>(&mut self, map: impl Fn([u8; N]) -> [u8; N] + Sync) -> Result<bool, String> {
+        self.map_stored_pixels_with(|| &map)
+    }
+
+    /// As [`Self::map_stored_pixels`], with private scratch state per distinct tile.
+    /// State may cache computations; the result must still depend only on the input pixel.
+    pub fn map_stored_pixels_with<const N: usize, F: FnMut([u8; N]) -> [u8; N]>(&mut self, init: impl Fn() -> F + Sync) -> Result<bool, String> {
+        self.map_stored_pixels_adaptive(|_| true, init, |p| p)
+    }
+
+    /// Choose a pointwise map once per block. The cached and direct maps must
+    /// agree on every pixel. Cached state is initialized only on demand per tile.
+    pub fn map_stored_pixels_adaptive<const N: usize, F: FnMut([u8; N]) -> [u8; N]>(
+        &mut self,
+        use_cache: impl Fn(&[[u8; N]]) -> bool + Sync,
+        init: impl Fn() -> F + Sync,
+        direct: impl Fn([u8; N]) -> [u8; N] + Sync,
+    ) -> Result<bool, String> {
+        if N == 0 || self.format.bytes_per_pixel() != N {
+            return Ok(false);
+        }
+        self.note_mutation();
+        // The same full tile can back many coordinates (solid fills in particular).
+        // A pointwise map takes it to the same bytes everywhere; retain that sharing.
+        let mut first = std::collections::HashMap::new();
+        let mut aliases = Vec::new();
+        self.tiles.retain(|&coord, tile| {
+            if Arc::strong_count(tile) > 1 {
+                let canonical = *first.entry(Arc::as_ptr(tile)).or_insert(coord);
+                if canonical != coord {
+                    aliases.push((coord, canonical));
+                    return false;
+                }
+            }
+            true
+        });
+        let visit = |tile: &mut Arc<Tile>| -> Result<(), String> {
+            let mut cached = None;
+            let mut apply = |block: PixelBlock<'_, N>| {
+                if use_cache(block.source()) {
+                    block.apply(cached.get_or_insert_with(&init));
+                } else {
+                    block.apply(&direct);
+                }
+            };
+            if let Some(unique) = Arc::get_mut(tile) {
+                let mut bytes = unique.bytes_mut();
+                // Checked under the write guard: a later health check could see the tile recovered.
+                if bytes.0.is_none() {
+                    return Err("a spilled tile could not be read back".to_string());
+                }
+                for block in bytes.as_chunks_mut::<N>().0.chunks_mut(4096) {
+                    apply(PixelBlock::InPlace(block));
+                }
+                Ok(())
+            } else {
+                // Like Tile::clone, retain an unreadable backing so the transaction detects it.
+                let source = tile.try_bytes()?;
+                let mut bytes = scratch::overwrite_buffer(source.len());
+                let (pixels, trailing_bytes) = source.as_chunks::<N>();
+                if bytes.len() == source.len() {
+                    let (out, extra) = bytes.as_chunks_mut::<N>();
+                    for (src, dst) in pixels.chunks(4096).zip(out.chunks_mut(4096)) {
+                        apply(PixelBlock::Copy(src, dst));
+                    }
+                    extra.copy_from_slice(trailing_bytes);
+                } else {
+                    bytes.clear();
+                    for src in pixels.chunks(4096) {
+                        apply(PixelBlock::Append(src, &mut bytes));
+                    }
+                    bytes.extend_from_slice(trailing_bytes);
+                }
+                // An unchanged tile (all clear, say) stays shared with history, so it is no edit damage.
+                if *bytes == *source {
+                    drop(source);
+                    scratch::give(bytes);
+                    return Ok(());
+                }
+                drop(source);
+                *tile = Arc::new(Tile::from_vec(bytes));
+                Ok(())
+            }
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let result = if self.tiles.len() > 1 {
+            use rayon::prelude::*;
+            self.tiles.par_iter_mut().try_for_each(|(_, tile)| visit(tile))
+        } else {
+            self.tiles.values_mut().try_for_each(visit)
+        };
+        #[cfg(target_arch = "wasm32")]
+        let result = self.tiles.values_mut().try_for_each(visit);
+        for (coord, canonical) in aliases {
+            if let Some(tile) = self.tiles.get(&canonical).cloned() {
+                self.tiles.insert(coord, tile);
+            }
+        }
+        result.map(|()| true)
     }
 
     /// Coarse bounds: union of allocated tile rects.

@@ -79,7 +79,9 @@ fn curves_preserve_shared_tiles_and_respect_local_coverage() {
     let a = TileCoord::containing(0, 0);
     let b = TileCoord::containing(TILE_SIZE, 0);
     let canvas = Rect::new(-3, -2, 2 * TILE_SIZE + 7, TILE_SIZE + 5);
-    for (mode, depth) in [(ColorMode::Cmyk, SampleType::U8), (ColorMode::Cmyk, SampleType::U16), (ColorMode::Rgb, SampleType::F32)] {
+    for (mode, depth) in
+        [(ColorMode::Rgb, SampleType::U8), (ColorMode::Cmyk, SampleType::U8), (ColorMode::Cmyk, SampleType::U16), (ColorMode::Rgb, SampleType::F32)]
+    {
         let fmt = PixelFormat::new(mode, depth, true);
         let adj = crate::adjust_params::from_params("curves", &json!({"points": [[0, 0], [128, 176], [255, 248]]}), None, mode).unwrap();
         let mut source = Surface::new(fmt);
@@ -642,4 +644,138 @@ fn a_thin_far_reaching_merge_area_is_refused_by_its_tiles() {
     assert!(super::check_render_area(Rect::new(0, 0, 4096, 4096), fmt).is_ok(), "an ordinary area renders");
     let err = super::check_render_area(Rect::new(0, 0, 100_000_001, 1), fmt).unwrap_err();
     assert!(err.to_string().contains("tiles"), "{err}");
+}
+
+#[test]
+fn byte_adjustments_match_general_path_across_channel_and_alpha_values() {
+    let r = Rect::new(-3, 5, 253, 7);
+    let mut bytes = Vec::new();
+    for alpha in [false, true] {
+        for v in 0..=255u8 {
+            bytes.extend([v, !v, v.rotate_left(3), if alpha { v } else { 255 }]);
+        }
+    }
+    let source = Surface::from_interleaved(PixelFormat::RGBA8, r, &bytes);
+    let soft = Surface::with_default(PixelFormat::GRAY8, &[0.4]);
+    let mut levels = Adjustment::identity_levels();
+    if let Adjustment::Levels { master, per_channel, .. } = &mut levels {
+        master.gamma = 1.2;
+        per_channel[0].out_black = 0.15;
+        per_channel[2].in_white = 0.85;
+    }
+    let mut curves = Adjustment::identity_curves();
+    if let Adjustment::Curves { per_channel, .. } = &mut curves {
+        for (ch, mid) in per_channel.iter_mut().zip([0.2, 0.55, 0.8]) {
+            *ch = [(0.0, 0.0), (0.5, mid), (1.0, 1.0)].map(|(input, output)| photocraft_doc::adjust::CurvePoint { input, output }).to_vec();
+        }
+    }
+    for adj in [
+        Adjustment::Invert,
+        Adjustment::Posterize { levels: 7 },
+        Adjustment::Threshold { level: 0.5 },
+        levels,
+        curves,
+        Adjustment::HueSaturation {
+            hue: 30.0,
+            saturation: 25.0,
+            lightness: -10.0,
+            colorize: false,
+            ranges: std::array::from_fn(photocraft_doc::adjust::HueRange::neutral),
+            inactive: None,
+        },
+        Adjustment::HueSaturation {
+            hue: -120.0,
+            saturation: 100.0,
+            lightness: 30.0,
+            colorize: true,
+            ranges: std::array::from_fn(photocraft_doc::adjust::HueRange::neutral),
+            inactive: None,
+        },
+        Adjustment::HueSaturation {
+            hue: -33.0,
+            saturation: -17.0,
+            lightness: 23.0,
+            colorize: false,
+            ranges: std::array::from_fn(|i| {
+                let mut range = photocraft_doc::adjust::HueRange::neutral(i);
+                range.lightness = i as f32 * 10.0;
+                range.hue = i as f32 * -7.0;
+                range
+            }),
+            inactive: None,
+        },
+        Adjustment::Exposure { exposure: -1.5, offset: 0.04, gamma: 1.6 },
+        Adjustment::Exposure { exposure: 0.0, offset: 0.0, gamma: 1.0 },
+        Adjustment::ColorBalance { shadows: [-45.0, 23.0, 0.0], midtones: [10.0, -18.0, 33.0], highlights: [40.0, 20.0, -10.0], preserve_luminosity: true },
+        Adjustment::ColorBalance { shadows: [12.0, -3.0, 19.0], midtones: [-33.0, 23.0, 0.0], highlights: [0.0; 3], preserve_luminosity: false },
+        Adjustment::BrightnessContrast { brightness: 23.0, contrast: -18.0, legacy: false },
+        Adjustment::BrightnessContrast { brightness: -13.0, contrast: 34.0, legacy: true },
+    ] {
+        for fmt in [PixelFormat::GRAY8, PixelFormat::GRAYA8] {
+            let gray: Vec<_> = bytes.as_chunks::<4>().0.iter().flat_map(|px| [px[0], px[3]].into_iter().take(fmt.channels())).collect();
+            let original = Surface::from_interleaved(fmt, r, &gray);
+            for selection in [None, Some(&soft)] {
+                let expected = one_pass(&original, &adj, selection, fmt.mode);
+                let mut actual = original.clone();
+                adjust_surface(&mut actual, &adj, selection, fmt.mode).unwrap();
+                assert_eq!(actual.to_interleaved(r), expected.to_interleaved(r));
+                assert_eq!(actual.content_bounds(), expected.content_bounds());
+            }
+        }
+        for selection in [None, Some(&soft)] {
+            let expected = one_pass(&source, &adj, selection, ColorMode::Rgb);
+            let mut actual = source.clone();
+            adjust_surface(&mut actual, &adj, selection, ColorMode::Rgb).unwrap();
+            assert_eq!(actual.to_interleaved(r), expected.to_interleaved(r));
+        }
+    }
+}
+
+#[test]
+fn stored_byte_map_matches_general_storage_and_preserves_shared_clear_pixels() {
+    let fmt = PixelFormat::RGBA8;
+    let r = Rect::new(-5, 3, 3, 5);
+    let mut source = Surface::with_default(fmt, &[0.2, 0.3, 0.4, 0.0]);
+    source.write_region(r, &[0.6, 0.2, 0.4, 0.7].repeat((r.width() * r.height()) as usize));
+    let far = Rect::new(800, 8, 802, 9);
+    source.write_region(far, &[0.7, 0.4, 0.2, 0.0].repeat((far.width() * far.height()) as usize));
+    let clear = photocraft_geom::TileCoord::new(4, 0);
+    source.put_tiles([(clear, source.solid_tile(&source.default_pixel()))]);
+    let mut result = source.clone();
+    let bounds = source.tile_bounds();
+    let before = source.to_interleaved(bounds);
+    let expected = one_pass(&source, &Adjustment::Invert, None, ColorMode::Rgb);
+    adjust_surface(&mut result, &Adjustment::Invert, None, ColorMode::Rgb).unwrap();
+    assert_eq!(result.to_interleaved(bounds), expected.to_interleaved(bounds));
+    assert_eq!(source.to_interleaved(bounds), before);
+    assert!(expected.tiles().map(|(c, _)| c).eq(result.tiles().map(|(c, _)| c)));
+    adjust_surface(&mut result, &Adjustment::Invert, None, ColorMode::Rgb).unwrap();
+    assert_eq!(result.to_interleaved(bounds), before);
+}
+
+#[test]
+fn adaptive_hue_matches_general_across_cached_and_direct_blocks() {
+    let r = Rect::new(0, 0, TILE_SIZE, TILE_SIZE);
+    let bytes: Vec<_> = (0..(TILE_SIZE * TILE_SIZE) as u32)
+        .flat_map(|i| {
+            let rgb = if i / 4096 % 2 == 0 { i.wrapping_mul(0x9e37_79b1) } else { (i % 4) * 0x244322 };
+            let [red, green, blue, _] = rgb.to_le_bytes();
+            [red, green, blue, (i % 256) as u8]
+        })
+        .collect();
+    let source = Surface::from_interleaved(PixelFormat::RGBA8, r, &bytes);
+    let adj = Adjustment::HueSaturation {
+        hue: 30.,
+        saturation: 25.,
+        lightness: -10.,
+        colorize: false,
+        ranges: photocraft_doc::adjust::HueRange::defaults(),
+        inactive: None,
+    };
+    let expected = one_pass(&source, &adj, None, ColorMode::Rgb);
+    for mut actual in [source.clone(), Surface::from_interleaved(PixelFormat::RGBA8, r, &bytes)] {
+        adjust_surface(&mut actual, &adj, None, ColorMode::Rgb).unwrap();
+        assert_eq!(actual, expected);
+    }
+    assert_eq!(source.to_interleaved(r), bytes);
 }

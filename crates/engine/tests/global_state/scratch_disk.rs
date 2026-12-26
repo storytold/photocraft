@@ -167,3 +167,60 @@ fn a_prefix_cache_does_not_keep_composites_of_unreadable_scratch_tiles() {
     spill::configure(None, 0).unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn byte_adjustment_leaves_document_unchanged_when_one_tile_is_unreadable() {
+    spill::use_test_volume_space();
+    let _scratch = crate::lock(&crate::PROCESS);
+    let dir = std::env::temp_dir().join(format!("photocraft-engine-byte-adj-scratch-{}", std::process::id()));
+    spill::configure_for_tests(&dir, 1).unwrap();
+    let mut session = Session::new();
+    let mut doc = Document::new("Mixed scratch", Size::new(512, 256), ColorMode::Rgb, SampleType::U8);
+    let mut layer = Layer::raster("Pixels", PixelFormat::RGBA8);
+    let id = layer.id;
+    // Put two distinct tiles on disk, reload only tile (0, 0) into RAM, then corrupt the scratch file
+    // so tile (0, 0) is readable while tile (1, 0) fails to reload during the adjustment.
+    layer.surface_mut().unwrap().fill_rect(Rect::from_xywh(0, 0, 256, 256), &[0.8, 0.2, 0.1, 1.0]);
+    layer.surface_mut().unwrap().fill_rect(Rect::from_xywh(256, 0, 256, 256), &[0.2, 0.4, 0.6, 1.0]);
+    doc.layers.push(layer);
+    session.add_document(doc, None);
+    session.select_layer(id).unwrap();
+    spill::evict_all_for_tests();
+    assert_eq!(spill::stats().resident_bytes, 0);
+
+    let mut file = spill::scratch_handle_for_tests().unwrap();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    let mut good = Vec::new();
+    file.read_to_end(&mut good).unwrap();
+
+    spill::configure_for_tests(&dir, 16 << 20).unwrap();
+    let retained = session.active().unwrap().doc.clone();
+    let revision = session.active().unwrap().revision;
+    let before_t0 = retained.layer(id).unwrap().surface().unwrap().pixel(10, 10);
+    assert!(retained.layer(id).unwrap().surface().unwrap().tile(TileCoord::new(0, 0)).unwrap().try_bytes().is_ok());
+
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&vec![0; good.len()]).unwrap();
+    file.sync_all().unwrap();
+
+    let result = session.execute("image.adjustments.invert", serde_json::json!({}));
+    assert!(result.is_err(), "direct byte adjustment must fail when a tile is unreadable");
+    assert!(Arc::ptr_eq(&session.active().unwrap().doc, &retained));
+    assert_eq!(session.active().unwrap().revision, revision);
+    assert_eq!(session.active().unwrap().doc.layer(id).unwrap().surface().unwrap().pixel(10, 10), before_t0);
+    // The same adjustment as a smart filter reports the failure, rather than leaving the pixels unfiltered.
+    let (surface, canvas) = (retained.layer(id).unwrap().surface().unwrap(), retained.bounds());
+    let filtered = photocraft_engine::filters::apply_filter_to_surface("image.adjustments.invert", &serde_json::json!({}), surface, canvas, None, canvas);
+    assert!(filtered.is_err(), "a smart filter must not skip an unreadable tile");
+
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&good).unwrap();
+    file.sync_all().unwrap();
+    for (_, tile) in retained.layer(id).unwrap().surface().unwrap().tiles() {
+        tile.try_bytes().unwrap();
+    }
+    assert!(spill::check_integrity().is_ok());
+    drop((session, retained, file));
+    spill::configure(None, 0).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}

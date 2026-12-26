@@ -131,10 +131,17 @@ fn half_opaque_tile_bounds(bytes: &[u8], bpp: usize, wide: bool) -> Option<(u16,
 /// `kind` and `default` before scanning.
 fn cached_bounds(s: &Surface, kind: Kind, default: &[u8], scan: impl Fn(&Tile) -> Option<(u16, u16, u16, u16)>) -> Rect {
     let mut out = Rect::EMPTY;
-    for (coord, t) in s.tiles() {
+    // Start at opposite ends of the tile map. Once their union encloses a whole
+    // tile, nothing inside that tile can extend the exact bounds.
+    let mut tiles = s.tiles();
+    let far = tiles.next_back();
+    for (coord, t) in far.into_iter().chain(tiles) {
+        let o = coord.rect();
+        if !out.is_empty() && out.contains_rect(&o) {
+            continue;
+        }
         let b = tile_bounds(cache(), t, kind, default, || scan(t));
         if let Some((x0, y0, x1, y1)) = b {
-            let o = coord.rect();
             // Saturating: a tile at the far edge of the 32-bit range must not overflow (a panic).
             let r = Rect::new(
                 o.x0.saturating_add(i32::from(x0)),
@@ -223,6 +230,23 @@ fn tile_bounds(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_cached_bounds_include_extrema_off_the_diagonal() {
+        let mut surface = Surface::new(photocraft_color::PixelFormat::RGBA8);
+        let mut content = Rect::EMPTY;
+        let mut opaque = Rect::EMPTY;
+        for (x, y, alpha) in [(-800, -600, 1.0), (800, 600, 1.0), (12, 8, 0.7), (-16, 950, 0.4), (400, -850, 0.9)] {
+            surface.write_pixel(x, y, &[0.3, 0.1, 0.7, alpha]);
+            let point = Rect::new(x, y, x + 1, y + 1);
+            content = content.union(&point);
+            if alpha >= 0.5 {
+                opaque = opaque.union(&point);
+            }
+            assert_eq!(content_bounds(&surface), content);
+            assert_eq!(half_opaque_bounds(&surface), Some(opaque));
+        }
+    }
 
     #[test]
     fn cache_misses_scan_without_holding_the_shared_lock() {

@@ -1756,4 +1756,31 @@ pub(crate) mod tests {
         drop((tile, file));
         let _ = std::fs::remove_dir(&dir);
     }
+
+    #[test]
+    fn map_stored_pixels_reports_unreadable_shared_tile_and_keeps_aliases() {
+        let _serial = READ_FAILURES.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("photocraft-map-read-failure-{}", std::process::id()));
+        let file = Arc::new(ScratchFile::create(&dir).unwrap());
+        let tile = Arc::new(crate::Tile { cell: Cell::new(vec![73; 1024]) });
+        assert_eq!(tile.cell.evict(&file).unwrap(), 1024);
+        let good = tile.cell.slot.lock().unwrap().as_ref().unwrap().1;
+        tile.cell.slot.lock().unwrap().as_mut().unwrap().1.crc32 ^= 1;
+
+        let a = photocraft_geom::TileCoord::new(0, 0);
+        let b = photocraft_geom::TileCoord::new(1, 0);
+        let mut surface = crate::Surface::new(photocraft_color::PixelFormat::RGBA8);
+        surface.put_tiles([(a, tile.clone()), (b, tile.clone())]);
+
+        let result = surface.map_stored_pixels(|[r, g, b, a]: [u8; 4]| [255 - r, 255 - g, 255 - b, a]);
+        assert!(result.is_err(), "unreadable shared tile must report an error instead of Ok(true)");
+        assert!(surface.tile(a).is_some_and(|t| Arc::ptr_eq(t, &tile)));
+        assert!(surface.tile(b).is_some_and(|t| Arc::ptr_eq(t, &tile)));
+        assert!(check_integrity().is_err());
+
+        tile.cell.slot.lock().unwrap().as_mut().unwrap().1 = good;
+        assert_eq!(&*tile.try_bytes().unwrap(), &[73; 1024]);
+        drop((surface, tile, file));
+        let _ = std::fs::remove_dir(&dir);
+    }
 }

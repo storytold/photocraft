@@ -1231,6 +1231,17 @@ pub(crate) fn hdr_toning_mode_refusal(mode: photocraft_color::ColorMode) -> Opti
 
 // ---------- commands ----------
 
+/// [`crate::pixels::adjust_surface`] for a smart filter: `Ok(false)` when the layer is too sparse for
+/// the adjustment, which leaves its pixels alone. `Err` when its pixels could not be read or
+/// allocated, so a render never keeps unfiltered pixels under a filter that can run.
+fn adjust_filter_surface(out: &mut Surface, adj: &photocraft_doc::Adjustment, mode: photocraft_color::ColorMode) -> Result<bool> {
+    match crate::pixels::adjust_surface(out, adj, None, mode) {
+        Ok(()) => Ok(true),
+        Err(e) if e == crate::pixels::TOO_SPARSE => Ok(false),
+        Err(e) => Err(EngineError::Other(e)),
+    }
+}
+
 /// Image › Adjustments run as a smart filter (`image.adjustments.<kind>` recorded on a smart
 /// object): the adjustment applied to a copy of `surf`. `None` for kinds or params it can't run.
 pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_mask: Option<&photocraft_doc::LayerMask>) -> Result<Option<Surface>> {
@@ -1255,7 +1266,7 @@ pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_
         })?;
     } else if kind == "desaturate" {
         let mode = surf.format().mode;
-        if crate::pixels::adjust_surface(&mut out, &super::table::image::image_menu::desaturate_adjustment(), None, mode).is_err() {
+        if !adjust_filter_surface(&mut out, &super::table::image::image_menu::desaturate_adjustment(), mode)? {
             return Ok(None);
         }
     } else if kind == "equalize" {
@@ -1271,7 +1282,7 @@ pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_
     } else {
         let mode = surf.format().mode;
         let Ok(adj) = crate::adjust_params::from_params(kind, p, None, mode).map(crate::adjust_params::image_adjustment) else { return Ok(None) };
-        if crate::pixels::adjust_surface(&mut out, &adj, None, mode).is_err() {
+        if !adjust_filter_surface(&mut out, &adj, mode)? {
             return Ok(None);
         }
     }
