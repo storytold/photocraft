@@ -1,0 +1,76 @@
+//! Layer › Layer Mask is greyed as a whole on a layer with Lock All, with several layers selected and with none, while
+//! the Layers panel still adds a mask to every selected layer (#30512).
+
+use craft::layers::ui::panel::MenuTarget;
+use craft::layers::ui::tree::LayerRowKey;
+use photocraft_engine::Session;
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::panels::layers_tree::{PhotoLayers, row_menu};
+
+/// A document with the pixel layers "One" and "Two" over the Background, "Two" active, and a selection.
+fn app() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
+    app.run("layer.new.layer", json!({"name": "One"})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Two"})).unwrap();
+    app.run("select.rect", json!({"x": 4, "y": 4, "width": 10, "height": 10})).unwrap();
+    app
+}
+
+/// Whether the Layer Mask entry opens: one of its rows is enabled.
+fn opens(app: &PhotocraftApp) -> bool {
+    let rows = crate::menus::menu_rows(app);
+    let mut entries = rows.iter().filter(|row| row.path == ["Layer", "Layer Mask"]).peekable();
+    assert!(entries.peek().is_some(), "the submenu is listed");
+    entries.any(|row| row.enabled)
+}
+
+#[test]
+fn lock_all_and_no_layer_grey_the_entry_and_a_single_lock_does_not() {
+    let mut app = app();
+    assert!(opens(&app));
+    for lock in ["transparency", "pixels", "position"] {
+        app.run("layer.lockLayers", json!({lock: true})).unwrap();
+        assert!(opens(&app), "{lock}");
+        app.run("layer.lockLayers", json!({lock: false})).unwrap();
+    }
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    assert!(!opens(&app), "Lock All");
+    app.run("layer.lockLayers", json!({"all": false})).unwrap();
+    // The toggles and Delete of a mask that is there grey too.
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    assert!(opens(&app), "with a mask");
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    assert!(!opens(&app), "Lock All with a mask");
+    app.run("select.deselectLayers", json!({})).unwrap();
+    assert!(app.session.active().unwrap().doc.selection.is_some());
+    assert!(!opens(&app), "no layer, with a selection");
+    // Not measured, so unchanged: a Lock All of the group around the layer.
+    app.run("layer.select", json!({"name": "One"})).unwrap();
+    app.run("layer.new.groupFromLayers", json!({})).unwrap();
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    assert!(!opens(&app), "the locked group itself");
+    app.run("layer.select", json!({"name": "One"})).unwrap();
+    assert!(opens(&app), "a layer in it");
+}
+
+#[test]
+fn several_layers_grey_the_entry_and_keep_the_panels_add_layer_mask() {
+    let mut app = app();
+    app.run("layer.select", json!({"name": "One", "mode": "add"})).unwrap();
+    assert!(!opens(&app));
+
+    let st = app.session.active().unwrap();
+    let mut target = MenuTarget::new(st.active_layer.map(LayerRowKey::Layer));
+    target.on_selection = true;
+    let tree = PhotoLayers::new(&app, st, &Default::default(), false, None);
+    let menu = row_menu(&app, &tree, &target);
+    let add = menu.iter().find(|e| e.value().is_some_and(|v| v == "layer.layerMask.revealSelection"));
+    assert!(add.is_some_and(|e| e.is_enabled()), "Add Layer Mask in the row menu");
+
+    app.run("layer.layerMask.revealSelection", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.walk().iter().filter(|(_, _, l)| l.mask.is_some()).count(), 2);
+    assert!(!opens(&app), "with masks");
+}

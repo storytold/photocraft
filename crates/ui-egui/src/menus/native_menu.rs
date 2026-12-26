@@ -32,6 +32,8 @@ pub(crate) fn laid_out(app: &mut PhotocraftApp, ctx: &egui::Context) -> Layout {
 }
 
 const PIXEL_ASPECT: &str = "view.pixelAspectRatioCorrection";
+/// Every row of Layer › Layer Mask: an id with a dot at its end stands for all ids that start with it.
+const LAYER_MASK: &str = "layer.layerMask.";
 
 /// Pixel Aspect Ratio Correction while its row is greyed but its command may still run (square pixels, #27926). AppKit
 /// matches a key equivalent against the item it was laid out with, and a greyed item swallows the press, so the row
@@ -41,19 +43,25 @@ fn greyed_but_runnable(app: &PhotocraftApp) -> bool {
 }
 
 /// The rows laid out without a key equivalent, so their press reaches egui: Pixel Aspect Ratio Correction
-/// ([`greyed_but_runnable`]) and the filter whose key is Paste Text Attributes while type is being edited (#28244).
+/// ([`greyed_but_runnable`]), the filter whose key is Paste Text Attributes while type is being edited (#28244), and
+/// Layer › Layer Mask while it is greyed as a whole, where the commands may still run (#30512).
 fn keyless_rows(app: &PhotocraftApp) -> Vec<&'static str> {
     use crate::shortcuts::{TEXT_ATTRIBUTES_KEY_OWNER, text_attributes_key};
-    let rows = [(PIXEL_ASPECT, greyed_but_runnable(app)), (TEXT_ATTRIBUTES_KEY_OWNER, text_attributes_key(app))];
+    let rows = [
+        (PIXEL_ASPECT, greyed_but_runnable(app)),
+        (TEXT_ATTRIBUTES_KEY_OWNER, text_attributes_key(app)),
+        (LAYER_MASK, crate::enable_rules::layer_mask_menu_blocks(app, LAYER_MASK)),
+    ];
     rows.into_iter().filter_map(|(id, keyless)| keyless.then_some(id)).collect()
 }
 
 fn layout(model: &items::MenuModel, ctx: &egui::Context, lang: Lang, keyless: &[&str]) -> Layout {
-    fn clear(nodes: &mut [Node], keyless: &[&str]) {
+    let is_keyless = |id: &str| keyless.iter().any(|k| id == *k || (k.ends_with('.') && id.starts_with(k)));
+    fn clear(nodes: &mut [Node], is_keyless: &dyn Fn(&str) -> bool) {
         for node in nodes {
             match node {
-                Node::Item(item) if keyless.contains(&item.command.id.as_str()) => item.shortcut = None,
-                Node::Submenu { children, .. } => clear(children, keyless),
+                Node::Item(item) if is_keyless(item.command.id.as_str()) => item.shortcut = None,
+                Node::Submenu { children, .. } => clear(children, is_keyless),
                 _ => {}
             }
         }
@@ -64,7 +72,7 @@ fn layout(model: &items::MenuModel, ctx: &egui::Context, lang: Lang, keyless: &[
     let options = LayoutOptions::new(APP_NAME).label(&label).keys(&keys);
     let mut laid = mac_layout(model.source(), &options);
     if !keyless.is_empty() {
-        laid.bar.menus.iter_mut().for_each(|menu| clear(&mut menu.children, keyless));
+        laid.bar.menus.iter_mut().for_each(|menu| clear(&mut menu.children, &is_keyless));
     }
     laid
 }
