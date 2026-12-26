@@ -13,10 +13,11 @@ fn app(selection: bool) -> Box<PhotocraftApp> {
     app
 }
 
-/// The Layer Mask entries the menu shows enabled, sorted.
+/// The Layer Mask entries the menu shows enabled, sorted, without the separators.
 fn enabled(app: &PhotocraftApp) -> Vec<String> {
     let rows = crate::menus::menu_rows(app);
-    let mut ids: Vec<String> = rows.into_iter().filter(|row| row.path == ["Layer", "Layer Mask"] && row.enabled).map(|row| row.command.id).collect();
+    let mut ids: Vec<String> =
+        rows.into_iter().filter(|row| row.path == ["Layer", "Layer Mask"] && row.enabled && !row.command.id.is_empty()).map(|row| row.command.id).collect();
     ids.sort();
     ids
 }
