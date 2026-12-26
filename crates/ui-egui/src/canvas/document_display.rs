@@ -1173,7 +1173,8 @@ fn canvas_controls(
     turned: &mut Option<CanvasView>,
     reported: &mut tools::BodyShown,
 ) -> Option<(photocraft_doc::LayerId, photocraft_doc::Fill)> {
-    let pointer = ui.input(|i| i.pointer.hover_pos());
+    // A dock over the canvas shares its layer: what lies beneath it is not under the pointer.
+    let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|pos| host.window.is_some() || !app.dock_model.covers(*pos));
     let now = ui.input(|i| i.time);
     let primary = host.is_primary(app);
     crate::distort_ui::show_in_canvas(app, ui, rect);
