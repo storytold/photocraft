@@ -1,14 +1,22 @@
 //! #18438: Delete / Backspace with a selection on the Background opens Fill, not Clear.
 
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog};
+use craft::ui::runtime::commands::{CommandRef, EditCommands, FirePhase, FireSource, Fired};
 use craft::ui::runtime::memory::{SaveKey, set_saved_value};
 use egui::{Key, Modifiers};
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::canvas::testing;
 use crate::input::shortcut_dispatch::delete_key_command;
 use crate::input::shortcut_dispatch::tests::{app_harness, tap};
 use crate::state::Tool;
+
+/// What a press of Delete or Backspace fires, run without a drawn window.
+pub(super) fn press_delete(app: &mut PhotocraftApp) {
+    let ctx = app.ctx().clone();
+    super::run_fired(app, &ctx, &[Fired::new(CommandRef::from(EditCommands::Delete), FireSource::Key, FirePhase::Press, 0.0)]);
+}
 
 fn white_background() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
@@ -115,19 +123,16 @@ fn confirming_delete_fill_matches_the_direct_content_aware_command() {
     let mut direct = marked_background();
     direct.run("edit.fill", json!({"contents": "contentAware", "colorAdaptation": true})).unwrap();
 
-    let mut h = app_harness(marked_background());
-    h.hover_at(h.state().last_canvas_rect.center());
-    h.run_steps(2);
-    let before = background_pixels(h.state());
-    tap(&mut h, Key::Delete, Modifiers::NONE);
-    let dialog =
-        h.state().framework.dialogs.open_dialogs().into_iter().find(|d| d.key.as_deref() == Some(crate::fill_ui::COMMAND)).expect("Delete opened Fill");
-    crate::dialogs::testing::confirm(h.state_mut(), dialog.id).unwrap();
+    let mut app = marked_background();
+    let before = background_pixels(&app);
+    press_delete(&mut app);
+    let dialog = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.key.as_deref() == Some(crate::fill_ui::COMMAND)).expect("Delete opened Fill");
+    crate::dialogs::testing::confirm(&mut app, dialog.id).unwrap();
 
-    let after = background_pixels(h.state());
+    let after = background_pixels(&app);
     assert!(before != after, "confirming Fill changes the Background pixels");
     assert!(after == background_pixels(&direct), "the dialog produces the same Background pixels as Fill");
-    assert_eq!(h.state().session.active().unwrap().history.entries(), direct.session.active().unwrap().history.entries());
+    assert_eq!(app.session.active().unwrap().history.entries(), direct.session.active().unwrap().history.entries());
 }
 
 #[test]
@@ -157,17 +162,14 @@ fn custom_clear_shortcut_matches_menu_clear_on_a_background_selection() {
     app.session.edit_prefs(|prefs| {
         prefs.shortcuts.insert("edit.clear".into(), "Shift+F9".into());
     });
-    let mut h = app_harness(app);
-    h.hover_at(h.state().last_canvas_rect.center());
-    h.run_steps(2);
-    let before = background_pixels(h.state());
     let expected_pixels = background_pixels(&expected);
-    assert!(before != expected_pixels, "menu Clear changed the selected pixels");
+    assert!(background_pixels(&app) != expected_pixels, "menu Clear changed the selected pixels");
 
-    tap(&mut h, Key::F9, Modifiers::SHIFT);
-    assert!(!fill_is_open(h.state()), "Clear must not open the Delete key's Fill dialog");
-    assert!(background_pixels(h.state()) == expected_pixels, "the shortcut clears the same pixels as the menu");
-    assert_eq!(h.state().session.active().unwrap().history.entries(), expected.session.active().unwrap().history.entries());
+    testing::shown(&mut app);
+    testing::key(&mut app, Key::F9, Modifiers::SHIFT);
+    assert!(!fill_is_open(&app), "Clear must not open the Delete key's Fill dialog");
+    assert!(background_pixels(&app) == expected_pixels, "the shortcut clears the same pixels as the menu");
+    assert_eq!(app.session.active().unwrap().history.entries(), expected.session.active().unwrap().history.entries());
 }
 
 /// The path tools own Delete, also one held with its letter from Brush: it deletes the selected path or anchors, so a
