@@ -404,12 +404,15 @@ pub fn show_dashed(app: &PhotocraftApp, id: &str) -> bool {
 
 /// Checkmarks of the Type menu's anti-aliasing, orientation and OpenType items, for the layer the
 /// options bar and Properties show: the one being edited, else the active or a selected type layer.
+/// With several selected, anti-aliasing reads the topmost type layer instead (#32316).
 /// Anti-aliasing and orientation stay check items (`Some(false)`) without a type layer: a native
 /// menu can't change an item's kind in place.
 fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     let t = crate::type_tool::target_text(app);
     if let Some(k) = id.strip_prefix("type.antiAlias.") {
-        return Some(t.is_some_and(|t| photocraft_engine::type_extra_cmds::aa_name(t.antialias) == k));
+        // Selected layers come in bottom-to-top order.
+        let topmost = crate::type_tool::formatting_targets(app).pop();
+        return Some(topmost.is_some_and(|(t, _)| photocraft_engine::type_extra_cmds::aa_name(t.antialias) == k));
     }
     if let Some(k) = id.strip_prefix("type.orientation.") {
         return Some(t.is_some_and(|t| (t.orientation == photocraft_doc::text::Orientation::Vertical) == (k == "vertical")));
