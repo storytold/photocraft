@@ -13,7 +13,8 @@
 //!
 //! Existing alpha channels stay alpha channels. Converting back reinterprets the channel data when
 //! the count matches the target (3 → RGB / Lab, 4 → CMYK, 1 → Grayscale), the inverse of the
-//! above; otherwise the printed look is converted.
+//! above. For the RGB triplet converted to Grayscale, Cyan becomes the picture and the
+//! two other inks remain channels. Otherwise the printed look is converted.
 
 use photocraft_color::{Color, ColorMode, PixelFormat};
 use photocraft_doc::{AlphaChannel, Document, Layer, LayerContent};
@@ -234,10 +235,24 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, _p: &Value) -> Resu
     let Some((spots, view)) = s.active().map(|st| (st.doc.channels.iter().map(|c| c.spot.is_some()).collect::<Vec<_>>(), st.channel_view.clone())) else {
         return Err(EngineError::NoDocument);
     };
-    let map: Vec<Option<usize>> = spots.iter().enumerate().map(|(i, &spot)| (!spot).then(|| spots.iter().take(i).filter(|&&sp| !sp).count())).collect();
+    let first_as_gray = mode == ColorMode::Grayscale
+        && s.active().is_some_and(|st| {
+            st.doc.depth == photocraft_color::SampleType::U8
+                && st.doc.channels.len() == 3
+                && ink_names(&st.doc) == ["Cyan", "Magenta", "Yellow"]
+                && (view.all_inks || view.target == ChannelTarget::Composite)
+        });
+    let map: Vec<Option<usize>> = if first_as_gray {
+        vec![None, Some(0), Some(1)]
+    } else {
+        spots.iter().enumerate().map(|(i, &spot)| (!spot).then(|| spots.iter().take(i).filter(|&&sp| !sp).count())).collect()
+    };
     let how = s.edit(crate::color_cmds::mode_step_label(mode), |doc, active| {
         crate::channel_cmds::admit_mode(doc, mode)?;
-        let (inks, others): (Vec<AlphaChannel>, Vec<AlphaChannel>) = std::mem::take(&mut doc.channels).into_iter().partition(|c| c.spot.is_some());
+        let (mut inks, mut others): (Vec<AlphaChannel>, Vec<AlphaChannel>) = std::mem::take(&mut doc.channels).into_iter().partition(|c| c.spot.is_some());
+        if first_as_gray {
+            others = inks.split_off(1);
+        }
         let canvas = doc.bounds();
         // The interleaved output, the rendered look (straight RGBA f32) and one ink plane at a
         // time, all over the canvas: refuse a canvas past the working budget before allocating.
@@ -381,3 +396,7 @@ mod tests;
 #[cfg(test)]
 #[path = "multichannel_background_tests.rs"]
 mod background_tests;
+
+#[cfg(test)]
+#[path = "multichannel_to_gray_tests.rs"]
+mod multichannel_to_gray_tests;
