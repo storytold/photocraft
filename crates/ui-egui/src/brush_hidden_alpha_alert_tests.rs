@@ -36,3 +36,31 @@ fn brush_press_on_a_hidden_alpha_alerts_without_painting_or_adding_history() {
     assert_eq!(steps(&app), history + 1, "the visible target gets one Brush History step");
     assert_ne!(st.doc.channels[0].surface.read_region(st.doc.bounds()), before, "the visible channel is painted");
 }
+
+/// #28468: on a hidden spot channel the Brush, the Eraser and Fill alert; the Pencil, which was not measured, paints.
+#[test]
+fn a_hidden_spot_channel_alerts_for_the_brush_eraser_and_fill_only() {
+    let mut app = app(Tool::Brush);
+    app.run("channel.new", json!({"name": "Ink", "fill": "white"})).unwrap();
+    app.run("channel.options", json!({"channel": "Ink", "indicates": "spot"})).unwrap();
+    app.run("channel.target", json!({"channel": "Ink"})).unwrap();
+    app.run("channel.setVisible", json!({"channel": "Ink", "visible": false})).unwrap();
+    app.sync_views();
+
+    refused(&mut app, "Could not use the brush tool because the target channel is hidden.");
+    app.ui.tool = Tool::Eraser;
+    refused(&mut app, "Could not use the eraser because the target channel is hidden.");
+
+    let ctx = app.ctx().clone();
+    let history = steps(&app);
+    crate::shortcut_dispatch::dispatch(&mut app, &ctx, "edit.fillForeground");
+    assert_eq!(alerts(&app), ["Could not fill because the target channel is hidden."]);
+    assert_eq!(steps(&app), history);
+    let id = app.framework.dialogs.open_dialogs().first().map(|d| d.id).unwrap();
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+
+    app.ui.tool = Tool::Pencil;
+    stroke(&mut app);
+    assert!(alerts(&app).is_empty());
+    assert_eq!(steps(&app), history + 1);
+}

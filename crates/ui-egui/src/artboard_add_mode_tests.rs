@@ -36,8 +36,8 @@ fn last_step(app: &PhotocraftApp) -> Option<String> {
     app.session.active().unwrap().history.entries().last().cloned()
 }
 
-/// A click puts one named, active board of the bar's size at the click, rounded to whole pixels, in one step; the mode
-/// stays on for the next click.
+/// A click puts one named, active board of the bar's size at the click, rounded to whole pixels, in one step, and ends
+/// the mode: the next click places nothing (#33160).
 #[test]
 fn a_click_with_the_mode_on_puts_a_bar_sized_board_at_the_click() {
     let mut app = app_with_selected_board();
@@ -54,9 +54,14 @@ fn a_click_with_the_mode_on_puts_a_bar_sized_board_at_the_click() {
     assert_eq!(st.doc.layers.last().map(|l| l.name.as_str()), Some("Artboard 3"));
     assert_eq!(st.active_layer, Some(st.doc.artboards().last().unwrap().0));
     assert_eq!(last_step(&app).as_deref(), Some("New Artboard"));
-    // The mode stays on; the next click rounds to whole pixels and takes the new selected board's size.
-    assert!(app.ui.artboard_tool.adding);
+    assert!(!app.ui.artboard_tool.adding);
     // An empty spot on the document, in view at the fitted zoom.
+    crate::canvas::testing::frame(&mut app);
+    click(&mut app, 100.4, 200.6);
+    assert_eq!(boards(&app), after);
+    // Switched on again, a click rounds to whole pixels and takes the new selected board's size.
+    app.ui.tool = Tool::Artboard;
+    app.ui.artboard_tool.adding = true;
     crate::canvas::testing::frame(&mut app);
     click(&mut app, 100.4, 200.6);
     assert_eq!(boards(&app).last().copied(), Some(Rect::new(100, 201, 850, 1535)));
@@ -76,6 +81,15 @@ fn with_no_board_the_click_uses_the_bars_tool_option_size() {
     click(&mut app, 40.0, 50.0);
     // The size the bar shows (the iPhone 8/7/6 default), not the canvas's 800 x 600.
     assert_eq!(boards(&app), vec![Rect::new(40, 50, 790, 1384)]);
+    // The first board takes the Background in, as a drawn one does, in the same step (#33188).
+    let doc = &app.session.active().unwrap().doc;
+    assert!(doc.background().is_none());
+    let kids: Vec<&str> = doc.layers.last().unwrap().children().unwrap().iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(kids, ["Layer 0"]);
+    assert_eq!(last_step(&app).as_deref(), Some("New Artboard"));
+    app.run("edit.undo", json!({})).unwrap();
+    assert!(app.session.active().unwrap().doc.background().is_some());
+    assert!(boards(&app).is_empty());
 }
 
 /// Every way off the Artboard tool turns the mode off: selecting another tool and coming back, and the Shift+V

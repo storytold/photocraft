@@ -149,7 +149,7 @@ fn the_kept_guides_include_the_drag_start_box() {
 }
 
 #[test]
-fn a_locked_group_keeps_no_start_box_guide_the_drag_did_not_show() {
+fn a_locked_group_keeps_the_guide_of_its_layers_start_box() {
     let (mut app, _) = test_document();
     let group = app.session.active().unwrap().active_layer.unwrap();
     app.run("layer.groupLayers", json!({})).unwrap();
@@ -159,10 +159,10 @@ fn a_locked_group_keeps_no_start_box_guide_the_drag_did_not_show() {
     tool_event(&mut app, ToolEvent::Down { x: 675.0, y: 460.0, pressure: 1.0 }, m);
     tool_event(&mut app, ToolEvent::Move { x: 675.0, y: 470.0, pressure: 1.0 }, m);
     let response = tool_event_response(&mut app, ToolEvent::Move { x: 675.0, y: 480.0, pressure: 1.0 }, m);
-    assert!(!vertical_at(&response.snapped, 600.0), "a group's start box is no target of the drag: {:?}", response.snapped);
+    assert!(vertical_at(&response.snapped, 600.0), "the drag lines up with where the group's layer started: {:?}", response.snapped);
     tool_event(&mut app, ToolEvent::Up { x: 675.0, y: 480.0 }, m);
     let held = idle_lines(&mut app);
-    assert!(!vertical_at(&held, 600.0), "the alert keeps only lines the drag showed: {held:?}");
+    assert!(vertical_at(&held, 600.0), "the guide stays with the alert: {held:?}");
 }
 
 #[test]

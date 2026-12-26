@@ -199,7 +199,8 @@ fn rows(app: &PhotocraftApp, first_pattern: Option<String>, preserve: Option<boo
             *row = row.clone().disabled_options(greyed);
         }
     }
-    rows
+    // Enter on a closed list is the dialog's OK, as in the reference application; Space and Alt+Down open the list.
+    rows.into_iter().map(|row| if matches!(row.key.as_str(), "contents" | "scriptName" | "mode") { row.choice_submits_on_enter(true) } else { row }).collect()
 }
 
 /// Photoshop's Fill defaults, which Alt+Reset restores instead of the last-used values; a forced Preserve Transparency
@@ -412,11 +413,12 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
 }
 
 /// Reports a failed `edit.fill` from the Fill dialog or its script dialog: a pattern Indexed Color can't take is an
-/// alert with OK, as in the reference (#17476); anything else goes to the status notice.
+/// alert with OK, as in the reference (#17476); a hidden channel already got its alert from `PhotocraftApp::run`
+/// (#28468); anything else goes to the status notice.
 pub(crate) fn report_error(app: &mut PhotocraftApp, e: String) {
     if e == photocraft_engine::fill_cmds::PATTERN_MODE_REFUSAL {
         let _ = crate::dialogs::alerts::alert(app, tl!(photocraft_engine::fill_cmds::PATTERN_MODE_REFUSAL));
-    } else {
+    } else if e != photocraft_engine::hidden_target::FILL_CHANNEL_HIDDEN {
         crate::notices::error(app, e);
     }
 }
@@ -450,6 +452,8 @@ fn keep_mode(ctx: &egui::Context, key: &str, mode: String) {
 mod color_entry_tests;
 #[cfg(test)]
 mod content_aware_greyed_tests;
+#[cfg(test)]
+mod enter_confirms_tests;
 #[cfg(test)]
 #[path = "fill_history_greyed_tests.rs"]
 mod fill_history_greyed_tests;
