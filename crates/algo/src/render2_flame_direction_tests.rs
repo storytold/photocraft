@@ -38,5 +38,5 @@ fn one_segment_of_a_multi_flame_path_can_turn_a_corner() {
     let mut surface = Surface::new(PixelFormat::RGBA8);
     composite(&mut surface, &flame(&spec, &[path]), Rect::new(0, 0, 400, 300), None);
     let bounds = surface.content_bounds();
-    assert!(bounds.y0 < 200 && bounds.x1 < 130, "{bounds:?}");
+    assert!(!bounds.is_empty() && bounds.y0 < 200 && bounds.x1 < 130, "{bounds:?}");
 }
