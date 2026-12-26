@@ -169,7 +169,12 @@ pub(super) fn merge(s: &mut Session, p: &Value) -> Result<Value> {
         }
         planes.push(gray_plane(d, None, None, ChanRef::Composite)?);
     }
-    let mut out = Document::new(p.get("name").and_then(Value::as_str).unwrap_or("Untitled"), first.size, mode, first.depth);
+    let name = p
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| crate::file_cmds::untitled_name("Untitled", |n| s.documents().iter().any(|d| d.doc.name == n) || s.held_open_named(n)));
+    let mut out = Document::new(name, first.size, mode, first.depth);
     out.resolution_dpi = first.resolution_dpi;
     let fmt = out.pixel_format();
     let cc = mode.color_channels();
@@ -200,5 +205,12 @@ pub(super) fn merge(s: &mut Session, p: &Value) -> Result<Value> {
         s.close(i);
     }
     let i = s.add_unsaved_document(out);
+    if let Some(result) = s.active_mut() {
+        result.history.set_current_label("Merge Channels");
+    }
     Ok(json!({ "document": i }))
 }
+
+#[cfg(test)]
+#[path = "merge_name_history_tests.rs"]
+mod merge_name_history_tests;
