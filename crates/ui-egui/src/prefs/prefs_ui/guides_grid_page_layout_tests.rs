@@ -103,6 +103,10 @@ fn the_rows_list_their_colours_and_styles_and_ok_saves_the_picks() {
 
     pick(&mut h, "Canvas guide color", "Green");
     assert_eq!(shown(&h, "Canvas guide color").as_deref(), Some("Green"));
+    // The artboard rows edit their own settings, not the canvas guides'.
+    pick(&mut h, "Artboard guide color", "Yellow");
+    pick(&mut h, "Artboard guide style", "Dashed Lines");
+    assert_eq!(shown(&h, "Canvas guide style").as_deref(), Some("Lines"));
     pick(&mut h, "Canvas guide style", "Dashed Lines");
     pick(&mut h, "Grid style", "Dots");
     h.get_by_label("Choose smart guide color").click();
@@ -115,6 +119,8 @@ fn the_rows_list_their_colours_and_styles_and_ok_saves_the_picks() {
     ok(&mut h);
     let saved = &h.state().session.prefs().guides_grid_and_slices;
     assert_eq!(saved.guide_color, "#4aff4a");
+    assert_eq!(saved.artboard_guide_color, "#ffff4a");
+    assert_eq!(saved.artboard_guide_style, GuideLineStyle::Dashed);
     assert_eq!(saved.smart_guide_color, "#123456");
     assert_eq!(saved.slice_color, "#123abc", "a colour the list lacks is kept");
     assert_eq!(saved.guide_style, GuideLineStyle::Dashed);
