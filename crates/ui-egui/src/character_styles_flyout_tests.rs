@@ -21,8 +21,18 @@ const LOAD: &str = "Load Default Type Styles";
 const SAVE: &str = "Save Default Type Styles";
 const LOAD_FILE: &str = "Load Character Styles…";
 /// The panel's own entries, in order.
-const ENTRIES: [&str; 9] =
-    ["New Character Style", "Style Options…", "Duplicate Style", "Delete Style", "Redefine Style", LOAD_FILE, "Clear Override", LOAD, SAVE];
+const ENTRIES: [&str; 10] = [
+    "New Character Style",
+    "Style Options…",
+    "Duplicate Style",
+    "Delete Style",
+    "Rename Style",
+    "Redefine Style",
+    LOAD_FILE,
+    "Clear Override",
+    LOAD,
+    SAVE,
+];
 
 /// The app with `panel` in a window of its own. With `document`, it holds a type layer in the style "Loud" with a size
 /// of its own.
@@ -83,7 +93,7 @@ fn the_entries_come_in_order_before_the_docks_own() {
     let mut h = harness("characterStyles", true);
     let rows = crate::panels::panel_docking::customized_rows(h.state(), "characterStyles");
     let groups: Vec<usize> = rows.split(|row| matches!(row, PanelRow::Separator)).map(<[_]>::len).collect();
-    assert_eq!(groups, [2, 4, 1, 2], "a separator between the groups");
+    assert_eq!(groups, [2, 5, 1, 2], "a separator between the groups");
     open_menu(&mut h);
     let shown: Vec<String> = entries(&h, ENTRIES[0]).into_iter().map(|(label, _)| label).collect();
     assert_eq!(shown[..ENTRIES.len()], ENTRIES);

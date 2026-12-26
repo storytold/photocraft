@@ -1013,6 +1013,8 @@ mod cam_no_pixels_alert_tests;
 #[cfg(test)]
 mod character_styles_flyout_tests;
 #[cfg(test)]
+mod character_styles_rename_tests;
+#[cfg(test)]
 mod crystallize_dialog_last_size_tests;
 #[cfg(test)]
 mod custom_pixel_aspect_layout_tests;
