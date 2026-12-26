@@ -71,7 +71,7 @@ fn a_click_paints_the_pixel_drawn_under_the_pointer() {
     assert_eq!(alpha(&h, sx, sy), 0.0);
 }
 
-/// #32407: every view keeps the image's top-left corner on the screen, and Square brings the first view back.
+/// #32407: every view keeps the top-left corner of the image's bounds on the screen, and Square brings the first view back.
 #[test]
 fn a_ratio_keeps_the_top_left_corner_on_the_screen() {
     let corner = |h: &Harness<'static, Box<PhotocraftApp>>| {
@@ -112,5 +112,17 @@ fn a_ratio_keeps_the_corner_in_a_documents_other_view() {
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "view.pixelAspectRatio.anamorphic2To1", json!({})).unwrap();
     let after = h.state().ui.extra_views.get(other).unwrap().center[0];
+    assert!((after * 2.0 - left).abs() < 0.5, "the left edge is as far from the middle as before: {left}, then {after} at twice the width");
+}
+
+/// A new document's ratio is app-wide too: the documents open behind it keep their corner (#32407).
+#[test]
+fn a_new_documents_ratio_keeps_the_corner_of_the_others() {
+    let mut h = harness();
+    let left = h.state().ui.views[0].center[0];
+    let options = craft::ui::patterns::form_dialogs::DocumentOptions { pixel_aspect: "anamorphic2To1".into(), ..Default::default() };
+    crate::dialogs::new_doc_ui::create(h.state_mut(), &options);
+    assert_eq!(h.state().session.active_index(), Some(1), "the new document is in front");
+    let after = h.state().ui.views[0].center[0];
     assert!((after * 2.0 - left).abs() < 0.5, "the left edge is as far from the middle as before: {left}, then {after} at twice the width");
 }

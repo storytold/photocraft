@@ -53,9 +53,10 @@ fn is_options_bar(id: &str) -> bool {
     matches!(id, "window.panel.options" | "window.toggle.options")
 }
 
-/// Shows documents at the pixel aspect ratio `choice`, an entry of View › Pixel Aspect Ratio. In every view the image's
-/// top-left corner on the screen stays where it is (#32407), also out of sight, turned or mirrored, so another ratio
-/// and back shows the same place again. With Overscroll off the canvas centres an image that fits it again.
+/// Shows documents at the pixel aspect ratio `choice`, an entry of View › Pixel Aspect Ratio. In every view the
+/// top-left corner of the image's bounds on the screen stays where it is (#32407), also out of sight, turned or
+/// mirrored, so with Correction on another ratio and back shows the same place again. With Overscroll off the canvas
+/// still keeps the image within its scroll limits and centres one that fits.
 pub(crate) fn choose_pixel_aspect(app: &mut PhotocraftApp, choice: String) {
     let options = &mut app.ui.view;
     let before = options.display_aspect();
