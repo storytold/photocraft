@@ -357,6 +357,46 @@ impl Spine {
         let l = (dx * dx + dy * dy).sqrt().max(1e-6);
         ((a.0 + dx * t, a.1 + dy * t), (dx / l, dy / l))
     }
+
+    /// Indices of interior vertices to keep so that the polyline through them strays at
+    /// most `tol` from the whole polyline (Douglas–Peucker). At most `max` are returned,
+    /// the ones that matter most first, so a path with very many bends stays bounded.
+    fn significant_vertices(&self, tol: f32, max: usize) -> Vec<usize> {
+        let dist = |p: (f32, f32), a: (f32, f32), b: (f32, f32)| {
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let l2 = dx * dx + dy * dy;
+            let t = if l2 > 1e-12 { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+            ((a.0 + dx * t - p.0).powi(2) + (a.1 + dy * t - p.1).powi(2)).sqrt()
+        };
+        // The farthest vertex strictly between `lo` and `hi`, as (distance bits, lo, hi, index).
+        let farthest = |lo: usize, hi: usize| {
+            let mut best = (0.0f32, lo);
+            for k in lo + 1..hi {
+                let d = dist(self.pts[k], self.pts[lo], self.pts[hi]);
+                if d.is_finite() && d > best.0 {
+                    best = (d, k);
+                }
+            }
+            (best.0.to_bits(), lo, hi, best.1)
+        };
+        let mut kept = Vec::new();
+        if self.pts.len() < 3 {
+            return kept;
+        }
+        // Non-negative floats order like their bit patterns.
+        let mut heap = std::collections::BinaryHeap::new();
+        heap.push(farthest(0, self.pts.len() - 1));
+        while let Some((bits, lo, hi, k)) = heap.pop() {
+            if kept.len() >= max || f32::from_bits(bits) <= tol {
+                break;
+            }
+            kept.push(k);
+            heap.push(farthest(lo, k));
+            heap.push(farthest(k, hi));
+        }
+        kept.sort_unstable();
+        kept
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -376,7 +416,7 @@ pub enum FlameType {
     MultipleFlamesPathDirections,
     /// Like `multipleFlamesAlongPath` with strongly varying lengths.
     MultipleFlamesVariousLength,
-    /// A candle flame at the start of each subpath.
+    /// One smooth, tapering candle flame along each subpath.
     CandleLight,
     /// Flames at `interval` along the path, all pointing at `angle`.
     MultipleFlamesOneDirection,
@@ -600,8 +640,60 @@ pub fn flame(spec: &FlameSpec, paths: &[Vec<(f32, f32)>]) -> Vec<Prim> {
         let total = spine.len();
         match spec.flame_type {
             FlameType::OneFlameAlongPath if path.len() >= 2 && total >= 1.0 => draw_flame(&mut out, &spine, width, spec, &mut rng),
-            FlameType::CandleLight | FlameType::OneFlameAlongPath => {
-                // A candle: a short teardrop rising straight up from the start.
+            FlameType::CandleLight => {
+                // A lone point (including the no-path default) supplies just the base.
+                let spine = if total >= 1.0 {
+                    spine
+                } else {
+                    let base = path[0];
+                    Spine::new(vec![base, (base.0, base.1 - width * 3.0)])
+                };
+                let steps = ((spine.len() / 6.0).ceil() as usize).clamp(8, 160);
+                let opacity = spec.opacity.clamp(0.0, 100.0) / 100.0;
+                let turb = spec.turbulent.clamp(0.0, 100.0) / 100.0;
+                let turb = match spec.flame_style {
+                    FlameStyle::Violent => (turb * 1.8 + 0.2).min(2.0),
+                    FlameStyle::Flat => turb * 0.35,
+                    FlameStyle::Normal => turb,
+                };
+                let sway = width * 0.1 * turb;
+                let phase = rng.f() * std::f32::consts::TAU;
+                // Evenly spaced samples, plus up to `MAX_BENDS` significant vertices, the most
+                // significant first, selected with a half-pixel tolerance. The fixed budget
+                // bounds the work on paths with many bends, but the tolerance is not
+                // guaranteed once the budget is used up.
+                const MAX_BENDS: usize = 128;
+                let len = spine.len();
+                let corners: Vec<f32> = spine
+                    .significant_vertices(0.5, MAX_BENDS)
+                    .into_iter()
+                    .filter(|&k| spine.cum[k] > 0.5 && spine.cum[k] < len - 0.5)
+                    .map(|k| spine.cum[k] / len)
+                    .collect();
+                let mut us: Vec<f32> = (0..=steps)
+                    .map(|i| i as f32 / steps as f32)
+                    .filter(|u| *u == 0.0 || *u == 1.0 || corners.iter().all(|c| ((c - u) * len).abs() >= 0.5))
+                    .chain(corners.iter().copied())
+                    .collect();
+                us.sort_by(f32::total_cmp);
+                let sample = |u: f32| {
+                    let ((x, y), (dx, dy)) = spine.at(u * len);
+                    let offset = sway * u * (phase + u * std::f32::consts::TAU * 2.0).sin();
+                    let radius = width * 0.5 * (1.0 - u);
+                    let mut color = flame_colour(u, spec.color);
+                    color[3] *= opacity;
+                    ((x - dy * offset, y + dx * offset), radius, color)
+                };
+                // A single continuous taper, with no overlapping tongues or bright joints.
+                let (mut a, mut ra, mut ca) = sample(us[0]);
+                for &u in &us[1..] {
+                    let (b, rb, cb) = sample(u);
+                    out.push(Prim::capsule(a, b, ra, rb, ca, cb).with_soft(width * 0.15).lighten());
+                    (a, ra, ca) = (b, rb, cb);
+                }
+            }
+            FlameType::OneFlameAlongPath => {
+                // The single-point fallback rises straight up from the start.
                 let base = path[0];
                 let h = length.min(400.0);
                 let candle = Spine::new(vec![base, (base.0, base.1 - h)]);
@@ -1557,6 +1649,23 @@ pub fn picture_frame(spec: &FrameSpec, canvas: Rect) -> Vec<Prim> {
 mod tests {
     use super::*;
     use photocraft_color::{ColorMode, PixelFormat, SampleType};
+
+    #[test]
+    fn significant_vertices_follow_an_error_bound_and_a_budget() {
+        // A shallow zigzag turning 7° at every vertex of a long path keeps them all.
+        let (mut p, mut pts) = ((0.0f32, 0.0f32), vec![(0.0f32, 0.0f32)]);
+        for i in 0..13 {
+            let a = if i % 2 == 0 { 3.5f32 } else { -3.5 }.to_radians();
+            p = (p.0 + 1000.0 * a.cos(), p.1 + 1000.0 * a.sin());
+            pts.push(p);
+        }
+        assert_eq!(Spine::new(pts).significant_vertices(0.5, 128), (1..13).collect::<Vec<_>>());
+        // Collinear points and vertices within the tolerance are dropped.
+        assert!(Spine::new(vec![(0.0, 0.0), (50.0, 0.0), (100.0, 0.2), (200.0, 0.0)]).significant_vertices(0.5, 128).is_empty());
+        // A path with thousands of bends is capped at the budget.
+        let zigzag: Vec<(f32, f32)> = (0..4096).map(|i| (i as f32 * 2.0, if i % 2 == 0 { 0.0 } else { 3.0 })).collect();
+        assert_eq!(Spine::new(zigzag).significant_vertices(0.5, 128).len(), 128);
+    }
 
     #[test]
     fn composite_draws_a_disc_and_respects_the_clip() {
