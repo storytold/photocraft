@@ -642,12 +642,29 @@ pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::String(v)) if matches!(v.as_str(), "replace" | "add" | "subtract" | "intersect") => SelectionMode::parse(v),
         _ => return Err(bad("path.toSelection", "`mode` must be replace, add, subtract or intersect")),
     };
-    let canvas = s.active().ok_or(EngineError::NoDocument)?.doc.bounds();
-    let made = PathMask::new(&path, canvas, aa, feather)?;
+    let (canvas, had_selection) = {
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        (doc.bounds(), doc.selection.is_some())
+    };
+    let raster = vector::fill_rasterizer(&path, vector::DEFAULT_TOLERANCE);
+    // The mask is drawn, and its memory checked, only when it can change the selection: with nothing selected, Subtract
+    // and Intersect leave nothing, and a path whose bounds miss the canvas selects nothing by itself (#29268). A Replace
+    // gives nothing whatever was selected before.
+    let alone = mode == SelectionMode::Replace || !had_selection;
+    let off_canvas = raster.pixel_bounds().is_some_and(|bounds| bounds.intersect(&canvas).is_empty());
+    let nothing_to_draw = (!had_selection && matches!(mode, SelectionMode::Subtract | SelectionMode::Intersect)) || (alone && off_canvas);
+    let made = if nothing_to_draw { None } else { Some(PathMask::new(&raster, canvas, aa, feather)?) };
     let selected = s.edit("Make Selection", |doc, _| {
         let alone = mode == SelectionMode::Replace || doc.selection.is_none();
         // A path that covers no pixel of the canvas selects nothing by itself (#29268).
-        doc.selection = if alone && !made.on_canvas { None } else { sel::try_combine_band(doc.selection.as_ref(), &made.coverage, made.area, mode)? };
+        doc.selection = match &made {
+            Some(made) if !(alone && !made.on_canvas) => sel::try_combine_band(doc.selection.as_ref(), &made.coverage, made.area, mode)?,
+            Some(_) => None,
+            // No mask was drawn because the result was known to be nothing. A selection that has appeared since the command
+            // read it would need the mask, so the command stops rather than guess.
+            None if alone => None,
+            None => return Err(EngineError::Other("the selection changed while the path was made into a selection".into())),
+        };
         Ok(doc.selection.is_some())
     })?;
     Ok(json!({ "selected": selected }))
@@ -662,13 +679,18 @@ struct PathMask {
 }
 
 impl PathMask {
-    /// Draws `path` over its own bounds and the feather's spread, up to the limit a lasso selection has. An inverted path
-    /// has no bounds and is drawn over the canvas. Refused when the mask can't fit in memory.
-    fn new(path: &Path, canvas: Rect, anti_alias: bool, feather: f32) -> Result<Self> {
-        let raster = vector::fill_rasterizer(path, vector::DEFAULT_TOLERANCE);
+    /// Draws `raster` over its own bounds and the feather's spread, up to the reach a lasso selection has past the canvas
+    /// (a lasso with a feather stays within the canvas, so this window can be several canvases). An inverted path has no
+    /// bounds and is drawn over the canvas. Refused, before anything is allocated, when the mask is past the dense working
+    /// memory budget on any platform, and when it can't fit in memory in the browser.
+    fn new(raster: &vector::Rasterizer, canvas: Rect, anti_alias: bool, feather: f32) -> Result<Self> {
         let limit = selection_cmds::selection_limit(canvas);
         let area = raster.pixel_bounds().map_or(canvas, |bounds| selection_cmds::feather_window(bounds, limit, feather));
-        crate::memory_gate::ensure("make the selection", mask_need(area, feather))?;
+        crate::allocation::check_dense(area, mask_bytes_per_pixel(feather), "Make Selection")?;
+        crate::memory_gate::ensure(
+            "make the selection",
+            mask_bytes_per_pixel(feather).saturating_mul(u64::from(area.width())).saturating_mul(u64::from(area.height())),
+        )?;
         let mut coverage = raster.render(area);
         if !anti_alias {
             coverage.iter_mut().for_each(|v| *v = if *v >= 0.5 { 1.0 } else { 0.0 });
@@ -681,12 +703,11 @@ impl PathMask {
     }
 }
 
-/// Bytes the mask over `area` takes at its peak: a feather also holds a pass and the result. Without one, the 8-bit
+/// Bytes a pixel of the mask takes at its peak: a feather also holds a pass and the result. Without one, the 8-bit
 /// selection built from the mask comes on top.
-fn mask_need(area: Rect, feather: f32) -> u64 {
+fn mask_bytes_per_pixel(feather: f32) -> u64 {
     let sample = size_of::<f32>() as u64;
-    let bytes_per_pixel = if feather > 0.0 { 3 * sample } else { sample + 1 };
-    bytes_per_pixel * u64::from(area.width()) * u64::from(area.height())
+    if feather > 0.0 { 3 * sample } else { sample + 1 }
 }
 
 /// Whether the mask `coverage` over `area` selects any pixel of `canvas`.

@@ -303,6 +303,35 @@ fn make_selection_that_does_not_fit_leaves_a_floating_piece_floating() {
     }
 }
 
+/// A result known to be nothing needs no mask, so low memory does not refuse it (#29268): Replace with a path that has no pixel on
+/// the canvas, and Subtract or Intersect with nothing selected, even for a path that crosses it.
+#[test]
+fn make_selection_that_selects_nothing_is_not_refused_for_its_mask() {
+    let room = Room::new(None);
+    let mut s = new_doc();
+    let corners = |x0: i32, x1: i32| json!({"closed": true, "knots": [[x0, -900], [x1, -900], [x1, 1100], [x0, 1100]]});
+    let selected = |s: &Session| s.active().unwrap().doc.selection.is_some();
+    for (x0, x1) in [(500, 2000), (-900, 1300)] {
+        s.execute("path.set", json!({"name": "work", "path": {"subpaths": [corners(x0, x1)]}})).unwrap();
+        room.set(Some(SMALL));
+        let wide = s.execute("path.toSelection", json!({"feather": 5, "mode": "add"}));
+        assert_eq!(wide.is_ok(), x0 == 500, "a path across the canvas is drawn, so refused: {wide:?}");
+        for mode in ["subtract", "intersect"] {
+            let made = s.execute("path.toSelection", json!({"feather": 5, "mode": mode})).unwrap();
+            assert_eq!(made["selected"], json!(false), "{mode}");
+            assert!(!selected(&s), "{mode}");
+        }
+    }
+    // A path off the canvas replaces the selection with nothing.
+    s.execute("path.set", json!({"name": "work", "path": {"subpaths": [corners(500, 2000)]}})).unwrap();
+    room.set(None);
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    room.set(Some(SMALL));
+    let made = s.execute("path.toSelection", json!({"feather": 5})).unwrap();
+    assert_eq!(made["selected"], json!(false));
+    assert!(!selected(&s));
+}
+
 #[test]
 fn everything_passes_without_a_simulation() {
     let _room = Room::new(None);

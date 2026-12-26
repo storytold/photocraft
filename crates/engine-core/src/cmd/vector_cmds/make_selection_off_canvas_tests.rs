@@ -139,6 +139,22 @@ fn a_huge_path_with_the_largest_feather_stays_within_the_lasso_limit() {
     assert_eq!(bounds(&s), Some(CANVAS.inflate(1024)));
 }
 
+/// A feathered path may draw a window of several canvases, so past the dense working memory budget it is refused on every platform,
+/// before anything is allocated, and the selection stays.
+#[test]
+fn a_mask_past_the_working_memory_budget_is_refused_and_keeps_the_selection() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 30000, "height": 30000})).unwrap();
+    s.execute("path.set", json!({"name": "work", "path": {"subpaths": [rect(-1.0e9, -1.0e9, 1.0e9, 1.0e9)]}})).unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    let before = bounds(&s);
+    for feather in [0, 5] {
+        let err = s.execute("path.toSelection", json!({"feather": feather})).unwrap_err().to_string();
+        assert!(err.contains("working memory"), "{err}");
+        assert_eq!(bounds(&s), before, "feather {feather}");
+    }
+}
+
 /// An inverted path covers everything around its shapes. It has no bounds, so the canvas limits it, as before.
 #[test]
 fn an_inverted_path_keeps_to_the_canvas() {
