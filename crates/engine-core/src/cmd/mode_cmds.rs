@@ -606,10 +606,30 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
     let amount = num(p, "amount", 75.0).clamp(0.0, 100.0) / 100.0;
     let transparency = p.get("transparency").and_then(Value::as_bool).unwrap_or(true);
     let matte = indexed_matte(s, p)?;
+    let settings = &s.color().settings;
+    let default_gray = settings.working_gray == craft_cms::Builtin::DotGain20Compat.id();
+    let options = TransformOptions { intent: settings.intent(), bpc: settings.bpc, ..Default::default() };
     let view_before = crate::channel_cmds::view_before_step(s);
     let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
         crate::channel_cmds::admit_mode(doc, ColorMode::Indexed)?;
         let mut px = composite(doc, !transparency && matte.is_none(), CMD)?;
+        // The composite repeats the stored gray sample. Convert it to the RGB space
+        // used by Indexed Color before building the palette or blending a matte.
+        if doc.mode == ColorMode::Grayscale && default_gray {
+            let source = crate::color_cmds::document_profile(doc);
+            if source.same_colors(craft_cms::Builtin::DotGain20Compat.profile()) {
+                let destination = crate::color_cmds::working_profile(ColorMode::Rgb);
+                let transform = craft_cms::cached(&source, &destination, options).map_err(|e| bad(CMD, e.to_string()))?;
+                let mut rgb = [0.0; 16];
+                for pixel in &mut px {
+                    transform.eval(&pixel[..1], &mut rgb).map_err(|e| bad(CMD, e.to_string()))?;
+                    pixel[..3].copy_from_slice(&rgb[..3]);
+                }
+                if doc.icc_profile.is_some() {
+                    doc.icc_profile = Some(destination.to_bytes());
+                }
+            }
+        }
         if let Some(matte) = matte {
             for pixel in &mut px {
                 let alpha = pixel[3].clamp(0.0, 1.0);
@@ -1199,3 +1219,7 @@ mod mode_indexed_matte_none_tests;
 #[cfg(test)]
 #[path = "duotone_ink_count_tests.rs"]
 mod duotone_ink_count_tests;
+
+#[cfg(test)]
+#[path = "gray_to_indexed_brightness_tests.rs"]
+mod gray_to_indexed_brightness_tests;
