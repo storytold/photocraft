@@ -1395,7 +1395,12 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                     target[key] = value.clone();
                 }
             }
-            app.run(id, target)
+            let reply = app.run(id, target)?;
+            // As the first change of an edit it opens the edit's one history state (#32317, #32352).
+            if id.starts_with("type.antiAlias.") || id.starts_with("type.orientation.") {
+                crate::type_tool::name_edit_history(app);
+            }
+            Ok(reply)
         })()),
         // During a text edit, the paragraphs of the selection or of a bare caret, which `formatting_params` leaves out (#31471).
         "type.resetParagraph"
@@ -1849,3 +1854,7 @@ mod transform_presets_on_path_tests;
 #[cfg(test)]
 #[path = "type_edit_paste_automation_tests.rs"]
 mod type_edit_paste_automation_tests;
+
+#[cfg(test)]
+#[path = "type_anti_alias_edit_history_tests.rs"]
+mod type_anti_alias_edit_history_tests;
