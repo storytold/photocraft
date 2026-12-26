@@ -72,6 +72,9 @@ fn smart_blur_oracle(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: 
                 px[c] = acc[c] / wsum;
             }
             unpremul_px(px, ctx.alpha);
+            if ctx.alpha {
+                px[n - 1] = me[n - 1];
+            }
         }
     }
     res
