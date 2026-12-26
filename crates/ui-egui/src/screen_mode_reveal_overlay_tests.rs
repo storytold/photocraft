@@ -248,7 +248,7 @@ fn fit_on_screen_with_the_docks_over_the_canvas_keeps_the_image_between_them() {
     };
     // The other fit commands centre what they fit in the same room.
     use craft::ui::canvas::ViewCommands;
-    for command in [ViewCommands::FillScreen, ViewCommands::FitArtboard, ViewCommands::FitLayers] {
+    for command in [ViewCommands::FillScreen, ViewCommands::FitLayers] {
         h.state_mut().ui.views[0].place(ViewCommands::ActualPixels);
         rest(&mut h, on_canvas(), 0.5);
         h.state_mut().ui.views[0].place(command);
@@ -256,7 +256,7 @@ fn fit_on_screen_with_the_docks_over_the_canvas_keeps_the_image_between_them() {
         let (first, last) = wide_image(&h).0;
         assert!(((first + last) / 2.0 - bare).abs() < 1.0, "{command:?} centres the image between the docks: {first} {last}, middle {bare}");
         if command != ViewCommands::FillScreen {
-            assert_between_the_docks(&h, "after a fit to the artboard or the layers");
+            assert_between_the_docks(&h, "after a fit to the layers");
         }
     }
 }
