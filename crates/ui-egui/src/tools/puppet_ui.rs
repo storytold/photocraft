@@ -453,6 +453,25 @@ pub fn redo(app: &mut PhotocraftApp) -> bool {
     update(app, |s| s.warp.redo(&mut s.solver)).unwrap_or(false)
 }
 
+/// The solver over `surface`'s content under `options`; an error when there is nothing to mesh.
+fn mesh_of(surface: &Surface, options: &PinWarpOptions) -> Result<PuppetPinSolver, String> {
+    let bounds = surface.content_bounds();
+    if bounds.is_empty() {
+        return Err("Could not use Puppet Warp: the layer is empty".into());
+    }
+    let solver = PuppetPinSolver::new(surface.clone(), bounds, options);
+    if solver.is_empty() {
+        return Err("Could not use Puppet Warp: no opaque pixels".into());
+    }
+    Ok(solver)
+}
+
+/// Whether a session could open on a layer with these pixels: the refusal [`begin`] would give (#29675).
+pub(crate) fn check_pixels(ctx: &egui::Context, surface: &Surface) -> Result<(), String> {
+    let settings: PinWarpSettings = memory::saved_value(ctx, &SETTINGS_KEY);
+    mesh_of(surface, &settings.options).map(|_| ())
+}
+
 /// Starts Puppet Warp on the active layer.
 pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str) -> Result<(), String> {
     if let Some(why) = app.session.disabled_reason(command) {
@@ -464,23 +483,17 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str) -> Res
     let (layer, surface, _) = crate::distort_ui::active_pixels(app)?;
     let st = app.session.active().ok_or("no document")?;
     let l = st.doc.layer(layer).ok_or("no layer")?;
-    let bounds = surface.content_bounds();
-    if bounds.is_empty() {
-        return Err("Could not use Puppet Warp: the layer is empty".into());
-    }
+    let mut settings: PinWarpSettings = memory::saved_value(ctx, &SETTINGS_KEY);
+    let solver = mesh_of(&surface, &settings.options)?;
+    let bounds = solver.bounds;
     let opacity = l.opacity * l.fill_opacity;
     let preview_doc = crate::distort_ui::without_layer(&st.doc, layer);
     let image = crate::distort_ui::surface_image(&surface, bounds, 2048);
     let document = st.doc.id;
     let key = app.ui.alloc_id();
-    let mut settings: PinWarpSettings = memory::saved_value(ctx, &SETTINGS_KEY);
     // Mesh shares View › Show › Mesh so the menu and the options bar stay one setting (#18535).
     settings.show_mesh = app.ui.view.show.mesh;
     let textures = PreviewTextures::new(&mut app.texture_serials, format!("puppet-{key}"), PreviewPixels::new(image, [1.0, 1.0]));
-    let solver = PuppetPinSolver::new(surface, bounds, &settings.options);
-    if solver.is_empty() {
-        return Err("Could not use Puppet Warp: no opaque pixels".into());
-    }
     app.distort.puppet = Some(PuppetSession {
         key,
         document,

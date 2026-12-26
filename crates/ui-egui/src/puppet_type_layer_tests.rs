@@ -63,7 +63,7 @@ fn a_selection_a_lock_a_hidden_layer_and_a_targeted_mask_keep_it_greyed() {
         let before = past(&app);
         answer(&mut app, id);
         assert_eq!((active_content(&app), past(&app)), ("Type", before), "{case}: OK rasterizes nothing");
-        assert!(app.distort.puppet.is_none(), "{case}");
+        assert!(app.ui.status_error && app.distort.puppet.is_none(), "{case}: {}", app.ui.status);
         assert!(!listed(&mut app), "{case}: greyed");
         assert!(menu(&mut app, PUPPET).is_err(), "{case}: refused");
         assert!(prompt(&app).is_none(), "{case}: no question");
@@ -72,7 +72,7 @@ fn a_selection_a_lock_a_hidden_layer_and_a_targeted_mask_keep_it_greyed() {
 
 /// Text without pixels has nothing to warp: OK must not cost the user the text.
 #[test]
-fn a_session_that_cannot_open_leaves_the_text_and_a_direct_call_never_asks() {
+fn text_without_pixels_stays_text_and_a_direct_call_never_asks() {
     let mut app = app_with(Kind::Type);
     app.run("type.create", json!({"x": 10, "y": 40, "text": " "})).unwrap();
     let before = past(&app);
@@ -80,12 +80,30 @@ fn a_session_that_cannot_open_leaves_the_text_and_a_direct_call_never_asks() {
     let id = prompt(&app).expect("the question opens");
     answer(&mut app, id);
     assert_eq!((active_content(&app), past(&app)), ("Type", before));
+    assert_eq!(app.session.active().unwrap().history.redo_labels().next(), None, "nothing was rasterized and taken back");
     assert!(app.ui.status_error && app.distort.puppet.is_none());
 
-    let mut app = app_with(Kind::Type);
-    let pins = json!({"pins": [{"src": [20, 30], "dst": [25, 35]}]});
-    let reply = control(&mut app, "engine.execute", json!({"command": PUPPET, "params": pins}));
-    assert_eq!(reply["ok"], false, "{reply}");
-    assert_eq!(active_content(&app), "Type");
-    assert!(prompt(&app).is_none());
+    for params in [json!({}), json!({"pins": [{"src": [20, 30], "dst": [25, 35]}]})] {
+        let mut app = app_with(Kind::Type);
+        let reply = control(&mut app, "engine.execute", json!({"command": PUPPET, "params": params}));
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert_eq!(active_content(&app), "Type");
+        assert!(prompt(&app).is_none());
+    }
+}
+
+/// Another type layer, or another document, active when OK comes: the text the question was about stays.
+#[test]
+fn ok_after_a_switch_to_another_layer_or_document_rasterizes_nothing() {
+    for switch in [("type.create", json!({"x": 10, "y": 70, "text": "Other"})), ("file.new", json!({"width": 60, "height": 40}))] {
+        let mut app = app_with(Kind::Type);
+        menu(&mut app, PUPPET).unwrap();
+        let id = prompt(&app).expect("the question opens");
+        app.run(switch.0, switch.1).unwrap();
+        let steps = |app: &PhotocraftApp| app.session.documents().iter().map(|st| st.revision).collect::<Vec<_>>();
+        let before = steps(&app);
+        answer(&mut app, id);
+        assert_eq!(steps(&app), before, "{}: no document changed", switch.0);
+        assert!(app.ui.status_error && app.distort.puppet.is_none(), "{}", switch.0);
+    }
 }
