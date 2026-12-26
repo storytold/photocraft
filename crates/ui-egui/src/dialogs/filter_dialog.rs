@@ -126,6 +126,14 @@ fn range_unit(command: &str, p: Param) -> Param {
     let ParamKind::Range { max, .. } = p.kind else { return p };
     if command == "filter.sharpen.unsharpMask" && p.key == "radius" {
         p.decimals(1).unit_label(Label::from(tl!("px")))
+    } else if command == "filter.pixelate.mosaic" && p.key == "cellSize" {
+        // Measured in the reference application (#31142): the Cell Size field shows "square" after
+        // the number (the side of a square), through the translation system. The unit kind stays
+        // pixels: the number is 2 to 200 whole pixels, typed pixel units are read, and the proxy
+        // preview keeps scaling it (`is_pixel_param`). `alert_without_unit` asks for plain limits
+        // in the range alert (#31141); the pinned craft-libs rev only honours it on plain number
+        // rows, so the slider row's alert still carries the label until #31141's craft change lands.
+        p.unit(UnitKind::Pixels).unit_label(Label::from(tl!("square"))).alert_without_unit()
     } else if command == SHADOWS_HIGHLIGHTS && matches!(p.key.as_str(), "blackClip" | "whiteClip") {
         // Black Clip and White Clip keep thousandths of a percent; Up and Down step 0.001, Shift ten times that (#26556).
         p.decimals(SHADOWS_HIGHLIGHTS_CLIP_DECIMALS).arrow_step(SHADOWS_HIGHLIGHTS_CLIP_STEP).unit(UnitKind::Percent)
