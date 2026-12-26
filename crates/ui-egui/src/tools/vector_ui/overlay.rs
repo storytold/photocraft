@@ -45,7 +45,7 @@ pub(crate) fn selected_saved_path_index(app: &PhotocraftApp) -> Option<(usize, P
 
 /// View › Show › Target Path (under Extras) hides the paths; the Pen's path in progress stays.
 /// Free Transform Path draws the path through its box instead (transform_tool).
-fn paths_shown(app: &PhotocraftApp, doc: Option<photocraft_doc::DocId>) -> bool {
+pub(crate) fn paths_shown(app: &PhotocraftApp, doc: Option<photocraft_doc::DocId>) -> bool {
     app.ui.view.shows(app.document_show(doc).target_path) && app.ui.transform.as_ref().is_none_or(|t| t.path.is_none())
 }
 
@@ -221,9 +221,13 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
     // Given, not bound: the paths come from the document each pass and only an edit's end (`Commit`, `Set`) changes
     // the document, so a drag's own updates are no outside change that cancels it.
     let overlay = BezierOverlay::new("Paths", Bind::given(paths), &selection).tool(tool).anchors(anchors).path_options(&app.ui.tool_options.path_options);
-    // Command temporarily edits with Direct Selection, but the selected tool still owns the cursor.
+    // Command temporarily edits with Direct Selection, but the selected tool still decides the cursor. A path being drawn
+    // is told apart from a Type Path, which takes no copies either (#27211). A Freeform Pen trace left open at a tool
+    // switch is not one the other tools are drawing.
+    let tracing = app.ui.tool == Tool::FreeformPen && app.canvas_tools.vector.freeform.draft.is_open();
+    let drawing = refs.contains(&PathRef::Pen) || tracing;
     let overlay = match crate::direct_select::path_tool(app.ui.tool, mods).filter(|_| !lent) {
-        Some(source) => overlay.cursor_tool(source),
+        Some(source) => overlay.cursor_tool(source).drawing(drawing),
         None => overlay,
     };
     let output = overlay.show_at(ui, at);

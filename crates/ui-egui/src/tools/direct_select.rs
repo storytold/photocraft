@@ -108,7 +108,7 @@ pub struct DirectSelection {
     /// A clicked segment (`[subpath, knot]` it leaves): its two handles show.
     pub segment: Option<[usize; 2]>,
     /// The subpaths of the target whose anchors show; `None` shows every subpath's (a Delete Anchor click on a
-    /// saved path narrows it, #12769). Mirrors `PathSelection::shown`.
+    /// saved path narrows it, #12769, and so does ⌫ / Delete on an anchor, #33084). Mirrors `PathSelection::shown`.
     pub shown: Option<Vec<usize>>,
     /// The document, revision and target the running overlay gesture began on: its commit runs
     /// only while they still hold.
@@ -585,11 +585,11 @@ pub(crate) fn writable(app: &PhotocraftApp, target: &PathRef) -> bool {
 }
 
 /// The anchors ⌫ / Delete removes when the key reaches the app and not the path overlay, and their path: the
-/// selected ones of the Add Anchor Point tool. An anchor the tool just added is selected but does not have the
-/// keyboard, so the overlay does not see the key.
+/// selected ones of the Add Anchor Point and Convert Point tools. An anchor the tool just added or converted is
+/// selected but does not always have the keyboard, and then the overlay does not see the key (#33039, #33113).
 pub(crate) fn delete_key_added_anchors(app: &PhotocraftApp) -> Option<(PathRef, Vec<[usize; 2]>)> {
     let ds = &app.ui.direct_selection;
-    let usable = app.ui.tool == Tool::AddAnchorPoint
+    let usable = matches!(app.ui.tool, Tool::AddAnchorPoint | Tool::ConvertPoint)
         && app.ui.transform.is_none()
         && ds.editing.is_none()
         && !ds.anchors.is_empty()
@@ -601,7 +601,8 @@ pub(crate) fn delete_key_added_anchors(app: &PhotocraftApp) -> Option<(PathRef, 
 
 /// The Pen draft (as `candidates` builds it), then the active paths, then (not measured, so as today,
 /// #12762, #12705) every shown, unlocked shape layer inside a group, front first. A top-level shape
-/// layer is a target only as the active layer.
+/// layer is a target only as the active layer, and with Convert Point as any selected layer (#33381)
+/// unless a saved path or the Work Path is selected in the Paths panel (not measured, so as today).
 fn targeted(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
     let Some(st) = app.session.active() else {
         return Vec::new();
@@ -609,12 +610,15 @@ fn targeted(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
     // The draft's destination is private to `vector_ui`, so it is not filtered here.
     let pen = drafted(app).map(|p| (PathRef::Pen, crate::vector_ui::pen_path(p)));
     let mut out: Vec<(PathRef, Path)> = pen.into_iter().chain(active_paths(app)).collect();
+    let path_row = app.ui.selected_path.as_deref() == Some("work") || crate::vector_ui::selected_saved_path_index(app).is_some();
+    let selected = if app.ui.tool == Tool::ConvertPoint && !path_row { st.selected_layers() } else { &[] };
     let layers = st.doc.walk();
-    let grouped = layers.iter().rev().filter(|(at, depth, _)| *depth > 0 && st.doc.shown_at(at)).filter_map(|(_, _, l)| match &l.content {
-        photocraft_doc::LayerContent::Shape(sh) => Some((PathRef::Layer(l.id.0), sh.path.clone())),
-        _ => None,
-    });
-    for (r, path) in grouped {
+    let more =
+        layers.iter().rev().filter(|(at, depth, l)| (*depth > 0 || selected.contains(&l.id)) && st.doc.shown_at(at)).filter_map(|(_, _, l)| match &l.content {
+            photocraft_doc::LayerContent::Shape(sh) => Some((PathRef::Layer(l.id.0), sh.path.clone())),
+            _ => None,
+        });
+    for (r, path) in more {
         if writable(app, &r) && !out.iter().any(|(have, _)| *have == r) {
             out.push((r, path));
         }
