@@ -420,6 +420,12 @@ fn load_selection(app: &mut PhotocraftApp, key: Row, operation: SelectionOperati
 /// the channel's options first; Shift and Alt on Load Selection add, subtract and intersect, as on a row's thumbnail.
 fn apply_footer(app: &mut PhotocraftApp, ctx: &egui::Context, button: ChannelsFooterButton, rows: &[Row], mods: Mods) {
     match button {
+        ChannelsFooterButton::New if mods == Mods::CMD => {
+            let spot = CommandRef::from(ChannelsCommands::NewSpotChannel);
+            if command_states(app).iter().any(|(key, state)| *key == spot && state.is_enabled()) {
+                let _ = crate::channel_options_ui::open_new_spot(app);
+            }
+        }
         ChannelsFooterButton::New if mods.alt => {
             let asked = crate::menus::invoke(app, ctx, "channel.new", json!({}));
             report(app, asked)
@@ -734,6 +740,10 @@ mod new_channel_last_choice_tests;
 #[cfg(test)]
 #[path = "channels_footer_modifiers_tests.rs"]
 mod channels_footer_modifiers_tests;
+
+#[cfg(test)]
+#[path = "new_spot_ctrl_click_tests.rs"]
+mod new_spot_ctrl_click_tests;
 
 #[cfg(test)]
 #[path = "channels_quick_mask_footer_tests.rs"]
