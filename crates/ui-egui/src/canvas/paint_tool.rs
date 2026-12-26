@@ -807,6 +807,11 @@ impl CanvasTool for PaintTool<'_> {
             // An Art History Brush stroke is kept with a mouse and a pen (#31976).
             let keep_brush = app.stylus.feed.get().is_none() && !app.session.tools.brush.build_up;
             let keeps = |stroke: &PaintStroke| match stroke.tool {
+                // A mouse History Brush stroke is kept (#33987). Not measured, so dropped: a pen, Airbrush and Erase to History.
+                Tool::HistoryBrush => {
+                    let mouse = !stroke.pen && app.stylus.feed.get().is_none();
+                    mouse && !stroke.erase && !app.session.tools.brush.build_up
+                }
                 Tool::ArtHistoryBrush => true,
                 Tool::Brush => !stroke.pen && keep_brush,
                 _ => false,
