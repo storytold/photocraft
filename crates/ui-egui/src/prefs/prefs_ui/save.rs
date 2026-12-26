@@ -136,9 +136,17 @@ fn saved(app: &mut PhotocraftApp) {
 }
 
 /// Write the preferences now, for choices that need the result immediately (recovery, "don't
-/// show again"). The change stays pending in the store, and is retried, when the write fails.
-#[cfg(not(target_arch = "wasm32"))]
+/// show again"). As in a frame, the toolbar a workspace keeps as its own is brought up to date first.
 pub(crate) fn save_preferences(app: &mut PhotocraftApp) -> Result<(), String> {
+    crate::workspace_ui::sync_own_toolbar(app);
+    write_preferences(app)
+}
+
+/// Writes the preferences as they are, for the write after Reset Preferences On Quit: its default toolbar must not
+/// replace the one a workspace keeps as its own. The change stays pending in the store, and is retried, when the write
+/// fails.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn write_preferences(app: &mut PhotocraftApp) -> Result<(), String> {
     hand_over(app, None);
     let Some((store, _)) = app.services.settings.as_mut() else { return Ok(()) };
     store.flush().map_err(|e| e.to_string())?;
@@ -153,9 +161,9 @@ pub(crate) fn save_preferences(app: &mut PhotocraftApp) -> Result<(), String> {
     Ok(())
 }
 
-/// Write the preferences now (the web build's storage).
+/// Writes the preferences as they are (the web build's storage).
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn save_preferences(app: &mut PhotocraftApp) -> Result<(), String> {
+pub(crate) fn write_preferences(app: &mut PhotocraftApp) -> Result<(), String> {
     let rev = app.session.prefs.rev();
     write_browser_preferences(app)?;
     app.prefs_rt.saved_rev = rev;

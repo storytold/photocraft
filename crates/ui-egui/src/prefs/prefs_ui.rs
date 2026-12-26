@@ -94,8 +94,8 @@ pub(crate) use dialogs::{preference_pages, set_draft};
 pub(crate) use presets::{PRESETS_FAMILY, take as take_presets};
 #[cfg(test)]
 pub(crate) use save::SAVE_FAILED_TITLE;
-pub(crate) use save::save_preferences;
 pub use save::{autosave_now, tick};
+pub(crate) use save::{save_preferences, write_preferences};
 pub use shortcuts::{open as open_shortcuts, recording, shortcuts_open, show as show_shortcuts};
 pub use startup::load;
 pub(crate) use startup::{on_recovery_event, remember_rulers};

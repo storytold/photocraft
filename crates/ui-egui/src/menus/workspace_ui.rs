@@ -297,7 +297,8 @@ fn restore_own_toolbar(app: &mut PhotocraftApp) {
 
 /// Keeps the toolbar of the current workspace in step with the live one while the workspace has a toolbar of its own,
 /// so that [`restore_own_toolbar`] can tell a reset of the preferences from a toolbar the user chose. Runs every frame
-/// before the preferences are saved, and at exit before Reset Preferences On Quit takes the toolbar away.
+/// before the preferences are saved, and in each immediate save, the one at exit included, which comes before Reset
+/// Preferences On Quit takes the toolbar away.
 pub(crate) fn sync_own_toolbar(app: &mut PhotocraftApp) {
     let current = app.workspaces.set.current.clone();
     if own_toolbar(&current).is_none() {

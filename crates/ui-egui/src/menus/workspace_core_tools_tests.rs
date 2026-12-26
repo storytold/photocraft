@@ -1,5 +1,8 @@
 //! #27197: the Core Tools workspace has a small toolbar of its own, and the user's toolbar comes back after it.
 
+use std::sync::Arc;
+
+use craft::settings::testing::MemoryFiles;
 use photocraft_engine::prefs::{SavedPrefsExt, ToolbarCustomization, ToolbarLayout};
 use serde_json::{Value, json};
 
@@ -124,6 +127,38 @@ fn a_default_toolbar_the_user_chose_in_core_tools_lasts_across_a_restart() {
     choose(&mut app, "essentials");
     choose(&mut app, "coreTools");
     assert_eq!(layout(&app), all_tools);
+}
+
+fn stored_app(files: &Arc<MemoryFiles>) -> Box<PhotocraftApp> {
+    PhotocraftApp::new(photocraft_engine::Session::new(), crate::testing::services_over(files))
+}
+
+#[test]
+fn an_immediate_save_keeps_the_default_toolbar_chosen_in_core_tools() {
+    let files = Arc::new(MemoryFiles::new());
+    let mut app = stored_app(&files);
+    choose(&mut app, "coreTools");
+    customize(&mut app, "Crop");
+    crate::prefs_ui::save_preferences(&mut app).unwrap();
+    app.run("edit.toolbar", json!({"reset": true})).unwrap();
+    let all_tools = layout(&app);
+    // Done in Customize Toolbar saves at once, and the app may stop before another frame runs.
+    crate::prefs_ui::save_preferences(&mut app).unwrap();
+    drop(app);
+    assert_eq!(layout(&stored_app(&files)), all_tools);
+}
+
+#[test]
+fn the_exit_with_a_reset_on_quit_keeps_the_toolbar_of_core_tools() {
+    let files = Arc::new(MemoryFiles::new());
+    let mut app = stored_app(&files);
+    choose(&mut app, "coreTools");
+    let edited = customize(&mut app, "Crop");
+    app.run(photocraft_engine::prefs::RESET_ON_QUIT, json!({})).unwrap();
+    // No frame runs: the exit keeps the toolbar, resets the preferences and writes them.
+    eframe::App::on_exit(app.as_mut());
+    drop(app);
+    assert_eq!(layout(&stored_app(&files)), edited);
 }
 
 fn layout_of_core_tools() -> ToolbarLayout {
