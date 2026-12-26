@@ -152,7 +152,8 @@ fn the_first_page_places_the_four_controls_and_shows_them_whole() {
     let include = |row: &str| rect(Role::CheckBox, &format!("Include {row}"));
     let below = ["Tracking", "Case", "Position", "Text color", "Faux Italic", ROMAN].map(include);
     assert!(below.windows(2).all(|pair| pair[1].top() >= pair[0].bottom()), "{below:?}");
-    let others = h.query_all_by_role(Role::CheckBox).filter(|n| !n.accesskit_node().label().is_some_and(|l| l.contains(ROMAN)));
+    // Preview stands at the foot of the dialog, under the rows.
+    let others = h.query_all_by_role(Role::CheckBox).filter(|n| !n.accesskit_node().label().is_some_and(|l| l.contains(ROMAN) || l == "Preview"));
     assert!(others.into_iter().all(|n| n.rect().bottom() <= include(ROMAN).top()), "Roman alignment is the last row");
     let dialog = h.query_all_by_role(Role::Dialog).next().expect("the dialog").rect();
     assert!(dialog.contains_rect(rect(Role::CheckBox, ROMAN)), "the page fits its dialog: {dialog}");
