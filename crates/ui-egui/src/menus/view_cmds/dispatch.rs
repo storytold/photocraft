@@ -53,6 +53,30 @@ fn is_options_bar(id: &str) -> bool {
     matches!(id, "window.panel.options" | "window.toggle.options")
 }
 
+/// Shows documents at the pixel aspect ratio `choice`, an entry of View › Pixel Aspect Ratio. An image widens to the
+/// right, its left edge kept where it is on screen (#32407). A turned or mirrored view, an image wider than its canvas
+/// and the return to square pixels keep the view's centre instead.
+pub(crate) fn choose_pixel_aspect(app: &mut PhotocraftApp, choice: String) {
+    let before = app.ui.view.display_aspect();
+    app.ui.view.pixel_aspect = choice;
+    let after = app.ui.view.display_aspect();
+    if after == before || after == 1.0 || app.ui.view.flip_horizontal {
+        return;
+    }
+    let fronts = app.session.documents().iter().map(|st| app.ui.extra_views.front(st.doc.id));
+    let keys: Vec<_> = fronts.chain(app.ui.extra_views.iter().map(|(key, _)| *key)).collect();
+    for key in keys {
+        let (rect, ppp) = crate::canvas::zoom_all_windows::canvas_rect(app, key);
+        let Some(view) = crate::canvas::document_windows::view_mut(app, key) else { continue };
+        let width = view.doc_size[0] as f32 * view.zoom / ppp * after;
+        // A view with commands waiting is placed by them.
+        if view.rotation == 0.0 && view.pending.is_empty() && width <= rect.width() {
+            // The left edge shows `center × aspect × zoom` left of the canvas's middle.
+            view.center[0] *= before / after;
+        }
+    }
+}
+
 /// Ids handled here (live menu items).
 pub fn handles(id: &str) -> bool {
     if let Some(k) = id.strip_prefix("view.show.") {
@@ -829,7 +853,7 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
         if app.ui.shell.deleted_pars.iter().any(|deleted| deleted == k) {
             return Err(format!("no pixel aspect ratio \"{k}\""));
         }
-        o.pixel_aspect = k.to_string();
+        choose_pixel_aspect(app, k.to_string());
         return Ok(json!({"pixelAspectRatio": pixel_aspect_ratio(k)}));
     }
     if let Some(k) = id.strip_prefix("type.languageOptions.") {

@@ -70,3 +70,31 @@ fn a_click_paints_the_pixel_drawn_under_the_pointer() {
     assert_ne!((sx, sy), (120, 30));
     assert_eq!(alpha(&h, sx, sy), 0.0);
 }
+
+/// #32407: the image widens to the right of its left edge. A canvas wider than the window and the return to square
+/// pixels keep the view's centre.
+#[test]
+fn a_ratio_keeps_the_left_edge_of_a_fitting_canvas() {
+    let mut h = harness();
+    let shown = |h: &Harness<'static, Box<PhotocraftApp>>| {
+        let view = active_view(h.state()).expect("the canvas showed a view");
+        (view.to_screen(craft::behavior::kurbo::Point::ZERO), view.to_screen(craft::behavior::kurbo::Point::new(200.0, 100.0)), view.center, view.zoom)
+    };
+    let custom = "view.pixelAspectRatio.custom";
+    for (id, params) in [("view.pixelAspectRatio.anamorphic2To1", json!({})), (custom, json!({"name": "Double", "ratio": 2.0}))] {
+        let (corner, end, _, zoom) = shown(&h);
+        menu(&mut h, id, params);
+        let (stretched_corner, stretched_end, center, stretched_zoom) = shown(&h);
+        assert!((stretched_corner - corner).length() < 0.1, "{id}: the corner moved from {corner:?} to {stretched_corner:?}");
+        assert!((stretched_end - end - vec2(end.x - corner.x, 0.0)).length() < 0.1, "{id}: twice as wide, as high as before");
+        assert_eq!(stretched_zoom, zoom, "{id}");
+        menu(&mut h, "view.pixelAspectRatio.square", json!({}));
+        assert!((shown(&h).2 - center).length() < 0.5, "{id}: back to square pixels about the view's centre");
+    }
+
+    h.state_mut().ui.views[0].zoom = 10.0;
+    h.run_steps(3);
+    let center = shown(&h).2;
+    menu(&mut h, "view.pixelAspectRatio.anamorphic2To1", json!({}));
+    assert!((shown(&h).2 - center).length() < 0.5, "a canvas wider than the window keeps its centre");
+}
