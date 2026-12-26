@@ -2903,6 +2903,22 @@ mod mosaic_multichannel_tests;
 mod pixelate_multichannel_tests;
 
 #[cfg(test)]
+#[path = "minimum_multichannel_tests.rs"]
+mod minimum_multichannel_tests;
+
+#[cfg(test)]
+#[path = "maximum_multichannel_tests.rs"]
+mod maximum_multichannel_tests;
+
+#[cfg(test)]
+#[path = "median_multichannel_tests.rs"]
+mod median_multichannel_tests;
+
+#[cfg(test)]
+#[path = "dust_and_scratches_multichannel_tests.rs"]
+mod dust_and_scratches_multichannel_tests;
+
+#[cfg(test)]
 #[path = "../../io/tests/support/recovery_psd.rs"]
 pub(crate) mod psd_open_fixture;
 

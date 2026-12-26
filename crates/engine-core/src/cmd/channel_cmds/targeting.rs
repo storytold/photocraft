@@ -493,7 +493,7 @@ fn fans_out_over_inks(s: &Session, id: &str, params: &Value) -> bool {
 }
 
 /// The filters measured to run in a Multichannel document without a channel picked first (#27246).
-pub const INK_FILTERS: [&str; 21] = [
+pub const INK_FILTERS: [&str; 25] = [
     "filter.blur.boxBlur",
     "filter.blur.gaussianBlur",
     "filter.blur.motionBlur",
@@ -515,6 +515,10 @@ pub const INK_FILTERS: [&str; 21] = [
     "filter.sharpen.unsharpMask",
     "filter.stylize.emboss",
     "filter.stylize.traceContour",
+    "filter.noise.dustAndScratches",
+    "filter.noise.median",
+    "filter.other.maximum",
+    "filter.other.minimum",
 ];
 
 /// Whether filter `id` runs on every ink of the active document: one of [`INK_FILTERS`] while every
