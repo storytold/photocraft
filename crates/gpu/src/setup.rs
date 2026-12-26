@@ -199,6 +199,8 @@ impl Compositor {
             cmyk: 0,
             health: None,
             timer: None,
+            external: HashMap::new(),
+            stamper: None,
         }
         .with_texture_limit(device_max)
     }
@@ -210,7 +212,8 @@ impl Compositor {
 
     /// Plan paging for a texture side limit of `max` (clamped to the device's own limit and at
     /// least one tile). Tests use a small limit to exercise documents larger than it on any
-    /// adapter. Drops every cached texture.
+    /// adapter. Drops every cached texture, and every external mask: its cells are pages of the
+    /// old size.
     pub fn set_texture_limit(&mut self, max: u32) {
         let tile = TILE_SIZE as u32;
         self.max_dim = max.min(self.device_max).max(tile);
@@ -223,6 +226,7 @@ impl Compositor {
         self.prefix.set_step(self.chunk);
         self.pool.clear();
         self.residents.clear();
+        self.external.clear();
         self.fx.clear();
         self.temps.clear();
         self.prefix.clear();
@@ -508,6 +512,7 @@ impl Compositor {
         self.residents.retain(|_, r| r.doc != doc);
         self.fx.retain(|_, e| e.doc != doc);
         self.patterns.retain(|_, p| p.doc != doc);
+        self.external.retain(|_, e| e.doc != doc);
         self.prefix.forget(doc);
         self.suffix.forget(doc);
     }
@@ -521,6 +526,7 @@ impl Compositor {
             .map(|r| r.doc)
             .chain(self.fx.values().map(|e| e.doc))
             .chain(self.patterns.values().map(|p| p.doc))
+            .chain(self.external.values().map(|e| e.doc))
             .chain(self.prefix.doc())
             .chain(self.suffix.doc())
             .filter(|d| !keep(*d))
@@ -577,8 +583,9 @@ impl Compositor {
     }
 
     /// Clear all resident layer pages, effect maps, pattern textures and lower-stack composites.
+    /// External masks stay: nothing could fill them again.
     pub fn reset_cache(&mut self) {
-        self.residents.clear();
+        self.drop_uploaded_residents();
         self.fx.clear();
         self.patterns.clear();
         self.prefix.clear();

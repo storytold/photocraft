@@ -1275,6 +1275,10 @@ mod crystallize_slider_whole_numbers_tests;
 mod dialog_title_ellipsis_tests;
 #[cfg(test)]
 mod displace_scripted_values_tests;
+#[cfg(test)]
+mod gpu_commit_tests;
+#[cfg(test)]
+mod overlay_gpu_tests;
 
 #[cfg(test)]
 mod profile_open_tests;

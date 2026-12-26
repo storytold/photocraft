@@ -659,7 +659,7 @@ fn render_live_stroke(app: &mut PhotocraftApp, d: &PaintStroke, seed: Option<u64
         if let Some(seed) = seed.or_else(|| brush_seed(app, d)) {
             p["seed"] = json!(seed);
         }
-        EngineStroke::Brush(Box::new(photocraft_engine::brush_cmds::LiveStroke::begin_with(&app.session, stroke_command(app, d.tool), &p).ok()?))
+        EngineStroke::Brush(Box::new(photocraft_engine::brush_cmds::LiveStroke::begin_overlay(&app.session, stroke_command(app, d.tool), &p).ok()?))
     };
     let n = STROKES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & 0xff_ffff;
     let damage = vec![stroke.initial_damage()];
@@ -1174,10 +1174,14 @@ pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke, coal
         return rendered(app, p);
     };
     let before = app.session.documents().iter().find(|st| st.doc.id == doc).map(|st| st.doc.clone());
-    if let EngineStroke::Brush(stroke) = stroke
-        && app.session.offer_live_stroke(*stroke).is_err()
-    {
-        app.session.clear_live_stroke();
+    // An overlay stroke showed a masked colour layer, without the 8-bit dither the commit adds:
+    // the canvas redraws its bounds from the committed document.
+    let mut undithered = DRect::EMPTY;
+    if let EngineStroke::Brush(stroke) = stroke {
+        undithered = stroke.overlay_bounds().unwrap_or(DRect::EMPTY);
+        if app.session.offer_live_stroke(*stroke).is_err() {
+            app.session.clear_live_stroke();
+        }
     }
     let result = app.run(stroke_command(app, d.tool), p);
     app.session.clear_live_stroke();
@@ -1185,7 +1189,7 @@ pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke, coal
     let after = app.session.documents().iter().find(|st| st.doc.id == doc).map(|st| (st.revision, st.doc.clone()));
     let from_live = r.get("fromLive").and_then(serde_json::Value::as_bool) == Some(true);
     if from_live && let Some((revision, after)) = after {
-        let relayout = before.map_or(DRect::EMPTY, |b| photocraft_compose::relayout_damage(&b, &after));
+        let relayout = before.map_or(DRect::EMPTY, |b| photocraft_compose::relayout_damage(&b, &after)).union(&undithered);
         app.committed_stroke = Some(CommittedStroke { doc, revision, key, damage, relayout });
     } else {
         // Rendered again from scratch: the commit's damage rect refreshes the stroke.
