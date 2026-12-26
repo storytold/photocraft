@@ -684,8 +684,15 @@ fn keep_alpha_through(old: &Surface, new: &mut Surface, selection: Option<&Surfa
             if let Some(selection) = selection {
                 let (mask, channels) = (selection.read_region(*r), selection.channels().max(1));
                 for ((pn, po), k) in v.chunks_exact_mut(n).zip(o.chunks_exact(n)).zip(mask.iter().step_by(channels)) {
+                    // What is the same before and after, the opacity and other channels, keeps its bits.
                     let k = k.clamp(0.0, 1.0);
-                    pn.iter_mut().zip(po).for_each(|(new, old)| *new = old * (1.0 - k) + *new * k);
+                    for (new, old) in pn.iter_mut().zip(po) {
+                        if k <= 0.0 || *new == *old {
+                            *new = *old;
+                        } else if k < 1.0 {
+                            *new = old * (1.0 - k) + *new * k;
+                        }
+                    }
                 }
             }
             s.write_region(*r, &v);

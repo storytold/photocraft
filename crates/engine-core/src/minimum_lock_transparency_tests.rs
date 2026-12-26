@@ -57,6 +57,39 @@ fn a_soft_selection_mixes_the_edges_too() {
     assert_eq!(at(&pixels(&s), 4), at(&after, 4), "the red channel alone");
 }
 
+/// In 32 bits a mix of two equal numbers can round to another one.
+#[test]
+fn a_soft_selection_leaves_the_opacity_and_other_channels_exactly_alone() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 60, "height": 30, "depth": 32})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("picture", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        for i in 0..60 * 30 {
+            let v = |k: i32| (i * k % 997) as f32 / 997.0;
+            surface.write_pixel(i % 60, i / 60, &[v(31), v(57), v(83), v(71)]);
+        }
+        let mut soft = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
+        for x in 0..60 {
+            soft.fill_rect(Rect::new(x, 0, x + 1, 30), &[(x * 4) as f32 / 255.0]);
+        }
+        doc.selection = Some(soft);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.setProps", json!({"locks": {"transparency": true}})).unwrap();
+    let exact = |s: &Session| {
+        let st = s.active().unwrap();
+        st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().read_region(Rect::new(0, 0, 60, 30))
+    };
+    let before = exact(&s);
+    s.execute("channel.target", json!({"channel": "red"})).unwrap();
+    s.execute("filter.other.minimum", json!({"radius": 2})).unwrap();
+    let after = exact(&s);
+    assert!(after.chunks(4).zip(before.chunks(4)).all(|(new, old)| new[1..] == old[1..]), "green, blue and the opacity");
+    assert!(after.chunks(4).zip(before.chunks(4)).any(|(new, old)| new[0] != old[0]), "red changes");
+}
+
 #[test]
 fn the_edges_keep_their_colour_and_the_opacity_stays() {
     // What the yellow pixel and its neighbours become.
