@@ -102,6 +102,11 @@ fn dict(items: Vec<(&str, E)>) -> E {
     E::Dict(items.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
+/// A document's text block that holds `value` under `key`.
+fn text_block(key: &str, value: E) -> Vec<u8> {
+    crate::engine_data::write_bare(&[(key.to_string(), value)])
+}
+
 /// The layer's own data gives the values back, and the document's text block, which other readers take them from first,
 /// has them for their paragraph only.
 #[test]
@@ -128,8 +133,7 @@ fn layered_files_hold_the_values_of_each_paragraph() {
         ("5", runs(run("5", dict(vec![("17", default.clone())])))),
         ("6", runs(run("6", dict(vec![("11", E::Int(1))])))),
     ]);
-    let E::Dict(block) = dict(vec![("1", dict(vec![("1", E::Array(vec![dict(vec![("0", model)])]))]))]) else { unreachable!() };
-    let previous = crate::engine_data::write_bare(&block);
+    let previous = text_block("1", dict(vec![("1", E::Array(vec![dict(vec![("0", model)])]))]));
     let plain = TextLayer { paragraphs: Vec::new(), ..layer.clone() };
     assert_eq!(crate::psd::build_txt2(&[(0, &plain)], Some(&previous)), previous, "unedited: the file's own block");
 
@@ -153,8 +157,8 @@ fn layered_files_hold_the_values_of_each_paragraph() {
     let run = dict(vec![("RunData", dict(vec![("ParagraphSheet", dict(vec![("Features", features)]))])), ("Length", E::Int(units))]);
     let model =
         dict(vec![("Text", E::String(format!("{}\r", layer.text.replace('\n', "\r")))), ("ParagraphRun", dict(vec![("RunArray", E::Array(vec![run]))]))]);
-    let E::Dict(older) = dict(vec![("DocumentObjects", dict(vec![("TextObjects", E::Array(vec![dict(vec![("Model", model)])]))]))]) else { unreachable!() };
-    let older = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &layer)], Some(&crate::engine_data::write_bare(&older)))).unwrap();
+    let older = text_block("DocumentObjects", dict(vec![("TextObjects", E::Array(vec![dict(vec![("Model", model)])]))]));
+    let older = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &layer)], Some(&older))).unwrap();
     let runs = older.path(&["DocumentObjects", "TextObjects"]).and_then(E::as_array).unwrap()[0].path(&["Model", "ParagraphRun", "RunArray"]);
     let written: Vec<[Option<E>; 3]> =
         runs.and_then(E::as_array).unwrap().iter().map(|r| names.map(|name| r.path(&["RunData", "ParagraphSheet", "Features", name]).cloned())).collect();
