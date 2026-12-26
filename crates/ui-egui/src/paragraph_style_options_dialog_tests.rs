@@ -154,9 +154,14 @@ fn ok_with_an_empty_or_used_name_shows_a_message_and_keeps_the_options_open() {
         let inspected = call(&mut h, "ui.inspect", json!({}));
         let top = inspected["result"]["dialogs"].as_array().unwrap().last().unwrap().clone();
         assert_eq!(top["fields"], json!({"title": "Paragraph Style Options", "message": message}), "{typed:?}");
+        assert_eq!(top["key"], "paragraphStyleName");
         key(&mut h, Key::Enter);
         assert!(is_open(&h) && !has(&h, message), "{typed:?}: its OK closes the message alone");
+        assert_eq!(fields(&h)["name"], typed.trim(), "{typed:?}: the typed name stays");
         assert_eq!(state(&h, layer), before, "{typed:?}: nothing reaches the document");
+        let reply = call(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
+        assert!(reply["error"].to_string().contains(message), "{typed:?}: automation gets the reason: {reply}");
+        key(&mut h, Key::Enter);
     }
     set(&mut h, "name", json!("Loud")).unwrap();
     click(&mut h, "OK");

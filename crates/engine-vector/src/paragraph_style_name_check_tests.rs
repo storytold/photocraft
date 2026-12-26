@@ -42,6 +42,21 @@ fn an_empty_or_used_name_is_refused_and_nothing_changes() {
         assert!(preview_options(&s.active().unwrap().doc, &preview, true).is_ok(), "{name:?}: a preview does not fail over a name");
     }
     refused(&mut s, SET, json!({"id": 0, "name": "Other", "attrs": {"size": 36}}), "Other");
+    // What else the commands refuse leaves a floating selection alone too.
+    refused(&mut s, RENAME, json!({"id": ids[0]}), "name");
+    refused(&mut s, RENAME, json!({"id": 0, "name": "Free"}), "Basic Paragraph");
+    refused(&mut s, SET, json!({"id": 999, "name": "Free"}), "999");
+}
+
+/// A file can hold a style without a name: that is the name it has.
+#[test]
+fn a_style_without_a_name_keeps_it() {
+    let (mut s, ids) = session(&["Body"]);
+    let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
+    doc.text_styles.para_style_mut(u32::try_from(ids[0]).unwrap()).unwrap().name.clear();
+    s.execute(SET, json!({"id": ids[0], "name": "", "attrs": {"size": 36}})).unwrap();
+    let style = state(&s).0["paragraph"][0].clone();
+    assert_eq!((&style["name"], &style["char_attrs"]["size_pt"]), (&json!(""), &json!(36.0)));
 }
 
 #[test]

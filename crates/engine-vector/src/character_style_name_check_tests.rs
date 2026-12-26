@@ -33,6 +33,9 @@ fn an_empty_or_used_name_is_refused_and_nothing_changes() {
     s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
     s.execute("select.float", json!({"dx": 1})).unwrap();
     let before = state(&s);
+    let paragraph_attribute = json!({"id": ids[0], "attrs": {"align": "center"}});
+    assert!(s.execute(SET, paragraph_attribute).is_err());
+    assert!(photocraft_engine_core::float_cmds::floating(s.active().unwrap()).is_some(), "a refused attribute leaves the selection floating");
     for (name, says) in [("", "empty"), ("   ", "empty"), ("Other", "Other"), (" Other ", "Other")] {
         for (command, params) in [
             (RENAME, json!({"id": ids[0], "name": name})),
