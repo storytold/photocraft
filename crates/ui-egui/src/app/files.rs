@@ -432,7 +432,7 @@ impl PhotocraftApp {
         if let Some(pdf) = &choices.pdf {
             pdf.check_own_file(&path)?;
         }
-        let r = self.write_save(path, None, &choices)?;
+        let r = self.write_save(path, None, &self.with_own_merged_image(choices.clone()))?;
         // JPEG Options are recorded only where they change something
         // ([`jpeg_options_ui::plain_save_step`]); the Targa and DDS answers as given.
         let mut step = jpeg_options_ui::plain_save_step(choices.jpeg);
@@ -663,9 +663,48 @@ impl PhotocraftApp {
         self.save_as_step(path, params.get("tiffLayers").and_then(Value::as_bool), choices)
     }
 
+    /// A plain Save's `choices`: a PSD keeps the merged image its file has or lacks,
+    /// whatever the preference, unless they answer that (#28449).
+    fn with_own_merged_image(&self, choices: FormatChoices) -> FormatChoices {
+        let own = self.session.active().and_then(|st| st.doc.file_encoding.psd_merged_image);
+        FormatChoices { maximize_compatibility: choices.maximize_compatibility.or(own), ..choices }
+    }
+
+    /// Document `doc` was written to `path` by a save with (`merged`) or without the real merged
+    /// image, which its later plain Saves keep. Called before [`Self::saved`] or
+    /// [`Self::saved_automation`]. Only a save of the document's own file counts: a copy, or a scripted
+    /// save that loses something, only when it replaced that file. A user's save over that file that the
+    /// writer can't confirm, such as a download in the browser, leaves the choice; one under a new name
+    /// decides it, as the document goes by that name from then on. `path` and `location` are as
+    /// [`Self::saved_automation`] takes them: which file a scripted save replaced is told by its
+    /// `location`, never by a request path that is relative to the write root.
+    ///
+    /// `merged` is whether the document that was exported, the snapshot the writer got, holds the real
+    /// merged image: [`Self::written_merged_image`]. The live document is never asked, as it may have
+    /// changed since (a command during a Save a Copy picker or a background save).
+    pub(crate) fn note_merged_image(&mut self, doc: DocId, path: &str, location: Option<&str>, merged: bool, copy: bool, automation: bool) {
+        use photocraft_engine::file_cmds::{holds_at, same_file};
+        // `None`: a scripted save whose file has no recordable location.
+        let file = if automation { location } else { Some(path) };
+        let confirmed = automation || !self.services.write_unconfirmed;
+        let Some(st) = self.session.document_mut(doc) else { return };
+        let replaced = file.is_some_and(|file| st.path.as_deref().is_some_and(|own| same_file(own, file)));
+        let becomes_own = !replaced && !copy && (!automation || holds_at(&st.doc, path));
+        if becomes_own || replaced && confirmed {
+            st.note_merged_image(path, merged);
+        }
+    }
+
+    /// Whether a PSD exported from `doc` with `settings` holds the real merged image: the settings ask
+    /// for it, or `doc` can't be written without it.
+    pub(crate) fn written_merged_image(settings: &ExportSettings, doc: &photocraft_engine::doc::Document) -> bool {
+        settings.psd_maximize_compatibility || photocraft_io::psd_always_has_merged_image(doc)
+    }
+
     /// What a save writes by default under the preferences: File Handling › Image Previews
     /// decides whether a PSD/PSB gets its thumbnail, and Maximize PSD and PSB File Compatibility
-    /// whether it gets its real merged image. Ask When Saving has no dialog here yet, so it saves
+    /// whether it gets its real merged image (a plain Save keeps what the file has:
+    /// [`Self::with_own_merged_image`]). Ask When Saving has no dialog here yet, so it saves
     /// both, as Photoshop's checkboxes start on. Save Full-Size Composite in .pcraft Files decides
     /// whether a `.pcraft` save also writes `composite/full.png`. A JPEG or WebP is written the way the active
     /// document's file was (its JPEG quality, a WebP lossy at its quality or lossless), as
@@ -771,11 +810,13 @@ impl PhotocraftApp {
         let st = self.session.active().ok_or("no document")?;
         ensure_memory_to_save(&st.doc, &path, settings)?;
         let (doc, written, previous) = (st.doc.id, st.revision, st.saved_revision);
+        let merged = Self::written_merged_image(settings, &st.doc);
         let export = self.services.export.as_ref().ok_or("no exporter configured")?;
         let (bytes, warnings) = export(&st.doc, &path, settings)?;
         let write = self.services.write.as_mut().ok_or("no writer configured")?;
         write(&path, &bytes)?;
         let revision = saved_revision_after_write(!self.services.write_unconfirmed, written, previous);
+        self.note_merged_image(doc, &path, None, merged, copy, false);
         self.saved(doc, revision, &path, &warnings, copy);
         Ok(Some((path, warnings)))
     }
@@ -831,35 +872,31 @@ impl PhotocraftApp {
     }
 
     /// [`Self::saved`] for automation saves: no user-configured hooks (docs/control-protocol.md).
-    /// `path` is the request path and `location` the file it wrote below the write root
-    /// ([`crate::Services::automation_write_location`]), which the document records (#21863). Without a
-    /// write-location service the request path is the file. With one that names no location (the
-    /// file's path isn't lossless text), the document records no file and keeps none it held: the
-    /// request path could name another file to a later File › Save, so that Save asks where to save.
-    /// The request path names no file then either, so the save is reported without matching it to
-    /// other tabs, stamps or thumbnails.
+    /// `path` is the request path and `location` the file it wrote, which the document records
+    /// (#21863), as resolved when the save started: below the write root
+    /// ([`crate::Services::automation_write_location`]), or the request path without that service.
+    /// `None`: the service named no location (the file's path isn't lossless text), so the document
+    /// records no file and keeps none it held: the request path could name another file to a later
+    /// File › Save, so that Save asks where to save. The request path names no file then either, so
+    /// the save is reported without matching it to other tabs, stamps or thumbnails.
     pub(crate) fn saved_automation(&mut self, doc: DocId, revision: u64, path: &str, location: Option<&str>, warnings: &[String], copy: bool) {
-        let file = match location {
-            Some(location) => location,
-            None if self.services.automation_write_location.is_none() => path,
-            None => {
-                self.ui.status = crate::i18n::fmt(tl!("Saved {name}"), &[("name", path)]);
-                self.ui.status_error = false;
-                let what = crate::i18n::fmt(tl!("Saved {name}"), &[("name", file_open::display_name(path).as_str())]);
-                notices::io_warnings(self, &what, warnings);
-                if !copy {
-                    let _ = self.with_document(doc, |app| {
-                        let st = app.session.active_mut().ok_or("no document")?;
-                        if photocraft_engine::file_cmds::holds_at(&st.doc, path) {
-                            st.path = None;
-                        }
-                        Ok(())
-                    });
-                    self.disk_stamps.remove(&doc);
-                }
-                self.sync_views();
-                return;
+        let Some(file) = location else {
+            self.ui.status = crate::i18n::fmt(tl!("Saved {name}"), &[("name", path)]);
+            self.ui.status_error = false;
+            let what = crate::i18n::fmt(tl!("Saved {name}"), &[("name", file_open::display_name(path).as_str())]);
+            notices::io_warnings(self, &what, warnings);
+            if !copy {
+                let _ = self.with_document(doc, |app| {
+                    let st = app.session.active_mut().ok_or("no document")?;
+                    if photocraft_engine::file_cmds::holds_at(&st.doc, path) {
+                        st.path = None;
+                    }
+                    Ok(())
+                });
+                self.disk_stamps.remove(&doc);
             }
+            self.sync_views();
+            return;
         };
         self.saved_inner(doc, revision, file, warnings, copy, SaveKind::Automation);
     }
@@ -1102,7 +1139,9 @@ impl PhotocraftApp {
             .map_err(|message| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message })?;
         // The file holds the committed text and its name, not the layer's provisional "Layer N" (#12047).
         crate::type_tool::commit_before_reading(self);
+        // Without `path` it is a plain Save.
         let own_file = path.is_none();
+        let choices = if own_file { self.with_own_merged_image(choices) } else { choices };
         let target = {
             let state = self.session.active().ok_or_else(no_document)?;
             // As File › Save: without `path` only a layered file is written back (#416).
@@ -1120,8 +1159,12 @@ impl PhotocraftApp {
         let reply = |path: &str, warnings: &[String]| json!({"path": path, "warnings": warnings});
         // The document's file is where the write lands, not the request path: File › Save writes the
         // recorded path itself, and a root-relative one names a file in the working directory (#21863).
-        // Read now, so a write root changed while a background save runs doesn't move it.
-        let location = self.services.automation_write_location.as_ref().and_then(|locate| locate(&target));
+        // Read now, so a write root changed or removed while a background save runs doesn't move it.
+        // Without the service the request path is the file; `None`: the service can't name it.
+        let location = match &self.services.automation_write_location {
+            Some(locate) => locate(&target),
+            None => Some(target.clone()),
+        };
         // Only the target is granted: a linked smart object's stored path is document data, so
         // PSD export writes that layer as pixels instead of embedding the file.
         let invalid = |message: String| EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message };
@@ -1151,6 +1194,7 @@ impl PhotocraftApp {
         ensure_memory_to_save(&state.doc, &target, &settings)
             .map_err(|message| EngineError::Automation { code: AutomationErrorCode::BudgetExceeded, message })?;
         let (doc, revision) = (state.doc.id, state.revision);
+        let merged = Self::written_merged_image(&settings, &state.doc);
         let export = self.services.export.as_ref().ok_or_else(|| EngineError::Other("no exporter configured".into()))?;
         let (bytes, warnings) = export(&state.doc, &target, &settings).map_err(EngineError::Other)?;
         let write = self.services.automation_write.as_mut().ok_or_else(|| EngineError::Automation {
@@ -1158,6 +1202,7 @@ impl PhotocraftApp {
             message: "automation write authority is not configured".into(),
         })?;
         write(&target, &bytes)?;
+        self.note_merged_image(doc, &target, location.as_deref(), merged, copy, true);
         self.saved_automation(doc, revision, &target, location.as_deref(), &warnings, copy);
         Ok(reply(&target, &warnings))
     }
@@ -1365,6 +1410,8 @@ mod tests {
             app.session.saved_to("/write-root/old.psd".to_string());
             app.session.execute("layer.new.layer", json!({})).unwrap();
             app.save_automation(Some("t.psd".into())).unwrap();
+            // As when the agent link stops while a background save runs.
+            app.services.set_automation(Default::default());
             for _ in 0..200 {
                 if !app.saving() {
                     break;
@@ -1687,5 +1734,175 @@ mod tests {
         let other = work.join("other.psd").to_string_lossy().into_owned();
         assert!(app.write_document(other, &ExportSettings::default(), true).is_ok(), "another file in the folder is written");
         finish_held_saves(&mut app, &release);
+    }
+
+    /// #28449: only a save of the document's own file decides whether its later plain Saves write the merged image.
+    #[test]
+    fn only_the_documents_own_file_decides_the_merged_image() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        app.session.execute("layer.new.layer", json!({})).unwrap();
+        app.session.saved_to("a.psd".to_string());
+        // Notes a save to `path` and returns the document's choice after it.
+        let note = |app: &mut PhotocraftApp, path: &str, merged: bool, copy: bool, automation: bool| {
+            let doc = app.session.active().unwrap().doc.id;
+            app.note_merged_image(doc, path, automation.then_some(path), merged, copy, automation);
+            app.session.active().unwrap().doc.file_encoding.psd_merged_image
+        };
+        assert_eq!(note(&mut app, "a.psd", false, false, false), Some(false));
+        assert_eq!(note(&mut app, "copy.psd", true, true, false), Some(false), "a copy elsewhere");
+        assert_eq!(note(&mut app, "a.psd", true, true, false), Some(true), "a copy over the document's file");
+        app.services.write_unconfirmed = true;
+        assert_eq!(note(&mut app, "a.psd", false, false, false), Some(true), "a download over the document's file");
+        assert_eq!(note(&mut app, "copy.psd", false, true, false), Some(true), "a copy as a download");
+        assert_eq!(note(&mut app, "a.psd", false, false, true), Some(false), "a scripted save is known to be done");
+        assert_eq!(note(&mut app, "b.psd", true, false, false), Some(true), "a download under a new name");
+        assert_eq!(note(&mut app, "b.psb", false, false, false), None, "a PSB has no choice, also as a download");
+        app.services.write_unconfirmed = false;
+        assert_eq!(note(&mut app, "b.psd", true, false, false), Some(true));
+        // A PSD can't hold this layer, so a scripted save to one stays a copy.
+        app.session.execute("layer.newAdjustmentLayer.clarityDehaze", json!({"clarity": 20})).unwrap();
+        assert!(!photocraft_engine::file_cmds::holds_at(&app.session.active().unwrap().doc, "c.psd"));
+        assert_eq!(note(&mut app, "c.psd", false, false, true), Some(true), "a scripted save that loses something");
+        assert_eq!(note(&mut app, "a.psd", false, false, true), Some(false), "the same over the document's file");
+        // With a write root, the file a scripted save wrote is its location, not its request path.
+        let scripted = |app: &mut PhotocraftApp, path: &str, location: Option<&str>, merged: bool| {
+            let doc = app.session.active().unwrap().doc.id;
+            app.note_merged_image(doc, path, location, merged, false, true);
+            app.session.active().unwrap().doc.file_encoding.psd_merged_image
+        };
+        assert_eq!(scripted(&mut app, "other.psd", Some("a.psd"), true), Some(true), "written over the document's file");
+        assert_eq!(scripted(&mut app, "a.psd", Some("/write-root/a.psd"), false), Some(true), "another file of the request's name");
+        assert_eq!(scripted(&mut app, "a.psd", None, false), Some(true), "a file with no recordable location");
+    }
+
+    /// #28449: the choice a save leaves comes from the document that was written, not the live one, which a
+    /// command may have changed meanwhile (Indexed Color needs the real merged image in a PSD).
+    #[test]
+    fn the_merged_image_choice_comes_from_the_written_snapshot() {
+        let services = crate::Services {
+            export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &ExportSettings| Ok((b"saved".to_vec(), Vec::new())))),
+            write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+            ..Default::default()
+        };
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+        app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        app.session.saved_to("a.psd".to_string());
+        let choice = |app: &PhotocraftApp| app.session.active().unwrap().doc.file_encoding.psd_merged_image;
+        let snapshot = app.session.active().unwrap().doc.clone();
+        assert!(!photocraft_io::psd_always_has_merged_image(&snapshot));
+        app.run("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": false})).unwrap();
+        assert!(photocraft_io::psd_always_has_merged_image(&app.session.active().unwrap().doc), "the live document needs the merged image");
+        let settings = ExportSettings { psd_maximize_compatibility: false, ..ExportSettings::default() };
+        crate::view_cmds::write_copy_with(&mut app, &snapshot, "a.psd", &settings).unwrap();
+        assert_eq!(choice(&app), Some(false), "a copy over the document's file writes what the snapshot needs");
+        let indexed = app.session.active().unwrap().doc.clone();
+        crate::view_cmds::write_copy_with(&mut app, &indexed, "a.psd", &settings).unwrap();
+        assert_eq!(choice(&app), Some(true), "a document that can't be written without it");
+    }
+
+    /// #28449: a plain Save writes the merged image the PSD has and leaves out one it lacks. Save As
+    /// and a scripted save to a path follow the preference, and an answer wins; the document keeps
+    /// what any of them wrote, and nothing of a save that failed.
+    #[test]
+    fn a_plain_save_keeps_the_merged_image_choice_of_the_psd() {
+        use photocraft_engine::prefs::Ask;
+        use std::sync::{Arc, Mutex};
+        let layered = |merged: bool| {
+            let mut s = photocraft_engine::Session::new();
+            s.execute("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+            s.execute("layer.new.layer", json!({})).unwrap();
+            let opts = photocraft_io::ExportOptions { psd_maximize_compatibility: merged, ..Default::default() };
+            photocraft_io::export(&s.active().unwrap().doc, "a.psd", &opts).unwrap().bytes
+        };
+        for (background, preference) in [(false, Ask::Never), (false, Ask::Ask), (false, Ask::Always), (true, Ask::Never), (true, Ask::Always)] {
+            for own in [true, false] {
+                // What each save asked for; a save to "fail.psd" fails.
+                let seen: Arc<Mutex<Vec<bool>>> = Arc::default();
+                let record = |seen: &Arc<Mutex<Vec<bool>>>| {
+                    let seen = seen.clone();
+                    move |path: &str, settings: &ExportSettings| {
+                        seen.lock().unwrap().push(settings.psd_maximize_compatibility);
+                        if path == "fail.psd" { Err("no space left".to_string()) } else { Ok(()) }
+                    }
+                };
+                let (inline, user, automation) = (record(&seen), record(&seen), record(&seen));
+                let services = crate::Services {
+                    import: Some(Box::new(|name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions| {
+                        photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
+                    })),
+                    export: Some(Box::new(move |_: &photocraft_doc::Document, path: &str, settings: &ExportSettings| {
+                        inline(path, settings).map(|()| (b"saved".to_vec(), Vec::new()))
+                    })),
+                    write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+                    automation_write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+                    save_file: Some(Arc::new(move |_: &photocraft_doc::Document, path: &str, settings: &ExportSettings, _: &jobs_ui::SaveCtl| {
+                        user(path, settings).map(|()| Vec::new())
+                    })),
+                    automation_save: Some(Arc::new(move |_: &photocraft_doc::Document, path: &str, settings: &ExportSettings, _: &jobs_ui::SaveCtl| {
+                        automation(path, settings).map(|()| Vec::new()).map_err(photocraft_engine::EngineError::Other)
+                    })),
+                    ..Default::default()
+                };
+                let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+                app.session.prefs.edit(|p| p.file_handling.maximize_psd_compatibility = preference);
+                app.background_jobs = false;
+                app.open_bytes("a.psd", &layered(own)).unwrap();
+                app.background_jobs = background;
+                app.session.saved_to("a.psd".to_string());
+                let ctx = app.ctx().clone();
+                // Edits the document, runs one save and returns what it asked for.
+                let mut save = |run: &dyn Fn(&mut PhotocraftApp)| {
+                    app.session.execute("layer.new.layer", json!({})).unwrap();
+                    seen.lock().unwrap().clear();
+                    run(&mut app);
+                    for _ in 0..200 {
+                        if !app.saving() {
+                            break;
+                        }
+                        jobs_ui::tick(&mut app, &ctx);
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    let seen = seen.lock().unwrap();
+                    assert_eq!(seen.len(), 1, "one save");
+                    seen[0]
+                };
+                let menu = |id: &'static str, params: Value| {
+                    move |app: &mut PhotocraftApp| {
+                        let ctx = app.ctx().clone();
+                        let _ = crate::menus::invoke(app, &ctx, id, params.clone());
+                    }
+                };
+                let agent = |path: Option<&'static str>| move |app: &mut PhotocraftApp| drop(app.save_automation(path.map(String::from)).unwrap());
+                let case = format!("background={background}, {preference:?}, own {own}");
+                let preferred = preference != Ask::Never;
+                assert_eq!(save(&menu("file.save", json!({}))), own, "{case}: Save");
+                assert_eq!(save(&agent(None)), own, "{case}: automation's plain save");
+                assert_eq!(save(&menu("file.saveAs", json!({"path": "fail.psd", "maximizeCompatibility": !own}))), !own, "{case}: the answer wins");
+                assert_eq!(save(&menu("file.save", json!({}))), own, "{case}: the failed save left the choice");
+                assert_eq!(save(&menu("file.save", json!({"maximizeCompatibility": !own}))), !own, "{case}: an answer to a plain Save wins");
+                assert_eq!(save(&agent(None)), !own, "{case}: and is kept");
+                assert_eq!(save(&menu("file.saveAs", json!({"path": "b.psd"}))), preferred, "{case}: Save As follows the preference");
+                assert_eq!(save(&menu("file.save", json!({}))), preferred, "{case}: and the next Save keeps it");
+                assert_eq!(save(&menu("file.saveAs", json!({"path": "b.psd", "maximizeCompatibility": !preferred}))), !preferred, "{case}: an answer");
+                assert_eq!(save(&agent(None)), !preferred, "{case}: is kept too");
+                let copy_over = |app: &mut PhotocraftApp| drop(app.replay_save("file.saveACopy", &json!({"path": "b.psd", "overwrite": true})).unwrap());
+                assert_eq!(save(&copy_over), preferred, "{case}: Save a Copy follows the preference");
+                assert_eq!(save(&agent(None)), preferred, "{case}: and over the document's file it decides");
+                assert_eq!(save(&agent(Some("c.psd"))), preferred, "{case}: a scripted save to a path follows the preference");
+                let download = |app: &mut PhotocraftApp| {
+                    app.services.write_unconfirmed = true;
+                    menu("file.saveAs", json!({"path": "d.psd", "maximizeCompatibility": !preferred}))(app);
+                };
+                assert_eq!(save(&download), !preferred, "{case}: a download");
+                assert_eq!(save(&agent(None)), !preferred, "{case}: decides for the file the document is now");
+                assert_eq!(save(&agent(Some("e.psb"))), preferred, "{case}: a PSB follows the preference");
+                let other = |app: &mut PhotocraftApp| {
+                    app.session.prefs.edit(|p| p.file_handling.maximize_psd_compatibility = if preferred { Ask::Never } else { Ask::Always });
+                    agent(None)(app);
+                };
+                assert_eq!(save(&other), !preferred, "{case}: also its plain Save, when the preference changes");
+            }
+        }
     }
 }

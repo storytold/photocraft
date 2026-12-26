@@ -66,7 +66,7 @@ fn replace(app: &mut PhotocraftApp, held: HeldSave) -> Result<Value, String> {
             // Its own flat file: a JPEG, TIFF, Targa or DDS texture asks its format's options next (#2223).
             app.save_flat_in_place(path, choices)
         } else if app.session.active().is_some_and(|st| photocraft_engine::file_cmds::holds_at(&st.doc, &path)) {
-            app.save_in_place(path, crate::FormatChoices::default())
+            app.save_in_place(path, choices)
         } else {
             // The document changed while the prompt was open and its file can't keep it any more:
             // Save As, never a write over the original with less (#5733).
