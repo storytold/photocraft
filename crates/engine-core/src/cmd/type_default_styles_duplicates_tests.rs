@@ -25,12 +25,12 @@ fn session() -> (Session, LayerId) {
     s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
     let imported = LayerId(s.execute("type.create", json!({"text": "Def", "x": 10, "y": 90})).unwrap()["layer"].as_u64().unwrap());
     let layer = LayerId(s.execute("type.create", json!({"text": "Abc", "x": 10, "y": 60})).unwrap()["layer"].as_u64().unwrap());
-    s.default_type_styles = TextStyles {
+    s.default_type_styles = Some(TextStyles {
         // The two implicit names never count.
         character: vec![char_def(1, "Big", 48.0), char_def(2, "New", 30.0), char_def(3, NO_CHARACTER_STYLE, 9.0)],
         paragraph: vec![para_def(1, "Head", 30.0), para_def(2, "Fresh", 5.0), para_def(3, BASIC_PARAGRAPH, 9.0)],
         ..Default::default()
-    };
+    });
     s.edit("styles", |doc, _| {
         doc.text_styles.character = vec![char_def(5, "Big", 20.0), char_def(6, NO_CHARACTER_STYLE, 7.0)];
         doc.text_styles.paragraph = vec![para_def(8, "Head", 10.0), para_def(9, BASIC_PARAGRAPH, 7.0)];
@@ -161,7 +161,7 @@ fn an_action_step_without_answers_skips() {
 #[test]
 fn a_replace_that_cannot_be_drawn_changes_nothing() {
     let (mut s, _) = session();
-    s.default_type_styles.character[0] = char_def(1, "Big", 1e8);
+    s.default_type_styles.as_mut().unwrap().character[0] = char_def(1, "Big", 1e8);
     let (doc, states) = (s.active().unwrap().doc.clone(), past(&s));
     let answers = json!({"paragraph": "replace", "character": "replace"});
     assert!(!crate::type_extra_cmds::default_styles_load_replaces(&s, &answers), "an open type mask must not end for it");
@@ -246,7 +246,7 @@ fn a_refused_load_leaves_a_floating_selection_floating() {
     for (answers, too_large) in [(json!({}), false), (json!({"paragraph": "skip"}), false), (json!({"paragraph": "skip", "character": "replace"}), true)] {
         let (mut s, _) = session();
         if too_large {
-            s.default_type_styles.character[0] = char_def(1, "Big", 1e8);
+            s.default_type_styles.as_mut().unwrap().character[0] = char_def(1, "Big", 1e8);
         }
         float(&mut s);
         let (doc, states) = (s.active().unwrap().doc.clone(), past(&s));

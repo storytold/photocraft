@@ -639,6 +639,86 @@ fn panel_lock_all_preserves_an_empty_new_type_layer() {
     assert!(layer(&app, edit.layer).locks.all, "Lock All applies to the still-existing target");
 }
 
+/// Layer › Vector Mask's `id` entry as the menu shows it: its label and whether it is enabled.
+fn vector_mask_row(app: &PhotocraftApp, id: &str) -> (String, bool) {
+    let rows = crate::menus::menu_rows(app);
+    let row = rows.iter().find(|r| r.command.id == id).expect("Layer › Vector Mask's entry");
+    assert_eq!(row.path, ["Layer", "Vector Mask"]);
+    (row.label.clone(), row.enabled)
+}
+
+/// The title of the entry of command `id` in the menu bar's `nodes`, as the bar shows it: translated.
+fn bar_title(nodes: &[craft::menu::Node], id: &str) -> Option<String> {
+    nodes.iter().find_map(|node| match node {
+        craft::menu::Node::Item(item) if item.command.id == id => Some(item.label.clone()),
+        craft::menu::Node::Submenu { children, .. } => bar_title(children, id),
+        _ => None,
+    })
+}
+
+/// #27091: Layer › Vector Mask names what a pick does to the active layer's mask, and each pick flips the name.
+#[test]
+fn vector_mask_toggle_in_top_menu() {
+    let (s, masked, _) = session();
+    let mut app = app_of(s);
+    let ctx = app.ctx().clone();
+    let id = "layer.vectorMask.enabled";
+    let fresh = app.run("layer.new.layer", json!({"name": "From path"})).unwrap()["layer"].as_u64().unwrap();
+    assert_eq!(vector_mask_row(&app, id), ("Enable Vector Mask".into(), false), "greyed without a vector mask");
+    app.run("path.set", json!({"path": {"subpaths": [{"knots": [[20, 10], [120, 10], [120, 90], [20, 90]]}]}})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "layer.vectorMask.currentPath", json!({})).unwrap();
+    for (expected, enabled) in [("Disable Vector Mask", false), ("Enable Vector Mask", true)] {
+        assert_eq!(vector_mask_row(&app, id), (expected.into(), true));
+        crate::menus::invoke(&mut app, &ctx, id, json!({})).unwrap();
+        assert_eq!(layer(&app, fresh).vector_mask.unwrap().enabled, enabled);
+        assert!(layer(&app, masked).vector_mask.unwrap().enabled, "the other layer's mask stays on");
+    }
+    assert_eq!(vector_mask_row(&app, id).0, "Disable Vector Mask");
+}
+
+/// #27091: the entry below offers to unlink a linked vector mask and to link an unlinked one.
+#[test]
+fn vector_mask_link_entry_in_top_menu_names_what_it_does() {
+    let (s, masked, _) = session();
+    let mut app = app_of(s);
+    let ctx = app.ctx().clone();
+    let id = "layer.vectorMask.linked";
+    for (expected, linked) in [("Unlink Vector Mask", false), ("Link Vector Mask", true)] {
+        assert_eq!(vector_mask_row(&app, id), (expected.into(), true));
+        crate::menus::invoke(&mut app, &ctx, id, json!({})).unwrap();
+        assert_eq!(layer(&app, masked).vector_mask.unwrap().linked, linked);
+    }
+    assert_eq!(vector_mask_row(&app, id).0, "Unlink Vector Mask");
+    app.run("layer.new.layer", json!({"name": "Plain"})).unwrap();
+    assert_eq!(vector_mask_row(&app, id), ("Unlink Vector Mask".into(), false), "greyed without a vector mask");
+}
+
+/// #27091: both entries follow the active layer, read apart from the layer mask's, and are translated by their text.
+#[test]
+fn vector_mask_entries_follow_the_active_layer_and_the_language() {
+    let (mut s, masked, _) = session();
+    s.execute("layer.vectorMask.enabled", json!({"enabled": false})).unwrap();
+    s.execute("layer.vectorMask.linked", json!({"linked": false})).unwrap();
+    let other = s.execute("layer.new.layer", json!({"name": "Other"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.vectorMask.revealAll", json!({})).unwrap();
+    let mut app = app_of(s);
+    let labels = |app: &PhotocraftApp| ["layer.vectorMask.enabled", "layer.vectorMask.linked"].map(|id| vector_mask_row(app, id).0);
+    assert_eq!(labels(&app), ["Disable Vector Mask", "Unlink Vector Mask"], "layer {other}");
+    app.run("layer.select", json!({"layer": masked})).unwrap();
+    assert_eq!(labels(&app), ["Enable Vector Mask", "Link Vector Mask"], "layer {masked}");
+    let layer_mask = crate::menus::menu_rows(&app).into_iter().find(|r| r.command.id == "layer.layerMask.enabled").unwrap();
+    assert_eq!(layer_mask.label, "Disable Layer Mask", "the layer mask of the same layer is on");
+    let catalog = "\tDisable Vector Mask\tVektormaske deaktivieren\n\tEnable Vector Mask\tVektormaske aktivieren\n\tLink Vector Mask\tVektormaske verknüpfen\n\tUnlink Vector Mask\tVerknüpfung der Vektormaske aufheben\n";
+    let german = crate::i18n::fixture_lang("de", catalog);
+    let titles = |app: &PhotocraftApp| {
+        let bar = crate::i18n::with_language(german, || crate::menus::fresh_bar(app));
+        ["layer.vectorMask.enabled", "layer.vectorMask.linked"].map(|id| bar.menus.iter().find_map(|menu| bar_title(&menu.children, id)).expect(id))
+    };
+    assert_eq!(titles(&app), ["Vektormaske aktivieren", "Vektormaske verknüpfen"], "layer {masked}");
+    app.run("layer.select", json!({"layer": other})).unwrap();
+    assert_eq!(titles(&app), ["Vektormaske deaktivieren", "Verknüpfung der Vektormaske aufheben"], "layer {other}");
+}
+
 // ------------------------------------------------------------------------------------ activation
 
 /// #10255: editing an existing adjustment reopens Properties in its customized tab group.
