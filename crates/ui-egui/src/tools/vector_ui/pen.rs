@@ -979,6 +979,8 @@ pub(super) fn freeform_finish_continued(
     };
     if let Some((subpath, knot)) = continuation
         && !closed
+        // A trace back at the end it started from, however short, is not a continuation: it adds its own subpath.
+        && !near_start(first, last, reach)
         && let Some(mut joined) = resume_end(app, subpath, knot)
         && let Some(far) = joined.draft.knots.first()
         && !near_start(&[far.anchor.x, far.anchor.y], last, reach)

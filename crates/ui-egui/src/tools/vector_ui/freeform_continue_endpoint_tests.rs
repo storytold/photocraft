@@ -112,6 +112,22 @@ fn a_trace_away_from_the_ends_draws_a_new_subpath() {
 }
 
 #[test]
+fn a_short_trace_back_to_the_end_it_started_from_draws_a_new_subpath() {
+    for end in [[500.0, 400.0], [100.0, 400.0]] {
+        let mut app = with_open_work_path();
+        let before = work_path(&app).clone();
+        let history = app.session.active().unwrap().history.past_len();
+        let out = [end[0], end[1] - 10.0];
+        testing::press(&mut app, end, Modifiers::NONE);
+        testing::move_to(&mut app, out, Modifiers::NONE);
+        testing::release(&mut app, end, Modifiers::NONE);
+        assert_eq!(work_path(&app).subpaths.len(), 2, "from {end:?}");
+        assert_eq!(work_path(&app).subpaths[0], before.subpaths[0], "from {end:?}");
+        assert_eq!(app.session.active().unwrap().history.past_len(), history + 1);
+    }
+}
+
+#[test]
 fn a_single_anchor_is_not_a_measured_continuation_endpoint() {
     let mut app = with_open_work_path();
     app.run("path.set", json!({"name":"work","path":{"subpaths":[{"knots":[[100,400]]}]}})).unwrap();
