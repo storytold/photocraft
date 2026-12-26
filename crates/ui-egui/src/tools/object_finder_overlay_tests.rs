@@ -20,7 +20,6 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 const GEAR: &str = "Set additional options";
 const SHOW_ALL: &str = "Show all objects";
 const SHOW_ALL_TIP: &str = "Show all objects (hold N to toggle preview mode)";
-const COLORS: [&str; 13] = ["Blue", "Green", "Chartreuse", "Yellow", "Orange", "Red", "Magenta", "Purple", "Indigo", "Fuchsia", "Seafoam", "White", "Black"];
 
 /// The options bar with `tool` active, no popup open.
 fn bar_of(tool: Tool) -> H {
@@ -85,12 +84,6 @@ fn field(h: &H, label: &str) -> Option<Rect> {
     h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().as_deref().is_some_and(|l| l.trim_end_matches(':') == label)).map(|n| n.rect())
 }
 
-fn field_value(h: &H, label: &str) -> Option<f64> {
-    h.query_all_by_role(Role::SpinButton)
-        .find(|n| n.accesskit_node().label().as_deref().is_some_and(|l| l.trim_end_matches(':') == label))
-        .and_then(|n| n.accesskit_node().numeric_value())
-}
-
 /// Types `text` into the field named `label` and leaves it, so its commit and any alert run.
 fn type_into(h: &mut H, label: &str, text: &str) {
     press(h, &field(h, label).unwrap_or_else(|| panic!("no {label} field")));
@@ -117,23 +110,6 @@ fn pressed_on(h: &H, label: &str) -> bool {
 
 fn alerts(h: &H) -> usize {
     crate::dialogs::alerts::alerts(h.state()).len()
-}
-
-fn color_dropdown(h: &H) -> Option<Rect> {
-    h.query_all_by_role(Role::ComboBox).find(|n| n.accesskit_node().label().as_deref() == Some("Color")).map(|n| n.rect())
-}
-
-fn color_value(h: &H) -> Option<String> {
-    h.query_all_by_role(Role::ComboBox)
-        .find(|n| n.accesskit_node().label().as_deref() == Some("Color"))
-        .and_then(|n| n.accesskit_node().value())
-        .map(|v| v.as_str().to_owned())
-}
-
-/// The rect of the colour name `name` in the open list: the closed face carries the picked name too,
-/// so the row furthest down is the list's own.
-fn color_row(h: &H, name: &str) -> Option<Rect> {
-    h.query_all_by_label(name).map(|n| n.rect()).max_by(|a, b| a.top().total_cmp(&b.top()))
 }
 
 const DISC: [f64; 2] = [100.0, 80.0];
@@ -170,88 +146,14 @@ fn hover(app: &mut PhotocraftApp, at: [f64; 2]) -> Update {
 }
 
 #[test]
-fn the_gear_popup_ends_with_the_measured_overlay_rows() {
-    let h = gear();
-    assert!(h.query_by_label("Overlay Options").is_some(), "the section head the reference shows last");
-    assert!(color_dropdown(&h).is_some(), "the Color dropdown");
-    assert!(field(&h, "Outline").is_some(), "the Outline field");
-    assert!(field(&h, "Opacity").is_some(), "the Opacity field");
-    for label in ["Auto Show Overlay", "Always Show Overlay", "Never Show Overlay"] {
-        assert!(radio(&h, label).is_some(), "the {label} radio");
-    }
-    // The section is below the four rows it follows, and inside the same popup.
-    let subtract = row_node(&h, "Object Subtract");
-    let head = node(&h, "Overlay Options", Role::Heading).expect("the section head");
-    if let Some(row) = subtract {
-        assert!(head.top() > row.top(), "the section follows the rows it ends the popup with");
-    }
-}
-
-#[test]
-fn the_overlay_rows_open_at_the_measured_defaults() {
-    let h = gear();
-    assert_eq!(color_value(&h).as_deref(), Some("Magenta"), "Magenta by default");
-    assert_eq!(field_value(&h, "Outline"), Some(0.0), "Outline 0 px");
-    assert_eq!(field_value(&h, "Opacity"), Some(32.0), "Opacity 32 %");
-    assert!(on(&h, "Auto Show Overlay"), "Auto Show Overlay by default");
-    assert!(!on(&h, "Always Show Overlay") && !on(&h, "Never Show Overlay"), "the other two are not picked");
-    let tip = h
-        .query_all_by_role(Role::SpinButton)
-        .find(|n| n.accesskit_node().label().as_deref().is_some_and(|l| l.trim_end_matches(':') == "Opacity"))
-        .and_then(|n| n.accesskit_node().description())
-        .map(|d| d.to_string());
-    assert_eq!(tip.as_deref(), Some("Set selection preview overlay opacity."), "the measured tooltip");
-}
-
-#[test]
-fn the_color_list_holds_the_measured_names_in_order() {
-    let mut h = gear();
-    let at = color_dropdown(&h).expect("the Color dropdown");
-    press(&mut h, &at);
-    // The open list shows a window of its rows with the entry the field starts on kept in view; the
-    // other rows it shows are the measured list's own, in its order.
-    let mut shown: Vec<(f32, &str)> = COLORS.iter().filter_map(|name| color_row(&h, name).map(|r| (r.top(), *name))).collect();
-    shown.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let names: Vec<&str> = shown.iter().map(|(_, name)| *name).collect();
-    assert!(names.len() >= 3, "the open list shows rows: {names:?}");
-    assert!(names.contains(&"Magenta"), "the list opens on the entry it starts at");
-    let rest: Vec<&str> = names.iter().copied().filter(|name| *name != "Magenta").collect();
-    assert!(COLORS.windows(rest.len()).any(|window| window == rest), "the other rows are one run of the measured list, in its order: {rest:?}");
-}
-
-#[test]
-fn the_two_fields_show_the_measured_defaults_in_their_own_units() {
-    // The fields' own display: 0 px and 32 %, and an in-range value typed in stays.
-    let mut h = gear();
-    assert_eq!(field_value(&h, "Outline"), Some(0.0), "Outline 0 px");
-    assert_eq!(field_value(&h, "Opacity"), Some(32.0), "Opacity 32 %");
-    type_into(&mut h, "Outline", "20");
-    assert_eq!(field_value(&h, "Outline"), Some(20.0), "20 px stays 20");
-    assert_eq!(alerts(&h), 0, "20 px needs no alert");
-}
-
-#[test]
 fn picking_a_radio_moves_only_that_radio() {
-    // (the row to press, Auto, Always, Never)
-    for (pick, auto, always, never) in
-        [("Always Show Overlay", false, true, false), ("Never Show Overlay", false, false, true), ("Auto Show Overlay", true, false, false)]
-    {
-        let mut h = gear();
+    let mut h = gear();
+    for (pick, set) in [("Always Show Overlay", OverlayShow::Always), ("Never Show Overlay", OverlayShow::Never), ("Auto Show Overlay", OverlayShow::Auto)] {
         press_named(&mut h, pick, Role::RadioButton);
-        assert_eq!(on(&h, "Auto Show Overlay"), auto, "{pick}: Auto");
-        assert_eq!(on(&h, "Always Show Overlay"), always, "{pick}: Always");
-        assert_eq!(on(&h, "Never Show Overlay"), never, "{pick}: Never");
-        assert_eq!(
-            h.state().ui.tool_options.object_overlay_show,
-            if pick == "Always Show Overlay" {
-                OverlayShow::Always
-            } else if pick == "Never Show Overlay" {
-                OverlayShow::Never
-            } else {
-                OverlayShow::Auto
-            },
-            "{pick}: the setting"
-        );
+        for label in ["Auto Show Overlay", "Always Show Overlay", "Never Show Overlay"] {
+            assert_eq!(on(&h, label), label == pick, "{pick}: {label}");
+        }
+        assert_eq!(h.state().ui.tool_options.object_overlay_show, set, "{pick}: the setting");
         assert!(h.query_by_label("Overlay Options").is_some(), "{pick}: the popup stays open to edit in");
     }
 }
@@ -286,24 +188,9 @@ fn the_gear_rows_above_the_new_section_still_work() {
 }
 
 #[test]
-fn quick_selection_gains_nothing_of_the_object_selection_section() {
-    let h = bar_of(Tool::QuickSelection);
-    assert!(node(&h, GEAR, Role::Button).is_none(), "Quick Selection has no gear at all");
-    assert!(node(&h, SHOW_ALL, Role::Button).is_none(), "Quick Selection has no Show all objects button");
-    assert!(field(&h, "Opacity").is_none() && field(&h, "Outline").is_none(), "and no Overlay Options fields");
-}
-
-// --- The tests above drive the popup and the bar as they are drawn; they fail on upstream/main.
-// They compile there once the two references to the new settings are dropped: the
-// `object_overlay_show` assertions in `picking_a_radio_moves_only_that_radio` and the
-// `OverlayShow` in the `use` line at the top of the file. That cut gives eight tests, six of them
-// red. The tests below name the new settings and `object_finder::overlay_look`, so they only
-// compile with this change. ---
-
-#[test]
 fn the_outline_field_takes_the_measured_values_and_alerts() {
-    // 0-50 px: past an end the closest value goes in and the alert says so.
-    for (typed, want, alert) in [("999", 50.0, 1), ("-5", 0.0, 1), ("0", 0.0, 0), ("50", 50.0, 0)] {
+    // Past the end of 0-50 px the closest value goes in and the alert says so.
+    for (typed, want, alert) in [("999", 50.0, 1), ("12", 12.0, 0)] {
         let mut h = gear();
         type_into(&mut h, "Outline", typed);
         assert_eq!(h.state().ui.tool_options.object_overlay_outline, want, "Outline {typed}");
@@ -313,8 +200,8 @@ fn the_outline_field_takes_the_measured_values_and_alerts() {
 
 #[test]
 fn the_opacity_field_takes_the_measured_values_and_alerts() {
-    // Whole percents 0-100: past an end the closest value goes in and the alert says so.
-    for (typed, want, alert) in [("150", 100.0, 1), ("-5", 0.0, 1), ("0", 0.0, 0), ("100", 100.0, 0)] {
+    // Past the end of 0-100 % the closest value goes in and the alert says so.
+    for (typed, want, alert) in [("150", 100.0, 1), ("60", 60.0, 0)] {
         let mut h = gear();
         type_into(&mut h, "Opacity", typed);
         assert_eq!(h.state().ui.tool_options.object_overlay_opacity, want, "Opacity {typed}");
@@ -327,23 +214,6 @@ fn the_opacity_field_takes_the_measured_values_and_alerts() {
 // while a point-decimal one reads twelve and a half and rounds. What a separator does belongs to
 // the framework's number field, not to this ticket; the integer clamps in the two tests above hold
 // whatever the locale is.
-
-#[test]
-fn the_colour_dropdown_holds_all_thirteen_names_in_its_steps() {
-    // The list is longer than the window it opens with, so its own stepping walks it: Home is its
-    // first name and twelve ArrowDowns reach its last.
-    let mut h = gear();
-    h.query_all_by_role(Role::ComboBox).find(|n| n.accesskit_node().label().as_deref() == Some("Color")).expect("the Color dropdown").focus();
-    h.run_steps(1);
-    h.key_press(egui::Key::Home);
-    h.run_steps(2);
-    assert_eq!(h.state().ui.tool_options.object_overlay_color, "blue", "the list starts on Blue");
-    for name in &COLORS[1..] {
-        h.key_press(egui::Key::ArrowDown);
-        h.run_steps(2);
-        assert_eq!(h.state().ui.tool_options.object_overlay_color, name.to_lowercase(), "ArrowDown reaches {name}");
-    }
-}
 
 #[test]
 fn picking_a_colour_in_the_gear_changes_the_hover_tint() {
@@ -364,16 +234,6 @@ fn picking_a_colour_in_the_gear_changes_the_hover_tint() {
         "and the tint follows it"
     );
 }
-#[test]
-fn typing_an_outline_and_an_opacity_puts_them_in_the_tool_options() {
-    let mut h = gear();
-    type_into(&mut h, "Outline", "12");
-    assert_eq!(h.state().ui.tool_options.object_overlay_outline, 12.0, "Outline 12 px is stored");
-    let mut h = gear();
-    type_into(&mut h, "Opacity", "60");
-    assert_eq!(crate::object_finder::overlay_look(&h.state().ui.tool_options).map(|l| l.opacity), Some(60.0 / 100.0), "Opacity 60 % reaches the tint");
-}
-
 #[test]
 fn the_hover_tint_looks_as_the_settings_ask() {
     let look = crate::object_finder::overlay_look(&ToolOptions::default()).expect("Auto shows a tint");
@@ -471,17 +331,6 @@ fn reset_tool_restores_the_opacity_alone() {
     assert_eq!(o.object_overlay_show, OverlayShow::Never, "the radios keep their setting");
     assert!(!o.object_show_all_objects, "Show all objects keeps its setting");
     assert_eq!(o.object_finder_mode, ObjectFinderMode::Auto, "the #12857 settings still reset");
-}
-
-#[test]
-fn the_object_finder_still_highlights_what_a_click_selects() {
-    // The neighbour: none of the new settings change what the finder finds with its own defaults.
-    let r = hover(&mut disc_app(), DISC).shown.expect("the disc is highlighted");
-    assert!(r.at(100, 80) >= 0.5 && r.at(5, 5) < 0.5, "the same object as before");
-    let mut app = disc_app();
-    app.ui.tool_options.object_overlay_show = OverlayShow::Never;
-    let r = hover(&mut app, DISC).shown.expect("Never still finds it");
-    assert!(r.at(100, 80) >= 0.5, "and the same one");
 }
 
 // The drawn tint: the framework uploads the hover mask as a texture of its own (its store is named

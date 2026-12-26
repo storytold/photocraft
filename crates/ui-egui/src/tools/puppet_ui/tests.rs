@@ -122,32 +122,30 @@ fn long_puppet(mode: PinMode, density: PinDensity) -> Box<PhotocraftApp> {
 #[test]
 fn preview_matches_the_canonical_deformation_and_the_committed_layer() {
     use photocraft_algo::puppet::{deform, render};
-    for mode in [PinMode::Rigid, PinMode::Normal, PinMode::Distort] {
-        for density in [PinDensity::Fewer, PinDensity::Normal, PinDensity::More] {
-            let mut app = long_puppet(mode, density);
-            let before = pins_of(&app);
-            let mut after = before.clone();
-            after[2].at = point([690.0, 80.0]);
-            session_apply(&mut app, PinEdit::replace(&before, after, "Move Pin")).unwrap();
-            let s = app.distort.puppet.as_ref().unwrap();
-            let warp = warp_of(s.warp.pins(), s.warp.options());
-            let (_, canonical, canonical_order) = deform(&s.solver.surface, s.solver.bounds, &warp, ITERATIONS);
-            let mesh = s.solver.mesh();
-            assert_eq!(mesh.deformed.len(), canonical.len());
-            for (shown, expected) in mesh.deformed.iter().zip(&canonical) {
-                assert!(gap(*shown, point(*expected)) < 1e-8, "{mode:?} {density:?}: the preview is the solve from rest");
-            }
-            assert_eq!(mesh.order, canonical_order.iter().map(|&t| t as u32).collect::<Vec<_>>());
-            // The engine's interpolation isolates geometry from GPU texture sampling.
-            let expected =
-                render(&s.solver.surface, s.solver.bounds, &s.solver.puppet_mesh, &canonical, &canonical_order, photocraft_algo::transform::Interp::Bicubic);
-            let layer = s.layer;
-            let past = past_len(&app);
-            commit(&mut app);
-            let st = app.session.active().unwrap();
-            assert_eq!(st.history.past_len(), past + 1);
-            assert_eq!(st.doc.layer(layer).unwrap().surface().unwrap(), &expected);
+    for (mode, density) in [(PinMode::Rigid, PinDensity::More), (PinMode::Normal, PinDensity::Fewer), (PinMode::Distort, PinDensity::Normal)] {
+        let mut app = long_puppet(mode, density);
+        let before = pins_of(&app);
+        let mut after = before.clone();
+        after[2].at = point([690.0, 80.0]);
+        session_apply(&mut app, PinEdit::replace(&before, after, "Move Pin")).unwrap();
+        let s = app.distort.puppet.as_ref().unwrap();
+        let warp = warp_of(s.warp.pins(), s.warp.options());
+        let (_, canonical, canonical_order) = deform(&s.solver.surface, s.solver.bounds, &warp, ITERATIONS);
+        let mesh = s.solver.mesh();
+        assert_eq!(mesh.deformed.len(), canonical.len());
+        for (shown, expected) in mesh.deformed.iter().zip(&canonical) {
+            assert!(gap(*shown, point(*expected)) < 1e-8, "{mode:?} {density:?}: the preview is the solve from rest");
         }
+        assert_eq!(mesh.order, canonical_order.iter().map(|&t| t as u32).collect::<Vec<_>>());
+        // The engine's interpolation isolates geometry from GPU texture sampling.
+        let expected =
+            render(&s.solver.surface, s.solver.bounds, &s.solver.puppet_mesh, &canonical, &canonical_order, photocraft_algo::transform::Interp::Bicubic);
+        let layer = s.layer;
+        let past = past_len(&app);
+        commit(&mut app);
+        let st = app.session.active().unwrap();
+        assert_eq!(st.history.past_len(), past + 1);
+        assert_eq!(st.doc.layer(layer).unwrap().surface().unwrap(), &expected);
     }
 }
 

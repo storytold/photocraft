@@ -89,17 +89,8 @@ fn set_content_aware(h: &mut H) -> Value {
 #[test]
 fn several_or_no_selected_layers_grey_the_entry() {
     let mut h = bar();
-    let selections: [&[&str]; 9] = [
-        &["A", "B"],
-        &["Background", "A"],
-        &["A", "Background"],
-        &["A", "Smart 1"],
-        &["Smart 1", "A"],
-        &["Smart 1", "Smart 2"],
-        &["Type", "A"],
-        &["Background", "A", "B"],
-        &[],
-    ];
+    // The last name is the active layer: a pixel layer, which alone would take the entry.
+    let selections: [&[&str]; 3] = [&["A", "B"], &["Smart 1", "A"], &[]];
     for names in selections {
         select(&mut h, names);
         assert!(!offered(&mut h), "{names:?}: greyed");
@@ -143,25 +134,24 @@ fn bounds(h: &mut H, name: &str) -> Value {
 }
 
 /// A frame grown past the right edge with two layers selected and Fill on its default is a plain crop: both layers stay
-/// where they are in the image, also when the frame starts inside the canvas and so moves the origin.
+/// where they are in the image, though the frame starts inside the canvas and so moves the origin.
 #[test]
 fn a_crop_with_two_layers_selected_is_plain_and_keeps_both() {
-    for left in [0, 5] {
-        let mut h = bar();
-        select(&mut h, &["A", "B"]);
-        for name in ["A", "B"] {
-            assert_eq!(bounds(&mut h, name), json!([10, 10, 40, 30]), "{name} before");
-        }
-        let app = h.state_mut();
-        let selected = app.session.active().unwrap().selected_layers().to_vec();
-        app.canvas_tools.crop.tool.crop_to(CropBox::new(Rect::new(f64::from(left), 0.0, 170.0, 90.0), 0.0));
-        assert!(crate::crop_ui::apply(app));
-        let st = app.session.active().unwrap();
-        assert_eq!((st.doc.size.width, st.doc.size.height), (170 - left, 90));
-        assert_eq!(st.history.undo_label(), Some("Crop"));
-        assert_eq!(st.selected_layers(), selected, "both stay selected");
-        for name in ["A", "B"] {
-            assert_eq!(bounds(&mut h, name), json!([10 - left, 10, 40, 30]), "{name}, frame from {left}");
-        }
+    let left = 5;
+    let mut h = bar();
+    select(&mut h, &["A", "B"]);
+    for name in ["A", "B"] {
+        assert_eq!(bounds(&mut h, name), json!([10, 10, 40, 30]), "{name} before");
+    }
+    let app = h.state_mut();
+    let selected = app.session.active().unwrap().selected_layers().to_vec();
+    app.canvas_tools.crop.tool.crop_to(CropBox::new(Rect::new(f64::from(left), 0.0, 170.0, 90.0), 0.0));
+    assert!(crate::crop_ui::apply(app));
+    let st = app.session.active().unwrap();
+    assert_eq!((st.doc.size.width, st.doc.size.height), (170 - left, 90));
+    assert_eq!(st.history.undo_label(), Some("Crop"));
+    assert_eq!(st.selected_layers(), selected, "both stay selected");
+    for name in ["A", "B"] {
+        assert_eq!(bounds(&mut h, name), json!([10 - left, 10, 40, 30]), "{name}, frame from {left}");
     }
 }

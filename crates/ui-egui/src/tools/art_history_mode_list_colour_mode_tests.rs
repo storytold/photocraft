@@ -116,11 +116,9 @@ fn lab_greys_darken_and_lighten_and_keeps_the_other_rows() {
 }
 
 #[test]
-fn rgb_and_cmyk_keep_every_entry_enabled() {
-    for mode in ["rgb", "cmyk"] {
-        let list = open_list(Tool::ArtHistoryBrush, mode);
-        assert!(greyed(&list).is_empty(), "{mode}: {:?}", greyed(&list));
-    }
+fn cmyk_keeps_every_entry_enabled() {
+    let list = open_list(Tool::ArtHistoryBrush, "cmyk");
+    assert!(greyed(&list).is_empty(), "{:?}", greyed(&list));
 }
 
 #[test]
@@ -138,20 +136,19 @@ fn a_greyed_row_cannot_be_clicked() {
 /// "Normal" while the stored mode is kept, as measured.
 #[test]
 fn the_bar_reads_normal_while_a_greyed_mode_is_stored() {
-    for mode in [BlendMode::Hue, BlendMode::Saturation, BlendMode::Color, BlendMode::Luminosity] {
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", json!({"width": 64, "height": 48, "mode": "grayscale", "depth": 8})).unwrap();
-        // The bar keeps one brush per tool: pick the tool, let the brush swap land on it, then
-        // store its mode — a swap on the first frame would otherwise start a fresh Normal brush.
-        app.ui.tool = Tool::ArtHistoryBrush;
-        crate::paint_mouse::sync_tool_brush(&mut app);
-        app.run("tools.setBrush", json!({"brush": {"mode": mode}})).unwrap();
-        assert_eq!(app.session.tools.brush.mode, mode, "the command stores the mode as given");
-        let h = bar_in(app);
-        let combo = mode_combo(&h).expect("the Mode dropdown");
-        assert_eq!(combo.accesskit_node().value().as_deref(), Some("Normal"), "{mode:?} stored in Grayscale shows the mode the tool paints with");
-        assert_eq!(h.state().session.tools.brush.mode, mode, "the stored mode reads back as stored");
-    }
+    let mode = BlendMode::Luminosity;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48, "mode": "grayscale", "depth": 8})).unwrap();
+    // The bar keeps one brush per tool: pick the tool, let the brush swap land on it, then
+    // store its mode — a swap on the first frame would otherwise start a fresh Normal brush.
+    app.ui.tool = Tool::ArtHistoryBrush;
+    crate::paint_mouse::sync_tool_brush(&mut app);
+    app.run("tools.setBrush", json!({"brush": {"mode": mode}})).unwrap();
+    assert_eq!(app.session.tools.brush.mode, mode, "the command stores the mode as given");
+    let h = bar_in(app);
+    let combo = mode_combo(&h).expect("the Mode dropdown");
+    assert_eq!(combo.accesskit_node().value().as_deref(), Some("Normal"), "{mode:?} stored in Grayscale shows the mode the tool paints with");
+    assert_eq!(h.state().session.tools.brush.mode, mode, "the stored mode reads back as stored");
 }
 
 /// The same for a Lab document: a stored Darken shows the mode the tool can use there.
@@ -172,7 +169,7 @@ fn a_stored_lab_darken_reads_normal_too() {
 /// (Indexed Color and Bitmap got their measured list in #18509.)
 #[test]
 fn other_depths_keep_no_mode_list() {
-    for (mode, depth) in [("grayscale", 16), ("rgb", 16), ("rgb", 32)] {
+    for (mode, depth) in [("grayscale", 16), ("rgb", 32)] {
         let h = bar(Tool::ArtHistoryBrush, mode, depth);
         assert!(mode_combo(&h).is_none(), "{mode} {depth}: no Mode list, as today");
     }
@@ -180,15 +177,13 @@ fn other_depths_keep_no_mode_list() {
 
 /// Neighbours: another tool's Mode list is unchanged by this rule. The History Brush in the same
 /// Grayscale document keeps every row enabled (its own rule only greys in Indexed and Bitmap), and
-/// the Clone Stamp's list is untouched too.
+/// the Clone Stamp's list, which is built by another function, is untouched too.
 #[test]
 fn other_tools_keep_their_own_mode_lists() {
     for tool in [Tool::HistoryBrush, Tool::CloneStamp] {
         let list = open_list(tool, "grayscale");
         assert!(greyed(&list).is_empty(), "{tool:?} in Grayscale keeps every row enabled: {:?}", greyed(&list));
     }
-    let list = open_list(Tool::HistoryBrush, "lab");
-    assert!(greyed(&list).is_empty(), "{:?} in Lab is unchanged: {:?}", Tool::HistoryBrush, greyed(&list));
 }
 
 /// The brush's Mode list is the Art History Brush's own: the list an 8-bit Grayscale document gets

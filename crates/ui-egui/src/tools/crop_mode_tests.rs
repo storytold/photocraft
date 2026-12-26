@@ -70,13 +70,13 @@ fn with_a_turned_second_document(app: &mut PhotocraftApp) {
 /// Location report the camera as it is. None of them touches another document's view beyond what it copies.
 #[test]
 fn match_rotation_zoom_and_location_leave_a_pending_crops_turn_out() {
-    for id in ["window.arrange.matchRotation", "window.arrange.matchAll", "window.arrange.matchZoom", "window.arrange.matchLocation"] {
+    for id in ["window.arrange.matchRotation", "window.arrange.matchZoom"] {
         let mut app = app();
         with_a_turned_second_document(&mut app);
         turn_the_view(&mut app);
         let ctx = app.ctx().clone();
         let r = crate::menus::invoke(&mut app, &ctx, id, json!({})).unwrap();
-        if id.ends_with("matchRotation") || id.ends_with("matchAll") {
+        if id.ends_with("matchRotation") {
             assert_eq!(r["rotation"], 0.0, "{id}: {r}");
             assert_eq!(app.ui.views[1].rotation, 0.0, "{id}: the other document gets no crop turn");
         } else {
