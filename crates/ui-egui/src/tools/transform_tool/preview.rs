@@ -435,9 +435,11 @@ pub(super) fn prepare_several(
     above.hide_in(&mut under.layers);
     // A shown layer between two moving ones keeps its place (#17842): the moving layers are kept
     // one by one too, and the stack is composited with them where the box puts them. Not with a
-    // selection (part of a layer moves, part stays): not measured, so the box keeps its one texture.
-    // A layer over them that blends with them needs the stack in any case (#27067).
-    let stack = (has_uncovered_over(doc, top) || (lifted.is_empty() && stays_between(doc, &ids))).then(Vec::new);
+    // selection (part of a layer moves, part stays): not measured, so the box keeps its one texture,
+    // except in two cases. A layer over them that blends with them needs the stack (#27067), and so
+    // does the selected part of a layer with a look, which applies once to it and what stays (#29365).
+    let looks = lifted.iter().any(|(id, _)| super::in_place::lifts_with_look(doc, *id));
+    let stack = (has_uncovered_over(doc, top) || (lifted.is_empty() && stays_between(doc, &ids)) || looks).then(Vec::new);
     let styled = stack.is_some();
     // Opacity, fill, masks and styles are in the composite already.
     let mut unfiltered = Unfiltered::new();
@@ -1892,3 +1894,7 @@ mod in_place_preview_tests;
 #[cfg(test)]
 #[path = "several_preview_stack_order_tests.rs"]
 mod several_preview_stack_order_tests;
+
+#[cfg(test)]
+#[path = "selected_pixels_opacity_tests.rs"]
+mod selected_pixels_opacity_tests;
