@@ -7,7 +7,7 @@
 //! getting its state and, in the registry entry, its run.
 
 use craft::ui::menu::PanelRow;
-use craft::ui::runtime::commands::{CommandRef, CommandSet as _, CommandState};
+use craft::ui::runtime::commands::{CommandRef, CommandState};
 
 use super::PhotocraftApp;
 
