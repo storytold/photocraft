@@ -80,6 +80,34 @@ fn bare_caret_size_keys_apply_only_to_newly_typed_characters() {
     }
 }
 
+/// #34075: the size fields show points after the layer's scale. 30 pt at 65 % shows 19.5, which converts back to a
+/// little more than 30.
+#[test]
+fn a_size_entered_at_a_caret_of_a_scaled_layer_is_stored_in_the_layers_points() {
+    let (mut h, id) = harness();
+    let scale = json!({"layer": id, "transform": [0.65, 0.0, 0.0, 0.65, 40.0, 120.0]});
+    h.state_mut().run("type.edit", scale).unwrap();
+    h.state_mut().run("type.setStyle", json!({"layer": id, "size": 30})).unwrap();
+    edit_at_caret(&mut h, 4);
+    let enter = |h: &mut Harness<'static, Box<PhotocraftApp>>, size: f64| {
+        super::super::defaults::apply(h.state_mut(), json!({"size": size, "metricsAsShown": true}), None);
+    };
+
+    enter(&mut h, 39.0);
+    assert!(h.state().ui.type_insertion_style.is_some(), "the new size waits at the caret");
+    enter(&mut h, 19.5);
+    assert!(h.state().ui.type_insertion_style.is_none(), "the size the text has leaves nothing waiting");
+
+    enter(&mut h, 39.0);
+    enter(&mut h, photocraft_engine::type_cmds::TYPE_SIZE_MAX_PT);
+    crate::tools::type_tool::host::type_text(h.state_mut(), "X");
+    super::commit(h.state_mut());
+    let after = runs(&h, id);
+    assert_eq!((after[0].0.as_str(), after[0].1), ("ABCD", 30.0), "the text keeps its size");
+    assert_eq!(after[1].0, "X");
+    assert!((after[1].1 - 60.0).abs() < 0.01, "a size too large for the layer leaves the one that waits: {after:?}");
+}
+
 #[test]
 fn bare_caret_baseline_shift_keys_apply_only_to_newly_typed_characters() {
     for baseline in ["normal", "superscript"] {
