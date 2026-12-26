@@ -1570,3 +1570,41 @@ fn black_white_auto_reads_the_whole_input() {
     let id = s.execute("layer.newAdjustmentLayer.blackWhite", json!({})).unwrap()["layer"].as_u64().unwrap();
     assert!(s.execute("image.adjustments.blackWhite.auto", json!({"layer": id})).is_err());
 }
+
+/// Neutralize's measured path (#25762) applies to 8-bit RGB only; other depths keep the Lab path,
+/// which turns a uniform warm layer gray, while the measured path keeps some of a light pixel's cast.
+#[test]
+fn match_color_neutralize_keeps_the_lab_path_outside_8_bit_rgb() {
+    let warmth = |depth: u64| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 8, "depth": depth, "mode": "rgb"})).unwrap();
+        paint(&mut s, |_, _| [0.8, 0.6, 0.4, 1.0]);
+        s.execute("image.adjustments.matchColor", json!({"neutralize": true})).unwrap();
+        let q = rgba(&s, 3, 3);
+        q[0] - q[2]
+    };
+    let eight = warmth(8);
+    for depth in [16, 32] {
+        let other = warmth(depth);
+        assert!(other.abs() < 0.01, "{depth}-bit should come out gray, red minus blue {other}");
+        assert!(eight > other + 0.02, "8-bit should keep part of the cast: {eight} vs {depth}-bit {other}");
+    }
+}
+
+#[test]
+fn match_color_neutralize_keeps_the_lab_path_for_a_colour_component_target() {
+    let red = |depth: u64, params: Value| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 8, "depth": depth, "mode": "rgb"})).unwrap();
+        paint(&mut s, |_, _| [0.8, 0.6, 0.4, 1.0]);
+        s.execute("image.adjustments.matchColor", params).unwrap();
+        rgba(&s, 3, 3)[0]
+    };
+    // A 16-bit document takes the Lab path (test above); Red alone in 8 bits should land with it,
+    // apart from the 8-bit composite's measured result.
+    let lab = red(16, json!({"neutralize": true}));
+    let composite = red(8, json!({"neutralize": true}));
+    let component = red(8, json!({"neutralize": true, "target": {"color": 0}}));
+    assert!((component - lab).abs() < 0.01, "Red alone should take the Lab result {lab}, got {component}");
+    assert!((component - composite).abs() > 0.02, "Red alone should differ from the composite result {composite}");
+}
