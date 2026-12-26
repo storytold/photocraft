@@ -49,7 +49,7 @@ pub fn content_aware_options(color_adaptation: bool, seed: u64) -> FillOptions {
 }
 
 /// Fill the bounded sampling window with native channel values and the requested adaptations.
-fn content_aware_native_with_options(
+pub(crate) fn content_aware_native_with_options(
     surf: &Surface,
     hole_bounds: Rect,
     canvas: Rect,
