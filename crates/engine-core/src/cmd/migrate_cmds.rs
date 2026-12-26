@@ -39,7 +39,7 @@ fn migrate(s: &mut Session, p: &Value) -> Result<Value> {
     // is added: a write through `&mut` moves their revision, and every view that shows them runs again.
     let ps: &PresetState = s.presets();
     let gradients = new_groups(&ps.gradients, groups(&v, "gradients"));
-    let styles = new_groups(&ps.styles, groups(&v, "styles"));
+    let styles = new_groups(&ps.styles, crate::presets::styles::upgrade_saved(groups(&v, "styles"), v.get("styles_version").and_then(Value::as_u64)));
     let shapes = new_groups(&ps.shapes, groups(&v, "shapes"));
     let pattern_groups = new_groups(&ps.pattern_groups, groups(&v, "pattern_groups"));
     // Tool presets are a flat list, matched by name. Read them like the launch loader does (entry by
