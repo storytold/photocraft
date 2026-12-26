@@ -1,5 +1,5 @@
 //! #19691: `tools.setColors` clamps every RGB(A) array component to 0..1, as its command doc says,
-//! so no stored colour has a component outside 0..1 (before, `[255, 128, 0]` was stored as is and
+//! by default (before, `[255, 128, 0]` was stored as is and
 //! the Color Picker showed R 65025). Hex strings and in-range arrays keep today's behaviour, and
 //! non-finite, short or mistyped values still fail or fall back without a panic.
 
@@ -51,6 +51,23 @@ fn in_range_arrays_keep_their_exact_values() {
     // Three components keep alpha 1, as before.
     set(&mut s, json!({"foreground": [0.2, 0.4, 0.6]})).unwrap();
     assert_eq!(s.tools.foreground, [0.2, 0.4, 0.6, 1.0]);
+}
+
+#[test]
+fn exact_rgb_is_opt_in_for_a_32_bit_document_and_never_unbounds_alpha() {
+    let mut s = crate::session();
+    let edited = json!({"foreground": [1.25, -0.25, 0.1234567, 2.0], "background": [0.25, 2.0, -0.5, -1.0], "exactRgb": true});
+    let opening = (s.tools.foreground, s.tools.background);
+    assert!(set(&mut s, edited.clone()).is_err());
+    assert_eq!((s.tools.foreground, s.tools.background), opening);
+    s.execute("file.new", json!({"width": 8, "height": 8, "depth": 32, "background": "transparent"})).unwrap();
+    set(&mut s, edited).unwrap();
+    assert_eq!(s.tools.foreground, [1.25, -0.25, 0.1234567, 1.0]);
+    assert_eq!(s.tools.background, [0.25, 2.0, -0.5, 0.0]);
+
+    set(&mut s, json!({"foreground": [1.25, -0.25, 0.1234567]})).unwrap();
+    assert_eq!(s.tools.foreground, [1.0, 0.0, 0.1234567, 1.0]);
+    assert_eq!(s.tools.background, [0.25, 2.0, -0.5, 0.0]);
 }
 
 #[test]

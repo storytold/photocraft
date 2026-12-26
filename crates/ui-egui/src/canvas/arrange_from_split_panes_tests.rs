@@ -1,10 +1,11 @@
-//! #19780: the 2-up, 3-up Vertical, 4-up and 6-up layouts from documents that are split up already (several panes or
-//! floating windows). A layout's panes are read column by column, top to bottom inside a column, the docked panes
-//! before the floating windows, those back to front. With more panes than the layout needs, the active document's
-//! pane leads, the next panes stay in order and the rest join the active pane; with as many, nothing moves; with
-//! fewer, the panes keep their slots and each new pane takes the last tab that is not the active document from the
-//! last pane with more than one tab. The expected panes are the reference application's, measured with six documents
-//! W1..W6. Panes are listed as the document area stores them: in reading order, so 4-up and 6-up are row by row.
+//! #19780, #28394: the 2-up, 3-up, 4-up and 6-up layouts from documents that are split up
+//! already (several panes or floating windows). A layout's panes are read column by column, top to bottom inside a
+//! column, the docked panes before the floating windows, those back to front. With more panes than the layout needs,
+//! the active document's pane leads, the next panes stay in order and the rest join the active pane; with as many,
+//! nothing moves; with fewer, the panes keep their slots and each new pane takes the last tab that is not the active
+//! document from the last pane with more than one tab. The expected panes are the reference application's, measured
+//! with six documents W1..W6. Panes are listed as the document area stores them: in reading order, so 4-up and 6-up
+//! are row by row.
 
 use craft::behavior::dock::{Arrangement, DocumentGroup};
 use photocraft_doc::DocId;
@@ -186,6 +187,36 @@ fn fewer_panes_keep_their_slots_and_split_the_last_tab_off_the_last_pane() {
     assert_eq!(panes(&app), [vec![5], vec![4], vec![2], vec![1], vec![3], vec![6]], "case 12");
 }
 
+/// #28394: 3-up Horizontal keeps the panes as 3-up Vertical does, from fewer panes than it needs and from more.
+#[test]
+fn three_up_horizontal_keeps_the_split_panes() {
+    // Measured: [W1 W3 W4 W5 W6] | W2 keeps both panes and splits W6 off the first one.
+    let mut app = six_documents();
+    set_panes(&mut app, &[&[1, 3, 4, 5, 6], &[2]], Arrangement::TwoUpVertical);
+    invoke(&mut app, "threeUpHorizontal");
+    assert_eq!(panes(&app), [vec![1, 3, 4, 5], vec![2], vec![6]]);
+
+    let mut app = six_documents();
+    invoke(&mut app, "twoUpVertical");
+    invoke(&mut app, "threeUpHorizontal");
+    assert_eq!(panes(&app), [vec![1, 2, 3, 4], vec![6], vec![5]], "from 2-up Vertical");
+    assert_eq!((active(&app), shown(&app)[0]), (1, Some(1)), "W1 stays active and shown");
+
+    let mut app = tiled(1, 4);
+    invoke(&mut app, "threeUpHorizontal");
+    assert_eq!(panes(&app), [vec![4, 3, 5, 6], vec![1], vec![2]], "from Tile All Vertically with W4 active");
+    assert_eq!((active(&app), shown(&app)[0]), (4, Some(4)), "W4 stays active and shown");
+}
+
+/// #28394, measured: 3-up Stacked from Tile All Vertically with W4 active is W4's pane left, W1 over W2 right.
+#[test]
+fn three_up_stacked_keeps_the_split_panes() {
+    let mut app = tiled(1, 4);
+    invoke(&mut app, "threeUpStacked");
+    assert_eq!(panes(&app), [vec![4, 3, 5, 6], vec![1], vec![2]]);
+    assert_eq!((active(&app), shown(&app)[0]), (4, Some(4)), "W4 stays active and shown");
+}
+
 /// Measured cases 13-16: the pane split from is the last one with a tab to spare, not the one with the most tabs; the
 /// tab taken is its last one that is not the active document, whether or not it is the shown one.
 #[test]
@@ -274,20 +305,13 @@ fn floating_windows_are_panes_in_the_order_they_stand() {
     assert_eq!(names, [vec!["doc 1", "doc 0", "doc 2"], vec!["doc 3"]]);
 }
 
-/// Not measured: panes the user split without a layout, and 3-up Horizontal or 3-up Stacked from split panes. They
-/// keep today's joining and even cutting.
+/// Not measured: panes the user split without a layout. They keep today's joining and even cutting.
 #[test]
-fn the_cases_not_measured_keep_the_even_runs() {
+fn a_split_the_user_made_keeps_the_even_runs() {
     let mut app = six_documents();
     set_panes(&mut app, &[&[3, 1, 5, 6], &[2, 4]], Arrangement::TwoUpVertical);
     app.ui.document_windows.arrangement = None;
     activate(&mut app, 3);
     invoke(&mut app, "threeUpVertical");
     assert_eq!(panes(&app), [vec![3, 1], vec![5, 6], vec![2, 4]], "a split the user made");
-
-    for layout in ["threeUpHorizontal", "threeUpStacked"] {
-        let mut app = tiled(1, 4);
-        invoke(&mut app, layout);
-        assert_eq!(panes(&app), [vec![1, 2], vec![3, 4], vec![5, 6]], "{layout} from Tile All's six panes");
-    }
 }

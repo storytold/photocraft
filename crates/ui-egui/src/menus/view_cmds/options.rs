@@ -12,12 +12,20 @@ pub(crate) struct ShowDefaults {
     pub(crate) smart_guides: bool,
     pub(crate) canvas_guides: bool,
     pub(crate) artboard_guides: bool,
+    /// See [`PerDocShow::grid_over_extras`].
+    pub(crate) grid_over_extras: bool,
 }
 
 impl Default for ShowDefaults {
     fn default() -> Self {
         let show = Show::default();
-        Self { grid: Extras::default().grid, smart_guides: show.smart_guides, canvas_guides: show.canvas_guides, artboard_guides: show.artboard_guides }
+        Self {
+            grid: Extras::default().grid,
+            smart_guides: show.smart_guides,
+            canvas_guides: show.canvas_guides,
+            artboard_guides: show.artboard_guides,
+            grid_over_extras: false,
+        }
     }
 }
 
@@ -43,6 +51,12 @@ pub(crate) struct PerDocShow {
     pub(crate) slices: bool,
     pub(crate) canvas_guides: bool,
     pub(crate) artboard_guides: bool,
+    /// Grid was turned on while View › Extras was off, so it shows without Extras (#18532) until Extras is next turned
+    /// off (#28098).
+    pub(crate) grid_over_extras: bool,
+    /// A selection was made while View › Extras was off, so its outline shows without Extras until Extras is next
+    /// turned off (#5597, #21684).
+    pub(crate) selection_over_extras: bool,
 }
 
 impl PerDocShow {
@@ -58,6 +72,8 @@ impl PerDocShow {
             slices: fixed.slices,
             canvas_guides: defaults.canvas_guides,
             artboard_guides: defaults.artboard_guides,
+            grid_over_extras: defaults.grid_over_extras,
+            selection_over_extras: false,
         }
     }
 
@@ -73,12 +89,16 @@ impl PerDocShow {
             slices: s.slices,
             canvas_guides: s.canvas_guides,
             artboard_guides: s.artboard_guides,
+            grid_over_extras: ui.document_show.grid_over_extras,
+            selection_over_extras: ui.document_show.selection_over_extras,
         }
     }
 
     pub(crate) fn apply_to_ui(self, ui: &mut UiState) {
         ui.extras.grid = self.grid;
         ui.extras.guides = self.guides;
+        ui.document_show.grid_over_extras = self.grid_over_extras;
+        ui.document_show.selection_over_extras = self.selection_over_extras;
         self.apply_to_show(&mut ui.view.show);
     }
 
@@ -101,6 +121,31 @@ pub(crate) struct DocumentShow {
     pub(crate) generation: u64,
     pub(crate) values: HashMap<DocId, PerDocShow>,
     pub(crate) defaults: ShowDefaults,
+    /// The active document's [`PerDocShow::grid_over_extras`].
+    pub(crate) grid_over_extras: bool,
+    /// The active document's [`PerDocShow::selection_over_extras`].
+    pub(crate) selection_over_extras: bool,
+}
+
+impl DocumentShow {
+    /// View › Extras was turned off: it hides the grid and the selection outline of every document, also those shown
+    /// while it was off before.
+    pub(crate) fn extras_turned_off(&mut self) {
+        self.hide_selections_over_extras();
+        self.grid_over_extras = false;
+        self.defaults.grid_over_extras = false;
+        for show in self.values.values_mut() {
+            show.grid_over_extras = false;
+        }
+    }
+
+    /// Hides every selection outline shown while View › Extras is off.
+    pub(crate) fn hide_selections_over_extras(&mut self) {
+        self.selection_over_extras = false;
+        for show in self.values.values_mut() {
+            show.selection_over_extras = false;
+        }
+    }
 }
 
 /// Pixel aspect ratio (width / height of a pixel) of a preset id.
@@ -142,22 +187,12 @@ pub(super) fn snap_slot<'a>(s: &'a mut SnapTo, key: &str) -> Option<&'a mut bool
     })
 }
 
-/// Every [`show_slot`] key.
-const SHOW_KEYS: [&str; 13] = [
-    "layerEdges",
-    "selectionEdges",
-    "targetPath",
-    "pixelGrid",
-    "smartGuides",
-    "brushPreview",
-    "slices",
-    "notes",
-    "mesh",
-    "editPins",
-    "count",
-    "canvasGuides",
-    "artboardGuides",
-];
+/// The saved flag of Artboard Guides, kept only when it differs from Canvas Guides (#26787).
+const BOARD_GUIDES: &str = "boardGuides";
+
+/// Every [`show_slot`] key saved under `show`: all but `artboardGuides`, saved as [`BOARD_GUIDES`].
+const SHOW_KEYS: [&str; 12] =
+    ["layerEdges", "selectionEdges", "targetPath", "pixelGrid", "smartGuides", "brushPreview", "slices", "notes", "mesh", "editPins", "count", "canvasGuides"];
 
 /// Every [`snap_slot`] key.
 const SNAP_KEYS: [&str; 5] = ["guides", "grid", "layers", "slices", "documentBounds"];
@@ -190,8 +225,14 @@ fn remembered(app: &PhotocraftApp) -> Value {
     if defaults.grid != def.grid {
         m.insert("grid".into(), Value::Bool(defaults.grid));
     }
+    if defaults.grid && defaults.grid_over_extras && !v.extras {
+        m.insert("gridOverExtras".into(), Value::Bool(true));
+    }
     if defaults.guides() != def.guides {
         m.insert("guides".into(), Value::Bool(defaults.guides()));
+    }
+    if defaults.artboard_guides != defaults.canvas_guides {
+        m.insert(BOARD_GUIDES.into(), Value::Bool(defaults.artboard_guides));
     }
     let last_snap = app.ui.document_snap.last_toggle;
     if last_snap != def.snap {
@@ -206,7 +247,6 @@ fn remembered(app: &PhotocraftApp) -> Value {
     persisted_show.slices = def_show.slices;
     persisted_show.smart_guides = defaults.smart_guides;
     persisted_show.canvas_guides = defaults.canvas_guides;
-    persisted_show.artboard_guides = defaults.artboard_guides;
     if let Some(show) = changed_flags(persisted_show, def_show, &SHOW_KEYS, show_slot) {
         m.insert("show".into(), show);
     }
@@ -247,6 +287,10 @@ pub fn restore(app: &mut PhotocraftApp) {
         app.ui.extras.grid = on;
         app.ui.document_show.defaults.grid = on;
     }
+    if let Some(on) = flag("gridOverExtras") {
+        app.ui.document_show.grid_over_extras = on;
+        app.ui.document_show.defaults.grid_over_extras = on;
+    }
     if let Some(on) = flag("snap") {
         app.ui.extras.snap = on;
         app.ui.document_snap.last_toggle = on;
@@ -261,13 +305,12 @@ pub fn restore(app: &mut PhotocraftApp) {
             *slot = on;
         }
     }
-    // Older preferences kept the two Show flags even when the separate master hid both kinds. Guides is now off only
-    // with Canvas Guides off, so a saved Canvas Guides that is off keeps Artboard Guides as saved: Guides turned off
-    // in a canvas-only document leaves Artboard Guides on (#18903).
-    if flag("guides") == Some(false) && show.canvas_guides {
+    // Older preferences kept Canvas Guides on even when the separate master hid the guides.
+    if flag("guides") == Some(false) {
         show.canvas_guides = false;
-        show.artboard_guides = false;
     }
+    // Before #26787 a board's guides followed Canvas Guides, whatever `artboardGuides` said.
+    show.artboard_guides = flag(BOARD_GUIDES).unwrap_or(show.canvas_guides);
     app.ui.extras.guides = show.canvas_guides || show.artboard_guides;
     app.ui.document_show.defaults.smart_guides = show.smart_guides;
     app.ui.document_show.defaults.canvas_guides = show.canvas_guides;

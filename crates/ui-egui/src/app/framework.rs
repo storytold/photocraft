@@ -39,7 +39,7 @@ use craft::window::system::NoWindows as Desktop;
 use craft::window::system::SystemWindows as Desktop;
 use craft::window::system::{NoWindows, WindowSystem};
 use photocraft_engine::Session;
-use photocraft_engine::prefs::{AppearanceMode, Preferences, TransformationValues, UiDensity, UiFontSize};
+use photocraft_engine::prefs::{AppearanceMode, HighlightColor, Preferences, TransformationValues, UiDensity, UiFontSize};
 use serde_json::Value;
 
 use super::PhotocraftApp;
@@ -89,7 +89,9 @@ pub(crate) fn install(
     let system = if frame.is_some() { SystemReader::start(move || wake.request_repaint()) } else { SystemReader::unwatched() };
     #[cfg(all(test, target_os = "linux"))]
     let watching = system.watching();
-    let mut spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), desktop).wheel(wheel).app_id(crate::os_window::app_id()).system(system);
+    // Tests place windows, which a Wayland session of the developer would not allow.
+    let backend = if cfg!(test) { Backend::X11 } else { Backend::from_env() };
+    let mut spec = InstallSpec::new(ShellInfo::default().backend(backend), desktop).wheel(wheel).app_id(crate::os_window::app_id()).system(system);
     if let Some(decision) = frame {
         spec = spec.frame(decision);
     }
@@ -106,6 +108,11 @@ pub(crate) fn install(
     // input hook runs before the runtime's, which rewrites the moves for the hold.
     #[cfg(test)]
     crate::testing::emulate_system_pointer(ctx);
+    // Ahead of the runtime, to read each pass's input before it appends injected steps.
+    ctx.add_plugin(crate::canvas::tools::PersonPress);
+    ctx.add_plugin(crate::type_tool::WindowKeypadEnter);
+    ctx.add_plugin(crate::shortcuts::WakeMainWindow);
+    ctx.add_plugin(crate::panels::preset_browser::TabAfterClick);
     match embed::install(ctx, spec, fonts) {
         Ok(_) => {
             #[cfg(all(test, target_os = "linux"))]
@@ -153,7 +160,8 @@ pub struct Framework {
     /// moving forward.
     catalog_rows: Vec<craft::keymap::CommandDef>,
     catalog_actions: Vec<String>,
-    catalog_rows_rev: Option<(u64, u64)>,
+    catalog_layout: Option<CatalogLayout>,
+    catalog_rows_rev: Option<(u64, u64, crate::i18n::Lang)>,
     catalog_generation: u64,
     /// How many times the rows and the overrides were built, for the count trials.
     #[cfg(test)]
@@ -175,6 +183,8 @@ pub struct Framework {
     pub(crate) refused: bool,
     /// The commands the runtime's components ran since the last frame, for the action recorder in `logic`.
     pub(crate) delivered: Vec<Fired>,
+    /// The windows PhotoCraft's parts show in, for the screen mode commands a floating one is sent.
+    pub(crate) windows: crate::shortcut_dispatch::WindowInstances,
     /// The brush-tip step key held down, so the runtime keeps key repeats on through the idle passes
     /// before the OS repeat starts ([`brush_shortcut_repeats`](crate::shortcut_dispatch::brush_shortcut_repeats)).
     pub(crate) brush_step_held: Option<egui::Key>,
@@ -188,6 +198,9 @@ pub struct Framework {
     /// Whether the start's agreement ran: the suite's chosen fields over the preferences, once the
     /// suite's selection is read.
     started: bool,
+    /// Whether the theme on screen is one the open Preferences window picked and has not saved: a library theme the
+    /// suite is loading must not keep it on screen once the pick is gone (#25942).
+    pub(crate) preview_shown: bool,
     /// How many times `theme_for` ran, for tests that count resolves.
     #[cfg(test)]
     pub(crate) theme_resolves: std::sync::atomic::AtomicUsize,
@@ -350,6 +363,15 @@ fn number_field_sizes(size: UiFontSize) -> &'static Arc<AppSizes> {
     }
 }
 
+/// [`base_root`] in the app's theme and mode, with the selected rows `highlight` asks for (#25950).
+fn themed_root(theme: &AppTheme, highlight: HighlightColor) -> RootEnv {
+    let root = match theme.definition(highlight) {
+        Some(def) => base_root().library_theme(def),
+        None => base_root().theme(theme.id().clone()),
+    };
+    root.mode(if theme.is_dark() { ModeChoice::Dark } else { ModeChoice::Light })
+}
+
 /// The root values PhotoCraft gives the runtime before the theme, mode, scale and direction: the
 /// contrast, size and sizes a theme's tokens resolve under.
 fn base_root() -> RootEnv {
@@ -376,6 +398,14 @@ fn base_root() -> RootEnv {
     // Menus keep the same gutter at both edges: check marks in the start one, submenu arrows in the end one past the
     // shortcuts (#25001).
     root.values.set(craft::ui::menu::MenuGutters::Both);
+    // The window behind a modal dialog stays as it is, the reference application's: no dim fading in over a window
+    // whose controls all turned grey at once, which read as a blink (#26844).
+    root.values.set(craft::ui::style::ModalBackdrop::Clear);
+    // Short of room, the document tabs behind the shown one shorten their titles before any goes to the overflow menu
+    // (#27806). A floating window's tab row keeps whole titles (`canvas::document_windows`).
+    root.values.set(craft::ui::tabs::DocumentTabLook::Fitting);
+    // The readout of a transform box's drag: whole pixels, arrows for a move, the angle alone (#28336).
+    root.values.set(craft::draw::ui::transform::BoxReadout::Compact);
     root
 }
 
@@ -397,6 +427,43 @@ fn build_host(sections: &Arc<PrefSections>, lang: &str, files: Option<&Arc<dyn F
         builder = builder.lang(lang);
     }
     builder.build()
+}
+
+/// Overrides consulted when a shared tool letter needs a cycle key.
+#[derive(PartialEq)]
+struct SharedCycleOverrides {
+    primary: BTreeMap<String, String>,
+    alternate: BTreeMap<String, Vec<String>>,
+}
+
+/// Preferences that can change catalog rows. Shared tool letters consult all
+/// assignments, including overrides which remove a command's default key.
+#[derive(PartialEq)]
+struct CatalogLayout {
+    tools: BTreeMap<String, String>,
+    tool_alternates: BTreeMap<String, Vec<String>>,
+    shared: Option<SharedCycleOverrides>,
+    toolbar: photocraft_engine::prefs::ToolbarCustomization,
+    legacy_undo: bool,
+}
+
+impl CatalogLayout {
+    fn of(app: &PhotocraftApp) -> Self {
+        let prefs = app.session.prefs();
+        Self {
+            tools: prefs.shortcuts.iter().filter(|(id, _)| crate::tool_shortcuts::tool(id).is_some()).map(|(id, key)| (id.clone(), key.clone())).collect(),
+            tool_alternates: prefs
+                .alternate_shortcuts
+                .iter()
+                .filter(|(id, _)| crate::tool_shortcuts::tool(id).is_some())
+                .map(|(id, keys)| (id.clone(), keys.clone()))
+                .collect(),
+            shared: (!crate::tool_shortcuts::shared_letters(app).is_empty())
+                .then(|| SharedCycleOverrides { primary: prefs.shortcuts.clone(), alternate: prefs.alternate_shortcuts.clone() }),
+            toolbar: prefs.toolbar.clone(),
+            legacy_undo: prefs.legacy_undo_keys,
+        }
+    }
 }
 
 impl Framework {
@@ -424,6 +491,7 @@ impl Framework {
             catalog: None,
             catalog_rows: Vec::new(),
             catalog_actions: Vec::new(),
+            catalog_layout: None,
             catalog_rows_rev: None,
             catalog_generation: 0,
             #[cfg(test)]
@@ -436,11 +504,13 @@ impl Framework {
             declined: Vec::new(),
             refused: false,
             delivered: Vec::new(),
+            windows: Default::default(),
             brush_step_held: None,
             suite: SuiteClient::memory(),
             synced: None,
             synced_rev: None,
             started: false,
+            preview_shown: false,
             #[cfg(test)]
             theme_resolves: Default::default(),
         }
@@ -466,7 +536,7 @@ impl Framework {
         &mut self,
         session: &mut Session,
         ctx: &egui::Context,
-        theme: &AppTheme,
+        root: RootEnv,
         gate: craft::ui::runtime::commands::CommandGate,
         latched: craft::keymap::Mods,
         shortcuts_repeat: bool,
@@ -478,12 +548,7 @@ impl Framework {
             self.host = Arc::new(build_host(&self.sections, lang, self.files.as_ref(), i18n::framework_i18n()));
         }
         let rtl = crate::direction::is_rtl();
-        let root = match theme.library() {
-            Some(def) => base_root().library_theme(Arc::clone(def)),
-            None => base_root().theme(theme.id().clone()),
-        };
         let mut root = root
-            .mode(if theme.is_dark() { ModeChoice::Dark } else { ModeChoice::Light })
             .scale(Scale::new(crate::prefs_ui::interface_zoom(session.prefs().interface.ui_scale, ctx)))
             .direction(if rtl { Direction::Rtl } else { Direction::Ltr })
             .density(suite_size(session.prefs().interface.density));
@@ -616,7 +681,8 @@ impl Framework {
         if let Some(theme) = AppTheme::palette(id, dark) {
             return theme;
         }
-        let Some(def) = self.suite.theme(id) else {
+        // An installed theme Preferences only previews is in the library but not loaded: `preview` has it too.
+        let Some(def) = self.suite.preview(id) else {
             let defaults = defaults().theme;
             return AppTheme::palette(if dark { &defaults.dark } else { &defaults.light }, dark).unwrap_or_default();
         };
@@ -679,15 +745,13 @@ impl Framework {
         (self.overrides_generation, self.catalog_generation)
     }
 
-    /// The catalog's rows when they were built at actions list revision `actions_rev` and the preferences' catalog
-    /// revision `prefs_rev`, else `None`.
-    pub(crate) fn catalog_rows_at(&self, actions_rev: u64, prefs_rev: u64) -> Option<&[craft::keymap::CommandDef]> {
-        (self.catalog_rows_rev == Some((actions_rev, prefs_rev))).then_some(self.catalog_rows.as_slice())
+    /// The catalog's rows at the given actions list revision, catalog preference revision and panel label language.
+    pub(crate) fn catalog_rows_at(&self, actions_rev: u64, prefs_rev: u64, lang: crate::i18n::Lang) -> Option<&[craft::keymap::CommandDef]> {
+        (self.catalog_rows_rev == Some((actions_rev, prefs_rev, lang))).then_some(self.catalog_rows.as_slice())
     }
 
-    /// Takes `rows`, built from the action names `actions` at the revisions `rows_key` (the actions list's and the
-    /// preferences' catalog revision), as the catalog's rows: a new catalog generation.
-    fn set_catalog(&mut self, rows_key: (u64, u64), actions: Vec<String>, rows: Vec<craft::keymap::CommandDef>) {
+    /// Installs the rows built from the action names, catalog preferences and panel label language.
+    fn set_catalog(&mut self, rows_key: (u64, u64, crate::i18n::Lang), actions: Vec<String>, rows: Vec<craft::keymap::CommandDef>) {
         self.catalog_generation += 1;
         self.catalog = crate::shortcut_dispatch::catalog(rows.clone(), self.catalog_generation);
         self.catalog_rows = rows;
@@ -863,12 +927,16 @@ impl PhotocraftApp {
         // The catalog's rows change with the action names and the shortcut preferences (the letters users share
         // between tools give rows of their own, #14208); the bindings with the rows and the shortcut preferences.
         let list = &self.session.actions().list;
-        let rows_key = (list.revision(), self.session.prefs.catalog_rev());
+        let language = crate::i18n::Lang::from_pref(&self.session.prefs().interface.language);
+        let rows_key = (list.revision(), self.session.prefs.catalog_rev(), language);
         if self.framework.catalog_rows_rev != Some(rows_key) {
             let seen = self.framework.catalog_rows_rev;
             let same_names =
                 seen.is_some() && self.framework.catalog_actions.iter().map(String::as_str).eq(list.actions().iter().map(|action| action.name.as_str()));
-            if same_names && seen.is_some_and(|(_, prefs_rev)| prefs_rev == rows_key.1) {
+            let layout = CatalogLayout::of(self);
+            let same_layout = self.framework.catalog_layout.as_ref() == Some(&layout);
+            self.framework.catalog_layout = Some(layout);
+            if same_names && same_layout && seen.is_some_and(|(_, _, previous)| previous == language) {
                 self.framework.catalog_rows_rev = Some(rows_key);
             } else {
                 let actions: Vec<String> = list.actions().iter().map(|action| action.name.clone()).collect();
@@ -889,11 +957,15 @@ impl PhotocraftApp {
         if self.framework.sync_theme(&mut self.session) {
             crate::prefs_ui::show_selected_theme(self, ctx);
         }
+        // Before the pass, so every window and the runtime's own root take a theme picked in Preferences, or the saved
+        // one after Cancel, in the same frame (#25942).
+        crate::prefs_ui::sync_appearance(self, ctx);
         let mut held = std::mem::take(&mut self.framework.held_states);
         command_states(self, &mut held);
         self.framework.held_states = held;
         let gate = crate::menus::command_gate(self);
         let latched = self.ui.shell.latched;
+        let root = themed_root(&self.ui.theme, crate::prefs_ui::shown_highlight(self));
         crate::shortcut_dispatch::update_view_shortcut_target(self, ctx);
         embed::before_input(ctx, |output: FrameOutput| {
             crate::shortcut_dispatch::record_chrome_toggles(ctx, &output.chrome_toggles);
@@ -901,7 +973,7 @@ impl PhotocraftApp {
             self.framework.declined.extend(output.declined);
             self.framework.delivered.extend(output.delivered);
             self.framework.refused |= output.refused;
-            self.framework.frame_input(&mut self.session, ctx, &self.ui.theme, gate, latched, shortcuts_repeat)
+            self.framework.frame_input(&mut self.session, ctx, root, gate, latched, shortcuts_repeat)
         });
     }
 

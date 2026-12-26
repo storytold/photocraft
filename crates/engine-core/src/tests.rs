@@ -272,6 +272,10 @@ fn new_adjustment_and_fill_layers_are_masked_by_the_selection() {
             ("layer.newFillLayer.gradient", json!({"from": "#000000", "to": "#000000"}), true),
             ("layer.newFillLayer.pattern", json!({"pattern": "Checkerboard"}), false),
         ] {
+            // Invert is refused in RGB 32-bit.
+            if id == "layer.newAdjustmentLayer.invert" && depth == 32 {
+                continue;
+            }
             let mut s = crate::session();
             s.execute("file.new", json!({"width": 64, "height": 48, "depth": depth})).unwrap();
             s.execute("select.rect", json!({"x": 8, "y": 8, "width": 16, "height": 16})).unwrap();
@@ -306,6 +310,10 @@ fn new_adjustment_and_fill_layers_have_white_masks_without_a_selection() {
             ("layer.newFillLayer.gradient", json!({})),
             ("layer.newFillLayer.pattern", json!({"pattern": "Checkerboard"})),
         ] {
+            // Invert is refused in RGB 32-bit.
+            if id == "layer.newAdjustmentLayer.invert" && depth == 32 {
+                continue;
+            }
             let mut s = crate::session();
             s.execute("file.new", json!({"width": 64, "height": 48, "depth": depth})).unwrap();
             let history = s.active().unwrap().history.entries().len();
@@ -338,6 +346,10 @@ fn new_fill_and_adjustment_layers_take_the_active_path_as_their_vector_mask() {
             ("layer.newFillLayer.pattern", json!({"pattern": "Checkerboard"}), false),
             ("layer.newAdjustmentLayer.invert", json!({}), true),
         ] {
+            // Invert is refused in RGB 32-bit.
+            if id == "layer.newAdjustmentLayer.invert" && depth == 32 {
+                continue;
+            }
             for (path_name, setup) in [("work", "work"), ("Saved", "Saved")] {
                 let mut s = crate::session();
                 s.execute("file.new", json!({"width": 64, "height": 48, "depth": depth})).unwrap();
@@ -1418,8 +1430,13 @@ fn delete_layer_neighbours_follow_group_row_order() {
     let child = LayerId(s.execute("layer.new.layer", json!({"name":"Child"})).unwrap()["layer"].as_u64().unwrap());
     let group = LayerId(s.execute("layer.groupLayers", json!({"name":"Group"})).unwrap()["layer"].as_u64().unwrap());
     s.execute("layer.select", json!({"layer":child.0})).unwrap();
+    let upper = LayerId(s.execute("layer.new.layer", json!({"name":"Upper child"})).unwrap()["layer"].as_u64().unwrap());
+    s.execute("layer.select", json!({"layer":child.0})).unwrap();
     s.execute("layer.delete", json!({})).unwrap();
     assert_eq!(s.active().unwrap().active_layer, Some(lower), "the next row below a group's final child is outside the group");
+    s.execute("layer.select", json!({"layer":upper.0})).unwrap();
+    s.execute("layer.delete", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().active_layer, Some(group), "the emptied group, not the row below it (#32055)");
     s.undo();
     s.execute("layer.delete", json!({"layer":background.0})).unwrap();
     s.execute("layer.setExpanded", json!({"layer":group.0,"expanded":false})).unwrap();

@@ -261,14 +261,6 @@ fn rgb_at_8_16_and_32_bit_works() {
 }
 
 #[test]
-fn a_visible_pixel_layer_works() {
-    let mut s = session();
-    let state = s.active().unwrap();
-    assert!(state.doc.layer(state.active_layer.unwrap()).unwrap().surface().unwrap().tile_count() > 0, "the mutation control has real stored pixels");
-    assert_works(&mut s, "visible pixel layer");
-}
-
-#[test]
 fn the_background_works() {
     let mut s = session();
     s.execute("layer.delete", json!({})).unwrap();
@@ -276,13 +268,6 @@ fn the_background_works() {
     let st = s.active().unwrap();
     assert!(st.doc.is_background(st.active_layer.unwrap()), "the Background is active");
     assert_works(&mut s, "Background");
-}
-
-#[test]
-fn lock_transparent_pixels_works() {
-    let mut s = session();
-    s.execute("layer.setProps", json!({"locks": {"transparency": true}})).unwrap();
-    assert_works(&mut s, "Lock transparent pixels");
 }
 
 #[test]

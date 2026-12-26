@@ -114,6 +114,21 @@ fn home_restats_every_recent_file_after_a_focus_gain() {
     assert_eq!(h.state().0.thumbnail_cache.lock().unwrap().stale_since_focus(), 0, "later passes stat the rest after the focus gain");
 }
 
+/// Home comes to rest although every stat is old again before the list is through, as on a PC without a GPU, where a
+/// frame takes long: also after a focus gain, which still stats every file again.
+#[test]
+fn home_rests_when_stats_are_old_before_the_list_is_through() {
+    let mut h = full_history();
+    h.state().0.thumbnail_cache.lock().unwrap().set_recheck(std::time::Duration::ZERO);
+    h.run_steps(40);
+    assert_eq!(statted(&h).len(), 100);
+    assert!(!h.ctx.has_requested_repaint(), "an old stat alone asks for no frame");
+    h.event(egui::Event::WindowFocused(true));
+    h.run_steps(40);
+    assert_eq!(h.state().0.thumbnail_cache.lock().unwrap().stale_since_focus(), 0, "every file is statted after the focus gain");
+    assert!(!h.ctx.has_requested_repaint(), "Home rests again after the focus gain");
+}
+
 /// With Recent File List Contains at 0, Home lists no files but keeps the drop card, as with Show
 /// Home Recent Files off.
 #[test]

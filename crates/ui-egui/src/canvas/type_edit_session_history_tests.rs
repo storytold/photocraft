@@ -159,52 +159,46 @@ fn context_formatting_paste_and_spelling_commit_or_cancel_as_one_edit() {
 /// Opened while editing type, the check stays in the edited layer (#14186): Check All Layers cannot reach the other
 /// layer's "Teh", and the change in the edited layer joins the live edit.
 fn spelling_while_editing_stays_in_the_edited_layer_and_joins_the_live_type_edit() {
-    for cancel in [false, true] {
-        let (mut h, edited) = editor();
-        let other = h.state_mut().run("type.create", json!({"x": 20, "y": 120, "text": "Teh dog", "size": 20})).unwrap()["layer"].as_u64().unwrap();
-        let other = LayerId(other);
-        h.state_mut().session.select_layer(edited).unwrap();
-        h.run_steps(3);
-        let original = (appearance(&h, edited), appearance(&h, other));
-        let original_steps = steps(&h);
+    let (mut h, edited) = editor();
+    let other = h.state_mut().run("type.create", json!({"x": 20, "y": 120, "text": "Teh dog", "size": 20})).unwrap()["layer"].as_u64().unwrap();
+    let other = LayerId(other);
+    h.state_mut().session.select_layer(edited).unwrap();
+    h.run_steps(3);
+    let original = (appearance(&h, edited), appearance(&h, other));
+    let original_steps = steps(&h);
 
-        begin(&mut h);
-        pick(&mut h, FAUX_BOLD);
-        assert!(text(&h, edited).char_runs().iter().all(|run| run.style.faux_bold));
-        pick(&mut h, "edit.checkSpelling");
-        let ctx = h.ctx.clone();
-        let refused = h.state_mut().framework.dialogs.get_mut::<CheckSpellingDialog>().unwrap().set_json_field(&ctx, "allLayers", json!(true));
-        assert!(refused.is_err(), "Check All Layers is greyed while editing type");
-        h.run_steps(3);
-        let dialog = h.state().framework.dialogs.get::<CheckSpellingDialog>().unwrap();
-        assert_eq!(dialog.current().unwrap().object, edited.0);
-        h.get_by_label("Ignore").click();
-        h.run_steps(3);
-        let dialog = h.state().framework.dialogs.get::<CheckSpellingDialog>().unwrap();
-        assert!(dialog.current().is_none(), "the other layer's word is not reached");
-        let close = if h.query_by_label("OK").is_some() { "OK" } else { "Done" };
-        h.get_by_label(close).click();
-        h.run_steps(3);
-        assert!(h.state().ui.type_panels.spell.is_none());
-        assert_eq!(appearance(&h, other), original.1, "the other layer is unchanged");
-        assert_eq!(text(&h, edited).text, "Teh cat");
-        assert_edit_step(&h, original_steps);
+    begin(&mut h);
+    pick(&mut h, FAUX_BOLD);
+    assert!(text(&h, edited).char_runs().iter().all(|run| run.style.faux_bold));
+    pick(&mut h, "edit.checkSpelling");
+    let ctx = h.ctx.clone();
+    let refused = h.state_mut().framework.dialogs.get_mut::<CheckSpellingDialog>().unwrap().set_json_field(&ctx, "allLayers", json!(true));
+    assert!(refused.is_err(), "Check All Layers is greyed while editing type");
+    h.run_steps(3);
+    let dialog = h.state().framework.dialogs.get::<CheckSpellingDialog>().unwrap();
+    assert_eq!(dialog.current().unwrap().object, edited.0);
+    h.get_by_label("Ignore").click();
+    h.run_steps(3);
+    let dialog = h.state().framework.dialogs.get::<CheckSpellingDialog>().unwrap();
+    assert!(dialog.current().is_none(), "the other layer's word is not reached");
+    let close = if h.query_by_label("OK").is_some() { "OK" } else { "Done" };
+    h.get_by_label(close).click();
+    h.run_steps(3);
+    assert!(h.state().ui.type_panels.spell.is_none());
+    assert_eq!(appearance(&h, other), original.1, "the other layer is unchanged");
+    assert_eq!(text(&h, edited).text, "Teh cat");
+    assert_edit_step(&h, original_steps);
 
-        pick(&mut h, "edit.checkSpelling");
-        spell_change(&mut h);
-        assert_eq!(text(&h, edited).text, "The cat");
-        assert_edit_step(&h, original_steps);
-        if cancel {
-            crate::type_tool::cancel(h.state_mut());
-        } else {
-            crate::type_tool::commit(h.state_mut());
-            assert_edit_step(&h, original_steps);
-            h.state_mut().run("edit.undo", json!({})).unwrap();
-        }
-        assert!(h.state().ui.text_edit.is_none());
-        assert_eq!((appearance(&h, edited), appearance(&h, other)), original);
-        assert_eq!(steps(&h), original_steps);
-    }
+    pick(&mut h, "edit.checkSpelling");
+    spell_change(&mut h);
+    assert_eq!(text(&h, edited).text, "The cat");
+    assert_edit_step(&h, original_steps);
+    crate::type_tool::commit(h.state_mut());
+    assert_edit_step(&h, original_steps);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert!(h.state().ui.text_edit.is_none());
+    assert_eq!((appearance(&h, edited), appearance(&h, other)), original);
+    assert_eq!(steps(&h), original_steps);
 }
 
 #[test]

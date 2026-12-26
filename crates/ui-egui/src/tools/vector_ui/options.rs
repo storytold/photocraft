@@ -3,7 +3,7 @@ use craft::behavior::kurbo::Rect;
 use craft::behavior::{EditEvent, IconId};
 use craft::color_ui::ui::Paint;
 use craft::draw::ui::pen::PathOptionsPopover;
-use craft::draw::ui::shape::{self as fw, Arrowheads, ArrowheadsPopover, ShapePanel, StrokeCells, VectorMode, VectorModeSelect};
+use craft::draw::ui::shape::{self as fw, Arrowheads, ArrowheadsPopover, ShapePanel, VectorMode, VectorModeSelect};
 use craft::theme::Srgba;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, SideLabel, bind_tracked, clicked};
@@ -97,6 +97,10 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
         path_operations_menu(app, ui);
         Divider::vertical().show(ui);
     }
+    if tool == Tool::PathSelection {
+        path_selection_cells(app, ui, target, open);
+        Divider::vertical().show(ui);
+    }
     if matches!(tool, Tool::PathSelection | Tool::DirectSelection) && target.is_none() {
         if tool == Tool::PathSelection {
             hint(ui, if app.ui.vector_mask_target { "Drag to move the targeted vector mask" } else { tl!("Drag to move the selected path") });
@@ -186,6 +190,44 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
     }
 }
 
+/// The Path Selection bar's Align Edges, Path Options gear and Constrain Path Dragging, in that
+/// order after the path menus (#13279). Align Edges shows and edits the selected shape layer's
+/// flag; it is greyed with no shape layer selected, or while a saved path, the work path or a
+/// vector mask is the target. The gear edits the Pen's Path Options, the overlay's line thickness
+/// and colour. Constrain Path Dragging only stores its value: its effect was not measured.
+fn path_selection_cells(app: &mut PhotocraftApp, ui: &mut egui::Ui, target: Option<photocraft_doc::LayerId>, open: &mut BarOpen) {
+    let live = target.filter(|id| {
+        matches!(super::path_ops::target_path(app), Some((crate::direct_select::PathRef::Layer(t), _)) if t == id.0)
+            && super::path_ops::targeted_vector_mask(app).is_none()
+    });
+    super::alignment::option(app, ui, live, false, live.is_some());
+    let _ = path_options_gear(app, ui, &mut open.path_options);
+    Checkbox::new(bind_tracked!(app.ui.tool_options => path_constrain_dragging)).label(label(tl!("Constrain Path Dragging"))).show(ui);
+}
+
+/// The Path Options gear and its popover (the Pen's and Path Selection's), bound to the
+/// `path_options` the path overlay draws with. The popover's opener is manual and the pinned
+/// craft-libs `PathOptionsPopover` doesn't apply the gear's click (storytold/craft-libs#2228 moves
+/// that into the pattern), so a click toggles `open` here; one the pattern already applied is not
+/// applied twice. The popover shows on the next pass. The colour swatch asks the host for its
+/// picker; OK stores the colour in the options the path overlay reads (#25246).
+fn path_options_gear(app: &mut PhotocraftApp, ui: &mut egui::Ui, open: &mut bool) -> craft::draw::ui::pen::PathOptionsOutput {
+    let was = *open;
+    let out = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options)).show(ui, open);
+    if clicked(&out.response) && *open == was {
+        *open = !was;
+        // The popover was drawn this frame with the old flag: draw it again with the new one.
+        ui.ctx().request_repaint();
+    }
+    if out.pick_color.is_some() {
+        let rgb = app.ui.tool_options.path_options.color.map_or([0.0; 3], |c| c.map(|v| f32::from(v) / 255.0));
+        if let Err(message) = crate::color_picker_ui::open_for_target(app, "pathOptionsColor", "Color Picker (Path Color)", rgb) {
+            crate::notices::error(app, message);
+        }
+    }
+    out
+}
+
 /// The Pen, Freeform Pen and Curvature Pen bar.
 fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpen) {
     // Photoshop's Pen lists Shape, Path and a greyed Pixels; the other pens keep theirs.
@@ -214,29 +256,7 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
         // their popups; a pick sets the tool defaults the next Pen shape is painted with.
         crate::shape_options::pen_paint_swatches(app, ui);
         let ppi = document_ppi(app);
-        let o = &app.ui.tool_options;
-        let look = fw::ShapeAppearance::new(Paint::None, Paint::None, f64::from(o.stroke_width)).stroke_style((&o.shape_stroke).into());
-        // An options bar's field in the Shape tools' unit (#16812, #16814).
-        let unit = o.shape_stroke_width_unit;
-        let out = StrokeCells::new(&look, ppi).corners(true).bar_field().length_unit(unit).stroke_open(Bind::bound(&mut app.ui.shape_stroke_open)).show(ui);
-        if let Some(unit) = out.unit {
-            app.ui.tool_options.shape_stroke_width_unit = unit;
-        }
-        for event in &out.events {
-            match event.value() {
-                Some(fw::ShapeChange::StrokeWidth(w)) => app.ui.tool_options.stroke_width = *w as f32,
-                Some(fw::ShapeChange::StrokeStyle { style, width, .. }) => {
-                    app.ui.tool_options.shape_stroke = crate::shape_stroke_ui::StrokeOptions::from_style(style);
-                    if let Some(w) = width {
-                        app.ui.tool_options.stroke_width = *w as f32;
-                    }
-                }
-                _ => {}
-            }
-        }
-        if let Some(alert) = out.out_of_range {
-            crate::option_cells::range_alert(app, ui, &alert);
-        }
+        crate::shape_options::pen_stroke_cells(app, ui, ppi);
         // W and H (#12907): 0 px with no shape and the live size of the shape being drawn. What
         // typing into them does was not measured, so it keeps today's behaviour — there was no
         // field and no effect: these fields apply no edit (the Shape tools have no size fields
@@ -265,21 +285,7 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
     if tool == Tool::Pen {
         Divider::vertical().show(ui);
         // The gear's popover replaces the Rubber Band item (tools-03 D3).
-        let out = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options))
-            .show(ui, &mut open.path_options);
-        // The popover's opener is manual and the host owns `open`: the gear's click toggles it (#25230).
-        if clicked(&out.response) {
-            open.path_options = !open.path_options;
-            // The popover was drawn this frame with the old flag: draw it again with the new one.
-            ui.ctx().request_repaint();
-        }
-        // The colour swatch asks the host for its picker; OK stores the colour in the options the pen host reads.
-        if out.pick_color.is_some() {
-            let rgb = app.ui.tool_options.path_options.color.map_or([0.0; 3], |c| c.map(|v| f32::from(v) / 255.0));
-            if let Err(message) = crate::color_picker_ui::open_for_target(app, "pathOptionsColor", "Color Picker (Path Color)", rgb) {
-                crate::notices::error(app, message);
-            }
-        }
+        let _ = path_options_gear(app, ui, &mut open.path_options);
         Checkbox::new(bind_tracked!(app.ui.tool_options => pen_auto_add_delete)).label(label(tl!("Auto Add/Delete"))).show(ui);
     }
     let enter = crate::shortcuts::pretty("Enter");
@@ -321,22 +327,24 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
     }
 }
 
-/// The W / H the Pen Shape-mode bar shows (#12907): the size of the shape being drawn, 0 px when
-/// there is none. The Pen and the Curvature Pen draw into `app.ui.pen`, measured with the crate's
-/// one finite-guarded path bounds helper (`photocraft_text::area::path_bounds`, anchors and
-/// handles): the measured shapes are straight (200 × 200 px), and what a handle beyond the anchors
-/// or a typed size does was not measured and changes nothing today. A Freeform Pen trace is not a
-/// path while the pointer is down: the tool keeps its live points in its own outline draft and fits
-/// them into a path only when the pass ends, so that tool's row measures the draft's points and
-/// falls back to `app.ui.pen` (the fitted path of a trace whose commit failed) once no trace is in
-/// progress.
+/// The W / H the Pen Shape-mode bar shows (#12907): the size of the shape being drawn, else the
+/// selected shape layer's (#26846), 0 px when there is neither. The Pen and the Curvature Pen draw
+/// into `app.ui.pen`, measured with the crate's one finite-guarded path bounds helper
+/// (`photocraft_text::area::path_bounds`, anchors and handles): the measured shapes are straight
+/// (200 × 200 px), and what a handle beyond the anchors or a typed size does was not measured and
+/// changes nothing today. A Freeform Pen trace is not a path while the pointer is down: the tool
+/// keeps its live points in its own outline draft and fits them into a path only when the pass
+/// ends, so that tool's row measures the draft's points and falls back to `app.ui.pen` (the fitted
+/// path of a trace whose commit failed) once no trace is in progress.
 fn pen_shape_size(app: &PhotocraftApp, tool: Tool) -> (f64, f64) {
     if tool == Tool::FreeformPen
         && let Some(size) = freeform_trace_size(&app.canvas_tools.vector.freeform.draft)
     {
         return size;
     }
-    let Some(pen) = app.ui.pen.as_ref().filter(|p| !p.draft.knots.is_empty()) else { return (0.0, 0.0) };
+    let Some(pen) = app.ui.pen.as_ref().filter(|p| !p.draft.knots.is_empty()) else {
+        return crate::shape_options::selected_shape_size(&app.session).unwrap_or((0.0, 0.0));
+    };
     photocraft_text::area::path_bounds(&super::pen_path(pen)).map_or((0.0, 0.0), |(x0, y0, x1, y1)| (x1 - x0, y1 - y0))
 }
 
@@ -666,10 +674,6 @@ mod line_arrow_concavity_field_tests;
 #[cfg(test)]
 #[path = "pen_make_mask_tests.rs"]
 mod pen_make_mask_tests;
-
-#[cfg(test)]
-#[path = "custom_shape_path_make_tests.rs"]
-mod custom_shape_path_make_tests;
 
 #[cfg(test)]
 #[path = "triangle_path_make_tests.rs"]

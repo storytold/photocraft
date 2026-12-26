@@ -8,16 +8,33 @@ use serde_json::Value;
 use crate::{EngineError, Result};
 
 /// Params whose documented range is the dialog's, while commands still accept values outside
-/// it and clamp or place them: Lens Flare's centre may sit off the canvas; Camera Raw
+/// it and clamp or place them: Lens Flare's centre may sit off the canvas; an Add Noise amount
+/// runs as the closest allowed one, which the reply holds (#27299); Camera Raw
 /// exposure and Selective Color ink sliders clamp ATN or legacy values to the documented range.
+/// A recorded or scripted Box Blur radius runs as the closest allowed one, which the reply holds (#27242).
 const DIALOG_RANGES: &[(&str, &str)] = &[
+    ("filter.blur.boxBlur", "radius"),
     ("filter.render.lensFlare", "centerX"),
     ("filter.render.lensFlare", "centerY"),
+    ("filter.noise.addNoise", "amount"),
+    // A scripted Extrude past the dialog's range runs with the closest allowed value (#29820).
+    ("filter.stylize.extrude", "size"),
+    ("filter.stylize.extrude", "depth"),
     ("filter.cameraRaw", "exposure"),
+    // Scripted High Pass uses the closest allowed radius (#30327).
+    ("filter.other.highPass", "radius"),
     ("image.adjustments.selectiveColor", "cyan"),
     ("image.adjustments.selectiveColor", "magenta"),
     ("image.adjustments.selectiveColor", "yellow"),
     ("image.adjustments.selectiveColor", "black"),
+    // Script Levels input points past the dialog's range clamp, or cross into a threshold (#25750).
+    ("image.adjustments.levels", "inBlack"),
+    ("image.adjustments.levels", "inWhite"),
+    // A scripted Dust & Scratches past the dialog's range runs with the closest allowed value (#29584).
+    ("filter.noise.dustAndScratches", "radius"),
+    ("filter.noise.dustAndScratches", "threshold"),
+    // A scripted Maximum past the dialog's range runs with the closest allowed value (#30774).
+    ("filter.other.maximum", "radius"),
 ];
 
 /// The commands whose values are checked against their schema: the pixel filters (the gallery
@@ -42,6 +59,11 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
     let Some(schema) = crate::param_schema::of(spec) else { return Ok(()) };
     for (key, value) in map {
         let (valid, expected) = match (schema.param(key), key.as_str()) {
+            // Reduce Noise clamps Strength at both ends, but only accepts extra values
+            // above the Preserve Details range and below the Reduce Color Noise range (#31758).
+            (Some(_), "strength") if id == "filter.noise.reduceNoise" => (value.is_number(), "a number".into()),
+            (Some(_), "preserveDetails") if id == "filter.noise.reduceNoise" => (value.as_f64().is_some_and(|v| v >= 0.0), "a nonnegative number".into()),
+            (Some(_), "reduceColorNoise") if id == "filter.noise.reduceNoise" => (value.as_f64().is_some_and(|v| v <= 100.0), "a number at most 100".into()),
             (Some(p), _) if DIALOG_RANGES.contains(&(id, key.as_str())) => (value.is_number() || (value.is_null() && p.optional()), "a number".into()),
             (Some(_), "hue") if id == "image.adjustments.hueSaturation" => {
                 let colorize = map.get("colorize").and_then(Value::as_bool) == Some(true);
@@ -85,6 +107,9 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
         if !valid {
             let got = if value.is_array() || value.is_object() { String::new() } else { format!(", not {value}") };
             return Err(bad(format!("`{key}` must be {expected}{got}")));
+        }
+        if id == crate::lens_cmds::RAW {
+            crate::adjust_params::check_raw_develop_parts(id, key, value)?;
         }
     }
     Ok(())

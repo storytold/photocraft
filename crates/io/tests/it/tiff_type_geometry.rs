@@ -53,16 +53,8 @@ fn photoshop_mixed_order_tiff_import_keeps_editable_geometry_and_pixels() {
 
 #[test]
 fn layered_tiff_export_keeps_tysh_text_descriptor_big_endian() {
-    for (mode, depth) in [
-        (ColorMode::Rgb, SampleType::U8),
-        (ColorMode::Rgb, SampleType::U16),
-        (ColorMode::Rgb, SampleType::F32),
-        (ColorMode::Grayscale, SampleType::U8),
-        (ColorMode::Grayscale, SampleType::U16),
-        (ColorMode::Grayscale, SampleType::F32),
-        (ColorMode::Cmyk, SampleType::U8),
-        (ColorMode::Cmyk, SampleType::U16),
-    ] {
+    // Each colour mode and each depth once: the type block is written without looking at either.
+    for (mode, depth) in [(ColorMode::Rgb, SampleType::F32), (ColorMode::Grayscale, SampleType::U16), (ColorMode::Cmyk, SampleType::U8)] {
         let doc = document_in(mode, depth);
         let (psd, _) = document_to_psd_with(&doc, &PsdExportOptions::default()).unwrap();
         let canonical = &psd.layers()[0].block(b"TySh").unwrap().data;

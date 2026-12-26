@@ -125,6 +125,23 @@ fn small_tiles_render_what_one_tile_renders() {
     }
 }
 
+/// A Clarity layer beneath a filter layer reads past the tile as well: the filter's input there is
+/// recomposited, not taken from the tile's own margin, where Clarity saw only part of its surroundings.
+#[test]
+fn a_filter_above_a_clarity_layer_does_not_seam() {
+    install_renderer();
+    for depth in SampleType::ALL {
+        let d = doc(depth, 640, |d| {
+            let bars = (0..16).map(|i| black(d, "Bar", Rect::new(i * 40, 0, i * 40 + 11, H)));
+            let clarity = photocraft_doc::Adjustment::ClarityDehaze { clarity: -100.0, dehaze: 0.0 };
+            bars.chain([Layer::new("Clarity", LayerContent::Adjustment(clarity)), blur(40.0)]).collect()
+        });
+        let whole = render_tiled(&d, d.bounds(), 4096);
+        let diff = max_diff(&render_tiled(&d, d.bounds(), 64), &whole);
+        assert!(diff < 1e-4, "{depth:?}: tiles differ from the whole canvas by {diff}");
+    }
+}
+
 /// A render through a [`PrefixCache`] holds what a plain one does: with a filter layer at the top
 /// level the cache is not resumed from, since the filter reads the root layers beneath it past each
 /// tile's edge (x = 256), which a cached composite leaves out.

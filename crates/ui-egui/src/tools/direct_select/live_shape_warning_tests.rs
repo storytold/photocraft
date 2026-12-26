@@ -342,17 +342,56 @@ fn the_path_menu_still_deletes_a_live_shapes_anchor_without_asking() {
     assert_eq!(steps(h.state()), before + 1);
 }
 
-/// The answer belongs to the path as it was asked (the modal does not stop the control channel):
+/// The answer belongs to the path as it was asked (an edit straight through the engine; `app.run`
+/// refuses one while the question is open):
 /// a path that changed meanwhile gets no edit, as the Delete Anchor Point question refuses.
 #[test]
 fn yes_after_the_path_changed_edits_nothing() {
     let (mut app, shape) = live(Tool::DirectSelection);
     drag_corner(&mut app);
     let id = question(&app).expect("the question");
-    app.run("path.addAnchor", json!({"name": "layer", "layer": shape, "subpath": 0, "knot": 0, "t": 0.5})).unwrap();
+    app.session.execute("path.addAnchor", json!({"name": "layer", "layer": shape, "subpath": 0, "knot": 0, "t": 0.5})).unwrap();
     let (before, n) = (anchors(&mut app, shape), steps(&app));
     answer_yes(&mut app, id, false);
     assert_eq!(anchors(&mut app, shape), before, "the answered drag moved nothing");
     assert!(!before.contains(&MOVED));
     assert_eq!(steps(&app), n, "and made no step");
+}
+
+/// #33485: Lock Position keeps the shape's path from every edit of the tool: nothing asks, changes or falls
+/// through to the layer, and the status bar says why.
+#[test]
+fn a_position_locked_shape_is_not_edited() {
+    let (mut app, shape) = live(Tool::DirectSelection);
+    app.run("layer.lockLayers", json!({"position": true})).unwrap();
+    let (before, n) = (info(&mut app, shape), steps(&app));
+    let mut refused = |what: &str, edit: &dyn Fn(&mut PhotocraftApp)| {
+        (app.ui.status, app.ui.status_error) = (String::new(), false);
+        edit(&mut app);
+        assert!(question(&app).is_none() && app.ui.status_error, "{what}");
+        assert_eq!(app.ui.status, "Could not use the Direct Selection tool because the layer is locked.", "{what}");
+        assert_eq!((info(&mut app, shape), steps(&app)), (before.clone(), n), "{what}");
+    };
+    // First: an anchor that has the keyboard focus would take the key.
+    refused("Delete on a segment", &|app| {
+        testing::click(app, [650.0, 50.0], Modifiers::NONE);
+        assert!(app.ui.direct_selection.segment.is_some());
+        testing::key(app, egui::Key::Delete, Modifiers::NONE);
+    });
+    refused("drag of an anchor", &drag_corner);
+    refused("drag of a segment", &|app| drag(app, [650.0, 50.0], [650.0, 20.0], Modifiers::NONE));
+    refused("arrow key after a marquee", &|app| {
+        drag(app, [700.0, 20.0], [790.0, 80.0], Modifiers::NONE);
+        assert_eq!(app.ui.direct_selection.anchors.len(), 1, "the marquee selects the corner");
+        assert!(!app.ui.status_error, "and says nothing");
+        testing::key(app, egui::Key::ArrowRight, Modifiers::NONE);
+    });
+    for key in [egui::Key::ArrowRight, egui::Key::Insert, egui::Key::Delete] {
+        refused("key on the anchor", &|app| {
+            testing::click(app, CORNER, Modifiers::NONE);
+            assert_eq!(app.ui.direct_selection.anchors.len(), 1, "a click still selects");
+            assert!(!app.ui.status_error, "and says nothing");
+            testing::key(app, key, Modifiers::NONE);
+        });
+    }
 }

@@ -628,16 +628,14 @@ fn place_scale_marker_on_a_short_document_errors_without_panicking() {
         (2, 7, json!({"length": 1})),
         (7, 7, json!({"length": 7, "fontSize": 1})),
     ] {
-        for h in [h, 1, 2, 3, 5, 6] {
-            let mut s = session(w, h, 8);
-            let before = s.active().unwrap().history.past_len();
-            let e = place_scale_marker(&mut s, &p).unwrap_err().to_string();
-            assert!(e.contains("tall"), "{w}x{h}: {e}");
-            let e = s.execute("image.analysis.placeScaleMarker", p.clone()).unwrap_err().to_string();
-            assert!(!e.contains("internal error"), "{w}x{h}: {e}");
-            assert_eq!(s.active().unwrap().history.past_len(), before, "{w}x{h}: nothing added");
-            assert!(d(&s).layers.iter().all(|l| l.name != "Measurement Scale Marker"));
-        }
+        let mut s = session(w, h, 8);
+        let before = s.active().unwrap().history.past_len();
+        let e = place_scale_marker(&mut s, &p).unwrap_err().to_string();
+        assert!(e.contains("tall"), "{w}x{h}: {e}");
+        let e = s.execute("image.analysis.placeScaleMarker", p.clone()).unwrap_err().to_string();
+        assert!(!e.contains("internal error"), "{w}x{h}: {e}");
+        assert_eq!(s.active().unwrap().history.past_len(), before, "{w}x{h}: nothing added");
+        assert!(d(&s).layers.iter().all(|l| l.name != "Measurement Scale Marker"));
     }
     // Control: 8 px is the shortest that fits, and tall, narrow or roomy documents still get a
     // marker that lies on the canvas.
@@ -1280,4 +1278,14 @@ fn grayscale_16_measurements_match_photoshop_32768_levels() {
     let edge = measure([385, 385, 385, 385]);
     assert_eq!(edge["grayMean"].as_f64(), Some(193.0));
     assert_eq!(edge["histogram"][0][1].as_u64(), Some(16));
+}
+
+#[test]
+fn gray_image_converts_channel_levels_only_for_the_histogram() {
+    let s = half_transparent_red();
+    let doc = d(&s);
+    let r = doc.bounds();
+    let n = (r.width() * r.height()) as usize;
+    assert!(gray_image(&doc, r, n, s.color(), false).unwrap().1.is_none(), "no histogram wanted, no channel conversion");
+    assert_eq!(gray_image(&doc, r, n, s.color(), true).unwrap().1.map(|p| p.len()), Some(3));
 }

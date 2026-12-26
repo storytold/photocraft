@@ -17,14 +17,41 @@ pub enum Interpolation {
     Bilinear,
     #[default]
     Bicubic,
+    /// Bicubic Smoother: Image Size's Smoother kernel, reducing first where the transform shrinks.
+    BicubicSmoother,
+    /// Bicubic Sharper: Image Size's Sharper kernel, reducing first where the transform shrinks.
+    BicubicSharper,
+    /// Bicubic Automatic: on a scale that keeps the axes, Sharper along an axis that shrinks and
+    /// Smoother along one that grows; on any other transform, Bicubic.
+    BicubicAutomatic,
 }
 
 impl Interpolation {
+    /// Nearest, Bilinear or Bicubic: the bicubic variants (and any other text) are Bicubic, as the
+    /// commands that haven't been measured with them draw them.
     pub fn parse(s: &str) -> Self {
+        Self::parse_all(s).without_variants()
+    }
+
+    /// Every method of Free Transform's Interpolation menu by its id ("nearest" or
+    /// "nearestNeighbor", "bilinear", "bicubic", "bicubicSmoother", "bicubicSharper",
+    /// "bicubicAutomatic"); any other text is Bicubic.
+    pub fn parse_all(s: &str) -> Self {
         match s {
             "nearest" | "nearestNeighbor" => Self::Nearest,
             "bilinear" => Self::Bilinear,
+            "bicubicSmoother" => Self::BicubicSmoother,
+            "bicubicSharper" => Self::BicubicSharper,
+            "bicubicAutomatic" => Self::BicubicAutomatic,
             _ => Self::Bicubic,
+        }
+    }
+
+    /// This method with the three bicubic variants folded into Bicubic.
+    pub fn without_variants(self) -> Self {
+        match self {
+            Self::BicubicSmoother | Self::BicubicSharper | Self::BicubicAutomatic => Self::Bicubic,
+            method => method,
         }
     }
 

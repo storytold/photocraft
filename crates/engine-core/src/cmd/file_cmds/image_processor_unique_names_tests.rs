@@ -63,7 +63,7 @@ fn same_stem_inputs_get_separate_results_without_changing_shared_processing() {
 
     let legacy = source.path().join("legacy");
     let inputs = [a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned()];
-    let result = super::super::batch_run::process_files(&session, &inputs, &legacy.to_string_lossy(), "png", Default::default(), "", &|_| Ok(()));
+    let result = super::super::batch_run::process_files(&session, &inputs, &legacy.to_string_lossy(), "png", Default::default(), "", &|_| Ok(())).unwrap();
     assert_eq!(files(&result).unwrap(), [legacy.join("same.png")]);
     let errors = result["errors"].as_array().unwrap();
     assert_eq!(errors.len(), 1);
