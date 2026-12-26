@@ -253,6 +253,9 @@ mod move_nest_locked_target_tests;
 mod move_board_position_lock_tests;
 
 #[cfg(test)]
+mod translate_step_name_tests;
+
+#[cfg(test)]
 mod move_board_takes_layers_tests;
 
 #[cfg(test)]

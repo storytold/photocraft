@@ -223,6 +223,12 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) => Ok(false),
         Some(v) => v.as_bool().ok_or_else(|| bad("layer.translate", format!("`{key}` must be a boolean"))),
     };
+    // Properties' X and Y name a smart object's move "Free Transform", as the reference does (#31368); the move is the same.
+    let step_name = match p.get("stepName") {
+        None | Some(Value::Null) => "Move",
+        Some(Value::String(n)) if n == "Free Transform" => "Free Transform",
+        Some(_) => return Err(bad("layer.translate", "`stepName` must be \"Free Transform\"")),
+    };
     let carry = flag("selection")?;
     let nest = flag("nest")?;
     let wrap = flag("wrap")?;
@@ -260,7 +266,7 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
     // Read before anything moves: auto-nesting can put a dragged layer into a dragged board.
     let sel_wraps = carry && tile.is_some() && carried_selection_wraps(&before, &roots, aim);
     let mut shift = (0, 0);
-    let nested = s.edit("Move", |doc, _| {
+    let nested = s.edit(step_name, |doc, _| {
         let (alone, mut ids) = split_move(doc, &roots, aim);
         if ids.is_empty() && alone.is_empty() {
             return Err(EngineError::NoLayer(roots[0]));

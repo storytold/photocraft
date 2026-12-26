@@ -227,14 +227,14 @@ fn apply_move(app: &mut PhotocraftApp, layer: &Layer, before: &TransformRow, aft
     if dx == 0 && dy == 0 {
         return;
     }
-    // A smart object moved here is the reference's one "Free Transform" step (#31368): `edit.transform`'s move of the
-    // named layer, with its masks and smart filters. Other layers, and a move that wraps the pattern preview, stay
-    // `layer.translate`'s "Move".
+    let mut params = json!({"layer": layer.id.0, "dx": dx, "dy": dy});
+    // A smart object moved here is the reference's one "Free Transform" step (#31368). It is the same move as for any
+    // other layer (canvas, linked layers, locks, hidden layers); only the step's name differs. A move that wraps the
+    // pattern preview stays "Move".
     if matches!(layer.content, LayerContent::Smart(_)) && !app.ui.view.pattern_preview {
-        run(app, "edit.transform", json!({"layer": layer.id.0, "dx": dx, "dy": dy}));
-        return;
+        params["stepName"] = json!("Free Transform");
     }
-    let params = crate::move_ui::pattern_wrap(app, json!({"layer": layer.id.0, "dx": dx, "dy": dy}));
+    let params = crate::move_ui::pattern_wrap(app, params);
     run(app, "layer.translate", params);
 }
 
