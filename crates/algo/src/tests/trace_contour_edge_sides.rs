@@ -47,6 +47,24 @@ fn a_pixel_at_the_level_carries_the_line_of_both_edges() {
     }
 }
 
+/// On a scale of 0 to 32768 level 128 is 16448, which is 32895 of 65535 here and not 32896.
+#[test]
+fn a_16_bit_value_from_a_scale_to_32768_is_at_its_level() {
+    let canvas = Rect::new(0, 0, 256, 1);
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U16, false));
+    for x in 0..256 {
+        s.fill_rect(Rect::new(x, 0, x + 1, 1), &[(x as f32 / 255.0 * 32768.0).round() / 32768.0]);
+    }
+    // Stored one step below the level, on it, and one step above it.
+    for level in [128, 100, 127] {
+        for upper in [LOWER, UPPER] {
+            let out = apply(&s, &FilterParams::TraceContour { level: level as f32, upper }, canvas, canvas, None);
+            let dark: Vec<i32> = (0..256).filter(|x| out.pixel(*x, 0)[0] == 0.0).collect();
+            assert_eq!(dark, [level], "upper {upper}");
+        }
+    }
+}
+
 #[test]
 fn upper_also_takes_pure_white_in_8_bits() {
     let step = |x: i32| if x < 32 { 0 } else { 255 };

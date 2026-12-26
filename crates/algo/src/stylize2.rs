@@ -340,7 +340,8 @@ pub(crate) fn tiles(src: &Image, out: Rect, ctx: &Ctx, count: u32, max_offset: f
     res
 }
 
-/// How far a value may miss a level by rounding: the steps of a 16-bit file, or 1 minus the ink of a CMYK pixel.
+/// How far a value may miss a level by rounding. 16-bit files made on a scale of 0 to 32768 hold half of the 256 levels
+/// one step of 1/65535 off, so this is just over one step. It also covers 1 minus the ink of a CMYK pixel.
 const LEVEL_ROUNDING: f32 = 2e-5;
 
 /// Trace Contour: per channel, outlines where values cross `level` (0–255)
