@@ -543,6 +543,7 @@ pub(crate) mod params {
                 range = Some(craft::ui::dialog::Alert::new(tl!("Displace"), message));
             }
             if let Some(alert) = range {
+                let alert = filter_dialog::range_alert(ctx, key.as_deref().unwrap_or_default(), alert);
                 let _ = alerts::show(app, alert);
             }
             if let Some(request) = colour {
