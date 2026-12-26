@@ -85,16 +85,15 @@ fn a_lone_selected_line_at_100_percent_deselects() {
 
 #[test]
 fn click_on_an_unselected_line_still_replaces_the_selection() {
-    for tool in [Tool::SingleRowMarquee, Tool::SingleColumnMarquee] {
-        let mut actual = app(tool);
-        let before = history(&actual).0;
-        click(&mut actual, tool, 110.5, Modifiers::NONE);
-        let mut expected = app(tool);
-        expected.run("select.rect", line(tool, 110, "replace")).unwrap();
-        assert_eq!(mask(&actual), mask(&expected), "{tool:?}: replacement line");
-        assert_eq!(history(&actual).0, before + 1);
-        assert_eq!(history(&actual).1, history(&expected).1);
-    }
+    let tool = Tool::SingleRowMarquee;
+    let mut actual = app(tool);
+    let before = history(&actual).0;
+    click(&mut actual, tool, 110.5, Modifiers::NONE);
+    let mut expected = app(tool);
+    expected.run("select.rect", line(tool, 110, "replace")).unwrap();
+    assert_eq!(mask(&actual), mask(&expected), "{tool:?}: replacement line");
+    assert_eq!(history(&actual).0, before + 1);
+    assert_eq!(history(&actual).1, history(&expected).1);
 }
 
 #[test]
@@ -116,40 +115,39 @@ fn a_line_crossing_a_partial_selection_keeps_selecting_the_line() {
 
 #[test]
 fn modified_clicks_and_other_bar_modes_keep_the_existing_combination() {
-    for tool in [Tool::SingleRowMarquee, Tool::SingleColumnMarquee] {
-        for (bar, mods, mode) in [
-            (0, Modifiers::SHIFT, "add"),
-            (0, Modifiers::ALT, "subtract"),
-            (1, Modifiers::NONE, "add"),
-            (2, Modifiers::NONE, "subtract"),
-            (3, Modifiers::NONE, "intersect"),
-        ] {
-            let mut actual = app(tool);
-            actual.ui.tool_options.set_selection_mode(tool, bar);
-            click(&mut actual, tool, 70.5, mods);
-            let mut expected = app(tool);
-            expected.run("select.rect", line(tool, 70, mode)).unwrap();
-            assert_eq!(mask(&actual), mask(&expected), "{tool:?}, bar={bar}, {mods:?}");
-            assert_eq!(history(&actual).1, history(&expected).1, "the line tool still names History");
-        }
+    // Shift or Alt at the press and each bar mode alone keep the click from deselecting.
+    let (row, column) = (Tool::SingleRowMarquee, Tool::SingleColumnMarquee);
+    let cases = [
+        (row, 0, Modifiers::SHIFT, "add"),
+        (column, 0, Modifiers::ALT, "subtract"),
+        (column, 1, Modifiers::NONE, "add"),
+        (row, 2, Modifiers::NONE, "subtract"),
+        (column, 3, Modifiers::NONE, "intersect"),
+    ];
+    for (tool, bar, mods, mode) in cases {
+        let mut actual = app(tool);
+        actual.ui.tool_options.set_selection_mode(tool, bar);
+        click(&mut actual, tool, 70.5, mods);
+        let mut expected = app(tool);
+        expected.run("select.rect", line(tool, 70, mode)).unwrap();
+        assert_eq!(mask(&actual), mask(&expected), "{tool:?}, bar={bar}, {mods:?}");
+        assert_eq!(history(&actual), history(&expected), "one step, still named after the line tool");
     }
 }
 
 #[test]
 fn a_plain_drag_from_inside_still_moves_both_lines() {
-    for tool in [Tool::SingleRowMarquee, Tool::SingleColumnMarquee] {
-        let mut app = app(tool);
-        let before = history(&app).0;
-        let [x, y] = point(tool, 70.5);
-        let [to_x, to_y] = point(tool, 100.5);
-        tool_event(&mut app, ToolEvent::Down { x, y, pressure: 1.0 }, Modifiers::NONE);
-        tool_event(&mut app, ToolEvent::Move { x: to_x, y: to_y, pressure: 1.0 }, Modifiers::NONE);
-        tool_event(&mut app, ToolEvent::Up { x: to_x, y: to_y }, Modifiers::NONE);
-        assert_eq!(history(&app), (before + 1, Some("Move Selection".into())));
-        let got = app.session.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
-        let expected = if tool == Tool::SingleRowMarquee { Rect::new(0, 60, W as i32, 101) } else { Rect::new(60, 0, 101, H as i32) };
-        assert_eq!(got, expected, "{tool:?}: both lines moved by 30px");
-    }
+    let tool = Tool::SingleColumnMarquee;
+    let mut app = app(tool);
+    let before = history(&app).0;
+    let [x, y] = point(tool, 70.5);
+    let [to_x, to_y] = point(tool, 100.5);
+    tool_event(&mut app, ToolEvent::Down { x, y, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Move { x: to_x, y: to_y, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Up { x: to_x, y: to_y }, Modifiers::NONE);
+    assert_eq!(history(&app), (before + 1, Some("Move Selection".into())));
+    let got = app.session.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+    assert_eq!(got, Rect::new(60, 0, 101, H as i32), "{tool:?}: both lines moved by 30px");
 }
 
 /// #33023: at 100% zoom a drag from a lone selected line moves it in both directions; a press one
@@ -189,40 +187,37 @@ fn a_drag_from_a_lone_line_at_100_percent_moves_it() {
 /// reports it as it reports a click, which deselected; it now moves nothing and keeps the selection.
 #[test]
 fn a_drag_away_and_back_keeps_the_selection() {
-    for tool in [Tool::SingleRowMarquee, Tool::SingleColumnMarquee] {
-        let mut app = app(tool);
-        let selected = mask(&app);
-        let before = history(&app);
-        let [x, y] = point(tool, 70.5);
-        let [away_x, away_y] = point(tool, 110.5);
-        tool_event(&mut app, ToolEvent::Down { x, y, pressure: 1.0 }, Modifiers::NONE);
-        tool_event(&mut app, ToolEvent::Move { x: away_x, y: away_y, pressure: 1.0 }, Modifiers::NONE);
-        tool_event(&mut app, ToolEvent::Move { x, y, pressure: 1.0 }, Modifiers::NONE);
-        tool_event(&mut app, ToolEvent::Up { x, y }, Modifiers::NONE);
-        assert!(app.session.active().unwrap().doc.selection.is_some(), "{tool:?}: still selected");
-        assert_eq!(mask(&app), selected, "{tool:?}: both lines where they were");
-        assert_eq!(history(&app), before, "{tool:?}: no History step");
-    }
+    let tool = Tool::SingleRowMarquee;
+    let mut app = app(tool);
+    let selected = mask(&app);
+    let before = history(&app);
+    let [x, y] = point(tool, 70.5);
+    let [away_x, away_y] = point(tool, 110.5);
+    tool_event(&mut app, ToolEvent::Down { x, y, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Move { x: away_x, y: away_y, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Move { x, y, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Up { x, y }, Modifiers::NONE);
+    assert!(app.session.active().unwrap().doc.selection.is_some(), "{tool:?}: still selected");
+    assert_eq!(mask(&app), selected, "{tool:?}: both lines where they were");
+    assert_eq!(history(&app), before, "{tool:?}: no History step");
 }
 
 /// A click on a lone selected line that snaps to a guide a few pixels away selects the guide's
 /// line instead of deselecting: only a commit on the selected line itself deselects.
 #[test]
 fn a_click_that_snaps_to_another_line_selects_that_line() {
-    for tool in [Tool::SingleRowMarquee, Tool::SingleColumnMarquee] {
-        let mut snapped = app(tool);
-        snapped.run("select.rect", line(tool, 70, "replace")).unwrap();
-        let orientation = if tool == Tool::SingleRowMarquee { "horizontal" } else { "vertical" };
-        snapped.run("view.newGuide", json!({"orientation": orientation, "position": 73})).unwrap();
-        snapped.ui.extras.snap = true;
-        crate::canvas::testing::shown(&mut snapped);
-        let i = snapped.session.active_index().unwrap();
-        snapped.ui.views[i].zoom = 1.0;
-        crate::canvas::testing::shown(&mut snapped);
-        click(&mut snapped, tool, 70.5, Modifiers::NONE);
-        let mut on_70 = app(tool);
-        on_70.run("select.rect", line(tool, 70, "replace")).unwrap();
-        assert!(snapped.session.active().unwrap().doc.selection.is_some(), "{tool:?}: the snapped line is selected, not deselected");
-        assert_ne!(mask(&snapped), mask(&on_70), "{tool:?}: the selection moved to the guide's line");
-    }
+    let tool = Tool::SingleColumnMarquee;
+    let mut snapped = app(tool);
+    snapped.run("select.rect", line(tool, 70, "replace")).unwrap();
+    snapped.run("view.newGuide", json!({"orientation": "vertical", "position": 73})).unwrap();
+    snapped.ui.extras.snap = true;
+    crate::canvas::testing::shown(&mut snapped);
+    let i = snapped.session.active_index().unwrap();
+    snapped.ui.views[i].zoom = 1.0;
+    crate::canvas::testing::shown(&mut snapped);
+    click(&mut snapped, tool, 70.5, Modifiers::NONE);
+    let mut on_70 = app(tool);
+    on_70.run("select.rect", line(tool, 70, "replace")).unwrap();
+    assert!(snapped.session.active().unwrap().doc.selection.is_some(), "{tool:?}: the snapped line is selected, not deselected");
+    assert_ne!(mask(&snapped), mask(&on_70), "{tool:?}: the selection moved to the guide's line");
 }

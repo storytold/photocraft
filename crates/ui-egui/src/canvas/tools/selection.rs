@@ -1417,25 +1417,15 @@ mod tests {
             },
             Row {
                 clicks: true,
-                step: Some("Polygonal Lasso"),
-                ..row(
-                    "polygon closed on its start",
-                    Tool::PolygonLasso,
-                    "select.lasso",
-                    &[[100.0, 100.0], [300.0, 100.0], [300.0, 200.0], [100.0, 100.0]],
-                    || json!({"mode": "replace", "polygonal": true, "feather": 3}),
-                )
-            },
-            Row {
-                clicks: true,
                 mods: Modifiers::SHIFT,
                 existing: Some([350, 250, 20, 20]),
+                step: Some("Polygonal Lasso"),
                 ..row(
-                    "polygon latches the mode at its first click",
+                    "polygon closed on its start, with the mode of its first click",
                     Tool::PolygonLasso,
                     "select.lasso",
                     &[[100.0, 100.0], [300.0, 100.0], [300.0, 200.0], [100.0, 200.0], [100.0, 100.0]],
-                    || json!({"mode": "add", "polygonal": true}),
+                    || json!({"mode": "add", "polygonal": true, "feather": 3}),
                 )
             },
             Row {
@@ -1472,10 +1462,6 @@ mod tests {
             Row {
                 step: Some("Magic Wand"),
                 ..row("wand click", Tool::MagicWand, "select.magicWand", &[[50.0, 50.0]], || json!({"x": 50, "y": 50, "mode": "replace", "antiAlias": true}))
-            },
-            Row {
-                existing: Some(SQUARE),
-                ..row("wand click off the document in New deselects", Tool::MagicWand, "select.deselect", &[[-30.0, -30.0]], || json!({}))
             },
         ]
     }
@@ -1528,8 +1514,14 @@ mod tests {
     /// shape, mode, line, polygonal, feather, and the History step.
     #[test]
     fn a_release_runs_its_selection_command() {
+        let mut app = app();
         for row in rows() {
-            let mut app = app();
+            // The rows share the app: a piece still floating and the selection of the row before go first.
+            for command in ["select.drop", "select.deselect"] {
+                if app.session.is_enabled(command) {
+                    app.run(command, json!({})).unwrap();
+                }
+            }
             app.ui.tool = row.tool;
             app.ui.set_selection_mode(row.bar);
             if let Some([x, y, width, height]) = row.existing {

@@ -39,66 +39,47 @@ fn selection_bounds(h: &mut H) -> Value {
     h.state_mut().run("document.inspect", json!({})).unwrap()["selectionBounds"].clone()
 }
 
-/// Presses at (40, 40) with `at_press` held, drags freehand to (120, 40), takes Alt with the button down and lets the
+/// Presses at (40, `y`) with `at_press` held, drags freehand to (120, `y`), takes Alt with the button down and lets the
 /// button go there: the outline is then in straight segments. The fixture's vertical guide is at x = 200, clear of it.
-fn into_straight_segments(h: &mut H, at_press: Modifiers) {
-    hover(h, 40.0, 40.0, at_press);
-    button(h, 40.0, 40.0, true, at_press);
-    hover(h, 80.0, 60.0, at_press);
-    hover(h, 120.0, 40.0, at_press);
+/// Each outline of a test has its own `y`, so no two presses make a double-click.
+fn into_straight_segments(h: &mut H, y: f32, at_press: Modifiers) {
+    hover(h, 40.0, y, at_press);
+    button(h, 40.0, y, true, at_press);
+    hover(h, 80.0, y + 20.0, at_press);
+    hover(h, 120.0, y, at_press);
     assert_eq!(icon(h).0, ToolIcon::Lasso.icon(), "a freehand drag shows the lasso icon");
-    hover(h, 120.0, 40.0, at_press | Modifiers::ALT);
+    hover(h, 120.0, y, at_press | Modifiers::ALT);
     assert_eq!(icon(h).0, ToolIcon::Lasso.icon(), "Alt with the button down keeps the lasso icon");
-    button(h, 120.0, 40.0, false, at_press | Modifiers::ALT);
-    hover(h, 120.0, 120.0, Modifiers::ALT);
+    button(h, 120.0, y, false, at_press | Modifiers::ALT);
+    hover(h, 120.0, y + 80.0, Modifiers::ALT);
 }
 
 #[test]
-fn straight_segments_show_the_polygonal_lasso_icon_until_alt_closes_the_outline() {
+fn straight_segments_show_the_polygonal_lasso_icon_with_the_measured_badge_until_alt_closes_the_outline() {
     let mut h = harness(Tool::Lasso);
     WindowHost::of(&h.ctx).set_caps_lock(Some(false));
-    into_straight_segments(&mut h, Modifiers::NONE);
+    into_straight_segments(&mut h, 40.0, Modifiers::NONE);
     assert_eq!(icon(&h), (ToolIcon::PolygonalLasso.icon(), None), "the button up in straight segments, nothing selected");
     assert_eq!(selection_bounds(&mut h), Value::Null, "the outline is still open");
-
     hover(&mut h, 120.0, 120.0, Modifiers::NONE);
     assert_ne!(selection_bounds(&mut h), Value::Null, "releasing Alt closed the outline");
     assert_eq!(icon(&h).0, ToolIcon::Lasso.icon(), "the lasso icon is back");
-}
 
-#[test]
-fn the_badge_in_straight_segments_follows_the_measured_cases() {
-    let away = json!({"x": 300, "y": 200, "width": 40, "height": 40});
-
-    let mut h = harness(Tool::Lasso);
-    WindowHost::of(&h.ctx).set_caps_lock(Some(false));
-    h.state_mut().run("select.rect", away.clone()).unwrap();
-    into_straight_segments(&mut h, Modifiers::SHIFT);
-    assert_eq!(icon(&h), (ToolIcon::PolygonalLasso.icon(), Some(CursorBadge::Add)), "a drag begun with Shift");
-
-    let mut h = harness(Tool::Lasso);
-    WindowHost::of(&h.ctx).set_caps_lock(Some(false));
-    h.state_mut().run("select.rect", away).unwrap();
+    h.state_mut().run("select.rect", json!({"x": 300, "y": 200, "width": 40, "height": 40})).unwrap();
     let before = selection_bounds(&mut h);
-    into_straight_segments(&mut h, Modifiers::NONE);
+    into_straight_segments(&mut h, 100.0, Modifiers::NONE);
     assert_eq!(icon(&h), (ToolIcon::PolygonalLasso.icon(), Some(CursorBadge::Intersect)), "a selection, a drag begun without keys");
-    hover(&mut h, 120.0, 120.0, Modifiers::NONE);
+    hover(&mut h, 120.0, 180.0, Modifiers::NONE);
     let after = selection_bounds(&mut h);
     assert!(after != before && after[0].as_f64().is_some_and(|x| x < 200.0), "closing replaced the selection: {before} -> {after}");
     assert!(after[2].as_f64().is_some_and(|w| w < 200.0), "the far selection is gone, not intersected or added: {after}");
-}
 
-#[test]
-fn caps_lock_keeps_the_crosshair_in_straight_segments() {
-    let mut h = harness(Tool::Lasso);
+    h.state_mut().run("select.rect", json!({"x": 300, "y": 200, "width": 40, "height": 40})).unwrap();
+    into_straight_segments(&mut h, 160.0, Modifiers::SHIFT);
+    assert_eq!(icon(&h), (ToolIcon::PolygonalLasso.icon(), Some(CursorBadge::Add)), "a drag begun with Shift");
     WindowHost::of(&h.ctx).set_caps_lock(Some(true));
-    hover(&mut h, 40.0, 40.0, Modifiers::NONE);
-    button(&mut h, 40.0, 40.0, true, Modifiers::NONE);
-    hover(&mut h, 120.0, 40.0, Modifiers::NONE);
-    hover(&mut h, 120.0, 40.0, Modifiers::ALT);
-    button(&mut h, 120.0, 40.0, false, Modifiers::ALT);
-    hover(&mut h, 120.0, 120.0, Modifiers::ALT);
-    assert_eq!(selection_bounds(&mut h), Value::Null, "the outline is still open in straight segments");
+    hover(&mut h, 120.0, 230.0, Modifiers::ALT);
+    assert!(h.state().canvas_tools.selection.outline_open(), "the outline is still open in straight segments");
     let cursor = shown(&h);
     assert!(
         matches!(cursor, Some(Cursor::System(CursorIcon::Crosshair) | Cursor::Painted(PaintedCursor::Badged { base: CursorIcon::Crosshair, .. }))),

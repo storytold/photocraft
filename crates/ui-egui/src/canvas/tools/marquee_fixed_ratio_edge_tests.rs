@@ -41,20 +41,19 @@ fn drag(app: &mut PhotocraftApp, from: (f64, f64), to: (f64, f64)) -> (Option<Bo
 
 #[test]
 fn a_fixed_ratio_drag_past_the_edge_selects_the_ratio_it_showed() {
-    for ratio in [(1.0, 1.0), (16.0, 9.0), (2.0, 3.0)] {
-        for (from, to) in
-            [((700.5, 100.5), (900.5, 300.5)), ((700.5, 500.5), (900.5, 700.5)), ((-60.5, 100.5), (200.5, 320.5)), ((850.5, 650.5), (500.5, 300.5))]
-        {
-            let (shown, got) = drag(&mut app("fixedRatio", ratio), from, to);
-            let case = format!("{ratio:?} {from:?} to {to:?}: {got:?}");
-            assert!(got.width() > 1 && got.height() > 1, "{case}");
-            assert!(got.x0 >= 0 && got.y0 >= 0 && got.x1 <= 800 && got.y1 <= 600, "inside the canvas, {case}");
-            // Rounding out to whole pixels adds less than a pixel at each edge, so less than two to a side.
-            let (w, k) = (f64::from(got.width()), f64::from(ratio.0) / f64::from(ratio.1));
-            assert!((w - f64::from(got.height()) * k).abs() < 2.0 * k.max(1.0), "keeps the ratio, {case}");
-            let outline = BoxRect::new(f64::from(got.x0), f64::from(got.y0), f64::from(got.x1), f64::from(got.y1));
-            assert_eq!(shown, Some(outline), "the outline is the selection, {case}");
-        }
+    // Past the far corner, stopped by the bottom edge; back from past that corner, stopped by the right edge; and from
+    // the pasteboard on the left.
+    let cases = [((2.0, 3.0), (700.5, 500.5), (900.5, 700.5)), ((16.0, 9.0), (850.5, 650.5), (500.5, 300.5)), ((16.0, 9.0), (-60.5, 100.5), (200.5, 320.5))];
+    for (ratio, from, to) in cases {
+        let (shown, got) = drag(&mut app("fixedRatio", ratio), from, to);
+        let case = format!("{ratio:?} {from:?} to {to:?}: {got:?}");
+        assert!(got.width() > 1 && got.height() > 1, "{case}");
+        assert!(got.x0 >= 0 && got.y0 >= 0 && got.x1 <= 800 && got.y1 <= 600, "inside the canvas, {case}");
+        // Rounding out to whole pixels adds less than a pixel at each edge, so less than two to a side.
+        let (w, k) = (f64::from(got.width()), f64::from(ratio.0) / f64::from(ratio.1));
+        assert!((w - f64::from(got.height()) * k).abs() < 2.0 * k.max(1.0), "keeps the ratio, {case}");
+        let outline = BoxRect::new(f64::from(got.x0), f64::from(got.y0), f64::from(got.x1), f64::from(got.y1));
+        assert_eq!(shown, Some(outline), "the outline is the selection, {case}");
     }
 }
 

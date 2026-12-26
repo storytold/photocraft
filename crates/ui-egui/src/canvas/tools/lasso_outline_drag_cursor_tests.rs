@@ -1,8 +1,9 @@
 //! #19884: while the Lasso drags the selection outline the cursor is the plain black arrow, whatever Shift or Alt do
-//! mid-drag (its "Move Selection" step is in `selection_move_step_tests`); the marquees keep their own arrow (#18122),
+//! mid-drag (its "Move Selection" step is in `selection_move_step_tests`); the marquees' own arrow (#18122) is in
+//! `marquee_outline_drag_cursor_tests`,
 //! and the cursor before the press and after the release is the hover cursor.
 
-use craft::behavior::{Cursor, CursorIcon, PaintedCursor};
+use craft::behavior::{Cursor, PaintedCursor};
 use egui::{Modifiers, PointerButton};
 use egui_kittest::Harness;
 use serde_json::json;
@@ -15,11 +16,9 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 
 const BLACK_ARROW: Option<Cursor> = Some(Cursor::Painted(PaintedCursor::BlackArrow));
 
-/// A document with a selection away from the harness's guide, `tool` active.
-fn selected(tool: Tool) -> H {
-    let mut h = harness(tool);
-    h.state_mut().run("layer.new.layer", json!({})).unwrap();
-    h.state_mut().run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+/// A document with a selection away from the harness's guide, the Lasso active.
+fn selected() -> H {
+    let mut h = harness(Tool::Lasso);
     h.state_mut().run("select.rect", json!({"x": 40, "y": 100, "width": 100, "height": 100})).unwrap();
     h
 }
@@ -56,33 +55,21 @@ fn release(h: &mut H, x: f32, y: f32) {
 }
 
 #[test]
-fn a_lasso_outline_drag_shows_the_black_arrow_whatever_keys_change() {
-    let mut h = selected(Tool::Lasso);
-    start_drag(&mut h);
-    assert_eq!(cursor(&h), BLACK_ARROW, "the outline drag");
-    for m in [Modifiers::SHIFT, Modifiers::ALT] {
-        hold(&mut h, m);
-        pointer_to(&mut h, 105.0, 170.0);
-        assert_eq!(cursor(&h), BLACK_ARROW, "{m:?} pressed mid-drag");
-    }
-}
-
-#[test]
-fn the_cursor_before_the_press_and_after_the_release_is_the_hover_cursor() {
-    let mut h = selected(Tool::Lasso);
+fn a_lasso_outline_drag_shows_the_black_arrow_whatever_keys_change_and_the_hover_cursor_around_it() {
+    let mut h = selected();
     pointer_to(&mut h, 80.0, 150.0);
     let before = cursor(&h);
     assert_ne!(before, BLACK_ARROW, "hovering inside the selection");
     start_drag(&mut h);
+    assert_eq!(cursor(&h), BLACK_ARROW, "the outline drag");
+    for (mods, x) in [(Modifiers::SHIFT, 105.0), (Modifiers::ALT, 110.0)] {
+        hold(&mut h, mods);
+        pointer_to(&mut h, x, 170.0);
+        assert_eq!(cursor(&h), BLACK_ARROW, "{mods:?} pressed mid-drag");
+    }
+    hold(&mut h, Modifiers::NONE);
     release(&mut h, 100.0, 165.0);
     // The outline moved under the pointer, so it hovers inside the selection again, as before the press.
     pointer_to(&mut h, 100.0, 166.0);
     assert_eq!(cursor(&h), before, "after the release");
-}
-
-#[test]
-fn the_marquee_keeps_its_own_arrow_for_the_outline_drag() {
-    let mut h = selected(Tool::RectMarquee);
-    start_drag(&mut h);
-    assert_eq!(cursor(&h), Some(Cursor::System(CursorIcon::Default)), "#18122: the marquee's arrow");
 }
