@@ -29,6 +29,30 @@ fn rename_style_is_offered_for_a_named_paragraph_style_alone() {
 }
 
 #[test]
+fn rename_style_is_greyed_for_type_that_uses_several_paragraph_styles() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = harness("paragraphStyles", true);
+    let doc = h.state().session.active().unwrap();
+    let (layer, loud) = (doc.active_layer.unwrap().0, doc.doc.text_styles.paragraph[0].id);
+    h.state_mut().run("type.edit", json!({"layer": layer, "text": "Hello\nWorld"})).unwrap();
+    h.run_steps(6);
+    click_row(&mut h, "Quiet", 1);
+    assert!(offered(&mut h), "one style in use");
+    h.state_mut().run("type.paragraphStyle.apply", json!({"id": loud, "layer": layer, "range": [0, 3]})).unwrap();
+    h.run_steps(6);
+    assert!(!offered(&mut h), "Loud and Quiet in use, Quiet clicked before");
+}
+
+#[test]
+fn a_double_click_on_a_paragraph_style_opens_style_options_and_no_name_field() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = harness("paragraphStyles", true);
+    click_row(&mut h, "Quiet", 2);
+    assert!(h.state().ui.type_panels.options.is_some_and(|(paragraph, _)| paragraph));
+    assert_eq!(field(&h), None);
+}
+
+#[test]
 fn enter_renames_an_overridden_paragraph_style_by_its_plain_name() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = harness("paragraphStyles", true);
