@@ -67,7 +67,7 @@ impl GlyphSource for PhotoGlyphs {
 }
 
 /// What the panel shows of the document: the font of the type being edited or of the active type layer, whether a
-/// glyph has somewhere to go, and the selected character it highlights.
+/// glyph has somewhere to go, the selected character it highlights, and whether a mouse drag still selects.
 pub(crate) fn panel_key(app: &PhotocraftApp) -> impl Hash + use<> {
     (face(app), can_insert(app), selected_character(app), app.canvas_tools.type_tool.drag_selects(app))
 }

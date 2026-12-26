@@ -1,5 +1,7 @@
 //! #30305: the Glyphs panel highlights the glyph of the one character selected in the text being edited.
 
+use std::hash::BuildHasher as _;
+
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -53,8 +55,12 @@ fn drag_over(h: &mut H, id: LayerId, from: usize, to: usize) {
         h.hover_at(a + (b - a) * (k as f32 / 12.0));
         h.run_steps(1);
     }
+    // The docked panel is drawn anew only when its key changes.
+    let hasher = std::hash::RandomState::new();
+    let dragging = hasher.hash_one(super::panel_key(h.state()));
     h.event(button(b, false));
     h.run_steps(4);
+    assert_ne!(hasher.hash_one(super::panel_key(h.state())), dragging, "the end of the drag redraws the panel");
     let ed = h.state().ui.text_edit.as_ref().expect("the edit stays open");
     assert_eq!([ed.anchor.min(ed.caret), ed.anchor.max(ed.caret)], [from, to + 1], "the drag selected its characters");
 }

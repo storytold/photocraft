@@ -92,6 +92,10 @@ pub(super) fn after_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &cr
     let dragging = editor.dragged_by(egui::PointerButton::Primary);
     let dragged = std::mem::replace(&mut app.canvas_tools.type_tool.glyph_flyout.dragging, dragging.then(|| session.clone()));
     let drag_ended = !dragging && dragged.is_some_and(|of| of == session);
+    if drag_ended {
+        // The Glyphs panel, drawn before the canvas, follows the selection once the drag is over (#30305).
+        craft::ui::runtime::frame::request_repaint(ui.ctx());
+    }
     // The preference gates the drag's flyout only; the menu's popup shows because the menu was asked (#19579).
     let hover = app.session.prefs().type_.enable_glyph_alternates;
     if !hover && app.canvas_tools.type_tool.glyph_flyout.flyout.as_ref().is_some_and(|f| !f.from_menu) {
