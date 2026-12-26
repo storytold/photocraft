@@ -719,7 +719,8 @@ pub fn specs() -> Vec<CommandSpec> {
             |s, p| {
                 let path = path_param("layer.smartObjects.convertToLinked", p)?.to_string();
                 let p = &selected_target(s, p, is_smart);
-                set_source(s, p, "Convert to Linked", false, true, |meta, src| {
+                // The reference names the History state "Convert Smart Object to Linked" (#26923).
+                set_source(s, p, "Convert Smart Object to Linked", false, true, |meta, src| {
                     let (_, bytes) = source_bytes(meta, src).ok_or_else(|| other("the smart object's contents are unavailable"))?;
                     crate::file_cmds::write_file(&path, &bytes)?;
                     Ok(SmartSource::Linked { path })
@@ -856,3 +857,6 @@ mod update_modified_size_tests;
 #[cfg(test)]
 #[path = "smart_cmds/add_filter_mask_tests.rs"]
 mod add_filter_mask_tests;
+
+#[cfg(test)]
+mod convert_to_linked_history_tests;

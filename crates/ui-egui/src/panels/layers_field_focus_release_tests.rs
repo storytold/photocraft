@@ -1,7 +1,7 @@
 //! #19861: Enter and Escape in the Layers panel's Opacity or Fill field end the edit and give the keys back, as in the
 //! reference application: Enter commits, Escape puts back the value, and either way the field lets go of the focus,
-//! so the next Q toggles Quick Mask with no click elsewhere. Tab still moves to the other field and keeps single-key
-//! shortcuts away. The real window, the real keys.
+//! so the next Q toggles Quick Mask with no click elsewhere. Typing alone changes nothing (#19890). Tab still moves to
+//! the other field and keeps single-key shortcuts away. The real window, the real keys.
 
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
@@ -63,12 +63,14 @@ fn enter_commits_and_leaves_the_field_so_q_toggles_quick_mask() {
 }
 
 #[test]
-fn escape_puts_back_the_value_and_leaves_the_field_so_q_toggles_quick_mask() {
+fn typing_changes_nothing_and_escape_leaves_the_field_so_q_toggles_quick_mask() {
     for (name, fill) in [("Opacity", false), ("Fill", true)] {
         let mut h = opacity_fill_harness();
         let before = value(&h, fill);
         let steps = h.state().session.active().unwrap().history.past_len();
         type_into(&mut h, name, "40");
+        assert_eq!(value(&h, fill), before, "{name}: typing changes nothing before Enter or Tab");
+        assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "{name}: typing adds no history state");
         press(&mut h, Key::Escape, Modifiers::NONE);
         assert_eq!(value(&h, fill), before, "{name}: Escape keeps the value from before the typing");
         assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "{name}: Escape adds no history state");
