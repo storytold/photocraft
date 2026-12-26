@@ -241,6 +241,19 @@ fn kerning_covers_the_number_of_the_paragraph_style_below() {
 }
 
 #[test]
+fn setting_the_roman_alignment_is_upright_over_a_sideways_paragraph_style() {
+    let (mut h, layers, style) = window(false, json!({"size": 20}));
+    h.state_mut().run("type.paragraphStyle.set", json!({"id": 0, "attrs": {"rotateRoman": true}})).unwrap();
+    assert!(text_style(&h, layers[0]).rotate_roman, "sideways is inherited");
+    options_dialog::open(h.state_mut(), style).unwrap();
+    h.run_steps(4);
+    include(&mut h, ROMAN);
+    assert_eq!(control(&h, Role::CheckBox, ROMAN).2, Some(Toggled::True), "the tick shows");
+    click(&mut h, Role::Button, "OK");
+    assert!(!text_style(&h, layers[0]).rotate_roman, "the text stands upright");
+}
+
+#[test]
 fn unsetting_kerning_removes_both_stored_parts() {
     for attrs in [json!({"kerning": 35}), json!({"kern": 35.0})] {
         let (mut h, _) = opened(attrs.clone());
