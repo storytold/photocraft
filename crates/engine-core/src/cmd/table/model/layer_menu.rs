@@ -244,6 +244,41 @@ fn remove_layers(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// The enabled side of `layer.delete` for the menu, which passes no params.
+fn can_delete(s: &Session) -> std::result::Result<(), String> {
+    delete_refusal(s, &Value::Null)
+}
+
+/// Why `layer.delete` with `p` can't run: a target with Lock All, its own or a group's (#30489). A call that names its
+/// layer is judged on that layer alone. Without one it needs an active layer, and every selected layer counts, so one of
+/// them keeps the others too. Partial locks, the Background's among them, don't stop it. What was not measured is
+/// deleted as before: the Lock All of an artboard, an unlocked group that holds a locked layer, and a document in Quick
+/// Mask. The Type tool names the layer it is still making to drop it, which its group's lock doesn't stop.
+pub fn delete_refusal(s: &Session, p: &Value) -> std::result::Result<(), String> {
+    let named = p.get("layer").is_some();
+    if p.get("layer").is_none_or(Value::is_null) {
+        has_layer(s)?;
+    }
+    let d = s.active().ok_or("no document open")?;
+    if d.doc.quick_mask.is_some() {
+        return Ok(());
+    }
+    // A named target that doesn't resolve is the command's own error.
+    let target = if named { layer_param(s, p).ok() } else { None };
+    let targets = if named { target.as_slice() } else { d.selected_layers() };
+    for &id in targets {
+        let Some(path) = d.doc.path_of(id) else { continue };
+        if named && d.provisional_names.contains(&id) && d.doc.layer(id).is_some_and(|l| !l.locks.all) {
+            continue;
+        }
+        let locked = (1..=path.len()).filter_map(|n| d.doc.layer_at(path.get(..n)?)).any(|l| l.locks.all && l.artboard().is_none());
+        if locked {
+            crate::commands::check_all_unlocked(&d.doc, id).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 /// Deleting and selecting layers, and setting their properties.
 fn deletion_and_selection() -> Vec<CommandSpec> {
     vec![
@@ -252,8 +287,8 @@ fn deletion_and_selection() -> Vec<CommandSpec> {
             "Delete Layer",
             ["Layer", "Delete"],
             None,
-            r##"{"layer":id?,"groupOnly":bool?=false,"targetColors":bool?=false} (no layer: every selected layer; groupOnly: delete one group and keep its contents in its place; targetColors: in Quick Mask, make the colour channels active afterwards and hide the Quick Mask, as the Delete key does)"##,
-            has_layer,
+            r##"{"layer":id?,"groupOnly":bool?=false,"targetColors":bool?=false} (no layer: every selected layer; groupOnly: delete one group and keep its contents in its place; targetColors: in Quick Mask, make the colour channels active afterwards and hide the Quick Mask, as the Delete key does; refused while a target has Lock All, its own or its group's, but not in Quick Mask; an artboard's lock does not count, nor its group's for a named type layer still being made)"##,
+            can_delete,
             delete_layer
         ),
         cmd!(
@@ -762,6 +797,10 @@ fn set_locks(l: &mut Layer, m: &serde_json::Map<String, Value>) -> Result<()> {
 #[cfg(test)]
 #[path = "delete_group_only_clip_tests.rs"]
 mod delete_group_only_clip_tests;
+
+#[cfg(test)]
+#[path = "../../../layer_delete_lock_all_tests.rs"]
+mod layer_delete_lock_all_tests;
 
 #[cfg(test)]
 #[path = "../../layer_indexed_lock_tests.rs"]

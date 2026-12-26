@@ -408,6 +408,10 @@ impl Session {
                 None => Err("no such layer".into()),
             };
         }
+        // Delete Layer naming its layer is judged on that layer's locks, not on the selection's (#30489).
+        if spec.id == "layer.delete" {
+            return commands::delete_refusal(self, params);
+        }
         // Convert to Smart Object (or for Smart Filters) naming its layer is judged on that layer, not on the selection
         // the menu reads (#26177).
         channel_cmds::mask_target_enabled(self, spec.id, params)
