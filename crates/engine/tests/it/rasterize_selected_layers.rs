@@ -262,7 +262,7 @@ fn rasterize_layer_style_takes_back_a_baked_layer_when_a_later_one_is_refused() 
 #[test]
 fn each_rasterize_command_names_its_history_step() {
     let cases = [
-        ("layer.rasterize.layer", "text", "Rasterize"),
+        ("layer.rasterize.layer", "text", "Rasterize Layer"),
         ("layer.rasterize.type", "text", "Rasterize Type"),
         ("layer.rasterize.shape", "shape", "Rasterize Shape"),
         ("layer.rasterize.fillContent", "fill", "Rasterize Fill Content"),

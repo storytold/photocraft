@@ -1319,13 +1319,16 @@ pub(crate) fn rasterize(s: &mut Session, p: &Value, only: Option<&'static str>) 
 }
 
 /// The history label of a Rasterize step: the kind it was limited to, or plain "Rasterize".
-fn rasterize_label(only: Option<&str>) -> &'static str {
+/// The history state's name. Rasterize › Layer on one layer reads "Rasterize Layer", as in the
+/// reference application (#27749); with several layers (not measured) it keeps "Rasterize".
+fn rasterize_label(only: Option<&str>, many: bool) -> &'static str {
     match only {
         Some("type") => "Rasterize Type",
         Some("shape") => "Rasterize Shape",
         Some("fill") => "Rasterize Fill Content",
         Some("smart") => "Rasterize Smart Object",
-        _ => "Rasterize",
+        _ if many => "Rasterize",
+        _ => "Rasterize Layer",
     }
 }
 
@@ -1353,7 +1356,7 @@ fn rasterize_layers(
         return Err(nothing_to_rasterize(only, many));
     }
     let key = step_key(s, "rasterize");
-    let (first, done) = crate::analysis_cmds::compound(s, rasterize_label(only), |s| {
+    let (first, done) = crate::analysis_cmds::compound(s, rasterize_label(only, many), |s| {
         let mut done = Vec::new();
         for id in ids {
             if convert(s, id, only, &key)? {
@@ -1777,6 +1780,10 @@ mod tests;
 #[cfg(test)]
 #[path = "visibility_history_tests.rs"]
 mod visibility_history_tests;
+
+#[cfg(test)]
+#[path = "rasterize_layer_history_tests.rs"]
+mod rasterize_layer_history_tests;
 
 #[cfg(test)]
 #[path = "layer_from_background_history_tests.rs"]
