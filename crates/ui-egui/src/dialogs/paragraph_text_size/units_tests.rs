@@ -49,7 +49,8 @@ fn the_fields_open_in_the_ruler_unit_and_take_typed_units() {
     // The dialog opens with Width focused, and a field that takes the focus has its text selected.
     assert_eq!(keys("", Modifiers::NONE, Key::Tab), Some(101.0), "leaving the field without an edit keeps the pixels automation set");
     keys("", Modifiers::SHIFT, Key::Tab);
-    keys("1cm", Modifiers::NONE, Key::Tab);
+    let typed = keys("1cm", Modifiers::NONE, Key::Tab).expect("the dialog is still open");
+    assert!((typed - 118.11).abs() < 0.01, "automation reads the typed length in pixels: {typed}");
     keys("2", Modifiers::SHIFT, Key::Tab);
     keys("3", Modifiers::NONE, Key::Enter);
     let app = h.state();
