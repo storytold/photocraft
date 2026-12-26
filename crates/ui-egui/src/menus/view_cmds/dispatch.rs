@@ -286,7 +286,7 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
     })
 }
 
-/// Whether every View › Show flag is already off (including Grid and Guides in `extras`, and Artboard Names).
+/// Whether every View › Show flag is off, including Tile Bounds while Pattern Preview is active.
 fn show_all_off(app: &PhotocraftApp) -> bool {
     let mut show = app.ui.view.show;
     let show_off = [
@@ -306,7 +306,8 @@ fn show_all_off(app: &PhotocraftApp) -> bool {
     ]
     .iter()
     .all(|k| show_slot(&mut show, k).is_none_or(|b| !*b));
-    show_off && !app.ui.extras.grid && !app.ui.extras.guides && app.session.prefs().artboard_names_hidden
+    let tile_bounds_off = !app.ui.view.pattern_preview || !active_tile_bounds_shown(app);
+    show_off && !app.ui.extras.grid && !app.ui.extras.guides && app.session.prefs().artboard_names_hidden && tile_bounds_off
 }
 
 /// A full screen mode with no document left (the last one closed) goes back to Standard Screen
