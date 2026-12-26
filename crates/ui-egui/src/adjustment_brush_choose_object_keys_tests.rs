@@ -122,7 +122,7 @@ fn stage(tool: Tool) -> egui_kittest::Harness<'static, Box<PhotocraftApp>> {
     crate::guide_cursor_tests::harness(tool)
 }
 
-// --- Shift: the same crosshair, the same tint, and a click exactly like a plain click ---------
+// --- each held key's pointer and tint, and a ⇧-click exactly like a plain click ----------------
 
 #[test]
 fn shift_click_applies_the_object_into_the_mask_and_turns_the_button_off() {
@@ -141,35 +141,31 @@ fn shift_click_applies_the_object_into_the_mask_and_turns_the_button_off() {
 }
 
 #[test]
-fn shift_keeps_the_crosshair_and_the_hover_tint() {
-    let mut h = stage(Tool::AdjustmentBrush);
+fn shift_keeps_the_crosshair_alt_shows_the_eyedropper_and_ctrl_the_move_pointer() {
+    let mut h = stage(Tool::Brush);
+    let [eyedropper, move_pointer] = [ALT, CTRL].map(|mods| pointer(&mut h, mods));
+    assert!(eyedropper.is_some() && move_pointer.is_some() && eyedropper != move_pointer, "the Brush's stand-ins name their pointers");
+    crate::tool_memory::select(h.state_mut(), Tool::AdjustmentBrush);
+    let tip = pointer(&mut h, Modifiers::NONE);
     h.state_mut().ui.tool_options.adjustment_brush_choose_object = true;
-    let plain = pointer(&mut h, Modifiers::NONE);
-    assert!(plain.is_some(), "the toggle on gives the tool its pointer");
-    assert_eq!(pointer(&mut h, SHIFT), plain, "⇧ shows the same crosshair, no + badge");
-    let mut app = app();
-    choose(&mut app);
-    assert!(hover(&mut app, [100.0, 80.0]).shown.is_some(), "the plain hover tints the object");
-    assert!(hover_holding(&mut app, [100.0, 80.0], SHIFT).shown.is_some(), "and ⇧ keeps the same tint");
+    let crosshair = Some(Cursor::Painted(craft::behavior::PaintedCursor::strokes(crate::canvas::cursor_policy::object_selection_rings())));
+    assert_eq!(pointer(&mut h, Modifiers::NONE), crosshair, "the crosshair with the small dotted square at its lower right");
+    assert_ne!(tip, crosshair, "in place of the brush tip");
+    assert_eq!(pointer(&mut h, SHIFT), crosshair, "⇧ shows the same crosshair, no + badge");
+    assert_eq!(pointer(&mut h, ALT), eyedropper, "⌥ is the same Eyedropper as the Brush's");
+    assert_eq!(pointer(&mut h, CTRL), move_pointer, "⌃ is the Move stand-in's pointer here too");
 }
-
-// --- Alt: the Eyedropper's pointer, no tint, and a sample into the foreground -----------------
 
 #[test]
-fn alt_shows_the_eyedropper_pointer_and_no_hover_tint() {
-    let mut brush = stage(Tool::Brush);
-    let eyedropper = pointer(&mut brush, ALT);
-    assert!(eyedropper.is_some(), "the Brush's ⌥ stand-in names its pointer");
-    let mut h = stage(Tool::AdjustmentBrush);
-    h.state_mut().ui.tool_options.adjustment_brush_choose_object = true;
-    assert_eq!(pointer(&mut h, ALT), eyedropper, "⌥ is the same Eyedropper as the Brush's");
-    assert_ne!(pointer(&mut h, ALT), pointer(&mut h, Modifiers::NONE), "and not the crosshair");
-
+fn shift_keeps_the_hover_tint_and_alt_and_ctrl_show_none() {
     let mut app = app();
     choose(&mut app);
-    assert!(hover(&mut app, [100.0, 80.0]).shown.is_some(), "without ⌥ the object tints");
-    assert!(hover_holding(&mut app, [100.0, 80.0], ALT).shown.is_none(), "⌥ shows no tint");
+    for (mods, tints) in [(Modifiers::NONE, true), (SHIFT, true), (ALT, false), (CTRL, false)] {
+        assert_eq!(hover_holding(&mut app, [100.0, 80.0], mods).shown.is_some(), tints, "{mods:?}");
+    }
 }
+
+// --- Alt: a sample into the foreground ---------------------------------------------------------
 
 #[test]
 fn alt_click_samples_the_composite_and_leaves_the_button_on() {
@@ -206,23 +202,6 @@ fn alt_click_with_the_mask_targeted_samples_the_mask_value() {
     click(&mut app, [100.0, 80.0], ALT);
     click(&mut app, [-20.0, 80.0], ALT);
     assert_eq!(app.session.tools.foreground, [1.0, 1.0, 1.0, 1.0], "off the image the colour stays");
-}
-
-// --- Ctrl: the Move pointer and no tint --------------------------------------------------------
-
-#[test]
-fn ctrl_shows_the_move_pointer_and_no_hover_tint() {
-    let mut brush = stage(Tool::Brush);
-    let move_pointer = pointer(&mut brush, CTRL);
-    assert!(move_pointer.is_some(), "the Brush hands a ⌃ press to Move and shows its pointer");
-    let mut h = stage(Tool::AdjustmentBrush);
-    h.state_mut().ui.tool_options.adjustment_brush_choose_object = true;
-    assert_eq!(pointer(&mut h, CTRL), move_pointer, "⌃ is the Move stand-in's pointer here too");
-
-    let mut app = app();
-    choose(&mut app);
-    assert!(hover(&mut app, [100.0, 80.0]).shown.is_some(), "without ⌃ the object tints");
-    assert!(hover_holding(&mut app, [100.0, 80.0], CTRL).shown.is_none(), "⌃ shows no tint");
 }
 
 // --- a tool switch ends the button, a new document does not ------------------------------------
