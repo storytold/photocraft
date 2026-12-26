@@ -14,6 +14,8 @@ fn type_app_with_selection() -> Box<PhotocraftApp> {
     app.ui.tool = Tool::ContentAwareMove;
     app.ui.tool_options.sample_all.content_aware_move = false;
     app.ui.tool_options.cam_transform_on_drop = false;
+    // The type layer's bar hangs under its text, over the empty area a test drags.
+    app.ui.panels.context_task_bar = false;
     app
 }
 
