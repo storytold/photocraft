@@ -22,16 +22,21 @@ fn text() -> String {
     tl!("Properties of the layer are shown").to_owned()
 }
 
-/// Points at the Properties panel from the next pass on, and tells a screen reader, as the callout takes no focus.
-pub(crate) fn open(app: &mut PhotocraftApp, ctx: &egui::Context) {
+/// Points at the Properties panel from the next pass on. [`show`] tells a screen reader once it draws the callout, as
+/// the callout takes no focus; where the panel does not draw (Full Screen Mode, Tab), nothing is announced.
+pub(crate) fn open(app: &mut PhotocraftApp) {
     app.properties_callout = true;
-    announce(ctx, text(), Politeness::Polite);
+    app.properties_callout_announced = false;
 }
 
 /// Shows the open callout for the Properties body in `room`.
 pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, room: egui::Rect) {
     if !app.properties_callout {
         return;
+    }
+    if !app.properties_callout_announced {
+        app.properties_callout_announced = true;
+        announce(ui.ctx(), text(), Politeness::Polite);
     }
     let tokens = Env::of(ui).tokens.clone();
     // The ring stands in the panel's padding, clear of the fields.

@@ -358,7 +358,7 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, t: &Target, gradients: &[
             Change::Properties => {
                 let result = crate::menus::invoke(app, ctx, "window.panel.properties", json!({"show": true})).map(|_| ());
                 if result.is_ok() {
-                    crate::panels::properties_callout::open(app, ctx);
+                    crate::panels::properties_callout::open(app);
                 }
                 report(app, result);
                 continue;

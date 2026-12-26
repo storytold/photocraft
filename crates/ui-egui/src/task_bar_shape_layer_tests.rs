@@ -313,6 +313,7 @@ fn more_properties_points_at_the_panel_until_a_press_elsewhere() {
     let mut h = more_properties_harness();
     h.get_by_label("More properties").click();
     h.run_steps(20);
+    assert!(h.state().properties_callout_announced, "the callout is announced once it draws");
     let panel = crate::panel_docking::probe::group_rect(&h, "properties").expect("the Properties panel shows");
     let callout = h.query_all_by_label(MORE_PROPERTIES_CALLOUT).next().expect("the callout shows").rect();
     assert!(callout.max.x <= panel.min.x && panel.y_range().contains(callout.center().y), "beside the panel: {callout:?} vs {panel:?}");
@@ -393,6 +394,7 @@ fn more_properties_callout_does_not_wait_for_full_screen_to_end() {
     h.get_by_label("More properties").click();
     h.run_steps(20);
     assert!(crate::panel_docking::is_front(h.state(), "properties"), "the click brought Properties to the front");
+    assert!(!h.state().properties_callout_announced, "nothing is announced where the callout does not draw");
     h.state_mut().ui.view.screen_mode = craft::ui::shell::ScreenMode::Standard;
     h.run_steps(20);
     assert!(h.query_all_by_label("Layers").next().is_some(), "the panels are back");

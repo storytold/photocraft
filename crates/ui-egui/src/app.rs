@@ -145,6 +145,7 @@ impl PhotocraftApp {
             properties_hidden: 0,
             properties_transform_rect: None,
             properties_callout: false,
+            properties_callout_announced: false,
             properties_transform_holds_enter: false,
             warp_apply_waits: None,
             dialog_dropper: None,

@@ -545,6 +545,8 @@ pub struct PhotocraftApp {
     pub(crate) properties_transform_rect: Option<(egui::ViewportId, egui::Rect, egui::LayerId)>,
     /// Whether the callout that points at the Properties panel is up ([`panels::properties_callout`]).
     pub(crate) properties_callout: bool,
+    /// Whether a screen reader has been told of the open callout, which happens when the panel draws it.
+    pub(crate) properties_callout_announced: bool,
     /// A Properties › Transform field was clicked while a transform box is open: Enter stays in
     /// the panel instead of committing the box, while Escape still cancels it (#18645). Ctrl/Cmd+A, the digits
     /// and Tab stay there too (#25387).
