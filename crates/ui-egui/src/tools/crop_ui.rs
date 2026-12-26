@@ -493,7 +493,7 @@ pub fn blocks(app: &PhotocraftApp, id: &str) -> bool {
 }
 
 /// Whether command `id` still runs while a crop is pending: everything except Close, Save, Save As, Save a Copy; Undo,
-/// Redo, Toggle Last State, Search; Image › Crop; the View menu but Proof Setup, Pixel Aspect Ratio (Correction), 32-bit
+/// Redo, Toggle Last State, Search; Image › Crop; Manage Plugins…; the View menu but Proof Setup, Pixel Aspect Ratio (Correction), 32-bit
 /// Preview Options, Flip Horizontal and Screen Mode; the Window menu but Workspace and Adjustments; Help but System Info.
 pub(crate) fn available_while_pending(id: &str) -> bool {
     if id.starts_with("workspace.") {
@@ -521,6 +521,7 @@ pub(crate) fn available_while_pending(id: &str) -> bool {
             | "edit.toggleLastState"
             | "edit.search"
             | "image.crop"
+            | "plugin.manage"
             | "updates.status"
     )
 }

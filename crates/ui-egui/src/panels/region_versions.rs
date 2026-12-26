@@ -220,6 +220,7 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// Settings and Brushes show the brush and its presets; Color, Swatches, Gradients and the Gradient Editor show the
 /// colours, and so do Properties (a shape layer's fill and stroke swatches, a gradient fill's Foreground and
 /// Background stops, the adjustment editors' swatches) and Character (the colour of new type is the foreground, unless a tool preset set it).
+/// The Plugins panel shows the installed plug-ins and what greys them.
 /// Character and Paragraph show the type defaults, and they and Properties the values at the caret or selection of the
 /// type being edited, which Glyphs inserts at; Character, Properties and Glyphs list the font families
 /// ([`families_key`](crate::type_tool::families_key)). Properties also shows whether a transform box is open: its
@@ -341,6 +342,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         }
         // Its buttons grey with their commands.
         "adjustments" => version(app, refusals(app)),
+        // Its rows are the installed plug-ins, which grey with their command.
+        super::plugins_panel::PANEL => version(app, (photocraft_plugins::registry::revision(), refusals(app))),
         "histogram" => version(app, (adjustment_preview(app), histograms(app))),
         "character" => version(
             app,
@@ -358,7 +361,7 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
     }
 }
 
-/// What greys the new-adjustment commands (the Adjustments panel's buttons, the Layers panel's menu) and can start or
+/// What greys the new-adjustment commands (the Adjustments panel's buttons, the Layers panel's menu) and the plug-ins of the Plugins panel, and can start or
 /// end without a command or a document edit: an open transform box, a pending crop, a job on the active document.
 /// Which job: the reason names it, and a failed queued place starts the next one in the same frame.
 fn refusals(app: &PhotocraftApp) -> (bool, bool, Option<JobId>) {

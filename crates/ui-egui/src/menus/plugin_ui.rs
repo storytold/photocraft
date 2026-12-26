@@ -9,6 +9,42 @@ use craft::menu::Row;
 /// Menu ids of installed plug-ins: `plugin.filter.<plug-in id>`.
 const PREFIX: &str = "plugin.filter.";
 
+/// Plugins › Manage Plugins….
+pub(crate) const MANAGE: &str = "plugin.manage";
+
+/// Plugins › Plugins Panel.
+const PANEL_COMMAND: &str = "window.panel.plugins";
+
+/// The menu id of the installed plug-in `id`.
+pub(crate) fn command_id(id: &str) -> String {
+    format!("{PREFIX}{id}")
+}
+
+/// The engine command behind menu id `id`: `plugin.run` for an installed plug-in's entry, else `id` itself.
+pub(crate) fn engine_id(id: &str) -> &str {
+    if id.starts_with(PREFIX) { photocraft_engine::plugin_cmds::RUN } else { id }
+}
+
+/// An installed plug-in as the Plugins panel and Manage Plugins… list it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub(crate) struct Listed {
+    pub(crate) id: String,
+    /// Its name, with the id after it when another plug-in has the same name.
+    pub(crate) name: String,
+}
+
+/// The installed plug-ins by name.
+pub(crate) fn by_name() -> Vec<Listed> {
+    let mut plugins = photocraft_plugins::registry::list();
+    plugins.sort_by_cached_key(|plugin| plugin.manifest().name.to_lowercase());
+    let listed = plugins.iter().map(|plugin| {
+        let (id, name) = (plugin.id(), &plugin.manifest().name);
+        let shared = plugins.iter().filter(|other| other.manifest().name == *name).count() > 1;
+        Listed { id: id.to_owned(), name: if shared { format!("{name} ({id})") } else { name.clone() } }
+    });
+    listed.collect()
+}
+
 /// Held by tests that install a plug-in and by tests that compare two builds of the menus. The
 /// plug-in registry is shared by the whole test process, so an install between two builds adds a
 /// Filter › Plug-ins row to the second one only.
@@ -20,6 +56,23 @@ pub(crate) fn registry_guard() -> std::sync::MutexGuard<'static, ()> {
 /// The mutex [`registry_guard`] holds.
 #[cfg(test)]
 pub(crate) static REGISTRY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// [`registry_guard`] with no plug-in installed.
+#[cfg(test)]
+pub(crate) fn empty_registry_guard() -> std::sync::MutexGuard<'static, ()> {
+    let guard = registry_guard();
+    for plugin in photocraft_plugins::registry::list() {
+        photocraft_plugins::registry::remove(plugin.id());
+    }
+    guard
+}
+
+/// The example plug-in, "Invert (WebAssembly)", which takes no parameters.
+#[cfg(test)]
+pub(crate) fn invert_wasm_path() -> std::path::PathBuf {
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+    std::path::Path::new(&manifest_dir).join("../plugins/tests/fixtures/invert.wasm")
+}
 
 /// Inserts the installed plug-ins into Filter › Plug-ins, above "Install Plug-in…".
 pub fn rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
@@ -37,7 +90,7 @@ pub fn rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
         .map(|p| {
             let m = p.manifest();
             let dots = if m.params.is_empty() || m.name.ends_with('…') { "" } else { "…" };
-            Row::new(&path, format!("{PREFIX}{}", m.id).as_str(), format!("{}{dots}", m.name)).enabled(enabled)
+            Row::new(&path, command_id(&m.id).as_str(), format!("{}{dots}", m.name)).enabled(enabled)
         })
         .collect();
     if !extra.is_empty() {
@@ -50,6 +103,10 @@ pub fn rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
 
 /// Enabled state of a plug-in menu item (`None` for other ids).
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    // The Plugins menu's own entries work with and without a document.
+    if matches!(id, MANAGE | PANEL_COMMAND) {
+        return Some(true);
+    }
     let pid = id.strip_prefix(PREFIX)?;
     Some(photocraft_plugins::registry::get(pid).is_some() && app.session.is_enabled("plugin.run"))
 }
@@ -60,6 +117,9 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
     let given = params.as_object().is_some_and(|o| !o.is_empty());
     if id == "plugin.install" && !given {
         return Some(crate::filter_dialog::open(app, "plugin.install").map(|d| json!({"dialog": d.value().to_string()})));
+    }
+    if id == MANAGE {
+        return Some(Ok(json!({"dialog": crate::dialogs::manage_plugins::open(app).value().to_string()})));
     }
     let pid = id.strip_prefix(PREFIX)?;
     let Some(plugin) = photocraft_plugins::registry::get(pid) else { return Some(Err(format!("no plug-in {pid:?} is installed"))) };
@@ -102,17 +162,12 @@ pub fn open_smart_filter(app: &mut PhotocraftApp, recorded: &Value, target: Valu
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-
-    fn invert_wasm_path() -> std::path::PathBuf {
-        let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
-        std::path::Path::new(&manifest_dir).join("../plugins/tests/fixtures/invert.wasm")
-    }
 
     /// Installs a plug-in with one number parameter `param` (default 50) that sets every sample from the length of
     /// the parameters it is given, so amounts written with different digit counts render differently.
-    fn install_amount_plugin(app: &mut PhotocraftApp, id: &str, param: &str) {
+    pub(crate) fn install_amount_plugin(app: &mut PhotocraftApp, id: &str, param: &str) {
         let manifest = format!(
             r#"{{"id":"{id}","name":"Amount","version":"1","kind":"filter","params":{{"{param}":{{"type":"number","min":0,"max":100,"default":50}}}}}}"#
         );
