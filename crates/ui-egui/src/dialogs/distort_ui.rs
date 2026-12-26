@@ -76,7 +76,8 @@ fn active_pixels_ref(app: &PhotocraftApp) -> Result<(LayerId, &Surface, bool), S
     }
 }
 
-/// Liquify and RAW Develop preview the same surface their command will edit. Capture the target
+/// Liquify, RAW Develop and, on a layer without pixels, Filter Gallery preview the same surface
+/// their command will edit. Capture the target
 /// with it so a channel change before OK cannot redirect the edit. Menu checks only borrow the
 /// surface, including for large sparse masks.
 pub(crate) fn dialog_source<'a>(app: &'a PhotocraftApp, id: &str) -> Result<(LayerId, &'a Surface, Value), String> {
