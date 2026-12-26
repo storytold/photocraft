@@ -1255,11 +1255,17 @@ fn on_corner_widget(app: &PhotocraftApp, layer: photocraft_doc::LayerId, doc: [f
     })
 }
 
-/// Is the Pen's or Path Selection's menu on the own path of the one selected layer, a shape layer of one component
-/// (#27724)? That path is the shape's vector mask. Other tools, several selected layers and paths of several
-/// components weren't measured.
+/// The Freeform Pen's menu in Shape mode, whose rows over a shape layer are the Pen's (#33952). In Path mode they
+/// keep their own names and states.
+fn freeform_shape_menu(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
+    menu.tool == Tool::FreeformPen && app.ui.tool_options.vector_mode == craft::draw::ui::VectorMode::Shape
+}
+
+/// Is the Pen's, Path Selection's or Shape-mode Freeform Pen's menu on the own path of the one selected layer, a
+/// shape layer of one component (#27724)? That path is the shape's vector mask. Other tools, several selected layers
+/// and paths of several components weren't measured.
 fn own_shape_path(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
-    matches!(menu.tool, Tool::Pen | Tool::PathSelection)
+    (matches!(menu.tool, Tool::Pen | Tool::PathSelection) || freeform_shape_menu(app, menu))
         && !pen_pending(app)
         && menu.path_name.as_deref() == Some("layer")
         && !menu.path_saved
@@ -2462,9 +2468,11 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         | "layer.combineShapes.excludeOverlappingShapes" => !pending && (two_shapes || shape_layer.is_some_and(|sh| sh.path.subpaths.len() > 1)),
         // With two shape layers selected there is no one style to copy (#27737).
         "path.style.copyFill" => !pending && !two_shapes && shape_layer.is_some_and(|sh| sh.fill.is_some()),
-        // The Pen and Path Selection copy "no stroke" as well (#27725); the other menus weren't measured.
+        // The Pen, the Freeform Pen in Shape mode and Path Selection copy "no stroke" as well (#27725, #33952); the
+        // other menus weren't measured.
         "path.style.copyStroke" => {
-            !pending && !two_shapes && shape_layer.is_some_and(|sh| sh.stroke.is_some() || matches!(menu.tool, Tool::Pen | Tool::PathSelection))
+            let copies_none = matches!(menu.tool, Tool::Pen | Tool::PathSelection) || freeform_shape_menu(app, menu);
+            !pending && !two_shapes && shape_layer.is_some_and(|sh| sh.stroke.is_some() || copies_none)
         }
         "path.style.pasteFill" => !pending && shape && app.session.path_fill_clipboard.is_some(),
         "path.style.pasteStroke" => !pending && shape && app.session.path_stroke_clipboard.is_some(),
@@ -2559,10 +2567,9 @@ fn open_in_view(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, d
     if !at.x.is_finite() || !at.y.is_finite() || !doc.iter().all(|v| v.is_finite()) {
         return false;
     }
-    // The Freeform and Curvature Pens' path menu was measured in Path mode only: their Shape-mode right-click keeps
-    // opening nothing (#12837, #12753).
-    if matches!(tool, Tool::FreeformPen | Tool::CurvaturePen) && kind == MenuKind::Tool && app.ui.tool_options.vector_mode == craft::draw::ui::VectorMode::Shape
-    {
+    // The Curvature Pen's path menu was measured in Path mode only: its Shape-mode right-click keeps opening nothing
+    // (#12753). The Freeform Pen's opens in both (#12837, #33952).
+    if tool == Tool::CurvaturePen && kind == MenuKind::Tool && app.ui.tool_options.vector_mode == craft::draw::ui::VectorMode::Shape {
         return false;
     }
     let mut menu = CanvasToolMenu {
