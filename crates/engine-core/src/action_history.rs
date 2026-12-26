@@ -24,7 +24,7 @@ struct BeforeDocument {
     channel_view: crate::channel_cmds::ChannelView,
     /// The channel views kept for Undo of the states before the action. A step that runs past the history limit drops
     /// those of the states it drops, and both come back when the action becomes one state.
-    undo_channel_views: Vec<(u64, u64, crate::channel_cmds::ChannelView, Vec<crate::channel_cmds::RedoView>)>,
+    undo_channel_views: Vec<(u64, u64, Option<crate::channel_cmds::ChannelView>, Vec<crate::channel_cmds::RedoView>)>,
 }
 
 impl BeforeDocument {
@@ -200,6 +200,7 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         // Discarded command-local rows may have been visible while a dialog was open. Their
         // identifiers must not be allocated to a different state after consolidation.
         history.reserve_ids_from(&st.history);
+        history.keep_watch_from(&st.history);
         history.max_states = st.history.max_states;
         history.max_bytes = st.history.max_bytes;
         history.non_linear = st.history.non_linear;
@@ -223,6 +224,7 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             history.add_current_visibility(&visibility);
             st.coalesce = None;
         }
+        history.set_stroke_end(st.history.stroke_end());
         history.preserve_action_clear(&st.history);
         if let Some(source) = history.preserve_action_brush_source(&st.history) {
             let (source, restore_on_clear_undo) = match source {
@@ -260,7 +262,7 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             && let Some(from) = from
         {
             let after = crate::channel_cmds::RedoView::Whole(Box::new(st.channel_view.clone()));
-            crate::channel_cmds::keep_step_view(st, from, before.channel_view.clone(), Some(after));
+            crate::channel_cmds::keep_step_view(st, from, Some(before.channel_view.clone()), Some(after));
         }
     }
 }

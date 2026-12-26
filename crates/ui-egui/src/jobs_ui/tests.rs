@@ -1016,6 +1016,29 @@ fn a_cancelled_save_still_counts_until_its_worker_returns() {
     assert!(!h.state().jobs.close_after_saves, "the held close is repeated once the worker returns");
 }
 
+/// The command returns before anything moved, so the panels are asked to scroll when its job lands.
+#[test]
+fn a_landed_job_scrolls_the_history_and_layers_panels_to_its_result() {
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 320, "height": 240})).unwrap();
+    let mut app = PhotocraftApp::new(session, crate::Services::default());
+    app.background_jobs = true;
+    let ctx = app.ctx().clone();
+    // HDR Toning adds a history step and replaces the layers.
+    let reply = app.run("image.adjustments.hdrToning", json!({})).unwrap();
+    assert!(crate::jobs_ui::pending_job(&reply).is_some(), "runs as a job: {reply}");
+    assert!(app.ui.history_reveal.is_none() && app.pending_reveal.is_none());
+
+    let started = Instant::now();
+    while app.session.has_jobs() {
+        crate::jobs_ui::tick(&mut app, &ctx);
+        assert!(started.elapsed() < Duration::from_secs(10), "the job did not finish");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(app.ui.history_reveal.is_some(), "History scrolls to the new step");
+    assert_eq!(app.pending_reveal.map(|(layer, _)| layer), app.session.active().unwrap().active_layer, "Layers scrolls to the new layer");
+}
+
 #[test]
 fn jobs_that_only_keep_the_window_drawing_finish_without_beeping() {
     static BEEPS: AtomicUsize = AtomicUsize::new(0);
@@ -1071,7 +1094,7 @@ fn cancelled_batch_with_partial_results_reports_cancellation_without_beeping() {
                 while !ctx.cancelled() {
                     std::thread::sleep(Duration::from_millis(1));
                 }
-                Ok(json!({"files": ["done.png"], "cancelled": true}))
+                Ok(json!({"files": ["done.png"], "notices": [{"file": "done.png", "warnings": ["Varnish was left out"]}], "cancelled": true}))
             },
             |_, result| Ok(result),
         )
@@ -1108,6 +1131,8 @@ fn cancelled_batch_with_partial_results_reports_cancellation_without_beeping() {
     assert_eq!(reply["ok"], false);
     assert_eq!(reply["error"], "cancelled");
     assert_eq!(reply["result"]["files"], json!(["done.png"]));
+    let told = h.state().ui.notices.iter().any(|notice| notice.lines.iter().any(|line| line.contains("Varnish")));
+    assert!(told, "the file it finished still says what it left out");
 }
 
 #[test]
@@ -1277,6 +1302,44 @@ fn a_free_transform_commit_runs_in_the_background_and_keeps_its_preview() {
     assert_eq!(st.history.undo_label(), Some("Free Transform"));
     let moved = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
     assert_eq!((moved.x0, moved.y0, moved.x1, moved.y1), (160, 0, 320, 120));
+}
+
+/// A copy of a turned, warped smart object, Warp mode, then OK with nothing touched: the job finds nothing changed, so
+/// there is no step to fold the copy into. It stays its own step, and the step before it stays too (#27072).
+#[test]
+fn an_untouched_background_warp_of_a_copy_keeps_the_steps_before_it() {
+    let mut h = app_harness();
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("edit.transform", json!({"rotate": 30})).unwrap();
+    let st = app.session.active().unwrap();
+    let r = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
+    let b = [r.x0, r.y0, r.x1, r.y1].map(f64::from);
+    let mut mesh = photocraft_geom::warp::BezierMesh::identity(b, 1, 1);
+    mesh.points[5][0] += 20.0;
+    app.session.execute("edit.transform.warp", json!({"rect": b, "warp": photocraft_geom::warp::Warp::custom(mesh, b)})).unwrap();
+    app.sync_views();
+    let steps = app.session.active().unwrap().history.entries();
+
+    crate::transform_tool::begin_copy(app, &ctx).unwrap();
+    crate::transform_tool::begin_warp(app, &ctx).unwrap();
+    let t = Instant::now();
+    while h.state().ui.transform.as_ref().is_none_or(|t| t.session.warp().is_none()) && t.elapsed() < Duration::from_secs(10) {
+        h.step();
+    }
+    crate::transform_tool::commit(h.state_mut());
+    assert!(crate::transform_tool::committing(h.state()).is_some(), "the commit runs as a job");
+    let t = Instant::now();
+    while h.state().session.has_jobs() && t.elapsed() < Duration::from_secs(10) {
+        h.step();
+    }
+    h.run_steps(2);
+    let app = h.state();
+    assert!(app.ui.transform.is_none(), "the session ends with the job");
+    let now = app.session.active().unwrap().history.entries();
+    assert_eq!(now[..steps.len()], steps, "nothing before the copy is lost");
+    assert_eq!(now.len(), steps.len() + 1, "the copy is its own step");
 }
 
 #[test]

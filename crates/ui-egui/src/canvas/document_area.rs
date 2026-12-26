@@ -66,12 +66,17 @@ pub(crate) fn each_pass(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if crate::jobs_ui::batch_preview_key(app).is_some() {
         return;
     }
+    if shows_empty_workspace(app) {
+        // No canvas to register: Tab still hides the panels, as over a document (#27196).
+        craft::ui::runtime::focus::host_empty_canvas(ctx);
+    }
     crate::gradient_ui::live_overlay::prune_shared_selections(app);
     retain_gpu_documents(app);
     publish_shown(app);
     crate::transform_tool::poll_preview(app, ctx);
     crate::cas_transform::tick(app, ctx);
     crate::background_redraw::poll_all(app);
+    super::drag_picture::each_pass(app, ctx);
     crate::layer_transfer::prepare(app, ctx);
     // Pen pressure/tilt for the tools' events (mouse = 1.0), unless Preferences › Tools › Use Tablet Pressure is off;
     // the pen's eraser end selects the Eraser.
@@ -79,10 +84,17 @@ pub(crate) fn each_pass(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let curve = app.session.prefs().tools.pressure_curve.clone();
     app.stylus.set_pressure_curve(&curve);
     crate::stylus::Stylus::sync_eraser_tool(app);
+    crate::eraser_ui::track_history_input(app, ctx);
     // A Properties Levels/Curves eyedropper left behind by a tool or layer switch is dropped.
     crate::layer_picker::prune(app);
     // A crop left pending when another tool was picked is applied or dropped.
     crate::crop_ui::each_pass(app);
+}
+
+/// Whether the document area is the empty workspace: no document open, opening or waiting on its open
+/// prompt, and not the Home screen.
+fn shows_empty_workspace(app: &mut PhotocraftApp) -> bool {
+    app.session.documents().is_empty() && app.jobs.opens.is_empty() && !crate::open_prompt::waiting(app) && !app.home_screen_up()
 }
 
 /// Where each pane of Window › Arrange's n-up or Tile arrangement is in `rect`, with the document it shows: pane `i` is
@@ -101,12 +113,7 @@ pub(crate) fn pane_views(app: &PhotocraftApp, rect: Rect) -> Option<Vec<(ViewKey
 /// [`pane_views`] with the docked group each pane shows: `(group, view, document, rect)`.
 fn arranged_groups(app: &PhotocraftApp, rect: Rect) -> Option<Vec<(usize, ViewKey, usize, Rect)>> {
     let windows = &app.ui.document_windows;
-    let layout = windows.arrangement?;
-    let count = windows.docked.len();
-    if count < 2 {
-        return None;
-    }
-    let panes = app.ui.split_at.placed(layout, count, rect, crate::direction::is_rtl());
+    let panes = app.ui.split_at.window_panes(windows, rect, crate::direction::is_rtl())?;
     Some(
         windows
             .docked
@@ -151,20 +158,28 @@ pub(crate) fn arranged_cells(app: &PhotocraftApp, rect: Rect) -> Option<Vec<(usi
 
 /// [`arranged_cells`] with the canvas each cell shows.
 pub(crate) fn arranged_view_cells(app: &PhotocraftApp, rect: Rect) -> Option<Vec<(CanvasHost, usize, Rect)>> {
-    let mut panes = pane_views(app, rect)?;
     let heights = pane_bar_heights(app);
-    for (_, _, pane) in &mut panes {
-        *pane = PaneLayout::new(*pane, heights).canvas;
-    }
-    Some(panes.into_iter().map(|(key, d, cell)| (CanvasHost { view: key.view, ..CanvasHost::main(d) }, d, cell)).collect())
+    let info = window_info_group(app);
+    let cells = arranged_groups(app, rect)?
+        .into_iter()
+        .map(|(group, key, d, pane)| (CanvasHost { view: key.view, ..CanvasHost::main(d) }, d, PaneLayout::new(pane, heights, group == info).canvas));
+    Some(cells.collect())
 }
 
-/// The heights of a pane's tab bar (a tab's, or a title's with Large Tabs on) and of its status bar.
+/// The docked group whose pane's status bar also shows the status message and the running jobs: the active
+/// document's, or the first while the active document floats.
+fn window_info_group(app: &PhotocraftApp) -> usize {
+    let active = app.session.active_index().and_then(|idx| front_key(app, idx));
+    active.and_then(|key| app.ui.document_windows.docked.iter().position(|group| group.documents.contains(&key))).unwrap_or(0)
+}
+
+/// The heights of a pane's tab bar (a tab's, or a title's with Large Tabs on) and of its status bar, 0 while
+/// none shows.
 fn pane_bar_heights(app: &PhotocraftApp) -> (f32, f32) {
     StyleCx::with_root(app.ctx(), |cx| {
         let size = &cx.tokens.size.bar;
         let tabs = if crate::prefs_ui::large_tabs(app) { size.title } else { size.tab };
-        (tabs, size.status)
+        (tabs, if crate::panels::status_bar::shown(app) { size.status } else { 0.0 })
     })
 }
 
@@ -177,10 +192,18 @@ struct PaneLayout {
 }
 
 impl PaneLayout {
-    fn new(pane: Rect, (tabs, status): (f32, f32)) -> Self {
-        // With an exceptionally short pane, preserve a canvas before adding either full-height bar.
-        let top = pane.top() + if pane.height() > tabs { tabs } else { 0.0 };
-        let bottom = pane.bottom() - if pane.bottom() - top > status { status } else { 0.0 };
+    /// `info` is the pane whose bar carries the status message and the running jobs ([`window_info_group`]): its
+    /// status row is taken first, so the bar shows however short the pane is, and the tab bar and the canvas share
+    /// what is left.
+    fn new(pane: Rect, (tabs, status): (f32, f32), info: bool) -> Self {
+        let (top, bottom) = if info {
+            let bottom = pane.bottom() - status.min(pane.height());
+            (pane.top() + if bottom - pane.top() > tabs { tabs } else { 0.0 }, bottom)
+        } else {
+            // With an exceptionally short pane, preserve a canvas before adding either full-height bar.
+            let top = pane.top() + if pane.height() > tabs { tabs } else { 0.0 };
+            (top, pane.bottom() - if pane.bottom() - top > status { status } else { 0.0 })
+        };
         Self {
             tabs: Rect::from_x_y_ranges(pane.x_range(), pane.top()..=top),
             canvas: Rect::from_x_y_ranges(pane.x_range(), top..=bottom),
@@ -231,6 +254,15 @@ pub(crate) fn apply_arranged(app: &mut PhotocraftApp, arranged: Arranged) {
 /// shows: a tab's height.
 const DOCK_BAND: f32 = 32.0;
 
+/// Whether the document area shows the panes of an arrangement, each with bars of its own, and not one canvas, an
+/// opening file's progress or a Batch preview.
+pub(crate) fn panes_show(app: &PhotocraftApp) -> bool {
+    app.jobs.focus.is_none()
+        && crate::jobs_ui::batch_preview_key(app).is_none()
+        && !app.session.documents().is_empty()
+        && arranged_panes(app, app.last_canvas_rect).is_some_and(|panes| !panes.is_empty())
+}
+
 fn documents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // The web build's drop path reads where the canvas is (`file_open::target_at`); set again when one shows.
     app.drop_canvas_rect = None;
@@ -244,8 +276,7 @@ fn documents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let opening = !app.jobs.opens.is_empty();
     // Window › Arrange's panes each show a tab bar of their own (`arranged`), in place of the window's; an opening
     // file's progress shown in their place brings the window's back, to return to a document from.
-    let panes_show = app.jobs.focus.is_none() && !app.session.documents().is_empty() && arranged_panes(app, area).is_some();
-    let has_tabs = !panes_show && (opening || app.ui.document_windows.docked.iter().any(|group| !group.documents.is_empty()));
+    let has_tabs = !panes_show(app) && (opening || app.ui.document_windows.docked.iter().any(|group| !group.documents.is_empty()));
     // The tabs region and the document run one after the other inside `show`, each with the app to itself.
     let out = {
         let large_tabs = crate::prefs_ui::large_tabs(app);
@@ -369,10 +400,12 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
         }
     }
     let Some(groups) = arranged_groups(app, rect) else { return false };
-    let panes: Vec<(ViewKey, usize, Rect)> = groups.iter().map(|&(_, key, d, pane)| (key, d, pane)).collect();
     let heights = pane_bar_heights(app);
+    let info = window_info_group(app);
     let count = app.ui.document_windows.docked.len();
-    let active_pane = app.ui.document_windows.docked.iter().position(|group| group.shown == Some(active_key)).unwrap_or(0);
+    let columns = app.ui.document_windows.columns().to_vec();
+    // `None` while the active document floats: then no pane is the active one, and a press on any of them activates it.
+    let active_pane = app.ui.document_windows.docked.iter().position(|group| group.shown == Some(active_key));
     let shown: Vec<Option<ViewKey>> = app.ui.document_windows.docked.iter().map(|group| group.shown).collect();
     // The panes are laid out from the dividers as this pass starts; an edit of them lands after the pass.
     let mut at = app.ui.split_at.clone();
@@ -382,10 +415,12 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
     let plain_eyedropper = sampling::plain_eyedropper(app, ui.ctx());
     let pane_press = if eyedropper { PanePress::Interact } else { PanePress::Select };
     let mut sampled = None;
-    let out = SplitViews::new(tl!("Documents"), layout, Bind::bound(&mut at)).count(count).active(active_pane).pane_press(pane_press).show(ui, |ui, _| {
-        for &(key, d, pane) in &panes {
+    let views = SplitViews::new(tl!("Documents"), layout, Bind::bound(&mut at)).count(count).columns(columns);
+    let views = views.active(active_pane.unwrap_or(0)).active_elsewhere(active_pane.is_none());
+    let out = views.pane_press(pane_press).show(ui, |ui, _| {
+        for &(group, key, d, pane) in &groups {
             let Some(view) = view_of(app, key) else { continue };
-            let canvas = PaneLayout::new(pane, heights).canvas;
+            let canvas = PaneLayout::new(pane, heights, group == info).canvas;
             let host = CanvasHost { view: key.view, ..CanvasHost::main(d) };
             // Another document's pane samples at its own view's zoom; the active document's other view is not scoped.
             let scoped = d != active && ((plain_eyedropper && view.zoom >= 1.0) || tools::inactive_eyedropper_owns(app, host));
@@ -412,7 +447,7 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
     let mut strips = Vec::with_capacity(groups.len());
     let mut zooms = Vec::new();
     for &(group, key, d, pane) in &groups {
-        let layout = PaneLayout::new(pane, heights);
+        let layout = PaneLayout::new(pane, heights, group == info);
         let salt = ("arranged pane", group);
         if layout.tabs.height() > 0.0 {
             let mut row = pane_row(ui, layout.tabs, (salt, "tabs"));
@@ -423,7 +458,10 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
             let host = CanvasHost { view: key.view, ..CanvasHost::main(d) };
             let shown = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view);
             let mut row = pane_row(ui, layout.status, (salt, "status"));
-            if let Some(edited) = crate::panels::document_window_status(app, &mut row, host, shown) {
+            // The active pane's bar holds what the window's single one does besides the readout: the status message and
+            // the running jobs. While the active document floats, the first pane's does.
+            let edited = crate::panels::status_bar::pane_status(app, &mut row, layout.status, host, shown, group == info);
+            if let Some(edited) = edited {
                 zooms.push((key, edited.zoom));
             }
         }
@@ -451,12 +489,24 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
 }
 
 #[cfg(test)]
+#[path = "arrange_closed_pane_tests.rs"]
+mod arrange_closed_pane_tests;
+
+#[cfg(test)]
 #[path = "arrange_keeps_zoom_tests.rs"]
 mod arrange_keeps_zoom_tests;
 
 #[cfg(test)]
+#[path = "document_tab_consolidate_enabled_tests.rs"]
+mod document_tab_consolidate_enabled_tests;
+
+#[cfg(test)]
 #[path = "status_bar_in_document_area_tests.rs"]
 mod status_bar_in_document_area_tests;
+
+#[cfg(test)]
+#[path = "status_bar_split_panes_tests.rs"]
+mod status_bar_split_panes_tests;
 
 #[cfg(test)]
 #[path = "arrange_new_window_tab_tests.rs"]
@@ -477,3 +527,7 @@ mod eyedropper_inactive_document_tests;
 #[cfg(test)]
 #[path = "eyedropper_views_tests.rs"]
 mod eyedropper_views_tests;
+
+#[cfg(test)]
+#[path = "tab_without_document_tests.rs"]
+mod tab_without_document_tests;
