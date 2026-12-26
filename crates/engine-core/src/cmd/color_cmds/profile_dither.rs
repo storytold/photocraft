@@ -152,6 +152,19 @@ fn dither_tile(s: &Surface, out: &Surface, t: &Transform, bounds: Rect, c: TileC
 /// `untagged` is the profile an untagged document is taken in: Color Settings' working space,
 /// which only the session knows (#14224); a tagged document still converts from its embedded one.
 pub(super) fn convert(doc: &mut Document, untagged: &Profile, dst: &Profile, intent: Intent, bpc: bool) -> Result<()> {
+    convert_with_fallback(doc, untagged, dst, intent, bpc, false)
+}
+
+/// Mode conversion can still use the ordinary sparse path when dithering would
+/// materialize too many tiles. Explicit Convert to Profile keeps its refusal.
+pub(super) fn grayscale(doc: &mut Document, untagged: &Profile, dst: &Profile, intent: Intent, bpc: bool) -> Result<()> {
+    convert_with_fallback(doc, untagged, dst, intent, bpc, true).map_err(|error| match error {
+        EngineError::BadParams { msg, .. } => EngineError::BadParams { cmd: "image.mode.grayscale".into(), msg },
+        other => other,
+    })
+}
+
+fn convert_with_fallback(doc: &mut Document, untagged: &Profile, dst: &Profile, intent: Intent, bpc: bool, fallback: bool) -> Result<()> {
     let embedded = embedded_profile(doc);
     let src: &Profile = embedded.as_deref().unwrap_or(untagged);
     if doc.depth != SampleType::U8 || src.to_bytes() == dst.to_bytes() || doc.mode == ColorMode::Duotone {
@@ -163,6 +176,9 @@ pub(super) fn convert(doc: &mut Document, untagged: &Profile, dst: &Profile, int
     let format = PixelFormat::new(to_mode, doc.depth, true);
     let bounds = doc.bounds();
     if doc.size.width > i32::MAX as u32 || doc.size.height > i32::MAX as u32 {
+        if fallback {
+            return convert_document_from(doc, untagged, dst, intent, bpc);
+        }
         return Err(bad("the canvas has unaddressable coordinates; disable dithering to use the ordinary conversion"));
     }
     let mut bytes = SCRATCH_BYTES;
@@ -179,6 +195,9 @@ pub(super) fn convert(doc: &mut Document, untagged: &Profile, dst: &Profile, int
             });
         }
     });
+    if fallback && (admission.is_err() || bytes > u128::from(crate::image_cmds::MAX_RESAMPLE_BYTES)) {
+        return convert_document_from(doc, untagged, dst, intent, bpc);
+    }
     admission?;
     // This is an output-raster cap, not process peak: the source and history remain retained.
     if bytes > u128::from(crate::image_cmds::MAX_RESAMPLE_BYTES) {
