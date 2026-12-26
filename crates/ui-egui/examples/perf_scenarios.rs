@@ -1787,10 +1787,13 @@ fn algorithm_scenarios(b: &mut Bench, sz: &Sizes) {
                 });
                 // One run: today this takes far longer than its budget.
                 b.time(names[3], &mut s, 1, false, |_, s, _| {
+                    // The photo is a Background, which scales only with a selection (#30946).
+                    exec(s, "select.all", json!({}))?;
                     let t = Instant::now();
                     exec(s, "edit.contentAwareScale", json!({"scaleX": 90, "scaleY": 100}))?;
                     let v = ms(t);
                     exec(s, "edit.undo", json!({}))?;
+                    exec(s, "select.deselect", json!({}))?;
                     Ok(v)
                 });
             }

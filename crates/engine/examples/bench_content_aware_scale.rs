@@ -37,6 +37,8 @@ fn main() -> Result<(), String> {
     let doc = photocraft_io::import("photo.jpg", &jpeg).map_err(|e| e.to_string())?.document;
     let mut s = Session::new();
     s.open_document(doc, Some("photo.jpg".into()));
+    // The photo is a Background, which scales only with a selection (#30946).
+    s.execute("select.all", json!({})).map_err(|e| e.to_string())?;
     let mut times = Vec::with_capacity(reps);
     for _ in 0..reps {
         let t = Instant::now();
