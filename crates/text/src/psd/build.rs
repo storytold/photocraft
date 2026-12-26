@@ -276,8 +276,8 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
         }
         let sets = (0..20).filter(|n| feature(&format!("ss{:02}", n + 1)) == Some(true)).fold(0i64, |m, n| m | 1 << n);
         style.set(TXT2_STYLISTIC_SETS, E::Int(sets));
-        style.set(TXT2_DIACRITIC_X, real(s.diacritic_x));
-        style.set(TXT2_DIACRITIC_Y, real(s.diacritic_y));
+        style.set(TXT2_DIACRITIC_X, real(s.diacritic_x.clamp(-1000.0, 1000.0)));
+        style.set(TXT2_DIACRITIC_Y, real(s.diacritic_y.clamp(-1000.0, 1000.0)));
         style.set("11", E::Int(txt2_mode(s)));
         run.set("1", E::Int(n));
         out.push(run);
