@@ -2,7 +2,7 @@
 
 use std::hash::{Hash, Hasher};
 
-use craft::font_manager::glyphs::{CATEGORIES, GlyphCell, GlyphSource, GlyphsPanel};
+use craft::font_manager::glyphs::{CATEGORIES, GlyphCell, GlyphSource, GlyphsPanel, RecentGlyph};
 use craft::ui::contract::Bind;
 use serde_json::json;
 
@@ -66,38 +66,35 @@ impl GlyphSource for PhotoGlyphs {
     }
 }
 
-/// What the panel shows of the document: the font of the type being edited or of the active type layer, and whether
-/// a glyph has somewhere to go.
-pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool) {
-    (face(app), can_insert(app))
+/// What the panel shows of the app: the font of the type being edited or of the active type layer, whether a text
+/// edit is open, and the recent glyphs, which change without a command when there is no edit.
+pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool, &[RecentGlyph]) {
+    (face(app), can_insert(app), &app.ui.type_panels.glyph_settings.recent)
 }
 
-/// Font family and style the panel shows: its own choice, else the type selection's font.
+/// Font family and style the panel shows: its own choice, else the font at the caret or the selection's start,
+/// or without a text edit the layer's first. The style is the engine's untranslated `fontStyle`, as in the panel's
+/// style list.
 fn face(app: &PhotocraftApp) -> (String, String) {
     // PLAN: assumed `TypePanelsUi.glyph_face: Option<(String, String)>` (panels-w42), the panel's own pick.
     if let Some((family, style)) = &app.ui.type_panels.glyph_face {
-        return (family.clone(), if style.is_empty() { tl!("Regular").into() } else { style.clone() });
+        return (family.clone(), if style.is_empty() { "Regular".into() } else { style.clone() });
     }
-    let layer = app.ui.text_edit.as_ref().map(|e| photocraft_doc::LayerId(e.layer)).or_else(|| app.session.active().and_then(|s| s.active_layer));
-    if let Some(st) = app.session.active()
-        && let Some(id) = layer
-        && let Some(photocraft_doc::LayerContent::Text(tl)) = st.doc.layer(id).map(|l| &l.content)
-        && let Some(r) = tl.char_runs().first()
-    {
-        let family = if r.style.font_family.is_empty() { photocraft_text::fonts::DEFAULT_FAMILY.to_string() } else { r.style.font_family.clone() };
-        return (family, type_tool::selected_style(&r.style));
+    if let Some((st, _)) = type_tool::styles_at(app) {
+        return font_of(&st);
     }
-    (photocraft_text::fonts::DEFAULT_FAMILY.into(), tl!("Regular").into())
+    (photocraft_text::fonts::DEFAULT_FAMILY.into(), "Regular".into())
 }
 
-/// Whether a glyph has somewhere to go: a text edit, or an active type layer.
+/// The family and style of `st`, as the panel names them.
+fn font_of(st: &photocraft_doc::text::CharStyle) -> (String, String) {
+    let family = if st.font_family.is_empty() { photocraft_text::fonts::DEFAULT_FAMILY } else { &st.font_family };
+    (family.into(), type_tool::selected_style(st))
+}
+
+/// Whether a glyph has somewhere to go: only an open text edit takes one, not an active type layer (#30282).
 fn can_insert(app: &PhotocraftApp) -> bool {
     app.ui.text_edit.is_some()
-        || app
-            .session
-            .active()
-            .and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id)))
-            .is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Text(_)))
 }
 
 /// The `glyphs` registry body.
@@ -116,25 +113,57 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let mut fonts = type_tool::font_state(app);
         fonts.settings.note_recent(&family);
         type_tool::finish_font_state(app, fonts);
+        // The panel keeps the style's name when the family changes; a glyph must not take one the family has not.
+        let styles = type_tool::styles_unless_scanning(&family);
+        if !styles.contains(&style)
+            && let Some(other) = styles.iter().find(|s| *s == "Regular").or(styles.first())
+        {
+            style.clone_from(other);
+        }
         app.ui.type_panels.glyph_face = Some((family, style));
     }
-    if let Some(GlyphCell::Char(c)) = out.activated
-        && !insert(app, &c.to_string())
-    {
-        app.ui.status = tl!("Select a type layer or click into text to insert glyphs").into();
+    if let Some(GlyphCell::Char(c)) = out.activated {
+        // A recent glyph goes in with the font it was picked from (#30286), any other with the panel's.
+        let font = out.font.as_ref().map(|font| (font.family.as_str(), font.style.as_str()));
+        insert(app, &c.to_string(), font, out.recent);
     }
 }
 
-/// Inserts `g` into the type being edited (replacing the selection), else at the end of the active type layer.
-/// Returns whether it was inserted.
-pub(crate) fn insert(app: &mut PhotocraftApp, g: &str) -> bool {
-    let p = if let Some(ed) = app.ui.text_edit.clone() {
-        let (a, b) = (ed.caret.min(ed.anchor), ed.caret.max(ed.anchor));
-        // A glyph in a text edit is part of the edit's one state, named like typing (#30295).
-        json!({ "layer": ed.layer, "text": g, "range": [a, b], "coalesce": ed.session, "label": "Edit Type Layer" })
-    } else {
-        json!({ "text": g })
-    };
+/// Whether a glyph in the font `family` and `style` must bring it along (#30288). Not where the text has that font: the
+/// glyph takes it with its other settings (a weight slider value). Nor over a selection with several fonts, where a
+/// glyph in the panel's font takes the first one; a `recent` glyph keeps its own there (#30286).
+fn brings_font(app: &PhotocraftApp, (family, style): (&str, &str), recent: bool) -> bool {
+    let Some(text) = type_tool::target_text(app) else { return false };
+    let len = text.text.len();
+    let byte = |chars: usize| text.text.char_indices().nth(chars).map_or(len, |(at, _)| at);
+    let (a, b) = app.ui.text_edit.as_ref().map_or((len, len), |ed| (byte(ed.caret.min(ed.anchor)), byte(ed.caret.max(ed.anchor))));
+    // A caret takes the font before it, at the start the one after it, as `type.insertText` does.
+    let (a, b) = if a < b { (a, b) } else { (a.saturating_sub(1), a.max(1)) };
+    let mut end = 0;
+    let mut fonts = text.char_runs().into_iter().filter_map(|run| {
+        let start = end;
+        end += run.len;
+        // Empty text has one empty run: the font of what is typed first.
+        (len == 0 || (start < b && end > a)).then(|| font_of(&run.style))
+    });
+    let is = |font: &(String, String)| (font.0.as_str(), font.1.as_str()) == (family, style);
+    let Some(first) = fonts.next() else { return false };
+    let several = fonts.any(|other| other != first);
+    if several { recent || !is(&face(app)) } else { !is(&first) }
+}
+
+/// Inserts `g` into the type being edited, replacing the selection, in `font` where [`brings_font`] says so (a family
+/// and style), else in the font there. Without an open text edit it changes nothing. Returns whether it was inserted.
+pub(crate) fn insert(app: &mut PhotocraftApp, g: &str, font: Option<(&str, &str)>, recent: bool) -> bool {
+    let Some(ed) = app.ui.text_edit.clone() else { return false };
+    let font = font.filter(|font| brings_font(app, *font, recent));
+    let (a, b) = (ed.caret.min(ed.anchor), ed.caret.max(ed.anchor));
+    // A glyph in a text edit is part of the edit's one state, named like typing (#30295).
+    let mut p = json!({ "layer": ed.layer, "text": g, "range": [a, b], "coalesce": ed.session, "label": "Edit Type Layer" });
+    if let Some((family, style)) = font {
+        p["font"] = json!(family);
+        p["fontStyle"] = json!(style);
+    }
     let Some(r) = run(app, "type.insertText", p) else { return false };
     if let (Some(e), Some(c)) = (app.ui.text_edit.as_mut(), r["caret"].as_u64()) {
         e.caret = c as usize;
@@ -142,6 +171,10 @@ pub(crate) fn insert(app: &mut PhotocraftApp, g: &str) -> bool {
     }
     true
 }
+
+#[cfg(test)]
+#[path = "glyphs_insert_font_tests.rs"]
+mod insert_font_tests;
 
 #[cfg(test)]
 mod tests {
@@ -170,15 +203,23 @@ mod tests {
             mask: false,
             mask_start_mode: None,
         });
-        assert!(insert(&mut app, "→"));
-        assert!(insert(&mut app, "€"));
+        assert!(insert(&mut app, "→", None, false));
+        assert!(insert(&mut app, "€", None, false));
         assert_eq!(text_of_active(&app), "ab→€");
         assert_eq!(app.ui.text_edit.as_ref().map(|e| (e.caret, e.anchor)), Some((4, 4)));
         app.ui.text_edit = None;
-        assert!(insert(&mut app, "!"));
-        assert_eq!(text_of_active(&app), "ab→€!");
+        assert!(!insert(&mut app, "!", None, false));
+        assert_eq!(text_of_active(&app), "ab→€");
     }
 }
+
+#[cfg(test)]
+#[path = "glyphs_outside_edit_tests.rs"]
+mod outside_edit_tests;
+
+#[cfg(test)]
+#[path = "glyphs_recent_font_tests.rs"]
+mod recent_font_tests;
 
 #[cfg(test)]
 #[path = "glyphs_history_tests.rs"]

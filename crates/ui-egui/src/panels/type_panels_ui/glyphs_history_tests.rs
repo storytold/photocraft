@@ -51,7 +51,7 @@ fn glyphs_in_one_edit_are_one_edit_type_layer_state() {
     let before = entries(&app).len();
     start_edit(&mut app, layer);
     for g in ["→", "€", "©", "™", "§"] {
-        assert!(insert(&mut app, g));
+        assert!(insert(&mut app, g, None, false));
     }
     crate::type_tool::commit(&mut app);
     assert_eq!(text(&app, layer), "Hello→€©™§");
@@ -67,11 +67,11 @@ fn a_glyph_and_typing_in_one_edit_are_one_state() {
         let before = entries(&app).len();
         start_edit(&mut app, layer);
         if glyph_first {
-            assert!(insert(&mut app, "→"));
+            assert!(insert(&mut app, "→", None, false));
             type_x(&mut app);
         } else {
             type_x(&mut app);
-            assert!(insert(&mut app, "→"));
+            assert!(insert(&mut app, "→", None, false));
         }
         crate::type_tool::commit(&mut app);
         assert_eq!(entries(&app)[before..], ["Edit Type Layer"], "glyph first: {glyph_first}");
@@ -80,12 +80,12 @@ fn a_glyph_and_typing_in_one_edit_are_one_state() {
     }
 }
 
-/// Not measured: a glyph with no edit running keeps today's name.
+/// With no edit running a glyph changes nothing (#30282), so there is no "Insert Glyph" state either.
 #[test]
-fn a_glyph_without_an_edit_keeps_insert_glyph() {
+fn a_glyph_without_an_edit_adds_no_state() {
     let (mut app, layer) = app_with_type();
-    let before = entries(&app).len();
-    assert!(insert(&mut app, "→"));
-    assert_eq!(text(&app, layer), "Hello→");
-    assert_eq!(entries(&app)[before..], ["Insert Glyph"]);
+    let before = entries(&app);
+    assert!(!insert(&mut app, "→", None, false));
+    assert_eq!(text(&app, layer), "Hello");
+    assert_eq!(entries(&app), before);
 }
