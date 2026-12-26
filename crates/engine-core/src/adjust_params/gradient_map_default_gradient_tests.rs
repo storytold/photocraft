@@ -139,3 +139,15 @@ fn mask_swatches_do_not_replace_the_persistent_pixel_pair() {
     s.tools.target_mask(true);
     assert_eq!(gradient_map_default_source(gradient_map_swatches(&s.tools)), expected_source());
 }
+
+#[test]
+fn an_alpha_channel_target_keeps_the_pixel_pair_for_the_default_gradient() {
+    let mut s = crate::session();
+    colors(&mut s, "#00a000", "#ffff00");
+    s.tools.target_mask_with_alpha(false, true);
+    assert!(s.tools.mask_swatches_active());
+    assert_ne!([s.tools.foreground, s.tools.background], s.tools.other_colors, "the alpha pair is shown, the pixel pair is aside");
+    assert_eq!(gradient_map_default_source(gradient_map_swatches(&s.tools)), expected_source());
+    s.tools.target_mask_with_alpha(false, false);
+    assert_eq!(gradient_map_default_source(gradient_map_swatches(&s.tools)), expected_source());
+}
