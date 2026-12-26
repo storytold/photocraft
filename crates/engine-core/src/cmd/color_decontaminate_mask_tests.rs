@@ -39,6 +39,14 @@ fn masked(mode: &str, depth: u32, bars: &[(i32, [f32; 3])]) -> Session {
     s
 }
 
+/// [`session`] with a Reveal All mask: the command is greyed without an enabled layer mask (#27198), and a mask that
+/// reveals everything has no shape to drive it.
+fn revealed(mode: &str, depth: u32, bars: &[(i32, [f32; 3])]) -> Session {
+    let mut s = session(mode, depth, bars);
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s
+}
+
 fn layer(s: &Session) -> &photocraft_doc::Layer {
     let st = s.active().unwrap();
     st.active_layer.and_then(|id| st.doc.layer(id)).unwrap()
@@ -209,7 +217,7 @@ fn too_little_memory_is_an_error_and_changes_nothing() {
 }
 
 #[test]
-fn a_disabled_mask_changes_nothing_on_an_opaque_layer() {
+fn a_disabled_mask_refuses_it_and_changes_nothing_on_an_opaque_layer() {
     let mut s = masked("rgb", 8, BARS);
     s.edit("mask off", |doc, active| {
         doc.layer_mut(active.unwrap()).unwrap().mask.as_mut().unwrap().enabled = false;
@@ -217,7 +225,8 @@ fn a_disabled_mask_changes_nothing_on_an_opaque_layer() {
     })
     .unwrap();
     let before = pixels(&s).clone();
-    clean(&mut s, json!({"amount": 100}));
+    // Greyed with the mask disabled (#27198).
+    assert!(s.execute("layer.matting.colorDecontaminate", json!({"amount": 100})).is_err());
     assert_eq!(pixels(&s), &before);
 }
 
@@ -235,7 +244,7 @@ fn a_16_bit_layer_with_one_almost_opaque_pixel_keeps_to_its_own_transparency() {
         (before, pixels(&s).clone())
     };
     let (before, with) = run(masked("rgb", 16, BARS));
-    assert_eq!(with, run(session("rgb", 16, BARS)).1, "the same as without the mask");
+    assert_eq!(with, run(revealed("rgb", 16, BARS)).1, "the same as without the mask's shape");
     assert_eq!(with.pixel(50, 100), before.pixel(50, 100), "the mask's soft edge is left alone");
 }
 
@@ -269,7 +278,7 @@ fn a_deeper_mask_that_reaches_far_past_the_layer_gives_the_result_of_an_8_bit_on
 }
 
 #[test]
-fn a_layer_with_transparent_pixels_of_its_own_gives_the_same_result_with_and_without_a_mask() {
+fn a_layer_with_transparent_pixels_of_its_own_gives_the_same_result_with_and_without_the_masks_shape() {
     // Not measured: such a layer keeps cleaning its own transparency edge only.
     let soft_edge = |s: &mut Session| {
         s.edit("soft edge", |doc, active| {
@@ -281,7 +290,7 @@ fn a_layer_with_transparent_pixels_of_its_own_gives_the_same_result_with_and_wit
         .unwrap();
     };
     let mut with = masked("rgb", 8, BARS);
-    let mut without = session("rgb", 8, BARS);
+    let mut without = revealed("rgb", 8, BARS);
     for s in [&mut with, &mut without] {
         soft_edge(s);
         let before = pixels(s).rgba(63, 100);

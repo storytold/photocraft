@@ -85,6 +85,14 @@ fn has_raster_with_mask(s: &Session) -> Enabled {
     if active_layer(s)?.mask.is_some() { Ok(()) } else { Err("the layer has no layer mask".into()) }
 }
 
+/// [`has_raster_with_mask`] that also needs the mask enabled. Color Decontaminate is for a layer
+/// cut out with a layer mask (#27187), so it is greyed without an enabled one, as in the reference:
+/// no mask, a disabled mask, or a vector mask alone (#27198).
+fn has_raster_with_enabled_mask(s: &Session) -> Enabled {
+    has_raster_with_mask(s)?;
+    if active_layer(s)?.mask.as_ref().is_some_and(|m| m.enabled) { Ok(()) } else { Err("the layer mask is disabled".into()) }
+}
+
 fn has_selection_layer(s: &Session) -> Enabled {
     has_layer(s)?;
     if s.active().is_some_and(|d| d.doc.selection.is_some()) { Ok(()) } else { Err("no selection".into()) }
@@ -1461,7 +1469,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Color Decontaminate…",
             ["Layer", "Matting"],
             r##"{"amount":0..100=100,"radius":1..100=4}"##,
-            has_raster,
+            has_raster_with_enabled_mask,
             color_decontaminate
         ),
         stack_spec!("entropy", "Entropy", Some(StackMode::Entropy)),
@@ -1558,6 +1566,9 @@ pub fn specs() -> Vec<CommandSpec> {
 
 pub mod blend_into_scene;
 
+#[cfg(test)]
+#[path = "color_decontaminate_enabled_tests.rs"]
+mod color_decontaminate_enabled_tests;
 #[cfg(test)]
 #[path = "color_decontaminate_mask_tests.rs"]
 mod color_decontaminate_mask_tests;
