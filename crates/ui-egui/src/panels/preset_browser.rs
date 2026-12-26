@@ -1234,6 +1234,12 @@ fn shape_fill(app: &PhotocraftApp) -> Value {
 /// the drop at `at`.
 fn shape_place(app: &PhotocraftApp, key: &str, at: Option<Pos2>) -> Value {
     let mut params = merged(shape_ref(key, true), json!({"fill": shape_fill(app), "useAlignedRendering": app.ui.tool_options.align_edges}));
+    if at.is_some() {
+        let stroke = crate::tools::vector_ui::shapes::stroke_param(app);
+        if !stroke.is_null() {
+            params["stroke"] = stroke;
+        }
+    }
     if let Some(pos) = at
         && let (Some(c), Some(d)) = (crate::canvas::document_display::doc_point_at(app, pos), app.session.active())
     {
@@ -3163,6 +3169,10 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "shapes_drop_stroke_tests.rs"]
+mod shapes_drop_stroke_tests;
 
 #[cfg(test)]
 #[path = "preset_browser/custom_shape_duplicate_tests.rs"]
