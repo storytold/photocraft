@@ -200,7 +200,7 @@ fn a_handle_drag_of_a_live_shape_asks_first_and_a_plain_click_never_asks() {
 fn an_alt_drag_of_a_live_shape_asks_and_yes_copies_in_one_step_and_selects_the_copy() {
     for from in [[650.0, 50.0], CORNER] {
         let (mut app, shape) = live(Tool::DirectSelection);
-        let n = steps(&app);
+        let (held, n) = (anchors(&mut app, shape), steps(&app));
         drag(&mut app, from, [from[0], from[1] + 40.0], Modifiers::ALT);
         let id = question(&app).expect("the ⌥-drag asks");
         assert_eq!(steps(&app), n, "nothing ran while the question was open");
@@ -208,6 +208,11 @@ fn an_alt_drag_of_a_live_shape_asks_and_yes_copies_in_one_step_and_selects_the_c
         assert_eq!(&info(&mut app, shape)["live"], &Value::Null);
         assert_eq!(steps(&app), n + 1, "one History step for the answered copy");
         assert_eq!(app.ui.direct_selection.anchors, vec![[1, 0], [1, 1], [1, 2], [1, 3]], "the copy is selected, dragged from {from:?}");
+        testing::key(&mut app, egui::Key::ArrowRight, Modifiers::NONE);
+        assert_eq!(anchors(&mut app, shape), held, "neither the drag nor the nudge moves the original");
+        let corner = info(&mut app, shape)["path"]["subpaths"][1]["knots"][0]["anchor"].clone();
+        let by = [corner[0].as_f64().unwrap() - held[0][0], corner[1].as_f64().unwrap() - held[0][1]];
+        assert!(by[0] > 0.5 && by[0] < 2.5 && (by[1] - 40.0).abs() < 0.5, "the drag, then the nudge moved the copy: {by:?}");
     }
 }
 
