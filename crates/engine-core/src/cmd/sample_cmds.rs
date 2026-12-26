@@ -344,6 +344,41 @@ pub fn sample_lab_at(doc: &Document, active: Option<LayerId>, x: f64, y: f64, si
     Some([l * 100.0, a * 255.0 - 128.0, b * 255.0 - 128.0])
 }
 
+/// The value of colour channel `channel` (an index into the document's colour channels) under the sample, as the
+/// grey (0..1) the channel view shows for that channel alone: CMYK inks read dark where there is ink, Lab a and b are
+/// mid-grey when neutral (#32967). The value is the straight channel value, like the picks of
+/// [`sample_color_at`]: a translucent pixel is not matted over the white the channel view composites on, and
+/// averaged boxes weight by coverage. The same layers and box as [`sample_color_at`]. `None` off the canvas,
+/// over full transparency, or for a channel the document does not have.
+pub fn sample_channel_at(
+    doc: &Document,
+    active: Option<LayerId>,
+    at: [f64; 2],
+    size: u32,
+    zoom: Option<f64>,
+    which: SampleLayers,
+    channel: usize,
+) -> Option<f32> {
+    let fmt = PixelFormat { alpha: false, ..doc.pixel_format() };
+    if channel >= fmt.mode.color_channels() {
+        return None;
+    }
+    let native = if let Some(inks) = sample_cmyk_at(doc, active, at[0], at[1], size, zoom, which) {
+        inks.to_vec()
+    } else if let Some([l, a, b]) = sample_lab_at(doc, active, at[0], at[1], size, zoom, which) {
+        vec![l / 100.0, (a + 128.0) / 255.0, (b + 128.0) / 255.0]
+    } else {
+        // Stacks the native samplers leave to the RGB compositor.
+        let rgba = sample_color_at(doc, active, at[0], at[1], size, zoom, which);
+        if rgba[3] <= 0.0 {
+            return None;
+        }
+        let space = photocraft_compose::cmyk_space(doc);
+        photocraft_color::convert::with_cmyk_space(space.as_ref(), || photocraft_raster::from_rgba(&fmt, rgba))
+    };
+    native.get(channel).map(|v| crate::channel_cmds::tone(fmt.mode, *v)).filter(|v| v.is_finite())
+}
+
 #[cfg(test)]
 #[path = "sample_cmds/cmyk_pick_tests.rs"]
 mod cmyk_pick_tests;

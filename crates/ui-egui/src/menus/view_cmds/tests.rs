@@ -161,6 +161,23 @@ fn place_embedded_enablement_does_not_require_native_doc() {
     }
 }
 
+/// #30968: with a picker at hand the menu greys both place entries by colour mode.
+#[test]
+fn place_entries_are_greyed_in_indexed_and_bitmap_documents() {
+    for (steps, enabled) in
+        [(&["image.mode.grayscale"][..], true), (&["image.mode.indexedColor"][..], false), (&["image.mode.grayscale", "image.mode.bitmap"][..], false)]
+    {
+        let (mut app, _) = app_with(1);
+        app.services.files = Some(std::sync::Arc::new(craft::host::ScriptedFiles::new()));
+        for step in steps {
+            app.session.execute(step, json!({})).unwrap();
+        }
+        for id in ["file.placeEmbedded", "file.placeLinked"] {
+            assert_eq!(super::super::is_enabled(&app, id), enabled, "{id} after {steps:?}");
+        }
+    }
+}
+
 /// Menu ids that open a form: the hosted form's key is the command, a refusal says why, and nothing edits the
 /// document before OK.
 #[test]
@@ -1669,10 +1686,10 @@ fn esc_in_full_screen_with_menu_bar_deselects_and_keeps_the_mode() {
     assert_mode(&app, "fullScreenWithMenuBar");
 }
 
-/// A selection command that makes a new selection shows Extras again; anything else leaves them as the user set
-/// them, and a new selection keeps the individual Show choices.
+/// With Extras off, a selection command that makes a new selection shows its outline and leaves Extras off (#5597,
+/// #21684); anything else shows nothing, and a new selection keeps the individual Show choices.
 #[test]
-fn selection_outcomes_restore_hidden_extras() {
+fn selection_outcomes_with_extras_hidden() {
     type Setup = fn(&mut PhotocraftApp);
     let fill: Setup = |app| {
         app.run("edit.fill", json!({"color": "#cc4422"})).unwrap();
@@ -1699,29 +1716,29 @@ fn selection_outcomes_restore_hidden_extras() {
         app.ui.view.show.pixel_grid = false;
     };
     let tri = json!([[10, 10], [30, 10], [20, 30]]);
-    // (name, prepare, command, params, Extras shown after, selection edges shown after)
-    let cases: Vec<(&str, Setup, &str, Value, bool, bool)> = vec![
-        ("rect", fill, "select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20}), true, true),
-        ("ellipse", fill, "select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20, "ellipse": true}), true, true),
-        ("lasso", fill, "select.lasso", json!({"points": tri}), true, true),
-        ("wand", fill, "select.magicWand", json!({"x": 10, "y": 10}), true, true),
-        ("load", fill, "select.loadSelection", json!({"channel": "transparency"}), true, true),
-        ("luminosity", fill, "select.loadLuminosity", json!({}), true, true),
-        ("failed", selected, "select.rect", json!({"x": "invalid"}), false, false),
-        ("fill under selection", selected, "edit.fill", json!({"color": "#cc4422"}), false, false),
-        ("deselect", selected, "select.deselect", json!({}), false, false),
-        ("object finds nothing", white_selected, "select.object", json!({"point": [3, 3]}), false, false),
-        ("object finds one", object_scene, "select.object", json!({"rect": [45, 25, 110, 110]}), true, true),
-        ("show choices kept", edges_off, "select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20}), true, false),
+    // (name, prepare, command, params, selection edges shown after)
+    let cases: Vec<(&str, Setup, &str, Value, bool)> = vec![
+        ("rect", fill, "select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20}), true),
+        ("ellipse", fill, "select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20, "ellipse": true}), true),
+        ("lasso", fill, "select.lasso", json!({"points": tri}), true),
+        ("wand", fill, "select.magicWand", json!({"x": 10, "y": 10}), true),
+        ("load", fill, "select.loadSelection", json!({"channel": "transparency"}), true),
+        ("luminosity", fill, "select.loadLuminosity", json!({}), true),
+        ("failed", selected, "select.rect", json!({"x": "invalid"}), false),
+        ("fill under selection", selected, "edit.fill", json!({"color": "#cc4422"}), false),
+        ("deselect", selected, "select.deselect", json!({}), false),
+        ("object finds nothing", white_selected, "select.object", json!({"point": [3, 3]}), false),
+        ("object finds one", object_scene, "select.object", json!({"rect": [45, 25, 110, 110]}), true),
+        ("show choices kept", edges_off, "select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20}), false),
     ];
-    for (name, prepare, command, params, extras, edges) in cases {
+    for (name, prepare, command, params, edges) in cases {
         let (mut app, ctx) = app_with(1);
         prepare(&mut app);
         menu(&mut app, &ctx, "view.extras", json!({})).unwrap();
         assert!(!app.ui.view.extras, "{name}: Extras hidden before the command");
         let _ = app.run(command, params);
-        assert_eq!(app.ui.view.extras, extras, "{name}");
-        assert_eq!(app.ui.view.shows(app.ui.view.show.selection_edges), edges, "{name}");
+        assert!(!app.ui.view.extras, "{name}: Extras stays off (#21684)");
+        assert_eq!(crate::canvas::document_display::selection_look(&app, app.session.active_index().unwrap(), None) != (None, false), edges, "{name}");
         if name == "show choices kept" {
             assert!(!app.ui.view.show.pixel_grid, "{name}: the pixel grid stays off");
         }
