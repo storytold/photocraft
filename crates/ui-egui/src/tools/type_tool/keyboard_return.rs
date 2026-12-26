@@ -1,8 +1,8 @@
 //! Where the keys go after a control is clicked during a text edit (#33033). A click moves the key focus to the control
 //! it lands on, and there the next letters are tool shortcuts. The text being edited keeps the keys instead, as in the
-//! reference application: once the click is over and nothing it opened is showing, the focus goes back to the editor. A
-//! field takes typed letters, so it keeps the focus until it lets it go (Enter, Escape). A control reached with Tab keeps
-//! it too, so the bar still works by keyboard.
+//! reference application: once the click is over and no dialog, list or menu is showing, the focus goes back to the
+//! editor. A field takes typed letters, so it keeps the focus until it lets it go (Enter, Escape). A control reached with
+//! Tab keeps it too, so the bar still works by keyboard.
 
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::overlay::{self, OpenFilter};
@@ -46,14 +46,16 @@ pub(crate) fn return_keyboard(app: &PhotocraftApp, ctx: &egui::Context) {
     ctx.data_mut(|d| d.insert_temp(key, watch));
 }
 
-/// Whether a dialog, list or menu is showing: it has the keys, and the focus settles once it closes.
+/// Whether a dialog, list or menu is showing: it has the keys, and the focus settles once it closes. The flyout of a
+/// collapsed panel is a popup too, but one that stays open during the edit, so it counts as a panel (#31459).
 fn overlay_open(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
+    let flyout = crate::panel_docking::standing_flyout(app);
     app.dialog_open()
         || app.ui.palette.open
         || app.ui.tool_preset_picker
         || app.ui.canvas_tool_menu.is_some()
         || app.ui.brush_picker.is_some()
-        || !overlay::open_popups(ctx).is_empty()
+        || overlay::open_popups(ctx).iter().any(|(id, ..)| Some(*id) != flyout)
         || overlay::any_open(ctx, OpenFilter::AnyModal)
         || ctx.any_popup_open()
 }
