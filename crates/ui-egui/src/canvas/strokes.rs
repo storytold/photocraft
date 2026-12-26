@@ -943,13 +943,21 @@ pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f6
     if tool == Tool::Pencil && app.ui.tool_options.pencil_auto_erase && PencilAutoEraseEndpoint::current(app) != app.last_pencil_auto_erase {
         return None;
     }
-    // After an Undo the Brush (#31941) and the History Brush (#33985) go on from their last stroke still in effect,
-    // if there is one.
+    end_after_undo(app, tool).unwrap_or(Some(point))
+}
+
+/// After an Undo the Brush (#31941) and the History Brush (#33985) go on from their last stroke still in effect, if
+/// there is one (the inner `Option`). `None` when Undo or Redo moved no end of `tool` since its last stroke.
+fn end_after_undo(app: &PhotocraftApp, tool: Tool) -> Option<Option<[f64; 3]>> {
+    let st = app.session.active()?;
+    if app.last_stroke_end?.0 != st.doc.id {
+        return None;
+    }
     let (in_effect, left) = (st.history.stroke_ends(), app.history_stroke_ends);
     match tool {
-        Tool::Brush if in_effect.brush != left.brush => in_effect.brush,
-        Tool::HistoryBrush if in_effect.history_brush != left.history_brush => in_effect.history_brush,
-        _ => Some(point),
+        Tool::Brush if in_effect.brush != left.brush => Some(in_effect.brush),
+        Tool::HistoryBrush if in_effect.history_brush != left.history_brush => Some(in_effect.history_brush),
+        _ => None,
     }
 }
 
@@ -983,6 +991,7 @@ fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
     // Where the next ⇧-click line starts: where the live stroke's paint ended, as the commit takes its pixels.
     let live_smoothing = app.live_stroke.as_ref().map(|l| l.smoothing.clone());
     let mut history_changed = false;
+    let after_undo = end_after_undo(app, d.tool);
     if connects && app.session.active().is_some() {
         history_changed = crate::eraser_ui::history_changed_since_press(app, &d);
         if history_changed {
@@ -1017,7 +1026,7 @@ fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
     }
     if finished {
         if d.tool == Tool::HistoryBrush && !erases_to_history {
-            note_stroke_end(app, d.tool, revision_before);
+            note_stroke_end(app, d.tool, revision_before, after_undo);
         }
         if erases_to_history && app.ui.status_error && app.ui.status == "Cannot erase to history because the source history state has no matching layer." {
             // Only the missing-layer mask refusal is an alert. A source without the mask itself,
@@ -1046,7 +1055,7 @@ fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
             app.pencil_auto_erase_chain = Some(chain);
         }
         if d.tool == Tool::Brush {
-            note_stroke_end(app, d.tool, revision_before);
+            note_stroke_end(app, d.tool, revision_before, after_undo);
         }
     }
     if let Some(before) = auto_erase_start {
@@ -1071,15 +1080,17 @@ fn set_stroke_end(app: &mut PhotocraftApp, d: &PaintStroke, smoothing: Option<&p
 
 /// Keeps the end of a stroke of `tool`, the Brush or the History Brush, with the History state it made, so Undo
 /// brings back the end of that tool's stroke before it (#31941, #33985). A stroke that painted nothing (the document
-/// is still at `revision_before`) leaves it alone, and after an Undo the next line still starts at the stroke left.
-fn note_stroke_end(app: &mut PhotocraftApp, tool: Tool, revision_before: Option<u64>) {
+/// is still at `revision_before`) leaves it alone, and after an Undo the next line still starts at the stroke left
+/// (`after_undo`, [`end_after_undo`] before the stroke).
+fn note_stroke_end(app: &mut PhotocraftApp, tool: Tool, revision_before: Option<u64>, after_undo: Option<Option<[f64; 3]>>) {
     let end = app.last_stroke_end;
     let Some(st) = app.session.active_mut() else { return };
-    if Some(st.revision) == revision_before {
-        return;
-    }
     let mut ends = st.history.stroke_ends();
-    if let Some((doc, point)) = end
+    if Some(st.revision) == revision_before {
+        if let Some(left) = after_undo {
+            app.last_stroke_end = left.map(|point| (st.doc.id, point));
+        }
+    } else if let Some((doc, point)) = end
         && doc == st.doc.id
     {
         *(if tool == Tool::Brush { &mut ends.brush } else { &mut ends.history_brush }) = Some(point);
