@@ -19,6 +19,7 @@ mod mcp_wire;
 mod missing_font_warnings;
 mod native_full_composite;
 mod native_save_name;
+mod open_jpeg_normal_layer;
 mod openraster;
 mod pdf_x_save;
 mod raw_defaults;

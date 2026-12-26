@@ -210,6 +210,8 @@ impl Headless {
             psd_high_memory_approved: approve_high_memory,
             // As File › Open and Revert read it, so a Revert keeps the shape the file opened in (#25913).
             ignore_rotation: self.session.prefs().file_handling.ignore_rotation_metadata,
+            // As File › Open reads it; a Revert does not (#31680).
+            jpeg_without_background: self.session.prefs().file_handling.open_jpeg_without_background,
             ..Default::default()
         };
         self.open_with_options(path, &opts)

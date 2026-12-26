@@ -53,7 +53,8 @@ pub(crate) fn import_with_options(name: &str, bytes: &[u8], opts: &photocraft_io
 /// Defaults › Resolution, as it does through File › Open.
 pub(crate) fn import_opened(s: &Session, name: &str, bytes: &[u8]) -> Result<Document> {
     // Only the orientation setting is carried over (#25913): File › Open reads it, so a Revert or a stack
-    // opens the file as the first open did. The other import settings keep today's defaults here.
+    // turns the file as the first open did. The other import settings keep today's defaults here, so a JPEG comes
+    // back with a Background layer whatever Open JPEG without Background layer says (#31680: not measured).
     let opts = photocraft_io::ImportOptions { ignore_rotation: s.prefs().file_handling.ignore_rotation_metadata, ..Default::default() };
     let r = import_result_with(name, bytes, &opts)?;
     let mut doc = r.document;
@@ -251,6 +252,8 @@ pub fn open_bytes_as_with_options(
     let mut opts = crate::jobs::import_options(s.prefs());
     opts.psd_high_memory_approved = approve_high_memory;
     opts.psd_approved_estimate = None;
+    // Batch, and a droplet that leaves its files open, play their steps on a Background layer (#31680).
+    opts.jpeg_without_background &= s.recording.batch_depth == 0;
     let raw = super::raw_open::prepare(s, &decode_name, &file_name(name), as_ext, path.as_deref(), bytes)?;
     let (r, raw_settings) = if let Some((imported, settings)) = raw {
         (imported, Some(settings))
@@ -265,6 +268,14 @@ pub fn open_bytes_as_with_options(
         return Err(EngineError::Other(format!("{name}: only an embedded preview could be read; Batch cannot process it as the source")));
     }
     let mut doc = r.document;
+    // Open As decodes under another extension; the layer is named after the file itself (#31680).
+    if as_ext.is_some()
+        && opts.jpeg_without_background
+        && photocraft_codecs::detect(bytes) == Some(photocraft_codecs::Format::Jpeg)
+        && let [layer] = doc.layers.as_mut_slice()
+    {
+        layer.name = file_name(name);
+    }
     tag_exr_colorspace(s, &decode_name, &mut doc);
     raw_defaults(s, &r.warnings, &mut doc);
     let notice_path = if s.batch_open_notices.is_some() { path.clone() } else { None };
@@ -634,6 +645,8 @@ impl PlaceInput {
         // A placed file stays upright with Ignore Rotation Metadata on (#25913): its smart object re-decodes the
         // embedded or linked source upright, so placing it as stored would fit upright pixels into the stored shape.
         opts.ignore_rotation = false;
+        // Not measured for a placed file, so it is read as before (#31680).
+        opts.jpeg_without_background = false;
         Ok(Self {
             name: name.to_string(),
             canvas,

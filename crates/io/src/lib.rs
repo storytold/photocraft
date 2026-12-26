@@ -752,6 +752,9 @@ pub struct ImportOptions {
     /// HEIF, AVIF and camera raws are still turned upright, and a layered TIFF keeps its stored orientation,
     /// as it always did.
     pub ignore_rotation: bool,
+    /// Open a JPEG with one normal, unlocked layer named after the file instead of a Background layer
+    /// (Preferences › File Handling › Open JPEG without Background layer).
+    pub jpeg_without_background: bool,
 }
 
 impl Default for ImportOptions {
@@ -768,6 +771,7 @@ impl Default for ImportOptions {
             psd_high_memory_approved: false,
             psd_approved_estimate: None,
             ignore_rotation: false,
+            jpeg_without_background: false,
         }
     }
 }
