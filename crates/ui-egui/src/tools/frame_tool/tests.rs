@@ -201,22 +201,31 @@ fn star_drag_previews_the_outline_it_commits() {
 #[test]
 fn a_slipped_click_makes_no_frame() {
     let cases = [
-        (1.0, 1.0, [3., 3.], false),
-        (1.0, 1.0, [5., 4.], true),
+        (1.0, 1.0, false, [3., 3.], false),
+        (1.0, 1.0, false, [5., 4.], true),
         // Long one way only.
-        (1.0, 1.0, [20., 2.], true),
+        (1.0, 1.0, false, [20., 2.], true),
         // 3 screen pixels, which round to 2 document pixels, and 8.
-        (2.0, 1.0, [1.5, 1.5], false),
-        (4.0, 1.0, [2., 2.], true),
-        (0.5, 1.0, [6., 6.], false),
+        (2.0, 1.0, false, [1.5, 1.5], false),
+        (4.0, 1.0, false, [2., 2.], true),
+        // 3 and 3.5 screen pixels.
+        (0.5, 1.0, false, [6., 6.], false),
+        (0.5, 1.0, false, [7., 7.], false),
         // A scaled display: the limit is in its own pixels, not in points.
-        (1.0, 2.0, [5., 4.], true),
+        (1.0, 2.0, false, [3., 3.], false),
+        (1.0, 2.0, false, [5., 4.], true),
+        // Document pixels shown twice as wide: 6 x 2 screen pixels.
+        (1.0, 1.0, true, [3., 2.], true),
     ];
-    for (zoom, ppp, [w, h], makes) in cases {
+    for (zoom, ppp, wide, [w, h], makes) in cases {
         for escape in [false, true] {
             let mut app = app();
             crate::canvas::testing::shown(&mut app);
             app.canvas_tools.frames.as_mut().unwrap().pixels_per_point(ppp);
+            if wide {
+                app.ui.view.pixel_aspect = "anamorphic2To1".into();
+                app.ui.view.pixel_aspect_correction = true;
+            }
             crate::canvas::testing::shown(&mut app);
             let v = &mut app.ui.views[0];
             v.zoom = zoom;
@@ -234,8 +243,8 @@ fn a_slipped_click_makes_no_frame() {
                 tool_event(&mut app, ToolEvent::Up { x: 200. + w, y: 150. + h }, m);
             }
             let frame = selected(&app).map(|l| l.frame.as_ref().unwrap().transform.m);
-            assert_eq!(frame, makes.then_some([w, 0., 0., h, 200., 150.]), "{w} x {h} at {zoom}, display {ppp}, Escape: {escape}");
-            assert_eq!(app.session.active().unwrap().history.past_len(), steps + usize::from(makes), "{w} x {h} at {zoom}, display {ppp}");
+            assert_eq!(frame, makes.then_some([w, 0., 0., h, 200., 150.]), "{w} x {h} at {zoom}, display {ppp}, wide: {wide}, Escape: {escape}");
+            assert_eq!(app.session.active().unwrap().history.past_len(), steps + usize::from(makes), "{w} x {h} at {zoom}, display {ppp}, wide: {wide}");
         }
     }
 }

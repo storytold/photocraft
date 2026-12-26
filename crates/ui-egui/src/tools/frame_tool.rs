@@ -823,7 +823,7 @@ fn rounded_frame_rect(b: KRect) -> Option<[i64; 4]> {
 const MIN_DRAG: f64 = 4.0;
 
 /// Whether the box `b`, drawn at `scale` screen pixels per document pixel, is large enough for a frame. It is the box
-/// before it is rounded to whole document pixels, which are longer than the limit in a magnified view.
+/// before it is rounded: that moves a side by up to a document pixel, several screen pixels in a magnified view.
 fn drawn_on_purpose(b: KRect, scale: [f64; 2]) -> bool {
     // The box went from the screen to the document and back: a side of 4 pixels may come out a hair shorter.
     (b.width() * scale[0]).max(b.height() * scale[1]) >= MIN_DRAG - 0.01
@@ -856,8 +856,8 @@ fn make_frame(app: &mut PhotocraftApp, b: KRect, scale: [f64; 2]) {
 impl FramePass<'_> {
     /// Screen (device) pixels per document pixel, along x and y, in the view this pass runs on.
     fn screen_scale(&self, cx: &ToolContext<'_>) -> [f64; 2] {
-        let (zoom, ppp) = self.scope.with_app(|app| (f64::from(app.current_zoom()), f64::from(app.canvas_ppp())));
-        cx.space().map_or([zoom; 2], |space| [space.view.zoom_x() * ppp, space.view.zoom * ppp])
+        let Some(space) = cx.space() else { return [self.scope.with_app(|app| f64::from(app.current_zoom())); 2] };
+        [space.view.zoom_x(), space.view.zoom].map(|zoom| zoom * f64::from(space.pixels_per_point))
     }
 }
 
