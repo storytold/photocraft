@@ -146,6 +146,26 @@ fn a_bottom_dock_tab_right_click_shows_the_short_tab_menu_without_collapse_to_ic
     assert_eq!(labels(&rows), ["Close", "Close Tab Group", "Minimize", AUTO_COLLAPSE, AUTO_SHOW, INTERFACE_OPTIONS]);
 }
 
+/// #27828: a floating window's tab opens the docked tab's menu, Collapse to Icons there makes it an icon window, and its
+/// icon opens the docked icon's menu.
+#[test]
+fn a_floating_window_s_tab_and_icon_show_the_docked_menus() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let float = json!({"panel": "channels", "x": 120.0, "y": 120.0, "width": 260.0, "height": 300.0});
+    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.float", float).expect("float Channels");
+    h.run_steps(6);
+    right_click_tab(&mut h, "Channels");
+    let rows = menu_rows(&h, INTERFACE_OPTIONS);
+    assert_eq!(labels(&rows), ["Close", "Close Tab Group", "Minimize", "Collapse to Icons", AUTO_COLLAPSE, AUTO_SHOW, INTERFACE_OPTIONS]);
+    assert!(checked(&h, AUTO_SHOW), "the preference shows in the window's menu too");
+    pick(&mut h, "Collapse to Icons");
+    right_click_icon(&mut h, "Channels");
+    let rows = menu_rows(&h, INTERFACE_OPTIONS);
+    assert_eq!(labels(&rows), ["Close", "Close Tab Group", "Expand Panels", AUTO_COLLAPSE, AUTO_SHOW, INTERFACE_OPTIONS]);
+}
+
 #[test]
 fn a_collapsed_dock_icon_right_click_shows_the_icon_menu_in_the_measured_order() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
