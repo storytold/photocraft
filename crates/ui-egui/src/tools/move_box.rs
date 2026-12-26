@@ -28,9 +28,11 @@ pub(crate) struct LayerBox {
     add: bool,
     /// The actual Move tool skips Position locks. Temporary Move keeps ordinary rectangle picks.
     move_auto_select: bool,
-    /// An empty plain marquee from a locked-only hit clears the selection.
+    /// An empty plain marquee from a locked-only hit clears the selection. One from beside the artboards does too
+    /// ([`began_beside_boards`]).
     clear_on_empty: bool,
-    /// The layer selection the drag began with: what ⇧ adds to, and what a box that touches nothing leaves.
+    /// The layer selection the drag began with: what ⇧ adds to, and what a box that touches nothing leaves
+    /// unless it clears the selection.
     before: Option<LayersBefore>,
 }
 
