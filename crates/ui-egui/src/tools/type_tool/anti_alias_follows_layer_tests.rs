@@ -83,14 +83,14 @@ fn new_text_starts_with_the_method_of_the_last_active_text_layer() {
     frame(&mut app);
     assert_eq!(app.ui.tool_options.type_aa, "sharp");
     // Cancelled new text makes that layer active again, which is no choice of the user's (#31404).
-    assert_eq!(new_text(&mut app, 80.0), AntiAlias::Sharp);
+    assert_eq!(new_text(&mut app, 540.0), AntiAlias::Sharp);
     frame(&mut app);
     cancel(&mut app);
     frame(&mut app);
     assert_eq!(app.session.active().unwrap().active_layer, Some(LayerId(crisp)));
     assert_eq!(app.ui.tool_options.type_aa, "sharp");
     // Empty new text left for another text layer leaves no layer either, but that layer is the user's choice.
-    new_text(&mut app, 80.0);
+    new_text(&mut app, 540.0);
     let id = app.ui.text_edit.as_ref().unwrap().layer;
     run(&mut app, "type.edit", json!({"layer": id, "text": ""}));
     run(&mut app, "layer.select", json!({"layer": none}));
