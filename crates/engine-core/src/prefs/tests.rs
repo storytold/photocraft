@@ -623,6 +623,24 @@ fn spring_timing_section_command_keeps_other_members_and_rejects_invalid_edits()
 }
 
 #[test]
+fn autosave_requires_background_saving_and_keeps_its_interval() {
+    let mut s = session();
+    s.execute("prefs.set", json!({"values": {"fileHandling.autosaveMinutes": 30, "fileHandling.saveInBackground": false}})).unwrap();
+    assert!(!s.prefs().file_handling.autosave);
+    s.execute("prefs.set", json!({"path": "fileHandling.autosave", "value": true})).unwrap();
+    assert!(!s.prefs().file_handling.autosave);
+    s.execute("prefs.set", json!({"path": "fileHandling.saveInBackground", "value": true})).unwrap();
+    assert!(!s.prefs().file_handling.autosave);
+    assert_eq!(s.prefs().file_handling.autosave_minutes, 30);
+
+    // Older files could store this combination. A single request can still turn both back on.
+    s.load_prefs_json(r#"{"fileHandling":{"saveInBackground":false,"autosave":true}}"#).unwrap();
+    assert!(!s.prefs().file_handling.autosave);
+    s.execute("prefs.set", json!({"values": {"fileHandling.autosave": true, "fileHandling.saveInBackground": true}})).unwrap();
+    assert!(s.prefs().file_handling.autosave);
+}
+
+#[test]
 fn json_round_trip_tolerates_unknown_and_missing_keys() {
     let mut s = session();
     s.execute("prefs.set", json!({"values": {"interface.theme": "studioLight", "fileHandling.autosaveMinutes": 5, "shortcuts.edit.fill": "Cmd+Shift+F"}}))
@@ -1747,4 +1765,18 @@ fn an_inline_set_refuses_a_menu_command_a_bare_key() {
     }
     s.execute("edit.keyboardShortcuts", json!({"sets": {"Mine": {"shortcuts": {"file.open": "F9", "tools.select.move": "K"}}}})).unwrap();
     s.execute("edit.keyboardShortcuts", json!({"sets": {"Mine": {"shortcuts": {"file.open": "A"}}}, "checkMenuKeys": false})).unwrap();
+}
+
+/// #25961: on by default and for older settings files, whatever they say about the older key.
+#[test]
+fn multithreaded_compositing_defaults_on_and_round_trips() {
+    let path = "performance.multithreadedCompositing";
+    let old: Preferences = serde_json::from_value(json!({"performance": {"legacyCompositing": true}})).unwrap();
+    assert!(old.performance.multithreaded_compositing);
+    let mut s = crate::session();
+    s.execute("prefs.set", json!({"path": path, "value": false})).unwrap();
+    let restored: Preferences = serde_json::from_value(s.prefs().to_json()).unwrap();
+    assert!(!restored.performance.multithreaded_compositing);
+    s.execute("prefs.reset", json!({"path": path})).unwrap();
+    assert!(s.prefs().performance.multithreaded_compositing);
 }
