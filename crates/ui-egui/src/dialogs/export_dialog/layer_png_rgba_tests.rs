@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 
 use super::{effective_source_profile, export_document, preview_proxy, settings, source_document, source_scoped_settings, write_export};
 #[cfg(not(target_arch = "wasm32"))]
-use super::{encode_preview_native, exact_estimate, preview_from_proxy, preview_sync};
+use super::{encode_preview_native, exact_preview, preview_from_proxy, preview_sync};
 use crate::{PhotocraftApp, Services, menus};
 use craft::host::{Picked, ScriptedFiles};
 
@@ -566,7 +566,7 @@ fn estimate_app() -> (Box<PhotocraftApp>, Rc<RefCell<Vec<crate::services::Export
 /// "Convert to sRGB" the written file is RGB while the label sized an RGBA encode of the converted
 /// copy. Every estimate path must ask for exactly the settings the writer will use: the proxy
 /// `preview_sync` (its encoder settings observed directly), the native proxy `preview_from_proxy`, and
-/// the full `exact_estimate`.
+/// the full `exact_preview`.
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn the_size_estimates_use_the_scoped_settings_for_an_unmeasured_source_mode() {
@@ -594,7 +594,7 @@ fn the_size_estimates_use_the_scoped_settings_for_an_unmeasured_source_mode() {
     assert_eq!(preview_sync(&app2, &doc, &f, &profile).ok().and_then(|p| p.estimate), Some(file.len() as u64));
     assert_eq!(asked.borrow().as_slice(), &[source_scoped_settings(&doc, &f)], "the estimate encodes with the writer's settings");
     // The exact estimate encodes the full image; its length must be the writer's file size.
-    assert_eq!(exact_estimate(&doc, &f, &profile), Some(file.len() as u64));
+    assert_eq!(exact_preview(&doc, &f, &profile, 0).map(|exact| exact.bytes), Some(file.len() as u64));
 }
 
 /// The measured layer case, the estimate side: an RGB 8-bit document with a partly transparent
@@ -618,5 +618,5 @@ fn the_size_estimates_keep_rgba_for_the_measured_layer_case() {
     assert_eq!(preview_sync(&app2, &doc, &f, &profile).ok().and_then(|p| p.estimate), Some(file.len() as u64));
     assert_eq!(asked.borrow().as_slice(), &[source_scoped_settings(&doc, &f)], "and asks for it with the writer's settings");
     assert!(asked.borrow()[0].layer_alpha, "the RGB 8-bit source keeps the request");
-    assert_eq!(exact_estimate(&doc, &f, &profile), Some(file.len() as u64));
+    assert_eq!(exact_preview(&doc, &f, &profile, 0).map(|exact| exact.bytes), Some(file.len() as u64));
 }
