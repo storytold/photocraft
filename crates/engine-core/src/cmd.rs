@@ -73,6 +73,8 @@ mod exposure_mode_refusal_tests;
 pub mod exr_cmds;
 pub mod extra_cmds;
 pub mod file_cmds;
+#[cfg(test)]
+mod flame_history_tests;
 pub mod float_cmds;
 pub mod font_library_cmds;
 pub mod frame_cmds;
@@ -180,6 +182,8 @@ mod solid_fill_name_counter_tests;
 
 #[cfg(test)]
 mod solid_fill_edit_history_name_tests;
+#[cfg(test)]
+mod tree_history_tests;
 #[cfg(test)]
 mod vibrance_use_legacy_tests;
 

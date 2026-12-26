@@ -787,6 +787,9 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
         settle_healing(app);
     }
     let ended = app.session.poll_jobs();
+    // A finishing step's script event (Print) may have picked a preset: it applies to the tool active now, before
+    // handling the events changes anything.
+    app.apply_picked_preset_captures();
     crate::filter_dialog::remember_runs(app, journal_from);
     let any_ended = !ended.is_empty();
     on_events(app, ctx, ended);
@@ -1062,6 +1065,8 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
         }
         app.reply_job(e.id, &reply);
     }
+    // A paced action playback waits for the job that applies the Remove strokes, and goes on after it.
+    crate::actions::playback::removal_ended(app, e.id, matches!(e.outcome, JobOutcome::Done(_)));
     // A Free Transform commit's session ends with its job (then reported like any job).
     crate::transform_tool::on_job_event(app, &e);
     // A Vanishing Point commit's session comes back when its job fails or is cancelled.
@@ -1364,6 +1369,8 @@ pub(crate) fn after_open(
     // Script events bound to "Open Document".
     crate::canvas::compare_split::end_before_scripts(app, "openDocument");
     photocraft_engine::automate_cmds::document_opened(&mut app.session);
+    // A script that picked a preset hands it to the tool active now, not to a later command's.
+    app.apply_picked_preset_captures();
     app.sync_views();
     Ok(())
 }
