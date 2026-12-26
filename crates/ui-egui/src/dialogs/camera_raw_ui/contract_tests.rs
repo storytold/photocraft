@@ -14,7 +14,7 @@ use photocraft_io::camera_raw_xmp::{self as xmp, Marks};
 use serde_json::{Value, json};
 
 use super::sync_tests::{kept, shown, ui};
-use super::tests::raw_app;
+use super::tests::{open_read, raw_app};
 use super::{CameraRaw, PhotocraftApp, filmstrip, menu, sidecar_path};
 
 const PHOTOS: usize = 500;
@@ -135,7 +135,7 @@ impl Shoot {
         let raws_before = raws.iter().map(|p| stamp(p)).collect();
         let sidecars_before = raws.iter().map(|p| stamp(&sidecar_path(p))).collect();
         for path in &raws {
-            app.open_file(path, &dng).unwrap();
+            open_read(&mut app, path, &dng);
         }
         assert_eq!(app.raw_shelf.len(), seeds.len(), "every raw waits in the filmstrip");
         assert_eq!(app.session.documents().len(), seeds.len());
@@ -488,7 +488,7 @@ fn cancel_after_a_partial_open_moves_nothing() {
     shoot.ui(json!({"cancel": true}));
     assert!(calls(&trashed).is_empty() && shoot.app.raw_shelf.is_empty());
     // The mark Cancel dropped does not come back with a later Done.
-    shoot.app.open_file(&shoot.raws[1], &shoot.dng).unwrap();
+    open_read(&mut shoot.app, &shoot.raws[1], &shoot.dng);
     filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
     assert!(shoot.done().is_ok());
     assert!(calls(&trashed).is_empty(), "Cancel forgot the mark");
@@ -501,7 +501,7 @@ fn done_leaves_a_raw_the_dialog_does_not_show() {
     let (mut shoot, trashed) = marked_shoot("untiled");
     let late = shoot.dir.join("late.nef").to_string_lossy().into_owned();
     std::fs::write(&late, &shoot.dng).unwrap();
-    shoot.app.open_file(&late, &shoot.dng).unwrap();
+    open_read(&mut shoot.app, &late, &shoot.dng);
     shoot.app.raw_shelf.last_mut().unwrap().raw.trash = true;
     let reply = shoot.done();
     assert!(reply.as_ref().is_ok_and(|r| r["done"] == true), "{reply:?}");
@@ -544,7 +544,7 @@ fn auto_shoot(tag: &str, prefs: Value) -> (Shoot, String) {
     shoot.ui(json!({"cancel": true}));
     shoot.app.run("prefs.set", json!({"values": prefs})).unwrap();
     let raw = shoot.raws[0].clone();
-    shoot.app.open_file(&raw, &shoot.dng).unwrap();
+    open_read(&mut shoot.app, &raw, &shoot.dng);
     filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
     assert!(!shown(&shoot.app).is_identity(), "Auto changes this photo");
     (shoot, raw)
@@ -646,7 +646,7 @@ fn a_pending_mark_does_not_follow_into_another_dialog() {
     let (mut shoot, asked) = shoot_with_trash("carried", "nef", &[0], &[1], None);
     let late = shoot.dir.join("late.nef").to_string_lossy().into_owned();
     std::fs::write(&late, &shoot.dng).unwrap();
-    shoot.app.open_file(&late, &shoot.dng).unwrap();
+    open_read(&mut shoot.app, &late, &shoot.dng);
     shoot.app.raw_shelf[1].raw.bytes = Some(Arc::new(b"not a raw file".to_vec()));
     assert!(open_now(&mut shoot).is_ok(), "raw 0 opens");
     // The returning raws can't be shown again.
@@ -794,7 +794,7 @@ fn an_interrupted_save_is_undone_at_the_next_open_only_where_nothing_else_explai
         };
         // Written into the file, as the save writes.
         std::fs::write(&sidecar, left).unwrap();
-        shoot.app.open_file(&shoot.raws[0], &shoot.dng).unwrap();
+        open_read(&mut shoot.app, &shoot.raws[0], &shoot.dng);
         let told_of_it = told(&shoot, &["An interrupted save of IMG_0000.xmp could not be settled"]);
         let kept = |suffix: &str| {
             let found = std::fs::read_dir(&backups).unwrap().map(|e| e.unwrap().path()).find(|p| p.to_string_lossy().ends_with(suffix));
@@ -844,7 +844,7 @@ fn a_sidecar_not_read_when_the_photo_joined_refuses_open() {
     std::fs::write(&raw, &dng).unwrap();
     let sidecar = sidecar_path(&raw);
     std::fs::write(&sidecar, vec![b' '; xmp::MAX_XMP_BYTES + 1]).unwrap();
-    app.open_file(&raw, &dng).unwrap();
+    open_read(&mut app, &raw, &dng);
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     let mut shoot = Shoot { app, ctx, dir, raws: vec![raw], dng, raws_before: Vec::new(), sidecars_before: Vec::new(), writes: Arc::default() };
     let theirs = xmp::save_sidecar(&cr!(exposure: 0.5), None, &Marks::default());
@@ -890,7 +890,7 @@ fn a_raw_opened_without_the_dialog_is_told_of_an_interrupted_write_or_an_unread_
         } else {
             std::fs::create_dir(&sidecar).unwrap();
         }
-        shoot.app.open_file(&raw, &shoot.dng).unwrap();
+        open_read(&mut shoot.app, &raw, &shoot.dng);
         assert!(told(&shoot, &[case]), "{case}");
         assert!(case != "interrupted" || std::fs::read(&sidecar).unwrap() == b"partly written");
     }
@@ -919,7 +919,7 @@ fn a_raw_opened_without_the_dialog_applies_nothing_of_an_unresolved_sidecar() {
             backup
         });
         shoot.app.automation_input = automation;
-        shoot.app.open_file(&raw, &dng).unwrap();
+        open_read(&mut shoot.app, &raw, &dng);
         shoot.app.automation_input = false;
         let st = shoot.app.session.active().unwrap();
         let surface = st.doc.layers.iter().find_map(|l| l.surface()).unwrap();
@@ -1033,7 +1033,7 @@ fn a_marked_photo_whose_rating_cannot_be_saved_is_not_moved() {
         // A fresh shoot without edits, so only the rating is in the way.
         shoot.ui(json!({"cancel": true}));
         for path in shoot.raws.clone() {
-            shoot.app.open_file(&path, &shoot.dng).unwrap();
+            open_read(&mut shoot.app, &path, &shoot.dng);
         }
         filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
         shoot.ui(json!({"set": {"show": 1}}));
@@ -1105,7 +1105,7 @@ fn a_link_is_not_moved() {
         Ok(())
     }));
     shoot.ui(json!({"cancel": true}));
-    shoot.app.open_file(&link, &shoot.dng).unwrap();
+    open_read(&mut shoot.app, &link, &shoot.dng);
     filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
     shoot.ui(json!({"set": {"markedForDeletion": true}}));
     let reply = shoot.done();
@@ -1132,7 +1132,7 @@ fn a_marked_photo_opened_again_while_it_develops_is_not_moved() {
     assert!(!shoot.app.raw_redevelop.is_empty(), "the develop has not landed");
     shoot.app.background_jobs = false;
     let waiting = shoot.app.raw_shelf.len();
-    shoot.app.open_file(&shoot.raws[0], &shoot.dng).unwrap();
+    open_read(&mut shoot.app, &shoot.raws[0], &shoot.dng);
     assert_eq!(shoot.app.raw_shelf.len(), waiting + 1, "the file waits in a new dialog");
     land(&mut shoot);
     assert!(calls(&asked).is_empty());
@@ -1214,7 +1214,7 @@ fn beside_an_unsaved_dng(tag: &str, seed: Seed) -> Shoot {
     shoot.app.services.sidecar_backups = Some(shoot.dir.join("backups"));
     let other = shoot.dir.join("other.dng").to_string_lossy().into_owned();
     std::fs::write(&other, &shoot.dng).unwrap();
-    shoot.app.open_file(&other, &shoot.dng).unwrap();
+    open_read(&mut shoot.app, &other, &shoot.dng);
     super::dismiss(&mut shoot.app, &shoot.ctx);
     filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
     shoot.ui(json!({"set": {"show": 1}}));
@@ -1314,7 +1314,7 @@ fn defaults_chosen_over_auto_are_kept_in_a_sidecar_without_settings() {
     choose_defaults(&mut shoot);
     let reply = shoot.done();
     assert!(reply.is_ok(), "{reply:?}");
-    shoot.app.open_file(&raw, &shoot.dng).unwrap();
+    open_read(&mut shoot.app, &raw, &shoot.dng);
     filmstrip::open_held(&mut shoot.app, &shoot.ctx, 0).unwrap();
     assert!(shown(&shoot.app).is_identity(), "Auto is not applied again");
 }

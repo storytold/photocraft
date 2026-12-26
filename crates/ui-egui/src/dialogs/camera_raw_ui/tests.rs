@@ -1121,7 +1121,7 @@ fn a_sidecar_fills_the_dialog_and_open_writes_it_back() {
     // Without the dialog, the sidecar still develops the file.
     app.run("prefs.set", json!({"path": "rawDefaults.openInCameraRaw", "value": false})).unwrap();
     let before = app.session.documents().len();
-    app.open_file(&raw_path, &dng).unwrap();
+    open_read(&mut app, &raw_path, &dng);
     assert!(app.raw_shelf.is_empty());
     assert_eq!(app.session.documents().len(), before + 1);
     let st = app.session.active().unwrap();
@@ -1221,7 +1221,16 @@ fn raw_with_sidecar_and_files(
 
 /// The file at `path`, which holds `bytes`, as an open that reads it notes it.
 fn file_at(path: &str, bytes: &[u8]) -> (Option<super::sidecar::FileMark>, Option<photocraft_io::ContentDigest>) {
-    photocraft_io::OpenedFile::holding(std::path::Path::new(path), bytes).map(|file| (file.identity, file.content)).unzip()
+    let file = photocraft_io::OpenedFile::read(std::path::Path::new(path)).ok().and_then(|(_, file)| file);
+    file.filter(|file| file.held(bytes)).map(|file| (file.identity, file.content)).unzip()
+}
+
+/// Opens the raw at `path`, which holds `bytes`, as File › Open does without background jobs: the read of the file says
+/// which one it is.
+pub(super) fn open_read(app: &mut PhotocraftApp, path: &str, bytes: &[u8]) {
+    let (read, file) = photocraft_io::OpenedFile::read(std::path::Path::new(path)).unwrap();
+    assert!(read == bytes && file.is_some(), "{path}");
+    app.open_file_placed(path, &read, file, None, None).unwrap();
 }
 
 /// Opens the raw at `raw_path` in the open-time dialog, as File › Open does.
@@ -1348,7 +1357,7 @@ fn a_sidecar_crop_crops_the_opened_raw() {
     assert_eq!(st.saved_revision, st.revision, "the crop is part of opening: unmodified");
     assert!(written.lock().unwrap().is_empty(), "Lightroom's sidecar is kept");
     app.run("prefs.set", json!({"path": "rawDefaults.openInCameraRaw", "value": false})).unwrap();
-    app.open_file(&raw_path, &dng).unwrap();
+    open_read(&mut app, &raw_path, &dng);
     assert_eq!(size(&app), Some((24, 16)), "without the dialog too");
     app.run("prefs.set", json!({"path": "rawDefaults.openInCameraRaw", "value": true})).unwrap();
     // Straightened: the rectangle is measured on the turned frame, so nothing is cropped.
@@ -1382,9 +1391,9 @@ fn filmstrip_raws_open_with_their_sidecar_crops() {
         std::fs::write(sidecar_path(p), lightroom).unwrap();
     }
     let ctx = app.ctx().clone();
-    app.open_file(&raw_path, &dng).unwrap();
+    open_read(&mut app, &raw_path, &dng);
     for p in &paths {
-        app.open_file(p, &dng).unwrap();
+        open_read(&mut app, p, &dng);
     }
     assert_eq!(app.raw_shelf.len(), 3);
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
@@ -1403,7 +1412,7 @@ fn filmstrip_raws_open_with_their_sidecar_crops() {
 fn opening_without_the_dialog_does_not_rewrite_the_sidecar() {
     let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("nodialog", Some(LIGHTROOM_SIDECAR));
     app.run("prefs.set", json!({"path": "rawDefaults.openInCameraRaw", "value": false})).unwrap();
-    app.open_file(&raw_path, &dng).unwrap();
+    open_read(&mut app, &raw_path, &dng);
     assert!(app.raw_shelf.is_empty());
     assert_eq!(app.session.documents().len(), 1);
     assert!(written.lock().unwrap().is_empty(), "just opening never writes the sidecar");
@@ -1712,8 +1721,8 @@ fn done_with_an_unchanged_and_a_skipped_raw_reports_no_error() {
     std::fs::write(&foreign, &dng).unwrap();
     std::fs::write(sidecar_path(&foreign), LIGHTROOM_SIDECAR).unwrap();
 
-    app.open_file(&raw_path, &dng).unwrap();
-    app.open_file(&foreign, &dng).unwrap();
+    open_read(&mut app, &raw_path, &dng);
+    open_read(&mut app, &foreign, &dng);
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     let reply = done(&mut app, &ctx).unwrap();
 
@@ -1769,8 +1778,8 @@ fn done_keeps_an_edited_raw_when_its_sidecar_is_skipped_after_another_write() {
     std::fs::write(&foreign_sidecar, LIGHTROOM_SIDECAR).unwrap();
     let writable = read_only(&foreign_sidecar);
     let ctx = app.ctx().clone();
-    app.open_file(&raw_path, &dng).unwrap();
-    app.open_file(&foreign, &dng).unwrap();
+    open_read(&mut app, &raw_path, &dng);
+    open_read(&mut app, &foreign, &dng);
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20}}})).unwrap().unwrap();
     filmstrip::show_raw(&mut app, &ctx, 1).unwrap();
@@ -1801,7 +1810,7 @@ fn done_does_not_overwrite_what_changed_in_the_sidecar_since_opening() {
     let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("since-open", Some(LIGHTROOM_SIDECAR));
     let sidecar = sidecar_path(&raw_path);
     let ctx = app.ctx().clone();
-    app.open_file(&raw_path, &dng).unwrap();
+    open_read(&mut app, &raw_path, &dng);
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20}}})).unwrap().unwrap();
     let contrast = LIGHTROOM_SIDECAR.replace("crs:Sharpness=", "crs:Contrast2012=\"+40\" crs:Sharpness=");
@@ -1831,8 +1840,8 @@ fn a_value_reverted_after_a_partly_failed_done_is_saved() {
     std::fs::write(sidecar_path(&other), LIGHTROOM_SIDECAR).unwrap();
     let writable = read_only(&sidecar_path(&other));
     let ctx = app.ctx().clone();
-    app.open_file(&raw_path, &dng).unwrap();
-    app.open_file(&other, &dng).unwrap();
+    open_read(&mut app, &raw_path, &dng);
+    open_read(&mut app, &other, &dng);
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     let saved = |path: &str| {
         let mut settings = CameraRaw::default();
@@ -1862,8 +1871,8 @@ fn a_value_reverted_after_a_partly_failed_open_is_saved() {
     std::fs::write(sidecar_path(&other), LIGHTROOM_SIDECAR).unwrap();
     let writable = read_only(&sidecar_path(&other));
     let ctx = app.ctx().clone();
-    app.open_file(&raw_path, &dng).unwrap();
-    app.open_file(&other, &dng).unwrap();
+    open_read(&mut app, &raw_path, &dng);
+    open_read(&mut app, &other, &dng);
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     let saved = || {
         let mut settings = CameraRaw::default();
@@ -1892,7 +1901,7 @@ fn a_value_reverted_after_a_partly_failed_open_is_saved() {
 fn a_value_reverted_after_a_failed_background_develop_is_saved() {
     let (mut app, dng, dir, raw_path, _) = raw_with_sidecar("develop-revert", Some(LIGHTROOM_SIDECAR));
     let ctx = app.ctx().clone();
-    app.open_file(&raw_path, &dng).unwrap();
+    open_read(&mut app, &raw_path, &dng);
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     let saved = || {
         let mut settings = CameraRaw::default();
@@ -2197,8 +2206,8 @@ fn an_identical_packet_does_not_hide_a_skipped_rating_edit() {
     std::fs::write(sidecar_path(&foreign), LIGHTROOM_SIDECAR).unwrap();
     let writable = read_only(&sidecar_path(&foreign));
 
-    app.open_file(&raw_path, &dng).unwrap();
-    app.open_file(&foreign, &dng).unwrap();
+    open_read(&mut app, &raw_path, &dng);
+    open_read(&mut app, &foreign, &dng);
     filmstrip::open_held(&mut app, &ctx, 1).unwrap();
     let docs = app.session.documents().len();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 2}}})).unwrap().unwrap();
