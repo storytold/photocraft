@@ -182,7 +182,7 @@ fn each_panel_uses_a_preset_its_own_way() {
     let at = pos2(10.0, 20.0);
     let cases: Vec<(PresetPanel, PresetEvent<PresetKey>, Option<Act>)> = vec![
         (PATTERNS, PresetEvent::select(item("p"), none), run("pattern.presets.select", json!({"pattern": "p"}))),
-        (PATTERNS, PresetEvent::activate(item("p"), none), run("pattern.presets.apply", json!({"pattern": "p"}))),
+        (PATTERNS, PresetEvent::activate(item("p"), none), Some(Act::Rename("p".into()))),
         (PATTERNS, PresetEvent::drop_at(item("p"), at, none), run("pattern.presets.apply", json!({"pattern": "p"}))),
         (STYLES, PresetEvent::select(item("s"), none), run("style.presets.apply", json!({"preset": "s", "add": false}))),
         (STYLES, PresetEvent::select(item("s"), shift), run("style.presets.apply", json!({"preset": "s", "add": true}))),

@@ -2239,6 +2239,8 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
     let select = matches!(event, PresetEvent::Select { .. });
     Some(match panel.id {
         "patterns" if select => Act::Run("pattern.presets.select".into(), json!({"pattern": key})),
+        // A double click's first click has selected the pattern; the second opens its rename, adding no fill layer.
+        "patterns" if at.is_none() => Act::Rename(key.clone()),
         "patterns" => Act::Run("pattern.presets.apply".into(), json!({"pattern": key})),
         "gradients" if select => Act::Run("gradient.presets.select".into(), gradient_ref(json!({}), key)),
         // A double click's first click has selected the gradient; the second opens its rename (#17724).
@@ -3231,3 +3233,7 @@ mod custom_shape_picker_tests;
 #[cfg(test)]
 #[path = "tool_presets_inline_rename_empty_tests.rs"]
 mod tool_presets_inline_rename_empty_tests;
+
+#[cfg(test)]
+#[path = "pattern_double_click_tests.rs"]
+mod pattern_double_click_tests;
