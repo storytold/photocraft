@@ -274,6 +274,39 @@ fn native_cmyk_shape_drops_invisible_ink_in_alpha_free_output() {
 }
 
 #[test]
+fn cmyk_gradients_keep_their_inks_in_shape_fills_and_strokes() {
+    let canvas = Rect::new(0, 0, 16, 8);
+    let path = shapes::rect(0.0, 0.0, 16.0, 8.0);
+    let fmt = PixelFormat::CMYKA8.with_sample(SampleType::F32);
+    let a = Color { mode: ColorMode::Cmyk, c: [0.0, 0.75, 0.25, 1.0], alpha: 0.5 };
+    let b = Color { mode: ColorMode::Cmyk, c: [0.5, 0.25, 0.75, 0.5], alpha: 1.0 };
+    let mut gradient = Fill::gradient(vec![(1.0, b), (0.0, a)], 0.0, 1.0, GradientStyle::Linear, false);
+    if let Fill::Gradient { midpoints, opacity_stops, .. } = &mut gradient {
+        *midpoints = vec![0.25];
+        *opacity_stops = vec![(1.0, 0.0), (0.0, 1.0)];
+    }
+    let shape = ShapeLayer { path: path.clone(), fill: Some(gradient.clone()), ..Default::default() };
+    let compiled = CompiledShape::new(&shape, DEFAULT_TOLERANCE, canvas);
+    // At x=4 the colours are halfway between the two stops and opacity is 75% of the interpolated alpha.
+    let expected = [0.25, 0.5, 0.5, 0.75, 0.5625];
+    assert_eq!(compiled.render(fmt, canvas).pixel(4, 0), expected);
+    let frame = (0.0, 0.0, 16.0, 8.0);
+    assert_eq!(compiled.render_rgba(Rect::new(4, 0, 5, 1)), vec![Paint::from_fill(&gradient, frame, frame).at(4.5, 0.5)]);
+
+    if let Fill::Gradient { dither, .. } = &mut gradient {
+        *dither = true;
+    }
+    let stroke = ShapeStroke { width: 2.0, paint: gradient, ..Default::default() };
+    let outline = ShapeLayer { path, stroke: Some(stroke), ..Default::default() };
+    let px = render_shape(&outline, fmt, canvas).pixel(4, 0);
+    let noise = (photocraft_color::dither_noise(4, 0) - 0.5) / 255.0;
+    for i in 0..4 {
+        assert!((px[i] - expected[i] - noise).abs() < 1e-6, "{px:?}");
+    }
+    assert_eq!(px[4], expected[4]);
+}
+
+#[test]
 fn gradient_fill_spans_bounds() {
     let sh = ShapeLayer {
         path: shapes::rect(0.0, 0.0, 100.0, 10.0),
