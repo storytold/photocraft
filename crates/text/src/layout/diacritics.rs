@@ -88,14 +88,17 @@ type StyledChar = (usize, char, usize);
 type StyledMark = (char, Mark, usize);
 
 /// The mark each glyph of `run` draws and the index of that mark's style, in the order the visual clusters give the
-/// glyphs. Empty when no style of the run moves its marks. `text_of` gives the shaped text of a cluster's range.
+/// glyphs. Empty when no style of the run moves its marks. `text_of` gives the shaped text of a range and `style_of` the
+/// style index at an offset of it: a cluster holds a letter with its marks and knows the letter's style only.
 pub(super) fn glyph_marks<'t>(
     run: &Run<'_, RunBrush>,
     styles: &[CharStyle],
     text_of: impl Fn(std::ops::Range<usize>) -> &'t str,
+    style_of: impl Fn(usize) -> usize,
 ) -> Vec<Option<(Mark, usize)>> {
     let moves = |s: &CharStyle| s.diacritic_x != 0.0 || s.diacritic_y != DIACRITIC_Y_DEFAULT;
-    if !run.clusters().any(|c| styles.get(c.first_style().brush.0 as usize).is_some_and(moves)) {
+    let range = run.text_range();
+    if !styles.get(style_of(range.start)..=style_of(range.end)).is_some_and(|styles| styles.iter().any(moves)) {
         return Vec::new();
     }
     // A letter and its marks are shaped together: the glyphs belong to one cluster and the other characters' clusters,
@@ -104,8 +107,7 @@ pub(super) fn glyph_marks<'t>(
     for c in run.visual_clusters() {
         let glyphs: Vec<u32> = c.glyphs().map(|g| g.id).collect();
         let range = c.text_range();
-        let style = c.first_style().brush.0 as usize;
-        let chars = text_of(range.clone()).char_indices().map(|(i, ch)| (range.start + i, ch, style));
+        let chars = text_of(range.clone()).char_indices().map(|(i, ch)| (range.start + i, ch, style_of(range.start + i)));
         match groups.last_mut().filter(|_| glyphs.is_empty()) {
             Some((_, text, _)) => text.extend(chars),
             None => groups.push((glyphs, chars.collect(), c.is_rtl())),
@@ -128,9 +130,9 @@ pub(super) fn glyph_marks<'t>(
         .collect()
 }
 
-/// The marks of `chars` (in text order) that have a glyph, in the order the shaper draws
-/// them: after each letter the hamza marks, then shadda, then the others. A mark the letter is composed with (`has`: the
-/// font has that letter) is part of the letter.
+/// The marks of `chars` (in text order) that have a glyph, in the order the shaper draws them: after each letter the
+/// hamza and the small letters drawn like it, then shadda, the vowels and the others. A mark the letter is composed with
+/// (`has`: the font has that letter) is part of the letter.
 fn drawn_marks(chars: &[StyledChar], has: impl Fn(char) -> bool) -> Vec<StyledMark> {
     let mut marks: Vec<(usize, u8, StyledMark)> = Vec::new();
     let (mut letters, mut letter) = (0, None);
@@ -144,9 +146,10 @@ fn drawn_marks(chars: &[StyledChar], has: impl Fn(char) -> bool) -> Vec<StyledMa
             continue;
         }
         let rank = match ch {
-            '\u{654}' | '\u{655}' => 0,
+            '\u{654}' | '\u{655}' | '\u{658}' | '\u{6DC}' | '\u{6E3}' | '\u{6E7}' | '\u{6E8}' | '\u{8D3}' | '\u{8F3}' => 0,
             '\u{651}' => 1,
-            _ => 2,
+            '\u{64B}'..='\u{652}' | '\u{670}' => 2,
+            _ => 3,
         };
         marks.push((letters, rank, (ch, kind, style)));
     }
@@ -273,6 +276,7 @@ mod tests {
             ("\u{628}\u{651}\u{650}", vec![Some(Across)]),
             ("\u{628}\u{651}\u{64E}", vec![Some(Above)]),
             ("\u{628}\u{610}\u{651}\u{650}", vec![Some(Across), Some(Across)]),
+            ("\u{628}\u{610}\u{64E}", vec![Some(Above), Some(Across)]),
             ("\u{628}\u{654}\u{64E}", vec![Some(Across)]),
             ("\u{627}\u{654}\u{64E}", vec![Some(Above)]),
             ("\u{628}\u{64E}\u{301}", vec![Some(Above), Some(Still)]),

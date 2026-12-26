@@ -31,12 +31,16 @@ fn middle_eastern_features_show_two_positions_that_restyle_the_selected_layer() 
         });
     });
     f.room(egui::vec2(420.0, 1100.0)).settle();
+    let choose = |features: &str| {
+        let id = format!("type.languageOptions.{features}");
+        crate::menus::invoke(&mut app.borrow_mut(), &egui::Context::default(), &id, json!({})).unwrap();
+    };
     for features in ["defaultFeatures", "eastAsianFeatures"] {
-        app.borrow_mut().run(&format!("type.languageOptions.{features}"), json!({})).unwrap();
+        choose(features);
         f.settle();
         assert!(f.by_label(X).is_none() && f.by_label(Y).is_none(), "{features} hides both");
     }
-    app.borrow_mut().run("type.languageOptions.middleEasternFeatures", json!({})).unwrap();
+    choose("middleEasternFeatures");
     f.settle();
     let below = |name: &str| f.by_label(name).unwrap_or_else(|| panic!("the {name} control")).rect;
     let select = below("Anti-aliasing method");

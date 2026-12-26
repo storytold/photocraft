@@ -320,7 +320,11 @@ fn kern_cursors(line: &Line<'_>, slots: &[KernSlot], para: &Para<'_>) -> Vec<Ker
         let base = slots.iter().position(|s| s.run == run.index()).unwrap_or(0);
         let (glyph_slot, glyph_range) = glyph_mapping(run, base, slots);
         // Vertical type was not measured: its marks stay where the font puts them.
-        let glyph_mark = if para.env.vertical { Vec::new() } else { diacritics::glyph_marks(run, para.env.styles, |range| para.text_of(range)) };
+        let glyph_mark = if para.env.vertical {
+            Vec::new()
+        } else {
+            diacritics::glyph_marks(run, para.env.styles, |range| para.text_of(range), |at| para.env.style_at(para.map_offset(at)))
+        };
         cursors.push(KernCursor { run: run.index(), glyph_slot, glyph_range, glyph_mark, emitted: 0, applied: base });
     }
     cursors
