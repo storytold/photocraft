@@ -112,3 +112,19 @@ fn a_hidden_smart_object_is_refused_as_a_move_is() {
     };
     assert!(same_as_a_move(setup, 30, 0).1.is_err(), "the hidden layer is refused");
 }
+
+#[test]
+fn another_step_name_leaves_a_floating_selection_floating() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
+    let id = smart(&mut s, Rect::new(100, 100, 200, 200));
+    add_named_rect(&mut s, Rect::new(0, 0, 400, 300), "Pixels");
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 40, "height": 40})).unwrap();
+    s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap();
+    assert!(s.active().unwrap().floating.is_some(), "setup floats");
+    let steps = s.active().unwrap().history.past_len();
+    let refused = s.execute("layer.translate", json!({"layer": id.0, "dx": 10, "dy": 0, "stepName": "Rotate"}));
+    assert!(refused.is_err(), "another name is refused");
+    assert!(s.active().unwrap().floating.is_some(), "the selection still floats");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "and no step was added");
+}

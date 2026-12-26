@@ -194,6 +194,17 @@ pub fn split_move(doc: &Document, roots: &[LayerId], aim: impl Into<MoveAim>) ->
     (alone, move_targets(doc, &rest))
 }
 
+/// `layer.translate`'s History step name: "Move", or the "Free Transform" Properties' X and Y name a smart object's move
+/// (#31368), the same move. Any other `stepName` is refused; `Session::admit` asks before a floating selection drops, so
+/// a refused call leaves it floating.
+pub(crate) fn translate_step_name(p: &Value) -> Result<&'static str> {
+    match p.get("stepName") {
+        None | Some(Value::Null) => Ok("Move"),
+        Some(Value::String(n)) if n == "Free Transform" => Ok("Free Transform"),
+        Some(_) => Err(bad("layer.translate", "`stepName` must be \"Free Transform\"")),
+    }
+}
+
 /// `layer.translate`: the explicit layer, or every selected layer, plus their linked layers.
 /// With `"target":"mask"` or `"vectorMask"` a layer whose mask of that kind is unlinked moves it
 /// alone.
@@ -228,12 +239,7 @@ fn translate_to(s: &mut Session, p: &Value, landing: Option<&Landing>) -> Result
         None | Some(Value::Null) => Ok(false),
         Some(v) => v.as_bool().ok_or_else(|| bad("layer.translate", format!("`{key}` must be a boolean"))),
     };
-    // Properties' X and Y name a smart object's move "Free Transform", as the reference does (#31368); the move is the same.
-    let step_name = match p.get("stepName") {
-        None | Some(Value::Null) => "Move",
-        Some(Value::String(n)) if n == "Free Transform" => "Free Transform",
-        Some(_) => return Err(bad("layer.translate", "`stepName` must be \"Free Transform\"")),
-    };
+    let step_name = translate_step_name(p)?;
     let carry = flag("selection")?;
     let nest = flag("nest")?;
     // Moves by hand (Move and Frame tool drags and arrow keys, the Properties panel's X / Y) name `nest`, on or off.

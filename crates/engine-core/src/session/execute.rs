@@ -173,6 +173,10 @@ impl Session {
         if crate::float_cmds::drops_for(self, id) {
             crate::vector_cmds::make_selection_subpaths_refusal(self, id, params)?;
         }
+        // A `layer.translate` step name other than Free Transform likewise (#31368).
+        if id == "layer.translate" && crate::float_cmds::drops_for(self, id) {
+            crate::layer_multi_cmds::translate_step_name(params)?;
+        }
         // A document with no room for another channel likewise (#29077).
         if crate::float_cmds::drops_for(self, id) {
             channel_cmds::admit_command(self, id, &run_params)?;
