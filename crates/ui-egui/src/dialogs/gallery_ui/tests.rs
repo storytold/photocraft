@@ -612,3 +612,59 @@ fn a_new_gallery_picture_never_repeats_an_earlier_ones_revision() {
     b.replace(egui::ColorImage::filled([4, 4], Color32::RED), 1, [0, 0]);
     assert_ne!(a.revision(), b.revision());
 }
+
+/// An adjustment layer has no pixels: the gallery shows its targeted mask in gray, and OK changes that mask alone,
+/// as previewed (#30210).
+#[test]
+fn the_gallery_edits_an_adjustment_layers_targeted_mask() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    // Half of the mask is painted; the white half stores nothing.
+    app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    app.run("channel.target.layerMask", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 45, "height": 60})).unwrap();
+    app.run("edit.fill", json!({"contents": "black"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    let target = json!({"target": "mask"});
+    assert!(!crate::menus::is_enabled(&app, "filter.blurGallery.fieldBlur"));
+    open(&mut app).unwrap();
+    ui(&mut app, json!({"filter": "grain"})).unwrap();
+    let source = source_of(&app);
+    let preview = preview_pixels(&source.src, source.canvas, &source.command_params(&effects_of(&app)), source.canvas, 1, &Interrupt::NONE).unwrap();
+    let shown = image(&preview, 90, 60);
+    assert!(shown.pixels.iter().all(|p| p.r() == p.g() && p.g() == p.b()), "gray preview");
+    let tone = |x0: usize| shown.pixels.iter().enumerate().filter(|(i, _)| i % 90 / 45 == x0).map(|(_, p)| u32::from(p.r())).sum::<u32>();
+    assert!(tone(0) < tone(1), "the painted half is darker");
+    let before = app.session.active().unwrap().doc.clone();
+    let steps = app.session.active().unwrap().history.past_len();
+    ui(&mut app, json!({"commit": true})).unwrap();
+    take(&mut app, &ctx);
+    let st = app.session.active().unwrap();
+    assert_eq!(st.history.past_len(), steps + 1);
+    let id = st.active_layer.unwrap();
+    let mask = crate::distort_ui::component_tests::plane(&app, &target);
+    assert_eq!(mask.read_region(source.canvas), preview.read_region(source.canvas), "OK applies what the preview shows");
+    assert_ne!(mask.read_region(source.canvas), source.src.read_region(source.canvas));
+    let mut rest = (*st.doc).clone();
+    rest.layer_mut(id).unwrap().mask = before.layer(id).unwrap().mask.clone();
+    assert!(rest.layers == before.layers && rest.channels == before.channels, "only the mask changed");
+    assert!(crate::menus::is_enabled(&app, "filter.lastFilter"));
+}
+
+/// A targeted alpha channel over an adjustment layer opens the same way: shown and edited itself (#30210).
+#[test]
+fn the_gallery_edits_an_alpha_channel_over_an_adjustment_layer() {
+    let (mut app, target) = crate::distort_ui::component_tests::gray_target("alpha");
+    let ctx = app.ctx().clone();
+    app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    app.run("channel.target", json!({"channel": "saved"})).unwrap();
+    open(&mut app).unwrap();
+    ui(&mut app, json!({"filter": "grain"})).unwrap();
+    let source = source_of(&app);
+    let plane = |app: &PhotocraftApp| crate::distort_ui::component_tests::plane(app, &target).read_region(source.canvas);
+    let before = plane(&app);
+    assert_eq!(source.src.read_region(source.canvas), before, "the gallery shows the channel");
+    ui(&mut app, json!({"commit": true})).unwrap();
+    take(&mut app, &ctx);
+    assert_ne!(plane(&app), before);
+}
