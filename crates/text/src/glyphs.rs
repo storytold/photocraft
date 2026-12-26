@@ -70,16 +70,22 @@ pub fn in_category(c: char, category: &str) -> bool {
 }
 
 impl FontDb {
-    /// Character coverage of the exact named face used by the type tool.
-    pub fn charmap_for_style(&mut self, style: &CharStyle) -> Vec<char> {
+    /// Character coverage of the exact named face used by the type tool, each character with the id of its glyph,
+    /// in code point order.
+    pub fn mapped_glyphs_for_style(&mut self, style: &CharStyle) -> Vec<(char, u32)> {
         let mut style = style.clone();
         self.select_named_face(&mut style);
-        self.charmap(&style.font_family, style.weight, style.italic)
+        self.mapped_glyphs(&style.font_family, style.weight, style.italic)
     }
 
     /// Characters mapped by the face of `family` nearest to `weight`/`italic`, ascending
     /// (controls and whitespace other than the space excluded). Empty for an unknown family.
     pub fn charmap(&mut self, family: &str, weight: u16, italic: bool) -> Vec<char> {
+        self.mapped_glyphs(family, weight, italic).into_iter().map(|(c, _)| c).collect()
+    }
+
+    /// [`charmap`](Self::charmap), each character with the id of the glyph the face maps it to.
+    fn mapped_glyphs(&mut self, family: &str, weight: u16, italic: bool) -> Vec<(char, u32)> {
         let Some(info) = self.family_info(family) else {
             return Vec::new();
         };
@@ -96,15 +102,16 @@ impl FontDb {
         let Ok(fr) = skrifa::FontRef::from_index(blob.as_ref(), font.index()) else {
             return Vec::new();
         };
-        let mut out: Vec<char> = fr
+        let mut out: Vec<(char, u32)> = fr
             .charmap()
             .mappings()
             .filter(|(_, g)| g.to_u32() != 0)
-            .filter_map(|(u, _)| char::from_u32(u))
-            .filter(|c| *c == ' ' || !(c.is_control() || c.is_whitespace() || ('\u{FE00}'..='\u{FE0F}').contains(c)))
+            .filter_map(|(u, g)| Some((char::from_u32(u)?, g.to_u32())))
+            .filter(|(c, _)| *c == ' ' || !(c.is_control() || c.is_whitespace() || ('\u{FE00}'..='\u{FE0F}').contains(c)))
             .collect();
-        out.sort_unstable();
-        out.dedup();
+        // Stable: a character a broken map lists twice keeps its first glyph.
+        out.sort_by_key(|(c, _)| *c);
+        out.dedup_by_key(|(c, _)| *c);
         out
     }
 }

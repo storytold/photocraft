@@ -278,7 +278,13 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         )
     },
     // Glyphs and Measurement Log hold collections that scroll themselves.
-    floating("glyphs", || tl!("Glyphs").to_string(), "text_cursor", [360.0, 320.0], super::type_panels_ui::glyphs::body),
+    PanelEntry {
+        rows: super::type_panels_ui::glyphs::panel_rows,
+        states: super::type_panels_ui::glyphs::source_states,
+        run: super::type_panels_ui::glyphs::run_fired,
+        closing_rows_only: true,
+        ..floating("glyphs", || tl!("Glyphs").to_string(), "text_cursor", [360.0, 320.0], super::type_panels_ui::glyphs::body)
+    },
     // The Timeline docks below the canvas; it lays out its own tracks.
     panel("timeline", || tl!("Timeline").to_string(), "split_horizontal", LEAST, super::timeline_ui::body),
     floating("modifierKeys", || tl!("Modifier Keys").to_string(), "keyboard", [240.0, 140.0], |app, ui| scrolled(app, ui, crate::modifier_keys::panel)),
