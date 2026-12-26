@@ -64,11 +64,13 @@ fn automation_sees_and_answers_the_question() {
         ("ui.dialog.open", json!({"kind": "colorPicker", "textStyle": {"kind": "paragraph", "id": style}})),
     ];
     for (method, params) in ways {
-        let reply = call(&mut h, method, params);
+        let reply = call(&mut h, method, params).to_string();
         h.run_steps(SETTLE);
         assert!(has(&h, QUESTION) && !is_open(&h), "{method}: {reply}");
+        let question = h.state().framework.dialogs.stack().top().unwrap().value().to_string();
+        assert!(reply.contains(&format!("\"{question}\"")), "{method} replies with the question's id {question}: {reply}");
         let listed = call(&mut h, "ui.inspect", json!({}))["dialogs"].to_string();
-        assert!(listed.contains(QUESTION), "{listed}");
+        assert!(listed.contains(QUESTION) && listed.contains(&format!("\"{question}\"")), "{listed}");
         call(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "choice", "value": "yes"}));
         call(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
         h.run_steps(SETTLE);

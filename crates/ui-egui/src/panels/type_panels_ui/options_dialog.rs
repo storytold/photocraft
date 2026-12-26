@@ -138,7 +138,8 @@ pub(crate) struct TextStyleOptionsDialog {
     page: Page,
     /// Whether the document's window shows the pending style. On at every opening.
     preview: bool,
-    /// The user agreed to unlock the locked layers that use the style (#29180): OK does it, Cancel leaves them locked.
+    /// The user agreed to unlock the locked layers that use the style (#29180): an OK that
+    /// changes the formatting does it, Cancel leaves them locked.
     unlock: bool,
     unit: DocUnit,
     /// The font picker's settings of this pass, from [`check`] until [`take`].

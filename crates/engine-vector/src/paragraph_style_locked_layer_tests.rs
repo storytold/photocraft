@@ -77,10 +77,29 @@ fn what_reaches_no_locked_text_is_not_refused() {
     let (mut s, _, inner, other, style) = session();
     let unused = s.execute("type.paragraphStyle.new", json!({"fromSelection": false})).unwrap()["id"].as_u64().unwrap();
     lock(&mut s, other);
-    s.execute("type.paragraphStyle.set", json!({"id": style, "name": "Loud"})).unwrap();
+    // A new name, the size it has, and a size of Basic Paragraph that the style overrides.
+    for params in [json!({"id": style, "name": "Loud"}), json!({"id": style, "attrs": {"size_pt": 20}}), json!({"id": 0, "attrs": {"size": 33}})] {
+        s.execute("type.paragraphStyle.set", params).unwrap();
+    }
     s.execute("type.paragraphStyle.set", json!({"id": unused, "attrs": {"size": 30}})).unwrap();
     s.execute("type.paragraphStyle.apply", json!({"id": unused, "layer": inner, "clearOverrides": true})).unwrap();
     s.execute("type.paragraphStyle.set", json!({"id": unused, "attrs": {"size": 40}})).unwrap();
     assert_eq!((size(&s, inner), size(&s, other)), (40.0, 20.0));
     assert!(s.active().unwrap().doc.layer(LayerId(other)).unwrap().locks.all);
+}
+
+#[test]
+fn a_refused_call_leaves_a_floating_selection_floating() {
+    let (mut s, group, inner, other, style) = session();
+    let layers = [group, inner, other];
+    lock(&mut s, inner);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#000000"})).unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    s.execute("select.float", json!({"dx": 15, "dy": 0})).unwrap();
+    let before = state(&s, layers);
+    s.execute("type.paragraphStyle.set", json!({"id": style, "attrs": {"size": 30}})).unwrap_err();
+    assert_eq!(state(&s, layers), before, "dropping it would be a history state");
+    s.execute("select.drop", json!({})).unwrap();
+    assert_ne!(state(&s, layers), before, "it was still floating");
 }

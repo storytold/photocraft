@@ -222,7 +222,9 @@ pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
         parse_attrs(id, p.get("attrs").unwrap_or(&Value::Null))?;
     }
     if id == "type.paragraphStyle.set"
-        && let Some(st) = s.active()
+        && let (Some(st), Some(style)) = (s.active(), id_param(id, p)?)
+        && !may_unlock(p)
+        && paragraph_style_is_locked(&st.doc, style)
     {
         let (new, style) = prepare_options(st.doc.text_styles.clone(), p, true)?;
         layers_to_unlock(&st.doc, &new, style, p)?;
@@ -847,15 +849,28 @@ pub fn paragraph_style_is_locked(doc: &Document, id: u32) -> bool {
     !locked_layers_of(doc, id).is_empty()
 }
 
-/// The locked layers that changing the paragraph style `id` to what `new` has restyles; none when its
-/// attributes stay. Refused unless `unlock` is set.
+/// Whether the caller lets `type.paragraphStyle.set` take Lock All off.
+fn may_unlock(p: &Value) -> bool {
+    p.get("unlock").and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// The locked layers to unlock before the paragraph style `id` changes to what `new` has: those with text in the style,
+/// and for Basic Paragraph (0) also those whose text changes through their own style. None when the style results in the
+/// same formatting as before. Refused unless `unlock` is set.
 fn layers_to_unlock(doc: &Document, new: &TextStyles, id: u32, p: &Value) -> Result<Vec<LayerId>> {
-    let attrs = |styles: &TextStyles| styles.para_style(id).map(|d| (d.char_attrs.clone(), d.para_attrs.clone()));
-    if attrs(new) == attrs(&doc.text_styles) {
+    let old = &doc.text_styles;
+    let result = |styles: &TextStyles| (styles.resolve_para(Some(id)), styles.resolve_char(Some(id), None, FAMILY));
+    if result(new) == result(old) {
         return Ok(Vec::new());
     }
-    let locked = locked_layers_of(doc, id);
-    if !p.get("unlock").and_then(Value::as_bool).unwrap_or(false)
+    let reached = |layer: &LayerId| {
+        text_of(doc, *layer).is_some_and(|t| {
+            let own = t.paragraph_runs().iter().any(|r| r.style.style_sheet.unwrap_or(0) == id);
+            own || restyle(&mut t.clone(), old, new, Some((0, 0)), Op::default())
+        })
+    };
+    let locked: Vec<LayerId> = locked_layers_of(doc, id).into_iter().filter(reached).collect();
+    if !may_unlock(p)
         && let Some(layer) = locked.first()
     {
         check_text_unlocked(doc, *layer)?;
@@ -1198,7 +1213,7 @@ pub fn specs() -> Vec<CommandSpec> {
         true,
         "type.paragraphStyle",
         "Paragraph",
-        r#","unlock":bool=false (changed attributes are refused while a type layer that uses the style has Lock All, its own or its group's; true takes that lock off, in the same history step)"#
+        r#","unlock":bool=false (changed attributes are refused while a type layer that uses the style has Lock All, its own or its group's; for Basic Paragraph also one whose text changes through its own style; true takes that lock off, a group's for everything in the group, in the same history step)"#
     ));
     v
 }

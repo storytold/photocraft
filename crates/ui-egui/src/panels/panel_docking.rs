@@ -935,7 +935,12 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     let workspace = app.ui.docking.clone();
     let locked = app.workspaces.set.locked;
     // A press in the options dialog of a style, or in the Color Picker on it, is not one beside the style's panel.
-    let under_options = crate::type_panels_ui::options_dialog::current(app).is_some_and(|options| app.ui.flyout.as_deref() == Some(options.kind().panel()));
+    // Neither is one in the question that comes before it (#29180).
+    let asked = crate::dialogs::alerts::prompt_tag::<crate::dialogs::paragraph_style_locked_prompt::UnlockLayers>(app);
+    let kind = crate::type_panels_ui::options_dialog::current(app)
+        .map(|options| options.kind())
+        .or(asked.map(|_| crate::type_panels_ui::color_picker::Kind::Paragraph));
+    let under_options = kind.is_some_and(|kind| app.ui.flyout.as_deref() == Some(kind.panel()));
     let auto_collapse = app.session.prefs().workspace.auto_collapse_icon_panels && !under_options;
     // A flyout stays open only while its panel is in a column collapsed to icons.
     if app.ui.flyout.as_ref().is_some_and(|panel| !app.ui.docking.layout().opens_in_flyout(panel)) {
