@@ -81,8 +81,9 @@ fn on_the_tool_rail(b: &craft::keymap::CommandDef) -> bool {
     is_tool(b) || b.paths.iter().any(|path| path.first().is_some_and(|top| *top == "Tools"))
 }
 
-/// A Tools row's place in the list: a tool's place in the default toolbar (#25168). The rail's other keys (colour and
-/// fill keys, a group's next tool, held tools) have none and follow the tools in catalog order.
+/// A Tools row's place in the list: a tool's place in the default toolbar (#25168). The rail's other keys (fill keys,
+/// a group's next tool, held tools, brush smoothing and the default and switch colours commands (#27761)) have none
+/// and follow in catalog order; `command_rows` lists default colours before switch colours.
 fn toolbar_rank(b: &craft::keymap::CommandDef) -> Option<usize> {
     crate::tool_shortcuts::tool(&b.command.id).map(crate::panels::toolbar::toolbar_position).filter(|p| *p != usize::MAX)
 }
@@ -497,9 +498,14 @@ fn draft_keymap_listing(app: &PhotocraftApp, hide_unsaved_converts: bool) -> Key
         for row in rows.iter_mut().filter(|row| ENGINE_CONVERTS.contains(&row.command.id.as_str()) && !saved(row.command.id.as_str())) {
             row.import_paths.append(&mut row.paths);
         }
+        // A deleted built-in workspace cannot be chosen; it stays listed only with a key, to see and clear it.
+        rows.retain(|row| {
+            let id = row.command.id.as_str();
+            !id.strip_prefix("window.workspace.").is_some_and(|workspace| app.workspaces.is_hidden(workspace)) || saved(id)
+        });
     }
-    // The recent-file slots (`file.openRecent.N`) are positions, not commands: they are left out of the shortcut list.
-    // The Menus tab reads the menu rows, which keep them, so a slot hidden earlier can be shown again.
+    // The recent-file slots (`file.openRecent.N`) are positions, not commands: they are left out of the shortcut list,
+    // as [`pass`] leaves them out of the Menus tab.
     rows.retain(|row| !row.command.id.starts_with("file.openRecent."));
     // A run started with Use Legacy Undo Shortcuts lists the undo keys it uses as their defaults (#14319).
     crate::shortcut_dispatch::legacy_undo_defaults(&mut rows, app.session.prefs().legacy_undo_keys);
@@ -863,7 +869,9 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
     // The session this pass belongs to: the question and the Save dialog it opens can be answered
     // after this draft is gone and another `open` made a new one.
     let session_id = session.id;
-    let rows = crate::menus::base_rows(app);
+    let mut rows = crate::menus::base_rows(app);
+    // A recent file's id names its place in the list, not the file, so it is no item to hide or colour (#27031).
+    rows.retain(|row| !row.command.id.starts_with("file.openRecent."));
     let panel_rows = panel_menu_rows(app, ui.ctx());
     let mut apply_to_all = app.prefs_rt.apply_to_all_commands;
     let options = options(apply_to_all, &session.keymap);
@@ -2030,3 +2038,7 @@ pub(crate) fn search(app: &mut PhotocraftApp, ctx: &egui::Context, text: &str) -
 pub(crate) fn press_ok(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::testing::run_ui(ctx, Default::default(), |ui| pass(app, ui, true));
 }
+
+#[cfg(test)]
+#[path = "../../shortcuts_color_commands_category_tests.rs"]
+mod shortcuts_color_commands_category_tests;

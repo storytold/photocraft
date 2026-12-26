@@ -162,6 +162,19 @@ fn a_deleted_workspace_keeps_its_name_taken() {
 }
 
 #[test]
+fn keyboard_shortcuts_lists_a_deleted_workspace_only_while_it_has_a_key() {
+    let mut app = app();
+    let listed = |app: &PhotocraftApp| prefs_ui::shortcuts::dialog_keymap(app).catalog().iter().any(|row| row.command.id == "window.workspace.motion");
+    assert!(listed(&app));
+    invoke(&mut app, "window.workspace.deleteWorkspace", json!({"name": "Motion"})).unwrap();
+    assert!(!listed(&app));
+    app.session.prefs.edit(|prefs| {
+        prefs.shortcuts.insert("window.workspace.motion".into(), "Cmd+Alt+Shift+M".into());
+    });
+    assert!(listed(&app));
+}
+
+#[test]
 fn the_restore_command_refuses_any_params() {
     let mut app = app();
     invoke(&mut app, "window.workspace.deleteWorkspace", json!({"name": "Motion"})).unwrap();
@@ -278,6 +291,24 @@ fn a_deletion_merged_from_another_instance_is_the_live_list_and_survives_the_nex
         invoke(&mut second, "window.workspace.motion", json!({})).unwrap();
         assert!(!panel_docking::is_shown(&second, "character") && !second.workspaces.options_place.floating, "in use: {in_use}");
     }
+}
+
+#[test]
+fn a_restore_while_the_deleted_workspace_is_in_use_keeps_its_floating_options_bar() {
+    let mut app = app();
+    invoke(&mut app, "window.workspace.motion", json!({})).unwrap();
+    invoke(&mut app, "window.optionsBar.float", json!({"x": 10, "y": 20})).unwrap();
+    // What a merged deletion of another instance leaves: the id in the list, the extras gone.
+    app.session.prefs.edit(|prefs| {
+        prefs.deleted_workspaces.push("motion".into());
+        prefs.workspace_extras.remove("motion");
+    });
+    super::adopt_deleted(&mut app);
+    invoke(&mut app, "workspace.restoreDefaults", json!({})).unwrap();
+    for id in ["essentials", "motion"] {
+        invoke(&mut app, &format!("window.workspace.{id}"), json!({})).unwrap();
+    }
+    assert!(app.workspaces.options_place.floating);
 }
 
 /// Whether the preferences of `app` list `id` as deleted.

@@ -732,3 +732,7 @@ mod gradient_method_dropdown_tests;
 #[cfg(test)]
 #[path = "../tools/gradient_transparency_ui_tests.rs"]
 mod gradient_transparency_ui_tests;
+
+#[cfg(test)]
+#[path = "options_bar_smoothing_off_tests.rs"]
+mod options_bar_smoothing_off_tests;
