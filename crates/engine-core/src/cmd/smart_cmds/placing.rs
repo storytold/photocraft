@@ -353,7 +353,16 @@ pub fn layer_to_smart(doc: &Document, l: &Layer) -> Result<Layer> {
 /// contents and the smart object is left at 100 % with that blend mode. The cache is the exact
 /// composite, so the document looks the same before and after.
 fn layer_to_smart_folding_presentation(doc: &Document, l: &Layer) -> Result<Layer> {
-    single_layer_to_smart(doc, l, true, |inner| layers_to_smart(doc, &l.name, vec![inner]))
+    single_layer_to_smart(doc, l, true, |inner| converted_layers(doc, &l.name, vec![inner]))
+}
+
+/// [`layers_to_smart`] for the Convert to Smart Object command: an adjustment layer draws nothing by
+/// itself but still converts, to contents of the canvas size (#30215). Inside, it has nothing below
+/// it to change, so the new smart object is transparent and the layers below show unadjusted, as in
+/// the reference application.
+fn converted_layers(doc: &Document, name: &str, layers: Vec<Layer>) -> Result<Layer> {
+    let adjusts = layers.iter().any(|l| matches!(l.content, LayerContent::Adjustment(_)));
+    build_smart(doc, name, layers, adjusts.then(|| doc.bounds()))
 }
 
 /// The empty Smart Object used by Frame from Layers. With no ink to crop, keep the document size
@@ -452,6 +461,11 @@ fn render_smart_contents(doc: &Document, name: &str, layers: Vec<Layer>) -> (Doc
 /// nested document is cropped to the rendered bounds and the cache is the exact composite (the
 /// same as the layers inside a pass-through group). The smart layer is visible, opaque and Normal.
 pub fn layers_to_smart(doc: &Document, name: &str, layers: Vec<Layer>) -> Result<Layer> {
+    build_smart(doc, name, layers, None)
+}
+
+/// [`layers_to_smart`], with the bounds the contents get when `layers` render nothing (`None`: an error).
+fn build_smart(doc: &Document, name: &str, layers: Vec<Layer>, empty_bounds: Option<Rect>) -> Result<Layer> {
     let (mut sub, region, buf) = render_smart_contents(doc, name, layers);
     let mut b = alpha_bounds(&buf, region);
     if b.is_empty() && sub.layers.iter().any(|l| l.opacity <= 0.0) {
@@ -462,7 +476,7 @@ pub fn layers_to_smart(doc: &Document, name: &str, layers: Vec<Layer>) -> Result
         b = alpha_bounds(&photocraft_compose::render(&probe, region), region);
     }
     if b.is_empty() {
-        return Err(other("the layer is empty, so there is nothing to convert"));
+        b = empty_bounds.ok_or_else(|| other("the layer is empty, so there is nothing to convert"))?;
     }
     // A filter layer reads the canvas it is on (Mosaic lays its grid from the canvas origin, a
     // blur repeats the canvas's edges): the contents keep the whole region uncropped, so they
@@ -536,10 +550,10 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
         let so = if fold {
             layer_to_smart_folding_presentation(doc, l)?
         } else if ids.len() == 1 {
-            layer_to_smart(doc, l)?
+            single_layer_to_smart(doc, l, false, |inner| converted_layers(doc, &l.name, vec![inner]))?
         } else {
             let children = ids.iter().map(|id| doc.layer(*id).cloned().ok_or(EngineError::NoLayer(*id))).collect::<Result<Vec<_>>>()?;
-            layers_to_smart(doc, &l.name, children)?
+            converted_layers(doc, &l.name, children)?
         };
         let new_id = so.id;
         // As with Group Layers, place the result in the top selected root's parent. Insert
@@ -644,3 +658,7 @@ pub(super) fn via_copy(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 #[path = "reset_transform_history_name_tests.rs"]
 mod reset_transform_history_name_tests;
+
+#[cfg(test)]
+#[path = "convert_adjustment_tests.rs"]
+mod convert_adjustment_tests;
