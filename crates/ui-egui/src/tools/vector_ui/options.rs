@@ -29,6 +29,8 @@ struct BarOpen {
     path_options: bool,
     arrows: bool,
     box_gear: bool,
+    /// The tool the bar last showed: another one starts with its gear closed.
+    tool: Option<Tool>,
 }
 
 /// A label from a translated string.
@@ -72,6 +74,9 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
 
 /// The cells of the bar for `tool`.
 fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpen) {
+    if open.tool.replace(tool) != Some(tool) {
+        open.box_gear = false;
+    }
     let target = selected_shape(&app.session);
     // Select: which layers' shapes a press picks, first on the Path Selection bar (#13272). Direct Selection's picking
     // does not read it, so its bar leaves it out.
@@ -161,7 +166,7 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
             app.ui.tool_options.path_options = path_options;
         }
         if out.pick_color.is_some() {
-            pick_path_color(app);
+            pick_path_color(app, ui);
         }
         if let Some(alert) = out.out_of_range {
             crate::option_cells::range_alert(app, ui, &alert);
@@ -200,9 +205,10 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
     }
 }
 
-/// Opens the colour picker for the Path Options' colour.
-fn pick_path_color(app: &mut PhotocraftApp) {
-    let rgb = app.ui.tool_options.path_options.color.map_or([0.0; 3], |c| c.map(|v| f32::from(v) / 255.0));
+/// Opens the colour picker for the Path Options' colour, on the overlay line's colour while it is the default.
+fn pick_path_color(app: &mut PhotocraftApp, ui: &egui::Ui) {
+    let [r, g, b, _] = craft::ui::runtime::env::Env::of(ui).tokens.tokens().color.overlay.line.0;
+    let rgb = app.ui.tool_options.path_options.color.unwrap_or([r, g, b]).map(|v| f32::from(v) / 255.0);
     if let Err(message) = crate::color_picker_ui::open_for_target(app, "pathOptionsColor", "Color Picker (Path Color)", rgb) {
         crate::notices::error(app, message);
     }
@@ -238,7 +244,7 @@ fn path_options_gear(app: &mut PhotocraftApp, ui: &mut egui::Ui, open: &mut bool
         ui.ctx().request_repaint();
     }
     if out.pick_color.is_some() {
-        pick_path_color(app);
+        pick_path_color(app, ui);
     }
     out
 }

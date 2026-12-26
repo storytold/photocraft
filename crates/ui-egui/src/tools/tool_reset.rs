@@ -222,9 +222,9 @@ fn kept_by_reset_tool(tool: Tool) -> &'static [&'static str] {
         Tool::PathSelection => &["path_select_all_layers"],
         // The units the Shape bar shows its stroke width and Radius in (#16812) are not measured for Reset Tool: they
         // keep what they hold, as they did before they were listed.
-        Tool::Line | Tool::Rectangle | Tool::Triangle | Tool::EllipseShape | Tool::Polygon | Tool::Star | Tool::CustomShape => {
-            &["shape_stroke_width_unit", "shape_radius_unit"]
-        }
+        Tool::Line | Tool::Rectangle | Tool::Triangle | Tool::Polygon | Tool::Star | Tool::CustomShape => &["shape_stroke_width_unit", "shape_radius_unit"],
+        // The Path Options in its gear are the Pen's too (#13233): resetting the Ellipse leaves them.
+        Tool::EllipseShape => &["shape_stroke_width_unit", "shape_radius_unit", "path_options"],
         _ => &[],
     }
 }
@@ -531,6 +531,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             polygon_corner_radius,
             line_weight,
             ellipse_gear,
+            path_options,
         ),
         Tool::Polygon | Tool::Star | Tool::CustomShape => {
             reset!(

@@ -54,7 +54,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: ShapeKind, at: Point) -> Optio
 
 /// Create Ellipse opens as Photoshop's does (#13229): with the active ellipse layer's size, or 100 × 100 with a pixel
 /// layer active or none, whatever the last OK was. Its From Center is the tool's ([`open`]).
-/// Another shape layer active wasn't measured and keeps the remembered values.
+/// Another shape layer active wasn't measured and keeps the remembered size.
 fn ellipse_prefill(app: &PhotocraftApp, mut options: CreateShapeOptions) -> CreateShapeOptions {
     use photocraft_doc::{LayerContent, LiveShape};
 

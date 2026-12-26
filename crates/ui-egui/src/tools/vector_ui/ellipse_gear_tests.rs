@@ -27,12 +27,25 @@ fn the_gears_circle_and_from_center_size_the_next_drag() {
     app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
     app.sync_views();
     app.ui.tool = Tool::EllipseShape;
+    app.ui.tool_options.path_options.color = Some([200, 0, 0]);
     let mut h =
         Harness::builder().with_context(app.ctx().clone()).with_size(vec2(2400.0, 600.0)).build_ui_state(|ui, app| crate::panels::options_bar(app, ui), app);
     h.run_steps(4);
     h.get_by_label("Set additional shape and path options").click();
     h.run_steps(3);
-    assert!(h.query_by_label("Thickness").is_some(), "the gear leads with the Path Options");
+    let circle = h.get_by_label("Circle (draw diameter or radius)").rect();
+    assert!(h.get_by_label("Default").rect().bottom() < circle.top(), "the gear leads with the Path Options");
+    h.get_by_label("Default").click();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.tool_options.path_options.color, None, "the Path Options are the Pen's");
+    // Another tool and back: the gear left open is closed.
+    for tool in [Tool::Polygon, Tool::EllipseShape] {
+        h.state_mut().ui.tool = tool;
+        h.run_steps(3);
+        assert!(h.query_by_label("Circle (draw diameter or radius)").is_none(), "{tool:?}");
+    }
+    h.get_by_label("Set additional shape and path options").click();
+    h.run_steps(3);
     h.get_by_label("Circle (draw diameter or radius)").click();
     h.run_steps(3);
     h.get_by_label("From Center").click();

@@ -64,6 +64,12 @@ fn a_pixel_layer_or_a_new_document_opens_100_by_100_whatever_the_last_ok() {
     app.sync_views();
     click(&mut app, Tool::EllipseShape, [50.0, 50.0]);
     assert_eq!(shown(&app), (100.0, 100.0, true), "a new document");
+    // OK with From Center cleared leaves the tool's on.
+    let id = click(&mut app, Tool::EllipseShape, [60.0, 60.0]);
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, "fromCenter", json!(false)).unwrap();
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert!(app.ui.tool_options.ellipse_gear.from_center);
 }
 
 #[test]

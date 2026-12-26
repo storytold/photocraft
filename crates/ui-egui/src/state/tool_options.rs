@@ -696,7 +696,7 @@ pub struct ToolOptions {
     #[serde(default = "yes")]
     pub pen_auto_add_delete: bool,
     /// Pen › gear › Path Options: the rubber band (off by default, as in Photoshop, #12900), the
-    /// path colour and the line thickness.
+    /// path colour and the line thickness. The Ellipse's gear edits the last two as well (#13233).
     #[serde(default)]
     pub path_options: PathOptionsSettings,
     /// Path Selection › Constrain Path Dragging, off by default (#13279). Reset Tool clears it. It
