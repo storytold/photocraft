@@ -71,7 +71,7 @@ fn clouds_tile_at_multiples_of_128() {
 }
 
 /// Each side counts by itself: 640 × 480 tiles left to right but not top to bottom, 64 × 896
-/// and 32 × 256 tile top to bottom, 384 × 256 both ways.
+/// and 32 × 256 tile top to bottom, 384 × 256 both ways, 128 × 1024 left to right.
 #[test]
 fn each_side_tiles_by_itself() {
     assert!(tiles(x_jumps(640, 480, None)), "640 × 480 left to right");
@@ -80,6 +80,7 @@ fn each_side_tiles_by_itself() {
     assert!(tiles(y_jumps(32, 256)), "32 × 256 top to bottom");
     assert!(tiles(x_jumps(384, 256, None)), "384 × 256 left to right");
     assert!(tiles(y_jumps(384, 256)), "384 × 256 top to bottom");
+    assert!(tiles(x_jumps(128, 1024, None)), "128 × 1024 left to right");
 }
 
 /// Sides that aren't a multiple of 128 px (or a power of two) keep their seam.
