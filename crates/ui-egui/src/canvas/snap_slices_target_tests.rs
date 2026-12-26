@@ -42,7 +42,7 @@ fn add_user_slice(app: &mut PhotocraftApp) {
     app.run("slice.new", json!({"rect": [x0 as i64, y0 as i64, (x1 - x0) as i64, (y1 - y0) as i64]})).unwrap();
 }
 
-/// Drag layer "b" by `(dx, dy)` with the Move tool and release; its bounds afterwards. The press is
+/// Drag layer "b" by `(dx, dy)` with the Move tool, release and undo; its bounds after the release. The press is
 /// the point of B nearest the view's centre, so the pointer stays well inside the canvas window.
 fn drag_b(app: &mut PhotocraftApp, dx: f64, dy: f64) -> photocraft_geom::Rect {
     let m = egui::Modifiers::NONE;
@@ -52,7 +52,9 @@ fn drag_b(app: &mut PhotocraftApp, dx: f64, dy: f64) -> photocraft_geom::Rect {
     tool_event(app, ToolEvent::Move { x: to[0], y: to[1], pressure: 1.0 }, m);
     tool_event(app, ToolEvent::Up { x: to[0], y: to[1] }, m);
     let st = app.session.active().unwrap();
-    st.doc.walk().into_iter().find(|(_, _, l)| l.name == "b").unwrap().2.surface().unwrap().content_bounds()
+    let bounds = st.doc.walk().into_iter().find(|(_, _, l)| l.name == "b").unwrap().2.surface().unwrap().content_bounds();
+    app.run("edit.undo", json!({})).unwrap();
+    bounds
 }
 
 /// The drag that leaves B's left edge `NEAR` px right of the slice's right edge.
@@ -61,59 +63,28 @@ fn left_edge_near_slice() -> f64 {
 }
 
 #[test]
-fn a_move_drag_snaps_to_a_user_slice_edge_within_reach() {
+fn a_move_drag_snaps_to_a_user_slices_edges_and_the_canvas_edge_while_slices_show() {
     let mut app = app_with_b();
+    let to_canvas_edge = WIDTH - NEAR - B[2];
+    let b = drag_b(&mut app, to_canvas_edge, 0.0);
+    assert_eq!(b.x1 as f64, WIDTH - NEAR, "the automatic whole-image slice alone does not pull");
     add_user_slice(&mut app);
-    let b = drag_b(&mut app, left_edge_near_slice(), 0.0);
-    assert_eq!(b.x0 as f64, SLICE[2], "B's left edge lands on the slice's right edge");
-    // Vertically too: B's top within reach of the slice's top.
-    let mut app = app_with_b();
-    add_user_slice(&mut app);
+    let b = drag_b(&mut app, to_canvas_edge, 0.0);
+    assert_eq!(b.x1 as f64, WIDTH, "B's right edge lands on the canvas edge once a user slice exists");
     let b = drag_b(&mut app, 0.0, SLICE[1] + NEAR - B[1]);
     assert_eq!(b.y0 as f64, SLICE[1], "B's top lands on the slice's top");
-}
-
-#[test]
-fn the_canvas_edge_pulls_once_a_user_slice_exists() {
-    let mut app = app_with_b();
-    add_user_slice(&mut app);
-    let b = drag_b(&mut app, WIDTH - NEAR - B[2], 0.0);
-    assert_eq!(b.x1 as f64, WIDTH, "B's right edge lands on the canvas edge");
-}
-
-#[test]
-fn the_automatic_whole_image_slice_alone_does_not_pull() {
-    let mut app = app_with_b();
-    let dx = WIDTH - NEAR - B[2];
-    let b = drag_b(&mut app, dx, 0.0);
-    assert_eq!(b.x1 as f64, B[2] + dx, "no user slice: the raw offset stands");
-}
-
-#[test]
-fn hidden_slices_do_not_pull_although_the_entry_stays_checked() {
-    let mut app = app_with_b();
-    add_user_slice(&mut app);
-    app.ui.view.show.slices = false;
     let dx = left_edge_near_slice();
+    let b = drag_b(&mut app, dx, 0.0);
+    assert_eq!(b.x0 as f64, SLICE[2], "B's left edge lands on the slice's right edge");
+    app.ui.view.show.slices = false;
     let b = drag_b(&mut app, dx, 0.0);
     assert_eq!(b.x0 as f64, B[0] + dx, "slices hidden: the raw offset stands");
-}
-
-#[test]
-fn slices_unchecked_do_not_pull() {
-    let mut app = app_with_b();
-    add_user_slice(&mut app);
+    app.ui.view.show.slices = true;
     app.ui.view.snap_to.slices = false;
-    let dx = left_edge_near_slice();
     let b = drag_b(&mut app, dx, 0.0);
     assert_eq!(b.x0 as f64, B[0] + dx, "Snap To › Slices off: the raw offset stands");
-}
-
-#[test]
-fn slice_edges_are_not_targets_for_unmeasured_tools() {
-    let mut app = app_with_b();
-    add_user_slice(&mut app);
+    app.ui.view.snap_to.slices = true;
     app.ui.tool = Tool::Triangle;
     let found = targets(&app, 0, &[]).nearest(Axis::Y, SLICE[2] + NEAR, 7.0);
-    assert!(found.is_none(), "another tool keeps today's behaviour: {found:?}");
+    assert!(found.is_none(), "an unmeasured tool keeps today's behaviour: {found:?}");
 }

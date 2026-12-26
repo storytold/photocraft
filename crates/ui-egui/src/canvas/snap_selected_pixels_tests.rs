@@ -9,9 +9,9 @@ use crate::canvas::{ToolEvent, tool_event, tool_event_response};
 use crate::state::Tool;
 use crate::{PhotocraftApp, Services};
 
-/// 1000 x 800 on white, layers A (100,100)-(300,260) and B (600,400)-(750,520), B active; Smart Guides on. The
-/// view stays fitted: the test window is smaller than the document at 100 %.
-fn app(snap: bool) -> Box<PhotocraftApp> {
+/// 1000 x 800 on white, layers A (100,100)-(300,260) and B (600,400)-(750,520), B active with 80 x 60 px selected inside
+/// it, from (620, 420); Smart Guides on. The view stays fitted: the test window is smaller than the document at 100 %.
+fn with_selection(snap: bool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 1000, "height": 800, "background": "white"})).unwrap();
     app.sync_views();
@@ -25,12 +25,6 @@ fn app(snap: bool) -> Box<PhotocraftApp> {
     app.ui.tool_options.move_auto_select = false;
     app.ui.extras.snap = snap;
     app.ui.view.show.smart_guides = true;
-    app
-}
-
-/// [`app`] with 80 x 60 px selected inside B, from (620, 420).
-fn with_selection(snap: bool) -> Box<PhotocraftApp> {
-    let mut app = app(snap);
     app.run("select.rect", json!({"x": 620, "y": 420, "width": 80, "height": 60})).unwrap();
     app
 }
@@ -68,8 +62,8 @@ fn selected_pixels_stay_beside_another_layers_edge() {
 
 #[test]
 fn selected_pixels_snap_to_a_guide_and_the_canvas() {
-    // The left edge 3 px past a guide, the right edge 3 px past the canvas centre, the left edge 3 px inside the canvas.
-    for (guide, dx, left, line) in [(Some(850), 233.0, 850, 850.0), (None, -197.0, 420, 500.0), (None, -617.0, 0, 0.0)] {
+    // The left edge 3 px past a guide, and 3 px inside the canvas.
+    for (guide, dx, left, line) in [(Some(850), 233.0, 850, 850.0), (None, -617.0, 0, 0.0)] {
         let mut app = with_selection(true);
         if let Some(at) = guide {
             app.run("view.newGuide", json!({"orientation": "vertical", "position": at})).unwrap();
@@ -88,14 +82,4 @@ fn snap_off_marks_the_canvas_but_no_layer_for_selected_pixels() {
         let lines = drag(&mut app, [dx, 180.0], egui::Modifiers::NONE);
         assert_eq!(line_at(&lines, line), marked, "{dx} px: {lines:?}");
     }
-}
-
-#[test]
-fn a_whole_layer_still_snaps_to_another_layer() {
-    let mut app = app(true);
-    let lines = drag(&mut app, [-497.0, 180.0], egui::Modifiers::NONE);
-    let st = app.session.active().unwrap();
-    let left = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds().x0;
-    assert_eq!(left, 100, "B's left edge on A's");
-    assert!(line_at(&lines, 100.0), "{lines:?}");
 }

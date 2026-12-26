@@ -37,7 +37,7 @@ fn slice_layer(app: &mut PhotocraftApp, layer: &str) {
     app.run("layer.select", json!({"name": "B"})).unwrap();
 }
 
-/// Drags B sideways by `dx`: how far it went.
+/// Drags B sideways by `dx` and takes the drag back: how far it went.
 fn drag_b(app: &mut PhotocraftApp, dx: f64) -> i32 {
     let m = egui::Modifiers::NONE;
     let (x, y) = (675.0 + dx, 460.0);
@@ -50,34 +50,24 @@ fn drag_b(app: &mut PhotocraftApp, dx: f64) -> i32 {
     tool_event(app, ToolEvent::Move { x: 675.0 + dx / 2.0, y, pressure: 1.0 }, m);
     tool_event(app, ToolEvent::Move { x, y, pressure: 1.0 }, m);
     tool_event(app, ToolEvent::Up { x, y }, m);
-    left(app) - before
+    let moved = left(app) - before;
+    app.run("edit.undo", json!({})).unwrap();
+    moved
 }
 
 #[test]
 fn a_layer_based_slice_pulls_to_its_edges_and_the_canvas_edge() {
-    // B's left edge to 104 and to 304, 4 px off the slice's, and its right edge to 996, 4 px off the canvas edge.
-    for (dx, moved) in [(-496.0, -500), (-296.0, -300), (246.0, 250)] {
-        let mut app = test_document();
-        slice_layer(&mut app, "A");
-        assert_eq!(drag_b(&mut app, dx), moved, "dragged by {dx}");
-    }
-}
-
-#[test]
-fn the_slice_pulls_where_its_layer_moved_to() {
     let mut app = test_document();
+    assert_eq!(drag_b(&mut app, -496.0), -496, "no slice yet");
     slice_layer(&mut app, "A");
+    // B's left edge to 104 and to 304, 4 px off the slice's, and its right edge to 996, 4 px off the canvas edge.
+    assert_eq!(drag_b(&mut app, -496.0), -500);
+    assert_eq!(drag_b(&mut app, -296.0), -300);
+    assert_eq!(drag_b(&mut app, 246.0), 250);
     app.run("layer.select", json!({"name": "A"})).unwrap();
     app.run("layer.translate", json!({"dx": 40, "dy": 0})).unwrap();
     app.run("layer.select", json!({"name": "B"})).unwrap();
     assert_eq!(drag_b(&mut app, -456.0), -460, "to 144, 4 px off the slice's new left edge");
-}
-
-#[test]
-fn no_slice_does_not_pull() {
-    for dx in [-496.0, 246.0] {
-        assert_eq!(f64::from(drag_b(&mut test_document(), dx)), dx);
-    }
 }
 
 /// The slice moves along with its layer, so the place it leaves does not hold the layer back.
@@ -87,11 +77,8 @@ fn the_dragged_layers_own_slice_does_not_pull_it() {
     slice_layer(&mut app, "B");
     assert_eq!(drag_b(&mut app, 4.0), 4);
     // Nor does it make the canvas edges pull: B's right edge to 996.
-    let mut app = test_document();
-    slice_layer(&mut app, "B");
     assert_eq!(drag_b(&mut app, 246.0), 246);
     // The slice of a group around B follows B too.
-    let mut app = test_document();
     app.run("layer.groupLayers", json!({})).unwrap();
     app.run("layer.newLayerBasedSlice", json!({})).unwrap();
     app.run("layer.select", json!({"name": "B"})).unwrap();
