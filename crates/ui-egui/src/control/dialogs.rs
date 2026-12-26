@@ -33,6 +33,7 @@ pub(crate) const KINDS: &[(&str, Opener)] = &[
         let label = photocraft_engine::commands::find(cmd).map(|c| c.label).unwrap_or(cmd);
         crate::dialogs::open_command_dialog(app, cmd, label)
     }),
+    ("justification", |app, _, _| crate::type_tool::justification_dialog::open(app)),
     ("newSnapshot", |app, _, _| crate::snapshot_dialog::open(app).ok_or_else(|| "no document is open".to_string())),
     ("newBrushPreset", |app, _, _| Ok(crate::brush_preset_dialog::open(app, None))),
     ("newToolPreset", |app, _, _| {

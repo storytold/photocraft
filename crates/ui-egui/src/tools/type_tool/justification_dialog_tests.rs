@@ -1,0 +1,176 @@
+//! The Justification dialog (#29164) through its panel menu row, its control-channel fields and typed text.
+
+use craft::ui::menu::PanelRow;
+use craft::ui::runtime::commands::CommandRef;
+use egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use photocraft_doc::LayerId;
+use serde_json::{Value, json};
+
+use super::super::paragraph_menu_ui::ParagraphMenuCommand;
+use super::*;
+use crate::new_layer_ui::testing::{fields, top};
+use crate::tools::type_tool::text_layer;
+
+const WORD: [&str; 3] = SPACINGS[0].fields;
+
+fn new_app() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    app
+}
+
+/// A two-paragraph type layer.
+fn text(app: &mut PhotocraftApp) -> LayerId {
+    let made = app.run("type.create", json!({"text": "First\nSecond", "x": 40, "y": 80})).unwrap();
+    LayerId(made["layer"].as_u64().unwrap())
+}
+
+/// Opens the dialog from the Paragraph panel's menu.
+fn open_dialog(app: &mut PhotocraftApp) -> DialogId {
+    let entry = crate::panels::registry::entry("paragraph").unwrap();
+    let command = CommandRef::from(ParagraphMenuCommand::Justification);
+    assert!((entry.rows)(app).contains(&PanelRow::Command(command.clone())));
+    let ctx = app.ctx().clone();
+    assert!((entry.run)(app, &ctx, &command));
+    top(app)
+}
+
+/// Sets `field` through the control surface.
+fn set(app: &mut PhotocraftApp, id: DialogId, field: &str, value: impl Into<Value>) -> Result<(), String> {
+    let ctx = app.ctx().clone();
+    crate::new_layer_ui::testing::set(app, id, field, value.into())?;
+    crate::dialogs::take_results(app, &ctx);
+    Ok(())
+}
+
+fn ok(app: &mut PhotocraftApp, id: DialogId) {
+    let ctx = app.ctx().clone();
+    crate::dialogs::confirm(app, &ctx, id).unwrap();
+}
+
+fn word(app: &PhotocraftApp, id: DialogId) -> [f64; 3] {
+    WORD.map(|key| fields(app, id).number(key).unwrap())
+}
+
+/// Each paragraph's word spacing and auto leading, in percent.
+fn percents(t: &photocraft_doc::TextLayer) -> Vec<([i64; 3], i64)> {
+    let whole = |v: f64| v.round() as i64;
+    t.paragraph_runs().iter().map(|run| (SPACINGS[0].percents(&run.style).map(whole), whole(f64::from(run.style.auto_leading) * 100.0))).collect()
+}
+
+fn stored(app: &PhotocraftApp, id: LayerId) -> Vec<([i64; 3], i64)> {
+    percents(text_layer(&app.session.active().unwrap().doc, id).unwrap())
+}
+
+fn history(app: &PhotocraftApp) -> (usize, String) {
+    let history = &app.session.active().unwrap().history;
+    (history.past_len(), history.entries().last().map(|name| name.to_string()).unwrap_or_default())
+}
+
+#[test]
+fn ok_sets_every_paragraph_of_the_selected_layers_in_one_step_and_a_blank_auto_leading_stays() {
+    let mut app = new_app();
+    let layers = [text(&mut app), text(&mut app)];
+    app.run("type.setStyle", json!({"layer": layers[1].0, "range": [0, 1], "autoLeading": 150})).unwrap();
+    app.run("layer.select", json!({"layer": layers[0].0, "mode": "replace"})).unwrap();
+    app.run("layer.select", json!({"layer": layers[1].0, "mode": "add"})).unwrap();
+    let before = history(&app).0;
+
+    let id = open_dialog(&mut app);
+    assert!(fields(&app, id).is_mixed(AUTO_LEADING));
+    // Desired follows a limit that passes it, and does not come back.
+    set(&mut app, id, WORD[0], 110).unwrap();
+    assert_eq!(word(&app, id), [110.0, 110.0, 133.0]);
+    set(&mut app, id, WORD[0], 70).unwrap();
+    set(&mut app, id, WORD[2], 90).unwrap();
+    assert_eq!(word(&app, id), [70.0, 90.0, 90.0]);
+    assert!(set(&mut app, id, WORD[0], 91).is_err(), "above the row's maximum");
+    ok(&mut app, id);
+
+    assert_eq!(history(&app), (before + 1, "Set Paragraph Style".to_owned()));
+    assert_eq!(stored(&app, layers[0]), [([70, 90, 90], 120), ([70, 90, 90], 120)]);
+    assert_eq!(stored(&app, layers[1]), [([70, 90, 90], 150), ([70, 90, 90], 120)]);
+}
+
+#[test]
+fn an_edit_previews_and_changes_only_the_carets_paragraph() {
+    let mut app = new_app();
+    let id = text(&mut app);
+    app.ui.tool = crate::state::Tool::Type;
+    let ctx = app.ctx().clone();
+    crate::type_tool::edit_active(&mut app, &ctx).unwrap();
+    let ed = app.ui.text_edit.as_mut().expect("the layer is edited");
+    (ed.caret, ed.anchor) = (8, 8);
+    let (before, untouched) = (history(&app).0, stored(&app, id));
+    let changed = vec![untouched[0], ([80, 120, 133], 120)];
+
+    let shown = |app: &mut PhotocraftApp| crate::type_font_preview::display_doc(app, 0).map(|(doc, _)| percents(text_layer(&doc, id).unwrap()));
+    let dialog = open_dialog(&mut app);
+    set(&mut app, dialog, WORD[1], 120).unwrap();
+    assert_eq!(shown(&mut app).as_ref(), Some(&changed), "the canvas previews the dialog");
+    crate::dialogs::cancel(&mut app, &ctx, dialog).unwrap();
+    assert_eq!(shown(&mut app), None, "Cancel ends the preview");
+    assert_eq!((history(&app).0, stored(&app, id)), (before, untouched));
+
+    let dialog = open_dialog(&mut app);
+    assert_eq!(word(&app, dialog), [80.0, 100.0, 133.0], "the cancelled values are gone");
+    set(&mut app, dialog, WORD[1], 120).unwrap();
+    ok(&mut app, dialog);
+    assert_eq!(stored(&app, id), changed);
+    crate::type_tool::commit(&mut app);
+    assert_eq!(history(&app), (before + 1, "Edit Type Layer".to_owned()));
+}
+
+#[test]
+fn without_a_type_layer_it_sets_the_next_types_values() {
+    let mut app = new_app();
+    let before = history(&app);
+    let id = open_dialog(&mut app);
+    set(&mut app, id, WORD[1], 120).unwrap();
+    set(&mut app, id, AUTO_LEADING, 170).unwrap();
+    ok(&mut app, id);
+    assert_eq!(history(&app), before, "no history state");
+
+    let id = open_dialog(&mut app);
+    assert_eq!((word(&app, id), fields(&app, id).number(AUTO_LEADING)), ([80.0, 120.0, 133.0], Some(170.0)), "it opens on them again");
+    let new = defaults::default_style_params(&app, &app.ui.tool_options);
+    assert_eq!((&new["wordSpacing"]["desired"], &new[AUTO_LEADING]), (&json!(120.0), &json!(170.0)));
+}
+
+#[test]
+fn typed_text_is_held_to_the_rows_range_and_enter_keeps_the_dialog_open_after_an_alert() {
+    let mut app = new_app();
+    let id = open_dialog(&mut app);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1200.0, 900.0))
+        .with_context(app.ctx().clone())
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
+    h.run_steps(4);
+    let mut enter = |text: &str, key: egui::Key| {
+        h.get_by_role_and_label(Role::SpinButton, "Word Spacing: Minimum").click();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(1);
+        h.event(egui::Event::Text(text.to_owned()));
+        h.run_steps(1);
+        h.key_press(key);
+        h.run_steps(4);
+        let dialogs = h.state().framework.dialogs.open_dialogs();
+        let alerts: Vec<_> = dialogs.iter().filter(|d| d.id != id).map(|d| d.id).collect();
+        assert!(dialogs.iter().any(|d| d.id == id), "{text}: the dialog stays open");
+        let ctx = h.ctx.clone();
+        for alert in &alerts {
+            crate::dialogs::cancel(h.state_mut(), &ctx, *alert).unwrap();
+        }
+        h.run_steps(4);
+        (word(h.state(), id), alerts.len())
+    };
+    use egui::Key::{Enter, Tab};
+    assert_eq!(enter("30+20 px", Tab), ([50.0, 100.0, 133.0], 0), "a sum, without its unit");
+    assert_eq!(enter("abc", Tab), ([50.0, 100.0, 133.0], 0), "no number: the last value, silently");
+    assert_eq!(enter("-", Tab), ([50.0, 100.0, 133.0], 1), "a lone minus is reported");
+    assert_eq!(enter("200", Enter), ([133.0, 133.0, 133.0], 1), "past the row's maximum: the nearest limit and an alert");
+}
