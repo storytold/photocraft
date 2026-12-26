@@ -253,9 +253,9 @@ fn only_the_primary_canvas_repeats_a_held_history_eraser() {
     let pressed = count(&tools);
     app.ctx().input_mut(|i| i.time += 0.1);
     let response = Default::default();
-    after_run(&mut app, &mut tools, CanvasHost { idx: 0, window: Some(1), view: 0 }, &response);
+    after_run(&mut app, &mut tools, CanvasHost { idx: 0, window: Some(1), view: 0 }, &response, None);
     assert_eq!(count(&tools), pressed);
-    after_run(&mut app, &mut tools, CanvasHost::main(0), &response);
+    after_run(&mut app, &mut tools, CanvasHost::main(0), &response, None);
     assert!(count(&tools) > pressed);
     app.canvas_tools = tools;
     release(&mut app, COLOUR, Modifiers::NONE);
