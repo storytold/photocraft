@@ -1528,7 +1528,7 @@ fn txt2_glyph_alternates_pick_the_characters_glyph() {
 }
 
 /// #32333: turning tate-chu-yoko on reaches the file's `Txt2` runs, whether or not they hold a
-/// direction (key 35); horizontal type, which draws none, keeps the file's block.
+/// direction (key 35); horizontal type, which draws none, keeps a block without one.
 #[test]
 fn txt2_takes_tate_chu_yoko() {
     let text = "AB12";
@@ -1536,7 +1536,8 @@ fn txt2_takes_tate_chu_yoko() {
     for keys in ["/11 1", "/11 1 /35 1"] {
         let prev = txt2_with_alternates(text, &[(5, keys.into())], &[(5, "")]);
         t.orientation = photocraft_doc::text::Orientation::Horizontal;
-        assert_eq!(crate::psd::build_txt2(&[(0, &t)], Some(&prev)), prev, "{keys}");
+        let kept = crate::psd::build_txt2(&[(0, &t)], Some(&prev)) == prev;
+        assert_eq!(kept, !keys.contains("/35"), "{keys}");
         t.orientation = photocraft_doc::text::Orientation::Vertical;
         let saved = crate::psd::build_txt2(&[(0, &t)], Some(&prev));
         let out = crate::psd::parse_txt2(&saved).unwrap();

@@ -683,7 +683,8 @@ impl Para<'_> {
                 let share = if s.start < *ink_end { share } else { 0.0 };
                 if j + 1 == next {
                     x += advance - letter_spacing(st, st.size_pt * env.k, false) * hs;
-                    *kern += share - s.advance;
+                    // Fractional widths off: the kerning after the cell is whole pixels, as its length.
+                    *kern = env.whole_pixel.map_or(*kern, |px| round_to(*kern, px)) + share - s.advance;
                 } else {
                     x += advance + *kern;
                     *kern = share - s.advance;

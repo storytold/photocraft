@@ -599,7 +599,7 @@ fn new_style(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         if paragraph {
             let base_c = st.resolve_char(None, None, FAMILY);
             let mut c = ts::diff_attrs(&CharStyle { style_sheet: None, ..run }, &base_c);
-            c.extend(ca);
+            ts::merge_char_attrs(&mut c, ca);
             ca = c;
             let mut pp = ts::diff_attrs(&para, &st.resolve_para(None));
             pp.extend(pa);
@@ -607,7 +607,7 @@ fn new_style(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         } else {
             let base_c = st.resolve_char(para.style_sheet, None, FAMILY);
             let mut c = ts::diff_attrs(&run, &base_c);
-            c.extend(ca);
+            ts::merge_char_attrs(&mut c, ca);
             ca = c;
         }
     }
@@ -771,7 +771,7 @@ fn prepare_options(mut st: TextStyles, p: &Value, paragraph: bool) -> Result<(Te
         if replace {
             dst.clear();
         }
-        dst.extend(src);
+        ts::merge_char_attrs(dst, src);
         for k in &clear {
             dst.remove(k);
         }

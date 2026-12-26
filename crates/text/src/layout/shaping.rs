@@ -378,7 +378,8 @@ pub(super) struct CrossCell {
     pub(super) range: Range<usize>,
     /// Where its trailing whitespace starts, which takes none of its length (its end if it is all whitespace).
     pub(super) ink_end: usize,
-    /// How much of the column it takes: the em of its largest character, vertical scale included (px).
+    /// How much of the column it takes: the em of its largest character up to the last ink, vertical scale
+    /// included (px); whole document pixels with fractional widths off.
     pub(super) len: f32,
 }
 

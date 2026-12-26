@@ -351,6 +351,8 @@ fn punctuation_squeeze_removes_half_em_between_marks() {
         .collect();
     assert_eq!(squeeze_punctuation(text, &[9..11], &mut cl, &mut [], None), 20.0);
     assert_eq!(cl.iter().map(|c| c.x).collect::<Vec<_>>(), vec![0.0, 40.0, 60.0, 100.0, 140.0, 180.0, 220.0]);
+    // With the bracket in the cell, nothing is cut before it.
+    assert_eq!(squeeze_punctuation(text, &[6..11], &mut cl, &mut [], None), 0.0);
     // Nothing to squeeze, and no panic on empty input or ranges outside the text.
     let mut none = vec![ClusterInfo { range: 0..3, x: 0.0, advance: 40.0, line: 0, rtl: false }];
     assert_eq!(squeeze_punctuation("東京", &[], &mut none, &mut [], None), 0.0);
