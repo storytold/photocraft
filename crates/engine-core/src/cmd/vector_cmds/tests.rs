@@ -900,6 +900,63 @@ fn transform_work_saved_and_shape_paths() {
     assert!(shape(&s, id).cache.is_some());
 }
 
+/// #34025: a path far from the origin scaled up about its centre needs a shift beyond 1000000, which stays valid; a
+/// shift outside f32's range, or not a number, is refused and changes nothing.
+#[test]
+fn transform_translation_reaches_beyond_a_million() {
+    let mut s = session(100, 100, 8);
+    s.execute("path.set", json!({"path": {"subpaths": [{"knots": [[0, 0], [100000, 0], [100000, 10]]}]}})).unwrap();
+    s.execute("path.transform", json!({"scaleX": 22, "translateX": 1_050_000, "anchors": [[0, 0], [0, 1], [0, 2]], "stepName": "Transform Path"})).unwrap();
+    // The centre (50000) is the pivot: 50000 + 22 * (x - 50000) + 1050000 sends 0 to 0 and 100000 to 2200000.
+    let xs: Vec<f64> = doc(&s).work_path.as_ref().unwrap().subpaths[0].knots.iter().map(|k| k.anchor.x).collect();
+    assert_eq!(xs, [0.0, 2_200_000.0, 2_200_000.0]);
+    let steps = s.active().unwrap().history.past_len();
+    for bad in [json!(1e39), json!("far"), json!(null)] {
+        assert!(s.execute("path.transform", json!({"translateX": bad})).is_err());
+    }
+    assert!(s.execute("path.transform", json!({"scaleX": 1e7})).is_err(), "the scale keeps its limit");
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+}
+
+/// #34025: a shift whose result leaves f32's range is refused for the whole path and for anchors alike, and leaves the
+/// path and History as they were; one whose result stays in range is kept. A layer's shape keeps the limit of 1000000.
+#[test]
+fn transform_refuses_a_result_outside_the_path_range() {
+    let mut s = session(100, 100, 8);
+    s.execute("path.set", json!({"path": {"subpaths": [{"knots": [[3e38, 0], [3e38, 10]]}]}})).unwrap();
+    let before = doc(&s).work_path.clone();
+    let steps = s.active().unwrap().history.past_len();
+    assert!(s.execute("path.transform", json!({"translateX": 3e38})).is_err());
+    assert!(s.execute("path.transform", json!({"translateX": 3e38, "anchors": [[0, 0], [0, 1]]})).is_err());
+    assert_eq!(doc(&s).work_path, before);
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+    s.execute("path.transform", json!({"translateX": -3e38})).unwrap();
+    assert_eq!(doc(&s).work_path.as_ref().unwrap().subpaths[0].knots[0].anchor.x, 0.0);
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+    let id = s.execute("shape.create", json!({"kind":"rect","rect":[10,10,20,20]})).unwrap()["layer"].as_u64().unwrap();
+    assert!(s.execute("path.transform", json!({"name":"layer","layer":id,"translateX":2_000_000})).is_err());
+}
+
+/// A work path with more subpaths than `path.set` takes (a traced selection, a type layer's outline) can still be moved:
+/// only the coordinates of the result are checked.
+#[test]
+fn transform_moves_a_work_path_with_more_subpaths_than_path_set_takes() {
+    let mut s = session(100, 100, 8);
+    s.execute("path.set", json!({"path": {"subpaths": [{"knots": [[0, 0], [1, 1]]}]}})).unwrap();
+    s.edit("Seed", |d, _| {
+        let path = d.work_path.as_mut().unwrap();
+        let one = path.subpaths[0].clone();
+        path.subpaths.resize(4100, one);
+        Ok(())
+    })
+    .unwrap();
+    assert!(vector::flatten::validate_path(doc(&s).work_path.as_ref().unwrap()).is_err(), "path.set would refuse it");
+    let steps = s.active().unwrap().history.past_len();
+    s.execute("path.transform", json!({"translateX": 5, "angle": 90})).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+    assert_eq!(doc(&s).work_path.as_ref().unwrap().subpaths.len(), 4100);
+}
+
 /// Distort / Perspective and Warp of a path (#3027): the anchors land on the quad's corners, one
 /// undo step; hostile quads and warps are refused without a step.
 #[test]
