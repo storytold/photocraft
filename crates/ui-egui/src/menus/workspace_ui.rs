@@ -148,6 +148,8 @@ fn refused(error: WorkspaceError, name: &str) -> String {
     match error {
         WorkspaceError::EmptyName => tl!("Enter a name for the workspace.").to_owned(),
         WorkspaceError::NameTaken => crate::i18n::fmt(tl!("The name \"{name}\" belongs to a built-in workspace. Choose another name."), &[("name", name)]),
+        WorkspaceError::SpecialCharacters => tl!("A workspace name cannot contain these characters: & / : \\").to_owned(),
+        WorkspaceError::Period => tl!("A workspace name cannot contain a period.").to_owned(),
         error => format!("{error:?}"),
     }
 }
@@ -307,7 +309,7 @@ fn migrate(app: &mut PhotocraftApp, prefs: &Preferences, set: &mut WorkspaceSet<
         let layout = std::mem::replace(&mut app.ui.docking, live);
         let has = |key: &str| entry.get(key).is_some();
         let keeps = WorkspaceKeeps::new(has("shortcuts"), has("menus"), has("toolbar"));
-        let Ok(id) = set.save(name, std::sync::Arc::unwrap_or_clone(layout), WorkspaceChrome::default(), keeps) else { continue };
+        let Ok(id) = set.save_stored(name, std::sync::Arc::unwrap_or_clone(layout), WorkspaceChrome::default(), keeps) else { continue };
         let captured: Map<String, Value> = EXTRAS.iter().filter_map(|key| entry.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect();
         if !captured.is_empty() {
             extras.insert(id, Value::Object(captured));
@@ -435,9 +437,9 @@ fn save_keeping(app: &mut PhotocraftApp, name: &str, keeps: WorkspaceKeeps) -> R
     Ok(id)
 }
 
-/// Deletes the saved workspace named `name` (any case).
+/// Deletes the saved workspace named `name` (any case, spaces around it included).
 pub fn delete(app: &mut PhotocraftApp, name: &str) -> Result<(), String> {
-    let wanted = name.trim().to_lowercase();
+    let wanted = name.to_lowercase();
     let id = app
         .workspaces
         .set
@@ -590,7 +592,9 @@ pub(crate) fn saved_by_name(set: &WorkspaceSet<String>) -> Vec<&NamedWorkspace<S
 /// them, the built-in workspaces sorted by name, then Reset with the current workspace's name, New Workspace… and
 /// Delete Workspace…. The current workspace is checked. Lock Workspace and Keyboard Shortcuts stay in the Window menu.
 pub(crate) fn switcher_entries(set: &WorkspaceSet<String>) -> Vec<Entry<SwitcherPick>> {
-    let row = |w: &NamedWorkspace<String>| Entry::new(SwitcherPick::Workspace(w.id.clone()), w.name.clone()).checked(set.current == w.id);
+    // A single `&` in a menu row marks its shortcut letter.
+    let shown = |name: &str| name.replace('&', "&&");
+    let row = |w: &NamedWorkspace<String>| Entry::new(SwitcherPick::Workspace(w.id.clone()), shown(&w.name)).checked(set.current == w.id);
     let mut builtin: Vec<&NamedWorkspace<String>> = set.builtin.iter().collect();
     builtin.sort_by_cached_key(|w| w.name.to_lowercase());
     let mut rows: Vec<Entry<SwitcherPick>> = saved_by_name(set).into_iter().map(row).collect();
@@ -600,7 +604,7 @@ pub(crate) fn switcher_entries(set: &WorkspaceSet<String>) -> Vec<Entry<Switcher
     rows.extend(builtin.into_iter().map(row));
     rows.push(Entry::separator());
     let current = set.find(&set.current).map_or("", |w| w.name.as_str());
-    rows.push(Entry::new(SwitcherPick::Reset, tl!("Reset {}").replacen("{}", current, 1)));
+    rows.push(Entry::new(SwitcherPick::Reset, tl!("Reset {}").replacen("{}", &shown(current), 1)));
     rows.push(Entry::new(SwitcherPick::New, tl!("New Workspace…").to_owned()));
     rows.push(Entry::new(SwitcherPick::Delete, tl!("Delete Workspace…").to_owned()));
     rows
@@ -1156,6 +1160,10 @@ mod workspace_reset_captured_toolbar_tests;
 #[cfg(test)]
 #[path = "workspace_refused_name_tests.rs"]
 mod workspace_refused_name_tests;
+
+#[cfg(test)]
+#[path = "workspace_name_characters_tests.rs"]
+mod workspace_name_characters_tests;
 
 #[cfg(test)]
 #[path = "workspace_id_clash_tests.rs"]
