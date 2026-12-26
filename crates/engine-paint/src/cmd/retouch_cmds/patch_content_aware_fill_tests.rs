@@ -100,7 +100,8 @@ const LEVELS3: f32 = 3.0 / 255.0;
 
 /// Done when #1: the black spot (180,380, 40 x 40) dragged onto the checker (source at
 /// (140,120), the offset up and left) fills to the plain grey of its surroundings. No checker
-/// texture may appear. Color 0 is the fill's default colour adaptation; the document has 16 bits.
+/// texture may appear. Color 0 takes the fill's default colour adaptation; the document has 16 bits.
+/// One pair per spot: Structure is only validated, and Color takes one path at 0 and another above.
 #[test]
 fn black_spot_fills_with_its_grey_surroundings() {
     let s = patched(test_document_at(16), [-40, -260], 1, 0, 180, 380);
@@ -109,7 +110,8 @@ fn black_spot_fills_with_its_grey_surroundings() {
 
 /// Done when #2: the white spot (580,180, 40 x 40) dragged onto the red stripe (the issue's
 /// offset: the stripe lands under x 590..600 of the selection) fills to the plain green of its
-/// surroundings. No red stripe may appear. Every Color above 0 adapts the copies' colours, 10 the most.
+/// surroundings. No red stripe may appear. Colors 1 to 10 take their adaptation from
+/// `color_amount`, 10 the widest.
 #[test]
 fn white_spot_fills_with_its_green_surroundings() {
     let s = patched(test_document(), [-195, 200], 7, 10, 580, 180);
