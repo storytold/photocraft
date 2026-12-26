@@ -157,4 +157,12 @@ fn escape_keeps_the_history_brush_stroke_like_a_release_there() {
         key(&mut app, egui::Key::Escape, NONE);
         assert_eq!(steps(&app), before, "{tool:?}, Airbrush {airbrush}: the stroke is dropped");
     }
+
+    // A tool switch mid-stroke replaces the session brush: Escape follows the Build-up the stroke was pressed with.
+    for (pressed, now) in [(true, false), (false, true)] {
+        let mut app = dragging(Tool::HistoryBrush, pressed);
+        app.session.tools.brush.build_up = now;
+        key(&mut app, egui::Key::Escape, NONE);
+        assert_eq!(steps(&app), if pressed { before } else { before + 1 }, "pressed with Airbrush {pressed}, then {now}");
+    }
 }
