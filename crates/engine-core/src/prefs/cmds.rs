@@ -11,6 +11,9 @@ pub const RESET_ON_QUIT: &str = "prefs.resetOnQuit";
 /// The [`Preferences::sections`](super::Preferences::sections) key of View › Pixel Aspect Ratio's list: the saved
 /// ratios and the deleted factory ones.
 pub const PIXEL_ASPECT_RATIOS_SECTION: &str = "photocraft.pixel-aspect-ratios";
+/// A copy of [`PIXEL_ASPECT_RATIOS_SECTION`] that builds which don't know it leave alone: an older build rewrites that
+/// section without what it can't read.
+pub const PIXEL_ASPECT_RATIOS_COPY_SECTION: &str = "photocraft.pixel-aspect-ratios.copy";
 /// Preference entries used by the app's "Don't show again" warnings.
 pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "layer.delete.confirmation",
@@ -245,13 +248,14 @@ pub fn finish_preferences_on_quit(s: &mut Session) -> Result<bool> {
             let workflow_presets = p.raw_defaults.workflow_presets.clone();
             // The words the user added are their own content, not a setting.
             let user_dictionary = std::mem::take(&mut p.user_dictionary);
-            let pixel_aspect_ratios = p.sections.remove(PIXEL_ASPECT_RATIOS_SECTION);
+            let pixel_aspect_ratios: Vec<_> =
+                [PIXEL_ASPECT_RATIOS_SECTION, PIXEL_ASPECT_RATIOS_COPY_SECTION].iter().filter_map(|key| p.sections.remove_entry(*key)).collect();
             p.reset(None)?;
             // The default limit would drop the files past it from the kept list at the next open.
             if recent_files.len().min(recent_file_count as usize) > p.file_handling.recent_file_count as usize {
                 p.file_handling.recent_file_count = recent_file_count;
             }
-            p.sections.extend(pixel_aspect_ratios.map(|list| (PIXEL_ASPECT_RATIOS_SECTION.to_owned(), list)));
+            p.sections.extend(pixel_aspect_ratios);
             p.file_handling.recent_files = recent_files;
             p.file_handling.recent_opened = recent_opened;
             p.shortcut_sets = shortcut_sets;

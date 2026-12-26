@@ -824,18 +824,23 @@ pub(crate) fn check_param(app: &mut PhotocraftApp, result: &ParamResult) -> Resu
 /// Custom Pixel Aspect Ratio: `{name, ratio}` saves ([`save_par`]) and selects, a factor of 1 as Square; `{delete: name}`
 /// removes (a view that uses it keeps its ratio, as Delete Pixel Aspect Ratio does); `{select: name}` selects. Both take
 /// the name or the [`ParEntry::key`] of an entry the user named, a renamed factory one included; a name only one entry
-/// has counts before a key.
+/// has counts before a key, and `byKey: true` reads the string as a key only, so such a name hides no entry.
 fn custom_par(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
+    let by_key = p.get("byKey").map_or(Ok(false), |v| v.as_bool().ok_or("`byKey` must be true or false"))?;
     let named = |app: &PhotocraftApp, n: &str| {
         let entries = pixel_aspect_entries(app);
+        let keyed = || entries.iter().find(|e| e.saved.is_some() && e.key == n);
+        if by_key {
+            return keyed().cloned().ok_or_else(|| format!("no custom pixel aspect ratio has the key \"{n}\""));
+        }
         // A name that only one entry has wins, as it did before keys were taken: a ratio named `saved.Cinema` is
         // that one, not the key of `Cinema`. A shared name needs a key, so the keys count before it is refused.
         let by_name = entries.iter().filter(|e| e.saved.as_deref() == Some(n)).collect::<Vec<_>>();
         let entry = match by_name.as_slice() {
             [entry] => Some(*entry),
-            _ => match entries.iter().find(|e| e.saved.is_some() && e.key == n) {
+            _ => match keyed() {
                 Some(entry) => Some(entry),
-                None => saved_par(&entries, n)?,
+                None => saved_par(&entries, n).map_err(|refused| format!("{refused} with \"byKey\": true"))?,
             },
         };
         entry.cloned().ok_or_else(|| format!("no custom pixel aspect ratio \"{n}\""))
@@ -924,6 +929,9 @@ const SQUARE: &str = "square";
 /// The preferences section the list's changes are kept in across restarts.
 const PAR_SECTION: &str = photocraft_engine::prefs::PIXEL_ASPECT_RATIOS_SECTION;
 
+/// The same list once more, where an older build leaves it alone ([`merge_older_pars`]).
+const PAR_COPY_SECTION: &str = photocraft_engine::prefs::PIXEL_ASPECT_RATIOS_COPY_SECTION;
+
 /// One entry of View › Pixel Aspect Ratio's list.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ParEntry {
@@ -951,16 +959,12 @@ fn short_factor(factor: f32) -> String {
 }
 
 /// The factor of the entry named `name`, as its label shows it: [`short_factor`], unless another of the `named` entries
-/// (`(name, factor)` of each) has the same name and the same short factor. Factors count as different from
-/// [`SAME_RATIO`] on, so four decimals tell them apart.
+/// (`(name, factor)` of each) has the same name and the same short factor. Then it is the shortest text that reads back
+/// as the factor, which no other factor shares.
 pub(crate) fn label_factor<'a>(name: &str, factor: f32, named: impl IntoIterator<Item = (&'a str, f32)>) -> String {
     let short = short_factor(factor);
     let clash = named.into_iter().any(|(other, f)| other == name && f.to_bits() != factor.to_bits() && short_factor(f) == short);
-    if !clash {
-        return short;
-    }
-    let text = format!("{factor:.4}");
-    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+    if clash { factor.to_string() } else { short }
 }
 
 /// `shown`, a View › Pixel Aspect Ratio label, with the factor as the region writes numbers. `english` is the same label
@@ -1045,29 +1049,71 @@ pub(crate) fn pixel_aspect_list_key(app: &PhotocraftApp) -> u64 {
     hasher.finish()
 }
 
-/// Keeps the list's changes in the preferences: the deleted factory ids, the renamed ones and the saved ratios. An
-/// unchanged list keeps no section.
+/// Keeps the list's changes in the preferences: the deleted factory ids, the renamed ones and the saved ratios, in
+/// [`PAR_SECTION`] and its copy. An unchanged list keeps neither.
 fn store_pars(app: &mut PhotocraftApp) {
     let shell = &app.ui.shell;
     let changed = !shell.deleted_pars.is_empty() || !shell.renamed_pars.is_empty() || !shell.custom_pars.is_empty();
     let value = changed.then(|| json!({"deleted": shell.deleted_pars, "renamed": shell.renamed_pars, "saved": shell.custom_pars}));
-    if app.session.prefs().sections.get(PAR_SECTION) == value.as_ref() {
+    let keys = [PAR_SECTION, PAR_COPY_SECTION];
+    if keys.iter().all(|key| app.session.prefs().sections.get(*key) == value.as_ref()) {
         return;
     }
-    app.session.prefs.edit(|p| match value {
-        Some(value) => {
-            p.sections.insert(PAR_SECTION.into(), value);
-        }
-        None => {
-            p.sections.remove(PAR_SECTION);
+    app.session.prefs.edit(|p| {
+        for key in keys {
+            match &value {
+                Some(value) => p.sections.insert(key.into(), value.clone()),
+                None => p.sections.remove(key),
+            };
         }
     });
+}
+
+/// The list after an older build wrote `older` over the one `copy` still holds. That build reads only the first saved
+/// ratio of a name, and writes no ids and no names of factory entries. What it read follows what it did (a new factor, a
+/// deletion, a new entry); what it could not read comes back from `copy`.
+fn merge_older_pars(older: &Value, copy: &Value) -> Value {
+    let saved = |section: &Value| section.get("saved").and_then(Value::as_array).cloned().unwrap_or_default();
+    let theirs: Vec<CustomPar> = saved(older).iter().filter_map(|c| parse_custom_par(c).ok()).collect();
+    // The names the older build read an entry of.
+    let mut read: Vec<String> = Vec::new();
+    let mut merged: Vec<Value> = Vec::new();
+    for mut entry in saved(copy) {
+        let Ok(c) = parse_custom_par(&entry) else { continue };
+        if read.contains(&c.name) {
+            merged.push(entry);
+            continue;
+        }
+        if let (Some(now), Some(fields)) = (theirs.iter().find(|t| t.name == c.name), entry.as_object_mut()) {
+            fields.insert("ratio".into(), json!(now.ratio));
+            merged.push(entry);
+        }
+        read.push(c.name);
+    }
+    merged.extend(theirs.iter().filter(|t| !read.contains(&t.name)).map(|t| json!(t)));
+    json!({"deleted": older.get("deleted"), "renamed": copy.get("renamed"), "saved": merged})
 }
 
 /// Reads the list back at launch. A hand-edited section can't break it: ids that are not deletable factory entries
 /// and saved ratios out of range are left out.
 fn restore_pars(app: &mut PhotocraftApp) {
-    let Some(section) = app.session.prefs().sections.get(PAR_SECTION).cloned() else { return };
+    let sections = &app.session.prefs().sections;
+    let copy = sections.get(PAR_COPY_SECTION);
+    let Some(section) = sections.get(PAR_SECTION) else {
+        // An older build removed the list, as its Reset does: the copy goes too, so nothing comes back later.
+        if copy.is_some() {
+            app.session.prefs.edit(|p| {
+                p.sections.remove(PAR_COPY_SECTION);
+            });
+        }
+        return;
+    };
+    // Only an older build writes no `renamed`.
+    let older = section.get("renamed").is_none();
+    let (section, once_per_ratio) = match copy {
+        Some(copy) if older => (merge_older_pars(section, copy), false),
+        _ => (section.clone(), older),
+    };
     let deleted = section.get("deleted").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
     let mut deleted_pars: Vec<String> = Vec::new();
     for id in deleted {
@@ -1085,9 +1131,9 @@ fn restore_pars(app: &mut PhotocraftApp) {
     for saved in section.get("saved").and_then(Value::as_array).into_iter().flatten() {
         let Ok(mut c) = parse_custom_par(saved) else { continue };
         let id = saved.get("id").and_then(Value::as_str).filter(|id| !custom_pars.iter().any(|x| x.key() == *id));
-        // The same name and factor twice is a list of an earlier version; an id of its own says it is an entry that
-        // was renamed to a name its neighbour in factor already had, which a tolerance of SAME_RATIO allows.
-        if id.is_none() && custom_pars.iter().any(|x| x.name == c.name && (x.ratio - c.ratio).abs() < SAME_RATIO) {
+        // The same name and factor twice is dropped from a list of an earlier version only: this one's can hold such
+        // a pair, with or without ids, after renames to a name a neighbour in factor already had.
+        if once_per_ratio && custom_pars.iter().any(|x| x.name == c.name && (x.ratio - c.ratio).abs() < SAME_RATIO) {
             continue;
         }
         c.id = id.map_or_else(|| free_par_id(&custom_pars, &c, false), |id| Some(id.to_owned()));

@@ -199,3 +199,109 @@ fn renamed_entries_with_ids_of_their_own_survive_a_restart() {
     let before = list(&app);
     assert_eq!(list(&restart(&app)), before);
 }
+
+/// An older build reads the first saved ratio of a name, and writes the list back without ids and factory names. Its
+/// changes count, and what it could not read comes back.
+#[test]
+fn a_list_rewritten_by_an_older_build_keeps_what_that_build_could_not_read() {
+    let mut app = app();
+    let factory = list(&app).len();
+    save(&mut app, "Untitled", 2.0);
+    save(&mut app, "A", 3.0);
+    save(&mut app, "B", 3.0);
+    save(&mut app, "A", 4.0);
+    save(&mut app, "Gone", 5.0);
+    save(&mut app, "B", 7.0);
+    let mut want = list(&app);
+    // The older build saw B (3), A (4) and Gone (5): it deletes Gone and saves "New".
+    let section = json!({"deleted": [], "saved": [{"name": "B", "ratio": 3.0}, {"name": "A", "ratio": 4.0}, {"name": "New", "ratio": 6.0}]});
+    app.session.prefs.edit(|p| {
+        p.sections.insert(photocraft_engine::prefs::PIXEL_ASPECT_RATIOS_SECTION.into(), section);
+    });
+    let mut app = restart(&app);
+    want.retain(|(_, label)| label != "Gone (5)");
+    want.push((format!("{PAR}saved.New"), "New (6)".into()));
+    assert_eq!(list(&app), want);
+    assert_eq!(labels(&app)[factory..], ["B (3)", "A (4)", "B (7)", "New (6)"]);
+
+    // A list the older build removed stays removed.
+    app.session.prefs.edit(|p| {
+        p.sections.remove(photocraft_engine::prefs::PIXEL_ASPECT_RATIOS_SECTION);
+    });
+    let app = restart(&app);
+    assert_eq!(list(&app).len(), factory);
+    assert!(!app.session.prefs().sections.contains_key(photocraft_engine::prefs::PIXEL_ASPECT_RATIOS_COPY_SECTION));
+}
+
+/// An older build reads only the first entry of a name, so what it writes never holds the ones behind it.
+#[test]
+fn an_entry_behind_another_of_its_name_survives_an_older_build() {
+    let mut app = app();
+    save(&mut app, "Wide", 3.0);
+    save(&mut app, "Wide", 4.0);
+    let want = list(&app);
+    let section = json!({"deleted": [], "saved": [{"name": "Wide", "ratio": 3.0}]});
+    app.session.prefs.edit(|p| {
+        p.sections.insert(photocraft_engine::prefs::PIXEL_ASPECT_RATIOS_SECTION.into(), section);
+    });
+    assert_eq!(list(&restart(&app)), want);
+}
+
+/// A rename can give an entry the name of its neighbour in factor, which has no id of its own.
+#[test]
+fn a_renamed_entry_before_one_of_its_name_keeps_both_after_a_restart() {
+    let mut app = app();
+    let section = json!({"saved": [{"name": "A", "ratio": 3.0}, {"name": "C", "ratio": 3.0004}]});
+    app.session.prefs.edit(|p| {
+        p.sections.insert(photocraft_engine::prefs::PIXEL_ASPECT_RATIOS_SECTION.into(), section);
+    });
+    let mut app = restart(&app);
+    save(&mut app, "C", 2.9998);
+    let before = list(&app);
+    assert_eq!(list(&restart(&app)), before);
+}
+
+#[test]
+fn entries_with_factors_closer_than_four_decimals_read_differently() {
+    let mut app = app();
+    let factory = list(&app).len();
+    let section = json!({"saved": [{"name": "A", "ratio": 3.0}, {"name": "B", "ratio": 3.00001}]});
+    app.session.prefs.edit(|p| {
+        p.sections.insert(photocraft_engine::prefs::PIXEL_ASPECT_RATIOS_SECTION.into(), section);
+    });
+    let mut app = restart(&app);
+    save(&mut app, "C", 2.9996);
+    save(&mut app, "C", 3.000505);
+    assert_eq!(labels(&app)[factory..], ["C (3)", "C (3.00001)"]);
+}
+
+/// The name `saved.A` hides the key `saved.A`; `byKey` reaches it.
+#[test]
+fn a_key_that_a_name_hides_is_reached_by_key() {
+    let mut app = app();
+    save(&mut app, "A", 3.0);
+    save(&mut app, "A", 4.0);
+    save(&mut app, "saved.A", 5.0);
+    let ctx = app.ctx().clone();
+    let error = crate::menus::invoke(&mut app, &ctx, &format!("{PAR}custom"), json!({"select": "A"})).unwrap_err();
+    assert!(error.contains("byKey"), "{error}");
+    invoke(&mut app, "custom", json!({"select": "saved.A", "byKey": true}));
+    assert_eq!(checked(&app), ["A (3)"]);
+    invoke(&mut app, "custom", json!({"delete": "saved.A", "byKey": true}));
+    let factory = list(&app).len() - 2;
+    assert_eq!(labels(&app)[factory..], ["A (4)", "saved.A (5)"]);
+}
+
+/// The New Document dialog remembers a custom ratio by factor and name; the factor still finds it after a rename.
+#[test]
+fn a_remembered_ratio_is_found_again_after_a_rename() {
+    let mut app = app();
+    save(&mut app, "Cinema", 1.25);
+    let listed = |app: &PhotocraftApp, id: &str| crate::dialogs::new_doc_ui::listed_pixel_aspect(&crate::dialogs::new_doc_ui::custom_pixel_aspects(app), id);
+    let before = listed(&app, "custom:1.25:Cinema");
+    save(&mut app, "Scope", 1.25);
+    assert_eq!(listed(&app, &before), "custom:1.25:Scope");
+    invoke(&mut app, "delete", json!({"preset": "saved.Cinema"}));
+    assert_ne!(listed(&app, &before), before);
+    assert_eq!(listed(&app, &before), listed(&app, "square"));
+}
