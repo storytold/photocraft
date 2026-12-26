@@ -65,9 +65,27 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
             let mut values = [w, h, x, y];
             let mut edited = None;
             Row::new().fill_width().show(ui, |ui, _| {
+                let link = egui::Id::unique("frame.properties.link_dimensions");
+                let mut linked = ui.ctx().data(|data| data.get_temp(link)).unwrap_or(false);
                 for (i, glyph, name, range, key) in [(0, "W", tl!("Width"), &SIZE, "w"), (1, "H", tl!("Height"), &SIZE, "h")] {
+                    if i == 1 {
+                        let label = tl!("Constrain proportions");
+                        craft::ui::buttons::ToggleButton::new(label.to_owned(), Bind::bound(&mut linked))
+                            .icon(craft::behavior::IconId::new("link"))
+                            .icon_only()
+                            .tooltip(label)
+                            .show(ui);
+                        ui.ctx().data_mut(|data| data.insert_temp(link, linked));
+                    }
                     if let Some((v, ch)) = field(ui, glyph, name, values[i], range, &format!("frame:{}:{key}", id.0)) {
-                        values[i] = v;
+                        if linked && SIZE.contains(&w) && SIZE.contains(&h) {
+                            // Keep both dimensions within the field limits with a single scale factor.
+                            let factor = (v / values[i]).clamp(SIZE.start() / w.min(h), SIZE.end() / w.max(h));
+                            values[0] = w * factor;
+                            values[1] = h * factor;
+                        } else {
+                            values[i] = v;
+                        }
                         edited = Some(ch);
                     }
                 }
