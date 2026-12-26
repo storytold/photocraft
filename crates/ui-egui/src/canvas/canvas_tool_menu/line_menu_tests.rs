@@ -1,6 +1,7 @@
 //! #13249: in Shape mode a right-click on the canvas with the Line tool opens the shape and path
 //! menu, as measured in the reference application over a pixel layer and over a line shape layer.
-//! Path and Pixels mode, and other layer kinds, keep opening nothing.
+//! Path mode opens it over a pixel layer too (#33967); Pixels mode, and other layer kinds, keep
+//! opening nothing.
 
 use egui::Modifiers;
 use egui_kittest::Harness;
@@ -117,20 +118,23 @@ fn over_a_line_shape_layer_the_menu_lists_the_reference_rows() {
 }
 
 #[test]
-fn path_and_pixels_mode_open_no_menu() {
-    for mode in [VectorMode::Path, VectorMode::Pixels] {
-        // One app at a time: an array of built apps keeps them all on the test thread's stack.
-        for make in [pixel_layer as fn() -> Box<PhotocraftApp>, line_layer] {
-            let mut app = make();
-            app.ui.tool_options.shape_mode = mode;
-            let mut h = harness(app);
-            let center = h.state().last_canvas_rect.center();
-            right_click(&mut h, center, Modifiers::NONE);
-            let inspected = crate::control::inspect(h.state(), &h.ctx);
-            assert_eq!(inspected["canvasToolMenu"], Value::Null, "{mode:?} mode");
-            assert_eq!(inspected["layerMenu"], Value::Null, "{mode:?} mode");
-        }
+fn pixels_mode_and_path_mode_on_a_shape_layer_open_no_menu() {
+    // One app at a time: an array of built apps keeps them all on the test thread's stack.
+    let cases: [(VectorMode, fn() -> Box<PhotocraftApp>); 3] =
+        [(VectorMode::Pixels, pixel_layer), (VectorMode::Pixels, line_layer), (VectorMode::Path, line_layer)];
+    for (mode, make) in cases {
+        let mut app = make();
+        app.ui.tool_options.shape_mode = mode;
+        let mut h = harness(app);
+        let center = h.state().last_canvas_rect.center();
+        right_click(&mut h, center, Modifiers::NONE);
+        let inspected = crate::control::inspect(h.state(), &h.ctx);
+        assert_eq!(inspected["canvasToolMenu"], Value::Null, "{mode:?} mode");
+        assert_eq!(inspected["layerMenu"], Value::Null, "{mode:?} mode");
     }
+    let mut app = pixel_layer();
+    app.ui.tool_options.shape_mode = VectorMode::Path;
+    assert!(open_here(&mut app, Tool::Line, [10.0, 10.0]), "Path mode over a pixel layer (#33967)");
 }
 
 #[test]
