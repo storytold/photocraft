@@ -181,8 +181,11 @@ fn delete_belongs_to_the_active_path_tool() {
     app.ui.tool = Tool::Move;
     assert_eq!(delete_key_command(&app, "edit.clear".into()), crate::fill_ui::COMMAND);
 
+    for tool in [Tool::Pen, Tool::PathSelection, Tool::DirectSelection] {
+        app.ui.tool = tool;
+        assert_eq!(delete_key_command(&app, "edit.clear".into()), "edit.clear", "{tool:?}");
+    }
     app.ui.tool = Tool::Pen;
-    assert_eq!(delete_key_command(&app, "edit.clear".into()), "edit.clear");
     app.ui.spring = Some(crate::input::spring_tools::Spring {
         previous: Tool::Brush,
         tool: Tool::Pen,
