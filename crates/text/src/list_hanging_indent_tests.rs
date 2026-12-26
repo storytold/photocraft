@@ -63,12 +63,13 @@ fn the_distance_grows_with_the_type_and_holds_at_mixed_scales() {
     let mut t = layer(Some(ListStyle::default()), CharStyle::default());
     let starts = line_starts(&e.layout(&t, 72.0), 0);
     t.shape = TextShape::Box { x: 0.0, y: 0.0, width: 600.0, height: 800.0 };
-    let twice = line_starts(&e.layout(&t, 144.0), 0);
+    t.runs[0].style.size_pt *= 2.0;
+    let twice = line_starts(&e.layout(&t, 72.0), 0);
     assert!((twice[0] - 2.0 * starts[0]).abs() < 0.01, "{starts:?} {twice:?}");
     // The marker takes the first run's scale, lines break at the largest.
     let style = t.runs[0].style.clone();
     t.runs = vec![TextRun { len: 7, style: style.clone() }, TextRun { len: t.text.len() - 7, style: CharStyle { horizontal_scale: 2.0, ..style } }];
-    let mixed = line_starts(&e.layout(&t, 144.0), 0);
+    let mixed = line_starts(&e.layout(&t, 72.0), 0);
     assert!(mixed.len() > 1 && mixed.iter().all(|x| (x - twice[0]).abs() < 0.01), "{mixed:?} {twice:?}");
 }
 
