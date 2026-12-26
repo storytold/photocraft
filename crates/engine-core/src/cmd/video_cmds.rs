@@ -173,6 +173,13 @@ fn check_frame_growth(frames: usize, original_frames: Option<usize>) -> Result<(
     Ok(())
 }
 
+/// Beside an active group the new layer goes above it, not inside it (#30671). An active artboard
+/// or any other layer keeps the place of a layer that is edited right away.
+fn place_beside_group(doc: &Document, active: Option<photocraft_doc::LayerId>) -> crate::layer_place::Place {
+    let on_group = active.and_then(|id| doc.layer(id)).is_some_and(|layer| layer.children().is_some() && layer.artboard().is_none());
+    if on_group { crate::layer_place::Place::AboveNew } else { crate::layer_place::Place::AutoEditable }
+}
+
 fn new_blank(s: &mut Session, _p: &Value) -> Result<Value> {
     let id = s.edit("Add Blank Video Layer", |doc, active| {
         store(doc);
@@ -190,7 +197,8 @@ fn new_blank(s: &mut Session, _p: &Value) -> Result<Value> {
         let name = doc.next_layer_name("Video Layer");
         let mut l = Layer::raster(name, fmt);
         l.video = Some(VideoData::new(frames, fps));
-        let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::AutoEditable);
+        let place = place_beside_group(doc, *active);
+        let id = crate::layer_place::insert_new(doc, *active, l, place);
         *active = Some(id);
         sync(doc);
         Ok(id)
@@ -993,6 +1001,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod blank_group_tests;
 #[cfg(test)]
 mod blank_modes_tests;
 #[cfg(test)]
