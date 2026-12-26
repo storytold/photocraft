@@ -163,6 +163,7 @@ impl PhotocraftApp {
             color_answers: Vec::new(),
             system_picks: Default::default(),
             screen_pick: Default::default(),
+            screen_watch: Default::default(),
             caf: None,
             liquify: None,
             gallery: None,

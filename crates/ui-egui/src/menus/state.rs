@@ -363,6 +363,8 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         crate::dialogs::save_all::COMMAND => crate::dialogs::save_all::enabled(app),
         i if i.starts_with("window.toggle.") => true,
         "window.togglePanels" => true,
+        // With or without a document, wherever the screen can be sampled.
+        crate::pick_screen_color::ID => crate::pick_screen_color::available(app),
         // With one document open the key stays quiet, as in Photoshop, rather than reporting why.
         "window.nextDocument" | "window.previousDocument" => app.session.active().is_some(),
         // Home over the open documents, or back to them (the Home rail's Home row fires it, #16802). With no document

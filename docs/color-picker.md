@@ -18,6 +18,14 @@ On X11, Windows and macOS, clicking it takes one snapshot of the connected scree
 
 Compact popups retain their normal immediate-edit behavior. Existing alpha and additive blending are preserved; float RGB widgets retain their linear RGB storage.
 
+### Pick Screen Color from a key
+
+**Pick Screen Color** (`tools.pickScreenColor`) is the same pick as a command, with no popup and no dialog: Edit › Keyboard Shortcuts lists it under Tools, with no default key. The picked pixel becomes the foreground color; holding **Alt** (**Option** on macOS) as the button goes down picks the background color instead, as the Eyedropper does. Like the Eyedropper it only sets the color: selected type and shapes keep theirs. The browser's EyeDropper and the Wayland portal take the click themselves and report no keys, so there it always sets the foreground. Agents pass `{"target":"foreground"|"background"}` to choose. Where the screen can't be sampled (a browser without the EyeDropper API) the command is greyed and its key says why.
+
+Screen picks are sRGB, while painting writes the foreground's numbers into an RGB document as they are, so the pick is converted to the RGB working space (Edit › Color Settings) first, relative colorimetric with black point compensation, as swatches are: with Adobe RGB (1998) as the working space, sRGB red is stored as red 219, not 255. The popups' own screen button hands its popup the sRGB numbers unchanged.
+
+When the capture windows close, the window that had the keyboard before them gets it back, so the next key works without a click (macOS gives it to no window by itself). This holds for the popups' screen button too.
+
 Screen snapshots are held in memory, are never written or transmitted by the picker, and are released after selection, cancellation, or a change of document, layer or dialog. The combined capture budget is 64 × 1024 × 1024 pixels (about 67 MP) across at most 16 displays, subject to the GPU's texture-size limit. These limits affect screen sampling only, not document dimensions.
 
 ## Platform behavior
