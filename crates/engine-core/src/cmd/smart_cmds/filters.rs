@@ -85,6 +85,7 @@ pub(crate) fn add_smart_filter_in(
     ctx.check()?;
     let canvas = doc.bounds();
     let doc_mode = doc.mode;
+    let doc_depth = doc.depth;
     let renderable = source_bytes(&doc.metadata, &smart(doc, id)?.source).is_some();
     let sm = smart_mut(doc, id)?;
     if renderable {
@@ -93,6 +94,9 @@ pub(crate) fn add_smart_filter_in(
             && sm.filter_mask.is_none()
         {
             sm.filter_mask = Some(mask_from_selection(sel));
+        } else if selection.is_none() && sm.filter_mask.is_none() && sm.smart_filters.is_empty() {
+            // The first filter without a selection brings a white mask; a later one never brings back a deleted mask.
+            sm.filter_mask = Some(crate::commands::mask_at_depth(LayerMask::reveal_all(), doc_depth)?);
         }
         sm.smart_filters.push(sf);
         return refresh_filter_edit(doc, id, ctx);

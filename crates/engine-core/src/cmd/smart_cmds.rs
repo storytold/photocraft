@@ -822,6 +822,8 @@ mod convert_opacity_tests;
 #[cfg(test)]
 mod convert_to_linked_copies_tests;
 #[cfg(test)]
+mod default_filter_mask_tests;
+#[cfg(test)]
 mod document_wide_enabled_tests;
 #[cfg(test)]
 mod export_contents_enabled_tests;
