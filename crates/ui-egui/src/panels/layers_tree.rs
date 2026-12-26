@@ -433,11 +433,13 @@ fn thumb_badge(l: &Layer) -> Option<ThumbBadge> {
     }
 }
 
-/// Whether `l` is a type layer with a Warp Text style other than None. Type on a path keeps the plain T: what the
-/// reference shows there is not measured.
+/// Whether `l` is a type layer with a Warp Text style other than None. A style the text engine does not know draws
+/// flat and is None in the dialog, so it is None here too. Type on a path keeps the plain T: what the reference shows
+/// there is not measured.
 fn is_warped_type(l: &Layer) -> bool {
     let LayerContent::Text(t) = &l.content else { return false };
-    !matches!(t.shape, TextShape::Path { .. }) && t.warp.as_ref().is_some_and(|w| w.style != "warpNone")
+    !matches!(t.shape, TextShape::Path { .. })
+        && t.warp.as_ref().and_then(|w| photocraft_text::warp::short_style(&w.style)).is_some_and(|style| style != "none")
 }
 
 /// What the Background's lock means, after its "Unlock Background": it keeps the layer in place and opaque, and its

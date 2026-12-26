@@ -17,7 +17,9 @@ fn a_type_layers_row_shows_its_warp_until_it_is_removed_or_undone() {
 
     app.run("type.warpText", json!({"style": "arc"})).unwrap();
     let warped = row(&app);
+    crate::icons::register();
     assert_ne!(warped.icon, plain.icon, "a warped layer has its own glyph");
+    assert!(warped.icon.is_some_and(|icon| craft::ui::primitives::has_icon(&icon)), "and it is one the app has");
     assert!(warped.description.is_some_and(|said| said.contains("Warped text")));
 
     app.run("edit.undo", json!({})).unwrap();
