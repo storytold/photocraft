@@ -1412,7 +1412,7 @@ fn transforms(s: &Session) -> impl DoubleEndedIterator<Item = &(String, Value)> 
 /// Which of the transforms in the journal the one that starts now will be. What was noted for entries
 /// taken back out of the journal, as a batch does with its steps, is dropped, so it can't pass for
 /// this one.
-fn next_transform_place(s: &mut Session) -> usize {
+pub(crate) fn next_transform_place(s: &mut Session) -> usize {
     let place = transforms(s).count();
     s.edit_state.percent_scales.retain(|(at, _)| *at < place);
     s.slot_or_default_mut::<PresetTransforms>().0.retain(|preset| preset.place < place);
@@ -1420,10 +1420,9 @@ fn next_transform_place(s: &mut Session) -> usize {
 }
 
 /// Remembers the `edit.transform` with `params` that the Rotate or Flip `command` ran on layers of the
-/// active document, for Again. The command itself is not in the journal yet.
-pub(crate) fn remember_preset_transform(s: &mut Session, command: String, params: Value) {
+/// active document, for Again. `place` is its [`next_transform_place`], from before it ran anything.
+pub(crate) fn remember_preset_transform(s: &mut Session, place: usize, command: String, params: Value) {
     let Some(canvas) = s.active().map(|d| d.doc.bounds()) else { return };
-    let place = next_transform_place(s);
     note_preset_transform(s, place, command, params, canvas);
 }
 

@@ -140,6 +140,20 @@ fn a_turned_mask_is_not_repeated() {
     s.journal.truncate(journal);
     s.execute("edit.transform.rotate90Cw", json!({"target": "mask"})).unwrap();
     assert!(!s.is_enabled(AGAIN));
+
+    // A vector mask turns by a command of its own.
+    let (mut s, a, _) = session();
+    let triangle = photocraft_doc::Path::new(vec![photocraft_doc::Subpath::polygon(&[(300.0, 200.0), (400.0, 200.0), (400.0, 250.0)])]);
+    s.edit("vector mask", |doc, _| {
+        doc.layer_mut(a).unwrap().vector_mask = Some(photocraft_doc::VectorMask::new(triangle));
+        Ok(())
+    })
+    .unwrap();
+    let journal = s.journal.len();
+    s.execute("edit.transform.rotate90Cw", json!({"target": "pixels"})).unwrap();
+    s.journal.truncate(journal);
+    s.execute("edit.transform.rotate90Cw", json!({"target": "vectorMask"})).unwrap();
+    assert!(!s.is_enabled(AGAIN), "vector mask");
 }
 
 /// Nor was Again in a document of another size, where the point would be another one.
