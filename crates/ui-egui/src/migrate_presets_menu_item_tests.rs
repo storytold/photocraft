@@ -27,10 +27,11 @@ fn migrate_presets_opens_a_box_that_enter_and_escape_close() {
         };
         assert_eq!(reply["ok"], true, "document {document}: {reply}");
         h.run_steps(4);
-        let alert = h.get_by_role(Role::AlertDialog);
+        let alert = h.get_by_role(Role::Dialog);
         assert!(alert.query_by_label_contains("no presets to migrate").is_some(), "document {document}: the box says why");
-        assert!(alert.query_by_role_and_label(Role::Button, "OK").is_some(), "document {document}: an OK button");
-        assert_eq!(alert.query_all_by_role(Role::Button).count(), 1, "document {document}: OK is the only button");
+        // Close is the title bar's own button.
+        let buttons: Vec<_> = alert.query_all_by_role(Role::Button).filter_map(|b| b.accesskit_node().label()).filter(|label| label != "Close").collect();
+        assert_eq!(buttons, ["OK"], "document {document}: OK is the only answer");
         tap(&mut h, key, Modifiers::NONE);
         assert!(!h.state().dialog_open(), "document {document}: {key:?} closes the box");
         assert!(!h.state().ui.status_error, "document {document}: {}", h.state().ui.status);
