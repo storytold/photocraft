@@ -514,7 +514,9 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
     // Only the fields go greyed or read-only: the section's header (its open and close toggle) stays usable while a
     // box is open. One nesting with or without a box, so the fields keep their ids when a box opens or closes.
     let mut body = None;
-    let shown = Section::new(tl!("Transform")).show(ui, |ui, _| {
+    let key = egui::Id::unique("properties.transform.open");
+    let mut open = ui.ctx().data(|data| data.get_temp(key)).unwrap_or(true);
+    let shown = Section::new(tl!("Transform")).open(Bind::bound(&mut open)).show(ui, |ui, _| {
         let linked = if is_line { Bind::bound(&mut unlinked) } else { Bind::bound(&mut app.ui.properties_linked) };
         let (fields, flip) = craft::ui::runtime::env::with_env(
             ui,
@@ -550,6 +552,7 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
         body = Some(ui.min_rect());
         (fields, flip)
     });
+    ui.ctx().data_mut(|data| data.insert_temp(key, open));
     if boxed {
         // A click puts no caret in the fields, and a caret they held when the box opened goes: with one, Escape would
         // be the field's and not the transform's (Enter after a click is held by `properties_transform_holds_enter`,
@@ -767,7 +770,9 @@ fn components_transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, bb: 
     // The fields stay put while other components are selected: the selection is their edit target, so a value typed
     // and not committed is dropped when it changes, not applied to the new components.
     let target = (app.session.active().map(|s| s.doc.id), crate::path_components::selected(app).map(|(r, _, heads)| (r, heads)));
-    let shown = Section::new(tl!("Transform")).show(ui, |ui, _| {
+    let key = egui::Id::unique("properties.transform.open");
+    let mut open = ui.ctx().data(|data| data.get_temp(key)).unwrap_or(true);
+    let shown = Section::new(tl!("Transform")).open(Bind::bound(&mut open)).show(ui, |ui, _| {
         TransformFields::new(tl!("Transform"), Bind::given(row), rect, Bind::bound(&mut app.ui.properties_linked))
             .groups(groups)
             .document(Size::new(dw, dh))
@@ -778,6 +783,7 @@ fn components_transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, bb: 
             .edit_target(target.clone())
             .show(ui)
     });
+    ui.ctx().data_mut(|data| data.insert_temp(key, open));
     let Some(out) = shown.inner else { return };
     if let Some(picked) = out.length_unit_picked {
         app.ui.properties_field_units.pick(unit, picked);
@@ -856,12 +862,19 @@ fn smart_object_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId,
     }
 }
 
+#[cfg(test)]
+#[path = "section_fold_state_tests.rs"]
+mod section_fold_state_tests;
+
 /// The Align and Distribute section: the framework's align bar. The align commands are app commands
 /// that `crate::align_bar` states and runs, so the section only shows the bar.
 fn align_and_distribute(app: &PhotocraftApp, ui: &mut egui::Ui) {
-    Section::new(tl!("Align and Distribute")).show(ui, |ui, _| {
+    let key = egui::Id::unique("properties.align_and_distribute.open");
+    let mut open = ui.ctx().data(|data| data.get_temp(key)).unwrap_or(true);
+    Section::new(tl!("Align and Distribute")).open(Bind::bound(&mut open)).show(ui, |ui, _| {
         crate::align_bar::bar(app, ui);
     });
+    ui.ctx().data_mut(|data| data.insert_temp(key, open));
 }
 
 /// The Layer menu's operations for several selected layers, with the same command state and dispatch.
