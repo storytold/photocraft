@@ -1589,6 +1589,10 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                 })
             })
         }
+        "filter.lastFilter" if params.is_null() || params.as_object().is_some_and(serde_json::Map::is_empty) => {
+            let filter = last_filter_asking(app)?;
+            Some(crate::filter_dialog::open(app, &filter).map(dialog_reply))
+        }
         fl if crate::filter_dialog::has_dialog(fl)
             && !crate::filter_dialog::menu_runs_at_once(fl)
             && params.as_object().is_none_or(|object| object.is_empty()) =>
@@ -1600,6 +1604,31 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         }
         _ => None,
     }
+}
+
+/// The filter whose dialog Last Filter opens instead of running at once: the active layer is a smart object, which the
+/// filter would be added to as a smart filter (#30211). `None` runs it at once: a layer with pixels, a targeted layer
+/// mask, filter mask or channel, a filter without a dialog, one with its own window (not measured), and one that is
+/// refused.
+fn last_filter_asking(app: &PhotocraftApp) -> Option<String> {
+    const LAST: &str = "filter.lastFilter";
+    let st = app.session.active()?;
+    let layer = st.doc.layer(st.active_layer?)?;
+    let on_layer = st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::Composite
+        && !st.channel_view.quick_mask_takes_composite(&st.doc)
+        && !app.filter_mask_targeted()
+        && app.with_mask_target(LAST, json!({})).get("target").is_none();
+    if !on_layer || !matches!(layer.content, photocraft_doc::LayerContent::Smart(_)) || !app.session.is_enabled(LAST) {
+        return None;
+    }
+    let (filter, _) = photocraft_engine::filters::last_filter(&app.session)?;
+    // The last three have a window of their own in the reference application, a schema dialog here.
+    let own_window = crate::distort_ui::WORKSPACES.contains(&filter.as_str())
+        || matches!(filter.as_str(), "filter.lensCorrection" | "filter.render.lightingEffects")
+        || filter.starts_with("filter.blurGallery.");
+    let asks = crate::filter_dialog::has_dialog(&filter) && !crate::filter_dialog::menu_runs_at_once(&filter);
+    let refused = !app.session.is_enabled(&filter) || crate::enable_rules::refusal(app, &filter, &json!({})).is_some();
+    (asks && !own_window && !refused).then_some(filter)
 }
 
 /// Appearance › Sync with System, Light or Dark, a theme in a mode, the next mode, Import Theme… or Appearance
@@ -1769,6 +1798,10 @@ mod view_show_grid_extras_off_tests;
 #[cfg(test)]
 #[path = "invoke/frame_convert_dialog_tests.rs"]
 mod frame_convert_dialog_tests;
+
+#[cfg(test)]
+#[path = "last_filter_smart_object_tests.rs"]
+mod last_filter_smart_object_tests;
 
 #[cfg(test)]
 #[path = "transform_presets_on_path_tests.rs"]
