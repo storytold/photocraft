@@ -17,6 +17,7 @@ type Reset = fn(&mut CharStyle);
 /// The filters on the same keys (Liquify, Adaptive Wide Angle) stay out.
 #[test]
 fn reset_keys_change_their_own_setting_only() -> Result<(), String> {
+    let _catalog = crate::served_fonts::steady_catalog();
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 320, "height": 200}))?;
     app.sync_views();
@@ -53,10 +54,15 @@ fn reset_keys_change_their_own_setting_only() -> Result<(), String> {
             if anchor == caret {
                 assert_eq!(styles(&h), expected, "{key:?} {modifiers:?} at a caret leaves the text there");
                 crate::type_tool::host::type_text(h.state_mut(), "x");
-                expected.insert(caret, expected[0].clone());
-                reset(&mut expected[caret]);
-                // Typing with a pending style names the face; it is the same one.
-                expected[caret].postscript_name = styles(&h)[caret].postscript_name.clone();
+                let mut typed = expected[0].clone();
+                reset(&mut typed);
+                // Typing with a pending style names the installed face of the inherited font, when the style does not name it yet.
+                if typed.postscript_name.is_none() {
+                    let style = (!typed.font_style.is_empty()).then_some(typed.font_style.as_str());
+                    let mut text = photocraft_text::shared().lock().unwrap();
+                    typed.postscript_name = text.fonts.postscript_at_weight(&typed.font_family, typed.weight, typed.italic, style);
+                }
+                expected.insert(caret, typed);
             } else {
                 expected[anchor..caret].iter_mut().for_each(reset);
             }
