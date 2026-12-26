@@ -159,7 +159,7 @@ fn a_zero_width_space_after_blanks_keeps_the_last_letter_at_the_edge() {
         for fractional_widths in [true, false] {
             let layer = TextLayer { fractional_widths, ..boxed(&format!("{word} \u{200B}")) };
             let all = lay(&layer, TextAlign::JustifyAll);
-            let last = &all.clusters[word.len() - 1];
+            let last = all.clusters.iter().find(|c| c.range.end == word.len()).unwrap();
             assert!((last.x + last.advance - LENGTH).abs() < 0.01, "{word:?}: {last:?}");
             let plain = lay(&TextLayer { fractional_widths, ..boxed(word) }, TextAlign::JustifyAll);
             for (before, after) in plain.glyphs.iter().zip(&all.glyphs) {
@@ -202,6 +202,7 @@ fn a_final_field_that_cannot_spread_moves_nothing() {
     };
     let mut layers: Vec<TextLayer> = ["X", "Name\tX", "A B\tX", "A B\t->"].into_iter().map(boxed).collect();
     layers.push(boxed(&format!("A B\tX{zwsp}")));
+    layers.push(boxed(&format!("A B\tX {zwsp}")));
     layers.push(boxed(&format!("A B\t{zwsp}")));
     // A letter at 0 % horizontal scale has no width, like a zero-width space.
     layers.push(TextLayer { runs: vec![run(4, 1.0), run(1, 0.0)], ..boxed("A B\tX") });

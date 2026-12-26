@@ -474,18 +474,13 @@ fn justify_last(
         return 0.0;
     }
     let ids = &owners.clusters;
-    let Some(end) = ids.iter().rposition(|&i| slots[i].ink && !slots[i].tab) else { return 0.0 };
+    let Some(last_ink) = ids.iter().rposition(|&i| slots[i].ink && !slots[i].tab) else { return 0.0 };
     // The cluster each cluster moves with: a glyphless drawn cluster is a ligature component,
     // which follows its owner in visual order in both directions, and a zero-width one (a
     // zero-width space) is no letter of its own, so it follows the cluster before it. None
     // follows across the start of the final field: that would make it part of the tab.
-    let start = ids[..end].iter().rposition(|&i| slots[i].tab && !hangs[i]).map_or(0, |i| i + 1);
-    // Keep the tab boundary even if its entire field is invisible. A glyphless
-    // ligature continuation still contributes to its owner, unlike a trailing zero-width space.
+    let start = ids[..last_ink].iter().rposition(|&i| slots[i].tab && !hangs[i]).map_or(0, |i| i + 1);
     let zero_width = |i: usize| slots[i].advance <= 0.0;
-    let visible = |&i: &usize| slots[i].ink && (slots[i].first.is_none() || !zero_width(i));
-    let Some(offset) = ids[start..=end].iter().rposition(visible) else { return 0.0 };
-    let last_ink = start + offset;
     let mut head: Vec<usize> = Vec::with_capacity(ids.len());
     for (j, &i) in ids.iter().enumerate() {
         let follows = slots[i].ink && (slots[i].first.is_none() || zero_width(i));
@@ -950,7 +945,23 @@ impl Para<'_> {
     pub(super) fn place_line(&self, optical: &mut crate::optical::Cache, out: &mut TextLayout, line: &Line<'_>, f: &LineFrame) {
         let env = self.env;
         let m = *line.metrics();
-        let slots = collect_kern_slots(line, self);
+        let mut slots = collect_kern_slots(line, self);
+        if env.wraps && f.last && self.ps.align == TextAlign::JustifyAll {
+            // A trailing zero-width space may have a glyph. Let the blanks before
+            // it hang before measuring or rounding the line. Keep an empty tab
+            // field anchored, and leave glyphless ligature continuations alone.
+            for slot in slots.iter_mut().rev() {
+                if slot.tab {
+                    break;
+                }
+                if slot.ink {
+                    if slot.first.is_none() || slot.advance != 0.0 || self.text_of(slot.text_range.clone()) != "\u{200B}" {
+                        break;
+                    }
+                    slot.ink = false;
+                }
+            }
+        }
         let mut kern_px = self.kerning(optical, &slots);
         let hangs = hanging_slots(&slots);
         let justified = matches!(self.ps.align, TextAlign::JustifyLeft | TextAlign::JustifyCenter | TextAlign::JustifyRight | TextAlign::JustifyAll);
