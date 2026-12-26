@@ -997,8 +997,10 @@ fn filesystem_command_paths_and_profiles_fail_closed() {
 #[test]
 fn migrate_presets_is_allowed_only_without_parameters() {
     let migrate = |p: serde_json::Value| authorize_desktop_engine_command("edit.presets.migratePresets", &p);
-    assert!(migrate(serde_json::json!({})).is_ok());
-    for key in ["path", "file"] {
+    for none in [serde_json::json!({}), serde_json::Value::Null] {
+        assert!(migrate(none).is_ok());
+    }
+    for key in ["path", "file", "merge"] {
         assert!(migrate(serde_json::json!({ key: "presets.json" })).is_err(), "{key}");
     }
 }

@@ -9,10 +9,21 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::shortcut_dispatch::tests::{app_harness, tap};
 
+/// The automation rule for this item: refused with parameters, so the box must open without passing any.
+fn only_without_parameters(id: &str, params: &serde_json::Value) -> photocraft_engine::Result<()> {
+    let refused = id == "edit.presets.migratePresets" && *params != json!({});
+    if refused { Err(photocraft_engine::EngineError::Other(format!("refused with {params}"))) } else { Ok(()) }
+}
+
 #[test]
 fn migrate_presets_opens_a_box_that_enter_and_escape_close() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let mut h = app_harness(PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default()));
+    let services = crate::Services {
+        automation_authorize: Some(only_without_parameters),
+        automation_command: Some(Box::new(only_without_parameters)),
+        ..Default::default()
+    };
+    let mut h = app_harness(PhotocraftApp::new(photocraft_engine::Session::new(), services));
     for (document, key) in [(false, Key::Enter), (true, Key::Escape)] {
         if document {
             h.state_mut().run("file.new", json!({"width": 16, "height": 16})).unwrap();
@@ -27,7 +38,7 @@ fn migrate_presets_opens_a_box_that_enter_and_escape_close() {
         };
         assert_eq!(reply["ok"], true, "document {document}: {reply}");
         h.run_steps(4);
-        let alert = h.get_by_role(Role::Dialog);
+        let alert = h.get_by_role_and_label(Role::Dialog, "PhotoCraft");
         assert!(alert.query_by_label_contains("no presets to migrate").is_some(), "document {document}: the box says why");
         // Close is the title bar's own button.
         let buttons: Vec<_> = alert.query_all_by_role(Role::Button).filter_map(|b| b.accesskit_node().label()).filter(|label| label != "Close").collect();
