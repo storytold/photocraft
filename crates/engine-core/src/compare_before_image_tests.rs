@@ -639,13 +639,14 @@ fn what_reaches_past_the_canvas_does_not_show_in_the_added_area() {
     }
 }
 
-/// A document can open with a selection, as Image > Duplicate makes one: it is not part of its picture.
+/// A document can be added with a selection: it is not part of its picture.
 #[test]
 fn the_opened_selection_is_not_in_the_opened_before() {
     let mut s = painted();
     run(&mut s, "select.all", json!({}));
-    run(&mut s, "image.duplicate", json!({}));
-    assert!(s.active().unwrap().doc.selection.is_some(), "the duplicate opens with one");
+    let selected = s.active().unwrap().doc.as_ref().clone();
+    assert!(selected.selection.is_some());
+    s.add_document(selected, None);
     run(&mut s, "document.openBefore", json!({}));
     assert!(s.active().unwrap().doc.selection.is_none());
 }
