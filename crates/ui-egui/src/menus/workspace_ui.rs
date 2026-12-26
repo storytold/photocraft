@@ -1136,6 +1136,10 @@ mod workspace_id_clash_tests;
 mod delete_workspace_nothing_left_tests;
 
 #[cfg(test)]
+#[path = "workspace_command_replies_tests.rs"]
+mod workspace_command_replies_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

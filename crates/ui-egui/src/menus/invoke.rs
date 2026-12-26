@@ -514,7 +514,12 @@ fn invoke_shell_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     }
     // The four commands the framework's workspace set owns keep their menu ids on this path.
     let owned = photocraft_engine::prefs::theme_ids::command_id(id);
-    if owned != id
+    // #31115: the short ids (`workspace.new`, `workspace.delete`, `workspace.lock`,
+    // `workspace.reset`) answer the same result as their `window.workspace.*` names, so scripts
+    // and the control protocol see the outcome instead of `null`; the menu/shortcut source still
+    // runs them through `run_fired`, which keeps a refusal in the status bar.
+    let workspace_short = matches!(id, "workspace.new" | "workspace.delete" | "workspace.lock" | "workspace.reset");
+    if (owned != id || workspace_short)
         && let Some(result) = crate::workspace_ui::run_command(app, ctx, &CommandRef::with_params(owned, params.clone()))
     {
         return Some(result);
