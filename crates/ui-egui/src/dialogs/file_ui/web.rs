@@ -18,14 +18,15 @@ use serde_json::{Value, json};
 
 use super::{PhotocraftApp, web_preview};
 
-/// The engine's name of each format; the one table `options_of` and `params_of` share.
+/// The engine's name of each format; the one table `options_of` and `params_of` share. In the order of the
+/// dialog's format list (`WebFormat::ALL`), so both read the same.
 const WEB_FORMATS: [(WebFormat, &str); 6] = [
     (WebFormat::Gif, "gif"),
+    (WebFormat::Jpeg, "jpeg"),
     (WebFormat::Png8, "png8"),
     (WebFormat::Png24, "png24"),
-    (WebFormat::Jpeg, "jpeg"),
-    (WebFormat::WebP, "webp"),
     (WebFormat::Wbmp, "wbmp"),
+    (WebFormat::WebP, "webp"),
 ];
 const PALETTES: [(ColorTable, &str); 5] = [
     (ColorTable::Perceptual, "perceptual"),
@@ -636,6 +637,13 @@ mod table_tests {
         assert_eq!(full.magnification, egui::TextureFilter::Nearest);
         let proxy = pane_filter([2048, 1024], egui::vec2(4096.0, 2048.0));
         assert_ne!(proxy.magnification, full.magnification);
+    }
+
+    /// The engine's format table lists the formats in the order of the dialog's format list (#26480).
+    #[test]
+    fn format_table_follows_the_format_list() {
+        let table: Vec<WebFormat> = WEB_FORMATS.iter().map(|(format, _)| *format).collect();
+        assert_eq!(table, WebFormat::ALL.to_vec());
     }
 
     fn event(edit: ColorTableEdit, colors: &[[u8; 3]]) -> (ColorTableEdit, Vec<[u8; 3]>) {
