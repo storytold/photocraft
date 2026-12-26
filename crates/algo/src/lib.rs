@@ -893,6 +893,17 @@ pub struct Ctx {
     pub alpha: bool,
 }
 
+/// Whether Lens Blur mixes only what `selection` holds. With all of the canvas selected it mixes what lies beside it too, as
+/// without a selection. A selection together with a depth map was not measured (#30684): that one mixes past it as before.
+fn limits_lens_blur(params: &FilterParams, selection: &Surface, canvas: Rect) -> bool {
+    const ROWS: usize = 64;
+    let FilterParams::LensBlur { depth: DepthSource::None, .. } = params else { return false };
+    (canvas.y0..canvas.y1).step_by(ROWS).any(|y| {
+        let rows = Rect::new(canvas.x0, y, canvas.x1, y.saturating_add(ROWS as i32).min(canvas.y1));
+        selection.read_region(rows).iter().any(|share| *share < 1.0)
+    })
+}
+
 /// Lens Blur with `params`, mixing only what `selected` covers of the window `src` (all of it without one).
 fn lens_blur(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx, selected: Option<&Image>) -> Vec<f32> {
     let FilterParams::LensBlur {
@@ -1577,6 +1588,7 @@ fn apply_tiled_with_impl(
     #[cfg(not(target_arch = "wasm32"))]
     let (step_x, step_y) = sharpen.as_ref().map_or((step_x, step_y), |(plan, _)| plan.tile_size(tile));
     let tiles = output_tiles(area, step_x, step_y);
+    let mixed = selection.filter(|sel| limits_lens_blur(params, sel, bounds));
     // Tiles finished so far, for progress reported per tile (from any worker thread).
     let finished = std::sync::atomic::AtomicUsize::new(0);
     let total = tiles.len().max(1);
@@ -1659,11 +1671,8 @@ fn apply_tiled_with_impl(
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
                 }
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
-                FilterParams::LensBlur { depth, .. } => {
-                    // A selection together with a depth map was not measured (#30684): that one mixes past it as before.
-                    let selected = selection
-                        .filter(|_| depth == DepthSource::None)
-                        .map(|sel| extent.map_or_else(|| Image::read(sel, src.rect), |e| Image::read_clamped(sel, src.rect, e)));
+                FilterParams::LensBlur { .. } => {
+                    let selected = mixed.map(|sel| extent.map_or_else(|| Image::read(sel, src.rect), |e| Image::read_clamped(sel, src.rect, e)));
                     Some(lens_blur(params, src, *t, &ctx, selected.as_ref()))
                 }
                 _ => Some(kernel(params, src, *t, &ctx)),

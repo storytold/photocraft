@@ -34,6 +34,19 @@ fn an_edge_well_inside_the_selection_blurs_as_without_one() {
     assert_eq!(blurred(&halves(), Some(&selection(|_| 1.0))), free);
 }
 
+/// A layer can have pixels beside the canvas. They count at its edge, unless a part of the canvas is not selected.
+#[test]
+fn a_selection_of_the_whole_canvas_is_like_none() {
+    let beside = Rect::new(CANVAS.x1, CANVAS.y0, CANVAS.x1 + 30, CANVAS.y1);
+    let mut wide = halves();
+    wide.fill_rect(beside, &[0.5]);
+    let row = |sel: Option<&Surface>| middle_row(&apply_in(&wide, &lens(15.0), CANVAS, CANVAS, sel, CANVAS.union(&beside)));
+    let free = row(None);
+    assert_ne!(free, blurred(&halves(), None), "the pixels beside the canvas count");
+    assert_eq!(row(Some(&selection(|_| 1.0))), free);
+    assert_ne!(row(Some(&selection(|x| f32::from(u8::from(x > 5)))))[150..], free[150..]);
+}
+
 /// Not measured, so it stays as it was: with a depth map the blur mixes past the selection.
 #[test]
 fn a_depth_map_mixes_past_the_selection_as_before() {
