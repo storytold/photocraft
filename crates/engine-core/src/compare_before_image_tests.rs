@@ -920,6 +920,35 @@ fn making_before_costs_no_undo_state() {
     assert_eq!(st.memory_bytes(), full, "the image went, no state did");
 }
 
+/// Once the history dropped the state of the opened image, only the kept copy holds its pixels: it is released instead of
+/// costing the undo states that fit, and `document.before` says it is gone.
+#[test]
+fn the_opened_image_is_released_before_it_costs_an_undo_state() {
+    let mut s = crate::session();
+    s.add_document(Document::with_background("wide", Size::new(1200, 40), ColorMode::Rgb, SampleType::U8, Color::WHITE), None);
+    // No first snapshot (History Options), which would hold the opened pixels too.
+    s.active_mut().unwrap().snapshots_mut().clear();
+    for colour in [RED, GREEN, [0.0, 0.0, 1.0, 1.0]] {
+        s.edit("Fill", |doc, _| {
+            let all = doc.bounds();
+            doc.layers[0].surface_mut().unwrap().fill_rect(all, &colour);
+            Ok(())
+        })
+        .unwrap();
+    }
+    let st = s.active_mut().unwrap();
+    let full = st.memory_bytes();
+    // The current picture and three states, each with a picture of its own; the opened image is the first state's.
+    assert_eq!(st.trim_history(), 0, "no limit yet");
+    assert!(st.before_image().is_ok());
+    st.history.max_bytes = full / 4 * 3;
+    assert_eq!(st.trim_history(), 1, "only the state of the opened image went");
+    assert!(st.memory_bytes() <= st.history.max_bytes, "within the limit");
+    assert!(st.before_image().is_err(), "the opened image is gone");
+    assert!(s.execute("document.before", json!({})).is_err());
+    assert!(s.execute("document.openBefore", json!({})).is_err());
+}
+
 /// Making the opened image reads no linked file the session may not open. The comparison asks for it outside a command,
 /// where nothing else checks the file.
 #[test]
@@ -1040,5 +1069,5 @@ fn a_late_font_redraws_the_open_document_that_is_the_opened_one_again() {
     s.refresh_type_layers(&picked);
     let st = s.active().unwrap();
     assert!(matches!(&st.doc.layer(id).unwrap().content, LayerContent::Text(t) if t.cache.is_some()));
-    assert!(Arc::ptr_eq(st.opened_document(), &st.doc));
+    assert!(st.opened_document().is_some_and(|opened| Arc::ptr_eq(opened, &st.doc)));
 }
