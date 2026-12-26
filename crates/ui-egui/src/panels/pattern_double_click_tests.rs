@@ -2,7 +2,7 @@
 //! pattern. It adds no fill layer. A double click on a group row keeps what it did before.
 
 use egui::accesskit::Role;
-use egui::{Event, Modifiers, PointerButton, Pos2};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
@@ -70,6 +70,15 @@ fn a_double_click_opens_the_rename_without_adding_a_layer() -> Result<(), String
     assert_eq!(layers(&h), before, "no fill layer is added");
     assert!(selected(&h).is_some(), "the double click selected the pattern, as a single click does");
     assert_eq!(rename_field(&h).as_deref(), Some(PATTERN), "the rename of that pattern is open");
+
+    let id = selected(&h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(Event::Text("Renamed".into()));
+    h.run_steps(1);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().session.patterns.items.iter().any(|p| Some(&p.id) == id.as_ref() && p.name == "Renamed"), "the rename is committed");
+    assert_eq!(selected(&h), id, "the renamed pattern stays selected");
     Ok(())
 }
 

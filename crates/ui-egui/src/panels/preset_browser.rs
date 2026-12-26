@@ -2666,7 +2666,7 @@ fn moved_key(item_key: &str, dest: &str) -> String {
 
 /// What a command's reply changes in the panel: the selection follows a rename (of the preset, its subgroup or its
 /// folder) and a move to the preset's new folder, a delete clears it, and a new group and a new preset open their
-/// rename.
+/// rename. A pattern's key is its id, which a rename keeps.
 fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event: &PresetEvent<PresetKey>, reply: &Value, rows: &[PresetKey]) {
     // A new shape is the last of its group; its name may be shared (a defined custom shape's), so it has its own key.
     let new_shape = (panel.id == SHAPES.id && matches!(event, PresetEvent::Footer(PresetFooterEvent::New))).then(|| new_shape_key(app, reply)).flatten();
@@ -2710,7 +2710,8 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
         }
     }
     match event {
-        PresetEvent::Rename { key: PresetKey::Item(key), text, .. } if ui.selected.get(panel.id) == Some(key) => {
+        // A pattern row is keyed by id, not by name: its selection needs no change.
+        PresetEvent::Rename { key: PresetKey::Item(key), text, .. } if panel.id != PATTERNS.id && ui.selected.get(panel.id) == Some(key) => {
             // A subgroup preset keeps its qualified key, with the new name in the last segment.
             let text = if panel.id == GRADIENTS.id { gradient_component(text) } else { text.clone() };
             let renamed = match key.rfind(SUBGROUP_SEP) {
