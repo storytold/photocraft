@@ -673,7 +673,7 @@ fn shown_paints(o: &crate::state::ToolOptions, target: Option<&SelectedShape>) -
 pub(crate) fn selected_shape_size(session: &photocraft_engine::Session) -> Option<(f64, f64)> {
     let st = session.active()?;
     let LayerContent::Shape(sh) = &st.doc.layer(st.active_layer?)?.content else { return None };
-    photocraft_text::area::path_bounds(&sh.path).map(|(x0, y0, x1, y1)| (x1 - x0, y1 - y0))
+    crate::vector_ui::outline_bounds(&sh.path).map(|b| (b.width(), b.height()))
 }
 
 /// The Pen family's Shape-mode stroke width and stroke type cells (#12907), in the Shape tools' unit

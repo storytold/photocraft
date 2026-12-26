@@ -329,12 +329,10 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
 
 /// The W / H the Pen Shape-mode bar shows (#12907): the size of the shape being drawn, else the
 /// selected shape layer's (#26846), 0 px when there is neither. The Pen and the Curvature Pen draw
-/// into `app.ui.pen`, measured with the crate's one finite-guarded path bounds helper
-/// (`photocraft_text::area::path_bounds`, anchors and handles): the measured shapes are straight
-/// (200 × 200 px), and what a handle beyond the anchors or a typed size does was not measured and
-/// changes nothing today. A Freeform Pen trace is not a path while the pointer is down: the tool
-/// keeps its live points in its own outline draft and fits them into a path only when the pass
-/// ends, so that tool's row measures the draft's points and falls back to `app.ui.pen` (the fitted
+/// into `app.ui.pen`, measured along the curve: a handle that reaches past it does not count. What
+/// a typed size does was not measured and changes nothing today. A Freeform Pen trace is not a path
+/// while the pointer is down: the tool keeps its live points in its own outline draft and fits them
+/// into a path only when the pass ends, so that tool's row measures the draft's points and falls back to `app.ui.pen` (the fitted
 /// path of a trace whose commit failed) once no trace is in progress.
 fn pen_shape_size(app: &PhotocraftApp, tool: Tool) -> (f64, f64) {
     if tool == Tool::FreeformPen
@@ -345,7 +343,7 @@ fn pen_shape_size(app: &PhotocraftApp, tool: Tool) -> (f64, f64) {
     let Some(pen) = app.ui.pen.as_ref().filter(|p| !p.draft.knots.is_empty()) else {
         return crate::shape_options::selected_shape_size(&app.session).unwrap_or((0.0, 0.0));
     };
-    photocraft_text::area::path_bounds(&super::pen_path(pen)).map_or((0.0, 0.0), |(x0, y0, x1, y1)| (x1 - x0, y1 - y0))
+    super::outline_bounds(&super::pen_path(pen)).map_or((0.0, 0.0), |b| (b.width(), b.height()))
 }
 
 /// The box the Freeform Pen's live trace covers, from the points the tool paints between presses

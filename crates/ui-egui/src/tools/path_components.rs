@@ -497,15 +497,16 @@ fn selected_subpaths(path: &Path, heads: &[usize]) -> Vec<usize> {
     path.components().into_iter().filter(|c| heads.contains(&c.start)).flatten().collect()
 }
 
-/// The selected components' box `[x0, y0, x1, y1]` (their anchors and handles, document pixels) and their path: what
+/// The selected components' box `[x0, y0, x1, y1]` (their outline, document pixels) and their path: what
 /// Properties shows and edits for them (#13296). `None` with no component selected, or for a Type Path's, which
 /// `path.transform` does not reach.
 pub(crate) fn selected_bounds(app: &PhotocraftApp) -> Option<(PathRef, [f64; 4])> {
     let (r, path, heads) = selected(app).filter(|(r, ..)| !matches!(r, PathRef::TypePath(_)))?;
     let mut picked = path.clone();
     picked.subpaths = selected_subpaths(&path, &heads).into_iter().map(|s| path.subpaths[s].clone()).collect();
-    let (x0, y0, x1, y1) = picked.control_bounds()?;
-    Some((r, [x0, y0, x1, y1]))
+    let b = crate::vector_ui::outline_bounds(&picked)?;
+    let end = |from: f64, to: f64| if to - from > crate::layer_props_ui::FLAT { to } else { from };
+    Some((r, [b.x0, b.y0, end(b.x0, b.x1), end(b.y0, b.y1)]))
 }
 
 /// Maps the selected components through `matrix` (`[a, b, c, d, e, f]`), each anchor with its handles, in one History

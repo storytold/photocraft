@@ -301,6 +301,42 @@ fn w_and_h_show_zero_for_no_shape_and_the_live_size_while_drawing() {
     }
 }
 
+/// #33438: a curved shape's sizes are those of its curve, here the pixels it fills, not of the handles that reach
+/// past it: in the bar while it is drawn and once it is a layer, and in Properties for the layer and its component.
+#[test]
+fn a_curved_shape_is_measured_along_its_curve() {
+    let mut h = bar(Tool::CurvaturePen);
+    pick_mode(&mut h, "Shape");
+    for at in [[200.0, 70.0], [300.0, 120.0], [240.0, 230.0]] {
+        testing::click(h.state_mut(), at, Modifiers::NONE);
+    }
+    h.run_steps(2);
+    let drawn = super::pen_path(h.state().ui.pen.as_ref().expect("still being drawn"));
+    let ((x0, _, x1, _), width) = (drawn.control_bounds().unwrap(), field_number(&h, "W:"));
+    assert!(width < x1 - x0 - 1.0, "the open curve reads {width}, its handles span {}", x1 - x0);
+
+    testing::click(h.state_mut(), [200.0, 70.0], Modifiers::NONE); // close
+    h.run_steps(3);
+    let shown = [field_number(&h, "W:"), field_number(&h, "H:")];
+    let app = h.state_mut();
+    let st = app.session.active().unwrap();
+    let id = st.active_layer.unwrap();
+    let filled = photocraft_compose::bounds::content_bounds(st.doc.layer(id).unwrap().surface().unwrap());
+    let filled = [filled.x0, filled.y0, filled.x1, filled.y1].map(f64::from);
+    let frame = crate::layer_props_ui::current_frame(app, id).unwrap();
+    assert!(frame.iter().zip(filled).all(|(a, b)| (a - b).abs() <= 1.0), "Properties reads {frame:?}, the shape fills {filled:?}");
+    let [x0, y0, x1, y1] = frame;
+    assert!((shown[0] - (x1 - x0)).abs() < 1.0 && (shown[1] - (y1 - y0)).abs() < 1.0, "the bar reads {shown:?}, Properties {frame:?}");
+
+    // What a typed W runs: the curve, not its handles, gets the size.
+    app.run("edit.transform", json!({"layer": id.0, "rect": frame, "quad": [[x0, y0], [x0 + 50.0, y0], [x0 + 50.0, y1], [x0, y1]]})).unwrap();
+    let narrow = crate::layer_props_ui::current_frame(app, id).unwrap();
+    assert!(narrow.iter().zip([x0, y0, x0 + 50.0, y1]).all(|(a, b)| (a - b).abs() < 0.01), "50 px wide from {frame:?}: {narrow:?}");
+    app.ui.tool = Tool::PathSelection;
+    testing::click(app, [x0 + 25.0, 150.0], Modifiers::NONE);
+    assert_eq!(crate::layer_props_ui::component_box(app), Some(narrow), "its component reads the same");
+}
+
 /// A Freeform Pen trace that is still under the pointer (#12907 review): while a trace is being
 /// dragged its points live in the Freeform tool's own outline draft, and the shared pen draft holds
 /// nothing until the pass ends, so the row measures the trace being drawn. The number itself is not
