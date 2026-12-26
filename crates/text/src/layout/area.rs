@@ -8,9 +8,26 @@ pub(super) struct LineMetrics {
     pub(super) leading: f32,
 }
 
-/// Most line-breaking passes area type makes for one paragraph, over all its plans (each span
-/// left empty for a word that doesn't fit costs a pass). Past it, words overflow their spans.
+/// Most line-breaking passes area type makes for one paragraph, over all its plans for one
+/// hyphenation (each span left empty for a word that doesn't fit costs a pass); each hyphenation
+/// pass of the paragraph starts the count again, and a break for a hyphen's room doesn't count.
+/// Past it, words overflow their spans.
 pub(super) const MAX_AREA_PASSES: usize = 32;
+
+/// What bounds and narrows the passes of [`break_area`].
+#[derive(Clone, Copy)]
+pub(super) struct AreaPasses<'a> {
+    /// Passes left, shared by the paragraph's calls for one hyphenation.
+    pub(super) budget: &'a std::cell::Cell<usize>,
+    /// Lines broken narrower than their span, for the hyphen that ends them: each line's index
+    /// and the advance (shaped px) taken off.
+    pub(super) tight: &'a [(usize, f32)],
+}
+
+/// The advance taken off line `line`'s width by `tight` (each a line's index and an advance).
+pub(super) fn tight_room(tight: &[(usize, f32)], line: usize) -> f32 {
+    tight.iter().find(|t| t.0 == line).map_or(0.0, |t| t.1)
+}
 
 /// Most rows one area paragraph is planned on.
 const MAX_AREA_ROWS: usize = 4096;
@@ -82,7 +99,8 @@ struct Need {
 /// later span holds but another span of the shape would means the shape is full: it and the rest are
 /// hidden. Only a word no span holds overflows its span. Parley doesn't report a line's
 /// trailing whitespace while breaking, so overflowing lines are found after a pass and the
-/// paragraph broken again; `budget` (shared by the paragraph's calls) bounds the passes.
+/// paragraph broken again; `passes.budget` (shared by the paragraph's calls for one hyphenation,
+/// and refilled for each hyphenation pass) bounds the passes.
 ///
 /// Horizontal scale applies after shaping, so each line breaks at its span width divided by
 /// `scale`; widths compared with spans are the scaled ones.
@@ -95,15 +113,16 @@ pub(super) fn break_area(
     indents: (f32, f32),
     min_width: f32,
     scale: f32,
-    budget: &std::cell::Cell<usize>,
+    passes: AreaPasses<'_>,
 ) -> (Vec<Slot>, bool) {
+    let AreaPasses { budget, tight } = passes;
     let inset = indents.0 + indents.1;
     let mut rows = AreaRows { area, m, min_width, next: from, rows: Vec::new(), done: false };
     // Every row of the shape from its top, whatever paragraph came before (found lazily).
     let mut shape_rows = AreaRows { area, m, min_width, next: area.bounds[1], rows: Vec::new(), done: false };
     let mut needs: Vec<Need> = Vec::new();
     loop {
-        let (slots, overflow) = break_area_pass(layout, &mut rows, inset, scale, &needs);
+        let (slots, overflow) = break_area_pass(layout, &mut rows, inset, scale, &needs, tight);
         budget.set(budget.get().saturating_sub(1));
         // Each line's text start and scaled width without its trailing whitespace.
         let lines: Vec<(usize, f32)> = layout
@@ -149,8 +168,15 @@ pub(super) fn break_area(
 }
 
 /// One pass of [`break_area`]: each line in the next span, skipping spans too narrow for a
-/// line in `needs` when a later span holds it.
-fn break_area_pass(layout: &mut Layout<RunBrush>, rows: &mut AreaRows<'_>, inset: f32, scale: f32, needs: &[Need]) -> (Vec<Slot>, bool) {
+/// line in `needs` when a later span holds it, and each line in `tight` broken narrower.
+fn break_area_pass(
+    layout: &mut Layout<RunBrush>,
+    rows: &mut AreaRows<'_>,
+    inset: f32,
+    scale: f32,
+    needs: &[Need],
+    tight: &[(usize, f32)],
+) -> (Vec<Slot>, bool) {
     #[cfg(test)]
     AREA_PASSES.with(|c| c.set(c.get() + 1));
     let mut slots: Vec<Slot> = Vec::new();
@@ -179,7 +205,7 @@ fn break_area_pass(layout: &mut Layout<RunBrush>, rows: &mut AreaRows<'_>, inset
             (row, span) = (r, j);
             continue;
         }
-        br.state_mut().set_line_max_advance(width / scale);
+        br.state_mut().set_line_max_advance((width / scale - tight_room(tight, slots.len())).max(0.0));
         if br.break_next().is_none() {
             break;
         }

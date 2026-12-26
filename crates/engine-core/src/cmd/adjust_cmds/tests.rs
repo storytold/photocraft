@@ -175,6 +175,37 @@ fn match_color_from_another_document() {
     assert!(changed(now, rgba(&s, 10, 10)) < 2.0 / 255.0);
 }
 
+/// The opponent-space transfer with a source is measured on 8-bit documents (#25763); a 16- or
+/// 32-bit source or target keeps the Lab transfer it had before.
+#[test]
+fn match_color_with_a_source_keeps_the_lab_transfer_past_8_bit() {
+    for (target_depth, source_depth) in [(8, 8), (16, 16), (8, 16), (16, 8), (32, 32)] {
+        let mut s = session(target_depth, "rgb");
+        s.execute("file.new", json!({"width": 8, "height": 8, "depth": source_depth})).unwrap();
+        paint(&mut s, |x, y| [0.7 - x as f32 / 20.0, 0.3 + y as f32 / 30.0, 0.2, 1.0]);
+        let source_px = pixels(&s);
+        s.execute("document.activate", json!({"document": 0})).unwrap();
+        let before = pixels(&s);
+        s.execute("image.adjustments.matchColor", json!({"source": 1})).unwrap();
+        let after = pixels(&s);
+
+        let o = MatchColor::default();
+        let mut lab = before.clone();
+        tone::match_color(&mut lab, &tone::lab_stats(&before, None).unwrap(), Some(&tone::lab_stats(&source_px, None).unwrap()), &o);
+        let mut opponent = before.clone();
+        tone::match_color_to_source(&mut opponent, &tone::match_stats(&before, None).unwrap(), &tone::match_stats(&source_px, None).unwrap(), &o);
+        let off = |want: &[[f32; 4]]| after.iter().zip(want).map(|(&a, &b)| changed(a, b)).fold(0.0, f32::max);
+        let case = format!("{target_depth}-bit target, {source_depth}-bit source");
+        // The two transfers give clearly different colours here, so the closer one is the one used.
+        assert!(off(&lab).max(off(&opponent)) > 0.05, "{case}: the transfers differ");
+        if target_depth == 8 && source_depth == 8 {
+            assert!(off(&opponent) < 1.5 / 255.0, "{case}: the measured transfer");
+        } else {
+            assert!(off(&lab) < 1.5 / 255.0, "{case}: the Lab transfer");
+        }
+    }
+}
+
 #[test]
 fn hdr_toning_rejects_unknown_keys_before_flattening() {
     let mut s = session(16, "rgb");
@@ -961,8 +992,10 @@ fn curves_on_grey_targets_ignore_the_document_colour_mode() {
     }
 }
 
+/// #26049: Localized Color Clusters changes how the colour matches, not where: the same colour far from the clicked
+/// point changes as the clicked one does, and Range is ignored.
 #[test]
-fn replace_color_localized_clusters_only_change_the_colour_near_the_sample() {
+fn replace_color_localized_clusters_change_the_colour_far_from_the_sample_too() {
     // The same cream on the left (x < 8) and the right (x ≥ 40), grey between.
     let cream = [0.9, 0.88, 0.79, 1.0];
     let mut s = session(8, "rgb");
@@ -974,21 +1007,21 @@ fn replace_color_localized_clusters_only_change_the_colour_near_the_sample() {
     s.execute("image.adjustments.replaceColor", shift.clone()).unwrap();
     assert!(changed(rgba(&s, 3, 16), left) > 0.05 && changed(rgba(&s, 44, 16), right) > 0.05);
     s.execute("edit.undo", json!({})).unwrap();
-    // Picked on the left with Range 50 % (24 px): only the left cream changes.
+    // Picked on the left with Range 50 % (24 px): the right cream changes too.
     let mut local = shift.clone();
     local["points"] = json!([[2, 16]]);
     local["localized"] = json!(true);
     local["range"] = json!(50);
     s.execute("image.adjustments.replaceColor", local.clone()).unwrap();
     assert!(changed(rgba(&s, 3, 16), left) > 0.05, "near the sample");
-    assert_eq!(rgba(&s, 44, 16), right, "the same colour far from the sample");
+    assert!(changed(rgba(&s, 44, 16), right) > 0.05, "the same colour far from the sample");
     assert_eq!(rgba(&s, 20, 16), grey);
     s.execute("edit.undo", json!({})).unwrap();
-    // Inside a selection that doesn't start at the origin the sample stays where it was picked.
+    // Inside a selection that doesn't start at the origin both creams inside it change.
     s.execute("select.rect", json!({"x": 1, "y": 4, "width": 46, "height": 24})).unwrap();
     s.execute("image.adjustments.replaceColor", local).unwrap();
     assert!(changed(rgba(&s, 3, 16), left) > 0.05);
-    assert_eq!(rgba(&s, 44, 16), right);
+    assert!(changed(rgba(&s, 44, 16), right) > 0.05);
     // Without clicked points, localized clusters apply with the sample colour (#26047);
     // malformed points are still refused.
     s.execute("image.adjustments.replaceColor", json!({"localized": true})).unwrap();
@@ -1145,8 +1178,8 @@ fn replace_color_follows_the_click_order_as_color_range_does() {
     assert_eq!(lifted, covered[3], "Replace Color matches black as Color Range does");
 }
 
-/// FredApps review on #10443: Localized Color Clusters with several samples. A matching colour
-/// is replaced only near one of the samples, as in Select › Color Range.
+/// FredApps review on #10443: Localized Color Clusters with several samples. Since #26049 it has no distance fade:
+/// a matching colour far from both samples is replaced too, as Select › Color Range covers it without clusters.
 #[test]
 fn replace_color_localized_clusters_with_several_samples() {
     // Two creams, sampled at x = 2 and x = 24; the first cream again far right (x ≥ 40).
@@ -1165,15 +1198,16 @@ fn replace_color_localized_clusters_with_several_samples() {
     s.execute("image.adjustments.replaceColor", p.clone()).unwrap();
     assert!(changed(rgba(&s, 44, 16), before[2]) > 0.05, "far cream without clusters");
     s.execute("edit.undo", json!({})).unwrap();
-    // Range 20 % of 48 px: within about 10 px of either sample.
-    p["localized"] = json!(true);
-    p["range"] = json!(20);
-    s.execute("image.adjustments.replaceColor", p.clone()).unwrap();
+    // Range 20 % of 48 px is ignored: the far cream changes too.
+    let mut local = p.clone();
+    local["localized"] = json!(true);
+    local["range"] = json!(20);
+    s.execute("image.adjustments.replaceColor", local).unwrap();
     assert!(changed(rgba(&s, 3, 16), before[0]) > 0.05, "near the first sample");
     assert!(changed(rgba(&s, 24, 16), before[1]) > 0.05, "near the second sample");
-    assert_eq!(rgba(&s, 44, 16), before[2], "the same cream far from both samples");
+    assert!(changed(rgba(&s, 44, 16), before[2]) > 0.05, "the same cream far from both samples");
     assert_eq!(rgba(&s, 14, 16), before[3], "grey isn't sampled");
-    // Select › Color Range agrees for the same clicks.
+    // Select › Color Range without clusters agrees for the same clicks.
     s.execute("edit.undo", json!({})).unwrap();
     for k in ["hue", "saturation"] {
         p.as_object_mut().unwrap().remove(k);
@@ -1181,7 +1215,7 @@ fn replace_color_localized_clusters_with_several_samples() {
     s.execute("select.colorRange", p).unwrap();
     let sel = doc(&s).selection.clone().unwrap();
     let covered: Vec<bool> = at.iter().map(|&(x, y)| sel.read_region(Rect::from_xywh(x, y, 1, 1))[0] > 0.5).collect();
-    assert_eq!(covered, [true, true, false, false]);
+    assert_eq!(covered, [true, true, true, false]);
 }
 
 /// #10443 review: with only Subtract from Sample clicks, the dialog's From colour is what the
