@@ -46,7 +46,6 @@ fn trace_contour_is_one_step_that_one_undo_takes_back_and_every_ink_stays_target
     assert!(s.active().unwrap().channel_view.all_inks);
 }
 
-/// Not changed by the fix: one channel that is targeted or named is filtered alone.
 /// Not changed by the fix: one targeted channel is filtered alone. (The command takes no `target` key in its params today, so a named channel isn't pinned.)
 #[test]
 fn trace_contour_on_one_targeted_channel_changes_only_that_channel() {
