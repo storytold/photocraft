@@ -1305,7 +1305,16 @@ impl Document {
         let mut bg = Layer::raster("Background", d.pixel_format());
         bg.locks.transparency = true;
         bg.locks.position = true;
-        if let Some(s) = bg.surface_mut() {
+        if fill.mode == mode
+            && matches!(mode, ColorMode::Cmyk | ColorMode::Lab)
+            && let Some(s) = bg.surface_mut()
+        {
+            // A round trip through sRGB can change ink separations and clip Lab colours.
+            let mut px = Vec::with_capacity(s.channels());
+            px.extend_from_slice(&fill.c[..mode.color_channels()]);
+            px.push(fill.alpha);
+            s.fill_rect(d.bounds(), &px);
+        } else if let Some(s) = bg.surface_mut() {
             let rgba = fill.to_rgb();
             let px = photocraft_raster::from_rgba(&s.format(), [rgba[0], rgba[1], rgba[2], fill.alpha]);
             s.fill_rect(d.bounds(), &px);
@@ -1767,6 +1776,26 @@ mod tests {
         assert_eq!(s.pixel(0, 0), vec![1.0, 1.0, 1.0, 1.0]);
         assert_eq!(s.pixel(99, 49), vec![1.0, 1.0, 1.0, 1.0]);
         assert_eq!(s.pixel(100, 0), vec![0.0; 4]);
+    }
+
+    #[test]
+    fn native_background_keeps_ink_separations_and_out_of_gamut_lab() {
+        let pixel = |mode, depth, fill| {
+            let doc = Document::with_background("Background", Size::new(2, 2), mode, depth, fill);
+            doc.background().unwrap().surface().unwrap().pixel(1, 1)
+        };
+        for (mode, c) in [(ColorMode::Cmyk, [0.2, 0.4, 0.6, 0.8]), (ColorMode::Lab, [0.4, 1.0, 0.0, 0.0])] {
+            for alpha in [1.0, 0.6, 0.0] {
+                let fill = Color { mode, c, alpha };
+                let mut expected = c[..mode.color_channels()].to_vec();
+                expected.push(alpha);
+                for depth in [SampleType::U8, SampleType::U16] {
+                    assert_eq!(pixel(mode, depth, fill), expected, "{mode:?} {depth:?}");
+                }
+            }
+            let rgb = Color::rgba(0.2, 0.4, 0.6, 0.8);
+            assert_eq!(pixel(mode, SampleType::U16, rgb), pixel(mode, SampleType::U16, rgb.in_mode(mode)));
+        }
     }
 
     /// The Background is the locked bottom pixel layer, whatever it is called.
