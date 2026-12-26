@@ -120,6 +120,8 @@ fn cancel_keeps_the_selected_layer_document_history_and_tool_settings() {
     let doc = before.doc.clone();
     let selected = before.active_layer;
     let history = before.history.entries();
+    // Choosing the tool brings in the shape tools' stroke; the dialog itself must change no option.
+    crate::tool_memory::select(&mut app, crate::state::Tool::Polygon);
     let tools = serde_json::to_value(&app.ui.tool_options).unwrap();
     let id = open_polygon(&mut app);
     set(&mut app, id, json!({"width": 250, "height": 90, "fromCenter": true}));
