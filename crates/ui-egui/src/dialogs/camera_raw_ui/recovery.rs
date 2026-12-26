@@ -14,7 +14,7 @@
 //! Settings read from a record are held to the limits a sidecar's are ([`photocraft_io::camera_raw_xmp::conform`]).
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use super::filmstrip::{marks_differ, same_path, tile_marks};
 use super::{CameraRaw, PhotocraftApp, RawOpen, Target, hosted};
 use photocraft_io::camera_raw_xmp::Marks;
+use web_time::Instant;
 
 /// The open review's record.
 const LIVE: &str = "review.json";
