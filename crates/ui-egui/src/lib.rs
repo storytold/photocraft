@@ -1575,6 +1575,8 @@ mod options_bar_label_drag_focus_tests;
 #[cfg(test)]
 mod options_bar_scrub_modifier_mid_drag_tests;
 #[cfg(test)]
+mod options_bar_size_empty_text_tests;
+#[cfg(test)]
 mod options_bar_size_stroke_rounding_tests;
 #[cfg(test)]
 mod options_bar_strict_field_invalid_entry_tests;
