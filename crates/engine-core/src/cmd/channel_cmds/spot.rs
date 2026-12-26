@@ -1,4 +1,6 @@
-use super::manage::{fix_view_now, gray_document};
+use photocraft_color::SampleType;
+
+use super::manage::{fix_view_now, gray_document, multichannel_document_of};
 use super::planes::{channel_format, edit_mode, plane_surface, read_plane, tone};
 use super::refs::{ChanRef, alpha_index, bad, gray_plane, native_pixels};
 use super::view::{ChannelTarget, ChannelView, color_names};
@@ -122,34 +124,66 @@ pub(super) fn split(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "documents": made }))
 }
 
-/// Open grayscale documents with the active document's size, active first.
-pub(super) fn mergeable(s: &Session) -> Vec<usize> {
-    let Some(a) = s.active() else { return Vec::new() };
-    let ok = |d: &DocState| d.doc.mode == ColorMode::Grayscale && d.doc.size == a.doc.size;
-    let mut v: Vec<usize> = s.active_index().into_iter().filter(|_| ok(a)).collect();
-    v.extend(s.documents().iter().enumerate().filter(|(i, d)| Some(*i) != s.active_index() && ok(d)).map(|(i, _)| i));
+/// Why `doc` can't be a channel of a merge with documents like `like`, or `None` when it can
+/// (#32099). As in the reference application a source is a grayscale document of the same size and
+/// bit depth holding a Background alone: the merge closes it, so a layered one would lose its
+/// layers. Resolution and alpha channels don't matter (only the gray channel is used). A document
+/// without layers, which the reference was not measured with, is still taken as before.
+pub fn merge_misfit(doc: &Document, like: &Document) -> Option<&'static str> {
+    let flat = match doc.layers.as_slice() {
+        [] => true,
+        [l] => doc.is_background(l.id),
+        _ => false,
+    };
+    if doc.mode != ColorMode::Grayscale || doc.size != like.size {
+        Some("is not a grayscale document of the same size")
+    } else if doc.depth != like.depth {
+        Some("has another bit depth")
+    } else if !flat {
+        Some("has more than a Background layer: flatten it first")
+    } else {
+        None
+    }
+}
+
+/// The documents Merge Channels takes ([`merge_misfit`] against the active one), active first;
+/// none when the active document itself does not qualify.
+pub fn mergeable(s: &Session) -> Vec<usize> {
+    let (Some(a), Some(ai)) = (s.active(), s.active_index()) else { return Vec::new() };
+    if merge_misfit(&a.doc, &a.doc).is_some() {
+        return Vec::new();
+    }
+    let ok = |d: &DocState| merge_misfit(&d.doc, &a.doc).is_none();
+    let mut v = vec![ai];
+    v.extend(s.documents().iter().enumerate().filter(|(i, d)| *i != ai && ok(d)).map(|(i, _)| i));
     v
 }
 
-/// Merge Channels: grayscale documents of one size become the channels of an RGB, CMYK or Lab
-/// document (extra documents become alpha channels); the sources close.
+/// Merge Channels: flat grayscale documents of one size and depth become the channels of an RGB, CMYK or Lab
+/// document (extra documents become alpha channels), or of a Multichannel one; the sources close.
 pub(super) fn merge(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "channel.merge";
     let mode = match p.get("mode").and_then(Value::as_str).unwrap_or("rgb") {
         "rgb" => ColorMode::Rgb,
         "cmyk" => ColorMode::Cmyk,
         "lab" => ColorMode::Lab,
+        "multichannel" => ColorMode::Multichannel,
         other => return Err(bad(cmd, format!("unknown mode `{other}`"))),
     };
+    // Multichannel takes every document it is given, one channel each, from two (#32100); the
+    // other modes one document per colour channel, and extra ones become alpha channels.
+    let multichannel = mode == ColorMode::Multichannel;
+    let fewest = if multichannel { MULTICHANNEL_FEWEST } else { mode.color_channels() };
     let srcs: Vec<usize> = match p.get("documents").and_then(Value::as_array) {
         Some(a) => a
             .iter()
             .map(|v| v.as_u64().map(|i| i as usize).filter(|i| *i < s.documents().len()).ok_or_else(|| bad(cmd, "bad document index")))
             .collect::<Result<_>>()?,
+        None if multichannel => mergeable(s),
         None => mergeable(s).into_iter().take(mode.color_channels()).collect(),
     };
-    if srcs.len() < mode.color_channels() {
-        return Err(bad(cmd, format!("{mode:?} needs {} grayscale documents, got {}", mode.color_channels(), srcs.len())));
+    if srcs.len() < fewest {
+        return Err(bad(cmd, format!("{mode:?} needs {fewest} grayscale documents, got {}", srcs.len())));
     }
     // Each source closes by its *current* index, so a repeated index would shift the later
     // removals onto a document that was never named (#934). Refuse it rather than guess.
@@ -161,11 +195,14 @@ pub(super) fn merge(s: &mut Session, p: &Value) -> Result<Value> {
     let Some(first) = srcs.first().and_then(|&i| s.documents().get(i)).map(|d| d.doc.clone()) else {
         return Err(bad(cmd, "bad document index"));
     };
+    if multichannel && first.depth == SampleType::F32 {
+        return Err(bad(cmd, "Multichannel is not available for 32-bit documents"));
+    }
     let mut planes = Vec::new();
     for &i in &srcs {
         let d = &s.documents()[i].doc;
-        if d.size != first.size || d.mode != ColorMode::Grayscale {
-            return Err(bad(cmd, format!("\"{}\" is not a grayscale document of the same size", d.name)));
+        if let Some(why) = merge_misfit(d, &first) {
+            return Err(bad(cmd, format!("\"{}\" {why}", d.name)));
         }
         planes.push(gray_plane(d, None, None, ChanRef::Composite)?);
     }
@@ -174,6 +211,11 @@ pub(super) fn merge(s: &mut Session, p: &Value) -> Result<Value> {
         .and_then(Value::as_str)
         .map(str::to_owned)
         .unwrap_or_else(|| crate::file_cmds::untitled_name("Untitled", |n| s.documents().iter().any(|d| d.doc.name == n) || s.held_open_named(n)));
+    if multichannel {
+        let planes: Vec<&[f32]> = planes.iter().map(Vec::as_slice).collect();
+        let out = multichannel_document_of(&name, &first, &planes);
+        return Ok(json!({ "document": add_merged(s, &srcs, out, true) }));
+    }
     let mut out = Document::new(name, first.size, mode, first.depth);
     out.resolution_dpi = first.resolution_dpi;
     let fmt = out.pixel_format();
@@ -199,7 +241,17 @@ pub(super) fn merge(s: &mut Session, p: &Value) -> Result<Value> {
     for (k, pl) in planes[cc..].iter().enumerate() {
         out.channels.push(AlphaChannel::new(format!("Alpha {}", k + 1), plane_surface(pl, area, cf)));
     }
-    let mut close: Vec<usize> = srcs.clone();
+    Ok(json!({ "document": add_merged(s, &srcs, out, false) }))
+}
+
+/// The fewest documents a Multichannel merge takes (#32100).
+pub(super) const MULTICHANNEL_FEWEST: usize = 2;
+
+/// Closes the sources `srcs` and opens the merged document `out`, its first state "Merge Channels";
+/// its index. A Multichannel result (`inks`) shows only its first channel, "Alpha 1", which is the
+/// target, as the reference application leaves it (#32100).
+fn add_merged(s: &mut Session, srcs: &[usize], out: Document, inks: bool) -> usize {
+    let mut close: Vec<usize> = srcs.to_vec();
     close.sort_unstable();
     for i in close.into_iter().rev() {
         s.close(i);
@@ -207,10 +259,25 @@ pub(super) fn merge(s: &mut Session, p: &Value) -> Result<Value> {
     let i = s.add_unsaved_document(out);
     if let Some(result) = s.active_mut() {
         result.history.set_current_label("Merge Channels");
+        if inks {
+            let n = result.doc.channels.len();
+            result.channel_view.alpha_visible = (0..n).map(|k| k == 0).collect();
+            result.channel_view.target = ChannelTarget::Alpha(0);
+            result.channel_view.all_inks = false;
+            fix_view_now(result);
+        }
     }
-    Ok(json!({ "document": i }))
+    i
 }
 
 #[cfg(test)]
 #[path = "merge_name_history_tests.rs"]
 mod merge_name_history_tests;
+
+#[cfg(test)]
+#[path = "merge_candidates_tests.rs"]
+mod merge_candidates_tests;
+
+#[cfg(test)]
+#[path = "merge_multichannel_tests.rs"]
+mod merge_multichannel_tests;

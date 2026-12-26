@@ -242,14 +242,23 @@ pub(super) fn gray_document(name: &str, like: &Document, plane: &[f32]) -> Docum
 /// (#14515): Multichannel, with no layers and one channel "Alpha 1" holding `plane`, at the size,
 /// resolution and depth of `like`. Like the channels Image › Mode › Multichannel makes from a Lab
 /// image, it prints in black and stores ink (`1 - value`), so it shows and reads back as `plane`.
+/// Merge Channels in Multichannel makes the same with one channel per plane, "Alpha 1" to
+/// "Alpha N" (#32100).
 pub(super) fn multichannel_document(name: &str, like: &Document, plane: &[f32]) -> Document {
+    multichannel_document_of(name, like, &[plane])
+}
+
+/// [`multichannel_document`] with one channel per plane of `planes`, "Alpha 1" to "Alpha N".
+pub(super) fn multichannel_document_of(name: &str, like: &Document, planes: &[&[f32]]) -> Document {
     let mut d = Document::new(name, like.size, ColorMode::Multichannel, like.depth);
     d.resolution_dpi = like.resolution_dpi;
-    let mut surface = Surface::new(PixelFormat::new(ColorMode::Grayscale, like.depth, false));
-    let ink: Vec<f32> = plane.iter().map(|v| 1.0 - v.clamp(0.0, 1.0)).collect();
-    surface.write_region(like.bounds(), &ink);
-    surface.prune();
-    d.channels.push(AlphaChannel { spot: Some((Color::BLACK, 0.0)), ..AlphaChannel::new("Alpha 1", surface) });
+    for (k, plane) in planes.iter().enumerate() {
+        let mut surface = Surface::new(PixelFormat::new(ColorMode::Grayscale, like.depth, false));
+        let ink: Vec<f32> = plane.iter().map(|v| 1.0 - v.clamp(0.0, 1.0)).collect();
+        surface.write_region(like.bounds(), &ink);
+        surface.prune();
+        d.channels.push(AlphaChannel { spot: Some((Color::BLACK, 0.0)), ..AlphaChannel::new(format!("Alpha {}", k + 1), surface) });
+    }
     d
 }
 

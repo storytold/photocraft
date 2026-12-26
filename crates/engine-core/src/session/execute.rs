@@ -249,6 +249,9 @@ impl Session {
         {
             return r;
         }
+        if let Some(r) = channel_cmds::merge_call_enabled(self, spec.id, params) {
+            return r;
+        }
         if let Some(r) = crate::type_dynamic_cmds::enabled_for_layer(self, spec.id, params) {
             return r;
         }

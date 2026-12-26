@@ -918,20 +918,19 @@ fn opened_documents_show_their_spot_channels() {
     }
 }
 
-/// Merge Channels is offered from three grayscale documents of one size, the fewest a mode
-/// (RGB or Lab) merges; two never merge (#11451).
+/// Merge Channels is offered from two grayscale documents of one size, the fewest a mode
+/// (Multichannel, #32100) merges; one never merges (#11451). Lab still takes three.
 #[test]
-fn merge_channels_waits_for_three_grayscale_documents() {
+fn merge_channels_waits_for_two_grayscale_documents() {
     let mut s = crate::session();
-    for _ in 0..2 {
-        s.execute("file.new", json!({"width": 8, "height": 8, "mode": "grayscale"})).unwrap();
-    }
+    s.execute("file.new", json!({"width": 8, "height": 8, "mode": "grayscale"})).unwrap();
     s.execute("file.new", json!({"width": 9, "height": 8, "mode": "grayscale"})).unwrap();
     s.set_active(0);
-    let why = s.disabled_reason("channel.merge").expect("two of one size are not enough");
-    assert!(why.contains("three"), "{why}");
+    let why = s.disabled_reason("channel.merge").expect("one of a size is not enough");
+    assert!(why.contains("two"), "{why}");
     s.execute("file.new", json!({"width": 8, "height": 8, "mode": "grayscale"})).unwrap();
     assert!(s.is_enabled("channel.merge"));
+    s.execute("file.new", json!({"width": 8, "height": 8, "mode": "grayscale"})).unwrap();
     s.execute("channel.merge", json!({"mode": "lab"})).unwrap();
     assert_eq!(s.documents().len(), 2, "the three of one size merged; the other is left");
 }
