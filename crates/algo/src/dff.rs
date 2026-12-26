@@ -97,15 +97,33 @@ pub fn upsample_bilinear(g: &[f32], dw: usize, dh: usize, w: usize, h: usize, k:
     if dw == 0 || dh == 0 {
         return out;
     }
-    let inv = 1.0 / k.max(1) as f32;
+    let k = k.max(1);
+    let inv = 1.0 / k as f32;
+    let axis = |len: usize, blocks: usize| {
+        let last = (blocks - 1) as f32;
+        let tail = len % k;
+        // A partial final block moves its centre closer to the previous one.
+        // Only the interval between those two centres has a different spacing.
+        let previous = (last - 0.5) * k as f32;
+        let inv_gap = 2.0 / (k as f32 + tail as f32);
+        move |i: usize| {
+            let centre = i as f32 + 0.5;
+            if tail != 0 && blocks > 1 && centre > previous {
+                (last - 1.0 + (centre - previous) * inv_gap).min(last)
+            } else {
+                (centre * inv - 0.5).clamp(0.0, last)
+            }
+        }
+    };
+    let (grid_x, grid_y) = (axis(w, dw), axis(h, dh));
     par_rows(&mut out, w, 1, |y, row| {
-        let fy = ((y as f32 + 0.5) * inv - 0.5).clamp(0.0, (dh - 1) as f32);
+        let fy = grid_y(y);
         let y0 = fy as usize;
         let y1 = (y0 + 1).min(dh - 1);
         let ty = fy - y0 as f32;
         let (r0, r1) = (&g[y0 * dw..y0 * dw + dw], &g[y1 * dw..y1 * dw + dw]);
         for (x, o) in row.iter_mut().enumerate() {
-            let fx = ((x as f32 + 0.5) * inv - 0.5).clamp(0.0, (dw - 1) as f32);
+            let fx = grid_x(x);
             let x0 = fx as usize;
             let x1 = (x0 + 1).min(dw - 1);
             let tx = fx - x0 as f32;
@@ -919,6 +937,21 @@ mod tests {
         assert!(m.iter().all(|v| (v - 0.2).abs() < 1e-6 || (v - 0.8).abs() < 1e-6));
         let up = upsample_bilinear(&m, dw, dh, w, h, 2);
         assert_eq!(up.len(), w * h);
+    }
+
+    #[test]
+    fn upsampling_uses_the_centres_of_partial_edge_blocks() {
+        // The last pixel forms a block of its own on both axes, centred at (2.5, 2.5).
+        let mut src = [0.0; 9];
+        src[8] = 1.0;
+        let (means, dw, dh) = block_mean(&src, 3, 3, 2);
+        let up = upsample_bilinear(&means, dw, dh, 3, 3, 2);
+        assert_eq!(up[8], 1.0);
+        assert!((up[4] - 1.0 / 9.0).abs() < 1e-6);
+
+        // A partial block on just one axis leaves the regular spacing on the other.
+        let up = upsample_bilinear(&[0.0, 0.0, 0.0, 1.0], 2, 2, 5, 8, 4);
+        assert!((up[3 * 5 + 4] - 0.375).abs() < 1e-6);
     }
 
     #[test]
