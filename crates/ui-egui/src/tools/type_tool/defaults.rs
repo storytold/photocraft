@@ -300,6 +300,16 @@ pub(crate) fn apply_defaults(app: &mut PhotocraftApp, props: &serde_json::Value)
     }
 }
 
+/// Reset Character with no type to format (#32336): the character settings of new type go back to the tool's defaults,
+/// and no document changes. As on a type layer the size and language stay; the colour and the paragraph settings do too.
+pub(super) fn reset_character_defaults(app: &mut PhotocraftApp) {
+    app.ui.type_insertion_style = None;
+    let fresh = crate::state::ToolOptions::default();
+    let o = &mut app.ui.tool_options;
+    (o.type_font, o.type_style, o.type_aa) = (fresh.type_font, fresh.type_style, fresh.type_aa);
+    o.type_style_defaults.retain(|key, value| key == "language" || is_paragraph_setting(key, value));
+}
+
 /// A toggle uses dedicated fields for ligatures and the feature map for the other tags.
 pub(super) fn opentype_props(tag: &str, on: bool) -> serde_json::Value {
     match tag {
@@ -334,7 +344,11 @@ pub(crate) fn remember_opentype_result(app: &mut PhotocraftApp, result: &serde_j
 fn kept_for_new_type(key: &str, value: &serde_json::Value) -> bool {
     !matches!(key, "color" | "metricsAsShown" | "leadingBy" | "baselineShiftBy" | "trackingBy")
         && !(key == "verticalScale" && value.as_f64() == Some(0.0))
-        && !photocraft_engine::type_cmds::apply_para_props(&mut photocraft_doc::text::ParagraphStyle::default(), &json!({ (key): value }))
+        && !is_paragraph_setting(key, value)
+}
+
+fn is_paragraph_setting(key: &str, value: &serde_json::Value) -> bool {
+    photocraft_engine::type_cmds::apply_para_props(&mut photocraft_doc::text::ParagraphStyle::default(), &json!({ (key): value }))
 }
 
 /// The character settings a change gave a type target also become the Type tool's, so the next

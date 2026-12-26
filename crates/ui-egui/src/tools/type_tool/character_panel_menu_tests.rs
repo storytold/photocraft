@@ -504,13 +504,35 @@ fn reset_character_is_greyed_during_an_inline_type_edit() {
 }
 
 #[test]
-fn without_a_type_layer_whole_layer_commands_are_greyed() {
+fn without_a_type_layer_change_text_orientation_is_greyed() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
-    for command in [C::ChangeTextOrientation, C::ResetCharacter] {
-        assert_eq!(state(&app, command), state(&app, command).enabled(false));
-    }
+    let command = C::ChangeTextOrientation;
+    assert_eq!(state(&app, command), state(&app, command).enabled(false));
     assert_eq!(state(&app, C::FauxBold), state(&app, C::FauxBold).enabled(true), "the toggles set the next type's style, as the panel's buttons do");
+}
+
+/// #32336
+#[test]
+fn without_a_type_layer_reset_character_resets_the_next_types_character_settings() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    assert_eq!(state(&app, C::ResetCharacter), state(&app, C::ResetCharacter).enabled(false), "greyed without a document");
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    let new_type = |app: &PhotocraftApp| super::super::defaults::default_style_params(app, &app.ui.tool_options);
+    let kept = json!({"size": 33, "align": "center", "firstLineIndent": 7, "language": "de-DE"});
+    super::super::apply(&mut app, kept, None);
+    let fresh = new_type(&app);
+    let changed = json!({"font": "Other", "fontStyle": "Bold", "digits": "persian", "tracking": 90, "fauxBold": true, "features": {"swsh": true}});
+    super::super::apply(&mut app, changed, None);
+    app.ui.tool_options.type_aa = "none".into();
+    let states = app.session.active().unwrap().history.past_len();
+
+    assert_eq!(state(&app, C::ResetCharacter), state(&app, C::ResetCharacter).enabled(true));
+    fire(&mut app, C::ResetCharacter);
+
+    assert_eq!(new_type(&app), fresh, "only the size, language and paragraph settings stay");
+    assert_eq!(app.ui.tool_options.type_aa, "sharp");
+    assert_eq!(app.session.active().unwrap().history.past_len(), states);
 }
 
 #[test]

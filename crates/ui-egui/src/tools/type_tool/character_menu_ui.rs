@@ -284,12 +284,22 @@ fn toggle_props(command: C, on: bool) -> Option<Value> {
 
 fn can_reset_character(app: &PhotocraftApp) -> bool {
     // The command resets whole layers. Leave the inline editor's character selection alone.
-    app.ui.text_edit.is_none() && crate::menus::is_enabled(app, RESET_CHARACTER)
+    app.ui.text_edit.is_none() && (resets_new_type(app) || crate::menus::is_enabled(app, RESET_CHARACTER))
+}
+
+/// Reset Character is for the next type: a document is open and no type layer is selected (#32336).
+fn resets_new_type(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some() && super::formatting_params(app).is_none()
 }
 
 fn run(app: &mut PhotocraftApp, ctx: &egui::Context, command: C) -> Result<(), String> {
     if command == C::ResetCharacter {
-        if can_reset_character(app) {
+        if !can_reset_character(app) {
+            return Ok(());
+        }
+        if resets_new_type(app) {
+            super::defaults::reset_character_defaults(app);
+        } else {
             let size = app.ui.tool_options.type_size;
             crate::menus::invoke(app, ctx, RESET_CHARACTER, json!({"size": size, "metricsAsShown": true}))?;
         }
