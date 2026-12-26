@@ -20,7 +20,8 @@ fn insert_dollar(h: &mut H, anchor: usize, caret: usize) {
     }
     let ed = app.ui.text_edit.as_mut().expect("the edit starts");
     (ed.anchor, ed.caret) = (anchor, caret);
-    h.run_steps(4);
+    // Longer than the double-click delay, so that the clicks don't add up with those of the glyph before.
+    h.run_steps(40);
     // The grid's cell; the recent row above it shows the glyph as well once it was used.
     let at = h.get_all_by_label("$, U+0024").last().expect("the panel lists the glyph").rect().center();
     h.hover_at(at);
