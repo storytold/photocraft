@@ -56,6 +56,8 @@ fn color_from(space: u16, c: [u16; 4]) -> Color {
             let k = 1.0 - f(c[3]);
             Color::rgb(f(c[0]) * (1.0 - k), f(c[1]) * (1.0 - k), f(c[2]) * (1.0 - k))
         }
+        // Lab in hundredths, with signed a* and b*.
+        7 => crate::channel_map::decode_color(space, c),
         // Grayscale 0–10000.
         8 => {
             let g = 1.0 - (f32::from(c[0]) / 10000.0).clamp(0.0, 1.0);
@@ -63,16 +65,6 @@ fn color_from(space: u16, c: [u16; 4]) -> Color {
         }
         _ => Color::rgb(f(c[0]), f(c[1]), f(c[2])),
     }
-}
-
-fn decode_text(data: &[u8]) -> String {
-    let s = if data.len() >= 2 && data[0] == 0xFE && data[1] == 0xFF {
-        let units: Vec<u16> = data[2..].as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
-        String::from_utf16_lossy(&units)
-    } else {
-        data.iter().map(|&c| c as char).collect()
-    };
-    app_newlines(s.trim_end_matches('\0'))
 }
 
 /// Text read from a file with the app's line breaks: CRLF and CR become LF.
@@ -121,7 +113,7 @@ fn parse_entries(data: &[u8]) -> Option<Vec<Entry>> {
             Some(Entry::Text(Note {
                 author: t.author.iter().map(|&c| c as char).collect(),
                 color: color_from(t.color_space, t.color),
-                text: decode_text(t.data),
+                text: Note::decode_psd_text(t.data),
                 position: [f64::from(t.icon[1]), f64::from(t.icon[0])],
                 popup: [f64::from(t.popup[1]), f64::from(t.popup[0]), f64::from(t.popup[3]), f64::from(t.popup[2])],
                 open: t.open != 0,
@@ -522,6 +514,39 @@ mod tests {
         assert_eq!(parse_anno(&again).unwrap()[..], notes[..1]);
         let n0 = 8 + u32::from_be_bytes(raw[8..12].try_into().unwrap()) as usize;
         assert_eq!(&again[8..], &raw[8..n0]);
+    }
+
+    #[test]
+    fn reads_lab_note_colours_with_signed_chroma() {
+        use craft_psd::annotations;
+
+        let limits = annotations::Limits::default();
+        let template = write_anno(&[Note::default()], &[]).unwrap();
+        let text = annotations::read(&template, limits).unwrap()[0].text().unwrap().unwrap();
+        let lab = |color| annotations::write_text(&annotations::Text { color_space: 7, color, ..text }, limits).unwrap();
+        let white = lab([10000, 0, 0, 0]);
+        let blue = lab([5000, (-2000i16) as u16, (-4000i16) as u16, 0]);
+        let block = annotations::write(&[&white, &blue], limits).unwrap();
+        let notes = parse_anno(&block).unwrap();
+        let rgb = notes[0].color.to_rgb();
+        assert!(rgb.iter().all(|v| *v > 0.99), "{rgb:?}");
+        let [r, g, b] = notes[1].color.to_rgb();
+        assert!(b > g && g > r, "Lab (50, -20, -40) should be blue, got {r}, {g}, {b}");
+        // Little CMS, D50 Lab to sRGB, relative colorimetric, clipped to the display range.
+        for (actual, expected) in [r, g, b].into_iter().zip([0.0, 0.5125, 0.7323]) {
+            assert!((actual - expected).abs() < 0.001, "Lab (50, -20, -40) gave {r}, {g}, {b}");
+        }
+
+        let mut d = Document::new("n", photocraft_doc::Size::new(10, 10), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8);
+        d.notes = notes;
+        let raw = vec![(*b"8BIM", ANNO, Arc::new(block))];
+        assert!(Arc::ptr_eq(&export_blocks(&d, raw.clone()).unwrap()[0].2, &raw[0].2));
+        // A deleted note forces a rewrite. The surviving colour must stay white.
+        d.notes.pop();
+        let exported = export_blocks(&d, raw).unwrap();
+        let kept = parse_anno(&exported[0].2).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].color.to_rgb().iter().all(|v| *v > 0.99));
     }
 
     #[test]
