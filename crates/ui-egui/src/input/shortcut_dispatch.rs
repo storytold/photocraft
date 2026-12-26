@@ -922,6 +922,7 @@ pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
             _ if app.session.active().is_none() => "no document open".into(),
             _ if crate::view_cmds::nothing_to_correct(app, id) => "the pixels are square, so there is nothing to correct".into(),
             "file.closeOthers" if app.session.documents().len() == 1 => "only one document is open".into(),
+            _ if crate::enable_rules::layer_mask_menu_blocks(app, id) => "the Layer Mask menu needs one selected layer without Lock All".into(),
             _ => "not available in the current state".into(),
         },
     )

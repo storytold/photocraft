@@ -47,6 +47,13 @@ fn lock_all_and_no_layer_grey_the_entry_and_a_single_lock_does_not() {
     app.run("select.deselectLayers", json!({})).unwrap();
     assert!(app.session.active().unwrap().doc.selection.is_some());
     assert!(!opens(&app), "no layer, with a selection");
+    // Not measured, so unchanged: a Lock All of the group around the layer.
+    app.run("layer.select", json!({"name": "One"})).unwrap();
+    app.run("layer.new.groupFromLayers", json!({})).unwrap();
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    assert!(!opens(&app), "the locked group itself");
+    app.run("layer.select", json!({"name": "One"})).unwrap();
+    assert!(opens(&app), "a layer in it");
 }
 
 #[test]

@@ -844,7 +844,8 @@ mod tests {
             .collect()
     }
 
-    /// The menu item and the command agree for every selection, whichever of its layers is active:
+    /// The menu item (for Layer Mask `can_run`, which the Layers panel's row menu asks: the Layer menu greys that entry for
+    /// several layers, #30512) and the command agree for every selection, whichever of its layers is active:
     /// an enabled item runs, a greyed one would have changed nothing. (The same selection used to be
     /// greyed or not depending on which layer was active, and Rasterize Layer was enabled for layers
     /// it then refused.)
@@ -899,8 +900,8 @@ mod tests {
                     if copied && cmd != "layer.layerStyle.pasteLayerStyle" {
                         continue;
                     }
-                    // `can_run`: the Layer menu greys Layer Mask for several layers on top of this (#30512).
-                    let enabled = crate::menus::can_run(&app, cmd);
+                    let state = if cmd.starts_with("layer.layerMask.") { crate::menus::can_run } else { crate::menus::is_enabled };
+                    let enabled = state(&app, cmd);
                     let mut s = world(&source, &ids, sel, copied);
                     let before = fingerprint(&s);
                     let r = s.execute(cmd, json!({}));
