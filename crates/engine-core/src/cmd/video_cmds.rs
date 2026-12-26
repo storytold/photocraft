@@ -549,7 +549,7 @@ fn new_from_file(s: &mut Session, p: &Value) -> Result<Value> {
         } else if let Some(t) = &mut doc.timeline {
             grow_duration(t, n);
         }
-        let name = doc.next_layer_name(std::path::Path::new(&path).file_stem().and_then(|s| s.to_str()).unwrap_or("Video"));
+        let name = doc.next_layer_suggestion();
         let mut l = Layer::raster(name, fmt);
         let mut v = VideoData::new(frames, fps);
         v.original_frames = Some(v.frames.clone());
@@ -995,6 +995,8 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod blank_modes_tests;
+#[cfg(test)]
+mod new_from_file_name_tests;
 #[cfg(test)]
 mod render_video_range_tests;
 #[cfg(test)]
