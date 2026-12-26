@@ -4,11 +4,14 @@
 use craft::behavior::geometry::{DraftEvent, DraftKind, DraftPoint, DraftReach, OutlineDraft};
 use craft::behavior::kurbo::Point;
 use craft::behavior::{CancelReason, Cursor, CursorBadge, CursorIcon, PaintedCursor, PointerButton};
+use craft::draw::ui::VectorMode;
 use craft::imaging::ui::select::paint_outline;
 use craft::keymap::Mods;
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft::ui::primitives::Draw;
 use egui::Vec2;
+use photocraft_doc::LayerContent;
+use photocraft_doc::vector::Path;
 
 use super::options::selected_shape;
 use super::pen::pen_path_op;
@@ -28,9 +31,9 @@ pub(crate) enum Admit {
     Busy,
 }
 
-/// An end anchor of an open Work Path subpath: a trace that starts there continues the subpath.
+/// An end anchor of an open subpath of the Work Path or the selected shape: a trace that starts there continues the subpath.
 #[derive(Clone, Copy)]
-struct WorkPathEnd {
+struct PathEnd {
     subpath: usize,
     knot: usize,
     point: Point,
@@ -59,8 +62,8 @@ pub(crate) struct FreeformPenTool {
     pub(crate) target: Option<super::VectorOwner>,
     /// The finished trace (its points and the indices of those reached by a straight segment) until `drain` commits it.
     pub(crate) closed: Option<(Vec<Point>, Vec<usize>)>,
-    /// The Work Path end points and their current selection in this pass.
-    ends: Vec<WorkPathEnd>,
+    /// The end points a trace can continue from, with their current selection in this pass.
+    ends: Vec<PathEnd>,
     /// The subpath and its end knot the press started on, until the trace closes or cancels.
     continuation: Option<(usize, usize)>,
     /// The modifiers of the last pass, to report changes to the draft.
@@ -89,14 +92,36 @@ impl Default for FreeformPenTool {
 
 /// Refuse a Freeform stroke before drawing when its selected shape cannot be edited.
 pub(crate) fn freeform_locked_shape(app: &PhotocraftApp) -> bool {
-    if app.ui.tool_options.vector_mode != craft::draw::ui::VectorMode::Shape || pen_path_op(&app.ui.tool_options).is_none() {
+    if app.ui.tool_options.vector_mode != VectorMode::Shape || pen_path_op(&app.ui.tool_options).is_none() {
         return false;
     }
-    let Some(id) = selected_shape(&app.session) else { return false };
+    selected_shape(&app.session).is_some_and(|id| shape_locked(app, id))
+}
+
+/// Whether the layer's locks refuse an edit of its shape.
+fn shape_locked(app: &PhotocraftApp, id: photocraft_doc::LayerId) -> bool {
     app.session.active().is_some_and(|st| {
         let locks = st.doc.effective_locks(id);
         locks.all || locks.pixels
     })
+}
+
+/// The path a trace can continue: in Path mode the selected Work Path, in Shape mode with New Layer the selected shape's
+/// (#33954). With another operation the trace joins that shape as a subpath of its own; a locked shape takes none.
+fn continued_path(app: &PhotocraftApp) -> Option<(PathRef, &Path)> {
+    if super::targeted_vector_mask_id(app).is_some() {
+        return None;
+    }
+    let doc = &app.session.active()?.doc;
+    match app.ui.tool_options.vector_mode {
+        VectorMode::Path if app.ui.selected_path.as_deref() == Some("work") => Some((PathRef::Work, doc.work_path.as_ref()?)),
+        VectorMode::Shape if pen_path_op(&app.ui.tool_options).is_none() => {
+            let id = selected_shape(&app.session).filter(|id| !shape_locked(app, *id))?;
+            let LayerContent::Shape(shape) = &doc.layer(id)?.content else { return None };
+            Some((PathRef::Layer(id.0), &shape.path))
+        }
+        _ => None,
+    }
 }
 
 impl FreeformPenTool {
@@ -105,21 +130,15 @@ impl FreeformPenTool {
         self.admit = admit;
     }
 
-    /// The measured case is a normal Freeform trace into the displayed Work Path.
-    pub(super) fn work_path_ends(&mut self, app: &PhotocraftApp, document: usize) {
+    /// Finds the ends of [`continued_path`] for this pass.
+    pub(super) fn path_ends(&mut self, app: &PhotocraftApp, document: usize) {
         self.ends.clear();
-        if self.admit != Admit::Open
-            || app.session.active_index() != Some(document)
-            || self.draft.is_open()
-            || app.ui.selected_path.as_deref() != Some("work")
-            || app.ui.tool_options.vector_mode != craft::draw::ui::VectorMode::Path
-            || super::targeted_vector_mask_id(app).is_some()
-        {
+        if self.admit != Admit::Open || app.session.active_index() != Some(document) || self.draft.is_open() {
             return;
         }
-        let Some(path) = app.session.active().and_then(|st| st.doc.work_path.as_ref()) else { return };
+        let Some((target, path)) = continued_path(app) else { return };
         let selection = &app.ui.direct_selection;
-        let work_selected = selection.target == Some(PathRef::Work) && still_valid(app, selection);
+        let path_selected = selection.target == Some(target) && still_valid(app, selection);
         for (subpath, sub) in path.subpaths.iter().enumerate() {
             if sub.closed || sub.knots.len() < 2 {
                 continue;
@@ -128,14 +147,14 @@ impl FreeformPenTool {
             // Each end with the segment it closes off. The last knot comes first, as it wins a tie.
             for (knot, segment) in [(last, last - 1), (0, 0)] {
                 let Some(anchor) = sub.knots.get(knot).map(|k| k.anchor) else { continue };
-                let selected = work_selected && (selection.anchors.contains(&[subpath, knot]) || selection.segment == Some([subpath, segment]));
-                self.ends.push(WorkPathEnd { subpath, knot, point: Point::new(anchor.x, anchor.y), selected });
+                let selected = path_selected && (selection.anchors.contains(&[subpath, knot]) || selection.segment == Some([subpath, segment]));
+                self.ends.push(PathEnd { subpath, knot, point: Point::new(anchor.x, anchor.y), selected });
             }
         }
     }
 
     /// The closest endpoint within the Pen tool's usual screen-point reach; a selected one before any other.
-    fn end_at(&self, pointer: &ToolPointer, cx: &ToolContext<'_>) -> Option<WorkPathEnd> {
+    fn end_at(&self, pointer: &ToolPointer, cx: &ToolContext<'_>) -> Option<PathEnd> {
         if pointer.mods.alt || pointer.mods.cmd || self.draft.is_open() {
             return None;
         }
