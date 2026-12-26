@@ -93,13 +93,13 @@ fn a_refused_call_leaves_a_floating_selection_floating() {
     let (mut s, group, inner, other, style) = session();
     let layers = [group, inner, other];
     lock(&mut s, inner);
-    s.execute("layer.new.layer", json!({})).unwrap();
-    s.execute("edit.fill", json!({"contents": "color", "color": "#000000"})).unwrap();
+    // The white Background has the pixels to float.
+    let background = s.active().unwrap().doc.layers[0].id.0;
+    s.execute("layer.select", json!({"layer": background})).unwrap();
     s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
     s.execute("select.float", json!({"dx": 15, "dy": 0})).unwrap();
     let before = state(&s, layers);
     s.execute("type.paragraphStyle.set", json!({"id": style, "attrs": {"size": 30}})).unwrap_err();
+    assert!(s.active().unwrap().floating.is_some(), "the piece still floats");
     assert_eq!(state(&s, layers), before, "dropping it would be a history state");
-    s.execute("select.drop", json!({})).unwrap();
-    assert_ne!(state(&s, layers), before, "it was still floating");
 }
