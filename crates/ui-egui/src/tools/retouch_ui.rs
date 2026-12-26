@@ -475,7 +475,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
     alt_finger_painting(tool, mods.alt, &mut p);
     alt_swap(tool, mods.alt, &mut p);
     // The layer mask, an alpha channel or the Quick Mask when targeted, as the Brush paints.
-    p["target"] = crate::canvas::paint_target(app);
+    p["target"] = if tool == Tool::Remove { remove_paint_target(app) } else { crate::canvas::paint_target(app) };
     if let (Some(p), Some(Value::Object(extra))) = (p.as_object_mut(), art_history_extra) {
         p.extend(extra);
     }
@@ -752,6 +752,16 @@ fn remove_params(o: &crate::state::ToolOptions, composite: bool, smart_object: b
     json!({"sampleAllLayers": o.sample_all.remove, "newLayer": (o.remove_new_layer || smart_object) && composite})
 }
 
+/// What a Remove stroke fills: the paint target, except that a pixel layer's selected mask stays as it is and the
+/// layer's pixels are filled (#32972).
+pub(crate) fn remove_paint_target(app: &PhotocraftApp) -> Value {
+    let target = crate::canvas::paint_target(app);
+    if crate::brush_refusal::mask_target(&target) && photocraft_engine::channel_cmds::remove_fills_pixels(&app.session, &json!({})) {
+        return json!("pixels");
+    }
+    target
+}
+
 /// Whether the Remove tool's stroke lands on a Smart Object layer, which keeps its own pixels while
 /// the fill goes to a new layer above it (#12555).
 fn remove_on_smart_object(app: &PhotocraftApp) -> bool {
@@ -785,18 +795,22 @@ pub(crate) fn notice_edits_layer(app: &mut PhotocraftApp) {
 }
 
 /// The selection a queued Remove stroke was drawn against. A later selection must not
-/// redirect the queued strokes to a different layer or colour component.
+/// redirect the queued strokes to a different layer or colour component, nor may showing or
+/// hiding the mask move them between the layer's pixels and its mask (#32972).
 #[derive(Clone, PartialEq)]
 pub(crate) struct RemoveTarget {
     doc: photocraft_doc::DocId,
     layer: Option<photocraft_doc::LayerId>,
     channel: photocraft_engine::channel_cmds::ChannelTarget,
     paint: Value,
+    /// What the strokes would fill ([`remove_paint_target`]): it can change while `paint` stays.
+    fill: Value,
 }
 
 fn remove_target(app: &PhotocraftApp) -> Option<RemoveTarget> {
     let st = app.session.active()?;
-    Some(RemoveTarget { doc: st.doc.id, layer: st.active_layer, channel: st.channel_view.target, paint: crate::canvas::paint_target(app) })
+    let (paint, fill) = (crate::canvas::paint_target(app), remove_paint_target(app));
+    Some(RemoveTarget { doc: st.doc.id, layer: st.active_layer, channel: st.channel_view.target, paint, fill })
 }
 
 /// [`remove_pending_stroke`] with the stroke adding its footprint: the bar's Add to brushed area.
@@ -896,7 +910,7 @@ pub fn remove_pending_commit(app: &mut PhotocraftApp) -> bool {
     let smart_object = remove_on_smart_object(app);
     let mut p = remove_params(&app.ui.tool_options, crate::canvas::paint_target(app).as_str() == Some("pixels"), smart_object);
     p["strokes"] = json!(strokes);
-    p["target"] = crate::canvas::paint_target(app);
+    p["target"] = remove_paint_target(app);
     app.ui.status.clear();
     match app.run("paint.remove", p) {
         // Inline (the web build, and the tests): the notice. With background jobs on, the run ends

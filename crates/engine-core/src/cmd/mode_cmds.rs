@@ -126,10 +126,11 @@ pub(crate) fn rotate_arbitrary(s: &mut Session, p: &Value) -> Result<Value> {
     rotate_arbitrary_with(s, &Value::Object(p), true, true)
 }
 
-/// [`rotate_arbitrary`]; `image_rotation` is true on the Image Rotation path and decides two
-/// things there: the angle rounds to hundredths of a degree, count points stay where they were (#11762) and the selection is dropped, in the
+/// [`rotate_arbitrary`]; `image_rotation` is true on the Image Rotation path: there
+/// a right angle turns the pixels exactly, the angle rounds to hundredths of a degree and the selection is dropped, in the
 /// same history step, so one undo brings it back (#14507). The Crop tool's straighten turn and the
-/// Ruler's Straighten pass false: they move count points with the image and warp the selection.
+/// Ruler's Straighten pass false: they warp the selection. Count points stay where they were on
+/// every path (#11762, #33353).
 /// `keep_guides` turns the guides with the canvas (#14508, measured for Image Rotation > Arbitrary)
 /// instead of dropping them, as the turned Crop and the Straighten still do (not measured there).
 pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: bool, keep_guides: bool) -> Result<Value> {
@@ -255,11 +256,7 @@ pub(crate) fn turn_document(doc: &mut Document, deg: f64, flush: bool, interp: I
         crate::canvas_geom::transform_layer_geometry(l, &a, false, dpi);
     }
     let guides_before = doc.guides.clone();
-    if image_rotation {
-        crate::canvas_geom::keeping_count_points(doc, |doc| crate::canvas_geom::transform_doc_marks(doc, &a));
-    } else {
-        crate::canvas_geom::transform_doc_marks(doc, &a);
-    }
+    crate::canvas_geom::keeping_count_points(doc, |doc| crate::canvas_geom::transform_doc_marks(doc, &a));
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
         ch.surface = crate::transform_cmds::warp_gray(&ch.surface, &h, interp)?;
     }

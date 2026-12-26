@@ -510,7 +510,7 @@ fn eraser_group_or_filter_mask_refusal(app: &PhotocraftApp) -> Option<&'static s
 fn layer_refusal(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     let st = app.session.active()?;
     let layer = st.active_layer.and_then(|id| st.doc.layer(id))?;
-    let target = crate::canvas::paint_target(app);
+    let target = if tool == Tool::Remove { crate::retouch_ui::remove_paint_target(app) } else { crate::canvas::paint_target(app) };
     // The Eraser's Lock All alert on a pixel layer's pixels (#28506) reads the layer's own lock: a locked group around
     // it has its own reason, which stays on the status bar. Lock Image Pixels alone was not measured either.
     if tool == Tool::Eraser && pixels_target(&target) {
@@ -528,11 +528,19 @@ fn layer_refusal(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
         (mask_target(&target) && measured_tool && st.doc.effective_locks(layer.id).all).then_some(LOCKED)
     } else if layer.is_group() {
         Some(GROUP)
-    } else if locked(st.doc.effective_locks(layer.id), tool) && !crate::dialogs::rasterize_prompt::press_paints_new_layer(app, tool) {
+    } else if (locked(st.doc.effective_locks(layer.id), tool) || classic_gradient_pixel_lock(st, layer, tool))
+        && !crate::dialogs::rasterize_prompt::press_paints_new_layer(app, tool)
+    {
         Some(LOCKED)
     } else {
         None
     }
+}
+
+/// Whether Lock Image Pixels stops the Classic gradient on a pixel layer (#32954). Type, smart object, shape and fill
+/// layers were not measured with it and keep their rasterize alerts. The live Gradient has no name in [`tool_name`].
+fn classic_gradient_pixel_lock(st: &photocraft_engine::DocState, layer: &photocraft_doc::Layer, tool: Tool) -> bool {
+    tool == Tool::Gradient && matches!(layer.content, photocraft_doc::LayerContent::Raster(_)) && st.doc.effective_locks(layer.id).pixels
 }
 
 /// Whether `locks` refuse `tool`: Lock All, and for the Blur, Sharpen, Sponge, Smudge, Dodge (#12685) and Burn tools, the
@@ -855,6 +863,39 @@ mod gradient_classic_indexed_alert_tests {
         assert_eq!(alert(&app, Tool::Gradient, false).as_deref(), Some(ALERT), "pixels are refused");
         app.session.active_mut().unwrap().channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::LayerMask;
         assert_eq!(alert(&app, Tool::Gradient, false), None, "a mask target keeps today's behaviour");
+    }
+}
+
+#[cfg(test)]
+mod gradient_classic_lock_pixels_alert_tests {
+    use serde_json::json;
+
+    use super::brush_refusal_alert_tests::{alerts, app, refused, steps, stroke};
+    use super::*;
+
+    /// #32954: the drag painted nothing and said nothing.
+    #[test]
+    fn classic_gradient_alerts_on_locked_pixels_and_paints_with_locked_transparency() {
+        let mut app = app(Tool::Gradient);
+        app.ui.tool_options.gradient_classic = true;
+        app.run("layer.lockLayers", json!({"pixels": true})).unwrap();
+        refused(&mut app, "Could not use the gradient tool because the layer is locked.");
+
+        app.run("layer.lockLayers", json!({"pixels": false, "transparency": true})).unwrap();
+        let before = steps(&app);
+        let pixels = |app: &PhotocraftApp| {
+            let st = app.session.active().unwrap();
+            let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+            match &layer.content {
+                photocraft_doc::LayerContent::Raster(surface) => surface.read_region(st.doc.bounds()),
+                _ => panic!("a pixel layer"),
+            }
+        };
+        let before_pixels = pixels(&app);
+        stroke(&mut app);
+        assert!(alerts(&app).is_empty(), "no alert: {:?}", alerts(&app));
+        assert_eq!(steps(&app), before + 1, "the gradient was painted");
+        assert_ne!(pixels(&app), before_pixels, "the gradient changed the layer's pixels");
     }
 }
 

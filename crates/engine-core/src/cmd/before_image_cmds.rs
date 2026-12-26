@@ -429,7 +429,9 @@ impl CanvasStep {
                     // The Crop tool resamples a Bitmap document with its own filter.
                     let f = if doc.mode == ColorMode::Indexed { Resample::Nearest } else { *f };
                     check_resample(doc, *size, 0)?;
-                    with_fill_pixels(doc, is_pattern, |doc| image_cmds::resample_doc(doc, "image.crop", size.width, size.height, f))?;
+                    canvas_geom::keeping_count_points(doc, |doc| {
+                        with_fill_pixels(doc, is_pattern, |doc| image_cmds::resample_doc(doc, "image.crop", size.width, size.height, f))
+                    })?;
                 }
                 if let Some(dpi) = resolution {
                     doc.resolution_dpi = *dpi;
