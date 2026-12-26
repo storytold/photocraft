@@ -675,6 +675,11 @@ fn a_knockout_still_shows_the_background_in_before() {
             let was = before(&s);
             assert!(red(centre(&was)), "{knockout:?}, {width} wide: {:?}", centre(&was));
             assert_eq!(alpha(&was, 90, 30), 0.0, "{knockout:?}, {width} wide: the added area");
+            run(&mut s, "document.openBefore", json!({}));
+            let copy = s.active().unwrap().doc.clone();
+            assert!(red(centre(&copy)), "{knockout:?}, {width} wide, opened: {:?}", centre(&copy));
+            assert_eq!(alpha(&copy, 90, 30), 0.0, "{knockout:?}, {width} wide, opened: the added area");
+            run(&mut s, "document.activate", json!({"document": 0}));
         }
     }
 }
