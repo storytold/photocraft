@@ -70,6 +70,28 @@ fn a_new_smart_filter_holds_the_radius_that_runs() {
 }
 
 #[test]
+fn editing_a_smart_filter_keeps_the_radius_that_runs() {
+    let mut s = session(8);
+    s.execute("filter.convertForSmartFilters", json!({})).unwrap();
+    s.execute(ID, json!({"radius": 3, "preserve": "squareness"})).unwrap();
+    let stored = |s: &Session| {
+        let st = s.active().unwrap();
+        let photocraft_doc::LayerContent::Smart(smart) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a smart object") };
+        smart.smart_filters[0].params["radius"].clone()
+    };
+    for (params, replace, expected) in [
+        (json!({"radius": 0.4}), false, json!(1.0)),
+        (json!({"radius": 600}), false, json!(500.0)),
+        (json!({"radius": 0.4, "preserve": "roundness"}), false, json!(0.4)),
+        (json!({"radius": 0.4, "preserve": "squareness"}), true, json!(1.0)),
+        (json!({"radius": 7}), true, json!(7)),
+    ] {
+        s.execute("layer.smartFilter.setParams", json!({"params": params, "replace": replace})).unwrap();
+        assert_eq!(stored(&s), expected, "{params}");
+    }
+}
+
+#[test]
 fn squareness_rounds_half_up_and_starts_at_one() {
     let plain = |radius: f64| run(false, "squareness", &json!(radius)).1;
     let whole = [1.0, 2.0, 3.0].map(plain);

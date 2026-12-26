@@ -55,6 +55,20 @@ fn minimum_radius(p: &Value) -> f64 {
     p.get("radius").and_then(Value::as_f64).unwrap_or(1.0).clamp(smallest, 500.0)
 }
 
+/// Puts the radius that Minimum runs with in `params`, a smart filter's stored settings, in place of one out of range (#30894).
+/// Any other filter, and a radius that is not a number, is left as it is.
+pub(crate) fn store_run_radius(id: &str, params: &mut Value) {
+    if id != "filter.other.minimum" {
+        return;
+    }
+    let used = minimum_radius(params);
+    if let Value::Object(m) = params
+        && m.get("radius").and_then(Value::as_f64).is_some_and(|asked| asked != used)
+    {
+        m.insert("radius".into(), json!(used));
+    }
+}
+
 /// One-step presets (no dialog): the history step they record (their own name, not the generic
 /// algorithm's) and the fixed parameters, tuned to match the reference app's fixed-strength filters.
 fn preset(id: &str) -> Option<(&'static str, FilterParams)> {
@@ -509,11 +523,9 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     let mut params = p.clone();
     if let Value::Object(m) = &mut params {
         m.remove("__kind");
-        // A new smart filter holds the radius that runs, not one out of range (#30894).
-        if id == "filter.other.minimum" && m.get("radius").and_then(Value::as_f64).is_some_and(|asked| asked != minimum_radius(p)) {
-            m.insert("radius".into(), json!(minimum_radius(p)));
-        }
     }
+    // A new smart filter holds the radius that runs, not one out of range (#30894).
+    store_run_radius(id, &mut params);
     let colors = crate::color_channels::target(s, p)?;
     if id == "filter.pixelate.crystallize" {
         crystallize_refusal(s, p)?;
