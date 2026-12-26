@@ -129,7 +129,8 @@ fn unlock_action(doc: &photocraft_doc::Document, id: LayerId) -> Action {
 fn toggle_actions(doc: &photocraft_doc::Document, toggle: LayerToggle<LayerId>, actions: &mut Vec<Action>) {
     let layer = |id: &LayerId| doc.layer(*id);
     let filter_index = |id: &LayerId, row: usize| layers_tree::filter_index(doc, id, row);
-    // One sweep down the eye column is one gesture, so its steps share a key and are one undo step.
+    // One sweep down the eye column is one gesture, so its steps share a key and are one undo step,
+    // the layers' eyes and those of their effects and smart filters alike.
     let coalesce = crate::history_keys::coalesce("layer-eye-sweep", &toggle.edit);
     let value = match toggle.edit {
         EditEvent::Set { after, .. } | EditEvent::Update { value: after, .. } | EditEvent::Commit { after, .. } => Some(after),
@@ -159,17 +160,22 @@ fn toggle_actions(doc: &photocraft_doc::Document, toggle: LayerToggle<LayerId>, 
                 if let Some(i) = index {
                     p["index"] = json!(i);
                 }
+                if let Some(key) = &coalesce {
+                    p["coalesce"] = json!(key);
+                }
                 actions.push(("layer.setEffectsVisible".into(), p));
             }
             (LayerColumn::Visibility, LayerRowKey::Filters(id, row)) => {
                 let Some(LayerContent::Smart(sm)) = layer(id).map(|l| &l.content) else { continue };
-                match row.and_then(|r| filter_index(id, r)) {
-                    None if row.is_none() && sm.filters_enabled != on => actions.push(("layer.smartFilter.disableSmartFilters".into(), json!({"layer": id.0}))),
-                    Some(i) if sm.smart_filters.get(i).is_some_and(|f| f.visible != on) => {
-                        actions.push(("layer.smartFilter.setVisible".into(), json!({"layer": id.0, "index": i})))
-                    }
-                    _ => {}
+                let (cmd, mut p) = match row.and_then(|r| filter_index(id, r)) {
+                    None if row.is_none() && sm.filters_enabled != on => ("layer.smartFilter.disableSmartFilters", json!({"layer": id.0})),
+                    Some(i) if sm.smart_filters.get(i).is_some_and(|f| f.visible != on) => ("layer.smartFilter.setVisible", json!({"layer": id.0, "index": i})),
+                    _ => continue,
+                };
+                if let Some(key) = &coalesce {
+                    p["coalesce"] = json!(key);
                 }
+                actions.push((cmd.into(), p));
             }
             (LayerColumn::Lock, LayerRowKey::Layer(id)) if layer(id).is_some() => actions.push(unlock_action(doc, *id)),
             _ => {}
