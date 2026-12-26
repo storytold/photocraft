@@ -773,7 +773,7 @@ fn deleting_one_tools_preset_leaves_the_other_tools_preset() {
     assert!(app.session.tools.brush == brush, "the Brush keeps its settings");
     let eraser = format!("{:?}", Tool::Eraser);
     assert!(
-        app.session.tools.tool_presets.iter().any(|(t, n)| *t == eraser && *n == y),
+        app.session.tools.tool_presets.iter().any(|(t, n, _)| *t == eraser && *n == y),
         "the Eraser still has its preset: {:?}",
         app.session.tools.tool_presets
     );
@@ -783,8 +783,8 @@ fn deleting_one_tools_preset_leaves_the_other_tools_preset() {
     assert_eq!(app.session.tools.current_preset, None, "and the Brush still marks none");
 }
 
-/// #9014 with #14316: a tool comes back to the preset it set aside by name, so an unnamed Update
-/// overwrites that name's first entry, not the same-named duplicate the outgoing tool had picked.
+/// #9014 with #14316 and #20690: a tool comes back to the preset it set aside, so an unnamed Update
+/// overwrites that one, not the same-named duplicate the outgoing tool had picked.
 #[test]
 fn a_returning_tool_does_not_take_the_outgoing_tools_duplicate() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -809,4 +809,9 @@ fn a_returning_tool_does_not_take_the_outgoing_tools_duplicate() {
     let spacings: Vec<f32> = app.session.tools.presets.iter().filter(|p| p.name == "Dup").map(|p| p.brush.spacing).collect();
     assert!((spacings[0] - 0.77).abs() < f32::EPSILON, "the Eraser's preset is updated: {spacings:?}");
     assert!((spacings[1] - 0.77).abs() >= f32::EPSILON, "the Brush's duplicate is untouched: {spacings:?}");
+    switch(&mut app, Tool::Brush);
+    app.run("brush.presets.update", json!({"brush": {"spacing": 0.33}})).unwrap();
+    let spacings: Vec<f32> = app.session.tools.presets.iter().filter(|p| p.name == "Dup").map(|p| p.brush.spacing).collect();
+    assert!((spacings[1] - 0.33).abs() < f32::EPSILON, "the Brush comes back to its own duplicate: {spacings:?}");
+    assert!((spacings[0] - 0.77).abs() < f32::EPSILON, "the Eraser's preset is untouched: {spacings:?}");
 }

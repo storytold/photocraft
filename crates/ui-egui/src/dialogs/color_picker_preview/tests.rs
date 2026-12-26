@@ -118,6 +118,33 @@ fn ok_commits_exactly_what_the_preview_showed_in_one_history_step() {
 }
 
 #[test]
+fn hdr_type_color_previews_and_commits_without_eight_bit_rounding() {
+    let mut app = app_at(32);
+    let id = new_type_layer(&mut app, "Hello");
+    let (before, _, _, history) = committed(&app);
+    let rgb = [1.25f32, -0.25, 0.33334];
+    let ctx = app.ctx().clone();
+    let read = |doc: &Document| text_in(doc, id).char_runs()[0].style.color.to_rgb();
+
+    crate::type_tool::open_color_picker(&mut app, [0.0; 3]);
+    let dialog = top_picker(&app);
+    app.framework.dialogs.set_json_field(&ctx, dialog, "color", json!(rgb)).unwrap();
+    let (shown, _) = display_doc(&mut app, 0).unwrap();
+    assert_eq!(read(&shown), rgb);
+    assert!(Arc::ptr_eq(&committed(&app).0, &before));
+    crate::dialogs::testing::cancel(&mut app, dialog).unwrap();
+    assert!(Arc::ptr_eq(&committed(&app).0, &before));
+    assert_eq!(committed(&app).3, history);
+
+    crate::type_tool::open_color_picker(&mut app, [0.0; 3]);
+    let dialog = top_picker(&app);
+    app.framework.dialogs.set_json_field(&ctx, dialog, "color", json!(rgb)).unwrap();
+    crate::dialogs::testing::confirm(&mut app, dialog).unwrap();
+    assert_eq!(read(&committed(&app).0), rgb);
+    assert_eq!(committed(&app).3, history + 1);
+}
+
+#[test]
 fn the_preview_follows_every_colour_and_stops_at_the_opening_one() {
     let mut app = app_at(8);
     let id = new_type_layer(&mut app, "Hello");
@@ -319,16 +346,21 @@ fn every_selected_type_layer_is_previewed_and_refreshed() {
     assert_eq!(d.union(&bounds), d, "covers both layers' bounds: {d:?} vs {bounds:?}");
 }
 
-/// Colour stop `i` (by location) of gradient fill layer `id`, as 8-bit RGB.
-fn stop_rgb(doc: &Document, id: LayerId, i: usize) -> [u8; 3] {
+/// Colour stop `i` (by location) of gradient fill layer `id`.
+fn exact_stop_rgb(doc: &Document, id: LayerId, i: usize) -> [f32; 3] {
     let LayerContent::Fill(photocraft_doc::Fill::Gradient { stops, .. }) = &doc.layer(id).unwrap().content else { panic!("not a gradient fill") };
     let mut sorted = stops.clone();
     sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
-    sorted[i].1.to_rgb().map(|v| (v * 255.0).round() as u8)
+    sorted[i].1.to_rgb()
 }
 
+fn stop_rgb(doc: &Document, id: LayerId, i: usize) -> [u8; 3] {
+    exact_stop_rgb(doc, id, i).map(|v| (v * 255.0).round() as u8)
+}
+
+/// A Classic gradient, whose stops are the colours given (Smooth, the default, bakes its curve into more of them, #27124).
 fn new_gradient_fill(app: &mut PhotocraftApp) -> LayerId {
-    LayerId(app.run("layer.newFillLayer.gradient", json!({"from": "#000000", "to": "#ffffff"})).unwrap()["layer"].as_u64().unwrap())
+    LayerId(app.run("layer.newFillLayer.gradient", json!({"from": "#000000", "to": "#ffffff", "method": "classic"})).unwrap()["layer"].as_u64().unwrap())
 }
 
 #[test]
@@ -358,6 +390,24 @@ fn a_gradient_stop_colour_is_previewed_before_ok_and_cancel_changes_nothing() {
 }
 
 #[test]
+fn hdr_gradient_stop_preserves_fractional_rgb_within_the_stop_range() {
+    let mut app = app_at(32);
+    let id = new_gradient_fill(&mut app);
+    let (before, _, _, history) = committed(&app);
+    let ctx = app.ctx().clone();
+    let desired = [1.0, 0.0, 0.33334f32];
+    crate::gradient_ui::edit_stop_color(&mut app, id, 0);
+    let dialog = top_picker(&app);
+    app.framework.dialogs.set_json_field(&ctx, dialog, "color", json!([1.25f32, -0.25, 0.33334])).unwrap();
+    let (shown, _) = display_doc(&mut app, 0).unwrap();
+    assert_eq!(exact_stop_rgb(&shown, id, 0), desired);
+    assert!(Arc::ptr_eq(&committed(&app).0, &before));
+    crate::dialogs::testing::confirm(&mut app, dialog).unwrap();
+    assert_eq!(exact_stop_rgb(&committed(&app).0, id, 0), desired);
+    assert_eq!(committed(&app).3, history + 1);
+}
+
+#[test]
 fn ok_commits_the_previewed_gradient_stop_in_one_history_step() {
     let mut app = app_at(8);
     let id = new_gradient_fill(&mut app);
@@ -372,6 +422,51 @@ fn ok_commits_the_previewed_gradient_stop_in_one_history_step() {
     assert_eq!(stop_rgb(&doc, id, 1), stop_rgb(&shown, id, 1), "the preview is the committed edit");
     assert_eq!(stop_rgb(&doc, id, 1), [0, 255, 0]);
     assert_eq!(committed(&app).3, history + 1);
+}
+
+/// The preview runs the command with the app's Color Settings: a Grayscale document outside the default Working Gray
+/// gets no Edit > Fill tone from OK, so the preview must not show one either.
+#[test]
+fn a_gradient_stop_is_previewed_with_the_color_settings_ok_commits_with() {
+    for working_gray in [craft::cms::Builtin::GrayGamma22, craft::cms::Builtin::DotGain20Compat] {
+        for depth in [8, 16] {
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+            app.run("edit.colorSettings", json!({"workingGray": working_gray.id()})).unwrap();
+            app.run("file.new", json!({"width": 400, "height": 200, "depth": depth, "mode": "grayscale", "background": "white"})).unwrap();
+            app.sync_views();
+            let id = new_gradient_fill(&mut app);
+            crate::gradient_ui::edit_stop_color(&mut app, id, 0);
+            let dialog = top_picker(&app);
+            set_color(&mut app, "#ff0000");
+            let (shown, _) = display_doc(&mut app, 0).expect("the stop is previewed");
+
+            crate::dialogs::testing::confirm(&mut app, dialog).unwrap();
+            let committed = stop_rgb(&committed(&app).0, id, 0);
+            assert_eq!(stop_rgb(&shown, id, 0), committed, "{working_gray:?} {depth}-bit: the preview is what OK commits");
+        }
+    }
+}
+
+/// Changing the Color Settings revises no document, yet the stop's tone depends on them: the preview built before the
+/// change must not be reused for the commit after it.
+#[test]
+fn a_change_of_working_gray_while_the_picker_is_open_refreshes_the_preview() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 200, "depth": 8, "mode": "grayscale", "background": "white"})).unwrap();
+    app.sync_views();
+    let id = new_gradient_fill(&mut app);
+    crate::gradient_ui::edit_stop_color(&mut app, id, 0);
+    let dialog = top_picker(&app);
+    set_color(&mut app, "#ff0000");
+    let (before, before_key) = display_doc(&mut app, 0).expect("the stop is previewed");
+
+    app.run("edit.colorSettings", json!({"workingGray": craft::cms::Builtin::GrayGamma22.id()})).unwrap();
+    let (shown, key) = display_doc(&mut app, 0).expect("the stop is previewed");
+    assert_ne!(key, before_key, "the preview is built again with the new settings");
+    assert_ne!(stop_rgb(&shown, id, 0), stop_rgb(&before, id, 0), "the two Working Grays tone red differently");
+
+    crate::dialogs::testing::confirm(&mut app, dialog).unwrap();
+    assert_eq!(stop_rgb(&shown, id, 0), stop_rgb(&committed(&app).0, id, 0), "the preview is what OK commits");
 }
 
 #[test]

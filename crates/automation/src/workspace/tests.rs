@@ -152,6 +152,28 @@ fn location_names_the_file_below_the_root_that_holds_it() {
 }
 
 #[test]
+fn write_location_names_the_file_below_the_write_root() {
+    let (library, work, _) = roots("write-location");
+    std::fs::write(library.join("same.psd"), b"first").unwrap();
+    let workspace = AuthorizedWorkspace::with_read_roots([library.as_path()], Some(&work)).unwrap();
+    let resolved = std::fs::canonicalize(&work).unwrap();
+    // Where the write lands, as the root was configured, even when a read root holds the same name
+    // and the file is new.
+    assert_eq!(workspace.write_location("same.psd"), Some(work.join("same.psd")));
+    workspace.write("same.psd", b"saved").unwrap();
+    assert_eq!(std::fs::read(workspace.write_location("same.psd").unwrap()).unwrap(), b"saved");
+    std::fs::create_dir_all(work.join("shots")).unwrap();
+    workspace.write("shots/t.psd", b"nested").unwrap();
+    assert_eq!(std::fs::read(workspace.write_location("shots/t.psd").unwrap()).unwrap(), b"nested");
+    // An absolute request below the write root, in either spelling, names the same file.
+    assert_eq!(workspace.write_location(&work.join("same.psd").to_string_lossy()), Some(work.join("same.psd")));
+    assert_eq!(workspace.write_location(&resolved.join("same.psd").to_string_lossy()), Some(work.join("same.psd")));
+    assert_eq!(workspace.write_location("../outside.psd"), None, "a path the write refuses has no location");
+    assert_eq!(workspace.write_location(&library.join("same.psd").to_string_lossy()), None, "a read root is not the write root");
+    assert_eq!(AuthorizedWorkspace::with_read_roots([library.as_path()], None).unwrap().write_location("same.psd"), None, "no write root");
+}
+
+#[test]
 fn open_pcraft_loads_a_directory_below_the_read_root() {
     let (inside, _, workspace) = roots("pcraft-dir");
     let doc = photocraft_doc::Document::new("Native", photocraft_doc::Size::new(16, 12), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8);
@@ -1264,8 +1286,11 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         ("curves.presets.save", serde_json::json!({"path": "/outside/Curve.pcrv", "curves": {"points": [[0, 0], [255, 255]]}})),
         ("curves.presets.load", serde_json::json!({"path": "/outside/Curve.pcrv"})),
         ("tool.presets.load", serde_json::json!({"path": "/outside/Tools.pcpresets"})),
+        ("type.characterStyle.load", serde_json::json!({"path": "/outside/Styles.psd"})),
         ("tool.presets.save", serde_json::json!({"path": "/outside/Tools.pcpresets"})),
         ("tool.presets.save", serde_json::json!({"path": "/outside/Tools.pcpresets", "listOnly": true})),
+        ("shadowsHighlights.presets.save", serde_json::json!({"path": "/outside/Untitled.SHH"})),
+        ("shadowsHighlights.presets.load", serde_json::json!({"path": "/outside/Untitled.SHH"})),
     ] {
         assert!(authorize_engine_command(id, &params).is_err(), "{id}: {params}");
     }
@@ -1285,10 +1310,14 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         ("gradient.presets.exportGrd", serde_json::json!({"path": null, "groups": ["Basics"]})),
         ("layer.layerStyle.contours.load", serde_json::json!({"data": "QUJD"})),
         ("tool.presets.load", serde_json::json!({"data": "QUJD"})),
+        ("type.characterStyle.load", serde_json::json!({"data": "QUJD"})),
         ("tool.presets.save", serde_json::json!({})),
         ("layer.layerStyle.contours.save", serde_json::json!({"names": ["a"]})),
         ("curves.presets.load", serde_json::json!({"data": "QUJD"})),
         ("curves.presets.save", serde_json::json!({"curves": {"points": [[0, 0], [255, 255]]}})),
+        ("shadowsHighlights.presets.save", serde_json::json!({"shadowAmount": 40})),
+        ("shadowsHighlights.presets.save", serde_json::json!({"path": null, "shadowAmount": 40})),
+        ("shadowsHighlights.presets.load", serde_json::json!({"data": "QUJD"})),
     ] {
         assert!(authorize_engine_command(id, &params).is_ok(), "{id}: {params}");
     }
@@ -1306,6 +1335,8 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         "fileHandling.lutFolder",
         "fileHandling",
         "scratchDisks.disks",
+        "general.autoUpdateOpenDocuments",
+        ".general.autoUpdateOpenDocuments",
         "integrations",
         "integrations.readRoot",
         "integrations.writeRoot",
@@ -1320,6 +1351,30 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
     );
     assert!(authorize_engine_command("prefs.set", &serde_json::json!({"path": "interface.language", "value": "fr"})).is_ok());
     assert!(authorize_engine_command("prefs.set", &serde_json::json!({"path": "fileHandling.autosave", "value": false})).is_ok());
+    assert!(authorize_engine_command("prefs.set", &serde_json::json!({"path": "general.beepWhenDone", "value": true})).is_ok());
+    assert!(
+        authorize_engine_command("prefs.set", &serde_json::json!({"values": {"general.beepWhenDone": true, "general.autoUpdateOpenDocuments": true}})).is_err(),
+        "a batch may not switch it on either"
+    );
+    // A whole-section update replaces the section: one that names the key may set it, one that leaves it out cannot.
+    for params in [
+        serde_json::json!({"path": "general", "value": {"autoUpdateOpenDocuments": true}}),
+        serde_json::json!({"path": "general", "value": {"beepWhenDone": true, "autoUpdateOpenDocuments": false}}),
+        serde_json::json!({"path": ".general", "value": {"autoUpdateOpenDocuments": true}}),
+        serde_json::json!({"values": {"general": {"autoUpdateOpenDocuments": true}}}),
+        serde_json::json!({"path": "general", "value": [true]}),
+        serde_json::json!({"path": "general", "value": null}),
+        serde_json::json!({"path": "general"}),
+    ] {
+        assert!(authorize_engine_command("prefs.set", &params).is_err(), "{params}");
+    }
+    for params in [
+        serde_json::json!({"path": "general", "value": {"beepWhenDone": true}}),
+        serde_json::json!({"path": "general", "value": {}}),
+        serde_json::json!({"values": {"general": {"beepWhenDone": true}, "interface.language": "fr"}}),
+    ] {
+        assert!(authorize_engine_command("prefs.set", &params).is_ok(), "{params}");
+    }
     assert!(
         authorize_engine_command("prefs.set", &serde_json::json!({"values": {"integrations.controlPort": 7878, "integrations.writeRoot": "/outside"}}))
             .is_err(),
@@ -1972,6 +2027,9 @@ fn retargeting_root_alias_does_not_regrant_the_held_authority() {
     assert_eq!(std::fs::read(inside.join("held-alias.bin")).unwrap(), b"original grant");
     assert!(!outside.join("held-alias.bin").exists());
     assert_eq!(std::fs::read(outside.join("secret.bin")).unwrap(), b"secret");
+    // A save's recorded file is the one the write reached, not what the alias names now (#21863).
+    assert_eq!(workspace.write_location("held.bin"), Some(resolved_inside.join("held.bin")));
+    assert_eq!(workspace.write_location(&alias.join("held-alias.bin").to_string_lossy()), Some(resolved_inside.join("held-alias.bin")));
     remove_directory_link(&alias);
 }
 

@@ -108,7 +108,7 @@ pub fn pressed(app: &mut PhotocraftApp, letter: char, before: Tool, plain: bool,
     // H also records a hold when Hand is selected: the canvas needs its press order for Bird's Eye View.
     let tool = app.ui.tool;
     let hand_overview = tool == Tool::Hand && letter == 'H';
-    app.ui.spring = (crate::tool_shortcuts::letter(app, before) != Some(letter) || hand_overview).then(|| Spring {
+    app.ui.spring = (!crate::tool_shortcuts::picks(app, before, letter) || hand_overview).then(|| Spring {
         previous: before,
         tool,
         keys: vec![letter],
@@ -141,6 +141,7 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // does a tool picked another way while the letter is down.
     let prefs = &app.session.prefs().tools;
     if !prefs.spring_loaded_tool_shortcuts || app.ui.text_edit.is_some() || app.ui.tool != s.tool {
+        crate::preset_panels::tool_presets::clear_other_tool_selection(app);
         return;
     }
     let button = ctx.input(|i| i.pointer.any_down());
@@ -158,6 +159,7 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
         if !s.used && up < s.since + hold_seconds {
             // A tap: the switch stands.
             crate::tool_memory::switch_stands(app, s.tool);
+            crate::preset_panels::tool_presets::clear_other_tool_selection(app);
             return;
         }
         s.released = true;
@@ -165,6 +167,12 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if dragging {
         app.ui.spring = Some(s);
         ctx.request_repaint();
+        return;
+    }
+    // Waiting Remove strokes keep the held tool: springing back would drop them without a word. It goes back once they
+    // are applied or reset (#33029).
+    if crate::retouch_ui::bar::strokes_wait(app) {
+        app.ui.spring = Some(s);
         return;
     }
     crate::panels::options_bar::fill::commit_bucket_mode(app);

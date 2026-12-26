@@ -141,6 +141,7 @@ fn create_droplet_ok_stores_the_destination_in_the_droplet() {
     assert!(v["options"].get("output").is_none(), "a saveAndClose droplet stores no output folder either");
     let v = saved_at(&mut app, "folder.pcdroplet", &|app, ctx, id| {
         set(app, ctx, id, "destination", json!("folder"));
+        set(app, ctx, id, "output", json!(dir.path().to_string_lossy()));
         set(app, ctx, id, "overrideSaveAs", json!(true));
     });
     assert_eq!(v["options"]["destination"], json!("folder"));
@@ -167,12 +168,9 @@ fn create_droplet_greys_output_and_override_until_folder_is_picked() {
     h.run_steps(4);
     let greyed =
         |h: &Harness<'_, Box<PhotocraftApp>>, label: &str| h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).accesskit_node().is_disabled();
-    // Save Droplet In uses its own Choose... button. Of the Browse… buttons, Output comes first,
-    // followed by Errors' Save As… (#13713), which the Destination does not gate.
-    let browses =
-        |h: &Harness<'_, Box<PhotocraftApp>>| h.query_all_by_label("Browse…").take(1).map(|node| node.accesskit_node().is_disabled()).collect::<Vec<bool>>();
+    let browses = |h: &Harness<'_, Box<PhotocraftApp>>| h.query_all_by_label("Choose…").map(|node| node.accesskit_node().is_disabled()).collect::<Vec<bool>>();
     assert!(greyed(&h, "Override Action \"Save As\" Commands"), "the box is greyed with Destination None");
-    assert_eq!(browses(&h), vec![true], "the Output row's Browse… is greyed with Destination None");
+    assert_eq!(browses(&h), vec![true], "the Output row's Choose… is greyed with Destination None");
     let pick = |h: &mut Harness<'_, Box<PhotocraftApp>>, caption: &str| {
         h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Destination").click();
         h.run_steps(2);
@@ -181,10 +179,10 @@ fn create_droplet_greys_output_and_override_until_folder_is_picked() {
     };
     pick(&mut h, "Save and Close");
     assert!(greyed(&h, "Override Action \"Save As\" Commands"), "Save and Close keeps both off too (not measured to enable them)");
-    assert_eq!(browses(&h), vec![true], "and its Browse… is greyed");
+    assert_eq!(browses(&h), vec![true], "and its Choose… is greyed");
     pick(&mut h, "Folder");
     assert!(!greyed(&h, "Override Action \"Save As\" Commands"), "the box is live with Folder");
-    assert_eq!(browses(&h), vec![false], "and Browse… opens the folder picker with Folder");
+    assert_eq!(browses(&h), vec![false], "and Choose… opens the folder picker with Folder");
 }
 
 /// #13713: the form carries the reference application's Errors dropdown, opening on Stop for Errors
@@ -245,9 +243,9 @@ fn create_droplet_greys_save_as_until_log_errors_to_file_is_picked() {
     PhotocraftApp::setup_context(&h.ctx, Default::default());
     open_create_droplet(h.state_mut()).unwrap();
     h.run_steps(4);
-    // Save Droplet In has a separate Choose... button; Browse… belongs to Output and Save As… only.
+    // Save Droplet In has its own Choose... button and Output its Choose… (#15872): Browse… is Save As…'s only.
     let browses = |h: &Harness<'_, Box<PhotocraftApp>>| h.query_all_by_label("Browse…").map(|node| node.accesskit_node().is_disabled()).collect::<Vec<bool>>();
-    assert_eq!(browses(&h), vec![true, true], "Output is greyed with Destination None and Save As… with Stop for Errors");
+    assert_eq!(browses(&h), vec![true], "Save As… is greyed with Stop for Errors");
     let pick = |h: &mut Harness<'_, Box<PhotocraftApp>>, caption: &str| {
         h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Errors").click();
         h.run_steps(2);
@@ -255,7 +253,7 @@ fn create_droplet_greys_save_as_until_log_errors_to_file_is_picked() {
         h.run_steps(2);
     };
     pick(&mut h, "Log Errors to File");
-    assert_eq!(browses(&h), vec![true, false], "Save As… opens the log's save dialog with Log Errors to File");
+    assert_eq!(browses(&h), vec![false], "Save As… opens the log's save dialog with Log Errors to File");
     pick(&mut h, "Stop for Errors");
-    assert_eq!(browses(&h), vec![true, true], "and is greyed again back on Stop for Errors");
+    assert_eq!(browses(&h), vec![true], "and is greyed again back on Stop for Errors");
 }

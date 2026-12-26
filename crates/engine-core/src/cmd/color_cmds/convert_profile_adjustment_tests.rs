@@ -150,8 +150,25 @@ fn gray_kind_fixture(kind: &str, depth: u32) -> (Session, LayerId) {
     let mut s = crate::session();
     s.execute("file.new", json!({"width":8,"height":8,"depth":depth})).unwrap();
     s.execute("edit.assignProfile", json!({"profile":"srgb"})).unwrap();
-    s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
-    let id = s.active().unwrap().active_layer.unwrap();
+    // The command makes no Vibrance layer in 32-bit (#26728): such a document holds one from a file, so it is made in
+    // an 8-bit one and moved in.
+    let made_elsewhere = (kind == "vibrance" && depth == 32).then(|| {
+        let (source, id) = gray_kind_fixture(kind, 8);
+        source.active().unwrap().doc.layer(id).unwrap().clone()
+    });
+    let id = match made_elsewhere {
+        Some(layer) => s
+            .edit("older file", |doc, active| {
+                *active = Some(layer.id);
+                doc.layers.push(layer);
+                Ok(active.unwrap())
+            })
+            .unwrap(),
+        None => {
+            s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
+            s.active().unwrap().active_layer.unwrap()
+        }
+    };
     s.edit("nest fixture", |doc, _| {
         let layer = doc.remove(id).unwrap();
         doc.layers.push(Layer::group("Outer", vec![Layer::group("Inner", vec![layer])]));
@@ -229,22 +246,26 @@ fn added_kinds_keep_the_script_default_and_explicit_keep_behavior() {
 
 #[test]
 fn added_kinds_keep_unmeasured_depths_and_destination_modes() {
-    for kind in ADDED_GRAY_DISCARD_KINDS {
-        for (depth, destination) in [(16, "sgray"), (32, "sgray"), (8, "adobe-rgb-compat"), (8, "coated-cmyk"), (8, "lab-d50")] {
-            let (mut s, id) = gray_kind_fixture(kind, depth);
-            let params = json!({"profile":destination,"adjustmentLayers":"discard"});
-            assert!(!convert_profile_needs_adjustment_warning(&s, &params).unwrap(), "{kind} {depth} {destination}");
-            s.execute("edit.convertToProfile", params).unwrap();
-            assert!(s.active().unwrap().doc.layer(id).is_some(), "{kind} {depth} {destination}");
-        }
-        for source in ["sgray", "coated-cmyk", "lab-d50"] {
-            let (mut s, id) = gray_kind_fixture(kind, 8);
-            s.execute("edit.convertToProfile", json!({"profile":source})).unwrap();
-            let params = json!({"profile":"gray-gamma-2.2","adjustmentLayers":"discard"});
-            assert!(!convert_profile_needs_adjustment_warning(&s, &params).unwrap(), "source {source}");
-            s.execute("edit.convertToProfile", params).unwrap();
-            assert!(s.active().unwrap().doc.layer(id).is_some(), "source {source}");
-        }
+    for (kind, depth, destination) in [
+        ("colorBalance", 16, "sgray"),
+        ("vibrance", 32, "sgray"),
+        ("blackWhite", 8, "adobe-rgb-compat"),
+        ("colorBalance", 8, "coated-cmyk"),
+        ("vibrance", 8, "lab-d50"),
+    ] {
+        let (mut s, id) = gray_kind_fixture(kind, depth);
+        let params = json!({"profile":destination,"adjustmentLayers":"discard"});
+        assert!(!convert_profile_needs_adjustment_warning(&s, &params).unwrap(), "{kind} {depth} {destination}");
+        s.execute("edit.convertToProfile", params).unwrap();
+        assert!(s.active().unwrap().doc.layer(id).is_some(), "{kind} {depth} {destination}");
+    }
+    for (kind, source) in ADDED_GRAY_DISCARD_KINDS.into_iter().zip(["sgray", "coated-cmyk", "lab-d50"]) {
+        let (mut s, id) = gray_kind_fixture(kind, 8);
+        s.execute("edit.convertToProfile", json!({"profile":source})).unwrap();
+        let params = json!({"profile":"gray-gamma-2.2","adjustmentLayers":"discard"});
+        assert!(!convert_profile_needs_adjustment_warning(&s, &params).unwrap(), "source {source}");
+        s.execute("edit.convertToProfile", params).unwrap();
+        assert!(s.active().unwrap().doc.layer(id).is_some(), "source {source}");
     }
 }
 

@@ -296,6 +296,8 @@ impl PhotocraftApp {
     /// `path` for File › Save unless it is a derivative preview, and `path` goes to the top of Open Recent. Returns the import
     /// warnings (also shown to the user).
     pub fn open_file(&mut self, path: &str, bytes: &[u8]) -> Result<Vec<String>, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.doc_watch.forget_reading(path);
         self.open_file_placed(path, bytes, None, None)
     }
 
@@ -311,12 +313,14 @@ impl PhotocraftApp {
         if let Some(r) = crate::preset_files_ui::open(self, path, bytes) {
             return r.map(|()| Vec::new());
         }
+        // Read before the bytes are decoded, so the type in them lays out in its own fonts.
+        let fonts = photocraft_engine::document_fonts::activate(std::path::Path::new(path));
         if self.background_jobs {
             // The path and Open Recent are recorded when the background open finishes.
             crate::jobs_ui::start_open(self, &display_name(path), Some(path.to_string()), crate::jobs_ui::bytes(bytes), slot, order)?;
-            return Ok(Vec::new());
+            return Ok(fonts.warnings);
         }
-        self.open_bytes_placed(&display_name(path), bytes, Some(path), slot, order)
+        self.open_bytes_placed_with(&display_name(path), bytes, Some(path), slot, order, fonts.warnings)
     }
 
     /// Record that the active document was just opened from `path`: File › Save writes back to it
@@ -335,7 +339,9 @@ impl PhotocraftApp {
         {
             st.path = Some(path.to_string());
             let doc = st.doc.id;
-            self.remember_stamp(doc, path);
+            self.record_disk_stamp(doc, path);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.doc_watch.opened(doc, path);
         }
         if let Some(recent) = recent {
             self.push_recent(recent);
@@ -364,9 +370,17 @@ impl PhotocraftApp {
         if self.show_if_open(path) {
             return Ok(Vec::new());
         }
+        self.doc_watch.reading(path);
         // Documents opening in the background are read on the worker too (a 2 GB PSB read
-        // would block the window). Preset files (brushes, gradients) go the usual way.
+        // would block the window). ABR imports use their own bounded reader below.
         let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        // The native ABR importer bounds both its background absolute-path read
+        // and the byte snapshot retained for a relative path.
+        if ext == "abr"
+            && let Some(result) = crate::preset_files_ui::open_path(self, path)
+        {
+            return result.map(|()| Vec::new());
+        }
         if self.background_jobs && !crate::preset_files_ui::PRESET_EXTS.contains(&ext.as_str()) {
             crate::jobs_ui::start_open(
                 self,
@@ -398,6 +412,11 @@ impl PhotocraftApp {
     /// open in name order ([`natural_cmp`]: `File_2` before `File_10`), and their tabs keep that
     /// order however long each takes to open in the background (#3248). Returns how many opened.
     pub fn open_paths(&mut self, paths: &[String]) -> usize {
+        // They open once the scratch disks are settled (`prefs_ui::startup::recovery`).
+        if crate::prefs_ui::scratch_launch_waiting(self) {
+            self.prefs_rt.held_launch_files.push(paths.to_vec());
+            return 0;
+        }
         let mut paths: Vec<String> = paths.iter().map(|p| absolute(p)).collect();
         paths.sort_by(|a, b| natural_cmp(a, b));
         self.open_paths_in_order(&paths)
@@ -1149,6 +1168,9 @@ fn same_file(p: &str, path: &str, canon: Option<&std::path::Path>) -> bool {
     p == path || canon.is_some_and(|c| std::path::Path::new(p) == c || canonical(p).is_some_and(|q| q == c))
 }
 
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod auto_update_tests;
 #[cfg(test)]
 mod dialog_order_tests;
 #[cfg(test)]

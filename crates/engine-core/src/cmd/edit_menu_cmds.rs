@@ -12,6 +12,7 @@ use photocraft_color::{BlendMode, PixelFormat};
 use photocraft_doc::vector::Path;
 use photocraft_doc::{Document, Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
+use photocraft_paint::BrushPreset;
 use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -168,6 +169,15 @@ fn pixel_layer(s: &Session) -> std::result::Result<LayerId, String> {
     pixel_layer_id(s, id)
 }
 
+/// [`pixel_layer`] that is also not hidden by its own eye (#29665): Content-Aware Scale's precondition for a call
+/// with no named layer, which the menu and the plan behind the command and its preview share. A layer its group
+/// hides was not measured.
+pub(crate) fn visible_pixel_layer(s: &Session) -> std::result::Result<LayerId, String> {
+    let id = pixel_layer(s)?;
+    let hidden = s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| !l.visible);
+    if hidden { Err("the active layer is hidden".into()) } else { Ok(id) }
+}
+
 /// `id` if it is an unlocked pixel layer of the active document.
 pub(crate) fn pixel_layer_id(s: &Session, id: LayerId) -> std::result::Result<LayerId, String> {
     let d = s.active().ok_or("no document open")?;
@@ -215,6 +225,26 @@ fn surface_of_mut(doc: &mut Document, target: FadeTarget) -> Option<&mut Surface
         FadeTarget::Channel(i) => doc.channels.get_mut(i).map(|c| &mut c.surface),
         FadeTarget::QuickMask => doc.quick_mask.as_mut().map(|c| &mut c.surface),
     }
+}
+
+/// Which preset of the library each brush preset of a file replaces; `None` adds it. Presets may share a name, so each
+/// replaces at most one namesake: first its own copy in the same group, then any other, but a default brush only by
+/// a copy from that brush's group (the default changed in place) or by another default.
+fn replaced_brushes(library: &[BrushPreset], file: &[BrushPreset]) -> Vec<Option<usize>> {
+    let passes: [fn(&BrushPreset, &BrushPreset) -> bool; 3] =
+        [|old, new| old.group == new.group && old.builtin == new.builtin, |old, new| old.group == new.group, |old, new| !old.builtin || new.builtin];
+    let mut taken = vec![false; library.len()];
+    let mut replaces = vec![None; file.len()];
+    for fits in passes {
+        for (new, slot) in file.iter().zip(&mut replaces).filter(|(_, slot)| slot.is_none()) {
+            let free = library.iter().zip(&mut taken).enumerate().find(|(_, (old, taken))| !**taken && old.name == new.name && fits(old, new));
+            if let Some((i, (_, taken))) = free {
+                *taken = true;
+                *slot = Some(i);
+            }
+        }
+    }
+    replaces
 }
 
 fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
@@ -290,18 +320,25 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
             }
             let (mut nb, mut ns) = (0, 0);
             if want("brushes") {
-                for mut b in file.brushes {
+                let previous_entry = s.tools.remembered_preset_entry();
+                let replaces = replaced_brushes(&s.tools.presets, &file.brushes);
+                for (mut b, replaces) in file.brushes.into_iter().zip(replaces) {
                     // Nested folders as the commands bound them (a hand-edited file can't build an
                     // absurd tree).
                     b.folder.retain(|f| !f.trim().is_empty());
                     b.folder.truncate(crate::brush_preset_cmds::MAX_FOLDER_DEPTH);
-                    match std::sync::Arc::make_mut(&mut *s.tools.presets).iter_mut().find(|x| x.name == b.name) {
+                    let lib = std::sync::Arc::make_mut(&mut *s.tools.presets);
+                    match replaces.and_then(|i| lib.get_mut(i)) {
                         Some(x) => *x = b,
-                        None => std::sync::Arc::make_mut(&mut *s.tools.presets).push(b),
+                        None => lib.push(b),
                     }
                     nb += 1;
                 }
                 s.brush_presets_changed();
+                // The current preset may be another group's now: save the brush's reference to it again.
+                if s.tools.remembered_preset_entry() != previous_entry {
+                    s.tools.brush_changed();
+                }
             }
             if want("customShapes") {
                 // Shapes may share a name, so each imported shape replaces a same-named shape of the
@@ -355,6 +392,7 @@ mod purge;
 pub use presets::brush_default_name;
 
 pub(crate) use content_aware::channel_mask;
+pub(crate) use content_aware::content_aware_fill_refusal;
 pub use content_aware::{
     CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT, CafPlan, FillEdit, MAX_CAF_EDITS, MAX_CAF_POINTS, SelOp, content_aware_plan, content_aware_plan_with,
 };
@@ -410,7 +448,7 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"width":px?,"height":px?,"scaleX":1..400=100,"scaleY":1..400=100,"x":px?,"y":px?,"amount":0..100=100,"protect":"none"|channel index|name,"protectSkinTones":bool=false,"layer":id?}"##,
             |s| {
                 crate::distort_cmds::one_layer_distort(s)?;
-                pixel_layer(s).map(|_| ())
+                visible_pixel_layer(s).map(|_| ())
             },
             content_aware_scale
         ),
@@ -428,7 +466,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Define Custom Shape…",
             ["Edit"],
             None,
-            r##"{"name":text,"path":"work|<saved path name>"?}"##,
+            r##"{"name":text,"path":"work|layer|<saved path name>"?}"##,
             can_define_shape,
             define_custom_shape
         ),
@@ -446,7 +484,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Preset Manager…",
             ["Edit", "Presets"],
             None,
-            r##"{"action":"list|rename|delete|move","kind":"brushes|customShapes|patterns","index":n?,"name":str?,"newName":str?,"to":n?}"##,
+            r##"{"action":"list|rename|delete|move","kind":"contours|tools|brushes|customShapes|patterns","index":n?,"name":str?,"newName":str?,"to":n?}"##,
             always,
             preset_manager
         ),
@@ -522,3 +560,7 @@ mod find_replace_document_tests;
 #[cfg(test)]
 #[path = "edit_menu_cmds/caf_availability_tests.rs"]
 mod caf_availability_tests;
+
+#[cfg(test)]
+#[path = "edit_menu_cmds/fade_smart_filter_tests.rs"]
+mod fade_smart_filter_tests;

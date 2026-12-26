@@ -26,6 +26,8 @@ pub use photocraft_engine_vector::{
 };
 
 mod install;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod perf_report;
 
 pub use install::install;
 

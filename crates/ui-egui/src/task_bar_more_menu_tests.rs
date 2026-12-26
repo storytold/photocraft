@@ -1,5 +1,7 @@
-//! The image layer's contextual task bar: its More menu names each row (#23404).
+//! The image layer's contextual task bar: its More menu starts with More Properties, above the bar's own rows (#16947),
+//! and names each row (#23404).
 
+use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
@@ -26,38 +28,44 @@ fn more_menu_open() -> AppHarness {
     );
     h.run_steps(6);
     assert!(crate::tools::place_action_bar::eligible(h.state()), "a selected pixel layer shows the task bar");
-    h.get_by_label("More options").click();
-    h.run_steps(4);
+    open_more(&mut h);
     h
 }
 
+fn open_more(h: &mut AppHarness) {
+    h.get_by_label("More options").click();
+    h.run_steps(4);
+}
+
+/// The labels of the menu's rows, top to bottom.
 fn menu_items(h: &AppHarness) -> Vec<String> {
-    use egui::accesskit::Role;
-    [Role::MenuItem, Role::MenuItemCheckBox]
+    let mut rows: Vec<(f32, String)> = [Role::MenuItem, Role::MenuItemCheckBox]
         .into_iter()
-        .flat_map(|role| h.query_all_by_role(role).filter_map(|n| n.accesskit_node().label()).collect::<Vec<_>>())
-        .collect()
+        .flat_map(|role| h.query_all_by_role(role))
+        .filter_map(|n| Some((n.rect().min.y, n.accesskit_node().label()?)))
+        .collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    rows.into_iter().map(|(_, label)| label).collect()
 }
 
 #[test]
-fn the_more_menu_names_the_properties_row() {
+fn the_more_menu_starts_with_more_properties_then_hide_reset_pin() {
     let h = more_menu_open();
-    let items = menu_items(&h);
-    assert!(items.iter().any(|l| l == "Properties"), "a Properties row: {items:?}");
-    assert!(!items.iter().any(|l| l.contains("window.panel")), "no row shows a command id: {items:?}");
+    assert_eq!(menu_items(&h), ["More Properties", "Hide bar", "Reset bar position", "Pin bar position"]);
 }
 
 #[test]
-fn the_properties_row_brings_the_panel_forward() {
+fn more_properties_shows_the_panel_and_never_hides_it() {
     let mut h = more_menu_open();
     crate::panel_docking::show_panel(h.state_mut(), "properties", Some(false)).unwrap();
     h.run_steps(2);
     assert!(!crate::panel_docking::is_front(h.state(), "properties"));
-    if h.query_by_label("Properties").is_none() {
-        h.get_by_label("More options").click();
+    for pick in ["from closed", "already in front"] {
+        if h.query_by_label("More Properties").is_none() {
+            open_more(&mut h);
+        }
+        h.get_by_role_and_label(Role::MenuItem, "More Properties").click();
         h.run_steps(4);
+        assert!(crate::panel_docking::is_front(h.state(), "properties"), "{pick}: the row shows the Properties panel");
     }
-    h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Properties").click();
-    h.run_steps(4);
-    assert!(crate::panel_docking::is_front(h.state(), "properties"), "the row shows the Properties panel");
 }

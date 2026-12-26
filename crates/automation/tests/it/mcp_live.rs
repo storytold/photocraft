@@ -104,6 +104,9 @@ fn applied(dir: &Path, integrations: Value) {
     std::fs::write(dir.join(APPLIED), integrations.to_string()).unwrap();
 }
 
+/// Where a fake app writes the ids of the commands it ran (`engine.execute`), one a line.
+const EXECUTED: &str = "executed-commands";
+
 /// A desktop app as `mcp` sees it: a control server on a free port with a fresh token, its
 /// connection file published in `dir`. `ui.inspect` answers with `name`; `agents.settings` with
 /// the integrations [`applied`] gave it, else the saved ones. [`quit`] stops it.
@@ -151,6 +154,13 @@ fn fake_app(dir: &Path, name: &'static str) -> FakeApp {
                             let read = |file: &str| std::fs::read_to_string(dir.join(file)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
                             let settings = read(APPLIED).unwrap_or_else(|| read("preferences.json").map_or(json!({}), |p| p["integrations"].clone()));
                             json!({"id": id, "ok": true, "result": settings})
+                        }
+                        // The commands it ran, one id a line, for the tests to read.
+                        "engine.execute" => {
+                            let command = req["params"]["command"].as_str().unwrap_or("").to_owned();
+                            let mut ran = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(EXECUTED)).unwrap();
+                            writeln!(ran, "{command}").unwrap();
+                            json!({"id": id, "ok": true, "result": {"ran": command}})
                         }
                         m => json!({"id": id, "ok": false, "error": format!("unexpected {m}")}),
                     };
@@ -662,5 +672,49 @@ async fn without_consent_mcp_is_headless_with_its_own_folders() {
     client.cancel().await.unwrap();
     assert_eq!(launches.load(Ordering::SeqCst), 0, "never started without consent");
     assert_eq!(PREPARED.load(Ordering::SeqCst), 2, "each headless session is prepared once");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The in-app agent (Window › Agent): a call from the agent thread runs in this process's own window through its tool
+/// thread, and the agent folders it is told are the ones it was given; another process's window is never used.
+#[test]
+fn the_in_app_agent_runs_a_command_in_its_own_window() {
+    use craft::agent::bridge;
+    use photocraft_automation::in_app::InAppTools;
+
+    let dir = settings_dir("in-app");
+    prefs(&dir, json!({"connectAgents": true}));
+    let app = fake_app(&dir, "own window");
+    let folder = dir.join("agents");
+    std::fs::create_dir_all(&folder).unwrap();
+    let roots = craft::agent::Roots::new(std::slice::from_ref(&folder), std::slice::from_ref(&folder)).unwrap();
+    let ask = |pid: u32| {
+        let (bridge, remote) = bridge::pair(Arc::new(|| {}));
+        // The agent thread, as the panel's agent program reaches it.
+        let agent = std::thread::spawn(move || {
+            let ran = remote.call("command_run", &json!({"id": "image.adjustments.invert", "wait": false}));
+            let folders = remote.call("agent_folders", &json!({}));
+            (ran, folders)
+        });
+        let mut tools = InAppTools::new(dir.clone(), pid).unwrap();
+        while !agent.is_finished() {
+            bridge.serve_wait(&mut tools, &roots, Duration::from_millis(20));
+        }
+        agent.join().unwrap()
+    };
+    let executed = || std::fs::read_to_string(dir.join(EXECUTED)).unwrap_or_default();
+
+    let (ran, folders) = ask(std::process::id());
+    assert!(!ran.is_error, "{ran:?}");
+    assert_eq!(executed().lines().collect::<Vec<_>>(), ["image.adjustments.invert"], "the window ran the command");
+    let folders: Value = serde_json::from_str(folders.first_text()).unwrap();
+    assert_eq!(folders["write_folder"], json!(roots.write()[0].to_string_lossy()), "{folders}");
+
+    // A window published by another process (another PhotoCraft) is not this app's own.
+    let (ran, _) = ask(std::process::id().wrapping_add(1));
+    assert!(ran.is_error, "{ran:?}");
+    assert!(ran.first_text().contains("Preferences › AI Integrations"), "{}", ran.first_text());
+    assert_eq!(executed().lines().count(), 1, "nothing more ran");
+    quit(app);
     let _ = std::fs::remove_dir_all(&dir);
 }

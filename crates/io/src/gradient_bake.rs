@@ -52,7 +52,10 @@ fn enc(c: f32) -> f32 {
 }
 
 fn to_oklab(rgb: [f32; 3]) -> [f32; 3] {
-    let [r, g, b] = rgb.map(lin);
+    linear_to_oklab(rgb.map(lin))
+}
+
+fn linear_to_oklab([r, g, b]: [f32; 3]) -> [f32; 3] {
     let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
     let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
     let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
@@ -64,6 +67,11 @@ fn to_oklab(rgb: [f32; 3]) -> [f32; 3] {
 }
 
 fn from_oklab(p: [f32; 3]) -> [f32; 3] {
+    oklab_to_linear(p).map(enc)
+}
+
+/// Linear sRGB of an Oklab colour, outside 0..=1 when sRGB can't show it.
+fn oklab_to_linear(p: [f32; 3]) -> [f32; 3] {
     let l = (p[0] + 0.396_337_78 * p[1] + 0.215_803_76 * p[2]).powi(3);
     let m = (p[0] - 0.105_561_346 * p[1] - 0.063_854_17 * p[2]).powi(3);
     let s = (p[0] - 0.089_484_18 * p[1] - 1.291_485_5 * p[2]).powi(3);
@@ -72,7 +80,6 @@ fn from_oklab(p: [f32; 3]) -> [f32; 3] {
         -1.268_438 * l + 2.609_757_4 * m - 0.341_319_38 * s,
         -0.004_196_086_3 * l - 0.703_418_6 * m + 1.707_614_7 * s,
     ]
-    .map(enc)
 }
 
 fn into_space(m: Method, rgb: [f32; 3]) -> [f32; 3] {
@@ -115,6 +122,12 @@ fn eval(stops: &[(f32, [f32; 3])], mids: &[f32], smooth: f32, t: f32, m: Method)
     }
     // From here `stops[i + 1]` and the tangents' `n - 2` are in range: `i < n - 1` and `n >= 2`.
     let i = stops.windows(2).position(|w| t >= w[0].0 && t <= w[1].0).unwrap_or(0);
+    eval_in(stops, mids, smooth, i, t, m)
+}
+
+/// [`eval`] inside segment `i` (`i + 1 < stops.len()`), for a caller that already walks the segments.
+fn eval_in(stops: &[(f32, [f32; 3])], mids: &[f32], smooth: f32, i: usize, t: f32, m: Method) -> [f32; 3] {
+    let n = stops.len();
     let (t0, t1) = (stops[i].0, stops[i + 1].0);
     let h = (t1 - t0).max(1e-6);
     let mut u = (t - t0) / h;
@@ -164,7 +177,7 @@ impl Method {
     }
 
     /// Its four-character code in a PSD gradient (`None` for Classic, which older blocks imply).
-    /// Stripes has no known code, so a file keeps it as Classic.
+    /// Stripes has no known code either, so a PSD saves its render stops, not its record ([`psd_source`]).
     pub(crate) fn code(self) -> Option<&'static [u8; 4]> {
         match self {
             Method::Classic | Method::Stripes => None,
@@ -223,14 +236,70 @@ pub fn bake_interpolation(src: &photocraft_doc::effects::GradientInterpolation) 
 /// The opacity stops of a kept Photoshop gradient baked as [`bake_interpolation`] bakes its
 /// colours; `None` when it records no opacity stops of its own.
 pub fn bake_interpolation_opacity(src: &photocraft_doc::effects::GradientInterpolation) -> Option<Vec<(f32, f32)>> {
+    let (stops, mids) = opacity_segments(src)?;
+    let smooth = interpolation_smoothness(src);
+    Some(bake_opacity(stops, &mids, smooth, interpolation_method(src).unwrap_or(Method::Classic)))
+}
+
+/// [`bake_interpolation_opacity`] for a fill layer (#27126): Smooth with its midpoints halfway fades along the Gradient
+/// tool's curve ([`bake_smooth_opacity`]), at every Smoothness, as Smooth's colours do. Every stop keeps its opacity
+/// ([`merge_stops`]). Layer effects and other midpoints were not measured and keep the shared curve.
+pub fn bake_fill_opacity(src: &photocraft_doc::effects::GradientInterpolation) -> Option<Vec<(f32, f32)>> {
+    let (stops, mids) = opacity_segments(src)?;
+    if !fades_smoothly(interpolation_method(src), &mids) {
+        return bake_interpolation_opacity(src);
+    }
+    let samples = bake_smooth_opacity(stops.clone(), &mids);
+    if constant_opacity(&stops) {
+        return Some(samples);
+    }
+    let mut baked = Vec::with_capacity(samples.len() + stops.len());
+    merge_stops(&mut baked, samples, &stops);
+    Some(baked)
+}
+
+/// The GPU canvas leaves a gradient whose stops are nearer to each other than this to the CPU.
+const STOP_STEP: f32 = 1.0 / 4095.0;
+
+/// Puts `samples` of a curve and the `stops` it goes through (both in location order) into `baked` as one list. The samples
+/// alone would lose the opacity of a stop between two of them, and draw several stops at one place, a hard edge, as a short
+/// ramp. A sample within [`STOP_STEP`] of a stop gives way to it. Adds at most one entry per stop, and goes over both lists
+/// once: a file can hold any number of stops.
+fn merge_stops(baked: &mut Vec<(f32, f32)>, samples: impl IntoIterator<Item = (f32, f32)>, stops: &[(f32, f32)]) {
+    let mut places = stops.chunk_by(|a, b| a.0 == b.0).filter_map(|together| Some((*together.first()?, *together.last()?))).peekable();
+    for sample in samples {
+        let mut gives_way = false;
+        while let Some((before, after)) = places.next_if(|(stop, _)| stop.0 - sample.0 < STOP_STEP) {
+            gives_way |= sample.0 - before.0 < STOP_STEP;
+            baked.push((before.0, clamp_opacity(before.1)));
+            if before.1 != after.1 {
+                baked.push((after.0, clamp_opacity(after.1)));
+            }
+        }
+        if !gives_way {
+            baked.push(sample);
+        }
+    }
+}
+
+/// Whether a fill layer with `method` and these opacity midpoints fades along [`bake_smooth_opacity`]'s curve. A save
+/// rounds a midpoint to whole percent, so one that it writes as 50 % is halfway here, too.
+fn fades_smoothly(method: Option<Method>, mids: &[f32]) -> bool {
+    method == Some(Method::Smooth) && mids.iter().all(|m| (m * 100.0).round() == 50.0)
+}
+
+/// Opacity stops in location order and the midpoint of each segment between them.
+type OpacitySegments = (Vec<(f32, f32)>, Vec<f32>);
+
+/// `src`'s own opacity stops.
+fn opacity_segments(src: &photocraft_doc::effects::GradientInterpolation) -> Option<OpacitySegments> {
     if src.opacity_stops.is_empty() {
         return None;
     }
     let mut stops: Vec<(f32, f32)> = src.opacity_stops.iter().map(|(t, o)| (unit(*t), unit(*o))).collect();
     stops.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mids = segment_mids(&src.opacity_midpoints, stops.len());
-    let smooth = interpolation_smoothness(src);
-    Some(bake_opacity(stops, &mids, smooth, interpolation_method(src).unwrap_or(Method::Classic)))
+    Some((stops, mids))
 }
 
 /// Whether `stops` (and `opacity`) are still `src` baked: a writer saves Photoshop's own gradient
@@ -238,12 +307,92 @@ pub fn bake_interpolation_opacity(src: &photocraft_doc::effects::GradientInterpo
 /// Opacity stops that are all 100 % count as none; a gradient without opacity stops of its own
 /// is opaque, so translucent render opacity no longer matches it (a writer would save that
 /// opacity under the kept method, and the next read would bake it differently).
+/// The opacity may follow a fill layer's curve ([`bake_fill_opacity`]) or the shared one, which layer effects and fill
+/// layers saved before #27126 hold.
 pub fn interpolation_matches(src: &photocraft_doc::effects::GradientInterpolation, stops: &[(f32, Color)], opacity: &[(f32, f32)]) -> bool {
+    is_baked_from(src, stops, opacity) && colour_alpha_round_trips(src)
+}
+
+/// Whether `stops` (and `opacity`) are `src` baked, whether or not a save could keep the record
+/// ([`interpolation_matches`] also asks that the stop colours' alpha survive a PSD round trip). For a caller that changes
+/// the colours and bakes them again, which needs the rendered stops to follow the record, not the file format.
+pub fn is_baked_from(src: &photocraft_doc::effects::GradientInterpolation, stops: &[(f32, Color)], opacity: &[(f32, f32)]) -> bool {
     src.stops.len() >= 2
         && interpolation_method(src).is_some()
         && same_stops(&bake_interpolation(src), stops)
-        && opacity_matches(bake_interpolation_opacity(src).as_deref(), opacity)
-        && colour_alpha_round_trips(src)
+        && (opacity_matches(bake_interpolation_opacity(src).as_deref(), opacity) || opacity_matches(bake_fill_opacity(src).as_deref(), opacity))
+}
+
+/// The kept gradient a PSD writer saves in place of the render stops: `src` while they are still it baked
+/// (`matches`, [`interpolation_matches`] or a variant for effects and fills). Never Stripes: it has no PSD code, so its
+/// record would reopen as a Classic ramp.
+pub(crate) fn psd_source<'a>(
+    src: Option<&'a photocraft_doc::effects::GradientInterpolation>,
+    stops: &[(f32, Color)],
+    opacity: &[(f32, f32)],
+    matches: impl Fn(&photocraft_doc::effects::GradientInterpolation, &[(f32, Color)], &[(f32, f32)]) -> bool,
+) -> Option<&'a photocraft_doc::effects::GradientInterpolation> {
+    src.filter(|src| interpolation_method(src) != Some(Method::Stripes) && matches(src, stops, opacity))
+}
+
+/// The locations of stops in a PSD's 4096ths, one per stop in the order given. Each is the stop's position rounded to
+/// the nearest 4096th. A stop that lies before the next one stays before it when it can: rounding both onto one
+/// location would make the later colour win and lose the earlier one, as a Stripes gradient's hold stop (at
+/// [`STRIPE_STEP`] before the next stop, or before the end) would. The earlier stop moves down by one 4096th, and only
+/// where the rounded locations collide, so stops that stay apart keep their rounded location. No stop moves further
+/// than that from its rounded location: where stops crowd closer than the file can hold, some share a location rather
+/// than spreading along the gradient. Stops at the same position share a location. A hard step (stops at one position)
+/// before the end stays before it: a Stripes gradient's last step sits at [`STRIPE_STEP`] before the end, and on the
+/// end the step's first colour would win over its last.
+pub(crate) fn psd_locations(ts: &[f32]) -> Vec<i32> {
+    let rounded: Vec<i32> = ts.iter().map(|t| (t * 4096.0).round() as i32).collect();
+    let mut at = rounded.clone();
+    // The furthest up each stop may move.
+    let mut top: Vec<i32> = rounded.iter().map(|r| r.saturating_add(1).min(4096)).collect();
+    let mut order: Vec<usize> = (0..ts.len()).collect();
+    order.sort_by(|a, b| ts[*a].total_cmp(&ts[*b]));
+    for w in order.windows(2) {
+        if ts[w[0]] == ts[w[1]] && ts[w[0]] < 1.0 {
+            for i in [w[0], w[1]] {
+                at[i] = at[i].min(4095);
+                top[i] = top[i].min(4095);
+            }
+        }
+    }
+    for w in order.windows(2).rev() {
+        let (a, b) = (w[0], w[1]);
+        if ts[a] <= ts[b] {
+            // A stop never moves past what a later one may.
+            top[a] = top[a].min(top[b]);
+        }
+        if ts[a] == ts[b] {
+            at[a] = at[b];
+        } else if ts[a] < ts[b] && at[a] >= at[b] {
+            at[a] = (at[b] - 1).max(rounded[a].saturating_sub(1)).max(0);
+        }
+    }
+    // Where the stops crowd the start, the later ones move up instead.
+    for w in order.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if ts[a] == ts[b] {
+            at[b] = at[a];
+        } else if ts[a] < ts[b] && at[b] <= at[a] {
+            at[b] = (at[a] + 1).min(top[b]);
+        }
+    }
+    at
+}
+
+/// [`interpolation_matches`] for a layer effect and for the fill and stroke a shape stores itself: a file's record gives
+/// them the shared opacity curve, so one whose stops follow a fill layer's curve must be saved with those stops (#27126).
+pub fn shared_interpolation_matches(src: &photocraft_doc::effects::GradientInterpolation, stops: &[(f32, Color)], opacity: &[(f32, f32)]) -> bool {
+    interpolation_matches(src, stops, opacity) && (constant_opacity(&src.opacity_stops) || opacity_matches(bake_interpolation_opacity(src).as_deref(), opacity))
+}
+
+/// [`interpolation_matches`] for a shape whose fill is saved beside its path, where it is read as a fill layer's: its
+/// record gives the fill layer's curve, so a fill with the ramp that shapes store must be saved with its stops (#27126).
+pub fn fill_interpolation_matches(src: &photocraft_doc::effects::GradientInterpolation, stops: &[(f32, Color)], opacity: &[(f32, f32)]) -> bool {
+    interpolation_matches(src, stops, opacity) && (constant_opacity(&src.opacity_stops) || opacity_matches(bake_fill_opacity(src).as_deref(), opacity))
 }
 
 /// Whether the alpha of `src`'s stop colours survives a save under the kept record: without opacity stops of its own,
@@ -358,7 +507,7 @@ impl PreparedInterpolation {
             (largest.saturating_sub(1), std::mem::size_of::<f32>()),
             (largest, std::mem::size_of::<(usize, (f32, f32))>()),
             (largest, std::mem::size_of::<(f32, f32)>()),
-            (largest.max(97), std::mem::size_of::<(f32, f32)>()),
+            (largest.max(97).saturating_add(opacity), std::mem::size_of::<(f32, f32)>()),
             (colors.max(97), std::mem::size_of::<(f32, Color)>()),
             (colors.max(97), std::mem::size_of::<(f32, f32)>()),
         ] {
@@ -425,6 +574,19 @@ impl PreparedInterpolation {
             self.opacity_output.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6);
         }
     }
+
+    /// [`bake_fill_opacity`]'s curve for the stops and midpoints the last [`Self::bake_opacity_into`] sorted.
+    fn bake_smooth_opacity_again(&mut self) {
+        self.opacity_output.clear();
+        if constant_opacity(&self.opacities) {
+            self.opacity_output.extend(self.opacities.iter().map(|(t, o)| (*t, clamp_opacity(*o))));
+            return;
+        }
+        self.points.clear();
+        self.points.extend(self.opacities.iter().map(|(t, o)| (*t, [smooth_lightness(clamp_opacity(*o)); 3])));
+        let samples = (0..=SMOOTH_SAMPLES).map(|k| smooth_opacity_sample(&self.points, &self.mids, smooth_opacity, k));
+        merge_stops(&mut self.opacity_output, samples, &self.opacities);
+    }
 }
 
 fn interpolation_smoothness(source: &photocraft_doc::effects::GradientInterpolation) -> f32 {
@@ -463,7 +625,7 @@ pub fn try_prepare_interpolation(
         mids: prepare_capacity(largest.saturating_sub(1))?,
         opacity_order: prepare_capacity(largest)?,
         opacities: prepare_capacity(largest)?,
-        opacity_output: prepare_capacity(largest.max(97))?,
+        opacity_output: prepare_capacity(largest.max(97).saturating_add(opacities))?,
         output: prepare_capacity(colors.max(97))?,
         rendered_alpha: prepare_capacity(colors.max(97))?,
     };
@@ -477,7 +639,13 @@ pub fn try_prepare_interpolation(
         opacity_matches(None, opacity)
     } else {
         prepared.bake_opacity_into(source.opacity_stops.iter().map(|(t, o)| (unit(*t), unit(*o))), &source.opacity_midpoints, smooth, method);
-        opacity_matches(Some(&prepared.opacity_output), opacity)
+        opacity_matches(Some(&prepared.opacity_output), opacity) || {
+            // A fill layer's own curve, as in `interpolation_matches`.
+            fades_smoothly(Some(method), &prepared.mids) && {
+                prepared.bake_smooth_opacity_again();
+                opacity_matches(Some(&prepared.opacity_output), opacity)
+            }
+        }
     };
     if !opacity_equal {
         return Ok(prepared);
@@ -632,8 +800,8 @@ const OPACITY_RESPONSE: f32 = 0.65;
 
 /// Dense linear opacity stops reproducing Photoshop's interpolation of a gradient's transparency
 /// (Smoothness, opacity midpoints and the method, see [`OPACITY_RESPONSE`]). Returns the input
-/// unchanged when it already interpolates linearly. Smooth keeps Classic's opacity curve here: it
-/// was measured only in the Gradient tool at 100 % Smoothness ([`bake_smooth_opacity`]).
+/// unchanged when it already interpolates linearly. Smooth keeps Classic's opacity curve here: its own
+/// was measured only in the Gradient tool ([`bake_smooth_opacity`]) and in fill layers ([`bake_fill_opacity`]).
 pub fn bake_opacity(stops: Vec<(f32, f32)>, midpoints: &[f32], smoothness: f32, method: Method) -> Vec<(f32, f32)> {
     // Stripes' transparency is not measured: it keeps Classic's curve, as Smooth does here.
     let method = if matches!(method, Method::Smooth | Method::Stripes) { Method::Classic } else { method };
@@ -716,10 +884,18 @@ const SMOOTH_OPACITY_GAMMA: f32 = 2.2;
 /// Smooth's transparency ramp: each opacity stop is a grey whose Oklab lightness is
 /// `(opacity^2.2)^(1/3)`, which the colours' measured Smooth easing ([`SMOOTH_EASE`]) crosses
 /// segment by segment, and the linear value `y = L^3` comes out as opacity `y^(1/2.2)`. Measured
-/// in the Gradient tool at 100 % Smoothness with 50 % midpoints, the only case that uses it.
+/// in the Gradient tool and in gradient fill layers at 100 % Smoothness with 50 % midpoints.
 /// Constant opacity comes back as it is, clamped to 0..=1.
 pub fn bake_smooth_opacity(stops: Vec<(f32, f32)>, midpoints: &[f32]) -> Vec<(f32, f32)> {
-    bake_smooth_opacity_with(stops, midpoints, |o| o.powf(SMOOTH_OPACITY_GAMMA).cbrt(), |l| l.powi(3).powf(1.0 / SMOOTH_OPACITY_GAMMA))
+    bake_smooth_opacity_with(stops, midpoints, smooth_lightness, smooth_opacity)
+}
+
+fn smooth_lightness(opacity: f32) -> f32 {
+    opacity.powf(SMOOTH_OPACITY_GAMMA).cbrt()
+}
+
+fn smooth_opacity(lightness: f32) -> f32 {
+    lightness.powi(3).powf(1.0 / SMOOTH_OPACITY_GAMMA)
 }
 
 /// Smooth's opacity response for the Gradient tool on an 8- or 16-bit layer mask. The same
@@ -729,29 +905,111 @@ pub fn bake_smooth_mask_opacity(stops: Vec<(f32, f32)>, midpoints: &[f32]) -> Ve
     bake_smooth_opacity_with(stops, midpoints, |o| o.powf(1.0 / MASK_POWER), |l| l.powf(MASK_POWER))
 }
 
+/// First half of Smooth's progress across a segment on a deep layer mask, at u = 0, 1/40, …, 1/2
+/// (#19361). The second half mirrors it: measured white → black is black → white backwards, and
+/// black → grey, grey → white and red → white give the same curve within 0.0003. [`SMOOTH_EASE`]
+/// was read from 8-bit pixels and is up to 0.003 off this.
+const DEEP_MASK_SMOOTH_EASE: [f32; 21] = [
+    0.0000, 0.0165, 0.0356, 0.0565, 0.0791, 0.1027, 0.1271, 0.1527, 0.1785, 0.2051, 0.2319, 0.2589, 0.2863, 0.3136, 0.3411, 0.3682, 0.3953, 0.4223, 0.4486,
+    0.4748, 0.5000,
+];
+
+fn deep_mask_smooth_ease(u: f32) -> f32 {
+    let u = u.clamp(0.0, 1.0);
+    let x = u.min(1.0 - u) * 40.0;
+    let i = (x.floor() as usize).min(19);
+    let (a, b) = (DEEP_MASK_SMOOTH_EASE.get(i).copied().unwrap_or(0.0), DEEP_MASK_SMOOTH_EASE.get(i + 1).copied().unwrap_or(0.5));
+    let e = a + (b - a) * (x - i as f32);
+    if u <= 0.5 { e } else { 1.0 - e }
+}
+
+/// Luminance (D50 Y of linear sRGB) of a gradient's colours for a 16- or 32-bit layer mask
+/// (#19361): `stops` are linear sRGB (outside 0..=1 for a wide-gamut colour), `method` interpolates
+/// them with halfway midpoints, and the caller turns Y into a grey level. `smoothness` (0..=1)
+/// doesn't change Smooth. The colours stay unclipped on the way: red → white leaves the sRGB
+/// gamut and clipping it there moves the level by 0.016.
+pub fn bake_deep_mask_luminance(stops: &[(f32, [f32; 3])], method: Method, smoothness: f32) -> Vec<(f32, f32)> {
+    const LUMINANCE: [f32; 3] = [0.2225, 0.7169, 0.0606];
+    /// Samples over the whole gradient, shared out by segment length: as many as [`bake`] takes.
+    /// With many stops there are more (a few per authored stop); the caller thins the ramp to a
+    /// fixed number of stops, as every painted pixel searches them.
+    const STEPS: f32 = 96.0;
+    /// A short segment keeps its curve too: on a long drag it still covers many pixels.
+    const MIN_STEPS: f32 = 8.0;
+    let finite = |v: f32| if v.is_finite() { v.clamp(-4.0, 4.0) } else { 0.0 };
+    let luminance = |c: [f32; 3]| (c[0] * LUMINANCE[0] + c[1] * LUMINANCE[1] + c[2] * LUMINANCE[2]).clamp(0.0, 1.0);
+    let mut sorted: Vec<(f32, [f32; 3])> = stops.iter().map(|(t, c)| (unit(*t), c.map(finite))).collect();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let oklab = matches!(method, Method::Smooth | Method::Perceptual);
+    let points: Vec<(f32, [f32; 3])> = sorted.iter().map(|(t, c)| (*t, if oklab { linear_to_oklab(*c) } else { *c })).collect();
+    let mut out = Vec::new();
+    // With many segments the short-segment minimum shrinks, so the samples stay near `STEPS` plus
+    // a couple per authored stop instead of growing by `MIN_STEPS` for each. Coincident stops are
+    // no curve to sample and don't count.
+    let curved = points.windows(2).filter(|w| w[1].0 > w[0].0).count();
+    let min_steps = (STEPS / curved.max(1) as f32).floor().clamp(2.0, MIN_STEPS);
+    for (i, (ends, colours)) in points.windows(2).zip(sorted.windows(2)).enumerate() {
+        let ([(t0, p0), (t1, p1)], [(_, first), _]) = (ends, colours) else { continue };
+        // The stop itself, exactly: at coincident stops this is what makes the hard step.
+        out.push((*t0, luminance(*first)));
+        let steps = if t1 > t0 { ((t1 - t0) * STEPS).ceil().max(min_steps) as usize } else { 0 };
+        // Where the last sample of this segment fell.
+        let mut at = *t0;
+        for k in 1..steps {
+            let u = k as f32 / steps as f32;
+            let t = t0 + (t1 - t0) * u;
+            // A position that rounds onto a stop (or its predecessor) is that stop's, not a sample.
+            if t <= at || t >= *t1 {
+                continue;
+            }
+            at = t;
+            let p = if method == Method::Smooth {
+                let e = deep_mask_smooth_ease(u);
+                std::array::from_fn(|c| p0[c] + (p1[c] - p0[c]) * e)
+            } else {
+                // This segment, not a search of all of them for every sample.
+                eval_in(&points, &[], unit(smoothness), i, t, method)
+            };
+            out.push((t, luminance(if oklab { oklab_to_linear(p) } else { p })));
+        }
+    }
+    if let Some((t, c)) = sorted.last() {
+        out.push((*t, luminance(*c)));
+    }
+    out
+}
+
 fn bake_smooth_opacity_with(
     stops: Vec<(f32, f32)>,
     midpoints: &[f32],
     to_lightness: impl Fn(f32) -> f32,
     from_lightness: impl Fn(f32) -> f32,
 ) -> Vec<(f32, f32)> {
-    let clamp = |o: f32| if o.is_finite() { o.clamp(0.0, 1.0) } else { 1.0 };
-    if stops.len() < 2 || stops.windows(2).all(|w| w[0].1 == w[1].1) {
-        return stops.into_iter().map(|(t, o)| (t, clamp(o))).collect();
+    if constant_opacity(&stops) {
+        return stops.into_iter().map(|(t, o)| (t, clamp_opacity(o))).collect();
     }
     let mut s = stops;
     s.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let pts: Vec<(f32, [f32; 3])> = s.iter().map(|(t, o)| (*t, [to_lightness(clamp(*o)); 3])).collect();
-    const N: usize = 96;
-    let mut baked: Vec<(f32, f32)> = (0..=N)
-        .map(|k| {
-            let t = k as f32 / N as f32;
-            let l = eval(&pts, midpoints, 0.0, t, Method::Smooth)[0];
-            (t, if l.is_finite() { from_lightness(l.clamp(0.0, 1.0)) } else { 1.0 })
-        })
-        .collect();
+    let pts: Vec<(f32, [f32; 3])> = s.iter().map(|(t, o)| (*t, [to_lightness(clamp_opacity(*o)); 3])).collect();
+    let mut baked: Vec<(f32, f32)> = (0..=SMOOTH_SAMPLES).map(|k| smooth_opacity_sample(&pts, midpoints, &from_lightness, k)).collect();
     baked.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6);
     baked
+}
+
+const SMOOTH_SAMPLES: usize = 96;
+
+fn clamp_opacity(o: f32) -> f32 {
+    if o.is_finite() { o.clamp(0.0, 1.0) } else { 1.0 }
+}
+
+fn constant_opacity(stops: &[(f32, f32)]) -> bool {
+    stops.len() < 2 || stops.windows(2).all(|w| w[0].1 == w[1].1)
+}
+
+fn smooth_opacity_sample(points: &[(f32, [f32; 3])], mids: &[f32], from_lightness: impl Fn(f32) -> f32, k: usize) -> (f32, f32) {
+    let t = k as f32 / SMOOTH_SAMPLES as f32;
+    let l = eval(points, mids, 0.0, t, Method::Smooth)[0];
+    (t, if l.is_finite() { from_lightness(l.clamp(0.0, 1.0)) } else { 1.0 })
 }
 
 #[cfg(test)]
@@ -761,6 +1019,30 @@ mod native_match_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stop that lies before the next stays before it in the file's 4096ths where a move of one can do that, and stops
+    /// that stay apart keep their rounded location.
+    #[test]
+    fn psd_locations_keep_stops_apart_where_they_can() {
+        // A Stripes hold stop (0.4999) before the next colour (0.5), and the last step (hold and colour) before the end.
+        assert_eq!(psd_locations(&[0.0, 0.4999, 0.5, 0.9999, 0.9999]), [0, 2047, 2048, 4095, 4095]);
+        // Distinct at 4096ths stays as it rounds: no cap on ordinary stops near the end.
+        assert_eq!(psd_locations(&[4095.0 / 4096.0, 0.9999]), [4095, 4096]);
+        // Stops at one position share a location, and move together.
+        assert_eq!(psd_locations(&[0.4999, 0.4999, 0.5]), [2047, 2047, 2048]);
+        // Unsorted input keeps its order; crowding the start moves the later stops up.
+        assert_eq!(psd_locations(&[0.5, 0.0, 0.00001]), [2048, 0, 1]);
+        assert_eq!(psd_locations(&[]), Vec::<i32>::new());
+        // More stops than the file can keep apart share locations: none moves over one 4096th from where it rounds.
+        for from in [0.0, 0.5, 1.0 - 2e-4] {
+            let ts: Vec<f32> = (0..100).map(|i| from + i as f32 * 1e-6).chain([1.0]).collect();
+            let at = psd_locations(&ts);
+            assert!(at.iter().zip(&ts).all(|(at, t)| (at - (t * 4096.0).round() as i32).abs() <= 1), "{from}: {at:?}");
+            assert!(at.windows(2).all(|w| w[0] <= w[1]), "{from}: {at:?}");
+        }
+        // A hard step before the end stays off the end, also behind stops that crowd it.
+        assert_eq!(psd_locations(&[0.99988, 0.99989, 0.9999, 0.9999]), [4095; 4]);
+    }
 
     fn opacity_at(stops: &[(f32, f32)], t: f32) -> f32 {
         let i = stops.windows(2).position(|w| t >= w[0].0 && t <= w[1].0).unwrap();
@@ -1036,6 +1318,48 @@ mod tests {
             let prepared = try_prepare_interpolation(&source, &rendered, &opacity, usize::MAX).unwrap();
             assert!(prepared.matches(), "{method}");
             assert_eq!(prepared.opacity_output, opacity);
+        }
+    }
+
+    /// A file can hold any number of stops: each comes back between the samples around it, a hard edge with both its sides.
+    #[test]
+    fn every_stop_of_a_long_list_comes_back_in_its_place() {
+        for last in [1, 5, 384, 100_000] {
+            // Two stops at every other place, some of them at a sample and some with the same opacity, which is no edge.
+            let stops: Vec<(f32, f32)> = (0..=last)
+                .flat_map(|k| {
+                    let (at, opacity) = (k as f32 / last as f32, (k % 7) as f32 / 10.0);
+                    let sides = [(at, opacity), (at, 1.0 - opacity)];
+                    sides.into_iter().take(if k % 2 == 0 { 2 } else { 1 })
+                })
+                .collect();
+            let samples: Vec<(f32, f32)> = (0..=SMOOTH_SAMPLES).map(|k| (k as f32 / SMOOTH_SAMPLES as f32, 0.25)).collect();
+            let beside_a_stop = |s: &(f32, f32)| {
+                let after = stops.partition_point(|stop| stop.0 < s.0);
+                stops[after.saturating_sub(1)..(after + 1).min(stops.len())].iter().any(|stop| (stop.0 - s.0).abs() < STOP_STEP)
+            };
+            let mut wanted: Vec<(f32, f32)> = samples.iter().copied().filter(|s| !beside_a_stop(s)).collect();
+            for together in stops.chunk_by(|a, b| a.0 == b.0) {
+                let edge = together.len() == 2 && together[0].1 != together[1].1;
+                wanted.extend(&together[..if edge { 2 } else { 1 }]);
+            }
+            wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut baked = Vec::new();
+            merge_stops(&mut baked, samples, &stops);
+            assert_eq!(baked.len(), wanted.len(), "{last}");
+            assert!(baked == wanted, "{last}");
+        }
+    }
+
+    /// A stop can lie right beside a sample of the curve. Both together would take the gradient off the GPU canvas.
+    #[test]
+    fn a_stop_beside_a_sample_of_the_curve_takes_its_place() {
+        for at in [0.2499, 0.25, 0.2501] {
+            let mut src = prepared_source("smooth", ColorMode::Rgb, 1.0);
+            src.opacity_stops = vec![(0.0, 1.0), (at, 0.4), (1.0, 0.0)];
+            let baked = bake_fill_opacity(&src).unwrap();
+            assert_eq!((baked.len(), baked[24]), (97, (at, 0.4)));
+            assert!(baked.windows(2).all(|w| w[1].0 - w[0].0 >= STOP_STEP), "{at}: {baked:?}");
         }
     }
 

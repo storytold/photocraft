@@ -199,6 +199,7 @@ pub struct Checkpoint {
     samplers: Vec<[f64; 2]>,
     symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
     last_symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
+    provisional_names: std::collections::HashSet<LayerId>,
 }
 
 impl Checkpoint {
@@ -223,6 +224,9 @@ impl Checkpoint {
             samplers: st.color_samplers.clone(),
             symmetry: st.symmetry.clone(),
             last_symmetry: st.last_symmetry.clone(),
+            // A convert or commit among the steps ends a type layer's provisional name (#12047):
+            // taken back with it, or the layer would follow its text in the middle of its first edit.
+            provisional_names: st.provisional_names.clone(),
         })
     }
 
@@ -240,6 +244,7 @@ impl Checkpoint {
         st.color_samplers = self.samplers;
         st.symmetry = self.symmetry;
         st.last_symmetry = self.last_symmetry;
+        st.provisional_names = self.provisional_names;
         st.revision += 1;
         st.record_unknown_damage();
         // A failed compound does not make an otherwise untouched document dirty.
@@ -262,7 +267,7 @@ impl Checkpoint {
 pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) -> Result<R>) -> Result<R> {
     crate::actions_cmds::before_action_edit(s);
     let checkpoint = Checkpoint::of(s)?;
-    let r = f(s);
+    let r = s.with_inline_jobs(f);
     let v = match r {
         Ok(v) => v,
         Err(e) => {
@@ -270,7 +275,7 @@ pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) ->
             return Err(e);
         }
     };
-    let Checkpoint { before, history, prior, symmetry, .. } = checkpoint;
+    let Checkpoint { before, history, prior, symmetry, samplers, .. } = checkpoint;
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     history.restore(st);
     let from = st.history.row_id(st.history.past_len());
@@ -281,7 +286,8 @@ pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) ->
     st.history.add_current_visibility(&changes);
     st.trim_history();
     st.coalesce = None;
-    // The inner steps' states are gone: the one step keeps the symmetry they left.
+    // The inner steps' states are gone: the one step keeps the samplers and the symmetry they left.
+    st.note_moved_samplers(&samplers);
     crate::symmetry_cmds::state_made(st, from, symmetry);
     Ok(v)
 }
@@ -883,9 +889,9 @@ fn gray_values(d: &Document, r: Rect, n: usize, color: &ColorState) -> Result<Ve
 type GrayImage = (Vec<f32>, Option<Vec<Vec<u8>>>);
 
 /// The luminosity of the composite over `r`, and its [`channel_levels`].
-fn gray_image(d: &Document, r: Rect, n: usize, color: &ColorState) -> Result<GrayImage> {
+fn gray_image(d: &Document, r: Rect, n: usize, color: &ColorState, histogram: bool) -> Result<GrayImage> {
     let gray = gray_values(d, r, n, color)?;
-    let levels = if matches!(d.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab) {
+    let levels = if histogram && matches!(d.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab) {
         let buf = photocraft_compose::render(d, r);
         channel_levels(d, r, &buf.px)
     } else {
@@ -970,7 +976,7 @@ fn append_gray(gray: &mut Vec<f32>, pixels: &[f32], stride: usize, transform: &T
     Ok(())
 }
 
-fn selection_rows(d: &Document, color: &ColorState, needs_gray: bool) -> Result<Option<(Feature, Vec<Feature>)>> {
+fn selection_rows(d: &Document, color: &ColorState, needs_gray: bool, histogram: bool) -> Result<Option<(Feature, Vec<Feature>)>> {
     let r = match &d.selection {
         Some(sel) => sel.content_bounds().intersect(&d.bounds()),
         None => d.bounds(),
@@ -991,7 +997,7 @@ fn selection_rows(d: &Document, color: &ColorState, needs_gray: bool) -> Result<
     };
     let (w, h) = (r.width() as usize, r.height() as usize);
     let mask = selection_mask(d, r, n);
-    let (gray, levels) = if needs_gray { gray_image(d, r, n, color)? } else { (Vec::new(), None) };
+    let (gray, levels) = if needs_gray { gray_image(d, r, n, color, histogram)? } else { (Vec::new(), None) };
     let gray = needs_gray.then_some(gray);
     let range = gray_range(d.depth);
     let feats = measure_features_impl(&mask, gray.as_deref(), levels.as_deref(), (w, h), (r.x0, r.y0), d.mode, range);
@@ -1127,7 +1133,7 @@ fn straighten(s: &mut Session, p: &Value) -> Result<Value> {
     let (w0, h0) = (f64::from(d.size.width), f64::from(d.size.height));
     compound(s, "Straighten", |s| {
         if crop {
-            // Count points turn with the image here, since the crop after it moves them too.
+            // Count points stay where they were, through the turn and the crop after it (#33353).
             // Called directly rather than through `execute`, so an untrusted session's gate is
             // asked here, as dispatch would have asked it for the nested rotation.
             let rotation = json!({"angle": rot, "direction": "cw"});
@@ -1533,7 +1539,8 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
                 .selected
                 .iter()
                 .any(|key| matches!(key.as_str(), "grayMin" | "grayMax" | "grayMean" | "grayMedian" | "integratedDensity" | "histogram"));
-            match selection_rows(&d, s.color(), needs_gray)? {
+            let histogram = s.analysis.data_points.selected.iter().any(|key| key == "histogram");
+            match selection_rows(&d, s.color(), needs_gray, histogram)? {
                 Some((sum, feats)) => {
                     let mut m = base_row(s, &d, source, &label, &now);
                     feature_values(&mut m, &sum, Some(feats.len()), factor);

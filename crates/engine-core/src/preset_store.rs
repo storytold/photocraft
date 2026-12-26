@@ -28,6 +28,12 @@
 //! ([`MAX_GROUP_BYTES`], [`MAX_TIP_BYTES`], [`MAX_STORE_BYTES`]); corrupt or oversized files are
 //! skipped with a warning and left on disk, never a panic.
 //!
+//! A group file is read into typed structs and written back from them, so a build that does not know a
+//! field of a preset's captures (the Pattern Stamp pattern, the Eraser's Brush or Pencil mode) reads the
+//! group, since the format version is unchanged, and drops that field the next time it rewrites the
+//! group, for every preset in it, not only the one edited. The brushes stay; the stored pattern and mode
+//! do not come back when a newer build opens the group again, and the preset has to be saved again.
+//!
 //! A [`Session`] has no store by default, so headless CLI/MCP sessions and tests never write.
 //! The desktop app opens the store on a background thread ([`open`]) and attaches it with
 //! [`PresetStoreExt::attach_preset_store`](crate::preset_store::PresetStoreExt::attach_preset_store) once loaded, so the first frame never waits for it. The web
@@ -41,6 +47,8 @@
 //! The Actions list (`actions.json`, see [`crate::actions_cmds`]) lives in the same directory.
 //! A missing file is an empty list. A corrupt or oversized file is skipped with a warning.
 //! Headless sessions have no store, so their actions stay in memory.
+//!
+//! The saved default type styles are a file there as well ([`TYPE_STYLES_FILE`]).
 //!
 //! Patterns use `patterns.json` and lazily loaded per-pattern assets. On first startup a
 //! valid legacy `patterns.pat` is migrated by writing assets before the atomic index commit.
@@ -62,6 +70,8 @@ use craft::automation::actions::ActionsFileError;
 
 mod patterns;
 pub use patterns::{Loaded as LoadedPattern, MAX_PATTERN_BYTES, PATTERNS_FILE, PREVIEW_SIDE as PATTERN_PREVIEW_SIDE};
+mod type_styles;
+pub use type_styles::{MAX_TYPE_STYLES, MAX_TYPE_STYLES_BYTES, TYPE_STYLES_FILE};
 
 /// Group file extension.
 pub const GROUP_EXT: &str = "pcbrushes";
@@ -268,8 +278,8 @@ impl PresetBackend for DirBackend {
 
 // ------------------------------------------------------------------ tips
 
-/// Content hash of a tip (32 hex digits); the tip file's name.
-fn tip_hash(t: &GrayTile) -> String {
+/// Content hash of a tip (32 hex digits); the tip file's name and the [`StoredTile::key`] of a stored tip.
+pub fn tip_hash(t: &GrayTile) -> String {
     let mut h = blake3::Hasher::new();
     h.update(&t.width.to_le_bytes());
     h.update(&t.height.to_le_bytes());
@@ -738,7 +748,9 @@ pub trait PresetStoreExt {
     fn sync_preset_store(&mut self);
     /// Load the stored tips of `b` (a preset's settings picked as the tool's brush, or exported) so
     /// it paints with its full bitmaps. Tips already loaded or embedded are left alone. Fails when
-    /// a tip can't be loaded: its file is missing or corrupt, or there is no preset store.
+    /// a tip can't be loaded: its file is missing or corrupt, or there is no preset store. A texture
+    /// remembered by the id of a library pattern ([`Pattern::placeholder`] with `pattern_id`) gets its
+    /// tile from the library; one the library does not hold yet is left for the next call.
     fn load_brush_tips(&self, b: &mut BrushSettings) -> Result<(), String>;
 }
 
@@ -1635,13 +1647,15 @@ impl PresetStoreExt for Session {
         // The list stays shared (`make_mut` is taken at the first write) when the store changes nothing.
         // A user may have selected a brush while the store was loading. Capture the live tip
         // after copy-on-write so its source follows the entry through the merge and sort.
-        let live_source = self.tools.current_preset.as_ref().filter(|_| self.tools.pending_preset_entry.is_none()).and_then(|name| {
+        let mut live_source = self.tools.current_preset.as_ref().filter(|_| self.tools.pending_preset_entry.is_none()).and_then(|name| {
             Arc::make_mut(&mut *self.tools.presets)
                 .iter()
                 .filter(|p| p.name.eq_ignore_ascii_case(name))
                 .nth(self.tools.current_preset_occurrence)
                 .map(|p| p.brush.tip.source())
         });
+        // The presets set aside for the other tools and the ones the shell follows go through the merge the same way.
+        let mut noted_sources = crate::brush_preset_cmds::noted_sources(self);
         let hidden: HashSet<String> = hidden_builtins.iter().map(|h| h.to_ascii_lowercase()).collect();
         let hide = |p: &BrushPreset| p.builtin && hidden.contains(&p.name.to_ascii_lowercase());
         if self.tools.presets.iter().any(hide) {
@@ -1663,7 +1677,11 @@ impl PresetStoreExt for Session {
         for p in presets {
             match by_name.get(&p.name.to_ascii_lowercase()) {
                 Some(&i) if self.tools.presets[i].builtin && !kept_factory.contains(p.name.to_ascii_lowercase().as_str()) && self.tools.presets[i] != p => {
-                    std::sync::Arc::make_mut(&mut *self.tools.presets)[i] = p
+                    // The saved version of a default brush takes its place, also for what was picked from it.
+                    let lib = std::sync::Arc::make_mut(&mut *self.tools.presets);
+                    let (old, new) = (lib[i].brush.tip.source(), p.brush.tip.source());
+                    noted_sources.iter_mut().chain([&mut live_source]).filter(|s| **s == Some(old)).for_each(|s| *s = Some(new));
+                    lib[i] = p
                 }
                 Some(_) if !p.builtin => {
                     // User presets may intentionally share a name. Preserve each saved entry;
@@ -1691,6 +1709,7 @@ impl PresetStoreExt for Session {
         if !live_entries.is_empty() {
             Arc::make_mut(&mut *self.tools.presets).extend(live_entries);
         }
+        crate::brush_preset_cmds::follow_noted(self, noted_sources);
         if let Some(source) = live_source {
             let occurrence = self
                 .tools
@@ -1765,6 +1784,7 @@ impl PresetStoreExt for Session {
                 relocate_action_indices(list, &disk_rows);
             }
         }
+        warnings.extend(type_styles::write_kept_in_memory(self));
         prune_missing_action_set_preferences(self);
         self.brush_presets_changed();
         self.sync_preset_store();
@@ -1820,6 +1840,27 @@ impl PresetStoreExt for Session {
         }
         if let Pattern::Stored(r) = &mut b.texture.pattern {
             load(r)?;
+        }
+        // A texture remembered by the id of its library pattern (see `remembered_settings`) is a placeholder
+        // until the tile is made from the library. While the saved patterns are not loaded yet, the placeholder
+        // stays, so the next call tries again. It also stays for a pattern whose file the library could not read
+        // at the start, and comes back with it at a start that can. With the pattern deleted meanwhile, the
+        // texture goes off: it would paint the placeholder, another pattern.
+        if b.texture.pattern.is_placeholder()
+            && let Some(id) = &b.texture.pattern_id
+        {
+            match self.patterns.items.iter().find(|p| p.id == *id) {
+                Some(p) => {
+                    if let Ok(p) = crate::pattern_cmds::full(self, p) {
+                        b.texture.pattern = Pattern::Tile(crate::pattern_cmds::brush_tile(&p));
+                    }
+                }
+                None if self.preset_store().is_some_and(|st| !st.patterns.unread(id)) => b.texture.enabled = false,
+                None => {}
+            }
+        } else if matches!(b.texture.pattern, Pattern::Procedural { .. }) {
+            // The brush's own generated pattern: an id next to it is one that an earlier build left behind.
+            b.texture.pattern_id = None;
         }
         Ok(())
     }

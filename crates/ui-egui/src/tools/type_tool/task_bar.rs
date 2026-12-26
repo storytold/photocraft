@@ -7,8 +7,9 @@
 //! 3. font size field, held to the engine's type size range (an entry outside it is clamped, with the range alert);
 //! 4. text colour swatch, disabled while type mask text is edited;
 //! 5. Left / Center / Right alignment toggles, the active one shown on;
-//! 6. More text options: a popover with Leading (Auto when empty), Tracking, Faux Bold, Faux Italic and Underline;
-//! 7. the ⋯ menu (the widget's: Hide bar, Pin bar position, Reset bar position, then More Properties).
+//! 6. Dynamic Text toggle, on while the layer is Dynamic Text ([`super::dynamic_text`]);
+//! 7. More text options: a popover with Leading (Auto when empty), Tracking, Faux Bold, Faux Italic and Underline;
+//! 8. the ⋯ menu: More Properties, then the widget's Hide bar, Reset bar position and Pin bar position.
 //!
 //! Shown when Window → Contextual Task Bar is on, there is an active document and no dialog is open, and either
 //! - a text-edit session is live and a Type-family tool is active: the bar is for the edited layer; or
@@ -19,8 +20,7 @@ use craft::behavior::kurbo::Point;
 use craft::behavior::overlay::{Align, Side};
 use craft::behavior::{EditEvent, IconId};
 use craft::font_manager::picker::FontPicker;
-use craft::keymap::CommandRef;
-use craft::text::ui::character::CharacterWords;
+use craft::text::ui::character::{CharacterChange, CharacterWords};
 use craft::theme::Srgba;
 use craft::ui::buttons::{IconButton, ToggleButton};
 use craft::ui::canvas_controls::{TaskBar, TaskBarCx};
@@ -29,11 +29,10 @@ use craft::ui::contract::{Bind, LabelScheme, PopupKind, Props as _, Show as _, S
 use craft::ui::display::Divider;
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Row;
-use craft::ui::menu::PanelRow;
 use craft::ui::popover::Popover;
 use craft::ui::primitives::MixedMark;
 use craft::ui::runtime::env::{Env, Label};
-use craft::ui::text::{NumberField, RangeAlert};
+use craft::ui::text::{NumberField, NumberValue, RangeAlert};
 use photocraft_engine::type_cmds::{LEADING_MAX_PT, LEADING_MIN_PT, TRACKING_MAX, TRACKING_MIN, TYPE_SIZE_MAX_PT, TYPE_SIZE_MIN_PT};
 use serde_json::json;
 
@@ -69,7 +68,7 @@ fn target(app: &PhotocraftApp) -> Option<u64> {
 
 /// Returns true when the bar's conditions are met (guards `ui.inspect` too).
 pub fn eligible(app: &PhotocraftApp) -> bool {
-    target(app).is_some()
+    target(app).is_some() && !crate::view_cmds::chrome_hiding(app)
 }
 
 /// Screen rect that anchors the bar: type layer `layer`'s bounding box in document coordinates.
@@ -115,6 +114,10 @@ fn text_anchor(app: &mut PhotocraftApp, layer: u64) -> Option<[Point; 4]> {
 
 /// Shows the bar left-aligned under the target type layer, inside `area` (the canvas rect).
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
+    // Tab and Shift+Tab take this bar down with the chrome and the dock, as the other task bars (#20092).
+    if crate::view_cmds::chrome_hiding_in(app, ui) {
+        return false;
+    }
     let Some(layer) = target(app) else { return false };
     let Some(corners) = text_anchor(app, layer) else { return false };
     // Another text layer or document is a new context: an unpinned bar goes back to automatic placement.
@@ -124,7 +127,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     let mut place = app.ui.panels.task_bar;
     let output = TaskBar::new(label(tl!("Contextual Task Bar")), &corners, Bind::bound(&mut place))
         .side(Side::Below, Align::Start)
-        .more_rows(vec![PanelRow::Command(CommandRef::with_params("window.panel.properties", json!({"show": true})))])
+        .leading_more_action(label(tl!("More Properties")))
         .show(ui, area, |ui, cx| {
             contents(app, ui, cx, layer);
         });
@@ -135,6 +138,13 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     }
     let r = output.output.rect;
     app.ui.task_bar_shown = Some([r.min.x, r.min.y, r.max.x, r.max.y]);
+    // More Properties brings the panel forward and never toggles it off, so its command carries `show`.
+    let ctx = ui.ctx().clone();
+    if output.output.leading_action
+        && let Err(e) = crate::menus::invoke(app, &ctx, "window.panel.properties", json!({"show": true}))
+    {
+        crate::notices::error(app, e);
+    }
     true
 }
 
@@ -155,18 +165,149 @@ fn align_buttons(vertical: bool) -> [(&'static str, &'static str, &'static str);
     }
 }
 
-fn type_unit(app: &PhotocraftApp) -> (f32, &'static str) {
-    match app.session.prefs().units_and_rulers.type_units {
-        photocraft_engine::prefs::TypeUnit::Points => (1.0, "pt"),
+/// How many of the shown type unit make one stored (PostScript) point, and the unit's mark. Points are of the size
+/// Units & Rulers ▸ Point/Pica Size sets (#26009).
+fn type_unit(app: &PhotocraftApp) -> (f64, &'static str) {
+    let units = &app.session.prefs().units_and_rulers;
+    match units.type_units {
+        photocraft_engine::prefs::TypeUnit::Points => (units.point_size.per_inch() / 72.0, "pt"),
         photocraft_engine::prefs::TypeUnit::Pixels => {
             let dpi = app.session.active().map_or(72.0, |d| d.doc.resolution_dpi.max(1.0));
-            (dpi / 72.0, "px")
+            (f64::from(dpi) / 72.0, "px")
         }
         photocraft_engine::prefs::TypeUnit::Millimeters => (25.4 / 72.0, "mm"),
     }
 }
 
-/// The bar's contents for type layer `layer`: font family, size, colour, three alignments, More text options, ⋯ menu.
+/// The decimals a point field shows at most (as the options bar and the Character panel do, so one size reads the same
+/// in all three) and the decimals [`shown_range`] rounds its ends to.
+const POINT_FIELD_DECIMALS: usize = 2;
+
+/// The range a field takes for the stored limits `min_pt..=max_pt` shown in `unit`. Points are of the size Point/Pica
+/// Size sets, so a stored limit can be a number the field cannot write (0.0100375 for 0.01 under Traditional): the field
+/// would clamp the very number it shows and raise the range alert. Each end of a point
+/// range is therefore the nearest number the field writes, and [`stored_points`] maps a number typed at an end back to
+/// the stored limit. Other units keep the exact ends.
+fn shown_range(min_pt: f64, max_pt: f64, unit: f64, unit_label: &str) -> std::ops::RangeInclusive<f64> {
+    let (low, high) = (min_pt * unit, max_pt * unit);
+    if unit_label == "pt" {
+        let scale = 10_f64.powi(POINT_FIELD_DECIMALS as i32);
+        let near = |shown: f64| (shown * scale).round() / scale;
+        let (low, high) = (near(low), near(high));
+        if low > 0.0 && low <= high {
+            return low..=high;
+        }
+    }
+    low..=high
+}
+
+/// The stored points a number typed in a field over `range` (from [`shown_range`]) means: the stored limit for a number
+/// at an end of the range, else the number over the factor. A number inside the range is held to the stored limits,
+/// because the range's rounded low end can lie a little below what the factor maps to the stored minimum (0.01002 under
+/// Traditional is 0.00998 stored points, which the engine refuses). A number outside the range is not held: it is the
+/// field's to report. A cancelled edit passes back its starting value, which can be a size beyond a limit or just
+/// inside the rounded ends: the Size field restores it over the factor alone, without this function.
+fn stored_points(shown: f64, range: &std::ops::RangeInclusive<f64>, (min_pt, max_pt): (f64, f64), unit: f64) -> f64 {
+    const AT_END: f64 = 1e-9;
+    if (shown - *range.start()).abs() < AT_END {
+        min_pt
+    } else if (shown - *range.end()).abs() < AT_END {
+        max_pt
+    } else if range.contains(&shown) {
+        (shown / unit).clamp(min_pt, max_pt)
+    } else {
+        shown / unit
+    }
+}
+
+/// The Size field's value. With several sizes in the target the field shows only the first one, and a number typed
+/// there is a change even when it equals that size: such a value never equals a typed one, so the field reports the
+/// commit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ShownSize {
+    number: f64,
+    first_of_mixed: bool,
+}
+
+impl NumberValue for ShownSize {
+    fn number(&self) -> Option<f64> {
+        Some(self.number)
+    }
+    fn of_number(number: f64) -> Self {
+        Self { number, first_of_mixed: false }
+    }
+    fn blank() -> Option<Self> {
+        None
+    }
+    fn named(&self) -> Option<u32> {
+        None
+    }
+    fn from_name(_: u32) -> Option<Self> {
+        None
+    }
+}
+
+/// The Size field can only give back one value on Escape. Keep the original point sizes of
+/// a mixed selection, in the character offsets used by type.setStyle.
+fn size_spans(app: &PhotocraftApp) -> Vec<([usize; 2], f32)> {
+    let Some(text) = super::defaults::target_text(app) else { return Vec::new() };
+    if text.runs.len() < 2 {
+        return Vec::new();
+    }
+    let [start, end] = super::defaults::target(app).and_then(|(_, range)| range).unwrap_or([0, usize::MAX]);
+    let mut spans: Vec<([usize; 2], f32)> = Vec::new();
+    let (mut byte, mut at) = (0_usize, 0_usize);
+    for run in text.char_runs() {
+        let next = at + text.text[byte..byte + run.len].chars().count();
+        let (a, b) = (at.max(start), next.min(end));
+        if a < b {
+            if let Some((range, size)) = spans.last_mut()
+                && *size == run.style.size_pt
+            {
+                range[1] = b;
+            } else {
+                spans.push(([a, b], run.style.size_pt));
+            }
+        }
+        byte += run.len;
+        at = next;
+        if at >= end {
+            break;
+        }
+    }
+    spans
+}
+
+/// Keep the sizes only for the active drag. On cancellation the character handler still restores
+/// the tool defaults, but its single starting value must not overwrite a mixed selection.
+fn preserve_mixed_sizes(app: &mut PhotocraftApp, layer: u64, target: egui::Id, event: &mut EditEvent<CharacterChange>) {
+    let Some(id) = event.id() else { return };
+    let key = target.with(id);
+    match event {
+        EditEvent::Begin { .. } => {
+            let spans = size_spans(app);
+            if spans.len() > 1 {
+                app.ctx().data_mut(|data| data.insert_temp(key, spans));
+            }
+        }
+        EditEvent::Commit { .. } | EditEvent::Cancel { .. } => {
+            let saved = app.ctx().data_mut(|data| data.remove_temp::<Vec<([usize; 2], f32)>>(key));
+            if let Some(spans) = saved
+                && let EditEvent::Cancel { before, .. } = event
+                && before.take().is_some()
+            {
+                let coalesce = app.ui.text_edit.as_ref().map(|ed| ed.session.clone()).or_else(|| crate::history_keys::coalesce("type", event));
+                for (range, size) in spans {
+                    let _ = app.run("type.setStyle", json!({"layer": layer, "range": range, "size": size, "coalesce": coalesce}));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The bar's contents for type layer `layer`: font family, size, colour, three alignments, Dynamic Text, More text
+/// options, ⋯ menu.
 fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, layer: u64) {
     use super::defaults::{apply, shown_scale};
     use super::fonts::{selected_style, styles};
@@ -203,61 +344,61 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
     super::values::follow_family(app, crate::type_font_preview::PreviewOwner::TaskBar, pick.preview, pick.rested.as_deref());
     if let Some(picked) = pick.picked {
         fam = picked;
-        app.ui.tool_options.type_font = fam.clone();
         let st = styles(&fam);
         // A style row picked in an expanded family names its style; a family row keeps the current style if it has it.
-        if let Some(picked_style) = pick.picked_style.filter(|s| st.contains(s)) {
+        let named_style = if let Some(picked_style) = pick.picked_style.filter(|s| st.contains(s)) {
             style = picked_style;
-            app.ui.tool_options.type_style = style.clone();
-            apply(app, json!({"font": fam, "fontStyle": style}), None);
+            true
         } else if !st.contains(&style) {
             style = st.first().cloned().unwrap_or_else(|| "Regular".into());
-            app.ui.tool_options.type_style = style.clone();
-            apply(app, json!({"font": fam, "fontStyle": style}), None);
+            true
         } else {
-            apply(app, json!({"font": fam}), None);
+            false
+        };
+        let props = if named_style { json!({"font": fam, "fontStyle": style}) } else { json!({"font": fam}) };
+        // The saved width and slant are compared with the family held before this pick.
+        if let Some(chosen) = props.as_object() {
+            super::defaults::drop_replaced_shape_defaults(app, chosen);
         }
+        app.ui.tool_options.type_font = fam.clone();
+        if named_style {
+            app.ui.tool_options.type_style = style.clone();
+        }
+        apply(app, props, None);
     }
 
-    // 2. Font size field. A typed size applies when it commits; until then the field shows its own draft, kept here
-    // between passes: bound to the layer's size, the next pass would read as the host changing the value under the
-    // edit and drop it (#22348). The draft belongs to the layer and its text-edit session, if any: a session that ends
-    // while the field is not drawn leaves its draft behind, and the next edit of the layer reads the layer's size
-    // again; another layer never shows it. The range is the engine's type size range in the shown unit; an entry
-    // outside it commits clamped to the range, with the range alert, as one change.
+    // 2. Keep typed sizes in the field until commit (#22348), but preview the whole drag.
+    // Changing the layer or starting a new edit discards the previous draft.
     let (unit, unit_label) = type_unit(app);
-    let session = app.ui.text_edit.as_ref().map(|ed| ed.session.clone());
-    let draft_id = egui::Id::unique("photocraft.type-task-bar.size-draft").with((layer, session));
-    let draft = ui.ctx().data(|d| d.get_temp::<Option<f64>>(draft_id));
-    let mut display = draft.unwrap_or(Some(f64::from(size * unit)));
-    let size_field = NumberField::new(label(tl!("Size")), Bind::bound(&mut display))
-        .range(TYPE_SIZE_MIN_PT * f64::from(unit)..=TYPE_SIZE_MAX_PT * f64::from(unit))
-        .unit(unit_label)
-        .show(ui);
-    let mut next = draft;
-    for event in size_field.edit.events.iter() {
-        match event {
-            EditEvent::Update { value, .. } => next = Some(*value),
-            EditEvent::Begin { .. } => {}
-            _ => next = None,
-        }
+    let document = app.session.active_tracked().map(|st| st.source());
+    let session = app.ui.text_edit.as_ref().map(|ed| ed.session.as_str());
+    let size_target = egui::Id::unique("photocraft.task-bar.size").with((document, layer, session));
+    let shown_size = ShownSize { number: f64::from(size) * unit, first_of_mixed: size_spans(app).len() > 1 };
+    let size_range = shown_range(TYPE_SIZE_MIN_PT, TYPE_SIZE_MAX_PT, unit, unit_label);
+    let mut size_field =
+        NumberField::named(label(tl!("Size")), Bind::given(shown_size)).range(size_range.clone()).unit(unit_label).edit_target(size_target).commit_typed(true);
+    if unit_label == "pt" {
+        size_field = size_field.max_decimals(POINT_FIELD_DECIMALS);
     }
-    if next != draft {
-        ui.ctx().data_mut(|d| {
-            if let Some(value) = next {
-                d.insert_temp(draft_id, value);
-            } else {
-                d.remove::<Option<f64>>(draft_id);
-            }
-        });
+    let size_field = size_field.show(ui);
+    let size_limits = (TYPE_SIZE_MIN_PT, TYPE_SIZE_MAX_PT);
+    let mut changes: Vec<_> = size_field
+        .edit
+        .events
+        .into_iter()
+        .map(|event| {
+            // A cancelled edit hands back the size the layer already had: restored as it was, not held to the limits.
+            let cancelled = matches!(event, EditEvent::Cancel { .. });
+            event.map(|value| {
+                let points = if cancelled { value.number / unit } else { stored_points(value.number, &size_range, size_limits, unit) };
+                CharacterChange::Size(points as f32)
+            })
+        })
+        .collect();
+    for event in &mut changes {
+        preserve_mixed_sizes(app, layer, size_target, event);
     }
-    if size_field.edit.events.committed().is_some()
-        && let Some(d) = display
-    {
-        let pt = (d / f64::from(unit)) as f32;
-        app.ui.tool_options.type_size = pt;
-        apply(app, json!({"size": pt, "metricsAsShown": true}), None);
-    }
+    super::values::apply_character_events(app, &changes);
     alert = size_field.out_of_range.or(alert);
 
     Divider::vertical().show(ui);
@@ -305,10 +446,15 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
 
     Divider::vertical().show(ui);
 
-    // 5. More text options
+    // 5. Dynamic Text
+    super::dynamic_text::toggle(app, ui);
+
+    Divider::vertical().show(ui);
+
+    // 6. More text options
     let current = styles_at(app).map(|(c, _)| c);
     let values = MoreValues {
-        leading: current.as_ref().and_then(|c| c.leading_pt).map(|l| f64::from(l * scale * unit)),
+        leading: current.as_ref().and_then(|c| c.leading_pt).map(|l| f64::from(l * scale) * unit),
         tracking: current.as_ref().map(|c| f64::from(c.tracking)),
         toggles: current.as_ref().map_or([false; 3], |c| [c.faux_bold, c.faux_italic, c.underline]),
         unit,
@@ -328,7 +474,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         }
     }
 
-    // 6. ⋯ menu
+    // 7. ⋯ menu
     cx.more_menu(ui);
 
     if let Some(alert) = alert {
@@ -343,7 +489,7 @@ struct MoreValues {
     tracking: Option<f64>,
     /// Faux Bold, Faux Italic and Underline.
     toggles: [bool; 3],
-    unit: f32,
+    unit: f64,
     unit_label: &'static str,
 }
 
@@ -357,22 +503,27 @@ fn more_options(ui: &mut egui::Ui, words: &CharacterWords, v: &MoreValues, open:
     if clicked(&button) {
         *open = !*open;
     }
-    let unit = f64::from(v.unit);
+    let unit = v.unit;
+    let leading_limits = (f64::from(LEADING_MIN_PT), f64::from(LEADING_MAX_PT));
+    let leading_range = shown_range(leading_limits.0, leading_limits.1, unit, v.unit_label);
     let _ = Popover::new(name.clone(), Bind::bound(open)).opened_by(&button).show(ui, |ui, _| {
         FieldGroup::new(name.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| {
             // Leading: empty is Auto.
             let leading = Field::new(words.leading.clone()).id_salt("type-task-bar-leading").show(ui, |ui, _| {
-                NumberField::new(words.leading.clone(), Bind::given(v.leading))
+                let mut field = NumberField::new(words.leading.clone(), Bind::given(v.leading))
                     .automatic(true)
                     .commit_typed(true)
-                    .range(f64::from(LEADING_MIN_PT) * unit..=f64::from(LEADING_MAX_PT) * unit)
-                    .unit(v.unit_label)
-                    .show(ui)
+                    .range(leading_range.clone())
+                    .unit(v.unit_label);
+                if v.unit_label == "pt" {
+                    field = field.max_decimals(POINT_FIELD_DECIMALS);
+                }
+                field.show(ui)
             });
             if let Some(out) = leading.inner {
                 if let Some(value) = out.edit.events.committed() {
                     changes.push(match value {
-                        Some(shown) => json!({"leading": shown / unit, "metricsAsShown": true}),
+                        Some(shown) => json!({"leading": stored_points(*shown, &leading_range, leading_limits, unit), "metricsAsShown": true}),
                         None => json!({"leading": "auto"}),
                     });
                 }
@@ -592,6 +743,34 @@ mod tests {
         assert!((mm_for_72pt - 25.4).abs() < 1e-4);
         let pt_for_25_4mm = 25.4 / factor;
         assert!((pt_for_25_4mm - 72.0).abs() < 1e-4);
+    }
+
+    /// Under Traditional points the ends the fields show are numbers they can take, and a number typed at one means
+    /// the stored limit: the shown minimum, maximum and leading ends never clamp.
+    #[test]
+    fn traditional_point_range_ends_are_typable_and_map_to_the_stored_limits() {
+        let unit = 72.27 / 72.0;
+        let size = shown_range(TYPE_SIZE_MIN_PT, TYPE_SIZE_MAX_PT, unit, "pt");
+        assert_eq!((*size.start(), *size.end()), (0.01, 1300.86));
+        let limits = (TYPE_SIZE_MIN_PT, TYPE_SIZE_MAX_PT);
+        assert_eq!(stored_points(0.01, &size, limits, unit), TYPE_SIZE_MIN_PT);
+        assert_eq!(stored_points(1300.86, &size, limits, unit), TYPE_SIZE_MAX_PT);
+        assert!((stored_points(24.0, &size, limits, unit) - 23.91).abs() < 0.01);
+        // A number just above the shown minimum is not below the stored one; one outside the range is left as typed.
+        assert!(stored_points(0.01002, &size, limits, unit) >= TYPE_SIZE_MIN_PT);
+        assert!(stored_points(1300.8599, &size, limits, unit) <= TYPE_SIZE_MAX_PT);
+        assert!(stored_points(0.005, &size, limits, unit) < TYPE_SIZE_MIN_PT);
+        assert!(stored_points(1400.0, &size, limits, unit) > TYPE_SIZE_MAX_PT);
+
+        let leading_limits = (f64::from(LEADING_MIN_PT), f64::from(LEADING_MAX_PT));
+        let leading = shown_range(leading_limits.0, leading_limits.1, unit, "pt");
+        assert_eq!((*leading.start(), *leading.end()), (0.01, 5018.75));
+        assert_eq!(stored_points(5018.75, &leading, leading_limits, unit), leading_limits.1);
+
+        // PostScript points and the other units keep the stored ends.
+        assert_eq!(shown_range(TYPE_SIZE_MIN_PT, TYPE_SIZE_MAX_PT, 1.0, "pt"), 0.01..=1296.0);
+        let mm = 25.4 / 72.0;
+        assert_eq!(shown_range(TYPE_SIZE_MIN_PT, TYPE_SIZE_MAX_PT, mm, "mm"), TYPE_SIZE_MIN_PT * mm..=TYPE_SIZE_MAX_PT * mm);
     }
 }
 

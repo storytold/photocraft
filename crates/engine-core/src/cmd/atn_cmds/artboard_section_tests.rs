@@ -172,7 +172,7 @@ fn a_loaded_artboard_from_layers_step_plays_and_undoes() {
 }
 
 #[test]
-fn imported_artboards_fill_a_gap_in_numbering_and_native_actions_keep_their_name() {
+fn imported_artboards_take_the_next_numbered_name_and_native_actions_keep_their_name() {
     let mut d = new_board("Artboard 3", [20.0, 10.0, 70.0, 110.0]);
     d.items.retain(|(k, _)| !k.is("layerSectionStart") && !k.is("layerSectionEnd"));
     let (mut s, _) = load(vec![make_item(d.clone())]);
@@ -188,7 +188,8 @@ fn imported_artboards_fill_a_gap_in_numbering_and_native_actions_keep_their_name
     assert!(boards(&s).contains(&("Artboard 3".into(), Rect::new(0, 10, 10, 20))));
     let played = s.execute("actions.play", json!({"action": "A"})).unwrap();
     assert_eq!(played["ran"], 1, "{played}");
-    assert!(boards(&s).contains(&("Artboard 2".into(), Rect::new(10, 20, 110, 70))));
+    // The next name follows the highest number in the document (New Artboard's own rule), so after boards 1 and 3 it is 4.
+    assert!(boards(&s).contains(&("Artboard 4".into(), Rect::new(10, 20, 110, 70))));
     assert_eq!(saved(&mut s)[0].descriptor.as_ref().map(Descriptor::to_bytes), Some(d.to_bytes()));
 }
 

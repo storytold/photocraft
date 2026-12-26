@@ -56,6 +56,8 @@ fn save_and_shift_clear_change_both_reset_and_the_next_opening() {
     let mut h = harness(app);
     let id = open(&mut h);
     check(&h, id, &factory);
+    let more = crate::dialogs::shadows_highlights_dialog::SHOW_MORE;
+    set(&mut h, id, &json!({(more): true}));
     set(&mut h, id, &saved);
     h.get_by_role_and_label(Role::Button, "Save as defaults").focus();
     h.run_steps(2);
@@ -88,6 +90,8 @@ fn save_and_shift_clear_change_both_reset_and_the_next_opening() {
     h.get_by_role_and_label(Role::Button, "Reset defaults").click_modifiers(Modifiers::SHIFT);
     h.run_steps(3);
     check(&h, id, &factory);
+    let dialog = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap();
+    assert_eq!(dialog.fields().bool(more), Some(true), "clearing defaults keeps the expanded form");
     set(&mut h, id, &saved);
     alt_reset(&mut h);
     check(&h, id, &factory);
@@ -128,7 +132,11 @@ fn undo_and_redo_step_through_a_save_and_a_shift_clear() {
     check(&h, id, &edited);
     redo(&mut h);
     check(&h, id, &edited);
-    set(&mut h, id, &opened);
+    // Undo past the marker and the original edit. The saved defaults still
+    // differ from the opening values, so the dialog must still offer Reset.
+    undo(&mut h);
+    undo(&mut h);
+    check(&h, id, &opened);
     alt_reset(&mut h);
     check(&h, id, &edited);
 

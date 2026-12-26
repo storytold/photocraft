@@ -21,8 +21,9 @@ pub(super) fn has_shape_fill(s: &Session) -> std::result::Result<(), String> {
     active_shape(s)?.fill.as_ref().map(|_| ()).ok_or_else(|| "shape has no fill".into())
 }
 
+/// A shape without a stroke can be copied too: the copy holds "no stroke".
 pub(super) fn has_shape_stroke(s: &Session) -> std::result::Result<(), String> {
-    active_shape(s)?.stroke.as_ref().map(|_| ()).ok_or_else(|| "shape has no stroke".into())
+    active_shape(s).map(|_| ())
 }
 
 /// Whether the locks keep a shape layer's fill and stroke as they are.
@@ -66,15 +67,15 @@ pub(super) fn copy_shape_fill(s: &mut Session, _p: &Value) -> Result<Value> {
 
 pub(super) fn copy_shape_stroke(s: &mut Session, _p: &Value) -> Result<Value> {
     let shape = active_shape(s).map_err(EngineError::Other)?;
-    let stroke = shape.stroke.clone().ok_or_else(|| EngineError::Other("shape has no stroke".into()))?;
-    s.path_stroke_clipboard = Some((stroke, shape.use_aligned_rendering));
+    s.path_stroke_clipboard = Some((shape.stroke.clone(), shape.use_aligned_rendering));
     Ok(Value::Null)
 }
 
 pub(super) fn paste_shape_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let fill = s.path_fill_clipboard.clone().ok_or_else(|| EngineError::Other("no shape fill copied".into()))?;
     let id = layer_id(s, p)?;
-    with_shape(s, id, "Paste Fill", |shape, _| {
+    // The reference names the step "Set Shape Layer Fill"; the menu entry stays Paste Fill (#27738).
+    with_shape(s, id, "Set Shape Layer Fill", |shape, _| {
         shape.fill = Some(fill);
         Ok(())
     })?;
@@ -85,7 +86,7 @@ pub(super) fn paste_shape_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     let (stroke, use_aligned_rendering) = s.path_stroke_clipboard.clone().ok_or_else(|| EngineError::Other("no shape stroke copied".into()))?;
     let id = layer_id(s, p)?;
     with_shape(s, id, "Paste Complete Stroke", |shape, _| {
-        shape.stroke = Some(stroke);
+        shape.stroke = stroke;
         shape.use_aligned_rendering = use_aligned_rendering;
         Ok(())
     })?;
@@ -253,6 +254,30 @@ pub fn line_frame_size(live: &LiveShape) -> Option<(f64, f64)> {
     line_frame(live).map(|f| (f.length, f.thickness))
 }
 
+/// The smallest W and H (length and thickness, as [`line_frame_size`] measures them) a resize with
+/// [`line_frame_scale`] can give a live line and keep it live: a line with an arrowhead can't be
+/// shorter than 1 px, or its arrowheads shorter or narrower than 0.1 px (the shaft has no minimum),
+/// as the live line is drawn with those minimums. `(0, 0)` for a line with no arrowhead;
+/// `None` for another live shape or a degenerate line.
+pub fn line_frame_min_size(live: &LiveShape) -> Option<(f64, f64)> {
+    let LineFrame { length, thickness, .. } = line_frame(live)?;
+    match live {
+        LiveShape::ArrowLine { start, end, width, length: head, .. } if *start || *end => {
+            let along = (1.0 / length).max(0.1 / head);
+            let across = 0.1 / width;
+            Some((length * along, thickness * across))
+        }
+        _ => Some((0.0, 0.0)),
+    }
+}
+
+/// Whether [`transform_shape`] keeps `live` a live shape under `a`.
+fn keeps_live(live: &LiveShape, a: &Affine) -> bool {
+    let mut sh = ShapeLayer { live: Some(live.clone()), ..ShapeLayer::default() };
+    transform_shape(&mut sh, a);
+    sh.live.is_some()
+}
+
 /// The transform that resizes a live line in its own rotated frame to `new_length` (W) by
 /// `new_thickness` (H), for `shape.edit {"transform": m}` (#13250; the Properties Transform of a
 /// line, #13265, builds on it). Along the line it scales about the start, so the start stays put
@@ -284,12 +309,19 @@ pub fn line_frame_scale(live: &LiveShape, new_length: f64, new_thickness: f64) -
     let pivot = [from[0] - thickness / 2.0 * n[0], from[1] - thickness / 2.0 * n[1]];
     let e = pivot[0] - (a * pivot[0] + b * pivot[1]);
     let f = pivot[1] - (b * pivot[0] + d * pivot[1]);
-    let m = [a, b, b, d, e, f];
-    m.iter().all(|v| v.is_finite()).then_some(Affine { m })
+    let m = Affine { m: [a, b, b, d, e, f] };
+    if !m.m.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    // A size the live line can't be drawn at (an arrowhead under 0.1 px, [`line_frame_min_size`])
+    // would leave the outline resized but drop its live controls: no edit. A line that is
+    // already not drawable that way resizes as before.
+    (keeps_live(live, &m) || !keeps_live(live, &Affine::IDENTITY)).then_some(m)
 }
 
 /// Whether `m` scales a live line only along and across itself (a non-trivial [`line_frame_scale`]):
-/// its direction and normal map onto themselves with positive factors, not both 1.
+/// its direction and normal map onto themselves with positive factors, not both 1, and
+/// [`transform_shape`] keeps the line live under it.
 fn is_line_frame_scale(live: &LiveShape, m: &[f64; 6]) -> bool {
     let Some(LineFrame { u, n, .. }) = line_frame(live) else { return false };
     let [a, b, c, d, _, _] = *m;
@@ -301,10 +333,16 @@ fn is_line_frame_scale(live: &LiveShape, m: &[f64; 6]) -> bool {
         (along.is_finite() && along > 1e-12 && across.abs() <= 1e-9 * along.max(1.0)).then_some(along)
     };
     match (factor(u), factor(n)) {
-        (Some(sa), Some(sp)) => (sa - 1.0).abs() > 1e-12 || (sp - 1.0).abs() > 1e-12,
+        (Some(sa), Some(sp)) => ((sa - 1.0).abs() > 1e-12 || (sp - 1.0).abs() > 1e-12) && keeps_live(live, &Affine { m: *m }),
         _ => false,
     }
 }
+
+/// Relative tolerance of the arrow minimum-size checks in [`transform_shape`] (before and after
+/// the transform): a size equal to [`line_frame_min_size`] can land a few ulps under its minimum
+/// after the scale arithmetic, and is drawn the same once clamped. The renderer uses the same one,
+/// so a line kept live here is still drawn when it is regenerated.
+const MIN_TOL: f64 = vector::shapes::ARROW_MIN_TOLERANCE;
 
 /// Applies an affine transform to a shape's path, keeping the live shape when the transform
 /// is a translation plus axis-aligned scale (otherwise the shape stops being parametric).
@@ -320,11 +358,11 @@ pub fn transform_shape(sh: &mut ShapeLayer, a: &Affine) {
         if !weight.is_finite()
             || *weight < 0.0
             || !width.is_finite()
-            || *width < 0.1
+            || *width < 0.1 * (1.0 - MIN_TOL)
             || !length.is_finite()
-            || *length < 0.1
+            || *length < 0.1 * (1.0 - MIN_TOL)
             || !original_length.is_finite()
-            || original_length < 1.0
+            || original_length < 1.0 - MIN_TOL
         {
             sh.live = None;
         }
@@ -447,14 +485,16 @@ pub fn transform_shape(sh: &mut ShapeLayer, a: &Affine) {
         && (*start || *end)
     {
         let line_length = (to[0] - from[0]).hypot(to[1] - from[1]);
+        // A relative tolerance: a size equal to `line_frame_min_size` can land a few ulps under
+        // the minimum after the scale arithmetic, and is drawn the same once clamped.
         if !weight.is_finite()
             || *weight < 0.0
             || !width.is_finite()
-            || *width < 0.1
+            || *width < 0.1 * (1.0 - MIN_TOL)
             || !length.is_finite()
-            || *length < 0.1
+            || *length < 0.1 * (1.0 - MIN_TOL)
             || !line_length.is_finite()
-            || line_length < 1.0
+            || line_length < 1.0 - MIN_TOL
         {
             sh.live = None;
         }
@@ -608,7 +648,8 @@ pub(super) fn shape_create(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(target) = add_to {
         let op = p.get("op").and_then(Value::as_str).map_or(Some(PathOp::Combine), op_from).ok_or_else(|| bad(CMD, "unknown `op`"))?;
         let id = LayerId(target);
-        let label = if (kind == "line" && label == "Line Tool") || label == "Custom Shape Tool" { label } else { add_label };
+        // A Line tool drag keeps its step, also when its arrow was joined into one `path` component.
+        let label = if (matches!(kind, "line" | "path") && label == "Line Tool") || label == "Custom Shape Tool" { label } else { add_label };
         with_shape(s, id, label, |sh, _| {
             // An addition keeps the target layer's Align Edges unless the param says otherwise.
             if let Some(enabled) = use_aligned_rendering {
@@ -787,6 +828,9 @@ fn edit_gradient_stop(sh: &mut ShapeLayer, p: &Value, cmd: &str) -> Result<()> {
     Ok(())
 }
 
+/// The History name of a fill colour changed in Layer Content Options, the same as a Solid Color fill layer's (#27157).
+pub const MODIFY_COLOR_FILL: &str = "Modify Color Fill Layer";
+
 pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.edit";
     if p.get("historyName").is_some_and(|v| !v.is_null() && v.as_str() != Some("Edit Shape")) {
@@ -800,7 +844,9 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) => edit_history_name(s, id, p),
         // Path Selection's drag of the whole shape (#13290).
         Some(v) if v.as_str() == Some(super::paths::DRAG_PATHS) => super::paths::DRAG_PATHS,
-        Some(_) => return Err(bad(CMD, "`stepName` must be \"Drag Paths\"")),
+        // Layer Content Options' Color Picker (Solid Color) changing the fill, as a Solid Color fill layer's (#27157).
+        Some(v) if v.as_str() == Some(MODIFY_COLOR_FILL) && p.get("fill").is_some() => MODIFY_COLOR_FILL,
+        Some(_) => return Err(bad(CMD, "`stepName` must be \"Drag Paths\", or \"Modify Color Fill Layer\" with `fill`")),
     };
     with_shape(s, id, label, |sh, layer| {
         if let Some(v) = p.get("path") {
@@ -1323,3 +1369,7 @@ mod arrow_affine_regression_tests {
         assert!((perpendicular - 2.0).abs() < 1e-10);
     }
 }
+
+#[cfg(test)]
+#[path = "line_frame_live_tests.rs"]
+mod line_frame_live_tests;

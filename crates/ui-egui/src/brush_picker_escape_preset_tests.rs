@@ -18,6 +18,8 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     app.run("tools.setBrush", json!({"brush": {"size": 13, "hardness": 0.0}})).unwrap();
     app.ui.tool = Tool::Brush;
     app.sync_views();
+    // The tests click presets of the built-in groups, which start closed (#27093).
+    app.ui.brush_picker_state.browser.toggled.clear();
     let mut h = Harness::builder().with_size(vec2(1200.0, 800.0)).with_step_dt(1.0 / 60.0).with_context(app.ctx().clone()).build_app(
         |ui, app: &mut PhotocraftApp| {
             if !ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
@@ -83,6 +85,19 @@ fn escape_puts_back_a_clicked_preset_and_its_brush() {
     assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "no history step");
 }
 
+/// #25428: the pick clears the Tool Presets highlight; Escape, which puts the brush back, puts the highlight back too.
+#[test]
+fn escape_after_a_pick_puts_back_the_tool_presets_highlight() {
+    let mut h = harness();
+    h.state_mut().ui.presets_ui.selected.insert("toolPresets".into(), "Applied".into());
+    h.get_by_label("Hard Round, 30 px").click();
+    h.run_steps(3);
+    assert!(!h.state().ui.presets_ui.selected.contains_key("toolPresets"), "the pick clears the highlight");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.presets_ui.selected.get("toolPresets").map(String::as_str), Some("Applied"));
+}
+
 #[test]
 fn escape_without_a_pick_keeps_the_brush_the_picker_opened_with() {
     let mut h = harness();
@@ -130,6 +145,71 @@ fn escape_after_a_pick_keeps_the_foreground_an_include_color_preset_left() {
     h.run_steps(3);
     assert_eq!(brush(&h).2.as_deref(), Some("Red Round"), "the preset is back");
     assert_eq!(h.state().session.tools.foreground, blue, "without bringing its colour over the foreground");
+}
+
+/// #28241: a pick of a preset made with the Eraser changes its mode, and Escape puts the mode back with the brush.
+#[test]
+fn escape_after_a_pick_puts_the_eraser_mode_back() {
+    let mut h = harness();
+    reopen_after(&mut h, |app| {
+        app.ui.tool = Tool::Eraser;
+        app.run("brush.presets.save", json!({"name": "Hard Round", "eraserMode": "pencil"})).unwrap();
+        app.run("tools.setBrush", json!({"preset": "Soft Round"})).unwrap();
+        app.ui.tool_options.eraser_mode = "brush".into();
+    });
+    scroll_to(&mut h, "Hard Round, 13 px");
+    h.get_by_label("Hard Round, 13 px").click();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.tool_options.eraser_mode, "pencil", "the click picks the preset and its mode");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.tool_options.eraser_mode, "brush");
+}
+
+/// A preset can be current with only its main tip loadable, so putting it back fails: the Eraser's mode still returns.
+#[test]
+fn escape_puts_the_eraser_mode_back_when_the_former_preset_cannot_load() {
+    use photocraft_engine::paint::{GrayTile, StoredTile, TipShape};
+
+    let mut h = harness();
+    reopen_after(&mut h, |app| {
+        app.ui.tool = Tool::Eraser;
+        app.run("brush.presets.save", json!({"name": "Hard Round", "eraserMode": "pencil"})).unwrap();
+        add_presets(app, "Lost", &[false]);
+        let lost = std::sync::Arc::make_mut(&mut *app.session.tools.presets).iter_mut().find(|p| p.name == "Lost").unwrap();
+        lost.brush.dual_brush.tip =
+            TipShape::Stored(StoredTile { key: "gone".into(), width: 1, height: 1, preview: GrayTile::from_fn(1, 1, |_, _| 1.0).into(), full: None });
+        app.run("brush.presets.setCurrent", json!({"name": "Lost"})).unwrap();
+        app.ui.tool_options.eraser_mode = "brush".into();
+    });
+    scroll_to(&mut h, "Hard Round, 13 px");
+    h.get_by_label("Hard Round, 13 px").click();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.tool_options.eraser_mode, "pencil", "the click picks the preset and its mode");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().ui.status.contains("gone"), "{}", h.state().ui.status);
+    assert_eq!(h.state().ui.tool_options.eraser_mode, "brush");
+}
+
+/// #28230: putting a preset saved with Include Pattern back does not bring its pattern over the one chosen since.
+#[test]
+fn escape_after_a_pick_keeps_the_pattern_an_include_pattern_preset_left() {
+    let mut h = harness();
+    let [saved, own] = [1, 2].map(|i| h.state().session.patterns.items[i].id.clone());
+    reopen_after(&mut h, |app| {
+        app.ui.tool = Tool::PatternStamp;
+        app.run("brush.presets.save", json!({"name": "Patterned", "pattern": saved})).unwrap();
+        app.ui.tool_options.pattern_stamp_pattern = Some(own.clone());
+    });
+    scroll_to(&mut h, "Hard Round, 30 px");
+    h.get_by_label("Hard Round, 30 px").click();
+    h.run_steps(3);
+    assert_eq!(brush(&h).2.as_deref(), Some("Hard Round"));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(brush(&h).2.as_deref(), Some("Patterned"), "the preset is back");
+    assert_eq!(h.state().ui.tool_options.pattern_stamp_pattern, Some(own));
 }
 
 #[test]

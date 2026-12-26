@@ -5,12 +5,14 @@
 //! step dialog does (a [`super::PausedPlayback`] token holding the suspended history and recording), and
 //! [`tick`] resumes it once the wait is over, so the steps share one history state and the canvas
 //! redraws between them. Esc, the panel's Stop button, an edit of the action list or a new recording end
-//! it there, keeping the steps already applied. Programmatic playback never waits.
+//! it there, keeping the steps already applied. Remove strokes that wait hold the next step until they are applied or reset;
+//! an applied removal stays a History state of its own, between the action's. Programmatic playback never waits.
 
 use craft::ui::contract::Bind;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
 use photocraft_engine::actions_cmds::ActionsExt;
+use photocraft_engine::jobs::JobId;
 use serde_json::{Value, json};
 use web_time::{Duration, Instant};
 
@@ -39,6 +41,8 @@ pub(crate) struct Timer {
     pub(crate) token: u64,
     pub(crate) due: Instant,
     rev: u64,
+    /// The background job that applies the waiting Remove strokes ([`after_removal`]): the next step waits for it.
+    removal: Option<JobId>,
 }
 
 /// Native Play and control-channel menu clicks may open editors and wait between steps.
@@ -73,7 +77,7 @@ pub(super) fn pace(app: &mut PhotocraftApp, action: &super::runner::PlayRef, i: 
     }
     let due = Instant::now().checked_add(wait).unwrap_or_else(Instant::now);
     // One paced playback at a time: Play ends a waiting one before it starts (`stop`).
-    if let Some(old) = pb.timer.replace(Timer { token, due, rev }) {
+    if let Some(old) = pb.timer.replace(Timer { token, due, rev, removal: None }) {
         pb.paused.remove(&old.token);
     }
     json!({"step": i, "id": id, "dialog": PLAYBACK_TIMER})
@@ -89,6 +93,47 @@ pub(crate) fn pending(app: &PhotocraftApp) -> bool {
     app.paused_playbacks.timer.is_some()
 }
 
+/// Asked just before the waiting Remove strokes are applied: the waiting paced playback that may go on after them, when
+/// nothing else changed its document or history since it paused.
+pub(crate) fn before_removal(app: &PhotocraftApp) -> Option<u64> {
+    let token = waiting(app)?;
+    let paused = app.paused_playbacks.paused.get(&token)?;
+    paused.history.as_ref().is_none_or(|history| history.is_current(&app.session)).then_some(token)
+}
+
+/// The removal [`before_removal`] named a playback for ran: `reply` says whether it landed or is a background job.
+pub(crate) fn after_removal(app: &mut PhotocraftApp, token: Option<u64>, reply: &Value) {
+    let Some(token) = token else { return };
+    match crate::jobs_ui::pending_job(reply) {
+        Some(job) => {
+            if let Some(timer) = app.paused_playbacks.timer.as_mut().filter(|t| t.token == token) {
+                timer.removal = Some(job);
+            }
+        }
+        None => go_on_after_removal(app, token),
+    }
+}
+
+/// A background job ended; `applied` is whether its edit landed. A failed or cancelled removal changed nothing.
+pub(crate) fn removal_ended(app: &mut PhotocraftApp, job: JobId, applied: bool) {
+    let Some(timer) = app.paused_playbacks.timer.as_mut().filter(|t| t.removal == Some(job)) else { return };
+    timer.removal = None;
+    let token = timer.token;
+    if applied {
+        go_on_after_removal(app, token);
+    }
+}
+
+/// Binds the playback `token` names to its document as the removal left it, so its later steps follow the removal. When
+/// that is refused the continuation stays as it was, and resuming it reports the change.
+fn go_on_after_removal(app: &mut PhotocraftApp, token: u64) {
+    if let Some(paused) = app.paused_playbacks.paused.get_mut(&token)
+        && let Some(next) = paused.history.as_ref().and_then(|history| history.after_outside_edit(&app.session))
+    {
+        paused.history = Some(next);
+    }
+}
+
 /// End a waiting paced playback where it is: the steps it applied stay, in one history state when
 /// the option is on. Returns whether one was waiting.
 pub(crate) fn stop(app: &mut PhotocraftApp) -> bool {
@@ -97,20 +142,27 @@ pub(crate) fn stop(app: &mut PhotocraftApp) -> bool {
     true
 }
 
+/// Takes the Esc of the running window that ends a waiting paced playback; the caller stops it.
+pub(crate) fn escape(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
+    pending(app) && !app.dialog_open() && crate::window_keys::take_escape(ctx)
+}
+
 /// Once per frame: play the next step when its wait is over, or end the playback on Esc, an edit of
 /// the action list or a new recording. A frame's Esc belongs to its first pass; a second pass of the frame finds
 /// the wait already ended (or no Esc) and applies only its own input.
 pub(crate) fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(timer) = app.paused_playbacks.timer else { return };
-    let esc = !app.dialog_open() && crate::window_keys::take_escape(ctx);
+    let esc = escape(app, ctx);
     let changed = timer.rev != app.session.actions().list.revision() || app.session.recording.target.is_some();
     if esc || changed || !app.paused_playbacks.paused.contains_key(&timer.token) {
         stop(app);
         return;
     }
     let now = Instant::now();
-    // A dialog opened meanwhile (Playback Options itself, say) holds the next step until it closes.
-    if now < timer.due || app.dialog_open() {
+    // A dialog opened meanwhile (Playback Options itself, say) holds the next step until it closes, and so do waiting
+    // Remove strokes (#33029): the playback keeps its place and goes on after Apply or Reset instead of failing on a held step.
+    // An applied removal that runs as a job holds it too, or the next step would take the removal into the action's history.
+    if now < timer.due || app.dialog_open() || crate::retouch_ui::bar::strokes_wait(app) || timer.removal.is_some() {
         ctx.request_repaint_after(timer.due.saturating_duration_since(now).max(Duration::from_millis(100)));
         return;
     }

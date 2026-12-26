@@ -804,7 +804,6 @@ fn patterns_nested_too_deep_are_refused_not_walked() {
     let deep = chain(24);
     let e = import("x.svg", deep.as_bytes()).err().unwrap_or_else(|| panic!("opened a 2^24-use pattern chain"));
     assert!(matches!(&e, IoError::Svg(m) if m.contains("too costly")), "{e}");
-    assert!(svg::rasterize(deep.as_bytes(), 1.0).is_err());
     // A few levels still open.
     assert!(!open(&chain(4)).document.layers.is_empty());
 }

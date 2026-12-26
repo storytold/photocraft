@@ -138,7 +138,11 @@ pub(super) fn film_item(app: &PhotocraftApp, raw: &RawOpen) -> RawFilmItem {
 pub(super) fn sync_marks(app: &mut PhotocraftApp) {
     let Some(items) = hosted(app).map(|shown| shown.workspace().items().to_vec()) else { return };
     let mark = |raw: &mut RawOpen, item: &RawFilmItem| {
-        raw.marks = photocraft_io::camera_raw_xmp::Marks { rating: item.rating.min(5), label: item.label.map(|label| label.xmp_name().to_owned()) };
+        raw.marks.rating = item.rating.min(5);
+        // A label the tile has no colour for shows as none there: it stays until another one is chosen.
+        if raw.marks.label.as_deref().and_then(RawLabel::from_xmp) != item.label {
+            raw.marks.label = item.label.map(|label| label.xmp_name().to_owned());
+        }
         raw.trash = item.delete;
     };
     for (held, item) in app.raw_shelf.iter_mut().zip(&items) {
@@ -192,11 +196,13 @@ pub(super) fn show_raw(app: &mut PhotocraftApp, ctx: &egui::Context, to: usize) 
     // On success this shows the raw in the workspace. On failure the workspace stays on the raw being left, and
     // the other keeps its place in the filmstrip.
     let active = app.session.active_index();
+    let used = app.session.use_order();
     let shown = open_held(app, ctx, to);
     if shown.is_err()
         && let Some(i) = active
     {
         app.session.set_active(i);
+        app.session.restore_use_order(used);
     }
     shown
 }
@@ -328,6 +334,7 @@ fn synced_thumb(app: &PhotocraftApp, document: photocraft_doc::DocId, base: &Thu
             source_key: crate::camera_raw_gpu::source_key(),
             inputs: photocraft_algo::camera_raw::DevelopInputs { seed: 0, pixel_scale: (*w as f32 / full_w as f32).min(1.0), encoding_gamma },
             retoned: std::sync::Arc::default(),
+            toned: std::sync::Arc::default(),
         },
         params: settings.clone(),
     };

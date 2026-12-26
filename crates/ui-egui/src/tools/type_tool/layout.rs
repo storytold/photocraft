@@ -130,9 +130,12 @@ fn hit_of(
     let mut reached = shown_area.is_some_and(|r| x >= r.x0 - s && x <= r.x1 + s && y >= r.y0 - s && y <= r.y1 + s);
     let layed = lay(app, id);
     let (by_pixels, off_layout, covered) = app.session.active().and_then(|st| text_layer(&st.doc, id)).map_or((false, false, false), |t| {
+        let l = layed.as_ref().map(|(l, _)| &**l);
         let laid = layed.as_ref().map(|(l, aff)| (&**l, aff));
-        let by_pixels = photocraft_text::warp::hits_by_pixels(t, laid);
-        (by_pixels, photocraft_text::warp::shown_off_layout(t, laid), by_pixels && photocraft_text::warp::covers(t, x, y))
+        let off_layout = photocraft_text::warp::shown_off_layout(t, laid);
+        let deformed = photocraft_text::warp::deforms(t);
+        let covered = if off_layout { photocraft_text::warp::covers_imported_line(t, l, x, y) } else { deformed && photocraft_text::warp::covers(t, x, y) };
+        (off_layout || deformed, off_layout, covered)
     });
     if covered {
         return Some(Hit::Line);
@@ -243,13 +246,25 @@ fn hit_quads(app: &mut PhotocraftApp, id: LayerId, slop: f32) -> Vec<[kurbo::Poi
     quads
 }
 
-/// The laid-out line boxes of layer `id` through its transform, as document quads: where [`hit_layer`] finds a
-/// [`Hit::Line`]. None for text whose glyphs are hit by pixels ([`photocraft_text::warp::hits_by_pixels`]).
+/// The visible lines of layer `id` as document quads: where [`hit_layer`] finds a [`Hit::Line`].
+/// Imported off-layout type uses raster line bands; deformed glyphs are handled separately.
 fn line_quads(app: &mut PhotocraftApp, id: LayerId) -> Vec<[kurbo::Point; 4]> {
-    if app.session.active().and_then(|st| text_layer(&st.doc, id)).is_none() || by_pixels(app, id) {
+    let laid = layout(app, id);
+    let Some(t) = app.session.active().and_then(|st| text_layer(&st.doc, id)) else { return Vec::new() };
+    if photocraft_text::warp::deforms(t) {
         return Vec::new();
     }
-    let Some((l, aff, _)) = layout(app, id) else { return Vec::new() };
+    if photocraft_text::warp::shown_off_layout(t, laid.as_ref().map(|(l, aff, _)| (&**l, aff))) {
+        let Some(bands) = photocraft_text::warp::imported_line_bands(t, laid.as_ref().map(|(l, ..)| &**l)) else { return Vec::new() };
+        return bands
+            .iter()
+            .map(|r| {
+                let (x0, y0, x1, y1) = (f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1));
+                [kurbo::Point::new(x0, y0), kurbo::Point::new(x1, y0), kurbo::Point::new(x1, y1), kurbo::Point::new(x0, y1)]
+            })
+            .collect();
+    }
+    let Some((l, aff, _)) = laid else { return Vec::new() };
     l.lines
         .iter()
         .filter_map(|ln| {
@@ -261,14 +276,14 @@ fn line_quads(app: &mut PhotocraftApp, id: LayerId) -> Vec<[kurbo::Point; 4]> {
         .collect()
 }
 
-/// Whether type layer `id` is hit by the pixels it shows rather than its laid-out lines
-/// ([`photocraft_text::warp::hits_by_pixels`]).
-fn by_pixels(app: &mut PhotocraftApp, id: LayerId) -> bool {
+/// Whether `id` is picked by individual glyph pixels, which have no line quads.
+fn by_glyph_pixels(app: &mut PhotocraftApp, id: LayerId) -> bool {
     let laid = layout(app, id);
-    app.session
-        .active()
-        .and_then(|st| text_layer(&st.doc, id))
-        .is_some_and(|t| photocraft_text::warp::hits_by_pixels(t, laid.as_ref().map(|(l, aff, _)| (&**l, aff))))
+    app.session.active().and_then(|st| text_layer(&st.doc, id)).is_some_and(|t| {
+        photocraft_text::warp::deforms(t)
+            || (photocraft_text::warp::shown_off_layout(t, laid.as_ref().map(|(l, aff, _)| (&**l, aff)))
+                && photocraft_text::warp::imported_line_bands(t, laid.as_ref().map(|(l, ..)| &**l)).is_none())
+    })
 }
 
 /// Where layer `id` shows ink inside `within`, as document rectangles to cut an area by (`photocraft_text::warp::covers`
@@ -383,7 +398,7 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>>
     // The edited text's areas, bare and grown by the slop, and its lines; a hidden one has none.
     let (edited, edited_grown, edited_lines) =
         if edited_at.is_some() { (hit_quads(app, id, 0.0), hit_quads(app, id, slop), line_quads(app, id)) } else { Default::default() };
-    let edited_by_pixels = by_pixels(app, id);
+    let edited_by_pixels = by_glyph_pixels(app, id);
     // What `hit_layer` finds the edited text on: its lines, or for pixel-hit text the pixels its glyphs cover (kept to
     // the edit area, the drawn frame, which is all the areas are kept to). Only a layer above it is cut by them.
     let mut edited_cover = edited_lines.clone();
@@ -447,7 +462,7 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>>
         }
         // A pixel-hit layer above the edited text is hit first wherever its glyphs cover a pixel, over the edited lines.
         // Its bounds less the edited cover already hold the rest of its glyphs, so only the cover is scanned.
-        if above_edited && other_lines.is_empty() && cover_window.x0 < cover_window.x1 && cover_window.y0 < cover_window.y1 && by_pixels(app, other) {
+        if above_edited && other_lines.is_empty() && cover_window.x0 < cover_window.x1 && cover_window.y0 < cover_window.y1 && by_glyph_pixels(app, other) {
             pieces.extend(glyph_quads(app, other, cover_window, cell).iter().map(|q| q.to_vec()));
         }
         let mut pieces: Vec<Vec<kurbo::Point>> = pieces.iter().map(|piece| clip_outset(piece, &edit_area, reach_out)).collect();

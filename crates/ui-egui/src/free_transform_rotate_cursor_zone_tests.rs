@@ -141,7 +141,7 @@ fn ctrl_or_shift_extend_the_rotate_pointer_and_letting_go_brings_the_arrow_back(
 #[test]
 fn alt_keeps_the_reference_point_pointer_beyond_the_zone() {
     let mut h = started(1.0);
-    let target = Some(Cursor::from(PaintedCursor::badged(CursorIcon::Default, CursorBadge::Target)));
+    let target = Some(Cursor::from(PaintedCursor::badged_arrow(CursorBadge::Target)));
     for dx in [150.0, 450.0] {
         let at = from_lower_right(&h, dx, -75.0);
         assert_eq!(cursor_at(&mut h, at, Modifiers::ALT), target, "Alt at {dx} points");

@@ -351,3 +351,24 @@ fn save_as_over_another_documents_source_relinks_the_file() {
     assert_eq!(again["alreadyOpen"], true, "{again}");
     assert_eq!(headless.session.active().unwrap().doc.id, saved, "the file is the document that was saved over it");
 }
+
+/// #22746: a copy (PSD can't hold a Clarity and dehaze layer) over the file another open document
+/// was read from also unlinks that document, so opening the file reads what was written.
+#[test]
+fn a_copy_over_another_documents_source_opens_afresh() {
+    let roots = Roots::new("copy-over-source");
+    let workspace = AuthorizedWorkspace::with_read_roots([roots.work.as_path()], Some(roots.work.as_path())).unwrap();
+    let mut headless = Headless::with_workspace(workspace);
+    let target = Path::new("copy.psd");
+    headless.command_run("file.new", json!({"width": 9, "height": 9})).unwrap();
+    headless.save(None, Some(target), None, &Default::default()).unwrap();
+    assert_eq!(headless.open(target).unwrap()["alreadyOpen"], true);
+
+    headless.command_run("file.new", json!({"width": 5, "height": 5})).unwrap();
+    headless.command_run("layer.newAdjustmentLayer.clarityDehaze", json!({"clarity": 40})).unwrap();
+    headless.save(None, Some(target), None, &Default::default()).unwrap();
+
+    let again = headless.open(target).unwrap();
+    assert_ne!(again["alreadyOpen"], true, "{again}");
+    assert_eq!(headless.session.active().unwrap().doc.size.width, 5, "the file that was written");
+}

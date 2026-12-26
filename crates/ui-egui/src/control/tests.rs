@@ -505,6 +505,8 @@ fn shell_dialogs_are_listed_and_driven_through_ui_dialog() {
     app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
     crate::menus::invoke(&mut app, &ctx, "view.pixelAspectRatio.custom", json!({})).unwrap();
     let id = top_dialog(&mut app, &ctx)["id"].clone();
+    // The dialog opens on a usable name; one of only spaces is refused.
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.set", json!({"dialog": id, "field": "name", "value": "  "}))["ok"], true);
     let r = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": id}));
     assert_eq!(r["ok"], false);
     assert!(r["error"].as_str().unwrap_or("").contains("name"), "{r}");
@@ -1232,11 +1234,18 @@ fn ui_set_rejects_brush_size_overflow_before_applying_other_fields() {
     assert_eq!(app.session.journal.len(), journal_len);
     assert!(r["error"].as_str().is_some_and(|message| message.contains("brushSize")), "{r}");
 
+    // A size below the brush's range (#26499) refuses the whole update the same way.
     let r = call(&mut app, &ctx, "ui.set", json!({"tool": "brush", "strokeTrace": true, "brushSize": -1.0}));
+    assert_eq!(r["ok"], false, "{r}");
+    assert_eq!(app.ui.tool, crate::state::Tool::Move);
+    assert!(!app.stroke_trace.enabled());
+    assert_eq!(app.session.tools.brush.size, brush_size);
+
+    let r = call(&mut app, &ctx, "ui.set", json!({"tool": "brush", "strokeTrace": true, "brushSize": 12.0}));
     assert_eq!(r["ok"], true, "{r}");
     assert_eq!(app.ui.tool, crate::state::Tool::Brush);
     assert!(app.stroke_trace.enabled());
-    assert_eq!(app.session.tools.brush.size, -1.0);
+    assert_eq!(app.session.tools.brush.size, 12.0);
     assert_eq!(app.session.journal.last().map(|(id, _)| id.as_str()), Some("tools.setBrush"));
 }
 
@@ -1605,6 +1614,113 @@ fn an_automation_open_without_a_location_is_not_listed_in_open_recent() {
     assert_eq!(app.session.active().unwrap().path.as_deref(), Some("shots/gk_25.png"), "the save-back target stays the root-relative path");
     // A root-relative path names no file for Open Recent or Home, so nothing is listed.
     assert!(app.ui.recent_files.is_empty(), "{:?}", app.ui.recent_files);
+}
+
+/// #21863: a tab an automation open binds to a file below the write root records where the file is,
+/// not the root-relative request path, which File › Save would resolve against the working directory
+/// and a later automation save would compare against that directory's file.
+#[test]
+fn an_automation_open_below_the_write_root_records_the_file_by_its_location() {
+    use photocraft_color::{ColorMode, SampleType};
+    use photocraft_doc::Document;
+    use photocraft_geom::Size;
+
+    let services = crate::Services {
+        import: Some(Box::new(|name: &str, _b: &[u8], _opts: &photocraft_io::ImportOptions| {
+            Ok((Document::new(name, Size::new(4, 4), ColorMode::Rgb, SampleType::U8), Vec::new()))
+        })),
+        automation_read: Some(Box::new(|path: &str| {
+            Ok(crate::AutomationReadResult { name: path.to_string(), bytes: b"x".to_vec(), save_path: Some(path.to_string()) })
+        })),
+        automation_write_location: Some(Box::new(|path: &str| Some(format!("/write-root/{path}")))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    let ctx = app.ctx().clone();
+    let r = call(&mut app, &ctx, "app.open", json!({"path": "t.psd"}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(app.session.active().unwrap().path.as_deref(), Some("/write-root/t.psd"));
+}
+
+/// File › Save asks before replacing a file another app changed. After an automation open
+/// records the file by its location, that check must look at the location's stamp, not at the
+/// request path's, which names a file in the working directory.
+#[test]
+fn an_automation_open_below_the_write_root_notices_another_apps_change_to_that_file() {
+    use photocraft_color::{ColorMode, SampleType};
+    use photocraft_doc::Document;
+    use photocraft_geom::Size;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
+    // How many times each path was written, standing in for its size and modification time. The
+    // two files start apart, so a stamp taken from the request path's file can't pass for the
+    // location's.
+    let disk: Rc<RefCell<HashMap<String, u64>>> = Rc::default();
+    disk.borrow_mut().extend([("/write-root/t.psd".to_string(), 1), ("t.psd".to_string(), 5)]);
+    let read = disk.clone();
+    let services = crate::Services {
+        import: Some(Box::new(|name: &str, _b: &[u8], _opts: &photocraft_io::ImportOptions| {
+            Ok((Document::new(name, Size::new(4, 4), ColorMode::Rgb, SampleType::U8), Vec::new()))
+        })),
+        automation_read: Some(Box::new(|path: &str| {
+            Ok(crate::AutomationReadResult { name: path.to_string(), bytes: b"x".to_vec(), save_path: Some(path.to_string()) })
+        })),
+        automation_write_location: Some(Box::new(|path: &str| Some(format!("/write-root/{path}")))),
+        file_stamp: Some(Box::new(move |path: &str| read.borrow().get(path).map(|&n| crate::FileStamp { len: n, modified: None }))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    let ctx = app.ctx().clone();
+    let r = call(&mut app, &ctx, "app.open", json!({"path": "t.psd"}));
+    assert_eq!(r["ok"], true, "{r}");
+    let doc = app.session.active().unwrap().doc.id;
+    assert!(!app.changed_on_disk(doc, "/write-root/t.psd"), "just opened, so unchanged");
+
+    *disk.borrow_mut().get_mut("/write-root/t.psd").unwrap() += 1;
+    assert!(app.changed_on_disk(doc, "/write-root/t.psd"), "another app wrote the file the tab records");
+}
+
+/// An automation open whose file has no location the app can record (the write-location service
+/// names none) leaves the tab with no file, not with the root-relative request path, which File ›
+/// Save would resolve against the working directory and replace an unrelated file there (#21863).
+#[test]
+fn an_automation_open_with_no_recordable_location_records_no_file_and_save_writes_nothing() {
+    use photocraft_color::{ColorMode, SampleType};
+    use photocraft_doc::Document;
+    use photocraft_geom::Size;
+    use std::sync::{Arc, Mutex};
+
+    let written: Arc<Mutex<Vec<String>>> = Arc::default();
+    let sink = written.clone();
+    let services = crate::Services {
+        import: Some(Box::new(|name: &str, _b: &[u8], _opts: &photocraft_io::ImportOptions| {
+            Ok((Document::new(name, Size::new(4, 4), ColorMode::Rgb, SampleType::U8), Vec::new()))
+        })),
+        export: Some(Box::new(|_: &Document, _: &str, _: &crate::ExportSettings| Ok((b"saved".to_vec(), Vec::new())))),
+        automation_read: Some(Box::new(|path: &str| {
+            Ok(crate::AutomationReadResult { name: path.to_string(), bytes: b"x".to_vec(), save_path: Some(path.to_string()) })
+        })),
+        automation_write_location: Some(Box::new(|_: &str| None)),
+        file_stamp: Some(Box::new(|_: &str| Some(crate::FileStamp { len: 1, modified: None }))),
+        write: Some(Box::new(move |path: &str, _: &[u8]| {
+            sink.lock().unwrap().push(path.to_owned());
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    let ctx = app.ctx().clone();
+    let r = call(&mut app, &ctx, "app.open", json!({"path": "t.psd"}));
+    assert_eq!(r["ok"], true, "{r}");
+    let doc = app.session.active().unwrap().doc.id;
+    assert_eq!(app.session.active().unwrap().path, None, "the tab records no file");
+    assert!(!app.disk_stamps.contains_key(&doc), "and no stamp of the working directory's file");
+
+    app.run("layer.new.layer", json!({})).unwrap();
+    let _ = crate::menus::invoke(&mut app, &ctx, "file.save", json!({}));
+    assert!(written.lock().unwrap().is_empty(), "File › Save wrote {:?} by itself", written.lock().unwrap());
 }
 
 #[test]
@@ -2016,7 +2132,7 @@ fn app_save_runs_as_a_background_job_and_the_final_reply_carries_the_path() {
         let _ = path;
         Ok(Vec::new())
     }) as crate::SaveFileFn;
-    crate::jobs_ui::start_save(&mut app, "user.psd".into(), crate::ExportSettings::default(), false, save, false).unwrap();
+    crate::jobs_ui::start_save(&mut app, "user.psd".into(), None, crate::ExportSettings::default(), false, save, false).unwrap();
     for _ in 0..100 {
         crate::jobs_ui::tick(&mut app, &ctx);
         if !app.saving() {
@@ -2306,6 +2422,87 @@ fn an_injected_shortcut_asks_the_automation_policy() {
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(ASKED.get(), "the shortcut's command asked the policy");
     assert_eq!(h.state().session.active().unwrap().doc.layers.len(), layers, "the refused command added no layer");
+}
+
+/// #28503: an Eraser stroke automation drives does not read a Working Gray that is a profile file, in its live preview
+/// either (whose pixels the release commits), nor in the preview restarted after an edit under the held button. The
+/// person's stroke reads it, also when its press shares a pass with an injected step.
+#[test]
+fn an_injected_eraser_stroke_does_not_read_a_working_gray_file() {
+    fn allow(_: &str, _: &serde_json::Value) -> photocraft_engine::Result<()> {
+        Ok(())
+    }
+    let path = std::env::temp_dir().join(format!("photocraft-28503-ui-{}.icc", std::process::id()));
+    std::fs::write(&path, craft::cms::Builtin::GrayGamma22.profile().to_bytes().as_slice()).unwrap();
+    // 0,200,0 is gray 171 in the file's profile and 117 by the shared conversion, which reads no file.
+    for (gated, person, restart, want) in
+        [(false, false, false, 171), (true, false, false, 117), (true, false, true, 117), (true, true, false, 171), (true, true, true, 171)]
+    {
+        let case = format!("gated {gated}, person {person}, restarted {restart}");
+        let services = crate::Services { automation_authorize: gated.then_some(allow as _), ..Default::default() };
+        // The whole app: its frame is what marks a pass as carrying injected input.
+        let (mut h, transport) = crate::lifecycle_tests::app_harness(services, 0);
+        let app = h.state_mut();
+        app.run("file.new", json!({"width": 64, "height": 64, "mode": "grayscale", "depth": 8})).unwrap();
+        let inks = json!([{"name": "Black", "color": "#000000"}]);
+        app.run("image.mode.duotone", json!({"type": "monotone", "inks": inks})).unwrap();
+        app.session
+            .edit("Untag", |doc, _| {
+                doc.icc_profile = None;
+                Ok(())
+            })
+            .unwrap();
+        app.run("edit.colorSettings", json!({"workingGray": path.to_str().unwrap()})).unwrap();
+        app.run("tools.setColors", json!({"background": "#00c800"})).unwrap();
+        crate::tool_memory::select(h.state_mut(), crate::state::Tool::Eraser);
+        crate::paint_mouse::sync_tool_brush(h.state_mut());
+        // The window lays itself out for the document and the tool's options bar before the point is taken.
+        h.run_steps(8);
+        let at = crate::canvas::testing::to_screen(h.state(), [32.0, 32.0]);
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        if person {
+            h.event(egui::Event::PointerMoved(at));
+            h.run_steps(2);
+            // An injected step that waits for the frame of the person's press. Its character is no shortcut: a "q" would
+            // turn Quick Mask on under the held stroke.
+            let (typed, _reply) = ControlRequest::new("ui.type", json!({"text": "\u{df}"}));
+            transport.send(typed).unwrap();
+            let ctx = h.ctx.clone();
+            h.state_mut().drain_control(&ctx);
+            assert!(!craft::ui::runtime::windows::WindowHost::of(&ctx).injected_idle(), "{case}: the step waits");
+            h.event(button(true));
+        } else {
+            let down = json!({"tool": "eraser", "events": [{"kind": "down", "x": 32, "y": 32}]});
+            assert_eq!(crate::lifecycle_tests::answered(&mut h, &transport, "ui.pointer", down)["ok"], true);
+        }
+        h.run_steps(4);
+        assert!(h.state().live_stroke.is_some(), "{case}: the held stroke is previewed");
+        let start = crate::canvas::paint_tool::stroking(h.state()).expect("a held stroke").start;
+        assert!(start.iter().all(|at| (at - 32.0).abs() <= 1.0), "{case}: the stroke begins at {start:?}");
+        if restart {
+            h.state_mut().session.edit("Outside edit", |_, _| Ok(())).unwrap();
+            h.run_steps(2);
+        }
+        // The preview on the document as it is now: after the edit, the restarted one.
+        let app = h.state();
+        let live = app.session.active_index().and_then(|idx| crate::canvas::strokes::live_stroke(app, idx));
+        let live = live.unwrap_or_else(|| panic!("{case}: no current preview"));
+        let shown = live.doc().layers[0].surface().unwrap().rgba(32, 32)[0];
+        let shown = (f64::from(shown) * 255.0).round() as i64;
+        assert!((shown - want).abs() <= 1, "{case}: the preview shows {shown}, not {want}");
+        if person {
+            h.event(button(false));
+        } else {
+            let up = json!({"events": [{"kind": "up", "x": 32, "y": 32}]});
+            assert_eq!(crate::lifecycle_tests::answered(&mut h, &transport, "ui.pointer", up)["ok"], true);
+        }
+        h.run_steps(4);
+        assert!(h.state().live_stroke.is_none(), "{case}: the stroke was released");
+        let pixel = h.state_mut().run("document.pixel", json!({"x": 32, "y": 32})).unwrap();
+        let got = (pixel[0].as_f64().unwrap() * 255.0).round() as i64;
+        assert!((got - want).abs() <= 1, "{case}: {got}, not {want}");
+    }
+    std::fs::remove_file(&path).unwrap();
 }
 
 /// Frames with the framework runtime, whose window host injects queued input one step per pass.

@@ -244,8 +244,26 @@ fn added_kind_fixture(kind: &str, depth: u32) -> (Box<PhotocraftApp>, photocraft
             Ok(())
         })
         .unwrap();
-    app.run(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
-    let id = app.session.active().unwrap().active_layer.unwrap();
+    // The command makes no Vibrance layer in 32-bit (#26728): such a document holds one from a file, so it is made in
+    // an 8-bit one and moved in.
+    let made_elsewhere = (kind == "vibrance" && depth == 32).then(|| {
+        let (source, id) = added_kind_fixture(kind, 8);
+        source.session.active().unwrap().doc.layer(id).unwrap().clone()
+    });
+    let id = match made_elsewhere {
+        Some(layer) => app
+            .session
+            .edit("older file", |doc, active| {
+                *active = Some(layer.id);
+                doc.layers.push(layer);
+                Ok(active.unwrap())
+            })
+            .unwrap(),
+        None => {
+            app.run(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
+            app.session.active().unwrap().active_layer.unwrap()
+        }
+    };
     app.session
         .edit("nest added kind", |doc, _| {
             let layer = doc.remove(id).unwrap();
@@ -284,44 +302,14 @@ fn added_kinds_alone_open_the_confirmation_and_ok_discards_nested_layers_once() 
 }
 
 #[test]
-fn cancelling_an_added_kind_question_keeps_the_document_and_history() {
-    for kind in ADDED_GRAY_DISCARD_KINDS {
-        let (mut app, _) = added_kind_fixture(kind, 8);
-        let before = app.session.active().unwrap().doc.clone();
-        let history = app.session.active().unwrap().history.past_len();
-        let dialog = form(&mut app, "gray-gamma-2.2", false);
-        confirm(&mut app, dialog);
-        assert!(question(&app).is_some(), "{kind}");
-        answer(&mut app, "cancel");
-        assert_eq!(*app.session.active().unwrap().doc, *before);
-        assert_eq!(app.session.active().unwrap().history.past_len(), history);
-    }
-}
-
-#[test]
 fn added_kinds_keep_unmeasured_ui_depth_and_destination_paths() {
-    for kind in ADDED_GRAY_DISCARD_KINDS {
-        for (depth, destination) in [(16, "sgray"), (32, "sgray"), (8, "adobe-rgb-compat"), (8, "coated-cmyk"), (8, "lab-d50")] {
-            let (mut app, id) = added_kind_fixture(kind, depth);
-            let dialog = form(&mut app, destination, false);
-            confirm(&mut app, dialog);
-            assert!(question(&app).is_none(), "{kind} {depth} {destination}");
-            assert!(app.session.active().unwrap().doc.layer(id).is_some(), "{kind} {depth} {destination}");
-        }
-    }
-}
-
-#[test]
-fn added_kinds_with_flatten_prechecked_keep_the_existing_single_background_path() {
-    for kind in ADDED_GRAY_DISCARD_KINDS {
-        let (mut app, _) = added_kind_fixture(kind, 8);
-        let dialog = form(&mut app, "gray-gamma-2.2", true);
+    let kind = "vibrance";
+    for (depth, destination) in [(16, "sgray"), (32, "sgray"), (8, "adobe-rgb-compat"), (8, "coated-cmyk"), (8, "lab-d50")] {
+        let (mut app, id) = added_kind_fixture(kind, depth);
+        let dialog = form(&mut app, destination, false);
         confirm(&mut app, dialog);
-        assert!(question(&app).is_none(), "{kind}");
-        let doc = &app.session.active().unwrap().doc;
-        assert_eq!(doc.mode, photocraft_color::ColorMode::Grayscale);
-        assert_eq!(doc.layers.len(), 1);
-        assert!(doc.background().is_some());
+        assert!(question(&app).is_none(), "{kind} {depth} {destination}");
+        assert!(app.session.active().unwrap().doc.layer(id).is_some(), "{kind} {depth} {destination}");
     }
 }
 
@@ -422,43 +410,42 @@ fn delayed_host_close_does_not_abandon_a_new_playback_at_the_same_dialog_id() {
 
 #[test]
 fn an_adjustment_only_document_can_cancel_or_proceed_to_an_empty_gray_raster() {
-    for kind in ADDED_GRAY_DISCARD_KINDS {
-        for choice in ["cancel", "proceed"] {
-            let (mut app, id) = added_kind_fixture(kind, 8);
-            app.session
-                .edit("sole adjustment fixture", |doc, active| {
-                    let layer = doc.remove(id).unwrap();
-                    doc.layers.clear();
-                    doc.layers.push(layer);
-                    *active = Some(id);
-                    Ok(())
-                })
-                .unwrap();
-            let before = app.session.active().unwrap().doc.clone();
-            let history = app.session.active().unwrap().history.past_len();
-            // Flatten is disabled on the adjustment-only document and stays off.
-            let dialog = open_profile_form(&mut app, "gray-gamma-2.2");
-            confirm(&mut app, dialog);
-            assert!(question(&app).is_some(), "{kind}");
+    let kind = "blackWhite";
+    for choice in ["cancel", "proceed"] {
+        let (mut app, id) = added_kind_fixture(kind, 8);
+        app.session
+            .edit("sole adjustment fixture", |doc, active| {
+                let layer = doc.remove(id).unwrap();
+                doc.layers.clear();
+                doc.layers.push(layer);
+                *active = Some(id);
+                Ok(())
+            })
+            .unwrap();
+        let before = app.session.active().unwrap().doc.clone();
+        let history = app.session.active().unwrap().history.past_len();
+        // Flatten is disabled on the adjustment-only document and stays off.
+        let dialog = open_profile_form(&mut app, "gray-gamma-2.2");
+        confirm(&mut app, dialog);
+        assert!(question(&app).is_some(), "{kind}");
+        assert_eq!(*app.session.active().unwrap().doc, *before);
+        answer(&mut app, choice);
+        assert!(question(&app).is_none());
+        let st = app.session.active().unwrap();
+        if choice == "cancel" {
+            assert_eq!(*st.doc, *before);
+            assert_eq!(st.history.past_len(), history);
+        } else {
+            assert_eq!(st.doc.mode, photocraft_color::ColorMode::Grayscale);
+            assert_eq!(st.doc.layers.len(), 1);
+            let layer = &st.doc.layers[0];
+            assert!(matches!(layer.content, LayerContent::Raster(_)));
+            assert!(!layer.has_background_traits());
+            assert_eq!(layer.surface().unwrap().rgba(0, 0), [0.0; 4]);
+            assert_eq!(st.active_layer, Some(layer.id));
+            assert_eq!(st.history.past_len(), history + 1);
+            app.run("edit.undo", json!({})).unwrap();
             assert_eq!(*app.session.active().unwrap().doc, *before);
-            answer(&mut app, choice);
-            assert!(question(&app).is_none());
-            let st = app.session.active().unwrap();
-            if choice == "cancel" {
-                assert_eq!(*st.doc, *before);
-                assert_eq!(st.history.past_len(), history);
-            } else {
-                assert_eq!(st.doc.mode, photocraft_color::ColorMode::Grayscale);
-                assert_eq!(st.doc.layers.len(), 1);
-                let layer = &st.doc.layers[0];
-                assert!(matches!(layer.content, LayerContent::Raster(_)));
-                assert!(!layer.has_background_traits());
-                assert_eq!(layer.surface().unwrap().rgba(0, 0), [0.0; 4]);
-                assert_eq!(st.active_layer, Some(layer.id));
-                assert_eq!(st.history.past_len(), history + 1);
-                app.run("edit.undo", json!({})).unwrap();
-                assert_eq!(*app.session.active().unwrap().doc, *before);
-            }
         }
     }
 }

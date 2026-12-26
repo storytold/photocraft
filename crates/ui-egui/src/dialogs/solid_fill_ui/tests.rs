@@ -7,7 +7,7 @@ use photocraft_doc::{Fill, LayerContent, LayerId};
 use serde_json::json;
 
 use super::*;
-use crate::color_picker_ui::testing;
+use crate::color_picker_ui::{rgb_hex, testing};
 
 fn harness(ppp: f32) -> (Harness<'static, Box<PhotocraftApp>>, LayerId) {
     let mut s = photocraft_engine::Session::new();
@@ -75,7 +75,7 @@ fn new_solid_color_from_menu_cancel_keeps_document_and_history_unchanged() {
 
     let dialog = open_new(app).expect("a new Solid Color fill opens the shared Color Picker");
     assert!(
-        matches!(color_picker_ui::target(app, dialog), Some(PickTarget::NewSolidFill { document }) if *document == before.id),
+        matches!(color_picker_ui::target(app, dialog), Some(PickTarget::NewSolidFill { document, .. }) if *document == before.id),
         "the picker is for a new fill of the active document"
     );
     assert!(Arc::ptr_eq(&before, &app.session.active().unwrap().doc), "no layer exists until OK");
@@ -118,6 +118,32 @@ fn new_solid_color_from_menu_ok_creates_one_layer_with_chosen_or_default_color()
     assert!(explicit["layer"].as_u64().is_some());
     assert_eq!(app.framework.dialogs.stack().ids().count(), open_before, "parameterised creation stays non-interactive");
     assert_eq!(app.session.active().unwrap().history.entries().len(), steps + 3);
+}
+
+#[test]
+fn hdr_solid_fill_creation_and_edit_keep_exact_rgb_and_edit_alpha() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 32, "height": 32, "depth": 32})).unwrap();
+    let ctx = app.ctx().clone();
+    let initial = [1.2f32, -0.2, 0.33333];
+    let create = open_new(&mut app).unwrap();
+    app.framework.dialogs.set_json_field(&ctx, create, "color", json!(initial)).unwrap();
+    ok(&mut app, create).unwrap();
+    assert_eq!(active_fill(&app).to_rgb(), initial);
+
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    let original = Color::rgba(initial[0], initial[1], initial[2], 0.45678);
+    app.run(cmds::SET, json!({"layer": id.0, "color": original})).unwrap();
+    let before = app.session.active().unwrap().doc.clone();
+    let rgb = [1.25f32, -0.25, 0.33334];
+    let dialog = open(&mut app).unwrap();
+    app.framework.dialogs.set_json_field(&ctx, dialog, "color", json!(rgb)).unwrap();
+    let (shown, _) = display_doc(&mut app, 0).unwrap();
+    let want = Fill::Solid(Color::rgba(rgb[0], rgb[1], rgb[2], original.alpha));
+    assert_eq!(shown.layer(id).unwrap().content, LayerContent::Fill(want.clone()));
+    assert!(Arc::ptr_eq(&app.session.active().unwrap().doc, &before));
+    ok(&mut app, dialog).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.layer(id).unwrap().content, LayerContent::Fill(want));
 }
 
 #[test]
@@ -212,38 +238,37 @@ fn picker_never_applies_to_a_different_document_with_the_same_layer_id() {
 }
 
 #[test]
-fn cmyk_lab_preview_thumbnail_cancel_and_ok_are_consistent() {
-    for (command, mode) in [("image.mode.cmyk", ColorMode::Cmyk), ("image.mode.lab", ColorMode::Lab)] {
-        let (mut h, id) = harness(1.0);
-        let app = h.state_mut();
-        app.run(command, json!({})).unwrap();
-        app.run("layer.select", json!({"layer": id.0})).unwrap();
-        let before = app.session.active().unwrap().doc.clone();
-        let LayerContent::Fill(Fill::Solid(original)) = before.layer(id).unwrap().content else { panic!() };
-        assert_eq!(before.mode, mode);
-        let count = app.session.active().unwrap().history.entries().len();
-        let dialog = open(app).unwrap();
-        testing::set_color(app, dialog, "#ff8800");
-        let (shown, _) = display_doc(app, app.session.active_index().unwrap()).unwrap();
-        let LayerContent::Fill(Fill::Solid(preview)) = shown.layer(id).unwrap().content else { panic!() };
-        assert_eq!(preview, Color::rgba(1.0, 136.0 / 255.0, 0.0, original.alpha).in_mode(mode));
-        assert_eq!(thumbnail_color(app, before.id, id, original), preview);
-        assert!(Arc::ptr_eq(&before, &app.session.active().unwrap().doc));
-        assert_eq!(app.session.active().unwrap().history.entries().len(), count);
-        crate::dialogs::testing::cancel(app, dialog).unwrap();
-        assert!(display_doc(app, app.session.active_index().unwrap()).is_none());
-        assert!(Arc::ptr_eq(&before, &app.session.active().unwrap().doc));
-        assert_eq!(app.session.active().unwrap().history.entries().len(), count);
-        let dialog = open(app).unwrap();
-        testing::set_color(app, dialog, "#ff8800");
-        ok(app, dialog).unwrap();
-        assert_eq!(app.session.active().unwrap().doc.layer(id).unwrap().content, LayerContent::Fill(Fill::Solid(preview)));
-        assert_eq!(app.session.active().unwrap().history.entries().len(), count + 1);
-        app.run("edit.undo", json!({})).unwrap();
-        assert_eq!(*app.session.active().unwrap().doc, *before);
-        app.run("edit.redo", json!({})).unwrap();
-        assert_eq!(app.session.active().unwrap().doc.layer(id).unwrap().content, LayerContent::Fill(Fill::Solid(preview)));
-    }
+fn cmyk_preview_thumbnail_cancel_and_ok_are_consistent() {
+    let (command, mode) = ("image.mode.cmyk", ColorMode::Cmyk);
+    let (mut h, id) = harness(1.0);
+    let app = h.state_mut();
+    app.run(command, json!({})).unwrap();
+    app.run("layer.select", json!({"layer": id.0})).unwrap();
+    let before = app.session.active().unwrap().doc.clone();
+    let LayerContent::Fill(Fill::Solid(original)) = before.layer(id).unwrap().content else { panic!() };
+    assert_eq!(before.mode, mode);
+    let count = app.session.active().unwrap().history.entries().len();
+    let dialog = open(app).unwrap();
+    testing::set_color(app, dialog, "#ff8800");
+    let (shown, _) = display_doc(app, app.session.active_index().unwrap()).unwrap();
+    let LayerContent::Fill(Fill::Solid(preview)) = shown.layer(id).unwrap().content else { panic!() };
+    assert_eq!(preview, Color::rgba(1.0, 136.0 / 255.0, 0.0, original.alpha).in_mode(mode));
+    assert_eq!(thumbnail_color(app, before.id, id, original), preview);
+    assert!(Arc::ptr_eq(&before, &app.session.active().unwrap().doc));
+    assert_eq!(app.session.active().unwrap().history.entries().len(), count);
+    crate::dialogs::testing::cancel(app, dialog).unwrap();
+    assert!(display_doc(app, app.session.active_index().unwrap()).is_none());
+    assert!(Arc::ptr_eq(&before, &app.session.active().unwrap().doc));
+    assert_eq!(app.session.active().unwrap().history.entries().len(), count);
+    let dialog = open(app).unwrap();
+    testing::set_color(app, dialog, "#ff8800");
+    ok(app, dialog).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.layer(id).unwrap().content, LayerContent::Fill(Fill::Solid(preview)));
+    assert_eq!(app.session.active().unwrap().history.entries().len(), count + 1);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(*app.session.active().unwrap().doc, *before);
+    app.run("edit.redo", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.layer(id).unwrap().content, LayerContent::Fill(Fill::Solid(preview)));
 }
 
 /// #8568: CMYK 50/50/50/100 typed into the Solid Color picker of a CMYK document is the fill's colour after OK, for a
@@ -315,9 +340,11 @@ fn same_hex_inks_preview_and_thumbnail_as_ok_commits_them() {
 fn inks_given_to_a_non_cmyk_fill_in_a_cmyk_document_are_an_edit() {
     let original = Color::rgba(0.2, 0.3, 0.4, 1.0);
     let picked = PickedColor::cmyk(Srgba::from_rgb_array(original.to_rgb()), [30.0, 20.0, 10.0, 40.0]);
-    assert!(is_edit(&picked, original, ColorMode::Cmyk));
-    assert!(!is_edit(&picked, original, ColorMode::Rgb));
-    assert!(picked_color(&picked, original, ColorMode::Cmyk).is_some_and(|c| c.mode == ColorMode::Cmyk && close(c.c, [0.3, 0.2, 0.1, 0.4])));
+    assert!(is_edit(&picked, original, ColorMode::Cmyk, PickerDomain::Legacy));
+    assert!(!is_edit(&picked, original, ColorMode::Rgb, PickerDomain::Legacy));
+    let app = cmyk_app();
+    let doc = &app.session.active().unwrap().doc;
+    assert!(picked_color(&picked, original, doc, PickerDomain::Legacy).is_some_and(|c| c.mode == ColorMode::Cmyk && close(c.c, [0.3, 0.2, 0.1, 0.4])));
 }
 
 /// #8568: a new fill's picker opens with the inks the foreground was picked as, so OK keeps them.

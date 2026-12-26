@@ -127,6 +127,23 @@ fn ran(s: &mut Session, id: &str) -> Value {
 }
 
 #[test]
+fn relinking_multiple_smart_objects_requires_a_named_target() {
+    const RELINK: &str = "layer.smartObjects.relinkToFile";
+    let mut s = session();
+    let a = linked_object(&mut s, "relink-a");
+    let b = linked_object(&mut s, "relink-b");
+    select(&mut s, &[a, b]);
+    refused(&mut s, RELINK, "one smart object");
+    assert!(s.is_enabled_with(RELINK, &json!({"layer":a})));
+
+    select(&mut s, &[b]);
+    enabled(&s, RELINK);
+    let embedded = smart_object(&mut s);
+    select(&mut s, &[embedded]);
+    enabled(&s, RELINK);
+}
+
+#[test]
 fn via_copy_wants_exactly_one_embedded_smart_object() {
     let mut s = session();
     let a = smart_object(&mut s);

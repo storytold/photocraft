@@ -173,13 +173,22 @@ pub fn can_seed_object(sampler: &dyn Sampler, canvas: Rect, x: i32, y: i32) -> b
 /// pixels wide blurs into its surroundings), the search is repeated at finer steps in windows of
 /// the same working size around the point, down to full resolution.
 pub fn object_at(sampler: &dyn Sampler, canvas: Rect, x: f32, y: f32, work_px: usize) -> Option<Region> {
-    object_at_tuned(sampler, canvas, x, y, work_px, false)
+    object_at_tuned(sampler, canvas, x, y, work_px, false, None)
 }
 
 /// [`object_at`], or with `fine` its growth on the unsmoothed working copy with a smaller edge step,
 /// so it also stops at edges of low contrast between flat areas ("Choose an object"'s retry, never
 /// Object Selection's).
-fn object_at_tuned(sampler: &dyn Sampler, canvas: Rect, x: f32, y: f32, work_px: usize, fine: bool) -> Option<Region> {
+/// `sampled` may supply the first whole-canvas working copy. Finer windows still sample their own pixels.
+fn object_at_tuned(
+    sampler: &dyn Sampler,
+    canvas: Rect,
+    x: f32,
+    y: f32,
+    work_px: usize,
+    fine: bool,
+    sampled: Option<(Rect, usize, &[[f32; 4]])>,
+) -> Option<Region> {
     if canvas.width() < 4 || canvas.height() < 4 || !x.is_finite() || !y.is_finite() {
         return None;
     }
@@ -189,8 +198,12 @@ fn object_at_tuned(sampler: &dyn Sampler, canvas: Rect, x: f32, y: f32, work_px:
     }
     let work_px = work_px.max(1024);
     let mut step = super::scale_for(canvas, work_px);
-    if let Some(r) = object_in(sampler, canvas, canvas, px, py, step, fine) {
-        return Some(r);
+    let first = match sampled {
+        Some((rect, sampled_step, pixels)) if rect == canvas && sampled_step == step => object_in_scaled(sampler, canvas, canvas, (px, py), step, fine, pixels),
+        _ => object_in(sampler, canvas, canvas, px, py, step, fine),
+    };
+    if first.is_some() {
+        return first;
     }
     // Side (working pixels) of the square windows of the finer passes.
     let side = (work_px as f64).sqrt() as usize;
@@ -212,15 +225,21 @@ fn object_at_tuned(sampler: &dyn Sampler, canvas: Rect, x: f32, y: f32, work_px:
 /// `(px, py)` lies inside `canvas`; `fine` as in [`object_at_tuned`]. `document` is the whole
 /// canvas `canvas` is a window of.
 fn object_in(sampler: &dyn Sampler, document: Rect, canvas: Rect, px: i32, py: i32, step: usize, fine: bool) -> Option<Region> {
+    let rgba = sampler.rgba_scaled(canvas, step);
+    object_in_scaled(sampler, document, canvas, (px, py), step, fine, &rgba)
+}
+
+/// One pass over a working copy already sampled for the same canvas and step.
+fn object_in_scaled(sampler: &dyn Sampler, document: Rect, canvas: Rect, seed: (i32, i32), step: usize, fine: bool, rgba: &[[f32; 4]]) -> Option<Region> {
+    let (px, py) = seed;
     // Alpha is kept, so a transparent pixel is a boundary rather than the mid grey `from_rgba`
     // would composite it to: a mid-grey object on a transparent layer stays an object (#12852).
-    let rgba = sampler.rgba_scaled(canvas, step);
     let (w, h) = ((canvas.width() as usize).div_ceil(step), (canvas.height() as usize).div_ceil(step));
     if w < 2 || h < 2 || rgba.len() < w * h {
         return None;
     }
     let opaque: Vec<bool> = rgba.iter().take(w * h).map(|p| p[3] >= OBJECT_ALPHA_THRESHOLD).collect();
-    let img = RgbImage::from_rgba(&rgba, w, h);
+    let img = RgbImage::from_rgba(rgba, w, h);
     // Lightly smoothed, so noise and texture don't stop the growth; edges survive. The fine pass
     // keeps every edge at full height, so a small step stops at it.
     let lab: Vec<[f32; 3]> = if fine { img.px.clone() } else { box3(&box3(&img.px, w, h), w, h) }.iter().map(|c| super::slic::rgb_to_lab(*c)).collect();
@@ -351,14 +370,20 @@ pub fn choose_object_at(sampler: &dyn Sampler, canvas: Rect, x: f32, y: f32, wor
         }
         r
     };
-    if let Some(found) = object_at(sampler, canvas, x, y, work_px) {
+    // The same working copy serves the initial pass and any whole-canvas fallbacks.
+    // Move no pixels into a cache on the successful first path.
+    let step = super::scale_for(canvas, work_px);
+    let pixels = sampler.rgba_scaled(canvas, step);
+    let sampled = Some((canvas, step, pixels.as_slice()));
+    if let Some(found) = object_at_tuned(sampler, canvas, x, y, work_px, false, sampled) {
+        drop(pixels);
         return Some(nested(found));
     }
-    if is_flat(sampler, canvas, super::scale_for(canvas, work_px)) {
+    if is_flat(sampler, canvas, &pixels) {
         let n = canvas.width() as usize * canvas.height() as usize;
         return Some(Region { bbox: canvas, mask: vec![255; n] });
     }
-    if let Some(r) = texture_at(sampler, canvas, px, py, work_px) {
+    if let Some(r) = texture_at(sampler, canvas, px, py, work_px, sampled) {
         return Some(r);
     }
     // A flat area the smoothed growth leaked out of across a low-contrast edge (grey squares of
@@ -370,7 +395,7 @@ pub fn choose_object_at(sampler: &dyn Sampler, canvas: Rect, x: f32, y: f32, wor
     if local.len() < 4 || spread(&local) >= FLAT_POINT_SPREAD {
         return None;
     }
-    object_at_tuned(sampler, canvas, x, y, work_px, true).map(nested)
+    object_at_tuned(sampler, canvas, x, y, work_px, true, sampled).map(nested)
 }
 
 /// Lightness spread under which the point of [`choose_object_at`]'s fine retry is on a flat area.
@@ -379,10 +404,9 @@ const FLAT_POINT_SPREAD: f32 = 2.0;
 /// Every pixel of `canvas` opaque and within a small CIELAB distance of the mean colour: a flat
 /// image. The working copy at `step` rejects most images cheaply and gives the mean; a flat one is
 /// then read at full resolution in strips, so a speck or fine grain its blocks average away counts.
-fn is_flat(sampler: &dyn Sampler, canvas: Rect, step: usize) -> bool {
+fn is_flat(sampler: &dyn Sampler, canvas: Rect, rgba: &[[f32; 4]]) -> bool {
     const FLAT_DE: f32 = 3.0;
     let to_lab = |p: &[f32; 4]| super::slic::rgb_to_lab([p[0], p[1], p[2]].map(|v| v.clamp(0.0, 1.0)));
-    let rgba = sampler.rgba_scaled(canvas, step);
     if rgba.is_empty() || rgba.iter().any(|p| p[3] < 0.999) {
         return false;
     }
@@ -584,7 +608,7 @@ fn enclosing(sampler: &dyn Sampler, canvas: Rect, px: i32, py: i32, r: &Region, 
 /// few blocks, does not count as texture). From a textured point the area grows (4-connected) over
 /// pixels whose texture stays near the grown area's and whose smoothed colour stays near its mean.
 /// A smooth point, an area covering most of the canvas boundary or a sliver finds nothing.
-fn texture_at(sampler: &dyn Sampler, canvas: Rect, px: i32, py: i32, work_px: usize) -> Option<Region> {
+fn texture_at(sampler: &dyn Sampler, canvas: Rect, px: i32, py: i32, work_px: usize, reusable: Option<(Rect, usize, &[[f32; 4]])>) -> Option<Region> {
     /// Lightness spread a textured point has at least.
     const TEXTURED: f32 = 3.0;
     /// Window radius, in working pixels, of the texture's median.
@@ -608,7 +632,14 @@ fn texture_at(sampler: &dyn Sampler, canvas: Rect, px: i32, py: i32, work_px: us
     if local.len() < 4 || spread(&local) * 1.5 < TEXTURED {
         return None;
     }
-    let rgba = sampler.rgba_scaled(canvas, step);
+    let owned;
+    let rgba: &[[f32; 4]] = match reusable {
+        Some((cached_canvas, cached_step, pixels)) if cached_canvas == canvas && cached_step == step => pixels,
+        _ => {
+            owned = sampler.rgba_scaled(canvas, step);
+            &owned
+        }
+    };
     if rgba.len() < w * h {
         return None;
     }
