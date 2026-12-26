@@ -1580,7 +1580,7 @@ fn open_as(
         let own: Map<String, Value> =
             TARGETS.iter().filter_map(|key| recorded.get(key).filter(|value| !value.is_null()).map(|value| ((*key).to_owned(), value.clone()))).collect();
         if !own.is_empty() {
-            for key in TARGETS {
+            for key in TARGETS.into_iter().chain(["coalesce"]) {
                 fields.remove(key);
             }
             overlay(&params, &own, &mut fields);
