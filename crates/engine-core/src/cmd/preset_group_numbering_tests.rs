@@ -129,3 +129,21 @@ fn distinct_names_in_one_file_number_a_library_clash_from_2() {
     let r = s.execute("swatches.import", json!({"data": ase(&["Brand", "Paper"])})).unwrap();
     assert_eq!(names(&r), ["Brand 2", "Paper"]);
 }
+
+/// The numbered name stays within the name limit, so `swatches.renameGroup` and
+/// `swatches.deleteGroup` can address it.
+#[test]
+fn a_numbered_group_name_stays_within_the_name_limit() {
+    let mut s = crate::session();
+    let base = "b".repeat(253);
+    s.execute("swatches.newGroup", json!({"name": base})).unwrap();
+    for i in 2..=9 {
+        s.execute("swatches.newGroup", json!({"name": format!("{base} {i}")})).unwrap();
+    }
+    let r = s.execute("swatches.import", json!({"data": ase(&[&base])})).unwrap();
+    let got = names(&r);
+    assert_eq!(got.len(), 1);
+    assert!(got[0].chars().count() <= crate::swatch_cmds::MAX_NAME, "{} characters", got[0].chars().count());
+    assert!(got[0].ends_with(" 10") && !groups(&s)[..groups(&s).len() - 1].contains(&got[0]));
+    s.execute("swatches.deleteGroup", json!({"group": got[0]})).unwrap();
+}

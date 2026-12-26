@@ -558,7 +558,13 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
         if group_taken.contains(&g.name) {
             let first = if distinct_in_file && library_groups.contains(&g.name) { 2 } else { 1 };
             let from = group_next.get(&g.name).copied().unwrap_or(first);
-            let (i, n) = (from..).map(|i| (i, format!("{} {i}", g.name))).find(|(_, n)| !group_taken.contains(n)).unwrap_or((from, g.name.clone()));
+            // The name and its number stay within MAX_NAME, so the new group can be addressed.
+            let numbered = |i: usize| {
+                let suffix = format!(" {i}");
+                let room = MAX_NAME.saturating_sub(suffix.len());
+                format!("{}{suffix}", g.name.chars().take(room).collect::<String>())
+            };
+            let (i, n) = (from..).map(|i| (i, numbered(i))).find(|(_, n)| !group_taken.contains(n)).unwrap_or((from, g.name.clone()));
             group_next.insert(g.name.clone(), i + 1);
             g.name = n;
         }
