@@ -378,6 +378,24 @@ fn filters_stay_grey_where_rasterizing_would_not_help() {
     assert_eq!(crate::menus::is_enabled(&app, "edit.fill"), app.session.is_enabled("edit.fill"));
 }
 
+/// #10476: a filter on a hidden type layer is refused, so its menu item stays grey and no prompt
+/// opens: the layer is not rasterized for a filter that would then fail.
+#[test]
+fn a_hidden_type_layer_greys_the_filters_and_asks_nothing() {
+    let mut app = app_with(Kind::Type);
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.setProps", json!({"layer": layer.0, "visible": false})).unwrap();
+    let before = past(&app);
+    for filter in [BLUR, "filter.blur.blurMore", "filter.liquify"] {
+        assert!(!crate::menus::is_enabled(&app, filter), "{filter} stays grey");
+        assert!(filter_needs(&app, filter).is_none(), "{filter}: no prompt");
+    }
+    assert!(menu(&mut app, "filter.blur.blurMore").is_err());
+    assert!(prompt(&app).is_none());
+    assert_eq!(past(&app), before, "nothing was rasterized");
+    assert_eq!(active_content(&app), "Type");
+}
+
 /// The filter prompt offers Convert to Smart Object only where the filter runs as a smart filter
 /// (Vanishing Point edits pixels only), and Rasterize opens the filter on the rasterized layer.
 #[test]
@@ -418,6 +436,22 @@ fn filters_with_their_own_window_open_after_the_prompt() {
             assert!(crate::distort_ui::modal_workspace(&app).is_some(), "{filter}/{choice}: its window opens");
         }
     }
+}
+
+/// The Filter Gallery refuses a 16-bit document whatever the layer, so a type layer there greys the entry instead of
+/// offering to rasterize it for nothing (#30204). A filter that takes the depth still asks.
+#[test]
+fn the_gallery_does_not_offer_to_rasterize_in_an_unsupported_document() {
+    let mut app = app_with(Kind::Type);
+    app.run("image.mode.bits16", json!({})).unwrap();
+    assert_eq!(active_content(&app), "Type");
+    let before = past(&app);
+    assert!(!crate::menus::is_enabled(&app, "filter.filterGallery"));
+    assert!(menu(&mut app, "filter.filterGallery").is_err());
+    assert!(prompt(&app).is_none());
+    assert_eq!((active_content(&app), past(&app)), ("Type", before));
+    menu(&mut app, BLUR).unwrap();
+    assert!(prompt(&app).is_some());
 }
 
 /// Last Filter asks only when there is a filter to repeat, then repeats it on the rasterized layer.

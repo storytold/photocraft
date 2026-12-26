@@ -160,3 +160,31 @@ fn commands_with_an_occurrence_act_on_that_duplicate() {
         assert!(s.execute(command, json!({"name": "Duplicate", "occurrence": 1})).is_err(), "{command}: there is no second one left");
     }
 }
+
+/// An imported preset's name may end with a space: the commands act on the preset with that very name, not on its
+/// unpadded namesake. A padded name no preset has is still trimmed.
+#[test]
+fn preset_commands_find_a_name_with_a_space_at_its_end() {
+    let mut s = crate::session();
+    for name in ["Pad", "Pad "] {
+        std::sync::Arc::make_mut(&mut *s.tools.presets).push(photocraft_paint::BrushPreset {
+            name: name.into(),
+            brush: Default::default(),
+            builtin: false,
+            group: String::new(),
+            folder: Vec::new(),
+            captures: Default::default(),
+        });
+    }
+    let spacing = |s: &crate::Session, name: &str| s.tools.presets.iter().find(|p| p.name == name).map(|p| p.brush.spacing);
+    let unpadded = spacing(&s, "Pad");
+    s.execute("brush.presets.setCurrent", json!({"name": "Pad "})).unwrap();
+    assert_eq!(s.tools.current_preset.as_deref(), Some("Pad "));
+    s.execute("brush.presets.update", json!({"name": "Pad ", "brush": {"spacing": 0.42}})).unwrap();
+    assert_eq!(spacing(&s, "Pad"), unpadded, "the namesake is not overwritten");
+    assert_ne!(spacing(&s, "Pad "), unpadded);
+    s.execute("brush.presets.delete", json!({"name": "Pad "})).unwrap();
+    assert_eq!((spacing(&s, "Pad"), spacing(&s, "Pad ")), (unpadded, None));
+    s.execute("brush.presets.delete", json!({"name": " Pad "})).unwrap();
+    assert_eq!(spacing(&s, "Pad"), None, "no preset is called ` Pad `, so it is trimmed");
+}
