@@ -198,13 +198,18 @@ fn edited(styles: &TextStyles, kind: Kind, pending: &ParagraphStyleDef, mut para
     Ok(style_of(&edited, kind, pending.id).unwrap_or_else(|| pending.clone()))
 }
 
-/// Applies one edit of a field to `pending`. A paragraph style's fields have no include check, so one that is left with
-/// the value it showed does not become an attribute of the style.
+/// Applies one edit of a field to `pending`. A paragraph style's fields have no include check, so an attribute the style
+/// did not set at the opening is one only while it differs from the value the dialog opened with (`styles`).
 fn edit(styles: &TextStyles, kind: Kind, pending: &mut ParagraphStyleDef, params: Value) -> Result<(), String> {
-    let next = edited(styles, kind, pending, params)?;
-    if !kind.paragraph() || entry(styles, kind, &next)["resolved"] != entry(styles, kind, pending)["resolved"] {
-        *pending = next;
+    let mut next = edited(styles, kind, pending, params)?;
+    if kind.paragraph()
+        && let Some(opening) = styles.para_style(pending.id)
+    {
+        let resolved = &entry(styles, kind, opening)["resolved"];
+        next.char_attrs.retain(|key, value| opening.char_attrs.contains_key(key) || resolved["character"].get(key) != Some(value));
+        next.para_attrs.retain(|key, value| opening.para_attrs.contains_key(key) || resolved["paragraph"].get(key) != Some(value));
     }
+    *pending = next;
     Ok(())
 }
 
@@ -238,7 +243,7 @@ impl TextStyleOptionsDialog {
     }
 
     /// Whether the edited style is a character or a paragraph style.
-    pub(super) fn kind(&self) -> Kind {
+    pub(crate) fn kind(&self) -> Kind {
         self.kind
     }
 
@@ -396,7 +401,7 @@ impl StackDialog for TextStyleOptionsDialog {
     }
 
     /// `name`, `page` (one of the kind's [`Page::all`]), a character style's `preview`, and `attrs`, the attributes the
-    /// style sets, keyed and valued as the kind's `list` command gives them.
+    /// style sets, in one object as the kind's `set` command takes them.
     fn json_fields(&self) -> Option<Value> {
         let mut fields = json!({ "name": self.pending.name, "page": self.page, "attrs": self.attrs() });
         if !self.kind.paragraph() {
@@ -458,6 +463,7 @@ pub(crate) fn command(app: &PhotocraftApp, id: DialogId) -> Option<(String, Valu
 }
 
 /// Opens the options of character style `id` of the active document ([`open_kind`]).
+#[cfg(test)]
 pub(crate) fn open(app: &mut PhotocraftApp, id: u32) -> Result<DialogId, String> {
     open_kind(app, Kind::Character, id)
 }
@@ -481,7 +487,9 @@ pub(crate) fn open_kind(app: &mut PhotocraftApp, kind: Kind, id: u32) -> Result<
             return Err("finish the text edit before opening the options of a paragraph style".into());
         }
     }
-    let styles = app.session.active().ok_or("no active document")?.doc.text_styles.clone();
+    let mut styles = app.session.active().ok_or("no active document")?.doc.text_styles.clone();
+    // The file's own style data plays no part here and can be large.
+    styles.psd_raw = None;
     let opening = style_of(&styles, kind, id).ok_or("the style is gone")?;
     let dialog = TextStyleOptionsDialog {
         kind,
