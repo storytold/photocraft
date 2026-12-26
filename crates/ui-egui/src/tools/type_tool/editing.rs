@@ -913,15 +913,15 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
     // The selection just made stands: ending an empty Type Mask undoes its session, and undo
     // restores the selection from before it.
     let chosen = (st.active_layer, st.selected_layers.clone(), st.layer_anchor);
-    let layer_gone = text_layer(&st.doc, layer).is_none();
+    let new_text_gone = ed.created && text_layer(&st.doc, layer).is_none();
     commit(app);
     let moved = app.session.active().is_some_and(|st| (st.active_layer, &st.selected_layers, st.layer_anchor) != (chosen.0, &chosen.1, chosen.2));
     if moved {
         let _ = app.session.restore_layer_selection(chosen.0, &chosen.1, chosen.2);
     }
     // The user chose this layer, also when the edit left none of its own: the tool takes its method (#28616). When the
-    // edited layer went away under the edit (a History step), the layer from before it is only active again.
-    if layer_gone {
+    // new text went away under the edit (a History step), the layer from before it is only active again.
+    if new_text_gone {
         super::defaults::keep_anti_alias(app);
     } else {
         app.ui.type_aa_followed = None;
