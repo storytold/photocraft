@@ -42,8 +42,9 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
     }
     if pointer.press.is_some() {
         app.ui.direct_selection.press_at = pointer.press;
-        // A ⌘-press picks the anchor also when it was selected already, which reports no selection (#33474).
-        if mods.cmd {
+        // A ⌘-press on an anchor picks it also when it was selected already, which reports no selection (#33474).
+        // One that lands elsewhere (a marquee that covers no anchor, one Escape cancels) picks nothing.
+        if mods.cmd && matches!(output.hover, Some(BezierHit::Anchor { .. })) {
             app.ui.direct_selection.after_delete = false;
         }
     }

@@ -56,6 +56,13 @@ fn arrow_keys_nudge_the_picked_anchor_and_nothing_right_after_a_delete() {
         let n = steps(&app);
         press(&mut app, egui::Key::ArrowRight);
         assert_eq!((anchors(&path1(&app)), steps(&app)), (moved.clone(), n), "ctrl {ctrl}: nothing moves after the delete");
+        // A Ctrl+Shift marquee over empty canvas picks no anchor, so the pause goes on.
+        let (marquee, n) = (Modifiers::COMMAND | Modifiers::SHIFT, steps(&app));
+        testing::press(&mut app, [500.0, 100.0], marquee);
+        testing::move_to(&mut app, [600.0, 200.0], marquee);
+        testing::release(&mut app, [600.0, 200.0], marquee);
+        press(&mut app, egui::Key::ArrowRight);
+        assert_eq!((anchors(&path1(&app)), steps(&app)), (moved.clone(), n), "ctrl {ctrl}: nothing moves after an empty marquee");
         ctrl_click(&mut app, [200.0, 200.0]);
         press(&mut app, egui::Key::ArrowRight);
         moved[1] = [201.0, 200.0];
