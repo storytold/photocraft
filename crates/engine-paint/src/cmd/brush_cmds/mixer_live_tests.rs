@@ -181,10 +181,11 @@ fn a_large_turned_tip_still_previews_and_samples_with_a_leaning_pen() {
 #[test]
 fn a_large_soft_turned_tip_still_paints_and_samples_with_a_leaning_pen() {
     let mut s = fixture(PixelFormat::RGBA8);
-    for tilt in [0, 75] {
+    // Brush Projection lengthens the tip instead of Tilt Scale (#28480).
+    for (tilt, projection) in [(0, false), (75, false), (75, true)] {
         let p = json!({"points":[[96,48,1.0,tilt,0]],"size":1024,"wet":0,
-            "brush":{"angle":45.0,"hardness":0.0,"shapeDynamics":{"enabled":true,"size":{"control":"penTilt"},"tiltScale":2.0}}});
-        assert!(LiveMixer::begin(&s, &p).is_ok() || LiveMixer::defers_to_release(&s, &p).unwrap(), "stroke at tilt {tilt}");
+            "brush":{"angle":45.0,"hardness":0.0,"shapeDynamics":{"enabled":true,"size":{"control":"penTilt"},"tiltScale":2.0,"brushProjection":projection}}});
+        assert!(LiveMixer::begin(&s, &p).is_ok() || LiveMixer::defers_to_release(&s, &p).unwrap(), "stroke at tilt {tilt}, projection {projection}");
         s.execute("brush.mixer.sample", p).unwrap();
     }
 }
@@ -205,6 +206,10 @@ fn mixer_sample_is_spatial_and_keeps_document_pixels() {
     assert!(target(&s).rgba(40, 48)[0] > 0.9);
     assert!(target(&s).rgba(56, 48)[1] > 0.9);
     assert!(s.tools.mixer.spatial.is_some(), "sample persists across strokes");
+    // Brush Projection: a pen leaning left lengthens the tip over the red, which its upright size does not reach (#28480).
+    let brush = json!({"hardness":1.0,"pressureSize":false,"shapeDynamics":{"enabled":true,"brushProjection":true}});
+    s.execute("brush.mixer.sample", json!({"points":[[125,48,1.0,-75,0]],"size":40,"sampleAllLayers":true,"brush":brush})).unwrap();
+    assert!(s.tools.mixer.spatial.as_ref().unwrap().iter().any(|p| p[0] > 0.9 && p[1] < 0.1 && p[3] > 0.9));
 }
 
 /// Smoothing tails match replay and invalid input cannot mutate the last valid preview.

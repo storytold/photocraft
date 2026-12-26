@@ -143,7 +143,7 @@ pub fn grid_center(x: f64, y: f64, diameter: f32) -> (f32, f32) {
 
 /// An enlarged thin ellipse can have an even major diameter but an odd minor one. Snap each
 /// rotated extent independently so the old circular anchoring cannot leave every pixel outside.
-/// Brush Projection retains its existing center: these extents do not include its compression.
+/// A tip foreshortened by Brush Projection retains its existing center: these extents do not include it.
 /// A tip stretched in height ([`Dab::height`]) snaps each of its own extents too.
 fn aliased_dab_center(d: &Dab, enlarged: bool, sampled: bool) -> (f32, f32) {
     let height_factor = d.height_factor();

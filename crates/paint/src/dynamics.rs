@@ -1066,6 +1066,7 @@ pub(crate) fn unfloored_base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
 
 /// How much a leaning pen stretches the tip's height with the size control on Pen Tilt: measured
 /// as 1 + Tilt Scale × tilt / 90°, whatever the direction of the lean; the width stays (#27096).
+/// Nothing where Brush Projection lengthens the tip instead (#28480).
 fn tilt_height(b: &BrushSettings, p: &StrokePoint) -> f32 {
     let sd = &b.shape_dynamics;
     if !sd.enabled || sd.size.control != Control::PenTilt || projection_lengthens(b) {
@@ -1104,11 +1105,17 @@ pub fn pen_projection(b: &BrushSettings, p: &StrokePoint, diameter: f32) -> (f32
         return (0.0, 1.0);
     }
     if projection_lengthens(b) {
-        let slope = |degrees: f32| degrees.clamp(-PROJECTION_MAX_TILT, PROJECTION_MAX_TILT).to_radians().tan();
+        // Short of flat, where the slope has no end; only the length stops at the steepest measured tilt.
+        let slope = |degrees: f32| degrees.clamp(-89.0, 89.0).to_radians().tan();
         let (x, y) = (slope(p.tilt_x), slope(p.tilt_y));
-        let lean = x.hypot(y).min(slope(PROJECTION_MAX_TILT));
-        // The long side stops at the largest brush size.
-        return if lean > 0.0 { ((-y).atan2(x), (1.0 + PROJECTION_PER_SLOPE * lean).min((MAX_BRUSH_SIZE / diameter).max(1.0))) } else { (0.0, 1.0) };
+        let lean = x.hypot(y);
+        // Also false for a tilt that is not a number.
+        if lean > 0.0 {
+            // The long side stops at the largest brush size.
+            let scale = 1.0 + PROJECTION_PER_SLOPE * lean.min(slope(PROJECTION_MAX_TILT));
+            return ((-y).atan2(x), scale.min((MAX_BRUSH_SIZE / diameter).max(1.0)));
+        }
+        return (0.0, 1.0);
     }
     let tilt = p.tilt_x.hypot(p.tilt_y).clamp(0.0, 90.0);
     if tilt > 0.0 { ((-p.tilt_y).atan2(p.tilt_x), tilt.to_radians().cos().max(0.05)) } else { (0.0, 1.0) }

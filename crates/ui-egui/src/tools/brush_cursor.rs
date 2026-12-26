@@ -17,7 +17,7 @@ use craft::ui::canvas_controls::brush::{BrushCursor, BrushCursorOptions, BrushTi
 use photocraft_engine::display_color::CanvasDisplay;
 use photocraft_engine::prefs::{BrushTipOutlineWeight, PaintingCursor as PaintingPref};
 use photocraft_paint::brush::{BrushSettings, Control, TipShape};
-use photocraft_paint::dynamics::{StepInput, apply_pose, control_angle, pen_projection};
+use photocraft_paint::dynamics::{StepInput, apply_pose, base_diameter, control_angle, pen_projection};
 
 use crate::PhotocraftApp;
 use crate::canvas::channel_view::Overlay;
@@ -317,7 +317,7 @@ pub(crate) fn pose(brush: &BrushSettings, pen: Option<PointerSample>) -> TipPose
         angle += point.rotation;
     }
     // The factor the painted dab has, along the lean (the engine's angle is y up).
-    let (lean, scale) = pen_projection(brush, &point, brush.size);
+    let (lean, scale) = pen_projection(brush, &point, base_diameter(brush, &step));
     let (sin, cos) = f64::from(lean).sin_cos();
     let along = Vec2::new(cos, -sin);
     let project = |axis: Vec2| axis + along * (axis.dot(along) * (f64::from(scale) - 1.0));

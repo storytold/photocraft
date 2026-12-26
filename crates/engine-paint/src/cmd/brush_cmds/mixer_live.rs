@@ -200,7 +200,7 @@ impl LiveMixer {
         live.core.generator.finish(&mut dabs, &mut dual);
         let rects = dabs.iter().map(|dab| live.core.ctx.dab_rect(dab, false)).filter(|r| !r.is_empty());
         let tiles: BTreeSet<_> = rects.flat_map(tiles_of).collect();
-        Ok(dabs.iter().any(|dab| dab.height_factor() > 1.0) && tiles.len() > MAX_TILES)
+        Ok(dabs.iter().any(|dab| dab.height_factor() > 1.0 || dab.proj_scale > 1.0) && tiles.len() > MAX_TILES)
     }
 
     /// Validate the params and capture the document and paint load, without rendering a dab.

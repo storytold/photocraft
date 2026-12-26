@@ -45,6 +45,8 @@ fn a_leaning_pen_lengthens_the_dab_along_the_lean() {
             assert!(w.abs_diff(wide) <= 4 && h.abs_diff(tall) <= 4, "{control:?} at ({x}, {y}): {w}x{h}, not {wide}x{tall}");
         }
     }
+    // A tilt that is no number paints the upright tip.
+    assert_eq!(ink_box(&tap(&projected(Control::PenPressure), f32::NAN, 45.0)), (41, 41));
     // A pen leaning right and down lengthens the dab along that diagonal only.
     let diagonal = tap(&projected(Control::PenPressure), 45.0, 45.0);
     assert!(diagonal.rgba(97, 97)[3] > 0.5 && diagonal.rgba(63, 63)[3] > 0.5);
