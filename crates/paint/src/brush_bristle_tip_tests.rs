@@ -176,8 +176,9 @@ fn a_sparse_pencil_tip_at_low_pressure_still_paints() {
             let r = m.bounds();
             let ink = (r.y0..r.y1).flat_map(|y| (r.x0..r.x1).map(move |x| (x, y))).filter(|&(x, y)| m.get(x, y) > 0.1).count();
             assert!(ink > 0, "{shape:?} offset {offset}: nothing painted");
-            // All along the stroke, not in one place (the soft bristles stop short of the pointer).
-            for x0 in (150..650).step_by(50) {
+            // All along the stroke, not in one place.
+            assert!(r.width() > 500, "{shape:?} offset {offset}: {r:?}");
+            for x0 in (r.x0..r.x1 - 50).step_by(50) {
                 assert!((r.y0..r.y1).any(|y| (x0..x0 + 50).any(|x| m.get(x, y) > 0.1)), "{shape:?} offset {offset}: a gap at {x0}");
             }
         }
@@ -220,25 +221,22 @@ fn a_timed_dab_at_the_end_of_a_segment_moves_the_bristles_on() {
     assert!(last > 125.0, "the next dab starts from the timed contact: {last}");
 }
 
-/// A timed dab after the stroke turned back is newer than the last contact although it lies behind it: the next
-/// distance dab starts from there.
+/// A timed dab newer than the last contact moves it, also against the direction of travel after a reversal; an older one
+/// does not.
 #[test]
-fn a_timed_dab_after_a_reversal_moves_the_bristles_back() {
+fn a_timed_dab_moves_the_bristles_when_it_is_newer() {
     let soft = BristleTip { stiffness: 0.5, length: 1.0, ..FLAT };
-    let brush = BrushSettings { build_up: true, ..brush(soft, 80.0) };
-    let mut dabs = crate::dynamics::DabBuilder::new(&brush);
-    let mut out = Vec::new();
+    let mut dabs = crate::dynamics::DabBuilder::new(&BrushSettings { build_up: true, ..brush(soft, 80.0) });
     let mut touch = |x: f64, time: f64, timed: bool| {
         let point = StrokePoint { time, ..StrokePoint::new(x, 200.0, 1.0) };
-        out.clear();
+        let mut out = Vec::new();
         dabs.build(&crate::dynamics::StepInput { point, direction: std::f32::consts::PI, initial_direction: 0.0, step: 1, timed }, &mut out);
         out.last().map(|d| d.center.x)
     };
-    touch(100.0, 0.0, false);
-    let back = touch(50.0, 10.0, true).expect("a timed dab");
-    assert!(back < 100.0);
-    assert_eq!(touch(back - 1.0, 11.0, false), None, "within the lag of the timed contact");
-    // One from before the last contact paints, but leaves the contact.
-    touch(100.0, 5.0, true);
-    assert_eq!(touch(back - 1.0, 12.0, false), None, "the older dab did not move the bristles");
+    // The bristles lag 9 px behind the pointer.
+    touch(85.0, 0.0, false);
+    assert!(touch(97.0, 10.0, true).is_some_and(|x| x > 87.0));
+    assert!(touch(77.0, 11.0, false).is_some(), "the pointer is out of the lag of the timed contact, near 88");
+    assert!(touch(100.0, 5.0, true).is_some_and(|x| x > 90.0), "the older dab paints");
+    assert_eq!(touch(78.0, 12.0, false), None, "but leaves the contact near 86");
 }

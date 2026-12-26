@@ -23,7 +23,7 @@ use craft::ui::style::{StyleCx, TypeRole};
 use craft::ui::text::{NumberField, RangeAlert};
 use egui::Ui;
 use photocraft_engine::BrushSettings;
-use photocraft_engine::paint::{self, BristleShape, BristleTip, BrushPreset, Control, Dynamic, MaskMode, Pattern, PatternStyle, TipShape};
+use photocraft_engine::paint::{self, BristleShape, BristleTip, BrushPreset, Control, Dynamic, MAX_BRUSH_SIZE, MaskMode, Pattern, PatternStyle, TipShape};
 
 use super::brush_panel::SECTIONS;
 use super::brush_panel::brushes::{BrushKey, brush_source, current_key, pencil_tip_source, preset_rows};

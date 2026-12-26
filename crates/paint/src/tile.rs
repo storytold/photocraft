@@ -284,7 +284,7 @@ impl Mips {
     }
 
     /// The strongest texel of the full-resolution level whose centre lies within `hx`, `hy` texels of `px, py` (texel `i`
-    /// spans `i..i + 1`). A footprint wider than [`PEAK_TEXELS`] is read from a halved level that keeps the strongest of
+    /// spans `i..i + 1`). A footprint wider than 32 texels is read from a halved level that keeps the strongest of
     /// each four texels, so no mark is lost; it then reaches up to one of those larger texels further.
     pub(crate) fn peak(&self, px: f32, py: f32, hx: f32, hy: f32) -> f32 {
         const PEAK_TEXELS: usize = 32;
