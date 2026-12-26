@@ -667,13 +667,21 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     if !app.framework.dialogs.is_open::<HostedUnsavedChangesDialog>() {
         let remaining = app.discard.as_ref().map_or(1, |p| p.docs.len());
-        // Apply to All is offered only while several documents are left, and never for a revert:
-        // the dialog decides from `remaining` and the scope.
-        app.framework.dialogs.open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(scope, name).remaining(remaining)));
+        // Apply to All is offered while several documents are left or the command closes several, and never for a
+        // revert: the dialog decides from these and the scope.
+        let closes_several = app.discard.as_ref().is_some_and(closes_several);
+        let question = UnsavedChangesDialog::new(scope, name).remaining(remaining).closes_several(closes_several);
+        app.framework.dialogs.open(HostedUnsavedChangesDialog::new(question));
         if let Some(p) = app.discard.as_mut() {
             p.asked = Some(doc);
         }
     }
+}
+
+/// Whether the prompt's command is Close All or Close Others over several documents, unchanged ones included: each of
+/// its questions offers Apply to All then, the last one too (#29990).
+fn closes_several(prompt: &Prompt) -> bool {
+    matches!(prompt.id.as_str(), "file.closeAll" | "file.closeOthers") && prompt.order.len() > 1
 }
 
 /// What the question's wording and Cancel cover: Revert for `file.revert`, Quit for `file.exit`,
@@ -777,7 +785,7 @@ pub(crate) fn describe(app: &PhotocraftApp, dialogs: &mut Value) {
     let Some(p) = app.discard.as_ref() else { return };
     let name = p.docs.first().and_then(|&doc| index_of(app, doc)).and_then(|i| app.session.documents().get(i)).map(|d| d.doc.name.clone());
     let reverts = p.id == "file.revert";
-    let choices: &[&str] = match (reverts, p.docs.len() > 1) {
+    let choices: &[&str] = match (reverts, p.docs.len() > 1 || closes_several(p)) {
         (true, _) => &["dontSave", "cancel"],
         (false, false) => &["save", "dontSave", "cancel"],
         (false, true) => &["save", "saveAll", "dontSave", "dontSaveAll", "cancel"],

@@ -313,7 +313,7 @@ fn apply_to_all_is_only_offered_while_several_documents_are_left() {
     let mut one_dirty = app_with_docs(2);
     make_dirty(&mut one_dirty, 0);
     let h = prompt_for(one_dirty, "file.closeAll", craft::host::target::Os::Windows);
-    assert!(question_fields(&h).get("applyToAll").is_none(), "only one document is unsaved");
+    assert!(question_fields(&h).get("applyToAll").is_some(), "Close All closes both documents, though only one is unsaved");
     let h = prompt_on(craft::host::target::Os::Windows);
     assert!(question_fields(&h).get("applyToAll").is_some());
     let mut app = app_with_docs(2);
@@ -750,6 +750,9 @@ fn a_synthetic_save_press_on_the_hosted_prompt_is_refused_and_reported() {
     assert!(h.state().ui.status.contains("file.save"), "status: {:?}", h.state().ui.status);
     assert!(h.state().ui.status_error, "the refusal is shown as an error");
 }
+
+#[path = "../discard_apply_to_all_tests.rs"]
+mod apply_to_all_tests;
 
 #[path = "../close_save_as_cancel_tests.rs"]
 mod close_save_as_cancel_tests;
