@@ -141,7 +141,7 @@ fn range_unit(command: &str, p: Param) -> Param {
         p.unit(UnitKind::Pixels)
     } else if p.key == "angle" {
         p.unit(UnitKind::Degrees)
-    } else if p.key == "amount" && max <= 500.0 {
+    } else if p.key == "amount" && (max <= 500.0 || command == "filter.distort.ripple") {
         p.unit(UnitKind::Percent)
     } else {
         p
