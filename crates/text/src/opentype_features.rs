@@ -188,7 +188,7 @@ pub(crate) fn script_char_at(text: &str, at: usize) -> Option<(char, Tag)> {
 /// (digits, punctuation, spaces, symbols, shared combining marks, the Arabic comma, the Devanagari danda), which take
 /// the script of the text around them. A letter of any script has a script of its own, listed or not (N'Ko, Cherokee,
 /// Braille): it never borrows the script of the text around it, and the shaper reads the same script (#18314).
-fn unicode_script(c: char) -> Option<Tag> {
+pub(crate) fn unicode_script(c: char) -> Option<Tag> {
     use crate::script_ranges::SCRIPT_RANGES;
     let at = u32::from(c);
     let index = SCRIPT_RANGES.partition_point(|&(_, last, _)| last < at);
