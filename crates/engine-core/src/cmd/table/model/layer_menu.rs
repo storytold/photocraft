@@ -165,7 +165,8 @@ fn duplication() -> Vec<CommandSpec> {
     )]
 }
 
-/// `layer.delete`: one layer, or every selected one. A group's step is named Delete Group (#17361).
+/// `layer.delete`: one layer, or every selected one. A group's step is named Delete Group (#17361), or Delete Layer
+/// with `deleteKey`, as the Delete key on the canvas asks (#30498).
 /// With `groupOnly` the group goes and its children take its place in the stack, the topmost
 /// one active; without it the group goes with its contents and the row below becomes active.
 /// A layer that was alone in its group leaves that group active (#32055).
@@ -195,7 +196,8 @@ fn remove_layers(s: &mut Session, p: &Value) -> Result<Value> {
     if group_only && !is_group {
         return Err(EngineError::Other("groupOnly needs a group; this layer is not one".into()));
     }
-    s.edit(if is_group { "Delete Group" } else { "Delete Layer" }, |doc, active| {
+    let by_key = p.get("deleteKey").and_then(Value::as_bool).unwrap_or(false);
+    s.edit(if is_group && !by_key { "Delete Group" } else { "Delete Layer" }, |doc, active| {
         let neighbours = crate::layer_multi_cmds::deletion_neighbours(doc, id);
         let before = crate::clip_group::Before::read(doc, &[id]);
         let bound = crate::variables_cmds::bound_layers(doc);
@@ -243,7 +245,7 @@ fn deletion_and_selection() -> Vec<CommandSpec> {
             "Delete Layer",
             ["Layer", "Delete"],
             None,
-            r##"{"layer":id?,"groupOnly":bool?=false,"targetColors":bool?=false} (no layer: every selected layer; groupOnly: delete one group and keep its contents in its place; targetColors: in Quick Mask, make the colour channels active afterwards and hide the Quick Mask, as the Delete key does)"##,
+            r##"{"layer":id?,"groupOnly":bool?=false,"targetColors":bool?=false,"deleteKey":bool?=false} (no layer: every selected layer; groupOnly: delete one group and keep its contents in its place; targetColors: in Quick Mask, make the colour channels active afterwards and hide the Quick Mask, as the Delete key does; deleteKey: delete a group with its contents without asking and name the step Delete Layer, as the Delete key on the canvas does)"##,
             has_layer,
             delete_layer
         ),
