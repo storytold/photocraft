@@ -3,8 +3,8 @@
 mod deep_mask_ramp;
 
 use photocraft_algo::paint::{
-    FillMode, GradientDither, GradientShape, bucket_fill_inks, bucket_fill_region_inks, in_linear_light, paint_gradient_inks, sample_stops,
-    smooth_black_to_white_in_linear_light,
+    BucketMatch, FillMode, GradientDither, GradientShape, bucket_fill_found, bucket_fill_inks, bucket_fill_region_inks, bucket_find, in_linear_light,
+    paint_gradient_inks, sample_stops, smooth_black_to_white_in_linear_light,
 };
 use photocraft_algo::selection::Region;
 use photocraft_color::{ColorMode, SampleType};
@@ -227,8 +227,23 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
             let sel = doc.selection.clone();
             let ink = crate::channel_cmds::is_spot_target(doc, p);
             let (stored, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
-            // An ink channel stores ink: the fill goes over its tone (#28466).
-            let mut tone = ink.then(|| crate::channel_cmds::InkTone::of(stored)).transpose()?;
+            // An ink channel stores ink: the fill goes over its tone (#28466). The flood is found on the tone read tile by tile,
+            // and only the tiles under the region are turned over to paint on, so a small fill costs what it covers.
+            let mut reach = area;
+            let mut found = None;
+            if ink {
+                if let Some(r) = &region {
+                    reach = r.bbox.intersect(&area);
+                } else if !all {
+                    let img = crate::channel_cmds::tone_rgba8(stored, area)?;
+                    let f = bucket_find(stored, &img, area, (x, y), BucketMatch { tolerance: tol, contiguous, anti_alias: aa }, lock);
+                    reach = f.as_ref().map_or(photocraft_geom::Rect::EMPTY, |f| f.region.bbox.intersect(&area));
+                    found = Some(f);
+                } else {
+                    reach = photocraft_geom::Rect::EMPTY;
+                }
+            }
+            let mut tone = ink.then(|| crate::channel_cmds::InkTone::within(stored, reach)).transpose()?;
             let surf = tone.as_mut().map_or(&mut *stored, |t| &mut t.painted);
             let pre = table.as_ref().map(|_| surf.clone());
             let ok = if all && region.is_none() {
@@ -243,20 +258,32 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
                     bucket_fill_region_inks(surf, region, opacity, sel.as_ref(), lock, src, None, mode);
                     true
                 } else {
-                    bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, src, None, mode)
+                    match &found {
+                        Some(f) => f.as_ref().is_some_and(|f| {
+                            bucket_fill_found(surf, f, opacity, sel.as_ref(), src, None, mode);
+                            true
+                        }),
+                        None => bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, src, None, mode),
+                    }
                 }
             } else if let Some(region) = &region {
                 bucket_fill_region_inks(surf, region, opacity, sel.as_ref(), lock, foreground, inks, mode);
                 true
             } else {
-                bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, foreground, inks, mode)
+                match &found {
+                    Some(f) => f.as_ref().is_some_and(|f| {
+                        bucket_fill_found(surf, f, opacity, sel.as_ref(), foreground, inks, mode);
+                        true
+                    }),
+                    None => bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, foreground, inks, mode),
+                }
             };
             if let (Some(t), Some(pre)) = (&table, &pre) {
-                crate::brush_cmds::keep_in_color_table(t, pre, surf, area);
+                crate::brush_cmds::keep_in_color_table(t, pre, surf, reach);
             }
             surf.prune();
             if let Some(tone) = tone {
-                tone.store(stored, area)?;
+                tone.store(stored, reach)?;
             }
             Ok(ok)
         })
