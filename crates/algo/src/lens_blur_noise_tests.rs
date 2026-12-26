@@ -35,13 +35,13 @@ fn lens_blur_noise_matches_the_measured_spread_after_clipping() {
     ] {
         let pixels = flat_gray(0.0, amount, distribution, false);
         for channel in 0..3 {
-            let samples = pixels.chunks_exact(4).map(|p| f64::from(p[channel]) * 255.0);
+            let samples = pixels.as_chunks::<4>().0.iter().map(|p| f64::from(p[channel]) * 255.0);
             let count = samples.len() as f64;
             let mean = samples.clone().sum::<f64>() / count;
             let spread = (samples.map(|v| (v - mean).powi(2)).sum::<f64>() / count).sqrt();
             assert!((spread - expected).abs() <= expected * 0.05, "{distribution:?} {amount} channel {channel}: {spread}");
         }
-        assert!(pixels.chunks_exact(4).any(|p| p[0] != p[1]));
+        assert!(pixels.as_chunks::<4>().0.iter().any(|p| p[0] != p[1]));
     }
 }
 
@@ -51,7 +51,7 @@ fn lens_blur_adds_seeded_monochromatic_noise_after_the_blur() {
     let pixels = draw(0.0);
     assert_eq!(pixels, draw(0.0));
     assert_eq!(pixels, draw(15.0));
-    assert!(pixels.chunks_exact(4).all(|p| p[0] == p[1] && p[1] == p[2] && p[3] == 1.0));
+    assert!(pixels.as_chunks::<4>().0.iter().all(|p| p[0] == p[1] && p[1] == p[2] && p[3] == 1.0));
     let gray = 128.0 / 255.0;
-    assert!(flat_gray(0.0, 0.0, Distribution::Gaussian, false).chunks_exact(4).all(|p| p == [gray, gray, gray, 1.0]));
+    assert!(flat_gray(0.0, 0.0, Distribution::Gaussian, false).as_chunks::<4>().0.iter().all(|p| *p == [gray, gray, gray, 1.0]));
 }
