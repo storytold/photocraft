@@ -91,3 +91,14 @@ fn a_key_given_to_info_works_for_info_only() {
     crate::shortcut_dispatch::tests::tap(&mut h, egui::Key::F9, Modifiers { alt: true, shift: true, ..Modifiers::NONE });
     assert_eq!(shown_panels(h.state()), [true, false, false]);
 }
+
+/// Info and Histogram open from their own Window items and commands, and each opens only itself.
+#[test]
+fn info_and_histogram_open_from_their_items() {
+    for (id, panel) in [("window.panel.info", "info"), ("window.panel.histogram", "histogram")] {
+        let mut h = harness(&[]);
+        run(h.state_mut(), id, json!({"show": true}));
+        let expected = ["info", "histogram", "navigator"].map(|name| name == panel);
+        assert_eq!(shown_panels(h.state()), expected, "{id}");
+    }
+}
