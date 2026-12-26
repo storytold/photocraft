@@ -584,7 +584,10 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
         app.ui.status = e;
         app.ui.status_error = true;
     }
-    if o.type_aa != "sharp" {
+    // `type.create` makes Smooth text; the tool's method, Sharp unless changed, is the new layer's (#9938). A Type Mask
+    // still starts Smooth when the tool is at Sharp: its method is not measured (#28616).
+    let made_with = if mask { "sharp" } else { photocraft_engine::type_extra_cmds::aa_name(photocraft_doc::text::AntiAlias::default()) };
+    if o.type_aa != made_with {
         let _ = app.run("type.edit", json!({"layer": id, "antialias": o.type_aa, "coalesce": key}));
     }
     // A Type Mask's text is a hidden working layer: the canvas shows the mask overlay
