@@ -188,6 +188,10 @@ fn clicking_either_tile_of_two_shapes_of_one_name_stores_its_own_key() {
         let shown = h.query_all_by_label("Shape").find_map(|node| node.value());
         assert_eq!(shown.as_deref(), Some(SHAPE), "the field shows the clicked shape");
         assert_eq!(chosen_at(h.state()), Some(found[n]), "the tool draws the {SHAPE} at {:?}", found[n]);
+        // The field's text is the same for both tiles: the row the picker is bound to tells them apart.
+        let groups = all_groups(&h.state().session);
+        let bound = super::picker_shape_key(&groups, has_custom_shapes(&h.state().session), &h.state().ui.presets_ui.custom_shape);
+        assert_eq!(bound, k, "the picker is bound to the row of tile {n}");
     }
 }
 
