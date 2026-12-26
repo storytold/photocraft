@@ -4,7 +4,7 @@
 //! selection it prefills the dragged size and OK puts the box's top-left at the drag start; Cancel
 //! creates nothing and adds no History state. The neighbours of that route keep today's behaviour,
 //! pinned below: a plain drag still makes the mask box at once, Alt+click without a drag is still
-//! a point mask, the Horizontal Type Mask tool keeps the plain drag (not measured), a drag up, to
+//! a point mask, the Horizontal Type Mask tool sizes its box from the top-left (#29448), a drag up, to
 //! the left, or up and to the right of its start keeps today's box (not measured), ⌥ is read at the
 //! press, and on the centred route fields edited in the dialog keep the box centred on the drag
 //! start.
@@ -216,17 +216,24 @@ fn an_alt_click_without_a_drag_still_starts_a_point_mask() {
     assert_eq!([t.transform.m[4], t.transform.m[5]], [50.0, 100.0]);
 }
 
-/// Guard: pins that the ticket measured the Vertical Type Mask tool only, so the Horizontal
-/// Type Mask tool keeps today's gesture — an Alt+drag there commits the plain box at once.
+/// #29448: the Horizontal Type Mask tool's Alt+drag opens the dialog too, without a selection as
+/// well: at the dragged size, not twice it, and OK keeps the drawn rectangle's top-left.
 #[test]
-fn an_alt_drag_with_the_horizontal_type_mask_tool_still_makes_the_box_directly() {
+fn an_alt_drag_with_the_horizontal_type_mask_tool_sizes_the_box_from_its_top_left() {
     let mut app = app();
     app.ui.tool = Tool::HorizontalTypeMask;
+    let (before, steps) = (layers(&app), history_len(&app));
     drag(&mut app, [100.0, 50.0], [200.0, 150.0], Modifiers::ALT, Modifiers::ALT);
-    assert!(app.framework.dialogs.open_dialogs().is_empty(), "the Horizontal Type Mask tool opens no dialog");
-    let ed = app.ui.text_edit.as_ref().expect("the drag starts the mask at once");
-    assert_eq!(text(&app, ed.layer).orientation, photocraft_doc::text::Orientation::Horizontal, "horizontal, as today");
-    assert_eq!(box_rect(&app, ed.layer), [100.0, 50.0, 100.0, 100.0], "the plain drag's box");
+    let (d, f) = only_dialog(&app);
+    assert_eq!((f["width"].as_f64(), f["height"].as_f64()), (Some(100.0), Some(100.0)), "the dragged size");
+    assert_eq!((layers(&app), history_len(&app)), (before, steps), "nothing is made before OK");
+    set(&mut app, d, [("width", json!(120.0)), ("height", json!(80.0))]);
+    let ctx = app.ctx().clone();
+    crate::dialogs::confirm(&mut app, &ctx, d).unwrap();
+    let ed = app.ui.text_edit.as_ref().expect("OK starts the mask session");
+    assert!(ed.mask, "the session is a Type Mask");
+    assert_eq!(text(&app, ed.layer).orientation, photocraft_doc::text::Orientation::Horizontal);
+    assert_eq!(box_rect(&app, ed.layer), [100.0, 50.0, 120.0, 80.0], "the typed size at the drawn top-left");
 }
 
 /// Not measured (a drag up or to the left of the start), so today's rule whole: the box is the

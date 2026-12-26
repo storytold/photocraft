@@ -123,6 +123,9 @@ fn byte_range(text: &str, a: usize, b: usize) -> (usize, usize) {
 }
 
 #[cfg(test)]
+mod alt_drag_all_type_tools_tests;
+
+#[cfg(test)]
 mod baseline_shift_overlay_tests;
 
 #[cfg(test)]

@@ -44,11 +44,24 @@ fn point_mask(app: &mut PhotocraftApp, at: (f64, f64), s: &str, mods: Modifiers)
     super::host::type_text(app, s);
 }
 
+/// OK the Paragraph Text Size dialog a Type Mask's ⌥+drag opened (#12090, #29448).
+fn confirm_size(app: &mut PhotocraftApp) {
+    let open = app.framework.dialogs.open_dialogs();
+    assert_eq!(open.len(), 1, "the ⌥+drag opens the Paragraph Text Size dialog");
+    let id = open[0].id;
+    let ctx = app.ctx().clone();
+    crate::dialogs::confirm(app, &ctx, id).unwrap();
+}
+
 /// Start a mask with a drag from `from` to `to` holding `mods` at press and release, and type `s`.
+/// With ⌥ the box goes through the Paragraph Text Size dialog, confirmed as it opens.
 fn box_mask(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2], s: &str, mods: Modifiers) {
     tool_event(app, ToolEvent::Down { x: from[0], y: from[1], pressure: 1.0 }, mods);
     tool_event(app, ToolEvent::Move { x: to[0], y: to[1], pressure: 1.0 }, mods);
     tool_event(app, ToolEvent::Up { x: to[0], y: to[1] }, mods);
+    if mods.alt {
+        confirm_size(app);
+    }
     assert!(app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask), "the drag starts a Type Mask session");
     super::host::type_text(app, s);
 }
@@ -151,8 +164,8 @@ fn shift_at_the_start_adds_whatever_is_held_at_the_commit() {
 }
 
 /// Done when, measured: full-canvas selection, ⌥ down, drag (450,300) to (700,550) ... - the bounds
-/// stay the whole canvas and the selected pixels fall, the glyphs cut out as holes. Here the drag
-/// starts the mask's box directly, as the Horizontal Type Mask tool's Alt+drag does.
+/// stay the whole canvas and the selected pixels fall, the glyphs cut out as holes. The box goes
+/// through the Paragraph Text Size dialog (#29448), which keeps the drag's subtract.
 #[test]
 fn alt_at_the_start_of_a_drag_subtracts_the_glyphs_from_the_selection() {
     let mut oracle_app = new_app();
@@ -186,11 +199,7 @@ fn alt_at_the_start_of_a_vertical_mask_drag_subtracts_the_glyphs() {
     tool_event(&mut app, ToolEvent::Down { x: 100.0, y: 100.0, pressure: 1.0 }, Modifiers::ALT);
     tool_event(&mut app, ToolEvent::Move { x: 400.0, y: 300.0, pressure: 1.0 }, Modifiers::ALT);
     tool_event(&mut app, ToolEvent::Up { x: 400.0, y: 300.0 }, Modifiers::ALT);
-    let open = app.framework.dialogs.open_dialogs();
-    assert_eq!(open.len(), 1, "the Alt+drag opens the Paragraph Text Size dialog");
-    let id = open[0].id;
-    let ctx = app.ctx().clone();
-    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    confirm_size(&mut app);
     assert!(app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask), "OK starts the mask session");
     super::host::type_text(&mut app, "ABCD");
     commit(&mut app, Modifiers::NONE);
@@ -237,6 +246,7 @@ fn a_start_modifier_let_go_before_the_release_still_counts() {
     let mut app = new_app();
     select_all(&mut app, 800.0, 400.0);
     drag_changing(&mut app, [100.0, 100.0], [400.0, 300.0], Modifiers::ALT, Modifiers::NONE);
+    confirm_size(&mut app);
     super::host::type_text(&mut app, "ABCD");
     commit(&mut app, Modifiers::NONE);
     assert_eq!(selection(&app), subtracted, "⌥ at the press subtracts though it was up at the release");
@@ -247,11 +257,7 @@ fn a_start_modifier_let_go_before_the_release_still_counts() {
     let whole = bounds(&selection(&app)).expect("the whole-canvas selection");
     let before: f64 = coverage(&app, whole).iter().map(|v| f64::from(*v)).sum();
     drag_changing(&mut app, [100.0, 100.0], [400.0, 300.0], Modifiers::ALT, Modifiers::NONE);
-    let open = app.framework.dialogs.open_dialogs();
-    assert_eq!(open.len(), 1, "the ⌥ press opens the Paragraph Text Size dialog");
-    let id = open[0].id;
-    let ctx = app.ctx().clone();
-    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    confirm_size(&mut app);
     super::host::type_text(&mut app, "ABCD");
     commit(&mut app, Modifiers::NONE);
     let after: f64 = coverage(&app, whole).iter().map(|v| f64::from(*v)).sum();
