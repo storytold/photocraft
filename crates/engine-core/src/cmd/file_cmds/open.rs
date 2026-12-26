@@ -144,10 +144,13 @@ pub fn revert_with(s: &mut Session, bytes: &[u8]) -> Result<Value> {
     let fresh = import_opened(s, &file_name(&path), bytes)?;
     s.edit("Revert", |doc, active| {
         let (id, name) = (doc.id, doc.name.clone());
+        // Not saved in the file, and a native file reloads its layers under the same ids (#32202).
+        let first_ids = std::mem::take(&mut doc.first_ids);
         *doc = fresh;
         // Keep the identity (colour state, views and caches are keyed by it) and the tab name.
         doc.id = id;
         doc.name = name;
+        doc.first_ids = first_ids;
         *active = doc.top_layer();
         Ok(())
     })?;

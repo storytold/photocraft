@@ -9,10 +9,10 @@ use egui_kittest::{
 };
 use photocraft_engine::paint::GrayTile;
 
-const TIP_SHAPE: usize = 0;
+pub(super) const TIP_SHAPE: usize = 0;
 const DUAL_BRUSH: usize = 4;
 
-fn preset(name: &str, size: f32, tip: &TipShape) -> BrushPreset {
+pub(super) fn preset(name: &str, size: f32, tip: &TipShape) -> BrushPreset {
     let mut p = paint::presets::builtin()[0].clone();
     (p.name, p.builtin, p.group) = (name.into(), false, "Set".into());
     p.brush = BrushSettings { size, tip: tip.clone().into(), ..BrushSettings::default() };
@@ -21,7 +21,7 @@ fn preset(name: &str, size: f32, tip: &TipShape) -> BrushPreset {
 
 /// Two presets share the round 30 px tip, a third has it at another spacing. The first one's Dual Brush has a bitmap no
 /// preset has as its main tip, the last one's is off.
-fn library() -> Vec<BrushPreset> {
+pub(super) fn library() -> Vec<BrushPreset> {
     let bitmap = |n: u32| TipShape::Sampled(GrayTile::from_fn(12, 10, move |x, y| ((x + y) % n) as f32 / n as f32));
     let mut library = vec![
         preset("First", 30.0, &TipShape::Round),
@@ -40,7 +40,7 @@ fn library() -> Vec<BrushPreset> {
 }
 
 /// The Brush Settings panel on `section`, with `library` as the presets.
-fn harness(library: Vec<BrushPreset>, section: usize) -> Harness<'static, Box<PhotocraftApp>> {
+pub(super) fn harness(library: Vec<BrushPreset>, section: usize) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.ui.tool = Tool::Brush;
     app.ui.brush_section = section;
@@ -65,10 +65,7 @@ fn harness(library: Vec<BrushPreset>, section: usize) -> Harness<'static, Box<Ph
 
 /// The accessible names of the grid's entries, in order.
 fn entries(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<String> {
-    let names = h.root().children_recursive().filter_map(|n| n.accesskit_node().label()).filter(|l| l.ends_with(" px"));
-    let mut out: Vec<String> = names.collect();
-    out.dedup();
-    out
+    h.root().children_recursive().filter_map(|n| n.accesskit_node().label()).filter(|l| l.ends_with(" px")).collect()
 }
 
 /// The number of History states of the open document.
@@ -127,6 +124,8 @@ fn the_tip_grid_frames_the_clicked_dual_tip_below_the_least_size() {
     let (own, dual) = ("Half, 1 px", "Hard Round, 0 px");
     let mut h = harness(presets, TIP_SHAPE);
     h.state_mut().run("brush.presets.setCurrent", serde_json::json!({ "name": "Half" })).unwrap();
+    // Making a preset current leaves the brush's tip, and the frame follows the tip.
+    h.state_mut().run("tools.setBrush", serde_json::json!({ "size": 0.5 })).unwrap();
     h.run_steps(2);
     assert_eq!((framed(&h, own), framed(&h, dual)), (vec![true], vec![false, false]), "the current preset's own entry comes first");
 

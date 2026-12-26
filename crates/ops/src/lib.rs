@@ -11,7 +11,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use photocraft_doc::{Document, LayerId};
@@ -127,6 +127,9 @@ pub struct History {
     current_id: u64,
     /// The id the next state gets: never reused, so a discarded state's id names no other.
     next_id: u64,
+    /// The state each recorded state was made from, by id, for [`History::derives_from`]. It outlives the states: a
+    /// trimmed or discarded state stays in the chain. The oldest entries go past [`MAX_PARENTS`].
+    parents: BTreeMap<u64, u64>,
     /// The History Brush's source state, set in the History panel (`None`: the default).
     brush_source: Option<u64>,
     /// A snapshot-backed alias of a folded row. Clear History moves this with its row source;
@@ -185,6 +188,9 @@ pub enum LegacyToggle {
     /// Nothing to toggle.
     Nothing,
 }
+
+/// The most steps [`History::derives_from`] can look back over.
+const MAX_PARENTS: usize = 1 << 16;
 
 static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -277,6 +283,7 @@ impl History {
             cleared: None,
             current_id: 0,
             next_id: 1,
+            parents: BTreeMap::new(),
             brush_source: None,
             brush_source_snapshot: None,
             kept_source: None,
@@ -352,6 +359,10 @@ impl History {
         let prev_visibility = std::mem::take(&mut self.current_visibility);
         let prev_id = std::mem::replace(&mut self.current_id, self.next_id);
         self.next_id = self.next_id.wrapping_add(1);
+        self.parents.insert(self.current_id, prev_id);
+        if self.parents.len() > MAX_PARENTS {
+            self.parents.pop_first();
+        }
         self.undo.push_back(HistoryState {
             label: prev_label,
             doc: before.clone(),
@@ -796,6 +807,29 @@ impl History {
     /// [`HistoryState::id`] of the current state.
     pub fn current_id(&self) -> u64 {
         self.current_id
+    }
+
+    /// The id the next state gets: every state made from now on has an id from here up, and none made before has.
+    pub fn next_state_id(&self) -> u64 {
+        self.next_id
+    }
+
+    /// Whether the current state is the state with id `id` or was made from it, through any number of steps, whether
+    /// or not History still holds the states between. A state an undo left behind and a step after it discarded (or
+    /// moved before the new step in non-linear history) is no ancestor: row order says nothing about that. `false`
+    /// when the chain is older than the last [`MAX_PARENTS`] steps.
+    pub fn derives_from(&self, id: u64) -> bool {
+        let mut at = self.current_id;
+        for _ in 0..=self.parents.len() {
+            if at == id {
+                return true;
+            }
+            match self.parents.get(&at) {
+                Some(parent) => at = *parent,
+                None => return false,
+            }
+        }
+        false
     }
 
     /// The run of Step Backward / Step Forward moves ⌘Z treats as one state change, while both

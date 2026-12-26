@@ -2,12 +2,12 @@
 //! name and what the preset captures beside it, OK and Cancel below. Every way of making a preset
 //! opens it: the picker's [+] and its gear menu, the Brush Settings [+] and the Brushes tab's [+].
 //! Nothing is saved until OK.
-use craft::draw::ui::brush_presets::tip_thumb_scale;
 use craft::ui::contract::Bind;
 use craft::ui::dialog::{Alert, DialogId};
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::primitives::textures::TextureCache;
 use craft::ui::runtime::env::Label;
+use egui::emath::GuiRounding as _;
 use egui::{Color32, pos2, vec2};
 use photocraft_paint::{BrushPreset, BrushSettings, TipShape};
 use serde_json::{Value, json};
@@ -22,6 +22,8 @@ use super::define_name::{BRUSH_NAME_MAX_UTF16_UNITS, BRUSH_NAME_TOO_LONG, brush_
 /// The key of the dialog.
 pub const KEY: &str = "brushPresets.new";
 const PREVIEW: f32 = 96.0;
+/// The widest a tip is drawn in the preview, in points. A larger tip is scaled down to it.
+const MAX_TIP: f32 = 64.0;
 
 /// The checkboxes by field, with their states on a fresh profile (#19843). OK keeps them for the next opening (#28234).
 const BOXES: [(&str, bool); 3] = [("captureSize", false), ("toolSettings", true), ("color", false)];
@@ -203,18 +205,25 @@ pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId 
     })
 }
 
-/// The tip as the preset cards draw it, and the size under it.
+/// The tip at its real size (a brush pixel is a point), or scaled down to fit when it is larger, and the size under it (#28242).
 fn tip_row(ui: &mut egui::Ui, brush: &BrushSettings) -> egui::Response {
     let t = Tokens::get(ui.ctx());
     let (r, response) = ui.allocate_exact_size(vec2(PREVIEW, PREVIEW), egui::Sense::hover());
     ui.painter().rect_filled(r, t.radius_sm, t.field);
     let sig = crate::brush_preview::tip_sig(&brush.tip, brush.hardness, brush.angle, brush.roundness, (false, false));
     let colour = t.text;
-    let texture = TextureCache::texture(ui.ctx(), ("new-preset-tip", sig, colour), || {
-        crate::brush_preview::tip_image(&brush.tip, (brush.hardness, brush.angle, brush.roundness), 64, colour)
+    // One texel per screen pixel, and one more on each side of the tip.
+    let ppp = ui.ctx().pixels_per_point();
+    let across = (brush.size.clamp(1.0, MAX_TIP) * ppp).round().max(1.0);
+    let side = across + 2.0;
+    // A flat tip stays at least a texel thick: thinner, it falls between the samples and nothing shows.
+    let roundness = brush.roundness.max(1.0 / across);
+    let texture = TextureCache::texture(ui.ctx(), ("new-preset-tip", sig, colour, side as u32), || {
+        crate::brush_preview::small_tip_image(&brush.tip, (brush.hardness, brush.angle, roundness), side as u32, colour)
     });
-    let side = (PREVIEW - 30.0) * tip_thumb_scale(f64::from(brush.size));
-    let tr = egui::Rect::from_center_size(pos2(r.center().x, r.top() + 8.0 + (PREVIEW - 30.0) / 2.0), vec2(side, side));
+    let size = egui::Vec2::splat(side / ppp);
+    let centre = pos2(r.center().x, r.top() + 8.0 + (PREVIEW - 30.0) / 2.0);
+    let tr = egui::Rect::from_min_size((centre - size / 2.0).round_to_pixels(ppp), size);
     ui.painter().image(texture, tr, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     ui.painter().text(
         pos2(r.center().x, r.bottom() - 5.0),
@@ -290,6 +299,13 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
     {
         p["pattern"] = json!(pattern);
     }
+    // The Eraser's Brush or Pencil mode is one of its tool settings (#28241).
+    if tool_settings
+        && app.ui.tool == Tool::Eraser
+        && let Some(mode) = photocraft_paint::PresetEraserMode::from_name(&app.ui.tool_options.eraser_mode)
+    {
+        p["eraserMode"] = json!(mode.name());
+    }
     let mut brush = params::captured(app, KEY)["brush"].clone();
     // A brush that can't be merged is left to the save to report.
     if let Ok(pending) = pending_brush(app)
@@ -303,6 +319,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
     let outcome = app.run("brush.presets.save", p);
     if outcome.is_ok() {
         remember_boxes(app, f);
+        crate::brush_picker::reveal_current(app);
     }
     super::alerts::report(app, outcome);
 }

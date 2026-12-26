@@ -324,6 +324,7 @@ path.mergeShapeComponents
 path.deleteComponents
 path.setOperation
 path.copyComponents
+path.cutAnchors
 path.pasteComponents
 select.quick
 select.object
@@ -451,6 +452,7 @@ paint.smudge
 paint.historyBrush
 paint.artHistoryBrush
 paint.adjustmentBrush
+paint.adjustmentBrush.addLayer
 select.brush
 paint.redEye
 image.imageSize
@@ -959,6 +961,7 @@ gradient.presets.list
 gradient.presets.select
 gradient.presets.stop
 gradient.presets.apply
+gradient.fill.nextPreset
 gradient.presets.new
 gradient.presets.edit
 gradient.presets.reset
