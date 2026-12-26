@@ -408,6 +408,9 @@ pub const FRAME_STROKE_WIDTH: std::ops::RangeInclusive<f64> = 0.0..=288.0;
 /// The history step of the frame task bar's stroke swatch, width and alignment (#19676).
 pub const SET_FRAME_STROKE: &str = "Set Frame Stroke";
 
+/// The history step of a W, H, X or Y change on the Properties panel's frame page (#31351).
+pub const EDIT_FRAME: &str = "Edit Frame";
+
 /// `stroke` with its width clamped to [`FRAME_STROKE_WIDTH`], and the warning naming the clamp when it moved. A
 /// width equal to the frame's `current` one is kept as it is, so restoring a wider stroke the frame already had (a
 /// cancelled swatch preview resends the whole stroke) doesn't narrow it.
@@ -427,18 +430,25 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     if !["transform", "stroke", "name"].iter().any(|key| p.get(key).is_some()) {
         return Err(bad("supply transform, stroke or name"));
     }
-    // The Frame tool moves a frame as a "Move" step (#13880), the frame task bar's stroke cells make a "Set Frame
-    // Stroke" step (#19676); every other change is "Frame Properties".
+    // The Frame tool moves a frame as a "Move" step (#13880), the frame task bar's and the frame page's stroke make a
+    // "Set Frame Stroke" step (#19676, #31351), the frame page's W, H, X and Y an "Edit Frame" step (#31351); every
+    // other change is "Frame Properties".
     let step = match p.get("historyName") {
         None | Some(Value::Null) => "Frame Properties",
         Some(v) if v.as_str() == Some("Move") => "Move",
+        Some(v) if v.as_str() == Some(EDIT_FRAME) => {
+            if p.get("transform").is_none() || p.get("stroke").is_some() || p.get("name").is_some() {
+                return Err(bad("`historyName` \"Edit Frame\" takes a transform and no stroke or name"));
+            }
+            EDIT_FRAME
+        }
         Some(v) if v.as_str() == Some(SET_FRAME_STROKE) => {
             if p.get("stroke").is_none() || p.get("transform").is_some() || p.get("name").is_some() {
                 return Err(bad("`historyName` \"Set Frame Stroke\" takes a stroke and no transform or name"));
             }
             SET_FRAME_STROKE
         }
-        Some(_) => return Err(bad("`historyName` must be \"Move\", \"Set Frame Stroke\" or null")),
+        Some(_) => return Err(bad("`historyName` must be \"Move\", \"Set Frame Stroke\", \"Edit Frame\" or null")),
     };
     set_with_history(s, p, step)
 }
@@ -757,7 +767,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "layer.frame.set",
             "Frame Properties",
-            r#"{"layer":id?,"transform":[a,b,c,d,x,y]?,"stroke":object|null?,"name":str?,"historyName":"Move|Set Frame Stroke"?}"#,
+            r#"{"layer":id?,"transform":[a,b,c,d,x,y]?,"stroke":object|null?,"name":str?,"historyName":"Move|Set Frame Stroke|Edit Frame"?}"#,
             has_doc,
             set,
         ),
