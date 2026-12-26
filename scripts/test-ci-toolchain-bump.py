@@ -1,8 +1,10 @@
-from importlib.machinery import SourceFileLoader
+import importlib.util
 from pathlib import Path
 import unittest
 
-bump = SourceFileLoader('bump', str(Path(__file__).with_name('ci-toolchain-bump.py'))).load_module()
+spec = importlib.util.spec_from_file_location('bump', Path(__file__).with_name('ci-toolchain-bump.py'))
+bump = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bump)
 
 FILE = '# note\n[toolchain]\nchannel = "1.100.0"\ncomponents = ["clippy"]\n'
 
