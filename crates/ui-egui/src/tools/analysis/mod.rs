@@ -32,6 +32,8 @@ mod menu_enabled_no_doc_tests;
 mod tests;
 
 #[cfg(test)]
+mod log_histogram_column_tests;
+#[cfg(test)]
 mod log_select_new_row_tests;
 
 #[cfg(test)]

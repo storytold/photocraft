@@ -39,7 +39,15 @@ impl DisplayOrder<u64> for Rows<'_> {
 
 impl ItemSource<u64> for Rows<'_> {}
 
-fn cell_text(value: Option<&Value>) -> String {
+/// The log's Histogram column: its key, and the check mark a row that recorded a histogram shows in it.
+const HISTOGRAM: &str = "histogram";
+const CHECK_MARK: &str = "\u{2713}";
+
+fn cell_text(key: &str, value: Option<&Value>) -> String {
+    if key == HISTOGRAM {
+        // The recorded levels stay in the log; the cell only says there are some. Ruler and count rows hold none.
+        return if value.and_then(Value::as_array).is_some_and(|channels| !channels.is_empty()) { CHECK_MARK.to_owned() } else { String::new() };
+    }
     match value {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Null) | None => String::new(),
@@ -53,11 +61,10 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // The column keys are the static ones of `COLUMNS`, which the engine's own column list names.
     let columns: Vec<(&'static str, &'static str)> = analysis_cmds::log_columns(log)
         .into_iter()
-        .filter(|c| *c != "histogram")
         .filter_map(|c| analysis_cmds::COLUMNS.iter().find(|x| x.0 == c).map(|x| (x.0, x.1)))
         .collect();
     let rows: Vec<Row> =
-        log.iter().map(|r| Row { id: r.id, cells: columns.iter().map(|(key, _)| (ColumnKey::new(key), cell_text(r.values.get(*key)))).collect() }).collect();
+        log.iter().map(|r| Row { id: r.id, cells: columns.iter().map(|(key, _)| (ColumnKey::new(key), cell_text(key, r.values.get(*key)))).collect() }).collect();
     let ids: Vec<u64> = rows.iter().map(|r| r.id).collect();
 
     LayoutRow::new().show(ui, |ui, _| {
@@ -98,6 +105,9 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             if let Some(r) = rows.iter().find(|r| r.id == *key) {
                 for (column, text) in &r.cells {
                     row = row.cell(column.clone(), text.clone());
+                    if text == CHECK_MARK {
+                        row = row.cell_tip(column.clone(), tl!("Has a histogram"));
+                    }
                 }
             }
             row
