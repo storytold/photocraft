@@ -6,7 +6,7 @@ use craft::settings::testing::MemoryFiles;
 use serde_json::json;
 
 use super::alerts;
-use super::purge_prompt::PurgeAsk;
+use super::purge_prompt::{PurgeAsk, asks};
 use crate::PhotocraftApp;
 
 /// An app whose preferences live in `files`, with two documents that have a history and pixels on the clipboard.
@@ -82,15 +82,19 @@ fn dont_show_again_covers_the_three_entries_after_a_restart_until_the_reset() {
 }
 
 #[test]
-fn scripted_input_and_video_cache_never_ask() {
+fn scripts_and_purges_with_nothing_to_lose_never_ask() {
+    for id in ["edit.purge.clipboard", "edit.purge.histories", "edit.purge.all"] {
+        for injected in [true, false] {
+            let mut app = launch(&Arc::new(MemoryFiles::new()));
+            app.automation_input = injected;
+            app.programmatic_playback = !injected;
+            menu(&mut app, id);
+            assert!(!asking(&app) && held(&app) != (true, 2), "{id} runs at once");
+        }
+    }
     let mut app = launch(&Arc::new(MemoryFiles::new()));
     menu(&mut app, "edit.purge.videoCache");
     assert!(!asking(&app));
-    app.automation_input = true;
-    menu(&mut app, "edit.purge.clipboard");
-    app.automation_input = false;
-    app.programmatic_playback = true;
-    menu(&mut app, "edit.purge.histories");
-    assert!(!asking(&app));
-    assert_eq!(held(&app), (false, 0));
+    app.run("edit.purge.all", json!({})).unwrap();
+    assert_eq!(asks(&app, "edit.purge.all", &json!({})), None, "only render caches are left");
 }

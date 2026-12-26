@@ -18,12 +18,12 @@ const ALL: &str = "edit.purge.all";
 /// The purge command the open question holds back.
 pub(crate) struct PurgeAsk(&'static str);
 
-/// The purge that command `id` is, when it asks first: it came from the menu or a shortcut, it has a clipboard or a
-/// history to delete, and "Don't show again" was not ticked. All with only render caches to drop runs without a question.
+/// The purge that command `id` is, when it asks first: it came through `menus::invoke` without parameters, it has a
+/// clipboard or a history to delete, and "Don't show again" was not ticked. All with only render caches to drop runs without a question.
 pub(crate) fn asks(app: &PhotocraftApp, id: &str, params: &Value) -> Option<&'static str> {
     let command = [CLIPBOARD, HISTORIES, ALL].into_iter().find(|command| *command == id)?;
-    let from_menu = params.as_object().is_none_or(|object| object.is_empty());
-    if !from_menu || app.automation_input || app.programmatic_playback || alerts::dismissed(app, PREF) {
+    let plain = params.is_null() || params.as_object().is_some_and(|object| object.is_empty());
+    if !plain || app.automation_input || app.programmatic_playback || alerts::dismissed(app, PREF) {
         return None;
     }
     // A held Type box drag becomes a history step once it is applied.
