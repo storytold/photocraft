@@ -166,7 +166,7 @@ fn clicks_nonempty_results_and_other_tools_do_not_warn() {
         testing::release(&mut app, [40.1, 40.1], Modifiers::NONE);
         assert!(!no_selection(&app), "{tool:?} selects");
         let (command, params) = app.session.journal.last().unwrap();
-        assert_eq!(command == "select.lasso", tool == Tool::Lasso, "{tool:?} ran {command}");
+        assert_eq!(command, if tool == Tool::Lasso { "select.lasso" } else { "select.rect" }, "{tool:?}");
         assert_eq!(params["ellipse"] == json!(true), tool == Tool::EllipseMarquee, "{tool:?} ran with {params}");
         assert_eq!(alerts(&app), 0, "{tool:?}: nonempty/other tool");
     }

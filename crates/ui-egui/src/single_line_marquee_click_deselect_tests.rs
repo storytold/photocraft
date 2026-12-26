@@ -31,6 +31,7 @@ fn two_lines(tool: Tool) -> Session {
 
 fn app(tool: Tool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(two_lines(tool), Default::default());
+    app.sync_views();
     app.ui.tool = tool;
     app.ui.tool_options.set_selection_mode(tool, 0);
     app.ui.extras.snap = false;
@@ -116,7 +117,7 @@ fn a_line_crossing_a_partial_selection_keeps_selecting_the_line() {
         let mut expected = two_lines(other);
         expected.execute("select.rect", line(tool, at.floor() as u32, "replace")).unwrap();
         assert_eq!(mask(&actual.session), mask(&expected));
-        assert_eq!(history(&actual.session).1, history(&expected).1);
+        assert_eq!(history(&actual.session), history(&expected));
     }
 }
 
@@ -162,8 +163,8 @@ fn a_plain_drag_from_inside_still_moves_both_lines() {
 #[test]
 fn a_drag_from_a_lone_line_at_100_percent_moves_it() {
     for tool in [Tool::SingleRowMarquee, Tool::SingleColumnMarquee] {
+        let mut app = app(tool);
         for (press, moves) in [(69.5, false), (70.5, true), (71.5, false)] {
-            let mut app = app(tool);
             app.run("select.rect", line(tool, 70, "replace")).unwrap();
             crate::canvas::testing::shown(&mut app);
             let i = app.session.active_index().unwrap();
@@ -223,8 +224,8 @@ fn a_click_that_snaps_to_another_line_selects_that_line() {
     snapped.ui.views[i].zoom = 1.0;
     crate::canvas::testing::shown(&mut snapped);
     click(&mut snapped, tool, 70.5, Modifiers::NONE);
-    let mut on_70 = two_lines(tool);
-    on_70.execute("select.rect", line(tool, 70, "replace")).unwrap();
+    let mut on_guide = two_lines(tool);
+    on_guide.execute("select.rect", line(tool, 73, "replace")).unwrap();
     assert!(snapped.session.active().unwrap().doc.selection.is_some(), "{tool:?}: the snapped line is selected, not deselected");
-    assert_ne!(mask(&snapped.session), mask(&on_70), "{tool:?}: the selection moved to the guide's line");
+    assert_eq!(mask(&snapped.session), mask(&on_guide), "{tool:?}: the selection moved to the guide's line");
 }

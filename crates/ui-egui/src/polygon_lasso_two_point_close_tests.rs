@@ -151,6 +151,7 @@ fn a_two_vertex_close_selects_nothing_and_warns_in_new_mode_only() {
     assert_eq!(reply["selected"], json!(false), "the script selected nothing");
     assert_eq!(selection(&h), None, "the script removed the old selection");
     assert_eq!(history(&h), (steps + 1, Some("Polygonal Lasso".into())), "the script: one step");
+    h.run_steps(2);
     assert_eq!(alerts(&h), 0, "a script gets no alert");
 }
 
