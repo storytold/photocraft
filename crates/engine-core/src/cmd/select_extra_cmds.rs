@@ -186,10 +186,15 @@ fn affine_params(cmd: &str, p: &Value, r: [f64; 4]) -> Result<Homography> {
 
 /// Select › Transform Selection: warps the selection outline by the params' matrix, quad or
 /// scale/rotate/move, refused when the result would not fit the transform budget.
+/// The History step of Select > Transform Selection: a committed box, a warp, the box's Rotate and Flip, and an
+/// arrow-key nudge of the outline, as the reference names a committed box (#31859). A drag of the outline sends
+/// "Move Selection".
+const TRANSFORM_SELECTION_STEP: &str = "Free Transform Selection";
+
 fn transform_selection(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "select.transformSelection";
     let step_name = match p.get("stepName") {
-        None | Some(Value::Null) => "Transform Selection",
+        None | Some(Value::Null) => TRANSFORM_SELECTION_STEP,
         Some(Value::String(n)) if n == "Move Selection" => "Move Selection",
         Some(_) => return Err(bad(CMD, "`stepName` must be \"Move Selection\"")),
     };
@@ -211,7 +216,7 @@ fn transform_selection(s: &mut Session, p: &Value) -> Result<Value> {
         if w.is_identity() {
             return Ok(json!({"changed": false}));
         }
-        let selected = s.edit("Transform Selection", |doc, _| {
+        let selected = s.edit(TRANSFORM_SELECTION_STEP, |doc, _| {
             if let Some(sel) = &doc.selection {
                 doc.selection = Some(
                     warp_mesh_gray_checked(sel, &|x, y| w.map(x, y), Fold::Rows, interp, &photocraft_raster::Interrupt::NONE)?.ok_or(EngineError::Cancelled)?,
@@ -283,7 +288,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Transform Selection",
             menu: &["Select"],
             shortcut: None,
-            params: r##"{"rect":[x0,y0,x1,y1]? (frame; default = selection bounds),"quad"|"corners":[[x,y]×4]? (where the frame's corners go: distort/perspective),"matrix":[a,b,c,d,e,f]?,"scaleX":%=100,"scaleY":%=100,"rotate":deg=0,"skewX":deg=0,"skewY":deg=0,"dx":px=0,"dy":px=0,"x":px? (move when dx is omitted),"y":px? (move when dy is omitted),"stepName":"Move Selection"? (History step name for a plain move; the UI sends it for a drag of the outline; default "Transform Selection"; any other value is refused),"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center","warp":json? (serialized warp),"style":str? (warp style),"mesh":json?,"grid":[cols,rows]?,"bend":num=50,"hDistort":num=0,"vDistort":num=0,"vertical":bool=false,"values":[num;7]? (cylinder, as edit.transform.warp),"interpolation":"bilinear|bicubic|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"="bilinear" (Photoshop's bicubic variants render as Bicubic)}"##,
+            params: r##"{"rect":[x0,y0,x1,y1]? (frame; default = selection bounds),"quad"|"corners":[[x,y]×4]? (where the frame's corners go: distort/perspective),"matrix":[a,b,c,d,e,f]?,"scaleX":%=100,"scaleY":%=100,"rotate":deg=0,"skewX":deg=0,"skewY":deg=0,"dx":px=0,"dy":px=0,"x":px? (move when dx is omitted),"y":px? (move when dy is omitted),"stepName":"Move Selection"? (History step name for a plain move; the UI sends it for a drag of the outline; default "Free Transform Selection"; any other value is refused),"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center","warp":json? (serialized warp),"style":str? (warp style),"mesh":json?,"grid":[cols,rows]?,"bend":num=50,"hDistort":num=0,"vDistort":num=0,"vertical":bool=false,"values":[num;7]? (cylinder, as edit.transform.warp),"interpolation":"bilinear|bicubic|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"="bilinear" (Photoshop's bicubic variants render as Bicubic)}"##,
             enabled: has_selection,
             run: transform_selection,
             journal: true,
@@ -666,7 +671,7 @@ mod tests {
         s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
         let last = |s: &Session| s.active().unwrap().history.entries().last().cloned().unwrap();
         s.execute("select.transformSelection", json!({"dx": 5, "dy": 0})).unwrap();
-        assert_eq!(last(&s), "Transform Selection");
+        assert_eq!(last(&s), "Free Transform Selection");
         s.execute("select.transformSelection", json!({"dx": 5, "dy": 0, "stepName": "Move Selection"})).unwrap();
         assert_eq!(last(&s), "Move Selection");
         let n = s.active().unwrap().history.past_len();
