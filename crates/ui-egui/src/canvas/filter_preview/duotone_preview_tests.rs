@@ -48,17 +48,16 @@ fn duotone_preview_shows_the_inks_ok_shows() {
     assert_eq!(document_pixels(&mut app), grey, "the document is unchanged while the dialog is open");
 
     // Flipped and aspect-corrected views use this same CPU picture even on a GPU host.
-    let canvas = |app: &mut PhotocraftApp| {
-        let picture = canvas_picture(app, &ctx, 0, None, ProxyPreview::Document, None).expect("CPU canvas");
-        photocraft_compose::flatten(&picture.doc).into_px()
-    };
-    let cpu = canvas(&mut app);
+    let canvas = |app: &mut PhotocraftApp| canvas_picture(app, &ctx, 0, None, ProxyPreview::Document, None).expect("CPU canvas").doc;
+    let inked = canvas(&mut app);
+    assert!(std::sync::Arc::ptr_eq(&inked, &canvas(&mut app)), "repaints reuse the completed ink display");
+    let cpu = photocraft_compose::flatten(&inked).into_px();
     let (channels, _) = filter_channel_preview(&mut app, 0, &ctx).expect("the channel preview");
     assert_eq!(photocraft_compose::flatten(&channels).into_px(), grey, "channels keep the grey samples");
     app.framework.dialogs.set_json_field(&ctx, id, "preview", json!(false)).unwrap();
-    assert_eq!(canvas(&mut app), grey, "Preview off shows the original document");
+    assert_eq!(photocraft_compose::flatten(&canvas(&mut app)).into_px(), grey, "Preview off shows the original document");
     app.framework.dialogs.set_json_field(&ctx, id, "preview", json!(true)).unwrap();
-    assert_eq!(canvas(&mut app), cpu, "Preview on restores the inks");
+    assert_eq!(photocraft_compose::flatten(&canvas(&mut app)).into_px(), cpu, "Preview on restores the inks");
 
     crate::dialogs::testing::confirm(&mut app, id).unwrap();
     let applied = document_pixels(&mut app);
