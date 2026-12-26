@@ -160,9 +160,14 @@ pub(crate) fn create(app: &mut PhotocraftApp, options: &DocumentOptions) {
 }
 
 /// View › Pixel Aspect Ratio's saved custom ratios as the dialog's own entries: `(id, name)` with the view's
-/// `custom:<ratio>:<name>` ids, in the view menu's order. The names are the user's.
+/// `custom:<ratio>:<name>` ids, in the view menu's order. The names are the user's; one that several have gets the factor too (#27908).
 pub(crate) fn custom_pixel_aspects(app: &PhotocraftApp) -> Vec<(String, String)> {
-    app.ui.shell.custom_pars.iter().map(|c| (format!("custom:{}:{}", c.ratio, c.name), c.name.clone())).collect()
+    let pars = &app.ui.shell.custom_pars;
+    let label = |c: &crate::workspace_ui::CustomPar| {
+        let shared = pars.iter().filter(|other| other.name == c.name).count() > 1;
+        if shared { format!("{} ({})", c.name, crate::workspace_ui::short_factor(c.ratio)) } else { c.name.clone() }
+    };
+    pars.iter().map(|c| (format!("custom:{}:{}", c.ratio, c.name), label(c))).collect()
 }
 
 /// `id` while the dialog lists it, else Square Pixels: the dialog shows an id it no longer lists (a custom ratio

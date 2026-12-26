@@ -62,11 +62,14 @@ fn a_listed_factor_renames_its_entry_and_a_new_one_goes_to_the_end() {
     assert_eq!(checked(&app), ["Untitled (2)"]);
     assert_eq!(crate::workspace_ui::shown_par_label(&app, ANAMORPHIC, "Untitled (2)", "Anamorph 2:1 (2)".into()), "Untitled (2)");
 
-    // New factors go to the end, whatever their name; a saved one is renamed in its place.
+    // New factors go to the end, whatever their name; a saved one is renamed in its place and keeps its menu id.
     save(&mut app, "Untitled", 0.1);
     save(&mut app, "Untitled", 3.0);
     save(&mut app, "Cinema", 1.25);
+    let ids = |app: &PhotocraftApp| list(app).into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+    let before = ids(&app);
     save(&mut app, "Wide", 3.0);
+    assert_eq!(ids(&app), before);
     assert_eq!(labels(&app)[factory.len()..], ["Untitled (0.1)", "Wide (3)", "Cinema (1.25)"]);
     assert_eq!(checked(&app), ["Wide (3)"]);
 
@@ -106,6 +109,16 @@ fn entries_that_share_a_name_are_chosen_and_deleted_on_their_own_and_kept() {
     let kept: Vec<_> = before.iter().filter(|(_, label)| label != "Untitled (0.1)" && label != "Untitled (2)").cloned().collect();
     assert_eq!(list(&app), kept);
     assert_eq!(list(&restart(&app)), kept);
+
+    // A deleted entry's id is no entry's, even with one of its name left or saved anew.
+    invoke(&mut app, "delete", json!({"preset": "saved.Untitled:3"}));
+    save(&mut app, "Untitled", 5.0);
+    let (before, ctx) = (list(&app), app.ctx().clone());
+    assert!(crate::menus::invoke(&mut app, &ctx, &format!("{PAR}saved.Untitled"), json!({})).is_err());
+    for preset in ["saved.Untitled", "Untitled"] {
+        assert!(crate::menus::invoke(&mut app, &ctx, &format!("{PAR}delete"), json!({"preset": preset})).is_err(), "{preset}");
+    }
+    assert_eq!(list(&app), before);
 }
 
 /// Earlier versions listed a factor once per name.

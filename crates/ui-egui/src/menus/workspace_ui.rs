@@ -34,8 +34,8 @@ use crate::panels::panel_docking;
 pub struct CustomPar {
     pub name: String,
     pub ratio: f32,
-    /// What its menu id carries when an older entry had the same name; empty while that is the name itself. Kept with
-    /// the entry, so deleting the older one moves no shortcut to another ratio.
+    /// What its menu id carries when that is not the name: another saved ratio had the name first, or this one was
+    /// renamed. Kept with the entry, so no rename or deletion moves a shortcut to another ratio. Empty for the name.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub id: String,
 }
@@ -109,8 +109,8 @@ const IDS: [&str; 9] =
     ["window.panel.modifierKeys", "window.workspace.select", CUSTOM_PAR, DELETE_PAR, RESET_PAR, EXTRAS_OPTIONS, PREVIEW32, FLOAT_OPTIONS_BAR, DOCK_OPTIONS_BAR];
 
 /// View › Pixel Aspect Ratio items of saved custom ratios: `view.pixelAspectRatio.saved.<name>`.
-/// An entry whose name was taken when it was saved has `<name>:<ratio>` there ([`CustomPar::id`]). Either way the id (and
-/// any shortcut or colour given to it) stays with its ratio when another entry is deleted.
+/// An entry whose name was taken when it was saved has `<name>:<ratio>` there ([`CustomPar::id`]). The id (and any
+/// shortcut or colour given to it) stays with its ratio when the entry is renamed or another one is deleted.
 pub const SAVED_PAR: &str = "view.pixelAspectRatio.saved.";
 
 /// Menu ids handled here (live menu items).
@@ -136,7 +136,7 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         }
         _ => saved_par_name(id).map(|name| {
             let active = &app.ui.view.pixel_aspect;
-            saved_par(&pixel_aspect_entries(app), name).is_some_and(|entry| entry.view_id == *active)
+            app.ui.shell.custom_pars.iter().any(|c| c.key() == name && custom_view_id(c) == *active)
         }),
     }
 }
@@ -147,7 +147,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         PREVIEW32 => app.session.is_enabled(id),
         // Square is never deleted, so Delete… has something to do while any other entry is listed.
         DELETE_PAR => app.session.active().is_some() && pixel_aspect_entries(app).iter().any(|entry| entry.key != SQUARE),
-        i if saved_par_name(i).is_some() => saved_par_name(i).is_some_and(|name| saved_par(&pixel_aspect_entries(app), name).is_some()),
+        i if saved_par_name(i).is_some() => saved_par_name(i).is_some_and(|name| app.ui.shell.custom_pars.iter().any(|c| c.key() == name)),
         // Lock Workspace keeps a docked options bar docked; a floating one still moves.
         FLOAT_OPTIONS_BAR => !app.workspaces.set.locked || app.workspaces.options_place.floating,
         i if handles(i) => true,
@@ -758,8 +758,9 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         DELETE_PAR if no_params(params) => open_delete_par(app),
         DELETE_PAR => delete_par(app, params),
         id if saved_par_name(id).is_some() => {
-            let name = saved_par_name(id).unwrap_or_default().to_owned();
-            custom_par(app, &json!({"select": name}))
+            // The id alone counts, not a name: a shortcut of a deleted entry must not select another ratio.
+            let entry = pixel_aspect_entries(app).into_iter().find(|entry| entry.command == id);
+            entry.map(|entry| select_par(app, entry)).ok_or_else(|| format!("no custom pixel aspect ratio \"{}\"", saved_par_name(id).unwrap_or_default()))
         }
         // Only no params at all asks; anything else must name a mode.
         RESET_PAR if params.is_null() || params.as_object().is_some_and(Map::is_empty) => open_reset_par(app),
@@ -820,31 +821,35 @@ pub(crate) fn check_param(app: &mut PhotocraftApp, result: &ParamResult) -> Resu
     Ok(())
 }
 
-/// Custom Pixel Aspect Ratio: `{name, ratio}` saves ([`save_par`]) and selects; `{delete: name}`
+/// Custom Pixel Aspect Ratio: `{name, ratio}` saves ([`save_par`]) and selects, a factor of 1 as Square; `{delete: name}`
 /// removes (a view that uses it keeps its ratio, as Delete Pixel Aspect Ratio does); `{select: name}` selects a saved
 /// one.
 fn custom_par(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
-    let named = |app: &PhotocraftApp, n: &str| {
-        saved_par(&pixel_aspect_entries(app), n).cloned().ok_or_else(|| format!("no custom pixel aspect ratio \"{n}\", or several with that name"))
-    };
+    let named =
+        |app: &PhotocraftApp, n: &str| saved_par(&pixel_aspect_entries(app), n)?.cloned().ok_or_else(|| format!("no custom pixel aspect ratio \"{n}\""));
     if let Some(n) = p.get("delete").and_then(Value::as_str) {
         let entry = named(app, n)?;
         remove_par(app, &entry);
         return Ok(json!({"deleted": n}));
     }
-    let (view_id, name) = if let Some(n) = p.get("select").and_then(Value::as_str) {
+    if let Some(n) = p.get("select").and_then(Value::as_str) {
         let entry = named(app, n)?;
-        (entry.view_id, entry.saved.unwrap_or_default())
-    } else {
-        let c = parse_custom_par(p)?;
-        let name = c.name.clone();
-        let view_id = save_par(&mut app.ui.shell, c);
-        store_pars(app);
-        (view_id, name)
-    };
+        return Ok(select_par(app, entry));
+    }
+    let c = parse_custom_par(p)?;
+    let name = c.name.clone();
+    let view_id = save_par(&mut app.ui.shell, c);
+    store_pars(app);
     let ratio = crate::view_cmds::pixel_aspect_ratio(&view_id);
     app.ui.view.pixel_aspect = view_id;
     Ok(json!({"pixelAspectRatio": ratio, "name": name}))
+}
+
+/// Gives the view the ratio of `entry`, one the user named.
+fn select_par(app: &mut PhotocraftApp, entry: ParEntry) -> Value {
+    let ratio = crate::view_cmds::pixel_aspect_ratio(&entry.view_id);
+    app.ui.view.pixel_aspect = entry.view_id;
+    json!({"pixelAspectRatio": ratio, "name": entry.saved.unwrap_or_default()})
 }
 
 /// Puts `c` on the list, which is keyed by factor, and returns the `ViewOptions::pixel_aspect` that selects it. A factor
@@ -864,12 +869,12 @@ fn save_par(shell: &mut ShellUi, mut c: CustomPar) -> String {
         at = shell.custom_pars.iter().position(|x| same(x.ratio));
     }
     let at = match at {
-        Some(at) if shell.custom_pars[at].name == c.name => at,
         Some(at) => {
-            let mut entry = shell.custom_pars.remove(at);
-            entry.id = free_par_id(&shell.custom_pars, &c.name, entry.ratio);
-            entry.name = c.name;
-            shell.custom_pars.insert(at, entry);
+            let entry = &mut shell.custom_pars[at];
+            if entry.name != c.name {
+                entry.id = entry.key().to_owned();
+                entry.name = c.name;
+            }
             at
         }
         None => {
@@ -881,10 +886,11 @@ fn save_par(shell: &mut ShellUi, mut c: CustomPar) -> String {
     if square { SQUARE.to_owned() } else { custom_view_id(&shell.custom_pars[at]) }
 }
 
-/// The [`CustomPar::id`] of an entry called `name` beside `others`: empty while no other one's menu id is the name.
+/// The [`CustomPar::id`] of a new entry called `name` beside `others`: empty while none has the name or carries it in its
+/// menu id.
 fn free_par_id(others: &[CustomPar], name: &str, ratio: f32) -> String {
     let taken = |key: &str| others.iter().any(|c| c.key() == key);
-    if !taken(name) {
+    if !taken(name) && !others.iter().any(|c| c.name == name) {
         return String::new();
     }
     let mut id = format!("{name}:{ratio}");
@@ -925,7 +931,7 @@ fn custom_view_id(c: &CustomPar) -> String {
 }
 
 /// A factor as the submenu's labels show it: at most two decimals, without trailing zeros (`1.5`, `2`).
-fn short_factor(factor: f32) -> String {
+pub(crate) fn short_factor(factor: f32) -> String {
     let text = format!("{factor:.2}");
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
@@ -1058,23 +1064,25 @@ fn restore_pars(app: &mut PhotocraftApp) {
     app.ui.shell.custom_pars = custom_pars;
 }
 
-/// The entry the user named `name`: the saved ratio whose menu id carries it, else the only entry with that name.
-fn saved_par<'a>(entries: &'a [ParEntry], name: &str) -> Option<&'a ParEntry> {
-    entries.iter().find(|e| e.command.strip_prefix(SAVED_PAR) == Some(name)).or_else(|| {
-        let mut named = entries.iter().filter(|e| e.saved.as_deref() == Some(name));
-        named.next().filter(|_| named.next().is_none())
-    })
+/// The entry the user named `name`, else the one whose menu id carries it. A name several entries have is refused: it
+/// does not say which one.
+fn saved_par<'a>(entries: &'a [ParEntry], name: &str) -> Result<Option<&'a ParEntry>, String> {
+    let mut named = entries.iter().filter(|e| e.saved.as_deref() == Some(name));
+    match (named.next(), named.next()) {
+        (Some(_), Some(_)) => Err(format!("several pixel aspect ratios are named \"{name}\"; use the end of the menu id")),
+        (Some(entry), None) => Ok(Some(entry)),
+        _ => Ok(entries.iter().find(|e| e.command.strip_prefix(SAVED_PAR) == Some(name))),
+    }
 }
 
 /// The entry `name` names: an entry key (`d1DvNtsc`, `saved.Cinema`), then a name the user gave ([`saved_par`]), then an
 /// English menu label.
-fn find_par<'a>(entries: &'a [ParEntry], name: &str) -> Option<&'a ParEntry> {
-    entries
-        .iter()
-        .find(|e| e.key == name)
-        .or_else(|| saved_par(entries, name.strip_prefix("saved.").unwrap_or(name)))
-        .or_else(|| saved_par(entries, name))
-        .or_else(|| entries.iter().find(|e| e.label == name || (e.key == SQUARE && name == "Square Pixels")))
+fn find_par<'a>(entries: &'a [ParEntry], name: &str) -> Result<Option<&'a ParEntry>, String> {
+    if let Some(entry) = entries.iter().find(|e| e.key == name) {
+        return Ok(Some(entry));
+    }
+    let labelled = || entries.iter().find(|e| e.label == name || (e.key == SQUARE && name == "Square Pixels"));
+    Ok(saved_par(entries, name)?.or_else(labelled))
 }
 
 /// The entry a `{preset}` request may delete, or why it may not.
@@ -1082,7 +1090,7 @@ fn deletable_par(app: &PhotocraftApp, p: &Value) -> Result<ParEntry, String> {
     let preset = p.get("preset").ok_or("pass `preset`: an entry of View › Pixel Aspect Ratio")?;
     let name = preset.as_str().ok_or("`preset` must be a string")?;
     let entries = pixel_aspect_entries(app);
-    let entry = find_par(&entries, name).ok_or_else(|| format!("no pixel aspect ratio \"{name}\""))?;
+    let entry = find_par(&entries, name)?.ok_or_else(|| format!("no pixel aspect ratio \"{name}\""))?;
     if entry.key == SQUARE {
         return Err(tl!("Square Pixels cannot be deleted.").into());
     }
