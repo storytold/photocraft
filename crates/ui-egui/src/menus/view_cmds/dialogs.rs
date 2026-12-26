@@ -2725,6 +2725,8 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             let (doc, layer) = (st.doc.id, st.active_layer?);
             Some(app.pick_file_bytes(move |app, name, bytes| {
                 app.with_document(doc, |app| {
+                    // The desktop picker names the file by its full path; the contents and the layer names follow the file's own name.
+                    let name = crate::file_open::display_name(&name);
                     let result = photocraft_engine::smart_cmds::replace_contents_bytes(&mut app.session, layer, &name, bytes).map_err(|e| e.to_string());
                     app.sync_views();
                     if let Ok(value) = &result {
