@@ -67,6 +67,30 @@ fn enter_and_escape_both_convert_in_one_state() {
 }
 
 #[test]
+fn several_selected_layers_become_one_smart_object() {
+    let mut app = app();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.allLayers", json!({})).unwrap();
+    assert!(app.session.active().unwrap().selected_layers().len() > 1);
+    let before = steps(&app);
+    menu(&mut app);
+    press(&mut app, egui::Key::Enter, false);
+    assert_eq!((smart_layers(&app), steps(&app)), (1, before + 1));
+}
+
+/// The layer is locked while the box is open: the engine refuses, and the ticked box is not kept.
+#[test]
+fn a_refused_conversion_keeps_no_dont_show_again() {
+    let mut app = app();
+    menu(&mut app);
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    press(&mut app, egui::Key::Enter, true);
+    assert_eq!(smart_layers(&app), 0);
+    assert!(app.ui.status_error);
+    assert!(!alerts::dismissed(&app, PREF));
+}
+
+#[test]
 fn dont_show_again_lasts_until_the_warnings_are_reset() {
     let mut app = app();
     menu(&mut app);

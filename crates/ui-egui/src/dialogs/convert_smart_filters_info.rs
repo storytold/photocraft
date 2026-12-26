@@ -27,7 +27,7 @@ impl ConvertInfo {
     }
 }
 
-/// Whether command `id` is the menu's Convert for Smart Filters and explains itself first: a person chose it, it can run,
+/// Whether command `id` is the menu's Convert for Smart Filters and explains itself first: the menu item was chosen, it can run,
 /// and "Don't show again" was not ticked.
 pub(crate) fn asks(app: &PhotocraftApp, id: &str, params: &Value) -> bool {
     let from_menu = id == COMMAND && (params.is_null() || params.as_object().is_some_and(|object| object.is_empty()));
@@ -59,20 +59,21 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         alerts::report_error(app, tl!("Nothing was converted because the document or its selected layers changed."));
         return true;
     }
-    convert(app);
     // After the conversion, whose own message would hide that the preference could not be saved.
-    if answer.skip {
+    if convert(app) && answer.skip {
         alerts::remember_skip(app, PREF);
     }
     true
 }
 
-/// Converts as the menu does: the panels show the new state and layer. A refusal is in the status bar, where the run put it.
-fn convert(app: &mut PhotocraftApp) {
+/// Converts as the menu does: the panels show the new state and layer. `false` when it was refused; the
+/// run then put the reason in the status bar.
+fn convert(app: &mut PhotocraftApp) -> bool {
     crate::type_box_preview::end_drag(app);
     let revealed = crate::layer_reveal::mark(app);
     let history = crate::panels::history::mark(app);
-    let _ = app.run(COMMAND, json!({}));
+    let converted = app.run(COMMAND, json!({})).is_ok();
     crate::layer_reveal::file(app, revealed);
     crate::panels::history::file(app, history);
+    converted
 }
