@@ -112,7 +112,7 @@ fn a_copy_of_selected_pixels_keeps_the_state_of_its_layer() {
         .unwrap();
         s.execute("select.rect", json!({"x": 5, "y": 5, "width": 10, "height": 10})).unwrap();
         s.execute("file.new", json!({"width": 40, "height": 30})).unwrap();
-        s.execute("document.activate", json!({"index": 0})).unwrap();
+        s.execute("document.activate", json!({"document": 0})).unwrap();
         s.execute("layer.copyToDocument", json!({"document": 1, "selectionOnly": true})).unwrap();
         let copy = s.documents()[1].doc.layers.last().unwrap();
         assert_eq!((copy.name.as_str(), source(copy)), if typed { ("Sky", None) } else { ("Layer 1", Some(b"layr".as_slice())) });
