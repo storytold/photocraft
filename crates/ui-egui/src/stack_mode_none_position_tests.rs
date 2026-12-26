@@ -48,7 +48,7 @@ fn none_is_a_catalog_row_seen_by_parity() {
     }
     let report = crate::menus::parity::compute();
     // The adjustment kinds of #17622 have their commands now; AI Fill waits for its command (#41), three Dynamic
-    // Text layouts for the text engine (#6653), and eight Language Options entries for their settings (#12039).
+    // Text layouts for the text engine (#6653), and eight Language Options entries for their settings (#12039, #31473, #6685).
     assert!(crate::menus::is_live("layer.newAdjustmentLayer.grain"));
     assert!(crate::menus::is_live("layer.newAdjustmentLayer.clarityDehaze"));
     let missing: Vec<&str> = report.menus.iter().flat_map(|m| m.missing.iter().map(String::as_str)).collect();

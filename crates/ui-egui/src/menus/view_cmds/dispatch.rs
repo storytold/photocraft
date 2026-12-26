@@ -842,7 +842,7 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             return Ok(json!(o.middle_eastern_composer));
         }
         if crate::type_tool::language_options::handles(k) {
-            return crate::type_tool::language_options::run(app, k, p.get("on").and_then(Value::as_bool));
+            return crate::type_tool::language_options::run(app, k, p);
         }
         o.language_features = k.to_string();
         return Ok(json!(k));

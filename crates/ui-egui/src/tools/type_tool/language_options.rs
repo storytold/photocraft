@@ -1,6 +1,6 @@
 //! The per-text entries of Type › Language Options (#32323): the digit styles and Standard Vertical Roman Alignment. They
-//! set the selected characters while typing, else every selected type layer, else the next type's style, as the
-//! Character panel does. The submenu's other entries have no setting yet, so they are no commands and stay greyed.
+//! set the selected characters while typing (the whole layer at a bare caret), else every selected type layer, as the
+//! Character panel does. Without a type layer a digit style sets the next type's; the roman alignment is greyed. The submenu's other entries have no setting yet, so they are no commands and stay greyed.
 
 use photocraft_doc::text::{Digits, Orientation};
 use serde_json::{Value, json};
@@ -40,12 +40,19 @@ pub(crate) fn checked(app: &PhotocraftApp, key: &str) -> Option<bool> {
     digits(key).map(|style| values::language_marks(app).0 == style)
 }
 
-/// Runs the entry `key`; `on` sets the roman alignment instead of switching it.
-pub(crate) fn run(app: &mut PhotocraftApp, key: &str, on: Option<bool>) -> Result<Value, String> {
+/// Runs the entry `key`; the parameter `on` sets the roman alignment instead of switching it. A digit style has no off.
+pub(crate) fn run(app: &mut PhotocraftApp, key: &str, params: &Value) -> Result<Value, String> {
+    let on = match params.get("on") {
+        None | Some(Value::Null) => None,
+        Some(on) => Some(on.as_bool().ok_or("on must be a boolean")?),
+    };
     if app.session.active().is_none() {
         return Err(tl!("No document is open.").into());
     }
     if let Some(style) = digits(key) {
+        if on == Some(false) {
+            return Err("a digit style has no off: choose another one".into());
+        }
         let name = digit_name(style);
         defaults::apply_to_layers(app, json!({ "digits": name }), None, |_| true)?;
         return Ok(json!({ "digits": name }));

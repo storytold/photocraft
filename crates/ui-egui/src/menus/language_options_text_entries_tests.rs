@@ -56,21 +56,87 @@ fn digits_set_the_next_type_or_every_selected_layer() {
     assert_eq!([LTR, HINDI, FARSI].map(|id| marks(&app, id).1), [false, true, false]);
     pick(&mut app, HINDI);
     assert_eq!(past(&app), before + 2, "picking the checked entry again is a state too");
+    pick(&mut app, LTR);
+    assert_eq!(ids.map(|id| style(&app, id).digits), [Digits::Western; 2]);
+    assert_eq!([LTR, HINDI, FARSI].map(|id| marks(&app, id).1), [true, false, false]);
 }
 
-/// The roman row is checked while letters stand upright, and live only for a vertical type layer.
+/// While text is edited a digit style sets the selected characters only and keeps the edit open; the check follows the
+/// caret.
+#[test]
+fn digits_set_the_selected_characters_of_an_edit() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 120})).unwrap();
+    app.sync_views();
+    let made = app.run("type.create", json!({"text": "45 67", "size": 20, "x": 10, "y": 30})).unwrap();
+    let id = LayerId(made["layer"].as_u64().unwrap());
+    let edit = |caret, anchor| crate::state::TextEdit {
+        layer: id.0,
+        document: None,
+        caret,
+        anchor,
+        session: "digits-edit".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    };
+    app.ui.text_edit = Some(edit(2, 0));
+    let before = app.session.active().unwrap().history.past_len();
+    pick(&mut app, HINDI);
+    assert_eq!(app.ui.text_edit, Some(edit(2, 0)), "the edit stays open");
+    assert_eq!(app.session.active().unwrap().history.past_len(), before + 1);
+    let LayerContent::Text(t) = &app.session.active().unwrap().doc.layer(id).unwrap().content else { panic!("a type layer") };
+    let runs: Vec<_> = t.char_runs().iter().map(|r| (r.len, r.style.digits)).collect();
+    assert_eq!(runs, [(2, Digits::ArabicIndic), (3, Digits::AsTyped)], "only the selected characters");
+    assert_eq!(marks(&app, HINDI), (true, true));
+    app.ui.text_edit = Some(edit(5, 5));
+    assert_eq!(marks(&app, HINDI), (true, false), "the caret stands in digits as typed");
+}
+
+/// The roman row is checked while letters stand upright, live only for vertical type, and turns every selected vertical
+/// layer and back, each in one state. Partly turned type shows its first letters.
 #[test]
 fn the_roman_row_turns_vertical_type() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 120})).unwrap();
     app.sync_views();
     assert_eq!(marks(&app, ROMAN), (false, true), "no type layer");
-    let made = app.run("type.create", json!({"text": "ab", "size": 20, "x": 100, "y": 20})).unwrap();
-    let id = LayerId(made["layer"].as_u64().unwrap());
+    let ids: [LayerId; 2] = std::array::from_fn(|i| {
+        let made = app.run("type.create", json!({"text": "ab", "size": 20, "x": 60 + i * 60, "y": 20})).unwrap();
+        LayerId(made["layer"].as_u64().unwrap())
+    });
+    app.run("layer.select", json!({"layer": ids[0].0, "mode": "add"})).unwrap();
     assert_eq!(marks(&app, ROMAN), (false, true), "horizontal type");
-    app.run("type.orientation.vertical", json!({})).unwrap();
+    pick(&mut app, "type.orientation.vertical");
     assert_eq!(marks(&app, ROMAN), (true, true), "vertical type");
-    pick(&mut app, ROMAN);
-    assert!(style(&app, id).rotate_roman, "unchecking turns the letters sideways");
-    assert_eq!(marks(&app, ROMAN), (true, false));
+    let before = app.session.active().unwrap().history.past_len();
+    for (step, turned) in [(1, true), (2, false)] {
+        pick(&mut app, ROMAN);
+        assert_eq!(ids.map(|id| style(&app, id).rotate_roman), [turned; 2]);
+        assert_eq!(marks(&app, ROMAN), (true, !turned));
+        assert_eq!(app.session.active().unwrap().history.past_len(), before + step, "one state for both layers");
+    }
+    for (range, upright) in [([1, 2], true), ([0, 1], false)] {
+        for id in ids {
+            app.run("type.setStyle", json!({"layer": id.0, "rotateRoman": false})).unwrap();
+            app.run("type.setStyle", json!({"layer": id.0, "range": range, "rotateRoman": true})).unwrap();
+        }
+        assert_eq!(marks(&app, ROMAN), (true, upright), "characters {range:?} turned");
+    }
+}
+
+/// A bad `on` is refused and changes nothing, instead of switching the entry the other way.
+#[test]
+fn a_bad_on_is_refused() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 120})).unwrap();
+    app.sync_views();
+    app.run("type.create", json!({"text": "45", "size": 20, "x": 100, "y": 20})).unwrap();
+    app.run("type.orientation.vertical", json!({})).unwrap();
+    let revision = app.session.active().unwrap().revision;
+    let ctx = app.ctx().clone();
+    for (id, on) in [(ROMAN, json!("true")), (HINDI, json!(false))] {
+        assert!(invoke(&mut app, &ctx, id, json!({ "on": on })).is_err(), "{id}");
+    }
+    assert_eq!(app.session.active().unwrap().revision, revision);
 }

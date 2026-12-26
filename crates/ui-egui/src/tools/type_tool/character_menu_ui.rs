@@ -7,8 +7,8 @@
 //! typing, else every selected type layer, else the next type's style, and show their state as a check mark. Change
 //! Text Orientation runs Type › Orientation on the selected layers. Standard Vertical Roman Alignment is checked while
 //! vertical type's roman text stands upright, one character per em, as new vertical text does (#9470); unchecking it
-//! turns the text 90° along the column (#16375, #26783). It is greyed, with its check, for horizontal
-//! type, as the reference shows it. The rows PhotoCraft has no command for yet are greyed, Fractional Widths with a check
+//! turns the text 90° along the column (#16375, #26783). It is greyed for horizontal
+//! type, whose own setting its check shows. The rows PhotoCraft has no command for yet are greyed, Fractional Widths with a check
 //! that follows the selected type layers' setting (#29630). Character Alignment and Middle Eastern Features are greyed submenu
 //! rows: they show their submenu arrow, as the reference does, and open nothing, as PhotoCraft has no command for
 //! their entries yet.

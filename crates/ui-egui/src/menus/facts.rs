@@ -121,7 +121,8 @@ struct UiRuleFacts<'a> {
     warp_pick: (bool, bool),
     /// The typed text being edited: Cut and Copy follow its selection, the Type menu its style.
     text_edit: Option<&'a crate::state::TextEdit>,
-    /// Type › Language Options' checks without a type layer: the next type's digits and roman alignment.
+    /// Type › Language Options' checks without a type layer: the next type's digits and roman alignment, and
+    /// whether a chosen preset shows them in place of the selected layers'.
     language_options: (Option<&'a str>, Option<bool>, bool),
     /// The Pen draft's and the Crop tool's own Undo and Redo, and whether a crop is pending.
     pen: (Option<bool>, Option<bool>),

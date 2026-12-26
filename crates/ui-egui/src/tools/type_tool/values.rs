@@ -78,8 +78,8 @@ fn target_styles(app: &PhotocraftApp) -> (Vec<CharStyle>, Vec<ParagraphStyle>) {
     (chars, paras)
 }
 
-/// The target's character and paragraph styles, and whether the vertical type among them turns its roman text along
-/// the column; `None` where only horizontal type is targeted. Of selected type layers, only the vertical ones count.
+/// The target's character and paragraph styles, and whether the first vertical type among them turns its roman text
+/// along the column, as the reference reads a mixed target; `None` where only horizontal type is targeted. Of selected type layers, only the vertical ones count.
 type TargetStyles = (Vec<CharStyle>, Vec<ParagraphStyle>, Option<bool>);
 
 /// What the controls describe without a target, or with a preset in force: the next type layer, from the tool defaults `(c, p)`.
@@ -87,13 +87,16 @@ fn new_type_styles(app: &PhotocraftApp, (mut c, p): (CharStyle, ParagraphStyle))
     if let Some(size) = super::options_bar::new_type_size(app) {
         c.size_pt = size;
     }
-    let roman = roman_at_target(app, std::slice::from_ref(&c));
+    // A preset in force describes the style, but the row still acts on any selected vertical layer.
+    let targets = super::defaults::formatting_targets(app);
+    let vertical = targets.is_empty() || targets.iter().any(|(t, _)| t.orientation == photocraft_doc::text::Orientation::Vertical);
+    let roman = vertical.then_some(c.rotate_roman);
     (vec![c], vec![p], roman)
 }
 
-/// Whether all of `chars` turn their roman text, for a target of one orientation; `None` for horizontal type.
+/// Whether the first of `chars` turns its roman text, for a target of one orientation; `None` for horizontal type.
 fn roman_at_target(app: &PhotocraftApp, chars: &[CharStyle]) -> Option<bool> {
-    target_text(app).is_none_or(|t| t.orientation == photocraft_doc::text::Orientation::Vertical).then(|| chars.iter().all(|style| style.rotate_roman))
+    target_text(app).is_none_or(|t| t.orientation == photocraft_doc::text::Orientation::Vertical).then(|| chars.first().is_some_and(|style| style.rotate_roman))
 }
 
 /// The styles of the target; `None` without one, and while a chosen preset describes the next text instead (#31404).
@@ -137,8 +140,8 @@ fn runs_at_target(app: &PhotocraftApp) -> Option<TargetStyles> {
     let mut roman = None;
     for t in &texts {
         let runs = t.char_runs();
-        if t.orientation == photocraft_doc::text::Orientation::Vertical {
-            roman = Some(roman.unwrap_or(true) && runs.iter().all(|r| r.style.rotate_roman));
+        if roman.is_none() && t.orientation == photocraft_doc::text::Orientation::Vertical {
+            roman = runs.first().map(|r| r.style.rotate_roman);
         }
         chars.extend(runs.into_iter().map(|r| r.style));
     }
@@ -271,7 +274,7 @@ impl RomanAlignment {
     }
 }
 
-/// The character styles a menu's marks describe, and whether the vertical type among them is turned. No font is looked up.
+/// The character styles a menu's marks describe, and whether the first vertical type among them is turned. No font is looked up.
 fn menu_styles(app: &PhotocraftApp) -> (Vec<CharStyle>, Option<bool>) {
     let (chars, _, turned) = runs_at_target(app).unwrap_or_else(|| new_type_styles(app, super::defaults::default_styles_font_as_named(app)));
     (chars, turned)
