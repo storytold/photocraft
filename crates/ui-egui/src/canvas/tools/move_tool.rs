@@ -577,11 +577,11 @@ enum OtherLines<'a> {
 }
 
 /// With Smart Guides on, View › Snap on or off, the smart guides of `moved` (the box at the offset the drag commits) on
-/// the box `start` the drag started from. The start position only marks an exact match and never pulls (#28344), so it holds the
-/// layer against no other target (#27204). Where another smart guide is drawn at the same place, its line stands alone; a
-/// canvas edge or grid line there is not painted, so the start's line stays. `zoom` is the zoom of the canvas the drag
-/// runs on (not the main view's), in the unit of [`PhotocraftApp::current_zoom`]: 1 is 100 %. `other` tells which other
-/// guides the drag draws.
+/// the box `start` the drag started from, or for groups and several layers on the boxes their layers started from (#28346).
+/// These lines only mark an exact match (#28344), so a layer's start holds it against no other target (#27204); with
+/// Snap on a group is pulled to its layers' starts by the snap targets. Where another smart guide is drawn at the same place, its line stands alone; a canvas edge or grid line
+/// there is not painted, so the start's line stays. `zoom` is the zoom of the canvas the drag runs on (not the main
+/// view's), in the unit of [`PhotocraftApp::current_zoom`]: 1 is 100 %. `other` tells which other guides the drag draws.
 fn start_lines(app: &PhotocraftApp, moved: kurbo::Rect, start: [f64; 4], mods: Mods, zoom: f32, other: OtherLines<'_>) -> Vec<SnapLine> {
     let Some(idx) = app.session.active_index() else { return Vec::new() };
     let options = snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
@@ -590,7 +590,7 @@ fn start_lines(app: &PhotocraftApp, moved: kurbo::Rect, start: [f64; 4], mods: M
         return Vec::new();
     }
     let Some(marks) = snap_ui::start_marks(app, start, options.on, zoom) else { return Vec::new() };
-    let mut lines = marks.snap_rect_of(moved, EXACT, SnapKinds::ALL).1;
+    let mut lines = marks.targets.snap_rect_of(moved, EXACT, SnapKinds::ALL).1;
     if !lines.is_empty() {
         let (others, rounded) = match other {
             OtherLines::Drawn(lines) => (lines.to_vec(), kurbo::Vec2::ZERO),
@@ -607,6 +607,10 @@ fn start_lines(app: &PhotocraftApp, moved: kurbo::Rect, start: [f64; 4], mods: M
             at_point(line)
                 || !(drawn(line.along) && others.iter().any(|o| o.kind.is_smart() && o.along == line.along && (o.position - line.position).abs() < EXACT))
         });
+    }
+    if !marks.own_box {
+        // Each line reaches to the box of the layer it lines up with, not to the union `start`.
+        return lines;
     }
     let start = kurbo::Rect::new(start[0], start[1], start[2], start[3]);
     lines.into_iter().map(|line| between_boxes(line, moved, start)).collect()

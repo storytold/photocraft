@@ -487,6 +487,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
     crate::canvas::unsmoothed_line(&mut p, line);
     let pixels = crate::brush_refusal::pixels_target(&p["target"]);
     let mask = crate::brush_refusal::mask_target(&p["target"]);
+    let quick_mask = p["target"].as_str() == Some("quickMask");
     let result = app.run(cmd, p);
     app.retouch_from_live = matches!(&result, Ok(r) if r.get("fromLive").and_then(Value::as_bool) == Some(true));
     match result {
@@ -501,12 +502,13 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
         Ok(r) if removal_edits_a_smart_object(&r) => notice_edits_layer(app),
         Ok(_) => {}
         // The Art History Brush's source refusals are alerts with OK, for pixel and measured
-        // layer-mask targets (#12638, #18337), and not in the status bar as well; alpha channel
-        // and Quick Mask targets keep the status bar. Erase to History reports a source in the
-        // wrong colour mode the same way.
+        // layer-mask targets (#12638, #18337) and a Quick Mask the source lacks (#32243), and not in
+        // the status bar as well; alpha channel targets and the other Quick Mask refusals keep the
+        // status bar. Erase to History reports a source in the wrong colour mode the same way.
         Err(e)
             if (tool == Tool::ArtHistoryBrush
                 && ((pixels && e.starts_with("Could not use the art history brush because"))
+                    || (quick_mask && e.ends_with("because the history state lacks a corresponding channel."))
                     || (mask
                         && matches!(
                             e.as_str(),
@@ -912,11 +914,17 @@ pub fn remove_pending_commit(app: &mut PhotocraftApp) -> bool {
     p["strokes"] = json!(strokes);
     p["target"] = remove_paint_target(app);
     app.ui.status.clear();
+    // A paced action playback that waits for these strokes goes on after them: asked before they change the document.
+    let playback = crate::actions::playback::before_removal(app);
     match app.run("paint.remove", p) {
         // Inline (the web build, and the tests): the notice. With background jobs on, the run ends
         // in [`crate::jobs_ui`]'s end, which posts the same notice from the job's result.
-        Ok(r) if removal_edits_a_smart_object(&r) => notice_edits_layer(app),
-        Ok(_) => {}
+        Ok(r) => {
+            crate::actions::playback::after_removal(app, playback, &r);
+            if removal_edits_a_smart_object(&r) {
+                notice_edits_layer(app);
+            }
+        }
         Err(e) => {
             // A refused removal changed nothing: the strokes keep waiting, to be changed or applied again.
             app.remove_pending = strokes;
@@ -1011,12 +1019,12 @@ impl PatchPress {
     }
 }
 
-/// Where a Patch drag ends: with ⇧ pressed after the press (⇧ at the press adds to the selection
+/// Where a Patch or Content-Aware Move drag ends: with ⇧ pressed after the press (⇧ at the press adds to the selection
 /// instead, so this never sees it) the end is held to the dominant axis from the start, 0 or 90
-/// degrees only (#12129). Other tools, and a drag without ⇧, end at `end`; so does a drag that
+/// degrees only (#12129, #33331). Other tools, and a drag without ⇧, end at `end`; so does a drag that
 /// never moved.
 pub(crate) fn patch_end(press: &PatchPress, end: [f64; 2], shift: bool) -> [f64; 2] {
-    if press.tool != Tool::Patch || !shift {
+    if !matches!(press.tool, Tool::Patch | Tool::ContentAwareMove) || !shift {
         return end;
     }
     let (dx, dy) = (end[0] - press.start[0], end[1] - press.start[1]);
@@ -1291,7 +1299,7 @@ fn lasso_selects_pixels(points: &[[f64; 2]], canvas: photocraft_geom::Rect, anti
     let (mut y, mut rows) = (window.y0, FIRST_STRIP);
     while y < window.y1 {
         let strip = photocraft_geom::Rect::new(window.x0, y, window.x1, y.saturating_add_unsigned(rows).min(window.y1));
-        if any_at_least(&photocraft_algo::selection::polygon_window(&pts, canvas, strip, anti_alias), least) {
+        if any_at_least(&photocraft_algo::selection::lasso_window(&pts, canvas, strip, anti_alias), least) {
             return true;
         }
         y = strip.y1;
@@ -1450,6 +1458,7 @@ pub fn source_marker_point(app: &PhotocraftApp, at: Option<[f64; 2]>) -> Option<
 }
 
 pub(crate) mod bar;
+pub(crate) mod wait;
 
 #[cfg(test)]
 mod tests;
@@ -1481,6 +1490,10 @@ mod remove_options_bar_labels_tests;
 #[cfg(test)]
 #[path = "remove_pending_undo_tests.rs"]
 mod remove_pending_undo_tests;
+
+#[cfg(test)]
+#[path = "remove_pending_menus_tests.rs"]
+mod remove_pending_menus_tests;
 
 #[cfg(test)]
 #[path = "object_selection_finder_off_tests.rs"]

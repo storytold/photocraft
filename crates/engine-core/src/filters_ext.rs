@@ -746,6 +746,18 @@ pub(crate) fn resolve(s: &Session, fp: &mut FilterParams, p: &Value) -> Result<(
     Ok(())
 }
 
+/// Why running Displace with the map [`resolve`] read must stop before it edits anything: a map file
+/// has to be 8 bits per channel (#29512). Only a new run asks this: an open document as the map, and
+/// a smart filter already in a document (its edit and its re-render), take any depth.
+pub(crate) fn displace_map_refusal(fp: &FilterParams, p: &Value) -> Result<()> {
+    match (fp, map_path(p)) {
+        (FilterParams::Displace { map: Some(_), map_8bit: false, .. }, Some(path)) => {
+            Err(EngineError::Other(format!("Displace: the displacement map `{path}` has to be 8 bits per channel")))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Displace's params as a request for its map: a map named in them (`mapPath` or `mapDocument`)
 /// wins over the one already embedded, which is read only when none is named. Otherwise a dialog
 /// or agent passing the filter's stored params back with a new map got the old map again.

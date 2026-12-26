@@ -19,6 +19,7 @@ pub(crate) mod chosen_preset;
 mod controls;
 mod defaults;
 mod dynamic_text;
+pub(crate) mod edit_marks;
 pub mod edit_steps;
 mod editing;
 mod fonts;
@@ -267,3 +268,6 @@ mod mask_nested_query_tests;
 
 #[cfg(test)]
 mod mask_overlay_colour_tests;
+
+#[cfg(test)]
+mod traditional_points_tests;

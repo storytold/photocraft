@@ -749,6 +749,9 @@ mod position_decimals_tests;
 mod distorted_box_position_tests;
 
 #[cfg(test)]
+mod typed_size_on_distorted_box_tests;
+
+#[cfg(test)]
 mod bar_mode_key_tests;
 
 #[cfg(test)]

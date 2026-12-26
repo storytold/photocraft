@@ -16,7 +16,7 @@ use photocraft_paint::mixer::MixerSettings;
 use photocraft_paint::replace::{Limits, ReplaceMode, ReplaceSettings, Sampling, ToleranceControl, apply_color_replacement, color_replacement_effect};
 use photocraft_paint::tile::PREVIEW_SIDE;
 use photocraft_paint::{
-    BrushPreset, BrushSettings, Pattern, PresetCaptures, StoredTile, Stroke, StrokePoint, StrokeRenderer, TargetColor, TipShape,
+    BrushPreset, BrushSettings, Pattern, PresetCaptures, PresetEraserMode, StoredTile, Stroke, StrokePoint, StrokeRenderer, TargetColor, TipShape,
     render_brush_clear_stroke_clipped, render_stroke_clipped,
 };
 // The sampled-tip tile type, which the tests build tips from.
@@ -2108,6 +2108,9 @@ fn presets_list(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(pattern) = &pr.captures.pattern {
                 v["pattern"] = json!(pattern);
             }
+            if let Some(mode) = pr.captures.eraser_mode.filter(|_| pr.captures.tool_settings) {
+                v["eraserMode"] = json!(mode.name());
+            }
             if full {
                 // Full settings embed the bitmaps: load stored tips (a tip that can't be loaded
                 // stays a reference to the store).
@@ -2143,6 +2146,13 @@ fn library_pattern_param(s: &Session, p: &Value, cmd: &str) -> Result<Option<Str
     found.map(|pattern| Some(pattern.id.clone())).ok_or_else(|| bad(cmd, format!("no pattern \"{key}\" in the library (see pattern.list)")))
 }
 
+/// The Eraser mode a preset is to keep. Block is refused: that mode has no brush to make a preset of.
+fn eraser_mode_param(p: &Value, cmd: &str) -> Result<Option<PresetEraserMode>> {
+    let Some(value) = p.get("eraserMode").filter(|v| !v.is_null()) else { return Ok(None) };
+    let mode = value.as_str().and_then(PresetEraserMode::from_name);
+    mode.map(Some).ok_or_else(|| bad(cmd, "`eraserMode` must be \"brush\" or \"pencil\""))
+}
+
 fn presets_save(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "brush.presets.save";
     let name = name_param(p, cmd)?.to_string();
@@ -2158,11 +2168,14 @@ fn presets_save(s: &mut Session, p: &Value) -> Result<Value> {
     // A preset is a brush that `tools.setBrush` will load later: refuse what it would refuse, before anything is stored.
     validate_brush(&brush, cmd)?;
     // The New Brush Preset dialog's boxes; without them the preset captures what it always did.
+    let tool_settings = flag(p, "toolSettings", true);
     let captures = PresetCaptures {
         size: flag(p, "captureSize", true),
-        tool_settings: flag(p, "toolSettings", true),
+        tool_settings,
         color: flag(p, "color", false),
         pattern: library_pattern_param(s, p, cmd)?,
+        // The mode is one of the tool settings: without them the preset leaves it alone.
+        eraser_mode: eraser_mode_param(p, cmd)?.filter(|_| tool_settings),
     };
     if captures.color {
         brush.color = s.tools.foreground;
@@ -2715,6 +2728,7 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
     let mut picked = None;
     let mut picked_color = None;
     let mut picked_pattern = None;
+    let mut picked_eraser_mode = None;
     // Which of the presets sharing `preset`'s name: 0 the first (#25070, the picker's Escape puts back the one it had).
     let occurrence = occurrence_param(p, "presetOccurrence", cmd)?;
     if let Some(name) = p.get("preset").and_then(Value::as_str) {
@@ -2728,6 +2742,8 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
         b = preset.picked_over(&s.tools.brush);
         picked_color = preset.captures.color.then_some(preset.brush.color);
         picked_pattern = preset.captures.pattern.clone();
+        // An update can take the tool settings out of a preset that has a mode.
+        picked_eraser_mode = preset.captures.eraser_mode.filter(|_| preset.captures.tool_settings);
         picked = Some(name.to_string());
     }
     let reset = flag(p, "reset", false);
@@ -2788,10 +2804,15 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(c) = picked_color {
             s.tools.foreground = c;
         }
-        // A pick without a pattern leaves the pending one alone: a script picks several presets before the shell
-        // takes it, and the last one with a pattern wins, as separate commands would.
-        if picked_pattern.is_some() {
-            s.tools.picked_pattern = picked_pattern;
+        // A pick without a pattern, or with one the library no longer has, leaves the pending one alone: a script
+        // picks several presets before the shell takes it, and the last one with a usable pattern wins, as separate
+        // commands would.
+        if let Some(pattern) = picked_pattern.filter(|id| s.patterns.items.iter().any(|p| &p.id == id)) {
+            s.tools.picked_pattern = Some(pattern);
+        }
+        if let Some(mode) = picked_eraser_mode {
+            s.tools.picked_eraser_mode_switched |= s.tools.picked_eraser_mode.is_some_and(|pending| pending != mode);
+            s.tools.picked_eraser_mode = Some(mode);
         }
     }
     let mut before = std::mem::replace(&mut *s.tools.brush, b);
@@ -3130,7 +3151,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "brush.presets.list",
             "List Brush Presets",
-            r##"{"full":bool=false} → {presets:[{name,occurrence (which of the presets of that name, 0 the first),group,builtin,size,hardness,tip,pattern (only with Include Pattern: its library id)}]}"##,
+            r##"{"full":bool=false} → {presets:[{name,occurrence (which of the presets of that name, 0 the first),group,builtin,size,hardness,tip,pattern (only with Include Pattern: its library id),eraserMode (only when the preset keeps one)}]}"##,
             always,
             presets_list,
             false
@@ -3138,7 +3159,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "brush.presets.save",
             "Save Brush Preset",
-            r##"{"name":string,"brush":{…BrushSettings}?=current brush,"captureSize":bool=true (false: picking it keeps the tool's size),"toolSettings":bool=true (false: picking it keeps the tool's mode, opacity, flow and pressure buttons),"color":bool=false (picking it sets the foreground to the current foreground),"pattern":string? (id or name of a library pattern; picking it with the Pattern Stamp makes that the tool's pattern; default: the tool keeps its own),"newPreset":bool=false (a name in use: false replaces the first preset of that name, true adds another one)}"##,
+            r##"{"name":string,"brush":{…BrushSettings}?=current brush,"captureSize":bool=true (false: picking it keeps the tool's size),"toolSettings":bool=true (false: picking it keeps the tool's mode, opacity, flow and pressure buttons),"color":bool=false (picking it sets the foreground to the current foreground),"pattern":string? (id or name of a library pattern; picking it with the Pattern Stamp makes that the tool's pattern; default: the tool keeps its own),"eraserMode":"brush"|"pencil"? (only with toolSettings; picking it with the Eraser sets that mode; default: the tool keeps its own),"newPreset":bool=false (a name in use: false replaces the first preset of that name, true adds another one)}"##,
             always,
             presets_save,
             true

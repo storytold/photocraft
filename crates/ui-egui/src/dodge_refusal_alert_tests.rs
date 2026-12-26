@@ -4,8 +4,33 @@
 
 use serde_json::json;
 
-use super::brush_refusal_alert_tests::{active, alerts, app, refused, stroke};
+use super::brush_refusal_alert_tests::{active, alerts, app, refused, steps, stroke};
 use super::*;
+
+/// #33523: only the layer's own eye stops a Dodge press on its pixels. With Alt the stroke burns, which stays refused, as
+/// does its mask targeted in the Layers panel (said in the status bar).
+#[test]
+fn a_layer_in_a_hidden_group_dodges() {
+    let mut app = app(Tool::Dodge);
+    let id = active(&app);
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("layer.groupLayers", json!({})).unwrap();
+    let group = active(&app);
+    app.run("layer.setProps", json!({"layer": group, "visible": false})).unwrap();
+    app.run("layer.select", json!({"layer": id})).unwrap();
+    app.sync_views();
+    let before = steps(&app);
+    app.ui.mask_target = true;
+    stroke(&mut app);
+    assert_eq!(steps(&app), before, "the mask stays refused");
+    assert!(app.ui.status_error, "the status bar says it: {:?}", app.ui.status);
+    app.ui.mask_target = false;
+    stroke(&mut app);
+    assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
+    assert_eq!(steps(&app), before + 1, "the stroke was applied");
+    crate::canvas::tool_event(&mut app, crate::canvas::ToolEvent::Down { x: 20.0, y: 32.0, pressure: 1.0 }, egui::Modifiers::ALT);
+    assert_eq!(alerts(&app), ["Could not use the dodge tool because the target layer is hidden."]);
+}
 
 /// Some colour channels targeted still edit the layer's pixels, so a hidden layer gets the alert, as the Burn tool's does.
 #[test]

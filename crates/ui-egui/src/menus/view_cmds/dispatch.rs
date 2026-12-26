@@ -855,6 +855,9 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
                 // Set off while off already: it hides an outline shown since, as it did when that turned Extras on.
                 app.ui.document_show.hide_selections_over_extras();
             }
+            if !on {
+                app.ui.analysis.samplers_over_extras.clear();
+            }
             Ok(json!(on))
         }
         "view.flipHorizontal" => {
@@ -867,7 +870,11 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
         }
         "view.patternPreview" => {
             let was = o.pattern_preview;
-            o.pattern_preview = flag_param(p, o.pattern_preview);
+            let on = flag_param(p, was);
+            if on && !was && app.session.active().is_some_and(|st| st.doc.has_artboards()) {
+                return Err("Pattern Preview is not available in a document with artboards".into());
+            }
+            o.pattern_preview = on;
             if o.pattern_preview && !was {
                 // Turning Pattern Preview on checks Pattern Preview Tile Bounds again, also where it was unchecked.
                 o.tile_bounds_hidden.clear();

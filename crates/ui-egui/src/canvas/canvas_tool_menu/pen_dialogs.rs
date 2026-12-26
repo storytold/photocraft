@@ -338,12 +338,12 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     if result.key == "path.stroke" {
         return stroke(app, params).map_err(Label::from);
     }
-    app.run(result.key.as_str(), params.clone()).map_err(Label::from)?;
+    app.run(result.key.as_str(), params).map_err(Label::from)?;
     if let Some(chosen) = chosen {
         crate::panels::preset_browser::keep_chosen_shapes(app, chosen);
     }
     if result.key == "path.toSelection" {
-        name_make_selection_step(app, &params, revision);
+        name_make_selection_step(app, revision);
     }
     Ok(())
 }
@@ -426,13 +426,9 @@ fn command_params(app: &PhotocraftApp, result: &ParamResult) -> Option<Value> {
     Some(params)
 }
 
-/// A new selection is the History step Selection Change. The combining operations keep the
-/// engine's Make Selection (not measured). Only a step this run added is renamed: `revision` is from
-/// before it.
-fn name_make_selection_step(app: &mut PhotocraftApp, params: &Value, revision: Option<u64>) {
-    if params.get("mode").and_then(Value::as_str).is_some_and(|m| m != "replace") {
-        return;
-    }
+/// Each of the dialog's four operations is the History step Selection Change (#12917, #29288). Only a
+/// step this run added is renamed: `revision` is from before it.
+fn name_make_selection_step(app: &mut PhotocraftApp, revision: Option<u64>) {
     if let Some(st) = app.session.active_mut().filter(|st| Some(st.revision) != revision) {
         st.history.set_current_label("Selection Change");
     }
