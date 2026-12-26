@@ -119,8 +119,8 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             params: with_new_layer_options(params),
             enabled: match kind {
-                // No adjustment layer is made in Bitmap, Indexed Color or Multichannel (#28272). Duotone keeps today's
-                // behaviour (not measured), here and for the kinds below.
+                // These kinds are refused in Bitmap, Indexed Color and Multichannel (#28272). Duotone keeps today's
+                // behaviour (not measured).
                 "light" | "brightnessContrast" | "levels" | "curves" | "clarityDehaze" | "grain" => |s| {
                     has_doc(s)?;
                     match doc_mode(s) {

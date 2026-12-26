@@ -1,5 +1,5 @@
-//! #28272: Indexed Color, Bitmap and Multichannel documents take no adjustment layer. The kinds here had no check for
-//! some of these modes; the others have tests of their own.
+//! #28272: Indexed Color, Bitmap and Multichannel documents refuse the adjustment layers listed here, which had no
+//! check for some of these modes.
 
 use serde_json::json;
 
