@@ -139,6 +139,7 @@ pub(super) fn undo_menu_label(app: &PhotocraftApp) -> Option<&'static str> {
     if crate::vector_ui::pen_can_undo(app)
         || crate::transform_tool::is_enabled(app, "edit.undo").is_some()
         || crate::crop_ui::is_enabled(app, "edit.undo").is_some()
+        || crate::cam_transform::is_enabled(app, "edit.undo").is_some()
         || crate::distort_ui::session_history(app).is_some()
         || crate::caf_ui::owns_history_shortcuts(app)
         || (app.ui.tool == crate::state::Tool::Remove && !app.remove_pending.is_empty())
@@ -254,6 +255,15 @@ fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
     None
 }
 
+/// Undo, Redo and the like while a Free Transform box, a pending crop or a dropped patch's box is open: the open one
+/// answers for `id`, else `None`.
+fn open_box_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    crate::transform_tool::is_enabled(app, id)
+        .or_else(|| crate::distort_ui::is_enabled(app, id))
+        .or_else(|| crate::crop_ui::is_enabled(app, id))
+        .or_else(|| crate::cam_transform::is_enabled(app, id))
+}
+
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     can_run(app, id) && !crate::view_cmds::nothing_to_correct(app, id) && !crate::enable_rules::layer_mask_menu_blocks(app, id)
 }
@@ -346,10 +356,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
     if let Some(e) = crate::plugin_ui::is_enabled(app, id) {
         return e;
     }
-    if let Some(e) = crate::transform_tool::is_enabled(app, id) {
-        return e;
-    }
-    if let Some(e) = crate::distort_ui::is_enabled(app, id).or_else(|| crate::crop_ui::is_enabled(app, id)) {
+    if let Some(e) = open_box_enabled(app, id) {
         return e;
     }
     if let Some(e) = crate::type_tool::edit_steps::is_enabled(app, id) {
