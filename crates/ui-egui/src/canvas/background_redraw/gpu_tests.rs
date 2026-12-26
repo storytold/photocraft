@@ -94,6 +94,8 @@ fn small_gpu_app() -> Option<Gpu> {
     let gpu = g.harness.state().gpu.clone().expect("the app's GPU canvas");
     gpu.set_defer_px(SMALL_DEFER_PX);
     gpu.set_redraw_block(SMALL_BLOCK);
+    // Per canvas: another one on the same device keeps the production thresholds.
+    assert_eq!((g.observer.defer_px(), g.observer.redraw_block()), (crate::gpu_canvas::DEFER_PX, BLOCK), "lowered on another canvas too");
     Some(g)
 }
 
@@ -137,8 +139,8 @@ fn assert_matches_synchronous(g: &mut Gpu, doc: DocId) {
     assert_eq!(differ, 0, "{differ} texels differ from the synchronous refresh");
 }
 
-/// The one background-redraw test that keeps today's thresholds: 2600 × 1700 is just over
-/// [`DEFER_PX`] (4.19 MP), so this is the production defer decision and the production [`BLOCK`]
+/// The production defer decision, on a canvas nobody lowered: 2600 × 1700 is just over
+/// [`DEFER_PX`] (4.19 MP), and the production [`BLOCK`] cuts it into a
 /// grid (3 × 2 = 6 blocks, over [`BATCH`]) - a raised constant would stop the frame deferring here
 /// (#15370). `an_older_kept_composite_goes_when_its_document_grows_past_the_cap` pins the other side of
 /// the same default: 2 MP of new pixels does not defer.
@@ -278,8 +280,9 @@ fn the_first_cpu_redraw_caches_nothing_when_memory_usage_leaves_nothing() {
 }
 
 /// The GPU takes an unchanged document over, once its compositor is built, while a CPU redraw of it still
-/// runs: the composites cached so far go, as they would have every later frame count the document's
-/// memory to size them, and tiles the cancelled worker composites afterwards are not kept.
+/// runs: the document is released from the cache although nothing of it is held yet, so tiles the cancelled
+/// worker composites afterwards are not kept. That a release also drops held composites is tested in
+/// photocraft-compose (`a_released_document_stays_out_and_leaves_another_ones_tiles`).
 #[test]
 fn a_redraw_cancelled_by_the_gpu_leaves_no_cached_composites() {
     let _gpu = photocraft_testkit::gpu_lock();
@@ -290,12 +293,9 @@ fn a_redraw_cancelled_by_the_gpu_leaves_no_cached_composites() {
     g.harness.state_mut().run("layer.newAdjustmentLayer.levels", json!({"gamma": 1.2})).expect("levels");
     let doc = g.harness.state().session.active().expect("document").doc.clone();
     let held = start_held_redraw(&mut g, doc.id);
-    let _ = photocraft_compose::render_cached(&doc, Rect::new(0, 0, SMALL_BLOCK, SMALL_BLOCK), &gpu.cpu_prefix());
-    assert!(gpu.cpu_prefix().bytes() > 0, "the CPU redraw filled the cache");
     assert!(gpu.simulate_compositor_completion(true), "test compositor must build");
     g.harness.run_steps(3);
     assert!(on_gpu_canvas(&g), "{:?}", render_path_of(&g));
-    assert_eq!(gpu.cpu_prefix().bytes(), 0, "the cached composites outlived the CPU redraw");
     drop(held);
     // What a worker past its last stop check does with the block it is on.
     let _ = photocraft_compose::render_cached(&doc, Rect::new(0, 0, SMALL_BLOCK, SMALL_BLOCK), &gpu.cpu_prefix());
@@ -785,8 +785,8 @@ fn a_zoomed_out_redraw_shows_a_reduced_picture_before_its_blocks() {
 }
 
 /// Each block landing after the reduced picture leaves the picture whole under every pending
-/// block, also when the redraw was started again on the same state once the picture was in (#5561
-/// review: the picture went with the old redraw, so finished blocks' mip rebuilds left seams).
+/// block. The redraw is started again on the same state once the picture is in, which must keep it
+/// (#5561 review: the picture went with the old redraw, so finished blocks' mip rebuilds left seams).
 /// The test hands the blocks over itself, one a frame, so every frame has finished and pending
 /// blocks however fast the machine composites them.
 #[test]

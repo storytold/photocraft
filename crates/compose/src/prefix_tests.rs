@@ -243,6 +243,9 @@ fn a_released_document_stays_out_and_leaves_another_ones_tiles() {
     cache.set_budget(released.id, PREFIX_CACHE_BYTES);
     let _ = render_cached(&released, t, &cache);
     assert_eq!(cache.owner(), Some(released.id));
+    // Released while its tiles are held: they go.
+    cache.release(released.id);
+    assert_eq!(cache.bytes(), 0, "a released document's tiles stayed");
 }
 
 #[test]
