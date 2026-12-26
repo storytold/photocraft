@@ -16,7 +16,9 @@ use craft::imaging::ui::histogram::ChannelColor;
 use craft::theme::Srgba;
 use craft::ui::style::DataChannel;
 use photocraft_doc::ColorMode;
-use photocraft_doc::adjust::{CURVE_MAP_LEN, CurvePoint, ToneSpace, curve_map, curve_map_outputs};
+use photocraft_doc::adjust::{
+    CURVE_MAP_LEN, CurvePoint, HUE_SATURATION_COLORIZE_DEFAULTS, HUE_SATURATION_MASTER_DEFAULTS, ToneSpace, curve_map, curve_map_outputs,
+};
 use photocraft_engine::adjust_params::{self, HUE_RANGES};
 use photocraft_engine::channel_cmds::IsolatedCurveChannel;
 use serde_json::{Map, Value, json};
@@ -405,6 +407,46 @@ fn read_hue_saturation(v: &Value) -> HueSaturation {
     });
     HueSaturation::new(number(v, "hue", 0.0), number(v, "saturation", 0.0), number(v, "lightness", 0.0), flag(v, "colorize", false), ranges)
 }
+
+/// Colorize keeps its own hue / saturation / lightness apart from Master (#14747), while the editor holds one set:
+/// when `value` has switched Colorize from `before`, the set it left goes into `base` under its name (`masterValues`
+/// / `colorizeValues`) and the set it switched to comes back from there. A master set never given comes back at its
+/// defaults, as the engine reads a switch of the command's parameters. A Colorize set never given takes the master
+/// values as the editor's box carries them over (Hue wrapped into 0..360, Saturation at least 25), so a script that
+/// sets `colorize` gets what the box gives: the engine would clamp a negative hue to 0 instead.
+pub fn switch_hue_saturation_set(before: &AdjustValue, value: &mut AdjustValue, base: &mut Value) {
+    let (AdjustValue::HueSaturation { value: was }, AdjustValue::HueSaturation { value: now }) = (before, value) else { return };
+    if was.colorize == now.colorize {
+        return;
+    }
+    let key = |colorize: bool| if colorize { "colorizeValues" } else { "masterValues" };
+    if !base.is_object() {
+        *base = Value::Object(Map::new());
+    }
+    let Some(base) = base.as_object_mut() else { return };
+    // A `null` set is one never given, as the engine reads it (a Reset's `colorizeValues`).
+    let back = base.get(key(now.colorize)).filter(|set| !set.is_null()).cloned();
+    base.insert(key(was.colorize).into(), json!({"hue": was.hue, "saturation": was.saturation, "lightness": was.lightness}));
+    let [hue, saturation, lightness] = (if now.colorize { HUE_SATURATION_COLORIZE_DEFAULTS } else { HUE_SATURATION_MASTER_DEFAULTS }).map(f64::from);
+    match back {
+        // A set a script gave comes back inside the engine's bounds for it, as the engine reads it.
+        Some(set) => {
+            let (hue_min, hue_max) = if now.colorize { (0.0, 360.0) } else { (-180.0, 180.0) };
+            now.hue = number(&set, "hue", hue).clamp(hue_min, hue_max);
+            now.saturation = number(&set, "saturation", saturation).clamp(if now.colorize { 0.0 } else { -100.0 }, 100.0);
+            now.lightness = number(&set, "lightness", lightness).clamp(-100.0, 100.0);
+        }
+        None if !now.colorize => (now.hue, now.saturation, now.lightness) = (hue, saturation, lightness),
+        None => {
+            now.hue = was.hue.rem_euclid(360.0);
+            now.saturation = was.saturation.max(COLORIZE_MIN_SATURATION);
+            now.lightness = was.lightness;
+        }
+    }
+}
+
+/// The Saturation turning Colorize on raises a carried-over set to, as the editor's box does.
+const COLORIZE_MIN_SATURATION: f64 = 25.0;
 
 /// The stops the editor shows: Photoshop's own when the map keeps them (`source`, #8351), else the map's.
 fn read_gradient_map(v: &Value) -> GradientMap {
