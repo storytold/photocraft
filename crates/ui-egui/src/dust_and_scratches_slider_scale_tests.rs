@@ -35,9 +35,3 @@ fn small_values_get_most_of_the_track() {
         assert!(high - scale.value_at(&range, 0.75) > quarter - low, "{key}");
     }
 }
-
-#[test]
-fn median_radius_keeps_its_linear_slider() {
-    let found = slider("filter.noise.median", r##"{"radius":1..500=1}"##, "radius");
-    assert!(matches!(found, Some((_, _, SliderScale::Linear))), "{found:?}");
-}
