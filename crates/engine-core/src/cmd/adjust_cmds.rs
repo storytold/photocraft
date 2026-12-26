@@ -1431,7 +1431,7 @@ fn match_color(s: &mut Session, p: &Value) -> Result<Value> {
     let eight_bit_rgb = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
         && matches!(crate::color_channels::target(s, p), Ok(None))
         && s.active().is_some_and(|d| d.doc.mode == photocraft_color::ColorMode::Rgb && d.doc.depth == photocraft_color::SampleType::U8);
-    let o = MatchColor {
+    let mut o = MatchColor {
         luminance: num(p, "luminance", 100.0).clamp(1.0, 200.0),
         intensity: num(p, "intensity", 100.0).clamp(1.0, 200.0),
         fade: num(p, "fade", 0.0).clamp(0.0, 100.0),
@@ -1450,6 +1450,8 @@ fn match_color(s: &mut Session, p: &Value) -> Result<Value> {
         }
         _ => None,
     };
+    // Nor was a 16- or 32-bit source measured with Color Intensity or Neutralize.
+    o.eight_bit_rgb &= source.as_ref().is_none_or(|(_, source_8bit)| *source_8bit);
     // The opponent-space transfer is measured on 8-bit documents only (#25763); 16- and 32-bit
     // sources or targets keep the Lab transfer.
     let target_8bit = s.active().is_some_and(|d| d.doc.depth == photocraft_color::SampleType::U8);
@@ -1465,7 +1467,7 @@ fn match_color(s: &mut Session, p: &Value) -> Result<Value> {
     // Lab multiply. The target selection counts only where it is used: it limits which pixels
     // change (unless ignored) or it supplies the target statistics.
     let target_selected = sel.is_some() && (in_selection || target_sel);
-    let transfer = if eight_bit_rgb && !target_selected && !source_sel { tone::match_color } else { tone::match_color_unmeasured };
+    let transfer = if o.eight_bit_rgb && !target_selected && !source_sel { tone::match_color } else { tone::match_color_unmeasured };
     rgba_edit_in(s, "Match Color", p, in_selection, move |px, r| {
         let mask: Option<Vec<f32>> = sel.as_ref().filter(|_| target_sel).map(|sel| photocraft_algo::selection::mask_from_surface(Some(sel), r));
         let Some(target) = tone::lab_stats(px, mask.as_deref()) else {
