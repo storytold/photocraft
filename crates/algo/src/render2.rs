@@ -532,15 +532,33 @@ fn draw_flame(out: &mut Vec<Prim>, spine: &Spine, width: f32, spec: &FlameSpec, 
     // The whole flame sways; each line adds its own flicker on top.
     let sway = |u: f32| turb * half * 1.6 * fbm1(u * 1.7, seed ^ 0x5A5A) * u.powf(1.4);
     // A soft additive body glow along the spine.
+    let glow_step = 0.75 / 6.0 * len;
+    let mut prev_glow: Option<(f32, f32)> = None;
     for k in 0..6 {
         let u = k as f32 / 6.0 * 0.75 + 0.05;
         let ((px, py), (dx, dy)) = spine.at(u * len);
         let o = sway(u);
         let c = flame_colour(u, spec.color);
         let r = half * (1.25 - u) + 2.0;
+        // Limit the glow along the tangent near the base. The soft edge can
+        // reach another half radius, so two thirds of the distance keeps it
+        // behind the base, while the sideways spread stays wide.
+        let cap = u * len * (2.0 / 3.0);
+        let mut axial = r.min(cap);
+        // The glow is visible only inside its radius along the tangent. Where
+        // the cap shortened the previous sample and the full radii overlapped,
+        // widen this one, within its own cap, so that it still overlaps the
+        // previous sample by a tenth of a step.
+        if let Some((prev_r, prev_axial)) = prev_glow
+            && prev_axial < prev_r
+            && prev_r + r >= glow_step
+        {
+            axial = axial.max((glow_step * 1.1 - prev_axial).min(cap));
+        }
+        prev_glow = Some((r, axial));
         out.push(
-            Prim::ellipse((px - dy * o, py + dx * o), r, r * 1.2, dy.atan2(dx), [c[0], c[1], c[2], 0.16 * opacity], [c[0], c[1] * 0.6, c[2] * 0.3, 0.0])
-                .with_soft(r.max(2.0))
+            Prim::ellipse((px - dy * o, py + dx * o), axial, r * 1.2, dy.atan2(dx), [c[0], c[1], c[2], 0.16 * opacity], [c[0], c[1] * 0.6, c[2] * 0.3, 0.0])
+                .with_soft(axial.max(2.0))
                 .additive(),
         );
     }
@@ -569,7 +587,7 @@ fn draw_flame(out: &mut Vec<Prim>, spine: &Spine, width: f32, spec: &FlameSpec, 
             let flick = turb * half * 0.5 * fbm1(s / (len * 0.2 + 6.0) + li as f32 * 0.37, lseed) * u + jag * half * 0.25 * noise1(s / 5.0, lseed ^ 0x77) * u;
             let off = lane * half * spread + sway(u) + flick;
             let p = (px + nx * off, py + ny * off);
-            let r = lr * (1.0 - u * 0.75);
+            let r = (lr * (1.0 - u * 0.75)).min(s + 3.0);
             // Lines fade out towards their own tip.
             let fade_t = ((u - start) / (end - start).max(1e-3)).clamp(0.0, 1.0);
             if let Some((q, rq, uq)) = prev {
