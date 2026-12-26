@@ -367,11 +367,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         },
         None => o.type_align.as_str(),
     };
-    let vertical = app.ui.tool != Tool::HorizontalTypeMask
-        && match super::defaults::target_text(app) {
-            Some(t) => t.orientation == photocraft_doc::text::Orientation::Vertical,
-            None => app.ui.tool.is_vertical_type(),
-        };
+    let vertical = super::values::orientation(app) == craft::text::ui::type_options::TextOrientation::Vertical;
     for (align, icon, tip) in align_buttons(vertical) {
         let btn = ToggleButton::new(label(tip), Bind::given(shown_align == align)).icon(IconId::new(icon)).icon_only().show(ui);
         if btn.response.clicked() {
