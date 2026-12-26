@@ -2394,9 +2394,12 @@ impl GeneralTip<'_> {
     fn gaussian_row(self, y: i32, dy: f32, row: &mut [f32], depth_row: Option<&mut [f32]>) {
         let Self { ctx, d, x0, cx, ro, rm, profile, reach2, .. } = self;
         let b = &ctx.brush;
+        // The axis weights of `row`: a compressed tip (`ro` below 1) weighs its width by `ro`, a tall one weighs
+        // its height by `1 / ro`, so the extra length is kept.
+        let (ax, ay) = (ro.min(1.0), (1.0 / ro).min(1.0));
         let distance2 = |xx: usize| {
             let (u, v) = self.to_tip((x0 + xx as i32) as f32 + 0.5 - cx, dy);
-            (u * ro).powi(2) + v * v
+            (u * ax).powi(2) + (v * ay).powi(2)
         };
         for (xx, val) in row.iter_mut().enumerate() {
             let d2 = distance2(xx);

@@ -21,7 +21,12 @@ fn tap(brush: &BrushSettings, tilt_x: f32, tilt_y: f32) -> Surface {
 
 /// Width and height of the box around the ink.
 fn ink_box(surface: &Surface) -> (i32, i32) {
-    let inked = |x: i32, y: i32| surface.rgba(x, y)[3] > 0.5;
+    ink_box_above(surface, 0.5)
+}
+
+/// Width and height of the box around the pixels more opaque than `level`.
+fn ink_box_above(surface: &Surface, level: f32) -> (i32, i32) {
+    let inked = |x: i32, y: i32| surface.rgba(x, y)[3] > level;
     let span = |hit: &dyn Fn(i32) -> bool| {
         let all: Vec<i32> = (0..161).filter(|&v| hit(v)).collect();
         all.last().zip(all.first()).map_or(0, |(last, first)| last - first + 1)
@@ -51,6 +56,18 @@ fn a_leaning_pen_lengthens_the_dab_along_the_lean() {
     let diagonal = tap(&projected(Control::PenPressure), 45.0, 45.0);
     assert!(diagonal.rgba(97, 97)[3] > 0.5 && diagonal.rgba(63, 63)[3] > 0.5);
     assert!(diagonal.rgba(97, 63)[3] < 0.5 && diagonal.rgba(63, 97)[3] < 0.5);
+}
+
+#[test]
+fn a_soft_dab_lengthens_along_the_lean_too() {
+    let soft = BrushSettings { hardness: 0.0, ..projected(Control::PenPressure) };
+    let (upright_w, upright_h) = ink_box_above(&tap(&soft, 0.0, 0.0), 0.05);
+    for (x, y) in [(45.0, 0.0), (0.0, 45.0)] {
+        let (w, h) = ink_box_above(&tap(&soft, x, y), 0.05);
+        // Longer along the lean than the upright dab, and not narrower across it.
+        let (along, across, upright_along, upright_across) = if x > 0.0 { (w, h, upright_w, upright_h) } else { (h, w, upright_h, upright_w) };
+        assert!(along > upright_along && across >= upright_across - 1, "soft dab at ({x}, {y}): {w}x{h}, upright {upright_w}x{upright_h}");
+    }
 }
 
 #[test]
