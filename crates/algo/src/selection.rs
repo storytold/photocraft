@@ -1534,32 +1534,48 @@ pub fn skin_tones(px: &[[f32; 4]], fuzziness: f32) -> Vec<f32> {
         .collect()
 }
 
-/// Color Range › Select: Highlights, Midtones or Shadows. Pixels whose luminance (Rec. 601
-/// weights, 0..255) lies in `lo..=hi` are fully selected; outside, selection falls off linearly
-/// to 0 over `falloff` levels (the dialog's Fuzziness).
-pub fn tone_range(px: &[[f32; 4]], lo: f32, hi: f32, falloff: f32) -> Vec<f32> {
-    let ramp = falloff.max(1e-3);
+/// Color Range › Select: Highlights, Midtones or Shadows. Pixels whose tone (0.3 R + 0.59 G +
+/// 0.11 B, 0..255) lies in `lo..=hi` are fully selected. Outside, the selection fades to 0 over
+/// `fuzziness` percent (the dialog's Fuzziness, kept to 0..100) of the room beside the limit:
+/// `lo` levels below the range, `255 - hi` above it. So a limit near the end of the scale fades
+/// over fewer levels, and Fuzziness 0 gives hard, inclusive limits. The fade is an S-curve, flat
+/// at both ends. Weights, width and curve are a fit to measured selections (#26931).
+pub fn tone_range(px: &[[f32; 4]], lo: f32, hi: f32, fuzziness: f32) -> Vec<f32> {
+    /// Levels: about a quarter of one step of a 16-bit document, and some thirty times the
+    /// rounding error of the weighted sum.
+    const ON_LIMIT: f32 = 1e-3;
+    let share = if fuzziness > 0.0 { (fuzziness / 100.0).min(1.0) } else { 0.0 };
     px.iter()
         .map(|&[r, g, b, a]| {
             if a <= 0.0 {
                 return 0.0;
             }
-            let l = (0.299 * r + 0.587 * g + 0.114 * b).clamp(0.0, 1.0) * 255.0;
-            let out = if l < lo {
-                lo - l
-            } else if l > hi {
-                l - hi
+            let tone = (0.3 * r + 0.59 * g + 0.11 * b).clamp(0.0, 1.0) * 255.0;
+            // Rounding in the weighted sum must not put a gray that sits on a limit outside it.
+            let (out, room) = if tone < lo - ON_LIMIT {
+                (lo - tone, lo)
+            } else if tone > hi + ON_LIMIT {
+                (tone - hi, 255.0 - hi)
             } else {
-                0.0
+                return 1.0;
             };
-            (1.0 - out / ramp).clamp(0.0, 1.0)
+            let width = share * room;
+            if out >= width {
+                return 0.0;
+            }
+            let u = 1.0 - out / width;
+            if u < 0.5 { 2.0 * u * u } else { 1.0 - 2.0 * (1.0 - u) * (1.0 - u) }
         })
         .collect()
 }
 
+#[cfg(test)]
+mod color_range_tonal_falloff_tests;
 mod distance;
 #[cfg(test)]
 mod ellipse_aa_edge_tests;
+#[cfg(test)]
+mod expand_octagon_tests;
 #[cfg(test)]
 mod feather_subpixel_radius_tests;
 
@@ -1582,18 +1598,29 @@ pub fn expand(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     morphology::modify(m, w, h, r, morphology::Kind::Expand)
 }
 
+/// Select › Modify › Expand: every pixel takes the highest strength found at `(dx, dy)` from it with
+/// `|dx| <= R`, `|dy| <= R` and `|dx| + |dy| <= R + ⌈R/2⌉`, where `R` is the whole part of `r` (#26982).
+/// Corners are cut at 45 degrees and soft edges move out unchanged; strokes use the round [`expand`].
+/// Invalid dimensions or nonfinite/negative radii return an empty buffer.
+pub fn expand_octagon(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
+    if w.checked_mul(h) != Some(m.len()) || !r.is_finite() || r < 0.0 {
+        return Vec::new();
+    }
+    // The octagon covers the whole buffer by then.
+    crate::matting::morph(m, w, h, (r as usize).min(w + h), true)
+}
+
 /// Shrinks the selection by `r` pixels.
 /// Invalid dimensions or nonfinite/negative radii return an empty buffer.
 pub fn contract(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     morphology::modify(m, w, h, r, morphology::Kind::Contract)
 }
 
-/// Select › Modify › Border: a soft band `2r` wide centred on the selection edge, as in
-/// Photoshop. A pixel `D` away (centre to centre) from the nearest pixel on the other side of the
-/// edge is selected `1 − (D − 1) / r`: fully at the edge, fading to nothing `r` pixels out on
-/// either side (measured on Photoshop 27.11, Border 4: 63, 127, 191, 255 | 255, 191, 127, 63
-/// across a straight edge, the same along the inside of a corner). It used to be a hard band
-/// `r` wide.
+/// Select › Modify › Border: a soft band centred on the selection edge. A pixel `D` away (centre to
+/// centre) from the nearest pixel on the other side of the edge is selected `1 − (D − 1) / r`: fully
+/// at the edge, fading to nothing `r` pixels out on either side. Around a single rectangle, whole
+/// widths up to 20 px fall by a whole number of levels per pixel instead, and odd ones have a single
+/// full pixel, the first one inside the edge, in a band `2r + 1` wide (#26935).
 /// Invalid dimensions or nonfinite/negative radii return an empty buffer.
 pub fn border(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     morphology::modify(m, w, h, r, morphology::Kind::Border)
@@ -1903,6 +1930,9 @@ impl ColorMatcher {
         self.tree.matches(&q, self.tol)
     }
 }
+
+#[cfg(test)]
+mod border_width_falloff_tests;
 
 #[cfg(test)]
 mod tests;

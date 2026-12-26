@@ -432,7 +432,7 @@ fn history(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<String> {
 }
 
 /// Photoshop's ⇧⌘K/U/B/I/: toggle All Caps, Underline, Faux Bold, Faux Italic and Strikethrough
-/// on the selected characters while typing, one step per press, and never reach the global
+/// on the selected characters while typing, all in the edit's one history step (#28582), and never reach the global
 /// ⇧⌘K/U/B/I (Color Settings, Desaturate, Auto Color, Inverse).
 #[test]
 fn type_tool_format_keys_toggle_character_styles() {
@@ -452,8 +452,8 @@ fn type_tool_format_keys_toggle_character_styles() {
         (Key::Slash, |s| s.strikethrough),
         (Key::Questionmark, |s| s.strikethrough),
     ];
+    let before = history(&h).len();
     for (key, has) in keys {
-        let before = history(&h).len();
         let was = has(&char_style(&h, id, 0));
         h.key_press_modifiers(cmd_shift, key);
         h.run_steps(2);
@@ -461,8 +461,8 @@ fn type_tool_format_keys_toggle_character_styles() {
         assert_eq!(has(&char_style(&h, id, 4)), !was, "{key:?}");
         assert!(!has(&char_style(&h, id, 6)), "{key:?} leaves the unselected characters");
         let steps = history(&h);
-        assert_eq!(steps.len(), before + 1, "{key:?}: one history step");
-        assert_eq!(steps.last().map(String::as_str), Some("Set Character Style"), "{key:?}");
+        assert_eq!(steps.len(), before + 1, "{key:?}: the edit's one history step");
+        assert_eq!(steps.last().map(String::as_str), Some("Edit Type Layer"), "{key:?}");
         assert!(!h.state().dialog_open(), "{key:?} must not open Color Settings");
         assert!(h.state().ui.text_edit.is_some());
     }
@@ -581,7 +581,7 @@ fn type_tool_format_keys_toggle_hyphenate() {
     h.key_press_modifiers(keys, Key::H);
     h.run_steps(2);
     assert_eq!([0, 5, 9].map(|c| para_style(&h, id, c).hyphenate), [false, false, false]);
-    assert_eq!(history(&h).len(), before + 3);
+    assert_eq!(history(&h).len(), before + 1, "the presses share the edit's one history step (#28582)");
 }
 
 /// The formatting keys never panic: an edit of a layer that has gone, or with no document.
@@ -674,9 +674,9 @@ fn esc_ends_a_pen_path_and_keeps_it() {
     assert_eq!(h.state().ui.selected_path.as_deref(), Some("work"));
 }
 
-/// A rotated view takes the first idle Esc; the next retains normal deselection.
+/// A rotated view takes the first idle Esc; the next leaves the selection alone (#17609, #33022).
 #[test]
-fn escape_resets_rotation_before_idle_deselection_for_paint_tools() {
+fn escape_resets_rotation_and_keeps_the_selection_for_paint_tools() {
     for tool in [crate::state::Tool::Brush, crate::state::Tool::Pencil] {
         let mut h = harness();
         h.state_mut().ui.tool = tool;
@@ -691,9 +691,8 @@ fn escape_resets_rotation_before_idle_deselection_for_paint_tools() {
         assert_eq!(h.state().session.active().unwrap().history.entries().len(), history, "view reset is not an edit");
         h.key_press(Key::Escape);
         h.run_steps(2);
-        // The Brush keeps the selection on an idle Esc (#17609); the Pencil deselects.
-        let kept = h.state().session.active().unwrap().doc.selection.is_some();
-        assert_eq!(kept, tool == crate::state::Tool::Brush, "{tool:?}: second Esc");
+        assert!(h.state().session.active().unwrap().doc.selection.is_some(), "{tool:?}: second Esc keeps the selection");
+        assert_eq!(h.state().session.active().unwrap().history.entries().len(), history, "{tool:?}: no Deselect state");
     }
 }
 
@@ -701,6 +700,8 @@ fn escape_resets_rotation_before_idle_deselection_for_paint_tools() {
 #[test]
 fn escape_deselects_when_nothing_else_needs_cancelling() {
     let mut h = harness();
+    // The Move tool's and the marquees' idle Esc keeps the selection (#28387, #33060).
+    h.state_mut().ui.tool = crate::state::Tool::Lasso;
     h.state_mut().run("select.all", json!({})).unwrap();
     h.run_steps(1);
     assert!(h.state().session.active().unwrap().doc.selection.is_some());

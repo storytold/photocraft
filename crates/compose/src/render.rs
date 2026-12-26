@@ -2,7 +2,7 @@ use photocraft_doc::LayerId;
 
 use super::composite::{composite_stack_at, composite_stack_at_with};
 use super::content::RENDER_TILE;
-use super::ctx::{Ctx, HazeByLayer, RenderVectorMasks, prepare_effects_with, prepare_tones};
+use super::ctx::{Ctx, Found, HazeByLayer, RenderVectorMasks, prepare_effects_with, prepare_tones};
 use super::prefix::Prepared;
 use super::{
     Buffer, BufferAlloc, Document, FallibleBufferAlloc, InfallibleBufferAlloc, Layer, LayerContent, PrefixCache, Rect, Surface, adjust, advanced, cmyk,
@@ -26,7 +26,7 @@ pub(crate) fn visible_layers(layers: &[Layer]) -> Vec<&Layer> {
 }
 
 /// Composite the whole document over `rect`, in parallel 256² tiles on
-/// native targets (single-threaded on wasm).
+/// native targets (one after another on wasm and with [`super::set_multithreaded`] off).
 pub fn render(doc: &Document, rect: Rect) -> Buffer {
     render_tiled(doc, rect, RENDER_TILE)
 }
@@ -41,6 +41,15 @@ pub fn render_tiled(doc: &Document, rect: Rect, tile: i32) -> Buffer {
     let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
     let cx = Ctx::for_doc(doc, &patterns);
     render_tiled_with(doc, rect, tile, &cx)
+}
+
+/// Render a temporary RGB transform preview containing raster proxies of plain groups. Their
+/// gradient strokes span `canvas`, the original document's canvas in work pixels, while all
+/// other layout and compositing still use `doc`.
+pub fn render_with_proxy_group_strokes(doc: &Document, rect: Rect, groups: &[photocraft_doc::LayerId], canvas: Rect) -> Buffer {
+    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
+    let cx = Ctx { proxy_group_stroke_frame: Some((groups, canvas)), ..Ctx::for_doc(doc, &patterns) };
+    render_tiled_with(doc, rect, RENDER_TILE, &cx)
 }
 
 pub(crate) fn render_tiled_with(doc: &Document, rect: Rect, tile: i32, cx: &Ctx) -> Buffer {
@@ -88,6 +97,16 @@ pub fn spatial_reach_in(layers: &[Layer]) -> i32 {
     summed(layers, adjust::spatial_reach).min(adjust::WHOLE_IMAGE_REACH)
 }
 
+/// [`spatial_reach_in`] of the layers a change to layer `id` passes through: those above it, in its
+/// group and around that. A change to a layer's own pixels or mask leaves what the layers beneath
+/// it, and the layer itself, read as it was. `None` when `id` is not in `layers`.
+pub fn spatial_reach_above(layers: &[Layer], id: LayerId) -> Option<i32> {
+    layers.iter().enumerate().find_map(|(i, l)| {
+        let inside = if l.id == id { 0 } else { spatial_reach_above(l.children()?, id)? };
+        Some(inside.saturating_add(spatial_reach_in(layers.get(i + 1..).unwrap_or_default())))
+    })
+}
+
 fn summed(layers: &[Layer], reach: fn(&photocraft_doc::Adjustment) -> i32) -> i32 {
     visible_layers(layers)
         .iter()
@@ -116,23 +135,36 @@ struct HazeMemo {
     key: Document,
     limit: Rect,
     mode: photocraft_color::ColorMode,
+    /// [`Ctx::proxy_group_stroke_frame`]: it moves the colours of those strokes.
+    stroke_frame: Option<(Vec<LayerId>, Rect)>,
     /// [`photocraft_raster::spill::read_error_generation`]: a scratch tile that failed or
     /// recovered since reads other pixels, although the document compares equal.
     scratch: u64,
     colours: HazeByLayer,
 }
 static HAZE_MEMO: std::sync::Mutex<Option<HazeMemo>> = std::sync::Mutex::new(None);
+/// How often a document was forgotten ([`forget_haze`]) or a remembered value dropped
+/// ([`retain_haze`]); read and changed under the lock of [`HAZE_MEMO`]. A render that was finding
+/// its colours meanwhile doesn't keep them: its document may be the closed one. A [`retain_haze`]
+/// that drops nothing doesn't count, so the per-pass prune leaves the renders of open documents be.
+static HAZE_CLEARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Drops the remembered haze colours (and the document copy that goes with them) when they are
-/// of document `doc`, closed or replaced.
+/// of document `doc`, closed or replaced. A render of `doc` that is finding its colours now
+/// doesn't keep them either.
 pub fn forget_haze(doc: photocraft_doc::DocId) {
-    retain_haze(|d| d != doc);
+    let mut memo = HAZE_MEMO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    HAZE_CLEARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if memo.as_ref().is_some_and(|m| m.key.id == doc) {
+        *memo = None;
+    }
 }
 
 /// Drops the remembered haze colours unless they are of a document `keep` accepts (the open ones).
 pub fn retain_haze(keep: impl FnOnce(photocraft_doc::DocId) -> bool) {
     let mut memo = HAZE_MEMO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if memo.as_ref().is_some_and(|m| !keep(m.key.id)) {
+        HAZE_CLEARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         *memo = None;
     }
 }
@@ -141,32 +173,40 @@ pub fn retain_haze(keep: impl FnOnce(photocraft_doc::DocId) -> bool) {
 /// topmost one that holds a Dehaze layer and the layers clipped to it (a group with one renders
 /// isolated, which changes what an adjustment inside it reads). A layer's haze colour is found
 /// from its input, which only the layers below it make, so an edit above that cut leaves the
-/// key, and the colours, as they were. So do the topmost Dehaze layer's own sliders, and what
+/// key, and the colours, as they were. So do the topmost Dehaze layer's own sliders and masks (a
+/// stroke of the Adjustment Brush paints one), and what
 /// never reaches a composite (as in `PrefixCache::prepare`).
-fn haze_key(doc: &Document) -> Document {
+fn haze_key(doc: &Document) -> (Document, Option<LayerId>) {
     let top = doc.layers.iter().rposition(|l| l.visible && !whole_image_layers(std::slice::from_ref(l)).is_empty());
     let n = top.map_or(0, |i| i + 1 + doc.layers.iter().skip(i + 1).take_while(|l| l.clipped).count());
     let mut key = doc.clone();
     key.layers.truncate(n);
-    settle_topmost(&mut key.layers);
+    let topmost = settle_topmost(&mut key.layers);
     key.selection = None;
     key.guides = Default::default();
     key.paths = Vec::new();
     key.notes = Vec::new();
     key.measurement = Default::default();
     key.name = String::new();
-    key
+    (key, topmost)
 }
 
-/// Sets the topmost visible Dehaze layer of `layers` to fixed sliders; whether there was one.
-fn settle_topmost(layers: &mut [Layer]) -> bool {
-    layers.iter_mut().rev().filter(|l| l.visible).any(|l| match &mut l.content {
+/// Sets the topmost visible Dehaze or Light layer of `layers` to fixed sliders without masks; its
+/// id, if there is one.
+fn settle_topmost(layers: &mut [Layer]) -> Option<LayerId> {
+    layers.iter_mut().rev().filter(|l| l.visible).find_map(|l| match &mut l.content {
         LayerContent::Adjustment(a) if adjust::whole_image(a) => {
-            *a = photocraft_doc::Adjustment::ClarityDehaze { clarity: 0.0, dehaze: 1.0 };
-            true
+            use photocraft_doc::Adjustment;
+            *a = match a {
+                Adjustment::Light { .. } => Adjustment::Light { exposure: 0.0, contrast: 1.0, highlights: 0.0, shadows: 0.0, whites: 0.0, blacks: 0.0 },
+                _ => Adjustment::ClarityDehaze { clarity: 0.0, dehaze: 1.0 },
+            };
+            l.mask = None;
+            l.vector_mask = None;
+            Some(l.id)
         }
         LayerContent::Group(g) => settle_topmost(&mut g.children),
-        _ => false,
+        _ => None,
     })
 }
 
@@ -189,12 +229,13 @@ fn haze_factor(limit: Rect) -> u32 {
 }
 
 /// The haze colours of `doc`'s Dehaze layers, from one render of `limit` in `cx`'s modes: each
-/// layer there sees its whole input. Without the layers the render never reached (hidden by a
-/// mask, say).
+/// layer there sees its whole input. `stroke_frame` is `cx`'s, in `doc`'s pixels. Without the
+/// layers the render never reached (hidden by a mask, say).
 fn found_haze<'a, A: BufferAlloc>(
     doc: &'a Document,
     limit: Rect,
     cx: &Ctx,
+    stroke_frame: Option<super::ctx::ProxyStrokeFrame<'a>>,
     patterns: &'a pattern::PreparedPatterns<'a>,
     alloc: &A,
 ) -> Result<HazeByLayer, A::Error> {
@@ -204,6 +245,7 @@ fn found_haze<'a, A: BufferAlloc>(
         transfer: cx.transfer,
         curve_levels: cx.curve_levels,
         doc: cx.doc.map(|_| doc),
+        proxy_group_stroke_frame: stroke_frame,
         ..Ctx::for_doc(doc, patterns)
     };
     recorder.set_fx_clip(limit);
@@ -217,10 +259,12 @@ fn found_haze<'a, A: BufferAlloc>(
 fn found_haze_reduced<A: BufferAlloc>(doc: &Document, k: u32, limit: Rect, wanted: &[LayerId], cx: &Ctx, alloc: &A) -> Result<HazeByLayer, A::Error> {
     let s = i32::try_from(k).unwrap_or(i32::MAX);
     let up = |v: i32| v.div_euclid(s) + i32::from(v.rem_euclid(s) != 0);
-    let area = Rect::new(limit.x0.div_euclid(s), limit.y0.div_euclid(s), up(limit.x1), up(limit.y1));
+    let reduce = |r: Rect| Rect::new(r.x0.div_euclid(s), r.y0.div_euclid(s), up(r.x1), up(r.y1));
+    let area = reduce(limit);
+    let stroke_frame = cx.proxy_group_stroke_frame.map(|(ids, canvas)| (ids, reduce(canvas)));
     let find = |small: &Document| {
         let patterns = pattern::PreparedPatterns::new(&small.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(small);
-        found_haze(small, area, cx, &patterns, alloc)
+        found_haze(small, area, cx, stroke_frame, &patterns, alloc)
     };
     let mut small = super::proxy::proxy_document(doc, k);
     scale_vector_masks(&mut small.layers, 1.0 / f64::from(k));
@@ -231,10 +275,17 @@ fn found_haze_reduced<A: BufferAlloc>(doc: &Document, k: u32, limit: Rect, wante
         let more = find(&small)?;
         // Still not reached (its group's few pixels are gone too, say): white, so that every tile
         // at least uses the same colour.
-        colours.extend(missing.iter().map(|id| ((*id, 0), [1.0; 3])));
+        colours.extend(missing.iter().map(|id| ((*id, 0), Found::Haze([1.0; 3]))));
         colours.extend(more.into_iter().filter(|((id, _), _)| missing.contains(id)));
     }
-    Ok(colours)
+    // A Light layer's image was measured on the reduced document: its cells stand for `limit`.
+    Ok(colours
+        .into_iter()
+        .map(|(key, found)| match found {
+            Found::Light(image) => (key, Found::Light(image.of_larger(limit))),
+            haze @ Found::Haze(_) => (key, haze),
+        })
+        .collect())
 }
 
 /// Scales the vector masks a proxy leaves in document coordinates (it moves a frame's itself).
@@ -277,26 +328,56 @@ fn prepare_haze<A: BufferAlloc>(doc: &Document, limit: Rect, cx: &Ctx, alloc: &A
     if wanted.is_empty() || cx.haze.prepared() {
         return Ok(());
     }
-    let key = haze_key(doc);
+    let (key, topmost) = haze_key(doc);
     let scratch = spill::read_error_generation();
-    let remembered = {
+    let cleared = || HAZE_CLEARED.load(std::sync::atomic::Ordering::Relaxed);
+    let (remembered, cleared_before) = {
         let memo = HAZE_MEMO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        memo.as_ref().filter(|m| m.scratch == scratch && m.limit == limit && m.mode == cx.mode && m.key == key).map(|m| m.colours.clone())
+        let found = memo
+            .as_ref()
+            .filter(|m| {
+                let framed = m.stroke_frame.as_ref().map(|(ids, canvas)| (ids.as_slice(), *canvas));
+                m.scratch == scratch && m.limit == limit && m.mode == cx.mode && framed == cx.proxy_group_stroke_frame && m.key == key
+            })
+            .map(|m| m.colours.clone());
+        (found, cleared())
     };
     let colours = match remembered {
         Some(colours) => colours,
         None => {
             let k = haze_factor(limit);
-            let colours = if k == 1 { found_haze(doc, limit, cx, cx.patterns, alloc)? } else { found_haze_reduced(doc, k, limit, &wanted, cx, alloc)? };
+            let mut colours = if k == 1 {
+                found_haze(doc, limit, cx, cx.proxy_group_stroke_frame, cx.patterns, alloc)?
+            } else {
+                found_haze_reduced(doc, k, limit, &wanted, cx, alloc)?
+            };
+            // The key leaves out the topmost layer's masks, so what is kept with it must hold that
+            // layer even while they hide it all (the Adjustment Brush's before its first dab).
+            if let Some(top) = topmost.filter(|id| !colours.contains_key(&(*id, 0))) {
+                let mut shown = doc.clone();
+                unmask(&mut shown.layers, &[top]);
+                colours.extend(found_haze(&shown, limit, cx, cx.proxy_group_stroke_frame, cx.patterns, alloc)?.into_iter().filter(|((id, _), _)| *id == top));
+            }
             // Not kept when a scratch tile was unreadable: the colours may be of its placeholder.
             if !spill::any_failed() && spill::read_error_generation() == scratch {
-                let memo = HazeMemo { key, limit, mode: cx.mode, scratch, colours: colours.clone() };
-                *HAZE_MEMO.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(memo);
+                let stroke_frame = cx.proxy_group_stroke_frame.map(|(ids, canvas)| (ids.to_vec(), canvas));
+                let memo = HazeMemo { key, limit, mode: cx.mode, stroke_frame, scratch, colours: colours.clone() };
+                let mut kept = HAZE_MEMO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if cleared() == cleared_before {
+                    *kept = Some(memo);
+                }
             }
             colours
         }
     };
-    *cx.haze.colours.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(colours);
+    let lights: Vec<_> = visible_layers(&doc.layers)
+        .into_iter()
+        .filter_map(|l| match &l.content {
+            LayerContent::Adjustment(a) => Some((l.id, adjust::light::controls(a)?)),
+            _ => None,
+        })
+        .collect();
+    cx.haze.supply(colours, &lights);
     Ok(())
 }
 
@@ -320,6 +401,18 @@ fn crop<A: BufferAlloc>(b: &Buffer, t: Rect, alloc: &A) -> Result<Buffer, A::Err
 /// over [`margin_area`] (cut at `limit`) and cut back to `t`; the prefix cache holds tiles without one, so it is
 /// not used then.
 fn render_tile<A: BufferAlloc>(
+    doc: &Document,
+    t: Rect,
+    margin: i32,
+    limit: Rect,
+    cx: &Ctx,
+    prefix: Option<(&PrefixCache, Prepared)>,
+    alloc: &A,
+) -> Result<Buffer, A::Error> {
+    super::ctx::root_haze_pass(|| render_tile_in_pass(doc, t, margin, limit, cx, prefix, alloc))
+}
+
+fn render_tile_in_pass<A: BufferAlloc>(
     doc: &Document,
     t: Rect,
     margin: i32,
@@ -381,7 +474,7 @@ fn tile_rects(rect: Rect, tile: i32) -> Vec<Rect> {
     out
 }
 
-fn render_tiled_with_alloc<A: BufferAlloc + Sync>(
+pub(crate) fn render_tiled_with_alloc<A: BufferAlloc + Sync>(
     doc: &Document,
     rect: Rect,
     tile: i32,
@@ -491,7 +584,7 @@ fn render_tiled_within<A: BufferAlloc + Sync>(
     };
     let band_len = w.saturating_mul(tile as usize).min(out.px.len()).max(1);
     #[cfg(not(target_arch = "wasm32"))]
-    {
+    if super::multithreaded() {
         use rayon::prelude::*;
         let bands = rect.height().div_ceil(tile as u32) as usize;
         if bands >= 2 * rayon::current_num_threads() {
@@ -519,8 +612,8 @@ fn render_tiled_within<A: BufferAlloc + Sync>(
                 })
             })?;
         }
+        return Ok(out);
     }
-    #[cfg(target_arch = "wasm32")]
     for (i, band) in out.px.chunks_mut(band_len).enumerate() {
         let y0 = rect.y0 + i as i32 * tile;
         for t in band_tiles(y0) {
@@ -791,6 +884,7 @@ pub fn render_layer(layer: &Layer, rect: Rect) -> Buffer {
             tone_luts: prepare_tones(std::slice::from_ref(layer), 0),
             curve_levels: true,
             doc: None,
+            proxy_group_stroke_frame: None,
             layer_keys: Default::default(),
             haze: Default::default(),
         },
@@ -1041,26 +1135,26 @@ mod fallible_bands_tests {
     #[test]
     fn edits_above_the_topmost_dehaze_layer_keep_the_haze_key() {
         let doc = document();
-        let key = haze_key(&doc);
+        let key = haze_key(&doc).0;
         assert_eq!(key.layers.len(), 2, "the key stops at the Dehaze layer");
 
         let mut above = doc.clone();
         above.layers[2] = fill("above", 0.75);
         above.layers.push(fill("another", 0.1));
-        assert!(haze_key(&above) == key, "a change above the Dehaze layer leaves the colours as they were");
+        assert!(haze_key(&above).0 == key, "a change above the Dehaze layer leaves the colours as they were");
 
         let mut below = doc.clone();
         below.layers[0] = fill("below", 0.6);
-        assert!(haze_key(&below) != key, "a change below it can change the colours");
+        assert!(haze_key(&below).0 != key, "a change below it can change the colours");
 
         let mut own = doc.clone();
         own.layers[1].content = LayerContent::Adjustment(Adjustment::ClarityDehaze { clarity: 0.0, dehaze: 60.0 });
-        assert!(haze_key(&own) == key, "the topmost layer's own sliders don't change its input");
+        assert!(haze_key(&own).0 == key, "the topmost layer's own sliders don't change its input");
 
         let mut lower = doc.clone();
         lower.layers.insert(1, own.layers[1].clone());
         let mut lower_moved = lower.clone();
         lower_moved.layers[1].content = LayerContent::Adjustment(Adjustment::ClarityDehaze { clarity: 0.0, dehaze: 20.0 });
-        assert!(haze_key(&lower_moved) != haze_key(&lower), "a lower one's sliders change what the topmost reads");
+        assert!(haze_key(&lower_moved).0 != haze_key(&lower).0, "a lower one's sliders change what the topmost reads");
     }
 }

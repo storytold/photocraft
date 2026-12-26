@@ -515,7 +515,12 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         app.move_preview = None;
         return None;
     };
-    let aim = if app.vector_mask_targeted() { MoveAim::VectorMask } else { MoveAim::from(app.layer_mask_targeted()) };
+    // The target the release's `layer.translate` gets.
+    let aim = match app.with_mask_target("layer.translate", json!({})).get("target").and_then(serde_json::Value::as_str) {
+        Some("vectorMask") => MoveAim::VectorMask,
+        Some("mask") => MoveAim::Mask,
+        _ => MoveAim::Layer,
+    };
     let st = app.session.documents().get(idx)?;
     let (doc_id, revision, doc) = (st.doc.id, st.revision, st.doc.clone());
     let pattern = app.ui.view.pattern_preview;
@@ -601,6 +606,8 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
             pattern,
         });
     }
+    // The size from which the canvas redraws a step in the background, while such a redraw has shown nothing yet.
+    let pending = app.gpu.as_ref().filter(|_| crate::background_redraw::view_pending(app, doc_id)).map(|gpu| gpu.defer_px());
     let p = app.move_preview.as_mut()?;
     if p.too_big {
         // Once its snapshot is ready (and the pointer has moved), the canvas shows the document
@@ -626,6 +633,16 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     }
     if offset == (0, 0) && p.offsets.is_empty() {
         return None;
+    }
+    // A step would start the running redraw over: faster than it draws, the drag showed nothing until it
+    // stopped. The canvas stays at the last step until its picture (or, with none to come, the blocks
+    // in view of its change) lands, which asks for the next frame. The wait is sized on what the canvas
+    // would redraw for the step, as `damage` and `damage_since` size it: where the layers are shown and
+    // would be, widened by the effects' reach, not on one position alone.
+    if let (Some(limit), Some(shown), Some(&last)) = (pending, &p.shown, p.offsets.last())
+        && step_redraw(p, last, offset, crate::canvas::textures::effect_reach(&doc.layers)).is_none_or(|r| r.size().area() >= limit)
+    {
+        return Some((shown.clone(), p.key()));
     }
     if p.offsets.last() != Some(&offset) {
         let t0 = crate::gpu_canvas::now_ms();
@@ -863,6 +880,21 @@ fn floating_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u
     }
     let p = app.move_preview.as_ref()?;
     Some((p.shown.clone()?, p.key()))
+}
+
+/// The region the canvas redraws for a step of the drag from the layers at offset `from` to the ones at
+/// `to`: the union of where they are at both (an empty side skipped, as in [`damage`]), widened by
+/// `reach` unless empty (as `damage_since` does). `None` when the area is not known.
+fn step_redraw(p: &MovePreview, from: (i32, i32), to: (i32, i32), reach: i32) -> Option<Rect> {
+    let (a, b) = (p.area(from)?, p.area(to)?);
+    let r = if a.is_empty() {
+        b
+    } else if b.is_empty() {
+        a
+    } else {
+        a.union(&b)
+    };
+    Some(if r.is_empty() { r } else { r.inflate(reach) })
 }
 
 /// What changed between preview (or document) key `seen` and `now` of the current Move drag on

@@ -3,7 +3,7 @@
 //!   document's colour table and every Bitmap pixel is 0 or 255.
 //! - Opacity < 50 % changes no pixel (still records "History Brush"); opacity >= 50 % copies full
 //!   source pixels.
-//! - Flow 1 % at opacity 100 paints full source pixels on a single click.
+//! - Flow is ignored: 1 % at opacity 100 paints full source pixels, on a click and on a drag (#27100).
 //! - Bitmap Darken and Lighten compare pixel by pixel.
 //! - RGB, Grayscale, CMYK and Lab documents paint as today.
 
@@ -171,13 +171,27 @@ fn bitmap_darken_and_lighten_compare_pixel_by_pixel_and_other_modes_unchanged() 
 }
 
 #[test]
-fn indexed_low_flow_drag_keeps_the_blended_restore() {
-    // Not measured in #17837: a drag of low-flow dabs keeps today's fractional restore, so the
-    // middle of the drag moves part of the way from red toward the grey source.
-    let mut s = indexed_session();
-    s.execute("paint.historyBrush", json!({"points": [[20, 40], [30, 40]], "size": 20, "hardness": 100, "opacity": 100, "flow": 10, "snapshot": 0})).unwrap();
-    let got = rgb8(&s, 25, 40);
-    assert!(got != RED && got != GREY, "a low-flow drag restores part of the way, got {got:?}");
+fn a_low_flow_drag_paints_what_a_full_flow_drag_paints() {
+    // #27100: Flow is ignored on a drag as on a click, so no blend of the old and the source
+    // colour is left outside the colour table, and no grey in a Bitmap document.
+    let sessions: [NamedSession; 2] = [("Indexed", indexed_session), ("Bitmap", || bitmap_session("#ffffff"))];
+    for (name, session) in sessions {
+        let drag = |flow: i32, opacity: i32| {
+            let mut s = session();
+            let p = json!({"points": [[20, 40], [60, 44]], "size": 20, "hardness": 0, "opacity": opacity, "flow": flow, "snapshot": 0});
+            s.execute("paint.historyBrush", p).unwrap();
+            assert_eq!(s.active().unwrap().history.entries().last().map(String::as_str), Some("History Brush"));
+            snapshot_pixels(&s)
+        };
+        let untouched = snapshot_pixels(&session());
+        let full = drag(100, 100);
+        assert_ne!(full, untouched, "{name}: the full-Flow drag paints");
+        for flow in [1, 10, 50] {
+            assert_eq!(drag(flow, 100), full, "{name}: a Flow {flow} % drag paints whole source pixels");
+            assert_eq!(drag(flow, 50), full, "{name}: also at opacity 50, Flow {flow} %");
+            assert_eq!(drag(flow, 49), untouched, "{name}: opacity 49 paints nothing at Flow {flow} %");
+        }
+    }
 }
 
 #[test]
@@ -248,13 +262,15 @@ fn doc_pixels(doc: &Document) -> Vec<[u8; 3]> {
 
 #[test]
 fn threshold_live_preview_shows_what_is_committed() {
-    // #20096: the live preview of a Threshold stroke (a click, or a Flow 100 % drag) paints the
+    // #20096: the live preview of a Threshold stroke (a click or a drag, at any Flow) paints the
     // same hard, all-or-nothing pixels the command commits.
     use crate::retouch_cmds::LiveRetouch;
     let strokes = [
         json!({"points": [[30, 40], [50, 44]], "size": 20, "hardness": 0, "opacity": 70, "snapshot": 0}),
         json!({"points": [[30, 40], [50, 44]], "size": 20, "hardness": 0, "opacity": 40, "snapshot": 0}),
         json!({"points": [[40, 40]], "size": 20, "hardness": 0, "opacity": 100, "flow": 10, "snapshot": 0}),
+        json!({"points": [[30, 40], [50, 44]], "size": 20, "hardness": 0, "opacity": 100, "flow": 1, "snapshot": 0}),
+        json!({"points": [[30, 40], [50, 44]], "size": 20, "hardness": 100, "opacity": 49, "flow": 50, "snapshot": 0}),
     ];
     let sessions: [NamedSession; 2] = [("Indexed", indexed_session), ("Bitmap", || bitmap_session("#ffffff"))];
     for (name, session) in sessions {
