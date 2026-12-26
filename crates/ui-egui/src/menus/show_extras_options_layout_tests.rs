@@ -24,8 +24,15 @@ fn the_boxes_stand_in_two_columns_under_the_text_and_tab_goes_down_each() {
     }
     assert!(first.iter().all(|left| left.right() < second[0].left()), "the columns stand side by side: {rects:?}");
     assert!((first[0].top() - second[0].top()).abs() < 1.0, "the shorter column starts at the top: {rects:?}");
-    let text = h.get_by_label_contains("the checked items").rect();
-    assert!(text.bottom() <= first[0].top(), "the text is above the boxes: {text:?}");
+    for text in ["the checked items", "Unchecked items"] {
+        let rect = h.get_by_label_contains(text).rect();
+        assert!(rect.bottom() <= first[0].top(), "`{text}` is above the boxes: {rect:?}");
+    }
+    let buttons = ["OK", "Cancel"];
+    for button in buttons {
+        let rect = h.get_by_role_and_label(Role::Button, button).rect();
+        assert!(rects.iter().all(|check| check.bottom() <= rect.top()), "{button} is below the boxes: {rect:?}");
+    }
 
     h.get_by_role_and_label(Role::CheckBox, labels[0]).focus();
     h.run_steps(2);
@@ -34,13 +41,16 @@ fn the_boxes_stand_in_two_columns_under_the_text_and_tab_goes_down_each() {
         h.key_press(egui::Key::Tab);
         h.run_steps(2);
     }
+    assert!(buttons.iter().any(|button| h.get_by_role_and_label(Role::Button, button).is_focused()), "Tab goes on to the buttons");
 
-    // A box changes the choice OK applies.
-    let before = h.state().ui.view.in_extras;
-    h.get_by_role_and_label(Role::CheckBox, "Notes").click();
-    h.run_steps(3);
+    // A box of each column changes its own item in the choice OK applies, and no other.
+    let mut expected = serde_json::to_value(h.state().ui.view.in_extras).unwrap();
+    for (key, label) in [extras_options()[1], extras_options()[labels.len() - 1]] {
+        expected[key] = json!(!expected[key].as_bool().unwrap());
+        h.get_by_role_and_label(Role::CheckBox, label).click();
+        h.run_steps(3);
+    }
     crate::dialogs::testing::confirm(h.state_mut(), id).expect("OK is accepted");
     h.run_steps(3);
-    let after = h.state().ui.view.in_extras;
-    assert_eq!((after.notes, after.count), (!before.notes, before.count));
+    assert_eq!(serde_json::to_value(h.state().ui.view.in_extras).unwrap(), expected);
 }

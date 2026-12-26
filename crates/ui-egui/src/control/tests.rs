@@ -498,7 +498,8 @@ fn shell_dialogs_are_listed_and_driven_through_ui_dialog() {
     assert!(app.ui.view.in_extras.notes);
     let id = top_dialog(&mut app, &ctx)["id"].clone();
     assert_eq!(call(&mut app, &ctx, "ui.dialog.set", json!({"dialog": id, "field": "notes", "value": false}))["ok"], true);
-    assert_eq!(top_dialog(&mut app, &ctx)["fields"]["notes"], false);
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.set", json!({"dialog": id, "field": "notes", "value": "yes"}))["ok"], false);
+    assert_eq!(top_dialog(&mut app, &ctx)["fields"]["notes"], false, "a value a box can't take changes nothing");
     assert_eq!(call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": id}))["ok"], true);
     assert!(!app.ui.view.in_extras.notes && dialogs(&mut app, &ctx).is_empty());
     // An OK that fails keeps the dialog open and says why. Pixel Aspect Ratio needs an open document (#19551).

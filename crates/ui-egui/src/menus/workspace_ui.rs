@@ -12,7 +12,7 @@ use craft::keymap::{CommandRef, Mods};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::overlay::{OverlayFit, ViewportShare};
 use craft::ui::contract::{Bind, CommandSet as _, Entry, Props as _, Show as _, ShowContainer as _};
-use craft::ui::dialog::{ButtonPlace, DialogResult, PromptAnswer, PromptChoice, StandardPrompt};
+use craft::ui::dialog::{ButtonPlace, DialogResult, FieldRefusal, PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::docking::{WorkspaceAsk, WorkspaceCommands, run_workspace, workspace_states};
 use craft::ui::layout::{CellAlign, GridFit};
 use craft::ui::layout_components::{Grid, Stack};
@@ -752,9 +752,9 @@ fn extras_columns(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomC
 /// Automation sets one checkbox: only a known item, and only to true or false.
 fn set_extras_item(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
     if !extras_options().iter().any(|(item, _)| *item == key) {
-        return Err(format!("`{key}` is not a Show Extras Options item"));
+        return Err(FieldRefusal::Unknown.message(key));
     }
-    let on = value.as_bool().ok_or_else(|| format!("`{key}` takes true or false"))?;
+    let on = value.as_bool().ok_or_else(|| FieldRefusal::Rejects(&value).message(key))?;
     fields.set(key, FieldValue::Bool(on));
     Ok(())
 }
