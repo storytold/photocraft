@@ -177,7 +177,6 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     PanelEntry {
         rows: crate::type_tool::paragraph_menu_ui::panel_rows,
         states: crate::type_tool::paragraph_menu_ui::source_states,
-        run: crate::type_tool::paragraph_menu_ui::run_fired,
         closing_rows_only: true,
         ..panel(
             "paragraph",
