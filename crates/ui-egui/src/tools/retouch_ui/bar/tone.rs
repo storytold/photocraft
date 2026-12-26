@@ -21,21 +21,16 @@ use crate::PhotocraftApp;
 use crate::option_cells::number;
 use crate::state::Tool;
 
-/// The Blur, Sharpen and Smudge tools' Painting Modes in the reference application's order
-/// (#12642, #12943, #12959), a separator between its groups.
+/// The Blur, Sharpen and Smudge tools' Mode list, a separator before Darken and before Hue.
 fn painting_modes() -> Vec<Entry<BlendMode>> {
-    let mode = |m: BlendMode| Entry::new(m, m.label());
-    vec![
-        mode(BlendMode::Normal),
-        Entry::separator(),
-        mode(BlendMode::Darken),
-        mode(BlendMode::Lighten),
-        Entry::separator(),
-        mode(BlendMode::Hue),
-        mode(BlendMode::Saturation),
-        mode(BlendMode::Color),
-        mode(BlendMode::Luminosity),
-    ]
+    let mut entries = Vec::new();
+    for m in crate::blend_keys::FOCUS_MODES {
+        if matches!(m, BlendMode::Darken | BlendMode::Hue) {
+            entries.push(Entry::separator());
+        }
+        entries.push(Entry::new(m, m.label()));
+    }
+    entries
 }
 
 /// The options of Dodge and Burn.
