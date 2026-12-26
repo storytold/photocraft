@@ -206,7 +206,7 @@ fn a_confirm_over_control_names_the_question_and_the_reopened_dialog() {
     let mut h = harness();
     let dialog = pick_over_control(&mut h, "Motion");
     // With another question open the dialog cannot ask, so it stays.
-    alerts::ask_reset_warning_dialogs(h.state_mut());
+    alerts::ask_reset_warning_dialogs(h.state_mut(), None);
     h.run_steps(4);
     let refused = control(&mut h, "ui.dialog.confirm", json!({"dialog": dialog}));
     assert!(refused["ok"] == false && chosen(&h) == Some(json!({"name": "Motion"})), "{refused}");
