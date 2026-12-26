@@ -1263,8 +1263,6 @@ mod navigator_gpu_tests;
 #[cfg(test)]
 mod character_styles_modifier_click_tests;
 #[cfg(test)]
-mod paragraph_styles_modifier_click_tests;
-#[cfg(test)]
 mod color_picker_drag_tests;
 #[cfg(test)]
 mod color_picker_position_memory_tests;
@@ -1276,6 +1274,8 @@ mod crystallize_slider_whole_numbers_tests;
 mod dialog_title_ellipsis_tests;
 #[cfg(test)]
 mod displace_scripted_values_tests;
+#[cfg(test)]
+mod paragraph_styles_modifier_click_tests;
 
 #[cfg(test)]
 mod profile_open_tests;
