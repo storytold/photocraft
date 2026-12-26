@@ -286,6 +286,15 @@ fn selection_targets(id: &str) -> Option<Targets> {
 /// runs on all of them is greyed only when none of them can take it (the active layer alone must
 /// not decide). Everything else, and a single selected layer, is judged by the active layer.
 pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Option<&Layer>, id: &str) -> bool {
+    // A type layer and a shape layer selected together grey Rasterize › Shape, whichever is active (#30596). Every other
+    // mix isn't measured and follows the rule below.
+    if id == "layer.rasterize.shape"
+        && let [a, b] = selected
+        && let (Some(a), Some(b)) = (doc.layer(*a), doc.layer(*b))
+        && matches!((&a.content, &b.content), (LayerContent::Text(_), LayerContent::Shape(_)) | (LayerContent::Shape(_), LayerContent::Text(_)))
+    {
+        return true;
+    }
     // The reference application refuses Group from Layers whenever the Background is among the
     // selected layers, not only when it is the active one.
     if id == "layer.new.groupFromLayers" && selected.iter().filter_map(|l| doc.layer(*l)).any(|l| crate::doc_props_ui::is_background(doc, l)) {
