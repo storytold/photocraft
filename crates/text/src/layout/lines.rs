@@ -782,7 +782,7 @@ impl Para<'_> {
         // A line wider than its room keeps its start edge. Line breaking doesn't count kerning, so
         // a line that fits without it stays aligned, however wide it kerns.
         let fits = free >= -1e-3 || free + kerning >= -1e-3;
-        let factor = match self.ps.align {
+        let factor = match self.wrapped_align() {
             TextAlign::Left if fits => 0.0,
             TextAlign::Center if fits => 0.5,
             TextAlign::Right if fits => 1.0,

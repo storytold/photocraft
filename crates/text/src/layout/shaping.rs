@@ -917,12 +917,22 @@ impl<'a> Para<'a> {
         None
     }
 
+    /// The side the lines of box and area text are set to. A paragraph set right-to-left keeps Left
+    /// as its stored alignment, but its lines start at the right edge (#31461). Vertical type and a
+    /// direction taken from the text (Auto) keep the stored side.
+    pub(super) fn wrapped_align(&self) -> TextAlign {
+        match self.ps.align {
+            TextAlign::Left if self.ps.direction == TextDirection::Rtl && !self.env.vertical => TextAlign::Right,
+            align => align,
+        }
+    }
+
     /// How parley aligns the paragraph's lines.
     pub(super) fn alignment(&self) -> Alignment {
         if !self.env.wraps {
             return Alignment::Left;
         }
-        match self.ps.align {
+        match self.wrapped_align() {
             TextAlign::Left => Alignment::Left,
             TextAlign::Center => Alignment::Center,
             TextAlign::Right => Alignment::Right,
