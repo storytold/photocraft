@@ -108,6 +108,9 @@ impl PhotocraftApp {
             // The Layers panel targets a vector mask: the Rotate/Flip presets turn its path
             // alone, whether it is linked or not (#12283).
             "vectorMask"
+        } else if id == "paint.remove" && photocraft_engine::channel_cmds::remove_fills_pixels(&self.session, &params) {
+            // The Remove tool leaves a pixel layer's selected mask alone (#32972).
+            return params;
         } else if self.layer_mask_targeted_with_fallbacks(!layer_itself && !mixer_content, !mixer_content) {
             "mask"
         } else {

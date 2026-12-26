@@ -189,6 +189,9 @@ pub struct Stylus {
     /// Time in milliseconds of each point of the current drag (parallel to its points), from the
     /// pointers' times. Speed spacing, airbrush build-up and smoothing catch-up use it.
     pub(crate) times: Vec<f64>,
+    /// Tilt X, tilt Y where the last stroke ended (0, 0 for a mouse), recorded with `PhotocraftApp::last_stroke_end`
+    /// and read only while that holds a point.
+    pub(crate) stroke_end_tilt: [f32; 2],
 }
 
 impl Default for Stylus {
@@ -216,6 +219,7 @@ impl Stylus {
             pressure_present: Vec::new(),
             rotation_available: Vec::new(),
             times: Vec::new(),
+            stroke_end_tilt: [0.0; 2],
         }
     }
 }
@@ -377,6 +381,15 @@ impl Stylus {
         let s = sample.unwrap_or_default();
         self.stroke.push([s.tilt_x, s.tilt_y, s.rotation]);
         self.times.push(self.time_ms);
+    }
+
+    /// Records the click of a ⇧-click line after [`Self::begin_stroke`]. The line starts at the last stroke's end, with
+    /// the tilt the pen had there, so the tilt runs along it as the pressure does (#28524); rotation stays the click's.
+    pub(crate) fn connect_line(&mut self) {
+        if let Some([tilt_x, tilt_y, _]) = self.stroke.first_mut() {
+            [*tilt_x, *tilt_y] = self.stroke_end_tilt;
+        }
+        self.record_point();
     }
 
     /// Record a point the held pen repeats at `time_ms` (the pose stays the last pointer's).

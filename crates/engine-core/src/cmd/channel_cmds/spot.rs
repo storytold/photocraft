@@ -2,7 +2,7 @@ use super::manage::{fix_view_now, gray_document};
 use super::planes::{channel_format, edit_mode, plane_surface, read_plane, tone};
 use super::refs::{ChanRef, alpha_index, bad, gray_plane, native_pixels};
 use super::view::{ChannelTarget, ChannelView, color_names};
-use super::{AlphaChannel, ColorMode, DocState, Document, EngineError, Layer, Result, Session, Value, from_rgba, json};
+use super::{AlphaChannel, ColorMode, DocState, Document, EngineError, LAST_CHANNEL, Layer, Result, Session, Value, from_rgba, is_last_channel, json};
 
 /// Merge Spot Channel: flattens the image and prints the spot ink into the colour channels.
 pub(super) fn merge_spot(s: &mut Session, p: &Value) -> Result<Value> {
@@ -12,7 +12,10 @@ pub(super) fn merge_spot(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => alpha_index(doc, p, "channel", cmd)?,
         None => {
             let view = &s.active().ok_or(EngineError::NoDocument)?.channel_view;
-            view.refuse_all_inks(cmd)?;
+            // With one channel left, every ink is that channel: the last-channel refusal below is the reason.
+            if !is_last_channel(doc) {
+                view.refuse_all_inks(cmd)?;
+            }
             match view.target {
                 ChannelTarget::Alpha(i) => i,
                 _ => doc.channels.iter().position(|c| c.spot.is_some()).ok_or_else(|| bad(cmd, "no spot channel"))?,
@@ -20,6 +23,9 @@ pub(super) fn merge_spot(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     let (ink, solidity) = doc.channels[i].spot.ok_or_else(|| bad(cmd, "not a spot channel"))?;
+    if is_last_channel(doc) {
+        return Err(bad(cmd, LAST_CHANNEL));
+    }
     s.edit("Merge Spot Channel", |doc, active| {
         let area = doc.bounds();
         let fmt = doc.pixel_format();

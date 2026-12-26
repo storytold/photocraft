@@ -9,9 +9,11 @@ use crate::PhotocraftApp;
 use crate::panels::preset_browser;
 use crate::state::Tool;
 
-/// Options a tool preset neither stores nor applies: Gradient / Classic sits outside tool presets (#17494),
-/// and internal stroke-group memory belongs to preferences, not to any individual tool preset.
-const NOT_IN_PRESETS: &[&str] = &["gradient_classic", "shape_stroke_memory"];
+/// Options a tool preset neither stores nor applies, though Reset Tool resets them: the
+/// Gradient / Classic gradient mode sits outside the reference application's tool presets (#17494),
+/// and so does Path Selection's Constrain Path Dragging (#13279). The internal stroke-group memory
+/// belongs to preferences, not to any one tool's preset.
+const NOT_IN_PRESETS: &[&str] = &["gradient_classic", "path_constrain_dragging", "shape_stroke_memory"];
 
 /// Resize Windows to Fit lives in Preferences › Zoom Resizes Windows, not in [`crate::state::ToolOptions`].
 /// A Zoom preset still stores and restores it under this key (#18192).
