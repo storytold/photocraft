@@ -127,3 +127,50 @@ fn a_refused_call_leaves_a_floating_selection_floating() {
     assert_eq!((st.history.past_len(), st.revision), (steps, revision), "no Move step");
     assert!(crate::float_cmds::floating(st).is_some(), "the selection still floats");
 }
+
+/// A call whose target the runner would refuse (a locked or unfit layer, a mask or channel it can't write) is refused before
+/// a floating selection on the active layer drops, so the redo states stay.
+#[test]
+fn a_refused_target_leaves_a_floating_selection_and_the_redo_states() {
+    let mut s = session();
+    let new_layer = |s: &mut Session, command: &str| {
+        s.execute(command, json!({})).unwrap();
+        s.active().unwrap().active_layer.unwrap()
+    };
+    let pixel_locked = new_layer(&mut s, "layer.new.layer");
+    let all_locked = new_layer(&mut s, "layer.new.layer");
+    let fill = new_layer(&mut s, "layer.newFillLayer.solidColor");
+    new_layer(&mut s, "layer.new.layer");
+    s.edit("set up", |doc, active| {
+        doc.layer_mut(pixel_locked).unwrap().locks.pixels = true;
+        let layer = doc.layer_mut(all_locked).unwrap();
+        layer.locks.all = true;
+        layer.mask = Some(photocraft_doc::LayerMask::reveal_all());
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 10, 10), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    let st = s.active().unwrap();
+    assert!(st.history.can_redo());
+    let (steps, revision) = (st.history.past_len(), st.revision);
+    for (params, why) in [
+        (json!({"layer": pixel_locked.0}), "locked"),
+        (json!({"layer": all_locked.0}), "locked"),
+        (json!({"layer": all_locked.0, "target": "mask"}), "locked"),
+        (json!({"layer": fill.0}), "not a pixel layer"),
+        (json!({"layer": 9999}), "9999"),
+        (json!({"target": {"channel": 3}}), "channel"),
+    ] {
+        let mut params = params;
+        params["radius"] = json!(500);
+        let error = s.execute(SURFACE_BLUR, params.clone()).expect_err(why);
+        assert!(error.to_string().contains(why), "{params}: {error}");
+        let st = s.active().unwrap();
+        assert_eq!((st.history.past_len(), st.revision), (steps, revision), "{params}: no Move step");
+        assert!(st.history.can_redo() && crate::float_cmds::floating(st).is_some(), "{params}");
+    }
+}

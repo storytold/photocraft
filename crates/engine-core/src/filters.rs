@@ -556,7 +556,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             let locks = doc.effective_locks(layer);
             let l = doc.layer_mut(layer).ok_or(EngineError::NoLayer(layer))?;
             if locks.pixels || locks.all {
-                return Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)));
+                return Err(layer_locked(&l.name));
             }
             // Putting the old alpha back (below) would leave unmixed colours fully opaque.
             if locks.transparency && changes_alpha && matches!(l.content, LayerContent::Raster(_)) {
@@ -724,6 +724,39 @@ pub(crate) fn admit_stored_params(s: &Session, id: &str, p: &Value) -> Result<()
         s.active()?.doc.layer(layer).filter(|l| matches!(l.content, LayerContent::Smart(_)))
     };
     if crate::channel_cmds::target_of(&p) == crate::channel_cmds::Target::Pixels && smart().is_some() { validate_stored_params(id, &p) } else { Ok(()) }
+}
+
+fn layer_locked(name: &str) -> EngineError {
+    EngineError::Other(format!("Could not complete your request because the layer \"{name}\" is locked"))
+}
+
+/// Refuses, before a floating selection drops, a Surface Blur whose target [`run_filter`] would refuse (#32145): a missing
+/// or unfit layer, a locked one, or a mask or channel that can't be written. The precondition judges the active layer, not
+/// the one the call names, and reads no lock. Dropping first would add a Move step, which discards the redo states, for a
+/// filter that changes nothing.
+pub(crate) fn admit_surface_blur_target(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != "filter.blur.surfaceBlur" || !crate::float_cmds::drops_for(s, id) {
+        return Ok(());
+    }
+    let p = crate::channel_cmds::inject_target(s, id, p.clone());
+    let layer = crate::commands::layer_param(s, &p)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    if crate::channel_cmds::target_of(&p) != crate::channel_cmds::Target::Pixels {
+        // The runner's own lookup of the mask or channel, on a copy.
+        return crate::channel_cmds::target_surface(&mut photocraft_doc::Document::clone(doc), Some(layer), &p).map(|_| ());
+    }
+    let l = doc.layer(layer).ok_or(EngineError::NoLayer(layer))?;
+    if l.generative.is_some() && matches!(l.content, LayerContent::Raster(_)) {
+        return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
+    }
+    let locks = doc.effective_locks(layer);
+    if locks.pixels || locks.all {
+        return Err(layer_locked(&l.name));
+    }
+    if !matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_)) {
+        return Err(EngineError::Other("not a pixel layer".into()));
+    }
+    Ok(())
 }
 
 /// The filter command specs.

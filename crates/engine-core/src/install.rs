@@ -188,6 +188,7 @@ pub fn register(install: &mut Install) {
     // image
     hooks.redirect.push(crate::filters::repeat_last_filter);
     hooks.admit.push(crate::filters::admit_stored_params);
+    hooks.admit.push(crate::filters::admit_surface_blur_target);
     hooks.check_params.push(|_, id, p| crate::filters::validate_params(id, p));
     hooks.check_params.push(crate::mode_cmds::check_duotone_inks);
     hooks.run_params.push(crate::filters_ext::journal_shape_path);
