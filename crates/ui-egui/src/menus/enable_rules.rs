@@ -124,9 +124,23 @@ pub(crate) fn selection_menu_layer_blocks(app: &crate::PhotocraftApp, tool: crat
     }
 }
 
+/// The Layer Mask entries that work on the Background: they turn it into "Layer 0" with the mask (#30511). The engine
+/// greys the two selection entries without a selection. Not in the modes without layers, with Lock All (the command
+/// refuses) or in Quick Mask (not measured).
+fn adds_mask_to_background(doc: &Document, background: &Layer, id: &str) -> bool {
+    matches!(id, "layer.layerMask.revealAll" | "layer.layerMask.hideAll" | "layer.layerMask.revealSelection" | "layer.layerMask.hideSelection")
+        && !matches!(doc.mode, ColorMode::Bitmap | ColorMode::Indexed | ColorMode::Multichannel)
+        && !doc.effective_locks(background.id).all
+        && doc.quick_mask.is_none()
+}
+
 /// Commands Photoshop greys while the Background layer is the active layer.
-fn background_blocks(id: &str, has_selection: bool) -> bool {
-    let prefixes = ["layer.layerMask.", "layer.vectorMask.", "layer.arrange.", "layer.matting."];
+fn background_blocks(doc: &Document, background: &Layer, id: &str) -> bool {
+    if id.starts_with("layer.layerMask.") {
+        return !adds_mask_to_background(doc, background, id);
+    }
+    let has_selection = doc.selection.is_some();
+    let prefixes = ["layer.vectorMask.", "layer.arrange.", "layer.matting."];
     if prefixes.iter().any(|p| id.starts_with(p)) {
         return true;
     }
@@ -246,7 +260,7 @@ pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
         return true;
     }
     let Some(l) = active else { return false };
-    if crate::doc_props_ui::is_background(doc, l) && background_blocks(id, doc.selection.is_some()) {
+    if crate::doc_props_ui::is_background(doc, l) && background_blocks(doc, l, id) {
         return true;
     }
     kind_blocks(id, l)
@@ -260,7 +274,7 @@ enum Targets {
     /// Some selected layer other than the lowest can (Create Clipping Mask clips every selected layer
     /// but the lowest, which becomes the base).
     AllButLowest,
-    /// Some selected layer without a layer mask can take one.
+    /// Some selected layer without a layer mask can take one. The command skips the Background among several layers.
     WithoutMask,
 }
 
@@ -295,7 +309,7 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
         return disabled_for(doc, active, id) || active.is_some_and(|l| would_replace_mask(id, l));
     };
     let layers = selected.iter().filter_map(|l| doc.layer(*l));
-    let can = |l: &Layer| !disabled_for(doc, Some(l), id) && (!matches!(rule, Targets::WithoutMask) || l.mask.is_none());
+    let can = |l: &Layer| !disabled_for(doc, Some(l), id) && (!matches!(rule, Targets::WithoutMask) || (l.mask.is_none() && !doc.is_background(l.id)));
     let any = match rule {
         Targets::AllButLowest => layers.skip(1).any(&can),
         Targets::Any | Targets::WithoutMask => layers.into_iter().any(can),
@@ -784,11 +798,11 @@ mod tests {
         type Case<'a> = (&'a str, Setup, &'a [(&'a str, bool)]);
         let cases: &[Case<'_>] = &[
             (
-                "a lone Background greys styles, masks, arranging, merges and transforms",
+                "a lone Background greys styles, arranging, merges and transforms",
                 lone_background,
                 &[
                     ("layer.layerStyle.dropShadow", true),
-                    ("layer.layerMask.revealAll", true),
+                    ("layer.layerMask.revealAll", false), // it becomes a layer with the mask (#30511)
                     ("layer.arrange.bringForward", true),
                     ("layer.mergeDown", true),
                     ("edit.freeTransform", true),
@@ -1086,3 +1100,7 @@ mod combine_shapes_enabled_states_tests;
 #[cfg(test)]
 #[path = "layer_mask_existing_tests.rs"]
 mod layer_mask_existing_tests;
+
+#[cfg(test)]
+#[path = "layer_mask_background_tests.rs"]
+mod layer_mask_background_tests;
