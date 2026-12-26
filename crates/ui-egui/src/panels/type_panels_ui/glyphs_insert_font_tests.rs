@@ -1,61 +1,86 @@
-//! A glyph goes into the text in the font the Glyphs panel shows (#30288).
+//! A double-clicked glyph goes into the text in the font the Glyphs panel shows (#30288).
 
-use super::*;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use photocraft_doc::LayerContent;
+use photocraft_doc::text::CharStyle;
+use serde_json::json;
 
-/// An open text edit on a new layer "ab", with characters `anchor..caret` selected.
-fn editing(anchor: usize, caret: usize) -> PhotocraftApp {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.run("file.new", json!({"width": 300, "height": 120, "background": "white"})).unwrap();
-    app.run("type.create", json!({"x": 10, "y": 60, "text": "ab", "font": "Inter"})).unwrap();
-    app.sync_views();
-    let layer = app.session.active().unwrap().active_layer.unwrap().0;
-    app.ui.text_edit =
-        Some(crate::state::TextEdit { layer, document: None, caret, anchor, session: "glyph font".into(), created: false, mask: false, mask_start_mode: None });
-    app
+use crate::app::framework::BuildApp;
+use crate::{PhotocraftApp, Services};
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+/// Selects characters `anchor..caret` of the active type layer in a text edit and double-clicks the panel's `$`.
+fn insert_dollar(h: &mut H, anchor: usize, caret: usize) {
+    let app = h.state_mut();
+    if app.ui.text_edit.is_none() {
+        let ctx = crate::canvas::testing::ctx(app);
+        crate::type_tool::edit_active(app, &ctx).unwrap();
+    }
+    let ed = app.ui.text_edit.as_mut().expect("the edit starts");
+    (ed.anchor, ed.caret) = (anchor, caret);
+    h.run_steps(4);
+    // The grid's cell; the recent row above it shows the glyph as well once it was used.
+    let at = h.get_all_by_label("$, U+0024").last().expect("the panel lists the glyph").rect().center();
+    h.hover_at(at);
+    h.run_steps(1);
+    for pressed in [true, false, true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(4);
 }
 
-/// Each run's text, family and weight.
-fn runs(app: &PhotocraftApp) -> Vec<(String, String, u16)> {
-    let st = app.session.active().unwrap();
-    let Some(photocraft_doc::LayerContent::Text(t)) = st.active_layer.and_then(|id| st.doc.layer(id)).map(|l| &l.content) else { panic!("not text") };
-    let mut at = 0;
+/// The text and style of each run of the active type layer.
+fn runs(h: &H) -> Vec<(String, CharStyle)> {
+    let st = h.state().session.active().unwrap();
+    let Some(LayerContent::Text(t)) = st.active_layer.and_then(|id| st.doc.layer(id)).map(|l| &l.content) else { panic!("not a type layer") };
+    let mut rest = t.text.as_str();
     t.char_runs()
         .into_iter()
-        .map(|r| {
-            let text = t.text[at..at + r.len].to_string();
-            at += r.len;
-            (text, r.style.font_family, r.style.weight)
+        .map(|run| {
+            let (text, after) = rest.split_at(run.len);
+            rest = after;
+            (text.to_string(), run.style)
         })
         .collect()
 }
 
-fn run_of(text: &str, family: &str, weight: u16) -> (String, String, u16) {
-    (text.into(), family.into(), weight)
-}
-
 #[test]
-fn a_glyph_is_a_run_in_the_panels_font_and_one_undo_step() {
-    let mut app = editing(1, 1);
-    let shown = Some(("Glyph Probe", "Bold"));
-    assert!(insert(&mut app, "→", shown));
-    assert_eq!(runs(&app), [run_of("a", "Inter", 400), run_of("→", "Glyph Probe", 700), run_of("b", "Inter", 400)]);
-    app.run("edit.undo", json!({})).unwrap();
-    assert_eq!(runs(&app), [run_of("ab", "Inter", 400)]);
+fn a_glyph_goes_in_with_the_font_the_panel_shows() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 300, "height": 120, "background": "white"})).unwrap();
+    app.run("type.create", json!({"x": 10, "y": 60, "text": "ab", "size": 12, "font": "Text Probe"})).unwrap();
+    app.run("type.setStyle", json!({"range": [1, 2], "font": "Inter", "variations": {"wght": 650}})).unwrap();
+    app.ui.type_panels.glyph_settings.category = "Currency".into();
+    app.sync_views();
+    let mut h: H = Harness::builder()
+        .with_size(egui::vec2(420.0, 600.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(64)
+        .build_app(|ui, app: &mut PhotocraftApp| crate::panels::region_versions::show_panel(app, ui, "glyphs"), app);
+    let before = runs(&h);
+    let [(_, a), (_, b)] = before.as_slice() else { panic!("two fonts: {before:?}") };
+    let (a, b) = (a.clone(), b.clone());
 
-    // Over a selection with several fonts the glyph keeps the first one, as before.
-    let ed = app.ui.text_edit.clone().unwrap();
-    app.run("type.setStyle", json!({"layer": ed.layer, "range": [1, 2], "font": "Other Probe"})).unwrap();
-    app.ui.text_edit = Some(crate::state::TextEdit { anchor: 0, caret: 2, ..ed });
-    assert!(insert(&mut app, "→", shown));
-    assert_eq!(runs(&app), [run_of("→", "Inter", 400)]);
-}
+    // Nothing picked: the panel shows the font at the caret, and the glyph takes it with its weight slider value.
+    insert_dollar(&mut h, 2, 2);
+    assert_eq!(runs(&h), [("a".to_string(), a.clone()), ("b$".to_string(), b.clone())]);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
 
-#[test]
-fn a_glyph_in_the_texts_own_font_keeps_its_weight_slider_value() {
-    let mut app = editing(2, 2);
-    let (family, style) = face(&app);
-    let layer = app.ui.text_edit.as_ref().unwrap().layer;
-    app.run("type.setStyle", json!({"layer": layer, "variations": {"wght": 650}})).unwrap();
-    assert!(insert(&mut app, "→", Some((&family, &style))));
-    assert_eq!(runs(&app).len(), 1, "the glyph joined the text's run: {:?}", runs(&app));
+    // A font picked in the panel: a run of its own, and one history state for the text and its font.
+    h.state_mut().ui.type_panels.glyph_face = Some(("Inter".into(), "Bold".into()));
+    insert_dollar(&mut h, 1, 1);
+    let after = runs(&h);
+    assert_eq!(after.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>(), ["a", "$", "b"]);
+    assert_eq!((&after[0].1, &after[2].1), (&a, &b), "the text around the glyph keeps its font");
+    let glyph = &after[1].1;
+    assert_eq!((glyph.font_family.as_str(), glyph.font_style.as_str(), glyph.weight), ("Inter", "Bold", 700));
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(runs(&h), before);
+
+    // Over a selection with several fonts the glyph takes the first one, as before.
+    insert_dollar(&mut h, 0, 2);
+    assert_eq!(runs(&h), [("$".to_string(), a)]);
 }
