@@ -14,6 +14,9 @@ mod paste_enabled_by_clipboard_tests;
 #[path = "close_others_enabled_tests.rs"]
 mod close_others_enabled_tests;
 #[cfg(test)]
+#[path = "save_unchanged_file_tests.rs"]
+mod save_unchanged_file_tests;
+#[cfg(test)]
 #[path = "type_load_default_styles_tests.rs"]
 mod type_load_default_styles_tests;
 #[cfg(test)]
@@ -235,7 +238,34 @@ fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
-    can_run(app, id) && !crate::view_cmds::nothing_to_correct(app, id)
+    can_run(app, id) && !crate::view_cmds::nothing_to_correct(app, id) && !(id == "file.save" && nothing_to_save(app, own_file_moved_on(app)))
+}
+
+/// Whether the active document has nothing File › Save would write: a new document nobody changed (#26071), or one
+/// unchanged since it was opened or saved (#29977). Its row is greyed then and its key quiet, as in the reference;
+/// scripted and recorded steps still save. A document whose file another app changed or removed (`moved_on`) can be
+/// saved, and so can one a command made with content of its own (Split Channels, Edit Contents): it has no file yet.
+pub(crate) fn nothing_to_save(app: &PhotocraftApp, moved_on: bool) -> bool {
+    let Some(st) = app.session.active().filter(|st| !st.is_dirty()) else { return false };
+    if st.path.is_some() {
+        return !moved_on;
+    }
+    // `file.new` names its first History state "New"; a document opened from bytes has its source's name.
+    st.source_filename.is_some() || st.history.entries().first().is_some_and(|first| first == "New")
+}
+
+/// [`PhotocraftApp::own_file_moved_on`] of the active document for the menus, which ask every frame: the disk is read
+/// again only when the window gains or loses the focus, another document comes to the front or a save is recorded.
+pub(super) fn own_file_moved_on(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active().filter(|st| !st.is_dirty()) else { return false };
+    let Some(path) = st.path.as_deref() else { return false };
+    let ctx = app.ctx();
+    let stamp = app.disk_stamps.get(&st.doc.id).map(|(_, stamp)| {
+        let modified = stamp.modified.and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
+        (stamp.len, modified.map(|at| (at.as_secs(), at.subsec_nanos())))
+    });
+    let key = (st.doc.id.0, path, stamp, ctx.input(|input| input.focused));
+    *craft::ui::runtime::derived::derived(ctx, egui::Id::unique("photocraft-own-file-moved-on"), &key, || app.own_file_moved_on())
 }
 
 /// Whether a shortcut or a direct request may run `id`: [`is_enabled`], and Pixel Aspect Ratio Correction also while its
@@ -351,7 +381,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         // Appearance and Language rows: the theme and the language change with or without a document.
         THEME_COMMAND | LANGUAGE_COMMAND => true,
         "file.save" | "file.saveAs" | "file.export.exportAs" | "file.export.quickExportAsPng" | "file.export.shareJpg" => {
-            app.session.active().is_some() && app.services.export.is_some() && (id != "file.save" || !super::untouched_new_document(app))
+            app.session.active().is_some() && app.services.export.is_some()
         }
         crate::dialogs::save_all::COMMAND => crate::dialogs::save_all::enabled(app),
         i if i.starts_with("window.toggle.") => true,

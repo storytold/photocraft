@@ -39,38 +39,6 @@ fn app_with(files: Arc<ScriptedFiles>) -> (Box<PhotocraftApp>, Arc<ScriptedFiles
     (app, files, written)
 }
 
-#[test]
-fn save_is_quiet_only_until_the_untitled_document_changes() {
-    use crate::shortcut_dispatch::tests::{app_harness, tap};
-    use egui::{Key, Modifiers};
-
-    let (app, files, written) = app();
-    let mut h = app_harness(app);
-    assert!(!menus::is_enabled(h.state(), "file.save"));
-    assert!(menus::is_enabled(h.state(), "file.saveAs"));
-    let status = h.state().ui.status.clone();
-    tap(&mut h, Key::S, Modifiers::COMMAND);
-    assert!(files.requests().is_empty());
-    assert!(written.borrow().is_empty());
-    assert_eq!(h.state().ui.status, status);
-
-    h.state_mut().run("layer.new.layer", json!({})).unwrap();
-    assert!(menus::is_enabled(h.state(), "file.save"));
-    tap(&mut h, Key::S, Modifiers::COMMAND);
-    assert_eq!(files.requests().last().unwrap().kind, PickKind::Save);
-}
-
-#[test]
-fn save_stays_available_for_clean_documents_with_a_file() {
-    let (mut app, _, _) = app();
-    app.session.active_mut().unwrap().path = Some("image.psd".into());
-    assert!(menus::is_enabled(&app, "file.save"));
-    let st = app.session.active_mut().unwrap();
-    st.path = None;
-    st.source_filename = Some("image.psd".into());
-    assert!(menus::is_enabled(&app, "file.save"));
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn selected_native_file_paths_can_reach_a_bounded_reader_without_preloading() {

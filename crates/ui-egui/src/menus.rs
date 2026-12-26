@@ -42,7 +42,7 @@ pub(crate) use items::{SHOW_ALL_ITEM, ShowAll, holdings, menu_tint, show_all_pat
 pub(crate) use items::{fresh_bar, model_id};
 #[cfg(test)]
 use state::translated_menu_label;
-pub(crate) use state::{can_run, is_enabled_after_transform};
+pub(crate) use state::{can_run, is_enabled_after_transform, nothing_to_save};
 pub use state::{fade_label, is_enabled};
 pub(crate) use state::{remember_type_convert, retain_transform_modes, reveal_label, targeted_custom_shape_path};
 
@@ -133,11 +133,6 @@ struct GateProps {
     perspective: bool,
     /// A dialog is open: the framework's edit commands are the focused text field's or refused by the runtime.
     dialog: bool,
-}
-
-/// A clean document opened from a file, including bytes with just a source name, can still be saved.
-pub(crate) fn untouched_new_document(app: &PhotocraftApp) -> bool {
-    app.session.active().is_some_and(|st| !st.is_dirty() && st.path.is_none() && st.source_filename.is_none())
 }
 
 /// Whether `command` is the framework's Undo or Redo, which a dialog's own history takes.
