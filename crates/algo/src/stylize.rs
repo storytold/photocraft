@@ -66,7 +66,11 @@ pub(crate) fn mosaic(src: &Image, out: Rect, ctx: &Ctx, cell: f32) -> Vec<f32> {
     if width == 0 || height == 0 || n == 0 {
         return Vec::new();
     }
-    let cs = cell.max(1.0).round() as i32;
+    // Cap at the dialog/engine maximum (200): an uncapped cell saturates the
+    // `as i32` cast, and `cx * cs` / `b.x0 + (cx + 1) * cs` below then overflow.
+    // NaN keeps mapping to a 1px cell, as before: `clamp` alone would
+    // propagate it to a 0 divisor below.
+    let cs = if cell.is_nan() { 1 } else { cell.clamp(1.0, 200.0).round() as i32 };
     let b = ctx.bounds;
     let Some(row_stride) = width.checked_mul(n) else { return Vec::new() };
     let Some(len) = row_stride.checked_mul(height) else { return Vec::new() };

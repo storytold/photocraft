@@ -123,6 +123,33 @@ fn mosaic_preserves_depth_color_alpha_and_tile_independence() {
 }
 
 #[test]
+fn mosaic_caps_cell_size_at_the_dialog_maximum() {
+    // Offset bounds: with an uncapped cell the saturated `cs` made
+    // `b.x0 + (cx + 1) * cs` overflow (panic in debug, empty cells in release).
+    // Wider than two cells so the 201 sub-case discriminates: uncapped, its
+    // cell boundaries (x = 202, 403) differ from 200's (201, 401).
+    let bounds = Rect::new(1, 2, 405, 7);
+    let src = image_pattern(bounds, 4);
+    let ctx = Ctx { bounds, mode: ColorMode::Rgb, alpha: true };
+    let capped = stylize::mosaic(&src, bounds, &ctx, 200.0);
+    for cell in [201.0, 1.0e10, f32::INFINITY] {
+        let got = stylize::mosaic(&src, bounds, &ctx, cell);
+        assert_eq!(got.len(), capped.len());
+        assert!(got.iter().zip(&capped).all(|(a, b)| a.to_bits() == b.to_bits()), "cell {cell} should cap at 200");
+    }
+    // The halo caps with the cell, or the tiled apply path's source-window
+    // guard rejects a huge cell outright instead of applying it capped.
+    for cell in [201.0, 1.0e10, f32::INFINITY] {
+        assert_eq!(FilterParams::Mosaic { cell_size: cell }.halo(), Halo::Radius(201), "cell {cell} halo should cap at 201");
+    }
+    assert_eq!(FilterParams::Mosaic { cell_size: f32::NAN }.halo(), Halo::Radius(2));
+    // NaN still maps to a 1px cell rather than a zero divisor.
+    let nan = stylize::mosaic(&src, bounds, &ctx, f32::NAN);
+    let one = stylize::mosaic(&src, bounds, &ctx, 1.0);
+    assert!(nan.iter().zip(&one).all(|(a, b)| a.to_bits() == b.to_bits()));
+}
+
+#[test]
 fn mosaic_handles_zero_channels() {
     let rect = Rect::new(0, 0, 3, 3);
     let src = Image { rect, ch: 0, data: Vec::new() };

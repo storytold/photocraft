@@ -662,7 +662,11 @@ impl FilterParams {
             | FilterParams::Minimum { radius, .. }
             | FilterParams::Maximum { radius, .. } => Halo::Radius((radius.max(0.0).ceil() as i32).saturating_add(1)),
             FilterParams::MotionBlur { distance, .. } => Halo::Radius(((distance.abs() / 2.0).ceil() as i32).saturating_add(2)),
-            FilterParams::Mosaic { cell_size } => Halo::Radius((cell_size.max(1.0).ceil() as i32).saturating_add(1)),
+            // Capped with the kernel's cell (stylize::mosaic): an uncapped halo makes the
+            // tiled apply path reject the work outright instead of applying capped.
+            FilterParams::Mosaic { cell_size } => {
+                Halo::Radius(((if cell_size.is_nan() { 1.0 } else { cell_size.clamp(1.0, 200.0) }).ceil() as i32).saturating_add(1))
+            }
             FilterParams::Emboss { height, .. } => Halo::Radius((height.abs().ceil() as i32).saturating_add(2)),
             FilterParams::Blur { .. } | FilterParams::FindEdges => Halo::Radius(1),
             FilterParams::AddNoise { .. } | FilterParams::Solarize | FilterParams::Invert | FilterParams::Desaturate => Halo::Radius(0),
