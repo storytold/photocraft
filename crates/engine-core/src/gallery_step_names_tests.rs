@@ -53,29 +53,44 @@ fn on_a_layers_own_pixels_the_gallery_names_the_step() {
     }
 }
 
-/// A place other than the layer's own pixels, and what makes it the target.
-type Place = (&'static str, fn(&mut Session));
+/// A place other than the layer's own pixels, what makes it the target, and the parameters that say so.
+type Place = (&'static str, fn(&mut Session), Value);
 
 #[test]
 fn elsewhere_the_step_keeps_the_name_of_the_filter() {
     let places: [Place; 4] = [
-        ("a smart object", |s| {
-            s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
-        }),
-        ("an alpha channel", |s| {
-            s.execute("channel.new", json!({"fill": "white"})).unwrap();
-        }),
-        ("a layer mask", |s| {
-            s.execute("select.rect", json!({"x": 5, "y": 5, "width": 20, "height": 10})).unwrap();
-            s.execute("layer.layerMask.revealSelection", json!({})).unwrap();
-            s.tools.mask_targeted = true;
-        }),
-        ("the Quick Mask", |s| {
-            s.execute("select.rect", json!({"x": 5, "y": 5, "width": 20, "height": 10})).unwrap();
-            s.execute("select.editInQuickMaskMode", json!({})).unwrap();
-        }),
+        (
+            "a smart object",
+            |s| {
+                s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+            },
+            json!({}),
+        ),
+        (
+            "an alpha channel",
+            |s| {
+                s.execute("channel.new", json!({"fill": "white"})).unwrap();
+            },
+            json!({}),
+        ),
+        (
+            "a layer mask",
+            |s| {
+                s.execute("select.rect", json!({"x": 5, "y": 5, "width": 20, "height": 10})).unwrap();
+                s.execute("layer.layerMask.revealSelection", json!({})).unwrap();
+            },
+            json!({"target": "mask"}),
+        ),
+        (
+            "the Quick Mask",
+            |s| {
+                s.execute("select.rect", json!({"x": 5, "y": 5, "width": 20, "height": 10})).unwrap();
+                s.execute("select.editInQuickMaskMode", json!({})).unwrap();
+            },
+            json!({}),
+        ),
     ];
-    for (place, prepare) in places {
+    for (place, prepare, params) in places {
         for (command, name) in [
             ("filter.blurGallery.irisBlur", "Iris Blur"),
             ("filter.blurGallery.pathBlur", "Path Blur"),
@@ -84,7 +99,7 @@ fn elsewhere_the_step_keeps_the_name_of_the_filter() {
         ] {
             let mut s = session();
             prepare(&mut s);
-            assert_eq!(step(&mut s, command, &json!({})), name, "on {place}");
+            assert_eq!(step(&mut s, command, &params), name, "on {place}");
         }
     }
     assert_eq!(step(&mut session(), "filter.gallery.accentedEdges", &json!({})), "Accented Edges");
