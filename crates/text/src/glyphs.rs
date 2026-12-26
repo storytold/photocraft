@@ -258,7 +258,7 @@ fn alternate_glyphs_in(font: &skrifa::FontRef<'_>, c: char) -> Vec<(u32, FontFea
             steps -= states.len();
             let Ok(lookup) = lookups.lookups().get(usize::from(index)) else { continue };
             let mut next = Vec::with_capacity(states.len());
-            for (value, g) in states {
+            for &(value, g) in &states {
                 // Subtable scans charge the budget too: a lookup can list tens of thousands of
                 // offsets aliasing one non-covering subtable, scanned once per state.
                 let Some(substituted) = substitute(&lookup, GlyphId::new(g), value, &mut steps) else {
