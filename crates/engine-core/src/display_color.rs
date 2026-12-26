@@ -516,8 +516,10 @@ impl ColorState {
         // resolves to, because this runs on every frame and `working` would clone the profile's
         // tables (or read its `.icc` file) each time. Every other mode keeps the built-in default
         // and stays keyed 0.
+        // A profile file on a silent server is replaced by the default until it answers, so the revision of what
+        // answers joins too, read here, before the profile is resolved.
         let working = if embedded.is_none() && matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale) {
-            Some(hash_of((self.working_space_spec(doc.mode), self.settings.intent().id())))
+            Some(hash_of((self.working_space_spec(doc.mode), crate::silent_path::revision(), self.settings.intent().id())))
         } else {
             None
         };
