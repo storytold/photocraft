@@ -258,19 +258,31 @@ fn a_waiting_colour_leaves_a_swatch_of_another_bank_or_model_alone() {
 fn a_waiting_colour_lands_in_quick_mask_after_a_layer_mask_is_targeted() {
     let mut desktop = Desktop::new();
     desktop.h.state_mut().ui.views[0].zoom = 0.5;
-    desktop.h.state_mut().run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    let app = desktop.h.state_mut();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("channel.target", json!({"channel": "composite"})).unwrap();
+    app.ui.mask_target = false;
+    app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
     desktop.steps(2);
-    desktop.press_a();
+    let a = desktop.at(false, [250.0, 200.0]);
+    desktop.event(false, Event::PointerMoved(a));
+    let viewport = desktop.viewport(false);
+    desktop.host.borrow_mut().focused = Some(viewport);
+    desktop.button(false, a, true);
     let b = desktop.at(true, [150.0, 150.0]);
     let from_a = desktop.in_a(b);
     desktop.event(false, Event::PointerMoved(from_a));
     desktop.button(false, from_a, false);
     desktop.steps(2);
-    near(desktop.h.state().session.tools.foreground, RED);
-    assert!(desktop.h.state_mut().session.tools.target_mask(true));
+    let waiting = desktop.h.state().session.tools.foreground;
+    assert!(!desktop.h.state().session.tools.mask_swatches_active());
+    desktop.h.state_mut().run("channel.target", json!({"channel": "mask"})).unwrap();
     desktop.answer_screenshots();
     desktop.steps(2);
-    near(desktop.h.state().session.tools.foreground, shown_in_b(b));
+    let tools = &desktop.h.state().session.tools;
+    assert!(tools.quick_mask_on && tools.mask_swatches_active(), "the layer mask is still targeted");
+    // Quick Mask keeps greys: B's is not A's.
+    assert_ne!(tools.foreground, waiting, "B's colour landed");
 }
 
 /// A quick release over the drag's own scroll bar comes before any frame of its window: the colour lands once it arrives.
