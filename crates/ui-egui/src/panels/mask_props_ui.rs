@@ -132,14 +132,16 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
 /// unmeasured (#20900). The row is then added to a disabled `Ui`, which greys it, denies the click,
 /// and reports each control unavailable to assistive technology.
 fn refine_row(ui: &mut egui::Ui, greyed: bool) {
-    Bar::new(tl!("Refine"), BarKind::Options).show(ui, |ui, _| {
-        ui.add_enabled_ui(!greyed, |ui| {
-            Button::command(CommandRef::new("select.selectAndMask")).label(tl!("Select and Mask…")).show(ui);
-            Button::command(CommandRef::new("select.colorRange")).label(tl!("Color Range…")).show(ui);
-            Button::command(CommandRef::with_params(INVERT, json!({"target": "mask"}))).label(tl!("Invert")).show(ui);
-        });
+    Bar::new(tl!("Refine"), BarKind::Options).wrap().enabled(!greyed).show(ui, |ui, _| {
+        Button::command(CommandRef::new("select.selectAndMask")).label(tl!("Select and Mask…")).show(ui);
+        Button::command(CommandRef::new("select.colorRange")).label(tl!("Color Range…")).show(ui);
+        Button::command(CommandRef::with_params(INVERT, json!({"target": "mask"}))).label(tl!("Invert")).show(ui);
     });
 }
+
+#[cfg(test)]
+#[path = "mask_refine_row_width_tests.rs"]
+mod mask_refine_row_width_tests;
 
 #[cfg(test)]
 #[path = "properties_vector_mask_refine_row_tests.rs"]
