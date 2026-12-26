@@ -6,8 +6,8 @@
 //! `ui.dialog.confirm` deletes the group and its contents, `ui.dialog.set` with
 //! `"choice": "alternate"` then `ui.dialog.confirm` deletes only the group, and `ui.dialog.cancel`
 //! deletes nothing. Scripted `layer.delete` never asks, whether it comes as injected input or as the
-//! control channel's `engine.execute`; its `groupOnly` param picks Group Only. The Delete key on the canvas never asks
-//! either: it says so with `deleteKey` (#30498).
+//! control channel's `engine.execute`; its `groupOnly` param picks Group Only. The Delete key on the canvas does not
+//! ask about a group either and says so with `deleteKey` (#30498); an artboard or a frame is still asked about.
 
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use photocraft_doc::{LayerContent, LayerId};

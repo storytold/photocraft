@@ -1,4 +1,5 @@
 //! #30498: Delete and Backspace on the canvas delete a selected group with its contents, without the group question.
+//! `delete_group_alert_tests` covers the menu, which still asks.
 
 use egui::{Key, Modifiers};
 use serde_json::json;
@@ -7,7 +8,7 @@ use crate::PhotocraftApp;
 use crate::input::shortcut_dispatch::tests::{app_harness, tap};
 
 #[test]
-fn the_key_deletes_a_group_at_once_and_the_menu_still_asks() {
+fn the_key_deletes_a_group_at_once_on_the_canvas_only() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 40, "height": 20})).unwrap();
     app.run("layer.new.layer", json!({"name": "Inside"})).unwrap();
@@ -31,8 +32,10 @@ fn the_key_deletes_a_group_at_once_and_the_menu_still_asks() {
         assert_eq!(names(h.state()), before, "{key:?}: one undo brings both back");
     }
 
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "layer.delete", json!({})).unwrap();
-    assert!(!h.state().framework.dialogs.is_empty(), "Layer > Delete still asks");
+    // With the focus on the group's row in the Layers panel the key asks first, as Layer > Delete does.
+    let row = crate::layers_panel_nodes::row(&h, "Folder").center();
+    crate::layers_panel_nodes::click(&mut h, row, Modifiers::NONE);
+    tap(&mut h, Key::Delete, Modifiers::NONE);
+    assert!(!h.state().framework.dialogs.is_empty(), "the key in the Layers panel still asks");
     assert_eq!(names(h.state()), before);
 }
