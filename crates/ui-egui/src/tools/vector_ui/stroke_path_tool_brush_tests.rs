@@ -104,3 +104,20 @@ fn paths_panel_stroke_button_paints_with_the_brushs_own_size() {
     assert!((1..=6).contains(&rows), "a 3 px Brush line, not the Eraser's 80 px: {rows} rows");
     assert_eq!(app.session.tools.brush.size, 80.0, "the live brush is the Eraser's again");
 }
+
+#[test]
+fn stroke_path_journals_the_selected_spot_healing_mode() {
+    let mut app = app();
+    pick(&mut app, Tool::SpotHealing, Some(5.0));
+    app.ui.tool_options.spot_mode = "multiply".into();
+    pick(&mut app, Tool::Pen, None);
+    stroke_path(&mut app, "spotHealingBrush");
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let (_, params) = app.session.journal.iter().rev().find(|(id, _)| id == "path.stroke").expect("the dialog applied a Stroke Path command");
+    assert_eq!(params["tool"], "spotHealingBrush");
+    assert_eq!(params["mode"], "multiply", "the recorded stroke must not fall back to Normal");
+    stroke_path(&mut app, "brush");
+    let (_, params) = app.session.journal.iter().rev().find(|(id, _)| id == "path.stroke").unwrap();
+    assert_eq!(params["tool"], "brush");
+    assert!(params.get("mode").is_none(), "other tools do not inherit Spot Healing's mode");
+}
