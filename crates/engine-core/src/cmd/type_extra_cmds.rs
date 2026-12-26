@@ -303,8 +303,8 @@ fn set_aa(s: &mut Session, p: &Value, aa: AntiAlias) -> Result<Value> {
         AntiAlias::Crisp => "Anti Alias Crisp",
         AntiAlias::Strong => "Anti Alias Strong",
         AntiAlias::Smooth => "Anti Alias Smooth",
-        AntiAlias::WindowsLcd => "Anti Alias Windows LCD",
-        AntiAlias::Windows => "Anti Alias Windows",
+        AntiAlias::WindowsLcd => "Anti Alias System",
+        AntiAlias::Windows => "Anti Alias System Gray",
     };
     with_text_targets(s, p, label, |t, _| {
         t.antialias = aa;
