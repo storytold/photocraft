@@ -41,6 +41,7 @@ const MATCH_COLOR: &str = "image.adjustments.matchColor";
 const COLOR_LOOKUP: &str = "image.adjustments.colorLookup";
 pub(crate) const REPLACE_COLOR: &str = "image.adjustments.replaceColor";
 pub(crate) const RADIAL_BLUR: &str = "filter.blur.radialBlur";
+const MEZZOTINT: &str = "filter.pixelate.mezzotint";
 const HDR_TONING: &str = "image.adjustments.hdrToning";
 /// The note HDR Toning shows in place of options for Highlight Compression and Equalize Histogram (#14725).
 const HDR_NO_OPTIONS: &str = "__hdrNoOptions";
@@ -77,6 +78,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
                 params.push(crate::blur_pins::blur_row(kind, bounds, canvas, crate::blur_pins::smart_layer_active(app), start));
             }
         }
+        MEZZOTINT => mezzotint(params),
         _ => {}
     }
     // Which space a Blur Gallery filter's pins are in (Path Blur's included) is the dialog's own business, not a row
@@ -835,6 +837,23 @@ fn radial_blur(params: &mut Vec<Param>) {
     // Point rows store percentages. The command uses fractions, with the same midpoint.
     let centre = Param::new("center", Label::from(tl!("Center")), ParamKind::point([50.0, 50.0])).visible_when("method", "zoom");
     params.insert(at.min(params.len()), centre);
+}
+
+// --- Mezzotint -------------------------------------------------------------------------------------------------
+
+/// Where Mezzotint's Type list starts a new group: the lines (Short Lines) and the strokes (Short Strokes). The
+/// dots come first and need no separator above them.
+const MEZZOTINT_GROUP_STARTS: [&str; 2] = ["shortLines", "shortStrokes"];
+
+/// The Type list with a separator after Coarse Dots and after Long Lines. The command's parameter text has no
+/// groups, so they are set here; the options, their order and their values stay the command's own (#30877).
+fn mezzotint(params: &mut [Param]) {
+    let Some(p) = row(params, "type") else { return };
+    let ParamKind::Choice { options, .. } = &p.kind else { return };
+    let starts: Vec<usize> = options.iter().enumerate().filter(|(_, (id, _))| MEZZOTINT_GROUP_STARTS.contains(&id.as_str())).map(|(i, _)| i).collect();
+    for index in starts {
+        *p = p.clone().separated_at(index);
+    }
 }
 
 #[cfg(test)]
