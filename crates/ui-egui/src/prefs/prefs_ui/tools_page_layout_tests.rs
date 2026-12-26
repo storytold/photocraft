@@ -31,7 +31,12 @@ fn left_column() -> Vec<&'static str> {
     if cfg!(target_os = "windows") {
         boxes.push("Use WinTab");
     }
-    boxes.extend(["Snap Vector Tools and Transforms to Pixel Grid", "Show Reference Point when using Transform", "Spring-loaded Tool Shortcuts"]);
+    boxes.extend([
+        "Snap Vector Tools and Transforms to Pixel Grid",
+        "Show Reference Point when using Transform",
+        "Show Tool Groups on Hover in the Toolbar",
+        "Spring-loaded Tool Shortcuts",
+    ]);
     boxes
 }
 
