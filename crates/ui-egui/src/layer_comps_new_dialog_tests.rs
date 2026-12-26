@@ -308,3 +308,14 @@ fn a_new_app_run_starts_with_the_first_boxes() {
     click_create(&mut second);
     assert_eq!(boxes(&dialog_fields(&mut second).expect("the dialog")), [true, false, false]);
 }
+
+/// CodeRabbit: a comp numbered with the largest number leaves no next one; the default name is then the first number
+/// no comp uses, never a second comp with the same name.
+#[test]
+fn the_default_name_after_the_largest_number_is_not_a_duplicate() {
+    let mut h = harness();
+    h.state_mut().run("layerComp.new", json!({"name": format!("Layer Comp {}", u32::MAX)})).unwrap();
+    h.state_mut().run("layerComp.new", json!({})).unwrap();
+    let names: Vec<String> = comps(&h).iter().map(|c| c.name.clone()).collect();
+    assert_eq!(names, [format!("Layer Comp {}", u32::MAX), "Layer Comp 1".to_string()]);
+}

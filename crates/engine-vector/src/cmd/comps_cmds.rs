@@ -111,7 +111,13 @@ pub fn default_name(s: &Session) -> Option<String> {
     let number = |c: &LayerComp| c.name.strip_prefix("Layer Comp ").and_then(|n| n.parse::<u32>().ok());
     let past = (0..d.history.past_len()).filter_map(|i| d.history.state(i));
     let highest = past.flat_map(|doc| doc.layer_comps.iter().filter_map(number).max()).chain(d.doc.layer_comps.iter().filter_map(number)).max().unwrap_or(0);
-    Some(format!("Layer Comp {}", highest.saturating_add(1)))
+    if let Some(next) = highest.checked_add(1) {
+        return Some(format!("Layer Comp {next}"));
+    }
+    // A comp numbered `u32::MAX` leaves no next number: the first one no current comp uses, as before
+    // (`names.len() + 1` candidates always include a free one).
+    let names: Vec<&str> = d.doc.layer_comps.iter().map(|c| c.name.as_str()).collect();
+    (1..=names.len() + 1).map(|n| format!("Layer Comp {n}")).find(|n| !names.contains(&n.as_str()))
 }
 
 fn new_comp(s: &mut Session, p: &Value) -> Result<Value> {
