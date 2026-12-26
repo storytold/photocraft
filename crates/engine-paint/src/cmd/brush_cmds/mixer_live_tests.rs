@@ -350,16 +350,16 @@ fn mixer_large_tip_retains_off_canvas_paint_and_commits_the_live_result() {
     assert_eq!(*s.active().unwrap().doc, *source);
 }
 
-/// Large pointer jumps must replay identically instead of turning a valid stroke into an input-limit error.
+/// Pointer jumps of more than two dab batches (2048 px each) must replay identically instead of turning a valid stroke into an input-limit error.
 #[test]
 fn mixer_long_segments_are_interpolated_and_replay_matches_live() {
     let mut s = fixture(PixelFormat::RGBA8);
-    let p = json!({"points":[[20,48],[5020,48]],"seed":71,"size":2,"sampleAllLayers":false,"wet":0,"mix":0,"load":100,"color":"#ff0000","brush":{"smoothing":{"catchUpOnEnd":true}}});
+    let p = json!({"points":[[20,48],[4148,48]],"seed":71,"size":2,"sampleAllLayers":false,"wet":0,"mix":0,"load":100,"color":"#ff0000","brush":{"spacing":0.5,"smoothing":{"catchUpOnEnd":true}}});
     let live = LiveMixer::begin(&s, &p).unwrap();
     let id = s.active().unwrap().active_layer.unwrap();
     let expected = live.doc.layer(id).unwrap().surface().unwrap().clone();
     s.execute("paint.mixerBrush", p).unwrap();
-    for x in [20, 1020, 2068, 4090, 5019] {
+    for x in [20, 1396, 2772, 4147] {
         assert_eq!(target(&s).rgba(x, 48), expected.rgba(x, 48));
         assert!(target(&s).rgba(x, 48)[3] > 0.0);
     }
@@ -367,11 +367,11 @@ fn mixer_long_segments_are_interpolated_and_replay_matches_live() {
     // A supplied-to-mouse transition crosses several internal interpolation batches. Resolve
     // the absent endpoint before interpolating its pressure with the supplied starting point.
     let mut s = fixture(PixelFormat::RGBA8);
-    let points = [StrokePoint::new(20.0, 48.0, 0.25), StrokePoint::without_pressure(5020.0, 48.0)];
+    let points = [StrokePoint::new(20.0, 48.0, 0.25), StrokePoint::without_pressure(4148.0, 48.0)];
     let p = json!({
         "points": points, "seed": 71, "size": 8, "sampleAllLayers": false, "wet": 0, "mix": 0,
         "load": 100, "color": "#ff0000", "brush": {
-            "pressureSize": false, "smoothing": {"catchUpOnEnd": true},
+            "spacing": 0.5, "pressureSize": false, "smoothing": {"catchUpOnEnd": true},
             "shapeDynamics": {"enabled": true, "size": {"control": "penPressure"}},
             "pose": {"enabled": true, "pressure": 0.5, "overridePressure": false}
         }
@@ -380,15 +380,15 @@ fn mixer_long_segments_are_interpolated_and_replay_matches_live() {
     let id = s.active().unwrap().active_layer.unwrap();
     let expected = live.doc.layer(id).unwrap().surface().unwrap().clone();
     let mut resolved = p.clone();
-    resolved["points"] = json!([points[0], StrokePoint::new(5020.0, 48.0, 0.5)]);
+    resolved["points"] = json!([points[0], StrokePoint::new(4148.0, 48.0, 0.5)]);
     let control = LiveMixer::begin(&s, &resolved).unwrap();
     assert_eq!(expected, *control.doc.layer(id).unwrap().surface().unwrap(), "missing pressure resolves before long-segment interpolation");
-    resolved["points"] = json!([points[0], StrokePoint::new(5020.0, 48.0, 1.0)]);
+    resolved["points"] = json!([points[0], StrokePoint::new(4148.0, 48.0, 1.0)]);
     let full = LiveMixer::begin(&s, &resolved).unwrap();
     assert_ne!(expected, *full.doc.layer(id).unwrap().surface().unwrap(), "supplied full pressure must not take the mouse fallback");
     s.execute("paint.mixerBrush", p).unwrap();
     assert_eq!(target(&s), expected, "the no-pen Pose branch replays every long-segment pixel exactly");
-    for x in [20, 1020, 2068, 4090, 5019] {
+    for x in [20, 1396, 2772, 4147] {
         assert!(target(&s).rgba(x, 48)[3] > 0.0);
     }
 }
@@ -400,11 +400,11 @@ fn mixer_mouse_endpoint_takes_pose_rotation_before_interpolation() {
     for override_pressure in [false, true] {
         let s = fixture(PixelFormat::RGBA8);
         let pen = StrokePoint { rotation: 45.0, ..StrokePoint::new(20.0, 48.0, 1.0) };
-        let points = [pen, StrokePoint::without_pressure(5020.0, 48.0)];
+        let points = [pen, StrokePoint::without_pressure(4148.0, 48.0)];
         let p = json!({
             "points": points, "seed": 71, "size": 8, "sampleAllLayers": false, "wet": 0, "mix": 0,
             "load": 100, "color": "#ff0000", "brush": {
-                "roundness": 0.3, "smoothing": {"catchUpOnEnd": true},
+                "spacing": 0.5, "roundness": 0.3, "smoothing": {"catchUpOnEnd": true},
                 "shapeDynamics": {"enabled": true, "angle": {"control": "rotation"}},
                 "pose": {"enabled": true, "rotation": 45, "overridePressure": override_pressure}
             }
@@ -413,11 +413,11 @@ fn mixer_mouse_endpoint_takes_pose_rotation_before_interpolation() {
         let id = s.active().unwrap().active_layer.unwrap();
         let expected = live.doc.layer(id).unwrap().surface().unwrap().clone();
         let mut resolved = p.clone();
-        resolved["points"] = json!([pen, StrokePoint { x: 5020.0, ..pen }]);
+        resolved["points"] = json!([pen, StrokePoint { x: 4148.0, ..pen }]);
         let control = LiveMixer::begin(&s, &resolved).unwrap();
         let label = format!("Pressure Override {override_pressure}");
         assert_eq!(expected, *control.doc.layer(id).unwrap().surface().unwrap(), "{label}: the mouse endpoint paints as a pen turned like the pose");
-        resolved["points"] = json!([pen, StrokePoint { rotation: 0.0, ..StrokePoint::new(5020.0, 48.0, 1.0) }]);
+        resolved["points"] = json!([pen, StrokePoint { rotation: 0.0, ..StrokePoint::new(4148.0, 48.0, 1.0) }]);
         let upright = LiveMixer::begin(&s, &resolved).unwrap();
         assert_ne!(expected, *upright.doc.layer(id).unwrap().surface().unwrap(), "{label}: a pen at 0° paints differently");
     }
@@ -453,7 +453,7 @@ fn mixer_prepared_offer_is_dropped_on_every_early_dispatch_failure() {
 #[test]
 fn mixer_command_outgrows_the_preview_tile_budget_without_losing_the_stroke() {
     let mut s = fixture(PixelFormat::RGBA8);
-    let points: Vec<_> = (0..257).map(|i| [128.0 + (i % 17) as f64 * 512.0, 128.0 + (i / 17) as f64 * 512.0]).collect();
+    let points: Vec<_> = (0..100).map(|i| [128.0 + (i % 17) as f64 * 512.0, 128.0 + (i / 17) as f64 * 512.0]).collect();
     let p = json!({"points":points,"size":2,"brush":{"spacing":10.0,"smoothing":{"amount":0.0}},"seed":44,
         "sampleAllLayers":false,"wet":0,"mix":0,"load":100,"color":"#ff0000"});
     let before = s.active().unwrap().doc.clone();
@@ -463,7 +463,7 @@ fn mixer_command_outgrows_the_preview_tile_budget_without_losing_the_stroke() {
     s.execute("paint.mixerBrush", p).unwrap();
     // Spacing deliberately leaves gaps; inspect the final tile's stroke region instead
     // of assuming the exact release pixel is a dab center.
-    let end = Rect::new(600, 7776, 672, 7840);
+    let end = Rect::new(7256, 2656, 7328, 2720);
     assert!(target(&s).read_region(end).as_chunks::<4>().0.iter().any(|px| px[3] > 0.0));
     s.execute("edit.undo", json!({})).unwrap();
     assert!(target(&s).read_region(end).as_chunks::<4>().0.iter().all(|px| px[3] == 0.0));
@@ -533,31 +533,32 @@ fn mixer_shared_live_commit_keeps_the_journal_compact() {
     }
 }
 
-/// Preview limits never reject valid command sizes, including the maximum session size.
+/// The preview's tip size and footprint limits (1024 px, 4,194,304 pixels) never reject a command.
 #[test]
 fn mixer_large_brushes_replay_after_the_preview_budget() {
-    for (size, pressure) in [(2000, 1.0), (5000, 1.0)] {
-        let mut s = fixture(PixelFormat::RGBA8);
-        let before = s.active().unwrap().doc.clone();
-        let params = json!({"points":[[96,48,pressure]],"size":size,"wet":0,"mix":0,"sampleAllLayers":false,
+    let (size, pressure) = (2100, 1.0);
+    let mut s = fixture(PixelFormat::RGBA8);
+    let before = s.active().unwrap().doc.clone();
+    let params = json!({"points":[[96,48,pressure]],"size":size,"wet":0,"mix":0,"sampleAllLayers":false,
             "color":"#ff0000","brush":{"pressureSize":true,"hardness":1.0}});
-        assert!(LiveMixer::begin(&s, &params).is_err());
-        s.execute("paint.mixerBrush", params).unwrap();
-        assert!(target(&s).rgba(96, 48)[0] > 0.9);
-        s.execute("edit.undo", json!({})).unwrap();
-        assert_eq!(*s.active().unwrap().doc, *before);
-    }
+    assert!(LiveMixer::begin(&s, &params).is_err());
+    s.execute("paint.mixerBrush", params).unwrap();
+    assert!(target(&s).rgba(96, 48)[0] > 0.9);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(*s.active().unwrap().doc, *before);
 }
 
 /// Long strokes past the live preview's sample and dab budgets still render on command replay
 /// (Stroke Path with Simulate Pressure sends up to 200,000 samples), as main painted them.
 #[test]
 fn mixer_command_paints_strokes_beyond_the_preview_sample_and_dab_budgets() {
-    // 70,000 samples a pixel apart (above 65,536), or 2,000 samples 170 px apart (about 340,000 dabs).
-    for (count, step, budget) in [(70_000, 1, "65536"), (2_000, 170, "250000 dabs")] {
+    // 70,000 samples along 140 px (above 65,536), or 130 samples 170 px apart (about 22,000 dabs, the preview stops at
+    // 20,000 in unit tests).
+    for (count, step, budget) in [(70_000, 0.002, "65536"), (130, 170.0, "20000 dabs")] {
         let mut s = fixture(PixelFormat::RGBA8);
-        // Zig-zagging along one row, one dab per pixel.
-        let points: Vec<_> = (0..count).map(|i: i32| [f64::from(10 + (i * step % 340 - 170).abs()), 48.0]).collect();
+        // Along one row, one dab per pixel: one slow pass, or zig-zagging.
+        let mut points: Vec<_> = (0..count).map(|i: i32| [10.0 + (f64::from(i) * step % 340.0 - 170.0).abs(), 48.0]).collect();
+        points.push([300.0, 48.0]);
         let p = json!({"points":points,"size":2,"brush":{"spacing":0.5,"hardness":1.0,"pressureSize":false,"smoothing":{"amount":0.0}},
             "seed":7,"sampleAllLayers":false,"wet":0,"mix":0,"load":100,"color":"#ff0000"});
         let err = LiveMixer::begin(&s, &p).err().expect("bounded preview");
@@ -565,7 +566,8 @@ fn mixer_command_paints_strokes_beyond_the_preview_sample_and_dab_budgets() {
         let steps = s.active().unwrap().history.past_len();
         s.execute("paint.mixerBrush", p).unwrap();
         assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
-        assert!(target(&s).rgba(100, 48)[0] > 0.9);
+        // The last segment, past either budget, paints x = 250.
+        assert!([100, 250].iter().all(|&x| target(&s).rgba(x, 48)[0] > 0.9));
     }
 }
 

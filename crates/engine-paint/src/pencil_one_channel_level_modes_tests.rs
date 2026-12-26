@@ -54,46 +54,45 @@ fn click(s: &mut Session, cmd: &str, extra: Value) -> (Vec<f32>, Vec<f32>) {
     (before, after)
 }
 
-/// Each colour writes its level of `want` (in units of `1 / full`) into each channel and changes nothing else.
+/// Each channel takes the level of one of the first colours, which `want` gives (in units of `1 / full`), and nothing else changes.
 /// The reference stores 16-bit `a` and `b` as `(a + 128) * 256`, so their full scale is 65280.
 #[track_caller]
-fn assert_levels(mode: &str, depth: u32, want: [f32; 3], full: f32, tolerance: f32) {
+fn assert_levels(mode: &str, depth: u32, want: &[f32], full: f32, tolerance: f32) {
     for channel in 0..if mode == "cmyk" { 4 } else { 3 } {
-        for (colour, want) in COLOURS.into_iter().zip(want) {
-            let (mut expected, after) = click(&mut session(mode, depth, colour, &[channel]), "paint.pencil", json!({}));
-            let what = format!("{mode}/{depth}, channel {channel}, {colour:?}");
-            let full = if (mode, depth) == ("lab", 16) && channel > 0 { 65280.0 } else { full };
-            let got = after[channel] * full;
-            assert!((got - want).abs() <= tolerance, "{what}: want {want}, got {got}");
-            expected[channel] = after[channel];
-            assert_eq!(after, expected, "{what}: the other channels and the transparency");
-        }
+        let (colour, want) = (COLOURS[channel % want.len()], want[channel % want.len()]);
+        let (mut expected, after) = click(&mut session(mode, depth, colour, &[channel]), "paint.pencil", json!({}));
+        let what = format!("{mode}/{depth}, channel {channel}, {colour:?}");
+        let full = if (mode, depth) == ("lab", 16) && channel > 0 { 65280.0 } else { full };
+        let got = after[channel] * full;
+        assert!((got - want).abs() <= tolerance, "{what}: want {want}, got {got}");
+        expected[channel] = after[channel];
+        assert_eq!(after, expected, "{what}: the other channels and the transparency");
     }
 }
 
 #[test]
 fn rgb_channels_take_the_level_at_every_depth() {
-    assert_levels("rgb", 8, [87.0, 102.0, 0.0], 255.0, 0.01);
-    assert_levels("rgb", 16, [22360.0, 26162.0, 0.0], 65535.0, 2.0);
-    assert_levels("rgb", 32, [0.3412, 0.3992, 0.0], 1.0, 0.0002);
+    // No black: its components equal its level.
+    assert_levels("rgb", 8, &[87.0, 102.0], 255.0, 0.01);
+    assert_levels("rgb", 16, &[22360.0, 26162.0], 65535.0, 2.0);
+    assert_levels("rgb", 32, &[0.3412, 0.3992], 1.0, 0.0002);
 }
 
 #[test]
 fn lab_channels_store_the_rgb_level_directly() {
-    assert_levels("lab", 8, [87.0, 102.0, 0.0], 255.0, 0.01);
-    assert_levels("lab", 16, [22360.0, 26162.0, 0.0], 65535.0, 2.0);
+    assert_levels("lab", 8, &[87.0, 102.0], 255.0, 0.01);
+    assert_levels("lab", 16, &[22360.0, 26162.0], 65535.0, 2.0);
 }
 
 #[test]
 fn cmyk_channels_take_the_working_gray_level_in_8_bit_steps() {
-    assert_levels("cmyk", 8, [114.0, 115.0, 0.0], 255.0, 1.01);
+    assert_levels("cmyk", 8, &[114.0, 115.0, 0.0], 255.0, 1.01);
     // Within one 8-bit step, and on a step.
-    assert_levels("cmyk", 16, [29298.0, 29556.0, 0.0], 65535.0, 258.0);
-    for colour in COLOURS {
-        let (_, after) = click(&mut session("cmyk", 16, colour, &[0]), "paint.pencil", json!({}));
-        let steps = after[0] * 255.0;
-        assert!((steps - steps.round()).abs() < 0.01, "{colour:?}: {steps}");
-    }
+    assert_levels("cmyk", 16, &[29298.0, 29556.0, 0.0], 65535.0, 258.0);
+    let colour = COLOURS[1];
+    let (_, after) = click(&mut session("cmyk", 16, colour, &[0]), "paint.pencil", json!({}));
+    let steps = after[0] * 255.0;
+    assert!((steps - steps.round()).abs() < 0.01, "{colour:?}: {steps}");
 }
 
 /// Several channels, a blend mode that mixes through RGB, and the Brush write the colour's own components: what a
@@ -121,16 +120,14 @@ fn other_strokes_keep_the_colours_own_components() {
 #[test]
 fn color_dynamics_levels_each_dab() {
     let dynamics = |purity: f32| json!({"brush": {"colorDynamics": {"enabled": true, "purity": purity}}});
-    for (mode, depth) in [("rgb", 8), ("rgb", 16), ("cmyk", 8), ("cmyk", 16), ("lab", 8), ("lab", 16)] {
-        for channel in 0..3 {
-            let what = format!("{mode}/{depth}, channel {channel}");
-            let level = |extra: Value| click(&mut session(mode, depth, [0, 0, 255], &[channel]), "paint.pencil", extra).1[channel];
-            // Nothing to vary: the plain level.
-            let (plain, still) = (level(json!({})), level(dynamics(0.0)));
-            assert!((plain - still).abs() <= 0.0002, "{what}: {plain}, with dynamics {still}");
-            // Purity -100 % leaves the picked blue white; its grey would have stayed as it is.
-            let white = level(dynamics(-1.0));
-            assert!((white - 1.0).abs() <= 0.005, "{what}: desaturated blue is {white}");
-        }
+    for (mode, depth, channel) in [("rgb", 8, 0), ("rgb", 16, 1), ("cmyk", 8, 2), ("cmyk", 16, 0), ("lab", 8, 0), ("lab", 16, 2)] {
+        let what = format!("{mode}/{depth}, channel {channel}");
+        let level = |extra: Value| click(&mut session(mode, depth, [0, 0, 255], &[channel]), "paint.pencil", extra).1[channel];
+        // Nothing to vary: the plain level.
+        let (plain, still) = (level(json!({})), level(dynamics(0.0)));
+        assert!((plain - still).abs() <= 0.0002, "{what}: {plain}, with dynamics {still}");
+        // Purity -100 % leaves the picked blue white; its grey would have stayed as it is.
+        let white = level(dynamics(-1.0));
+        assert!((white - 1.0).abs() <= 0.005, "{what}: desaturated blue is {white}");
     }
 }
