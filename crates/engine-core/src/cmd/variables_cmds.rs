@@ -276,7 +276,10 @@ fn apply_to_doc(doc: &mut Document, vars: &Variables, set: &DataSet, ctx: &crate
                 }
             }
             (VarKind::PixelReplacement { method, align, clip }, VarValue::Pixels(path)) => {
-                replace_pixels(doc, def.layer, path, *method, *align, *clip, ctx)?;
+                // An empty value is Do Not Replace: leave the current layer content in place.
+                if !path.is_empty() {
+                    replace_pixels(doc, def.layer, path, *method, *align, *clip, ctx)?;
+                }
             }
             _ => {} // value type doesn't match the variable kind: skip
         }
@@ -389,7 +392,9 @@ fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelM
 fn authorize_pixel_paths(s: &Session, set: &DataSet) -> Result<()> {
     if let Some(auth) = s.authorize {
         for dv in &set.values {
-            if let VarValue::Pixels(path) = &dv.value {
+            if let VarValue::Pixels(path) = &dv.value
+                && !path.is_empty()
+            {
                 auth("image.applyDataSet", &json!({"path": path}))?;
             }
         }

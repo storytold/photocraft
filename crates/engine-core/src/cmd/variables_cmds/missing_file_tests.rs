@@ -7,6 +7,9 @@ use super::*;
 use photocraft_doc::{Layer, TextLayer};
 use photocraft_geom::Rect;
 
+#[path = "empty_pixel_value_tests.rs"]
+mod empty_pixel_value_tests;
+
 const APPLY: &str = "image.applyDataSet";
 
 /// A document with a grey raster "photo", a red raster "badge" and a text layer "title", bound to
