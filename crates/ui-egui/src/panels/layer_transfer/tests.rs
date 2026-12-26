@@ -381,15 +381,33 @@ fn dock_over_canvas(h: &mut Harness<'static, Box<PhotocraftApp>>) -> Pos2 {
     at
 }
 
+/// This mode shows no tabs, so the drag takes the other document in as a tab's hover does ([`over_tab`]).
 #[test]
 fn a_layers_panel_drag_released_over_a_dock_that_lies_over_the_canvas_copies_nothing() {
-    let (mut h, _) = harness();
-    let row = crate::layers_panel_nodes::row(&h, "paint").center();
-    let over_tab = tab(&h, "dest-doc");
-    let dock = dock_over_canvas(&mut h);
-    drag_along(&mut h, &[row, over_tab, dock], Modifiers::NONE);
-    assert_eq!(h.state().session.documents()[1].doc.layers.len(), 1, "the destination under the dock gets no copy");
-    assert_eq!(h.state().session.documents()[0].doc.layers.len(), 2, "the source keeps its layers");
+    for on_dock in [true, false] {
+        let (mut h, _) = harness();
+        let dock = dock_over_canvas(&mut h);
+        let release = if on_dock { dock } else { h.state().last_canvas_rect.center() };
+        let row = crate::layers_panel_nodes::row(&h, "paint").center();
+        h.event(egui::Event::PointerMoved(row));
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: row, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+        for k in 1..=4 {
+            h.event(egui::Event::PointerMoved(row + vec2(-20.0, 5.0) * k as f32));
+            h.run_steps(1);
+        }
+        let (ctx, dest) = (h.ctx.clone(), crate::canvas::document_windows::front_key(h.state(), 1).expect("the destination has a view"));
+        super::over_tab(h.state_mut(), &ctx, dest);
+        h.run_steps(2);
+        assert_eq!(h.state().session.active().unwrap().doc.name, "dest-doc", "the destination shows during the drag");
+        h.event(egui::Event::PointerMoved(release));
+        h.run_steps(2);
+        release_at(&mut h, release);
+        let copies = usize::from(!on_dock);
+        assert_eq!(h.state().session.documents()[1].doc.layers.len(), 1 + copies, "only the bare canvas takes a copy (on the dock: {on_dock})");
+        assert_eq!(h.state().session.documents()[0].doc.layers.len(), 2, "the source keeps its layers");
+    }
 }
 
 #[test]

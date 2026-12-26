@@ -157,6 +157,7 @@ fn full_screen_reveals_the_dock_and_the_toolbar_over_the_canvas() {
 fn full_screen_with_menu_bar_lays_the_toolbar_and_the_dock_over_the_canvas() {
     let mut h = app_window();
     let edges = |rect: &Value| (rect[0].as_f64().unwrap() as f32, rect[2].as_f64().unwrap() as f32);
+    let bottom = |rect: &Value| rect[3].as_f64().unwrap() as f32;
     let button = |h: &AppHarness| h.query_all_by_label_contains("Create a new layer").next().expect("the dock shows").rect();
     let standard = canvas_and_views(&mut h);
     assert!(edges(&standard.0).0 > 0.0 && edges(&standard.0).1 < button(&h).left(), "Standard keeps the canvas beside the panels");
@@ -166,6 +167,7 @@ fn full_screen_with_menu_bar_lays_the_toolbar_and_the_dock_over_the_canvas() {
     rest(&mut h, on_canvas(), 0.2);
     let (canvas, views) = canvas_and_views(&mut h);
     assert_eq!(edges(&canvas), (0.0, SIZE.x), "the canvas reaches both window edges");
+    assert_eq!(bottom(&canvas), SIZE.y, "and the bottom");
     assert_eq!(views, standard.1, "zoom and view centre stay");
     assert_eq!(button(&h).x_range(), dock.x_range(), "the dock keeps its place");
     assert!(tools_shown(&h));
@@ -179,6 +181,12 @@ fn full_screen_with_menu_bar_lays_the_toolbar_and_the_dock_over_the_canvas() {
         h.run_steps(2);
     }
     assert_eq!(layers(&h), before + 1, "the dock takes a click over the canvas");
+
+    let hovered = |h: &AppHarness| (h.state().hover_doc, crate::canvas::document_display::doc_point_at(h.state(), at));
+    assert_eq!(hovered(&h), (None, None), "the picture under the dock is not under the pointer");
+    let model = &h.state().dock_model;
+    let toolbar = model.over_canvas_rects().find(|rect| rect.left() <= 0.0).expect("the toolbar lies at the left edge");
+    assert_eq!(model.covered_widths(toolbar), (toolbar.width(), 0.0), "the toolbar covers from the left, however narrow the canvas");
 
     wheel(&mut h, at);
     assert_eq!(canvas_and_views(&mut h).1, standard.1, "the wheel over the dock leaves the canvas under it alone");
@@ -231,6 +239,37 @@ fn fit_on_screen_with_the_docks_over_the_canvas_keeps_the_image_between_them() {
     run(&mut h, "ui.menu.invoke", json!({"id": "view.fitOnScreen"}));
     rest(&mut h, on_canvas(), 1.5);
     assert_between_the_docks(&h, "after the fit");
+    let bare = {
+        let (_, canvas, (left, right)) = wide_image(&h);
+        (canvas.left() + left + canvas.right() - right) / 2.0
+    };
+    // The other fit commands centre what they fit in the same room.
+    use craft::ui::canvas::ViewCommands;
+    for command in [ViewCommands::FillScreen, ViewCommands::FitArtboard, ViewCommands::FitLayers] {
+        h.state_mut().ui.views[0].place(ViewCommands::ActualPixels);
+        rest(&mut h, on_canvas(), 0.5);
+        h.state_mut().ui.views[0].place(command);
+        rest(&mut h, on_canvas(), 1.5);
+        let (first, last) = wide_image(&h).0;
+        assert!(((first + last) / 2.0 - bare).abs() < 1.0, "{command:?} centres the image between the docks: {first} {last}, middle {bare}");
+    }
+}
+
+/// Documents arranged side by side keep their room between the toolbar and the dock (#32065).
+#[test]
+fn documents_side_by_side_stay_beside_the_docks_with_the_menu_bar() {
+    let mut h = wide_window(true);
+    h.state_mut().run("file.new", json!({"width": 600, "height": 300, "name": "second.png"})).unwrap();
+    h.run_steps(4);
+    run(&mut h, "ui.menu.invoke", json!({"id": "view.screenMode.fullScreenWithMenuBar"}));
+    rest(&mut h, on_canvas(), 0.2);
+    assert!(h.state().dock_model.over_canvas_rects().next().is_some(), "one document shows: the docks lie over it");
+    run(&mut h, "ui.menu.invoke", json!({"id": "window.arrange.twoUpVertical"}));
+    rest(&mut h, on_canvas(), 0.5);
+    let panes = crate::canvas::arranged_cells(h.state(), h.state().last_canvas_rect).expect("two panes show");
+    let button = h.query_all_by_label_contains("Create a new layer").next().expect("the dock shows").rect();
+    assert_eq!(panes.len(), 2);
+    assert!(panes.iter().all(|(_, pane)| pane.left() > 0.0 && pane.right() <= button.left()), "the panes lie beside the docks: {panes:?}");
 }
 
 /// With Overscroll off the canvas clamps the view in every pass, and a fit that stood in the pass it ran must not slide
@@ -258,10 +297,11 @@ fn a_fit_stands_through_a_change_of_the_docks_with_overscroll_off() {
     rest(&mut h, on_canvas(), 1.5);
     assert_between_the_docks(&h, "after the fit");
     let fitted = wide_image(&h).0;
-    for key in [Key::Tab, Key::Tab] {
-        h.key_press(key);
+    for hidden in [true, false] {
+        h.key_press(Key::Tab);
         rest(&mut h, on_canvas(), 1.0);
-        let (edges, _, _) = wide_image(&h);
+        let (edges, _, widths) = wide_image(&h);
+        assert_eq!(widths == (0.0, 0.0), hidden, "Tab hides the docks, then shows them");
         assert!((edges.0 - fitted.0).abs() < 1.0 && (edges.1 - fitted.1).abs() < 1.0, "the image stays where the fit put it: {edges:?} {fitted:?}");
     }
     assert_between_the_docks(&h, "with the panels back");

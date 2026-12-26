@@ -22,7 +22,6 @@ use craft::ui::runtime::env::Label;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::overlay::{self, Rank};
 use craft::ui::runtime::windows::WindowHost;
-use craft::ui::shell::ScreenMode;
 use craft::ui::style::{DataColor, StyleCx};
 use egui::{Color32, Id, Pos2, Rect};
 
@@ -32,6 +31,7 @@ use super::gpu_picture::{GpuPicture, GpuRequest, gpu_picture};
 use super::raster_source::{CompositePrep, OverlayPrep};
 use super::{Document, PhotocraftApp, View, tools};
 use crate::gpu_canvas::CheckerUnder;
+use crate::panels::panel_docking::docks_over_canvas;
 use photocraft_doc::LayerId;
 use photocraft_geom::Rect as DRect;
 
@@ -236,9 +236,10 @@ pub fn active_view(app: &PhotocraftApp) -> Option<CanvasView> {
 }
 
 /// The document point under the screen point `pos` of the active document's main canvas; `None` when `pos` is outside
-/// the canvas.
+/// the canvas, or on a dock that lies over it (Full Screen Mode With Menu Bar, #32065).
 pub(crate) fn doc_point_at(app: &PhotocraftApp, pos: Pos2) -> Option<Point> {
-    active_view(app).filter(|view| view.rect.contains(pos)).map(|view| view.to_doc(pos))
+    let host = CanvasHost::primary(app, app.session.active_index()?);
+    active_view(app).filter(|view| view.rect.contains(pos) && !(host.window.is_none() && app.dock_model.covers(pos))).map(|view| view.to_doc(pos))
 }
 
 /// Whether the selection's marching ants show on document `idx` in window `window` (`None`: the main document area),
@@ -391,7 +392,7 @@ fn fit_clear_of_docks(app: &PhotocraftApp, ui: &egui::Ui, fit: Id, rect: Rect, v
     if !main {
         return target;
     }
-    if app.ui.view.screen_mode != ScreenMode::FullScreenWithMenuBar {
+    if !docks_over_canvas(app) {
         dock_fit::forget(ui.ctx(), fit);
         return target;
     }
@@ -420,7 +421,7 @@ fn fit_clear_of_docks(app: &PhotocraftApp, ui: &egui::Ui, fit: Id, rect: Rect, v
 /// After the canvas's pass over `rect`, which ran `ran` and left `view`: notes a fit made in the main window with the docks
 /// over the canvas ([`dock_fit`]).
 fn note_fit(app: &PhotocraftApp, ui: &egui::Ui, fit: Id, rect: Rect, ran: &[ViewRequest], view: &View, main: bool) {
-    if main && app.ui.view.screen_mode == ScreenMode::FullScreenWithMenuBar {
+    if main && docks_over_canvas(app) {
         dock_fit::after_pass(ui.ctx(), fit, ran, view, docks_over(app, ui, rect), app.dock_model.over_canvas_pass());
     }
 }
@@ -709,6 +710,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             let hovered = ui
                 .input(|i| i.pointer.hover_pos())
                 .filter(|pos| space.view.rect.contains(*pos) && ui.ctx().layer_id_at(*pos).is_none_or(|layer| layer == ui.layer_id()))
+                .filter(|pos| host.window.is_some() || !app.dock_model.covers(*pos))
                 .map(|pos| {
                     let at = space.view.to_doc(pos);
                     [at.x, at.y]
@@ -1191,6 +1193,10 @@ fn canvas_controls(
         }
         if RotateView::visible(space.view.rotation) {
             chrome.push(RotateView::compass_rect(ui, rect));
+        }
+        // The docks over the canvas share its layer too.
+        if host.window.is_none() {
+            chrome.extend(app.dock_model.over_canvas_rects());
         }
         let pointer = crate::direct_select::edits::PassPointer::of(&frame, space, &chrome, ui);
         crate::direct_select::edits::apply(app, &shown.output, &shown.refs, app.ui.tool, frame.mods, pointer);

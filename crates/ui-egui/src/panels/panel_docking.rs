@@ -405,7 +405,7 @@ pub(crate) struct DockModel {
     /// The rects of the dock columns the last real pass laid over the canvas (Full Screen Mode With Menu Bar, #32065);
     /// empty while the docks take their own room. The canvas rect then reaches under them: a drop or a hit test on the
     /// canvas skips these points, and the fit commands leave their width bare.
-    over_canvas: Vec<egui::Rect>,
+    over_canvas: Vec<OverCanvas>,
     /// Whether [`Self::over_canvas`] was measured by a pass that laid the docks over the canvas.
     over_canvas_known: bool,
     /// How many real dock passes have measured the docks. The canvas is drawn inside the dock area, before it measures:
@@ -429,18 +429,41 @@ pub(super) struct LayersName {
     hidden_from: Option<(DocId, Arc<Workspace>)>,
 }
 
+/// A dock column that lies over the canvas.
+#[derive(Clone, Copy, PartialEq)]
+struct OverCanvas {
+    rect: egui::Rect,
+    /// Whether its dock is the one at the left window edge.
+    left: bool,
+}
+
+/// Whether the toolbar and the panels lie over the canvas, which then fills the window (#32065): in Full Screen Mode With
+/// Menu Bar, while one document shows. Documents arranged side by side keep their room beside the docks.
+pub(crate) fn docks_over_canvas(app: &PhotocraftApp) -> bool {
+    app.ui.view.screen_mode == ScreenMode::FullScreenWithMenuBar && crate::canvas::document_area::pane_views(app, app.last_canvas_rect).is_none()
+}
+
 impl DockModel {
-    /// Whether `at` lies on a dock column that covers the canvas.
+    /// Whether `at`, a point of the main window, lies on a dock column that covers the canvas.
     pub(crate) fn covers(&self, at: egui::Pos2) -> bool {
-        self.over_canvas.iter().any(|rect| rect.contains(at))
+        self.over_canvas_rects().any(|rect| rect.contains(at))
     }
 
-    /// How much of `canvas`, from its left and its right edge, the docks over it cover. A dock whose column lies in the
-    /// left half of `canvas` is the left one. Nothing is covered while the docks take their own room.
+    /// The rects of the dock columns that cover the canvas.
+    pub(crate) fn over_canvas_rects(&self) -> impl Iterator<Item = egui::Rect> + '_ {
+        self.over_canvas.iter().map(|over| over.rect)
+    }
+
+    /// How much of `canvas`, from its left and its right edge, the docks over it cover. Nothing is covered while the
+    /// docks take their own room.
     pub(crate) fn covered_widths(&self, canvas: egui::Rect) -> (f32, f32) {
         let (mut left, mut right) = (0.0_f32, 0.0_f32);
-        for rect in self.over_canvas.iter().map(|rect| rect.intersect(canvas)).filter(|rect| rect.is_positive()) {
-            if rect.center().x < canvas.center().x {
+        for over in &self.over_canvas {
+            let rect = over.rect.intersect(canvas);
+            if !rect.is_positive() {
+                continue;
+            }
+            if over.left {
                 left = left.max(rect.right() - canvas.left());
             } else {
                 right = right.max(canvas.right() - rect.left());
@@ -1062,7 +1085,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     // In Full Screen Mode With Menu Bar the toolbar and the panels lie over the canvas, which fills the window (#32065).
     // A docked tab's right click opens its short tab menu (#11405); the panel menu button keeps the panel's own menu,
     // which starts with Tab Group, the tabs of the panel's group (#19814).
-    let docks_over = app.ui.view.screen_mode == ScreenMode::FullScreenWithMenuBar;
+    let docks_over = docks_over_canvas(app);
+    let drawn = Arc::clone(&workspace);
     let config = DockConfig::default()
         .group_order_items(true)
         .tab_context_menu(true)
@@ -1105,7 +1129,14 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     }
     // A measuring run reports no columns; the pass that shows them keeps the rects of the docks over the canvas.
     if !craft::ui::runtime::measure::active(&ctx) {
-        let rects: Vec<egui::Rect> = if docks_over { output.columns.iter().map(|(_, rect)| *rect).collect() } else { Vec::new() };
+        let starts = |panel: &String| {
+            let layout = drawn.layout();
+            matches!(layout.place(panel), Some(PanelPlace::Dock { ref path, .. })
+                if matches!(layout.root.as_ref().and_then(|root| node_at(root, path)), Some(Node::Dock { side: DockEdge::Start, .. })))
+        };
+        let rtl = crate::direction::is_rtl();
+        let columns = output.columns.iter().filter(|_| docks_over);
+        let rects: Vec<OverCanvas> = columns.map(|(panel, rect)| OverCanvas { rect: *rect, left: starts(panel) != rtl }).collect();
         // The canvas inside the area was drawn with the rects of the pass before: a pass that measures others draws it again.
         let model = &mut app.dock_model;
         if model.over_canvas != rects || model.over_canvas_known != docks_over {
