@@ -1250,6 +1250,23 @@ fn auto_area(doc: &Document) -> Rect {
     doc.selection.as_ref().map_or(doc.bounds(), |m| m.content_bounds()).intersect(&doc.bounds())
 }
 
+/// Auto adjustments can change an embedded object's rendered pixels without editing its source.
+fn has_auto_pixels(s: &Session) -> std::result::Result<(), String> {
+    let layer = active_layer(s)?;
+    let d = s.active().ok_or("no document open")?;
+    if let LayerContent::Smart(sm) = &layer.content
+        && photocraft_io::linked::is_embedded(&d.doc.metadata, &sm.source)
+        && sm.smart_filters.is_empty()
+        && sm.cache.is_some()
+    {
+        if !d.doc.path_of(layer.id).is_some_and(|path| d.doc.shown_at(&path)) {
+            return Err("the smart object is hidden".into());
+        }
+        return crate::cmd::check_pixels_unlocked(&d.doc, layer.id).map_err(|e| e.to_string());
+    }
+    has_pixels(s)
+}
+
 /// Image › Auto Tone / Auto Contrast / Auto Color (0.1% clipping, Photoshop's defaults), on the target of `p`.
 fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
     let label = match kind {
@@ -1304,7 +1321,14 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
     s.edit(label, |doc, _| {
         let sel = doc.selection.clone();
         let mode = doc.mode;
-        let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
+        let surf = if matches!(doc.layer(id).map(|l| &l.content), Some(LayerContent::Smart(_))) {
+            crate::cmd::check_pixels_unlocked(doc, id)?;
+            let layer = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+            let LayerContent::Smart(sm) = &mut layer.content else { return Err(EngineError::NoLayer(id)) };
+            sm.cache.as_mut().ok_or_else(|| EngineError::Other("the active layer has no pixels".into()))?
+        } else {
+            crate::commands::paint_surface(doc, id, &Value::Null)?
+        };
         crate::pixels::adjust_surface(surf, &adj, sel.as_ref(), mode).map_err(EngineError::Other)?;
         Ok(())
     })?;
@@ -1803,9 +1827,9 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         spec!("layer.new.layerViaCut", "Layer Via Cut", &["Layer", "New"], Some("Cmd+Shift+J"), "{}", can_layer_via_cut, |s, _| layer_via(s, true, false)),
         spec!("layer.mergeVisible", "Merge Visible", &["Layer"], Some("Cmd+Shift+E"), "{}", has_doc, |s, _| merge_visible(s)),
-        spec!("image.autoTone", "Auto Tone", &["Image"], Some("Cmd+Shift+L"), "{}", has_pixels, |s, p| auto_adjust(s, "tone", p)),
-        spec!("image.autoContrast", "Auto Contrast", &["Image"], Some("Cmd+Alt+Shift+L"), "{}", has_pixels, |s, p| auto_adjust(s, "contrast", p)),
-        spec!("image.autoColor", "Auto Color", &["Image"], Some("Cmd+Shift+B"), "{}", has_pixels, |s, p| auto_adjust(s, "color", p)),
+        spec!("image.autoTone", "Auto Tone", &["Image"], Some("Cmd+Shift+L"), "{}", has_auto_pixels, |s, p| auto_adjust(s, "tone", p)),
+        spec!("image.autoContrast", "Auto Contrast", &["Image"], Some("Cmd+Alt+Shift+L"), "{}", has_auto_pixels, |s, p| auto_adjust(s, "contrast", p)),
+        spec!("image.autoColor", "Auto Color", &["Image"], Some("Cmd+Shift+B"), "{}", has_auto_pixels, |s, p| auto_adjust(s, "color", p)),
         spec!("edit.toggleLastState", "Toggle Last State", &["Edit"], Some("Cmd+Alt+Z"), "{}", can_toggle_last_state, |s, _| toggle_last_state(s)),
         spec!("edit.transform.again", "Again", &["Edit", "Transform"], Some("Cmd+Shift+T"), "{}", can_transform_again, |s, _| transform_again(s)),
         spec!(
@@ -1903,6 +1927,10 @@ mod merge_visible_single_tests;
 #[cfg(test)]
 #[path = "image_auto_channel_target_tests.rs"]
 mod image_auto_channel_target_tests;
+
+#[cfg(test)]
+#[path = "image_auto_smart_object_tests.rs"]
+mod image_auto_smart_object_tests;
 
 #[cfg(test)]
 #[path = "transform_again_percent_tests.rs"]
