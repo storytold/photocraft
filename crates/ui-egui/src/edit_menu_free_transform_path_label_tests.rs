@@ -46,7 +46,7 @@ fn a_selected_work_path_names_the_row_free_transform_path() {
     assert_eq!(free_transform_row(&mut app), ("Free Transform Path".to_string(), shortcut.clone()), "same shortcut, path label");
 
     app.ui.tool = Tool::Move;
-    assert_eq!(free_transform_row(&mut app), ("Free Transform".to_string(), shortcut), "off the path tools it transforms the layer");
+    assert_eq!(free_transform_row(&mut app), ("Free Transform Path".to_string(), shortcut), "the path selected in the panel, any tool (#29673)");
 }
 
 /// Any anchor Direct Selection has selected is the Free Transform Points case (#13209, #19684), even one

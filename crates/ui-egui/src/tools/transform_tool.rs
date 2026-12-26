@@ -45,7 +45,7 @@ pub use begin::{
     WARP_ONE_LAYER, begin, begin_copy, begin_distorting, begin_from_frame, begin_placed, begin_rotating, begin_scaling, begin_selection, begin_symmetry,
     begin_warp, enter_warp, hold_warp, leave_warp, warps_active_layer, warps_type,
 };
-pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
+pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_layer_warp, begin_path_target};
 use clip::ClipSource;
 pub(crate) use commit::apply_waiting_warp;
 pub(crate) use commit::{

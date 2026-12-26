@@ -157,6 +157,8 @@ struct UiRuleFacts<'a> {
     /// View › Show: Target Path needs a path targeted (the Paths panel's pick moves no document revision) and Mesh and
     /// Selection Edges follow the pin warp session.
     path_targeted: bool,
+    /// Edit: the Paths panel's selected path takes Free Transform and greys Content-Aware Scale and Puppet Warp (#29673).
+    panel_path: bool,
     pin_warp: bool,
 }
 
@@ -185,7 +187,7 @@ struct ShownFacts<'a> {
     workspaces: &'a Tracked<crate::workspace_ui::Workspaces>,
     /// Edit › Free Transform Points and Transform Points: Direct Selection's anchors selected (#16902).
     free_transform_points: bool,
-    /// Edit › Free Transform's Path label: it follows the targeted path and the anchors selected on it, UI state no
+    /// Edit › Free Transform Path and Transform Path: they follow the targeted path and the anchors selected on it, UI state no
     /// document revision moves with (#19685).
     free_transform_path: bool,
     /// View › Pixel Aspect Ratio's list: the deleted factory entries and the saved ratios, folded into one value.
@@ -317,6 +319,7 @@ impl<'a> RuleFacts<'a> {
                 batch_action: crate::actions::selected_action(app).is_some(),
                 components_selected: crate::path_components::copies(app),
                 path_targeted: crate::view_cmds::active_path_targeted(app),
+                panel_path: crate::vector_ui::panel_path(app).is_some(),
                 pin_warp: app.distort.puppet.is_some(),
             },
         }

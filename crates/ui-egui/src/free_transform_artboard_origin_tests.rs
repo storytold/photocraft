@@ -50,7 +50,8 @@ fn harness(active: Active, tool: Tool) -> AppHarness {
         }
         let path = json!({"subpaths": [{"closed": true, "knots": [[200, 300], [300, 300], [300, 360], [200, 360]]}]});
         app.run("path.set", json!({"name": "Path 1", "path": path})).unwrap();
-        app.ui.selected_path = Some("Path 1".into());
+        // A path selected in the Paths panel takes the box with any tool (#29673).
+        app.ui.selected_path = (tool == Tool::PathSelection).then(|| "Path 1".into());
         app.ui.tool = tool;
         app
     });

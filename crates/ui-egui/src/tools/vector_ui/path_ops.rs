@@ -402,8 +402,38 @@ pub(crate) fn edit_path(path: &Path, key: u64) -> EditPath {
     EditPath::new(key, subpaths).copies(copies)
 }
 
-/// Edit › Free Transform Path (⌘T with Path Selection or Direct Selection): the path the
-/// box transforms (the one Path Selection edits) and `path.transform`'s params that name it.
+/// Edit › Free Transform Path (⌘T): the path the box transforms and `path.transform`'s params that
+/// name it. With Path Selection and Direct Selection it is the one Path Selection edits
+/// ([`tool_free_transform_path`]), with any other tool the one selected in the Paths panel
+/// ([`panel_path`], #29673).
+pub(crate) fn free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> {
+    tool_free_transform_path(app).or_else(|| {
+        let (target, path) = panel_path(app)?;
+        Some((target.params(app), path.clone()))
+    })
+}
+
+/// The work or saved path selected in the Paths panel, whatever the tool, while Edit › Free
+/// Transform Path takes it instead of the layer (#29673). `None` with a pixel selection, a targeted
+/// mask or channel, or a path still being drawn: those were not measured and keep the layer's box.
+pub(crate) fn panel_path(app: &PhotocraftApp) -> Option<(PathRef, &Path)> {
+    selected_document_geometry(app)?;
+    let st = app.session.active()?;
+    // `paint_target` answers "pixels" for a layer without pixels even with a colour channel targeted, so the
+    // engine's own colour selection is asked too.
+    let other = app.ui.pen.is_some()
+        || st.doc.selection.is_some()
+        || targeted_vector_mask_id(app).is_some()
+        || crate::canvas::paint_target(app) != "pixels"
+        || photocraft_engine::color_channels::selected(&app.session).is_some();
+    let (target, path) = target_path_ref(app).filter(|_| !other)?;
+    path.control_bounds()?;
+    Some((target, path))
+}
+
+/// [`free_transform_path`] with Path Selection or Direct Selection, `None` with any other tool. Asked by the boxes that
+/// belong to a layer whatever the Paths panel has selected: Move's Show Transform Controls, a placed or copied layer,
+/// the Frame tool.
 ///
 /// Free Transform Points (#13209): when Direct Selection has anchors selected on that same path, the
 /// params name those anchors as well, so the box transforms only them, and
@@ -412,7 +442,7 @@ pub(crate) fn edit_path(path: &Path, key: u64) -> EditPath {
 /// across several (#16902). A selection spanning no area (one straight anchor, anchors on one line)
 /// frames its whole component and moves only those anchors (#19684). A segment on its own and no
 /// selection keep today's whole-path transform.
-pub(crate) fn free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> {
+pub(crate) fn tool_free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> {
     if !matches!(app.ui.tool, Tool::PathSelection | Tool::DirectSelection) {
         return None;
     }

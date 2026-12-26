@@ -1,6 +1,6 @@
 //! #28377: with the Move tool on a pixel layer, the image task bar's Free Transform icon opens the
 //! box on the path active in the Paths panel, though no component of it was clicked on the canvas.
-//! With no active path it transforms the layer, and Edit › Free Transform always does here.
+//! With no active path it transforms the layer.
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -97,13 +97,5 @@ fn cancel_leaves_the_path_and_history_alone() {
 fn icon_transforms_the_layer_with_no_path_active() {
     let (mut h, _) = harness("work", None);
     click_icon(&mut h);
-    assert_eq!(box_path(&h), None, "the box is on the layer");
-}
-
-#[test]
-fn menu_free_transform_keeps_transforming_the_layer_with_the_move_tool() {
-    let (mut h, _) = harness("work", Some(PathRef::Work));
-    menu(&mut h, "edit.freeTransform");
-    h.run_steps(2);
     assert_eq!(box_path(&h), None, "the box is on the layer");
 }
