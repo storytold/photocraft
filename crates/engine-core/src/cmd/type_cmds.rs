@@ -1069,7 +1069,7 @@ pub(crate) fn refresh_record(doc: &Document, t: &mut TextLayer) {
 
 /// Refuses to change a type layer under Lock All (its own or an enclosing group's), with
 /// Photoshop's message. Every command that edits a type layer's text calls it first (#3132, #4188).
-pub(crate) fn check_text_unlocked(doc: &Document, id: LayerId) -> Result<()> {
+pub fn check_text_unlocked(doc: &Document, id: LayerId) -> Result<()> {
     let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     if doc.effective_locks(id).all {
         return Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", layer.name)));
