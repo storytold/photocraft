@@ -118,6 +118,8 @@ impl Session {
         if let Some(why) = self.job_conflict(id, spec.journal) {
             return Err(EngineError::Disabled(id.to_string(), why));
         }
+        // The last channel of a Multichannel document stays: refused here, before dispatch drops a floating selection.
+        channel_cmds::refuse_last_channel_call(self, id, &run_params)?;
         // Checked here and not in the precondition, which menus ask while they draw.
         if id == "file.revert"
             && let Some(why) = crate::file_cmds::revert_refusal(self)
@@ -138,7 +140,7 @@ impl Session {
         if id == crate::adjust_cmds::BLACK_WHITE_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::black_white_refusal(self, &run_params)?;
         }
-        // Crystallize and Reduce Noise on an empty layer likewise (#27719, #31760).
+        // The filters that need pixels, on an empty layer likewise (#27719, #30223, #31760).
         if crate::filters::requires_pixels(id) && crate::float_cmds::drops_for(self, id) {
             crate::filters::empty_layer_refusal(self, &run_params)?;
         }
@@ -164,6 +166,10 @@ impl Session {
         // Content-Aware Fill on a locked layer likewise (#23469).
         if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
             crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
+        }
+        // Auto Tone with an algorithm it doesn't know, or one the document's mode can't use, likewise (#28043).
+        if id == "image.autoTone" {
+            crate::edit_cmds::auto_tone_kind(self, &run_params)?;
         }
         // Trim based on Transparent pixels over a visible Background likewise (#26687).
         if id == "image.trim" && crate::float_cmds::drops_for(self, id) {
@@ -237,6 +243,11 @@ impl Session {
         }
         if self.names_existing_layer(spec.id, params) {
             return Ok(());
+        }
+        if !params.is_null()
+            && let Some(r) = channel_cmds::removal_call_enabled(self, spec.id)
+        {
+            return r;
         }
         if let Some(r) = crate::type_dynamic_cmds::enabled_for_layer(self, spec.id, params) {
             return r;

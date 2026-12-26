@@ -74,7 +74,8 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
 /// point, not a line from the earlier click (#17669). And it brings back a shape path or Work Path Escape put away
 /// (#33102, #12745) at once, so it returns even when the anchor tool is chosen again before the next frame.
 pub(crate) fn switch_stands(app: &mut PhotocraftApp, tool: Tool) {
-    if tool != Tool::AdjustmentBrush {
+    // Written only when set: a write moves the options' revision, which runs the options bar and the canvas.
+    if tool != Tool::AdjustmentBrush && app.ui.tool_options.adjustment_brush_choose_object {
         app.ui.tool_options.adjustment_brush_choose_object = false;
     }
     app.last_stroke_end = None;
@@ -157,7 +158,7 @@ pub fn persist(app: &mut PhotocraftApp, ctx: &egui::Context) {
 }
 
 /// Keep pixel and mask swatches separately, even when the app exits with a mask targeted. The
-/// Quick Mask pair is not kept (#17490): in Quick Mask the pair it put aside is stored.
+/// pairs of Quick Mask (#17490) and of every ink together (#28469) are not kept: the pair put aside is stored.
 fn colors(app: &PhotocraftApp) -> [[[f32; 4]; 2]; 2] {
     let t = &app.session.tools;
     let current = t.outer_pair().0;
@@ -174,7 +175,7 @@ fn cmyk_roles(app: &PhotocraftApp) -> CmykRoles {
 /// Keep an accepted profile write attached to its swatch when the active pair is swapped.
 pub(crate) fn colors_swapped(app: &mut PhotocraftApp) {
     let tools = &app.session.tools;
-    if tools.quick_mask_on {
+    if tools.session_pair_shown() {
         return;
     }
     let pair = usize::from(tools.mask_swatches_active());
@@ -411,8 +412,9 @@ pub(crate) fn restore_colors_after_merge(app: &mut PhotocraftApp, previous: &Val
     }
 }
 pub(crate) fn restore_colors(app: &mut PhotocraftApp) {
-    // The stored pairs are the ones outside Quick Mask.
+    // The stored pairs are the ones outside Quick Mask and every ink together.
     let quick_mask = app.session.tools.quick_mask(false);
+    let several = app.session.tools.several_channels(false);
     let saved = app.session.prefs().tool_colors.clone();
     let mut pairs = colors(app);
     let [[foreground, background], [mask_foreground, mask_background]] = &mut pairs;
@@ -506,6 +508,7 @@ pub(crate) fn restore_colors(app: &mut PhotocraftApp) {
     app.prefs_rt.tool_cmyk_profiles_dirty = false;
     app.prefs_rt.tool_cmyk_profile_write_roles = [None, None, None, None];
     app.prefs_rt.tool_colors = Some(pairs);
+    app.session.tools.several_channels(several);
     app.session.tools.quick_mask(quick_mask);
 }
 
