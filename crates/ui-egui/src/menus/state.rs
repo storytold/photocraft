@@ -246,7 +246,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
 
 /// Whether the active document has nothing File › Save would write: a new document nobody changed (#26071), or one
 /// unchanged since it was opened or saved (#29977). Its row is greyed then and its key quiet, as in the reference;
-/// scripted and recorded steps still save. An open transform box holds a change, which Save applies first. A document
+/// scripted and recorded steps still save. An open transform box with a change counts, since Save applies it first. A document
 /// whose file another app changed or removed (`moved_on`, asked only when it decides) can be saved, and so can one a
 /// command made with content of its own (Split Channels, Edit Contents, Open as Smart Object): it has no file yet.
 pub(crate) fn nothing_to_save(app: &PhotocraftApp, moved_on: impl FnOnce() -> bool) -> bool {
@@ -266,6 +266,7 @@ pub(crate) fn nothing_to_save(app: &PhotocraftApp, moved_on: impl FnOnce() -> bo
 
 /// [`PhotocraftApp::own_file_moved_on`] of the active document for the menus, which ask every frame: the disk is read
 /// again only when the window gains or loses the focus, another document comes to the front or a new stamp is recorded.
+/// Ask it every frame, also while an open transform box decides alone: a frame without it misses a focus change.
 pub(crate) fn own_file_moved_on(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active().filter(|st| !st.is_dirty()) else { return false };
     let Some(path) = st.path.as_deref() else { return false };

@@ -104,6 +104,32 @@ fn save_is_greyed_and_its_key_quiet_until_something_changes() {
     h.state_mut().ui.transform.as_mut().unwrap().edit_box(|b| *b = b.moved(craft::behavior::kurbo::Vec2::new(1.0, 0.0)));
     assert!(!h.state().session.active().unwrap().is_dirty());
     assert!(enabled(h.state()));
+    let (written, unmoved) = (disk.borrow()[FILE], h.state().session.active().unwrap().doc.clone());
+    press_save(&mut h);
+    for _ in 0..200 {
+        if disk.borrow()[FILE] > written {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
+    assert_eq!(disk.borrow()[FILE], written + 1);
+    assert!(h.state().ui.transform.is_none(), "the box is applied");
+    assert!(!Arc::ptr_eq(&unmoved, &h.state().session.active().unwrap().doc), "and its change is in the document");
+    assert!(!enabled(h.state()));
+
+    // Another app removes the file while a changed box is open: the row knows once the box is cancelled.
+    crate::transform_tool::begin(h.state_mut(), &ctx).unwrap();
+    h.state_mut().ui.transform.as_mut().unwrap().edit_box(|b| *b = b.moved(craft::behavior::kurbo::Vec2::new(1.0, 0.0)));
+    disk.borrow_mut().clear();
+    for focused in [false, true] {
+        h.input_mut().focused = focused;
+        h.run_steps(1);
+        assert!(enabled(h.state()));
+    }
+    crate::transform_tool::cancel(h.state_mut());
+    assert!(!h.state().session.active().unwrap().is_dirty());
+    assert!(enabled(h.state()));
 }
 
 #[test]

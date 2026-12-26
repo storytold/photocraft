@@ -925,7 +925,7 @@ pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
             _ if app.session.active().is_none() => "no document open".into(),
             _ if crate::view_cmds::nothing_to_correct(app, id) => "the pixels are square, so there is nothing to correct".into(),
             "file.closeOthers" if app.session.documents().len() == 1 => "only one document is open".into(),
-            "file.save" if crate::menus::nothing_to_save(app, || crate::menus::own_file_moved_on(app)) => "the document has no unsaved changes".into(),
+            "file.save" if crate::menus::nothing_to_save(app, || crate::menus::own_file_moved_on(app)) => NOTHING_TO_SAVE.into(),
             _ => "not available in the current state".into(),
         },
     )
@@ -1564,6 +1564,8 @@ fn paste_home_clipboard_image(app: &mut PhotocraftApp, ctx: &egui::Context) {
 fn text_input_owns_focus(ctx: &egui::Context) -> bool {
     craft::ui::runtime::focus::focused_rec(ctx).is_some_and(|rec| rec.stop.text && !rec.stop.host)
 }
+const NOTHING_TO_SAVE: &str = "the document has no unsaved changes";
+
 /// [`dispatch`] of a fired command, its parameters included (an Appearance or Language row's choice); with `last`, an
 /// adjustment dialog opens at its last confirmed settings and New Layer makes the layer without its dialog.
 fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef, last: bool) {
@@ -1577,7 +1579,13 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
     // Save's row is greyed with nothing to save, and its key asks the disk again (#29977).
     let saved = command_id == "file.save" && crate::menus::nothing_to_save(app, || app.own_file_moved_on());
     let outcome = if missing || saved || !crate::menus::can_run(app, command_id) {
-        let why = if missing { "The Action no longer exists".into() } else { disabled_reason(app, command_id) };
+        let why = if missing {
+            "The Action no longer exists".into()
+        } else if saved {
+            NOTHING_TO_SAVE.into()
+        } else {
+            disabled_reason(app, command_id)
+        };
         // With no document, Paste is quiet. A focused text editor handles its own Paste. With one document, Close
         // Others has nothing to close and is quiet too (#29985). Save is quiet with nothing to save.
         let quiet =
