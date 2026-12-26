@@ -202,7 +202,7 @@ pub fn calculate(s: &Session, p: &Value) -> Result<Layout> {
         let (width, gap) = (width.px("width", dpi, across, ppi)?, gap.px("gutter", dpi, across, ppi)?);
         let (height, row_gap) = (height.px("height", dpi, down, ppi)?, row_gap.px("rowGutter", dpi, down, ppi)?);
         axis(x0, x1, cols, width, gap, center, &mut added.vertical)?;
-        axis(y0, y1, rows, height, row_gap, center, &mut added.horizontal)?;
+        axis(y0, y1, rows, height, row_gap, false, &mut added.horizontal)?;
     }
     if added.vertical.is_empty() && added.horizontal.is_empty() {
         return Err(bad("give \"columns\", \"rows\" or a \"margin\""));

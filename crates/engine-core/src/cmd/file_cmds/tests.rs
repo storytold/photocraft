@@ -3956,7 +3956,7 @@ fn guide_layouts_take_units() {
     assert!(close(&g.vertical, &[75.0, 1125.0, 75.0 + col, 75.0 + col + 118.110_236]), "{:?}", g.vertical);
     assert!(close(&g.horizontal, &[75.0, 525.0]), "{:?}", g.horizontal);
     // Percent of the width for columns, of the height for rows and top/bottom margins; points
-    // follow Units & Rulers (72 per inch: 36 pt is 150 px, centred like the columns).
+    // follow Units & Rulers (72 per inch: 36 pt is 150 px, starting at the top margin).
     s.execute(
         "view.newGuideLayout",
         json!({"columns": 1, "width": "25%", "centerColumns": true, "rows": 1, "height": "36 pt", "margin": ["10%", 0, "10%", 0], "clearExisting": true}),
@@ -3964,7 +3964,7 @@ fn guide_layouts_take_units() {
     .unwrap();
     let g = &doc(&s).guides;
     assert!(close(&g.vertical, &[0.0, 1200.0, 450.0, 750.0]), "{:?}", g.vertical);
-    assert!(close(&g.horizontal, &[60.0, 540.0, 225.0, 375.0]), "{:?}", g.horizontal);
+    assert!(close(&g.horizontal, &[60.0, 540.0, 210.0]), "{:?}", g.horizontal);
     // With selected artboards, percent is of each board, not of the document.
     s.execute("layer.new.artboard", json!({"rect": [200, 100, 140, 40]})).unwrap();
     s.execute(
@@ -3975,7 +3975,7 @@ fn guide_layouts_take_units() {
     let g = &doc(&s).guides;
     // Clear Existing removes guides inside the board only; those outside it stay.
     assert!(close(&g.vertical, &[0.0, 1200.0, 450.0, 750.0, 235.0, 305.0]), "{:?}", g.vertical);
-    assert!(close(&g.horizontal, &[60.0, 540.0, 225.0, 375.0, 110.0, 130.0]), "{:?}", g.horizontal);
+    assert!(close(&g.horizontal, &[60.0, 540.0, 210.0, 100.0, 120.0]), "{:?}", g.horizontal);
     for bad in [
         json!({"columns": 2, "gutter": "1 furlong"}),
         json!({"columns": 2, "gutter": "-1 cm"}),
