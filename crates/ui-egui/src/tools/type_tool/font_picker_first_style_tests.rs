@@ -40,25 +40,38 @@ pub(super) fn shown_rows(h: &H) -> Vec<String> {
     rows.into_iter().map(|(_, name)| name).collect()
 }
 
-/// Scrolls the open font list down with the wheel until its rows meet `found`: how far down a row is depends on the
-/// fonts the test machine has.
+/// Scrolls the open font list with the wheel until its rows meet `found`, from its top down: how far down a row is
+/// depends on the fonts the test machine has, and the list opens on the current font (#32328).
 pub(super) fn scroll_until(h: &mut H, what: &str, found: impl Fn(&[String]) -> bool) {
     let list = h.get_by_role_and_label(Role::ListBox, "Fonts").rect();
+    let wheel = |h: &mut H, by: f32| {
+        h.event(egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Unknown,
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, by),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+        });
+        h.run();
+    };
     h.hover_at(list.center());
     h.run();
+    if found(&shown_rows(h)) {
+        return;
+    }
+    loop {
+        let rows = shown_rows(h);
+        wheel(h, list.height());
+        if shown_rows(h) == rows {
+            break;
+        }
+    }
     loop {
         let rows = shown_rows(h);
         if found(&rows) {
             return;
         }
-        h.event(egui::Event::MouseWheel {
-            source: egui::MouseWheelSource::Unknown,
-            unit: egui::MouseWheelUnit::Point,
-            delta: vec2(0.0, -list.height() / 3.0),
-            modifiers: egui::Modifiers::NONE,
-            phase: egui::TouchPhase::Move,
-        });
-        h.run();
+        wheel(h, -list.height() / 3.0);
         assert_ne!(shown_rows(h), rows, "the list ends without {what}");
     }
 }
