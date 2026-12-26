@@ -194,6 +194,52 @@ fn hex(c: &photocraft_doc::Color) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
+/// Sets colour row `key` of `v` to `c`. A CMYK colour also records its inks and alpha beside the row ([`ink_record_at`]):
+/// the row itself holds only the RGB it shows, which converts back to other inks (#24846 for the tool colours).
+pub(super) fn set_color(v: &mut Value, key: &str, c: &photocraft_doc::Color) {
+    v[key] = json!(hex(c));
+    if c.mode == photocraft_doc::ColorMode::Cmyk {
+        v[color_picker_ui::ink_field(key)] = json!([hex(c), c.c, c.alpha]);
+    }
+}
+
+/// The CMYK inks (0..1) and alpha recorded beside colour row `key` of `params`, while the row still shows the RGB they
+/// were recorded with; a colour set another way (the canvas eyedropper, a preset) drops them. A record without an alpha
+/// is opaque.
+pub(super) fn ink_record_at(params: &StyleParams, key: &str) -> Option<([f32; 4], f32)> {
+    let Some(StyleValue::Other(record)) = params.get(&color_picker_ui::ink_field(key)) else { return None };
+    let Some(StyleValue::Color(shown)) = params.get(key) else { return None };
+    let record: Vec<Value> = serde_json::from_str(record).ok()?;
+    let rgb = record.first()?.as_str()?;
+    let inks: [f32; 4] = serde_json::from_value(record.get(1)?.clone()).ok()?;
+    let alpha = record.get(2).map_or(Some(1.0), |a| a.as_f64().map(|a| a as f32))?;
+    let unit = |v: &f32| v.is_finite() && (0.0..=1.0).contains(v);
+    (rgb == color_picker_ui::rgb_hex(*shown) && inks.iter().all(unit) && unit(&alpha)).then_some((inks, alpha))
+}
+
+/// The record [`ink_record_at`] reads for `inks` and `alpha` entered while colour row `key` shows `shown`.
+pub(super) fn ink_record(shown: Srgba, inks: [f32; 4], alpha: f32) -> StyleValue {
+    StyleValue::Other(json!([color_picker_ui::rgb_hex(shown), inks, alpha]).to_string())
+}
+
+/// Whether parameter `key` is an ink record rather than a parameter of the command.
+fn is_ink_record(key: &str) -> bool {
+    key.len() > INK_SUFFIX.len() && key.ends_with(INK_SUFFIX)
+}
+
+/// What [`color_picker_ui::ink_field`] appends to a colour row's key.
+const INK_SUFFIX: &str = "Cmyk";
+
+/// `params` (as [`style_params_json`] gives them for `style`) with each colour that holds recorded inks sent as those
+/// inks, so a CMYK document stores them unchanged instead of converting the row's RGB back to inks.
+fn with_inks(params: &mut Value, style: &StyleParams) {
+    for key in style.0.keys().filter(|key| is_ink_record(key)).filter_map(|key| key.strip_suffix(INK_SUFFIX)) {
+        if let Some((inks, alpha)) = ink_record_at(style, key) {
+            params[key] = json!(photocraft_doc::Color { mode: photocraft_doc::ColorMode::Cmyk, c: inks, alpha });
+        }
+    }
+}
+
 /// Current values of an existing effect, in the command's parameter units —
 /// only the keys this dialog models. Everything else (such as imported contour curves)
 /// is left out so the apply overlay can't clobber it.
@@ -214,7 +260,7 @@ fn values_of(e: &Effect, light: f32) -> Value {
         Effect::DropShadow(s) | Effect::InnerShadow(s) => {
             set(&mut v, "blend", json!(s.common.blend.label()));
             set(&mut v, "opacity", json!((s.common.opacity * 100.0).round()));
-            set(&mut v, "color", json!(hex(&s.color)));
+            set_color(&mut v, "color", &s.color);
             set(&mut v, "angle", json!(if s.use_global_light { light } else { s.angle }));
             set(&mut v, "useGlobalLight", json!(s.use_global_light));
             set(&mut v, "distance", json!(s.distance));
@@ -231,7 +277,7 @@ fn values_of(e: &Effect, light: f32) -> Value {
             set(&mut v, "blend", json!(g.common.blend.label()));
             set(&mut v, "opacity", json!((g.common.opacity * 100.0).round()));
             if let FxPaint::Color(c) = &g.paint {
-                set(&mut v, "color", json!(hex(c)));
+                set_color(&mut v, "color", c);
             } else {
                 drop_keys(&mut v, &["color"]);
             }
@@ -267,7 +313,7 @@ fn values_of(e: &Effect, light: f32) -> Value {
         Effect::ColorOverlay { common, color } => {
             set(&mut v, "blend", json!(common.blend.label()));
             set(&mut v, "opacity", json!((common.opacity * 100.0).round()));
-            set(&mut v, "color", json!(hex(color)));
+            set_color(&mut v, "color", color);
         }
         Effect::GradientOverlay { common, gradient: g, dither, interpolation } => {
             set(&mut v, "blend", json!(common.blend.label()));
@@ -318,7 +364,7 @@ fn values_of(e: &Effect, light: f32) -> Value {
         Effect::Satin(s) => {
             set(&mut v, "blend", json!(s.common.blend.label()));
             set(&mut v, "opacity", json!((s.common.opacity * 100.0).round()));
-            set(&mut v, "color", json!(hex(&s.color)));
+            set_color(&mut v, "color", &s.color);
             set(&mut v, "angle", json!(s.angle));
             set(&mut v, "distance", json!(s.distance));
             set(&mut v, "size", json!(s.size));
@@ -357,10 +403,10 @@ fn values_of(e: &Effect, light: f32) -> Value {
             set(&mut v, "glossContour", photocraft_engine::layer_style::contour_param(&b.gloss_contour));
             set(&mut v, "glossAntiAlias", json!(b.gloss_anti_alias));
             set(&mut v, "highlightBlend", json!(b.highlight.blend.label()));
-            set(&mut v, "highlightColor", json!(hex(&b.highlight_color)));
+            set_color(&mut v, "highlightColor", &b.highlight_color);
             set(&mut v, "highlightOpacity", json!((b.highlight.opacity * 100.0).round()));
             set(&mut v, "shadowBlend", json!(b.shadow.blend.label()));
-            set(&mut v, "shadowColor", json!(hex(&b.shadow_color)));
+            set_color(&mut v, "shadowColor", &b.shadow_color);
             set(&mut v, "shadowOpacity", json!((b.shadow.opacity * 100.0).round()));
             set(&mut v, "contour", json!(b.contour.is_some()));
             if let Some(c) = &b.contour {
@@ -436,7 +482,7 @@ fn style_params_json(params: &StyleParams) -> Value {
                 continue;
             }
             StyleValue::Point(p) => json!(p),
-            StyleValue::Other(_) if key == "fx" => continue,
+            StyleValue::Other(_) if key == "fx" || is_ink_record(key) => continue,
             StyleValue::Other(s) => serde_json::from_str(s).unwrap_or(Value::Null),
             // A value kind the dialog does not know carries nothing the command grammar names.
             _ => continue,
@@ -934,7 +980,11 @@ fn keep_session_values(app: &PhotocraftApp, layer: LayerId, style: &LayerStyle, 
         .into_iter()
         .rev()
         .find_map(changed_values);
-    if let Some(values) = last {
+    if let Some(mut values) = last {
+        // Ink records stay with the effect they were read from: a new instance starts from the row's RGB, as before.
+        if let Some(o) = values.as_object_mut() {
+            o.retain(|key, _| !is_ink_record(key));
+        }
         set_run_value(app.ctx(), key, Some(values));
     }
 }
@@ -1359,6 +1409,7 @@ pub(crate) fn apply(style: &LayerStyle, layer: LayerId, light: Option<f64>, run:
         .iter()
         .map(|e| {
             let mut params = style_params_json(&e.params);
+            with_inks(&mut params, &e.params);
             params["enabled"] = json!(e.on);
             effect_entry(fx_of(&e.params).as_ref(), e.kind.key(), params, light)
         })
@@ -1490,6 +1541,9 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
                             params.0.remove("fx");
                         }
                         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(id) {
+                            // A new instance starts from the row's RGB, as after the next open: the inks stay with
+                            // the effect they were typed for.
+                            params.0.retain(|key, _| !is_ink_record(key));
                             dialog.set_defaults(kind, params);
                         }
                     }

@@ -224,7 +224,7 @@ pub(super) fn paint_values(values: &mut Value, s: &StrokeFx) {
     values["link"] = json!(s.fill.link);
     let fill = match &s.paint {
         FxPaint::Color(c) => {
-            values["color"] = json!(super::hex(c));
+            super::set_color(values, "color", c);
             COLOR
         }
         FxPaint::Gradient(g) => {

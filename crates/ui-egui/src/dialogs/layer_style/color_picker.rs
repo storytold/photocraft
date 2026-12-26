@@ -2,17 +2,19 @@
 //! by the key the dialog's colour request carries (`"fx2/color"`, or `"fx2/stops/1"` for colour stop 1 of
 //! a gradient).
 
-use craft::color_ui::ui::{ColorPickerDialog, ColorPickerResult};
+use craft::color_ui::ui::{ColorPickerDialog, ColorPickerResult, PickedColor};
 use craft::imaging::layer_style::{EffectId, EffectKind, EffectSpec, FieldKind, LayerStyle, LayerStyleDraft, StyleValue};
 use craft::imaging::ui::layer_style::{HostedLayerStyle, LayerStyleDialog};
 use craft::theme::Srgba;
 use craft::ui::dialog::{DialogId, DialogResult};
 use craft::ui::runtime::requests::ColorRequest;
 
-use super::{Child, child_of, stroke_fill, take_child};
+use super::{Child, child_of, ink_record, ink_record_at, stroke_fill, take_child};
 use crate::PhotocraftApp;
 use crate::canvas::document_display::CanvasHost;
+use crate::color_picker_ui::{document_converter, ink_field, inks_model, inks_of, same_inks};
 use crate::dialogs::canvas_input;
+use photocraft_engine::color_cmds::ColorExt as _;
 
 /// The effect, field and colour stop a request key names.
 fn parse(key: &str) -> Result<(&str, &str, Option<usize>), String> {
@@ -66,9 +68,16 @@ pub(super) fn open_request(app: &mut PhotocraftApp, parent: DialogId, request: C
         None => request,
     };
     let key = request.key.clone();
+    let inks = recorded(app, parent, &key).map(|(inks, _)| inks);
     // An instance keeps the picker's result apart from the other pickers' (`take_by_id` only). No screen eyedropper
     // button, as in the reference application (#17017).
     let mut picker = canvas_sampling(app, ColorPickerDialog::from_request(request).eyedropper(false).instance(parent));
+    // The CMYK fields convert through the CMYK document's profile and show the inks the colour holds, not what its RGB
+    // converts back to.
+    picker = picker.cmyk(&document_converter(app).unwrap_or_else(|| app.session.color().working_cmyk_converter()));
+    if let Some(inks) = inks {
+        picker = picker.kept(inks_model(inks));
+    }
     // In a Lab document every Color Picker opens on `L:` and keeps the Lab values it shows (#19716, #19720).
     if crate::color_picker_ui::lab_document(app) {
         picker = picker.focus_lab_lightness().lab_values_as_shown();
@@ -76,6 +85,35 @@ pub(super) fn open_request(app: &mut PhotocraftApp, parent: DialogId, request: C
     let id = crate::dialogs::system_color_picker::open(app, picker, Some(parent));
     app.layer_style_child = Some((parent, Child::Picker { id, key, opening }));
     Ok(id)
+}
+
+/// The CMYK inks and alpha the draft of `parent` records for colour `key` (not a gradient stop's).
+fn recorded(app: &PhotocraftApp, parent: DialogId, key: &str) -> Option<([f32; 4], f32)> {
+    let (effect, field, None) = parse(key).ok()? else { return None };
+    let dialog = app.framework.dialogs.get_by_id::<HostedLayerStyle>(parent)?;
+    ink_record_at(&dialog.draft().style.effect(EffectId::from_key(effect)?)?.params, field)
+}
+
+/// The inks of `picked` when they are what the effect stores: typed in a CMYK document. Elsewhere the colour is its RGB.
+fn typed_inks(app: &PhotocraftApp, picked: &PickedColor) -> Option<[f32; 4]> {
+    document_converter(app).and(inks_of(picked))
+}
+
+/// Sets colour `key` of `draft` to `color` and records `inks` beside it, keeping the `alpha` the colour had. A colour
+/// without inks clears an older record, which would apply again once the row shows its RGB again.
+fn set_inked_color(draft: &mut LayerStyleDraft, key: &str, color: Srgba, inks: Option<[f32; 4]>, alpha: f32) {
+    LayerStyleDialog::set_color(draft, key, color);
+    let Ok((effect, field, None)) = parse(key) else { return };
+    let Some(effect) = EffectId::from_key(effect) else { return };
+    let field = ink_field(field);
+    match inks {
+        Some(inks) => draft.set_param(effect, &field, ink_record(color, inks, alpha)),
+        // An empty record never reads as inks. Setting one only where a record exists keeps a missing parameter missing.
+        None if draft.style.effect(effect).is_some_and(|e| e.params.get(&field).is_some()) => {
+            draft.set_param(effect, &field, StyleValue::Other(String::new()));
+        }
+        None => {}
+    }
 }
 
 /// `picker` taking a click on the active document as a sample, as the app's other pickers do (#21597): the picker asks
@@ -114,11 +152,15 @@ pub(super) fn preview_style(app: &PhotocraftApp) -> Option<LayerStyle> {
     let style = app.framework.dialogs.get_by_id::<HostedLayerStyle>(parent)?.draft().style.clone();
     let Some(Child::Picker { id, key, opening }) = child_of(app, parent) else { return Some(style) };
     let Some(current) = app.framework.dialogs.get_by_id::<ColorPickerDialog>(*id).and_then(ColorPickerDialog::current) else { return Some(style) };
-    if current.color == *opening {
+    let inks = typed_inks(app, &current);
+    let held = recorded(app, parent, key);
+    // Inks can change while the RGB they convert to stays the same.
+    if current.color == *opening && inks.is_none_or(|inks| held.is_some_and(|(held, _)| same_inks(held, inks))) {
         return Some(style);
     }
+    // The preview shows the inks OK will store, not what the picker's RGB converts to.
     let mut draft = LayerStyleDraft::new(style);
-    LayerStyleDialog::set_color(&mut draft, key, current.color);
+    set_inked_color(&mut draft, key, current.color, inks, held.map_or(1.0, |(_, alpha)| alpha));
     Some(draft.style)
 }
 
@@ -135,13 +177,16 @@ pub(super) fn answered(app: &mut PhotocraftApp, parent: DialogId) {
     }
     take_child(app, parent);
     release_dropper(app, id);
-    // An OK with the colour it opened with writes nothing: a parameter the effect lacks stays missing.
-    if let Some(DialogResult::Ok(ColorPickerResult { key, picked, .. })) = app.framework.dialogs.take_by_id::<ColorPickerDialog>(id)
-        && picked.color != opening
-        && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(parent)
-    {
-        dialog.set_color(&key, picked.color);
+    let Some(DialogResult::Ok(ColorPickerResult { key, picked, .. })) = app.framework.dialogs.take_by_id::<ColorPickerDialog>(id) else { return };
+    let inks = typed_inks(app, &picked);
+    let held = recorded(app, parent, &key);
+    let new_inks = inks.filter(|inks| held.is_none_or(|(held, _)| !same_inks(held, *inks)));
+    // An OK with the colour (and inks) it opened with writes nothing: a parameter the effect lacks stays missing.
+    if picked.color == opening && new_inks.is_none() {
+        return;
     }
+    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(parent) else { return };
+    set_inked_color(dialog.draft_mut(), &key, picked.color, inks, held.map_or(1.0, |(_, alpha)| alpha));
 }
 
 #[cfg(test)]
