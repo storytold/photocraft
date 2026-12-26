@@ -364,12 +364,19 @@ fn pixel_layer(s: &Session) -> std::result::Result<(), String> {
     pixel_layer_kind(s)
 }
 
-/// Puppet Warp without a named layer: also not on a pixel layer with Lock all (#29665). A lock its
-/// group holds was not measured.
+/// Puppet Warp without a named layer: also not on a pixel layer with Lock all, nor on a pixel layer or smart object
+/// hidden by its own eye (#29665), as the menu greys it. A lock or eye of its group was not measured. An open session
+/// commits by naming its layer.
 fn puppet_layer(s: &Session) -> std::result::Result<(), String> {
     pixel_layer(s)?;
-    let locked = s.active().and_then(|d| d.doc.layer(d.active_layer?)).filter(|l| l.locks.all && matches!(l.content, LayerContent::Raster(_)));
-    locked.map_or(Ok(()), |l| Err(format!("the layer \"{}\" is locked", l.name)))
+    let Some(layer) = s.active().and_then(|d| d.doc.layer(d.active_layer?)) else { return Ok(()) };
+    if crate::transform_cmds::hidden_blocks_transform(layer) {
+        return Err(crate::transform_cmds::HIDDEN_LAYER.into());
+    }
+    if layer.locks.all && matches!(layer.content, LayerContent::Raster(_)) {
+        return Err(format!("the layer \"{}\" is locked", layer.name));
+    }
+    Ok(())
 }
 
 fn pixel_layer_kind(s: &Session) -> std::result::Result<(), String> {
