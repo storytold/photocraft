@@ -243,25 +243,51 @@ fn apply_mask(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
-/// Layer › Layer Mask › From Transparency: the alpha becomes a layer mask and the pixels opaque.
+/// Layer › Layer Mask › From Transparency: the alpha becomes a layer mask and the pixels opaque,
+/// over the whole canvas. Fully transparent pixels turn white, whatever the background colour (#30516).
+/// With an effect laid out over the bounds of the layer or a group around it, only the pixels within
+/// the layer's bounds change.
 fn mask_from_transparency(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     s.edit("Add Layer Mask", |doc, _| {
-        let depth = doc.depth;
+        let (depth, canvas) = (doc.depth, doc.bounds());
+        // Effects laid out over the bounds of the layer or a group around it (an aligned Gradient
+        // Overlay) would stretch with a canvas-wide fill and change the picture.
+        let path = doc.path_of(id).unwrap_or_default();
+        let keep_bounds = (1..=path.len()).filter_map(|n| doc.layer_at(path.get(..n)?)).any(photocraft_compose::effects::spans_frame);
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
         // Masks are attached to layer coordinates, including pixels temporarily off-canvas.
         // Clipping to document bounds loses their alpha permanently when moved back (#3043).
-        let r = surf.content_bounds();
-        let mut mask = crate::commands::mask_at_depth(LayerMask::hide_all(), depth)?;
+        let mut r = surf.content_bounds();
+        // An opaque default pixel is content too, although no tile stores it.
+        let outside = if surf.default_is_clear() {
+            LayerMask::hide_all()
+        } else {
+            r = r.union(&canvas);
+            LayerMask::reveal_all()
+        };
+        let mut mask = crate::commands::mask_at_depth(outside, depth)?;
+        let fmt = surf.format();
+        let white = photocraft_raster::from_rgba(&fmt, [1.0; 4]);
+        // The layer's own channels, so that no colour goes through RGB and back.
+        let mut px = surf.read_region(r);
+        if !keep_bounds {
+            surf.fill_rect(canvas, &white);
+        }
         if !r.is_empty() {
-            let mut px = read_rgba(surf, r);
-            let alpha: Vec<f32> = px.iter().map(|q| q[3]).collect();
+            let mut alpha = Vec::with_capacity(px.len() / fmt.channels());
+            for q in px.chunks_exact_mut(fmt.channels()) {
+                let a = q[q.len() - 1];
+                alpha.push(a);
+                if a <= 0.0 {
+                    q.copy_from_slice(&white);
+                } else if let Some(a) = q.last_mut() {
+                    *a = 1.0;
+                }
+            }
             mask.surface.write_region(r, &alpha);
             mask.surface.prune();
-            for q in &mut px {
-                q[3] = 1.0;
-            }
-            write_rgba(surf, r, &px);
+            surf.write_region(r, &px);
         }
         crate::extra_cmds::background_to_layer_for_mask(doc, id);
         doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.mask = Some(mask);
@@ -1564,6 +1590,9 @@ mod color_decontaminate_mask_tests;
 #[cfg(test)]
 #[path = "layer_mask_from_transparency_history_tests.rs"]
 mod layer_mask_from_transparency_history_tests;
+#[cfg(test)]
+#[path = "layer_mask_from_transparency_pixels_tests.rs"]
+mod layer_mask_from_transparency_pixels_tests;
 
 #[cfg(test)]
 #[path = "layer_menu_cmds/export_clipping_tests.rs"]
