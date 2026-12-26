@@ -52,3 +52,21 @@ fn multichannel_labels_follow_the_inks_and_stop_at_nine() {
     app.run(crate::panels::QUICK_MASK, json!({})).unwrap();
     assert_eq!(&digits(&app)[4..], &[Some('7'), Some('8'), Some('9'), None]);
 }
+
+/// #28411: one channel is numbered like several, and the keys pick the rows that show them.
+#[test]
+fn a_single_channel_and_the_quick_mask_answer_to_the_keys_they_show() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 20, "height": 10, "mode": "grayscale"})).unwrap();
+    app.run("image.mode.multichannel", json!({})).unwrap();
+    app.run(crate::panels::QUICK_MASK, json!({})).unwrap();
+    let labels = shortcut_labels(&app, &rows(&app)).unwrap();
+    let digits: Vec<_> = labels.into_iter().map(|label| label.and_then(|s| s.chars().last())).collect();
+    assert_eq!(digits, [Some('3'), Some('4')]);
+
+    let mut harness = app_harness(app);
+    for (key, row) in [(Key::Num3, Row::Alpha(0)), (Key::Num4, Row::QuickMask), (Key::Num2, Row::Alpha(0))] {
+        tap(&mut harness, key, Modifiers::COMMAND);
+        assert_eq!(targeted_row(harness.state()), Some(row), "{key:?}");
+    }
+}

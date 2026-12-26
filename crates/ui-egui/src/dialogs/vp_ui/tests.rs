@@ -87,29 +87,6 @@ fn copy_red_square(app: &mut PhotocraftApp) {
     app.session.execute("select.deselect", json!({})).unwrap();
 }
 
-#[test]
-fn a_plane_and_ok_paste_in_one_step() {
-    let mut app = app_with_layer();
-    app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 20, "height": 20})).unwrap();
-    app.session.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-    app.session.execute("edit.copy", json!({})).unwrap();
-    app.session.execute("select.deselect", json!({})).unwrap();
-    let layer = app.session.active().unwrap().active_layer.unwrap();
-    let mut h = open(app);
-    set(&mut h, json!({"planes": [floor()]}));
-    assert!(source(&h).stamp_preview().is_none(), "no strokes, no stamp preview");
-    let before = h.state().session.active().unwrap().history.past_len();
-    ok(&mut h);
-    let app = h.state();
-    assert_eq!(app.session.active().unwrap().history.past_len(), before + 1);
-    // The paste landed on the plane: red at its middle, blue outside it.
-    let l = committed(app, layer, false);
-    let hm = VpPlane { corners: [[70.0, 60.0], [170.0, 60.0], [220.0, 150.0], [20.0, 150.0]] }.homography().unwrap();
-    let (x, y) = hm.apply(0.5, 0.35);
-    assert!(l.rgba(x as i32, y as i32)[0] > 0.9, "{:?}", l.rgba(x as i32, y as i32));
-    assert!(l.rgba(230, 20)[0] < 0.5, "outside the plane");
-}
-
 // The OK button, not only the automation surface's commit, runs the command: the app holds OK, so the workspace must
 // file it for `take` instead of closing with it (#25005).
 #[test]
@@ -119,6 +96,7 @@ fn the_ok_button_pastes_onto_the_plane() {
     let layer = app.session.active().unwrap().active_layer.unwrap();
     let mut h = open(app);
     set(&mut h, json!({"planes": [floor()]}));
+    assert!(source(&h).stamp_preview().is_none(), "no strokes, no stamp preview");
     let before = h.state().session.active().unwrap().history.past_len();
     h.get_by_label("OK").click();
     h.run_steps(6);

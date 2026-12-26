@@ -223,6 +223,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             warp: s.warp.clone(),
             stack_mode: s.stack_mode,
             interpolation: s.interpolation,
+            drawn_interpolation: s.drawn_interpolation,
             perspective: s.perspective,
         },
         LayerContent::Filter(f) => ContentM::Filter { filter: f.clone() },
@@ -635,6 +636,7 @@ impl Loader<'_> {
                 warp,
                 stack_mode,
                 interpolation,
+                drawn_interpolation,
                 perspective,
             } => LayerContent::Smart(SmartObject {
                 contents_id: self.contents_id(*contents_id, source),
@@ -668,9 +670,11 @@ impl Loader<'_> {
                     }),
                     None => None,
                 },
+                filter_mask_deleted: false,
                 warp: warp.clone().filter(|w| w.mesh.as_ref().is_none_or(|m| m.is_valid())),
                 stack_mode: *stack_mode,
                 interpolation: *interpolation,
+                drawn_interpolation: *drawn_interpolation,
                 perspective: perspective.filter(|p| p.iter().all(|v| v.is_finite())),
             }),
             ContentM::Filter { filter } => LayerContent::Filter(filter.clone()),
@@ -860,6 +864,7 @@ impl Loader<'_> {
             text_styles: m.text_styles.clone(),
             slices,
             from_artboard: Vec::new(),
+            first_ids: Default::default(),
         };
         // Saved only while they held for the layer as saved, so they pair with its pixels as
         // loaded. Optional side data: indices of a layer the file doesn't hold, or damaged ones,

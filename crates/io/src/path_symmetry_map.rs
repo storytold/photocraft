@@ -116,6 +116,11 @@ fn symmetry_of(sym: &Descriptor, path: &Path, active: bool) -> PathSymmetry {
     PathSymmetry { preset: preset.map(str::to_owned), stored_count, active }
 }
 
+/// The saved paths' full names as the opened file's block lists them.
+pub(crate) fn opened_names(blocks: &[PsdGlobalBlock]) -> Vec<String> {
+    kept(blocks).map(|d| list(&d).iter().filter_map(object).filter_map(entry_name).collect()).unwrap_or_default()
+}
+
 /// Applies the opened file's `pths` block to the saved paths: their Unicode names and which of
 /// them are symmetry paths, and the active one. `ordinals[i]` is the position among the file's
 /// saved path resources of `paths[i]` (a resource that did not decode has no path).

@@ -115,6 +115,8 @@ pub fn parse_asset_name(name: &str, dpi: f64) -> Vec<AssetSpec> {
                 _ => continue,
             }
         };
+        // A `?` that is no size belongs to the name, and not every system takes it in one (#29970).
+        let stem_part = stem_part.replace('?', "_");
         out.push(AssetSpec { file: format!("{stem_part}.{out_ext}"), format, quality, scale, width, height });
     }
     out
@@ -298,7 +300,7 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
     let mut renders = 0usize;
     for (id, spec) in &jobs {
         for v in &variants {
-            let r = (|| -> Result<String> {
+            let r = (|| -> Result<Option<String>> {
                 let rel = relative(spec, v);
                 let key = file_key(&rel)?;
                 if written.contains(&key) {
@@ -321,10 +323,23 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
                 };
                 // Unreadable tiles build as transparent placeholders, which can leave nothing visible: the
                 // failed read is the reason then, not an empty layer.
-                let mut one = built.map_err(|e| scratch.check().err().unwrap_or(e))?;
+                let mut one = match built {
+                    Ok(one) => one,
+                    Err(e) => {
+                        // A pixel layer without pixels asks for nothing that could fail (#29972). With effects it was not
+                        // measured and is still reported.
+                        let nothing = doc.layer(*id).is_some_and(|l| {
+                            matches!(&l.content, LayerContent::Raster(s) if s.content_bounds().is_empty()) && !photocraft_compose::effects::has_effects(l)
+                        });
+                        // After the last read of the layer: unreadable tiles look empty too.
+                        scratch.check()?;
+                        return if nothing && crate::layer_menu_cmds::is_empty_layer(&e) { Ok(None) } else { Err(e) };
+                    }
+                };
                 one.metadata = Default::default();
                 let (w0, h0) = (f64::from(one.size.width), f64::from(one.size.height));
-                // The layer's own size spec wins; default variants scale on top of it.
+                // The layer's own size wins over the scale of a set (#29966). A set with a width or height was not
+                // measured and still sets that.
                 let mut k = spec.scale.unwrap_or(1.0);
                 let (mut tw, mut th) = (w0 * k, h0 * k);
                 match (spec.width, spec.height) {
@@ -333,7 +348,8 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
                     (None, Some(h)) => (tw, th) = (w0 * h / h0, h),
                     _ => {}
                 }
-                k = v.scale.unwrap_or(1.0);
+                let own_size = spec.scale.is_some() || spec.width.is_some() || spec.height.is_some();
+                k = v.scale.filter(|_| !own_size).unwrap_or(1.0);
                 tw *= k;
                 th *= k;
                 match (v.width, v.height) {
@@ -351,7 +367,7 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
                     let (out, reported) = asset_output_path(dir, &rel)?;
                     crate::file_cmds::save_doc(&wdoc, &out, None)?;
                     written.insert(key);
-                    return Ok(reported);
+                    return Ok(Some(reported));
                 }
                 let buf = photocraft_compose::flatten(&wdoc);
                 let o = optimize(&buf.px, wdoc.size.width as usize, wdoc.bounds(), &st, None, None, None, wdoc.resolution_dpi, false)?;
@@ -359,10 +375,10 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
                 let (out, reported) = asset_output_path(dir, &rel)?;
                 write_file(&out, &o.bytes)?;
                 written.insert(key);
-                Ok(reported)
+                Ok(Some(reported))
             })();
             match r {
-                Ok(f) => files.push(f),
+                Ok(file) => files.extend(file),
                 Err(e) => errors.push(json!({"asset": spec.file, "error": e.to_string()})),
             }
         }
