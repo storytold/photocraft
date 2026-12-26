@@ -20,7 +20,7 @@
   "max_age_seconds": 86400,
   "candidate_policy": {
     "schema": "craft-nightly-candidate-policy/v3",
-    "epoch": "photocraft-nightly-20261124-sonar-19880b44",
+    "epoch": "photocraft-nightly-20261203-aggregate-gate-checks",
     "repository": "storytold/photocraft",
     "branch": "main",
     "required_workflows": [
@@ -39,26 +39,6 @@
             "applicability": "required"
           },
           {
-            "name": "gate / test 1/4 (artcraft-k8s-main)",
-            "app_id": 15368,
-            "applicability": "required"
-          },
-          {
-            "name": "gate / test 2/4 (artcraft-k8s-main)",
-            "app_id": 15368,
-            "applicability": "required"
-          },
-          {
-            "name": "gate / test 3/4 (artcraft-k8s-main)",
-            "app_id": 15368,
-            "applicability": "required"
-          },
-          {
-            "name": "gate / test 4/4 (artcraft-k8s-main)",
-            "app_id": 15368,
-            "applicability": "required"
-          },
-          {
             "name": "gate / gate (artcraft-k8s-main)",
             "app_id": 15368,
             "applicability": "required"
@@ -70,36 +50,6 @@
           },
           {
             "name": "windows / lint (windows-latest)",
-            "app_id": 15368,
-            "applicability": "required"
-          },
-          {
-            "name": "windows / test 1/6 (windows-latest)",
-            "app_id": 15368,
-            "applicability": "required"
-          },
-          {
-            "name": "windows / test 2/6 (windows-latest)",
-            "app_id": 15368,
-            "applicability": "required"
-          },
-          {
-            "name": "windows / test 3/6 (windows-latest)",
-            "app_id": 15368,
-            "applicability": "required"
-          },
-          {
-            "name": "windows / test 4/6 (windows-latest)",
-            "app_id": 15368,
-            "applicability": "required"
-          },
-          {
-            "name": "windows / test 5/6 (windows-latest)",
-            "app_id": 15368,
-            "applicability": "required"
-          },
-          {
-            "name": "windows / test 6/6 (windows-latest)",
             "app_id": 15368,
             "applicability": "required"
           },
