@@ -871,8 +871,9 @@ pub(crate) fn channel_paste_offset(clip: &Clip, doc: &Document, p: &Value, in_pl
     paste_offset(clip, doc.id, doc.bounds(), p, in_place, selection, true)
 }
 
-/// How far a paste moves the clipboard pixels: not at all in place (or when they lie on the
-/// canvas and no `center` is given), else onto `center` (the view centre from the UI) or the
+/// How far a paste moves the clipboard pixels: not at all in place (a mask or channel; layers go
+/// through [`in_place_offset`]), or when they lie on the
+/// canvas and no `center` is given, else onto `center` (the view centre from the UI) or the
 /// canvas centre, then kept on the canvas as Photoshop keeps it: pixels that fit stay wholly
 /// inside, larger ones start at the canvas's top-left corner (#6759). `"clampToCanvas": false`
 /// skips that, for Paste Into / Outside, which centre on the selection.
@@ -921,7 +922,8 @@ fn paste_offset(clip: &Clip, doc: DocId, canvas: Rect, p: &Value, in_place: bool
 fn in_place_offset(clip: &Clip, doc: &Document) -> (i32, i32) {
     let to = doc.bounds();
     let elsewhere = clip.source.is_some_and(|source| source != doc.id);
-    let same_scale = clip.resolution == Some(doc.resolution_dpi) && !doc.has_artboards();
+    // A PNG stores whole pixels per metre, so its 72 ppi reads as 72.009.
+    let same_scale = clip.resolution.is_some_and(|ppi| (ppi - doc.resolution_dpi).abs() < 0.05) && !doc.has_artboards();
     let one = clip.layers.as_ref().is_none_or(|copied| copied.layers.len() == 1);
     let Some(from) = clip.canvas.filter(|from| *from != to && elsewhere && same_scale && one) else { return (0, 0) };
     // The painted pixels count, not the empty border of the selection they were copied with. Around
@@ -944,13 +946,17 @@ fn in_place_offset(clip: &Clip, doc: &Document) -> (i32, i32) {
 
 /// The painted bounds of a layer copied whole, with what lies beyond the canvas: a shape from its
 /// path, stroke and feather ([`crate::damage::shape_pixel_bounds`]; its cache ends at the canvas),
-/// a group from the visible layers it holds, any other layer from its own surface. Empty when
+/// a group from the visible layers it holds, a frame from its own edges, any other layer from its
+/// surface, and one without pixels (a fill, an adjustment) from what its mask shows. Empty when
 /// nothing is found, and then the clipboard pixels are measured. A shape that shows everywhere has
 /// no extent of its own: alone it leaves the measure to the clipboard pixels, in a group it counts
 /// with its cache.
 fn whole_layer_bounds(layer: &Layer, copied: &Document) -> Rect {
     fn bounds(layer: &Layer, copied: &Document, in_group: bool) -> Rect {
-        match &layer.content {
+        if let Some(frame) = &layer.frame {
+            return frame.bounds();
+        }
+        let content = match &layer.content {
             LayerContent::Shape(shape) => crate::damage::shape_pixel_bounds(shape, copied, copied.depth)
                 .or_else(|| in_group.then(|| layer.surface().map(Surface::covered_bounds)).flatten())
                 .unwrap_or(Rect::EMPTY),
@@ -958,7 +964,10 @@ fn whole_layer_bounds(layer: &Layer, copied: &Document) -> Rect {
                 group.children.iter().filter(|child| child.visible).fold(Rect::EMPTY, |all, child| all.union(&bounds(child, copied, true)))
             }
             _ => layer.surface().map_or(Rect::EMPTY, Surface::covered_bounds),
-        }
+        };
+        // A mask that hides what it was not painted on has an extent; one that shows it has none.
+        let mask = layer.mask.as_ref().filter(|mask| content.is_empty() && mask.enabled && mask.surface.default_pixel().iter().all(|&v| v == 0.0));
+        mask.map_or(content, |mask| mask.surface.content_bounds())
     }
     bounds(layer, copied, false)
 }

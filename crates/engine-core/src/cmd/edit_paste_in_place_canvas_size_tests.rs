@@ -152,6 +152,27 @@ fn a_group_across_the_canvas_edge_moves_like_its_shape() {
     assert_eq!(shape.path.control_bounds().unwrap(), (750.0, 150.0, 850.0, 250.0), "its middle is on the right edge again");
 }
 
+/// A fill has no pixels of its own, and what it shows ends at the canvas, so its mask tells where it went.
+#[test]
+fn a_masked_fill_across_the_canvas_edge_moves_like_its_mask() {
+    let mut s = crate::session();
+    new_document(&mut s, SOURCE, 72.0);
+    s.execute("layer.newFillLayer.solidColor", json!({"color": "#ff0000"})).unwrap();
+    s.edit("mask", |doc, a| {
+        let mut mask = photocraft_doc::LayerMask::hide_all();
+        mask.surface.fill_rect(Rect::from_xywh(350, 50, 100, 100), &[1.0]);
+        doc.layer_mut(a.unwrap()).unwrap().mask = Some(mask);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    new_document(&mut s, (800, 600), 72.0);
+    s.execute("edit.pasteSpecial.pasteInPlace", json!({})).unwrap();
+    let st = s.active().unwrap();
+    let mask = st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().unwrap();
+    assert_eq!(mask.surface.content_bounds(), Rect::from_xywh(750, 150, 100, 100), "its middle is on the right edge again");
+}
+
 #[test]
 fn the_same_size_and_unmeasured_cases_keep_the_coordinates() {
     type Setup = fn(&mut Session);
