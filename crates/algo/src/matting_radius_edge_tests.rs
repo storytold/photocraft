@@ -139,6 +139,27 @@ fn an_edge_with_no_colour_edge_within_the_radius_stays_put() {
     assert_eq!(row(&flat, 9..32, 60), [33, 38, 45, 53, 61, 69, 79, 88, 99, 110, 121, 134, 145, 156, 167, 176, 186, 194, 202, 210, 217, 223, 255]);
 }
 
+/// A colour edge just beyond the radius but within the sampling window does not move the edge
+/// either: Radius 3 with the edge at x 140 and red from x 148 on black keeps today's ramp.
+#[test]
+fn a_colour_edge_beyond_the_radius_does_not_move_the_edge() {
+    struct RedFrom148;
+    impl Sampler for RedFrom148 {
+        fn rgba(&self, r: Rect) -> Vec<[f32; 4]> {
+            (r.y0..r.y1)
+                .flat_map(|_| r.x0..r.x1)
+                .map(|x| if x >= 148 { [220.0 / 255.0, 30.0 / 255.0, 30.0 / 255.0, 1.0] } else { [0.0, 0.0, 0.0, 1.0] })
+                .collect()
+        }
+    }
+    let mut mask = Surface::new(PixelFormat::GRAY8);
+    mask.fill_rect(Rect::new(140, 140, 360, 360), &[1.0]);
+    let s = refine_surface(&RedFrom148, &mask, CANVAS, &radius(3.0, false), None).expect("refined");
+    assert_eq!(row(&s, 134..150, 250), RED_FROM_148_TODAY);
+}
+
+const RED_FROM_148_TODAY: [u8; 16] = [0, 0, 31, 52, 78, 109, 146, 177, 203, 224, 255, 255, 255, 255, 255, 255];
+
 /// Done when 5: the preview and OK run the same refinement on tiles with a halo; the result must
 /// not depend on the tiling. The whole canvas as one buffer gives the same mask.
 #[test]
