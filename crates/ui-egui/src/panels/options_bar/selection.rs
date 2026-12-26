@@ -384,10 +384,11 @@ fn anti_alias(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, enabled: b
 /// The command the Select and Mask… button runs.
 pub(crate) const SELECT_AND_MASK: &str = "select.selectAndMask";
 
-/// The Select and Mask… button's state for the frame input: live with a document open, even with no
+/// The Select and Mask… button's state for the frame input: live in a supported document, even with no
 /// selection (the Select menu still follows `select.refineEdge`).
 pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
-    vec![(CommandRef::new(SELECT_AND_MASK), CommandState::new().enabled(app.session.active().is_some()))]
+    let enabled = photocraft_engine::smartselect_cmds::select_mask_document(&app.session).is_ok();
+    vec![(CommandRef::new(SELECT_AND_MASK), CommandState::new().enabled(enabled))]
 }
 
 /// [`command_states`], derived from what the rules read.
