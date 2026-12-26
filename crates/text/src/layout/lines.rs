@@ -10,7 +10,7 @@ use skrifa::instance::NormalizedCoord;
 use super::area::{LineMetrics, line_metrics};
 use super::shaping::Para;
 use super::style::{effective_horizontal_scale, first_ascent, squeeze_punctuation, synthetic_bold};
-use super::vertical::{VGlyph, VMetrics};
+use super::vertical::{CrossGlyph, VGlyph, VMetrics};
 use super::{ClusterInfo, DecorationRect, Flow, GlyphFace, GlyphOrient, LineInfo, PlacedGlyph, RLM, RunBrush, Slot, TextLayout, VClass};
 
 type Line<'a> = parley::Line<'a, RunBrush>;
@@ -43,6 +43,21 @@ struct KernSlot {
     tab: bool,
     /// Vertical type, upright glyph (its outline doesn't run along the column).
     upright: bool,
+    /// Its tate-chu-yoko cell, if it is in one.
+    cross: Option<usize>,
+}
+
+/// A slot's place in its tate-chu-yoko cell.
+#[derive(Clone, Copy)]
+struct CrossSlot {
+    cell: usize,
+    /// From the column's centre line to where the slot starts, to the right (px).
+    x: f32,
+    /// How far down the cell the slot's share of it starts (px).
+    along: f32,
+    /// The cell's length along the column, and its baseline below its top (px).
+    len: f32,
+    origin: f32,
 }
 
 /// Where a line sits in its paragraph and on the page.
@@ -125,6 +140,8 @@ struct LineCtx<'a> {
     baseline: f32,
     slots: &'a [KernSlot],
     kern_px: &'a [f32],
+    /// By slot.
+    cross: &'a [Option<CrossSlot>],
     line_index: usize,
 }
 
@@ -169,6 +186,7 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
         let scales = cluster_scales(run, env.styles);
         let hidden = (!env.wraps).then(|| hidden_clusters(run, para));
         for (c, &hs) in run.visual_clusters().zip(&scales) {
+            let cross = para.cross_cell(c.text_range().start);
             let mut gl = c.glyphs();
             let first = gl.next().map(|g| g.id);
             let last = gl.last().map(|g| g.id).or(first);
@@ -191,8 +209,9 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
                 blank,
                 // Point text already counts a visible ligature's continuation as drawn.
                 ink: !blank || (!prefix && hidden.is_none() && c.is_ligature_continuation() && !c.is_space_or_nbsp()),
-                upright: env.vertical && c.first_style().brush.1 != VClass::Rotate as u8,
-                space: c.is_space_or_nbsp() && para.tabs.binary_search(&c.text_range().start).is_err(),
+                upright: env.vertical && cross.is_none() && c.first_style().brush.1 != VClass::Rotate as u8,
+                cross,
+                space: cross.is_none() && c.is_space_or_nbsp() && para.tabs.binary_search(&c.text_range().start).is_err(),
                 advance: c.advance() * hs,
                 growth: c.advance() * (hs - 1.0),
                 tab: para.tabs.binary_search(&c.text_range().start).is_ok(),
@@ -288,6 +307,7 @@ fn optical_pair(st: &CharStyle, next: &CharStyle, a: &KernSlot, b: &KernSlot) ->
         && !b.blank
         && !a.upright
         && !b.upright
+        && a.cross == b.cross
         && a.font.data.id() == b.font.data.id()
         && a.font.index == b.font.index
         && a.coords == b.coords
@@ -534,8 +554,20 @@ fn justify_spaces(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), own
 
 /// Line space → text space (90° clockwise); upright glyphs centred on the column.
 fn rotate_to_text_space(glyphs: &mut [PlacedGlyph], vinfo: &[VGlyph], baseline: f32) {
+    let mut cell: Option<(usize, f32)> = None;
     for (g, v) in glyphs.iter_mut().zip(vinfo) {
         let (u, cross) = (g.x, g.y);
+        if let Some(c) = v.cross {
+            // One baseline for the cell, also where justification moved its characters apart.
+            let top = cell.filter(|(at, _)| *at == c.cell).map_or(u, |(_, top)| top);
+            cell = Some((c.cell, top));
+            g.line_center = Some(top + v.advance / 2.0);
+            g.x = -baseline + c.x;
+            g.y = top + v.origin + c.y;
+            // Set as horizontal type: baseline shift moves it up, not along the row.
+            g.orient = GlyphOrient::Horizontal;
+            continue;
+        }
         g.line_center = Some(u + v.advance / 2.0);
         if v.upright {
             g.x = -baseline - v.advance * 0.5;
@@ -608,10 +640,58 @@ impl Para<'_> {
         kern_px
     }
 
+    /// Tate-chu-yoko: gives the slots of each cell equal shares of its length, through their
+    /// kerning, and returns where each goes across the column. They stand side by side as in
+    /// horizontal type, their tracking and kerning included, centred on the column. The kerning
+    /// after the last one separates the cell from the next character. Whitespace hanging off the
+    /// line takes no share.
+    fn fill_cross_cells(&self, slots: &[KernSlot], kern_px: &mut [f32], hangs: &[bool]) -> Vec<Option<CrossSlot>> {
+        let env = self.env;
+        let mut out = vec![None; slots.len()];
+        if self.cross.is_empty() {
+            return out;
+        }
+        let mut next = 0;
+        while let Some(slot) = slots.get(next) {
+            let from = next;
+            next += slots[from..].iter().take_while(|s| s.cross == slot.cross).count().max(1);
+            let Some((cell, len)) = slot.cross.and_then(|c| Some((c, self.cross.get(c)?.len))) else { continue };
+            let inside: Vec<usize> = (from..next).filter(|&j| hangs.get(j) != Some(&true)).collect();
+            let Some(&last) = inside.last() else { continue };
+            let Some(tallest) = inside.iter().filter_map(|&j| slots.get(j)).max_by(|a, b| a.size.total_cmp(&b.size)) else { continue };
+            let origin = VMetrics::new(&tallest.font, &tallest.coords, tallest.size).em_origin;
+            let share = len / inside.len() as f32;
+            let (mut x, mut along) = (0.0f32, 0.0f32);
+            for j in from..next {
+                let (Some(s), Some(kern), Some(place)) = (slots.get(j), kern_px.get_mut(j), out.get_mut(j)) else { continue };
+                *place = Some(CrossSlot { cell, x, along, len, origin });
+                if hangs.get(j) == Some(&true) {
+                    *kern = -s.advance;
+                    continue;
+                }
+                let st = &env.styles[env.style_at(self.map_offset(s.start))];
+                let hs = effective_horizontal_scale(st);
+                let advance = self.cross_advance(s.start).map_or(s.advance, |a| a * hs);
+                if j == last {
+                    x += advance - st.tracking / 1000.0 * st.size_pt * env.k * hs;
+                    *kern += share - s.advance;
+                } else {
+                    x += advance + *kern;
+                    *kern = share - s.advance;
+                }
+                along += share;
+            }
+            for place in out[from..next].iter_mut().flatten() {
+                place.x -= x / 2.0;
+            }
+        }
+        out
+    }
+
     /// Whether whole-pixel spacing rounds the spacing of `s`, on a line whose last ink ends at text
     /// offset `ink_end`: not a tab, the direction mark or the line's trailing whitespace.
     fn rounds(&self, s: &KernSlot, ink_end: usize) -> bool {
-        !(s.tab || s.start < self.prefix.len() || (!s.ink && s.text_range.start >= ink_end))
+        !(s.tab || s.cross.is_some() || s.start < self.prefix.len() || (!s.ink && s.text_range.start >= ink_end))
     }
 
     /// Fractional widths off (#5608): each character's spacing along the line (its advance with
@@ -806,7 +886,7 @@ impl Para<'_> {
         if f.last || matches!(line.break_reason(), parley::BreakReason::None | parley::BreakReason::Explicit) {
             return;
         }
-        if !f.rtl && self.break_scale == 1.0 && slots.iter().all(|s| s.growth == 0.0) {
+        if !f.rtl && self.break_scale == 1.0 && slots.iter().all(|s| s.growth == 0.0 && s.cross.is_none()) {
             return;
         }
         let (Some(first), Some(last)) = (slots.iter().position(|s| s.ink), slots.iter().rposition(|s| s.ink)) else { return };
@@ -902,6 +982,7 @@ impl Para<'_> {
         let slots = collect_kern_slots(line, self);
         let mut kern_px = self.kerning(optical, &slots);
         let hangs = hanging_slots(&slots);
+        let cross = self.fill_cross_cells(&slots, &mut kern_px, &hangs);
         let justified = matches!(self.ps.align, TextAlign::JustifyLeft | TextAlign::JustifyCenter | TextAlign::JustifyRight | TextAlign::JustifyAll);
         let (mut exact_kern, mut unjustified) = (None, None);
         if let Some(px) = env.whole_pixel {
@@ -940,7 +1021,7 @@ impl Para<'_> {
         };
         let x0 = self.line_start(f, placed, span.kerning);
         let dx = x0 - lead - m.offset;
-        let lc = LineCtx { dx, baseline: f.baseline, slots: &slots, kern_px: &kern_px, line_index: out.lines.len() };
+        let lc = LineCtx { dx, baseline: f.baseline, slots: &slots, kern_px: &kern_px, cross: &cross, line_index: out.lines.len() };
         let (g0, c0, d0) = (out.glyphs.len(), out.clusters.len(), out.decorations.len());
         let mut state =
             LineState { cursors: kern_cursors(line, &slots), seen_runs: Vec::new(), vinfo: Vec::new(), extra: 0.0, owners: Owners::default(), content_x: None };
@@ -1129,6 +1210,8 @@ impl Para<'_> {
             _ => Vec::new(),
         };
         let mut pen = gr.offset();
+        // The slot of the last tate-chu-yoko glyph and how far its glyphs reach into it.
+        let mut within = (None, 0.0f32);
         let mut cursor = state.cursors.iter_mut().find(|c| c.run == run.index());
         for g in gr.glyphs() {
             let source_range = cursor.as_deref().and_then(|c| c.glyph_range.get(c.emitted)).cloned().unwrap_or_default();
@@ -1167,10 +1250,15 @@ impl Para<'_> {
                     }
                 }
             }
+            let cross = slot.and_then(|j| *lc.cross.get(j)?);
+            if within.0 != slot {
+                within = (slot, 0.0);
+            }
             out.glyphs.push(PlacedGlyph {
                 face,
                 id,
-                x: lc.dx + pen + g.x + state.extra,
+                // A tate-chu-yoko glyph sits at the top of its cell until it is turned.
+                x: lc.dx + pen + state.extra + cross.map_or(g.x, |c| -c.along - within.1),
                 y: lc.baseline + g.y,
                 style: gr.style().brush.0,
                 orient: GlyphOrient::Horizontal,
@@ -1182,8 +1270,13 @@ impl Para<'_> {
                 let upright = class == 1 || (class == 2 && !plain.contains(&g.id));
                 state.vinfo.push(VGlyph {
                     upright,
-                    advance: g.advance * hs,
-                    origin: if upright { v.origin(g.id) } else { 0.0 },
+                    advance: cross.map_or(g.advance * hs, |c| c.len),
+                    origin: match cross {
+                        Some(c) => c.origin,
+                        None if upright => v.origin(g.id),
+                        None => 0.0,
+                    },
+                    cross: cross.map(|c| CrossGlyph { cell: c.cell, x: c.x + within.1 + g.x * hs, y: g.y }),
                     // Rotated text is centred on the column: its baseline sits
                     // (ascent − descent) / 2 from the centre line.
                     centre: (rm.ascent - rm.descent) * 0.5,
@@ -1191,6 +1284,7 @@ impl Para<'_> {
             }
             state.extra += g.advance * (hs - 1.0);
             pen += g.advance;
+            within.1 += g.advance * hs;
         }
         if let Some(c) = cursor {
             c.after_run(lc.slots, lc.kern_px, &mut state.extra);

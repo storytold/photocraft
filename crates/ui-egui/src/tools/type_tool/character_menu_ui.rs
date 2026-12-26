@@ -7,8 +7,8 @@
 //! typing, else every selected type layer, else the next type's style, and show their state as a check mark. Change
 //! Text Orientation runs Type › Orientation on the selected layers. Standard Vertical Roman Alignment is checked while
 //! vertical type's roman text runs turned 90° along the column, the standard roman alignment; new vertical text stands
-//! upright, one character per em (#9470), and the row turns it (#16375). It is greyed, with its check, for horizontal
-//! type, as the reference shows it. The rows PhotoCraft has no command for yet are greyed, Fractional Widths with a check
+//! upright, one character per em (#9470), and the row turns it (#16375). Tate-chu-yoko sets vertical type's characters
+//! side by side across the column (#32333). Both are greyed for horizontal type, the first with its check, as the reference shows it. The rows PhotoCraft has no command for yet are greyed, Fractional Widths with a check
 //! that follows the selected type layers' setting (#29630). Character Alignment and Middle Eastern Features are greyed submenu
 //! rows: they show their submenu arrow, as the reference does, and open nothing, as PhotoCraft has no command for
 //! their entries yet.
@@ -113,7 +113,7 @@ const JAPANESE: [(C, &str); 3] = [
 const TOGGLES: [C; 8] = [C::FauxBold, C::FauxItalic, C::AllCaps, C::SmallCaps, C::Superscript, C::Subscript, C::Underline, C::Strikethrough];
 
 /// The command rows PhotoCraft has no command for yet: greyed, Fractional Widths with its check.
-const GREYED: [C; 4] = [C::TateChuYoko, C::FractionalWidths, C::SystemLayout, C::NoBreak];
+const GREYED: [C; 3] = [C::FractionalWidths, C::SystemLayout, C::NoBreak];
 
 /// The Type › OpenType command the OpenType row `command` mirrors.
 fn opentype_id(command: C) -> Option<&'static str> {
@@ -165,7 +165,7 @@ struct Shown(u32);
 
 const TARGET: u32 = 1;
 const CAN_RESET_CHARACTER: u32 = 1 << 1;
-/// Standard Vertical Roman Alignment is live: no type target (it sets the next type's style), or vertical type among
+/// Standard Vertical Roman Alignment and Tate-chu-yoko are live: no type target (it sets the next type's style), or vertical type among
 /// the targeted layers, which alone take its change.
 const ROMAN_LIVE: u32 = 1 << 2;
 /// Its check: every described character turns its roman text along the column; greyed for horizontal type, checked.
@@ -176,6 +176,8 @@ const OPENTYPE_AT: u32 = TOGGLE_AT + TOGGLES.len() as u32;
 const JAPANESE_AT: u32 = OPENTYPE_AT + OPENTYPE.len() as u32;
 const JAPANESE_ENABLED_AT: u32 = JAPANESE_AT + JAPANESE.len() as u32;
 const FRACTIONAL_WIDTHS: u32 = 1 << (JAPANESE_ENABLED_AT + JAPANESE.len() as u32);
+/// Tate-chu-yoko's check: every described character of vertical type is set in it.
+const TATE_CHU_YOKO: u32 = FRACTIONAL_WIDTHS << 1;
 
 impl Shown {
     fn of(app: &PhotocraftApp) -> Shown {
@@ -195,8 +197,7 @@ impl Shown {
             bits |= CAN_RESET_CHARACTER;
         }
         bits |= match roman {
-            Some(false) => ROMAN_LIVE,
-            Some(true) => ROMAN_LIVE | ROMAN_TURNED,
+            Some(marks) => ROMAN_LIVE | if marks.roman_turned { ROMAN_TURNED } else { 0 } | if marks.tate_chu_yoko { TATE_CHU_YOKO } else { 0 },
             None => ROMAN_TURNED,
         };
         for (i, on) in toggles.into_iter().enumerate() {
@@ -229,6 +230,9 @@ impl Shown {
         if command == C::StandardVerticalRomanAlignment {
             return self.0 & ROMAN_TURNED != 0;
         }
+        if command == C::TateChuYoko {
+            return self.0 & TATE_CHU_YOKO != 0;
+        }
         if let Some(i) = TOGGLES.iter().position(|c| *c == command) {
             return bit(TOGGLE_AT + i as u32);
         }
@@ -244,8 +248,9 @@ impl Shown {
     fn states(self) -> Vec<(CommandRef, CommandState)> {
         let mut states = vec![(CommandRef::from(C::ChangeTextOrientation), CommandState::new().enabled(self.0 & TARGET != 0))];
         states.push((CommandRef::from(C::ResetCharacter), CommandState::new().enabled(self.0 & CAN_RESET_CHARACTER != 0)));
-        let roman = C::StandardVerticalRomanAlignment;
-        states.push((CommandRef::from(roman), CommandState::new().enabled(self.0 & ROMAN_LIVE != 0).checked(self.checked(roman))));
+        for vertical in [C::StandardVerticalRomanAlignment, C::TateChuYoko] {
+            states.push((CommandRef::from(vertical), CommandState::new().enabled(self.0 & ROMAN_LIVE != 0).checked(self.checked(vertical))));
+        }
         for command in OPENTYPE.into_iter().chain(TOGGLES) {
             states.push((CommandRef::from(command), CommandState::new().checked(self.checked(command))));
         }
@@ -306,11 +311,13 @@ fn run(app: &mut PhotocraftApp, ctx: &egui::Context, command: C) -> Result<(), S
         crate::menus::invoke(app, ctx, id, json!({}))?;
         return Ok(());
     }
-    if command == C::StandardVerticalRomanAlignment {
-        // Checking turns the roman text along the column; unchecking sets it upright again, one character per em.
+    if matches!(command, C::StandardVerticalRomanAlignment | C::TateChuYoko) {
+        // Checking turns the roman text along the column, or sets the characters side by side across it; unchecking
+        // sets them upright again, one character per em.
+        let key = if command == C::TateChuYoko { "tateChuYoko" } else { "rotateRoman" };
         if shown.0 & ROMAN_LIVE != 0 {
             let vertical = |t: &photocraft_doc::TextLayer| t.orientation == photocraft_doc::text::Orientation::Vertical;
-            super::defaults::apply_to_layers(app, json!({"rotateRoman": !shown.checked(command)}), None, vertical);
+            super::defaults::apply_to_layers(app, json!({key: !shown.checked(command)}), None, vertical);
         }
         return Ok(());
     }

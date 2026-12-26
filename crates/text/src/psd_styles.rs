@@ -96,7 +96,7 @@ fn attrs_of(key: &str) -> &'static [&'static str] {
         "BaselineShift" => &["baseline_shift_pt"],
         "FontCaps" => &["caps"],
         "FontBaseline" => &["baseline"],
-        "BaselineDirection" => &["rotate_roman"],
+        "BaselineDirection" => &["rotate_roman", "tate_chu_yoko"],
         "Underline" => &["underline"],
         "Strikethrough" => &["strikethrough"],
         "Ligatures" => &["ligatures"],

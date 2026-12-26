@@ -113,6 +113,7 @@ fn perturbed_char() -> CharStyle {
         language: Some("\u{1}".into()),
         digits: Digits::Malayalam,
         rotate_roman: true,
+        tate_chu_yoko: true,
         style_sheet: None,
     }
 }

@@ -234,6 +234,11 @@ mod nonfinite_tests {
             assert_eq!(data.get("BaselineDirection").and_then(E::as_i64), Some(if rotate { 2 } else { 1 }));
             assert_eq!(char_style(&[Some(&sheet)], &data, &[], 1.0).rotate_roman, rotate);
         }
+        // #32333: 3 is tate-chu-yoko.
+        let data = style_sheet_data(&CharStyle { tate_chu_yoko: true, ..Default::default() }, 0, 1.0);
+        assert_eq!(data.get("BaselineDirection").and_then(E::as_i64), Some(3));
+        let read = char_style(&[Some(&sheet)], &data, &[], 1.0);
+        assert!(read.tate_chu_yoko && !read.rotate_roman);
     }
 
     /// #5645: `FontBaseline` (1 superscript, 2 subscript) is read and written back.

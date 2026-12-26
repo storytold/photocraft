@@ -296,6 +296,7 @@ fn run_props(
             "features": style.features,
             "variations": variations,
             "rotateRoman": style.rotate_roman,
+            "tateChuYoko": style.tate_chu_yoko,
             "styleSheet": style_sheet,
         },
     });

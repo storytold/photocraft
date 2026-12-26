@@ -11,7 +11,8 @@
 //! right to left. Within a column, CJK characters stay upright (centred on the column, placed with
 //! the font's vertical metrics: `VORG`, `vhea`/`vmtx`, else the ideographic em box) and use the
 //! font's vertical alternates (`vert`) for punctuation, brackets and the long-vowel mark. Roman
-//! letters stand upright one per em unless the run sets `rotate_roman`. Lines, clusters, carets
+//! letters stand upright one per em unless the run sets `rotate_roman`; a `tate_chu_yoko` run
+//! stands side by side in one cell. Lines, clusters, carets
 //! and hit tests stay in line space; [`TextLayout::to_text`] / [`TextLayout::to_line`] convert.
 //!
 //! **Dynamic Text** in its Block layout sizes every line to span its box (`block`).
@@ -69,7 +70,7 @@ pub struct RunBrush(pub u32, pub u8);
 /// How a placed glyph's outline is oriented in text space.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GlyphOrient {
-    /// Horizontal type: origin on the baseline, outline upright.
+    /// Horizontal type, and tate-chu-yoko in vertical type: origin on the baseline, outline upright.
     #[default]
     Horizontal,
     /// Vertical type, upright: the origin is the glyph's horizontal origin (left end of its
@@ -313,7 +314,9 @@ impl TextLayout {
     /// How far baseline shift moves the glyphs of run `run` off their line (line space px; up in
     /// horizontal type and right in vertical type, so it is subtracted from a line's baseline).
     pub(crate) fn run_shift(&self, run: usize) -> f32 {
-        let px = self.styles.get(run).map_or(0.0, |st| st.baseline_shift_pt * self.px_per_pt);
+        // It moves tate-chu-yoko along the column instead.
+        let across = self.styles.get(run).filter(|st| !(self.vertical && st.tate_chu_yoko));
+        let px = across.map_or(0.0, |st| st.baseline_shift_pt * self.px_per_pt);
         if px.is_finite() { px } else { 0.0 }
     }
 

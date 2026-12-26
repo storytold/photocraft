@@ -653,7 +653,7 @@ fn glyph_extents(l: &TextLayout) -> impl Iterator<Item = Extent> {
         let e = Extent { bottom: glyph_bottom(l, g.face, g.id), ..face };
         // Vertical scale stretches the drawn glyph, not the face. An upright glyph in a column stretches along it.
         let stretch = l.styles.get(g.style as usize).map_or(1.0, |s| s.vertical_scale);
-        let across = g.orient != GlyphOrient::Upright && stretch.is_finite() && stretch > 0.0;
+        let across = (g.orient == GlyphOrient::Rotated || !l.vertical) && stretch.is_finite() && stretch > 0.0;
         let e = if across { e.scaled(stretch) } else { e };
         // Baseline shift draws it further up (in a column, further right).
         let shift = l.run_shift(g.style as usize);

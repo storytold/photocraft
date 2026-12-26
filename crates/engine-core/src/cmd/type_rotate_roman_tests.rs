@@ -69,6 +69,27 @@ fn set_style_turns_a_layer_and_sets_it_upright_again() {
     assert!((column_length(&mut s, layer) - upright).abs() < 0.5, "upright again, as long as before");
 }
 
+/// #32333: a PSD holds one of the two settings, so `tateChuYoko` ends `rotateRoman` and the other way round. Off by
+/// default; on, the characters share one cell of the column.
+#[test]
+fn tate_chu_yoko_and_rotate_roman_end_each_other() {
+    let mut s = session();
+    let layer = create(&mut s, json!({}));
+    let mut set = |props: Value| {
+        let mut p = json!({"layer": layer});
+        p.as_object_mut().unwrap().extend(props.as_object().unwrap().clone());
+        s.execute("type.setStyle", p).unwrap();
+        let style = info(&mut s, layer)["runs"][0]["style"].clone();
+        (style["rotate_roman"] == json!(true), style["tate_chu_yoko"] == json!(true), column_length(&mut s, layer))
+    };
+    let (_, on, upright) = set(json!({"rotateRoman": true, "size": 40}));
+    assert!(!on, "off by default");
+    let (turned, on, cell) = set(json!({"tateChuYoko": true}));
+    assert!(on && !turned && cell < upright, "one cell: {cell} vs {upright}");
+    let (turned, on, _) = set(json!({"rotateRoman": true}));
+    assert!(turned && !on);
+}
+
 #[test]
 fn set_style_turns_only_the_selected_characters() {
     let mut s = session();

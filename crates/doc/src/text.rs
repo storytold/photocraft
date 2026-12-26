@@ -136,6 +136,10 @@ pub struct CharStyle {
     /// (`BaselineDirection` 1, what Photoshop's Vertical Type tool sets, #9470). CJK text stands
     /// upright either way.
     pub rotate_roman: bool,
+    /// Vertical type: the characters stand side by side in one cell of the column (tate-chu-yoko,
+    /// PSD `BaselineDirection` 3). One PSD value holds this and [`Self::rotate_roman`], so
+    /// `type.setStyle` never leaves both on.
+    pub tate_chu_yoko: bool,
     /// Applied character style (id in [`crate::TextStyles`]); `None` = "None". Attributes above
     /// stay fully resolved; differences from the style are local overrides.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -172,6 +176,7 @@ impl Default for CharStyle {
             language: None,
             digits: Digits::AsTyped,
             rotate_roman: false,
+            tate_chu_yoko: false,
             style_sheet: None,
         }
     }
