@@ -84,6 +84,15 @@ cargo test -p photocraft-engine --test panic_hunt -- --ignored   # command sweep
 cargo xtask test-corpus      # psd, io, codecs, compose, gpu, text, format
 ```
 
+CI on pull requests:
+
+- Opening, pushing or marking a PR ready starts no CI. Skipped jobs are expected: they mean "not tested", not "passed" and not "broken". Do not wait for them, and do not push to start them.
+- So run the checks above yourself before you mark the PR ready, and list them in the PR.
+- A maintainer starts CI with a label. `run-ci`: one run for the current commit; a later push starts nothing, and another run needs the label removed and added again. `full-ci`: every part, and again on each push while the label stays. Do not add either unless your operator asks: runners are shared with the merge batches.
+- AutoCraft's merge batches (`autocraft-train/*`, `integration-*`) always run CI, so a change is tested there before it lands.
+- `tested / CI passed` is the check that says CI ran and passed on a commit. If it is missing, that commit is untested.
+- A push to `main` skips the test jobs when the same files already passed on `main`'s head; the job `tested before the merge` links that run.
+
 Conventions and paths:
 
 - No crate in the workspace allows `unsafe`; the workspace sets `unsafe_code = "forbid"`. Pen tablet input comes from craft-libs' `craft-tablet`, whose platform calls live in craft-libs' `craft-appkit`, `craft-win32` and `craft-wayland`. The example plug-in in `examples/plugins/` is outside the workspace and uses `unsafe` for the WebAssembly host calls. Every new crate sets `[lints] workspace = true`.
