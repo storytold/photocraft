@@ -33,8 +33,12 @@ N = 33
 
 
 def table(folder, v, s):
-    img = np.asarray(Image.open(os.path.join(folder, 'g33', '0_0_%d_%d.png' % (v, s))).convert('RGB'), dtype=np.int16)
-    out = img.reshape(-1, 3)[: N ** 3].reshape(N, N, N, 3)  # measured order: index r*n*n + g*n + b
+    path = os.path.join(folder, 'g33', '0_0_%d_%d.png' % (v, s))
+    with Image.open(path) as image:
+        if image.size != (1089, 33):
+            raise ValueError(f'{path}: expected a 1089x33 grid, got {image.width}x{image.height}')
+        img = np.asarray(image.convert('RGB'), dtype=np.int16)
+    out = img.reshape(N, N, N, 3)  # measured order: index r*n*n + g*n + b
     return out.transpose(2, 1, 0, 3)  # -> .cube order [b][g][r]
 
 

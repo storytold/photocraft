@@ -7,6 +7,8 @@ compose crate embeds. Usage:
 
     python scripts/pack_temperature_tint.py <folder with g17/ and g33/ exports>
 
+The g33 exports use the same 1089x33 grid as pack_vibrance_modern.py.
+
 File layout (zlib stream): for each axis (Temperature, Tint), each sign (+, -), each slider value in
 ANCHORS, one table of n^3 RGB triplets (n = 33 for 25, 50 and 100, else 17) in .cube order (red fastest,
 then green, then blue) over the grid levels min(k * (256 / (n - 1)), 255): 0, 8, ..., 248, 255 or 0, 16, ..., 240, 255.
@@ -28,7 +30,11 @@ ANCHORS = [1, 5, 10, 25, 40, 50, 60, 75, 90, 100]
 
 def table(folder, t, tint, n):
     sub = 'g33' if n == 33 else 'g17'
-    img = np.asarray(Image.open(os.path.join(folder, sub, '%d_%d_0_0.png' % (t, tint))).convert('RGB'), dtype=np.int16)
+    path = os.path.join(folder, sub, '%d_%d_0_0.png' % (t, tint))
+    with Image.open(path) as image:
+        if n == 33 and image.size != (1089, 33):
+            raise ValueError(f'{path}: expected a 1089x33 grid, got {image.width}x{image.height}')
+        img = np.asarray(image.convert('RGB'), dtype=np.int16)
     out = img.reshape(-1, 3)[: n ** 3].reshape(n, n, n, 3)  # measured order: index r*n*n + g*n + b
     d = out.transpose(2, 1, 0, 3)  # -> [b][g][r]
     f = np.diff(d, axis=2, prepend=0)
