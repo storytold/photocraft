@@ -65,6 +65,11 @@ pub(crate) fn effective_horizontal_scale(st: &CharStyle) -> f32 {
     if st.horizontal_scale.is_finite() && st.horizontal_scale >= 0.0 { st.horizontal_scale } else { 1.0 }
 }
 
+/// How far a style's vertical scale stretches it; 100 % where it isn't a size, as it is drawn.
+pub(super) fn vertical_stretch(st: &CharStyle) -> f32 {
+    if st.vertical_scale.is_finite() && st.vertical_scale > 0.0 { st.vertical_scale } else { 1.0 }
+}
+
 /// OpenType feature settings of a character style (CSS `font-feature-settings` items).
 pub(super) fn feature_list(st: &CharStyle, small_caps: SmallCapsMode) -> Vec<String> {
     let mut feats: Vec<String> = Vec::new();

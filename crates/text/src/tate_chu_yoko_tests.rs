@@ -22,20 +22,21 @@ fn cross() -> CharStyle {
 /// Measured on the reference application: characters next to each other share one cell, whatever
 /// their styles. It is one em of the largest long, centred on the column without the last
 /// character's tracking; tracking moves them apart across the column and baseline shift up.
+/// Vertical scale lengthens the cell; a strikethrough runs down the column.
 #[test]
 fn neighbouring_characters_share_one_cell_of_the_column() {
     let mut e = TextEngine::new();
     let mut layout = |one, two| e.layout(&layer(one, two), 72.0);
     let near = |x: f32, y: f32| (x - y).abs() < 0.5;
-    let l = layout(cross(), CharStyle { underline: true, ..cross() });
+    let l = layout(cross(), CharStyle { strikethrough: true, ..cross() });
     let [a, b, one, two, c, _] = l.glyphs[..] else { panic!("one glyph per character: {:?}", l.glyphs) };
     let step = b.y - a.y;
     assert!(near(one.y, two.y) && near(one.y - b.y, step) && near(c.y - one.y, step), "one cell: {:?}", l.glyphs);
     // Equal digits: the second starts where the first ends, on the column's centre line.
     assert!(one.x < -5.0 && near(two.x, 0.0), "centred: {one:?} {two:?}");
     assert!(l.clusters.windows(2).all(|w| w[1].x > w[0].x), "a caret for each character: {:?}", l.clusters);
-    let [line] = l.decorations[..] else { panic!("one underline: {:?}", l.decorations) };
-    assert!(near(line.x0, two.x) && near(line.x1, -one.x) && line.y0 > two.y && line.y1 < c.y, "under its character: {line:?}");
+    let [line] = l.decorations[..] else { panic!("one strikethrough: {:?}", l.decorations) };
+    assert!(near(line.x0, -line.x1) && near(line.y1 - line.y0, step / 2.0), "down the column, its share of the cell: {line:?}");
 
     let tracked = CharStyle { tracking: 500.0, ..cross() };
     let t = layout(tracked.clone(), tracked);
@@ -45,11 +46,15 @@ fn neighbouring_characters_share_one_cell_of_the_column() {
     let g = layout(CharStyle { size_pt: 60.0, ..cross() }, cross());
     assert!(near(g.glyphs[4].y, c.y + 20.0) && near(g.glyphs[2].y, g.glyphs[3].y), "an em of the largest, one baseline: {:?}", g.glyphs);
 
-    let mut ink = |shift| {
-        let style = CharStyle { baseline_shift_pt: shift, ..cross() };
-        let only = TextLayer { text: "00".into(), runs: vec![TextRun { len: 2, style }], ..layer(cross(), cross()) };
-        e.render(&only, 72.0, PixelFormat::RGBA8).1.rect
-    };
+    let tall = CharStyle { vertical_scale: 2.0, ..cross() };
+    let v = layout(tall.clone(), tall);
+    assert!(near(v.glyphs[4].y, c.y + step), "two em at 200 % vertical scale: {:?}", v.glyphs);
+
+    let only = |text: &str, style| TextLayer { text: text.into(), runs: vec![TextRun { len: text.len(), style }], ..layer(cross(), cross()) };
+    let spaced = e.layout(&only("00 ", cross()), 72.0);
+    assert!(spaced.glyphs[0].x < one.x - 3.0, "a space at the end counts when they are centred: {:?}", spaced.glyphs);
+
+    let mut ink = |shift| e.render(&only("00", CharStyle { baseline_shift_pt: shift, ..cross() }), 72.0, PixelFormat::RGBA8).1.rect;
     let (flat, raised) = (ink(0.0), ink(10.0));
     assert_eq!((raised.x0, raised.y0), (flat.x0, flat.y0 - 10), "baseline shift moves them up");
 }

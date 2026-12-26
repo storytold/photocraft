@@ -9,7 +9,7 @@ use skrifa::instance::NormalizedCoord;
 
 use super::area::{LineMetrics, line_metrics};
 use super::shaping::{CrossCell, Para};
-use super::style::{effective_horizontal_scale, first_ascent, letter_spacing, squeeze_punctuation, synthetic_bold};
+use super::style::{effective_horizontal_scale, first_ascent, letter_spacing, squeeze_punctuation, synthetic_bold, vertical_stretch};
 use super::vertical::{CrossGlyph, VGlyph, VMetrics};
 use super::{ClusterInfo, DecorationRect, Flow, GlyphFace, GlyphOrient, LineInfo, PlacedGlyph, RLM, RunBrush, Slot, TextLayout, VClass, cell_at};
 
@@ -53,8 +53,6 @@ struct CrossSlot {
     cell: usize,
     /// From the column's centre line to where the slot starts, to the right (px).
     x: f32,
-    /// Its width there (px).
-    width: f32,
     /// How far down the cell the slot's share of it starts (px).
     along: f32,
     /// The cell's length along the column, and its baseline below its top (px).
@@ -132,9 +130,8 @@ struct LineState {
 struct Owners {
     clusters: Vec<usize>,
     glyphs: Vec<Option<usize>>,
-    /// The first and last slot of the glyph run each decoration underlines. Without a last one the
-    /// decoration lies across the column and moves as a whole.
-    decorations: Vec<Option<(usize, Option<usize>)>>,
+    /// The first and last slot of the glyph run each decoration underlines.
+    decorations: Vec<Option<(usize, usize)>>,
 }
 
 /// Fixed facts about the line being emitted.
@@ -390,8 +387,7 @@ impl<'a> Stretch<'a> {
         }
         for (d, &ends) in decorations.iter_mut().zip(&self.owners.decorations) {
             let Some((first, last)) = ends else { continue };
-            let start = self.of(Some(first)).0;
-            let (shift, grow) = last.map_or((start, 0.0), |last| self.of(Some(last)));
+            let (start, (shift, grow)) = (self.of(Some(first)).0, self.of(Some(last)));
             if vertical {
                 (d.y0, d.y1) = (d.y0 + start, d.y1 + shift + grow);
             } else {
@@ -596,25 +592,6 @@ fn rotate_to_text_space(glyphs: &mut [PlacedGlyph], vinfo: &[VGlyph], baseline: 
     }
 }
 
-/// Underline and strikethrough rects of one run set in tate-chu-yoko: across the column, from the
-/// slot `from` to the slot `to` of its cell, whose top is at `top` down the column. They lie on
-/// the characters as in horizontal type.
-fn push_cell_decorations(out: &mut TextLayout, gr: &GlyphRun<'_>, top: f32, column: f32, shift: f32, (from, to): (CrossSlot, CrossSlot)) {
-    let rm = gr.run().metrics();
-    let baseline = top + from.origin - shift;
-    let (x0, x1) = (from.x - column, to.x + to.width - column);
-    let mut push = |offset: f32, size: f32| {
-        let y0 = baseline - offset;
-        out.decorations.push(DecorationRect { x0, y0, x1, y1: y0 + size.max(1.0), style: gr.style().brush.0 });
-    };
-    if gr.style().underline.is_some() {
-        push(rm.underline_offset, rm.underline_size);
-    }
-    if gr.style().strikethrough.is_some() {
-        push(rm.strikethrough_offset, rm.strikethrough_size);
-    }
-}
-
 /// Underline and strikethrough rects of one run.
 fn push_decorations(out: &mut TextLayout, vertical: bool, gr: &GlyphRun<'_>, baseline: f32, shift: f32, span: &RunSpan) {
     let rm = gr.run().metrics();
@@ -678,7 +655,7 @@ impl Para<'_> {
     /// kerning, and returns where each goes across the column. They stand side by side as in
     /// horizontal type, their tracking and kerning included, centred on the column. The kerning
     /// after the last one separates the cell from the next character. Its trailing whitespace takes
-    /// no share.
+    /// room across the column, but no share of the length: a column may end before it.
     fn fill_cross_cells(&self, slots: &[KernSlot], kern_px: &mut [f32]) -> Vec<Option<CrossSlot>> {
         let env = self.env;
         let mut out = vec![None; slots.len()];
@@ -693,29 +670,26 @@ impl Para<'_> {
             // Fractional widths off: a whole number of document pixels, as its neighbours take.
             let len = env.whole_pixel.map_or(*len, |px| round_to(*len, px).max(px));
             let inside: Vec<usize> = (from..next).filter(|&j| slots.get(j).is_some_and(|s| s.start < *ink_end)).collect();
-            let Some(&last) = inside.last() else { continue };
-            let Some(tallest) = inside.iter().filter_map(|&j| slots.get(j)).max_by(|a, b| a.size.total_cmp(&b.size)) else { continue };
-            let origin = VMetrics::new(&tallest.font, &tallest.coords, tallest.size).em_origin;
+            let style_of = |s: &KernSlot| &env.styles[env.style_at(self.map_offset(s.start))];
+            let height = |s: &KernSlot| s.size * vertical_stretch(style_of(s));
+            let Some(tallest) = inside.iter().filter_map(|&j| slots.get(j)).max_by(|a, b| height(a).total_cmp(&height(b))) else { continue };
+            let origin = VMetrics::new(&tallest.font, &tallest.coords, tallest.size).em_origin * vertical_stretch(style_of(tallest));
             let share = len / inside.len() as f32;
             let (mut x, mut along) = (0.0f32, 0.0f32);
             for j in from..next {
                 let (Some(s), Some(kern), Some(place)) = (slots.get(j), kern_px.get_mut(j), out.get_mut(j)) else { continue };
-                let place = place.insert(CrossSlot { cell, x, width: 0.0, along, len, origin });
-                if s.start >= *ink_end {
-                    *kern = -s.advance;
-                    continue;
-                }
-                let st = &env.styles[env.style_at(self.map_offset(s.start))];
+                *place = Some(CrossSlot { cell, x, along, len, origin });
+                let st = style_of(s);
                 let hs = effective_horizontal_scale(st);
                 let advance = self.cross_advance(s.start).map_or(s.advance, |a| a * hs);
-                if j == last {
-                    place.width = advance - letter_spacing(st, st.size_pt * env.k, false) * hs;
+                let share = if s.start < *ink_end { share } else { 0.0 };
+                if j + 1 == next {
+                    x += advance - letter_spacing(st, st.size_pt * env.k, false) * hs;
                     *kern += share - s.advance;
                 } else {
-                    place.width = advance + *kern;
+                    x += advance + *kern;
                     *kern = share - s.advance;
                 }
-                x += place.width;
                 along += share;
             }
             for place in out[from..next].iter_mut().flatten() {
@@ -1144,13 +1118,7 @@ impl Para<'_> {
         self.push_glyphs(out, lc, state, gr, face, hs);
         let span = RunSpan { x0: run_x0, x1: lc.dx + gr.offset() + gr.advance() + state.extra, style: si };
         let d = out.decorations.len();
-        let ends = state.owners.glyphs[first_glyph..].iter().flatten().next().copied().zip(state.owners.glyphs[first_glyph..].iter().flatten().last().copied());
-        let cell = ends.and_then(|(a, b)| Some(((*lc.cross.get(a)?)?, (*lc.cross.get(b)?)?)));
-        if let Some((from, to)) = cell {
-            push_cell_decorations(out, gr, run_x0 - from.along, lc.baseline, st.baseline_shift_pt * env.k, (from, to));
-        } else {
-            push_decorations(out, env.vertical, gr, lc.baseline, st.baseline_shift_pt * env.k, &span);
-        }
+        push_decorations(out, env.vertical, gr, lc.baseline, st.baseline_shift_pt * env.k, &span);
         // The run's decorations reach from its first glyph's character to its last's, and on over
         // the characters a ligature took in without a glyph of their own.
         let glyph_slots = &state.owners.glyphs[first_glyph..];
@@ -1162,7 +1130,7 @@ impl Para<'_> {
             }
             slot
         });
-        let ends = glyph_slots.iter().flatten().next().copied().zip(last).map(|(first, last)| (first, cell.is_none().then_some(last)));
+        let ends = glyph_slots.iter().flatten().next().copied().zip(last);
         state.owners.decorations.extend(std::iter::repeat_n(ends, out.decorations.len() - d));
     }
 
@@ -1197,7 +1165,7 @@ impl Para<'_> {
             if in_marker(first) {
                 *start += added;
             }
-            if in_marker(last.unwrap_or(first)) {
+            if in_marker(last) {
                 *end += added;
             }
         }

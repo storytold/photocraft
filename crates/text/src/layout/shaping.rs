@@ -13,7 +13,7 @@ use super::hyphen::{Hyphens, LineEnd, MAX_HYPHEN_REBREAKS, SOFT_HYPHEN};
 use super::paragraphs::{TabWidth, strip_break, tab_widths};
 use super::style::{
     PALT, SYNTHETIC_SMALL_CAPS_SCALE, SmallCapsMode, drawn_style, effective_horizontal_scale, feature_list, hangul_runs, letter_spacing, probe_smcp,
-    proportional_metrics, small_caps_mode, style_props,
+    proportional_metrics, small_caps_mode, style_props, vertical_stretch,
 };
 use super::vertical::vertical_class;
 use super::{Env, FORCED_LINE_BREAK, Flow, LRM, RLM, RunBrush, Slot, VClass};
@@ -375,9 +375,9 @@ pub(super) fn is_no_break_glue(c: char) -> bool {
 pub(super) struct CrossCell {
     /// Where its characters are in the paragraph text.
     pub(super) range: Range<usize>,
-    /// Where its trailing whitespace starts, which takes no room in it (its end if it is all whitespace).
+    /// Where its trailing whitespace starts, which takes none of its length (its end if it is all whitespace).
     pub(super) ink_end: usize,
-    /// How much of the column it takes: the em of its largest character (px).
+    /// How much of the column it takes: the em of its largest character, vertical scale included (px).
     pub(super) len: f32,
 }
 
@@ -528,7 +528,7 @@ impl<'a> Para<'a> {
             if a >= z || !st.tate_chu_yoko {
                 continue;
             }
-            let (base, len) = (self.to_ptext(a), st.size_pt * env.k);
+            let (base, len) = (self.to_ptext(a), st.size_pt * env.k * vertical_stretch(st));
             for (i, ch) in self.text_of(base..self.to_ptext(z)).char_indices() {
                 let at = base + i;
                 let ends_line = matches!(ch, '\n' | '\u{B}' | '\u{C}' | '\u{85}' | '\u{2028}' | '\u{2029}');
