@@ -79,6 +79,23 @@ fn a_named_layer_a_channel_and_a_new_layer_are_filtered() {
     s.execute("select.editInQuickMaskMode", json!({})).unwrap();
     s.execute("filter.filterGallery", json!({"list": true})).unwrap();
 
+    // The Render filters and Vanishing Point draw on the active layer whatever target the call
+    // carries: the channel lifts nothing for them, unless they write to a new layer.
+    let on_channel = json!({"target": {"channel": 0}});
+    let on_new_layer = json!({"target": {"channel": 0}, "newLayer": true});
+    let drawn = s.active().unwrap().doc.clone();
+    for id in ["filter.render.flame", "filter.render.pictureFrame", "filter.render.tree", "filter.vanishingPoint"] {
+        let why = s.disabled_reason_with(id, &on_channel).unwrap_or_default();
+        assert!(why.contains("several layers"), "{id}: {why}");
+        // Vanishing Point is refused for a channel target by its own rule.
+        if id != "filter.vanishingPoint" {
+            assert_eq!(s.disabled_reason_with(id, &on_new_layer), None, "{id}");
+        }
+    }
+    let run = s.execute("filter.render.flame", on_channel).unwrap_err().to_string();
+    assert!(run.contains("several layers"), "{run}");
+    assert!(s.active().unwrap().doc == drawn);
+
     let new_layer = json!({"newLayer": true});
     let why = s.disabled_reason_with(MOSAIC, &new_layer).unwrap_or_default();
     assert!(why.contains("several layers"), "a filter without the option: {why}");

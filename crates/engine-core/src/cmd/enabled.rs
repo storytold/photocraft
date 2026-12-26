@@ -50,7 +50,9 @@ pub(crate) fn fill_several_layers_refusal(s: &Session, id: &str, p: &Value) -> O
 /// layers are selected (#30202): it would change the active layer only. The same calls stay
 /// available as for Fill ([`fill_several_layers_refusal`]). So do Convert for Smart Filters, which
 /// takes every selected layer, and with `"newLayer": true` the filters that then write to a layer
-/// of their own.
+/// of their own. A mask, alpha channel or Quick Mask target lifts the refusal for the filters that
+/// edit it, but not for Flame, Picture Frame, Tree and Vanishing Point, which ignore the target
+/// and draw on the active layer.
 ///
 /// Last Filter is judged on the filter it repeats, with the target that filter then runs with
 /// (`repeat_last_filter`, `inject_target`), so the menu and the call agree. A document mode or
@@ -63,7 +65,10 @@ pub(crate) fn filter_several_layers_refusal(s: &Session, id: &str, p: &Value) ->
     let filter = (id.starts_with("filter.") && id != "filter.convertForSmartFilters") || id == crate::plugin_cmds::RUN;
     let takes_new_layer = matches!(id, "filter.render.flame" | "filter.render.pictureFrame" | "filter.render.tree" | "filter.vanishingPoint");
     let new_layer = takes_new_layer && p.get("newLayer").and_then(Value::as_bool) == Some(true);
-    if !filter || new_layer || !edits_one_of_several_layers(s, p) {
+    // Flame, Picture Frame, Tree and Vanishing Point draw on the layer's pixels whatever target the
+    // call carries, so a mask, channel or Quick Mask target lifts nothing for them.
+    let writes_layer = if takes_new_layer { writes_active_of_several_layers(s, p) } else { edits_one_of_several_layers(s, p) };
+    if !filter || new_layer || !writes_layer {
         return None;
     }
     let mode = match id {
@@ -78,9 +83,13 @@ pub(crate) fn filter_several_layers_refusal(s: &Session, id: &str, p: &Value) ->
 /// Several layers are selected and a call with `p` (its target filled in) edits the pixels of the
 /// active one: it names no `"layer"` and targets no mask, alpha channel or Quick Mask.
 fn edits_one_of_several_layers(s: &Session, p: &Value) -> bool {
-    !crate::distort_cmds::names_layer(p)
-        && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
-        && s.active().is_some_and(|d| d.selected_layers().len() > 1)
+    crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels && writes_active_of_several_layers(s, p)
+}
+
+/// Several layers are selected and a call with `p` writes to the active one, whatever target it
+/// carries: it names no `"layer"`.
+fn writes_active_of_several_layers(s: &Session, p: &Value) -> bool {
+    !crate::distort_cmds::names_layer(p) && s.active().is_some_and(|d| d.selected_layers().len() > 1)
 }
 
 /// Surface a paint command writes to: the layer's pixels, its mask with `"target":"mask"`, or a
