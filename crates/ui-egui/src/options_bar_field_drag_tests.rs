@@ -86,7 +86,7 @@ fn a_drag_on_an_options_bar_field_selects_and_keeps_the_value() {
         let mut h = bar(tool, |app| {
             app.ui.tool_options.stroke_width = 6.0;
             app.ui.tool_options.corner_radius = 10.0;
-            app.ui.tool_options.feather = 5.0;
+            app.ui.tool_options.set_feather(Tool::RectMarquee, 5.0);
         });
         for label in labels {
             let at = centre(&h, label);
@@ -112,12 +112,12 @@ fn a_drag_on_an_options_bar_field_selects_and_keeps_the_value() {
 
 #[test]
 fn a_drag_on_the_feather_label_still_scrubs() {
-    let mut h = bar(Tool::RectMarquee, |app| app.ui.tool_options.feather = 5.0);
+    let mut h = bar(Tool::RectMarquee, |app| app.ui.tool_options.set_feather(Tool::RectMarquee, 5.0));
     let label = h
         .query_all(egui_kittest::kittest::by().include_labels())
         .find(|n| n.accesskit_node().role() == Role::Label && n.accesskit_node().label().is_some_and(|l| l.starts_with("Feather")))
         .map(|n| n.rect().center());
     let label = label.expect("the Feather label");
     drag(&mut h, label, vec2(20.0, 0.0));
-    assert!(h.state().ui.tool_options.feather > 5.0, "a drag on the label scrubs: {}", h.state().ui.tool_options.feather);
+    assert!(h.state().ui.tool_options.feather(Tool::RectMarquee) > 5.0, "a drag on the label scrubs: {}", h.state().ui.tool_options.feather(Tool::RectMarquee));
 }
