@@ -2,7 +2,7 @@
 //! Path Operations menu and `+` / `-` change their operation, and the Pen carries on an open
 //! shape path from its endpoint.
 
-use craft::draw::ui::pen::KnotRef;
+use craft::draw::ui::pen::{AnchorsShown, KnotRef};
 use craft::draw::ui::shape::VectorMode;
 use egui::Key;
 use photocraft_doc::vector::PathOp;
@@ -354,7 +354,13 @@ fn the_selection_survives_the_layer_activation_of_the_click() {
     app.run("layer.select", json!({"layer": id.0})).unwrap();
     assert!(super::selected(&app).is_some(), "activating the shape's layer keeps the selection");
     let doc = app.session.active().unwrap().doc.id;
-    let drawn = crate::vector_ui::overlay::overlay_selection_shown(&app, doc).anchors;
+    let key = PathRef::Layer(id.0).key();
+    let plan = crate::vector_ui::overlay::overlay_paths(&app, doc);
+    let planned = plan.iter().find(|(_, path, _)| path.key == key);
+    assert!(planned.is_some_and(|(_, _, anchors)| *anchors == AnchorsShown::All), "the clicked shape's path is planned with its anchors shown");
+    let selection = crate::vector_ui::overlay::overlay_selection_shown(&app, doc);
+    assert_eq!(selection.path, Some(key), "the overlay's selection is that of the clicked shape's path");
+    let drawn = selection.anchors;
     let square: Vec<KnotRef> = (0..4).map(|knot| KnotRef::new(1, knot)).collect();
     assert!(drawn.len() == 4 && square.iter().all(|knot| drawn.contains(knot)), "the pressed square's four distinct anchors reach the overlay: {drawn:?}");
 }
