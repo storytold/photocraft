@@ -941,12 +941,12 @@ fn delete_where(s: &mut Session, label: &str, find: fn(&Document) -> Vec<LayerId
             n
         }
         let backup = doc.layers.clone();
-        // The clip groups of the doomed layers, read before they go (clip_group rule 3: layers
+        // The layers that lose their base, read before the doomed ones go (clip_group rule 3: layers
         // clipped to a deleted base are released).
-        let doomed = find(doc);
-        let before = crate::clip_group::Before::read(doc, &doomed);
+        let doomed: HashSet<LayerId> = find(doc).into_iter().collect();
+        let before = crate::clip_group::Before::deleting(doc, &doomed);
         let bound = crate::variables_cmds::bound_layers(doc);
-        let n = rec(&mut doc.layers, &doomed.into_iter().collect());
+        let n = rec(&mut doc.layers, &doomed);
         if doc.layers.is_empty() {
             doc.layers = backup;
             return Err(EngineError::Other("a document must keep at least one layer".into()));

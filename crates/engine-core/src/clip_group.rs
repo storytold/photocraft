@@ -15,7 +15,7 @@
 //!    the layers it left are released (`B, C1*, C2*` + Bring Forward on B → `C1, B*, C2`).
 //! 4. A clipped layer left with nothing below it to clip to is released.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use photocraft_doc::{Document, Layer, LayerContent, LayerId};
 
@@ -100,6 +100,27 @@ impl Before {
         let mut left: Vec<LayerId> = moving.iter().flat_map(|&id| clipped_to(doc, id)).filter(|id| !moving.contains(id)).collect();
         left.dedup();
         Self { moving: moving.to_vec(), clipped, groups, left }
+    }
+
+    /// [`Before::read`] for layers about to be deleted, with none placed elsewhere: [`settle`] then needs only the layers
+    /// they leave behind (rule 3). Keeping each deleted layer's group would grow with the square of its size.
+    pub(crate) fn deleting(doc: &Document, doomed: &HashSet<LayerId>) -> Self {
+        let mut left = Vec::new();
+        let mut stack: Vec<&[Layer]> = vec![&doc.layers];
+        while let Some(list) = stack.pop() {
+            let mut base_doomed = false;
+            for l in list {
+                if !l.clipped {
+                    base_doomed = doomed.contains(&l.id);
+                } else if base_doomed && !doomed.contains(&l.id) {
+                    left.push(l.id);
+                }
+                if let Some(children) = l.children() {
+                    stack.push(children);
+                }
+            }
+        }
+        Self { left, ..Self::default() }
     }
 
     /// Map clip groups whose base travels with the copies to their new ids. The originals
