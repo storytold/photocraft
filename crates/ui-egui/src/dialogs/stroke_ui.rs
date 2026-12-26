@@ -73,7 +73,7 @@ pub(crate) fn pick_on_canvas(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
     };
     let swatch = dialog.fields().color("color");
     let options = app.ui.tool_options.eyedropper;
-    let Some([r, g, b]) = crate::canvas::sampling::pick_for(app, at, options.size, options.source, true) else { return true };
+    let Some([r, g, b]) = crate::canvas::sampling::pick(app, at, options.size, options.source) else { return true };
     if let Err(e) = app.run("tools.setColors", json!({"foreground": [r, g, b, 1.0]})) {
         crate::notices::error(app, e);
     } else if let Some(held) = app.framework.captured.get_mut(COMMAND) {

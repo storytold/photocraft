@@ -51,19 +51,24 @@ fn gray(value: f32) -> [f32; 4] {
     [value, value, value, 1.0]
 }
 
-/// Both measured modes pick white and mid-grey from the selected mask on either layer kind.
+/// Every Sample mode picks white, mid-grey and black from the selected mask on either layer kind, and so does the
+/// Brush's Alt-click (#32942).
 #[test]
 fn targeted_pixel_and_adjustment_masks_supply_point_samples() {
     for adjustment in [false, true] {
         let mut app = app_with_mask(adjustment);
         paint_mask(&mut app, Rect::new(2, 2, 3, 3), 0.5);
-        for mode in ["current", "currentAndBelow"] {
-            set_source(&mut app, mode);
-            app.run("tools.setColors", json!({"foreground": "#222222"})).unwrap();
-            click(&mut app, 1.5, 1.5, Modifiers::NONE);
-            assert_eq!(app.session.tools.foreground, gray(1.0), "adjustment={adjustment} {mode}");
-            click(&mut app, 2.5, 2.5, Modifiers::NONE);
-            assert_eq!(app.session.tools.foreground, gray(128.0 / 255.0), "adjustment={adjustment} {mode}");
+        paint_mask(&mut app, Rect::new(4, 4, 5, 5), 0.0);
+        for (tool, mods) in [(Tool::Eyedropper, Modifiers::NONE), (Tool::Brush, Modifiers::ALT)] {
+            app.ui.tool = tool;
+            for mode in ["all", "allNoAdjustments", "current", "currentAndBelow", "currentAndBelowNoAdjustments"] {
+                set_source(&mut app, mode);
+                app.run("tools.setColors", json!({"foreground": "#222222"})).unwrap();
+                for (at, want) in [(1.5, 1.0), (2.5, 128.0 / 255.0), (4.5, 0.0)] {
+                    click(&mut app, at, at, mods);
+                    assert_eq!(app.session.tools.foreground, gray(want), "adjustment={adjustment} {tool:?} {mode} at {at}");
+                }
+            }
         }
     }
 }
@@ -82,17 +87,10 @@ fn mask_average_clips_at_canvas_edge_and_alt_sets_background() {
     assert_eq!(app.session.tools.foreground, foreground);
 }
 
-/// Composite modes use the image, and selecting contents restores the same sampling as before.
+/// Selecting the contents samples the image, not the mask beside them.
 #[test]
-fn composite_modes_and_pixel_targets_still_sample_the_image() {
+fn pixel_targets_still_sample_the_image() {
     let mut app = app_with_mask(true);
-    for mode in ["all", "allNoAdjustments", "currentAndBelowNoAdjustments"] {
-        set_source(&mut app, mode);
-        let sample = app.run("document.sampleColor", json!({"x": 4.5, "y": 4.5, "sampleLayer": mode})).unwrap();
-        let [r, g, b, _]: [f32; 4] = serde_json::from_value(sample).unwrap();
-        click(&mut app, 4.5, 4.5, Modifiers::NONE);
-        assert_eq!(app.session.tools.foreground, gray(photocraft_color::convert::rgb_to_gray([r, g, b])), "{mode}");
-    }
     // An adjustment's content thumbnail can still route painting to its mask. That is not an
     // explicit Eyedropper target.
     app.run("channel.target.composite", json!({})).unwrap();
@@ -111,7 +109,7 @@ fn composite_modes_and_pixel_targets_still_sample_the_image() {
 
     let mut app = app_with_mask(false);
     app.run("channel.target.composite", json!({})).unwrap();
-    for mode in ["current", "currentAndBelow"] {
+    for mode in ["all", "current", "currentAndBelow"] {
         set_source(&mut app, mode);
         click(&mut app, 4.5, 4.5, Modifiers::NONE);
         assert_eq!(app.session.tools.foreground, RED, "{mode}");
@@ -120,15 +118,10 @@ fn composite_modes_and_pixel_targets_still_sample_the_image() {
 
 /// A white raster mask beside another selected target cannot take over that target's sample.
 #[test]
-fn vector_alpha_quick_mask_and_temporary_samples_keep_their_source() {
+fn vector_alpha_and_quick_mask_targets_keep_their_source() {
     let red_gray = gray(photocraft_color::convert::rgb_to_gray([1.0, 0.0, 0.0]));
     let mut app = app_with_mask(false);
     set_source(&mut app, "current");
-    app.ui.tool = Tool::Brush;
-    click(&mut app, 4.5, 4.5, Modifiers::ALT);
-    assert_eq!(app.session.tools.foreground, red_gray, "the brush's Alt-click still samples the image");
-
-    app.ui.tool = Tool::Eyedropper;
     app.run("layer.vectorMask.revealAll", json!({})).unwrap();
     assert!(app.ui.vector_mask_target);
     click(&mut app, 4.5, 4.5, Modifiers::NONE);
@@ -254,25 +247,17 @@ fn invalid_mask_samples_leave_both_swatches_unchanged() {
     assert_unchanged(&app);
 }
 
+/// A document sampled without activating it gives its shown mask in every Sample mode too.
 #[test]
-fn inactive_shown_mask_obeys_sample_source() {
+fn inactive_shown_mask_is_read_in_every_sample_mode() {
     let mut app = app_with_mask(false);
     paint_mask(&mut app, Rect::new(2, 2, 3, 3), 0.5);
     let layer = app.session.active().unwrap().active_layer.unwrap();
     app.run(photocraft_engine::mask_view_cmds::ID, json!({"layer": layer.0, "mode": "gray"})).unwrap();
-    for mode in ["current", "currentAndBelow"] {
+    for mode in ["all", "allNoAdjustments", "current", "currentAndBelow", "currentAndBelowNoAdjustments"] {
         set_source(&mut app, mode);
         let (rgb, inks) = super::inactive_pick(&app, crate::state::ViewKey::first(app.session.documents()[0].doc.id), [2.5, 2.5]).unwrap();
         assert!((rgb[0] - 0.5).abs() < 0.01 && rgb[0] == rgb[1] && rgb[1] == rgb[2], "{mode}: {rgb:?}");
-        assert!(inks.is_none());
-    }
-    for mode in ["all", "allNoAdjustments", "currentAndBelowNoAdjustments"] {
-        set_source(&mut app, mode);
-        let sampled = app.run("document.sampleColor", json!({"x": 2.5, "y": 2.5, "sampleLayer": mode})).unwrap();
-        let [r, g, b, _]: [f32; 4] = serde_json::from_value(sampled).unwrap();
-        let expected = photocraft_color::convert::rgb_to_gray([r, g, b]);
-        let (rgb, inks) = super::inactive_pick(&app, crate::state::ViewKey::first(app.session.documents()[0].doc.id), [2.5, 2.5]).unwrap();
-        assert!((rgb[0] - expected).abs() < 0.01 && rgb[0] == rgb[1] && rgb[1] == rgb[2], "{mode}: {rgb:?} expected {expected}");
         assert!(inks.is_none());
     }
 }
