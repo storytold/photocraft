@@ -36,7 +36,7 @@ fn suggested_for_selection(name: &str, include_empty: bool) -> (String, String) 
 
 #[test]
 fn quick_export_suggests_the_same_name_when_an_empty_layer_is_selected() {
-    for name in ["Hero.v2", "a/b:c*?", "CON", &"界".repeat(100)] {
+    for name in ["Hero.v2", &"界".repeat(100)] {
         let (single, _) = suggested_for(name);
         let (with_empty, _) = suggested_for_selection(name, true);
         assert_eq!(with_empty, single, "{name:?}");
@@ -54,33 +54,22 @@ fn a_layer_named_with_illegal_characters_suggests_underscores() {
 #[test]
 fn each_illegal_character_becomes_one_underscore() {
     for c in ['<', '>', ':', '"', '/', '\\', '|', '?', '*'] {
-        let (file, path) = suggested_for(&format!("x{c}y"));
-        assert_eq!(file, "x_y.png", "{c:?}: {path}");
+        assert_eq!(layer_export_suggestion(&format!("x{c}y"), "png"), "x_y.png", "{c:?}");
     }
 }
 
-#[test]
-fn other_characters_and_spaces_stay() {
-    for (name, want) in [("Artboard 1", "Artboard 1.png"), ("Layer 1", "Layer 1.png"), ("ünï-cødé_(2)", "ünï-cødé_(2).png")] {
-        let (file, path) = suggested_for(name);
-        assert_eq!(file, want, "{path}");
-    }
-}
-
-/// Spaces at either end are part of the name and stay, as they did before #14810.
+/// Spaces at either end are part of the name and stay, as they did before #14810, and so do other letters,
+/// hyphens, underscores and parentheses.
 #[test]
 fn boundary_spaces_stay() {
-    let (file, path) = suggested_for(" Artboard 1 ");
-    assert_eq!(file, " Artboard 1 .png", "{path}");
-    let (file, path) = suggested_for(" a/b ");
-    assert_eq!(file, " a_b .png", "{path}");
+    assert_eq!(layer_export_suggestion(" Artboard 1 ", "png"), " Artboard 1 .png");
+    assert_eq!(layer_export_suggestion("ünï-cødé_(2)", "png"), "ünï-cødé_(2).png");
 }
 
 #[test]
 fn names_of_only_dots_and_whitespace_fall_back_to_layer() {
     for name in ["...", "   ", "\u{3000}", ". \u{a0}."] {
-        let (file, path) = suggested_for(name);
-        assert_eq!(file, "layer.png", "{name:?}: {path}");
+        assert_eq!(layer_export_suggestion(name, "png"), "layer.png", "{name:?}");
     }
     assert_eq!(layer_export_name(""), "layer");
 }

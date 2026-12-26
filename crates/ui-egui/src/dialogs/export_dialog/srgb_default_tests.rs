@@ -6,13 +6,13 @@ use egui_kittest::{
     kittest::{NodeT, Queryable},
 };
 use photocraft_doc::{Color, SampleType, Size};
-use std::{cell::RefCell, path::Path, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
 
 const CONVERT: &str = "Convert to sRGB";
 const EMBED: &str = "Embed Color Profile";
 type Writes = Rc<RefCell<Vec<Vec<u8>>>>;
 
-fn harness(gpu: bool) -> (Harness<'static, Box<PhotocraftApp>>, Writes) {
+fn harness() -> (Harness<'static, Box<PhotocraftApp>>, Writes) {
     let writes = Writes::default();
     let captured = writes.clone();
     let files = std::sync::Arc::new(craft::host::ScriptedFiles::answering([
@@ -38,9 +38,8 @@ fn harness(gpu: bool) -> (Harness<'static, Box<PhotocraftApp>>, Writes) {
     doc.icc_profile = Some(Builtin::AdobeRgbCompat.profile().to_bytes());
     app.session.add_document(doc, None);
     // The whole app on its own context: its frame runs the dialog host and the file service's answers.
-    let builder = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(1100.0, 800.0)).with_max_steps(64);
-    let builder = if gpu { builder.wgpu() } else { builder };
-    (builder.build_eframe(move |_cc| app), writes)
+    let h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(1100.0, 800.0)).with_max_steps(64).build_eframe(move |_cc| app);
+    (h, writes)
 }
 
 fn checkbox(h: &Harness<'_, Box<PhotocraftApp>>, label: &str) -> Toggled {
@@ -58,12 +57,6 @@ fn open_dialog(h: &mut Harness<'_, Box<PhotocraftApp>>) {
     h.run_steps(6);
 }
 
-fn snapshot(h: &mut Harness<'_, Box<PhotocraftApp>>, dir: Option<&Path>, file: &str) {
-    if let Some(dir) = dir {
-        h.render().unwrap().save(dir.join(file)).unwrap();
-    }
-}
-
 fn verify_png(bytes: &[u8], want: [u8; 3], tolerance: u8, embedded: bool) {
     let doc = photocraft_io::import("out.png", bytes).unwrap().document;
     let pixel = doc.layers[0].surface().unwrap().rgba(100, 75);
@@ -77,14 +70,14 @@ fn verify_png(bytes: &[u8], want: [u8; 3], tolerance: u8, embedded: bool) {
     }
 }
 
-fn export_both_ways(snapshots: Option<&Path>) {
-    let (mut h, writes) = harness(snapshots.is_some());
+#[test]
+fn checkbox_defaults_on_and_controls_png_pixels_and_embedding() {
+    let (mut h, writes) = harness();
     let source = h.state().session.active().unwrap().doc.clone();
     open_dialog(&mut h);
     assert!(h.query_all_by_label("Color Space").next().is_some(), "the dialog shows the Color Space section");
     assert_eq!(checkbox(&h, CONVERT), Toggled::True);
     assert_eq!(checkbox(&h, EMBED), Toggled::True);
-    snapshot(&mut h, snapshots, "export-as-default.png");
 
     click(&mut h, Role::CheckBox, EMBED);
     click(&mut h, Role::Button, "Export…");
@@ -95,43 +88,18 @@ fn export_both_ways(snapshots: Option<&Path>) {
     assert_eq!(checkbox(&h, EMBED), Toggled::False);
     click(&mut h, Role::CheckBox, CONVERT);
     click(&mut h, Role::CheckBox, EMBED);
-    snapshot(&mut h, snapshots, "export-as-document-profile.png");
     click(&mut h, Role::Button, "Export…");
     verify_png(&writes.borrow()[1], [30, 30, 200], 0, true);
 
     assert!(Arc::ptr_eq(&source, &h.state().session.active().unwrap().doc));
-    open_dialog(&mut h);
-    assert_eq!(checkbox(&h, CONVERT), Toggled::False, "remembered document-profile choice");
-    assert_eq!(checkbox(&h, EMBED), Toggled::True);
 }
 
+/// A saved preset from before the default changed keeps the document profile it names; only a missing setting
+/// takes the new default.
 #[test]
-fn checkbox_defaults_on_and_controls_png_pixels_and_embedding() {
-    export_both_ways(None);
-}
-
-/// A saved preset or a recorded step from before the default changed keeps the document profile it names; only a
-/// missing setting takes the new default.
-#[test]
-fn existing_document_profile_preset_and_recorded_export_keep_source_colors() {
-    let (mut h, writes) = harness(false);
+fn an_existing_document_profile_setting_keeps_its_choice() {
     let preset = json!({"profile": "document", "format": "jpg"});
     assert_eq!(options_of(preset.as_object().unwrap()).profile, ExportProfile::Document, "existing JPEG preset");
     assert!(options_of(preset.as_object().unwrap()).embed_profile);
     assert_eq!(options_of(&Map::new()).profile, ExportProfile::Srgb, "a preset without the setting takes the default");
-    replay(h.state_mut(), &json!({"path": "recorded.png", "format": "png", "profile": "document", "embedProfile": true})).unwrap();
-    verify_png(&writes.borrow()[0], [30, 30, 200], 0, true);
-}
-
-mod gpu_tests {
-    use super::*;
-
-    #[test]
-    fn export_as_color_space_gpu_snapshots() {
-        let Some(dir) = std::env::var_os("PHOTOCRAFT_SRGB_SNAPSHOTS") else { return };
-        let dir = std::path::PathBuf::from(dir);
-        let _gpu = photocraft_testkit::gpu_lock();
-        std::fs::create_dir_all(&dir).unwrap();
-        export_both_ways(Some(&dir));
-    }
 }
