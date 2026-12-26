@@ -14,7 +14,8 @@ fn name(glyph: char) -> String {
 }
 
 fn double_click(h: &mut Harness<'static, Box<PhotocraftApp>>, glyph: char) {
-    let at = h.get_by_label(&name(glyph)).rect().center();
+    // Off the middle, which the corner button of a cell with alternates covers.
+    let at = h.get_by_label(&name(glyph)).rect().lerp_inside(egui::vec2(0.1, 0.9));
     h.hover_at(at);
     h.run_steps(1);
     for pressed in [true, false, true, false] {
