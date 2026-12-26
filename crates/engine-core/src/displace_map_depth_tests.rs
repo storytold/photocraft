@@ -13,11 +13,10 @@ fn pixels(s: &Session) -> Vec<f32> {
 
 #[test]
 fn displace_refuses_a_map_file_that_is_not_8_bit() {
-    let dir = std::env::temp_dir().join(format!("pcraft-displace-depth-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = tempfile::tempdir().unwrap();
     let map_file = |depth: SampleType, name: &str| {
         let white = Document::with_background("map", Size::new(32, 32), ColorMode::Rgb, depth, Color::rgba(1.0, 1.0, 1.0, 1.0));
-        let path = dir.join(name);
+        let path = dir.path().join(name);
         std::fs::write(&path, photocraft_io::export(&white, name, &Default::default()).unwrap().bytes).unwrap();
         path.to_str().unwrap().to_owned()
     };
@@ -65,16 +64,14 @@ fn displace_refuses_a_map_file_that_is_not_8_bit() {
         s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"horizontal": 5, "mapPath": deep[0], "mapDocument": 0}})).unwrap();
         assert_ne!(pixels(&s), unfiltered, "a 16-bit map file beside a document on a {image_depth}-bit image");
     }
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// The refusal comes after dispatch would drop a floating piece: the piece has to float again, with no history step.
 #[test]
 fn a_refused_map_leaves_a_floating_selection_floating() {
-    let dir = std::env::temp_dir().join(format!("pcraft-displace-depth-float-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = tempfile::tempdir().unwrap();
     let white = Document::with_background("map", Size::new(32, 32), ColorMode::Rgb, SampleType::U16, Color::rgba(1.0, 1.0, 1.0, 1.0));
-    let path = dir.join("sixteen.psd");
+    let path = dir.path().join("sixteen.psd");
     std::fs::write(&path, photocraft_io::export(&white, "sixteen.psd", &Default::default()).unwrap().bytes).unwrap();
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
@@ -94,20 +91,18 @@ fn a_refused_map_leaves_a_floating_selection_floating() {
     assert!(crate::float_cmds::floating(st).is_some(), "the piece still floats");
     assert_eq!(st.history.past_len(), steps, "no history step");
     assert_eq!(pixels(&s), before);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Last Filter repeats Displace with the map file it last ran with: if that file is 16-bit by now, the repeat is
 /// refused like Displace itself, and a floating piece still floats.
 #[test]
 fn last_filter_refused_for_a_replaced_map_leaves_a_floating_selection_floating() {
-    let dir = std::env::temp_dir().join(format!("pcraft-displace-depth-last-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = tempfile::tempdir().unwrap();
     let map = |depth: SampleType| {
         let white = Document::with_background("map", Size::new(32, 32), ColorMode::Rgb, depth, Color::rgba(1.0, 1.0, 1.0, 1.0));
         photocraft_io::export(&white, "map.psd", &Default::default()).unwrap().bytes
     };
-    let path = dir.join("map.psd");
+    let path = dir.path().join("map.psd");
     std::fs::write(&path, map(SampleType::U8)).unwrap();
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
@@ -129,5 +124,4 @@ fn last_filter_refused_for_a_replaced_map_leaves_a_floating_selection_floating()
     assert!(crate::float_cmds::floating(st).is_some(), "the piece still floats");
     assert_eq!(st.history.past_len(), steps, "no history step");
     assert_eq!(pixels(&s), before);
-    std::fs::remove_dir_all(&dir).ok();
 }
