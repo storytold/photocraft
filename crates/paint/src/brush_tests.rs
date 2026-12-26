@@ -1766,22 +1766,28 @@ fn tilt_scale_height_is_capped_and_survives_bad_values() {
 }
 
 #[test]
-fn brush_projection_foreshortens_along_tilt_and_turns_with_rotation() {
-    let mk = |on: bool| BrushSettings { size: 40.0, shape_dynamics: ShapeDynamics { enabled: true, brush_projection: on, ..Default::default() }, ..brush() };
+fn brush_projection_foreshortens_a_flat_tip_along_tilt_and_turns_with_rotation() {
+    // A flat tip was not measured and keeps the foreshortening; a round one lengthens (`brush_projection_lean_tests`).
+    let mk = |on: bool| BrushSettings {
+        size: 40.0,
+        roundness: 0.9,
+        shape_dynamics: ShapeDynamics { enabled: true, brush_projection: on, ..Default::default() },
+        ..brush()
+    };
     // Tilted 60° towards +x: the tip is foreshortened to cos 60° = ½ along x.
     let pts = [pen(50.0, 50.0, 60.0, 0.0, 0.0)];
     let d = dabs_of(&mk(true), &pts)[0];
     assert!((d.proj_scale - 0.5).abs() < 1e-4 && d.proj_angle.abs() < 1e-5, "{d:?}");
     let (w, h) = extents(&mk(true), &d);
-    assert!((w as i32 - 20).abs() <= 2 && h >= 38, "{w}×{h}");
+    assert!((w as i32 - 20).abs() <= 2 && h >= 34, "{w}×{h}");
     // Tilted along y instead: foreshortened vertically.
     let d = dabs_of(&mk(true), &[pen(50.0, 50.0, 0.0, 60.0, 0.0)])[0];
     let (w, h) = extents(&mk(true), &d);
-    assert!(w >= 38 && (h as i32 - 20).abs() <= 2, "{w}×{h}");
+    assert!(w >= 38 && (h as i32 - 18).abs() <= 2, "{w}×{h}");
     // Off: the tilt doesn't touch the tip.
     let d = dabs_of(&mk(false), &pts)[0];
     assert_eq!((d.proj_scale, d.angle), (1.0, 0.0));
-    assert_eq!(extents(&mk(false), &d), (40, 40));
+    assert_eq!(extents(&mk(false), &d), (40, 36));
     // Barrel rotation turns the tip (an elliptical one shows it).
     let mut b = mk(true);
     b.roundness = 0.5;

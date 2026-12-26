@@ -196,7 +196,8 @@ pub struct Dab {
     /// Position in the stroke (0 = first).
     pub index: u64,
     /// Brush Projection: direction (radians, counter-clockwise, y up) along which the tip is
-    /// foreshortened, and the factor (1 = no projection).
+    /// projected, and its factor there: 1 = no projection, below 1 foreshortened, above 1 lengthened (only a
+    /// computed tip of full roundness).
     pub proj_angle: f32,
     pub proj_scale: f32,
     /// Mixer Brush multipliers of Wet and Mix (Transfer › Wetness/Mix Jitter), 1 = as set.
@@ -258,6 +259,16 @@ impl Dab {
     /// caller can't blow up the dab's bounds.
     pub fn height_factor(&self) -> f32 {
         if self.height.is_finite() { self.height.clamp(1.0, 3.0) } else { 1.0 }
+    }
+
+    /// The dab as the renderer draws it: a round tip lengthened by Brush Projection is a tall ellipse along the
+    /// lean, with that ellipse's edge and bounds. Its own `angle` stays apart, as the Mixer Brush's load turns with it.
+    pub(crate) fn drawn(&self) -> Dab {
+        if self.proj_scale > 1.0 {
+            Dab { height: self.proj_scale, angle: self.proj_angle - std::f32::consts::FRAC_PI_2, proj_scale: 1.0, ..*self }
+        } else {
+            *self
+        }
     }
 
     /// Half the tip's painted height along its own vertical axis, in pixels: at least half a
@@ -619,6 +630,9 @@ mod brush_pose_tilt_rotation_fallback_tests;
 
 #[cfg(test)]
 mod brush_flip_jitter_tests;
+
+#[cfg(test)]
+mod brush_projection_lean_tests;
 
 #[cfg(test)]
 mod brush_roundness_jitter_tests;

@@ -1001,6 +1001,26 @@ fn reset_values(params: &[Param], opening: &DialogFields) -> DialogFields {
     reset
 }
 
+/// The filters whose Reset goes back to the values the dialog opened with, as in the reference application (#30274): the
+/// last confirmed ones, or those of the smart filter.
+const RESETS_TO_OPENING: &[&str] = &[
+    "filter.blur.gaussianBlur",
+    "filter.distort.polarCoordinates",
+    "filter.distort.ripple",
+    "filter.distort.shear",
+    "filter.distort.spherize",
+    "filter.distort.twirl",
+    "filter.noise.median",
+    "filter.noise.reduceNoise",
+    "filter.other.highPass",
+    "filter.other.hsbHsl",
+    "filter.other.maximum",
+    "filter.other.minimum",
+    "filter.other.offset",
+    "filter.pixelate.mezzotint",
+    "filter.stylize.traceContour",
+];
+
 /// Fade's Opacity and Mode, what its Reset decides on.
 type FadeKey = (Option<f64>, Option<FieldValue>);
 
@@ -1237,6 +1257,8 @@ fn builder(
     let reset = if command == "filter.render.fibers" { DialogFields::new() } else { reset };
     let key = command.to_owned();
     let preview = preview && !global_light_without_document(app, command);
+    // A key that Reset has no value for goes back to its opening value.
+    let reset = if RESETS_TO_OPENING.contains(&command) { DialogFields::new() } else { reset };
     let canvas = app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
     // The rows with the installed profiles listed at open, and the Profiles folder change they list. This runs every
     // frame, so the folder is scanned again only after Load… (or another import) changed it.

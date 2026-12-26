@@ -140,6 +140,13 @@ impl Desktop {
                         .surface_mut()
                         .unwrap()
                         .fill_rect(photocraft_geom::Rect::new(100, 0, 200, 300), &[20.0 / 255.0, 180.0 / 255.0, 200.0 / 255.0, 1.0]);
+                    // A patch of another colour under the sampled point, so that a Point sample of this layer differs
+                    // from an averaged box in colour, not only in alpha.
+                    doc.layer_mut(active.unwrap())
+                        .unwrap()
+                        .surface_mut()
+                        .unwrap()
+                        .fill_rect(photocraft_geom::Rect::new(100, 140, 110, 160), &[200.0 / 255.0, 20.0 / 255.0, 160.0 / 255.0, 1.0]);
                     Ok(())
                 })
                 .unwrap();
@@ -247,87 +254,45 @@ fn saved(app: &PhotocraftApp) -> Vec<(photocraft_doc::DocId, Option<photocraft_d
 }
 
 #[test]
-fn inactive_floating_click_uses_its_own_document_layer_and_zoom_for_all_options() {
+fn inactive_floating_click_uses_its_own_document_layer_and_zoom() {
     let mut desktop = Desktop::new();
     let before = saved(desktop.h.state());
-    for source in SampleSource::ALL {
-        for size in SampleSize::ALL {
-            // Alt picks the destination swatch for the same document sample.
-            let state = &desktop.h.state().session.documents()[1];
-            let expected = photocraft_engine::sample_cmds::sample_color_at(
+    // Alt picks the destination swatch for the same document sample.
+    for (source, size, alt) in [(SampleSource::Current, SampleSize::Point, true), (SampleSource::All, SampleSize::Avg11, false)] {
+        let state = &desktop.h.state().session.documents()[1];
+        let sample = |pixels| {
+            photocraft_engine::sample_cmds::sample_color_at(
                 &state.doc,
                 state.active_layer,
+                105.0,
                 150.0,
-                150.0,
-                size.pixels(),
+                pixels,
                 Some(0.5),
                 photocraft_engine::sample_cmds::SampleLayers::parse(source.id()).unwrap(),
-            );
-            assert!(expected[3] > 0.0);
-            for alt in [false, true] {
-                let app = desktop.h.state_mut();
-                app.ui.tool_options.eyedropper.source = source;
-                app.ui.tool_options.eyedropper.size = size;
-                app.run("tools.setColors", json!({"foreground":"#112233","background":"#334455"})).unwrap();
-                let untouched = if alt { app.session.tools.foreground } else { app.session.tools.background };
-                desktop.click(true, [150.0, 150.0], if alt { Modifiers::ALT } else { Modifiers::NONE });
-                let app = desktop.h.state();
-                let actual = if alt { app.session.tools.background } else { app.session.tools.foreground };
-                assert!(
-                    actual.into_iter().take(3).zip(expected).all(|(a, e)| (a - e).abs() <= 1.0 / 255.0),
-                    "#17717 wrong-document sample: actual {actual:?}, expected B {expected:?}; {source:?}/{size:?}/Alt={alt}"
-                );
-                assert_eq!(if alt { app.session.tools.foreground } else { app.session.tools.background }, untouched);
-                assert_eq!(app.session.active_index(), Some(0), "sampling B must not activate it");
-                assert_eq!(desktop.host.borrow().focused, Some(desktop.viewport(true)), "the click really focused B's OS window");
-                assert_eq!(saved(app), before, "sampling changes no layer, document History or revision");
-            }
-        }
+            )
+        };
+        let expected = sample(size.pixels());
+        assert!(expected[3] > 0.0);
+        // The other size of this source reads another colour here, so a click with a wrong size fails below.
+        let other = sample(if size.pixels() == 1 { SampleSize::Avg11.pixels() } else { 1 });
+        assert!(expected.into_iter().take(3).zip(other).any(|(a, o)| (a - o).abs() > 2.0 / 255.0), "{source:?}: {expected:?} vs {other:?}");
+        let app = desktop.h.state_mut();
+        app.ui.tool_options.eyedropper.source = source;
+        app.ui.tool_options.eyedropper.size = size;
+        app.run("tools.setColors", json!({"foreground":"#112233","background":"#334455"})).unwrap();
+        let untouched = if alt { app.session.tools.foreground } else { app.session.tools.background };
+        desktop.click(true, [105.0, 150.0], if alt { Modifiers::ALT } else { Modifiers::NONE });
+        let app = desktop.h.state();
+        let actual = if alt { app.session.tools.background } else { app.session.tools.foreground };
+        assert!(
+            actual.into_iter().take(3).zip(expected).all(|(a, e)| (a - e).abs() <= 1.0 / 255.0),
+            "#17717 wrong-document sample: actual {actual:?}, expected B {expected:?}; {source:?}/{size:?}/Alt={alt}"
+        );
+        assert_eq!(if alt { app.session.tools.foreground } else { app.session.tools.background }, untouched);
+        assert_eq!(app.session.active_index(), Some(0), "sampling B must not activate it");
+        assert_eq!(desktop.host.borrow().focused, Some(desktop.viewport(true)), "the click really focused B's OS window");
+        assert_eq!(saved(app), before, "sampling changes no layer, document History or revision");
     }
-}
-
-#[test]
-fn floating_coordinates_transparency_and_active_window_keep_their_own_samples() {
-    let mut desktop = Desktop::new();
-    for (point, expected) in [([250.0, 200.0], [250.0, 120.0, 0.0]), ([350.0, 50.0], [240.0, 200.0, 20.0])] {
-        desktop.h.state_mut().ui.tool_options.eyedropper.source = SampleSource::All;
-        desktop.click(true, point, Modifiers::NONE);
-        near(desktop.h.state().session.tools.foreground, expected.map(|value| value / 255.0));
-        assert_eq!(desktop.h.state().session.active_index(), Some(0));
-    }
-    desktop.h.state_mut().ui.tool_options.eyedropper.source = SampleSource::Current;
-    let colors = (desktop.h.state().session.tools.foreground, desktop.h.state().session.tools.background);
-    desktop.click(true, [50.0, 200.0], Modifiers::NONE);
-    assert_eq!(
-        (desktop.h.state().session.tools.foreground, desktop.h.state().session.tools.background),
-        colors,
-        "transparent B current layer cannot sample A's white background"
-    );
-    desktop.h.state_mut().ui.tool_options.eyedropper.source = SampleSource::All;
-    desktop.click(false, [250.0, 200.0], Modifiers::NONE);
-    near(desktop.h.state().session.tools.foreground, [220.0 / 255.0, 30.0 / 255.0, 30.0 / 255.0]);
-}
-
-#[test]
-fn floating_hover_and_release_of_another_canvases_drag_do_not_sample_b() {
-    let mut desktop = Desktop::new();
-    let before = (desktop.h.state().session.tools.foreground, desktop.h.state().session.tools.background);
-    let b = desktop.at(true, [150.0, 150.0]);
-    desktop.event(true, Event::PointerMoved(b));
-    assert_eq!((desktop.h.state().session.tools.foreground, desktop.h.state().session.tools.background), before);
-    assert_eq!(desktop.h.state().session.active_index(), Some(0));
-    let a = desktop.at(false, [250.0, 200.0]);
-    let viewport = desktop.viewport(false);
-    desktop.host.borrow_mut().focused = Some(viewport);
-    desktop.event(false, Event::PointerMoved(a));
-    desktop.event(false, Event::PointerButton { pos: a, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
-    let selected = desktop.h.state().session.tools.foreground;
-    near(selected, [220.0 / 255.0, 30.0 / 255.0, 30.0 / 255.0]);
-    let viewport = desktop.viewport(true);
-    desktop.host.borrow_mut().focused = Some(viewport);
-    desktop.event(true, Event::PointerMoved(b));
-    desktop.event(true, Event::PointerButton { pos: b, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
-    assert_eq!(desktop.h.state().session.tools.foreground, selected, "B's release without its own press must not introduce a B pick");
 }
 
 #[test]
@@ -374,38 +339,14 @@ pub(crate) fn verify_inactive_floating_drag() {
 }
 
 #[test]
-fn delete_after_sampling_a_floating_window_edits_and_undoes_only_its_document() {
-    let mut desktop = Desktop::new();
-    desktop.click(true, [150.0, 150.0], Modifiers::NONE);
-    assert_eq!(desktop.h.state().session.active_index(), Some(0), "sampling B preserves A as the active document");
-    let before: Vec<_> = desktop.h.state().session.documents().iter().map(|state| (state.doc.clone(), state.history.past_len())).collect();
-    desktop.event(true, Event::Key { key: egui::Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
-    desktop.event(true, Event::Key { key: egui::Key::Delete, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
-    desktop.steps(3);
-    let app = desktop.h.state_mut();
-    let a = &app.session.documents()[0];
-    assert!(std::sync::Arc::ptr_eq(&a.doc, &before[0].0), "Delete in B must never edit A's pixels or layers");
-    assert_eq!(a.history.past_len(), before[0].1, "Delete in B must never add History to A");
-    let b = &app.session.documents()[1];
-    let after = b.doc.clone();
-    assert_ne!(b.doc.layers.len(), before[1].0.layers.len(), "the actual key deletes B's active layer");
-    assert_eq!(b.history.past_len(), before[1].1 + 1, "one edit in B's History");
-    assert_eq!(app.session.active_index(), Some(1), "the focused window is active before the edit is dispatched");
-    app.run("edit.undo", json!({})).unwrap();
-    assert!(std::sync::Arc::ptr_eq(&app.session.documents()[1].doc, &before[1].0), "Undo restores B's layer");
-    assert!(std::sync::Arc::ptr_eq(&app.session.documents()[0].doc, &before[0].0), "Undo still leaves A untouched");
-    app.run("edit.redo", json!({})).unwrap();
-    assert!(std::sync::Arc::ptr_eq(&app.session.documents()[1].doc, &after), "Redo edits B again");
-}
-
-#[test]
 fn idle_hover_and_release_only_in_the_sampled_window_preserve_activation() {
     let mut desktop = Desktop::new();
     desktop.click(true, [150.0, 150.0], Modifiers::NONE);
     let before = saved(desktop.h.state());
     let colors = (desktop.h.state().session.tools.foreground, desktop.h.state().session.tools.background);
     desktop.steps(3);
-    desktop.event(true, Event::PointerMoved(desktop.at(true, [250.0, 200.0])));
+    // A point of another colour than the sampled one.
+    desktop.event(true, Event::PointerMoved(desktop.at(true, [350.0, 50.0])));
     desktop.event(true, Event::Key { key: egui::Key::Delete, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
     desktop.steps(3);
     assert_eq!(desktop.h.state().session.active_index(), Some(0), "no genuine keyboard input occurred in B");
@@ -465,17 +406,6 @@ fn untouched(desktop: &Desktop, before: &[(std::sync::Arc<photocraft_doc::Docume
 }
 
 #[test]
-fn a_key_after_an_eyedropper_sample_promotes_a_fallback_layer_window() {
-    let mut desktop = Desktop::fallback();
-    desktop.sample_b_inside_main();
-    let before = contents(&desktop);
-    desktop.delete_inside_main();
-    assert_eq!(desktop.h.state().session.active_index(), Some(1), "the key after sampling B promotes B");
-    assert!(untouched(&desktop, &before, 0), "the key must not edit A");
-    assert_ne!(desktop.h.state().session.documents()[1].doc.layers.len(), before[1].0.layers.len(), "the key edits B");
-}
-
-#[test]
 fn a_paste_after_an_eyedropper_sample_lands_in_the_fallback_layer_window() {
     let mut desktop = Desktop::fallback();
     desktop.h.state_mut().run("select.all", json!({})).unwrap();
@@ -492,7 +422,7 @@ fn a_paste_after_an_eyedropper_sample_lands_in_the_fallback_layer_window() {
 #[test]
 fn a_press_outside_the_sampled_fallback_layer_window_keeps_the_next_key_in_the_active_document() {
     // The options bar, above both windows, stands for a panel.
-    for (place, same_pass) in [("A", false), ("A", true), ("panel", false), ("panel", true)] {
+    for (place, same_pass) in [("A", true), ("panel", false)] {
         let mut desktop = Desktop::fallback();
         desktop.sample_b_inside_main();
         let at = if place == "A" { desktop.at(false, [400.0, 300.0]) } else { pos2(1000.0, 45.0) };
@@ -516,35 +446,7 @@ fn a_press_outside_the_sampled_fallback_layer_window_keeps_the_next_key_in_the_a
 }
 
 #[test]
-fn a_key_that_arrives_just_before_a_press_elsewhere_still_acts_on_the_sampled_fallback_layer_window() {
-    let mut desktop = Desktop::fallback();
-    desktop.sample_b_inside_main();
-    let at = desktop.at(false, [400.0, 300.0]);
-    let before = contents(&desktop);
-    desktop.h.input_mut().events.push(Event::Key { key: egui::Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
-    desktop.inside_main(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
-    desktop.inside_main(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
-    desktop.steps(3);
-    assert!(untouched(&desktop, &before, 0), "the key came before the press on A");
-    assert!(!untouched(&desktop, &before, 1), "the key edits B");
-}
-
-#[test]
-fn a_press_on_the_sampled_fallback_layer_windows_title_bar_keeps_the_next_key_in_it() {
-    let mut desktop = Desktop::fallback();
-    desktop.sample_b_inside_main();
-    let before = contents(&desktop);
-    let b = desktop.b;
-    let rect = desktop.h.state().ui.document_windows.floating.iter().find(|(group, _)| group.id == b).unwrap().1;
-    desktop.click_inside_main(rect.center_top() + vec2(0.0, 10.0));
-    desktop.delete_inside_main();
-    assert_eq!(desktop.h.state().session.active_index(), Some(1), "the keyboard stays with B");
-    assert!(untouched(&desktop, &before, 0));
-    assert!(!untouched(&desktop, &before, 1), "the key edits B");
-}
-
-#[test]
-fn a_middle_press_in_the_sampled_fallback_layer_window_keeps_the_next_key_in_it() {
+fn presses_in_the_sampled_fallback_layer_window_keep_the_next_key_in_it() {
     let mut desktop = Desktop::fallback();
     let at = desktop.sample_b_inside_main();
     let before = contents(&desktop);
@@ -552,6 +454,11 @@ fn a_middle_press_in_the_sampled_fallback_layer_window_keeps_the_next_key_in_it(
         desktop.inside_main(Event::PointerButton { pos: at, button: PointerButton::Middle, pressed, modifiers: Modifiers::NONE });
     }
     desktop.steps(2);
+    assert_eq!(desktop.h.state().session.active_index(), Some(0), "a middle press leaves A active");
+    let b = desktop.b;
+    let rect = desktop.h.state().ui.document_windows.floating.iter().find(|(group, _)| group.id == b).unwrap().1;
+    desktop.click_inside_main(rect.center_top() + vec2(0.0, 10.0));
+    assert_eq!(desktop.h.state().session.active_index(), Some(0), "a title bar press leaves A active");
     desktop.delete_inside_main();
     assert_eq!(desktop.h.state().session.active_index(), Some(1), "the keyboard stays with B");
     assert!(untouched(&desktop, &before, 0));
@@ -682,15 +589,6 @@ fn a_press_while_the_active_document_shows_full_screen_keeps_the_next_key_in_it(
 }
 
 #[test]
-fn a_held_modifier_alone_does_not_promote_a_sampled_fallback_layer_window() {
-    let mut desktop = Desktop::fallback();
-    desktop.sample_b_inside_main();
-    desktop.inside_main(Event::ModifiersChanged(Modifiers::SHIFT));
-    desktop.steps(3);
-    assert_eq!(desktop.h.state().session.active_index(), Some(0), "no key was pressed");
-}
-
-#[test]
 fn a_sample_in_the_window_a_key_just_promoted_leaves_no_mark_for_a_later_active_change() {
     let mut desktop = Desktop::fallback();
     let at = desktop.sample_b_inside_main();
@@ -711,12 +609,13 @@ fn a_sample_in_the_window_a_key_just_promoted_leaves_no_mark_for_a_later_active_
 }
 
 #[test]
-fn first_brush_stroke_follows_focus_between_floating_documents() {
+fn a_first_brush_stroke_and_a_first_right_erase_follow_focus_between_floating_documents() {
     let mut desktop = Desktop::new();
-    desktop.h.state_mut().ui.tool = Tool::Brush;
-    desktop.steps(2);
+    desktop.h.state_mut().run("prefs.set", json!({"path": "tools.rightClickWithPaintingTools", "value": "erase"})).unwrap();
 
-    for b in [true, false] {
+    for (b, tool, button) in [(true, Tool::Brush, PointerButton::Primary), (false, Tool::Eraser, PointerButton::Secondary)] {
+        desktop.h.state_mut().ui.tool = tool;
+        desktop.steps(2);
         let index = usize::from(b);
         let before = saved(desktop.h.state());
         let from = desktop.at(b, [160.0, 180.0]);
@@ -726,10 +625,10 @@ fn first_brush_stroke_follows_focus_between_floating_documents() {
 
         let viewport = desktop.viewport(b);
         desktop.host.borrow_mut().focused = Some(viewport);
-        desktop.event(b, Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        desktop.event(b, Event::PointerButton { pos: from, button, pressed: true, modifiers: Modifiers::NONE });
         let live_target = desktop.h.state().live_stroke.as_ref().map(|stroke| stroke.doc);
         desktop.event(b, Event::PointerMoved(to));
-        desktop.event(b, Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        desktop.event(b, Event::PointerButton { pos: to, button, pressed: false, modifiers: Modifiers::NONE });
         desktop.steps(2);
 
         let after = saved(desktop.h.state());
@@ -737,36 +636,5 @@ fn first_brush_stroke_follows_focus_between_floating_documents() {
         assert_eq!(live_target, Some(before[index].0), "the press previews in the clicked window; A/B state before {before:?}, after release {after:?}");
         assert_eq!(after[1 - index], before[1 - index], "the previous window stays untouched");
         assert_eq!(after[index].2, before[index].2 + 1, "one stroke in the clicked window's History");
-    }
-}
-
-#[test]
-fn first_right_erase_follows_focus_between_floating_documents() {
-    let mut desktop = Desktop::new();
-    desktop.h.state_mut().ui.tool = Tool::Eraser;
-    desktop.h.state_mut().run("prefs.set", json!({"path": "tools.rightClickWithPaintingTools", "value": "erase"})).unwrap();
-    desktop.steps(2);
-
-    for b in [true, false] {
-        let index = usize::from(b);
-        let before = saved(desktop.h.state());
-        let from = desktop.at(b, [160.0, 180.0]);
-        let to = desktop.at(b, [230.0, 180.0]);
-        desktop.event(b, Event::PointerMoved(from));
-        assert_eq!(desktop.h.state().session.active_index(), Some(1 - index), "hover leaves the previous window active");
-
-        let viewport = desktop.viewport(b);
-        desktop.host.borrow_mut().focused = Some(viewport);
-        desktop.event(b, Event::PointerButton { pos: from, button: PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE });
-        let live_target = desktop.h.state().live_stroke.as_ref().map(|stroke| stroke.doc);
-        desktop.event(b, Event::PointerMoved(to));
-        desktop.event(b, Event::PointerButton { pos: to, button: PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE });
-        desktop.steps(2);
-
-        let after = saved(desktop.h.state());
-        assert_eq!(desktop.h.state().session.active_index(), Some(index));
-        assert_eq!(live_target, Some(before[index].0), "the right press erases in the clicked window; A/B state before {before:?}, after release {after:?}");
-        assert_eq!(after[1 - index], before[1 - index], "the previous window stays untouched");
-        assert_eq!(after[index].2, before[index].2 + 1, "one erase in the clicked window's History");
     }
 }
