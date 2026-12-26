@@ -2605,6 +2605,35 @@ fn a_recorded_artboard_from_layers_step_keeps_its_background_through_its_editor(
     assert_eq!(only_artboard_background(&app), green, "Record Again makes the custom artboard");
 }
 
+/// Warp Text's editor has no row for `removeFauxBold`: the recorded value travels with it, except when its answer is
+/// Style None, which keeps Faux Bold as in the menu's dialog (#32432).
+#[test]
+fn a_recorded_warp_text_step_keeps_faux_bold_when_its_editor_answers_style_none() {
+    for (style, record) in [("arc", false), ("arc", true), ("none", false), ("none", true)] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+        app.run("type.create", json!({"x": 10, "y": 60, "text": "Warp", "size": 24})).unwrap();
+        app.run("type.setStyle", json!({"fauxBold": true})).unwrap();
+        let mut action = new_action("Warp", vec![("type.warpText".into(), json!({"style": "arc", "removeFauxBold": true}))]);
+        action.dialogs.insert(0);
+        add_action(&mut app, action);
+
+        let dialog = if record {
+            record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap()
+        } else {
+            play(&mut app, &json!({"action": "Warp"})).unwrap()["paused"]["dialog"].as_u64().unwrap()
+        };
+        set_field(&mut app, dialog, "style", json!(style)).unwrap();
+        answer_ok(&mut app, dialog).unwrap();
+        let faux_bold = crate::type_tool::target_text(&app).unwrap().char_runs().iter().all(|run| run.style.faux_bold);
+        assert_eq!(faux_bold, style == "none", "{style}, record again {record}");
+        if record {
+            let stored = &app.session.actions().list.actions()[0].steps[0].params;
+            assert_eq!(stored.get("removeFauxBold").is_some(), style != "none", "{style}");
+        }
+    }
+}
+
 /// A Conditional Mode Change step dialog of a paused action converts the document on OK. When the action was edited
 /// while the dialog was open, the action does not resume, but the conversion stays and its settings are remembered.
 /// Playback opens no such dialog by itself today, so the pause is made the way `pause_for_dialog` makes it.

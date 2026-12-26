@@ -454,12 +454,23 @@ pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Valu
     keys.iter().copied().filter_map(|key| recorded.get(key).map(|value| (key.to_owned(), value.clone()))).collect()
 }
 
-/// Add the `hidden` values to the editor's answer `params`, unless the answer already has the key.
+/// Add the `hidden` values to the editor's answer `params`, unless the answer already has the key. An answer with
+/// Warp Text's Style None takes no Faux Bold removal back.
 pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>) {
     if let Some(object) = params.as_object_mut() {
         for (key, value) in hidden {
             object.entry(key.clone()).or_insert_with(|| value.clone());
         }
+        if hidden.contains_key(REMOVE_FAUX_BOLD) {
+            keep_faux_bold_without_a_style(object);
+        }
+    }
+}
+
+/// OK with Style None removes the warp only, and Faux Bold stays (#32432).
+fn keep_faux_bold_without_a_style(warp_text: &mut Map<String, Value>) {
+    if warp_text.get("style").and_then(Value::as_str) == Some("none") {
+        warp_text.remove(REMOVE_FAUX_BOLD);
     }
 }
 
@@ -1512,7 +1523,7 @@ pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> 
 }
 
 /// Warp Text's dialog after its question about Faux Bold was answered with OK: its OK removes Faux Bold with the
-/// warp (#32432).
+/// warp, and is refused while another document is active (#32432).
 pub(crate) fn open_warp_text_removing_faux_bold(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     let fixed = Map::from_iter([(REMOVE_FAUX_BOLD.to_owned(), json!(true))]);
     open_as(app, "type.warpText", previews("type.warpText"), None, &fixed)
@@ -1576,6 +1587,9 @@ fn open_as(
     } else if command == rows::LENS_BLUR {
         // The Depth Map Source lists this document's alpha channels by index.
         json!({ LENS_BLUR_DOCUMENT: app.session.active().map(|st| st.doc.id) })
+    } else if fixed.contains_key(REMOVE_FAUX_BOLD) {
+        // The question's OK covers this document only; the host refuses OK on another (#32432).
+        json!({ "frameDocument": app.session.active().map(|st| st.doc.id.0) })
     } else {
         Value::Null
     };
@@ -1890,9 +1904,8 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         // The greyed checkbox is display-only: keep its remembered value but never flatten this document.
         map.insert("flatten".into(), json!(false));
     }
-    // OK with Style None removes the warp only, and Faux Bold stays (#32432).
-    if command == "type.warpText" && map.get("style").and_then(Value::as_str) == Some("none") {
-        map.remove(REMOVE_FAUX_BOLD);
+    if command == "type.warpText" {
+        keep_faux_bold_without_a_style(&mut map);
     }
     apply_whole_expand_radius(command, fields, &mut map);
     apply_match_color_selection_params(command, fields, &mut map);

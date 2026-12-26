@@ -406,8 +406,9 @@ pub(crate) mod params {
         app.framework.captured.get(key).cloned().unwrap_or(Value::Null)
     }
 
-    /// Frame forms keep their opening document. Other families retain their own targeting
-    /// policies: File Info, for example, can edit an inactive document.
+    /// Frame forms, New Channel from a selection and a Warp Text that removes Faux Bold keep their opening document,
+    /// captured as `frameDocument`. Other families retain their own targeting policies: File Info, for example, can
+    /// edit an inactive document.
     fn check_frame_document(app: &PhotocraftApp, key: &str) -> Result<(), Label> {
         let captured = captured(app, key);
         if let Some(document) = captured.get("frameDocument")

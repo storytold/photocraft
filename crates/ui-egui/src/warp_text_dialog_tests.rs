@@ -258,3 +258,29 @@ fn faux_bold_text_is_asked_about_and_loses_it_with_the_warp_in_one_step() {
     app.run("edit.undo", json!({})).unwrap();
     assert!(faux_bold(&app) && warp(&app).is_none(), "one undo brings back both");
 }
+
+/// #32432: the question's OK covers its own document. Another one with the same layer (the same file open twice) can
+/// become active under the dialog, and its Faux Bold stays.
+#[test]
+fn removing_faux_bold_is_refused_while_another_document_is_active() {
+    let mut app = app_with_type();
+    app.run("type.setStyle", json!({"fauxBold": true})).unwrap();
+    let faux_bold = |app: &PhotocraftApp| crate::type_tool::target_text(app).unwrap().char_runs().iter().all(|run| run.style.faux_bold);
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "type.warpText", json!({})).unwrap();
+    let question = crate::dialogs::alerts::prompt_tagged::<crate::dialogs::warp_text_faux_bold_prompt::WarpFauxBold>(&app).expect("the question opens");
+    confirm(&mut app, question);
+    let id = app.framework.dialogs.get::<HostedParamDialog>().map(craft::ui::dialog::StackDialog::id).expect("the dialog opens");
+
+    // A layer without a warp opens at None, whose OK keeps Faux Bold.
+    set(&mut app, id, "style", json!("arc"));
+
+    let copy = (*app.session.active().unwrap().doc).clone();
+    app.session.add_document(copy, None);
+    assert!(crate::dialogs::testing::confirm(&mut app, id).is_err(), "OK is refused");
+    assert!(faux_bold(&app) && warp(&app).is_none(), "the other document is untouched");
+
+    assert!(app.session.set_active(0));
+    confirm(&mut app, id);
+    assert!(!faux_bold(&app) && warp(&app).is_some(), "OK is taken back on the question's document");
+}
