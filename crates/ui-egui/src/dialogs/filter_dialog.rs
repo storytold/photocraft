@@ -221,6 +221,8 @@ const FULL_RESOLUTION_PREVIEW: &[&str] = &[
     "filter.stylize.emboss",
     "filter.noise.despeckle",
     "edit.contentAwareFill",
+    // The proxy can miss a thin selection altogether, and without one the filter is refused.
+    "filter.reduceLensFlare",
     "layer.matting.colorDecontaminate",
     // Effect distances and sizes are in document pixels, and the reduced proxy does not scale them: at k = 4 a 6 px
     // shadow would preview 24 px away (#14674).

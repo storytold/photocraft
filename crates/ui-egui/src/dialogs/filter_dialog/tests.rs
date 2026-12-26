@@ -1443,6 +1443,13 @@ fn fixed_size_filters_preview_at_the_scale_they_apply() {
     assert_eq!(preview_factor("image.mode.bitmap", &json!({"method": "threshold"}), 4), 4);
 }
 
+/// A selection one pixel wide on a column the reduced proxy skips still previews Reduce Lens
+/// Flare: the proxy's empty selection would refuse the filter.
+#[test]
+fn reduce_lens_flare_previews_a_thin_selection_at_full_resolution() {
+    assert_eq!(preview_factor("filter.reduceLensFlare", &json!({"amount": 100}), 4), 1);
+}
+
 /// #6530: the Content-Aware Fill preview runs at full resolution, for every Sampling choice,
 /// because its patch search finds different matches on a reduced copy.
 #[test]

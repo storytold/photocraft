@@ -287,7 +287,7 @@ pub fn raw_params(cmd: &str, p: &Value) -> Result<CameraRaw> {
 pub const MAX_RAW_PIXELS: u64 = 400_000_000;
 
 /// The number of pixels in `area` if Camera Raw can develop it in one pass.
-fn raw_pixels(area: Rect) -> Option<usize> {
+pub(crate) fn raw_pixels(area: Rect) -> Option<usize> {
     let n = u64::from(area.width()) * u64::from(area.height());
     (n <= MAX_RAW_PIXELS).then(|| usize::try_from(n).ok()).flatten()
 }
@@ -477,6 +477,11 @@ fn mix_by_selection(old: &Surface, new: &Surface, sel: &Surface) -> Surface {
     let mut r = vec![0.0f32; o.len()];
     for (i, ((op, np), rp)) in o.chunks_exact(n).zip(w.chunks_exact(n)).zip(r.chunks_exact_mut(n)).enumerate() {
         let k = sel.sample_channel(area.x0 + (i % aw) as i32, area.y0 + (i / aw) as i32, 0).clamp(0.0, 1.0);
+        // As stored, with the colour under a transparent pixel, which the mix below would drop.
+        if k == 0.0 || op == np {
+            rp.copy_from_slice(op);
+            continue;
+        }
         if !fmt.alpha {
             for c in 0..n {
                 rp[c] = op[c] + (np[c] - op[c]) * k;
@@ -589,8 +594,10 @@ fn check_target(doc: &Document, id: LayerId, label: &str) -> Result<()> {
 /// `Session::start` (#210): `f` runs on a worker against a copy of the document, with progress,
 /// and can be cancelled; its result applies as one undo step. `finish` makes the command's result
 /// from the target and the milliseconds the filter itself took (on the worker for a job).
+/// `working`: the bytes `f` allocates, when that can be more than the 64 a canvas pixel reserved
+/// for every filter.
 #[allow(clippy::too_many_arguments)]
-fn run_filter(
+pub(crate) fn run_filter(
     s: &mut Session,
     cmd: &str,
     label: &str,
@@ -598,6 +605,7 @@ fn run_filter(
     stored: Value,
     float_bg: bool,
     whole_layer: bool,
+    working: u64,
     f: impl FnOnce(&Surface, Rect) -> Surface + Send + 'static,
     finish: impl FnOnce(LayerId, f64) -> Value + Send + 'static,
 ) -> Result<Value> {
@@ -626,7 +634,7 @@ fn run_filter(
             ctx.check()?;
             // Reserved where the filter runs: waiting for memory held by other jobs must not
             // block the UI thread.
-            let _working = photocraft_raster::memory::try_reserve_operation(doc.size.area().saturating_mul(64)).map_err(EngineError::Other)?;
+            let _working = photocraft_raster::memory::try_reserve_operation(doc.size.area().saturating_mul(64).max(working)).map_err(EngineError::Other)?;
             let t0 = Stopwatch::start();
             let canvas = doc.bounds();
             let selection = doc.selection.clone();
@@ -696,6 +704,7 @@ fn lens_correction_with_profile(s: &mut Session, p: &Value, resolved: Option<&le
         stored.clone(),
         float_bg,
         false,
+        0,
         move |surf, canvas| lens::correct(surf, canvas, &lc),
         move |id, ms| json!({"layer": id.0, "profile": profile, "angle": angle, "scale": scale, "params": stored, "ms": ms}),
     )
@@ -736,6 +745,7 @@ fn adaptive_wide_angle(s: &mut Session, p: &Value) -> Result<Value> {
         given,
         true,
         true,
+        0,
         move |surf, canvas| {
             let tris = mesh.triangles();
             if canvas == frame {
@@ -806,6 +816,7 @@ fn camera_raw_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         p.clone(),
         false,
         false,
+        0,
         move |surf, canvas| camera_raw_surface(surf, canvas.union(&surf.content_bounds()), &cr, &camera_raw::DevelopInputs::default()),
         move |id, ms| json!({"layer": id.0, "identity": identity, "ms": ms}),
     )
