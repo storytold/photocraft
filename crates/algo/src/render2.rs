@@ -370,11 +370,11 @@ pub enum FlameType {
     /// One flame whose spine is the path (path start = flame base).
     #[default]
     OneFlameAlongPath,
-    /// Flames at `interval` along the path, rising from its left side.
+    /// Flames at `interval` along the path, following its bends.
     MultipleFlamesAlongPath,
-    /// Flames at `interval` along the path, pointing along the path's direction.
+    /// Flames at `interval` along the path, rising from its left side.
     MultipleFlamesPathDirections,
-    /// Like `multipleFlamesAlongPath` with strongly varying lengths.
+    /// Like `multipleFlamesPathDirections` with strongly varying lengths.
     MultipleFlamesVariousLength,
     /// A candle flame at the start of each subpath.
     CandleLight,
@@ -640,18 +640,30 @@ pub fn flame(spec: &FlameSpec, paths: &[Vec<(f32, f32)>]) -> Vec<Prim> {
                     }
                     let s = k as f32 * step;
                     let ((x, y), (dx, dy)) = spine.at(s);
-                    let dir = match spec.flame_type {
-                        FlameType::MultipleFlamesPathDirections => (dx, dy),
-                        FlameType::MultipleFlamesOneDirection => {
-                            let a = spec.angle.to_radians();
-                            (a.sin(), -a.cos())
-                        }
-                        // Left of the path direction (up for a left-to-right path).
-                        _ => (dy, -dx),
-                    };
                     let var = if spec.flame_type == FlameType::MultipleFlamesVariousLength { 0.7 } else { 0.0 };
                     let l = pick_len(&mut rng, var);
-                    let fl = Spine::new(vec![(x, y), (x + dir.0 * l, y + dir.1 * l)]);
+                    let fl = if spec.flame_type == FlameType::MultipleFlamesAlongPath && total >= 1.0 {
+                        // Keep the vertices between the base and tip so the flame follows
+                        // a bend instead of continuing along the initial tangent.
+                        let end = (s + l).min(total);
+                        let first = spine.cum.partition_point(|&d| d <= s);
+                        let last = spine.cum.partition_point(|&d| d < end);
+                        let mut pts = vec![(x, y)];
+                        if first < last {
+                            pts.extend_from_slice(&spine.pts[first..last]);
+                        }
+                        pts.push(spine.at(end).0);
+                        Spine::new(pts)
+                    } else {
+                        let dir = if spec.flame_type == FlameType::MultipleFlamesOneDirection {
+                            let a = spec.angle.to_radians();
+                            (a.sin(), -a.cos())
+                        } else {
+                            // Left of the path direction (up for a left-to-right path).
+                            (dy, -dx)
+                        };
+                        Spine::new(vec![(x, y), (x + dir.0 * l, y + dir.1 * l)])
+                    };
                     draw_flame(&mut out, &fl, width, spec, &mut rng);
                 }
             }
