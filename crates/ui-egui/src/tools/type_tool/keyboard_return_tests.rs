@@ -34,9 +34,14 @@ fn control(h: &H, role: Role, name: &str) -> Pos2 {
 
 /// An edit of `ab` with all of it selected.
 fn editing() -> H {
+    editing_with(Tool::Type)
+}
+
+/// [`editing`] with either kind of type session.
+fn editing_with(tool: Tool) -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
-    app.ui.tool = Tool::Type;
+    app.ui.tool = tool;
     let mut h = app_harness(app);
     let canvas = h.state().last_canvas_rect.center();
     click_at(&mut h, canvas);
@@ -134,4 +139,31 @@ fn a_control_reached_with_tab_keeps_the_keyboard() {
     h.run_steps(4);
     assert!(!h.query_all_by_role(Role::MultilineTextInput).any(|node| node.is_focused()), "the text does not take the keys back");
     assert!(craft::ui::runtime::focus::has_any(&h.ctx), "the next control has them");
+}
+
+/// #34075: with only a caret in the text, a size entered in the bar is for the letters typed next.
+#[test]
+fn a_size_entered_at_a_caret_styles_only_the_letters_typed_next() {
+    let runs = |h: &H| {
+        let app = h.state();
+        let layer = app.ui.text_edit.as_ref().expect("the edit stays open").layer;
+        let doc = &app.session.active().expect("a document").doc;
+        let text = super::text_layer(doc, photocraft_doc::LayerId(layer)).expect("a text layer");
+        text.char_runs().iter().map(|run| (run.len, run.style.size_pt)).collect::<Vec<_>>()
+    };
+    for tool in [Tool::Type, Tool::HorizontalTypeMask] {
+        let mut h = editing_with(tool);
+        tap(&mut h, Key::ArrowRight, Modifiers::NONE);
+        let before = runs(&h);
+        assert!(before.iter().all(|run| run.1 != 30.0), "{tool:?}: the text starts in another size");
+        click_size_field(&mut h);
+        tap(&mut h, Key::A, Modifiers::COMMAND);
+        h.event(Event::Text("30".into()));
+        h.run_steps(2);
+        tap(&mut h, Key::Enter, Modifiers::NONE);
+        assert_eq!(runs(&h), before, "{tool:?}: the letters already typed keep their size");
+        assert_eq!(super::values::character_values(h.state()).size, Some(30.0), "{tool:?}: the field shows the entered size");
+        type_m(&mut h);
+        assert_eq!(runs(&h), [before[0], (1, 30.0)], "{tool:?}: only the next letter takes it");
+    }
 }
