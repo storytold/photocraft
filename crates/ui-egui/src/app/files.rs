@@ -52,7 +52,7 @@ impl PhotocraftApp {
 
     /// Keep the recent files' pictures in `dir`, so the next start does not decode every photo on Home again.
     pub fn keep_recent_thumbnails(&mut self, dir: std::path::PathBuf) {
-        self.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).keep_in(dir);
+        self.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).keep_in(dir, &self.ui.recent_files);
     }
 
     /// Take one file off the recent list (the Home screen's × or Remove from Recent, #2691). The

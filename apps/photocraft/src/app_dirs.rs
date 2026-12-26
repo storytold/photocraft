@@ -64,7 +64,8 @@ pub fn recovery_dir() -> Option<PathBuf> {
     })
 }
 
-/// Where Home keeps its recent files' pictures: beside the recovery folder, on this machine only.
+/// Where Home keeps its recent files' pictures: beside the recovery folder, so out of what is synced with the
+/// settings where that folder is.
 pub fn recent_thumbnails_dir() -> Option<PathBuf> {
     Some(resolve_recovery(current(), |k| std::env::var_os(k))?.with_file_name("Recent Thumbnails"))
 }
