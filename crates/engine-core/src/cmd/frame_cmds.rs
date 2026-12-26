@@ -378,8 +378,18 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
         let name = children.last().map_or_else(|| group.name.clone(), |upper| upper.name.clone());
         // A frame composites its children in isolation. Keep a single image's mode on the
         // smart object and use it on the frame where it meets the document backdrop (#30564).
+        // Layer effects blend on their own and are baked into the image, and Fill below 100 %
+        // joins the special modes' blend rather than the image's alpha; the frame cannot carry
+        // either, so those sources stay Normal.
         let blend = match children.as_slice() {
-            [source] if !source.is_group() && source.blend != BlendMode::PassThrough => source.blend,
+            [source]
+                if !source.is_group()
+                    && source.blend != BlendMode::PassThrough
+                    && !photocraft_compose::effects::has_effects(source)
+                    && (source.fill_opacity >= 1.0 || !photocraft_compose::psblend::fill_is_special(source.blend)) =>
+            {
+                source.blend
+            }
             _ => BlendMode::Normal,
         };
         let mut image = crate::smart_cmds::layers_to_smart(doc, &name, children)?;

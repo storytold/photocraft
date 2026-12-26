@@ -53,3 +53,51 @@ fn framing_two_multiply_layers_keeps_their_blends_inside_the_composite() {
     assert_eq!(frame.blend, BlendMode::Normal);
     assert_eq!(frame.children().unwrap()[0].blend, BlendMode::Normal);
 }
+
+fn frame_one_source(setup: impl FnOnce(&mut Layer)) -> (Session, LayerId, [f32; 4]) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 24, "height": 24, "background": "white"})).unwrap();
+    s.edit("Paint backdrop and source", |doc, active| {
+        let canvas = doc.bounds();
+        let fmt = doc.pixel_format();
+        doc.layers[0].surface_mut().unwrap().fill_rect(canvas, &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+        let mut src = Layer::raster("Source", fmt);
+        src.surface_mut().unwrap().fill_rect(Rect::new(4, 4, 20, 20), &[0.5, 0.5, 0.5, 1.0]);
+        src.blend = BlendMode::Multiply;
+        setup(&mut src);
+        *active = Some(src.id);
+        doc.layers.push(src);
+        Ok(())
+    })
+    .unwrap();
+    let before = photocraft_compose::render(&s.active().unwrap().doc, Rect::from_xywh(10, 10, 1, 1)).px[0];
+    let result = s.execute("layer.new.frameFromLayers", json!({})).unwrap();
+    (s, LayerId(result["layer"].as_u64().unwrap()), before)
+}
+
+#[test]
+fn framing_a_styled_layer_keeps_its_baked_effects_normal() {
+    let (s, id, before) = frame_one_source(|layer| {
+        layer.advanced.blend_interior = false;
+        layer.effects.enabled = true;
+        layer.effects.items.push(photocraft_doc::Effect::ColorOverlay {
+            common: photocraft_doc::effects::FxCommon::new(BlendMode::Normal, 1.0),
+            color: Color::rgb(0.0, 1.0, 0.0),
+        });
+    });
+    let doc = &s.active().unwrap().doc;
+    let frame = doc.layer(id).unwrap();
+    assert_eq!((frame.blend, frame.children().unwrap()[0].blend), (BlendMode::Normal, BlendMode::Normal));
+    let after = photocraft_compose::render(doc, Rect::from_xywh(10, 10, 1, 1)).px[0];
+    assert!(after.iter().zip(before).all(|(a, b)| (a - b).abs() <= 1.0 / 255.0), "{after:?} vs {before:?}");
+}
+
+#[test]
+fn framing_a_special_mode_below_full_fill_keeps_the_frame_normal() {
+    let (s, id, _) = frame_one_source(|layer| {
+        layer.blend = BlendMode::LinearBurn;
+        layer.fill_opacity = 0.5;
+    });
+    let frame = s.active().unwrap().doc.layer(id).unwrap();
+    assert_eq!((frame.blend, frame.children().unwrap()[0].blend), (BlendMode::Normal, BlendMode::Normal));
+}
