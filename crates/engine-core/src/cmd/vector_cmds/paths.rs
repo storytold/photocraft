@@ -1,9 +1,15 @@
 use super::params::{color, f64p, layer_id, op_from, parse_path, path_json};
 use super::shape::{map_path, map_shape, transform_shape, with_shape};
 use super::{
-    Affine, BlendMode, ClippingPath, Color, Document, EngineError, LayerContent, LayerId, NamedPath, Path, Point, Rect, Result, SelectionMode, Session,
-    Subpath, Value, bad, json, parse_blend, sel, vector,
+    Affine, BlendMode, ClippingPath, Document, EngineError, LayerContent, LayerId, NamedPath, Path, Point, Rect, Result, SelectionMode, Session, Subpath,
+    Value, bad, json, parse_blend, sel, vector,
 };
+use crate::history_source;
+use crate::pixel_fill::{Blend, Source, blend_into, keep_in_color_table, lab8_source, table_color};
+use photocraft_color::ColorMode;
+use photocraft_color::convert::CmykSpace;
+use photocraft_doc::ColorTable;
+use photocraft_raster::Surface;
 
 // ---------------------------------------------------------------------------
 // Document paths
@@ -26,6 +32,47 @@ pub(super) fn resolve_path_for(s: &Session, p: &Value) -> Result<Path> {
         return resolve_saved_path(s, "layer");
     }
     resolve_path(s, name)
+}
+
+/// The paths a command's `"paths"` list names, each once: `"work"` or a saved path's name, where "layer" is a saved
+/// path called that. The work path's other spellings, such as "Work Path", stand for it only where no saved path has
+/// exactly that name, as an imported one may. `None` without the list. Every named path must be there, and the params
+/// must not name one path too.
+fn listed_paths(cmd: &str, s: &Session, p: &Value) -> Result<Option<Vec<String>>> {
+    let Some(list) = p.get("paths") else { return Ok(None) };
+    if let Some(key) = ["name", "saved", "layer", "vectorMask", "anchors"].into_iter().find(|key| p.get(*key).is_some()) {
+        return Err(bad(cmd, format!("pass either `paths` or `{key}`")));
+    }
+    let Some(list) = list.as_array().filter(|list| !list.is_empty()) else {
+        return Err(bad(cmd, "`paths` must list path names"));
+    };
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let mut names: Vec<String> = Vec::with_capacity(list.len());
+    for name in list {
+        let name = name.as_str().ok_or_else(|| bad(cmd, "`paths` must list path names"))?;
+        let name = if is_work(Some(name)) && !doc.paths.iter().any(|q| q.name == name) { "work" } else { name };
+        listed_path(doc, name)?;
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_owned());
+        }
+    }
+    Ok(Some(names))
+}
+
+/// The path a name of [`listed_paths`] stands for.
+fn listed_path<'a>(doc: &'a Document, name: &str) -> Result<&'a Path> {
+    if name == "work" {
+        return doc.work_path.as_ref().ok_or_else(|| EngineError::Other("no work path".into()));
+    }
+    doc.paths.iter().find(|q| q.name == name).map(|q| &q.path).ok_or_else(|| EngineError::Other(format!("no path named \"{name}\"")))
+}
+
+/// [`listed_path`], to change it.
+fn listed_path_mut<'a>(doc: &'a mut Document, name: &str) -> Result<&'a mut Path> {
+    if name == "work" {
+        return doc.work_path.as_mut().ok_or_else(|| EngineError::Other("no work path".into()));
+    }
+    doc.paths.iter_mut().find(|q| q.name == name).map(|q| &mut q.path).ok_or_else(|| EngineError::Other(format!("no path named \"{name}\"")))
 }
 
 fn resolve_saved_path(s: &Session, n: &str) -> Result<Path> {
@@ -54,7 +101,7 @@ pub(super) fn resolve_path(s: &Session, name: Option<&str>) -> Result<Path> {
     resolve_saved_path(s, name.unwrap_or_default())
 }
 
-/// `path` cut down to the subpaths `p["subpaths"]` lists (Path Selection's Fill Subpath… and Stroke Subpath…, #13289),
+/// `path` cut down to the subpaths `p["subpaths"]` lists (Path Selection's Fill Subpath…, Stroke Subpath… and Make Selection…, #13289),
 /// in the path's order; the whole path without the key. An empty list, an index that is not a whole number or is past
 /// the path's last subpath is an error naming `cmd`.
 pub(super) fn chosen_subpaths(path: Path, p: &Value, cmd: &str) -> Result<Path> {
@@ -73,6 +120,16 @@ pub(super) fn chosen_subpaths(path: Path, p: &Value, cmd: &str) -> Result<Path> 
     let subpaths = path.subpaths.into_iter().zip(keep).filter_map(|(sp, k)| k.then_some(sp)).collect();
     // The listed subpaths are filled or stroked as they are: the whole path's inversion would fill their complement.
     Ok(Path { subpaths, inverted: false, ..path })
+}
+
+/// Refuses a `subpaths` list [`path_to_selection`] would not take, run by any of its four commands, for a check before
+/// a floating selection drops, so the refused command leaves the piece floating.
+pub(crate) fn make_selection_subpaths_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
+    let makes_selection = matches!(id, "path.toSelection" | "path.addToSelection" | "path.subtractFromSelection" | "path.intersectWithSelection");
+    if makes_selection && p.get("subpaths").is_some_and(|v| !v.is_null()) {
+        chosen_subpaths(resolve_path_for(s, p)?, p, "path.toSelection")?;
+    }
+    Ok(())
 }
 
 /// The path an edit targets, except a shape layer's (edit those with [`with_shape`], which
@@ -120,9 +177,10 @@ const TOOL_HISTORY_NAMES: [&str; 6] = ["Freeform Pen", "Line Tool", "Triangle To
 
 /// The names the Pen's per-click path edits record themselves under (#12890): the Work Path is written anchor by
 /// anchor, and each click is the step the reference application names. They belong to the Pen's drawing, like the
-/// tool names above; any other `path.set` keeps the normal Work Path or Save Path label. The last three (a handle
-/// dragged alone, an anchor removed, one inserted) were not measured in the reference.
-pub const PEN_STEP_NAMES: [&str; 9] = [
+/// tool names above; any other `path.set` keeps the normal Work Path or Save Path label. For the Pen the three after
+/// "Drag Anchor Point" (a handle dragged alone, an anchor removed, one inserted) were not measured in the reference;
+/// "Toggle Corner Point" is the Curvature Pen's (#12752). `shape.edit` takes them as its `stepName`.
+pub const PEN_STEP_NAMES: [&str; 10] = [
     "New Work Path",
     "New Anchor Point",
     "Close Path",
@@ -132,6 +190,7 @@ pub const PEN_STEP_NAMES: [&str; 9] = [
     "Drag Direction Point",
     "Delete Anchor Point",
     "Add Anchor Point",
+    "Toggle Corner Point",
 ];
 
 /// The step Path Selection's drag of a whole saved path or shape layer records (#13290), as the
@@ -147,7 +206,7 @@ pub(super) fn pen_history_name<'a>(p: &Value, cmd: &str, default: &'a str) -> Re
                 cmd,
                 "`historyName` must be \"Freeform Pen\", \"Line Tool\", \"Triangle Tool\", \"Ellipse Tool\", \"Polygon Tool\", \"Custom Shape Tool\" or a Pen step name: \
                      \"New Work Path\", \"New Anchor Point\", \"Close Path\", \"New Path Component\", \"Pick-up Path\", \"Drag Anchor Point\", \
-                     \"Drag Direction Point\", \"Delete Anchor Point\", \"Add Anchor Point\"",
+                     \"Drag Direction Point\", \"Delete Anchor Point\", \"Add Anchor Point\", \"Toggle Corner Point\"",
             )
         }),
     }
@@ -192,14 +251,7 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
             match doc.paths.iter_mut().find(|q| q.name == n) {
                 Some(q) => {
                     q.path = merge(Some(&q.path), path)?;
-                    // A symmetry path edited into one that gives no symmetry is no longer the active one,
-                    // whether or not its symmetry is in force: it has none to give.
-                    if q.symmetry.as_ref().is_some_and(|sym| sym.active)
-                        && !crate::symmetry_cmds::gives_symmetry(q)
-                        && let Some(sym) = q.symmetry.as_mut()
-                    {
-                        sym.active = false;
-                    }
+                    end_lost_symmetry(q);
                 }
                 None => doc.paths.push(NamedPath { name: n, path: merge(None, path)?, psd_raw: None, symmetry: None }),
             }
@@ -214,6 +266,24 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(super) fn path_delete(s: &mut Session, p: &Value) -> Result<Value> {
+    if let Some(names) = listed_paths("path.delete", s, p)? {
+        let symmetry = names.iter().find_map(|name| crate::symmetry_cmds::symmetry_before_path_delete(s, name));
+        s.edit(if names.len() > 1 { "Delete Path Set" } else { "Delete Path" }, |doc, _| {
+            for name in &names {
+                if name == "work" {
+                    doc.work_path = None;
+                    continue;
+                }
+                doc.paths.retain(|q| q.name != *name);
+                if doc.clipping_path.as_ref().is_some_and(|c| c.name == *name) {
+                    doc.clipping_path = None;
+                }
+            }
+            Ok(())
+        })?;
+        crate::symmetry_cmds::path_deleted(s, symmetry);
+        return Ok(Value::Null);
+    }
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
     // `"name": "layer"` with a `layer`: that layer's vector mask (#13291). A shape layer's own
     // path is never deleted here. Without a `layer`, "layer" is a saved path's name as ever.
@@ -419,8 +489,38 @@ fn map_selected_points(path: &Path, anchors: &[[usize; 2]], map: &PathMap) -> Re
     Ok(out)
 }
 
+/// A symmetry path edited into one that gives no symmetry is no longer the active one, whether or not
+/// its symmetry is in force: it has none to give.
+fn end_lost_symmetry(named: &mut NamedPath) {
+    if named.symmetry.as_ref().is_some_and(|sym| sym.active)
+        && !crate::symmetry_cmds::gives_symmetry(named)
+        && let Some(sym) = named.symmetry.as_mut()
+    {
+        sym.active = false;
+    }
+}
+
+/// The History step name of a `path.transform`: Edit › Transform's rotations of a whole path are
+/// named Rotate (#29734).
+fn transform_step_name(p: &Value) -> Result<&'static str> {
+    let anchors = p.get("anchors").is_some_and(|v| !v.is_null());
+    match p.get("stepName") {
+        None | Some(Value::Null) if anchors => Ok("Transform Points"),
+        None | Some(Value::Null) => Ok("Transform Path"),
+        Some(name) if name.as_str() == Some(crate::transform_cmds::ROTATE) && !anchors => Ok(crate::transform_cmds::ROTATE),
+        Some(_) => Err(bad("path.transform", "`stepName` must be \"Rotate\", and not with `anchors`")),
+    }
+}
+
+/// The `check_params` hook: a wrong `stepName` is refused before a floating selection drops.
+pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == "path.transform" { transform_step_name(p).map(|_| ()) } else { Ok(()) }
+}
+
 pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.transform";
+    // Several paths move together, framed by the bounds of them all (#28380).
+    let several = listed_paths(CMD, s, p)?;
     let name = p.get("name").and_then(Value::as_str).unwrap_or("work").to_owned();
     let layer_id = if names_layer(p) { Some(layer_id(s, p)?) } else { None };
     let vector_mask = match p.get("vectorMask") {
@@ -437,17 +537,26 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
         // its groups. Pixel-only locks still allow mask edits; shape content checks them below.
         crate::commands::check_all_unlocked(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
     }
+    let target = |s: &Session| -> Result<Path> {
+        let Some(names) = &several else { return transform_target(s, p, layer_id, vector_mask) };
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let mut all = Path::default();
+        for name in names {
+            all.subpaths.extend(listed_path(doc, name)?.subpaths.iter().cloned());
+        }
+        Ok(all)
+    };
     // The anchors of a point-level transform (Free Transform Points, #13209), checked against the
     // path before anything changes: a stale anchor list must refuse, not move another point.
     let anchors = anchor_list(CMD, p)?;
     if let Some(anchors) = &anchors {
-        acted_on_bounds(CMD, &transform_target(s, p, layer_id, vector_mask)?, Some(anchors))?;
+        acted_on_bounds(CMD, &target(s)?, Some(anchors))?;
     }
     // The box Distort, Perspective and Warp frame: `rect`, else the bounds of what is transformed.
     let frame = |s: &Session| -> Result<[f64; 4]> {
         let r = match coords(p, "rect", 4)? {
             Some(r) => [r[0], r[1], r[2], r[3]],
-            None => acted_on_bounds(CMD, &transform_target(s, p, layer_id, vector_mask)?, anchors.as_deref())?,
+            None => acted_on_bounds(CMD, &target(s)?, anchors.as_deref())?,
         };
         if r[2] - r[0] <= 0.0 || r[3] - r[1] <= 0.0 {
             return Err(bad(CMD, "`rect` must have a positive width and height (a straight path needs a `rect`)"));
@@ -501,7 +610,7 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
         let angle = number("angle", 0.0)?;
         // An explicit `layer` parameter determines both the transformed path and its pivot (#3062);
         // `anchors` pivots on the bounds of the anchors it names.
-        let path = transform_target(s, p, layer_id, vector_mask)?;
+        let path = target(s)?;
         let [x0, y0, x1, y1] = acted_on_bounds(CMD, &path, anchors.as_deref())?;
         let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
         PathMap::Affine(
@@ -511,12 +620,16 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
                 .then(&Affine::translate(cx + tx, cy + ty)),
         )
     };
-    let out = match &map {
-        PathMap::Affine(a) => json!({ "name": name, "matrix": a.m }),
-        PathMap::Projective(h) => json!({ "name": name, "homography": h.0 }),
-        PathMap::Warp(_) => json!({ "name": name, "warp": true }),
+    let mut out = match &map {
+        PathMap::Affine(a) => json!({ "matrix": a.m }),
+        PathMap::Projective(h) => json!({ "homography": h.0 }),
+        PathMap::Warp(_) => json!({ "warp": true }),
     };
-    let label = if anchors.is_some() { "Transform Points" } else { "Transform Path" };
+    match &several {
+        Some(names) => out["paths"] = json!(names),
+        None => out["name"] = json!(name),
+    }
+    let label = transform_step_name(p)?;
     if !vector_mask
         && let Some(id) = layer_id
         && s.active().and_then(|d| d.doc.layer(id)).is_some_and(|layer| matches!(layer.content, LayerContent::Shape(_)))
@@ -539,18 +652,34 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
         })?;
         return Ok(out);
     }
+    let listed = several.is_some();
+    let names = several.unwrap_or_else(|| vec![name]);
+    // The painting symmetry taken from a path moves with it, as with `path.set`. A layer's path does
+    // not: `paint.transformSymmetry` moves that one.
+    let sources: Vec<&str> = if layer_id.is_some() { Vec::new() } else { names.iter().map(|n| if is_work(Some(n)) { "work" } else { n.as_str() }).collect() };
+    let follows: Vec<&str> = sources.iter().copied().filter(|source| crate::symmetry_cmds::follows_path(s, source)).collect();
     s.edit(label, |doc, _| {
-        let path = path_mut(doc, &name, layer_id)?;
-        *path = match &anchors {
-            Some(anchors) => map_selected_points(path, anchors, &map)?,
-            None => match &map {
-                PathMap::Affine(a) => path.transform(a),
-                PathMap::Projective(h) => map_path(path, Some(h), None)?,
-                PathMap::Warp(w) => map_path(path, None, Some(w))?,
-            },
-        };
+        for name in &names {
+            let path = if listed { listed_path_mut(doc, name)? } else { path_mut(doc, name, layer_id)? };
+            *path = match &anchors {
+                Some(anchors) => map_selected_points(path, anchors, &map)?,
+                None => match &map {
+                    PathMap::Affine(a) => path.transform(a),
+                    PathMap::Projective(h) => map_path(path, Some(h), None)?,
+                    PathMap::Warp(w) => map_path(path, None, Some(w))?,
+                },
+            };
+            if layer_id.is_none()
+                && let Some(named) = doc.paths.iter_mut().find(|q| q.name == *name)
+            {
+                end_lost_symmetry(named);
+            }
+        }
         Ok(())
     })?;
+    for source in follows {
+        crate::symmetry_cmds::follow_path_edit(s, source);
+    }
     Ok(out)
 }
 
@@ -604,15 +733,16 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = resolve_path_for(s, p)?;
+    let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.toSelection")?;
     // Validate before rasterizing or touching selection history. An unchecked feather value
-    // could silently become zero (negative/string), or expand into an excessive blur.
+    // could silently become zero (string), or expand into an excessive blur.
     let feather = match p.get("feather") {
         None => 0.0,
         Some(v) => v
             .as_f64()
-            .filter(|n| n.is_finite() && (0.0..=1000.0).contains(n))
-            .ok_or_else(|| bad("path.toSelection", "`feather` must be a finite number within 0..1000"))? as f32,
+            .filter(|n| n.is_finite() && *n <= 1000.0)
+            .ok_or_else(|| bad("path.toSelection", "`feather` must be a finite number, at most 1000"))?
+            .clamp(0.0, 250.0) as f32,
     };
     let aa = match p.get("antiAlias") {
         None => true,
@@ -635,6 +765,8 @@ pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
         mask = sel::feather(&mask, area.width() as usize, area.height() as usize, feather);
     }
     let selected = s.edit("Make Selection", |doc, _| {
+        // With nothing selected there is nothing to combine with: every mode selects the path.
+        let mode = if doc.selection.is_none() { SelectionMode::Replace } else { mode };
         doc.selection = sel::combine(doc.selection.as_ref(), &mask, area, mode);
         Ok(doc.selection.is_some())
     })?;
@@ -659,7 +791,7 @@ pub(super) fn select_to_work_path(s: &mut Session, p: &Value) -> Result<Value> {
     let area = d.doc.bounds();
     let sel_surface = d.doc.selection.as_ref().ok_or_else(|| EngineError::Other("no selection".into()))?;
     let mask = sel::mask_from_surface(Some(sel_surface), area);
-    let path = vector::trace::trace_mask(&mask, area, 0.0, tol);
+    let path = vector::trace::trace_outline(&mask, area, 0.0, tol);
     let knots: usize = path.subpaths.iter().map(|s| s.knots.len()).sum();
     let subpaths = path.subpaths.len();
     s.edit("Make Work Path", |doc, _| {
@@ -671,15 +803,19 @@ pub(super) fn select_to_work_path(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.fill")?;
-    let fg = s.tools.foreground;
-    let c = p.get("color").and_then(color).unwrap_or(Color::rgba(fg[0], fg[1], fg[2], fg[3]));
-    let rgb = c.to_rgb();
-    let src = [rgb[0], rgb[1], rgb[2], c.alpha];
-    let opacity = (f64p(p, "opacity").unwrap_or(100.0) / 100.0).clamp(0.0, 1.0) as f32;
     let mode = p.get("mode").and_then(Value::as_str).and_then(parse_blend).unwrap_or(BlendMode::Normal);
+    let contents = fill_contents(s, p, mode)?;
     let feather = f64p(p, "feather").unwrap_or(0.0) as f32;
     let aa = p.get("antiAlias").and_then(Value::as_bool).unwrap_or(true);
     let id = layer_id(s, p)?;
+    let keep_alpha = keeps_alpha(s, p, id, mode)?;
+    let percent = f64p(p, "opacity").unwrap_or(100.0);
+    // Dissolve takes a whole percent in Edit › Fill, so also here with Preserve Transparency, with History and in an
+    // Indexed Color document, where a colour fills as Edit › Fill does.
+    let indexed = s.active().is_some_and(|st| indexed_table(&st.doc).is_some());
+    let as_edit_fill = keep_alpha || indexed || matches!(contents, FillContents::History(_));
+    let percent = if as_edit_fill && mode == BlendMode::Dissolve { percent.round() } else { percent };
+    let opacity = (percent / 100.0).clamp(0.0, 1.0) as f32;
     s.edit("Fill Path", |doc, _| {
         let area = doc.bounds();
         let r = vector::fill_rasterizer(&path, vector::DEFAULT_TOLERANCE);
@@ -701,22 +837,175 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
             let mask = sel::mask_from_surface(Some(selection), area);
             cov.iter_mut().zip(&mask).for_each(|(c, m)| *c *= m);
         }
+        let cmyk = CmykSpace::for_profile(doc.icc_profile.as_ref());
+        let table = indexed_table(doc);
         // A Bitmap document holds black or white only, as Edit > Fill keeps it (#17475): opacity is an on/off threshold
         // at 50 %, Dissolve keeps its odds per pixel, and each pixel the fill paints is snapped to black or white
         // (#29262). Pixels the fill does not paint, including ones outside the path or the selection, are not touched.
-        let bitmap = doc.mode == photocraft_color::ColorMode::Bitmap;
+        let bitmap = doc.mode == ColorMode::Bitmap;
         let opacity = if bitmap && mode != BlendMode::Dissolve { if opacity >= 0.5 { 1.0 } else { 0.0 } } else { opacity };
         let locks = doc.effective_locks(id);
+        let background = doc.is_background(id);
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         if locks.pixels || locks.all {
             return Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)));
         }
         let lock = locks.transparency;
         let surf = l.surface_mut().ok_or_else(|| EngineError::Other("Fill Path needs a pixel layer".into()))?;
-        paint_coverage(surf, area, &cov, src, CoverageBlend { opacity, mode, lock_alpha: lock, bitmap });
+        match &contents {
+            FillContents::History(source) => {
+                let blend = Blend { mode, opacity, keep_alpha: keep_alpha || lock, restore: true, threshold: false, mask_target: false, opacity_steps: false };
+                let pixels = history_pixels(source, id, background)?;
+                let coverage = sel::mask_to_surface(&cov, area);
+                photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || blend_into(surf, area, &pixels, Some(&coverage), blend))?;
+                surf.prune();
+            }
+            // Preserve Transparency, and any colour in an Indexed Color document, which must stay in the colour table.
+            FillContents::Color(_, source) | FillContents::Inks(source) if keep_alpha || table.is_some() => {
+                photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+                    fill_keeping_alpha(surf, area, &cov, source, (mode, opacity), (keep_alpha || lock, table.as_ref()))
+                })?
+            }
+            FillContents::Inks(source) => {
+                let blend = Blend { mode, opacity, keep_alpha: lock, restore: false, threshold: false, mask_target: false, opacity_steps: false };
+                let coverage = sel::mask_to_surface(&cov, area);
+                photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || blend_into(surf, area, source, Some(&coverage), blend))?;
+                surf.prune();
+            }
+            FillContents::Color(src, _) => paint_coverage(surf, area, &cov, *src, CoverageBlend { opacity, mode, lock_alpha: lock, bitmap }),
+        }
         Ok(())
     })?;
     Ok(Value::Null)
+}
+
+/// The colour table an Indexed Color document's pixels must stay inside, if it has one.
+fn indexed_table(doc: &Document) -> Option<ColorTable> {
+    doc.color_table.clone().filter(|t| doc.mode == ColorMode::Indexed && !t.colors.is_empty())
+}
+
+/// Whether `path.fill` blends as Edit › Fill's Preserve Transparency on layer `id` (#29234). The Background and
+/// a Bitmap document have no alpha to keep and Lock Transparent Pixels keeps it already, so they fill as without the
+/// option. Otherwise the modes Edit › Fill refuses are refused here too.
+fn keeps_alpha(s: &Session, p: &Value, id: LayerId, mode: BlendMode) -> Result<bool> {
+    let asked = match p.get("preserveTransparency") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad("path.fill", "`preserveTransparency` must be true or false"))?,
+    };
+    let applies = |doc: &Document| doc.mode != ColorMode::Bitmap && !doc.is_background(id) && !doc.effective_locks(id).transparency;
+    let Some(st) = s.active().filter(|st| asked && applies(&st.doc)) else { return Ok(false) };
+    crate::pixel_fill::check_mode_available("path.fill", &st.doc, mode)?;
+    Ok(true)
+}
+
+/// The colour as Edit › Fill takes it: the document's own grey in Grayscale, the picked `inks` in CMYK.
+fn edit_fill_source(s: &Session, color: [f32; 4], inks: Option<[f32; 4]>) -> Source<'static> {
+    let rgba = crate::color_cmds::swatch_in_doc(s, color);
+    match inks {
+        Some(cmyk) if rgba[3] >= 1.0 => Source::Cmyk { rgba, cmyk },
+        _ => Source::Color(rgba),
+    }
+}
+
+/// Blends `source` over the path's `coverage` as Edit › Fill does: with `keep_alpha` (Preserve Transparency or locked
+/// transparency) each pixel keeps its alpha. In an Indexed Color document (`table`) the colour is a table entry, and
+/// a pixel is filled or left, never mixed.
+fn fill_keeping_alpha(
+    surf: &mut Surface,
+    area: Rect,
+    coverage: &[f32],
+    source: &Source,
+    (mode, opacity): (BlendMode, f32),
+    (keep_alpha, table): (bool, Option<&ColorTable>),
+) -> Result<()> {
+    let threshold = table.is_some() && mode != BlendMode::Dissolve;
+    let opacity = match threshold {
+        true if opacity >= 0.5 => 1.0,
+        true => 0.0,
+        false => opacity,
+    };
+    let stored = match (table, source) {
+        (Some(table), Source::Color(rgba) | Source::Cmyk { rgba, .. }) => Some(Source::Color(table_color(table, *rgba))),
+        _ => lab8_source(surf, source, mode, opacity),
+    };
+    let source = stored.as_ref().unwrap_or(source);
+    let in_table = table.map(|table| (table, surf.clone()));
+    let blend = Blend { mode, opacity, keep_alpha, restore: false, threshold, mask_target: false, opacity_steps: false };
+    blend_into(surf, area, source, Some(&sel::mask_to_surface(coverage, area)), blend)?;
+    if let Some((table, before)) = in_table {
+        keep_in_color_table(table, &before, surf, area, keep_alpha);
+    }
+    surf.prune();
+    Ok(())
+}
+
+/// What `path.fill` puts into the path.
+enum FillContents {
+    /// A colour, and the same one as Edit › Fill takes it.
+    Color([f32; 4], Source<'static>),
+    /// The Foreground or Background Color with the CMYK inks it was picked with, in a CMYK document.
+    Inks(Source<'static>),
+    /// The layer as it is in this history state or snapshot.
+    History(std::sync::Arc<Document>),
+}
+
+/// The `contents` param of `path.fill` (#29204), with the names Edit › Fill uses. Without it, `color`.
+fn fill_contents(s: &Session, p: &Value, mode: BlendMode) -> Result<FillContents> {
+    let refused = |why: String| bad("path.fill", why);
+    let contents = match p.get("contents") {
+        None | Some(Value::Null) => "color",
+        Some(v) => v.as_str().ok_or_else(|| refused(format!("`contents` must be a string, not {v}")))?,
+    };
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let swatch = |role, color| match edit_fill_source(s, color, s.tools.picked_role_cmyk(role)) {
+        inks @ Source::Cmyk { .. } if st.doc.mode == ColorMode::Cmyk => FillContents::Inks(inks),
+        source => FillContents::Color(color, source),
+    };
+    let gray = |v| Ok(FillContents::Color([v, v, v, 1.0], Source::Color([v, v, v, 1.0])));
+    match contents.to_ascii_lowercase().as_str() {
+        "foreground" => Ok(swatch(0, s.tools.foreground)),
+        "background" => Ok(swatch(1, s.tools.background)),
+        "color" => Ok(match p.get("color").and_then(color) {
+            Some(c) => {
+                let [r, g, b, ..] = c.to_rgb();
+                let rgba = [r, g, b, c.alpha];
+                FillContents::Color(rgba, edit_fill_source(s, rgba, s.tools.matching_cmyk([r, g, b])))
+            }
+            None => FillContents::Color(s.tools.foreground, edit_fill_source(s, s.tools.foreground, s.tools.picked_role_cmyk(0))),
+        }),
+        "history" => fill_history(st, p, mode).map(FillContents::History),
+        "black" => gray(0.0),
+        "gray" if st.doc.mode == ColorMode::Bitmap => Err(refused("50% Gray is not available in Bitmap documents".into())),
+        "gray" => gray(128.0 / 255.0),
+        "white" => gray(1.0),
+        _ => Err(refused(format!("unknown contents `{contents}` (foreground|background|color|history|black|gray|white)"))),
+    }
+}
+
+/// The document Fill Path's History takes its pixels from, refused where Edit › Fill refuses it.
+fn fill_history(st: &crate::DocState, p: &Value, mode: BlendMode) -> Result<std::sync::Arc<Document>> {
+    if matches!(st.doc.mode, ColorMode::Indexed | ColorMode::Bitmap) {
+        return Err(bad("path.fill", "History is not available in Indexed Color and Bitmap documents"));
+    }
+    if st.doc.is_multichannel_inks_only() {
+        return Err(EngineError::Other("Fill Path with History needs a layer, and this Multichannel document's image is in its channels".into()));
+    }
+    crate::pixel_fill::check_mode_available("path.fill", &st.doc, mode)?;
+    let source = history_source::paint_source(st, p, "path.fill")?;
+    if !history_source::same_mode_and_depth(st, &source) {
+        return Err(EngineError::Other(
+            "Fill Path with History needs a source of the document's colour mode and bit depth: set a matching source in the History panel".into(),
+        ));
+    }
+    Ok(source)
+}
+
+/// Layer `id` in `source`. A layer that state lacks counts as transparent there, the Background as white, as in Edit › Fill.
+fn history_pixels(source: &Document, id: LayerId, background: bool) -> Result<Source<'_>> {
+    match source.layer(id) {
+        Some(layer) => layer.surface().map(Source::Surface).ok_or_else(|| EngineError::Other("the layer had no pixels in that history state".into())),
+        None => Ok(Source::Color(if background { [1.0; 4] } else { [0.0; 4] })),
+    }
 }
 
 /// How [`paint_coverage`] blends: the opacity and blend mode, whether the alpha is locked, and whether the document is Bitmap.
@@ -789,9 +1078,10 @@ pub const STROKE_PATH_TOOLS: &[(&str, &str)] = &[
 const MAX_PRESSURE_POINTS: f64 = 200_000.0;
 
 /// The stroke points along one flattened subpath. With `simulate` (Stroke Path's Simulate
-/// Pressure) the subpath is resampled about every pixel and the pressure rises from 0 at its start
-/// to full at the middle and falls back to 0 at its end, so a brush whose size or opacity follows
-/// pen pressure tapers at both ends, as in Photoshop. Otherwise every point has full pressure.
+/// Pressure) the subpath is resampled about every pixel and the pressure rises in a straight line from
+/// 0 at its start to full at half its length and falls back to 0 at its end the same way, so a brush
+/// whose size or opacity follows pen pressure tapers at both ends. Otherwise every point has full
+/// pressure.
 fn stroke_points(pts: &[(f64, f64)], closed: bool, simulate: bool) -> Vec<photocraft_paint::StrokePoint> {
     use photocraft_paint::StrokePoint;
     let mut line = pts.to_vec();
@@ -808,7 +1098,7 @@ fn stroke_points(pts: &[(f64, f64)], closed: bool, simulate: bool) -> Vec<photoc
         return full(line);
     }
     let step = (total / MAX_PRESSURE_POINTS).max(1.0);
-    let pressure = |d: f64| (d / total * std::f64::consts::PI).sin().clamp(0.0, 1.0) as f32;
+    let pressure = |d: f64| (2.0 * d.min(total - d) / total).clamp(0.0, 1.0) as f32;
     let mut out = Vec::new();
     let mut walked = 0.0;
     for (a, b) in line.iter().zip(line.iter().skip(1)) {
@@ -834,9 +1124,14 @@ fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::P
     for k in ["name", "subpaths", "tool", "simulatePressure", "coalesce"] {
         params.remove(k);
     }
+    // The path is the exact geometry, as in `path_stroke`: with the tool's Smoothing on, the stroke trails behind the
+    // path and stops before its end (#29314). This switches it off for these strokes only.
+    params.insert("smoothing".into(), Value::Bool(false));
     let journal = s.journal.len();
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
     let r = crate::analysis_cmds::compound(s, "Stroke Path", |s| {
+        // The stroke follows the path alone: Paint Symmetry must not mirror it.
+        let symmetry = s.active_mut().and_then(|st| st.symmetry.take());
         for pl in lines {
             let pts = stroke_points(&pl.pts, pl.closed, simulate);
             if pts.is_empty() {
@@ -846,6 +1141,9 @@ fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::P
             call.insert("points".into(), Value::Array(pts.iter().map(|q| json!([q.x, q.y, q.pressure])).collect()));
             s.execute(cmd, Value::Object(call))?;
         }
+        if let Some(st) = s.active_mut() {
+            st.symmetry = symmetry;
+        }
         Ok(())
     });
     s.journal.truncate(journal);
@@ -854,6 +1152,32 @@ fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::P
     // reports. The result says what changed either way.
     let dmg = s.active().and_then(|st| crate::layer_multi_cmds::step_damage(&before, &st.doc).or(Some(st.doc.bounds()))).unwrap_or(Rect::EMPTY);
     Ok(json!({ "damage": [dmg.x0, dmg.y0, dmg.width(), dmg.height()] }))
+}
+
+/// Whether Stroke Path with `p` paints the layer mask (#29317): it is the target, on a pixel or an
+/// adjustment layer. Other layers' masks were not measured and keep the path below.
+fn strokes_layer_mask(s: &Session, p: &Value) -> Result<bool> {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Mask {
+        return Ok(false);
+    }
+    let id = layer_id(s, p)?;
+    let content = s.active().and_then(|st| st.doc.layer(id)).map(|l| &l.content);
+    Ok(matches!(content, Some(LayerContent::Raster(_) | LayerContent::Adjustment(_))))
+}
+
+/// Stroke Path's Brush, Pencil or Eraser on the layer mask: the tool's own command paints it, so
+/// the mask takes the same grey as from a stroke drawn by hand.
+fn stroke_mask(s: &mut Session, p: &Value, tool: &str, lines: &[vector::Polyline], simulate: bool) -> Result<Value> {
+    let mut params = p.clone();
+    // Smoothing (a hand-drawing aid) would cut the path's corners, and `fill` would paint inside the outline.
+    params["smoothing"] = json!(false);
+    params["fill"] = json!(false);
+    params["erase"] = json!(tool == "eraser");
+    if let Some(percent) = f64p(p, "opacity") {
+        params["opacity"] = json!(percent / 100.0);
+    }
+    let cmd = if tool == "pencil" { "paint.pencil" } else { "paint.stroke" };
+    stroke_with_command(s, &params, cmd, lines, simulate)
 }
 
 /// Whether `sub` is open and every segment is straight (both handles retracted): the only paths whose Pencil edge was
@@ -906,6 +1230,9 @@ pub(super) fn path_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     }
     crate::brush_defs::validate_brush(&brush, "path.stroke")?;
     let lines = vector::flatten_path(&path, 0.1);
+    if strokes_layer_mask(s, p)? {
+        return stroke_mask(s, p, tool, &lines, simulate);
+    }
     let id = layer_id(s, p)?;
     let bg = s.tools.background;
     let channels = crate::color_channels::target(s, p)?.is_some();
@@ -945,3 +1272,7 @@ pub(super) fn path_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     Ok(json!({ "damage": [dmg.x0, dmg.y0, dmg.width(), dmg.height()] }))
 }
+
+#[cfg(test)]
+#[path = "stroke_path_pressure_curve_tests.rs"]
+mod stroke_path_pressure_curve_tests;

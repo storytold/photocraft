@@ -7,12 +7,16 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("select.all", "All", ["Select"], Some("Cmd+A"), "{}", has_doc, |s, _| {
             // With the active layer on an artboard (the board itself or a layer inside it), Select
             // All selects that board, as Photoshop does; otherwise the whole canvas (#10258).
-            let active = s.active().and_then(|d| d.active_layer);
-            s.edit("Select All", |doc, _| {
-                let board = active.and_then(|id| doc.artboard_of(id)).and_then(|id| doc.layer(id)).and_then(|l| l.artboard()).map(|a| a.rect);
-                // A board the canvas no longer reaches (cropped away) selects the canvas, never an
-                // empty selection that would block painting.
-                let area = board.map(|r| r.intersect(&doc.bounds())).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds());
+            let d = s.active().ok_or(crate::EngineError::NoDocument)?;
+            let doc = &d.doc;
+            let board = d.active_layer.and_then(|id| doc.artboard_of(id)).and_then(|id| doc.layer(id)).and_then(|l| l.artboard()).map(|a| a.rect);
+            // A board the canvas no longer reaches (cropped away) selects the canvas, never an
+            // empty selection that would block painting.
+            let board = board.map(|r| r.intersect(&doc.bounds())).filter(|r| !r.is_empty());
+            // The whole canvas is the reference's "Select Canvas"; one board keeps "Select All" (#31841).
+            let step = if board.is_some() { "Select All" } else { "Select Canvas" };
+            s.edit(step, |doc, _| {
+                let area = board.unwrap_or_else(|| doc.bounds());
                 let mut m = Surface::new(photocraft_color::PixelFormat::GRAY8);
                 m.fill_rect(area, &[1.0]);
                 doc.selection = Some(m);
@@ -96,19 +100,20 @@ pub fn specs() -> Vec<CommandSpec> {
                     Ok(())
                 })?;
                 // Automation reports the same outcomes as the gesture warnings without opening UI
-                // (#18106 empty ellipse, #18125 empty intersect, #18107 nothing above 50 %). Every
+                // (#18106 empty ellipse, #18125 empty intersect, #33061 empty line, #18107 nothing above 50 %). Every
                 // other result keeps its `null` reply.
                 // Only an ellipse scans the mask for a level above 50 %: a rectangle's result never warns about it.
                 // A feathered shape keeps the old selection's off-canvas pixels (`combine_band`); only
                 // pixels inside the document count as a selection here too.
-                let warns_empty = ellipse || mode == "intersect";
+                let line = p.get("line").and_then(Value::as_str).is_some();
+                let warns_empty = ellipse || line || mode == "intersect";
                 let selection = s.active().map(|st| {
                     let bounds = st.doc.bounds();
                     let mask = st.doc.selection.as_ref().filter(|mask| !warns_empty || has_on_canvas_pixels(mask, bounds));
                     mask.map(|mask| ellipse && no_pixels_above_half(mask, bounds))
                 });
                 match selection {
-                    Some(None) if ellipse || mode == "intersect" => Ok(serde_json::json!({"noPixels": true})),
+                    Some(None) if warns_empty => Ok(serde_json::json!({"noPixels": true})),
                     Some(Some(true)) => Ok(serde_json::json!({"noPixelsAbove50Percent": true})),
                     _ => Ok(Value::Null),
                 }

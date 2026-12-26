@@ -28,11 +28,13 @@ pub(crate) enum Admit {
     Busy,
 }
 
-/// An open Work Path subpath's last anchor, where a normal Freeform gesture can start.
+/// An end anchor of an open Work Path subpath: a trace that starts there continues the subpath.
 #[derive(Clone, Copy)]
 struct WorkPathEnd {
     subpath: usize,
+    knot: usize,
     point: Point,
+    /// Direct Selection has it selected; the cursor then shows the Continue badge.
     selected: bool,
 }
 
@@ -59,8 +61,8 @@ pub(crate) struct FreeformPenTool {
     pub(crate) closed: Option<(Vec<Point>, Vec<usize>)>,
     /// The Work Path end points and their current selection in this pass.
     ends: Vec<WorkPathEnd>,
-    /// The subpath the press started on, until the trace closes or cancels.
-    continuation: Option<usize>,
+    /// The subpath and its end knot the press started on, until the trace closes or cancels.
+    continuation: Option<(usize, usize)>,
     /// The modifiers of the last pass, to report changes to the draft.
     mods: Mods,
 }
@@ -118,18 +120,21 @@ impl FreeformPenTool {
         let Some(path) = app.session.active().and_then(|st| st.doc.work_path.as_ref()) else { return };
         let selection = &app.ui.direct_selection;
         let work_selected = selection.target == Some(PathRef::Work) && still_valid(app, selection);
-        self.ends.extend(path.subpaths.iter().enumerate().filter_map(|(subpath, sub)| {
+        for (subpath, sub) in path.subpaths.iter().enumerate() {
             if sub.closed || sub.knots.len() < 2 {
-                return None;
+                continue;
             }
-            let anchor = sub.knots.last()?.anchor;
             let last = sub.knots.len() - 1;
-            let selected = work_selected && (selection.anchors.contains(&[subpath, last]) || selection.segment == Some([subpath, last - 1]));
-            Some(WorkPathEnd { subpath, point: Point::new(anchor.x, anchor.y), selected })
-        }));
+            // Each end with the segment it closes off. The last knot comes first, as it wins a tie.
+            for (knot, segment) in [(last, last - 1), (0, 0)] {
+                let Some(anchor) = sub.knots.get(knot).map(|k| k.anchor) else { continue };
+                let selected = work_selected && (selection.anchors.contains(&[subpath, knot]) || selection.segment == Some([subpath, segment]));
+                self.ends.push(WorkPathEnd { subpath, knot, point: Point::new(anchor.x, anchor.y), selected });
+            }
+        }
     }
 
-    /// The closest endpoint within the Pen tool's usual screen-point reach.
+    /// The closest endpoint within the Pen tool's usual screen-point reach; a selected one before any other.
     fn end_at(&self, pointer: &ToolPointer, cx: &ToolContext<'_>) -> Option<WorkPathEnd> {
         if pointer.mods.alt || pointer.mods.cmd || self.draft.is_open() {
             return None;
@@ -139,8 +144,15 @@ impl FreeformPenTool {
             .iter()
             .map(|end| (view.to_screen(end.point).distance(pointer.pos), end))
             .filter(|(distance, _)| *distance <= cx.slop)
-            .min_by(|(a, end_a), (b, end_b)| a.total_cmp(b).then(end_b.selected.cmp(&end_a.selected)))
+            .min_by(|(a, end_a), (b, end_b)| end_b.selected.cmp(&end_a.selected).then(a.total_cmp(b)))
             .map(|(_, end)| *end)
+    }
+
+    /// Whether ⌘ (Ctrl off the Mac) makes the pointer the temporary Direct Selection tool, which draws nothing (#27206).
+    /// The path overlay takes that press where a path shows, so this decides it without one. Not measured, so as before:
+    /// ⌘ in a trace already begun, and ⌘⌥.
+    fn directs(&self, mods: Mods) -> bool {
+        mods.cmd && !mods.alt && !self.draft.is_open()
     }
 
     /// Whether a press was refused for a locked shape since the last call; the host words the refusal.
@@ -172,8 +184,8 @@ impl FreeformPenTool {
         Some((points.iter().map(|p| [p.x, p.y, 1.0]).collect(), straight, owner, self.target.take()))
     }
 
-    /// The opened path chosen at press time, consumed with the finished trace.
-    pub(super) fn take_continuation(&mut self) -> Option<usize> {
+    /// The subpath and end knot chosen at press time, consumed with the finished trace.
+    pub(super) fn take_continuation(&mut self) -> Option<(usize, usize)> {
         self.continuation.take()
     }
 }
@@ -199,9 +211,10 @@ impl CanvasTool for FreeformPenTool {
         if self.draft.takes_retract() { ToolClaims::NONE.keyboard().deletes() } else { ToolClaims::NONE }
     }
 
-    /// The primary button always, the secondary between straight-segment clicks (it retracts the last vertex).
-    fn takes(&self, button: PointerButton, _mods: Mods) -> bool {
-        button == PointerButton::Primary || (button == PointerButton::Secondary && self.draft.takes_retract())
+    /// The primary button unless ⌘ makes it Direct Selection's ([`Self::directs`]), the secondary between straight-segment
+    /// clicks (it retracts the last vertex).
+    fn takes(&self, button: PointerButton, mods: Mods) -> bool {
+        (button == PointerButton::Primary && !self.directs(mods)) || (button == PointerButton::Secondary && self.draft.takes_retract())
     }
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
@@ -221,11 +234,8 @@ impl CanvasTool for FreeformPenTool {
         }
         let Some(at) = sample(pointer, cx) else { return ToolAction::Ignored };
         if !self.draft.is_open() {
-            self.continuation = match self.end_at(pointer, cx) {
-                Some(end) if end.selected => Some(end.subpath),
-                Some(_) => return ToolAction::Done,
-                None => None,
-            };
+            // Selected or not (#33227).
+            self.continuation = self.end_at(pointer, cx).map(|end| (end.subpath, end.knot));
         }
         // With nothing selected, ⌥ starts straight segments at once: the Freeform Pen never subtracts.
         let event = if self.draft.is_open() && pointer.clicks >= 2 { self.draft.close() } else { self.draft.press(at, false) };
@@ -307,6 +317,9 @@ impl CanvasTool for FreeformPenTool {
         if cx.pointer.as_ref().and_then(|pointer| self.end_at(pointer, cx)).is_some_and(|end| end.selected) {
             return Cursor::Painted(PaintedCursor::tool(crate::icons::tool_icon(Tool::FreeformPen), FREEFORM_NIB, Some(CursorBadge::Continue)));
         }
+        if cx.pointer.is_some() && self.directs(cx.mods) {
+            return Cursor::Painted(PaintedCursor::arrow(true));
+        }
         if cx.pointer.is_none() || cx.mods.alt || cx.mods.cmd {
             return Cursor::System(CursorIcon::Default);
         }
@@ -334,3 +347,7 @@ mod freeform_continue_endpoint_tests;
 #[cfg(test)]
 #[path = "freeform_cursor_tests.rs"]
 mod freeform_cursor_tests;
+
+#[cfg(test)]
+#[path = "../freeform_pen_ctrl_tests.rs"]
+mod freeform_pen_ctrl_tests;

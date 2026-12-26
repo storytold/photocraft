@@ -909,29 +909,34 @@ pub fn paint_strokes(mask: &mut [bool], area: Rect, strokes: &[SamplingStroke]) 
     }
 }
 
-/// The pixels of `area` (row-major) whose centres lie inside the polygon `pts` (even-odd rule):
-/// what a lasso outlines.
+/// The pixels of `area` (row-major) whose centres the outline `pts` winds round (a non-zero
+/// number of times, as [`crate::selection::lasso_window`]): what a lasso outlines.
 pub fn polygon_mask(area: Rect, pts: &[[f64; 2]]) -> Vec<bool> {
     let (w, h) = (area.width() as usize, area.height() as usize);
     let mut out = vec![false; w * h];
     if pts.len() < 3 {
         return out;
     }
-    let mut xs: Vec<f64> = Vec::new();
+    let mut xs: Vec<(f64, i32)> = Vec::new();
     for row in 0..h {
         let cy = f64::from(area.y0) + row as f64 + 0.5;
         xs.clear();
         for i in 0..pts.len() {
             let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
             if (a[1] <= cy) != (b[1] <= cy) {
-                xs.push(a[0] + (cy - a[1]) / (b[1] - a[1]) * (b[0] - a[0]));
+                xs.push((a[0] + (cy - a[1]) / (b[1] - a[1]) * (b[0] - a[0]), if a[1] < b[1] { 1 } else { -1 }));
             }
         }
-        xs.sort_by(f64::total_cmp);
-        for pair in xs.as_chunks::<2>().0 {
+        xs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut winding = 0;
+        for pair in xs.windows(2) {
+            winding += pair[0].1;
+            if winding == 0 {
+                continue;
+            }
             // Pixel centres x + 0.5 within [pair0, pair1).
-            let x0 = ((pair[0] - 0.5).ceil() as i64 - i64::from(area.x0)).clamp(0, w as i64) as usize;
-            let x1 = ((pair[1] - 0.5).ceil() as i64 - i64::from(area.x0)).clamp(0, w as i64) as usize;
+            let x0 = ((pair[0].0 - 0.5).ceil() as i64 - i64::from(area.x0)).clamp(0, w as i64) as usize;
+            let x1 = ((pair[1].0 - 0.5).ceil() as i64 - i64::from(area.x0)).clamp(0, w as i64) as usize;
             out[row * w + x0..row * w + x1.max(x0)].iter_mut().for_each(|v| *v = true);
         }
     }

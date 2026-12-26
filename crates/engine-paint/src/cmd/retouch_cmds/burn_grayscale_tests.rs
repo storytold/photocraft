@@ -1,6 +1,6 @@
 //! Burn in an 8-bit Grayscale document and on a layer mask uses the reference's single-channel
-//! curve (#12675); RGB documents and the cases the reference wasn't measured in keep the RGB
-//! curve. The helpers are shared with `dodge_grayscale_tests`.
+//! curve (#12675); the cases the reference wasn't measured in keep the luma curve. The
+//! helpers are shared with `dodge_grayscale_tests`.
 
 use super::LiveDab;
 use crate::Session;
@@ -91,18 +91,18 @@ pub(super) fn assert_near(got: &[f32], want: &[f32], tol: f32, what: &str) {
     assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() <= tol), "{what}: got {got:?}, expected {want:?} (±{tol})");
 }
 
-/// The curve where nothing was measured, for the `GREYS`, as 0..255: with Protect Tones it moves
-/// luma.
-pub(super) fn rgb_curve(e: f32, range: ToneRange, burn: bool, protect: bool) -> Vec<f32> {
-    let toned = |c| if protect { dodge_burn_by_luma(c, e, range, burn) } else { dodge_burn(c, e, range, burn, false) };
-    GREYS.iter().map(|&g| toned([f32::from(g) / 255.0; 3])[0] * 255.0).collect()
+/// The curve of the cases that weren't measured for the `GREYS`, as 0..255: on luma with Protect
+/// Tones, else per channel.
+fn unmeasured_curve(e: f32, range: ToneRange, burn: bool, protect: bool) -> Vec<f32> {
+    let tone = |c| if protect { dodge_burn_by_luma(c, e, range, burn) } else { dodge_burn(c, e, range, burn, false) };
+    GREYS.iter().map(|&g| tone([f32::from(g) / 255.0; 3])[0] * 255.0).collect()
 }
 
-/// The cases the reference wasn't measured in keep the RGB curve (with Protect Tones, the one that
-/// moves luma): 16- and 32-bit Grayscale, a mask in a 16- or 32-bit document, the other ranges and
-/// exposures, Protect Tones off, an alpha channel and the Quick Mask.
-pub(super) fn keeps_rgb_curve_where_not_measured(cmd: &str, burn: bool) {
-    let mid = |e, protect| rgb_curve(e, ToneRange::Midtones, burn, protect);
+/// The cases the reference wasn't measured in keep the luma curve: 16- and 32-bit Grayscale, a
+/// mask in a 16- or 32-bit document, the other ranges and exposures, Protect Tones off, an alpha
+/// channel and the Quick Mask.
+pub(super) fn keeps_luma_curve_where_not_measured(cmd: &str, burn: bool) {
+    let mid = |e, protect| unmeasured_curve(e, ToneRange::Midtones, burn, protect);
     for depth in [16, 32] {
         let tol = if depth == 16 { 0.05 } else { 0.01 };
         let want = mid(0.5, true);
@@ -110,8 +110,8 @@ pub(super) fn keeps_rgb_curve_where_not_measured(cmd: &str, burn: bool) {
         assert_near(&click_each(&mut masked(depth), cmd, &json!({"target": "mask"})), &want, tol, &format!("{cmd} mask {depth}-bit"));
     }
     let cases = [
-        (json!({"range": "shadows"}), rgb_curve(0.5, ToneRange::Shadows, burn, true)),
-        (json!({"range": "highlights"}), rgb_curve(0.5, ToneRange::Highlights, burn, true)),
+        (json!({"range": "shadows"}), unmeasured_curve(0.5, ToneRange::Shadows, burn, true)),
+        (json!({"range": "highlights"}), unmeasured_curve(0.5, ToneRange::Highlights, burn, true)),
         (json!({"exposure": 100}), mid(1.0, true)),
         (json!({"exposure": 49}), mid(0.49, true)),
         (json!({"protectTones": false}), mid(0.5, false)),
@@ -199,21 +199,69 @@ fn burn_on_a_layer_mask_matches_grayscale() {
 }
 
 #[test]
-fn burn_keeps_rgb_results() {
-    // Pinned from main d5582062a0: neutral greys and a colour in an 8-bit RGB document.
+fn burn_in_rgb_does_not_take_the_grayscale_curve() {
+    // Measured in the reference (#12663): greys 32, 128 and 224 and a colour in an 8-bit RGB document.
     let got = click_each(&mut doc("rgb", 8), "paint.burn", &json!({}));
-    assert_near(&got, &[23.0, 69.0, 91.0, 156.0, 180.0, 218.0], 0.0, "Burn, RGB greys");
+    assert_near(&[got[0], got[2], got[5]], &[30.0, 111.0, 218.0], 2.0, "Burn, RGB greys");
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 60, "height": 60, "background": "backgroundColor", "backgroundColor": [0.7843137, 0.15686275, 0.15686275]})).unwrap();
     s.execute("paint.burn", json!({"points": [[30, 30]], "size": 40, "hardness": 100})).unwrap();
     let d = s.active().unwrap();
     let px = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().rgba(30, 30);
-    assert_eq!([px[0], px[1], px[2]].map(|v| (v * 255.0).round()), [125.0, 25.0, 25.0]);
+    assert_near(&[px[0], px[1], px[2]].map(|v| v * 255.0), &[190.0, 37.0, 37.0], 2.0, "Burn, RGB red");
 }
 
 #[test]
-fn burn_keeps_the_rgb_curve_where_the_reference_was_not_measured() {
-    keeps_rgb_curve_where_not_measured("paint.burn", true);
+fn burn_keeps_the_luma_curve_where_the_reference_was_not_measured() {
+    keeps_luma_curve_where_not_measured("paint.burn", true);
+}
+
+/// Burn's measured Protect Tones curves are RGB ones (#12663): a CMYK or Lab document burns a colour
+/// as before, through luma.
+#[test]
+fn burn_in_cmyk_and_lab_keeps_the_luma_curve() {
+    for mode in ["cmyk", "lab"] {
+        let mut s = crate::session();
+        // A muted red both modes hold.
+        s.execute(
+            "file.new",
+            json!({"width": 60, "height": 60, "depth": 16, "mode": mode, "background": "backgroundColor", "backgroundColor": [0.6, 0.3, 0.3]}),
+        )
+        .unwrap();
+        let px = |s: &Session| {
+            let d = s.active().unwrap();
+            let c = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().rgba(30, 30);
+            [c[0], c[1], c[2]]
+        };
+        let before = px(&s);
+        s.execute("paint.burn", json!({"points": [[30, 30]], "size": 40, "hardness": 100})).unwrap();
+        let want = dodge_burn_by_luma(before, 0.5, ToneRange::Midtones, true).map(|v| v * 255.0);
+        // The round trip through the inks costs up to a level.
+        assert_near(&px(&s).map(|v| v * 255.0), &want, 2.0, mode);
+    }
+}
+
+/// A held Airbrush Burn in Grayscale and on a layer mask goes on past its first dab, up to what one
+/// dab at 100 % Exposure does.
+#[test]
+fn a_held_airbrush_burn_in_grayscale_ends_at_full_exposure() {
+    for mask in [false, true] {
+        let extra = if mask { json!({"target": "mask"}) } else { json!({}) };
+        let held = |holds: usize, exposure: u32| {
+            let mut s = if mask { masked(8) } else { doc("gray", 8) };
+            s.execute("tools.setBrush", json!({"buildUp": true})).unwrap();
+            // The first band is grey 32.
+            let (x, y) = (SIDE / 2, SIDE / 2);
+            let points: Vec<Value> = (0..=holds).map(|k| json!([x, y, 1.0, 0.0, 0.0, 0.0, k as f64 * 100.0])).collect();
+            let mut p = json!({"points": points, "size": 40, "hardness": 100, "exposure": exposure});
+            p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            s.execute("paint.burn", p).unwrap();
+            read(&s, &extra, x, y)
+        };
+        let (first, long, full) = (held(0, 50), held(400, 50), held(0, 100));
+        assert!(long < first, "mask {mask}: {first} -> {long}");
+        assert_eq!(long, full, "mask {mask}");
+    }
 }
 
 #[test]

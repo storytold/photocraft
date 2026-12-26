@@ -4,10 +4,10 @@
 //!
 //! Tone curves are our own design, chosen to match the observed behaviour of Photoshop's tools:
 //! the selected range is affected most, pure black and white stay put for Midtones, and
-//! Burn's "Protect Tones" works on luminance (scaling RGB so hue and saturation are kept, with gamut
-//! compression instead of per-channel clipping). Dodge's follows results measured in the reference
-//! ([`dodge_protected`]); callers keep moving luminance ([`dodge_burn_by_luma`]) where those results
-//! weren't measured.
+//! Protect Tones works on luminance (scaling RGB so hue and saturation are kept, with gamut
+//! compression instead of per-channel clipping) where the reference wasn't measured. Dodge's and
+//! Burn's follow results measured in the reference ([`dodge_protected`], [`burn_protected`]); callers
+//! keep moving luminance ([`dodge_burn_by_luma`]) where those results weren't measured.
 
 use serde::{Deserialize, Serialize};
 
@@ -27,7 +27,8 @@ pub fn luma(c: [f32; 3]) -> f32 {
     0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]
 }
 
-/// The dodge/burn transfer for one value `v` (0..1) with strength `e` (0..1).
+/// The dodge/burn transfer for one value `v` (0..1) with strength `e` (0..1). Burn uses it with Protect
+/// Tones on only; with it off, each channel takes `burn_curve`.
 #[inline]
 pub fn tone_curve(v: f32, e: f32, range: ToneRange, burn: bool) -> f32 {
     let v = v.max(0.0);
@@ -51,6 +52,32 @@ pub fn tone_curve(v: f32, e: f32, range: ToneRange, burn: bool) -> f32 {
     }
 }
 
+/// How strongly one Burn dab with Protect Tones off tones at 100 % Exposure, as a share of the full
+/// curve; it grows linearly with Exposure.
+const BURN_DAB_STRENGTH: f32 = 0.392;
+
+/// The per-channel curve of one Burn dab with Protect Tones off, for one value `v` (0..1) at exposure
+/// `e` (0..1). With `b = 0.392·e` these are our own fits to the reference's 8-bit RGB results at 50 %
+/// and 100 % (#12659), each within 1 level of the measured greys:
+///
+/// - Shadows: `1 − (1 − v) / (1 − b/2)`, clipped at black;
+/// - Midtones: `v − b·v·(1 − v)`;
+/// - Highlights: `v·(1 − b/2)`.
+///
+/// Black stays black and tones stay in order at every exposure. Light above white (32-bit) is kept by
+/// Shadows and Midtones, as white is, and scaled by Highlights.
+#[inline]
+fn burn_curve(v: f32, e: f32, range: ToneRange) -> f32 {
+    let v = v.max(0.0);
+    let b = BURN_DAB_STRENGTH * e.clamp(0.0, 1.0);
+    let below_white = 1.0 - v.min(1.0);
+    match range {
+        ToneRange::Shadows => (v - below_white * b / (2.0 - b)).max(0.0),
+        ToneRange::Midtones => v - b * v * below_white,
+        ToneRange::Highlights => v * (1.0 - b / 2.0),
+    }
+}
+
 /// Bring an RGB triple back into 0..1 while keeping its luma (mix toward grey), instead of clipping
 /// each channel (which would shift hue).
 #[inline]
@@ -69,23 +96,25 @@ fn compress_gamut(c: [f32; 3], l: f32) -> [f32; 3] {
 
 /// Dodge (`burn = false`) or Burn one straight-RGB colour with strength `e` (0..1).
 ///
-/// With `protect_tones`, Dodge takes its measured curves ([`dodge_protected`]) and Burn moves luma
-/// ([`dodge_burn_by_luma`]); otherwise each channel goes through the curve.
+/// With `protect_tones`, Dodge takes its measured curves ([`dodge_protected`]) and Burn its own
+/// ([`burn_protected`]); callers use [`dodge_burn_by_luma`] where those weren't measured. Without
+/// it, each channel goes through the curve, which for Burn is its own measured one.
 pub fn dodge_burn(c: [f32; 3], e: f32, range: ToneRange, burn: bool, protect_tones: bool) -> [f32; 3] {
     if e <= 0.0 {
         return c;
     }
     match (protect_tones, burn) {
-        (true, true) => dodge_burn_by_luma(c, e, range, burn),
+        (true, true) => burn_protected(c, e, range),
         (true, false) => dodge_protected(c, e, range),
-        (false, _) => [tone_curve(c[0], e, range, burn), tone_curve(c[1], e, range, burn), tone_curve(c[2], e, range, burn)],
+        (false, true) => c.map(|v| burn_curve(v, e, range)),
+        (false, false) => c.map(|v| tone_curve(v, e, range, false)),
     }
 }
 
 /// Protect Tones through luma: the curve is applied to luma and the colour scaled to the new luma
-/// (hue and saturation preserved, gamut-compressed). Burn uses it wherever no measured curve of its
-/// own applies; Dodge where [`dodge_protected`]'s curves weren't measured: 32-bit documents, other
-/// colour modes than RGB, masks, channels and single colour channels.
+/// (hue and saturation preserved, gamut-compressed). Used wherever no measured Protect Tones curve of
+/// [`dodge_protected`] or [`burn_protected`] applies: 32-bit documents, other colour modes than RGB,
+/// masks, channels and single colour channels.
 pub fn dodge_burn_by_luma(c: [f32; 3], e: f32, range: ToneRange, burn: bool) -> [f32; 3] {
     if e <= 0.0 {
         return c;
@@ -132,6 +161,37 @@ fn dodge_protected(c: [f32; 3], e: f32, range: ToneRange) -> [f32; 3] {
     c.map(|v| (new_lo + (v - lo) * scale) / white)
 }
 
+/// Burn's Protect Tones curve for one value `v`: what a dab at exposure `e` (0..1) leaves of it.
+/// The change grows linearly with Exposure. The constants are our own fits to single 8-bit RGB dabs
+/// measured in the reference at 50 % and 100 % (#12663), each within 1 level of every grey. Black
+/// stays black, white moves only with Highlights, and tones stay in order at every exposure.
+fn burn_protected_curve(v: f32, e: f32, range: ToneRange) -> f32 {
+    if v <= 0.0 {
+        return v;
+    }
+    let u = v.min(1.0);
+    let smoothstep = |lo: f32, hi: f32| {
+        let t = ((u - lo) / (hi - lo)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let share = match range {
+        ToneRange::Shadows => 0.926 * (1.0 - u.powf(1.709)).powf(4.684),
+        ToneRange::Midtones => 0.73 * (1.0 - u).powf(1.276) * smoothstep(-0.075, 0.637),
+        ToneRange::Highlights => 0.196 * smoothstep(0.09, 0.7),
+    };
+    v - e.clamp(0.0, 1.0) * v * share
+}
+
+/// Burn one straight-RGB colour with Protect Tones. The largest and the smallest channel go through
+/// [`burn_protected_curve`], and the middle one keeps its place between them, so the hue stays: the
+/// rule that gives the reference's measured colours (#12663).
+fn burn_protected(c: [f32; 3], e: f32, range: ToneRange) -> [f32; 3] {
+    let (lo, hi) = (c[0].min(c[1]).min(c[2]), c[0].max(c[1]).max(c[2]));
+    let (new_lo, new_hi) = (burn_protected_curve(lo, e, range), burn_protected_curve(hi, e, range));
+    let scale = if hi > lo { (new_hi - new_lo) / (hi - lo) } else { 0.0 };
+    c.map(|v| new_lo + (v - lo) * scale)
+}
+
 /// The per-channel curve of a Dodge (`burn = false`) or Burn stroke that ⌥ swapped from the other tool,
 /// with Protect Tones off, for one value `v` (0..1) at exposure `e` (0..1). The reference tones such a
 /// stroke much more strongly than the tool's own click (#12676); these curves are our own fits to its
@@ -140,10 +200,13 @@ fn dodge_protected(c: [f32; 3], e: f32, range: ToneRange) -> [f32; 3] {
 /// - Dodge Shadows: `v + e/2·(1 − v)` (measured at 50 % and 100 %);
 /// - Dodge Midtones: `v + 0.298·v^0.4·(1 − v)^1.09` (50 %);
 /// - Dodge Highlights: `v / (1 − e/2)`, clipped at white (50 %);
-/// - Burn Midtones: `v − e·v·(1 − v)` (50 %);
-/// - Burn Shadows: `1 − (1 − v) / (1 − e/2)`, clipped at black (50 %).
+/// - Burn Midtones: `v − e·v·(1 − v)`;
+/// - Burn Shadows: `1 − (1 − v) / (1 − e/2)`, clipped at black.
 ///
-/// `None` for the ranges and exposures that weren't measured, which keep [`tone_curve`].
+/// The last two are measured at 50 % and used at every exposure: the tool's own curves are so much
+/// weaker that a higher exposure would burn less.
+///
+/// `None` for the ranges and exposures that weren't measured, which keep the tool's own curve.
 pub fn alt_swap_tone_curve(v: f32, e: f32, range: ToneRange, burn: bool) -> Option<f32> {
     let at = |m: f32| (e - m).abs() < 1e-4;
     let v = v.clamp(0.0, 1.0);
@@ -151,8 +214,8 @@ pub fn alt_swap_tone_curve(v: f32, e: f32, range: ToneRange, burn: bool) -> Opti
         (ToneRange::Shadows, false) if at(0.5) || at(1.0) => v + e / 2.0 * (1.0 - v),
         (ToneRange::Midtones, false) if at(0.5) => v + 0.298 * v.powf(0.4) * (1.0 - v).powf(1.09),
         (ToneRange::Highlights, false) if at(0.5) => v / (1.0 - e / 2.0),
-        (ToneRange::Midtones, true) if at(0.5) => v - e * v * (1.0 - v),
-        (ToneRange::Shadows, true) if at(0.5) => 1.0 - (1.0 - v) / (1.0 - e / 2.0),
+        (ToneRange::Midtones, true) => v - e * v * (1.0 - v),
+        (ToneRange::Shadows, true) => 1.0 - (1.0 - v) / (1.0 - e / 2.0),
         _ => return None,
     };
     Some(out.clamp(0.0, 1.0))
@@ -509,6 +572,27 @@ pub fn local_blur3x3(
     let mut out = vec![0.0f32; stride * oh];
     let row = |(oy, dst): (usize, &mut [f32])| {
         let y = y0 + oy;
+        // Colour with alpha last, all neighbours inside `bounds`: the loop below in the same order
+        // of operations, without its clamps and checks per sample.
+        if ch == 4 && alpha == Some(3) && y > by0 && y + 1 < by1 && x0 > bx0 && x1 < bx1 {
+            let line = |y: usize| data[(y * w + x0 - 1) * 4..(y * w + x1 + 1) * 4].as_chunks::<4>().0;
+            let rows = [line(y - 1), line(y), line(y + 1)];
+            for (ox, px) in dst.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let mut sum = [0.0f32; 4];
+                for (src, wy) in rows.iter().zip(WEIGHTS) {
+                    for (s, wx) in src[ox..ox + 3].iter().zip(WEIGHTS) {
+                        let k = wy * wx * s[3];
+                        for (d, v) in sum.iter_mut().zip([k * s[0], k * s[1], k * s[2], k]) {
+                            *d += v;
+                        }
+                    }
+                }
+                let [r, g, b, a] = sum;
+                let own = rows[1][ox + 1];
+                *px = if a > 1e-6 { [r / a, g / a, b / a, a] } else { [own[0], own[1], own[2], a] };
+            }
+            return;
+        }
         for (ox, px) in dst.chunks_exact_mut(ch).enumerate() {
             let x = x0 + ox;
             for (dy, wy) in WEIGHTS.iter().enumerate() {
@@ -708,6 +792,10 @@ pub fn local_sharpen(
 }
 
 #[cfg(test)]
+#[path = "retouch_burn_curves_tests.rs"]
+mod burn_curves_tests;
+
+#[cfg(test)]
 #[path = "retouch_sharpen_protect_detail_tests.rs"]
 mod sharpen_protect_detail_tests;
 
@@ -798,6 +886,9 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+#[path = "retouch_burn_protect_tones_tests.rs"]
+mod burn_protect_tones_tests;
 #[cfg(test)]
 #[path = "retouch_dodge_protect_tones_tests.rs"]
 mod dodge_protect_tones_tests;
