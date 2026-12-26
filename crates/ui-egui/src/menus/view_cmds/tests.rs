@@ -1891,32 +1891,52 @@ fn japanese_opentype_checkmark_reads_every_selected_type_layer() {
     assert_eq!(checked(&app, kana), Some(true), "and the next click back on");
 }
 
-/// #32346: with no document open the Type › OpenType rows follow the font of new type and show and set its settings;
-/// with a document and no type layer they are greyed, as before.
+/// #32346: with no document open the Type › OpenType rows follow the font and style of new type and show and set its
+/// settings; with a document and no type layer they are greyed, as before.
 #[test]
 fn opentype_rows_without_a_document_set_new_type() {
     const FAMILY: &str = "OpenType No Document Mono";
     let (fractions, ornaments, kana) = ("type.openType.fractions", "type.openType.ornaments", "type.openType.kana");
     let (mut app, ctx) = app_with(0);
-    photocraft_text::shared().lock().unwrap().register_font_data_as(photocraft_text::fonts::JETBRAINS_MONO_REGULAR.to_vec(), FAMILY);
-    crate::type_tool::apply_defaults(&mut app, &json!({"font": FAMILY, "language": "en"}));
+    let semibold = {
+        let ornamented = photocraft_testkit::fonts::face_with_features(&photocraft_text::fonts::INTER_SEMIBOLD, FAMILY, &[(b"ss01", b"ornm")]).unwrap();
+        let mut engine = photocraft_text::shared().lock().unwrap();
+        engine.register_font_data_as(photocraft_text::fonts::JETBRAINS_MONO_REGULAR.to_vec(), FAMILY);
+        engine.register_font_data(ornamented);
+        engine.fonts.faces(FAMILY).into_iter().find(|face| face.weight > 500.0).unwrap().style
+    };
+    crate::type_tool::apply_defaults(&mut app, &json!({"font": FAMILY, "fontStyle": "Regular", "language": "en"}));
     let enabled = |app: &PhotocraftApp, id: &str| settled(|| crate::menus::is_enabled(app, id));
     assert!(enabled(&app, fractions));
-    assert!(!enabled(&app, ornaments), "the font has no ornaments");
-    assert!(!enabled(&app, kana), "the language is not Japanese");
+    assert!(!enabled(&app, ornaments), "the Regular face has no ornaments");
     assert_eq!(opentype_submenu_enabled(&app), Some(true));
     assert_eq!((checked(&app, fractions), checked(&app, "type.openType.standardLigatures")), (Some(false), Some(true)));
 
-    for on in [true, false, true] {
-        let held = crate::menus::facts::key(&app);
-        menu(&mut app, &ctx, fractions, json!({})).unwrap();
+    for (params, on) in [(json!({}), true), (json!({}), false), (json!({"on": true}), true), (json!({"on": true}), true)] {
+        menu(&mut app, &ctx, fractions, params).unwrap();
         assert_eq!(checked(&app, fractions), Some(on));
-        assert_ne!(crate::menus::facts::key(&app), held, "the held menu is built again with the new mark");
+        let current = settled(|| {
+            let held = (*crate::menus::model(&mut app, &ctx).bar).clone();
+            held == crate::menus::fresh_bar(&app)
+        });
+        assert!(current, "the held menu is built again for the new setting");
     }
+    assert!(menu(&mut app, &ctx, fractions, json!({"on": "false"})).is_err());
+
+    crate::type_tool::apply_defaults(&mut app, &json!({"fontStyle": semibold}));
+    assert!(enabled(&app, ornaments), "the SemiBold face has them");
+
+    // The Japanese rows also need the language, and the Character panel's buttons for them work like the rows.
+    crate::type_tool::apply_defaults(&mut app, &json!({"font": kana_italics_font(), "fontStyle": "Regular"}));
+    assert!(!enabled(&app, kana));
+    crate::type_tool::apply_defaults(&mut app, &json!({"language": "ja"}));
+    assert!(enabled(&app, kana));
+    crate::type_tool::toggle_opentype(&mut app, kana, false);
+    assert_eq!(checked(&app, kana), Some(true));
 
     app.run("file.new", json!({"width": 100, "height": 80})).unwrap();
     app.sync_views();
     assert!(!enabled(&app, fractions));
     let new_type = crate::type_tool::create_params(&app, false, &crate::type_tool::TypeSnapshot::live(&app));
-    assert_eq!(new_type["features"]["frac"], true, "{new_type}");
+    assert_eq!((&new_type["features"]["frac"], &new_type["features"]["hkna"]), (&json!(true), &json!(true)));
 }

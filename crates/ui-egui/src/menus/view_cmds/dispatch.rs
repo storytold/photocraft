@@ -401,7 +401,8 @@ pub fn show_dashed(app: &PhotocraftApp, id: &str) -> bool {
 }
 
 /// Checkmarks of the Type menu's anti-aliasing, orientation and OpenType items, for the layer the
-/// options bar and Properties show: the one being edited, else the active or a selected type layer.
+/// options bar and Properties show: the one being edited, else the active or a selected type layer. With no document
+/// open the OpenType items show the Type tool's settings ([`opentype_without_document`]).
 /// Anti-aliasing and orientation stay check items (`Some(false)`) without a type layer: a native
 /// menu can't change an item's kind in place.
 fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
@@ -423,7 +424,7 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return Some(true);
     }
     if let Some((style, tag)) = opentype_without_document(app, id) {
-        return Some(photocraft_engine::type_extra_cmds::feature_on(&style, tag));
+        return Some(new_type_shows(&style, tag));
     }
     let t = t?;
     // The style where the menu reads: the selection start while editing a range (as the Character
@@ -464,31 +465,74 @@ fn opentype_without_document(app: &PhotocraftApp, id: &str) -> Option<(photocraf
     Some((crate::type_tool::style_without_document(app)?, tag))
 }
 
+/// The mark of the row for `tag` over new type in `style`: at most one Japanese form, and Kana and Roman Italics only with
+/// Japanese as the language, as on a type layer.
+fn new_type_shows(style: &photocraft_doc::text::CharStyle, tag: &str) -> bool {
+    use photocraft_engine::type_extra_cmds::{
+        JAPANESE_FORM_TAGS, KANA_FEATURE_TAG, ROMAN_ITALIC_FEATURE_TAG, feature_on, japanese_form_of, language_is_japanese,
+    };
+    if JAPANESE_FORM_TAGS.contains(&tag) {
+        return japanese_form_of(style).tag() == Some(tag);
+    }
+    let japanese_only = matches!(tag, KANA_FEATURE_TAG | ROMAN_ITALIC_FEATURE_TAG);
+    feature_on(style, tag) && (!japanese_only || language_is_japanese(style.language.as_deref()))
+}
+
 /// Whether the font of new type has the feature `tag`, whatever the script and language: there is no text yet. The
 /// Japanese rows also need Japanese as the language, as on a type layer. While the answer is unknown (the font scan or
-/// a background job holds the font engine, a missing font) the row stays enabled, as it does for a type layer.
+/// a background job holds the font engine, a missing font) the row stays enabled.
 fn new_type_offers(mut style: photocraft_doc::text::CharStyle, tag: &str) -> bool {
     use photocraft_engine::type_extra_cmds::{JAPANESE_FORM_TAGS, KANA_FEATURE_TAG, ROMAN_ITALIC_FEATURE_TAG, language_is_japanese};
     let japanese_row = JAPANESE_FORM_TAGS.contains(&tag) || matches!(tag, KANA_FEATURE_TAG | ROMAN_ITALIC_FEATURE_TAG);
     if japanese_row && !language_is_japanese(style.language.as_deref()) {
         return false;
     }
+    let Some(mut held) = free_font_engine() else { return true };
+    name_new_type_face(&mut held.fonts, &mut style);
     style.language = None;
     let sample = photocraft_doc::TextLayer { runs: vec![photocraft_doc::text::TextRun { len: 0, style }], ..Default::default() };
-    let offered = free_font_engine().and_then(|mut held| held.fonts.opentype_features_over(&sample, None));
+    let offered = held.fonts.opentype_features_over(&sample, None);
     offered.is_none_or(|offered| offered.contains(tag) || (tag == "liga" && offered.contains("clig")))
+}
+
+/// Gives `style`, which has the Type tool's font and style only by name, the face new text gets from them: a font kept
+/// by its PostScript name, then the weight and slant of the named style (the engine's `font` and `fontStyle`
+/// parameters resolve them the same way, but wait for the font engine).
+fn name_new_type_face(fonts: &mut photocraft_text::FontDb, style: &mut photocraft_doc::text::CharStyle) {
+    if !fonts.has_family(&style.font_family) {
+        let resolved = fonts.resolve_postscript(&style.font_family);
+        if resolved.exact {
+            style.postscript_name = Some(std::mem::replace(&mut style.font_family, resolved.family));
+            (style.weight, style.italic) = (resolved.weight, resolved.italic);
+        }
+    }
+    if style.font_style.is_empty() {
+        return;
+    }
+    if let Some(face) = fonts.named_face(&style.font_family, &style.font_style) {
+        (style.weight, style.italic, style.postscript_name) = (face.weight.round() as u16, face.italic, face.postscript_name);
+    } else {
+        let guess = photocraft_text::fonts::guess_from_postscript(&format!("X-{}", style.font_style.replace(' ', "")));
+        (style.weight, style.italic, style.postscript_name) = (guess.weight, guess.italic, None);
+    }
 }
 
 /// What choosing the Type › OpenType row `id` gives with no document open, as the engine's reply on a type layer reads:
 /// `remember_opentype_result` stores it in the Type tool's settings (#32346). `None` when the engine is to answer.
 pub(crate) fn opentype_choice_without_document(app: &PhotocraftApp, id: &str, params: &Value) -> Option<Value> {
-    use photocraft_engine::type_extra_cmds::{JapaneseForm, feature_on, japanese_form_of};
+    use photocraft_engine::type_extra_cmds::{JapaneseForm, japanese_form_of};
     let (style, tag) = opentype_without_document(app, id)?;
-    if is_enabled(app, id) != Some(true) || params.as_object().is_some_and(|params| params.keys().any(|key| key != "on")) {
+    // Only a switch may be given: the engine refuses any other call without a document.
+    let switch = match params {
+        Value::Null => None,
+        Value::Object(params) if params.iter().all(|(key, value)| key == "on" && value.is_boolean()) => params.get("on").and_then(Value::as_bool),
+        _ => return None,
+    };
+    if is_enabled(app, id) != Some(true) {
         return None;
     }
-    let was_on = feature_on(&style, tag);
-    let on = params.get("on").and_then(Value::as_bool).unwrap_or(!was_on);
+    let was_on = new_type_shows(&style, tag);
+    let on = switch.unwrap_or(!was_on);
     let Some(form) = JapaneseForm::ROWS.into_iter().find(|form| form.tag() == Some(tag)) else {
         return Some(json!({"feature": tag, "on": on}));
     };
