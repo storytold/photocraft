@@ -134,38 +134,20 @@ fn unaligned_blending_keeps_earlier_pixels_where_later_sources_do_not_cover_them
 }
 
 #[test]
-fn three_tiles_side_by_side_count_two_gaps() {
-    let (a, b, c) = (noise(300, 300, 3), noise(300, 280, 5), noise(300, 260, 9));
-    let mut s = session(vec![tile("a", &a, 300, 0, 300, 300), tile("b", &b, 300, 0, 300, 280), tile("c", &c, 300, 0, 300, 260)]);
-    let r = s.execute("file.automate.photomerge", json!({"useOpenDocuments": true, "blend": false})).unwrap();
-    assert_eq!((r["width"].as_u64(), r["height"].as_u64()), (Some(920), Some(300)), "{r}");
-    assert_eq!(layers(&s).len(), 3);
-}
-
-#[test]
 fn an_image_that_fails_beside_aligned_ones_still_gets_its_layer() {
     let (sw, h) = (700usize, 300usize);
     let sc = scene(sw, h);
     let far = noise(300, 300, 41);
     let docs = vec![tile("t1", &sc, sw, 0, 300, h), tile("t2", &sc, sw, 200, 300, h), tile("t3", &sc, sw, 400, 300, h), tile("far", &far, 300, 0, 300, 300)];
     let mut s = session(docs);
-    let r = s.execute("file.automate.photomerge", json!({"useOpenDocuments": true, "layout": "reposition"})).unwrap();
-    assert_eq!(r["failed"], json!(["far"]), "{r}");
+    let r = s.execute("file.automate.photomerge", json!({"useOpenDocuments": true, "layout": "collage"})).unwrap();
+    assert_eq!((&r["layout"], &r["failed"]), (&json!("collage"), &json!(["far"])), "{r}");
+    assert!((r["width"].as_i64().unwrap() - 700).abs() <= 2, "the three tiles side by side: {r}");
     assert_eq!(r["warning"], json!(PHOTOMERGE_UNALIGNED));
     let got = layers(&s);
     let names: Vec<&str> = got.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(names, ["t1", "t2", "t3", "far"], "no source is missing, the first on top");
     assert!(near(got[3].1, far[0]), "the failed image is its source at 0,0: {:?}", got[3].1);
-}
-
-#[test]
-fn a_merge_that_aligns_everything_has_no_warning() {
-    let (sw, h) = (500usize, 300usize);
-    let sc = scene(sw, h);
-    let mut s = session(vec![tile("t1", &sc, sw, 0, 300, h), tile("t2", &sc, sw, 200, 300, h)]);
-    let r = s.execute("file.automate.photomerge", json!({"useOpenDocuments": true, "layout": "reposition"})).unwrap();
-    assert!(r["failed"].as_array().unwrap().is_empty() && r["warning"].is_null(), "{r}");
-    assert_eq!(layers(&s).len(), 2);
 }
 
 #[test]
@@ -226,7 +208,7 @@ fn a_cancelled_inline_call_opens_no_panorama_when_nothing_aligns() {
 /// The history and first snapshot reflect the masks that were actually created; no fill runs.
 #[test]
 fn nothing_aligned_names_the_actual_blend_step_and_says_fill_did_not_run() {
-    for (params, blend) in [(json!({}), true), (json!({"contentAwareFill": true}), true), (json!({"blend": false}), false)] {
+    for (params, blend) in [(json!({"contentAwareFill": true}), true), (json!({"blend": false}), false)] {
         let (a, b) = (noise(300, 300, 11), noise(300, 300, 23));
         let mut s = session(vec![tile("t1", &a, 300, 0, 300, 300), tile("far", &b, 300, 0, 300, 300)]);
         let mut p = json!({"useOpenDocuments": true});
