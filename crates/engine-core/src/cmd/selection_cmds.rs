@@ -21,6 +21,8 @@ mod color_range_performance;
 #[cfg(test)]
 mod color_range_window_tests;
 #[cfg(test)]
+mod wand_bitmap_refusal_tests;
+#[cfg(test)]
 mod wand_color_mode_tests;
 #[cfg(test)]
 mod wand_group_target_tests;
@@ -280,6 +282,9 @@ fn wand_average(px: &sel::WandPixels, (x, y): (i32, i32), size: u32) -> Option<[
 /// Layers off (#11784). The UI shows it in an error dialog with an OK button.
 pub const WAND_GROUP_TARGET_ERROR: &str = "Could not use the magic wand because the target is a group.";
 
+/// The refusal of the Magic Wand in a Bitmap document (#27202). The UI shows it in an error dialog with an OK button.
+pub const WAND_BITMAP_ERROR: &str = "The Magic Wand cannot select in Bitmap mode. Convert the image to Grayscale first.";
+
 /// Is the targeted layer the group the reference case measured: a group with layers in it, not
 /// inside another group and with no group inside it? An empty group and nested groups were not
 /// measured and keep reading the composite, as before (#11784).
@@ -288,6 +293,17 @@ fn group_target(s: &Session) -> bool {
         let top = d.active_layer.and_then(|id| d.doc.layers.iter().find(|l| l.id == id));
         top.and_then(|l| l.children()).is_some_and(|c| !c.is_empty() && !c.iter().any(|l| l.is_group()))
     })
+}
+
+/// Is the active document in Bitmap mode, where the Magic Wand is refused (#27202)?
+pub fn wand_refuses_bitmap(s: &Session) -> bool {
+    s.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Bitmap)
+}
+
+/// The `check_params` hook: the Magic Wand is refused in a Bitmap document before a floating selection drops, so that
+/// neither the selection nor the history changes (#27202).
+pub(crate) fn check_wand_mode(s: &Session, id: &str, _: &Value) -> Result<()> {
+    if id == "select.magicWand" && wand_refuses_bitmap(s) { Err(EngineError::Other(WAND_BITMAP_ERROR.into())) } else { Ok(()) }
 }
 
 fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1062,7 +1078,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.magicWand",
             "Magic Wand",
             [],
-            r##"{"x":px,"y":px,"tolerance":0..255=32,"contiguous":bool=true,"antiAlias":bool=true,"sampleAllLayers":bool=false,"sampleSize":1|3|5|11|31|51|101=1,"mode":"replace|add|subtract|intersect"="replace"} (samples the visible alpha, Quick Mask, or layer mask when that is the picture; an 8-bit Lab or CMYK document with sampleAllLayers off measures it on the active layer's own stored channels: Lightness/a/b, or the four inks with the largest difference counting; on the active layer's own pixels opacity plays no part, so a visible point selects every visible pixel within tolerance of its colour and a fully transparent point only fully transparent pixels; sampleAllLayers samples the RGB composite and compares its opacity too; a top-level group target that holds layers and no nested group, with sampleAllLayers false and no alpha, Quick Mask or layer mask shown as the picture, is refused, and the selection and history stay as they are (an empty or nested group still selects, not measured); sampleSize 1 is Point Sample, else the side of the averaged square; with mode replace a point outside the document is not sampled, so it is not refused on a group target either: it selects nothing and records a Deselect step)"##,
+            r##"{"x":px,"y":px,"tolerance":0..255=32,"contiguous":bool=true,"antiAlias":bool=true,"sampleAllLayers":bool=false,"sampleSize":1|3|5|11|31|51|101=1,"mode":"replace|add|subtract|intersect"="replace"} (samples the visible alpha, Quick Mask, or layer mask when that is the picture; an 8-bit Lab or CMYK document with sampleAllLayers off measures it on the active layer's own stored channels: Lightness/a/b, or the four inks with the largest difference counting; on the active layer's own pixels opacity plays no part, so a visible point selects every visible pixel within tolerance of its colour and a fully transparent point only fully transparent pixels; sampleAllLayers samples the RGB composite and compares its opacity too; a top-level group target that holds layers and no nested group, with sampleAllLayers false and no alpha, Quick Mask or layer mask shown as the picture, is refused, and the selection and history stay as they are (an empty or nested group still selects, not measured); sampleSize 1 is Point Sample, else the side of the averaged square; with mode replace a point outside the document is not sampled, so it is not refused on a group target either: it selects nothing and records a Deselect step; a Bitmap document is refused at any point, and the selection and history stay as they are)"##,
             has_doc,
             magic_wand
         ),

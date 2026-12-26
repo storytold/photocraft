@@ -180,6 +180,7 @@ pub fn register(install: &mut Install) {
     hooks.check_params.push(crate::vector_cmds::check_params);
     hooks.check_params.push(crate::type_dynamic_cmds::check_params);
     hooks.check_params.push(crate::type_cmds::check_params);
+    hooks.check_params.push(crate::selection_cmds::check_wand_mode);
     hooks.admit.push(crate::transform_cmds::admit_greyed_transform);
     hooks.admit.push(crate::extra_cmds::admit_transform_preset);
     hooks.prefs_applied.push(|s| crate::transform_cmds::set_budget(u64::from(s.prefs().performance.effective_memory_usage_mb()) << 20));
