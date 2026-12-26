@@ -181,7 +181,7 @@ pub struct EditState {
     pub color_balance_preserve_luminosity: Option<bool>,
     /// The matrices `edit.transform` scales given in percent resolved to, for Transform Again
     /// (#28319): the journal keeps only the percentages, which name no fixed centre. Each with how
-    /// many `edit.transform` entries the journal held before its own.
+    /// many transforms the journal held before its own.
     pub(crate) percent_scales: Vec<(usize, [f64; 6])>,
 }
 

@@ -393,6 +393,7 @@ pub(crate) fn admit_transform_preset(s: &Session, id: &str, p: &Value) -> Result
 /// limiting the transform it is the selection's own bounds, as in Photoshop, so Select All
 /// mirrors across the canvas (#6928); otherwise the content's bounds.
 fn transform_preset(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
+    let place = crate::edit_cmds::next_transform_place(s);
     // A targeted vector mask turns its own path, not the layer's pixels (and whether or not the
     // mask is linked): reuse `path.transform` for its geometry and History step.
     if let Some((id, [x0, y0, x1, y1])) = targeted_vector_mask(s, p)? {
@@ -456,6 +457,12 @@ fn transform_preset(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
             "flipVertical" => FLIP_VERTICAL,
             _ => ROTATE,
         });
+        let turned = s.execute("edit.transform", params.clone())?;
+        // Again would take a targeted colour channel for the whole layer.
+        if matches!(crate::color_channels::target(s, p), Ok(None)) {
+            crate::edit_cmds::remember_preset_transform(s, place, format!("edit.transform.{kind}"), params);
+        }
+        return Ok(turned);
     }
     s.execute("edit.transform", params)
 }
