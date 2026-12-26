@@ -367,6 +367,75 @@ fn homography_is_identity() {
     assert!(!Homography([1.0, 0.1, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]).is_identity());
 }
 
+/// A bicubic turn reads whole rows where all 16 source pixels are at hand and one clamped pixel at a
+/// time along the picture's edge. Both are the plain 4 × 4 sum, for every channel count.
+#[test]
+fn a_bicubic_turn_is_the_plain_sum_of_sixteen_pixels() {
+    use photocraft_color::{ColorMode, SampleType};
+
+    let (w, h) = (300, 40);
+    let turn = Homography([0.96, -0.28, 5.3, 0.28, 0.96, -2.7, 0.0, 0.0, 1.0]);
+    let inv = turn.inverse().unwrap();
+    for mode in [ColorMode::Grayscale, ColorMode::Rgb, ColorMode::Cmyk] {
+        let fmt = PixelFormat::new(mode, SampleType::F32, true);
+        let n = fmt.channels();
+        let mut src = Surface::new(fmt);
+        let value = |x: i32, y: i32, c: usize| 0.5 + ((x * 37 + y * 101 + c as i32 * 59) % 97) as f32 / 194.0;
+        for (x, y) in (0..h).flat_map(|y| (0..w).map(move |x| (x, y))) {
+            src.write_pixel(x, y, &(0..n).map(|c| value(x, y, c)).collect::<Vec<_>>());
+        }
+        let out = warp_surface(&src, Rect::new(0, 0, w, h), &turn, Interp::Bicubic).unwrap();
+        let b = out.content_bounds();
+        let mut checked = 0;
+        for (x, y) in (b.y0..b.y1).flat_map(|y| (b.x0..b.x1).map(move |x| (x, y))) {
+            let (u, v) = inv.apply(x as f64 + 0.5, y as f64 + 0.5);
+            // Within a pixel of the outline its antialiasing comes on top.
+            if u < 1.0 || v < 1.0 || u > w as f64 - 1.0 || v > h as f64 - 1.0 {
+                continue;
+            }
+            let (u, v) = (u - 0.5, v - 0.5);
+            let (ix, iy) = (u.floor() as i32, v.floor() as i32);
+            let (wx, wy) = (bicubic(u - ix as f64), bicubic(v - iy as f64));
+            let mut sum = vec![0.0f64; n];
+            for (i, j) in (0..4).flat_map(|j| (0..4).map(move |i| (i, j))) {
+                let (sx, sy) = ((ix - 1 + i).clamp(0, w - 1), (iy - 1 + j).clamp(0, h - 1));
+                let alpha = f64::from(value(sx, sy, n - 1));
+                for (c, s) in sum.iter_mut().enumerate() {
+                    let colour = if c == n - 1 { 1.0 } else { f64::from(value(sx, sy, c)) };
+                    *s += colour * alpha * wx[i as usize] * wy[j as usize];
+                }
+            }
+            let got = out.pixel(x, y);
+            for c in 0..n {
+                let want = if c == n - 1 { sum[c].clamp(0.0, 1.0) } else { sum[c] / sum[n - 1] };
+                assert!((f64::from(got[c]) - want).abs() < 1e-5, "{mode:?} ({x}, {y}) channel {c}: {} vs {want}", got[c]);
+            }
+            checked += 1;
+        }
+        assert!(checked > w * h / 2, "{mode:?}: only {checked} pixels checked");
+    }
+}
+
+/// The quick rows and the clamped loop add in the same order, so they agree to the last bit.
+#[test]
+fn bicubic_rows_give_the_bits_of_the_clamped_loop() {
+    let foot = Rect::new(-3, 2, 5, 9);
+    let (width, height) = (foot.width() as i32, foot.height() as i32);
+    for n in [2, 4, 5] {
+        let px: Vec<f32> = (0..width * height * n).map(|i| ((i * 7919) % 1009) as f32 / 1009.0).collect();
+        let clamped = |x: i32, y: i32, c: usize| f64::from(px[(((y - foot.y0) * width + x - foot.x0) * n) as usize + c]);
+        for (u, v) in [(-1.7, 3.3), (0.123, 4.9), (1.0, 5.0), (2.61, 6.47)] {
+            let sample = |window: Rect| {
+                let mut acc = vec![0.0f64; n as usize];
+                sample_bicubic([u, v], &px, window, &clamped, &mut acc);
+                acc.into_iter().map(f64::to_bits).collect::<Vec<_>>()
+            };
+            // An empty window has no whole rows, which leaves the clamped loop.
+            assert_eq!(sample(foot), sample(Rect::new(0, 0, 0, 0)), "{n} channels at ({u}, {v})");
+        }
+    }
+}
+
 /// A horizontal and vertical ramp, `w` × `h` at the origin.
 fn ramp_surface(fmt: PixelFormat, w: i32, h: i32) -> Surface {
     let mut s = Surface::new(fmt);

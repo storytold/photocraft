@@ -75,7 +75,9 @@ fn board_app() -> (Box<PhotocraftApp>, u64, u64, u64, u64) {
 fn move_picker_lists_artboard_then_group_then_layer() {
     let (mut app, board, folder, red, _) = board_app();
     testing::secondary_click(&mut app, [100.0, 100.0], Modifiers::NONE);
-    let rows = nesting(&app);
+    let mut rows = nesting(&app);
+    assert_eq!(rows.pop().map(|row| row.0).as_deref(), Some("Isolate Layers"));
+    rows.pop(); // the separator
     assert_eq!(names(&rows), ["Board", "Folder", "Red", "Blue"], "the board first, each layer after its parents");
     assert!(indent(&rows, "Folder") > indent(&rows, "Board"), "the group is one level in from the board");
     assert!(indent(&rows, "Red") > indent(&rows, "Folder"), "the layer is one level in from its group");
@@ -94,7 +96,9 @@ fn move_picker_lists_artboard_then_group_then_layer() {
 fn an_empty_spot_of_the_board_lists_the_board_alone() {
     let (mut app, _, _, _, _) = board_app();
     testing::secondary_click(&mut app, [250.0, 250.0], Modifiers::NONE);
-    assert_eq!(labels(&app), ["Board"]);
+    let labels = labels(&app);
+    assert_eq!(labels.len(), 3, "the board, a separator, Isolate Layers: {labels:?}");
+    assert_eq!((labels[0].as_str(), labels[2].as_str()), ("Board", "Isolate Layers"));
 }
 
 /// Without artboards, ⌘/Ctrl+right-click with another tool lists nested groups the same way; a

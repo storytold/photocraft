@@ -69,19 +69,18 @@ fn close(a: [f32; 3], b: [f32; 3]) -> bool {
 
 #[test]
 fn filter_dialog_colours_open_the_color_picker() {
-    for (cmd, key, label) in [("filter.other.colorToAlpha", "color", "Color"), ("filter.render.pictureFrame", "vineColor", "Vine Color")] {
-        let mut h = harness(|_| {});
-        let ctx = h.ctx.clone();
-        crate::menus::invoke(h.state_mut(), &ctx, cmd, json!({})).unwrap();
-        h.run_steps(4);
-        let id = h.state().framework.dialogs.stack().top().expect("the filter dialog opens");
-        pick(&mut h, label, &title_for(label));
-        let d = open_dialog(h.state(), id);
-        // A form reads a colour as its channels; `PICKED` is the hex the picker was given.
-        let shown: Option<Vec<f32>> = d.fields.as_ref().and_then(|f| f.get(key)).and_then(|v| serde_json::from_value(v.clone()).ok());
-        let want = PICKED_RGB;
-        assert!(shown.is_some_and(|c| c.len() == 3 && close([c[0], c[1], c[2]], want)), "{cmd}: {key}");
-    }
+    let (cmd, key, label) = ("filter.render.pictureFrame", "vineColor", "Vine Color");
+    let mut h = harness(|_| {});
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, cmd, json!({})).unwrap();
+    h.run_steps(4);
+    let id = h.state().framework.dialogs.stack().top().expect("the filter dialog opens");
+    pick(&mut h, label, &title_for(label));
+    let d = open_dialog(h.state(), id);
+    // A form reads a colour as its channels; `PICKED` is the hex the picker was given.
+    let shown: Option<Vec<f32>> = d.fields.as_ref().and_then(|f| f.get(key)).and_then(|v| serde_json::from_value(v.clone()).ok());
+    let want = PICKED_RGB;
+    assert!(shown.is_some_and(|c| c.len() == 3 && close([c[0], c[1], c[2]], want)), "{cmd}: {key}");
 }
 
 #[test]

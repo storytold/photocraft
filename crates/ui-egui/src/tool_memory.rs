@@ -657,6 +657,7 @@ pub fn restore(app: &mut PhotocraftApp) {
         upgrade(&mut saved);
         if let Some(saved) = saved.as_object_mut() {
             forget_reference_point(saved);
+            drop_unreadable_edges(saved);
             if !saved.is_empty()
                 && let Ok(Value::Object(mut cur)) = serde_json::to_value(&app.ui.tool_options)
             {
@@ -695,6 +696,8 @@ pub(crate) fn upgrade(value: &mut Value) {
     upgrade_eyedropper(o);
     upgrade_magnetic(o);
     upgrade_transform(o);
+    upgrade_shared_fill(o);
+    upgrade_selection_edges(o);
     if let Some(v) = o.remove("pen_rubber_band").filter(Value::is_boolean) {
         put(o, &["path_options"], "rubberBand", v);
     }
@@ -812,6 +815,24 @@ fn length_from_text(text: &str) -> Option<Value> {
     Some(json!({"value": value, "unit": unit}))
 }
 
+/// Tolerance, Contiguous and Anti-alias were one value for the Magic Wand, the Paint Bucket and the
+/// Magic Eraser, and Anti-alias for the marquees and lassos too (#27099): each takes the old value.
+/// A tool preset then applies only its own tool's keys. [`upgrade_selection_edges`], which runs next,
+/// splits `selection_anti_alias` further.
+fn upgrade_shared_fill(o: &mut Map<String, Value>) {
+    for (old, keys) in [
+        ("tolerance", &["magic_wand_tolerance", "bucket_tolerance", "magic_eraser_tolerance"][..]),
+        ("contiguous", &["magic_wand_contiguous", "bucket_contiguous", "magic_eraser_contiguous"]),
+        ("anti_alias", &["magic_wand_anti_alias", "bucket_anti_alias", "magic_eraser_anti_alias", "selection_anti_alias"]),
+    ] {
+        if let Some(v) = o.remove(old) {
+            for key in keys {
+                put(o, &[], key, v.clone());
+            }
+        }
+    }
+}
+
 fn upgrade_eyedropper(o: &mut Map<String, Value>) {
     let size = o.remove("eyedropper_size").and_then(|v| v.as_u64()).and_then(|px| u32::try_from(px).ok()).and_then(SampleSize::from_pixels);
     if let Some(size) = size.and_then(|s| serde_json::to_value(s).ok()) {
@@ -837,6 +858,22 @@ fn upgrade_magnetic(o: &mut Map<String, Value>) {
     }
 }
 
+/// The marquees and lassos shared one Feather, and one Anti-alias with Outline Fill (`selection_anti_alias`): each
+/// tool starts from the value it showed. A tool preset then applies only its own tool's.
+fn upgrade_selection_edges(o: &mut Map<String, Value>) {
+    if let Some(v) = o.remove("feather").filter(Value::is_number) {
+        for tool in Tool::ALL.into_iter().filter(|tool| ToolOptions::has_feather(*tool)) {
+            put(o, &["selection_feather"], tool.id(), v.clone());
+        }
+    }
+    if let Some(v) = o.remove("selection_anti_alias").filter(Value::is_boolean) {
+        for tool in Tool::ALL.into_iter().filter(|tool| ToolOptions::has_selection_anti_alias(*tool)) {
+            put(o, &["selection_anti_aliases"], tool.id(), v.clone());
+        }
+        put(o, &[], "shared_anti_alias", v);
+    }
+}
+
 fn upgrade_transform(o: &mut Map<String, Value>) {
     for (old, key) in [("transform_reference_point", "showReferencePoint"), ("transform_relative_position", "relativePosition")] {
         if let Some(v) = o.remove(old).filter(Value::is_boolean) {
@@ -858,6 +895,34 @@ fn upgrade_transform(o: &mut Map<String, Value>) {
     }
 }
 
+/// Drops the per-tool Feather and Anti-alias entries that don't read, in an object of tool options:
+/// one bad entry in a hand-edited or damaged file doesn't discard the other tools' values.
+pub(crate) fn drop_unreadable_edges(o: &mut Map<String, Value>) {
+    for (field, entries) in o {
+        let reads: fn(&Value) -> bool = match field.as_str() {
+            "selection_feather" => |v| v.as_f64().is_some_and(|v| v.abs() <= f64::from(f32::MAX)),
+            "selection_anti_aliases" => Value::is_boolean,
+            _ => continue,
+        };
+        if let Value::Object(entries) = entries {
+            entries.retain(|tool, v| {
+                let ok = reads(v);
+                if !ok {
+                    log::warn!("Ignoring the unreadable tool option `{field}.{tool}`: {v}");
+                }
+                ok
+            });
+        }
+    }
+}
+
+/// Keeps the per-tool Feather and Anti-alias to the entries that differ from the default, as their
+/// setters do: a tool that isn't listed has it.
+pub(crate) fn drop_default_edges(o: &mut ToolOptions) {
+    o.selection_feather.retain(|_, feather| *feather != 0.0);
+    o.selection_anti_aliases.retain(|_, on| !*on);
+}
+
 /// The values Width and Height take under a marquee or Slice tool Style: a size in px for Fixed
 /// Size, else a ratio.
 pub(crate) fn style_range(style: &str) -> std::ops::RangeInclusive<f32> {
@@ -871,10 +936,20 @@ pub(crate) fn style_range(style: &str) -> std::ops::RangeInclusive<f32> {
 /// takes the default.
 pub(crate) fn sanitize(o: &mut ToolOptions) {
     o.selection_modes.retain(|id, mode| Tool::from_id(id).is_some_and(ToolOptions::has_selection_mode) && (1..=3).contains(mode));
+    o.selection_feather.retain(|id, _| Tool::from_id(id).is_some_and(ToolOptions::has_feather));
+    o.selection_anti_aliases.retain(|id, _| Tool::from_id(id).is_some_and(ToolOptions::has_selection_anti_alias));
     let d = ToolOptions::default();
+    if !photocraft_engine::retouch_cmds::spot_healing_mode_supported(&o.spot_mode) {
+        o.spot_mode.clone_from(&d.spot_mode);
+    }
     let fit = |v: &mut f32, lo: f32, hi: f32, def: f32| *v = if v.is_nan() { def } else { v.clamp(lo, hi) };
-    fit(&mut o.tolerance, 0.0, 255.0, d.tolerance);
-    fit(&mut o.feather, 0.0, 1000.0, d.feather);
+    fit(&mut o.magic_wand_tolerance, 0.0, 255.0, d.magic_wand_tolerance);
+    fit(&mut o.bucket_tolerance, 0.0, 255.0, d.bucket_tolerance);
+    fit(&mut o.magic_eraser_tolerance, 0.0, 255.0, d.magic_eraser_tolerance);
+    for feather in o.selection_feather.values_mut() {
+        fit(feather, 0.0, 1000.0, 0.0);
+    }
+    drop_default_edges(o);
     fit(&mut o.fill_opacity, 1.0, 100.0, d.fill_opacity);
     fit(&mut o.type_size, 0.1, 1296.0, d.type_size);
     fit(&mut o.pattern_stamp_scale, 1.0, 1000.0, d.pattern_stamp_scale);
@@ -982,14 +1057,14 @@ mod tests {
     fn selected_tool_and_non_default_options_roundtrip() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.ui.tool = Tool::Lasso;
-        app.ui.tool_options.tolerance = 42.5;
+        app.ui.tool_options.magic_wand_tolerance = 42.5;
         let ctx = app.ctx().clone();
         persist(&mut app, &ctx);
 
         let saved = app.session.prefs();
         assert_eq!(saved.selected_tool, serde_json::to_value(Tool::Lasso).unwrap());
-        assert_eq!(saved.tool_options["tolerance"], Value::from(42.5));
-        assert!(saved.tool_options.get("contiguous").is_none(), "unchanged defaults are not written");
+        assert_eq!(saved.tool_options["magic_wand_tolerance"], Value::from(42.5));
+        assert!(saved.tool_options.get("magic_wand_contiguous").is_none(), "unchanged defaults are not written");
 
         let mut restored = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         restored.session.prefs.edit(|p| {
@@ -998,7 +1073,7 @@ mod tests {
         });
         restore(&mut restored);
         assert_eq!(restored.ui.tool, Tool::Lasso);
-        assert_eq!(restored.ui.tool_options.tolerance, 42.5);
+        assert_eq!(restored.ui.tool_options.magic_wand_tolerance, 42.5);
     }
 
     /// Preferences and tool presets saved before the options moved into the framework's types
@@ -1048,7 +1123,7 @@ mod tests {
         assert!(o.path_options.rubber_band);
 
         // A save after any change writes the new keys only.
-        app.ui.tool_options.tolerance = 1.0;
+        app.ui.tool_options.magic_wand_tolerance = 1.0;
         let ctx = app.ctx().clone();
         persist(&mut app, &ctx);
         let saved: Value = serde_json::from_str(&app.session.prefs_to_json()).unwrap();
@@ -1073,7 +1148,7 @@ mod tests {
     fn restore_ignores_unknown_and_malformed_tool_options() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         let original_tool = app.ui.tool;
-        let default_contiguous = ToolOptions::default().contiguous;
+        let default_contiguous = ToolOptions::default().magic_wand_contiguous;
         app.session.prefs.edit(|p| {
             p.selected_tool = Value::from("not-a-tool");
             p.tool_options = serde_json::json!({
@@ -1085,8 +1160,23 @@ mod tests {
 
         restore(&mut app);
         assert_eq!(app.ui.tool, original_tool, "an invalid selected tool leaves the current tool intact");
-        assert_eq!(app.ui.tool_options.tolerance, 42.5, "valid fields still restore");
-        assert_eq!(app.ui.tool_options.contiguous, default_contiguous, "a malformed field falls back to its default");
+        assert_eq!(app.ui.tool_options.magic_wand_tolerance, 42.5, "valid fields still restore");
+        assert_eq!(app.ui.tool_options.magic_wand_contiguous, default_contiguous, "a malformed field falls back to its default");
+    }
+
+    #[test]
+    fn restore_spot_healing_mode_only_accepts_available_modes() {
+        for (saved, expected) in [(Some("overlay"), "normal"), (Some("replace"), "replace"), (None, "normal")] {
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+            let mut options = json!({"spot_type": "proximityMatch"});
+            if let Some(saved) = saved {
+                options["spot_mode"] = json!(saved);
+            }
+            app.session.prefs.edit(|p| p.tool_options = options);
+            restore(&mut app);
+            assert_eq!(app.ui.tool_options.spot_mode, expected);
+            assert_eq!(app.ui.tool_options.spot_type, "proximityMatch", "restoring the mode leaves other settings intact");
+        }
     }
 
     /// A damaged file can't start the Patch tool with a Diffusion its options-bar field (1 to 7)

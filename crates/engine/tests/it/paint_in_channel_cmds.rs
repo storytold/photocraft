@@ -128,7 +128,9 @@ mod apply_image_darker_lighter_tests {
             assert!(apply(&mut s, bad).is_err(), "{bad} is refused");
         }
         assert_rgb(&s, 50, [200, 100, 50], "nothing changed");
-        // Calculations keeps refusing them.
+        assert!(s.active().unwrap().doc.channels.is_empty());
+        // Calculations keeps refusing them for 16-bit sources (8-bit ones take them as Normal, #14513).
+        let mut s = session("rgb", 16);
         for blending in ["darkerColor", "lighterColor"] {
             let e = s.execute("image.calculations", json!({"source1": {}, "source2": {}, "blending": blending})).unwrap_err();
             assert!(e.to_string().contains("unsupported blending"), "{e}");
@@ -987,7 +989,7 @@ mod tests {
         assert_eq!(r["documents"].as_array().unwrap().len(), 4);
         assert_eq!(s.documents().len(), 4, "original closed");
         let names: Vec<_> = s.documents().iter().map(|d| d.doc.name.clone()).collect();
-        assert_eq!(names, ["Untitled_R", "Untitled_G", "Untitled_B", "Untitled_A"]);
+        assert_eq!(names, ["Untitled_Red", "Untitled_Green", "Untitled_Blue", "Untitled_A"]);
         let v = |s: &Session, i: usize| s.documents()[i].doc.layers[0].surface().unwrap().pixel(1, 1)[0];
         assert_eq!(v(&s, 0), 1.0);
         assert!((v(&s, 1) - 128.0 / 255.0).abs() < 0.003);

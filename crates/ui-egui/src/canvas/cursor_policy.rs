@@ -141,15 +141,19 @@ pub(crate) const MAGIC_ERASER_HOTSPOT: egui::Vec2 = egui::vec2(4.6, 18.4);
 
 /// Path Selection's own pointer (#13295): the light arrow, and the solid one with ⌥ (without ⌘)
 /// where a press would land on a component (`path_components::over_component`). ⌘ keeps the light
-/// one; Precise Other Cursors (or Caps Lock, `precise`) the crosshair. `mods` and `at` are the
+/// one, ⌘⌥ gives it a small plus everywhere (#27213; with ⇧ or the Mac's Control too it was not measured
+/// and gets no plus); Precise Other Cursors (or Caps Lock, `precise`) the crosshair. `mods` and `at` are the
 /// press's while a drag runs, so the arrow does not flicker under an ⌥-drag: the components move
-/// away from the pointer only on release. Lent to a shape tool by ⌘/Ctrl
-/// (`direct_select::lends_path_selection`) it is the solid arrow everywhere (#25464).
+/// away from the pointer only on release. Lent to a shape, pen or anchor tool by its keys
+/// (`direct_select::lends_path_selection`) it is the solid arrow everywhere (#25464, #25463).
 pub(crate) fn path_selection_cursor(app: &PhotocraftApp, mods: Mods, at: Option<[f64; 2]>, precise: bool) -> Cursor {
     if precise {
         return Cursor::Painted(PaintedCursor::Crosshair);
     }
-    let solid = crate::vector_ui::is_shape_tool(app.ui.tool) || (mods.alt && !mods.cmd && at.is_some_and(|at| crate::path_components::over_component(app, at)));
+    if app.ui.tool == Tool::PathSelection && mods.cmd && mods.alt && !mods.shift && !mods.ctrl {
+        return Cursor::Painted(PaintedCursor::hollow_arrow_badged(CursorBadge::Add));
+    }
+    let solid = app.ui.tool != Tool::PathSelection || (mods.alt && !mods.cmd && at.is_some_and(|at| crate::path_components::over_component(app, at)));
     Cursor::Painted(PaintedCursor::arrow(!solid))
 }
 
@@ -357,6 +361,23 @@ pub(super) fn group_blocks(app: &PhotocraftApp, tool: Tool) -> bool {
     paints && crate::brush_refusal::group_pixels_targeted(app)
 }
 
+/// The pointer over a target the painting tool can't paint, at the document point `at`: the not-allowed sign, but the
+/// plain arrow beside the image for the Color Replacement tool on the pixels of a layer with its own Lock All (#27166).
+pub(super) fn blocked_paint_cursor(app: &PhotocraftApp, at: Option<[f64; 2]>) -> CursorIcon {
+    let beside_the_image = || {
+        let (state, [x, y]) = (app.session.active()?, at?);
+        let layer = state.active_layer.and_then(|id| state.doc.layer(id))?;
+        let (width, height) = (f64::from(state.doc.size.width), f64::from(state.doc.size.height));
+        let outside = x < 0.0 || y < 0.0 || x >= width || y >= height;
+        Some(outside && layer.locks.all && matches!(layer.content, photocraft_doc::LayerContent::Raster(_)))
+    };
+    if app.ui.tool == Tool::ColorReplacement && beside_the_image() == Some(true) && crate::brush_refusal::pixels_target(&super::paint_target(app)) {
+        CursorIcon::Default
+    } else {
+        CursorIcon::NotAllowed
+    }
+}
+
 /// Whether the painting tool shows the not-allowed cursor for its current target. The Color
 /// Replacement tool shows it on a locked layer, group or artboard (#17761, #17788) and on a target
 /// it refuses (#17784).
@@ -523,7 +544,10 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
         // #11957 checks the active layer's own Lock All for the Mixer Brush.
         return layer.locks.all;
     }
-    let blocked = matches!(layer.content, LayerContent::Text(_)) && matches!(tool, Tool::Brush | Tool::PaintBucket);
+    // The Brush keeps its tip where its press paints a new layer above the type layer (#31702).
+    let blocked = matches!(layer.content, LayerContent::Text(_))
+        && matches!(tool, Tool::Brush | Tool::PaintBucket)
+        && !crate::dialogs::rasterize_prompt::press_paints_new_layer(app, tool);
     blocked && state.doc.shown_at(path) && crate::brush_refusal::pixels_target(&super::paint_target(app))
 }
 
@@ -656,6 +680,10 @@ mod color_replacement_target_cursor_tests;
 mod color_replacement_pixel_lock_cursor_tests;
 
 #[cfg(test)]
+#[path = "color_replacement_pasteboard_cursor_tests.rs"]
+mod color_replacement_pasteboard_cursor_tests;
+
+#[cfg(test)]
 #[path = "art_history_mode_cursor_tests.rs"]
 mod art_history_mode_cursor_tests;
 
@@ -666,6 +694,10 @@ mod toning_mode_cursor_tests;
 #[cfg(test)]
 #[path = "background_eraser_target_cursor_tests.rs"]
 mod background_eraser_target_cursor_tests;
+
+#[cfg(test)]
+#[path = "hand_cursor_stays_open_tests.rs"]
+mod hand_cursor_stays_open_tests;
 
 #[cfg(test)]
 #[path = "marquee_ctrl_shift_inside_cursor_tests.rs"]

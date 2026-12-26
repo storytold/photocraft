@@ -1,0 +1,27 @@
+[package]
+name = "photocraft-ui-base"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+# What the interface crates share and that needs neither the app nor its state (photocraft#15701).
+[features]
+# Fixture catalogs and a system language that does not depend on the computer, for other crates'
+# tests; only dev-dependencies turn it on.
+testing = []
+
+[dependencies]
+craft = { workspace = true, features = ["ui"] }
+# Interface translations over the embedded craft-i18n catalogs (`build.rs`, `src/i18n.rs`).
+craft-i18n = { workspace = true }
+egui = { workspace = true }
+log = { workspace = true }
+# Whether the web build has a font for a language (`i18n::offered`).
+photocraft-text = { workspace = true }
+
+# The browser's language list (`i18n::system_lang`); already linked through craft-i18n.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+sys-locale = { version = "=0.3.2", features = ["js"] }

@@ -139,7 +139,7 @@ fn kind_label(layer: &Layer) -> String {
         return tl!("Frame").into();
     }
     match &layer.content {
-        LayerContent::Adjustment(a) => a.label().to_string(),
+        LayerContent::Adjustment(a) => a.layer_label().to_string(),
         LayerContent::Group(g) if g.artboard.is_some() => "Artboard".to_string(),
         other => format!("{} Layer", other.kind_name()),
     }
