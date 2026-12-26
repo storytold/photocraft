@@ -9,8 +9,8 @@ use craft::theme::Rgba;
 use craft::ui::canvas::{Guide, GuideColor, GuideKey};
 use craft::ui::dialog::{DialogId, DialogResult};
 use craft::ui::patterns::form_dialogs::{
-    GuideGroup, GuideLayoutDialog, GuideLayoutOptions, GuideLayoutResult, GuideLayoutValues, GuideLength, GuideRect, GuideTarget, GuideUnits, HostRequests,
-    HostedGuideLayoutDialog,
+    GuideGroup, GuideLayoutDialog, GuideLayoutOptions, GuideLayoutPreset, GuideLayoutResult, GuideLayoutValues, GuideLength, GuideRect, GuideTarget,
+    GuideUnits, HostRequests, HostedGuideLayoutDialog,
 };
 use craft::ui::runtime::env::UnitKind;
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
@@ -25,10 +25,23 @@ use crate::canvas::rulers::GuideKinds;
 const COMMAND: &str = "view.newGuideLayout";
 
 /// The saved value OK writes the layout under: the next dialog opens with it, after a restart too (#12978).
-const REMEMBERED: SaveKey = SaveKey::new("photocraft.view.newGuideLayout");
+pub(crate) const REMEMBERED: SaveKey = SaveKey::new("photocraft.view.newGuideLayout");
 
 /// The most columns or rows a remembered layout may hold.
 const MAX_COUNT: u64 = 1000;
+
+/// The remembered form of each preset in the Preset list (the names the dialog's own fields use).
+const PRESET_NAMES: [(GuideLayoutPreset, &str); 4] = [
+    (GuideLayoutPreset::Custom, "custom"),
+    (GuideLayoutPreset::FiveColumnsThreeRows, "fiveColumnsThreeRows"),
+    (GuideLayoutPreset::EightColumns, "eightColumns"),
+    (GuideLayoutPreset::TwelveColumns, "twelveColumns"),
+];
+
+/// The preset's remembered name; Custom for a preset this table does not list.
+fn preset_name(preset: GuideLayoutPreset) -> &'static str {
+    PRESET_NAMES.iter().find(|(p, _)| *p == preset).map_or("custom", |(_, name)| name)
+}
 
 /// A `"#rrggbb"` colour as drawn.
 fn rgb(hex: &str) -> Option<Color32> {
@@ -119,7 +132,7 @@ fn read_group(group: &mut GuideGroup, m: &Map<String, Value>, [count, flag, size
 }
 
 /// The remembered layout as options; whatever it lacks keeps the factory layout's value.
-fn options_of(remembered: &Value, units: &GuideUnits) -> GuideLayoutOptions {
+pub(crate) fn options_of(remembered: &Value, units: &GuideUnits) -> GuideLayoutOptions {
     let mut options = GuideLayoutOptions::default();
     let Some(m) = remembered.as_object() else { return options };
     let (w, h) = (units.width_px, units.height_px);
@@ -156,11 +169,15 @@ fn options_of(remembered: &Value, units: &GuideUnits) -> GuideLayoutOptions {
     if m.get("target").and_then(Value::as_str) == Some("selectedArtboards") {
         options.target = GuideTarget::SelectedArtboards;
     }
+    // A layout saved before presets were remembered, or with a name this version does not know, stays Custom.
+    if let Some(name) = m.get("preset").and_then(Value::as_str) {
+        options.preset = PRESET_NAMES.iter().find(|(_, n)| *n == name).map_or(GuideLayoutPreset::Custom, |(preset, _)| *preset);
+    }
     options
 }
 
 /// The layout as the app remembers it: lengths as applied pixels, percent kept, the switches beside their counts.
-fn remembered_json(o: &GuideLayoutOptions, units: &GuideUnits) -> Value {
+pub(crate) fn remembered_json(o: &GuideLayoutOptions, units: &GuideUnits) -> Value {
     let (w, h) = (units.width_px, units.height_px);
     let size = |length: Option<GuideLength>, extent: f64| length.map_or(Value::Null, |l| length_json(l, units, extent));
     json!({
@@ -182,11 +199,12 @@ fn remembered_json(o: &GuideLayoutOptions, units: &GuideUnits) -> Value {
         "centerColumns": o.center_columns,
         "clearExisting": o.clear_existing,
         "target": if o.target == GuideTarget::SelectedArtboards { "selectedArtboards" } else { "document" },
+        "preset": preset_name(o.preset),
     })
 }
 
 /// The parameters of `view.newGuideLayout`: a disabled axis or margin contributes nothing.
-fn params(o: &GuideLayoutOptions, units: &GuideUnits) -> Value {
+pub(crate) fn params(o: &GuideLayoutOptions, units: &GuideUnits) -> Value {
     let mut p = remembered_json(o, units);
     if let Some(m) = p.as_object_mut() {
         for (enabled, count, size, gap) in [(o.columns.enabled, "columns", "width", "gutter"), (o.rows.enabled, "rows", "height", "rowGutter")] {
@@ -199,7 +217,8 @@ fn params(o: &GuideLayoutOptions, units: &GuideUnits) -> Value {
         if !o.margin_enabled {
             m.insert("margin".into(), json!(0));
         }
-        for flag in ["columnsEnabled", "rowsEnabled", "marginEnabled"] {
+        // The preset is only remembered for the dialog; the command does not take it.
+        for flag in ["columnsEnabled", "rowsEnabled", "marginEnabled", "preset"] {
             m.remove(flag);
         }
     }
