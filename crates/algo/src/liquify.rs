@@ -214,6 +214,25 @@ impl PartialEq for LiquifyField {
     }
 }
 
+/// A local affine move for [`LiquifyField::apply_warp`]: at full strength a point `p` goes to
+/// `center + offset + m · (p - center)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LocalWarp {
+    pub center: [f64; 2],
+    pub radius: f64,
+    /// Row-major 2×2 matrix.
+    pub m: [[f64; 2]; 2],
+    pub offset: [f64; 2],
+}
+
+impl LocalWarp {
+    /// Where `p` goes at full strength.
+    pub fn map(&self, p: [f64; 2]) -> [f64; 2] {
+        let (dx, dy) = (p[0] - self.center[0], p[1] - self.center[1]);
+        [self.center[0] + self.offset[0] + self.m[0][0] * dx + self.m[0][1] * dy, self.center[1] + self.offset[1] + self.m[1][0] * dx + self.m[1][1] * dy]
+    }
+}
+
 /// The brush stroke in progress: the point its last segment ended at, its last dab and how far
 /// the brush has travelled along the path since that dab.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -772,6 +791,57 @@ impl LiquifyField {
         Rect::new((c[0].floor() - pad) as i32, (c[1].floor() - pad) as i32, (c[0].ceil() + pad) as i32, (c[1].ceil() + pad) as i32).intersect(&self.bounds)
     }
 
+    /// A smooth local warp (Face Reshape): inside the circle of radius `w.radius` about
+    /// `w.center` content moves toward `w.map(p)`, weighted by [`falloff`] (Density 50 %) and
+    /// held back by the freeze mask, so it fades to nothing at the rim. Composed with the field as
+    /// the brush tools are (`d'(p) = q + d(q) - p`, with `q` the first-order inverse of the
+    /// move). A warp whose numbers are not finite, or too large for the field's `f32` nodes,
+    /// changes nothing: callers refuse the input it came from
+    /// ([`crate::face_liquify::validate_landmarks`]). Returns the document area that changed.
+    pub fn apply_warp(&mut self, w: &LocalWarp) -> Rect {
+        let (c, r) = (w.center, w.radius);
+        if !(r.is_finite() && r > 0.5) {
+            return Rect::EMPTY;
+        }
+        let Some((i0, j0, i1, j1)) = self.node_span(c, r) else { return Rect::EMPTY };
+        // Every node samples the field as it was before this warp: the rows read the field and
+        // their writes land after the loop, so only the warp's box is held twice, not the whole
+        // field (a full clone per warp cost ~50 MB on a 100 MP canvas, times up to 24 warps a face).
+        let inv_cell = 1.0 / self.cell;
+        let node_row = |j: usize| -> Option<Vec<(usize, [f32; 2])>> {
+            let mut row = Vec::with_capacity(i1 - i0 + 1);
+            for i in i0..=i1 {
+                let p = self.node_pos(i, j);
+                let (dx, dy) = (p[0] - c[0], p[1] - c[1]);
+                let t2 = (dx * dx + dy * dy) / (r * r);
+                if t2.is_nan() || t2 >= 1.0 {
+                    continue;
+                }
+                let idx = j * self.w + i;
+                let k = falloff(t2, 0.5) * (1.0 - f64::from(self.freeze[idx]));
+                let t = w.map(p);
+                let q = [p[0] - k * (t[0] - p[0]), p[1] - k * (t[1] - p[1])];
+                let dq = bilinear(&self.d, self.w, self.h, (q[0] - p[0]) * inv_cell + i as f64, (q[1] - p[1]) * inv_cell + j as f64);
+                let d = [(q[0] + dq[0] - p[0]) as f32, (q[1] + dq[1] - p[1]) as f32];
+                if !(d[0].is_finite() && d[1].is_finite()) {
+                    return None;
+                }
+                row.push((idx, d));
+            }
+            Some(row)
+        };
+        let rows = j1 - j0 + 1;
+        let staged = par::map(rows, rows * (i1 - i0 + 1) > PARALLEL_DAB_NODES, |row| node_row(j0 + row));
+        // All of the warp or none of it: a few nodes left out would tear the image.
+        let Some(staged) = staged.into_iter().collect::<Option<Vec<_>>>() else { return Rect::EMPTY };
+        for (idx, d) in staged.into_iter().flatten() {
+            self.d[idx] = d;
+        }
+        // As in `dab`: each edge in f64, then converted (saturating).
+        let pad = r.ceil() + 2.0;
+        Rect::new((c[0].floor() - pad) as i32, (c[1].floor() - pad) as i32, (c[0].ceil() + pad) as i32, (c[1].ceil() + pad) as i32).intersect(&self.bounds)
+    }
+
     /// Replays strokes on a fresh field.
     pub fn from_strokes(bounds: Rect, cell: f64, strokes: &[LiquifyStroke]) -> Self {
         // Nothing cancels `Interrupt::NONE`, so the replay always completes.
@@ -787,13 +857,20 @@ impl LiquifyField {
             return None;
         }
         let mut f = LiquifyField::new(bounds, cell);
+        f.replay_with(strokes, ctl)?;
+        Some(f)
+    }
+
+    /// Applies `strokes` in order to this field, checking `ctl` as [`Self::from_strokes_with`] does
+    /// once the field is there; `None` once it is cancelled (the field then holds part of them).
+    pub fn replay_with(&mut self, strokes: &[LiquifyStroke], ctl: &Interrupt) -> Option<()> {
         for (i, s) in strokes.iter().enumerate() {
             if i > 0 && ctl.cancelled() {
                 return None;
             }
-            f.apply_stroke_with(s, ctl)?;
+            self.apply_stroke_with(s, ctl)?;
         }
-        Some(f)
+        Some(())
     }
 
     /// Catmull-Rom (bicubic) displacement at grid coordinates.

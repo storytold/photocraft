@@ -46,6 +46,7 @@ mod distort2;
 mod dust_and_scratches_window_tests;
 pub mod erase;
 pub mod exif;
+pub mod face_liquify;
 pub mod faces;
 pub mod features;
 #[cfg(test)]
