@@ -3,25 +3,62 @@
 
 use super::*;
 
-#[test]
-fn one_colour_channel_refuses_the_click_and_the_composite_erases() {
+/// A red pixel layer, with a green background colour.
+fn session(mode: &str, depth: u32) -> Session {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 16, "height": 12})).unwrap();
+    s.execute("file.new", json!({"width": 16, "height": 12, "mode": mode, "depth": depth})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
     s.execute("edit.fill", json!({"color": "#dc1e1e"})).unwrap();
     s.execute("tools.setColors", json!({"background": "#00ff80"})).unwrap();
-    s.execute("channel.target", json!({"channel": "red"})).unwrap();
-    let (doc, steps) = (s.active().unwrap().doc.clone(), s.active().unwrap().history.past_len());
-    // Followed from the Channels panel, and named in the params.
-    for p in [json!({"x": 4, "y": 4}), json!({"x": 4, "y": 4, "target": {"colors": [1]}})] {
+    s
+}
+
+/// Followed from the Channels panel, and named in the params with the composite selected there.
+#[test]
+fn one_colour_channel_refuses_the_click_and_the_composite_erases() {
+    for (depth, panel, p) in [
+        (8, "red", json!({"x": 4, "y": 4})),
+        (16, "red", json!({"x": 4, "y": 4})),
+        (32, "red", json!({"x": 4, "y": 4})),
+        (8, "composite", json!({"x": 4, "y": 4, "target": {"colors": [1]}})),
+    ] {
+        let mut s = session("rgb", depth);
+        s.execute("channel.target", json!({"channel": panel})).unwrap();
+        let (doc, steps) = (s.active().unwrap().doc.clone(), s.active().unwrap().history.past_len());
         let err = s.execute("paint.magicEraser", p.clone()).unwrap_err().to_string();
-        assert_eq!(err, MAGIC_ERASER_MASK_ERROR, "{p}");
+        assert_eq!(err, MAGIC_ERASER_MASK_ERROR, "{depth}-bit {p}");
         let st = s.active().unwrap();
-        assert!(std::sync::Arc::ptr_eq(&doc, &st.doc), "{p}: nothing changed");
-        assert_eq!(st.history.past_len(), steps, "{p}: no History step");
+        assert!(std::sync::Arc::ptr_eq(&doc, &st.doc), "{depth}-bit {p}: nothing changed");
+        assert_eq!(st.history.past_len(), steps, "{depth}-bit {p}: no History step");
+        s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+        s.execute("paint.magicEraser", json!({"x": 4, "y": 4})).unwrap();
+        let st = s.active().unwrap();
+        assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(4, 4)[3], 0.0, "{depth}-bit: erased to transparency");
     }
-    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
-    s.execute("paint.magicEraser", json!({"x": 4, "y": 4})).unwrap();
-    let st = s.active().unwrap();
-    assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(4, 4)[3], 0.0, "erased to transparency");
+}
+
+/// The click is refused before a floating selection drops.
+#[test]
+fn a_refused_click_leaves_a_floating_selection_floating() {
+    let mut s = session("rgb", 8);
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 3, "dy": 0})).unwrap();
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
+    let err = s.execute("paint.magicEraser", json!({"x": 4, "y": 4, "target": {"colors": [0]}})).unwrap_err().to_string();
+    assert_eq!(err, MAGIC_ERASER_MASK_ERROR);
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the piece still floats");
+}
+
+/// Not measured, so as before: a locked layer answers with the lock, and a CMYK ink is filled.
+#[test]
+fn a_locked_layer_and_a_cmyk_ink_keep_their_behaviour() {
+    let mut locked = session("rgb", 8);
+    locked.execute("layer.lockLayers", json!({"all": true})).unwrap();
+    let err = locked.execute("paint.magicEraser", json!({"x": 4, "y": 4, "target": {"colors": [0]}})).unwrap_err().to_string();
+    assert!(err.contains("is locked"), "{err}");
+
+    let mut cmyk = session("cmyk", 8);
+    let steps = cmyk.active().unwrap().history.past_len();
+    cmyk.execute("paint.magicEraser", json!({"x": 4, "y": 4, "target": {"colors": [0]}})).unwrap();
+    assert_eq!(cmyk.active().unwrap().history.past_len(), steps + 1, "the ink is filled");
 }

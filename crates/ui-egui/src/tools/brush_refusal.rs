@@ -102,7 +102,8 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     alert_for_press(app, tool, hidden, PressContext::Stroke)
 }
 
-/// The alert of a tool that cannot work on the edit target, whatever layer is behind it.
+/// The alert of a tool that cannot work on the edit target. `hidden`: the layer behind it is hidden, which the
+/// Magic Eraser reports ahead of a mask or colour channel.
 fn target_alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     // The Color Replacement tool's target alerts come before the hidden and locked ones (#17782).
     if tool == Tool::ColorReplacement

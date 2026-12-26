@@ -66,7 +66,7 @@ fn refuse(app: &mut PhotocraftApp, message: &str) {
     crate::dialogs::alerts::alert(app, alert_text(message));
 }
 
-/// The alert in the UI language. Literal keys, so the translation report lists both alerts for the
+/// The alert in the UI language. Literal keys, so the translation report lists every alert for the
 /// translators; `alert_keys_match_the_engine_texts` keeps them equal to the engine's texts.
 pub(crate) fn alert_text(message: &str) -> &str {
     match message {
