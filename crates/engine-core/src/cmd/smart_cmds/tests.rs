@@ -4,6 +4,8 @@ mod edge_coverage;
 mod filter_mask_paint;
 mod raster_profile;
 mod replace_fit;
+#[path = "replace_selection_tests.rs"]
+mod replace_selection_tests;
 mod selection;
 mod source_flatten;
 mod stack_cache;
