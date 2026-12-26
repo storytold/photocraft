@@ -2239,6 +2239,8 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
     let select = matches!(event, PresetEvent::Select { .. });
     Some(match panel.id {
         "patterns" if select => Act::Run("pattern.presets.select".into(), json!({"pattern": key})),
+        // A double click's first click has selected the pattern; the second opens its rename, adding no fill layer.
+        "patterns" if at.is_none() => Act::Rename(key.clone()),
         "patterns" => Act::Run("pattern.presets.apply".into(), json!({"pattern": key})),
         "gradients" if select => Act::Run("gradient.presets.select".into(), gradient_ref(json!({}), key)),
         // A double click's first click has selected the gradient; the second opens its rename (#17724).
@@ -2664,7 +2666,7 @@ fn moved_key(item_key: &str, dest: &str) -> String {
 
 /// What a command's reply changes in the panel: the selection follows a rename (of the preset, its subgroup or its
 /// folder) and a move to the preset's new folder, a delete clears it, and a new group and a new preset open their
-/// rename.
+/// rename. A pattern's key is its id, which a rename keeps.
 fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event: &PresetEvent<PresetKey>, reply: &Value, rows: &[PresetKey]) {
     // A new shape is the last of its group; its name may be shared (a defined custom shape's), so it has its own key.
     let new_shape = (panel.id == SHAPES.id && matches!(event, PresetEvent::Footer(PresetFooterEvent::New))).then(|| new_shape_key(app, reply)).flatten();
@@ -2708,7 +2710,8 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
         }
     }
     match event {
-        PresetEvent::Rename { key: PresetKey::Item(key), text, .. } if ui.selected.get(panel.id) == Some(key) => {
+        // A pattern row is keyed by id, not by name: its selection needs no change.
+        PresetEvent::Rename { key: PresetKey::Item(key), text, .. } if panel.id != PATTERNS.id && ui.selected.get(panel.id) == Some(key) => {
             // A subgroup preset keeps its qualified key, with the new name in the last segment.
             let text = if panel.id == GRADIENTS.id { gradient_component(text) } else { text.clone() };
             let renamed = match key.rfind(SUBGROUP_SEP) {
@@ -3231,3 +3234,7 @@ mod custom_shape_picker_tests;
 #[cfg(test)]
 #[path = "tool_presets_inline_rename_empty_tests.rs"]
 mod tool_presets_inline_rename_empty_tests;
+
+#[cfg(test)]
+#[path = "pattern_double_click_tests.rs"]
+mod pattern_double_click_tests;
