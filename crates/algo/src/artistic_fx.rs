@@ -1016,7 +1016,9 @@ fn apply_distort(e: &GalleryEffect, win: &mut Win, cover: Option<&[f32]>) -> boo
     match e.filter {
         F::DiffuseGlow => {
             let (amount, clear) = (g("glowAmount"), g("clearAmount"));
-            let tone: Vec<f32> = win.c.iter().map(|p| (p[0] + p[1] + p[2]) / 3.0).collect();
+            // A 32-bit pixel can hold anything, and the running sums of the blur would carry it on.
+            let tame = |tone: f32| if tone.is_nan() { 0.0 } else { tone.clamp(-1e3, 1e3) };
+            let tone: Vec<f32> = win.c.iter().map(|p| tame((p[0] + p[1] + p[2]) / 3.0)).collect();
             // The glow around light areas (#28660).
             let mut spread = tone.clone();
             blur_covered(&mut spread, cover, (w, h), GLOW_SOFTNESS);

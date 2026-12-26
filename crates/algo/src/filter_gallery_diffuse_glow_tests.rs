@@ -146,6 +146,23 @@ fn hidden_colours_do_not_glow() {
 }
 
 #[test]
+fn a_pixel_that_is_no_number_leaves_the_others_alone() {
+    let area = Rect::new(0, 0, 64, 32);
+    let glow = |broken: f32| {
+        let mut s = Surface::new(photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::F32, false));
+        s.fill_rect(area, &[0.0; 3]);
+        s.fill_rect(Rect::new(20, 0, 30, 32), &[1.0; 3]);
+        s.write_pixel(5, 16, &[broken; 3]);
+        let mut e = GalleryEffect::new(GalleryFilter::DiffuseGlow);
+        e.set("graininess", 0.0);
+        e.background = WHITE;
+        apply_tiled(&s, &FilterParams::FilterGallery { effects: vec![e] }, area, area, None, 256, Some(area)).read_region(Rect::new(30, 0, 64, 32))
+    };
+    let clean = glow(0.0);
+    assert!(clean.iter().any(|v| *v > 0.0) && glow(f32::NAN) == clean);
+}
+
+#[test]
 fn the_grain_is_even_noise_around_the_glow() {
     for (graininess, mean, brightest) in [(6.0, 9.0, 38.0), (10.0, 15.0, 63.0)] {
         let pixels = glow(|_, _| gray(0), [graininess, 0.0, 15.0], WHITE, 256);
