@@ -248,7 +248,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
 /// unchanged since it was opened or saved (#29977). Its row is greyed then and its key quiet, as in the reference;
 /// scripted and recorded steps still save. An open transform box with a change counts, since Save applies it first. A document
 /// whose file another app changed or removed (`moved_on`, asked only when it decides) can be saved, and so can one a
-/// command made with content of its own (Split Channels, Edit Contents, Open as Smart Object): it has no file yet.
+/// command made with content of its own (Split Channels, Edit Contents): it has no file yet.
 pub(crate) fn nothing_to_save(app: &PhotocraftApp, moved_on: impl FnOnce() -> bool) -> bool {
     let Some(st) = app.session.active().filter(|st| !st.is_dirty()) else { return false };
     if crate::transform_tool::unsaved_transform(app) == Some(st.doc.id) {
@@ -257,11 +257,9 @@ pub(crate) fn nothing_to_save(app: &PhotocraftApp, moved_on: impl FnOnce() -> bo
     if st.path.is_some() {
         return !moved_on();
     }
-    // The first History state tells how a document without a path came to be. One opened from bytes has its source's
-    // name; so has one from Open as Smart Object, whose smart object no file holds.
-    let entries = st.history.entries();
-    let first = entries.first().map(String::as_str);
-    first == Some("New") || (st.source_filename.is_some() && first != Some("Open As Smart Object"))
+    // Without a path: a new document, as its first History state tells, or one opened from bytes, which has its
+    // source's name.
+    st.history.entries().first().is_some_and(|first| first == "New") || st.source_filename.is_some()
 }
 
 /// [`PhotocraftApp::own_file_moved_on`] of the active document for the menus, which ask every frame: the disk is read

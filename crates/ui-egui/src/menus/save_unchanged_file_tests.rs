@@ -159,15 +159,10 @@ fn save_stays_available_for_an_unchanged_document_its_file_no_longer_holds() {
     assert_eq!(disk.borrow().get(FILE), Some(&1));
     assert!(!enabled(h.state()));
 
-    // Open as Smart Object: the new document has its source's name, but no file holds its smart object.
+    // Opened from bytes, it has its source's name and no path.
     h.state_mut().session.active_mut().unwrap().source_filename = Some("a.psd".into());
     h.state_mut().session.active_mut().unwrap().path = None;
-    assert!(!enabled(h.state()), "opened from bytes");
-    let doc = (*h.state().session.active().unwrap().doc).clone();
-    photocraft_engine::file_cmds::admit_as_smart_object(&mut h.state_mut().session, doc);
-    h.state_mut().session.active_mut().unwrap().source_filename = Some("a.psd".into());
-    assert!(!h.state().session.active().unwrap().is_dirty());
-    assert!(enabled(h.state()));
+    assert!(!enabled(h.state()));
 
     // A document a command made with content of its own has no file yet.
     h.state_mut().run("image.duplicate", json!({})).unwrap();
