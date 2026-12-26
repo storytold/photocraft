@@ -66,7 +66,7 @@ impl GlyphSource for PhotoGlyphs {
     }
 }
 
-/// What the panel shows of the document: the font ([`face`]), and whether a glyph has somewhere to go.
+/// What the panel shows of the app: the font ([`face`]), and whether a glyph has somewhere to go.
 pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool) {
     (face(app), can_insert(app))
 }
@@ -90,7 +90,8 @@ fn face(app: &PhotocraftApp) -> (String, String) {
 }
 
 /// Applies a font chosen in the panel, `was` being the face it showed before: to the selected type layers as one
-/// history state, or without one to the Type tool (#30291). While text is edited it only changes what the panel shows.
+/// history state, which new type keeps too, or without one to the Type tool (#30291). While text is edited it only
+/// changes what the panel shows.
 fn choose_face(app: &mut PhotocraftApp, was: &(String, String), (family, style): (String, String)) {
     if family != was.0 {
         photocraft_text::served::request(&family);
@@ -106,6 +107,9 @@ fn choose_face(app: &mut PhotocraftApp, was: &(String, String), (family, style):
     }
     if style != was.1 {
         props["fontStyle"] = json!(style);
+    }
+    if props == json!({}) {
+        return;
     }
     if type_tool::formatting_params(app).is_none() {
         type_tool::apply_defaults(app, &props);
