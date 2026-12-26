@@ -251,7 +251,32 @@ fn remember_range(app: &mut PhotocraftApp, a: usize, b: usize) {
     let paragraph = Some(photocraft_engine::type_cmds::paragraph_style_at(t, ba));
     let character_styles =
         doc.text_styles.character.iter().filter(|sheet| runs.iter().any(|(_, style)| style.style_sheet == Some(sheet.id))).cloned().collect();
-    app.ui.styled_text_clipboard = Some(StyledTextClipboard { text, runs, character_styles, paragraph });
+    let resolution_dpi = doc.resolution_dpi;
+    app.ui.styled_text_clipboard = Some(StyledTextClipboard { text, runs, character_styles, paragraph, resolution_dpi });
+}
+
+/// The first copied character's style and its paragraph's, for Paste Text Attributes. Between documents of different
+/// resolutions the lengths keep their size in pixels, so their points are converted (#28248); automatic leading stays
+/// automatic.
+pub(crate) fn attributes_to_paste(app: &PhotocraftApp) -> (Option<photocraft_doc::text::CharStyle>, Option<photocraft_doc::text::ParagraphStyle>) {
+    let Some(clip) = &app.ui.styled_text_clipboard else { return (None, None) };
+    let mut character = clip.runs.first().map(|(_, style)| style.clone());
+    let mut paragraph = clip.paragraph.clone();
+    let (from, to) = (clip.resolution_dpi, app.session.active().map_or(clip.resolution_dpi, |st| st.doc.resolution_dpi));
+    let scale = from / to;
+    if from != to && scale.is_finite() && scale > 0.0 {
+        if let Some(c) = &mut character {
+            c.size_pt *= scale;
+            c.leading_pt = c.leading_pt.map(|pt| pt * scale);
+            c.baseline_shift_pt *= scale;
+        }
+        if let Some(p) = &mut paragraph {
+            for pt in [&mut p.first_line_indent_pt, &mut p.start_indent_pt, &mut p.end_indent_pt, &mut p.space_before_pt, &mut p.space_after_pt] {
+                *pt *= scale;
+            }
+        }
+    }
+    (character, paragraph)
 }
 
 /// When `text` still matches the in-app styled copy, its character runs for a paste at `start`.
@@ -657,6 +682,10 @@ mod bare_caret_toggle_keys_tests;
 #[cfg(test)]
 #[path = "styled_text_clipboard_tests.rs"]
 mod styled_text_clipboard_tests;
+
+#[cfg(test)]
+#[path = "paste_attributes_resolution_tests.rs"]
+mod paste_attributes_resolution_tests;
 
 #[cfg(test)]
 #[path = "missing_glyph_runs_tests.rs"]

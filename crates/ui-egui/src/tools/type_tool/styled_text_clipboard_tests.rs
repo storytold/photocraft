@@ -236,6 +236,7 @@ fn paste_of_a_run_with_an_out_of_limit_size_still_inserts() {
         runs: vec![(5, photocraft_doc::text::CharStyle { size_pt: 5000.0, tracking: 20_000.0, underline: true, ..Default::default() })],
         character_styles: Vec::new(),
         paragraph: None,
+        resolution_dpi: 72.0,
     });
     begin_edit(&mut app, LayerId(target));
     assert!(LayerHost::new(&mut app, LayerId(target)).replace(4..4, "Hello", EditKind::Pasted).is_some(), "the paste goes through");

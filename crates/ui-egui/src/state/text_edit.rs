@@ -14,6 +14,8 @@ pub struct StyledTextClipboard {
     pub character_styles: Vec<photocraft_doc::text_styles::CharacterStyleDef>,
     /// The style of the first copied character's paragraph, for Paste Text Attributes (#28246).
     pub paragraph: Option<photocraft_doc::text::ParagraphStyle>,
+    /// The resolution of the document the text was copied in, which its lengths in points belong to (#28248).
+    pub resolution_dpi: f32,
 }
 
 /// Style choices for subsequent typing, invalidated by navigation or a document edit.

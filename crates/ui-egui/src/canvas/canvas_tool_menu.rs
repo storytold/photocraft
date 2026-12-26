@@ -2951,16 +2951,17 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str, editing: b
         // the edit session's history state.
         PASTE_TEXT_ATTRIBUTES if editing => {
             let mut p = crate::type_tool::formatting_params(app).ok_or("No type to format")?;
+            let (character, paragraph) = crate::type_tool::insertion_style::attributes_to_paste(app);
             if let Some([start, end]) = crate::type_tool::selected_range(app) {
                 p["range"] = json!([start, end]);
-                if let Some((_, style)) = app.ui.styled_text_clipboard.as_ref().and_then(|c| c.runs.first()) {
+                if let Some(style) = &character {
                     p["style"] = pasted_char_style_json(style);
                 }
             } else {
                 let caret = app.ui.text_edit.as_ref().map_or(0, |e| e.caret);
                 p["range"] = json!([caret, caret]);
             }
-            if let Some(paragraph) = app.ui.styled_text_clipboard.as_ref().and_then(|c| c.paragraph.as_ref()) {
+            if let Some(paragraph) = &paragraph {
                 p["paragraph"] = photocraft_engine::type_cmds::pasted_paragraph(paragraph);
             }
             crate::type_tool::insertion_style::run_keeping_caret_style(app, PASTE_TEXT_ATTRIBUTES, p)?;
@@ -3644,8 +3645,13 @@ mod type_edit_menu_paste_attributes_tests {
             ed.anchor = 2;
             ed.caret = 2;
         }
-        app.ui.styled_text_clipboard =
-            Some(StyledTextClipboard { text: "wrold".into(), runs: vec![(5, regular_style)], character_styles: Vec::new(), paragraph: None });
+        app.ui.styled_text_clipboard = Some(StyledTextClipboard {
+            text: "wrold".into(),
+            runs: vec![(5, regular_style)],
+            character_styles: Vec::new(),
+            paragraph: None,
+            resolution_dpi: 72.0,
+        });
         assert!(available(&app, &menu, PASTE_TEXT_ATTRIBUTES));
 
         // Select All and choose Paste Text Attributes: Faux Bold clears, characters stay, edit stays live.
@@ -3663,7 +3669,8 @@ mod type_edit_menu_paste_attributes_tests {
 
         // Plain clipboard text with no runs keeps the selection's attributes.
         app.run("type.setStyle", json!({"layer": layer, "fauxBold": true})).unwrap();
-        app.ui.styled_text_clipboard = Some(StyledTextClipboard { text: "plain".into(), runs: Vec::new(), character_styles: Vec::new(), paragraph: None });
+        app.ui.styled_text_clipboard =
+            Some(StyledTextClipboard { text: "plain".into(), runs: Vec::new(), character_styles: Vec::new(), paragraph: None, resolution_dpi: 72.0 });
         assert!(open_here(&mut app, Tool::Type, [150.0, 100.0]));
         choose(&mut app, &ctx, PASTE_TEXT_ATTRIBUTES);
         assert!(app.ui.canvas_tool_menu.is_none(), "reopened menu handled Paste Text Attributes");
