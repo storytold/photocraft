@@ -404,6 +404,10 @@ pub fn show_dashed(app: &PhotocraftApp, id: &str) -> bool {
 /// menu can't change an item's kind in place.
 fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     let t = crate::type_tool::target_text(app);
+    if id == "type.warpText" {
+        let single = app.ui.text_edit.is_none() && app.session.active().is_some_and(|state| state.selected_layers().len() == 1);
+        return Some(single && t.and_then(|text| text.warp.as_ref()).is_some_and(|warp| warp.style != "warpNone"));
+    }
     if let Some(k) = id.strip_prefix("type.antiAlias.") {
         return Some(t.is_some_and(|t| photocraft_engine::type_extra_cmds::aa_name(t.antialias) == k));
     }
@@ -941,6 +945,10 @@ fn apply_params(current: f32, p: &Value) -> Result<f32, String> {
     }
     Ok(crate::canvas::document_display::kept_angle(f64::from(r)) as f32)
 }
+
+#[cfg(test)]
+#[path = "../warp_text_check_tests.rs"]
+mod warp_text_check_tests;
 
 #[cfg(test)]
 #[path = "../window_menu_preset_panels_tests.rs"]
