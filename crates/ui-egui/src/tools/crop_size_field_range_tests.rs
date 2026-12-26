@@ -1,6 +1,6 @@
-//! #19770: in W x H x Resolution mode the Crop tool's W and H fields take 1 to 300000 pixels at the Resolution field,
-//! in the field's own unit (0.003 to 1000 inches at 300 px/in). A typed length past the top keeps the closest end, one
-//! under the bottom brings back the length from before the edit (#27137), and either raises one alert.
+//! #19770, #27137: in W x H x Resolution mode at 300 px/in the Crop tool's W and H fields take 0.003 to 1000 inches, in
+//! the field's own unit. A longer entry keeps the longest length and a shorter one the length from before the edit; once
+//! the field is left, one alert says so.
 
 use craft::draw::ui::crop::{CropLength, CropRatio};
 use craft::ui::runtime::env::UnitKind;
@@ -12,7 +12,7 @@ use photocraft_doc::{Color, ColorMode, Document, SampleType, Size};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
-/// The measured range at 300 px/in, in inches.
+/// The measured range, in inches.
 const INCHES: std::ops::RangeInclusive<f64> = 0.003..=1000.0;
 
 /// A 200 x 100 document with the Crop tool in W x H x Resolution mode, W and H set to 2 x 1 of `unit`; the harness
@@ -80,28 +80,24 @@ fn an_out_of_range_length_alerts_once_and_keeps_a_value_in_range() {
     ];
     for (unit, field, typed) in cases {
         let mut h = harness(unit);
-        let before = kept(&h, field);
         type_into(&mut h, field, typed);
         h.run_steps(5);
         let length = kept(&h, field);
         assert_eq!(length.unit, unit, "{field} {typed} {unit:?}: the field keeps its unit");
+        // The longest length in the field's unit, up to half a step of the field's decimals off, or the length `harness`
+        // set.
         let per_inch = unit.per_inch(72.0).expect("a physical unit");
         let typed_inches = typed.parse::<f64>().unwrap() / per_inch;
-        if typed_inches < *INCHES.start() {
-            assert_eq!(length, before, "{field} {typed} {unit:?}: the length from before the edit comes back");
-        } else {
-            // The closest end, in the field's unit; the kept value may be rounded to the field's decimals, so it may
-            // sit up to half a step from the end.
-            let closest = *INCHES.end() * per_inch;
-            let step = 10f64.powi(-((*unit.decimals().end()).max(2) as i32));
-            assert!((length.value - closest).abs() <= step / 2.0, "{field} {typed} {unit:?}: kept {} {unit:?}, the closest end is {closest}", length.value);
-        }
+        let set = if field == "Width" { 2.0 } else { 1.0 };
+        let expected = if typed_inches < *INCHES.start() { set } else { *INCHES.end() * per_inch };
+        let step = 10f64.powi(-((*unit.decimals().end()).max(2) as i32));
+        assert!((length.value - expected).abs() <= step / 2.0, "{field} {typed} {unit:?}: kept {} {unit:?}, not {expected}", length.value);
         let open = crate::dialogs::alerts::alerts(h.state());
         assert_eq!(open.len(), 1, "{field} {typed} {unit:?}: one alert for one typed commit");
         crate::dialogs::testing::confirm(h.state_mut(), open[0]).unwrap();
         h.run_steps(5);
         assert!(crate::dialogs::alerts::alerts(h.state()).is_empty(), "{field} {typed} {unit:?}: OK closes the alert and later passes don't reopen it");
-        assert_eq!(kept(&h, field), length, "{field} {typed} {unit:?}: the kept value stays after OK");
+        assert_eq!(kept(&h, field), length, "{field} {typed} {unit:?}: the value stays after OK");
     }
 }
 

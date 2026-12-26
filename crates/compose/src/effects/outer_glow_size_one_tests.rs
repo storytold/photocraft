@@ -44,8 +44,8 @@ fn map(size: f32, spread: f32) -> Map {
     glow_map(&document_shape(), &glow(size, spread), false, (0, 0))
 }
 
-/// What `glow_map` paints for an outer Softer glow through the plain box blur, the path every
-/// glow but Size 1 / Spread 0 takes, with today's Range transfer. The guards below compare with
+/// What `glow_map` paints for an outer Softer glow through the plain box blur, with today's
+/// Range transfer. The guards below compare with
 /// it instead of pinned numbers, so they follow this PR's gate and not the transfer, which main
 /// retunes on its own (#15871).
 fn plain_blur_map(shape: &Map, g: &Glow) -> Map {
@@ -117,8 +117,28 @@ fn sizes_zero_three_and_ten_keep_the_measured_profiles() {
     }
 }
 
-/// Every other case keeps its map: the Size 1 kernel is taken only by the Softer Outer Glow of
-/// Size 1 with Spread 0. Sizes 0, 0.5, 1.5, 2, 3, 10, 20 and 250 still take the plain blur, and
+/// #26289: a single-pixel blur remainder after whole-pixel spread gets the same falloff as
+/// Size 1 / Spread 0, outside the dilated shape.
+#[test]
+fn one_pixel_remainder_after_spread_uses_size_one_kernel() {
+    let shape = document_shape();
+    for (size, spread, radius) in [(5.0, 0.89, 4), (3.0, 0.5, 2), (2.0, 0.5, 1)] {
+        let g = glow(size, spread);
+        let m = glow_map(&shape, &g, false, (0, 0));
+        let outside = 74 - radius;
+        assert!(m.get(200, outside) > 0.0, "Size {size}, Spread {spread}: the first pixel outside spread glows");
+        assert!(m.get(200, outside) < m.get(200, outside + 1), "the edge falls off beyond spread");
+        assert_eq!(m.get(200, outside - 1), 0.0, "the Size 1 falloff is one pixel wide");
+        let expected = size_one_map(&dilate(&shape, radius as f32), &g);
+        assert_eq!(bit_hash(&m), bit_hash(&expected), "Size {size}, Spread {spread}: convolve the spread shape");
+    }
+    for (size, spread) in [(5.0, 1.0), (5.0, 0.6), (3.5, 0.5)] {
+        let g = glow(size, spread);
+        assert_eq!(bit_hash(&glow_map(&shape, &g, false, (0, 0))), bit_hash(&plain_blur_map(&shape, &g)), "other remainders keep the plain blur");
+    }
+}
+
+/// Every other case keeps its map. Sizes 0, 0.5, 1.5, 2, 3, 10, 20 and 250 without Spread take the plain blur, and
 /// the Precise technique at Size 1, a Size 1 glow with Spread 50 % and the Inner Glow of Size 1
 /// (main's #14924 arm, re-pinned below) keep the maps `glow_map` gave on main before the fix.
 #[test]

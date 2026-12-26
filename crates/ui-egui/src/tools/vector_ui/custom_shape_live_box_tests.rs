@@ -76,9 +76,8 @@ fn drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2]) {
 }
 
 /// A handle drag on the handle at `at`: the press lands `press` outside it (3 px, so a corner-radius widget
-/// never takes it), and the cursor moves `delta` from there. A corner or side keeps the grab offset — it moves by
-/// the cursor's delta rather than to the cursor (craft-libs `4a52a22e7` and `50a18d6649`) — so the box moves
-/// exactly `delta`.
+/// never takes it), and the cursor moves `delta` from there. Corners and sides keep the grab offset — they move
+/// by the cursor's delta rather than to the cursor (sides since #28326) — so the box moves exactly `delta`.
 fn drag_handle(app: &mut PhotocraftApp, at: [f64; 2], press: [f64; 2], delta: [f64; 2]) {
     drag(app, [at[0] + press[0], at[1] + press[1]], [at[0] + press[0] + delta[0], at[1] + press[1] + delta[1]]);
 }
