@@ -334,6 +334,11 @@ impl CanvasTool for PenPass<'_> {
     }
 }
 
+/// Do two drafts have the same number of knots, anchors, smooth flags and closed state? Only the handles may differ.
+fn same_anchors(a: &EditSubpath, b: &EditSubpath) -> bool {
+    a.closed == b.closed && a.knots.len() == b.knots.len() && a.knots.iter().zip(&b.knots).all(|(x, y)| x.anchor == y.anchor && x.smooth == y.smooth)
+}
+
 /// After the run: the owner check, then what each tool reported. Every tool is drained, whichever is selected: a tool
 /// switch ends the Pen's gesture with an event of the old tool.
 pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response: &ToolHostResponse) {
@@ -346,9 +351,10 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
     let before = app.ui.pen.as_ref().map(|p| p.draft.clone());
     let events = state.pen.take_events();
     let presses = craft::ui::runtime::pointer::press_state(app.ctx());
-    // The Curvature Pen's press on an anchor of its draft reports the draft as it was: every other press changes it.
-    let grabbed =
-        presses.press.is_some() && events.iter().any(|e| matches!(e, PenEvent::Edit(EditEvent::Update { value, .. }) if before.as_ref() == Some(value)));
+    // The Curvature Pen's press on an anchor of its draft leaves the anchors alone: every other press changes them. The
+    // handles may differ (the press solves the curve again, which a Ctrl/Cmd-drag left undone).
+    let grabbed = presses.press.is_some()
+        && events.iter().any(|e| matches!(e, PenEvent::Edit(EditEvent::Update { value, .. }) if before.as_ref().is_some_and(|b| same_anchors(b, value))));
     apply_pen(app, events);
     if grabbed && let Some(pen) = app.ui.pen.as_mut().filter(|p| p.curvature && (p.live_layer || p.live_path)) {
         pen.pressed_anchor = true;
@@ -359,9 +365,13 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
     if presses.buttons.is_empty() && (changed || presses.release.is_some()) {
         pen::sync_live_layer_from_draft(app);
         pen::sync_live_path_from_draft(app);
-        if let Some(pen) = app.ui.pen.as_mut() {
-            pen.pressed_anchor = false;
-        }
+    }
+    // No button is down: the press that marked an anchor is over, even when it ended by a cancel that left the draft as it
+    // was and reported no release.
+    if presses.buttons.is_empty()
+        && let Some(pen) = app.ui.pen.as_mut()
+    {
+        pen.pressed_anchor = false;
     }
     end_for_other_tool(app);
     if presses.press.is_some() {

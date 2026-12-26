@@ -103,6 +103,16 @@ fn drawing_steps_undo_and_redo_anchor_by_anchor() {
 }
 
 #[test]
+fn a_click_on_a_draft_anchor_after_a_command_drag_is_not_a_handle_drag() {
+    let mut app = app(craft::draw::ui::VectorMode::Path);
+    draw(&mut app, &ANCHORS[..4]);
+    // The Ctrl/Cmd-drag leaves the draft unsolved; the next press on an anchor solves it again, so its handles change.
+    assert_eq!(added(&mut app, |a| drag(a, ANCHORS[1], [250.0, 200.0], Modifiers::COMMAND)), ["Drag Anchor Point"]);
+    pause(&mut app);
+    assert_eq!(added(&mut app, |a| click(a, ANCHORS[2])), ["Drag Anchor Point"]);
+}
+
+#[test]
 fn edits_of_a_finished_path_have_the_measured_names() {
     let mut app = app(craft::draw::ui::VectorMode::Path);
     draw(&mut app, &ANCHORS[..3]);
