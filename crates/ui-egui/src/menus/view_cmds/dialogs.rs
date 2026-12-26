@@ -2789,7 +2789,9 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             }))
         }
         "view.newGuideLayout" => Some(crate::guide_layout_ui::open(app).map(opened).ok_or_else(|| "no document".into())),
-        "type.warpText" => Some(crate::dialogs::open_command_dialog(app, id, label).map(opened)),
+        "type.warpText" => {
+            Some(crate::filter_dialog::refuse_locked_warp_text(app).and_then(|()| crate::dialogs::open_command_dialog(app, id, label)).map(opened))
+        }
         "file.scripts.loadFilesIntoStack" => Some(Ok(json!({"dialog": crate::stack_dialog::open(app).value().to_string()}))),
         // Merge to HDR Pro starts with its source dialog; its OK opens the settings form (#14010). The web build keeps
         // the settings form: its picker answers with file contents, which the source list (paths) cannot hold.

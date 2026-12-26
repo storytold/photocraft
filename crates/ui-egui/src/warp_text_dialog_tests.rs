@@ -252,3 +252,14 @@ fn a_position_locked_layer_is_still_warped_while_its_text_is_edited() {
     confirm(&mut app, id);
     assert!(warp(&app).is_some());
 }
+
+/// Record Again and an Actions step open the same editor on a saved step, whatever the selected layer's lock: the run
+/// decides, so the settings stay editable.
+#[test]
+fn a_saved_warp_text_step_opens_its_editor_over_a_position_locked_selection() {
+    let mut app = app_with_type();
+    app.run("layer.lockLayers", json!({"position": true})).unwrap();
+    let dialog = crate::panels::actions::open_recorded_editor(&mut app, "type.warpText", &flag()).expect("the editor opens");
+    assert!(app.framework.dialogs.get_by_id::<HostedParamDialog>(dialog).is_some());
+    assert_eq!(app.framework.dialogs.open_dialogs().len(), 1, "the editor, no alert");
+}

@@ -1279,15 +1279,20 @@ pub fn open_previewing(app: &mut PhotocraftApp, command: &str) -> Result<DialogI
     open_as(app, command, true, None)
 }
 
-fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
-    // Warp Text on a type layer with a locked position: the alert says so instead of the dialog (#32434).
-    if command == "type.warpText"
-        && let Some(targets) = crate::type_tool::formatting_params(app)
+/// Choosing Type › Warp Text… on a type layer with a locked position: the alert says so instead of the dialog
+/// (#32434). It judges the layers the menu will warp (the edited text or the selected type layers) and belongs to that
+/// entry alone: Record Again and an Actions step open the same editor on a saved step, which the run decides later.
+pub(crate) fn refuse_locked_warp_text(app: &mut PhotocraftApp) -> Result<(), String> {
+    if let Some(targets) = crate::type_tool::formatting_params(app)
         && let Some(message) = photocraft_engine::type_extra_cmds::warp_text_refusal(&app.session, &targets)
     {
         crate::dialogs::alerts::alert(app, tl!(message));
         return Err(message.into());
     }
+    Ok(())
+}
+
+fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
     let mut params = params(app, command, spec.params);
     if command == "layer.frame.convert" && layer.is_some() {
