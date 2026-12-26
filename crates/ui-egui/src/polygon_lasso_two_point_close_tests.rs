@@ -86,6 +86,12 @@ fn alerts(h: &H) -> usize {
     crate::dialogs::alerts::alerts(h.state()).len()
 }
 
+/// Selects `OLD` again; the History length after it.
+fn select_old(h: &mut H) -> usize {
+    h.state_mut().run("select.rect", json!({"x": OLD.x0, "y": OLD.y0, "width": OLD.width(), "height": OLD.height()})).unwrap();
+    history(h).0
+}
+
 /// The first vertex with `m` held (which latches the operation), the second plain.
 fn two_vertices(h: &mut H, m: Modifiers) {
     click(h, 50.0, 50.0, m);
@@ -130,14 +136,21 @@ fn a_two_vertex_close_selects_nothing_and_warns_in_new_mode_only() {
     assert_eq!(alerts(&h), 0, "Enter answers OK");
     assert_eq!(history(&h).0, before.0 + 2, "OK adds no step");
 
+    let steps = select_old(&mut h);
     click(&mut h, 50.0, 50.0, Modifiers::NONE);
     double_click(&mut h, 150.0, 60.0);
+    assert!(!h.state().canvas_tools.selection.outline_open(), "New: the double-click closed the outline");
+    assert_eq!(selection(&h), None, "New, closed by a double-click: the old selection is gone");
+    assert_eq!(history(&h), (steps + 1, Some("Polygonal Lasso".into())), "New, closed by a double-click: one step");
     assert_eq!(alerts(&h), 1, "New, closed by a double-click: the warning again");
     enter(&mut h);
     assert_eq!(alerts(&h), 0, "Enter answers OK");
 
+    let steps = select_old(&mut h);
     let reply = h.state_mut().run("select.lasso", json!({"points": [[50, 50], [150, 60]], "polygonal": true})).unwrap();
-    assert_eq!(reply["selected"], json!(false), "the script ran and selected nothing");
+    assert_eq!(reply["selected"], json!(false), "the script selected nothing");
+    assert_eq!(selection(&h), None, "the script removed the old selection");
+    assert_eq!(history(&h), (steps + 1, Some("Polygonal Lasso".into())), "the script: one step");
     assert_eq!(alerts(&h), 0, "a script gets no alert");
 }
 
