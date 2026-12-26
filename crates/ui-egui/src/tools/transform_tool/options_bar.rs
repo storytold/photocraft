@@ -63,9 +63,9 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let mut guides = app.ui.tool_options.warp_guides;
     let mut guide_alert: Option<RangeAlert> = None;
     let smart_object_bar = shows_smart_object_bar(app, &t);
-    // Several layers or a group keep the warp switch greyed in its place, as the reference does (#18499); a lone mask
-    // or channel and Content-Aware Scale keep it hidden.
-    let warp_greyed = t.content_aware.is_none() && warp_refusal(app).is_some();
+    // Several layers or a group keep the warp switch greyed in its place (#18499).
+    // A frame clip and Content-Aware Scale keep it hidden.
+    let warp_greyed = t.content_aware.is_none() && !crate::frame_tool::frame_transform(&t) && warp_refusal(app).is_some();
     // A 32-bit document lists Bicubic greyed; the session opened at Bilinear in its place (#17881).
     let unavailable = depth_unavailable_interpolations(app);
     let out = {

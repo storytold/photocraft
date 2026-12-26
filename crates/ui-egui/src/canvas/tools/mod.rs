@@ -620,6 +620,17 @@ impl CanvasTool for Preflight<'_, '_> {
             // The Control+Alt resize drag changes the brush, not the layer: it runs where a stroke would be refused
             // (a hidden layer, a Clone Stamp without a source), as quick pick does before it.
             let resizes = crate::brush_resize::PaintResize::chord(tool, pointer.button, pointer.mods);
+            if !resizes
+                && pointer.mods.alt
+                && (tool == Tool::Move || (pointer.mods.cmd && takes_command_stand_in(tool)))
+                && self.scope.with_app(|app| crate::move_ui::native_copy_unsupported(app))
+            {
+                self.scope.with_app(|app| {
+                    app.ui.status = crate::move_ui::COPY_SET_DRAG_UNSUPPORTED.into();
+                    app.ui.status_error = true;
+                });
+                return ToolAction::Done;
+            }
             if !resizes && self.refused(pointer, at) {
                 return ToolAction::Done;
             }
@@ -687,6 +698,12 @@ impl CanvasTool for Preflight<'_, '_> {
     }
 
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        if cx.mods.alt
+            && (self.tool == Tool::Move || (cx.mods.cmd && takes_command_stand_in(self.tool)))
+            && self.scope.with_app(|app| crate::move_ui::native_copy_unsupported(app))
+        {
+            return craft::behavior::CursorIcon::Default.into();
+        }
         self.inner.cursor(cx)
     }
 
@@ -781,7 +798,9 @@ impl Preflight<'_, '_> {
             // the selection picks nothing while a layer is active (#27053); with none, it picks.
             // ⌘ flips Auto-Select only in the Move tool itself, not in the Move that ⌘ summons (#9619).
             let flip = mods.cmd && app.ui.tool == Tool::Move;
-            let picks = tool == Tool::Move && !crate::move_ui::press_inside_selection(app, at) && app.ui.tool_options.move_auto_select != flip;
+            let picks = tool == Tool::Move
+                && !crate::move_ui::press_keeps_target(app, crate::move_ui::inside_selection(app, at))
+                && app.ui.tool_options.move_auto_select != flip;
             // The Spot Healing Brush's Alt-click heals nothing whatever the target is, so its alert comes before the
             // target-painting refusals (#12563).
             let refused = crate::retouch_ui::spot_healing_alt_click(app, tool, mods)

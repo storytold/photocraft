@@ -287,7 +287,12 @@ pub(crate) fn display_doc_live(app: &mut PhotocraftApp, idx: usize, live: LivePr
     if let (Some(t), Some(pv)) = (&app.ui.transform, &app.transform_preview)
         && app.session.active_index() == Some(idx)
         && pv.ready()
+        && (pv.channel.is_none() || crate::transform_tool::uses_live_mask(app))
         && pv.doc.id == st.doc.id
+        // This document hides the layers normally drawn as a moving RGB
+        // picture. A linked mask replaces that picture, so its fallback
+        // must keep the original stack visible if the texture is unavailable.
+        && super::channel_transform_preview::linked_mask_layer(app, idx).is_none()
         && st.doc.layer(photocraft_doc::LayerId(t.layer)).is_some()
     {
         // The live mask frame first: it brings the preview's document up to an edit made while the box is open, which

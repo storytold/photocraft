@@ -767,6 +767,23 @@ fn start_costly_drag(app: &mut PhotocraftApp) {
     let _ = super::display_doc(app, 0);
 }
 
+#[test]
+fn a_costly_document_keeps_its_isolated_alpha_move_preview() {
+    let mut app = banded();
+    assert!(costly(&app, None));
+    app.run("select.rect", json!({"x": 2048, "y": 64, "width": 16, "height": 16})).unwrap();
+    app.run("channel.new", json!({"name": "Move target", "fill": "selection"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    let before = app.session.active().unwrap().doc.clone();
+
+    start_costly_drag(&mut app);
+    assert!(!super::snapshot_drag(&app));
+    let (shown, _) = super::display_doc(&mut app, 0).unwrap();
+    assert_eq!(shown.layers, before.layers);
+    assert_eq!(shown.channels[0].surface.sample_channel(2150, 96, 0), 1.0);
+    assert_eq!(shown.channels[0].surface.sample_channel(2050, 66, 0), 0.0);
+}
+
 /// A setup step of a costly-drag case.
 type Setup = fn(&mut PhotocraftApp);
 
@@ -960,7 +977,10 @@ fn a_snapshot_uploads_straight_alpha_the_way_the_canvas_does() {
     let mut app = banded();
     start_costly_drag(&mut app);
     let (tx, rx) = std::sync::mpsc::channel();
-    app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).expect("a snapshot").rx = Some(rx);
+    let snapshot = app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).expect("a snapshot");
+    // The input frames may already have uploaded the real picture on the app's context.
+    snapshot.textures.clear();
+    snapshot.rx = Some(rx);
     let mut px = photocraft_raster::scratch::take(1, [0.0; 4]);
     px[0] = [1.0, 0.0, 0.0, 0.5];
     tx.send(photocraft_compose::Buffer { rect: Rect::new(0, 0, 1, 1), px }).unwrap();
@@ -1010,12 +1030,14 @@ fn a_costly_drag_shows_a_snapshot_and_its_drop_redraws_where_the_layers_land() {
     let m = egui::Modifiers::NONE;
     crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 2048.0, y: 64.0, pressure: 1.0 }, m);
     crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 2148.0, y: 94.0, pressure: 1.0 }, m);
+    // The input frames may already have received the render. Hold it while checking the pending state.
+    let already_rendered = app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).expect("a snapshot").picture.take();
     assert!(super::display_doc(&mut app, 0).is_none(), "the canvas is unchanged until the snapshot arrives");
     assert!(super::snapshot_drag(&app), "no arrow: a snapshot is on its way");
 
     let s = app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).expect("a snapshot");
     let rect = s.rect;
-    let buf = s.rx.take().unwrap().recv_timeout(std::time::Duration::from_secs(120)).expect("the snapshot render");
+    let buf = already_rendered.unwrap_or_else(|| s.rx.take().unwrap().recv_timeout(std::time::Duration::from_secs(120)).expect("the snapshot render"));
     let (w, h) = (buf.rect.width() as usize, buf.rect.height() as usize);
     assert!(w <= super::SNAPSHOT_SIDE as usize && h <= super::SNAPSHOT_SIDE as usize, "reduced: {w}×{h}");
     let at = |x: i32, y: i32| {
@@ -1260,6 +1282,9 @@ fn pattern_preview_drag_wraps_pixels_across_the_canvas_edge() {
     assert!(blue(committed, 2) && !blue(committed, 30), "release commits the wrap");
 }
 
+#[path = "channel_merge_tests.rs"]
+mod channel_merge_tests;
+
 /// Two views on monitors with different profiles each show the snapshot in their own colours,
 /// and a profile changed mid-drag converts it again: the picture is kept, and each display gets a
 /// texture of its own.
@@ -1489,26 +1514,37 @@ fn selection_ctrl_drag_copies_and_moves_mask_on_adjustment_layer() {
     app.ui.tool_options.move_auto_select = false;
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
-    assert!(super::moves_selected_pixels_with(&app, Tool::Move), "Move floats selected mask on adjustment layer");
+    assert_eq!(super::channel_target(&app), Some(super::MoveTarget::Mask(id)));
+    // A cut fills the vacated mask samples with the background swatch.
+    app.session.tools.background = [1.0; 4];
     let mask_at = |doc: &photocraft_doc::Document, x, y| doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(x, y, 0);
+    let move_patch = |app: &mut PhotocraftApp, [x, y]: [f64; 2], [to_x, to_y]: [f64; 2], alt| {
+        let st = app.session.active().unwrap();
+        let before = st.doc.clone();
+        let history = st.history.past_len();
+        let mods = egui::Modifiers { command: true, mac_cmd: true, alt, ..Default::default() };
+        crate::canvas::tool_event(app, ToolEvent::Down { x, y, pressure: 1.0 }, mods);
+        crate::canvas::tool_event(app, ToolEvent::Move { x: to_x, y: to_y, pressure: 1.0 }, mods);
+        let (shown, _) = super::display_doc(app, 0).expect("live mask preview");
+        assert!(std::sync::Arc::ptr_eq(&app.session.active().unwrap().doc, &before));
+        crate::canvas::tool_event(app, ToolEvent::Up { x: to_x, y: to_y }, mods);
+        let st = app.session.active().unwrap();
+        assert_eq!(st.doc.layer(id), shown.layer(id));
+        assert_eq!(st.doc.selection, shown.selection);
+        assert_eq!(st.history.past_len(), history + 1);
+        assert_eq!(offset(app), None, "the native mask edit commits on release");
+    };
     // Ctrl+Alt-drag inside the selection copies the selected mask patch instead of snapping back.
-    let copy_mods = egui::Modifiers { command: true, mac_cmd: true, alt: true, ..Default::default() };
-    drag(&mut app, [20.0, 20.0], [50.0, 20.0], copy_mods);
-    assert_eq!(offset(&app), Some((30, 0)), "copied mask patch floats at dragged offset");
-    let shown = super::display_doc(&mut app, 0).expect("live preview of floating mask").0;
-    assert_eq!(mask_at(&shown, 15, 15), 0.0, "preview keeps original mask patch");
-    assert_eq!(mask_at(&shown, 45, 15), 0.0, "preview shows copied mask patch at offset");
-    app.run("select.drop", json!({})).unwrap();
+    move_patch(&mut app, [20.0, 20.0], [50.0, 20.0], true);
     let st = app.session.active().unwrap();
     assert_eq!(mask_at(&st.doc, 15, 15), 0.0, "original mask patch kept");
     assert_eq!(mask_at(&st.doc, 45, 15), 0.0, "copied mask patch committed");
     assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(40, 10, 60, 30), "selection moved with copy");
     // Ctrl-drag inside the selection moves (cuts) the selected mask patch cleanly.
-    let cut_mods = egui::Modifiers { command: true, mac_cmd: true, ..Default::default() };
-    drag(&mut app, [50.0, 20.0], [50.0, 45.0], cut_mods);
-    assert_eq!(offset(&app), Some((0, 25)), "cut mask patch floats at dragged offset");
-    app.run("select.drop", json!({})).unwrap();
+    move_patch(&mut app, [50.0, 20.0], [50.0, 45.0], false);
     let st = app.session.active().unwrap();
+    assert_eq!(mask_at(&st.doc, 15, 15), 0.0, "the original patch stays");
+    assert_eq!(mask_at(&st.doc, 45, 15), 1.0, "the previous location is vacated");
     assert_eq!(mask_at(&st.doc, 45, 40), 0.0, "cut mask patch landed");
     assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(40, 35, 60, 55), "selection moved with cut");
 }
@@ -1532,9 +1568,8 @@ fn a_selection_drag_moves_part_of_the_mask_only_when_the_mask_is_targeted() {
             let steps = app.session.active().unwrap().history.past_len();
             let mask = |app: &PhotocraftApp, x, y| app.session.active().unwrap().doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(x, y, 0);
             drag(&mut app, [20.0, 20.0], [50.0, 20.0], mods);
-            assert_eq!(offset(&app).is_some(), mask_target, "{what}: a piece floats");
+            assert_eq!(offset(&app), None, "{what}: native mask edits commit on release");
             if mask_target {
-                app.run("select.drop", json!({})).unwrap();
                 let selection = app.session.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
                 assert_eq!(selection, Rect::new(40, 10, 60, 30), "{what}: the outline goes with it");
             }
@@ -1565,10 +1600,10 @@ fn a_selection_drag_of_an_adjustment_layer_leaves_its_unlinked_mask_in_place() {
         let shown = super::display_doc(&mut app, 0).expect("a live preview").0;
         assert_eq!(landed(&shown), mask_target, "preview, mask targeted: {mask_target}");
         crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 50.0, y: 20.0 }, m);
-        assert_eq!(offset(&app).is_some(), mask_target, "mask targeted: {mask_target}: a piece floats");
-        if mask_target {
-            app.run("select.drop", json!({})).unwrap();
-        }
+        assert_eq!(offset(&app), None, "mask targeted: {mask_target}: no pending float after release");
+        let landed_state = app.session.active().unwrap();
+        assert_eq!(landed_state.doc.layer(id), shown.layer(id));
+        assert_eq!(landed_state.doc.selection, shown.selection);
         assert_eq!(landed(&app.session.active().unwrap().doc), mask_target, "release, mask targeted: {mask_target}");
     }
 }

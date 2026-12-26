@@ -1,7 +1,7 @@
 //! #19743: a video layer's contextual task bar, through the real canvas. A video layer has no bar of its own: it gets
 //! the image layer's bar, the empty-layer variant while its current frame is empty and the full bar once the frame has
 //! pixels. With the layer hidden or Lock All on, only Free Transform greys, and Remove background still runs (#23448).
-//! A group around the layer locks or hides it as well, and a targeted Quick Mask or unlinked mask keeps Free Transform
+//! A group around the layer locks or hides it as well, and a targeted Quick Mask or unlocked, unlinked mask keeps Free Transform
 //! live. Free Transform on the bar takes the same path as Edit › Free Transform. A plain pixel layer or smart object
 //! locked in place or hidden greys it too (#29037).
 
@@ -252,19 +252,56 @@ fn a_held_video_layer_keeps_free_transform_for_the_quick_mask() {
 }
 
 #[test]
-fn a_held_video_layer_keeps_free_transform_only_for_an_unlinked_mask() {
+fn an_unlinked_video_mask_can_transform_while_hidden_but_not_while_locked() {
     for held in [json!({"locks": {"all": true}}), json!({"visible": false})] {
         for linked in [false, true] {
             let mut app = document();
             let video = add_video(&mut app, true);
-            app.run("layer.layerMask.revealAll", json!({})).unwrap();
+            app.run("select.rect", json!({"x": 20, "y": 30, "width": 40, "height": 50})).unwrap();
+            app.run("layer.layerMask.revealSelection", json!({})).unwrap();
             app.run("layer.layerMask.linked", json!({"linked": linked})).unwrap();
             let mut h = harness(app);
             set_props(&mut h, video, &held);
             h.state_mut().ui.mask_target = true;
             h.run_steps(4);
             assert_eq!(crate::canvas::paint_target(h.state()), json!("mask"));
-            assert_eq!(greyed(&h, FREE_TRANSFORM), linked, "{held}, linked {linked}: only a linked mask moves with the layer");
+            let grey_preview = !linked && held["visible"] == false;
+            assert_eq!(greyed(&h, FREE_TRANSFORM), !grey_preview, "{held}, linked {linked}");
+            if linked {
+                run(&mut h, "view.layerMask", json!({"mode": "gray"}));
+                assert!(greyed(&h, FREE_TRANSFORM), "viewing a linked mask does not release its host");
+                set_props(&mut h, video, &json!({"locks":{"all":false}, "visible":true}));
+                h.get_by_label(FREE_TRANSFORM).click();
+                h.run_steps(4);
+                assert!(conversion_question(h.state()).is_some(), "the linked mask moves with the video layer");
+                assert!(h.state().ui.transform.is_none());
+                continue;
+            }
+            let ctx = h.ctx.clone();
+            if grey_preview {
+                h.get_by_label(FREE_TRANSFORM).click();
+                h.run_steps(4);
+                assert!(conversion_question(h.state()).is_none());
+                assert_eq!(h.state().ui.transform.as_ref().and_then(|t| t.target.as_ref()), Some(&json!("mask")));
+                assert!(!h.state().session.active().unwrap().doc.layer(video).unwrap().visible);
+                // Leave the button before it returns so its tooltip doesn't duplicate its accessible label.
+                h.event(egui::Event::PointerGone);
+                crate::transform_tool::cancel(h.state_mut());
+            } else {
+                assert!(crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).is_err());
+            }
+            assert!(h.state().ui.transform.is_none());
+
+            run(&mut h, "view.layerMask", json!({"mode": "gray"}));
+            assert!(greyed(&h, FREE_TRANSFORM), "viewing the mask does not show or unlock its host");
+            assert!(crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).is_err());
+            assert!(h.state().ui.transform.is_none());
+            set_props(&mut h, video, &json!({"locks":{"all":false}, "visible":true}));
+            assert!(!greyed(&h, FREE_TRANSFORM));
+            h.get_by_label(FREE_TRANSFORM).click();
+            h.run_steps(4);
+            assert!(conversion_question(h.state()).is_none());
+            assert_eq!(h.state().ui.transform.as_ref().and_then(|t| t.target.as_ref()), Some(&json!("mask")));
         }
     }
 }
@@ -322,6 +359,11 @@ fn a_locked_group_greys_free_transform_on_a_plain_pixel_layer() {
         set_props(&mut h, group, &held);
         assert_eq!(h.state().session.active().unwrap().active_layer, Some(pixels));
         assert_eq!(greyed(&h, FREE_TRANSFORM), greys, "{held} on the group");
+        if greys {
+            run(&mut h, "channel.new", json!({"name":"Alpha 1","fill":"white"}));
+            run(&mut h, "channel.target", json!({"channel":0}));
+            assert!(!greyed(&h, FREE_TRANSFORM), "a saved channel belongs to the document");
+        }
     }
 }
 

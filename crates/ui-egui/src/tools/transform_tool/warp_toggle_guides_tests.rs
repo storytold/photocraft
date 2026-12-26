@@ -70,6 +70,21 @@ fn never_picked_in_the_popup_is_what_the_toggle_goes_back_to() {
 }
 
 #[test]
+fn toggling_guides_keeps_an_isolated_channel_warp_open() {
+    let mut app = app_with_square(640, photocraft_geom::Rect::new(80, 80, 560, 560));
+    app.run("channel.target", json!({"channel":"red"})).unwrap();
+    let ctx = app.ctx().clone();
+    begin_warp(&mut app, &ctx).unwrap();
+    let target = open(&app).target.clone().unwrap();
+    let before = show(&app);
+    assert!(enabled(&app));
+    toggle(&mut app).unwrap();
+    assert_ne!(show(&app), before);
+    assert_eq!(open(&app).target.as_ref(), Some(&target));
+    assert!(photocraft_engine::channel_transform::locked(&app.session));
+}
+
+#[test]
 fn edit_transform_greys_it_with_no_warp_open() {
     let mut app = warping();
     assert!(enabled(&app), "enabled in Warp");

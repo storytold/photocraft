@@ -854,11 +854,9 @@ pub fn layer_mask_targeted(s: &Session) -> bool {
         crate::channel_cmds::ChannelTarget::LayerMask => true,
         crate::channel_cmds::ChannelTarget::Composite if !st.channel_view.quick_mask_takes_composite(&st.doc) => {
             let view = &st.channel_view;
-            let colors_off = view.visible_colors(crate::channel_cmds::color_count(&st.doc)) == 0;
-            let alpha_on = (0..st.doc.channels.len()).any(|i| view.alpha_shown(i));
             // An adjustment layer edits its mask unless its own icon is the target (#18822).
             let icon = view.adjustment_icon == st.active_layer && crate::mask_view_cmds::current(st).is_none();
-            (matches!(layer.content, LayerContent::Adjustment(_)) && !icon) || (colors_off && !alpha_on)
+            (matches!(layer.content, LayerContent::Adjustment(_)) && !icon) || view.fallback_layer_mask(&st.doc, st.active_layer).is_some()
         }
         _ => false,
     }

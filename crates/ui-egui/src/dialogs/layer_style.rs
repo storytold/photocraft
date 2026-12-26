@@ -608,16 +608,27 @@ fn blending_json(b: &Blending, layer: LayerId) -> Value {
 
 // ------------------------------------------------------------------ opening
 
-/// Why [`open`] opened nothing, for a caller that reports it: a question waits for its answer, the
-/// live-shape one or one a transform box waits for (#16902), else there is no active layer.
+/// Explain why [`open`] refused: an isolated channel transform, an unanswered
+/// question (#16902), or a missing active layer.
 pub(crate) fn refusal(app: &PhotocraftApp) -> String {
-    if super::alerts::prompt_open(app) { tl!("Answer the open question first.").into() } else { "no active layer".into() }
+    if photocraft_engine::channel_transform::locked(&app.session) {
+        photocraft_engine::channel_transform::LOCKED.into()
+    } else if super::alerts::prompt_open(app) {
+        tl!("Answer the open question first.").into()
+    } else {
+        "no active layer".into()
+    }
 }
 
 /// Opens the Layer Style dialog on the active layer; `select` is a `KINDS` key, `STYLES_PAGE` or
 /// `BLENDING`. `None` when there is no active layer, when a Free Transform box refuses to apply, or
 /// while the live-shape question is open ([`refusal`]).
 pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
+    if photocraft_engine::channel_transform::locked(&app.session) {
+        app.ui.status = photocraft_engine::channel_transform::LOCKED.into();
+        app.ui.status_error = true;
+        return None;
+    }
     // An open Free Transform box is applied first, as in Photoshop (#4821): the canvas shows the
     // box's preview while it is open, so the dialog's preview would not show until Enter.
     if app.ui.transform.is_some() {
@@ -728,6 +739,11 @@ fn dialog_specs(app: &PhotocraftApp, light: f32) -> Vec<EffectSpec> {
 /// Double-click on an effect row of the Layers panel: open Layer Style for that row's layer. A
 /// row of another layer selects it first, as its right-click menu does (Photoshop does the same).
 pub fn open_for_layer(app: &mut PhotocraftApp, layer: LayerId, select: Option<&str>) -> Option<DialogId> {
+    if photocraft_engine::channel_transform::locked(&app.session) {
+        app.ui.status = "Finish or cancel the channel transform before changing its edit target".into();
+        app.ui.status_error = true;
+        return None;
+    }
     let active = app.session.active().is_some_and(|s| s.active_layer == Some(layer));
     if !active {
         app.run("layer.select", json!({"layer": layer.0})).ok()?;

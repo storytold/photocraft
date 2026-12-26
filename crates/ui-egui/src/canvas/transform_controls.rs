@@ -63,18 +63,38 @@ fn framed_layers(app: &PhotocraftApp, pressed: bool) -> Vec<&photocraft_doc::Lay
         return Vec::new();
     }
     let Some(st) = app.session.active() else { return Vec::new() };
+    if crate::move_ui::color_target(app).is_some() {
+        return st.active_layer.and_then(|id| st.doc.layer(id)).into_iter().collect();
+    }
     let selected = st.selected_layers();
     let several = selected.len() > 1;
     let framed_pixels = st.doc.selection.is_some();
-    // With a selection, a lone layer that moves whole (shape, type) shows no box, as in the
-    // reference application: a drag on it moves it, and the selection with it (#21860).
-    if framed_pixels && !several && selected.iter().filter_map(|&id| st.doc.layer(id)).any(photocraft_engine::transform_cmds::moves_whole) {
-        return Vec::new();
+    // Hide the box when a lone layer would move whole (#21860). An isolated channel
+    // on a Smart Object keeps its own controls.
+    if framed_pixels
+        && let [id] = selected
+        && let Some(layer) = st.doc.layer(*id)
+        && photocraft_engine::transform_cmds::moves_whole(layer)
+    {
+        let isolated = matches!(layer.content, photocraft_doc::LayerContent::Smart(_))
+            && crate::transform_tool::resolved_params(app, &serde_json::Value::Null).is_ok_and(|params| params["target"] != "pixels");
+        if !isolated {
+            return Vec::new();
+        }
     }
     // A lone layer that is hidden, or locked in position (Lock Position, Lock All), shows no box, as
     // measured in the reference application (#25466). Several layers and a selection keep their frame.
     if !several && !framed_pixels && selected.iter().filter_map(|&id| st.doc.layer(id)).any(|l| !l.visible || l.locks.position || l.locks.all) {
         return Vec::new();
+    }
+    // A linked mask can carry layers that have no selected row. Match the box
+    // opened by begin_from_controls without expanding a lone mask's frame.
+    if selected.iter().any(|&id| st.doc.layer(id).is_some_and(|l| l.link_group.is_some())) {
+        let ids = photocraft_engine::transform_cmds::selection_targets(st);
+        let targets = photocraft_engine::transform_cmds::box_targets(&st.doc, &ids);
+        if targets.len() > 1 {
+            return targets.into_iter().filter_map(|id| st.doc.layer(id)).collect();
+        }
     }
     selected.iter().filter_map(|&id| st.doc.layer(id)).filter(|l| several || framed_pixels || !crate::doc_props_ui::is_background(&st.doc, l)).collect()
 }
@@ -92,7 +112,7 @@ fn controls_visible(app: &PhotocraftApp, pressed: bool) -> bool {
 }
 
 fn quick_mask_frame(app: &PhotocraftApp, idx: usize, layer: Option<&BoxState>) -> Option<kurbo::Rect> {
-    if app.session.active_index() != Some(idx) || !controls_visible(app, false) {
+    if app.session.active_index() != Some(idx) || !controls_visible(app, false) || crate::move_ui::floating_channel(app).is_some() {
         return None;
     }
     let b = app.quick_mask_transform_bounds()?;
@@ -110,6 +130,23 @@ pub(crate) fn frame(app: &PhotocraftApp) -> Option<kurbo::Rect> {
 
 fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
     let st = app.session.active()?;
+    if !controls_visible(app, pressed) {
+        return None;
+    }
+    if let Some(f) = crate::move_ui::floating_channel(app) {
+        let b = crate::move_ui::channel_piece_bounds(app, f)?;
+        return (!b.is_empty()).then(|| kurbo::Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1)));
+    }
+    // A standalone mask or channel owns the controls even with several rows
+    // selected. Quick Mask has its own overlay alongside the layer frame.
+    let params = crate::transform_tool::resolved_params(app, &serde_json::Value::Null).ok()?;
+    if params["target"] == "mask" || params["target"].is_object() {
+        let b = photocraft_engine::channel_transform::source_bounds(&st.doc, st.active_layer, &params).ok()??;
+        // A selected raster mask can be floating on its host. The box opens after the drop.
+        let (dx, dy) = crate::move_ui::floating_offset(app).unwrap_or_default();
+        let b = b.translate(dx, dy);
+        return (!b.is_empty()).then(|| kurbo::Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1)));
+    }
     let layers = framed_layers(app, pressed);
     if layers.is_empty() {
         return None;
@@ -140,7 +177,8 @@ fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
     }
     // Floating selected pixels are framed by their outline, as their ants are (#7538), not by the
     // selection they were cut with; a frame round other selected layers too keeps them all.
-    let alone = matches!(layers.as_slice(), [l] if photocraft_engine::float_cmds::floating(st).is_some_and(|f| f.layer == l.id));
+    // Linked partners can expand the frame without adding a selected row.
+    let alone = matches!(st.selected_layers(), [id] if photocraft_engine::float_cmds::floating(st).is_some_and(|f| f.layer == Some(*id)));
     let b = app.session.active_index().filter(|_| alone).and_then(|idx| floating_outline(app, idx)).map_or(b, |o| o.content_bounds());
     let (dx, dy) = crate::move_ui::floating_offset(app).unwrap_or((0, 0));
     let b = b.translate(dx, dy);
@@ -235,7 +273,10 @@ fn placed_controls(app: &mut PhotocraftApp, pressed: bool) -> Option<([f64; 4], 
         let st = app.session.active()?;
         let layers = framed_layers(app, pressed);
         let [layer] = layers.as_slice() else { return None };
-        if photocraft_engine::float_cmds::floating(st).is_some() {
+        if !matches!(layer.content, photocraft_doc::LayerContent::Smart(_))
+            || photocraft_engine::float_cmds::floating(st).is_some()
+            || !matches!(crate::transform_tool::resolved_params(app, &serde_json::Value::Null).ok()?["target"].as_str(), Some("pixels" | "quickMask"))
+        {
             return None;
         }
         // A linked layer's box frames its whole link group, as Free Transform's does (`begin`).
@@ -279,7 +320,7 @@ pub(crate) enum ControlsPress {
     Missed,
     /// A Free Transform session started; the press goes on to drive it.
     Started,
-    /// Refused with the locked-layer alert: the press goes nowhere else (#11101).
+    /// Refused (e.g. a locked layer or hidden channel): the press goes nowhere else (#11101).
     Refused,
 }
 
@@ -290,7 +331,9 @@ pub(crate) fn begin_controls(app: &mut PhotocraftApp, ctx: &egui::Context) -> Co
     if framed(app, true).is_none() {
         return ControlsPress::Missed;
     }
-    let background = app.session.active().is_some_and(|st| photocraft_engine::transform_cmds::background_among(&st.doc, st.selected_layers()).is_some());
+    let isolated = crate::transform_tool::resolved_params(app, &serde_json::Value::Null).is_ok_and(|params| params["target"] != "pixels");
+    let background =
+        !isolated && app.session.active().is_some_and(|st| photocraft_engine::transform_cmds::background_among(&st.doc, st.selected_layers()).is_some());
     if background {
         crate::transform_tool::refuse_locked(app, CONTROLS_LOCKED);
         return ControlsPress::Refused;
@@ -299,7 +342,7 @@ pub(crate) fn begin_controls(app: &mut PhotocraftApp, ctx: &egui::Context) -> Co
         Ok(()) => ControlsPress::Started,
         Err(e) => {
             app.ui.status = e;
-            ControlsPress::Missed
+            if isolated { ControlsPress::Refused } else { ControlsPress::Missed }
         }
     }
 }

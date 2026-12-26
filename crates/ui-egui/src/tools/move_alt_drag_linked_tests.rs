@@ -139,6 +139,55 @@ fn alt_nudge_of_a_linked_layer_leaves_the_originals_too() {
     assert_eq!(copies.iter().map(|c| bounds(&app, *c)).collect::<Vec<_>>(), [moved(r1, 1, 0), moved(r2, 1, 0)]);
 }
 
+#[test]
+fn alt_move_of_one_colour_channel_copies_only_its_host_layer() {
+    for drag in [false, true] {
+        let (mut app, ids) = app_with(&[Rect::new(8, 8, 24, 24), Rect::new(40, 40, 56, 56)]);
+        link(&mut app, &ids);
+        select(&mut app, &ids[..1]);
+        app.session.tools.background = [0.0, 0.0, 0.0, 1.0];
+        app.run("channel.target", json!({"channel": "red"})).unwrap();
+        let before = app.session.active().unwrap().doc.clone();
+        let history = app.session.active().unwrap().history.past_len();
+        if drag {
+            alt_drag(&mut app, 10.0, 0.0);
+        } else {
+            super::nudge(&mut app, 10.0, 0.0, true);
+        }
+        let st = app.session.active().unwrap();
+        assert_eq!(st.doc.layers.len(), before.layers.len() + 1);
+        for id in ids {
+            assert_eq!(st.doc.layer(id), before.layer(id));
+        }
+        let copy = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        assert_eq!(copy.pixel(8, 16), [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(copy.sample_channel(20, 16, 0), 1.0);
+        assert_eq!(st.history.past_len(), history + 1);
+    }
+}
+
+#[test]
+fn alt_drag_of_an_unlinked_mask_keeps_linked_layers_in_place() {
+    let (mut app, ids) = app_with(&[Rect::new(8, 8, 24, 24), Rect::new(40, 40, 56, 56)]);
+    link(&mut app, &ids);
+    select(&mut app, &ids[..1]);
+    app.run("select.rect", json!({"x": 8, "y": 8, "width": 16, "height": 16})).unwrap();
+    app.run("layer.layerMask.revealSelection", json!({})).unwrap();
+    app.run("layer.layerMask.linked", json!({"linked": false})).unwrap();
+    app.run("view.layerMask", json!({"mode": "overlay"})).unwrap();
+    let before = app.session.active().unwrap().doc.clone();
+    alt_drag(&mut app, 10.0, 0.0);
+    let st = app.session.active().unwrap();
+    assert_eq!(st.doc.layers.len(), before.layers.len() + 1);
+    for id in &ids {
+        assert_eq!(st.doc.layer(*id), before.layer(*id));
+    }
+    let copy = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    assert_eq!(copy.surface(), before.layer(ids[0]).unwrap().surface());
+    let mask = &copy.mask.as_ref().unwrap().surface;
+    assert_eq!((mask.sample_channel(8, 16, 0), mask.sample_channel(20, 16, 0)), (0.0, 1.0));
+}
+
 /// `withLinks` on one layer without partners is the plain copy: it takes the typed name.
 #[test]
 fn with_links_on_a_lone_layer_keeps_the_typed_name() {

@@ -251,3 +251,68 @@ fn the_cached_menu_model_follows_the_pick() {
     pick(&mut h, 0, 0);
     assert!(!shown(&mut h), "a corner's pick greys it again");
 }
+
+fn linked_layers() -> Box<PhotocraftApp> {
+    let (mut app, paint) = app();
+    let partner = app.run("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    app.run("layer.select", json!({"layers":[partner,paint.0]})).unwrap();
+    app.run("layer.linkLayers", json!({})).unwrap();
+    app.run("layer.select", json!({"layer":paint.0})).unwrap();
+    app
+}
+
+fn split_isolated_warp(app: &mut PhotocraftApp) {
+    for id in SPLITS {
+        assert!(enabled(app, id), "{id} edits the open mesh");
+    }
+    assert!(!enabled(app, REMOVE));
+    let before = app.session.active().unwrap().doc.clone();
+    let columns = |a: &PhotocraftApp| a.ui.transform.as_ref().unwrap().session.warp().unwrap().mesh.columns();
+    let initial = columns(app);
+    choose(app, SPLITS[0]).unwrap();
+    assert!(columns(app) > initial);
+    assert!(!enabled(app, REMOVE), "no inner anchor picked");
+    assert!(std::sync::Arc::ptr_eq(&before, &app.session.active().unwrap().doc));
+    crate::transform_tool::cancel(app);
+    assert!(!enabled(app, SPLITS[0]));
+}
+
+#[test]
+fn an_isolated_mask_thumbnail_enables_warp_even_on_linked_layers() {
+    for linked in [false, true] {
+        let mut app = linked_layers();
+        app.run("layer.layerMask.revealAll", json!({})).unwrap();
+        app.run("layer.layerMask.linked", json!({"linked":linked})).unwrap();
+        app.run("channel.target", json!({"channel":"composite"})).unwrap();
+        app.ui.mask_target = true;
+        let warp = "edit.transform.warp";
+        if linked {
+            assert!(!enabled(&app, warp));
+            app.run("select.rect", json!({"x":12,"y":12,"width":20,"height":18})).unwrap();
+        }
+        assert_eq!(app.session.active().unwrap().channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::Composite);
+        assert!(app.layer_mask_targeted());
+        assert!(enabled(&app, warp));
+        choose(&mut app, warp).unwrap();
+        let t = app.ui.transform.as_ref().unwrap();
+        assert_eq!(t.target, Some(json!("mask")));
+        assert!(t.session.warp().is_some());
+        split_isolated_warp(&mut app);
+    }
+}
+
+#[test]
+fn pending_channel_warp_opens_even_with_a_linked_layer_behind_it() {
+    let mut app = linked_layers();
+    app.run("select.rect", json!({"x":12,"y":12,"width":20,"height":18})).unwrap();
+    let warp = "edit.transform.warp";
+    assert!(!enabled(&app, warp));
+    app.run("select.float", json!({"target":{"color":0},"dx":2})).unwrap();
+    assert!(enabled(&app, warp));
+    choose(&mut app, warp).unwrap();
+    let t = app.ui.transform.as_ref().unwrap();
+    assert_eq!(t.target, Some(json!({"color":0})));
+    assert!(t.session.warp().is_some());
+    assert_eq!(t.session.rect().x0, 14.0);
+    split_isolated_warp(&mut app);
+}

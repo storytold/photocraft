@@ -244,7 +244,12 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
         return None;
     }
     if id == "layer.translate" && matches!(crate::commands::explicit_layer(s, &params), Ok(None)) && st.selected_layers().len() > 1 {
-        return None;
+        // A multi-layer Move carries hidden rows (#18136). A colour Move only
+        // changes the active layer, even when other rows are also selected.
+        use crate::channel_transform::channel_move::MoveTarget;
+        if !matches!(MoveTarget::resolve(s, &params), Ok(Some(MoveTarget::Color(..)))) {
+            return None;
+        }
     }
     let layer = st.doc.layer(layer_of(s, id, &params)?)?;
     let visible = if edit { layer.visible } else { shown(&st.doc, layer.id) || (eraser && eraser_ignores_hidden_parents(layer, target)) };

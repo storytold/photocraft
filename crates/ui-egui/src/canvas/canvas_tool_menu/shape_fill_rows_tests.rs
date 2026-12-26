@@ -154,7 +154,7 @@ fn over_a_floating_piece_the_fill_rows_leave_it_floating() {
         let layer = st.active_layer.unwrap();
         let pixels = st.doc.layer(layer).unwrap().content.clone();
         let piece = |app: &PhotocraftApp| photocraft_engine::float_cmds::floating(app.session.active().unwrap()).map(|f| (f.layer, f.offset));
-        assert_eq!(piece(&app), Some((layer, (3, 2))));
+        assert_eq!(piece(&app), Some((Some(layer), (3, 2))));
         let mut h = harness(app);
         for label in ["Copy Fill", "Paste Fill"] {
             assert_eq!(greyed_style_rows(&mut h, tool), ["Copy Complete Stroke", "Paste Complete Stroke"], "{tool:?}");
@@ -166,7 +166,7 @@ fn over_a_floating_piece_the_fill_rows_leave_it_floating() {
             assert!(app.ui.status_error, "{tool:?}: {label}");
             assert!(app.ui.status.contains("not a shape layer"), "{tool:?}: {label}: {}", app.ui.status);
             assert_eq!(app.session.journal.len(), before, "{tool:?}: {label} records nothing");
-            assert_eq!(piece(app), Some((layer, (3, 2))), "{tool:?}: {label} leaves the piece floating");
+            assert_eq!(piece(app), Some((Some(layer), (3, 2))), "{tool:?}: {label} leaves the piece floating");
             assert!(app.session.active().unwrap().doc.layer(layer).unwrap().content == pixels, "{tool:?}: {label} leaves the layer's pixels");
         }
     }

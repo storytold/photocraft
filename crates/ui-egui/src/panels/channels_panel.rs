@@ -462,6 +462,12 @@ fn report<T>(app: &mut PhotocraftApp, result: Result<T, String>) {
 
 /// A click on a row targets its channel; the mask row targets the layer mask, the composite and colour rows the pixels.
 fn target(app: &mut PhotocraftApp, key: Row, extend: bool) {
+    if photocraft_engine::channel_transform::locked(&app.session) {
+        app.ui.status = photocraft_engine::channel_transform::LOCKED.into();
+        app.ui.status_error = true;
+        return;
+    }
+
     let Some((mode, quick_inactive)) = app.session.active().map(|st| (st.doc.pixel_format().mode, st.channel_view.quick_mask_inactive)) else { return };
     if key == Row::QuickMask && quick_inactive {
         // The composite reference would keep the colour channels active.

@@ -45,6 +45,9 @@ pub(crate) fn background_target(app: &PhotocraftApp) -> Option<BackgroundTarget>
 /// locked. The selection family's ⌘-drag of pixels asks this.
 pub fn pixels_locked(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
+    if let Some(target) = crate::move_ui::channel_target(app) {
+        return target.lock_reason(&st.doc).is_some();
+    }
     photocraft_engine::float_cmds::floating(st).is_none()
         && st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| photocraft_engine::float_cmds::locked_for_float(&st.doc, l))
 }
@@ -72,7 +75,7 @@ fn pixel_drag_locked(app: &PhotocraftApp) -> bool {
         return false;
     }
     match photocraft_engine::float_cmds::floating(st) {
-        Some(f) => st.doc.effective_locks(f.layer).pixels,
+        Some(f) => f.layer.is_some_and(|id| st.doc.effective_locks(id).pixels),
         None => st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| photocraft_engine::float_cmds::locked_for_pixel_drag(&st.doc, l)),
     }
 }
@@ -126,7 +129,11 @@ pub fn prompt_nudge(app: &mut PhotocraftApp) {
 /// `standing_in` is true when the Move tool stands in for another tool's ⌘ press.
 pub fn blocked(app: &PhotocraftApp, standing_in: bool) -> bool {
     let Some(st) = app.session.active() else { return false };
-    if standing_in {
+
+    if let Some(target) = crate::move_ui::channel_target(app) {
+        return target.lock_reason(&st.doc).is_some();
+    }
+    if standing_in && photocraft_engine::float_cmds::floating(st).is_none() {
         return layers_locked(app);
     }
     // `moves_selected_pixels_with` is false for a layer whose pixels can't float: then the Move tool

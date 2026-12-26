@@ -331,7 +331,7 @@ fn several_layers_block(doc: &Document, selected: &[LayerId], id: &str) -> bool 
 /// layer you cannot see.
 /// Other hidden layer kinds and several selected layers keep today's state (not measured). An open
 /// transform box is left alone so it can still be committed.
-fn hidden_layer_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
+pub(crate) fn hidden_layer_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
     if !(id.starts_with("edit.transform.") || matches!(id, "edit.freeTransform" | "edit.puppetWarp" | "edit.perspectiveWarp")) {
         return false;
     }
@@ -339,9 +339,8 @@ fn hidden_layer_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
     if app.ui.transform.is_some() || st.selected_layers().len() > 1 {
         return false;
     }
-    // A targeted alpha channel or the Quick Mask transforms instead of the layer, so a hidden layer is not touched. The
-    // items that open a box frame a path the same way. A colour channel is the layer's own. Again, Rotate and Flip turn the layer then. The two warps always
-    // open on the layer.
+    // Alpha channels and Quick Mask belong to the document. Colour channels belong to the layer.
+    // Box commands can frame a path instead. Puppet and Perspective Warp always open on the layer.
     if !matches!(id, "edit.puppetWarp" | "edit.perspectiveWarp") {
         let target = crate::canvas::paint_target(app);
         let opens_box = id != "edit.transform.again" && crate::transform_tool::preset_for_command(id).is_none();
@@ -349,26 +348,27 @@ fn hidden_layer_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
         if path || target.get("channel").is_some() || target == "quickMask" {
             return false;
         }
+        // A lone mask's box can draw its grey values even when the host is hidden.
+        if opens_box && id != "edit.transform.warp" && crate::transform_tool::grey_mask_preview(st, &target) {
+            return false;
+        }
     }
     st.active_layer.and_then(|a| st.doc.layer(a)).is_some_and(photocraft_engine::transform_cmds::hidden_blocks_transform)
 }
 
 /// [`hidden_layer_blocks`] for a call with `params`: one that names the `layer` it works on is judged on that layer,
-/// not the active one (#28115). The engine judges a warp that names its layer, and a flip or rotation that names its
-/// layer or its `target` (an alpha channel turns instead of the hidden layer). The items that open a box take neither
+/// not the active one (#28115). The engine judges Warp, Flip and Rotate calls that name a layer or target.
+/// An alpha channel can warp or turn independently of a hidden layer. The items that open a box take neither
 /// and always open on the active layer.
 fn hidden_layer_refuses(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value) -> bool {
     let given = |key: &str| params.get(key).is_some_and(|value| !value.is_null());
     let preset = crate::transform_tool::preset_for_command(id).is_some();
-    if preset && (given("layer") || given("target")) {
+    if (preset || id == "edit.transform.warp") && (given("layer") || given("target")) {
         return false;
     }
     let names_layer = given("layer") && photocraft_engine::commands::find(id).is_some_and(|spec| spec.params.contains("\"layer\":id"));
     if !names_layer {
         return hidden_layer_blocks(app, id);
-    }
-    if id == "edit.transform.warp" {
-        return false;
     }
     let named = photocraft_engine::cmd::explicit_layer(&app.session, params).ok().flatten();
     (id.starts_with("edit.transform.") || matches!(id, "edit.puppetWarp" | "edit.perspectiveWarp"))
@@ -382,18 +382,18 @@ fn hidden_layer_refuses(app: &crate::PhotocraftApp, id: &str, params: &serde_jso
 /// one such pixel layer is enough with a selection; without one they keep their alert. An open box keeps its own rules.
 /// Without a selection, one pixel layer's own Lock all greys them too (#29665), and so does its Lock position while the
 /// layer's pixels are the target (#29740); a lock its group holds was not measured.
-///
-/// A linked mask that `target` names and that moves by itself has its own rule
-/// ([`photocraft_engine::transform_cmds::linked_mask_locked`]), the one the box and the command ask.
+/// A targeted raster mask shares its lock rules with the isolated transform command.
 fn lock_blocks_transform(app: &crate::PhotocraftApp, target: &serde_json::Value) -> bool {
     let Some(st) = app.session.active() else { return false };
     if app.ui.transform.is_some() {
         return false;
     }
     let p = serde_json::json!({ "target": target });
-    let lone = photocraft_engine::transform_cmds::selection_lone_target(st, None, &p).is_ok_and(|t| t.is_some());
+    if *target == "mask" && photocraft_engine::transform_cmds::selection_lone_target(st, None, &p).is_ok_and(|t| t.is_some()) {
+        return st.active_layer.is_some() && photocraft_engine::channel_transform::check_locks(&st.doc, st.active_layer, &p).is_err();
+    }
     let moved = photocraft_engine::transform_cmds::box_targets(&st.doc, &photocraft_engine::transform_cmds::selection_targets(st));
-    if !lone && moved.len() > 1 {
+    if moved.len() > 1 {
         let raster = |id: LayerId| st.doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)));
         return st.doc.selection.is_some() && moved.iter().any(|id| raster(*id) && photocraft_engine::transform_cmds::locked_for_transform(&st.doc, *id));
     }
@@ -401,15 +401,10 @@ fn lock_blocks_transform(app: &crate::PhotocraftApp, target: &serde_json::Value)
         let pixels = || crate::canvas::paint_target(app) == "pixels" && !app.vector_mask_targeted() && crate::vector_ui::free_transform_path(app).is_none();
         let greys = match layer.content {
             LayerContent::Smart(_) => true,
-            LayerContent::Raster(_) => st.doc.selection.is_some() || (!lone && (layer.locks.all || (layer.locks.position && pixels()))),
+            LayerContent::Raster(_) => st.doc.selection.is_some() || layer.locks.all || (layer.locks.position && pixels()),
             _ => false,
         };
-        greys
-            && if lone {
-                photocraft_engine::transform_cmds::linked_mask_locked(&st.doc, Some(layer.id), &p)
-            } else {
-                photocraft_engine::transform_cmds::locked_for_transform(&st.doc, layer.id)
-            }
+        greys && photocraft_engine::transform_cmds::locked_for_transform(&st.doc, layer.id)
     })
 }
 
@@ -421,7 +416,9 @@ fn free_transform_targets_one_artboard(app: &crate::PhotocraftApp) -> bool {
     if app.ui.transform.is_some() || st.doc.selection.is_some() || !st.doc.layer(id).is_some_and(|layer| layer.artboard().is_some()) {
         return false;
     }
-    if crate::canvas::paint_target(app) != "pixels" || crate::vector_ui::free_transform_path(app).is_some() {
+    if !crate::transform_tool::resolved_params(app, &serde_json::Value::Null).is_ok_and(|p| p["target"] == "pixels")
+        || crate::vector_ui::free_transform_path(app).is_some()
+    {
         return false;
     }
     let targets = photocraft_engine::transform_cmds::selection_targets(st);
@@ -433,6 +430,9 @@ fn free_transform_targets_one_artboard(app: &crate::PhotocraftApp) -> bool {
 /// control call (`{"ui": …}`) for a Puppet Warp or Perspective Warp already open is not refused: it
 /// commits, cancels or edits that session, opened on one layer, whatever is selected since.
 pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value) -> Option<String> {
+    if channel_box(app, id) {
+        return None;
+    }
     if id == "edit.freeTransform" && free_transform_targets_one_artboard(app) {
         return Some(tl!("Free Transform is unavailable for an artboard. Select a layer inside it to transform its contents.").into());
     }
@@ -474,6 +474,21 @@ pub(crate) fn editing_here(app: &crate::PhotocraftApp) -> bool {
     app.ui.text_edit.as_ref().is_some_and(|edit| edit.document.is_none_or(|d| Some(d) == active))
 }
 
+/// A channel owns the box before and after the float is dropped. Other selected
+/// layers and linked partners are not part of this transform.
+fn channel_box(app: &crate::PhotocraftApp, id: &str) -> bool {
+    matches!(
+        id,
+        "edit.freeTransform"
+            | "edit.transform.scale"
+            | "edit.transform.rotate"
+            | "edit.transform.skew"
+            | "edit.transform.distort"
+            | "edit.transform.perspective"
+            | "edit.transform.warp"
+    ) && (crate::move_ui::floating_channel(app).is_some() || app.ui.transform.as_ref().is_some_and(|t| t.target.is_some()))
+}
+
 /// The Layer menu rows and submenus the reference application greys while text is being edited (#32918). New, Layer
 /// Style, Create Clipping Mask, Rasterize and New Layer Based Slice stay live there; the rows below Distribute were not
 /// measured and keep their own rules. New Filter Layer, which only PhotoCraft has, goes with the other New … Layer menus.
@@ -511,6 +526,9 @@ fn greyed_while_typing(id: &str) -> bool {
 }
 
 pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
+    if channel_box(app, id) {
+        return false;
+    }
     if id == "edit.freeTransform" && free_transform_targets_one_artboard(app) {
         return true;
     }
@@ -577,7 +595,12 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     if transform && (target.is_object() || target == "quickMask") {
         return false;
     }
-    // Again repeats on the layer itself, also while its mask is targeted (#28136).
+    if target == "mask"
+        && (transform || id == "edit.transform.again")
+        && photocraft_engine::transform_cmds::selection_lone_target(st, None, &serde_json::json!({"target":target})).is_ok_and(|t| t.is_some())
+    {
+        return lock_blocks_transform(app, &target);
+    }
     if id == "edit.transform.again" && !target.is_object() && target != "quickMask" && lock_blocks_transform(app, &serde_json::Value::Null) {
         return true;
     }
@@ -635,10 +658,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         {
             return true;
         }
-        // A linked mask or a filter mask transforms with its layer, so the lock refuses it there too; an unlinked mask
-        // transforms by itself.
-        let unlinked_mask = target == "mask" && active.and_then(|l| l.mask.as_ref()).is_some_and(|m| !m.linked);
-        if !unlinked_mask && locked() {
+        if locked() {
             return true;
         }
         // Before a box opens, Warp already refuses an ordinary group. A separately targeted mask

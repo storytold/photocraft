@@ -74,7 +74,11 @@ impl PhotocraftApp {
     /// ⌘I then inverts the mask, as in Photoshop (#780). A targeted alpha channel or Quick Mask
     /// mode wins, as the engine routes those itself.
     pub fn with_mask_target(&self, id: &str, params: Value) -> Value {
-        if !photocraft_engine::channel_cmds::follows_target(id) || params.get("target").is_some() {
+        if (id.starts_with("edit.transform") && (params.get("layer").is_some_and(|v| !v.is_null()) || params.get("layers").is_some_and(|v| !v.is_null())))
+            || (id == "select.float" && self.session.active().and_then(photocraft_engine::float_cmds::floating).is_some())
+            || !photocraft_engine::channel_cmds::follows_target(id)
+            || params.get("target").is_some()
+        {
             return params;
         }
         // Paste on an adjustment layer makes a new layer above it: a new adjustment layer targets its mask, and
@@ -162,7 +166,7 @@ impl PhotocraftApp {
     /// when every colour channel is off.
     fn layer_mask_targeted_with_fallbacks(&self, adjustment_fallback: bool, colors_off_fallback: bool) -> bool {
         let Some(st) = self.session.active() else { return false };
-        if photocraft_engine::mask_view_cmds::current(st).is_some_and(|v| v.filter) {
+        if self.filter_mask_targeted_for_document(st) || photocraft_engine::mask_view_cmds::current(st).is_some_and(|v| v.filter) {
             return false;
         }
         let layer_mask = st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::LayerMask;
@@ -180,9 +184,7 @@ impl PhotocraftApp {
         if self.ui.mask_target || layer_mask || (adjustment_fallback && adjustment_layer_active(st)) {
             return true;
         }
-        let colors_off = st.channel_view.visible_colors(photocraft_engine::channel_cmds::color_count(&st.doc)) == 0;
-        let alpha_on = (0..st.doc.channels.len()).any(|i| st.channel_view.alpha_shown(i));
-        colors_off_fallback && colors_off && !alpha_on
+        colors_off_fallback && st.channel_view.fallback_layer_mask(&st.doc, st.active_layer).is_some()
     }
 
     /// Targeting the pixels, the layer mask or the vector mask ends a shown filter mask (⌥-click
@@ -199,6 +201,11 @@ impl PhotocraftApp {
     /// Explicitly targeting a filter mask ends any conflicting mask view; untargeting it ends its
     /// own view too.
     pub(crate) fn select_filter_mask_target(&mut self, layer: Option<u64>) {
+        if photocraft_engine::channel_transform::locked(&self.session) {
+            self.ui.status = photocraft_engine::channel_transform::LOCKED.into();
+            self.ui.status_error = true;
+            return;
+        }
         if layer.is_none() {
             self.end_filter_mask_view();
         }
@@ -291,6 +298,14 @@ impl PhotocraftApp {
     /// active layer (a shape layer's path is its content, not a mask). Targeting a mask or the
     /// pixels brings back that target's foreground/background pair, as in Photoshop (#2166).
     pub(crate) fn sync_mask_targets(&mut self) {
+        if let Some(guard) = self.session.active().and_then(|st| st.channel_transform.as_ref()) {
+            self.ui.mask_target = guard.target == "mask";
+            self.ui.vector_mask_target = false;
+            self.ui.filter_mask_target = None;
+            self.session.set_tools_mask_target(self.ui.mask_target);
+            self.session.sync_tools_quick_mask();
+            return;
+        }
         // Read through `active`, and borrow the document to change only for the one write below: the borrow moves its
         // `Tracked` revision, and this runs after every command and control request.
         let mut untarget_mask = false;

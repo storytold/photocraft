@@ -1,5 +1,5 @@
 //! #25413: a Move-tool drag on a Multichannel document's Background moves its picture, which is its ink channels, in one
-//! unsnapped "Move" step, live and committed, and leaves white paper. One targeted ink keeps the Background locked.
+//! unsnapped "Move" step, live and committed, and leaves white paper. Targeting one ink edits that plate alone.
 
 use egui::Modifiers;
 use photocraft_doc::Document;
@@ -115,21 +115,47 @@ fn an_alpha_channel_stays_and_a_solid_plate_leaves_paper() {
     assert_eq!(densities(doc(&app), 70), [0.0, 0.0, 0.0, 1.0]);
 }
 
-/// One targeted ink and an ⌥-drag aren't measured: both keep the lock alert, and nothing moves.
+/// Whole-image copy still refuses to duplicate the empty Background row.
 #[test]
-fn one_targeted_ink_and_a_copying_drag_are_still_refused() {
-    for one_ink in [true, false] {
+fn copying_the_whole_picture_is_refused() {
+    let mut app = black_inks(false);
+    let before = steps(&app);
+    press_and_move(&mut app, 20.0, Modifiers::ALT);
+    release(&mut app, 20.0, Modifiers::ALT);
+    assert_eq!(alerts(&app), [MESSAGE]);
+    assert_eq!(steps(&app), before);
+    assert_eq!((densities(doc(&app), 70), doc(&app).layers.len()), (vec![1.0; 3], 1));
+}
+
+#[test]
+fn targeting_one_ink_keeps_the_background_locked_and_moves_or_copies_only_its_samples() {
+    for copy in [false, true] {
         let mut app = black_inks(false);
-        let mods = if one_ink { Modifiers::NONE } else { Modifiers::ALT };
-        if one_ink {
-            app.run("channel.target", json!({"channel": "Magenta"})).unwrap();
-            assert!(app.run("layer.translate", json!({"dx": -20, "dy": 0})).is_err(), "the command refuses it too");
-        }
-        let before = steps(&app);
+        app.session
+            .edit("ink patch", |doc, _| {
+                let magenta = &mut doc.channels[1].surface;
+                *magenta = photocraft_raster::Surface::new(magenta.format());
+                magenta.fill_rect(photocraft_geom::Rect::new(35, 25, 45, 35), &[1.0]);
+                Ok(())
+            })
+            .unwrap();
+        app.run("channel.target", json!({"channel": "Magenta"})).unwrap();
+        let before = app.session.active().unwrap().doc.clone();
+        let background = before.layers[0].id.0;
+        assert!(app.run("layer.translate", json!({"layer": background, "dx": -20, "dy": 0})).is_err());
+
+        let history = steps(&app);
+        let mods = if copy { Modifiers::ALT } else { Modifiers::NONE };
         press_and_move(&mut app, 20.0, mods);
+        let (live, _) = crate::canvas::display_doc(&mut app, 0);
+        assert_eq!(densities(&live, 40), [1.0, if copy { 1.0 } else { 0.0 }, 1.0]);
+        assert_eq!(densities(&live, 20), [1.0; 3]);
+        assert_eq!(doc(&app).channels, before.channels);
+
         release(&mut app, 20.0, mods);
-        assert_eq!(alerts(&app), [MESSAGE], "one ink: {one_ink}");
-        assert_eq!(steps(&app), before);
-        assert_eq!((densities(doc(&app), 70), doc(&app).layers.len()), (vec![1.0; 3], 1));
+        assert!(alerts(&app).is_empty());
+        assert_eq!(steps(&app), history + 1);
+        assert_eq!(doc(&app).channels, live.channels);
+        assert_eq!(doc(&app).layers, before.layers);
     }
 }

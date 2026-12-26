@@ -19,7 +19,14 @@ const DOWN: usize = 31;
 
 /// Warp open on a red square with a 2 × 2 grid.
 fn warping() -> Harness {
+    warping_target(None)
+}
+
+fn warping_target(channel: Option<&str>) -> Harness {
     let mut app = app_with_square(640, photocraft_geom::Rect::new(80, 80, 560, 560));
+    if let Some(channel) = channel {
+        app.run("channel.target", json!({"channel":channel})).unwrap();
+    }
     let ctx = app.ctx().clone();
     begin_warp(&mut app, &ctx).unwrap();
     let mut h = harness(app, vec2(1400.0, 1200.0));
@@ -150,6 +157,19 @@ fn a_picked_point_becomes_a_corner_from_the_right_click_menu_and_smooth_again() 
     assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "all of it is the open warp's");
     commit(h.state_mut());
     assert_eq!(h.state().session.active().unwrap().history.past_len(), steps + 1, "and one step in the document");
+}
+
+#[test]
+fn an_isolated_channel_can_convert_a_picked_anchor_without_changing_the_document() {
+    let mut h = warping_target(Some("red"));
+    let before = h.state().session.active().unwrap().doc.clone();
+    assert!(!enabled(&mut h), "nothing picked");
+    pick(&mut h, CENTRE);
+    assert!(enabled(&mut h), "a split point is picked");
+    invoke(&mut h, CONVERT, json!({}));
+    assert!(session_warp(h.state()).warp.is_corner(CENTRE));
+    assert!(photocraft_engine::channel_transform::locked(&h.state().session));
+    assert!(Arc::ptr_eq(&before, &h.state().session.active().unwrap().doc));
 }
 
 #[test]

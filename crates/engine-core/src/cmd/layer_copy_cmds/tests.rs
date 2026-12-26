@@ -427,6 +427,45 @@ fn copy_as_job_while(s: &mut Session, meanwhile: impl FnOnce(&mut Session)) -> c
     }
 }
 
+#[test]
+fn an_incoming_layer_cannot_discard_a_move_in_the_destination_channel() {
+    for background in [false, true] {
+        let (mut s, _) = two_docs(40, 30, 16);
+        s.set_active(1);
+        s.edit("Paint the destination", |doc, active| {
+            crate::pixels_mut(doc.layer_mut(active.unwrap()).unwrap())?.fill_rect(Rect::new(8, 8, 12, 12), &[0., 0., 0., 1.]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x":8,"y":8,"width":8,"height":8})).unwrap();
+        let before = doc(&s, 1).clone();
+        let steps = s.active().unwrap().history.past_len();
+        let lift = |s: &mut Session| {
+            s.set_active(1);
+            s.execute("select.float", json!({"target":{"color":0},"dx":3})).unwrap();
+        };
+        let request = json!({"source":0,"document":1});
+        if background {
+            s.set_active(0);
+            let event = copy_as_job_while(&mut s, lift);
+            assert!(matches!(event.outcome,crate::jobs::JobOutcome::Failed(ref why) if why.contains("floating channel")), "{:?}", event.outcome);
+        } else {
+            lift(&mut s);
+            assert!(s.execute("layer.copyToDocument", request.clone()).unwrap_err().to_string().contains("floating channel"));
+        }
+        let st = s.active().unwrap();
+        assert_eq!(*st.doc, before);
+        assert_eq!(st.history.past_len(), steps);
+        let preview = crate::float_cmds::displayed(st, (0, 0)).unwrap();
+        assert_ne!(preview.layers, before.layers);
+        assert_eq!(s.execute("select.drop", json!({})).unwrap()["dropped"], true);
+        assert_eq!(*doc(&s, 1), preview);
+        assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+        s.execute("layer.copyToDocument", request).unwrap();
+        assert_eq!(doc(&s, 1).layers.len(), before.layers.len() + 1);
+    }
+}
+
 /// Type copied as a job takes the destination's resolution as it is when the copy lands, not as
 /// it was when the job began: 24 pt from 72 ppi is 11.52 pt in a destination changed to 150 ppi.
 #[test]

@@ -1,6 +1,6 @@
 # UI parity: tools, handles, modifiers and feel
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-16 · **Change:** minor (Properties › Smart Object › Interpolation sets a placed smart object's resampling, beyond the reference application, #12802; Shape tools keep their own Fill and Stroke colours, independent of the foreground and background, #6695; View › New Guide Layout… reopens with the layout its last OK applied, after a restart too, #12978; files dropped together open as tabs in name order, #12806) · **Target:** Adobe Photoshop 2026
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-16 · **Change:** minor (selected pixels move within a targeted colour component or set, #4648; Properties › Smart Object › Interpolation sets a placed smart object's resampling, beyond the reference application, #12802; Shape tools keep their own Fill and Stroke colours, independent of the foreground and background, #6695; View › New Guide Layout… reopens with the layout its last OK applied, after a restart too, #12978; files dropped together open as tabs in name order, #12806) · **Target:** Adobe Photoshop 2026
 
 How PhotoCraft's direct manipulation compares with Photoshop 2026 (27.11.0): the toolbox, the
 handles and modifier keys of each gesture, nudging, snapping, numeric precision, navigation,
@@ -61,6 +61,8 @@ Triangle and Curvature Pen (minus legacy Rounded Rectangle and Targeted Adjustme
 
 ## Free Transform (⌘T) and transform handles
 
+> **Channel transform update · 2026-10-15 · minor:** captured targets remain locked while every channel eye stays usable, including during background commits. Native-depth previews, Warp coverage and linked masks have regression coverage; aggregate estimates are unchanged. Stretched thin Warp previews share the CPU destination-aware grid (#5793), with native-depth, feathered-selection and reduced-coordinate regressions. Pixel-centre edge ties and curved outlines affected by raster-grid rounding retain CPU coverage to match commit.
+
 `transform_tool.rs` (3,158 lines), behaviour summary in [`ui-design.md`](ui-design.md#interaction-models-match-photoshop-cc).
 
 | Behaviour | Status | Evidence |
@@ -85,7 +87,9 @@ Triangle and Curvature Pen (minus legacy Rounded Rectangle and Targeted Adjustme
 | Blend mode / opacity edits while transforming | missing | #1384 |
 | Locked layer refused before the drag | done | #2585, #2609 |
 | Transform a copy (⌥⌘T), step and repeat (⌥⇧⌘T) | done | 2026-10-07 |
-| Transform a targeted alpha channel | done | BUG-207-4 (`edit.transform` follows the targeted channel) |
+| Transform targeted colour components or sets, alpha/spot, Quick Mask or raster mask, keeping linked masks with their layer unless isolated | done | 2026-10-12: `channel_transform` engine regressions across RGB/CMYK/Lab, native depths, selections, affine/projective/presets/Warp; follows up #2845 / BUG-207-4 |
+| Channel transform freezes its edit target while all eyes stay usable; visibility survives commit/cancel | done | 2026-10-12: `channel_transform_preview` tests and real canvas Ctrl/Cmd+T inside-drag regression |
+| Cached isolated RGB transform preview | partial | 2026-10-13: single visible raster layer on a supported GPU with an identity monitor transform; immutable native samples, geometry/eye uniforms, affine and unfolded Warp. Other stacks, modes, Bicubic reductions, Warp footprints needing multisampling, off-canvas selections and fractional Nearest retain the CPU oracle. Curved Warp shares the CPU sampling grid; sparse scalar edges and fractional proxy frames use matching lifted bounds. `channel_transform_gpu_bench` measures 24 MP CPU submission and completed offscreen frames against the same upstream harness; GPU readback regressions cover depths, selections, geometry and all eye combinations. |
 | Smart object perspective (non-affine) | done | FILE-215-6; #579 fixed by #426: Distort / Perspective keep a projective placement, re-rendered from the source, read and written as the PSD `nonAffineTransform` |
 | Type-layer transform while editing (⌘ held), no ⌘-corner distort on type | done | `ui-design.md` |
 | Puppet Warp mesh follows the outline | done | TOOL-214-6 (`algo/puppet.rs` `build_mesh`, #3105) |
@@ -95,6 +99,8 @@ Triangle and Curvature Pen (minus legacy Rounded Rectangle and Targeted Adjustme
 | Behaviour | Status | Evidence |
 |---|---|---|
 | Arrow 1 px, ⇧-arrow 10 px for layers | done | `move_mods.rs` |
+| Move one targeted colour component without a selection, including the live drag and arrow nudges | done | #6068: `channel_cmds::move_color_channel`, `layer_multi_cmds::translate`, `move_ui::channel_texture` / `display_doc`; cached RGB GPU drag where supported, native CPU fallback/commit, native-depth preview/commit regressions |
+| Move selected pixels of a targeted colour component or set with the Move tool | partial | #4648: `canvas/move_ui.rs` previews the native samples, and `layer.translate` commits them and the outline together. Live drag, feathered selection, and preview/commit tests are in `canvas/move_ui/channel_merge_tests.rs`. Option-drag copies covered samples within the targeted components. |
 | Arrow nudge of a selection outline (selection tools) | done | #1502 |
 | Arrow nudge of the crop box, X swaps orientation | done | TOOL-214-19 |
 | Arrow nudge of path points with Direct Selection | partial | `direct_select.rs` `arrow_keys`: the selected anchors move 1 px, ⇧ 10 px, one History step per press (`direct_select/tests.rs` `arrow_keys_nudge_the_selected_anchors`, #4486); a selected segment is not nudged, which Photoshop's arrow keys also move |
@@ -208,7 +214,7 @@ Triangle and Curvature Pen (minus legacy Rounded Rectangle and Targeted Adjustme
 
 Shift-click combines native colour rows, with every row highlighted. Levels and Curves
 show a neutral combined entry followed by the selected individual components. Drawing,
-adjustments and supported filters follow that set. Move/transform remains unavailable
+adjustments, supported filters, Move, Free Transform, rotate/flip and Warp follow that set. Content-Aware Scale and Puppet/Perspective Warp remain unavailable
 for partial sets; [scope, tests and visual evidence](multi-channel-editing.md).
 
 ## Keyboard shortcuts
@@ -287,6 +293,7 @@ floating windows.
 | Date | Change | Summary |
 |---|---|---|
 | 2026-12-16 | minor | Properties › Smart Object › Interpolation: Nearest Neighbor, Bilinear or Bicubic for a placed smart object, re-rendered from its source in one undo step (`layer.smartObjects.setInterpolation`, #12802); a setting the reference application doesn't have. No percentage changed. |
+| 2026-12-11 | minor | #4648: selected-pixel Move previews and commits only the targeted colour components. Implicit canvas coverage also works in isolated Free Transform and Warp. Aggregate percentage unchanged. |
 | 2026-12-09 | minor | Options bar: a number field takes the wheel only once clicked into, and then only with the pointer over the bar's body, not over the canvas, where the plain wheel moves neither the field nor the view (`WheelScope::Bar`, #19747); the bar's dropdowns still step on hover; fields in panels and dialogs unchanged. No percentage changed. |
 | 2026-11-06 | minor | A trackpad or wheel scrolling a panel keeps scrolling it when a wheel dropdown (blend modes, Color Lookup…), a dialog slider or the font field passes under the pointer: they step only for a gesture that starts over them, as value fields not clicked into already did; a trackpad on macOS scrolls the panel even when the gesture starts over a control without focus; a panel floated into a window of its own follows that window's gestures (#11353); no percentage changed |
 | 2026-11-10 | minor | View › New Guide Layout… keeps the layout its last OK applied across restarts, in the remembered dialog settings of the preferences; a damaged saved value keeps its default (#12978); no percentage changed |
@@ -305,6 +312,7 @@ floating windows.
 | 2026-11-05 | minor | Image › Adjustments › Selective Color keeps each colour's own Cyan, Magenta, Yellow and Black, and OK and Preview apply all nine colours; the dialog and the Properties panel share one editor (#11463) |
 | 2026-11-02 | minor | Filter dialogs with a preview window: a click on the image centres the preview there, under a small square pointer, as in Photoshop (#9648). Scores unchanged. |
 | 2026-11-02 | minor | Edit › Transform › Distort: the side handles move their edge freely, both its corners by the drag, stopping before the box folds as a corner does; Perspective's side handles skew along their edge, as in Photoshop (#10085). Not a new command, so no percentage changed |
+| 2026-11-01 | minor | Selected native colour sets share Move, Free Transform, rotate/flip and Warp; captured set, independent eyes, one selection outline/Undo step; CPU/native-depth and RGB GPU regressions; percentages unchanged |
 | 2026-11-01 | minor | Every preference takes effect: 11 of 183 do nothing (was 12); Graphics Adapter always worked, but startup read it by raw JSON key, which the scorecard audit can't see |
 | 2026-10-31 | minor | Layers panel filter-type dropdown: Color filters by the layers' label colour (#5898); Kind, Name, Mode, Color, Smart Object and Artboard, the other three missing; no percentage changed |
 | 2026-10-29 | minor | Paragraph box overflow: text a box can't hold enlarges the box's lower-right handle and shows a black + in it, as the reference application does (#8311); agents read `typeBoxOverflow` in `ui.inspect`. Not a new command, so no percentage changed |
@@ -344,6 +352,10 @@ floating windows.
 | 2026-10-13 | minor | Stale "missing tool" rows corrected against main: Color Replacement (`paint.colorReplacement`), Red Eye (`paint.redEye`) and Add/Delete Anchor Point (the P flyout cycle) are live toolbar tools, so only Art History Brush is missing; no percentage or estimate changed |
 | 2026-10-13 | minor | Smart object perspective (non-affine) corrected to done: #426 landed four-corner placements with PSD round trip; scorecard FILE-215-6 flipped |
 | 2026-10-10 | major | First version, from a source audit against Photoshop 2026 27.11.0's shortcuts file and the open issues |
+| 2026-10-12 | minor | Isolated colour, alpha/spot, Quick Mask and linked/unlinked raster-mask transforms; captured target, live eyes, native-depth preview/commit and undo regressions |
+| 2026-10-15 | minor | Shared destination-aware Warp tessellation for isolated GPU previews; stretched thin channels tested at native depths with feathered selections and reduced coordinates; affine patches retain their fast path, with CPU coverage for pixel-centre edge ties and ambiguous curved outlines. Aggregate percentages unchanged. |
+| 2026-10-13 | minor | Cached GPU previews for isolated RGB transforms; scoped CPU fallback and reproducible 24 MP hardware benchmark; reviewed scalar coverage, curved Warp/footprint filtering and linked-mask frame regressions; aggregate percentages unchanged |
+| 2026-10-13 | minor | Integrated upstream Bicubic weights/reduction prefilter, background Free Transform commit/cancel and channel caches; isolated target remains locked while the job runs, with eyes usable; regression coverage expanded. Aggregate percentages unchanged. |
 | 2026-10-12 | minor | New Group button groups two or more selected layers (CC 2014+); New Group dialog (Layer › New, Layers panel menu, row menu, ⌥-click); ⌘-click New Group adds the group below; groups made from layers start collapsed (#2561) |
 | 2026-10-12 | minor | New layers go into an open active group (or the artboard their content is on) and join the clip group they land in (#2203); ⌘-click New Layer adds below |
 | 2026-10-12 | minor | Closed #3632: Distort and Ctrl/Cmd corner drags snap actual corners to guides and intersections; shared guide snapping respects Extras and Canvas Guides visibility, with offset, visibility and constrained-alignment regressions |
@@ -383,6 +395,8 @@ floating windows.
 | 2026-10-21 | minor | Crop rows corrected against the code and the scorecard: saved custom crop presets (TOOL-214-9, #2723) and Delete Cropped Pixels off are done (#6562); no percentage changed |
 | 2026-10-20 | minor | Free Transform of an artboard child omits ancestor paper from the covering and isolated composites while retaining board clipping. The base canvas and whole-artboard backgrounds are preserved; synthetic regressions in `transform_tool.rs`. No parity percentage changed. |
 | 2026-10-24 | minor | Layers panel filter row: Artboard lists only the artboards that hold the selected layers, and the unfiltered tree when nothing is selected or a selected layer is in no artboard; drivable by `ui.set {layerFilter: {by: "artboard"}}`; no percentage changed |
+| 2026-10-19 | minor | #6068: Move tool drags and nudges shift only the targeted colour component without a selection; RGB/CMYK/Lab native samples, undo and preview tested. Selected-pixel floating remains open; aggregate percentage unchanged. |
+| 2026-10-19 | minor | #6068: RGB targeted Move drag previews reuse the transform GPU's native-component source and only update offset uniforms; unsupported stacks and other modes retain CPU preview. Native commit and selected-pixel floating are unchanged; aggregate percentage unchanged. |
 | 2026-10-18 | minor | Move tool: dragging selected pixels shrinks the marching ants to the moved pixels as the drag starts, and the dropped selection is theirs, as in Photoshop (#7538) |
 | 2026-10-18 | minor | Marching ants drawn in device pixels like Photoshop's: equally thick on every edge at 125 %/150 % display scale, thicker on HiDPI, slanted dash ends (#7489) |
 | 2026-10-21 | minor | Selection modifiers at press: partial → done; the marquee ⇧⌥ intersect test (`marquee_tests.rs` `shift_alt_before_the_drag_intersects_the_selection`) closed the gap the 2026-10-11 row names (BUG-208-4) |

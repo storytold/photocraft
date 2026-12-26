@@ -402,6 +402,56 @@ fn a_move_tool_drag_onto_a_tab_copies_the_layer_under_the_pointer_and_leaves_the
 }
 
 #[test]
+fn colour_set_move_drag_does_not_arm_a_whole_layer_transfer() {
+    for selected in [false, true] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 64, "height": 64, "background": "transparent"})).unwrap();
+        app.run("edit.fill", json!({"color": "#ffffff"})).unwrap();
+        app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+        app.session.set_active(0);
+        app.sync_views();
+        app.ui.tool = Tool::Move;
+        app.ui.tool_options.move_auto_select = false;
+        app.ui.extras.snap = false;
+        app.run("channel.target", json!({"colors": [0, 2]})).unwrap();
+        if selected {
+            app.run("select.rect", json!({"x":8,"y":8,"width":24,"height":24,"feather":1})).unwrap();
+        }
+        let source = app.session.documents()[0].doc.clone();
+        let dest = app.session.documents()[1].doc.clone();
+        let ctx = egui::Context::default();
+        crate::canvas::tool_event(&mut app, crate::canvas::ToolEvent::Down { x: 16.0, y: 16.0, pressure: 1.0 }, Modifiers::NONE);
+        crate::canvas::tool_event(&mut app, crate::canvas::ToolEvent::Move { x: 26.0, y: 16.0, pressure: 1.0 }, Modifiers::NONE);
+        assert_eq!(super::move_drag(&app, &ctx), None, "the selected set cannot be copied as whole layers");
+        let target_view = crate::state::ViewKey::first(app.session.documents()[1].doc.id);
+        super::over_tab(&mut app, &ctx, target_view);
+        assert_eq!(app.session.active_index(), Some(0));
+        assert!(super::get(&ctx).is_none());
+        assert!(app.canvas_tools.mover.dragging(), "tab hover must not discard the native Move gesture");
+        assert!(app.session.documents()[0].floating.is_none(), "a native colour set does not float RGB pixels");
+        assert!(std::sync::Arc::ptr_eq(&app.session.documents()[0].doc, &source), "the source is still a preview");
+        assert!(std::sync::Arc::ptr_eq(&app.session.documents()[1].doc, &dest));
+    }
+}
+
+#[test]
+fn a_single_colour_channel_retains_the_whole_layer_transfer_gesture() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width":64,"height":64,"background":"transparent"})).unwrap();
+    app.run("edit.fill", json!({"color":"#ffffff"})).unwrap();
+    app.run("file.new", json!({"width":64,"height":64})).unwrap();
+    app.session.set_active(0);
+    app.sync_views();
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = false;
+    app.run("channel.target", json!({"channel":"red"})).unwrap();
+    crate::canvas::tool_event(&mut app, crate::canvas::ToolEvent::Down { x: 16.0, y: 16.0, pressure: 1.0 }, Modifiers::NONE);
+    crate::canvas::tool_event(&mut app, crate::canvas::ToolEvent::Move { x: 26.0, y: 16.0, pressure: 1.0 }, Modifiers::NONE);
+    assert!(super::move_drag(&app, app.ctx()).is_some(), "one channel keeps the existing whole-layer transfer workflow");
+}
+
+#[test]
 fn dropping_back_on_the_source_copies_nothing() {
     let (mut h, _) = harness();
     let row = crate::layers_panel_nodes::row(&h, "paint").center();
@@ -411,6 +461,59 @@ fn dropping_back_on_the_source_copies_nothing() {
     let docs = h.state().session.documents();
     assert_eq!((docs[0].doc.layers.len(), docs[1].doc.layers.len()), (2, 1));
     assert_eq!(h.state().session.active_index(), Some(0));
+}
+
+#[test]
+fn a_floating_channel_cannot_transfer_pixels_or_multiple_layers_on_tab_hover() {
+    for several in [false, true] {
+        let (mut h, paint) = harness();
+        let app = h.state_mut();
+        if several {
+            app.run("layer.new.layer", json!({})).unwrap();
+            app.run("layer.select", json!({"layer":paint.0, "mode":"add"})).unwrap();
+            assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
+        }
+        app.ui.tool = Tool::Move;
+        app.ui.tool_options.move_auto_select = false;
+        app.ui.extras.snap = false;
+        app.run("select.rect", json!({"x":4,"y":6,"width":10,"height":10})).unwrap();
+        app.run("select.float", json!({"target":{"color":0},"dx":2})).unwrap();
+        let src = app.session.documents()[0].doc.clone();
+        let dest = app.session.documents()[1].doc.clone();
+        let ctx = app.ctx().clone();
+        crate::canvas::tool_event(app, crate::canvas::ToolEvent::Down { x: 8.0, y: 10.0, pressure: 1.0 }, Modifiers::NONE);
+        crate::canvas::tool_event(app, crate::canvas::ToolEvent::Move { x: 18.0, y: 10.0, pressure: 1.0 }, Modifiers::NONE);
+        assert!(super::layer_drag(app).is_some_and(|d| d.moves_selection));
+        assert!(super::move_drag(app, &ctx).is_none());
+        super::over_tab(app, &ctx, crate::state::ViewKey::first(dest.id));
+        assert_eq!(app.session.active_index(), Some(0));
+        assert!(app.canvas_tools.mover.dragging());
+        assert!(crate::move_ui::floating_channel(app).is_some());
+        assert!(std::sync::Arc::ptr_eq(&app.session.documents()[0].doc, &src));
+        assert!(std::sync::Arc::ptr_eq(&app.session.documents()[1].doc, &dest));
+        assert!(super::get(&ctx).is_none());
+    }
+}
+
+#[test]
+fn a_saved_channel_copy_drag_cannot_turn_into_a_layer_transfer() {
+    let (mut h, _) = harness();
+    let app = h.state_mut();
+    app.run("channel.new", json!({"fill":"white"})).unwrap();
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = false;
+    let src = app.session.documents()[0].doc.clone();
+    let dest = app.session.documents()[1].doc.clone();
+    let ctx = app.ctx().clone();
+    crate::canvas::tool_event(app, crate::canvas::ToolEvent::Down { x: 16.0, y: 16.0, pressure: 1.0 }, Modifiers::ALT);
+    crate::canvas::tool_event(app, crate::canvas::ToolEvent::Move { x: 26.0, y: 16.0, pressure: 1.0 }, Modifiers::ALT);
+    super::over_tab(app, &ctx, crate::state::ViewKey::first(dest.id));
+    assert!(app.canvas_tools.mover.dragging());
+    assert_eq!(app.session.active_index(), Some(0));
+    assert!(std::sync::Arc::ptr_eq(&app.session.documents()[0].doc, &src));
+    assert!(std::sync::Arc::ptr_eq(&app.session.documents()[1].doc, &dest));
+    assert!(super::get(&ctx).is_none());
 }
 
 #[test]

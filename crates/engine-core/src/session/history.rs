@@ -2,6 +2,7 @@ use photocraft_ops::{History, LegacyToggle};
 
 use super::documents::fix_active;
 use super::{Arc, DocState, Document, LayerId, LayerTarget, Session, channel_cmds};
+use crate::channel_transform;
 
 /// A History call that moves to another state: given the current document, it returns the
 /// document to make current and the layers it targeted ([`History::undo`] and its kin).
@@ -131,7 +132,7 @@ impl Session {
     /// Step back with `step` ([`History::undo`], or [`History::hold_current`] for legacy ⌘Z).
     fn undo_step(&mut self, step: HistoryMove) -> bool {
         // A background job is computing from the current state: it must not move under it.
-        if self.active_job().is_some() {
+        if self.active_job().is_some() || self.active().is_some_and(|st| st.channel_transform.is_some()) {
             return false;
         }
         // Undo Clear History only restores metadata. It must not establish the new document
@@ -202,7 +203,7 @@ impl Session {
 
     /// Step forward with `step` ([`History::redo`], or [`History::restore_held`] for legacy ⌘Z).
     fn redo_step(&mut self, step: HistoryMove) -> bool {
-        if self.active_job().is_some() {
+        if self.active_job().is_some() || self.active().is_some_and(|st| st.channel_transform.is_some()) {
             return false;
         }
         crate::actions_cmds::before_action_edit(self);
@@ -284,7 +285,7 @@ impl Session {
     }
 
     fn rollback_step(&mut self) -> bool {
-        if self.active_job().is_some() {
+        if self.active_job().is_some() || channel_transform::locked(self) {
             return false;
         }
         let keep_visibility = !self.visibility_undoable();

@@ -5,8 +5,9 @@
 //!   piece (the first time; `copy` leaves them and floats a duplicate) and moves it by whole
 //!   pixels. Further calls move the same piece; nothing new is cut. The Move tool, the marquee and
 //!   lasso ⌘-drags and the Move tool's arrow keys all move selected pixels this way.
-//! - `select.drop` drops the piece into its layer and moves the selection with it, as one history
-//!   step.
+//! - For a colour or saved channel, `select.float` keeps the source in place and previews the
+//!   native channel move or copy at the accumulated offset.
+//! - `select.drop` writes to the original target and moves the selection with it in one history step.
 //! - Any other command drops the piece first (so it lands exactly where it was shown), except Undo,
 //!   which puts it back where it was cut (nothing was changed yet), and `history.selectState`,
 //!   which puts it back and then returns to the chosen state.
@@ -22,6 +23,7 @@ use photocraft_doc::{Document, LayerContent, LayerId};
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
+use crate::channel_transform::channel_move::MoveTarget;
 use crate::commands::CommandSpec;
 use crate::{DocState, EngineError, Result, Session};
 
@@ -311,18 +313,100 @@ fn piece_outline(piece: &Surface, sample: photocraft_color::SampleType) -> Resul
     Ok(o)
 }
 
+/// Layer pixels are lifted once. Channel samples stay in the revision-guarded document:
+/// the native Move operation always reads that same source at the accumulated offset.
+#[derive(Clone, Debug, craft_ui_macros::PlainData)]
+pub enum FloatingParts {
+    Layer(Arc<CutParts>),
+    Channel { target: MoveTarget, background: [f32; 4], copy: bool, wrap: bool, coverage: Surface },
+}
+
+impl FloatingParts {
+    pub fn outline(&self) -> Option<&Surface> {
+        match self {
+            Self::Layer(parts) => parts.outline(),
+            Self::Channel { coverage, .. } => Some(coverage),
+        }
+    }
+
+    /// The receiver to keep when an Alt-drag drops this piece and lifts a duplicate.
+    pub fn target_param(&self) -> Value {
+        match self.target() {
+            Some(MoveTarget::Color(_, colors)) => crate::channel_transform::canonical_target(colors),
+            Some(target) => target.params()["target"].take(),
+            None => json!("pixels"),
+        }
+    }
+
+    fn target(&self) -> Option<MoveTarget> {
+        match self {
+            Self::Layer(parts) => parts.mask.then_some(MoveTarget::Mask(parts.layer)),
+            Self::Channel { target, .. } => Some(*target),
+        }
+    }
+
+    pub fn moved(&self, doc: &Document, dx: i32, dy: i32) -> Result<Document> {
+        let mut shown = doc.clone();
+        self.place(&mut shown, dx, dy)?;
+        Ok(shown)
+    }
+
+    fn place(&self, doc: &mut Document, dx: i32, dy: i32) -> Result<()> {
+        match self {
+            Self::Layer(parts) => parts.place(doc, dx, dy),
+            Self::Channel { target, background, copy, wrap, .. } => target.apply(doc, (dx, dy), *background, wrap.then(|| doc.bounds()), *copy),
+        }
+    }
+}
+
 /// A piece floating `offset` whole pixels from where it was cut, over document `revision`.
 #[derive(Clone, Debug, craft_ui_macros::PlainData)]
 pub struct Floating {
-    pub layer: LayerId,
+    /// A saved channel or Quick Mask belongs to the document.
+    pub layer: Option<LayerId>,
     pub offset: (i32, i32),
     pub revision: u64,
-    pub parts: Arc<CutParts>,
+    pub parts: Arc<FloatingParts>,
+    /// A wrapped piece can straddle two edges. Cache its actual footprint for hit tests and controls.
+    pub wrapped_outline: Option<Surface>,
     /// The piece has been moved at least once, even if it is back where it was cut (nudged away
     /// and back): its selection is the moved pixels' then, as each of Photoshop's nudges leaves it.
     pub moved: bool,
     /// History step name when dropped; `None` is "Move". The Move tool names a ⌥-drag copy "Duplicate".
     pub step_name: Option<String>,
+}
+
+impl Floating {
+    /// Accumulate the same delta for the display, drag outline and placement.
+    /// Reduce a wrapped step before adding it, so even i32::MAX keeps its period.
+    pub fn offset_by(&self, doc: &Document, (dx, dy): (i32, i32)) -> (i32, i32) {
+        use crate::layer_multi_cmds::wrapped_delta;
+        let add = |(x, y)| (self.offset.0.saturating_add(x), self.offset.1.saturating_add(y));
+        if matches!(self.parts.as_ref(), FloatingParts::Channel { wrap: true, .. }) {
+            let tile = doc.bounds();
+            let (x, y) = add(wrapped_delta(dx, dy, tile));
+            wrapped_delta(x, y, tile)
+        } else {
+            add((dx, dy))
+        }
+    }
+
+    /// The floating piece at rest. A wrapped outline already includes the offset.
+    pub fn outline_at_offset(&self) -> (Option<&Surface>, (i32, i32)) {
+        match &self.wrapped_outline {
+            Some(outline) => (Some(outline), (0, 0)),
+            None => (self.parts.outline(), self.offset),
+        }
+    }
+
+    fn returned_outline(&self) -> Option<&Surface> {
+        // Returning a channel to its origin never changes the original selection, even
+        // when we materialized its implicit coverage for the moving outline.
+        match self.parts.as_ref() {
+            FloatingParts::Layer(parts) if self.moved => parts.outline(),
+            _ => None,
+        }
+    }
 }
 
 /// The floating piece of `st`, if it is still valid (the document hasn't changed under it).
@@ -339,7 +423,10 @@ pub fn selection_after_drop(st: &DocState) -> Option<std::borrow::Cow<'_, Surfac
     let (dx, dy) = f.offset;
     if (dx, dy) == (0, 0) {
         // Back where it was cut: a piece that moved away and back keeps its outline.
-        return f.parts.outline().filter(|_| f.moved).or(st.doc.selection.as_ref()).map(Cow::Borrowed);
+        return f.returned_outline().or(st.doc.selection.as_ref()).map(Cow::Borrowed);
+    }
+    if let Some(outline) = &f.wrapped_outline {
+        return Some(Cow::Borrowed(outline));
     }
     f.parts.outline().or(st.doc.selection.as_ref()).map(|sel| Cow::Owned(photocraft_algo::resample::translate_surface(sel, dx, dy)))
 }
@@ -348,7 +435,7 @@ pub fn selection_after_drop(st: &DocState) -> Option<std::borrow::Cow<'_, Surfac
 /// progress); `None` when nothing floats.
 pub fn displayed(st: &DocState, extra: (i32, i32)) -> Option<Document> {
     let f = floating(st)?;
-    let (dx, dy) = (f.offset.0.saturating_add(extra.0), f.offset.1.saturating_add(extra.1));
+    let (dx, dy) = f.offset_by(&st.doc, extra);
     if (dx, dy) == (0, 0) {
         // A drop at the origin keeps the original pixels. Re-compositing the piece would
         // change translucent pixels, most visibly when a copy overlaps its source.
@@ -362,19 +449,84 @@ fn int_param(p: &Value, key: &str) -> i32 {
 }
 
 fn can_float(s: &Session) -> std::result::Result<(), String> {
-    can_float_with(s, false)
+    can_float_target(s, &Value::Null)
+}
+
+fn float_target(s: &Session, p: &Value) -> Result<Option<MoveTarget>> {
+    // A selector for a different layer must never lift pixels or a mask from the active one.
+    if p.get("layers").is_some_and(|v| !v.is_null())
+        || crate::commands::explicit_layer(s, p)?.is_some_and(|id| s.active().and_then(|st| st.active_layer) != Some(id))
+    {
+        return Err(EngineError::Other("select.float works on the active layer or a document channel".into()));
+    }
+    if p.get("target").is_none_or(Value::is_null)
+        && let Some(f) = s.active().and_then(floating)
+    {
+        return Ok(f.parts.target());
+    }
+    if matches!(p["target"].as_str(), Some("filterMask" | "vectorMask")) {
+        return Err(EngineError::Other("only a raster layer mask can float".into()));
+    }
+    MoveTarget::resolve(s, p)
+}
+
+pub(crate) fn can_float_target(s: &Session, p: &Value) -> std::result::Result<(), String> {
+    let st = s.active().ok_or("no document")?;
+    if st.doc.selection.is_none() {
+        return Err("there is no selection".into());
+    }
+    if p.get("copy").is_some_and(|v| !v.is_boolean()) {
+        return Err("copy must be a boolean".into());
+    }
+    if p.get("wrap").is_some_and(|v| !v.is_boolean()) {
+        return Err("wrap must be a boolean".into());
+    }
+    let target = float_target(s, p).map_err(|e| e.to_string())?;
+    if matches!(target, Some(MoveTarget::Color(..) | MoveTarget::Alpha(_) | MoveTarget::QuickMask)) {
+        for key in ["dx", "dy"] {
+            if p.get(key).is_some_and(|v| !v.is_number()) {
+                return Err(format!("{key} must be a number"));
+            }
+            crate::commands::int_i32("select.float", p, key).map_err(|e| e.to_string())?;
+        }
+    }
+    if let Some(f) = floating(st) {
+        return if target == f.parts.target() { Ok(()) } else { Err("drop the floating selection before changing its target".into()) };
+    }
+    match target {
+        None => can_float_with(st, false),
+        Some(MoveTarget::Mask(_)) => can_float_with(st, true),
+        Some(t) => {
+            if let Some(reason) = t.lock_reason(&st.doc) {
+                return Err(reason.into());
+            }
+            // A malformed document can have a different format on an individual
+            // surface. Reject it before leaving a float that cannot be dropped.
+            let params = t.params();
+            if let MoveTarget::Color(id, colors) = t {
+                let Some(LayerContent::Raster(surface)) = st.doc.layer(id).map(|l| &l.content) else {
+                    return Err("the active layer has no pixels to move".into());
+                };
+                if colors.indices().any(|k| k >= surface.format().mode.color_channels()) {
+                    return Err("colour channel index is out of range".into());
+                }
+                if let Some(why) = crate::hidden_target::refusal(s, "layer.translate", &params) {
+                    return Err(why.into());
+                }
+            } else {
+                let fmt = crate::channel_cmds::read_target_surface(&st.doc, t.layer(), &params).map_err(|e| e.to_string())?.format();
+                if fmt.alpha || fmt.channels() != 1 {
+                    return Err("channel movement requires a single scalar plane".into());
+                }
+            }
+            Ok(())
+        }
+    }
 }
 
 /// [`can_float`] for `target`: a mask target floats the active layer's mask even when the layer
 /// has no raster pixels of its own (e.g. an adjustment layer).
-pub(crate) fn can_float_with(s: &Session, mask: bool) -> std::result::Result<(), String> {
-    let st = s.active().ok_or("no document")?;
-    if floating(st).is_some() {
-        return Ok(());
-    }
-    if st.doc.selection.is_none() {
-        return Err("there is no selection".into());
-    }
+fn can_float_with(st: &DocState, mask: bool) -> std::result::Result<(), String> {
     let l = st.active_layer.and_then(|id| st.doc.layer(id)).ok_or("no active layer")?;
     if mask {
         if l.mask.is_none() {
@@ -404,26 +556,61 @@ pub fn locked_for_pixel_drag(doc: &Document, l: &photocraft_doc::Layer) -> bool 
 }
 
 fn float(s: &mut Session, p: &Value) -> Result<Value> {
-    let (dx, dy) = (int_param(p, "dx"), int_param(p, "dy"));
     let copy = p.get("copy").and_then(Value::as_bool).unwrap_or(false);
     // A name for the History step that drops the piece: short and not blank, else the default.
     let step_name = p.get("stepName").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty() && s.chars().count() <= 64).map(str::to_string);
     let background = s.tools.background;
+    let channel = float_target(s, p)?;
+    // Wrapped offsets must be reduced to the canvas period before any clipping.
+    // Keep the original layer and mask cut path's pointer clamp.
+    let (dx, dy) = match channel {
+        Some(MoveTarget::Mask(_)) | None => (int_param(p, "dx"), int_param(p, "dy")),
+        Some(_) => (crate::commands::int_i32("select.float", p, "dx")?.unwrap_or(0), crate::commands::int_i32("select.float", p, "dy")?.unwrap_or(0)),
+    };
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
-    if floating(st).is_none() {
-        let layer = st.active_layer.ok_or_else(|| EngineError::Other("no active layer".into()))?;
-        let parts = CutParts::new(&st.doc, layer, copy, background, crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask)?;
-        st.floating = Some(Floating { layer, offset: (0, 0), revision: st.revision, parts: Arc::new(parts), moved: false, step_name });
+    let mut f = if let Some(current) = floating(st) {
+        current.clone()
+    } else {
+        let (layer, parts) = if let Some(target) = channel.filter(|t| !matches!(t, MoveTarget::Mask(_))) {
+            let selection = st.doc.selection.as_ref().ok_or_else(|| EngineError::Other("no selection".into()))?;
+            // Check the native planes before materializing implicit coverage. A float that
+            // cannot be previewed or dropped would block subsequent commands.
+            crate::channel_transform::retained_source_bytes(&st.doc, target.layer(), &target.params())?;
+            let coverage = crate::layer_multi_cmds::bounded_move_selection(selection, st.doc.bounds())?;
+            let wrap = p.get("wrap").and_then(Value::as_bool).unwrap_or(false);
+            (target.layer(), FloatingParts::Channel { target, copy, wrap, background, coverage })
+        } else {
+            let layer = st.active_layer.ok_or_else(|| EngineError::Other("no active layer".into()))?;
+            let parts = CutParts::new(&st.doc, layer, copy, background, channel.is_some())?;
+            (Some(layer), FloatingParts::Layer(Arc::new(parts)))
+        };
+        Floating { layer, offset: (0, 0), revision: st.revision, parts: Arc::new(parts), wrapped_outline: None, moved: false, step_name }
+    };
+    let offset = f.offset_by(&st.doc, (dx, dy));
+    if let FloatingParts::Channel { target, coverage, copy, wrap, .. } = f.parts.as_ref() {
+        // Use the finite coverage, not the canvas estimate for a nonzero selection default.
+        if *wrap {
+            let tile = st.doc.bounds();
+            f.wrapped_outline = Some(crate::layer_multi_cmds::wrapped_selection(coverage, offset.0, offset.1, tile)?);
+        } else {
+            target.selected_region(&st.doc, coverage.content_bounds(), offset, *copy)?;
+        }
     }
-    let f = st.floating.as_mut().ok_or(EngineError::NoDocument)?;
-    f.offset = (f.offset.0.saturating_add(dx), f.offset.1.saturating_add(dy));
+    f.offset = offset;
     f.moved |= (dx, dy) != (0, 0);
-    Ok(json!({"layer": f.layer.0, "offset": [f.offset.0, f.offset.1]}))
+    let layer = f.layer;
+    st.floating = Some(f);
+    Ok(json!({"layer": layer, "offset": [offset.0, offset.1]}))
 }
 
 /// Drop the floating piece into its layer and move the selection with it, shrunk to the piece's
 /// outline (one history step).
 pub fn drop_floating(s: &mut Session) -> Result<Value> {
+    // Also protect a zero-offset piece: dropping one clears the float
+    // without an edit, so the document edit lock alone cannot guard it.
+    if s.channel_drop_pending() {
+        return Err(EngineError::Other(crate::channel_transform::LOCKED.into()));
+    }
     let Some(st) = s.active_mut() else { return Ok(json!({"dropped": false})) };
     let Some(f) = floating(st).cloned() else {
         st.floating = None;
@@ -435,7 +622,7 @@ pub fn drop_floating(s: &mut Session) -> Result<Value> {
     if (dx, dy) == (0, 0) {
         // Back where it was cut: the pixels are as they were. A piece that never moved (a click)
         // changes nothing; one nudged away and back keeps the moved pixels' selection (#7538).
-        if let Some(outline) = f.parts.outline().filter(|_| f.moved) {
+        if let Some(outline) = f.returned_outline() {
             let outline = outline.clone();
             s.edit(&name, |doc, _| {
                 doc.selection = Some(outline);
@@ -446,8 +633,11 @@ pub fn drop_floating(s: &mut Session) -> Result<Value> {
     }
     let placed = s.edit(&name, |doc, _| {
         f.parts.place(doc, dx, dy)?;
-        let sel = f.parts.outline().or(doc.selection.as_ref());
-        doc.selection = sel.map(|sel| photocraft_algo::resample::translate_surface(sel, dx, dy));
+        // Native channel Move already translated the coverage with the edited samples.
+        if let FloatingParts::Layer(parts) = f.parts.as_ref() {
+            let sel = parts.outline().or(doc.selection.as_ref());
+            doc.selection = sel.map(|sel| photocraft_algo::resample::translate_surface(sel, dx, dy));
+        }
         Ok(())
     });
     // A drop that fails (a moved mask that cannot be allocated) changed nothing: the piece floats on.
@@ -460,8 +650,33 @@ pub fn drop_floating(s: &mut Session) -> Result<Value> {
     Ok(json!({"dropped": true, "offset": [dx, dy]}))
 }
 
+/// These View commands create history steps. Drop first so their new revision
+/// cannot invalidate a pending move, and roll back the drop if the edit fails.
+pub(crate) fn view_edits_document(id: &str) -> bool {
+    matches!(
+        id,
+        "view.newGuide"
+            | "view.moveGuide"
+            | "view.editGuide"
+            | "view.deleteGuide"
+            | "view.clearGuides"
+            | "view.newGuideLayout"
+            | "view.newGuidesFromShape"
+            | "view.clearCanvasGuides"
+            | "view.clearSelectedArtboardGuides"
+            | "view.clearSlices"
+            | "view.colorSamplers.add"
+            | "view.colorSamplers.move"
+            | "view.colorSamplers.delete"
+            | "view.colorSamplers.clear"
+    )
+}
+
 /// Commands that leave a floating piece floating: its own, and ones that don't touch documents.
 fn keeps_floating(id: &str) -> bool {
+    if id.starts_with("view.") {
+        return !view_edits_document(id);
+    }
     matches!(
         id,
         "select.float"
@@ -484,13 +699,13 @@ fn keeps_floating(id: &str) -> bool {
             // AI Blend into Scene has no AI service to run it yet: it refuses and changes nothing (#19634).
             // Drop the piece for it once a service can take the job.
             | "layer.blendIntoScene"
-    ) || ["view.", "window.", "help.", "prefs."].iter().any(|p| id.starts_with(p))
+    ) || ["window.", "help.", "prefs."].iter().any(|p| id.starts_with(p))
 }
 
 /// Commands that step the history over a floating piece instead of dropping it: Undo, Redo and
 /// the History panel's steps and states ([`before_command`] puts the piece back or keeps it).
 fn steps_over_piece(id: &str) -> bool {
-    matches!(id, "edit.undo" | "history.stepBackward" | "edit.redo" | "history.stepForward" | "history.selectState")
+    matches!(id, "edit.undo" | "history.undo" | "history.stepBackward" | "edit.redo" | "history.redo" | "history.stepForward" | "history.selectState")
 }
 
 /// Will [`before_command`] drop a floating piece for command `id`? `Session::dispatch` checks
@@ -517,16 +732,16 @@ pub(crate) fn before_command(s: &mut Session, id: &str) -> Result<Option<Value>>
     let Some(st) = s.active_mut() else { return Ok(None) };
     match id {
         // Edit › Undo and the History panel's Step Backward step back over the move itself.
-        "edit.undo" | "history.stepBackward" => {
+        "edit.undo" | "history.undo" | "history.stepBackward" => {
             st.floating = None;
             Ok(Some(json!({"floating": "returned"})))
         }
         // Redo / Step Forward with nothing to step to leave the piece floating (and are refused).
-        "edit.redo" | "history.stepForward" if !st.history.can_redo() => Ok(None),
+        "edit.redo" | "history.redo" | "history.stepForward" if !st.history.can_redo() => Ok(None),
         // Returning to a History state, or stepping forward to one, puts the piece back too (it
         // never reached the document), and then moves the history: dropping it first would add
         // a step and discard the redo states the step is heading for.
-        "history.selectState" | "edit.redo" | "history.stepForward" => {
+        "history.selectState" | "edit.redo" | "history.redo" | "history.stepForward" => {
             st.floating = None;
             Ok(None)
         }
@@ -542,6 +757,11 @@ pub(crate) fn before_command(s: &mut Session, id: &str) -> Result<Option<Value>>
 pub(crate) fn before_dispatch(s: &mut Session, id: &str, spec: &CommandSpec, params: &Value) -> Result<Option<Value>> {
     // Artboard from Group run on a layer it doesn't convert (or one not there) changes nothing, so the piece stays (#14560).
     if id == "layer.new.artboardFromGroup" && crate::artboard_cmds::from_group_does_nothing(s, params) {
+        return Ok(None);
+    }
+    // Read-only queries and permitted view changes must not drop a piece a
+    // worker has already captured. Normal job admission still gates writes.
+    if s.channel_drop_pending() {
         return Ok(None);
     }
     // Load Selection of a group's transparency (not an artboard's) loads nothing, so the piece stays (#17050).
@@ -565,7 +785,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Float Selection",
             menu: &[],
             shortcut: None,
-            params: r##"{"dx":px=0,"dy":px=0,"copy":bool=false,"stepName":string="Move" (History name of the step that drops the piece; blank or over 64 characters falls back to Move),"target":"pixels"|"mask"="pixels" (mask: float the selected part of the layer's mask, the hole takes the background colour)} → {layer, offset} (cuts the selected pixels of the active layer into a floating piece the first time, or with copy leaves them and floats a duplicate; on the Background the hole takes the background colour; then moves it by whole pixels; dropped by select.drop or any other command, put back by edit.undo)"##,
+            params: r##"{"dx":px=0,"dy":px=0,"copy":bool=false,"wrap":bool=false (channel samples only, captured at lift),"stepName":string="Move" (History name of the step that drops the piece; blank or over 64 characters falls back to Move),"target":"pixels"|"mask"|"quickMask"|{"color":i}|{"colors":[i,…]}|{"channel":i}=Channels panel target (mask: the hole takes the background colour, channel: move or copy only its selected samples, further offsets keep the original target)} → {layer: id or null for a document channel, offset} (cuts the selected pixels of the active layer into a floating piece the first time, or with copy leaves them and floats a duplicate; on the Background the hole takes the background colour; then moves it by whole pixels; dropped by select.drop or any other command, put back by edit.undo)"##,
             enabled: can_float,
             journal: true,
             run: float,

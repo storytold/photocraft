@@ -580,6 +580,8 @@ impl LiveRetouch {
             points: self.points.iter().map(|q| if timed { *q } else { StrokePoint { time: 0.0, ..*q } }).collect(),
             surface,
             bounds,
+            layer: self.id,
+            colors: self.colors,
         })
     }
 

@@ -570,7 +570,7 @@ fn cmd_drag_with_the_brush_inside_the_selection_floats_the_selected_pixels() {
     drag_with(&mut h, Modifiers::COMMAND, 130.0, 130.0, 170.0, 150.0);
     let st = h.state().session.active().unwrap();
     let f = photocraft_engine::float_cmds::floating(st).expect("a floating piece");
-    assert_eq!((f.layer, f.offset), (id, (40, 20)));
+    assert_eq!((f.layer, f.offset), (Some(id), (40, 20)));
     assert_eq!(st.doc.layers.len(), n0, "no layer was added");
     assert_eq!(bounds(&h, id), Rect::new(100, 100, 160, 160), "the layer itself stayed");
 }

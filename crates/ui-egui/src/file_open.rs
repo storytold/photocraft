@@ -594,10 +594,14 @@ impl PhotocraftApp {
         // The log tells a drop that never reached the app (the operating system, or an elevated
         // process, refused it) from one the app routed (#10492). File names stay out of it.
         log::info!("{} file(s) dropped on the window: {to:?}", files.len());
-        let frame = match to {
-            DropTo::Canvas { at } => at.and_then(|p| crate::frame_tool::frame_at(self, p)),
-            DropTo::Slot(_) | DropTo::Window => None,
-        };
+        // Capture the destination before a preceding placement can change the active document.
+        let destination = self.session.active().filter(|_| matches!(to, DropTo::Canvas { .. })).map(|st| {
+            let frame = match to {
+                DropTo::Canvas { at } => at.and_then(|p| crate::frame_tool::frame_at(self, p)),
+                DropTo::Slot(_) | DropTo::Window => None,
+            };
+            (st.doc.id, frame)
+        });
         let mut slot = match to {
             DropTo::Slot(slot) => Some(slot),
             DropTo::Canvas { .. } | DropTo::Window => None,
@@ -607,6 +611,7 @@ impl PhotocraftApp {
         // would otherwise wait unseen for ↩. Files dropped together still go one by one.
         if matches!(to, DropTo::Canvas { .. })
             && self.ui.transform.is_some()
+            && !photocraft_engine::channel_transform::locked(&self.session)
             && !self.place_refused()
             && files.iter().any(|(name, _)| to.route(name) == DropRoute::Place)
         {
@@ -631,7 +636,7 @@ impl PhotocraftApp {
                 if self.refuse_place().is_some() {
                     continue;
                 }
-                if let Some(doc) = self.session.active().map(|st| st.doc.id) {
+                if let Some((doc, frame)) = destination {
                     self.queue_drop(doc, DropPlace::At { source: Box::new(DropPlace::File(f)), frame });
                 }
                 continue;
@@ -661,8 +666,9 @@ impl PhotocraftApp {
     /// [`Services::place_inbox`](crate::Services::place_inbox) and the rest through
     /// [`Services::inbox`](crate::Services::inbox). The pointer comes from
     /// [`cursor_pos`](Self::cursor_pos). As with a desktop canvas drop, a Free
-    /// Transform still open is applied first (#4833). A canvas drop activates the document that
-    /// canvas shows, so the active document is the one the files are placed in.
+    /// Transform still open is applied first (#4833), except an isolated channel transform,
+    /// whose placement queue waits for an explicit commit or cancel.
+    /// The drop activates the document shown by that canvas before placing into it.
     pub fn dropped_on_canvas(&mut self, ctx: &egui::Context, names: &[String]) -> Vec<bool> {
         let at = self.cursor_pos(ctx);
         let mut to = self.drop_to(ctx, at);
@@ -685,7 +691,7 @@ impl PhotocraftApp {
         }
         let canvas = matches!(to, DropTo::Canvas { .. });
         let places: Vec<bool> = names.iter().map(|n| canvas && to.route(n) == DropRoute::Place).collect();
-        if places.contains(&true) && self.ui.transform.is_some() && !self.place_refused() {
+        if places.contains(&true) && self.ui.transform.is_some() && !photocraft_engine::channel_transform::locked(&self.session) && !self.place_refused() {
             crate::transform_tool::commit(self);
         }
         places
@@ -775,8 +781,6 @@ impl PhotocraftApp {
             }
             return;
         }
-        // A box still preparing (or its canceled job not yet handled) holds the queue too: the
-        // next place would lock the document before a canceled place could be taken back.
         // The web build's drops arrive here without passing `open_dropped`. Refused before the
         // wait for an open transform, so the alert comes when they land.
         if let Some(active) = self.session.active().map(|st| st.doc.id)
@@ -788,7 +792,14 @@ impl PhotocraftApp {
             }
             return;
         }
-        while self.ui.transform.is_none() && self.transform_preparing.is_none() && self.jobs.place.is_none() && self.session.active_job().is_none() {
+        // A box still preparing (or its canceled job not yet handled) holds the queue too: the
+        // next place would lock the document before a canceled place could be taken back.
+        while self.ui.transform.is_none()
+            && !photocraft_engine::channel_transform::locked(&self.session)
+            && self.transform_preparing.is_none()
+            && self.jobs.place.is_none()
+            && self.session.active_job().is_none()
+        {
             let Some(active) = self.session.active().map(|st| st.doc.id) else { return };
             let Some((_, next)) = self.drop_places.iter().position(|(doc, _)| *doc == active).and_then(|i| self.drop_places.remove(i)) else {
                 return;

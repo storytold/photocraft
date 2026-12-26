@@ -5,29 +5,231 @@
 //!
 //! Pressed inside a selection, the Move tool drags the selected pixels instead (#578): they float
 //! (`select.float`, the canvas shows the piece at the pointer) until ↩, Deselect or any other
-//! command drops them, as one "Move" history step.
+//! command drops them, as one "Move" history step. A channel drag previews the selected
+//! samples directly and commits on release. Automation can also float them until `select.drop`.
 
+use photocraft_engine::color_cmds::ColorExt;
 use std::sync::Arc;
 
 use photocraft_doc::{DocId, Document, LayerId};
+use photocraft_engine::channel_cmds::ChannelTarget;
+use photocraft_engine::channel_transform::channel_move::MoveTarget;
 use photocraft_engine::layer_multi_cmds::MoveAim;
 use photocraft_geom::Rect;
 use serde_json::json;
 
+use super::channel_transform_preview::Geometry;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
-/// Does the Move tool drag (and do the arrow keys nudge) the selected pixels of the active layer
+pub(crate) const COPY_SET_DRAG_UNSUPPORTED: &str = "Copy-dragging selected colour channels is not supported; use Copy and Paste into the selected channels";
+
+/// Match the release, including a viewed mask and the adjustment-layer selection rule (#27066).
+fn move_aim(app: &PhotocraftApp) -> MoveAim {
+    match app.with_mask_target("layer.translate", json!({})).get("target").and_then(serde_json::Value::as_str) {
+        Some("vectorMask") => MoveAim::VectorMask,
+        Some("mask") => MoveAim::Mask,
+        _ => MoveAim::from(photocraft_engine::layer_multi_cmds::viewed_mask_is_target(&app.session)),
+    }
+}
+
+fn mask_target(app: &PhotocraftApp) -> bool {
+    move_aim(app) == MoveAim::Mask
+}
+
+/// Effective native colour target; mask viewing and mask thumbnails take precedence.
+pub(crate) fn color_target(app: &PhotocraftApp) -> Option<photocraft_engine::color_channels::ColorChannels> {
+    if app.layer_mask_targeted() {
+        return None;
+    }
+    let st = app.session.active()?;
+    if photocraft_engine::mask_view_cmds::current(st).is_some() || !matches!(st.channel_view.target, ChannelTarget::Color(_)) {
+        return None;
+    }
+    photocraft_engine::color_channels::selected(&app.session)
+}
+
+/// A channel lifted by automation can differ from the current panel target.
+pub(crate) fn floating_channel(app: &PhotocraftApp) -> Option<&photocraft_engine::float_cmds::Floating> {
+    photocraft_engine::float_cmds::floating(app.session.active()?).filter(|f| matches!(&*f.parts, photocraft_engine::float_cmds::FloatingParts::Channel { .. }))
+}
+
+/// The Channels panel or a Layers mask thumbnail can override the ordinary layer drag.
+pub(crate) fn channel_target(app: &PhotocraftApp) -> Option<MoveTarget> {
+    let st = app.session.active()?;
+    // A pending float owns this move. The panel may name a different channel
+    // when the piece was lifted by automation with an explicit target.
+    if photocraft_engine::float_cmds::floating(st).is_some() {
+        return None;
+    }
+    if st.doc.selection.is_some() && mask_target(app) {
+        return st.active_layer.map(MoveTarget::Mask);
+    }
+    match st.channel_view.target {
+        ChannelTarget::Alpha(i) if !st.channel_view.all_inks => Some(MoveTarget::Alpha(i)),
+        ChannelTarget::Composite | ChannelTarget::LayerMask if st.channel_view.quick_mask_takes_composite(&st.doc) => Some(MoveTarget::QuickMask),
+        ChannelTarget::Color(_) => st.active_layer.zip(color_target(app)).map(|(id, colors)| MoveTarget::Color(id, colors)),
+        _ => None,
+    }
+}
+
+/// The drag's receiver stays bound to its starting document and selection.
+pub(crate) struct ChannelDrag {
+    target: MoveTarget,
+    source: std::sync::Weak<Document>,
+    piece: Option<std::sync::Weak<photocraft_engine::float_cmds::FloatingParts>>,
+    generation: u64,
+    copy: bool,
+    invalidated: bool,
+}
+
+impl ChannelDrag {
+    fn current(&self, app: &PhotocraftApp) -> bool {
+        !self.invalidated
+            && app.session.active_generation() == self.generation
+            && app.session.active().is_some_and(|st| self.source.as_ptr() == Arc::as_ptr(&st.doc))
+            && match &self.piece {
+                Some(piece) => floating_channel(app).is_some_and(|f| piece.as_ptr() == Arc::as_ptr(&f.parts)),
+                None => channel_target(app) == Some(self.target),
+            }
+    }
+}
+
+/// Returns true for channel drags committed directly on release, including a press without travel.
+pub(crate) fn begin_channel_drag(app: &mut PhotocraftApp, copy: bool) -> bool {
+    cancel_channel_drag(app);
+    let Some(st) = app.session.active() else { return false };
+    let Some(target) = channel_target(app) else { return false };
+    if matches!(target, MoveTarget::Color(..)) && st.doc.selection.is_none() {
+        return false;
+    }
+    app.channel_drag =
+        Some(ChannelDrag { target, piece: None, source: Arc::downgrade(&st.doc), generation: app.session.active_generation(), copy, invalidated: false });
+    true
+}
+
+/// A press can duplicate a floating selection. Bind the resulting piece, so
+/// Undo or a replacement during the drag cannot redirect its release.
+pub(crate) fn bind_floating_drag(app: &mut PhotocraftApp) {
+    let Some(st) = app.session.active() else { return };
+    let Some(f) = floating_channel(app) else { return };
+    let photocraft_engine::float_cmds::FloatingParts::Channel { target, copy, .. } = f.parts.as_ref() else { return };
+    app.channel_drag = Some(ChannelDrag {
+        target: *target,
+        piece: Some(Arc::downgrade(&f.parts)),
+        source: Arc::downgrade(&st.doc),
+        generation: app.session.active_generation(),
+        copy: *copy,
+        invalidated: false,
+    });
+}
+
+/// Selection tools still deliver a release after refusing a press. Keep the
+/// old piece invalidated until then, even when a failed drop restored it.
+pub(crate) fn begin_existing_float_drag(app: &mut PhotocraftApp, copy: bool) {
+    bind_floating_drag(app);
+    if copy {
+        if float_selected_for_drag(app, true) {
+            bind_floating_drag(app);
+        } else {
+            invalidate_channel_drag(app);
+        }
+    }
+}
+
+/// End only a floating drag. Direct channel drags still go through `finish`.
+pub(crate) fn discard_stale_float_drag(app: &mut PhotocraftApp) -> bool {
+    app.channel_drag.take_if(|drag| drag.piece.is_some()).is_some_and(|drag| !drag.current(app))
+}
+
+/// Capture-less translations still handle the fast, unselected colour Move path.
+fn preview_target(app: &PhotocraftApp) -> Option<(MoveTarget, bool)> {
+    app.channel_drag.as_ref().map(|drag| (drag.target, drag.copy)).or_else(|| channel_target(app).map(|target| (target, false)))
+}
+
+pub(crate) fn cancel_channel_drag(app: &mut PhotocraftApp) {
+    app.channel_drag = None;
+    app.move_preview = None;
+    app.move_gpu_preview = None;
+}
+
+/// An isolated sample edit does not move linked-layer partners.
+pub(crate) fn moves_isolated_samples(app: &PhotocraftApp) -> bool {
+    channel_target(app).is_some()
+        || (mask_target(app)
+            && app.session.active().is_some_and(|st| {
+                !st.selected_layers().is_empty()
+                    && st
+                        .selected_layers()
+                        .iter()
+                        .all(|id| st.doc.layer(*id).is_some_and(|layer| photocraft_engine::layer_multi_cmds::moves_mask_alone(layer, MoveAim::Mask)))
+            }))
+}
+
+/// Without a selection, copy-dragging several colour components has no layer-copy equivalent.
+pub(crate) fn native_copy_unsupported(app: &PhotocraftApp) -> bool {
+    color_target(app).is_some_and(|colors| colors.len() > 1) && app.session.active().is_some_and(|st| st.doc.selection.is_none())
+}
+
+/// The native selected samples use the framework's selection cursors without floating RGBA.
+pub(crate) fn native_selection_cursor(app: &PhotocraftApp, mods: craft::keymap::Mods, dragging: bool) -> Option<craft::behavior::Cursor> {
+    use craft::behavior::{CursorBadge, CursorIcon, PaintedCursor};
+    if color_target(app).is_none() || !app.session.active().is_some_and(|st| st.doc.selection.is_some()) {
+        return None;
+    }
+    if app.channel_drag.as_ref().map_or(mods.alt, |drag| drag.copy) {
+        return Some(CursorIcon::Copy.into());
+    }
+    Some(if dragging { PaintedCursor::arrow(true).into() } else { PaintedCursor::badged(CursorIcon::Default, CursorBadge::Scissors).into() })
+}
+
+/// Copying for a geometric edit keeps a shown mask on the copy. Otherwise changing the active layer
+/// ends the mask view and can expose retained colour rows as a different movement target.
+pub(crate) fn duplicate_for_geometry(app: &mut PhotocraftApp, with_links: bool) -> Result<serde_json::Value, String> {
+    if color_target(app).is_some_and(|colors| colors.len() > 1 || app.session.active().is_some_and(|st| st.doc.selection.is_some())) {
+        return Err(COPY_SET_DRAG_UNSUPPORTED.into());
+    }
+    let viewed = app.session.active().and_then(photocraft_engine::mask_view_cmds::current);
+    let with_links = with_links && !moves_isolated_samples(app);
+    let copied = app.run("layer.duplicate", json!({"inPlace": true, "withLinks": with_links}))?;
+    if let Some(viewed) = viewed {
+        let mode = match viewed.mode {
+            photocraft_engine::mask_view_cmds::MaskViewMode::Gray => "gray",
+            photocraft_engine::mask_view_cmds::MaskViewMode::Overlay => "overlay",
+        };
+        app.run("view.layerMask", json!({"mask": if viewed.filter { "filter" } else { "layer" }, "mode": mode}))?;
+    }
+    Ok(copied)
+}
+
+/// Does the gesture move selected pixels, either as a floating piece or as native colour samples?
+/// Feedback (snapping, cursor, outline and constraints) must not depend on whether they can float.
+pub(crate) fn moves_selected_pixels_with(app: &PhotocraftApp, tool: Tool) -> bool {
+    floats_selected_pixels_with(app, tool)
+        || (tool == Tool::Move
+            && app.ui.transform.is_none()
+            && channel_target(app).is_some()
+            && app.session.active().is_some_and(|st| st.doc.selection.is_some()))
+}
+
+/// Does the Move tool float (and do the arrow keys nudge) the selected pixels of the active layer
 /// rather than the whole layer, with `tool` in effect? With a selection, as in Photoshop; a layer
 /// whose pixels can't float (type, shape, Smart Object, group, position-locked), a hidden layer or
 /// several selected layers still move whole, as without one, and a targeted unlinked vector mask
 /// moves alone. A press moves them only [inside the selection](inside_selection). The canvas cursor asks before the
 /// press, and the ⌘ stand-in (the host's `StandInKey::Command`) runs the Move tool for a press made
 /// with ⌘ held, also when ⌘ comes with the event (#2768).
-pub(crate) fn moves_selected_pixels_with(app: &PhotocraftApp, tool: Tool) -> bool {
+pub(crate) fn floats_selected_pixels_with(app: &PhotocraftApp, tool: Tool) -> bool {
     let Some(st) = app.session.active() else { return false };
-    tool == Tool::Move
-        && app.ui.transform.is_none()
+    if tool != Tool::Move || app.ui.transform.is_some() {
+        return false;
+    }
+    // A channel can float without an active raster layer. Ordinary pixel pieces
+    // still drop on a multi-layer drag so the selected layers move together.
+    if floating_channel(app).is_some() {
+        return true;
+    }
+    channel_target(app).is_none()
         && st.doc.selection.is_some()
         && st.selected_layers().len() <= 1
         && st
@@ -50,11 +252,10 @@ pub(crate) fn inside_selection(app: &PhotocraftApp, p: [f64; 2]) -> bool {
     v[0] > 0.0
 }
 
-/// Does a press at document point `p` count as inside the selection for Auto-Select's pick? Only with an active layer
-/// to keep: with none (after Deselect Layers) the press picks the layer under the pointer as outside a selection, and its
-/// selected pixels then float.
-pub(crate) fn press_inside_selection(app: &PhotocraftApp, p: [f64; 2]) -> bool {
-    app.session.active().is_some_and(|st| st.active_layer.is_some()) && inside_selection(app, p)
+/// Auto-Select keeps an active layer for a press inside the selection (#27053).
+/// An isolated channel or a captured channel piece owns the drag anywhere, even without an active layer.
+pub(crate) fn press_keeps_target(app: &PhotocraftApp, in_selection: bool) -> bool {
+    (in_selection && app.session.active().is_some_and(|st| st.active_layer.is_some())) || floating_channel(app).is_some() || channel_target(app).is_some()
 }
 
 /// Floats the selected pixels and moves them by (dx, dy) (`select.float`): cuts them the first
@@ -71,9 +272,14 @@ pub(crate) fn float_selected_for_drag(app: &mut PhotocraftApp, copy: bool) -> bo
 }
 
 fn float_selected_as(app: &mut PhotocraftApp, copy: bool, dx: f64, dy: f64, step_name: Option<&str>) -> bool {
-    let floating = app.session.active().is_some_and(|st| photocraft_engine::float_cmds::floating(st).is_some());
-    let dropped = if copy && floating { app.run("select.drop", json!({})) } else { Ok(json!(null)) };
-    match dropped.and_then(|_| app.run("select.float", json!({"dx": dx, "dy": dy, "copy": copy, "stepName": step_name}))) {
+    let mut params = json!({"dx": dx, "dy": dy, "copy": copy, "stepName": step_name});
+    let dropped = if copy && let Some(f) = app.session.active().and_then(photocraft_engine::float_cmds::floating) {
+        params["target"] = f.parts.target_param();
+        app.run("select.drop", json!({}))
+    } else {
+        Ok(json!(null))
+    };
+    match dropped.and_then(|_| app.run("select.float", params)) {
         Ok(_) => true,
         Err(e) => {
             app.ui.status = e;
@@ -206,13 +412,17 @@ pub(crate) struct MovePreview {
     /// What moving them can change at offset (0, 0), not clipped to the canvas: a layer larger
     /// than the canvas brings its pixels from beyond the edge into view (`None` = anything).
     bounds: Option<Rect>,
+    /// Native component edits keep transparency in place, so their original extent can change
+    /// between offsets too (selected default samples can replace a vacated background value).
+    stationary: bool,
+    background: [f32; 4],
     canvas: Rect,
     /// Offsets shown so far, by preview key (`BASE + index`, with [`PATTERN_BIT`] when wrapping).
     offsets: Vec<(i32, i32)>,
     /// The document at the latest offset.
     shown: Option<Arc<Document>>,
     /// Shows a floating selection (`select.float`): offsets are the piece's, from where it was cut.
-    floating: bool,
+    floating: Option<(std::sync::Weak<photocraft_engine::float_cmds::FloatingParts>, u64)>,
     /// The moving layers hold more pixels than [`LIVE_LIMIT`]: they aren't copied for every frame
     /// of the drag, which shows its outline and arrow alone (#6114, #6163).
     too_big: bool,
@@ -221,6 +431,156 @@ pub(crate) struct MovePreview {
     snapshot: Option<Snapshot>,
     /// View › Pattern Preview: pixels wrap, so a partial damage rect would leave the far edge stale.
     pattern: bool,
+}
+
+/// An immutable, reduced source for a Move drag on a native colour set. The per-frame offset
+/// changes only the affine shader's uniforms; the full-resolution edit still goes through
+/// `layer.translate` on release. `gpu: None` caches an unsupported source for this snapshot.
+pub(crate) struct MoveGpuPreview {
+    doc: DocId,
+    /// Eye changes bump the session revision without changing native pixels. Match the
+    /// document snapshot so those changes only rerun the shader, never upload the source.
+    snapshot: std::sync::Weak<Document>,
+    layer: LayerId,
+    colors: photocraft_engine::color_channels::ColorChannels,
+    background: [f32; 4],
+    factor: u32,
+    bounds: Rect,
+    gpu: Option<crate::channel_transform_gpu::Preview>,
+    pending: bool,
+    shown: bool,
+}
+
+/// Use the existing native-component shader for a Move drag when the captured RGB stack has
+/// a faithful GPU representation. Unsupported stacks, profiles and selections use the CPU.
+pub(crate) fn channel_texture(app: &mut PhotocraftApp, idx: usize, output: Option<u32>) -> Option<egui::TextureId> {
+    if app.session.active_index() != Some(idx) {
+        return None;
+    }
+    let Some(offset) = drag_offset(app) else {
+        app.move_gpu_preview = None;
+        return None;
+    };
+    // A single GPU texture is shared by document windows. A window on another output can
+    // require a different display encoding; let its CPU preview own that conversion.
+    if output != app.session.color().main_display {
+        return None;
+    }
+    let colors = color_target(app);
+    // Release the old capture even when the new target has only a CPU preview.
+    match app.move_gpu_preview.as_mut() {
+        Some(p) if Some(p.colors) == colors => p.shown = false,
+        Some(_) => app.move_gpu_preview = None,
+        None => {}
+    }
+    if offset == (0, 0)
+        || app.ui.transform.is_some()
+        || app.ui.view.pattern_preview
+        || app.session.prefs().interface.show_bounding_box_when_dragging_layer
+        || mask_target(app)
+    {
+        return None;
+    }
+    let st = app.session.documents().get(idx)?;
+    let colors = colors?;
+    let layer = st.active_layer?;
+    if st.doc.selection.is_some() || photocraft_engine::float_cmds::floating(st).is_some() {
+        return None;
+    }
+    let (doc, view) = (st.doc.clone(), st.channel_view.clone());
+    photocraft_engine::channel_transform::retry_capture(&doc).ok()?;
+    let background = app.session.tools.background;
+    let factor = if photocraft_compose::proxy::proxy_faithful(&doc) { crate::proxy::preview_factor(&doc, crate::proxy::reduced_previews(app)) } else { 1 };
+    let (display, _) = crate::canvas::canvas_display(app, &doc, output);
+    let fast_view = display.as_ref().is_none_or(|d| d.transform.is_none())
+        && view.shown_layer_mask(&doc).is_none()
+        && (0..doc.channels.len()).all(|i| !view.alpha_shown(i))
+        && (doc.quick_mask.is_none() || view.quick_mask_hidden);
+    if !fast_view {
+        return None;
+    }
+    let gpu = app.gpu.as_ref().filter(|g| g.health().is_ok())?;
+    let fresh = app.move_gpu_preview.as_ref().is_some_and(|p| {
+        p.doc == doc.id
+            && !p.pending
+            && p.snapshot.ptr_eq(&Arc::downgrade(&doc))
+            && p.layer == layer
+            && p.colors == colors
+            && p.background == background
+            && p.factor == factor
+    });
+    if !fresh {
+        let generation = photocraft_raster::spill::read_error_generation();
+        let native_bounds = photocraft_compose::bounds::content_bounds(doc.layer(layer)?.surface()?);
+        // The shader uploads the document only. An off-canvas source can move pixels in from
+        // beyond that upload, so retain the CPU oracle for it.
+        let (bounds, mut preview) = if native_bounds.is_empty() || !doc.bounds().contains_rect(&native_bounds) {
+            (Rect::EMPTY, None)
+        } else {
+            let preview = crate::channel_transform_gpu::Preview::new_move(gpu, &doc, Some(layer), background, factor);
+            (native_bounds, preview)
+        };
+        let source_ok = photocraft_engine::channel_transform::check_capture(&doc, generation).is_ok();
+        if !source_ok {
+            preview = None;
+        }
+        app.move_gpu_preview = Some(Box::new(MoveGpuPreview {
+            doc: doc.id,
+            snapshot: Arc::downgrade(&doc),
+            layer,
+            colors,
+            background,
+            factor,
+            bounds,
+            pending: preview.is_none() && (crate::channel_transform_gpu::validation_pending(gpu) || !source_ok),
+            gpu: preview,
+            shown: false,
+        }));
+    }
+    let p = app.move_gpu_preview.as_mut()?;
+    photocraft_engine::channel_cmds::color_move_destination(p.bounds, offset.0, offset.1).ok()?;
+    let rect = [p.bounds.x0, p.bounds.y0, p.bounds.x1, p.bounds.y1].map(f64::from);
+    let quad =
+        [[rect[0], rect[1]], [rect[2], rect[1]], [rect[2], rect[3]], [rect[0], rect[3]]].map(|[x, y]| [x + f64::from(offset.0), y + f64::from(offset.1)]);
+    let t = Geometry { session: 0, layer: layer.0, rect, quad, interpolation: "nearest".into(), warp: None, target: Some(colors.params()) };
+    let texture = p.gpu.as_mut().and_then(|g| {
+        g.texture_move(&t, &view, app.session.prefs().interface.show_channels_in_color, display.as_ref().is_some_and(|d| d.encode_srgb), factor, p.bounds)
+    });
+    if p.gpu.as_ref().is_some_and(crate::channel_transform_gpu::Preview::allocation_failed) {
+        p.gpu = None;
+    }
+    p.shown = texture.is_some();
+    // Other displays and the Navigator share the CPU document cache. The main canvas
+    // paints this texture directly, so retaining that cache cannot apply the move twice.
+    texture
+}
+
+pub(crate) fn gpu_showing(app: &PhotocraftApp, idx: usize) -> bool {
+    app.session.active_index() == Some(idx) && drag_offset(app).is_some() && app.move_gpu_preview.as_ref().is_some_and(|p| p.shown)
+}
+
+pub(crate) fn channel_drag_stale(app: &PhotocraftApp) -> bool {
+    app.channel_drag.as_ref().is_some_and(|drag| !drag.current(app))
+}
+
+/// Keep the invalidated gesture until release so it cannot fall through to a layer move.
+fn invalidate_channel_drag(app: &mut PhotocraftApp) {
+    if let Some(drag) = &mut app.channel_drag {
+        drag.invalidated = true;
+    }
+    app.move_preview = None;
+    app.move_gpu_preview = None;
+}
+
+/// Closing/switching the document or cancelling a drag can bypass the normal pointer release.
+pub(crate) fn cancel_stale_preview(app: &mut PhotocraftApp) {
+    if channel_drag_stale(app) {
+        invalidate_channel_drag(app);
+        return;
+    }
+    if app.move_gpu_preview.as_ref().is_some_and(|p| drag_offset(app).is_none() || app.session.active().is_none_or(|st| st.doc.id != p.doc)) {
+        app.move_gpu_preview = None;
+    }
 }
 
 /// The reduced picture of the moving layers a costly drag shows at the pointer ([`snapshot_shapes`]).
@@ -472,6 +832,9 @@ impl MovePreview {
         self.key_base() + self.offsets.len() as u64
     }
     fn key_base(&self) -> u64 {
+        if let Some((_, base)) = self.floating {
+            return base;
+        }
         BASE + self.aim as u64 * AIM_STEP + if self.pattern { PATTERN_BIT } else { 0 }
     }
     fn offset_of(&self, key: u64) -> Option<(i32, i32)> {
@@ -492,9 +855,17 @@ impl MovePreview {
         }
         // A layer whose mask moves alone stays put and changes there, however far the mask goes.
         let moved = b.translate(d.0, d.1);
-        let reach = if self.alone.is_empty() { moved } else { moved.union(&b) };
+        let reach = if !self.stationary && self.alone.is_empty() { moved } else { moved.union(&b) };
         Some(reach.inflate(1).intersect(&self.canvas))
     }
+}
+
+/// Capture Pattern Preview when lifting a channel. Scripts can explicitly opt out.
+pub(crate) fn float_params(app: &PhotocraftApp, id: &str, params: serde_json::Value) -> serde_json::Value {
+    if id != "select.float" || !app.ui.view.pattern_preview || params.get("wrap").is_some() {
+        return params;
+    }
+    pattern_wrap(app, if params.is_null() { json!({}) } else { params })
 }
 
 /// `layer.translate` params, plus `"wrap": true` while View › Pattern Preview is on.
@@ -507,16 +878,44 @@ pub(crate) fn pattern_wrap(app: &PhotocraftApp, mut args: serde_json::Value) -> 
     args
 }
 
-/// The whole-pixel offset of the current Move drag on document `idx`, if one is under way. The
-/// tool's ΔX/ΔY readout shows the same value (#5727); Free Transform shows its own.
-fn drag_offset(app: &PhotocraftApp) -> Option<(i32, i32)> {
-    app.canvas_tools.mover.offset()
+/// The whole-pixel offset of the current Move drag on document `idx`, if one is under way.
+pub(super) fn drag_offset(app: &PhotocraftApp) -> Option<(i32, i32)> {
+    app.canvas_tools.mover.offset().or_else(|| channel_target(app).and_then(|_| app.canvas_tools.selection.pixel_drag_offset()))
 }
 
 /// The offset of the drag in progress: the selection tools' drag of the selection, else the Move
 /// tool's drag of the selected pixels.
 fn drag_delta(app: &PhotocraftApp) -> (i32, i32) {
+    if channel_drag_stale(app) {
+        return (0, 0);
+    }
     app.canvas_tools.selection.drag_offset().or_else(|| app.canvas_tools.mover.offset()).unwrap_or((0, 0))
+}
+
+/// Native wrapped samples carry a wrapped outline, rather than a translated copy of its
+/// old segments. The canvas caches that projection per source/offset, even with pixel preview off.
+pub(crate) fn wrapped_selection_offset(app: &PhotocraftApp, idx: usize) -> Option<(i32, i32)> {
+    if app.session.active_index() == Some(idx)
+        && let Some(f) = floating_channel(app)
+    {
+        return f.wrapped_outline.as_ref().and_then(|_| floating_offset(app));
+    }
+    (app.ui.view.pattern_preview && app.session.active_index() == Some(idx) && channel_target(app).is_some() && carries_selection(app))
+        .then(|| drag_offset(app))
+        .flatten()
+}
+
+/// Native channel placement also needs dense work buffers for a selected patch.
+fn channel_over_live_limit(doc: &Document, target: MoveTarget) -> bool {
+    if let MoveTarget::Color(id, _) = target {
+        if live_bytes(doc, &[id], MoveAim::Layer) > LIVE_LIMIT {
+            return true;
+        }
+        if doc.selection.is_none() {
+            return false;
+        }
+    }
+    target.bounds(doc).is_some_and(|b| b.size().area() > LIVE_LIMIT / 16)
 }
 
 /// The document to show while a Move drag is under way on document `idx`: the moving layers at
@@ -537,25 +936,37 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         app.move_preview = None;
         return None;
     };
-    // The target the release's `layer.translate` gets.
-    let aim = match app.with_mask_target("layer.translate", json!({})).get("target").and_then(serde_json::Value::as_str) {
-        Some("vectorMask") => MoveAim::VectorMask,
-        Some("mask") => MoveAim::Mask,
-        _ => MoveAim::Layer,
-    };
+    let aim = move_aim(app);
+    let background = app.session.tools.background;
     let st = app.session.documents().get(idx)?;
     let (doc_id, revision, doc) = (st.doc.id, st.revision, st.doc.clone());
+    // A native colour target (#6068): the drag moves those components of the active layer, as
+    // `layer.translate` will on release, and the layer itself stays.
+    if channel_drag_stale(app) {
+        invalidate_channel_drag(app);
+        return None;
+    }
+    let channel = preview_target(app);
+    if channel.is_some() {
+        photocraft_engine::channel_transform::retry_capture(&doc).ok()?;
+    }
     let pattern = app.ui.view.pattern_preview;
     // A toggle of Pattern Preview (or of the targeted mask) mid-drag drops the old keys; `damage` is then `None` and the
     // canvas recomposites, so preview pixels and the release share the live mode.
-    if app.move_preview.as_ref().is_some_and(|p| p.doc == doc_id && p.revision == revision && (p.pattern != pattern || p.aim != aim)) {
+    if app.move_preview.as_ref().is_some_and(|p| p.doc == doc_id && p.revision == revision && (p.floating.is_some() || p.pattern != pattern || p.aim != aim)) {
         app.move_preview = None;
     }
     let fresh = app.move_preview.as_ref().is_some_and(|p| p.doc == doc_id && p.revision == revision);
     if !fresh {
-        let (alone, whole) = photocraft_engine::layer_multi_cmds::split_move(&doc, st.selected_layers(), aim);
-        let ids: Vec<LayerId> = whole.iter().chain(alone.iter().filter(|id| !whole.contains(id))).copied().collect();
-        if ids.is_empty() {
+        let generation = photocraft_raster::spill::read_error_generation();
+        let (alone, whole, ids) = if let Some((target, _)) = channel {
+            (Vec::new(), Vec::new(), target.layer().into_iter().collect())
+        } else {
+            let (alone, whole) = photocraft_engine::layer_multi_cmds::split_move(&doc, st.selected_layers(), aim);
+            let ids: Vec<_> = whole.iter().chain(alone.iter().filter(|id| !whole.contains(id))).copied().collect();
+            (alone, whole, ids)
+        };
+        if ids.is_empty() && channel.is_none() {
             return None;
         }
         let all = Rect::new(i32::MIN / 2, i32::MIN / 2, i32::MAX / 2, i32::MAX / 2);
@@ -563,53 +974,64 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         // (the layers beneath an adjustment, or a clip base, stay put), so it can't be translated.
         let bounds = ids.iter().try_fold(Rect::EMPTY, |acc, id| Some(acc.union(&photocraft_compose::change_bounds(doc.layer(*id)?, all)?)));
         let canvas = doc.bounds();
-        let moving = with_descendants(&doc, &ids);
-        let bounds = bounds.map(|b| moving.iter().filter_map(|id| shape_reach(doc.layer(*id)?, canvas)).fold(b, |acc, r| acc.union(&r)));
-        // A surface mockup can extend differently on either side at its new position.
-        let reach = moving
-            .iter()
-            .filter_map(|id| doc.layer(*id))
-            .filter_map(|layer| match &layer.content {
-                photocraft_doc::LayerContent::Smart(sm) if sm.filters_enabled => Some(sm),
-                _ => None,
-            })
-            .flat_map(|sm| sm.smart_filters.iter())
-            .filter(|f| f.visible && f.params["__mockupSurface"] == true)
-            .flat_map(|f| [&f.params["horizontal"], &f.params["vertical"]])
-            .filter_map(serde_json::Value::as_f64)
-            .map(|scale| (scale.abs().min(999.0) * 2.56).ceil() as i32)
-            .max()
-            .unwrap_or(0);
-        let mockups = photocraft_engine::layer_multi_cmds::affected_mockups(&doc, &ids, false);
-        let dependent = mockups.iter().any(|id| !moving.contains(id));
-        // A Multichannel Background moves the inks, which print anywhere on the canvas.
-        let inks = ids.iter().any(|id| photocraft_engine::layer_multi_cmds::moves_inks(&doc, *id));
-        let bounds = if dependent || inks { None } else { bounds };
-        let bounds = bounds.map(|b| if b.is_empty() { b } else { b.inflate(reach) });
-        let too_big = over_live_limit(&doc, &whole, &alone, aim, LIVE_LIMIT) || costly_to_redraw(&doc, bounds);
-        // The drag's snapshot: the layers' area as they paint it, wherever it reaches. Pattern
-        // Preview tiles the canvas, which one picture can't follow: those drags keep the outline.
-        // A picture of the layers alone, drawn over the canvas with plain alpha, can't show them
-        // blending with what lies under them or under an adjustment above them: those drags keep
-        // the outline too (#16770).
-        // Layers on different boards (or some on a board, some loose) are cut by different
-        // edges, which one picture can't follow: those drags keep the outline too.
-        let live_mockup = mockups.iter().filter_map(|id| doc.layer(*id)).any(|layer| {
-            matches!(&layer.content, photocraft_doc::LayerContent::Smart(sm) if sm.filters_enabled && sm.smart_filters.iter().any(|f|
-                f.visible && f.params["__mockupSurface"] == true
-            ))
-        });
-        let clip = if live_mockup { None } else { snapshot_clip(&doc, &ids, canvas) };
-        let snapshot = match clip {
-            Some(clip) if too_big && aim == MoveAim::Layer && !pattern && snapshot_composites_alike(&doc, &ids, &moving) => {
-                bounds.and_then(|b| start_snapshot(&doc, &moving, b, clip))
+        // A channel move leaves the layer (and its Layer Edges outline) where it is.
+        let moving = if channel.is_some() { Vec::new() } else { with_descendants(&doc, &ids) };
+        let (bounds, too_big, live_mockup) = match channel {
+            Some((target, _)) => {
+                let reach = if matches!(target, MoveTarget::Color(..)) { bounds } else { None };
+                (reach, channel_over_live_limit(&doc, target), false)
             }
-            _ => None,
+            None => {
+                let bounds = bounds.map(|b| moving.iter().filter_map(|id| shape_reach(doc.layer(*id)?, canvas)).fold(b, |acc, r| acc.union(&r)));
+                // A surface mockup can extend differently on either side at its new position.
+                let reach = moving
+                    .iter()
+                    .filter_map(|id| doc.layer(*id))
+                    .filter_map(|layer| match &layer.content {
+                        photocraft_doc::LayerContent::Smart(sm) if sm.filters_enabled => Some(sm),
+                        _ => None,
+                    })
+                    .flat_map(|sm| sm.smart_filters.iter())
+                    .filter(|f| f.visible && f.params["__mockupSurface"] == true)
+                    .flat_map(|f| [&f.params["horizontal"], &f.params["vertical"]])
+                    .filter_map(serde_json::Value::as_f64)
+                    .map(|scale| (scale.abs().min(999.0) * 2.56).ceil() as i32)
+                    .max()
+                    .unwrap_or(0);
+                let mockups = photocraft_engine::layer_multi_cmds::affected_mockups(&doc, &ids, false);
+                let dependent = mockups.iter().any(|id| !moving.contains(id));
+                // A Multichannel Background moves the inks, which can print anywhere on the canvas.
+                let inks = ids.iter().any(|id| photocraft_engine::layer_multi_cmds::moves_inks(&doc, *id));
+                let bounds = if dependent || inks { None } else { bounds };
+                let bounds = bounds.map(|b| if b.is_empty() { b } else { b.inflate(reach) });
+                let live_mockup = mockups.iter().filter_map(|id| doc.layer(*id)).any(|layer| {
+                    matches!(&layer.content, photocraft_doc::LayerContent::Smart(sm) if sm.filters_enabled && sm.smart_filters.iter().any(|f|
+                        f.visible && f.params["__mockupSurface"] == true
+                    ))
+                });
+                (bounds, over_live_limit(&doc, &whole, &alone, aim, LIVE_LIMIT) || costly_to_redraw(&doc, bounds), live_mockup)
+            }
         };
-        if too_big {
+        // A whole-layer snapshot can follow a drag if it has one clip and plain alpha
+        // compositing reproduces it. Wrapped tiles, lone masks and channels use their own preview.
+        let snapshot = if channel.is_none()
+            && !live_mockup
+            && too_big
+            && aim == MoveAim::Layer
+            && !pattern
+            && let Some(bounds) = bounds
+            && let Some(clip) = snapshot_clip(&doc, &ids, canvas)
+            && snapshot_composites_alike(&doc, &ids, &moving)
+        {
+            start_snapshot(&doc, &moving, bounds, clip)
+        } else {
+            None
+        };
+        if channel.is_none() && too_big {
             let shown = if snapshot.is_some() { "as a snapshot of the layers" } else { "as an outline" };
             log::info!("move: dragging {} layer(s) {shown} (too costly to redraw live), the release redraws once", ids.len());
         }
+        photocraft_engine::channel_transform::check_capture(&doc, generation).ok()?;
         app.move_preview = Some(MovePreview {
             doc: doc_id,
             revision,
@@ -619,10 +1041,12 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
             aim,
             moving,
             bounds,
+            stationary: channel.is_some(),
+            background,
             canvas,
             offsets: Vec::new(),
             shown: None,
-            floating: false,
+            floating: None,
             too_big,
             snapshot,
             pattern,
@@ -666,12 +1090,18 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     {
         return Some((shown.clone(), p.key()));
     }
-    if p.offsets.last() != Some(&offset) {
+    if p.shown.is_none() || p.offsets.last() != Some(&offset) || (channel.is_some() && p.background != background) {
+        let generation = photocraft_raster::spill::read_error_generation();
         let t0 = crate::gpu_canvas::now_ms();
-        let wrap = app.ui.view.pattern_preview.then_some(doc.bounds());
+        let wrap = pattern.then_some(doc.bounds());
         use photocraft_engine::layer_multi_cmds::moved_wrapping;
         let (whole, alone) = (&p.whole, &p.alone);
         let shift = || {
+            if let Some((target, copy)) = channel {
+                let mut d = (*doc).clone();
+                target.apply(&mut d, offset, background, wrap, copy)?;
+                return Ok(d);
+            }
             if whole.is_empty() {
                 return moved_wrapping(&doc, alone, offset.0, offset.1, aim, wrap);
             }
@@ -694,8 +1124,13 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
             Ok(d) => {
                 // Duotone documents display through their inks.
                 let d = photocraft_engine::mode_cmds::display_document(&d).unwrap_or(d);
+                if photocraft_engine::channel_transform::check_capture(&doc, generation).is_err() || d.scratch_health().is_err() {
+                    p.shown = None;
+                    return None;
+                }
                 p.shown = Some(Arc::new(d));
                 p.offsets.push(offset);
+                p.background = background;
             }
             Err(_) => {
                 p.shown = None;
@@ -852,7 +1287,7 @@ pub(crate) fn with_descendants(doc: &Document, ids: &[LayerId]) -> Vec<LayerId> 
 /// so its Layer Edges outline moves in lockstep with its pixels (#2413). `None` when it shows
 /// where it is.
 pub(crate) fn shown_layer_offset(app: &PhotocraftApp, doc: DocId, revision: u64, id: LayerId) -> Option<(i32, i32)> {
-    let p = app.move_preview.as_ref().filter(|p| p.doc == doc && p.revision == revision && !p.floating && p.shown.is_some())?;
+    let p = app.move_preview.as_ref().filter(|p| p.doc == doc && p.revision == revision && p.floating.is_none() && p.shown.is_some())?;
     if !p.moving.contains(&id) {
         return None;
     }
@@ -863,51 +1298,120 @@ pub(crate) fn shown_layer_offset(app: &PhotocraftApp, doc: DocId, revision: u64,
     p.offsets.last().copied()
 }
 
-/// A floating selection's offset plus a drag of it in progress ([`drag_delta`]).
+/// A floating selection's offset plus the offset of its active drag.
 pub(crate) fn floating_offset(app: &PhotocraftApp) -> Option<(i32, i32)> {
-    let f = photocraft_engine::float_cmds::floating(app.session.active()?)?;
-    let d = drag_delta(app);
-    Some((f.offset.0 + d.0, f.offset.1 + d.1))
+    let st = app.session.active()?;
+    let f = photocraft_engine::float_cmds::floating(st)?;
+    Some(f.offset_by(&st.doc, drag_delta(app)))
 }
 
-/// The document shown while a selection floats: the cut piece at its offset, over the cut-out
-/// layer. Only the piece's area changes between offsets, so each move costs the piece, not the
-/// layer.
+fn projected_float<'a>(app: &'a PhotocraftApp, f: &photocraft_engine::float_cmds::Floating, (dx, dy): (i32, i32)) -> Option<&'a Document> {
+    let st = app.session.active()?;
+    app.move_preview
+        .as_ref()
+        .filter(|p| {
+            p.doc == st.doc.id
+                && p.revision == st.revision
+                && p.offsets.last() == Some(&(dx, dy))
+                && p.floating.as_ref().is_some_and(|(source, _)| source.ptr_eq(&Arc::downgrade(&f.parts)))
+        })
+        .and_then(|p| p.shown.as_deref())
+}
+
+/// The tint and the transform controls use the same wrapped coverage. Reuse the
+/// cached outline at rest or the live preview during a drag.
+pub(crate) fn wrapped_float_outline<'a>(
+    app: &'a PhotocraftApp,
+    f: &'a photocraft_engine::float_cmds::Floating,
+) -> Option<std::borrow::Cow<'a, photocraft_raster::Surface>> {
+    use std::borrow::Cow;
+    let outline = f.wrapped_outline.as_ref()?;
+    let (dx, dy) = floating_offset(app)?;
+    if (dx, dy) == f.offset {
+        return Some(Cow::Borrowed(outline));
+    }
+    if let Some(doc) = projected_float(app, f, (dx, dy)) {
+        return doc.selection.as_ref().map(Cow::Borrowed);
+    }
+    let tile = app.session.active()?.doc.bounds();
+    photocraft_engine::layer_multi_cmds::wrapped_selection(f.parts.outline()?, dx, dy, tile).ok().map(Cow::Owned)
+}
+
+/// A wrapped piece can occupy both canvas edges.
+pub(crate) fn channel_piece_bounds(app: &PhotocraftApp, f: &photocraft_engine::float_cmds::Floating) -> Option<Rect> {
+    let (dx, dy) = floating_offset(app)?;
+    let st = app.session.active()?;
+    let bounds =
+        if f.wrapped_outline.is_some() { wrapped_float_outline(app, f)?.content_bounds() } else { f.parts.outline()?.content_bounds().translate(dx, dy) };
+    if f.layer.is_none() || st.doc.bounds().contains_rect(&bounds) {
+        return Some(bounds);
+    }
+    // Outside the canvas, copying default-valued colour samples may leave
+    // the layer's native extent unchanged. Use the same clip as the box after drop.
+    let moved;
+    let doc = if let Some(doc) = projected_float(app, f, (dx, dy)) {
+        doc
+    } else {
+        moved = f.parts.moved(&st.doc, dx, dy).ok()?;
+        &moved
+    };
+    let params = json!({"target": f.parts.target_param()});
+    photocraft_engine::channel_transform::source_bounds(doc, f.layer, &params).ok()?
+}
+
+/// The document shown while a selection floats. Layer pieces are placed over
+/// the cut-out layer. Native colour moves update the region spanning the
+/// original selection and the shifted patch.
 fn floating_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u64)> {
-    let offset = floating_offset(app)?;
     let st = app.session.documents().get(idx)?;
     let f = photocraft_engine::float_cmds::floating(st)?;
     let (doc_id, revision) = (st.doc.id, st.revision);
-    let fresh = app.move_preview.as_ref().is_some_and(|p| p.doc == doc_id && p.revision == revision && p.floating);
+    // Undo can return a piece and a script can float another channel at the same
+    // offset without advancing the document revision or drawing an intervening frame.
+    let parts = Arc::downgrade(&f.parts);
+    let fresh = app
+        .move_preview
+        .as_ref()
+        .is_some_and(|p| p.doc == doc_id && p.revision == revision && p.floating.as_ref().is_some_and(|(source, _)| source.ptr_eq(&parts)));
     if !fresh {
-        let bounds = st.doc.selection.as_ref().map(|s| s.content_bounds());
+        let bounds = f.parts.outline().or(st.doc.selection.as_ref()).map(|s| s.content_bounds());
+        // Separate successive pieces within the Move preview key range.
+        let base = BASE + (BASE >> 1) + (app.ui.alloc_id() % ((BASE >> 1) / PATTERN_BIT)) * PATTERN_BIT;
         let canvas = st.doc.bounds();
         app.move_preview = Some(MovePreview {
             doc: doc_id,
             revision,
-            ids: vec![f.layer],
-            whole: vec![f.layer],
+            ids: f.layer.into_iter().collect(),
+            whole: f.layer.into_iter().collect(),
             alone: Vec::new(),
             aim: MoveAim::Layer,
             moving: Vec::new(),
             bounds,
+            stationary: matches!(f.parts.as_ref(), photocraft_engine::float_cmds::FloatingParts::Channel { .. }),
+            background: app.session.tools.background,
             canvas,
             offsets: Vec::new(),
             shown: None,
-            floating: true,
-            too_big: false,
+            floating: Some((parts, base)),
+            too_big: matches!(f.parts.as_ref(), photocraft_engine::float_cmds::FloatingParts::Channel {target,..} if channel_over_live_limit(&st.doc,*target)),
             snapshot: None,
-            pattern: false,
+            pattern: f.wrapped_outline.is_some(),
         });
     }
-    if offset == (0, 0) && app.move_preview.as_ref().is_none_or(|p| p.offsets.is_empty()) {
+    // Keep the resting picture while the outline follows the pointer. The
+    // final offset displays normally after release, even on a large channel.
+    let p = app.move_preview.as_ref()?;
+    let outline_only = p.stationary && (p.too_big || app.session.prefs().interface.show_bounding_box_when_dragging_layer);
+    let extra = if outline_only { (0, 0) } else { drag_delta(app) };
+    let offset = f.offset_by(&st.doc, extra);
+    if offset == (0, 0) && p.offsets.is_empty() {
         return None;
     }
     let st = app.session.documents().get(idx)?;
     let shown = app.move_preview.as_ref()?.offsets.last() != Some(&offset);
     if shown {
         let t0 = crate::gpu_canvas::now_ms();
-        let d = photocraft_engine::float_cmds::displayed(st, drag_delta(app))?;
+        let d = photocraft_engine::float_cmds::displayed(st, extra)?;
         let d = photocraft_engine::mode_cmds::display_document(&d).unwrap_or(d);
         let p = app.move_preview.as_mut()?;
         p.shown = Some(Arc::new(d));
@@ -996,7 +1500,7 @@ pub(crate) fn snapshot_drag(app: &PhotocraftApp) -> bool {
 
 /// Whether the canvas shows a Move drag's layers at the pointer.
 pub(crate) fn showing(app: &PhotocraftApp) -> bool {
-    app.move_preview.as_ref().is_some_and(|p| p.shown.is_some())
+    app.move_preview.as_ref().is_some_and(|p| p.shown.is_some()) || app.session.active_index().is_some_and(|idx| gpu_showing(app, idx))
 }
 
 /// Whether `key` is a Move drag preview key.
@@ -1008,12 +1512,14 @@ pub(crate) fn is_preview_key(key: u64) -> bool {
 /// in Photoshop (#7538), or a lone layer that moves whole (a shape or type layer, #21860): their
 /// selected pixels can't float, so the layers move and the marching ants follow them. So does any
 /// layer dragged from outside the selection (#27053).
+/// A native channel drag takes the outline with its selected samples.
 pub(crate) fn carries_selection(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| {
         let selected = st.selected_layers();
         st.doc.selection.is_some()
             && (app.move_mods.takes_selection()
                 || selected.len() > 1
+                || channel_target(app).is_some()
                 || selected.iter().filter_map(|&id| st.doc.layer(id)).any(photocraft_engine::transform_cmds::moves_whole))
     })
 }
@@ -1024,10 +1530,12 @@ pub(crate) fn finish(app: &mut PhotocraftApp, dx: f64, dy: f64) {
     // Within the range the preview and the ΔX/ΔY readout show (`drag_offset`), so the release
     // commits the offset they showed even at the lowest zoom of a huge document.
     let (dx, dy) = (dx.clamp(-1e7, 1e7), dy.clamp(-1e7, 1e7));
-    // The raw drag, including a whole number of canvases. `layer.translate` drops that only
-    // when every target is raster samples folding back onto themselves.
+    let had_gpu_preview = app.move_gpu_preview.as_ref().is_some_and(|p| p.shown);
+    app.move_gpu_preview = None;
+    // Only when the canvas shows this very offset (else it recomposites everything once).
     let at = (dx as i32, dy as i32);
     let pattern = app.ui.view.pattern_preview;
+    let drag = app.channel_drag.take();
     let preview = app.move_preview.take();
     // A snapshot drag's canvas shows the layers hidden, drawn where they were: after the move it
     // differs only where they land, so that is all the drop redraws (not one rectangle around
@@ -1035,9 +1543,26 @@ pub(crate) fn finish(app: &mut PhotocraftApp, dx: f64, dy: f64) {
     let landed = preview.as_ref().filter(|p| p.snapshot.is_some() && p.shown.is_some() && p.offsets == [(0, 0)]).and_then(|p| Some((p.key(), p.area(at)?)));
     // Where each preview the canvas may still show drew the layers.
     // Not under Pattern Preview: its pixels wrap, so a partial redraw would leave the far edge stale.
-    let drawn = preview.as_ref().filter(|p| !p.pattern && !pattern).map(|p| (p.doc, p.key_base(), p.offsets.iter().map(|o| p.area(*o)).collect::<Vec<_>>()));
-    let shown = preview.filter(|p| p.shown.is_some() && p.offsets.last() == Some(&at) && p.pattern == pattern);
+    let drawn = preview
+        .as_ref()
+        .filter(|p| !p.stationary && !p.pattern && !pattern)
+        .map(|p| (p.doc, p.key_base(), p.offsets.iter().map(|o| p.area(*o)).collect::<Vec<_>>()));
+    let shown = preview.filter(|p| {
+        p.shown.is_some() && p.offsets.last() == Some(&at) && p.pattern == pattern && (!p.stationary || p.background == app.session.tools.background)
+    });
     if dx == 0.0 && dy == 0.0 {
+        return;
+    }
+    if let Some(drag) = drag {
+        if drag.current(app) {
+            if let Err(error) = app.run("layer.translate", channel_params(app, drag.target, dx, dy, drag.copy)) {
+                app.ui.status = error;
+                app.ui.status_error = true;
+            }
+        } else {
+            app.ui.status = tl!("The channel or selection changed during the drag").into();
+            app.ui.status_error = true;
+        }
         return;
     }
     // `nest`: a layer dropped on another artboard joins it, one dropped off every board leaves for
@@ -1046,6 +1571,11 @@ pub(crate) fn finish(app: &mut PhotocraftApp, dx: f64, dy: f64) {
     let Ok(result) = app.run("layer.translate", pattern_wrap(app, json!({"dx": dx, "dy": dy, "selection": carries_selection(app), "nest": true}))) else {
         return;
     };
+    // A secondary CPU view can be ahead of the main canvas's fallback under the GPU overlay.
+    // Recompose it from the committed samples.
+    if had_gpu_preview {
+        return;
+    }
     // A layer that joined or left a board is clipped differently away from where the layers
     // landed (a loose layer a board was dropped on), so such a drop redraws the move's own damage.
     let landed = landed.filter(|_| result.get("nested").is_none());
@@ -1062,6 +1592,15 @@ pub(crate) fn finish(app: &mut PhotocraftApp, dx: f64, dy: f64) {
     let Some(p) = shown.filter(|_| result.get("nested").is_none()) else { return };
     // An output that missed the last preview still needs to redraw where it saw the layer.
     crate::canvas::shown_as_document(app, p.doc, |key| key == p.key());
+}
+
+/// The same explicit receiver is used for preview, pointer release and keyboard moves.
+pub(crate) fn channel_params(app: &PhotocraftApp, target: MoveTarget, dx: f64, dy: f64, copy: bool) -> serde_json::Value {
+    let mut params = target.params();
+    params["dx"] = json!(dx);
+    params["dy"] = json!(dy);
+    params["copy"] = json!(copy);
+    pattern_wrap(app, params)
 }
 
 #[cfg(test)]

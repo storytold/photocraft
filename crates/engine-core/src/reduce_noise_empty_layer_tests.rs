@@ -53,7 +53,7 @@ fn a_refusal_after_the_drop_puts_the_floating_piece_back() {
         let canvas = erased.bounds();
         erased.layer_mut(layer).unwrap().surface_mut().unwrap().fill_rect(canvas, &[0.0; 4]);
         let lost = crate::float_cmds::CutParts::new(&erased, layer, false, [1.0; 4], false).unwrap();
-        s.active_mut().unwrap().floating.as_mut().unwrap().parts = std::sync::Arc::new(lost);
+        s.active_mut().unwrap().floating.as_mut().unwrap().parts = std::sync::Arc::new(crate::float_cmds::FloatingParts::Layer(std::sync::Arc::new(lost)));
 
         let (doc, steps) = (s.active().unwrap().doc.clone(), s.active().unwrap().history.past_len());
         let err = if start_job { s.start(REDUCE, json!({})).err() } else { s.execute(REDUCE, json!({})).err() }.expect("the layer is empty");

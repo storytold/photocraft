@@ -15,6 +15,7 @@ pub mod brush_defs;
 pub mod build_info;
 pub mod canvas_geom;
 mod channel_clip;
+pub mod channel_transform;
 mod clip_group;
 pub mod color_channels;
 pub mod content_sampling;
@@ -291,6 +292,9 @@ pub struct Session {
     /// already hidden, as Free Transform moves one. No command, action, script or automation
     /// request sets it.
     pub committing_warp_box: bool,
+    /// Native pixels per preview pixel in a temporary Free Transform session. Zero means native size.
+    /// Round a translation on the document grid even when the preview is reduced.
+    pub transform_proxy_factor: u32,
     /// The hidden layer an open Type Mask of the active document works on, which is no type layer of the document. The
     /// UI sets it before each command it runs.
     pub type_mask_layer: Option<LayerId>,

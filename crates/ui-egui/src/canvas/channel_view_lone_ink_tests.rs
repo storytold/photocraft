@@ -61,6 +61,21 @@ fn the_only_ink_is_grayscale_and_dark_where_solid() {
 }
 
 #[test]
+fn hiding_the_only_ink_during_a_transform_does_not_expose_the_printed_composite() {
+    let mut app = one_ink(0);
+    app.run("channel.target", json!({"channel": 0})).unwrap();
+    let before = halves(&app);
+    crate::transform_tool::begin(&mut app, &egui::Context::default()).unwrap();
+    eye(&mut app, json!(0), false);
+    assert_eq!(halves(&app), (Color32::WHITE, Color32::WHITE));
+    eye(&mut app, json!(0), true);
+    assert_eq!(halves(&app), before);
+    eye(&mut app, json!(0), false);
+    crate::transform_tool::cancel(&mut app);
+    assert_eq!(halves(&app), (Color32::WHITE, Color32::WHITE));
+}
+
+#[test]
 fn quick_mask_shows_the_ink_in_colour_under_the_overlay() {
     for click_row in [false, true] {
         let mut app = one_ink(0);

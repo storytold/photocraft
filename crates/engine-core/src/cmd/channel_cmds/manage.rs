@@ -286,14 +286,38 @@ pub(super) fn delete_channel(s: &mut Session, p: &Value) -> Result<Value> {
         st.channel_view = view;
         let doc = st.doc.clone();
         st.channel_view.show_lone_ink(&doc, false);
-        fix_view_now(st);
     }
+    fix_view_now(s);
     keep_view_for_undo_and_redo(s, before, RedoView::DeleteAlpha(i));
     Ok(Value::Null)
 }
 
-pub(super) fn fix_view_now(st: &mut DocState) {
+pub(super) fn fix_view_now(s: &mut Session) {
+    // Native commits release the interactive guard and retain their lock on the running job.
+    let transform_locked = crate::channel_transform::locked(s);
+    let Some(st) = s.active_mut() else { return };
+    refresh_view(st, transform_locked);
+}
+
+fn refresh_view(st: &mut DocState, transform_locked: bool) {
     fix_view(st);
+    st.channel_view.suppress_mask_fallback = transform_locked;
+    // Recover an empty view only for ordinary eye/target operations. Document edits and
+    // undo/redo preserve valid visibility exactly, including all eyes hidden by a transform.
+    let n = st.doc.channels.len();
+    let colors = color_count(&st.doc);
+    let quick = st.doc.quick_mask.is_some();
+    let shown = {
+        let doc = &st.doc;
+        let v = &st.channel_view;
+        (0..n).any(|i| v.alpha_shown(i))
+            || (quick && !v.quick_mask_hidden)
+            || v.shown_layer_mask(doc).is_some()
+            || v.fallback_layer_mask(doc, st.active_layer).is_some()
+    };
+    if st.channel_view.visible_colors(colors) == 0 && !shown && !transform_locked {
+        st.channel_view.color_hidden.clear();
+    }
     touch(st);
 }
 
@@ -331,7 +355,7 @@ pub(super) fn move_channel(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(st) = s.active_mut() {
         st.channel_view = view;
         st.channel_view.move_alpha(i, to, n);
-        fix_view_now(st);
+        refresh_view(st, false);
     }
     keep_view_for_undo_and_redo(s, before, RedoView::MoveAlpha { from: i, to, n });
     Ok(json!({ "channel": to }))
@@ -343,31 +367,54 @@ pub(super) fn set_visible(s: &mut Session, p: &Value) -> Result<Value> {
     let r = p.get("channel").and_then(|v| parse_ref(v, doc)).ok_or_else(|| bad(cmd, "missing or unknown `channel`"))?;
     let colors = color_count(doc);
     let n = doc.channels.len();
-    // A Multichannel document always shows its only channel; in Quick Mask the mask is there to show
-    // instead, so the eye can go off (#28414).
+    // Keep a Multichannel document's only channel showing in normal use (#28414).
+    // Quick Mask and an open transform let the user turn its eye off.
     let only_channel = doc.mode == ColorMode::Multichannel && n == 1 && doc.quick_mask.is_none();
-    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
-    let v = &mut st.channel_view;
-    let visible = |cur: bool| p.get("visible").and_then(Value::as_bool).unwrap_or(!cur);
+    let transform_locked = crate::channel_transform::locked(s);
     match r {
-        ChanRef::Composite => {
-            let all = v.visible_colors(colors) == colors;
-            let on = visible(all);
-            v.color_hidden = vec![!on; colors];
-        }
-        ChanRef::Color(k) if k < colors => {
-            let on = visible(v.color_visible(k));
-            v.set_color_visible(k, on);
-        }
-        ChanRef::Alpha(i) if i < n => {
-            let on = only_channel || visible(v.alpha_shown(i));
-            v.set_alpha_visible_by_user(i, on);
-            v.mark_alpha_eye_set(i);
-        }
-        ChanRef::QuickMask => v.quick_mask_hidden = !visible(!v.quick_mask_hidden),
+        ChanRef::Composite => {}
+        ChanRef::QuickMask if doc.quick_mask.is_some() => {}
+        ChanRef::Color(k) if k < colors => {}
+        ChanRef::Alpha(i) if i < n => {}
         _ => return Err(bad(cmd, "that channel has no visibility")),
     }
-    fix_view_now(st);
+    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+    let v = &mut st.channel_view;
+    let gray_mask = v.layer_mask.is_some_and(|m| m.mode == crate::mask_view_cmds::MaskViewMode::Gray);
+    let visible = |cur: bool| p.get("visible").and_then(Value::as_bool).unwrap_or(!cur);
+    // Grayscale mask view suppresses the other channels. Showing one of their eyes leaves
+    // that view without changing the edit target; the mask remains visible as an overlay.
+    let showing = visible(
+        !gray_mask
+            && match r {
+                ChanRef::Composite => v.visible_colors(colors) == colors,
+                ChanRef::Color(k) => v.color_visible(k),
+                ChanRef::Alpha(i) => v.alpha_shown(i),
+                ChanRef::QuickMask => !v.quick_mask_hidden,
+                _ => false,
+            },
+    );
+    if gray_mask && showing {
+        v.color_hidden = vec![true; colors];
+        if let Some(mask) = v.layer_mask.as_mut() {
+            mask.mode = crate::mask_view_cmds::MaskViewMode::Overlay;
+        }
+    }
+    match r {
+        ChanRef::Composite => {
+            v.color_hidden = vec![!showing; colors];
+        }
+        ChanRef::Color(k) if k < colors => {
+            v.set_color_visible(k, showing);
+        }
+        ChanRef::Alpha(i) if i < n => {
+            v.set_alpha_visible_by_user(i, showing || (only_channel && !transform_locked));
+            v.mark_alpha_eye_set(i);
+        }
+        ChanRef::QuickMask => v.quick_mask_hidden = !showing,
+        _ => return Err(bad(cmd, "that channel has no visibility")),
+    }
+    fix_view_now(s);
     Ok(list(s))
 }
 
@@ -375,6 +422,7 @@ pub(super) fn set_visible(s: &mut Session, p: &Value) -> Result<Value> {
 /// channel, the Quick Mask or a layer mask is shown with them. With nothing else shown they stay; a spot channel that
 /// is shown but not the target is part of the normal picture and is no such channel. The target doesn't change. A layer mask shown by itself switches between its overlay and its gray view, which draws no colour channel.
 pub(super) fn toggle_colors(s: &mut Session, _: &Value) -> Result<Value> {
+    let transform_locked = crate::channel_transform::locked(s);
     // Decide through `active()`: `active_mut()` moves the document's revision, and a press that changes nothing must not.
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let colors = color_count(&st.doc);
@@ -401,7 +449,7 @@ pub(super) fn toggle_colors(s: &mut Session, _: &Value) -> Result<Value> {
         let mode = if gray { MaskViewMode::Overlay } else { MaskViewMode::Gray };
         v.layer_mask = mask.map(|m| LayerMaskView { mode, ..m });
     }
-    fix_view_now(st);
+    refresh_view(st, transform_locked);
     if floating && let Some(f) = st.floating.as_mut() {
         f.revision = st.revision;
     }

@@ -168,6 +168,31 @@ fn axis_scales(h: &Homography, r: Rect) -> Option<(f64, f64)> {
     (still(m[1], r.y0, r.y1) && still(m[3], r.x0, r.x1) && m[6] == 0.0 && m[7] == 0.0).then(|| (whole(m[0].abs()), whole(m[4].abs())))
 }
 
+/// Interpolation for an affine or projective warp over `source`.
+/// A move keeps plain Bicubic sampling, and Automatic only varies when the transform keeps its axes.
+pub fn warp_interpolation(h: &Homography, source: Rect, requested: Interp) -> Interp {
+    if requested == requested.without_variants() {
+        return requested;
+    }
+    match axis_scales(h, source) {
+        Some((1.0, 1.0)) => Interp::Bicubic,
+        None if requested == Interp::BicubicAutomatic => Interp::Bicubic,
+        _ => requested,
+    }
+}
+
+/// Whether Free Transform's Bicubic sampler can read the original texels with a plain cubic
+/// kernel. Minification and perspective use extra filtering that a direct sampler cannot match.
+pub fn uses_plain_bicubic(h: &Homography, r: Rect) -> bool {
+    let cx = (f64::from(r.x0) + f64::from(r.x1)) * 0.5;
+    let cy = (f64::from(r.y0) + f64::from(r.y1)) * 0.5;
+    free_transform_scales(h, r, axis_scales(h, r), h.local_scale(cx, cy)).is_some_and(|(x, y)| x >= 0.999 && y >= 0.999)
+}
+
+fn free_transform_scales(h: &Homography, r: Rect, axes: Option<(f64, f64)>, scale: f64) -> Option<(f64, f64)> {
+    axes.or_else(|| affine_scales(h, r, scale))
+}
+
 /// The scale to reduce the source's x and y axes by before an affine `h` samples it, 1 for one that
 /// doesn't shrink; `None` for a perspective map, whose scale changes over `r`. `one` is `h`'s
 /// single scale √|det J|, which a uniform scale, turned or not, keeps for both axes.
@@ -671,6 +696,51 @@ fn rounded_bounds(corners: &[(f64, f64); 4]) -> Option<Rect> {
     Some(Rect::new(bx0, by0, bx1, by1))
 }
 
+fn axis_aligned(h: &Homography) -> bool {
+    h.0[1] == 0.0 && h.0[3] == 0.0 && h.0[6] == 0.0 && h.0[7] == 0.0
+}
+
+fn hard_scale_edges(h: &Homography, src_rect: Rect, given: &[(f64, f64); 4], sample: photocraft_color::SampleType, interp: Interp, smart_cache: bool) -> bool {
+    if !axis_aligned(h) || h.0[8] == 0.0 || !h.0[8].is_finite() || !h.0[0].is_finite() || !h.0[4].is_finite() || interp == Interp::Nearest {
+        return false;
+    }
+    let sx = (h.0[0] / h.0[8]).abs();
+    let sy = (h.0[4] / h.0[8]).abs();
+    if sx <= 0.0 || sy <= 0.0 || (sx == 1.0 && sy == 1.0) {
+        return false;
+    }
+    // A move written as a quad has a scale a rounding error off 1: only on whole pixels is it drawn
+    // like a scale, which leaves no ghost of that error. A fractional one keeps its soft edges.
+    let on_pixels = given.iter().all(|c| (c.0 - c.0.round()).abs() < 1e-6 && (c.1 - c.1.round()).abs() < 1e-6);
+    // An ordinary axis-aligned scale has hard, opaque edges at its rounded corner extents rather
+    // than soft fractional edge coverage, measured for reductions and enlargements at every depth
+    // (#25183, #28926). Keep pure translations, Nearest, canvas-aware warps (Smart Objects /
+    // Convert to Layers) and Perspective Crop's own samplers on their existing paths. A box
+    // too thin to round to a pixel (not measured) stays on the soft path rather than going hard,
+    // except in an 8-bit reduction, which goes hard and ends up empty. A reduced box keeps its
+    // faint pixels; a mixed scale (one axis enlarged) is sampled as before this change and can
+    // still lose them when no destination pixel centre falls in its thin footprint.
+    let reduced_8_bit = sample == photocraft_color::SampleType::U8 && sx <= 1.0 && sy <= 1.0;
+    if smart_cache {
+        return reduced_8_bit;
+    }
+    (axis_scales(h, src_rect) != Some((1.0, 1.0)) || on_pixels) && (reduced_8_bit || rounded_bounds(given).is_some_and(|b| !b.is_empty()))
+}
+
+/// Extra clipping and hard-edge sampling used by a layer transform without a canvas or crop sampler.
+/// For a smooth turn or perspective, callers still use [`warp_output_bounds`] for tile footprints.
+/// Call only when the source and its one-pixel margin stay on one side of the horizon.
+pub fn direct_warp_edge_clip(src: Rect, h: &Homography, sample: photocraft_color::SampleType, interp: Interp) -> (Option<Rect>, bool) {
+    let Some(corners) = warp_corners(src, h) else { return (None, false) };
+    if hard_scale_edges(h, src, &corners, sample, interp, false) {
+        (rounded_bounds(&corners), true)
+    } else if interp != Interp::Nearest && !axis_aligned(h) {
+        (rotated_bounds(&corners), false)
+    } else {
+        (None, false)
+    }
+}
+
 /// A convex quad clipped against four pixel edges needs at most twelve stored vertices,
 /// including coincident boundary intersections. Keep this scratch on the stack, not per-pixel heap allocations.
 #[derive(Clone, Copy)]
@@ -1070,8 +1140,7 @@ fn warp(
     if src_rect.is_empty() || clip.is_some_and(|c| c.is_empty()) {
         return Ok(out);
     }
-    // A plain move has no scale for the variants to filter by: it keeps Bicubic's sampling.
-    let interp = if axis_scales(h, src_rect) == Some((1.0, 1.0)) { interp.without_variants() } else { interp };
+    let interp = warp_interpolation(h, src_rect, interp);
     // A transform that keeps the axes (a scale and a move) with Smoother, Sharper or Automatic is
     // drawn as the reference application draws it: Image Size's passes into the snapped box.
     if clip.is_none() && canvas.is_none() && crop_method.is_none() {
@@ -1101,39 +1170,8 @@ fn warp(
     // moves its own rectangle's edges.
     let given = [(src_rect.x0, src_rect.y0), (src_rect.x1, src_rect.y0), (src_rect.x1, src_rect.y1), (src_rect.x0, src_rect.y1)]
         .map(|(x, y)| h.apply(x as f64, y as f64));
-    // A move written as a quad has a scale a rounding error off 1: only on whole pixels is it drawn
-    // like a scale, which leaves no ghost of that error. A fractional one keeps its soft edges.
-    let on_pixels = given.iter().all(|c| (c.0 - c.0.round()).abs() < 1e-6 && (c.1 - c.1.round()).abs() < 1e-6);
-    // An ordinary axis-aligned scale has hard, opaque edges at its rounded corner extents rather
-    // than soft fractional edge coverage, measured for reductions and enlargements at every depth
-    // (#25183, #28926). Keep pure translations, Nearest, canvas-aware warps (Smart Objects /
-    // Convert to Layers) and Perspective Crop's own samplers on their existing paths. A box
-    // too thin to round to a pixel (not measured) stays on the soft path rather than going hard,
-    // except in an 8-bit reduction, which goes hard and ends up empty. A reduced box keeps its
-    // faint pixels; a mixed scale (one axis enlarged) is sampled as before this change and can
-    // still lose them when no destination pixel centre falls in its thin footprint.
-    let reduced_8_bit = fmt.sample == photocraft_color::SampleType::U8 && sx <= 1.0 && sy <= 1.0;
-    let hard_edged = match mode {
-        WarpMode::SmartCache => reduced_8_bit,
-        _ => (axis_scales(h, src_rect) != Some((1.0, 1.0)) || on_pixels) && (reduced_8_bit || rounded_bounds(&given).is_some_and(|b| !b.is_empty())),
-    };
-    let hard_scale_edges = hard_edged
-        && canvas.is_none()
-        && crop_method.is_none()
-        && !crop_bilinear
-        && crop_keys.is_none()
-        && interp != Interp::Nearest
-        && h.0[8] != 0.0
-        && h.0[1] == 0.0
-        && h.0[3] == 0.0
-        && h.0[6] == 0.0
-        && h.0[7] == 0.0
-        && h.0[0].is_finite()
-        && h.0[4].is_finite()
-        && h.0[8].is_finite()
-        && sx > 0.0
-        && sy > 0.0
-        && (sx != 1.0 || sy != 1.0);
+    let hard_scale_edges =
+        canvas.is_none() && crop_method.is_none() && hard_scale_edges(h, src_rect, &given, fmt.sample, interp, matches!(mode, WarpMode::SmartCache));
     let mut h = *h;
     let mut src_rect = src_rect;
     // Pre-reduce for large downscales (bicubic alone aliases below ~50%). With a clip, the scale
@@ -1158,7 +1196,6 @@ fn warp(
         Interp::BicubicAutomatic => Resample::Bicubic,
         m => reducer(m).unwrap_or(Resample::Bicubic),
     };
-    let interp = if interp == Interp::BicubicAutomatic && axes.is_none() { Interp::Bicubic } else { interp };
     // Each axis has its own scale: one factor for both blurs the axis that shrinks less (#27069).
     // Perspective Crop keeps what it had: the one factor for Bicubic, and the axis scales of a map
     // that keeps the axes (else the one factor) for the other bicubics. So does a perspective map
@@ -1166,7 +1203,7 @@ fn warp(
     let scales = match crop_method {
         Some(_) if interp == Interp::Bicubic => None,
         Some(_) => axes,
-        None => axes.or_else(|| affine_scales(&h, src_rect, scale)),
+        None => free_transform_scales(&h, src_rect, axes, scale),
     };
     let per_pixel = interp == Interp::Bicubic && crop_method.is_none() && scales.is_none();
     let (kx, ky) = if per_pixel { (1.0, 1.0) } else { scales.unwrap_or((scale, scale)) };
@@ -1242,7 +1279,7 @@ fn warp(
         && h.0[0] / h.0[8] >= 1.0
         && h.0[4] / h.0[8] >= 1.0
         && (sx > 1.0 || sy > 1.0);
-    let axis_aligned = h.0[1] == 0.0 && h.0[3] == 0.0 && h.0[6] == 0.0 && h.0[7] == 0.0;
+    let axis_aligned = axis_aligned(&h);
     let bounds = if hard_scale_edges { rounded_bounds(&given) } else { corner_bounds(&corners, i32::from(!exact_scale_support)) };
     // The pixels a smooth turn, skew, distort or perspective keeps. The tiles still cover `bounds`:
     // the filter footprint is estimated per tile, so the kept pixels have the values they had.

@@ -1501,9 +1501,17 @@ fn transform_again_params(s: &Session, ids: &[LayerId], with_background: bool) -
             let h = transform_again_homography(r, q)?;
             let d = s.active().ok_or(EngineError::NoDocument)?;
             d.doc.layer(active_id(s)?).ok_or(EngineError::Other("no active layer".into()))?;
-            let b = match with_background.then(|| crate::transform_cmds::again_with_background(&d.doc, ids)).flatten() {
-                Some(all) => crate::transform_cmds::whole_bounds_of(&d.doc, &all),
-                None => crate::transform_cmds::transform_bounds_of(&d.doc, ids),
+            let target = crate::channel_transform::params(s, &json!({}))?;
+            let b = if crate::channel_transform::is_color(&target) {
+                // Native components belong to the active layer, regardless of other layer rows
+                // selected behind them. Use the same frame as the interactive channel box.
+                crate::channel_transform::source_bounds(&d.doc, d.active_layer, &target)?
+                    .ok_or_else(|| EngineError::Other("no native colour transform frame".into()))?
+            } else {
+                match with_background.then(|| crate::transform_cmds::again_with_background(&d.doc, ids)).flatten() {
+                    Some(all) => crate::transform_cmds::whole_bounds_of(&d.doc, &all),
+                    None => crate::transform_cmds::transform_bounds_of(&d.doc, ids),
+                }
             };
             if b.is_empty() {
                 return Err(EngineError::Other("nothing to transform".into()));
@@ -1714,10 +1722,18 @@ fn ruler_origin_cmd(s: &mut Session, p: Option<&Value>) -> Result<Value> {
         }
     };
     let label = if p.is_some() { "Set Ruler Origin" } else { "Reset Ruler Origin" };
+    let floating = s.active().and_then(crate::float_cmds::floating).is_some();
     s.edit_with(label, false, |doc, _| {
         doc.ruler_origin = origin;
         Ok(())
     })?;
+    // The origin is persisted, but the floating source and selection are unchanged.
+    if floating
+        && let Some(st) = s.active_mut()
+        && let Some(f) = &mut st.floating
+    {
+        f.revision = st.revision;
+    }
     Ok(json!({"x": origin[0], "y": origin[1]}))
 }
 

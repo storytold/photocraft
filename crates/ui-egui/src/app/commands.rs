@@ -583,6 +583,7 @@ impl PhotocraftApp {
         // The colour handoff (#28363) and History moves can end a shown mask and leave the panel's own target on it; see `end_mask_target_with_view`.
         let viewed_mask = self.mask_viewed_before(id, &params);
         let params = self.with_mask_target(id, params);
+        let params = crate::move_ui::float_params(self, id, params);
         let params = vector_ui::with_active_path(self, id, params);
         let path_mask = vector_ui::takes_path_mask(id) && params.get("path").is_some_and(|v| !v.is_null());
         let on_active_layer = self
@@ -988,6 +989,7 @@ impl PhotocraftApp {
     /// that has just appeared gets a floating window of its own.
     pub fn sync_views(&mut self) {
         self.sync_document_snap();
+        crate::move_ui::cancel_stale_preview(self);
         // The Layers panel filter belongs to the active document (#10877).
         crate::layer_filter_ui::per_document::follow_document(self);
         self.sync_document_show();

@@ -1,6 +1,8 @@
 use super::history::{fix_selection, visibility_changes};
 use super::{Arc, Document, EngineError, LayerId, Result, Session, Value, channel_cmds, commands, hidden_target, jobs, smart_cmds};
+use crate::channel_transform;
 use crate::color_channels;
+use crate::warp_cmds;
 
 impl Session {
     /// Run a command by id with JSON params. Returns a JSON result.
@@ -102,12 +104,16 @@ impl Session {
     /// engine crates' `admit` hooks (the Magic Eraser's colour-mode alert). The run params (the Channels panel's target filled in) when it
     /// may run.
     pub(crate) fn admit(&mut self, id: &str, spec: &commands::CommandSpec, params: &Value) -> Result<Value> {
+        if let Some(reason) = channel_transform::refusal(self, id, params, spec.journal) {
+            return Err(EngineError::Disabled(id.into(), reason.into()));
+        }
         let run_params = channel_cmds::inject_target(self, id, commands::inject_kind(id, params.clone()));
         // Before the checks of the layer's kind: showing the layer comes first (#27088).
         if let Some(why) = hidden_target::menu_refusal(self, id, params) {
             // Greyed, so automation gets `command_disabled`; the message stays the bare alert text.
             return Err(EngineError::Automation { code: crate::error::AutomationErrorCode::CommandDisabled, message: why.into() });
         }
+        let run_params = if channel_transform::resolves_geometry(id) { channel_transform::command_params(self, id, &run_params)? } else { run_params };
         if let Some(why) = color_channels::refusal(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), why));
         }
@@ -222,10 +228,19 @@ impl Session {
 
     /// [`Self::disabled_reason_with`] for the catalogue entry `spec` of `id`.
     fn spec_disabled_reason(&self, spec: &commands::CommandSpec, id: &str, params: &Value) -> Option<String> {
-        hidden_target::menu_refusal(self, id, params)
-            .map(String::from)
-            .or_else(|| self.precondition(spec, &channel_cmds::inject_target(self, id, params.clone())).err())
-            .or_else(|| self.job_conflict(id, spec.journal))
+        if let Some(why) = hidden_target::menu_refusal(self, id, params) {
+            return Some(why.into());
+        }
+        let params = channel_cmds::inject_target(self, id, params.clone());
+        let params = if channel_transform::resolves_geometry(id) {
+            match channel_transform::command_params(self, id, &params) {
+                Ok(p) => p,
+                Err(e) => return Some(e.to_string()),
+            }
+        } else {
+            params
+        };
+        self.precondition(spec, &params).err().or_else(|| self.job_conflict(id, spec.journal))
     }
 
     /// Why a background job on the active document stops `id` now, if one does. The Frame tool's
@@ -238,8 +253,40 @@ impl Session {
 
     /// The command's own precondition for a call with `params` (their target filled in).
     fn precondition(&self, spec: &commands::CommandSpec, params: &Value) -> std::result::Result<(), String> {
+        if let Some(reason) = channel_transform::refusal(self, spec.id, params, spec.journal) {
+            return Err(reason.into());
+        }
+        if warp_cmds::inline_edit(spec.id, params) {
+            return Ok(());
+        }
+        if spec.id == "select.float" {
+            return crate::float_cmds::can_float_target(self, params);
+        }
+        // Check the plane before dispatch drops a pending selection. The Smart
+        // Objects alias must also pass its host check below.
+        if matches!(spec.id, "edit.transform.warp" | "layer.smartObjects.warp") && channel_transform::isolated_job(spec.id, params) {
+            let st = self.active().ok_or("no document open")?;
+            let layer = commands::explicit_layer(self, params).map_err(|e| e.to_string())?.or(st.active_layer);
+            channel_transform::check_locks(&st.doc, layer, params).map_err(|e| e.to_string())?;
+            if channel_transform::is_color(params) {
+                if !layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_))) {
+                    return Err("colour transforms require a raster layer".into());
+                }
+            } else {
+                crate::transform_cmds::lone_target(&st.doc, layer, params).map_err(|e| e.to_string())?;
+            }
+            if spec.id == "edit.transform.warp" {
+                return Ok(());
+            }
+        }
+        if (channel_transform::geometric(spec.id) || spec.id == "layer.translate") && channel_cmds::is_channel_target(params) {
+            return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
+        }
         if let Some(why) = color_channels::refusal(self, spec.id, params) {
             return Err(why);
+        }
+        if matches!(spec.id, "edit.transform.warp" | "layer.smartObjects.warp") {
+            return warp_cmds::one_warp_target(self, spec.id, params);
         }
         if self.names_existing_layer(spec.id, params) {
             return Ok(());
@@ -518,7 +565,11 @@ impl Session {
     }
 
     fn apply_edit<R>(&mut self, label: &str, record: bool, prepared: bool, f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<R>) -> Result<R> {
-        if record {
+        let guarded = channel_transform::locked(self);
+        if guarded && !channel_transform::follows_visibility(self) {
+            return Err(EngineError::Other(channel_transform::LOCKED.into()));
+        }
+        if record && !guarded {
             crate::actions_cmds::before_action_edit(self);
         }
         // Every mutation path (linked-file refresh, transform, place) re-renders smart objects
@@ -553,6 +604,19 @@ impl Session {
             return Err(EngineError::Other(error));
         }
         ctx.check()?;
+        // A live mask box admits only visibility edits. A refused edit must not
+        // open a history boundary or change the layer that owns the box.
+        let st = if guarded {
+            if active != previous_active_layer || !channel_transform::visibility_only(&before, &doc) {
+                return Err(EngineError::Other(channel_transform::LOCKED.into()));
+            }
+            if record {
+                crate::actions_cmds::before_action_edit(self);
+            }
+            self.active_mut().ok_or(EngineError::NoDocument)?
+        } else {
+            st
+        };
         // The view the document had before another colour mode replaced its channels (#29067).
         let view_before_mode = (doc.mode != before.mode).then(|| st.channel_view.clone());
         *st.doc_mut() = Arc::new(doc);

@@ -26,7 +26,7 @@ mod begin;
 mod clip;
 #[cfg(test)]
 pub(crate) use begin::{SMART_FILTERS_GROUP, SMART_FILTERS_KEPT, SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVERAL};
-pub(crate) use begin::{refuses_linked, video_canvas_frame, video_layer_to_convert};
+pub(crate) use begin::{refuses_linked, resolved_params, video_canvas_frame, video_layer_to_convert};
 mod commit;
 mod draw;
 mod in_place;
@@ -60,7 +60,7 @@ pub(crate) use draw::{NavigatorAbove, navigator_above_key};
 pub use draw::{SessionShown, show_in_canvas};
 pub(crate) use draw::{forget_navigator_above, navigator_shapes};
 pub(crate) use draw::{moves_selection, selection_map, warp_grid_menu};
-pub(crate) use live_mask::{live_mask_damage, live_mask_doc, live_mask_drawn, live_mask_key};
+pub(crate) use live_mask::{grey_mask_preview, live_mask_damage, live_mask_doc, live_mask_drawn, live_mask_key, uses_live_mask};
 pub(crate) use options_bar::{
     bar_key, bar_layout_key, check_custom_grid, custom_grid_command, note_press, owns_custom_grid, popup_just_clicked, run_custom_grid,
 };
@@ -150,6 +150,11 @@ pub(crate) fn damage(
 /// full-resolution textures of those pixels.
 pub struct OpenPreview {
     pub session: u64,
+    // The native caches stay on the heap so opening a transform does not grow the app stack.
+    pub(crate) channel: Option<Box<crate::channel_transform_preview::Preview>>,
+    /// Display only. A viewed linked mask moves with its layer and never
+    /// acquires an isolated target or changes the commit receiver.
+    pub(crate) linked_mask_view: Option<Box<crate::channel_transform_preview::Preview>>,
     pub doc: Arc<Document>,
     pub textures: PreviewTextures,
     pub opacity: f32,
@@ -253,6 +258,8 @@ impl OpenPreview {
     fn new(session: u64, doc: Arc<Document>, textures: PreviewTextures, tool: Tool) -> Self {
         Self {
             session,
+            channel: None,
+            linked_mask_view: None,
             doc,
             textures,
             opacity: 1.0,
@@ -337,6 +344,11 @@ struct Several {
 /// session's file access policy whenever a preview needs to read a linked source.
 fn preview_authorization(app: &PhotocraftApp) -> Option<crate::services::AutomationAuthorizeFn> {
     app.session.authorize.or_else(|| if app.automation_input { app.session.automation_gate.or(app.services.automation_authorize) } else { None })
+}
+
+/// Reuse the opening request's policy even after automation returns to the event loop.
+pub(crate) fn source_authorization(app: &PhotocraftApp) -> Option<crate::services::AutomationAuthorizeFn> {
+    app.transform_preview.as_ref().and_then(|pv| pv.source_authorize).or_else(|| preview_authorization(app))
 }
 
 impl Several {

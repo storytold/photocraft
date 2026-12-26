@@ -74,6 +74,42 @@ fn warp_style_on_type_is_warp_text() {
     assert!(s.execute("edit.transform.warp", json!({"warp": Warp::custom(mesh, [0.0, 0.0, 10.0, 10.0])})).is_err());
 }
 
+/// A linked mask follows the type layer into Warp Text. This changes a replaceable
+/// text style, so editing or removing the style must not bake it into the mask.
+/// A selection isolates the same mask and uses the ordinary scalar Warp instead.
+#[test]
+fn linked_type_mask_follows_warp_text_unless_isolated() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    s.execute("type.create", json!({"x": 10, "y": 60, "text": "Hi"})).unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("pattern", |doc, _| {
+        let mask = doc.layer_mut(id).unwrap().mask.as_mut().unwrap();
+        assert!(mask.linked);
+        mask.surface.fill_rect(Rect::new(12, 30, 30, 50), &[0.0]);
+        Ok(())
+    })
+    .unwrap();
+    let layer = |s: &Session| s.active().unwrap().doc.layer(id).unwrap().clone();
+    let before = layer(&s);
+    let params = json!({"target":"mask","style":"arc","bend":45,"rect":[5,20,60,70]});
+    s.execute("edit.transform.warp", params.clone()).unwrap();
+    assert!(matches!(layer(&s).content, LayerContent::Text(t) if t.warp.is_some()));
+    assert_eq!(layer(&s).mask, before.mask);
+    s.execute("edit.transform.warp", json!({"target":"mask","style":"none","rect":[5,20,60,70]})).unwrap();
+    assert!(matches!(layer(&s).content, LayerContent::Text(t) if t.warp.is_none()));
+    assert_eq!(layer(&s).mask, before.mask);
+
+    s.execute("select.rect", json!({"x":5,"y":20,"width":55,"height":50})).unwrap();
+    let before = layer(&s);
+    s.execute("edit.transform.warp", params).unwrap();
+    assert_eq!(layer(&s).content, before.content);
+    assert_ne!(layer(&s).mask, before.mask);
+    assert!(s.undo());
+    assert_eq!(layer(&s), before);
+}
+
 /// A style at Bend, H and V 0 takes a stored Warp Text off (#12499): over type the bar offers no
 /// None, so this is how the warp is removed. On unwarped type it changes nothing.
 #[test]
@@ -126,6 +162,10 @@ fn a_type_warp_with_a_move_is_one_step_in_a_full_history() {
     assert_eq!(floated.1, after.1, "the float move stores the same Warp Text");
     let mut pixels = session(8);
     assert!(pixels.execute("edit.transform.warp", json!({"style": "arc", "bend": 30, "move": [3, 0]})).is_err());
+    let before = pixels.active().unwrap().doc.clone();
+    let isolated = json!({"target":{"color":0}, "style":"arc", "bend":30, "move":[3,0]});
+    assert!(pixels.execute("edit.transform.warp", isolated).is_err());
+    assert_eq!(pixels.active().unwrap().doc, before);
 }
 
 /// The move of a type warp is `layer.translate`'s: a hidden layer is refused it, and nothing changes. Its Warp Text alone
@@ -834,6 +874,31 @@ fn warp_keeps_the_placement_of_a_smart_object_under_any_transform() {
             }
             assert!(covered > 0 && moved * 8 <= covered, "{case} {:?}: {moved} of {covered} pixels moved", w.style);
         }
+    }
+}
+
+#[test]
+fn scalar_warp_uses_native_fold_stacking() {
+    use photocraft_algo::warp::warp_mesh_gray_with;
+    use photocraft_color::{ColorMode, PixelFormat, SampleType};
+    let frame = Rect::new(0, 0, 64, 48);
+    let bounds = rect_f(frame);
+    let mut mesh = BezierMesh::identity(bounds, 1, 1);
+    // Both halves land on the right; the left half is turned over and lies on top.
+    for (i, p) in mesh.points.iter_mut().enumerate() {
+        p[0] = [64.0, 64.0 / 3.0, 64.0 / 3.0, 64.0][i % 4];
+    }
+    let warp = Warp::custom(mesh, bounds);
+    let map = |x: f64, y: f64| warp.map(x, y);
+    for sample in [SampleType::U8, SampleType::U16, SampleType::F32] {
+        let mut source = Surface::new(PixelFormat::new(ColorMode::Grayscale, sample, false));
+        source.fill_rect(Rect::new(0, 0, 32, 48), &[1.0]);
+        source.fill_rect(Rect::new(32, 0, 64, 48), &[0.2]);
+        let expected = warp_mesh_gray_with(&source, &map, Fold::IN_PLACE, Interp::Nearest);
+        let rows = warp_mesh_gray_with(&source, &map, Fold::Rows, Interp::Nearest);
+        assert_ne!(expected.read_region(frame), rows.read_region(frame), "the fixture distinguishes fold order: {sample:?}");
+        let actual = warp_scalar(&source, None, frame, &warp, Interp::Nearest, None, &Interrupt::NONE).unwrap();
+        assert_eq!(actual.read_region(frame), expected.read_region(frame), "native scalar fold: {sample:?}");
     }
 }
 

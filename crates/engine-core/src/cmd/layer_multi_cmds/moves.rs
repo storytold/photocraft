@@ -194,6 +194,18 @@ pub fn split_move(doc: &Document, roots: &[LayerId], aim: impl Into<MoveAim>) ->
     (alone, move_targets(doc, &rest))
 }
 
+/// Whether an implicit Move targets a viewed raster mask. The shell uses the same decision
+/// for its preview; Alpha, vector targets and Quick Mask keep their existing precedence.
+pub fn viewed_mask_is_target(s: &Session) -> bool {
+    use crate::channel_cmds::ChannelTarget;
+    let Some(st) = s.active() else { return false };
+    match st.channel_view.target {
+        ChannelTarget::Alpha(_) | ChannelTarget::VectorMask => false,
+        ChannelTarget::Composite | ChannelTarget::LayerMask if st.channel_view.quick_mask_takes_composite(&st.doc) => false,
+        ChannelTarget::Composite | ChannelTarget::LayerMask | ChannelTarget::Color(_) => crate::mask_view_cmds::current(st).is_some_and(|v| !v.filter),
+    }
+}
+
 /// `layer.translate`: the explicit layer, or every selected layer, plus their linked layers.
 /// With `"target":"mask"` or `"vectorMask"` a layer whose mask of that kind is unlinked moves it
 /// alone.
@@ -235,8 +247,21 @@ fn translate_to(s: &mut Session, p: &Value, landing: Option<&Landing>) -> Result
     // anew, as in the reference application (#28338).
     let redraw = p.get("nest").is_none_or(Value::is_null);
     let wrap = flag("wrap")?;
+    let copy = flag("copy")?;
     if dx == 0 && dy == 0 {
         return Ok(Value::Null);
+    }
+    if let Some(target) = crate::channel_transform::channel_move::MoveTarget::resolve(s, p)? {
+        let wrap = s.active().filter(|_| wrap).map(|st| st.doc.bounds());
+        if wrap.is_some_and(|tile| wrapped_delta(dx, dy, tile) == (0, 0)) {
+            return Ok(Value::Null);
+        }
+        let background = s.tools.background;
+        s.edit(if copy { "Duplicate" } else { "Move" }, |doc, _| target.apply(doc, (dx, dy), background, wrap, copy))?;
+        return Ok(Value::Null);
+    }
+    if copy {
+        return Err(bad("layer.translate", "copy requires a channel target"));
     }
     let roots = match crate::commands::explicit_layer(s, p)? {
         Some(id) => vec![id],
@@ -245,9 +270,12 @@ fn translate_to(s: &mut Session, p: &Value, landing: Option<&Landing>) -> Result
     if roots.is_empty() {
         return Err(EngineError::Other("no active layer".into()));
     }
+    // Headless callers also follow the viewed raster mask. A viewed Smart Filter mask
+    // moves the whole Smart Object.
     let aim = match p.get("target").and_then(Value::as_str) {
         Some("mask") => MoveAim::Mask,
         Some("vectorMask") => MoveAim::VectorMask,
+        None if p.get("target").is_none() && p.get("layer").is_none_or(Value::is_null) && viewed_mask_is_target(s) => MoveAim::Mask,
         _ => MoveAim::Layer,
     };
     let st = s.active().ok_or(EngineError::NoDocument)?;
@@ -863,6 +891,32 @@ fn tile_period(tile: photocraft_geom::Rect) -> Option<(i32, i32)> {
 
 fn wrap_axis(delta: i32, period: i32) -> i32 {
     i64::from(delta).rem_euclid(i64::from(period)) as i32
+}
+
+/// A nonzero selection default covers the canvas, not just its stored exceptions.
+/// Give Move finite coverage before it lifts samples or translates the outline.
+pub(crate) fn bounded_move_selection(selection: &photocraft_raster::Surface, canvas: photocraft_geom::Rect) -> Result<photocraft_raster::Surface> {
+    if crate::channel_transform::has_implicit_coverage(selection) {
+        crate::channel_cmds::color_move_destination(canvas, 0, 0)?;
+    }
+    crate::channel_transform::finite_selection(selection, canvas, &photocraft_raster::Interrupt::NONE)
+}
+
+/// Pattern Preview's selected coverage, shared by commit and the live marching ants.
+/// Validate the work before copying tiles, and never publish a failed scratch read.
+pub fn wrapped_selection(selection: &photocraft_raster::Surface, dx: i32, dy: i32, tile: photocraft_geom::Rect) -> Result<photocraft_raster::Surface> {
+    if tile.is_empty() {
+        return Err(bad("layer.translate", "a wrapping selection requires a nonempty canvas"));
+    }
+    crate::channel_cmds::color_move_destination(tile, 0, 0)?;
+    let generation = photocraft_raster::spill::read_error_generation();
+    let coverage = bounded_move_selection(selection, tile)?;
+    crate::channel_transform::validate_area(coverage.content_bounds())?;
+    let moved = wrap_surface(&coverage, dx, dy, tile);
+    photocraft_raster::spill::check_since(generation).map_err(EngineError::Other)?;
+    selection.scratch_health().map_err(EngineError::Other)?;
+    moved.scratch_health().map_err(EngineError::Other)?;
+    Ok(moved)
 }
 
 /// Move `s` by whole pixels, folding samples that start inside `tile` back into it. Samples

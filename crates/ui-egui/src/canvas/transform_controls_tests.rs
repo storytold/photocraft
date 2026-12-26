@@ -46,6 +46,34 @@ fn transform_controls_frame_the_moved_pixels_not_the_marquee() {
     assert_eq!(framed(&app), [50, 45, 100, 85], "dropped");
 }
 
+#[test]
+fn a_linked_partner_does_not_expand_a_single_floating_hosts_outline() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width":200,"height":200,"background":"transparent"})).unwrap();
+    app.sync_views();
+    let host = app.session.active().unwrap().active_layer.unwrap();
+    app.run("select.rect", json!({"x":40,"y":40,"width":50,"height":40})).unwrap();
+    app.run("edit.fill", json!({"color":"#ff0000"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let partner = app.session.active().unwrap().active_layer.unwrap();
+    app.run("select.rect", json!({"x":150,"y":150,"width":8,"height":8})).unwrap();
+    app.run("edit.fill", json!({"color":"#0000ff"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.select", json!({"layers":[partner.0,host.0]})).unwrap();
+    app.run("layer.linkLayers", json!({})).unwrap();
+    app.run("layer.select", json!({"layer":host.0})).unwrap();
+    app.run("select.rect", json!({"x":20,"y":20,"width":100,"height":90})).unwrap();
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_show_transform = true;
+    app.run("select.float", json!({"dx":10,"dy":5})).unwrap();
+    let before = frame(&app).unwrap();
+    assert_eq!(corners(before), [50., 45., 100., 85.]);
+    let ctx = app.ctx().clone();
+    assert_eq!(begin_controls(&mut app, &ctx), ControlsPress::Started, "{}", app.ui.status);
+    assert_eq!(app.ui.transform.as_ref().unwrap().session.rect(), before);
+    crate::transform_tool::cancel(&mut app);
+}
+
 /// #7538: with several layers selected the Move tool moves them whole, and the selection goes
 /// with them, as in Photoshop: its ants follow the drag and it lands with them in one step.
 #[test]
@@ -556,4 +584,94 @@ fn transform_controls_reuse_point_type_until_an_edit() {
     let moved = expected(&app);
     assert!(moved[0] > before[0]);
     assert_eq!(busy_frame(&mut app), Some(moved));
+}
+
+#[path = "channel_merge_transform_controls_tests.rs"]
+mod channel_merge_tests;
+
+#[test]
+fn the_background_in_another_row_does_not_lock_an_isolated_mask_box() {
+    for linked in [false, true] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
+        app.sync_views();
+        let bg = app.session.active().unwrap().active_layer.unwrap();
+        app.run("layer.new.layer", json!({"name":"Paint"})).unwrap();
+        let paint = app.session.active().unwrap().active_layer.unwrap();
+        app.run("layer.layerMask.hideAll", json!({})).unwrap();
+        app.run("layer.layerMask.linked", json!({"linked":linked})).unwrap();
+        app.session
+            .edit("mask patch", |doc, _| {
+                doc.layer_mut(paint).unwrap().mask.as_mut().unwrap().surface.fill_rect(photocraft_geom::Rect::new(8, 12, 24, 28), &[1.]);
+                Ok(())
+            })
+            .unwrap();
+        app.run("layer.select", json!({"layers":[bg.0,paint.0]})).unwrap();
+        assert_eq!(app.session.active().unwrap().active_layer, Some(paint));
+        app.run("channel.target", json!({"channel":"mask"})).unwrap();
+        app.ui.tool = Tool::Move;
+        app.ui.tool_options.move_show_transform = true;
+        let ctx = app.ctx().clone();
+        if linked {
+            assert_eq!(corners(frame(&app).unwrap()), [0., 0., 200., 200.]);
+            assert_eq!(begin_controls(&mut app, &ctx), ControlsPress::Refused);
+        } else {
+            assert_eq!(corners(frame(&app).unwrap()), [8., 12., 24., 28.]);
+            assert_eq!(begin_controls(&mut app, &ctx), ControlsPress::Started, "{}", app.ui.status);
+            assert_eq!(app.ui.transform.as_ref().unwrap().target, Some(json!("mask")));
+            crate::transform_tool::cancel(&mut app);
+        }
+    }
+}
+
+#[test]
+fn the_controls_follow_a_floating_raster_mask_until_the_box_opens() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width":64,"height":64,"background":"transparent"})).unwrap();
+    app.sync_views();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("channel.target", json!({"channel":"mask"})).unwrap();
+    app.run("select.rect", json!({"x":8,"y":8,"width":16,"height":16})).unwrap();
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_show_transform = true;
+    app.run("select.float", json!({"target":"mask","dx":5})).unwrap();
+    assert_eq!(corners(frame(&app).unwrap()), [13., 8., 29., 24.]);
+    let ctx = app.ctx().clone();
+    assert_eq!(begin_controls(&mut app, &ctx), ControlsPress::Started, "{}", app.ui.status);
+    let t = app.ui.transform.as_ref().unwrap();
+    assert_eq!(t.target, Some(json!("mask")));
+    assert_eq!(t.session.rect().x0, 13.);
+    crate::transform_tool::cancel(&mut app);
+}
+
+#[test]
+fn the_linked_mask_controls_include_the_unselected_partner_that_will_transform() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width":100,"height":64,"background":"transparent"})).unwrap();
+    app.sync_views();
+    let host = app.session.active().unwrap().active_layer.unwrap();
+    for x in [10, 60] {
+        if x == 60 {
+            app.run("layer.new.layer", json!({})).unwrap();
+        }
+        app.run("select.rect", json!({"x":x,"y":10,"width":10,"height":10})).unwrap();
+        app.run("edit.fill", json!({"color":"#ff0000"})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+    }
+    let partner = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.select", json!({"layers":[partner.0,host.0]})).unwrap();
+    app.run("layer.linkLayers", json!({})).unwrap();
+    app.run("layer.select", json!({"layer":host.0})).unwrap();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("channel.target", json!({"channel":"mask"})).unwrap();
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_show_transform = true;
+    let before = frame(&app).unwrap();
+    assert_eq!(corners(before), [10., 10., 70., 20.]);
+    let ctx = app.ctx().clone();
+    assert_eq!(begin_controls(&mut app, &ctx), ControlsPress::Started, "{}", app.ui.status);
+    let t = app.ui.transform.as_ref().unwrap();
+    assert_eq!(t.session.rect(), before);
+    assert_eq!(t.layers.len(), 2);
+    crate::transform_tool::cancel(&mut app);
 }

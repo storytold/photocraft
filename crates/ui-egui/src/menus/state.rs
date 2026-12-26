@@ -247,6 +247,24 @@ pub(crate) fn can_run(app: &PhotocraftApp, id: &str) -> bool {
     !crate::transform_tool::greys_layer_menu(app, id) && is_enabled_after_transform(app, id)
 }
 
+/// Split and anchor commands edit the open channel mesh. Without the mesh the engine's
+/// precondition would check whether it can edit a stored Smart Object warp.
+fn isolated_warp_edit_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    let t = app.ui.transform.as_ref().filter(|t| t.target.is_some())?;
+    if crate::transform_tool::split_for_command(id).is_none() && !matches!(id, "edit.transform.removeWarpSplit" | "edit.transform.convertWarpAnchorPoint") {
+        return None;
+    }
+    Some(
+        t.session.warp().is_some()
+            && crate::transform_tool::committing(app).is_none()
+            && match id {
+                "edit.transform.removeWarpSplit" => crate::transform_tool::picked_inner_anchor(app),
+                "edit.transform.convertWarpAnchorPoint" => crate::transform_tool::picked_split_point(app),
+                _ => true,
+            },
+    )
+}
+
 /// [`is_enabled`] for a control that applies an open transform box before it runs `id` (a double-click on a Layers
 /// panel row, #4821), so the box does not hold it.
 pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool {
@@ -269,6 +287,9 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
     }
     if id == "edit.undo" && crate::actions::library::edit_undo_label(app).is_some() {
         return true;
+    }
+    if let Some(on) = isolated_warp_edit_enabled(app, id) {
+        return on;
     }
     // Photoshop greys these for the Background layer, other layer kinds or single-layer documents.
     if crate::enable_rules::disabled(app, id) {
@@ -407,8 +428,9 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         | "edit.transform.distort"
         | "edit.transform.perspective" => match &app.ui.transform {
             Some(t) => t.session.warp().is_none(),
-            None => app.session.active().and_then(|s| s.active_layer).is_some(),
+            None => crate::move_ui::floating_channel(app).is_some() || app.session.active().and_then(|s| s.active_layer).is_some(),
         },
+        "edit.transform.warp" => crate::transform_tool::resolved_params(app, &Value::Null).is_ok_and(|params| app.session.is_enabled_with(id, &params)),
         // `enable_rules::disabled` greys it with no Warp grid drawn.
         "edit.transform.toggleWarpGuides" => true,
         "edit.defineCustomShape" => define_custom_shape_enabled(app),

@@ -740,6 +740,15 @@ fn mask_bounds(layer: &Layer) -> Rect {
     layer.children().unwrap_or_default().iter().fold(own, |r, l| r.union(&mask_bounds(l)))
 }
 
+/// Landing a layer changes the destination revision and active layer. A
+/// channel selection there must be dropped or cancelled by its owner first.
+fn check_destination_float(to: &crate::DocState) -> Result<()> {
+    if crate::float_cmds::floating(to).is_some_and(|f| matches!(f.parts.as_ref(), crate::float_cmds::FloatingParts::Channel { .. })) {
+        return Err(bad("drop or cancel the floating channel selection in the destination before copying layers"));
+    }
+    Ok(())
+}
+
 /// `layer.copyToDocument`.
 fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     let dest = doc_index(s, p, "document")?.ok_or_else(|| bad("missing `document` (the destination's index)"))?;
@@ -756,6 +765,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => return Err(bad("`activate` must be a boolean")),
     };
     let (from, to) = (&s.documents()[src], &s.documents()[dest]);
+    check_destination_float(to)?;
     let (sdoc, ddoc) = (from.doc.clone(), to.doc.clone());
     let dest_active = to.active_layer;
     let flag = |key: &str| p.get(key).and_then(Value::as_bool).unwrap_or(false);
@@ -811,17 +821,23 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     for id in &ids {
         let src_layer = sdoc.layer(*id).ok_or(EngineError::NoLayer(*id))?;
         let mut l = if selection_only {
-            let parts = match floating.as_ref().filter(|f| f.layer == *id) {
-                Some(f) if f.parts.is_mask() => return Err(bad("a floating layer mask cannot be transferred as selected pixels")),
-                Some(f) => f.parts.clone(),
-                None => std::sync::Arc::new(crate::float_cmds::CutParts::new(&sdoc, *id, true, s.tools.background, false)?),
+            use crate::float_cmds::FloatingParts;
+            let parts = match floating.as_ref().map(|f| f.parts.as_ref()) {
+                Some(FloatingParts::Channel { .. }) => return Err(bad("a floating channel cannot be transferred as selected pixels")),
+                Some(FloatingParts::Layer(parts)) if parts.layer == *id => {
+                    if parts.is_mask() {
+                        return Err(bad("a floating layer mask cannot be transferred as selected pixels"));
+                    }
+                    parts.clone()
+                }
+                _ => std::sync::Arc::new(crate::float_cmds::CutParts::new(&sdoc, *id, true, s.tools.background, false)?),
             };
             if parts.selected_pixels().content_bounds().is_empty() {
                 return Err(bad("the selected pixels are empty"));
             }
             let mut layer = Layer::new(src_layer.name.clone(), LayerContent::Raster(parts.selected_pixels().clone()));
             layer.opacity = src_layer.opacity;
-            if let Some(f) = floating.as_ref().filter(|f| f.layer == *id) {
+            if let Some(f) = floating.as_ref().filter(|f| f.layer == Some(*id)) {
                 crate::commands::translate_layer(&sdoc, &mut layer, f.offset.0, f.offset.1);
             }
             layer
@@ -1020,6 +1036,8 @@ fn land_copies(
     let find = |s: &Session, id: photocraft_doc::DocId| s.documents().iter().position(|d| d.doc.id == id);
     let src = find(s, sdoc.id).unwrap_or(src);
     let dest = find(s, ddoc.id).ok_or_else(|| bad("the destination document was closed"))?;
+    // A channel may have been lifted while the worker was running.
+    check_destination_float(&s.documents()[dest])?;
     let live = &s.documents()[dest].doc;
     // The copies were converted for the destination as the job began: they no longer fit it if
     // its mode, bit depth or profile changed meanwhile.

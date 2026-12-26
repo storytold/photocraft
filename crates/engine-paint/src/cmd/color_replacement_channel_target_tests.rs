@@ -105,7 +105,7 @@ fn a_refused_target_leaves_a_floating_selection_floating() {
         let mut s = session();
         s.execute("channel.new", json!({})).unwrap();
         s.execute("select.all", json!({})).unwrap();
-        s.execute("select.float", json!({"dx": 8, "dy": 0, "copy": true})).unwrap();
+        s.execute("select.float", json!({"target":"pixels", "dx": 8, "dy": 0, "copy": true})).unwrap();
         let before = snapshot(&s);
         let err = s.execute("paint.colorReplacement", stroke(Some(target.clone()))).unwrap_err().to_string();
         assert_eq!(err, why, "{target}");

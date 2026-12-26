@@ -154,6 +154,16 @@ impl SelectionTools {
         }
     }
 
+    /// The offset of a pixel drag, whose kind stays latched when Command is released.
+    pub(crate) fn pixel_drag_offset(&self) -> Option<(i32, i32)> {
+        [self.marquee.phase(), self.lasso.phase(), self.polygon.phase(), self.magnetic.phase(), self.wand.drag.phase()].into_iter().find_map(
+            |phase| match phase {
+                SelectPhase::Dragging(drag) if matches!(drag.kind, DragKind::Pixels { .. }) => Some((drag.delta[0], drag.delta[1])),
+                _ => None,
+            },
+        )
+    }
+
     /// Whether the selected tool is drawing a new marquee or lasso outline.
     pub(super) fn creating(&self, tool: Tool, mods: Mods) -> bool {
         match which(tool) {
@@ -431,11 +441,21 @@ impl PcSelection {
             let b = st.doc.bounds();
             (st.doc.id.0 ^ app.session.active_generation(), PixelSize::new(b.width(), b.height()))
         });
-        let piece = st.and_then(photocraft_engine::float_cmds::floating).map(|f| Piece { offset: f.offset, outline: f.parts.outline().cloned() });
+        let piece = st.and_then(photocraft_engine::float_cmds::floating).map(|f| {
+            let (outline, offset) = f.outline_at_offset();
+            Piece { offset, outline: outline.cloned() }
+        });
         let selection = st.and_then(|st| st.doc.selection.clone());
-        let shifted = false;
         let type_layer = st.and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Text(_)));
-        Self { document, size, has_selection: crate::tool_feedback::has_selection(app), selection, shifted, piece, type_layer }
+        Self {
+            document,
+            size,
+            has_selection: selection.as_ref().is_some_and(|s| s.default_pixel().first().is_some_and(|v| *v > 0.0)) || crate::tool_feedback::has_selection(app),
+            selection,
+            shifted: false,
+            piece,
+            type_layer,
+        }
     }
 
     #[cfg(test)]
@@ -466,7 +486,9 @@ impl PcSelection {
 /// shows one pixel past the last selected.
 fn covers(sel: &photocraft_raster::Surface, at: Point, shift: i32) -> bool {
     let mut v = [0.0f32];
-    sel.read_pixel(at.x.floor() as i32 - shift, at.y.floor() as i32 - shift, &mut v);
+    let x = (at.x.floor() as i32).saturating_sub(shift);
+    let y = (at.y.floor() as i32).saturating_sub(shift);
+    sel.read_pixel(x, y, &mut v);
     v[0] > 0.0
 }
 
@@ -484,11 +506,19 @@ impl SelectionProbe for PcSelection {
     }
 
     fn inside_selection(&self, at: Point) -> bool {
-        self.selection.as_ref().is_some_and(|sel| covers(sel, at, i32::from(self.shifted)))
+        self.selection.as_ref().is_some_and(|sel| {
+            let implicit = sel.default_pixel().first().is_some_and(|v| *v > 0.0);
+            (!implicit || (at.x >= 0.0 && at.y >= 0.0 && at.x < f64::from(self.size.width) && at.y < f64::from(self.size.height)))
+                && covers(sel, at, i32::from(self.shifted))
+        })
     }
 
     fn bounds(&self) -> Option<Rect> {
-        let b = self.selection.as_ref()?.content_bounds();
+        let s = self.selection.as_ref()?;
+        if s.default_pixel().first().is_some_and(|v| *v > 0.0) {
+            return Some(Rect::new(0.0, 0.0, f64::from(self.size.width), f64::from(self.size.height)));
+        }
+        let b = s.content_bounds();
         (!b.is_empty()).then(|| Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1)))
     }
 
@@ -1200,6 +1230,10 @@ fn drag_event(app: &mut PhotocraftApp, prompted: &mut bool, edit: EditEvent<Sele
         }
         EditEvent::Cancel { .. } => {
             *prompted = false;
+            if crate::move_ui::discard_stale_float_drag(app) {
+                return;
+            }
+            crate::move_ui::cancel_channel_drag(app);
             // A cut that never moved goes back, so Undo isn't spent on it.
             if piece_offset(app) == Some((0, 0)) {
                 run(app, "select.drop", json!({}));
@@ -1213,11 +1247,11 @@ fn drag_event(app: &mut PhotocraftApp, prompted: &mut bool, edit: EditEvent<Sele
 /// already there where it is). A layer that cannot float refuses at the drag's first move instead (`refuse_pixel_drag`).
 fn begin_drag(app: &mut PhotocraftApp, kind: DragKind) {
     let DragKind::Pixels { copy, .. } = kind else { return };
-    let floating = piece_offset(app).is_some();
-    if floating && !copy {
+    if crate::move_ui::begin_channel_drag(app, copy) {
         return;
     }
-    if floating && !run(app, "select.drop", json!({})) {
+    if piece_offset(app).is_some() {
+        crate::move_ui::begin_existing_float_drag(app, copy);
         return;
     }
     // PLAN: assumed `move_lock::pixels_locked(app: &PhotocraftApp) -> bool` (tools-w65).
@@ -1246,6 +1280,17 @@ fn refuse_pixel_drag(app: &mut PhotocraftApp, prompted: &mut bool, drag: Selecti
 fn finish_drag(app: &mut PhotocraftApp, drag: SelectionDrag) {
     let pixels = matches!(drag.kind, DragKind::Pixels { .. });
     let [dx, dy] = drag.delta;
+    if pixels && crate::move_ui::discard_stale_float_drag(app) {
+        return;
+    }
+    if pixels && app.channel_drag.is_some() {
+        if crate::move_lock::pixels_locked(app) {
+            crate::move_ui::cancel_channel_drag(app);
+        } else {
+            crate::move_ui::finish(app, f64::from(dx), f64::from(dy));
+        }
+        return;
+    }
     let offset = piece_offset(app);
     match (pixels, dx == 0 && dy == 0) {
         (true, true) if offset == Some((0, 0)) => {
@@ -1271,12 +1316,17 @@ pub(crate) fn floating_outline(app: &PhotocraftApp, idx: usize) -> Option<photoc
     if app.session.active_index() != Some(idx) {
         return None;
     }
-    photocraft_engine::float_cmds::floating(app.session.active()?)?.parts.outline().cloned()
+    let f = photocraft_engine::float_cmds::floating(app.session.active()?)?;
+    // The overlay wraps the document selection at the accumulated offset during a drag.
+    if f.wrapped_outline.is_some() { None } else { f.parts.outline().cloned() }
 }
 
 /// Where the selection is drawn relative to where it is: a floating piece's offset plus a drag in progress, else the
 /// selection drag, else the offset of Move-tool layers that carry the selection along (#7538).
 pub(crate) fn shown_offset(app: &PhotocraftApp) -> Option<(i32, i32)> {
+    if crate::move_ui::channel_drag_stale(app) {
+        return None;
+    }
     crate::move_ui::floating_offset(app)
         .or_else(|| app.canvas_tools.selection.drag_offset())
         .or_else(|| app.canvas_tools.retouch.drag_offset())
@@ -1491,6 +1541,31 @@ mod tests {
             app.ui.tool_options.set_feather(tool, 3.0);
         }
         app
+    }
+
+    #[test]
+    fn marquee_hit_shift_respects_implicit_selection_bounds_and_extreme_points() {
+        let mut app = app();
+        app.run("view.actualPixels", json!({})).unwrap();
+        app.run("select.rect", json!({"x": 20, "y": 20, "width": 20, "height": 20})).unwrap();
+        let probe = PcSelection::classified_for_test(&app);
+        assert!(probe.shifted);
+        assert!(!probe.inside_selection(Point::new(20.0, 25.0)));
+        assert!(probe.inside_selection(Point::new(21.0, 25.0)));
+        assert!(!probe.inside_selection(Point::new(f64::from(i32::MIN), f64::from(i32::MIN))));
+
+        app.session
+            .edit("Implicit selection fixture", |doc, _| {
+                doc.selection = Some(photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]));
+                Ok(())
+            })
+            .unwrap();
+        let probe = PcSelection::classified_for_test(&app);
+        assert!(probe.has_selection());
+        assert!(!probe.shifted);
+        assert!(probe.inside_selection(Point::new(0.0, 0.0)));
+        assert!(!probe.inside_selection(Point::new(-1.0, 0.0)));
+        assert!(!probe.inside_selection(Point::new(f64::from(probe.size.width), 0.0)));
     }
 
     fn same(actual: &Value, expected: &Value) -> bool {

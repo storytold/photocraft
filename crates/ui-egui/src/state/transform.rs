@@ -94,6 +94,22 @@ impl SessionWarp {
 }
 
 impl SessionWarp {
+    /// Keep a type layer's movement separate from its editable Warp Text.
+    pub(crate) fn type_move(&self) -> Option<[i32; 2]> {
+        (self.on_type && self.moved != Vec2::ZERO).then(|| [self.moved.x.round() as i32, self.moved.y.round() as i32])
+    }
+
+    /// Reset must clear a placed object's stored warp. A flat document-space
+    /// mesh would be inverse-mapped through the placement and deform it again.
+    /// A nudge can turn a flat mesh into a non-identity warp.
+    pub(crate) fn command_warp(&self) -> photocraft_geom::warp::Warp {
+        if self.on_type {
+            return self.warp.clone();
+        }
+        let applied = self.applied();
+        if self.replaces_stored && applied.is_identity() { photocraft_geom::warp::Warp::none(applied.bounds) } else { applied }
+    }
+
     /// Whether Warp draws its grid over this warp: not for a cylinder (its own editor) and not over type (#12499).
     pub fn draws_grid(&self) -> bool {
         self.warp.style != photocraft_geom::warp::WarpStyle::Cylinder && !self.on_type
@@ -212,6 +228,13 @@ pub struct DocMap {
 }
 
 impl DocMap {
+    /// The document-space geometry shared by placed-layer previews and commits.
+    pub(crate) fn geometry(&self) -> ([f64; 4], [[f64; 2]; 4]) {
+        let [x0, y0, x1, y1] = self.frame;
+        let quad = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| self.apply(Point::new(x, y)));
+        (self.frame, quad_array(quad))
+    }
+
     /// `p` carried through the map.
     pub fn apply(&self, p: Point) -> Point {
         let (x, y) = self.h.apply(p.x, p.y);
@@ -247,8 +270,8 @@ pub struct FreeTransform {
     pub layers: Vec<u64>,
     /// Select › Transform Selection: the box transforms the selection outline, not pixels.
     pub selection: bool,
-    /// `edit.transform`'s `"target"` when the box moves an unlinked layer mask, an alpha channel or
-    /// the Quick Mask by itself (`None`: the layer, with its linked masks).
+    /// `edit.transform`'s `"target"` when the box edits native colour components, a raster mask,
+    /// an alpha channel or Quick Mask alone (`None`: the layer, carrying its linked masks).
     pub target: Option<Value>,
     /// Free Transform Path: `path.transform`'s `name` (and `layer`) when the box moves a
     /// path's anchors and handles instead of pixels.

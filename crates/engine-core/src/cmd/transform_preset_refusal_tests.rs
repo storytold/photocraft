@@ -55,11 +55,9 @@ fn an_unknown_target_is_a_parameter_error_and_turns_nothing() {
             assert!(err.contains("`target`"), "{id}: the error names the parameter: {err}");
         }
     }
-    // Free Transform can't move a vector mask or a colour channel by itself: it would scale the layer's pixels instead.
-    for target in [json!("vectorMask"), json!({"color": 0}), json!({"colors": [0]})] {
-        let err = refused(&mut s, "edit.transform", json!({"layer": layer.0, "target": target, "scaleX": 50}), AutomationErrorCode::InvalidParameters);
-        assert!(err.contains("`target`"), "{target}: the error names the parameter: {err}");
-    }
+    // Vector masks use the path transform or the Edit menu presets.
+    let err = refused(&mut s, "edit.transform", json!({"layer": layer.0, "target": "vectorMask", "scaleX": 50}), AutomationErrorCode::InvalidParameters);
+    assert!(err.contains("`target`"), "the error names the parameter: {err}");
 }
 
 #[test]
@@ -71,17 +69,14 @@ fn a_missing_layer_is_a_parameter_error() {
     }
 }
 
-/// The targets the presets know still turn what they name: the layer's pixels, an alpha channel.
+/// Omitted and null targets, pixel layers and explicit channels remain supported.
 #[test]
 fn known_targets_still_turn() {
     for id in PRESETS {
-        for target in [Value::Null, json!("pixels"), json!({"channel": 0})] {
+        for target in [Value::Null, json!("pixels"), json!({"channel": 0}), json!({"color": 0}), json!({"colors": [0, 2]})] {
             let (mut s, layer) = session();
             let steps = s.active().unwrap().history.past_len();
-            let mut p = json!({"layer": layer.0});
-            if !target.is_null() {
-                p["target"] = target.clone();
-            }
+            let p = json!({"layer": layer.0, "target": target});
             s.execute(id, p).unwrap_or_else(|e| panic!("{id} {target}: {e}"));
             assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "{id} {target}: one History step");
         }
@@ -165,10 +160,14 @@ fn a_hidden_pixel_layer_is_not_turned_or_warped() {
         let err = refused(&mut s, "edit.transform.warp", p.clone(), AutomationErrorCode::CommandDisabled);
         assert!(err.contains("hidden"), "{err}");
     }
-    // A targeted alpha channel turns instead of the layer; a warp works on the layer all the same.
+    // A document channel can turn and warp over a hidden layer. Naming the layer still refuses it.
     s.execute("channel.target", json!({"channel": 0})).unwrap();
     s.execute("edit.transform.flipHorizontal", json!({})).unwrap();
-    refused(&mut s, "edit.transform.warp", arc.clone(), AutomationErrorCode::CommandDisabled);
+    refused(&mut s, "edit.transform.warp", named, AutomationErrorCode::CommandDisabled);
+    let before = s.active().unwrap().doc.clone();
+    s.execute("edit.transform.warp", arc.clone()).unwrap();
+    assert_eq!(s.active().unwrap().doc.layers, before.layers);
+    assert_ne!(s.active().unwrap().doc.channels, before.channels);
     s.execute("channel.target", json!({"channel": "composite"})).unwrap();
     // Shown again, both work.
     s.execute("layer.showLayers", json!({"layer": layer.0})).unwrap();
@@ -185,7 +184,7 @@ fn a_smart_object_locked_in_place_is_refused_as_disabled() {
             assert!(err.contains("locked"), "{id} {lock}: {err}");
         }
     }
-    // A linked layer mask and the filter mask move the whole layer, which the lock keeps in place.
+    // A layer mask and a filter mask both respect the smart object’s position lock.
     let (mut s, layer) = smart_object(None);
     s.execute("layer.layerMask.revealAll", json!({})).unwrap();
     s.execute("layer.lockLayers", json!({"position": true})).unwrap();
