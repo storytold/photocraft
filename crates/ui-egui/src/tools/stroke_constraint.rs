@@ -222,12 +222,12 @@ pub(crate) fn show_line_preview(ui: &mut egui::Ui, app: &crate::PhotocraftApp, c
     }
 }
 
-/// The outline the line preview draws for the footprint at `pointer`: the Eraser's Block as a square, along its own
-/// path in a view turned by other than a multiple of 90°, a Pencil tip that paints a square (up to 3 px, or a square
-/// brush tip) as that square, and the other footprints as discs.
+/// The outline the line preview draws for the footprint at `pointer`: the Eraser's Block and a Pencil tip that paints a
+/// square (up to 3 px, or a square brush tip) as that square, along its own path in a view turned by other than a
+/// multiple of 90°, and the other footprints as discs.
 fn line_preview_outline(app: &crate::PhotocraftApp, tool: Tool, pointer: Point) -> Option<crate::tools::brush_feedback::TipCellOutline> {
     let footprint = line_preview_footprint_cell(app, tool, pointer)?;
-    let boxed = !footprint.block || crate::canvas::document_display::active_view(app).is_none_or(|view| view.axis_aligned());
+    let boxed = footprint.round || crate::canvas::document_display::active_view(app).is_none_or(|view| view.axis_aligned());
     Some(crate::tools::brush_feedback::TipCellOutline { cell: footprint.cell, round: footprint.round, boxed })
 }
 
@@ -247,30 +247,17 @@ fn line_preview_footprint_cell(app: &crate::PhotocraftApp, tool: Tool, pointer: 
     }
     let Some((size, block)) = crate::tools::brush_cursor::aliased(app, tool) else {
         let half = f64::from(app.session.tools.brush.size) / 2.0;
-        return Some(LinePreviewFootprint {
-            cell: Rect::new(pointer.x - half, pointer.y - half, pointer.x + half, pointer.y + half),
-            block: false,
-            round: true,
-        });
+        return Some(LinePreviewFootprint { cell: Rect::new(pointer.x - half, pointer.y - half, pointer.x + half, pointer.y + half), round: true });
     };
-    let [x0, y0, x1, y1] = if block {
-        photocraft_engine::paint::block_square(pointer.x, pointer.y, size)
-    } else {
-        let (x, y) = photocraft_engine::paint::pointer_on_grid(pointer.x, pointer.y, size);
-        photocraft_engine::paint::grid_square(x, y, size)
-    };
-    // The shape the cursor outlines for the same tip: a disc from 4 px up, a square up to 3 px or with a square brush tip.
-    let round = !block && !app.session.tools.brush.square && crate::canvas::cursor_policy::pencil_tip_is_round(size);
-    Some(LinePreviewFootprint { cell: Rect::new(x0, y0, x1, y1), block, round })
+    let (cell, round) = crate::tools::brush_cursor::aliased_cell(app, pointer, size, block);
+    Some(LinePreviewFootprint { cell, round })
 }
 
-/// The footprint of the line preview: its cell, whether it is the Eraser's square Block (drawn as a square, a view
-/// turned by other than a multiple of 90° aside), and whether it is outlined as a disc. A Pencil tip that paints a
-/// square (up to 3 px, or a square brush tip) and the Block are not; the other tools' footprints are discs.
+/// The footprint of the line preview: its cell, and whether it is outlined as a disc. The Eraser's Block and a Pencil
+/// tip that paints a square (up to 3 px, or a square brush tip) are not; the other tools' footprints are discs.
 #[derive(Clone, Copy, Debug)]
 struct LinePreviewFootprint {
     cell: Rect,
-    block: bool,
     round: bool,
 }
 
@@ -391,6 +378,46 @@ mod tests {
             app.session.tools.brush.square = square;
             let outline = line_preview_outline(&app, Tool::Pencil, pointer).unwrap();
             assert_eq!(outline.round, round, "size {size}, square tip {square}");
+        }
+    }
+
+    /// A square brush tip's preview covers the pixels a click there fills, which are not centred on the pointer.
+    #[test]
+    fn line_preview_square_pencil_tip_covers_the_pixels_a_click_fills() {
+        for size in [2.0, 9.0, 24.0] {
+            let mut app = app();
+            app.run("prefs.set", json!({"path": "cursors.painting", "value": "standard"})).unwrap();
+            app.run("layer.new.layer", json!({})).unwrap();
+            app.ui.tool = Tool::Pencil;
+            app.session.tools.brush.size = size;
+            app.session.tools.brush.square = true;
+            let pointer = Point::new(30.25, 30.75);
+            let outline = line_preview_outline(&app, Tool::Pencil, pointer).unwrap();
+            let none = egui::Modifiers::NONE;
+            tool_event(&mut app, ToolEvent::Down { x: pointer.x, y: pointer.y, pressure: 1.0 }, none);
+            tool_event(&mut app, ToolEvent::Up { x: pointer.x, y: pointer.y }, none);
+            let st = app.session.active().unwrap();
+            let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+            for (x, y) in (0..64).flat_map(|x| (0..64).map(move |y| (x, y))) {
+                let inside = outline.cell.contains(Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5));
+                assert_eq!(surface.rgba(x, y)[3] > 0.0, inside, "{size} px: pixel ({x}, {y})");
+            }
+        }
+    }
+
+    /// In a turned view a square Pencil preview is drawn along the turned square, not as the upright box around it.
+    #[test]
+    fn line_preview_square_pencil_outline_turns_with_the_view() {
+        let mut h = crate::guide_cursor_tests::harness(Tool::Pencil);
+        h.state_mut().run("prefs.set", json!({"path": "cursors.painting", "value": "standard"})).unwrap();
+        h.state_mut().session.tools.brush.size = 3.0;
+        for (rotation, upright) in [(0.0, true), (45.0, false)] {
+            let view = &mut h.state_mut().ui.views[0];
+            view.rotation = rotation;
+            view.clear_pending();
+            h.run_steps(2);
+            let outline = line_preview_outline(h.state(), Tool::Pencil, Point::new(100.0, 150.0)).unwrap();
+            assert_eq!(outline.boxed, upright, "view turned {rotation} degrees");
         }
     }
 
