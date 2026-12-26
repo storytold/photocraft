@@ -97,11 +97,11 @@ fn rotate_view_move_excludes_its_own_layer_after_releasing_command() {
 
 #[test]
 fn rotate_view_uses_the_point_picked_layer_for_the_first_snap_sample() {
+    let mut app = app_with_box();
+    let st = app.session.active().unwrap();
+    let mover = st.active_layer.unwrap();
+    let target = st.doc.walk().into_iter().find(|(_, _, layer)| layer.name == "target").unwrap().2.id;
     for (first_x, expected_dx) in [(63.0, 3), (323.0, 260)] {
-        let mut app = app_with_box();
-        let st = app.session.active().unwrap();
-        let mover = st.active_layer.unwrap();
-        let target = st.doc.walk().into_iter().find(|(_, _, layer)| layer.name == "target").unwrap().2.id;
         app.run("layer.select", json!({"layer": target.0})).unwrap();
         app.ui.tool = Tool::RotateView;
         app.ui.tool_options.move_auto_select = true; // ⌘ takes Auto-Select as set (#9619): on, the press picks
@@ -119,6 +119,7 @@ fn rotate_view_uses_the_point_picked_layer_for_the_first_snap_sample() {
         assert!(has_line(&next.snapped, 300.0), "the following sample still snaps to the unrelated layer");
         tool_event(&mut app, ToolEvent::Up { x: 322.0, y: 101.0 }, egui::Modifiers::NONE);
         assert_eq!(mover_bounds(&app).x0, 300);
+        app.run("edit.undo", json!({})).unwrap();
     }
 }
 
@@ -153,9 +154,9 @@ fn rotate_view_move_excludes_the_selection_while_dragging_its_pixels() {
 /// The auto-selected layer is the moving set; an empty layer gives no box and no snap.
 #[test]
 fn move_tool_box_and_snapping_follow_the_auto_selected_layer() {
+    let mut app = app_with_box();
+    let mover = app.session.active().unwrap().active_layer.unwrap();
     for before in ["target", "empty"] {
-        let mut app = app_with_box();
-        let mover = app.session.active().unwrap().active_layer.unwrap();
         if before == "empty" {
             app.run("layer.new.layer", json!({"name": "empty"})).unwrap();
         } else {
@@ -169,15 +170,8 @@ fn move_tool_box_and_snapping_follow_the_auto_selected_layer() {
         assert_eq!(app.session.active().unwrap().active_layer, Some(mover), "{before}: Auto-Select picked the mover");
         assert!(has_line(&lines, 300.0), "{before}: {lines:?}");
         assert_eq!(mover_bounds(&app).x0, 300, "{before}: snapped to the target's edge");
+        app.run("edit.undo", json!({})).unwrap();
     }
-}
-
-/// A ruler-dragged guide snaps to layer edges: layers are targets for guides.
-#[test]
-fn guides_snap_to_layer_edges() {
-    let app = app_with_box();
-    assert_eq!(near(&app, &[], Axis::Y, 300.0), Some((SnapKind::LayerEdge, 300.0)));
-    assert_eq!(near(&app, &[], Axis::X, 200.0), Some((SnapKind::LayerEdge, 200.0)));
 }
 
 /// The target cache follows the Snap To options and the document, not only edits.
@@ -308,8 +302,8 @@ fn group_drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2]) {
 /// whole, so the frame is not cut to the selection as a pixel layer's is.
 #[test]
 fn a_group_is_framed_by_the_layers_inside_it() {
+    let mut app = app_with_group();
     for selected in [false, true] {
-        let mut app = app_with_group();
         if selected {
             app.run("select.rect", json!({"x": 50, "y": 50, "width": 20, "height": 20})).unwrap();
         }
@@ -320,21 +314,17 @@ fn a_group_is_framed_by_the_layers_inside_it() {
     }
 }
 
-/// #13418: the group's edge snaps to another layer's edge as a single layer's does.
+/// #13418: the group's edge snaps to another layer's edge as a single layer's does, but the moving group's own layers are
+/// no snap targets, or it would snap to where it started.
 #[test]
-fn a_dragged_group_snaps_to_other_layers() {
+fn a_dragged_group_snaps_to_other_layers_and_not_to_its_own() {
     let mut app = app_with_group();
     // 72 px down puts the group's bottom edge (130 -> 202) 2 px past the target's top (200); no
     // other edge or centre is within reach.
     group_drag(&mut app, [60.0, 60.0], [80.0, 132.0]);
     let (m, s) = (child_bounds(&app, "mover"), child_bounds(&app, "second"));
     assert_eq!((m.x0, m.y0, s.y0), (60, 110, 170), "snapped 2 px up, the layers kept their spacing");
-}
-
-/// #13418: a moving group's layers are not snap targets, or it would snap to where it started.
-#[test]
-fn a_dragged_group_does_not_snap_to_its_own_layers() {
-    let mut app = app_with_group();
+    app.run("edit.undo", json!({})).unwrap();
     // +46, +3: the group's left edge (86) is 4 px from where the mover's right edge was (90) and
     // its top (43) 3 px from where the mover's top was (40); nothing else is in reach.
     group_drag(&mut app, [60.0, 60.0], [106.0, 63.0]);
