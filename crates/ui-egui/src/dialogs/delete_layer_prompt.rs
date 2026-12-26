@@ -1,5 +1,8 @@
-//! Confirmation for a Layers-panel trash-button click; other deletion routes stay immediate.
+//! Confirmation for a Layers-panel trash-button click and, with a "Don't show again" of their own, for a menu's
+//! Layer › Delete › Layer and Hidden Layers (#30494). Other deletion routes stay immediate.
+use craft::behavior::IconId;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
+use photocraft_engine::Session;
 use serde_json::{Value, json};
 
 use super::alerts;
@@ -7,6 +10,12 @@ use crate::PhotocraftApp;
 
 pub(crate) const PREF: &str = "layer.delete.confirmation";
 const COMMAND: &str = "layer.delete";
+
+/// The one "Don't show again" of the menu's questions. The trash button and the group question don't read it.
+pub(crate) const MENU_PREF: &str = "layer.delete.menuConfirmation";
+const HIDDEN: &str = "layer.delete.hiddenLayers";
+/// Set on a delete command a person picked in a menu: the Delete key runs the same command and never asks.
+const PICKED: &str = "__menuPick";
 
 /// What the prompt asked about: the document, its selection and the command's parameters. The
 /// answer runs only while the document and the selection are still these.
@@ -57,6 +66,98 @@ fn confirm(app: &mut PhotocraftApp, pending: PendingDelete) -> Result<Value, Str
         return Err(tl!("The document or selected layers changed. Please request deletion again.").into());
     }
     app.run_command(COMMAND, pending.params)
+}
+
+/// The parameters a menu pick of `command` runs with: marked when the pick may ask first.
+pub(crate) fn picked_in_menu(command: &str) -> Option<Value> {
+    matches!(command, COMMAND | HIDDEN).then(|| json!({ PICKED: true }))
+}
+
+/// The menu's question: the command it holds, and the document and layers it is about.
+#[derive(PartialEq)]
+pub(crate) struct MenuDelete {
+    command: &'static str,
+    doc: u64,
+    layers: Vec<u64>,
+}
+
+impl MenuDelete {
+    /// What `command` would delete now; `None` when it has no layer to delete.
+    fn of(session: &Session, command: &'static str) -> Option<Self> {
+        let state = session.active()?;
+        let layers: Vec<u64> = if command == HIDDEN {
+            state.doc.walk().iter().filter(|(_, _, layer)| !layer.visible).map(|(_, _, layer)| layer.id.0).collect()
+        } else {
+            state.selected_layers().iter().map(|id| id.0).collect()
+        };
+        (!layers.is_empty()).then_some(Self { command, doc: state.doc.id.0, layers })
+    }
+}
+
+/// Opens the question before a menu's Delete; `None` lets the command run as before. One group has a question of its
+/// own (`delete_group_alert`), and an empty one goes without. Takes the mark of [`picked_in_menu`] off `params`, so
+/// that no recorded step holds it.
+pub(crate) fn before_menu_delete(app: &mut PhotocraftApp, command: &str, params: &mut Value) -> Option<Result<Value, String>> {
+    let command = [COMMAND, HIDDEN].into_iter().find(|id| *id == command)?;
+    let picked = params.as_object_mut().is_some_and(|fields| fields.remove(PICKED).is_some());
+    // The control channel's `ui.menu.invoke` is a menu pick too, unless it names what to delete.
+    let invoked = app.control_invoked && params.as_object().is_none_or(|fields| fields.is_empty());
+    if !(picked || invoked) || app.automation_input || app.programmatic_playback || alerts::dismissed(app, MENU_PREF) {
+        return None;
+    }
+    // A greyed entry is refused by the command itself, not asked about.
+    if !crate::menus::is_enabled(app, command) {
+        return None;
+    }
+    let tag = MenuDelete::of(&app.session, command)?;
+    let (title, question) = match tag.layers.as_slice() {
+        _ if command == HIDDEN => (tl!("Delete Hidden Layers"), tl!("Remove all hidden layers from the document?").to_owned()),
+        [id] => {
+            let layer = app.session.active()?.doc.layer(photocraft_doc::LayerId(*id))?;
+            if layer.is_group() {
+                return None;
+            }
+            (tl!("Delete Layer"), crate::i18n::fmt(tl!("Remove the layer “{layer}” from the document?"), &[("layer", &layer.name)]))
+        }
+        _ => (tl!("Delete Layers"), tl!("Remove all selected layers from the document?").to_owned()),
+    };
+    let prompt = StandardPrompt::custom(question)
+        .title(title.to_owned())
+        .icon(IconId::new("warning"))
+        .button(PromptChoice::Proceed, tl!("Yes").to_owned())
+        .button(PromptChoice::Cancel, tl!("No").to_owned())
+        .dont_show_again()
+        .tag(tag);
+    Some(match alerts::open_prompt(app, prompt) {
+        Ok(id) => Ok(crate::menus::dialog_reply(id)),
+        Err(_) => Err(tl!("Answer the open question first.").to_owned()),
+    })
+}
+
+/// The `PROMPTS` entry of the menu's question: Yes deletes what it asked about and then keeps a ticked "Don't show
+/// again". `false` for another family's answer.
+pub(crate) fn answer_menu(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(asked) = answer.take_tag::<MenuDelete>() else { return false };
+    if answer.choice != PromptChoice::Proceed {
+        return true;
+    }
+    if MenuDelete::of(&app.session, asked.command).as_ref() != Some(&asked) {
+        alerts::report_error(app, tl!("The document or selected layers changed. Please request deletion again."));
+        return true;
+    }
+    // As a menu's command runs: a held Type box is applied first, and the panels show the new state and layer.
+    crate::type_box_preview::end_drag(app);
+    let revealed = crate::layer_reveal::mark(app);
+    let history = crate::panels::history::mark(app);
+    let deleted = app.run(asked.command, json!({}));
+    crate::layer_reveal::file(app, revealed);
+    crate::panels::history::file(app, history);
+    match deleted {
+        Ok(_) if answer.skip => alerts::remember_skip_or(app, MENU_PREF, tl!("Layer deleted, but confirmation preference could not be saved: {error}")),
+        Ok(_) => {}
+        Err(error) => alerts::report_error(app, error),
+    }
+    true
 }
 
 #[cfg(test)]
