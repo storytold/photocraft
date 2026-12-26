@@ -80,13 +80,46 @@ fn noise_floor_and_soft_gradients_are_not_faint_edges() {
     // Two levels of 255, and a ramp of 1.7 levels per pixel.
     for ramp in [false, true] {
         let mut f = image(|x, _| grey(if ramp { (f64::from(x) * 1.7) as u8 } else { 253 + 2 * u8::from(x < 30) }), &read);
-        let mut t = Tracer::new(Rect::new(0, 0, 64, 32));
+        let mut t = Tracer::new(Rect::new(0, 0, 64, 256));
         assert_eq!(t.snap(&mut f, p, Settings::default()), Some(p), "ramp: {ramp}");
         // At the image's border too.
         assert_eq!(t.snap(&mut f, [62.3, 1.5], Settings::default()), Some([62.3, 1.5]), "ramp: {ramp}");
-        let path = t.trace(&mut f, p, [32.3, 30.0], &[], Settings::default());
+        // Along the step for long enough that running on it would pay off, if it pulled.
+        let path = t.trace(&mut f, p, [32.3, 230.0], &[], Settings::default());
         assert!(path.iter().all(|q| (q[0] - p[0]).abs() < 1.0), "ramp: {ramp}: {path:?}");
     }
+}
+
+#[test]
+fn the_ends_of_a_soft_ramp_are_not_edges() {
+    let read = Cell::new(0);
+    // A ramp of 3 levels per pixel from x = 20 to x = 40, on flat areas.
+    let mut f = image(|x, _| grey(((x - 20) * 3).clamp(0, 60) as u8), &read);
+    let mut t = Tracer::new(Rect::new(0, 0, 64, 32));
+    for contrast in [0.1, 1.0] {
+        for p in [[17.0, 10.5], [30.3, 10.5], [43.0, 10.5]] {
+            assert_eq!(t.snap(&mut f, p, Settings::new(10.0, contrast)), Some(p), "contrast {contrast}");
+        }
+    }
+}
+
+#[test]
+fn snap_and_trace_agree_about_an_edge_with_a_strong_one_beyond_the_snap_area() {
+    let read = Cell::new(0);
+    // A faint step at x = 20 (0.08 of full range) and a black/white one at x = 29, 8 and 17 px
+    // from the pointer: beyond the pixels snap looks at, within the width of the faint one.
+    let mut f = image(|x, _| grey([0, 20, 255][usize::from(x >= 20) + usize::from(x >= 29)]), &read);
+    let mut t = Tracer::new(Rect::new(0, 0, 64, 200));
+    let s = Settings::default();
+    let p = [12.3, 20.5];
+    assert_eq!(t.snap(&mut f, p, s), Some(p));
+    let path = t.trace(&mut f, p, [12.3, 180.5], &[], s);
+    assert!(path.iter().all(|q| (q[0] - p[0]).abs() < 1.0), "{path:?}");
+    // Without the strong one the faint step counts, for both.
+    let mut f = image(|x, _| grey(if x < 20 { 0 } else { 20 }), &read);
+    let mut t = Tracer::new(Rect::new(0, 0, 64, 200));
+    let q = t.snap(&mut f, p, s).unwrap();
+    assert!((q[0] - 20.0).abs() < 0.01, "{q:?}");
 }
 
 #[test]

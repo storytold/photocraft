@@ -55,8 +55,8 @@ pub struct Settings {
     /// Detection width (px): the border follows only edges this close to the pointer's path.
     pub width: f64,
     /// Contrast (0..1): a sharp step is an edge from this share of the strongest one within the
-    /// width around it (and within the pointer's reach), so a faint edge with nothing stronger
-    /// beside it counts at any contrast (#33367). A soft step needs this share of full range. Steps
+    /// width around it, so a faint edge with nothing stronger beside it counts at any contrast
+    /// (#33367). A soft step needs this share of full range. Steps
     /// under 1 % of full range are never edges.
     pub contrast: f32,
 }
@@ -220,12 +220,15 @@ impl Tracer {
 
     /// Edge features over `area` (inside the image).
     fn field(&mut self, fetch: &mut Fetch, area: Rect, s: Settings) -> Field {
+        // The limits look as far as the detection width around each pixel: they are computed over
+        // the area plus that margin, so a pixel's limit does not depend on which area is asked for.
+        let wide = area.inflate(s.width.ceil() as i32).intersect(&self.bounds);
         // Sobel reads one ring beyond the gradient, which reaches two beyond the area.
-        let ext = area.inflate(3).intersect(&self.bounds);
+        let ext = wide.inflate(3).intersect(&self.bounds);
         let px = self.pixels(fetch, ext);
-        let mut f = Field::new(area, ext, &px);
+        let mut f = Field::new(wide, ext, &px);
         f.set_limits(s);
-        f
+        f.crop(area)
     }
 
     /// Straight RGBA8 pixels of `r` (inside the image), through the block cache.
@@ -283,8 +286,9 @@ struct Field {
     grad: Vec<[f32; 2]>,
     /// The pixel is the strongest across its edge (non-maximum suppression).
     ridge: Vec<bool>,
-    /// The strength falls to a third or less two pixels away across the edge, on one side at least (a
-    /// thin line has its other edge on the other): a step, not a stretch of a soft gradient.
+    /// The strength falls to a third or less two pixels away across the edge, on both sides (a step)
+    /// or on one side with a drop right away on the other (a thin line, whose other edge lies there):
+    /// not a stretch of a soft gradient, nor the end of one, where the strength stays level.
     sharp: Vec<bool>,
     /// The strength from which the pixel is on an edge ([`Field::set_limits`]).
     limit: Vec<f32>,
@@ -372,7 +376,11 @@ impl Field {
                 if let Some(v) = f.sharp.get_mut(i) {
                     // The image's border is not a side the strength falls on (a gradient reads half there).
                     let inside = |x: i32, y: i32| s_at(x.clamp(g1.x0, g1.x1 - 1), y.clamp(g1.y0, g1.y1 - 1));
-                    *v = inside(x - 2 * dx, y - 2 * dy).min(inside(x + 2 * dx, y + 2 * dy)) <= s0 / 3.0;
+                    let third = s0 / 3.0;
+                    let (fm, fp) = (inside(x - 2 * dx, y - 2 * dy), inside(x + 2 * dx, y + 2 * dy));
+                    // The strength one pixel away drops below this one's (the end of a gradient stays level).
+                    let drops = |nx: i32, ny: i32| inside(nx, ny) + 1e-4 < s0;
+                    *v = (fm <= third && (fp <= third || drops(x + dx, y + dy))) || (fp <= third && drops(x - dx, y - dy));
                 }
                 if s0 > 0.0 && s0 >= sm && s0 >= sp {
                     if let Some(v) = f.ridge.get_mut(i) {
@@ -399,6 +407,31 @@ impl Field {
         let strongest = window_max(edges, self.w, s.width.ceil() as usize);
         for ((limit, sharp), strongest) in self.limit.iter_mut().zip(&self.sharp).zip(strongest) {
             *limit = if *sharp { (s.contrast * strongest).max(MIN_STEP) } else { s.contrast };
+        }
+    }
+
+    /// The features of the pixels of `area`, which lies inside this field's area.
+    fn crop(self, area: Rect) -> Field {
+        let area = area.intersect(&self.area);
+        let w = area.width() as usize;
+        let mut rows = Vec::with_capacity(w * area.height() as usize);
+        for y in area.y0..area.y1 {
+            for x in area.x0..area.x1 {
+                rows.push((y - self.area.y0) as usize * self.w + (x - self.area.x0) as usize);
+            }
+        }
+        fn pick<T: Copy + Default>(v: &[T], idx: &[usize]) -> Vec<T> {
+            idx.iter().map(|&i| v.get(i).copied().unwrap_or_default()).collect()
+        }
+        Field {
+            area,
+            w,
+            strength: pick(&self.strength, &rows),
+            grad: pick(&self.grad, &rows),
+            ridge: pick(&self.ridge, &rows),
+            sharp: pick(&self.sharp, &rows),
+            limit: rows.iter().map(|&i| self.limit.get(i).copied().unwrap_or(1.0)).collect(),
+            offset: pick(&self.offset, &rows),
         }
     }
 
@@ -516,7 +549,7 @@ fn search(f: &Field, near: &[f32], rad2: f32, start: usize, goal: usize) -> Opti
         if let Some(v) = node.get_mut(i) {
             *v = W_CENTRE * centre + W_STRENGTH * (1.0 - good) + W_LENGTH + W_GUIDE * pull;
         }
-        if s >= 0.5 * limit
+        if s >= (0.5 * limit).max(MIN_STEP)
             && let (Some(t), Some(g)) = (tangent.get_mut(i), f.grad.get(i))
         {
             *t = [g[1], -g[0]];
