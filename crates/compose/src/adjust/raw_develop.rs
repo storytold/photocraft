@@ -49,7 +49,8 @@ pub fn apply(settings: &CameraRaw, buf: &mut Buffer, frame: Rect, depth: Option<
     let float = depth == Some(SampleType::F32);
     // Without any of the frame controls the part needs no pixels beyond itself, so it is both the
     // input and the output; a `false` (it could not be developed so) leaves `px` untouched.
-    if !camera_raw::develop_region_until(&mut buf.px, part, part, &local, &DevelopInputs::default(), float, &|| false) {
+    let px = &mut buf.px;
+    if !crate::par::nested_rayon(|| camera_raw::develop_region_until(px, part, part, &local, &DevelopInputs::default(), float, &|| false)) {
         return;
     }
     let gray = matches!(mode, ColorMode::Grayscale | ColorMode::Bitmap | ColorMode::Duotone);
