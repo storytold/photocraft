@@ -82,12 +82,15 @@ fn the_full_setting_amplifies_the_noise_as_measured() {
     assert!((change - 69.11).abs() < 10.0, "the image changes by {change} levels, not 69.11");
 }
 
+/// What the default 25 % adds to the other defaults: a little noise and a light halo.
 #[test]
-fn the_default_keeps_the_noise_and_a_light_halo() {
-    let after = run(&picture(), &defaults(25.0));
-    assert!((noise(&after) - 20.7).abs() < 2.0, "{}, not 20.7", noise(&after));
-    let (dark, light) = (column(&after, EDGE - 1), column(&after, EDGE));
-    assert!(dark > 29.0 - 2.0 && light < 228.0 + 2.0, "a halo no stronger than 29 and 228: {dark} and {light}");
+fn the_default_adds_little_noise_and_a_light_halo() {
+    let before = picture();
+    let (plain, sharp) = (run(&before, &defaults(0.0)), run(&before, &defaults(25.0)));
+    let noisier = noise(&sharp) / noise(&plain);
+    assert!((noisier - 1.15).abs() < 0.05, "the noise grows {noisier} times, not 1.15");
+    let (dark, light) = (column(&plain, EDGE - 1) - column(&sharp, EDGE - 1), column(&sharp, EDGE) - column(&plain, EDGE));
+    assert!((dark - 6.0).abs() < 2.0 && (light - 7.0).abs() < 2.5, "the edge moves by {dark} and {light}, not 6 and 7");
 }
 
 /// A light area with one-pixel lines: the effect follows the contrast, so the order of the lines stays.
@@ -114,7 +117,8 @@ fn a_stronger_line_is_sharpened_more() {
 #[test]
 fn the_effect_grows_steadily_from_nothing() {
     let before = picture();
-    let noises: Vec<f32> = [0.0, 5.0, 25.0, 50.0, 75.0, 100.0].map(|sharpen| noise(&run(&before, &filter(sharpen)))).into();
+    // The reference application changes nothing yet at 5 %.
+    let noises: Vec<f32> = [0.0, 10.0, 25.0, 50.0, 75.0, 100.0].map(|sharpen| noise(&run(&before, &filter(sharpen)))).into();
     assert_eq!(noises[0], noise(&before), "0 % changes nothing");
     assert!(noises.windows(2).all(|pair| pair[0] < pair[1]), "{noises:?}");
 }
