@@ -10,7 +10,7 @@ use egui::{Color32, ColorImage};
 
 use super::PhotocraftApp;
 use super::display::{canvas_display, display_image};
-use super::paint_thread::{PaintThread, Step};
+use super::paint_thread::{Finishing, PaintThread, Step, Wait};
 use super::paint_tool::PaintStroke;
 use super::textures::shown_as_document;
 use crate::state::{Tool, UiState};
@@ -434,6 +434,224 @@ impl CommittedStroke {
     }
 }
 
+/// What a stroke's thread made of it at pen-up (`PaintThread::finish_with`).
+pub(super) struct Settled {
+    /// The damage of the steps painted after the last one the canvas took; `None` when one failed
+    /// or the thread stopped mid-step: the commit then renders the stroke itself.
+    damage: Option<Vec<DRect>>,
+    /// The Brush's commit, to offer the command; `None` for any other stroke.
+    commit: Option<photocraft_engine::Result<photocraft_engine::brush_cmds::LiveCommit>>,
+    /// What an overlay stroke showed without the commit's dither (`LiveStroke::overlay_bounds`).
+    undithered: DRect,
+}
+
+impl Settled {
+    /// Runs on the stroke's thread: the whole-stroke composite of the commit is the slow part.
+    fn of(steps: Vec<Step>, stroke: Option<EngineStroke>) -> Self {
+        let damage = steps.into_iter().map(Result::ok).collect::<Option<Vec<_>>>();
+        let (Some(damage), Some(stroke)) = (damage, stroke) else { return Self { damage: None, commit: None, undithered: DRect::EMPTY } };
+        match stroke {
+            EngineStroke::Brush(stroke) => {
+                let undithered = stroke.overlay_bounds().unwrap_or(DRect::EMPTY);
+                Self { damage: Some(damage), commit: Some(stroke.into_commit()), undithered }
+            }
+            _ => Self { damage: Some(damage), commit: None, undithered: DRect::EMPTY },
+        }
+    }
+}
+
+/// The authority of the gesture's command, which may run after the input pass has ended.
+#[derive(Clone, Copy)]
+struct StrokeAuthority {
+    automation_generation: Option<u64>,
+    authorize: Option<crate::services::AutomationAuthorizeFn>,
+}
+
+impl StrokeAuthority {
+    fn capture(app: &PhotocraftApp, stroke: &PaintStroke) -> Self {
+        let automated = stroke.automated || app.automation_input;
+        let service = if automated { app.services.automation_authorize } else { None };
+        Self { automation_generation: automated.then_some(app.services.automation_generation), authorize: app.session.authorize.or(service) }
+    }
+
+    fn run(self, app: &mut PhotocraftApp, cmd: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
+        let input = app.automation_input;
+        let authorize = app.session.authorize;
+        let automated = input || self.automation_generation.is_some();
+        let service = if automated { app.services.automation_authorize } else { None };
+        // Nested commands can carry one gate. A continuation cannot replace any distinct policy.
+        let mut gates = [authorize, service, self.authorize].into_iter().flatten();
+        let gate = gates.next();
+        if self.automation_generation.is_some_and(|generation| generation != app.services.automation_generation)
+            || gate.is_some_and(|gate| gates.any(|other| !std::ptr::fn_addr_eq(gate, other)))
+        {
+            let error = tl!("Automation permissions changed before the stroke committed.").to_string();
+            app.ui.status = error.clone();
+            app.ui.status_error = true;
+            return Err(error);
+        }
+        app.automation_input = automated;
+        app.session.authorize = gate;
+        let result = app.run(cmd, params);
+        app.session.authorize = authorize;
+        app.automation_input = input;
+        result
+    }
+}
+
+#[cfg(test)]
+mod stroke_authority_tests {
+    use super::*;
+    use crate::services::AutomationAuthorizeFn;
+
+    #[test]
+    fn a_stroke_refuses_conflicting_policy_contexts() {
+        fn captured(_: &str, _: &serde_json::Value) -> photocraft_engine::Result<()> {
+            panic!("the captured gate must not be called when policies conflict");
+        }
+        fn current(_: &str, _: &serde_json::Value) -> photocraft_engine::Result<()> {
+            panic!("the current gate must not be called when policies conflict");
+        }
+
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        let authority = StrokeAuthority { automation_generation: Some(app.services.automation_generation), authorize: Some(captured) };
+        let current = current as AutomationAuthorizeFn;
+        for (session, service) in [(Some(current), None), (None, Some(current)), (Some(captured as AutomationAuthorizeFn), Some(current))] {
+            app.session.authorize = session;
+            app.services.automation_authorize = service;
+            let error = authority.run(&mut app, "test.stroke", json!({})).unwrap_err();
+            assert_eq!(error, tl!("Automation permissions changed before the stroke committed."));
+            assert!(!app.automation_input);
+            assert_eq!(app.session.authorize.is_some(), session.is_some());
+            assert!(session.is_none_or(|gate| app.session.authorize.is_some_and(|saved| std::ptr::fn_addr_eq(saved, gate))));
+            assert!(service.is_none_or(|gate| app.services.automation_authorize.is_some_and(|saved| std::ptr::fn_addr_eq(saved, gate))));
+        }
+    }
+}
+
+/// A released stroke whose commit is still being made on its thread: the canvas keeps showing the
+/// live stroke's last step meanwhile, and the commit lands once the thread is done
+/// (`settle_pending_stroke`). Nothing may read or change the document before that.
+pub(crate) struct PendingStroke {
+    finishing: Finishing<Settled>,
+    /// The document as the stroke last showed it.
+    shown: Arc<photocraft_doc::Document>,
+    doc: photocraft_doc::DocId,
+    revision: u64,
+    /// Preview key of the stroke (`LiveStroke::key`).
+    key: u64,
+    /// Damage of each step the canvas took (step 0 = the document before the stroke).
+    damage: Vec<DRect>,
+    cmd: &'static str,
+    params: serde_json::Value,
+    auto_erase_background: Option<bool>,
+    brush_end: Option<[f64; 3]>,
+    authority: StrokeAuthority,
+}
+
+impl PendingStroke {
+    pub(super) fn doc(&self) -> &Arc<photocraft_doc::Document> {
+        &self.shown
+    }
+
+    pub(super) fn display_key(&self) -> u64 {
+        self.key + self.damage.len() as u64
+    }
+
+    /// See `LiveStroke::since`.
+    pub(super) fn since(&self, key: u64) -> Option<DRect> {
+        let seen = if key == 0 { 0 } else { usize::try_from(key.checked_sub(self.key)?).ok()? };
+        Some(self.damage.get(seen..)?.iter().fold(DRect::EMPTY, |a, r| a.union(r)))
+    }
+}
+
+/// The pending stroke on document `idx`, while it is current.
+pub(crate) fn pending_stroke(app: &PhotocraftApp, idx: usize) -> Option<&PendingStroke> {
+    let st = app.session.documents().get(idx)?;
+    app.pending_stroke.as_ref().filter(|p| p.doc == st.doc.id && p.revision == st.revision)
+}
+
+/// Land the pending stroke, if there is one: with `wait`, once its thread is done; without, only if
+/// it already is (the canvas calls it each frame). Whatever could read or change the document calls
+/// it with `wait` first, so a stroke never lands out of order.
+pub(crate) fn settle_pending_stroke(app: &mut PhotocraftApp, wait: bool) {
+    // Taken first: the commands it runs find nothing pending.
+    let Some(mut pending) = app.pending_stroke.take() else { return };
+    let outcome = if wait { pending.finishing.wait_forever().map_or(Wait::Lost, Wait::Ready) } else { pending.finishing.poll() };
+    let _ = resolve_pending(app, pending, outcome);
+}
+
+fn resolve_pending(app: &mut PhotocraftApp, pending: PendingStroke, outcome: Wait<Settled>) -> (Option<bool>, bool) {
+    match outcome {
+        Wait::Ready(settled) => land_pending_stroke(app, pending, settled),
+        Wait::Pending => {
+            // The thread asks for a frame when it is done; this one catches a thread that stopped
+            // without asking (a panic while it finished), which the next frame then reports lost.
+            app.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+            app.pending_stroke = Some(pending);
+            (None, false)
+        }
+        // The thread stopped without a result: the commit renders the stroke itself.
+        Wait::Lost => land_pending_stroke(app, pending, Settled::of(Vec::new(), None)),
+    }
+}
+
+/// Runs a pending stroke's command on the document it was drawn on, `doc`, even when another became
+/// active while its commit was made: that document is active for the command, then the one in front
+/// is again. `None` once `doc` is closed.
+fn run_on_stroke_document(
+    app: &mut PhotocraftApp,
+    doc: photocraft_doc::DocId,
+    cmd: &str,
+    params: serde_json::Value,
+    authority: StrokeAuthority,
+) -> Option<Result<serde_json::Value, String>> {
+    let home = app.session.documents().iter().position(|st| st.doc.id == doc)?;
+    let front = app.session.active().map(|st| st.doc.id).filter(|front| *front != doc);
+    if app.session.active_index() != Some(home) {
+        app.session.set_active(home);
+    }
+    let result = authority.run(app, cmd, params);
+    // By id: the command's bookkeeping may move tabs.
+    if let Some(i) = front.and_then(|front| app.session.documents().iter().position(|st| st.doc.id == front)) {
+        app.session.set_active(i);
+    }
+    Some(result)
+}
+
+/// Does `event` come from something that can read or change the document (a key, a click, text, a
+/// drop), as pointer motion, scrolling, zooming and focus changes do not? A touch or pen contact
+/// also arrives as emulated pointer events, which are judged instead (a pen-down still counts through
+/// `PointerButton` with `pressed: true`).
+pub(crate) fn event_reaches_document(event: &egui::Event) -> bool {
+    !matches!(
+        event,
+        egui::Event::PointerMoved(_)
+            | egui::Event::Touch { .. }
+            | egui::Event::MouseMoved(_)
+            | egui::Event::MouseWheel { .. }
+            | egui::Event::Zoom(_)
+            | egui::Event::WindowFocused(_)
+            | egui::Event::PointerGone
+    )
+}
+
+/// Does this frame's input [`events_reach_document`]?
+pub(crate) fn frame_input_reaches_document(ctx: &egui::Context) -> bool {
+    ctx.input(|i| events_reach_document(&i.events))
+}
+
+/// Do `events` hold one that [`event_reaches_document`]? A button release doesn't count: the press
+/// before it already landed the stroke, and a pass of the release's own frame (egui can run a frame
+/// twice) still holds the release that made the stroke pending.
+pub(super) fn events_reach_document(events: &[egui::Event]) -> bool {
+    events.iter().any(|e| event_reaches_document(e) && !matches!(e, egui::Event::PointerButton { pressed: false, .. }))
+}
+
+/// How long a release waits for the stroke's commit before the canvas goes on without it. Tests
+/// wait for it, so they see the commit land; they set a shorter wait to see it pending.
+pub(crate) const STROKE_COMMIT_WAIT: std::time::Duration = if cfg!(test) { std::time::Duration::MAX } else { std::time::Duration::from_millis(6) };
+
 /// The live stroke on document `idx`, while it is current. The paint tool drops `app.live_stroke`
 /// with its stroke, so a live stroke that exists belongs to a running gesture.
 pub(crate) fn live_stroke(app: &PhotocraftApp, idx: usize) -> Option<&LiveStroke> {
@@ -659,7 +877,7 @@ fn render_live_stroke(app: &mut PhotocraftApp, d: &PaintStroke, seed: Option<u64
         if let Some(seed) = seed.or_else(|| brush_seed(app, d)) {
             p["seed"] = json!(seed);
         }
-        EngineStroke::Brush(Box::new(photocraft_engine::brush_cmds::LiveStroke::begin_with(&app.session, stroke_command(app, d.tool), &p).ok()?))
+        EngineStroke::Brush(Box::new(photocraft_engine::brush_cmds::LiveStroke::begin_overlay(&app.session, stroke_command(app, d.tool), &p).ok()?))
     };
     let n = STROKES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & 0xff_ffff;
     let damage = vec![stroke.initial_damage()];
@@ -840,6 +1058,7 @@ pub(super) fn tap_at_peak_pressure(app: &mut PhotocraftApp, stroke: &mut PaintSt
     let refresh_mixer = stroke.tool == Tool::MixerBrush && peak > p[2];
     p[2] = p[2].max(peak);
     if refresh_mixer {
+        settle_pending_stroke(app, true);
         app.live_stroke = begin_live_stroke(app, stroke);
     }
 }
@@ -1021,7 +1240,12 @@ fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
     if matches!(d.tool, Tool::Brush | Tool::Pencil | Tool::Eraser) {
         let revision_before = app.session.active().map(|st| st.revision);
         let new_layer = crate::rasterize_prompt::brush_new_layer_step(app, d.tool);
-        let (background, from_live) = commit_brush_stroke(app, &d, new_layer.as_ref().map(|(key, _)| key.as_str()));
+        // These releases inspect the committed state immediately.
+        let wait = new_layer.is_some()
+            || auto_erase_start.is_some()
+            || crate::eraser_ui::block_mode(app, d.tool)
+            || live_smoothing.as_ref().is_some_and(|smoothing| *smoothing != app.session.tools.brush.smoothing);
+        let (background, from_live) = commit_brush_stroke(app, &d, new_layer.as_ref().map(|(key, _)| key.as_str()), wait);
         crate::rasterize_prompt::name_brush_new_layer_step(app, new_layer);
         // A commit that rendered the stroke again used the session's Smoothing, which changed during the drag: the
         // paint ends where that leaves it, unless the stroke changed Erase to History: it keeps no end.
@@ -1036,7 +1260,7 @@ fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
             chain.background = Some(background);
             app.pencil_auto_erase_chain = Some(chain);
         }
-        if d.tool == Tool::Brush {
+        if d.tool == Tool::Brush && app.pending_stroke.is_none() {
             note_brush_end(app, revision_before);
         }
     }
@@ -1135,7 +1359,9 @@ fn finish_mixer(app: &mut PhotocraftApp, d: &PaintStroke) {
 /// offered to the commit (`Session::offer_live_stroke`), so release costs no second render, and
 /// the canvas then refreshes only what it hadn't shown yet (`CommittedStroke`). The Pencil's
 /// auto-erase background decision, and whether the commit took the live stroke's pixels.
-pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke, coalesce: Option<&str>) -> (Option<bool>, bool) {
+pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke, coalesce: Option<&str>, wait: bool) -> (Option<bool>, bool) {
+    // A stroke still pending lands first (a new press settles it already).
+    settle_pending_stroke(app, true);
     let live = app.live_stroke.take();
     let mut p = stroke_params(app, d, &app.stylus.stroke_points(&d.points));
     // The step a Create new layer when brushing press opened, which the stroke joins (#25924).
@@ -1146,11 +1372,13 @@ pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke, coal
     if let Some(seed) = live.as_ref().and_then(|l| l.seed).or_else(|| brush_seed(app, d)) {
         p["seed"] = json!(seed);
     }
+    let authority = StrokeAuthority::capture(app, d);
     let rendered = |app: &mut PhotocraftApp, p| {
-        let background = app.run(stroke_command(app, d.tool), p).ok().and_then(|r| r.get("autoEraseBackground").and_then(serde_json::Value::as_bool));
+        let background =
+            authority.run(app, stroke_command(app, d.tool), p).ok().and_then(|r| r.get("autoEraseBackground").and_then(serde_json::Value::as_bool));
         (background, false)
     };
-    let Some(l) = live else {
+    let Some(l) = live.filter(|stroke| !stroke.preview_failed) else {
         return rendered(app, p);
     };
     // Points the live stroke hasn't rendered yet (the release frame's last moves).
@@ -1160,32 +1388,58 @@ pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke, coal
             Some(app.stylus.stroke_point(i, q))
         })
         .collect();
-    // What the live stroke's thread was still painting, then those points.
-    let LiveStroke { paint, doc, key, mut damage, auto_erase_background, .. } = l;
-    let (steps, stroke) = paint.finish();
-    let painted = stroke.and_then(|mut stroke| {
-        for step in steps.into_iter().chain((!rest.is_empty()).then(|| stroke.push(&rest))) {
-            damage.push(step.ok()?);
-        }
-        Some(stroke)
-    });
-    // The live stroke can't show these points: the commit renders the stroke itself.
-    let Some(stroke) = painted else {
-        return rendered(app, p);
+    // The stroke's thread paints what it was still painting, then those points, and makes the
+    // commit; the canvas waits a little for it, then goes on with the stroke shown.
+    let LiveStroke { paint, doc, revision, key, damage, auto_erase_background, .. } = l;
+    let shown = paint.shown().doc.clone();
+    let cmd = stroke_command(app, d.tool);
+    let wake = {
+        let ctx = app.ctx().clone();
+        move || ctx.request_repaint()
     };
-    let before = app.session.documents().iter().find(|st| st.doc.id == doc).map(|st| st.doc.clone());
-    if let EngineStroke::Brush(stroke) = stroke
-        && app.session.offer_live_stroke(*stroke).is_err()
-    {
-        app.session.clear_live_stroke();
+    let finishing = paint.finish_with(rest, Settled::of, wake);
+    let mut pending = PendingStroke { finishing, shown, doc, revision, key, damage, cmd, params: p, auto_erase_background, brush_end: None, authority };
+    // A click or key in the release's frame acts on the document next: land the stroke first.
+    let after = wait || frame_input_reaches_document(app.ctx());
+    let outcome = pending.finishing.wait(if after { std::time::Duration::MAX } else { app.stroke_commit_wait });
+    if matches!(outcome, Wait::Pending) && d.tool == Tool::Brush {
+        pending.brush_end = app.last_stroke_end.filter(|(id, _)| *id == doc).map(|(_, point)| point);
     }
-    let result = app.run(stroke_command(app, d.tool), p);
+    resolve_pending(app, pending, outcome)
+}
+
+/// The old tail of the commit: the stroke's pixels are offered to the command, which takes them
+/// (`"fromLive"`), and the canvas refreshes only what it hadn't shown yet (`CommittedStroke`).
+fn land_pending_stroke(app: &mut PhotocraftApp, pending: PendingStroke, settled: Settled) -> (Option<bool>, bool) {
+    let PendingStroke { doc, revision: revision_before, key, mut damage, cmd, params, auto_erase_background, brush_end, authority, .. } = pending;
+    damage.extend(settled.damage.unwrap_or_default());
+    let before = app.session.documents().iter().find(|st| st.doc.id == doc).map(|st| st.doc.clone());
+    // An overlay stroke showed a masked colour layer, without the 8-bit dither the commit adds:
+    // the canvas redraws its bounds from the committed document.
+    let undithered = settled.undithered;
+    if let Some(commit) = settled.commit {
+        match commit {
+            Ok(commit) => app.session.offer_live_commit(commit),
+            Err(_) => app.session.clear_live_stroke(),
+        }
+    }
+    let started = crate::gpu_canvas::now_ms();
+    let result = run_on_stroke_document(app, doc, cmd, params, authority);
+    app.perf.stage.stroke_ms += crate::gpu_canvas::now_ms() - started;
     app.session.clear_live_stroke();
-    let Ok(r) = result else { return (None, false) };
+    let Some(Ok(r)) = result else { return (None, false) };
+    if let Some(end) = brush_end
+        && let Some(st) = app.session.document_mut(doc).filter(|st| st.revision != revision_before)
+    {
+        st.history.set_stroke_end(Some(end));
+        if app.session.active().is_some_and(|st| st.doc.id == doc) {
+            app.brush_history_end = Some(end);
+        }
+    }
     let after = app.session.documents().iter().find(|st| st.doc.id == doc).map(|st| (st.revision, st.doc.clone()));
     let from_live = r.get("fromLive").and_then(serde_json::Value::as_bool) == Some(true);
     if from_live && let Some((revision, after)) = after {
-        let relayout = before.map_or(DRect::EMPTY, |b| photocraft_compose::relayout_damage(&b, &after));
+        let relayout = before.map_or(DRect::EMPTY, |b| photocraft_compose::relayout_damage(&b, &after)).union(&undithered);
         app.committed_stroke = Some(CommittedStroke { doc, revision, key, damage, relayout });
     } else {
         // Rendered again from scratch: the commit's damage rect refreshes the stroke.
