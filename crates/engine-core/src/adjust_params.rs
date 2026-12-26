@@ -9,18 +9,32 @@
 //! Units: Levels and Curves in 0–255 levels; percentages for the rest (as in Photoshop's dialogs);
 //! colours as `"#rrggbb"` or `[r, g, b]` in 0–1.
 
+use std::{
+    collections::{HashMap, hash_map::RandomState},
+    hash::BuildHasher,
+    sync::{LazyLock, Mutex, MutexGuard, PoisonError},
+};
+
 use photocraft_color::ColorMode;
-use photocraft_doc::Adjustment;
-use photocraft_doc::adjust::{CURVE_MAP_LEN, CurvePoint, HueRange, LevelsChannel, ToneSpace, curve_map, curve_map_outputs};
+use photocraft_doc::adjust::{
+    CURVE_MAP_LEN, CurvePoint, HUE_SATURATION_COLORIZE_DEFAULTS, HUE_SATURATION_MASTER_DEFAULTS, HueRange, LevelsChannel, ToneSpace, curve_map,
+    curve_map_outputs,
+};
+use photocraft_doc::{Adjustment, LayerId};
+use photocraft_io::gradient_bake::Method;
 use serde_json::{Map, Value, json};
 
-use crate::{EngineError, Result};
+use crate::{EngineError, Result, ToolState, doc_state::Opening};
 
 /// Hue/Saturation and Black & White colour-range keys (storage order).
 pub const HUE_RANGES: [&str; 6] = ["reds", "yellows", "greens", "cyans", "blues", "magentas"];
 
 /// Black & White default weights (percent) for [`HUE_RANGES`].
 pub const BW_DEFAULTS: [f32; 6] = [40.0, 60.0, 40.0, 60.0, 20.0, 80.0];
+
+/// Bound on a Black & White layer's weights: far outside the panel's -200..300, only there to keep
+/// a huge number finite.
+const BW_WEIGHT_LIMIT: f32 = 1e6;
 
 /// Photo Filter presets `(id, label, colour)`: common photographic filter colours.
 pub const PHOTO_FILTERS: &[(&str, &str, [u8; 3])] = &[
@@ -41,7 +55,7 @@ pub const PHOTO_FILTERS: &[(&str, &str, [u8; 3])] = &[
     ("sepia", "Sepia", [172, 122, 51]),
     ("deepRed", "Deep Red", [255, 0, 0]),
     ("deepBlue", "Deep Blue", [0, 34, 205]),
-    ("deepEmerald", "Deep Emerald", [0, 140, 0]),
+    ("deepEmerald", "Deep Emerald", [0, 141, 0]),
     ("deepYellow", "Deep Yellow", [255, 213, 0]),
     ("underwater", "Underwater", [0, 194, 177]),
 ];
@@ -64,9 +78,195 @@ pub fn default_space(mode: ColorMode) -> ToneSpace {
     }
 }
 
+/// Turns a Light adjustment for a document of `mode` and `depth` that does not hold Light into the
+/// Brightness/Contrast layer that takes its place there, as the reference application does; the
+/// warning names the settings this drops.
+pub(crate) fn fit_light(adj: &mut Adjustment, mode: ColorMode, depth: photocraft_color::SampleType) -> Option<String> {
+    let Adjustment::Light { contrast, .. } = *adj else { return None };
+    if Adjustment::holds_light(mode, depth) {
+        return None;
+    }
+    let loss = light_settings_loss(adj);
+    *adj = Adjustment::light_as_brightness_contrast(contrast);
+    loss.map(|loss| format!("Light needs an 8 or 16-bit RGB document: a Brightness/Contrast layer with the contrast was made, {loss}"))
+}
+
+/// What the Brightness/Contrast layer that takes the place of the Light layer `adj` leaves out, if anything.
+fn light_settings_loss(adj: &Adjustment) -> Option<&'static str> {
+    let Adjustment::Light { exposure, contrast, highlights, shadows, whites, blacks } = adj else { return None };
+    let others = [exposure, highlights, shadows, whites, blacks].iter().any(|v| **v != 0.0);
+    let clipped = matches!(Adjustment::light_as_brightness_contrast(*contrast), Adjustment::BrightnessContrast { contrast: kept, .. } if kept != *contrast);
+    match (others, clipped) {
+        (true, false) => Some("without exposure, highlights, shadows, whites and blacks"),
+        (true, true) => Some("without exposure, highlights, shadows, whites and blacks, and with the contrast held at -50, its lowest there"),
+        (false, true) => Some("with the contrast held at -50, its lowest there"),
+        (false, false) => None,
+    }
+}
+
+/// The names of the Light layers of `doc` that `test` accepts, quoted, for a warning; `None` without one.
+fn light_layer_names(doc: &photocraft_doc::Document, test: impl Fn(&Adjustment) -> bool) -> Option<String> {
+    let names: Vec<String> = doc
+        .walk()
+        .iter()
+        .filter(|(_, _, l)| matches!(&l.content, photocraft_doc::LayerContent::Adjustment(adj @ Adjustment::Light { .. }) if test(adj)))
+        .map(|(_, _, l)| format!("\"{}\"", l.name))
+        .collect();
+    (!names.is_empty()).then(|| names.join(", "))
+}
+
+/// Whether a visible layer of `layers`, groups included, is a Light layer.
+pub(crate) fn holds_light_layer<'a>(layers: impl IntoIterator<Item = &'a photocraft_doc::Layer>) -> bool {
+    layers.into_iter().filter(|l| l.visible).any(|l| match &l.content {
+        photocraft_doc::LayerContent::Adjustment(adj) => matches!(adj, Adjustment::Light { .. }),
+        photocraft_doc::LayerContent::Group(g) => holds_light_layer(&g.children),
+        _ => false,
+    })
+}
+
+/// What [`fit_light_layers`] will drop once `doc` is in `mode`: a warning for each kind of loss, naming the
+/// Light layers it concerns.
+pub(crate) fn light_loss(doc: &photocraft_doc::Document, mode: ColorMode) -> Vec<String> {
+    if Adjustment::holds_light(mode, doc.depth) {
+        return Vec::new();
+    }
+    let mut kinds: Vec<&'static str> = Vec::new();
+    for (_, _, l) in doc.walk() {
+        if let photocraft_doc::LayerContent::Adjustment(adj) = &l.content
+            && let Some(loss) = light_settings_loss(adj)
+            && !kinds.contains(&loss)
+        {
+            kinds.push(loss);
+        }
+    }
+    kinds
+        .into_iter()
+        .filter_map(|loss| {
+            let names = light_layer_names(doc, |adj| light_settings_loss(adj) == Some(loss))?;
+            Some(format!("Light needs an 8 or 16-bit RGB document: {names} became Brightness/Contrast with the contrast, {loss}"))
+        })
+        .collect()
+}
+
+/// What a change of `doc` to 32 bits says about its Light layers, which it removes, with the look of the visible ones merged into any pixels beneath.
+pub(crate) fn light_merged(doc: &photocraft_doc::Document) -> Option<String> {
+    let names = light_layer_names(doc, |_| true)?;
+    Some(format!("a 32-bit document holds no Light layers: {names} removed; pixels beneath a visible one keep its look"))
+}
+
+/// [`fit_light`] for every layer of `doc` after its colour mode or bit depth changed.
+pub(crate) fn fit_light_layers(doc: &mut photocraft_doc::Document) {
+    fn walk<'a>(layers: impl IntoIterator<Item = &'a mut photocraft_doc::Layer>, mode: ColorMode, depth: photocraft_color::SampleType) {
+        for l in layers {
+            match &mut l.content {
+                photocraft_doc::LayerContent::Adjustment(adj) => {
+                    fit_light(adj, mode, depth);
+                }
+                photocraft_doc::LayerContent::Group(g) => walk(&mut g.children, mode, depth),
+                _ => {}
+            }
+        }
+    }
+    let (mode, depth) = (doc.mode, doc.depth);
+    if !Adjustment::holds_light(mode, depth)
+        && doc.walk().iter().any(|(_, _, l)| matches!(l.content, photocraft_doc::LayerContent::Adjustment(Adjustment::Light { .. })))
+    {
+        walk(&mut doc.layers, mode, depth);
+    }
+}
+
 /// The neutral adjustment of `kind` (what "Reset to defaults" restores).
 pub fn default_for(kind: &str, mode: ColorMode) -> Result<Adjustment> {
     from_params(kind, &json!({}), None, mode)
+}
+
+/// The persistent pixel swatches used by destructive Gradient Map, even while a mask has its own colors.
+pub fn gradient_map_swatches(tools: &ToolState) -> [[f32; 3]; 2] {
+    let pair = if tools.mask_targeted { tools.other_colors } else { tools.outer_pair().0 };
+    pair.map(|[r, g, b, _]| [r, g, b])
+}
+
+/// The destructive Gradient Map default, stored as a fixed Classic source with Smoothness 100.
+pub fn gradient_map_default_source([foreground, background]: [[f32; 3]; 2]) -> Value {
+    json!({"stops": [[0, hex(foreground)], [1, hex(background)]], "midpoints": [0.5], "smoothness": 1.0, "method": "classic"})
+}
+
+/// Fills an omitted map without overriding explicit stops or an explicit source, including `source: null`.
+pub fn supply_gradient_map_source(params: &mut Value, source: impl FnOnce() -> Value) {
+    if (params.is_object() || params.is_null()) && params.get("source").is_none() && params.get("stops").is_none_or(Value::is_null) {
+        params["source"] = source();
+    }
+}
+
+/// The Properties reset keeps a Grain layer's seed, including an explicitly set zero.
+pub(crate) fn defaults_for_layer(kind: &str, base: &Adjustment, mode: ColorMode) -> Result<Adjustment> {
+    let mut defaults = default_for(kind, mode)?;
+    if let (Adjustment::Grain { seed: original, .. }, Adjustment::Grain { seed, .. }) = (base, &mut defaults) {
+        *seed = *original;
+    }
+    Ok(defaults)
+}
+
+/// The Grain seeds handed out since the app started: each is the previous one plus one, from a start
+/// that differs per run (#25442).
+struct GrainSeeds {
+    last: i32,
+    /// The seed a layer's first edit got, so its previews and the commit agree. A file keeps its layer ids, so the
+    /// key has the opening: the same layer in a copy, or opened again, takes its own seed.
+    first_edits: HashMap<(Opening, LayerId), i32>,
+}
+
+impl GrainSeeds {
+    fn lock() -> MutexGuard<'static, Self> {
+        static SEEDS: LazyLock<Mutex<GrainSeeds>> = LazyLock::new(|| {
+            let last = (RandomState::new().hash_one(0u8) % i32::MAX as u64) as i32;
+            Mutex::new(GrainSeeds { last, first_edits: HashMap::new() })
+        });
+        SEEDS.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The next seed, 1 after the largest one; 0 is left to the layers that never got one.
+    fn next(&mut self) -> i32 {
+        self.last = self.last.checked_add(1).unwrap_or(1);
+        self.last
+    }
+
+    fn for_first_edit(&mut self, layer: (Opening, LayerId)) -> i32 {
+        if let Some(seed) = self.first_edits.get(&layer) {
+            return *seed;
+        }
+        let seed = self.next();
+        self.first_edits.insert(layer, seed);
+        seed
+    }
+}
+
+/// The seed a visible Grain adjustment still needs.
+fn missing_grain_seed(adjustment: &mut Adjustment) -> Option<&mut Option<i32>> {
+    match adjustment {
+        Adjustment::Grain { amount, seed, .. } if *amount > 0.0 && seed.is_none() => Some(seed),
+        _ => None,
+    }
+}
+
+/// Gives the Grain adjustment of a new layer the next seed, unless it has one or adds no grain.
+pub fn assign_grain_seed(adjustment: &mut Adjustment) {
+    if let Some(seed) = missing_grain_seed(adjustment) {
+        *seed = Some(GrainSeeds::lock().next());
+    }
+}
+
+/// Apply serialized Properties values, preserving imported Curves points in live previews.
+/// Grain also uses this for command edits so the preview and commit share the layer seed.
+pub fn layer_from_params(kind: &str, p: &Value, base: &Adjustment, mode: ColorMode, layer: (Opening, LayerId)) -> Result<Adjustment> {
+    let mut next = from_params(kind, p, Some(base), mode)?;
+    // The first edit that turns the grain on picks the layer's seed.
+    if matches!(base, Adjustment::Grain { amount, .. } if *amount <= 0.0)
+        && let Some(seed) = missing_grain_seed(&mut next)
+    {
+        *seed = Some(GrainSeeds::lock().for_first_edit(layer));
+    }
+    Ok(next)
 }
 
 /// Tone params for a gray plane target: drop RGB, CMYK and Lab component records so only the
@@ -83,6 +283,47 @@ pub fn gray_tone_params(p: &Value) -> Value {
             Value::Object(o)
         }
         other => other.clone(),
+    }
+}
+
+/// The params key the app's own Curves editors (the Properties panel, the Curves dialog) set to
+/// `true`: their curves are ones the engine wrote (a file's 17 to 19 points, an eyedropper's anchor
+/// at hundredths of a level), with the points the editor adds held to 16 already, so
+/// [`from_command_params`] reads them by the serialized rules instead of refusing or truncating them.
+pub const SERIALIZED_CURVES: &str = "__serialized";
+
+/// [`from_params`] for the params a command was given (a script, an action step or an MCP call): a
+/// Curves point array is first read by the reference's rules ([`CurveSource::Params`]: 2 to 16
+/// points, fractions truncated, the later of two equal inputs wins). Params the engine serialized
+/// itself, or that carry [`SERIALIZED_CURVES`], go through [`from_params`] directly and keep their
+/// 17 to 19 points and hundredths.
+pub fn from_command_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: ColorMode) -> Result<Adjustment> {
+    if kind != "curves" || p.get(SERIALIZED_CURVES).and_then(Value::as_bool) == Some(true) {
+        return from_params(kind, p, base, mode);
+    }
+    let Some(obj) = p.as_object() else { return from_params(kind, p, base, mode) };
+    let mut obj = obj.clone();
+    let keys =
+        ["points", "gray"].into_iter().chain([ToneSpace::Rgb, ToneSpace::Cmyk, ToneSpace::Lab].into_iter().flat_map(|s| channel_keys(s).iter().copied()));
+    for key in keys {
+        // A pencil map (numbers) is not a point array and keeps its own reader.
+        let Some(v) = obj.get(key).filter(|v| v.as_array().and_then(|a| a.first()).is_some_and(Value::is_array)) else { continue };
+        let pts = parse_curve(&format!("{kind} adjustment"), key, v, CurveSource::Params)?;
+        obj.insert(key.to_string(), curve_arr(&pts));
+    }
+    from_params(kind, &Value::Object(obj), base, mode)
+}
+
+/// `adj` as Image › Adjustments applies it: its Vibrance has no Use Legacy control and keeps the
+/// older method (#18837), whatever the params say, and its Black & White weights stay in
+/// -200..300 (a layer keeps them as given, #25567).
+pub fn image_adjustment(adj: Adjustment) -> Adjustment {
+    match adj {
+        Adjustment::BlackWhite { weights, tint } => Adjustment::BlackWhite { weights: weights.map(|w| w.clamp(-200.0, 300.0)), tint },
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, .. } => {
+            Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy: true }
+        }
+        other => other,
     }
 }
 
@@ -103,8 +344,31 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
                 _ => (0.0, 0.0, false),
             };
             let legacy = r.boolean("legacy", l0)?;
-            let (lo, hi) = if legacy { (-100.0, 100.0) } else { (-50.0, 100.0) };
-            Adjustment::BrightnessContrast { brightness: r.num("brightness", b0, -150.0, 150.0)?, contrast: r.num("contrast", c0, lo, hi)?, legacy }
+            // Use Legacy narrows Brightness to −100..100 and widens Contrast to −100..100.
+            let (b_lo, b_hi, c_lo) = if legacy { (-100.0, 100.0, -100.0) } else { (-150.0, 150.0, -50.0) };
+            Adjustment::BrightnessContrast { brightness: r.num("brightness", b0, b_lo, b_hi)?, contrast: r.num("contrast", c0, c_lo, 100.0)?, legacy }
+        }
+        "light" => {
+            let [e, c, h, s, w, k] = match base {
+                Some(Adjustment::Light { exposure, contrast, highlights, shadows, whites, blacks }) => {
+                    [*exposure, *contrast, *highlights, *shadows, *whites, *blacks]
+                }
+                _ => [0.0; 6],
+            };
+            // A setting is a whole number, but one the edit leaves as it was (omitted, or given back unchanged)
+            // keeps the value it has: a PSD can hold fractions, and changing one setting must not move the others.
+            let whole = |key: &str, from: f32| -> Result<f32> {
+                let v = r.num(key, from, -100.0, 100.0)?;
+                Ok(if v == from { v } else { v.round() })
+            };
+            Adjustment::Light {
+                exposure: r.num("exposure", e, -5.0, 5.0)?,
+                contrast: whole("contrast", c)?,
+                highlights: whole("highlights", h)?,
+                shadows: whole("shadows", s)?,
+                whites: whole("whites", w)?,
+                blacks: whole("blacks", k)?,
+            }
         }
         "threshold" => {
             let l0 = match base {
@@ -128,11 +392,20 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
             Adjustment::Exposure { exposure: r.num("exposure", e, -20.0, 20.0)?, offset: r.num("offset", o, -0.5, 0.5)?, gamma: r.num("gamma", g, 0.01, 9.99)? }
         }
         "vibrance" => {
-            let (v, s) = match base {
-                Some(Adjustment::Vibrance { vibrance, saturation }) => (*vibrance, *saturation),
-                _ => (0.0, 0.0),
+            // A new Vibrance starts with Use Legacy off (#18837).
+            let (v, s, tp, tn, legacy) = match base {
+                Some(Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy }) => {
+                    (*vibrance, *saturation, *temperature, *tint, *use_legacy)
+                }
+                _ => (0.0, 0.0, 0.0, 0.0, false),
             };
-            Adjustment::Vibrance { vibrance: r.num("vibrance", v, -100.0, 100.0)?, saturation: r.num("saturation", s, -100.0, 100.0)? }
+            Adjustment::Vibrance {
+                vibrance: r.num("vibrance", v, -100.0, 100.0)?,
+                saturation: r.num("saturation", s, -100.0, 100.0)?,
+                temperature: r.num("temperature", tp, -100.0, 100.0)?,
+                tint: r.num("tint", tn, -100.0, 100.0)?,
+                use_legacy: r.boolean("useLegacy", legacy)?,
+            }
         }
         "hueSaturation" => hue_saturation(&r, base)?,
         "levels" => levels(&r, base, mode)?,
@@ -161,8 +434,10 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
                 Some(Adjustment::BlackWhite { weights, tint }) => (*weights, *tint),
                 _ => (BW_DEFAULTS, None),
             };
+            // A layer keeps weights outside the panel's -200..300 as given (#25567); only
+            // Image > Adjustments holds them to that range ([`image_adjustment`]).
             for (i, key) in HUE_RANGES.iter().enumerate() {
-                weights[i] = r.num(key, weights[i], -200.0, 300.0)?;
+                weights[i] = r.num(key, weights[i], -BW_WEIGHT_LIMIT, BW_WEIGHT_LIMIT)?;
             }
             // Photoshop's default tint colour is a light sepia.
             let color = r.color("tintColor", tint0.unwrap_or([0.882, 0.827, 0.702]))?;
@@ -189,26 +464,7 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
                 preserve_luminosity: r.boolean("preserveLuminosity", p0)?,
             }
         }
-        "channelMixer" => {
-            let (mut matrix, mono0) = match base {
-                Some(Adjustment::ChannelMixer { matrix, monochrome }) => (*matrix, *monochrome),
-                _ => ([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]], false),
-            };
-            let monochrome = r.boolean("monochrome", mono0)?;
-            if monochrome && !mono0 && p.get("gray").is_none() {
-                // Turning Monochrome on starts from Photoshop's grey mix.
-                matrix[0] = [0.4, 0.4, 0.2, 0.0];
-            }
-            for (i, key) in ["red", "green", "blue"].iter().enumerate() {
-                if let Some(v) = r.numbers(key, 4)? {
-                    matrix[i] = mixer_row(&v);
-                }
-            }
-            if let Some(v) = r.numbers("gray", 4)? {
-                matrix[0] = mixer_row(&v);
-            }
-            Adjustment::ChannelMixer { matrix, monochrome }
-        }
+        "channelMixer" => channel_mixer(&r, p, base, mode)?,
         "gradientMap" => {
             let (stops0, rev0, dither0, source0) = match base {
                 Some(Adjustment::GradientMap { stops, reverse, dither, source }) => (stops.clone(), *reverse, *dither, source.clone()),
@@ -217,24 +473,55 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
             // Photoshop's gradient (#8351): unchanged, it keeps the stops already baked from it
             // (a Lab document's bake isn't reproduced from sRGB stops); changed, it is baked again.
             // Plain `stops` (or `"source": null`) replace it.
-            let (stops, source) = match (p.get("source"), p.get("stops")) {
+            let (mut stops, source) = match (p.get("source"), p.get("stops")) {
                 (Some(Value::Null), stops) => (stops.filter(|v| !v.is_null()).map_or(Ok(stops0), |v| gradient_stops(&cmd, v))?, None),
                 (Some(v), _) => {
                     let same = source0.as_ref().is_some_and(|s0| source_params(s0) == *v);
                     if same {
                         (stops0, source0)
                     } else {
-                        let src = gradient_source(&cmd, v)?;
-                        (photocraft_io::gradient_bake::bake_source(&src), Some(src))
+                        let mut src = gradient_source(&cmd, v)?;
+                        let baked = photocraft_io::gradient_bake::bake_source(&src);
+                        if expand_single_stop(&mut src.stops) {
+                            src.midpoints.push(0.5);
+                        }
+                        (baked, Some(src))
                     }
                 }
                 (None, None | Some(Value::Null)) => (stops0, source0),
                 (None, Some(v)) => (gradient_stops(&cmd, v)?, None),
             };
+            expand_single_stop(&mut stops);
             Adjustment::GradientMap { stops, reverse: r.boolean("reverse", rev0)?, dither: r.boolean("dither", dither0)?, source }
         }
+        "grain" => {
+            let (a0, s0, r0) = photocraft_doc::adjust::GRAIN_DEFAULTS;
+            let (a0, s0, r0, seed0) = match base {
+                Some(Adjustment::Grain { amount, size, roughness, seed }) => (*amount, *size, *roughness, *seed),
+                _ => (a0, s0, r0, None),
+            };
+            let seed = r
+                .get("seed")
+                .map(|v| v.as_i64().and_then(|v| i32::try_from(v).ok()).ok_or_else(|| bad(&cmd, "`seed` must be a signed 32-bit integer")))
+                .transpose()?
+                .or(seed0);
+            Adjustment::Grain {
+                amount: r.num("amount", a0, 0.0, 100.0)?,
+                size: r.num("size", s0, 0.0, 100.0)?,
+                roughness: r.num("roughness", r0, 0.0, 100.0)?,
+                seed,
+            }
+        }
         "selectiveColor" => crate::adjust_cmds::selective_from_params(p, base.filter(|b| matches!(b, Adjustment::SelectiveColor { .. })))?,
+        "clarityDehaze" => {
+            let (c, d) = match base {
+                Some(Adjustment::ClarityDehaze { clarity, dehaze }) => (*clarity, *dehaze),
+                _ => (0.0, 0.0),
+            };
+            Adjustment::ClarityDehaze { clarity: r.num("clarity", c, -100.0, 100.0)?, dehaze: r.num("dehaze", d, -100.0, 100.0)? }
+        }
         "colorLookup" => crate::adjust_cmds::lookup_from_params(p, base.filter(|b| matches!(b, Adjustment::ColorLookup { .. })))?,
+        "rawDevelop" => raw_develop(&cmd, p, base)?,
         other => return Err(bad("adjustment", format!("unknown adjustment kind `{other}`"))),
     })
 }
@@ -276,12 +563,24 @@ pub fn to_params(adj: &Adjustment) -> Value {
     match adj {
         Adjustment::Invert | Adjustment::Unsupported { .. } => json!({}),
         Adjustment::BrightnessContrast { brightness, contrast, legacy } => json!({"brightness": brightness, "contrast": contrast, "legacy": legacy}),
+        Adjustment::Light { exposure, contrast, highlights, shadows, whites, blacks } => {
+            json!({"exposure": exposure, "contrast": contrast, "highlights": highlights, "shadows": shadows, "whites": whites, "blacks": blacks})
+        }
         Adjustment::Threshold { level } => json!({"level": (level * 255.0).round()}),
         Adjustment::Posterize { levels } => json!({"levels": levels}),
         Adjustment::Exposure { exposure, offset, gamma } => json!({"exposure": exposure, "offset": offset, "gamma": gamma}),
-        Adjustment::Vibrance { vibrance, saturation } => json!({"vibrance": vibrance, "saturation": saturation}),
-        Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges } => {
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy } => {
+            json!({"vibrance": vibrance, "saturation": saturation, "temperature": temperature, "tint": tint, "useLegacy": use_legacy})
+        }
+        Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, inactive } => {
             let mut v = json!({"hue": hue, "saturation": saturation, "lightness": lightness, "colorize": colorize});
+            // Both sets by name (#14747); the hidden one only once it was set.
+            let set = |[hue, saturation, lightness]: [f32; 3]| json!({"hue": hue, "saturation": saturation, "lightness": lightness});
+            let (active, hidden) = if *colorize { (HUE_SAT_COLORIZE_KEY, HUE_SAT_MASTER_KEY) } else { (HUE_SAT_MASTER_KEY, HUE_SAT_COLORIZE_KEY) };
+            v[active] = set([*hue, *saturation, *lightness]);
+            if let Some(other) = inactive {
+                v[hidden] = set(*other);
+            }
             for (key, r) in HUE_RANGES.iter().zip(ranges.iter()) {
                 v[*key] = json!({"hue": r.hue, "saturation": r.saturation, "lightness": r.lightness, "range": r.bounds});
             }
@@ -327,7 +626,18 @@ pub fn to_params(adj: &Adjustment) -> Value {
         Adjustment::PhotoFilter { color, density, preserve_luminosity } => {
             json!({"color": hex(*color), "density": (density * 1000.0).round() / 10.0, "preserveLuminosity": preserve_luminosity})
         }
-        Adjustment::ChannelMixer { matrix, monochrome } => {
+        Adjustment::ChannelMixer { cmyk: Some(rows), monochrome, .. } => {
+            let row = |r: &[f32; 5]| json!(r.map(|x| (x * 1000.0).round() / 10.0));
+            let mut v = json!({"monochrome": monochrome});
+            for (key, r) in MIXER_INKS.iter().zip(rows) {
+                v[*key] = row(r);
+            }
+            if *monochrome {
+                v["gray"] = row(&rows[0]);
+            }
+            v
+        }
+        Adjustment::ChannelMixer { matrix, monochrome, cmyk: None } => {
             let row = |r: &[f32; 4]| json!(r.map(|x| (x * 1000.0).round() / 10.0));
             let mut v = json!({"red": row(&matrix[0]), "green": row(&matrix[1]), "blue": row(&matrix[2]), "monochrome": monochrome});
             if *monochrome {
@@ -352,7 +662,103 @@ pub fn to_params(adj: &Adjustment) -> Value {
         Adjustment::ColorLookup { tetrahedral, dither, .. } => {
             json!({"interpolation": if *tetrahedral { "tetrahedral" } else { "trilinear" }, "dither": dither})
         }
+        Adjustment::ClarityDehaze { clarity, dehaze } => json!({"clarity": clarity, "dehaze": dehaze}),
+        Adjustment::Grain { amount, size, roughness, seed } => {
+            let mut params = json!({"amount": amount, "size": size, "roughness": roughness});
+            if let Some(seed) = seed {
+                params["seed"] = json!(seed);
+            }
+            params
+        }
+        // The RAW Develop Filter's params, every control by its settings key.
+        Adjustment::RawDevelop { settings } => serde_json::to_value(&**settings).unwrap_or_else(|_| json!({})),
     }
+}
+
+/// The RAW Develop params `raw_params` clamps into their documented range, so a finite value outside it is taken.
+const RAW_DEVELOP_CLAMPED: &[&str] = &["exposure", "sharpenDetail", "noiseLuminance", "noiseLuminanceDetail", "noiseColor", "noiseColorDetail"];
+
+/// Refuses a RAW Develop setting `p` gives outside the range the layer command documents, as `filter.cameraRaw` refuses
+/// it, and any number that doesn't fit the settings' `f32`: a stored infinity blocks later edits and the `.pcraft` save.
+fn check_raw_develop_params(cmd: &str, p: &Value) -> Result<()> {
+    fn finite(v: &Value) -> bool {
+        match v {
+            Value::Number(n) => n.as_f64().is_some_and(|n| (n as f32).is_finite()),
+            Value::Array(items) => items.iter().all(finite),
+            Value::Object(map) => map.values().all(finite),
+            _ => true,
+        }
+    }
+    let Some(schema) = crate::commands::find("layer.newAdjustmentLayer.rawDevelop").and_then(crate::param_schema::of) else { return Ok(()) };
+    for (key, value) in p.as_object().into_iter().flatten().filter(|(_, v)| !v.is_null()) {
+        let Some(param) = schema.own().params().find(|param| param.keys.iter().any(|k| k == key)) else { continue };
+        if !finite(value) {
+            return Err(bad(cmd, format!("`{key}` must hold finite numbers")));
+        }
+        if !RAW_DEVELOP_CLAMPED.contains(&key.as_str()) && !param.accepts(value) {
+            return Err(bad(cmd, format!("`{key}` must be {}", param.expected())));
+        }
+        check_raw_develop_parts(cmd, key, value)?;
+    }
+    Ok(())
+}
+
+/// The ranges inside a RAW Develop object or array param, which the schema states but `Param::accepts` doesn't check:
+/// each grade wheel's `sat` 0..100 and `lum` -100..100, and each colour mixer and calibration value -100..100. Only the
+/// parts given are checked, so a partial wheel edit stays valid. `filter.cameraRaw` checks a new call with it too (#27257).
+pub(crate) fn check_raw_develop_parts(cmd: &str, key: &str, value: &Value) -> Result<()> {
+    let out_of = |v: &Value, lo: f64, hi: f64| v.as_f64().is_some_and(|n| !(lo..=hi).contains(&n));
+    match key {
+        "gradeShadows" | "gradeMidtones" | "gradeHighlights" | "gradeGlobal" => {
+            for (part, lo, hi) in [("sat", 0.0, 100.0), ("lum", -100.0, 100.0)] {
+                if value.get(part).is_some_and(|v| out_of(v, lo, hi)) {
+                    return Err(bad(cmd, format!("`{key}.{part}` must be a number in {lo}..{hi}")));
+                }
+            }
+        }
+        "hslHue" | "hslSat" | "hslLum" | "calibrationHue" | "calibrationSat" => {
+            if let Some(i) = value.as_array().and_then(|items| items.iter().position(|v| out_of(v, -100.0, 100.0))) {
+                return Err(bad(cmd, format!("`{key}[{i}]` must be a number in -100..100")));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// A RAW Develop layer's settings from `p` over `base`'s (#1755): the RAW Develop Filter's params, checked against the
+/// layer command's schema and read and clamped as `filter.cameraRaw` reads them (keys it doesn't know are ignored, a
+/// null is not given). A point curve the params change is checked as a new filter's is; one left as the layer holds it
+/// is kept, as a Smart Filter edit keeps it.
+fn raw_develop(cmd: &str, p: &Value, base: Option<&Adjustment>) -> Result<Adjustment> {
+    check_raw_develop_params(cmd, p)?;
+    let stored = match base {
+        Some(Adjustment::RawDevelop { settings }) => Some(&**settings),
+        _ => None,
+    };
+    let mut merged = match stored.map(serde_json::to_value) {
+        Some(Ok(Value::Object(map))) => map,
+        _ => Map::new(),
+    };
+    // A grade wheel given in part (`{"gradeShadows": {"sat": 20}}`) changes only the keys it names, as a
+    // top-level key does.
+    for (k, v) in p.as_object().into_iter().flatten().filter(|(_, v)| !v.is_null()) {
+        match (merged.get_mut(k), v) {
+            (Some(Value::Object(old)), Value::Object(new)) => {
+                old.extend(new.iter().filter(|(_, v)| !v.is_null()).map(|(name, value)| (name.clone(), value.clone())));
+            }
+            _ => {
+                merged.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    let settings = crate::lens_cmds::raw_params(cmd, &Value::Object(merged))?;
+    let checked = match stored {
+        Some(stored) => settings.validate_changes(stored),
+        None => settings.validate(),
+    };
+    checked.map_err(|e| bad(cmd, e))?;
+    Ok(Adjustment::RawDevelop { settings: Box::new(settings) })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -421,7 +827,9 @@ fn color_of(cmd: &str, key: &str, v: &Value) -> Result<[f32; 3]> {
     match v {
         Value::String(s) => {
             let h = s.trim_start_matches('#');
-            let b = |i: usize| h.get(i..i + 2).and_then(|x| u8::from_str_radix(x, 16).ok()).map(|x| f32::from(x) / 255.0);
+            let b = |i: usize| {
+                h.get(i..i + 2).filter(|x| x.bytes().all(|c| c.is_ascii_hexdigit())).and_then(|x| u8::from_str_radix(x, 16).ok()).map(|x| f32::from(x) / 255.0)
+            };
             match (h.len(), b(0), b(2), b(4)) {
                 (6 | 8, Some(r), Some(g), Some(bb)) => Ok([r, g, bb]),
                 _ => Err(err()),
@@ -449,25 +857,125 @@ fn merge(mut a: Value, b: Value) -> Value {
     a
 }
 
-/// One Channel Mixer output row: every coefficient and the constant is a whole percentage.
-/// Scripted values round to the nearest whole percent before clamping, as the reference
-/// application measures (0.4 to 0, 0.5 to 1, 50.6 to 51, 300 to 200, #14414); halves round away
-/// from zero, which is what the dialog's own slider pass already does (`f32::round`).
-fn mixer_row(v: &[f32]) -> [f32; 4] {
+/// One Channel Mixer output row (RGB `[r, g, b, constant]` or ink `[c, m, y, k, constant]`):
+/// every coefficient and the constant is a whole percentage. Scripted values round to the nearest
+/// whole percent before clamping, as the reference application measures (0.4 to 0, 0.5 to 1,
+/// 50.6 to 51, 300 to 200, #14414); halves round away from zero, which is what the dialog's own
+/// slider pass already does (`f32::round`).
+fn mixer_row<const N: usize>(v: &[f32]) -> [f32; N] {
     std::array::from_fn(|i| v.get(i).copied().unwrap_or(0.0).round().clamp(-200.0, 200.0) / 100.0)
 }
 
+/// Channel Mixer outputs of a CMYK mixer (each `[cyan, magenta, yellow, black, constant]` %).
+pub const MIXER_INKS: [&str; 4] = ["cyan", "magenta", "yellow", "black"];
+
+/// Why a CMYK Channel Mixer refuses `monochrome: true` (#8047); the UI shows it on the disabled
+/// Monochrome checkbox.
+pub const MONOCHROME_CMYK_UNSUPPORTED: &str = "unsupported: Monochrome is not available for a CMYK Channel Mixer yet (no Photoshop sample to match)";
+
+/// Channel Mixer: RGB outputs (`red`, `green`, `blue`, each `[red, green, blue, constant]` %) or,
+/// in CMYK documents or with CMYK keys, Photoshop's four ink outputs ([`MIXER_INKS`]); `gray` is
+/// the monochrome mix. Monochrome on a CMYK mixer is refused as unsupported
+/// ([`MONOCHROME_CMYK_UNSUPPORTED`]).
+fn channel_mixer(r: &Reader<'_>, p: &Value, base: Option<&Adjustment>, mode: ColorMode) -> Result<Adjustment> {
+    let rgb_identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+    let (mut matrix, mono0, cmyk0) = match base {
+        Some(Adjustment::ChannelMixer { matrix, monochrome, cmyk }) => (*matrix, *monochrome, *cmyk),
+        _ => (rgb_identity, false, None),
+    };
+    // Only CMYK keys, a CMYK base or (with neither colour's keys) a CMYK document make CMYK outputs.
+    let base_space = base.filter(|b| matches!(b, Adjustment::ChannelMixer { .. })).map(|_| if cmyk0.is_some() { ToneSpace::Cmyk } else { ToneSpace::Rgb });
+    let cmyk = space_of(r, base_space, mode) == ToneSpace::Cmyk;
+    let monochrome = r.boolean("monochrome", mono0)?;
+    if cmyk {
+        if monochrome {
+            // No Photoshop sample of a monochrome CMYK mixer yet (#8047): its rendering and saved
+            // layout would be guesses. An imported one still renders and saves back verbatim, but
+            // can only be edited by turning Monochrome off.
+            return Err(bad(r.cmd, MONOCHROME_CMYK_UNSUPPORTED));
+        }
+        let mut rows = cmyk0.unwrap_or(photocraft_doc::adjust::CMYK_MIXER_IDENTITY);
+        for (i, key) in MIXER_INKS.iter().enumerate() {
+            if let Some(v) = r.numbers(key, 5)? {
+                rows[i] = mixer_row(&v);
+            }
+        }
+        if let Some(v) = r.numbers("gray", 5)? {
+            rows[0] = mixer_row(&v);
+        }
+        return Ok(Adjustment::ChannelMixer { matrix: if cmyk0.is_some() { matrix } else { rgb_identity }, monochrome, cmyk: Some(rows) });
+    }
+    if cmyk0.is_some() {
+        matrix = rgb_identity;
+    }
+    if monochrome && !mono0 && p.get("gray").is_none() {
+        // Turning Monochrome on starts from Photoshop's grey mix.
+        matrix[0] = [0.4, 0.4, 0.2, 0.0];
+    }
+    for (i, key) in ["red", "green", "blue"].iter().enumerate() {
+        if let Some(v) = r.numbers(key, 4)? {
+            matrix[i] = mixer_row(&v);
+        }
+    }
+    if let Some(v) = r.numbers("gray", 4)? {
+        matrix[0] = mixer_row(&v);
+    }
+    Ok(Adjustment::ChannelMixer { matrix, monochrome, cmyk: None })
+}
+
+/// Hue/Saturation's hue range: a shift of -180..180, or with Colorize an absolute hue of 0..360.
+pub(crate) fn hue_saturation_bounds(colorize: bool) -> (f32, f32) {
+    if colorize { (0.0, 360.0) } else { (-180.0, 180.0) }
+}
+
+/// The param holding Hue/Saturation's master hue / saturation / lightness, whichever is active.
+const HUE_SAT_MASTER_KEY: &str = "masterValues";
+/// The param holding Hue/Saturation's Colorize hue / saturation / lightness.
+const HUE_SAT_COLORIZE_KEY: &str = "colorizeValues";
+
+/// One Hue/Saturation set read from `key` over `base` (`None` when neither has it): hue in
+/// [`hue_saturation_bounds`], saturation -100..100 (Colorize 0..100).
+fn hue_sat_set(r: &Reader<'_>, key: &str, base: Option<[f32; 3]>, colorize: bool) -> Result<Option<[f32; 3]>> {
+    let Some(o) = r.object(key)? else { return Ok(base) };
+    let [h, s, l] = base.unwrap_or(if colorize { HUE_SATURATION_COLORIZE_DEFAULTS } else { HUE_SATURATION_MASTER_DEFAULTS });
+    let (hue_min, hue_max) = hue_saturation_bounds(colorize);
+    let hue = o.num("hue", if colorize { h.rem_euclid(hue_max) } else { h }, hue_min, hue_max)?;
+    let saturation = o.num("saturation", s, if colorize { 0.0 } else { -100.0 }, 100.0)?;
+    Ok(Some([hue, saturation, o.num("lightness", l, -100.0, 100.0)?]))
+}
+
 fn hue_saturation(r: &Reader<'_>, base: Option<&Adjustment>) -> Result<Adjustment> {
-    let (h, s, l, c, mut ranges) = match base {
-        Some(Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges }) => (*hue, *saturation, *lightness, *colorize, ranges.clone()),
-        _ => (0.0, 0.0, 0.0, false, HueRange::defaults()),
+    let (h, s, l, c, mut ranges, other) = match base {
+        Some(Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, inactive }) => {
+            (*hue, *saturation, *lightness, *colorize, ranges.clone(), *inactive)
+        }
+        _ => (0.0, 0.0, 0.0, false, HueRange::defaults(), None),
     };
     let colorize = r.boolean("colorize", c)?;
-    // Colorize hue is 0..360, a shift is -180..180.
-    let hue = if colorize { r.num("hue", h.rem_euclid(360.0), 0.0, 360.0)? } else { r.num("hue", h, -180.0, 180.0)? };
+    // Master and Colorize keep their own values (#14747): the base's active set, its hidden one,
+    // then `masterValues` / `colorizeValues` over them.
+    let (master, colorized) = if c { (other, Some([h, s, l])) } else { (Some([h, s, l]), other) };
+    let master = hue_sat_set(r, HUE_SAT_MASTER_KEY, master, false)?;
+    // An explicit `null` for the hidden Colorize set forgets it ("never given" again), as a Reset does.
+    let forget_colorized = !colorize && r.p.get(HUE_SAT_COLORIZE_KEY).is_some_and(Value::is_null);
+    let colorized = if forget_colorized { None } else { hue_sat_set(r, HUE_SAT_COLORIZE_KEY, colorized, true)? };
+    let (active, inactive) = if colorize { (colorized, master) } else { (master, colorized) };
+    // A hidden master set at its defaults is the same as none, as the PSD reader keeps it: switching back shows the
+    // defaults either way. A hidden Colorize set is kept even at its defaults (#23565): `None` there means "never
+    // given", which carries the master values over when Colorize is switched on again. PSD writes the same bytes.
+    let inactive = inactive.filter(|set| !colorize || *set != HUE_SATURATION_MASTER_DEFAULTS);
+    // Switching back to a master set that was never given shows it at its defaults, as
+    // Photoshop shows the master values from before Colorize. Switching to a Colorize set that
+    // was never given carries the values over, as before #14747 (the reference takes the
+    // foreground hue there, which the dialog's checkbox will do).
+    let carried = colorize && active.is_none();
+    let [h, s, l] = active.unwrap_or(if colorize { [h, s, l] } else { HUE_SATURATION_MASTER_DEFAULTS });
+    // The top-level values are the active set and win over its named object.
+    let (hue_min, hue_max) = hue_saturation_bounds(colorize);
+    let hue = r.num("hue", if colorize { h.rem_euclid(hue_max) } else { h }, hue_min, hue_max)?;
     // Turning Colorize on starts at 25% saturation unless one is given, like the dialog's
     // checkbox and Photoshop; an explicit 0 stays 0, which colorizes to grey (#2326).
-    let s = if colorize && !c { s.max(25.0) } else { s };
+    let s = if colorize && !c && carried { s.max(25.0) } else { s };
     let (saturation, lightness) = (r.num("saturation", s, if colorize { 0.0 } else { -100.0 }, 100.0)?, r.num("lightness", l, -100.0, 100.0)?);
     for (i, key) in HUE_RANGES.iter().enumerate() {
         let Some(o) = r.object(key)? else { continue };
@@ -480,7 +988,7 @@ fn hue_saturation(r: &Reader<'_>, base: Option<&Adjustment>) -> Result<Adjustmen
             range.bounds = HueRange::canonical_bounds([b[0], b[1], b[2], b[3]]);
         }
     }
-    Ok(Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges })
+    Ok(Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, inactive })
 }
 
 /// Which tone space the params address: any channel key of a space picks it.
@@ -497,6 +1005,11 @@ fn space_of(r: &Reader<'_>, base: Option<ToneSpace>, mode: ColorMode) -> ToneSpa
     }
 }
 
+/// How far (in levels) past 0..255 a Levels threshold point is kept: a white point below black
+/// turns every level white (Photoshop: input (300, -20)), and 32-bit samples can lie outside
+/// 0..1, so the point is not pulled onto the range; this only bounds it.
+const LEVELS_THRESHOLD_REACH: f32 = 255.0;
+
 fn levels(r: &Reader<'_>, base: Option<&Adjustment>, mode: ColorMode) -> Result<Adjustment> {
     let (mut master, mut chans, base_space) = match base {
         Some(Adjustment::Levels { master, per_channel, space, black }) => {
@@ -509,8 +1022,21 @@ fn levels(r: &Reader<'_>, base: Option<&Adjustment>, mode: ColorMode) -> Result<
         chans = Default::default();
     }
     let read = |o: &Reader<'_>, c: &LevelsChannel| -> Result<LevelsChannel> {
-        let in_black = o.num("inBlack", c.in_black * 255.0, 0.0, 253.0)?;
-        let in_white = o.num("inWhite", c.in_white * 255.0, 2.0, 255.0)?.max(in_black + 2.0);
+        // Input black at or above input white, which only scripts and actions can pass (the
+        // dialog keeps white two levels above black), is Photoshop's threshold at the input white
+        // point (#25750): stored as an equal pair there, which `levels_q` steps at (0 at and below
+        // it, white above), and kept as one by a partial edit that names neither point. A stored
+        // crossing record that is not named keeps the dialog's rule below.
+        let raw_black = o.num("inBlack", c.in_black * 255.0, f32::MIN, f32::MAX)?;
+        let raw_white = o.num("inWhite", c.in_white * 255.0, f32::MIN, f32::MAX)?;
+        let named = o.get("inBlack").is_some() || o.get("inWhite").is_some();
+        let (in_black, in_white) = if raw_black >= raw_white && (named || c.in_black == c.in_white) {
+            let at = raw_white.clamp(-LEVELS_THRESHOLD_REACH, 255.0 + LEVELS_THRESHOLD_REACH);
+            (at, at)
+        } else {
+            let in_black = raw_black.clamp(0.0, 253.0);
+            (in_black, raw_white.clamp(2.0, 255.0).max(in_black + 2.0))
+        };
         Ok(LevelsChannel {
             in_black: in_black / 255.0,
             in_white: in_white / 255.0,
@@ -558,8 +1084,13 @@ fn curve_arr(c: &[CurvePoint]) -> Value {
     )
 }
 
-/// Most points a curve may have (Photoshop allows 16; the PSD record holds 19).
+/// Most points a curve read from a file or edited by the engine may have (the PSD record holds 19;
+/// the command's own params take [`MAX_CURVE_PARAM_POINTS`], and Photoshop's dialog places 16).
 pub const MAX_CURVE_POINTS: usize = 19;
+
+/// Most points a Curves command accepts in its `points` and channel params (measured: the
+/// reference takes 2 to 16 and refuses 17). Curves a file carries keep [`MAX_CURVE_POINTS`].
+pub const MAX_CURVE_PARAM_POINTS: usize = 16;
 
 /// Points Photoshop's "Edit points to modify the curve" places on a pencil-drawn curve at most.
 const MAX_FITTED_POINTS: usize = 16;
@@ -646,7 +1177,7 @@ pub enum CurvesEyedropper {
 
 /// Verify that serializing and parsing `points` keeps every point and the requested anchor.
 fn curve_round_trip_keeps_anchor(points: &[CurvePoint], input: f32, output: f32) -> bool {
-    let Ok(parsed) = parse_curve("curves eyedropper", "curve", &curve_arr(points)) else { return false };
+    let Ok(parsed) = parse_curve("curves eyedropper", "curve", &curve_arr(points), CurveSource::Serialized) else { return false };
     if parsed.len() != points.len() {
         return false;
     }
@@ -774,17 +1305,28 @@ fn inverse_master_target(master: &[CurvePoint], target: f32) -> f32 {
     best_input
 }
 
-/// The sample and colour modes both eyedroppers (Levels, Curves) support: RGB, and Grayscale
-/// without the Neutral Gray picker.
-fn check_eyedropper(cmd: &str, picker: CurvesEyedropper, sample: [f32; 3], mode: ColorMode) -> Result<()> {
+/// The sample and colour modes the eyedroppers support: RGB, and Grayscale without the Neutral
+/// Gray picker. With `ink_and_lab` (Levels, #25748) also CMYK with all three pickers and Lab
+/// without the Neutral Gray picker; Curves keeps refusing both.
+fn check_eyedropper(cmd: &str, picker: CurvesEyedropper, sample: [f32; 3], mode: ColorMode, ink_and_lab: bool) -> Result<()> {
     if sample.iter().any(|v| !v.is_finite()) {
         return Err(bad(cmd, "sample components must be finite"));
     }
-    if !matches!(mode, ColorMode::Rgb | ColorMode::Grayscale) {
-        return Err(bad(cmd, "only RGB and Grayscale documents are supported"));
+    let supported = match mode {
+        ColorMode::Rgb | ColorMode::Grayscale => true,
+        ColorMode::Cmyk | ColorMode::Lab => ink_and_lab,
+        _ => false,
+    };
+    if !supported {
+        let modes = if ink_and_lab { "only RGB, Grayscale, CMYK and Lab documents are supported" } else { "only RGB and Grayscale documents are supported" };
+        return Err(bad(cmd, modes));
     }
-    if mode == ColorMode::Grayscale && picker == CurvesEyedropper::NeutralGray {
-        return Err(bad(cmd, "Neutral Gray is unavailable for Grayscale documents"));
+    if picker == CurvesEyedropper::NeutralGray {
+        match mode {
+            ColorMode::Grayscale => return Err(bad(cmd, "Neutral Gray is unavailable for Grayscale documents")),
+            ColorMode::Lab => return Err(bad(cmd, "Neutral Gray is unavailable for Lab documents")),
+            _ => {}
+        }
     }
     Ok(())
 }
@@ -835,32 +1377,107 @@ fn set_levels_gamma(c: &mut LevelsChannel, sample: f32, target: f32) {
 /// colour sample of the image the Levels adjust. RGB: Set Black/White Point move each channel's
 /// input black/white to the sample's value in that channel, so the sample maps to the output
 /// black/white; Set Neutral Gray Point sets each channel's midtone gamma so the channel maps to
-/// the sample's luma, removing the cast while keeping its brightness. The composite record is
-/// kept. Grayscale: Black/White move the composite input; there is no gray picker.
+/// the sample's luma, removing the cast while keeping its brightness. A new white point clears
+/// those channel gammas and keeps the composite. Grayscale picks move only the composite input.
+///
+/// CMYK and Lab (#25748) act on their own rows, with the display sample taken into the rows'
+/// space through the conversions the compositor applies them with. The cyan, magenta and yellow
+/// rows follow the RGB rule on the sample's ink brightness (1 - ink); the black ink row stays for
+/// all three pickers (measured: the picked colour keeps its black ink). In Lab only the Lightness
+/// row moves, to the sample's stored Lightness; the a and b rows stay (measured: the picked colour
+/// keeps its a and b), and Lab has no Neutral Gray picker.
 pub fn levels_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3], mode: ColorMode) -> Result<Adjustment> {
+    levels_eyedropper_rows(base, picker, sample, None, None, mode)
+}
+
+/// The document's own inks or stored Lab values at an `eyedropper` param's `at`, with layer `hide`
+/// hidden, as the three colour rows of a CMYK or Lab Levels read them (ink brightness of cyan,
+/// magenta and yellow, or stored L, a, b): what the rows act on, where a display colour only
+/// approximates them (many ink mixes show as one colour). `None` for a given `color`, for other
+/// modes, and for stacks the native compositors do not work out; those convert the display sample
+/// instead.
+fn levels_native_sample(doc: &photocraft_doc::Document, hide: Option<photocraft_doc::LayerId>, e: &Value) -> Option<[f32; 3]> {
+    use crate::sample_cmds::{SampleLayers, sample_cmyk_at, sample_lab_at};
+    if e.get("color").is_some() || !matches!(doc.mode, ColorMode::Cmyk | ColorMode::Lab) {
+        return None;
+    }
+    let at = e.get("at")?.as_array()?;
+    let (x, y) = (at.first()?.as_f64()?, at.get(1)?.as_f64()?);
+    let size = crate::sample_cmds::size_param(EYEDROPPER, e).ok()?;
+    let zoom = crate::sample_cmds::zoom_param(EYEDROPPER, e).ok()?;
+    let below = match hide {
+        Some(id) => {
+            let mut below = doc.clone();
+            below.layer_mut(id)?.visible = false;
+            Some(below)
+        }
+        None => None,
+    };
+    let src = below.as_ref().unwrap_or(doc);
+    if doc.mode == ColorMode::Cmyk {
+        let [c, m, y, _] = sample_cmyk_at(src, hide, x, y, size, zoom, SampleLayers::All)?.map(|ink| 1.0 - ink);
+        Some([c, m, y])
+    } else {
+        let [l, a, b] = sample_lab_at(src, hide, x, y, size, zoom, SampleLayers::All)?;
+        Some([l / 100.0, (a + 128.0) / 255.0, (b + 128.0) / 255.0])
+    }
+}
+
+/// [`levels_eyedropper`]; `native` is the sample already in the rows' space
+/// ([`levels_native_sample`]), used in place of the converted display `sample` in CMYK and Lab.
+/// Without it a CMYK display sample is separated through `cmyk` (the document's
+/// [`photocraft_compose::cmyk_space`]), the separation the compositor applies the ink rows in.
+fn levels_eyedropper_rows(
+    base: &Value,
+    picker: CurvesEyedropper,
+    sample: [f32; 3],
+    native: Option<[f32; 3]>,
+    cmyk: Option<&std::sync::Arc<photocraft_color::convert::CmykSpace>>,
+    mode: ColorMode,
+) -> Result<Adjustment> {
     const CMD: &str = "levels eyedropper";
-    check_eyedropper(CMD, picker, sample, mode)?;
+    check_eyedropper(CMD, picker, sample, mode, true)?;
     let mut adjustment = from_params("levels", base, None, mode)?;
     let Adjustment::Levels { master, per_channel, space, .. } = &mut adjustment else {
         return Err(bad(CMD, "expected a Levels adjustment"));
     };
-    if *space != ToneSpace::Rgb {
-        return Err(bad(CMD, "only RGB channel Levels are supported"));
+    if *space != default_space(mode) {
+        return Err(bad(CMD, "only Levels on the document's own channels are supported"));
     }
     let sample = sample.map(|v| v.clamp(0.0, 1.0));
     if mode == ColorMode::Grayscale {
         set_levels_input(master, (sample[0] + sample[1] + sample[2]) / 3.0, picker == CurvesEyedropper::Black);
         return Ok(adjustment);
     }
+    // The sample in the space of the three colour rows.
+    let rows = match (*space, native) {
+        (ToneSpace::Rgb, _) => sample,
+        (_, Some(native)) => native,
+        (ToneSpace::Cmyk, None) => {
+            let [c, m, y, _] = photocraft_color::convert::with_cmyk_space(cmyk, || photocraft_color::convert::rgb_to_cmyk(sample)).map(|ink| 1.0 - ink);
+            [c, m, y]
+        }
+        (ToneSpace::Lab, None) => {
+            let [l, a, b] = photocraft_color::convert::srgb_to_lab(sample);
+            [l / 100.0, (a + 128.0) / 255.0, (b + 128.0) / 255.0]
+        }
+    };
+    let rows = rows.map(|v| v.clamp(0.0, 1.0));
     match picker {
         CurvesEyedropper::Black | CurvesEyedropper::White => {
-            for (c, v) in per_channel.iter_mut().zip(sample) {
-                set_levels_input(c, v, picker == CurvesEyedropper::Black);
+            let is_black = picker == CurvesEyedropper::Black;
+            // Lab moves Lightness alone; RGB and CMYK move their three colour rows, never the black ink.
+            let moved = if *space == ToneSpace::Lab { 1 } else { per_channel.len() };
+            for (c, v) in per_channel.iter_mut().zip(rows).take(moved) {
+                set_levels_input(c, v, is_black);
+                if !is_black {
+                    c.gamma = 1.0;
+                }
             }
         }
         CurvesEyedropper::NeutralGray => {
-            let target = rgb_luma(sample);
-            for (c, v) in per_channel.iter_mut().zip(sample) {
+            let target = rgb_luma(rows);
+            for (c, v) in per_channel.iter_mut().zip(rows) {
                 set_levels_gamma(c, v, target);
             }
         }
@@ -882,7 +1499,7 @@ pub fn adjustment_eyedropper(kind: &str, base: &Value, picker: CurvesEyedropper,
 /// RGB uses the three channel curves. Grayscale uses the composite curve and has no gray picker.
 /// Other colour models stay unsupported until their native channel semantics can be sampled.
 pub fn curves_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3], mode: ColorMode) -> Result<Adjustment> {
-    check_eyedropper("curves eyedropper", picker, sample, mode)?;
+    check_eyedropper("curves eyedropper", picker, sample, mode, false)?;
     // The pickers place points: a pencil-drawn curve is first fitted with points, as when
     // Photoshop leaves the pencil for point editing.
     let mut base = base.clone();
@@ -928,9 +1545,11 @@ pub fn curves_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3
 /// The `eyedropper` param of the Levels and Curves commands (`kind`), so agents and the CLI can
 /// drive the dialog's Set Black/Neutral Gray/White Point pickers:
 /// `{"point":"black"|"gray"|"white","at":[x,y]}` samples the merged composite at document pixel
-/// (x, y) (`"size"`: the Eyedropper's Sample Size, 1 = Point Sample), or `"color":[r,g,b]` (0–1)
-/// gives the sample directly. The rest of `p` is the adjustment the picker edits. `None` without
-/// the key.
+/// (x, y) (`"size"`: the Eyedropper's Sample Size, 1 = Point Sample; `"zoom"`: the view zoom its
+/// box follows), or `"color":[r,g,b]` (0–1) gives the sample directly. For Levels in CMYK and Lab,
+/// `at` reads the document's own inks or stored Lab values ([`levels_native_sample`]) and a given
+/// `color` is converted into the rows' space. The rest of `p` is the adjustment the picker edits.
+/// `None` without the key.
 pub fn eyedropper_from_params(s: &crate::Session, kind: &str, p: &Value) -> Result<Option<Adjustment>> {
     let Some(e) = p.get("eyedropper") else { return Ok(None) };
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -939,7 +1558,93 @@ pub fn eyedropper_from_params(s: &crate::Session, kind: &str, p: &Value) -> Resu
     if let Some(o) = base.as_object_mut() {
         o.remove("eyedropper");
     }
+    if kind == "levels" {
+        let cmyk = photocraft_compose::cmyk_space(&d.doc);
+        return levels_eyedropper_rows(&base, picker, sample, levels_native_sample(&d.doc, None, e), cmyk.as_ref(), d.doc.mode).map(Some);
+    }
     adjustment_eyedropper(kind, &base, picker, sample, d.doc.mode).map(Some)
+}
+
+/// Refuses a Levels pick on a CMYK colour set without the cyan, magenta or yellow ink (#25748): the three points set
+/// those inks' rows and never the black ink's, so the pick would change nothing there and be reported as applied.
+pub fn check_cmyk_pick_target(colors: crate::state::ColorChannels) -> Result<()> {
+    if colors.indices().any(|k| k < 3) {
+        return Ok(());
+    }
+    Err(bad(EYEDROPPER, "the CMYK points set the cyan, magenta and yellow inks, which the target leaves out"))
+}
+
+/// What `image.adjustments.levels` refuses about an `eyedropper` in a CMYK or Lab document from its params alone (#25748):
+/// the Neutral Gray point in Lab, a CMYK colour set without cyan, magenta or yellow, a Lab one without Lightness. The
+/// dispatcher runs it before a floating selection drops, so a refused pick leaves the piece floating; `run` repeats the
+/// target checks on the Levels it resolved. A pick on a mask, alpha channel or Quick Mask, or without an `eyedropper`,
+/// passes.
+pub(crate) fn levels_pick_refusal(s: &crate::Session, p: &Value) -> Result<()> {
+    let Some(e) = p.get("eyedropper").filter(|e| !e.is_null()) else { return Ok(()) };
+    let Some(mode) = s.active().map(|st| st.doc.mode).filter(|mode| matches!(mode, ColorMode::Cmyk | ColorMode::Lab)) else { return Ok(()) };
+    if crate::channel_cmds::gray_target(p).is_some() {
+        return Ok(());
+    }
+    let picker = match e.get("point").and_then(Value::as_str) {
+        Some("black") => Some(CurvesEyedropper::Black),
+        Some("gray") => Some(CurvesEyedropper::NeutralGray),
+        Some("white") => Some(CurvesEyedropper::White),
+        _ => None,
+    };
+    if let Some(picker) = picker {
+        check_eyedropper("levels eyedropper", picker, [0.0; 3], mode, true)?;
+    }
+    let Some(colors) = crate::color_channels::target(s, p)? else { return Ok(()) };
+    match mode {
+        ColorMode::Cmyk => check_cmyk_pick_target(colors),
+        _ => check_lab_pick_target(colors),
+    }
+}
+
+/// Refuses a Levels pick on a Lab colour set without Lightness (#25748): the black and white points set that row alone.
+fn check_lab_pick_target(colors: crate::state::ColorChannels) -> Result<()> {
+    if colors.indices().any(|k| k == 0) {
+        return Ok(());
+    }
+    Err(bad(EYEDROPPER, "the Lab black and white points set Lightness, which the target leaves out"))
+}
+
+/// The params of a Levels pick on the Lab colour set `colors` (#25748): `p` without its
+/// `eyedropper`, with the Lightness row of the pick `adj` named, so the set keeps it beside `p`'s
+/// combined record. The pick moves Lightness alone, so a set without Lightness is refused instead
+/// of reported as applied. Without a `lightness` record the pick is taken on the Lightness row as
+/// [`crate::color_channels::tone_adjustment`] reads it: for Lightness alone the top-level record
+/// with `gray` over it; in a set of several components, where those are the combined record, a
+/// row of its own.
+pub(crate) fn lab_set_pick_params(s: &crate::Session, kind: &str, p: &Value, adj: &Adjustment, colors: crate::state::ColorChannels) -> Result<Value> {
+    check_lab_pick_target(colors)?;
+    let own;
+    let adj = if p.get("lightness").is_none_or(Value::is_null) {
+        let mut q = p.clone();
+        if let Some(o) = q.as_object_mut() {
+            o.remove("eyedropper");
+        }
+        let unpicked = from_command_params(kind, &q, None, ColorMode::Lab)?;
+        let unpicked = crate::color_channels::tone_adjustment(kind, &q, unpicked, ColorMode::Lab, colors)?;
+        let row = to_params(&unpicked).get("lightness").cloned();
+        if let (Some(o), Some(row), Some(eyedropper)) = (q.as_object_mut(), row, p.get("eyedropper")) {
+            o.retain(|k, _| !matches!(k.as_str(), "inBlack" | "gamma" | "inWhite" | "outBlack" | "outWhite" | "gray"));
+            o.insert("lightness".to_owned(), row);
+            o.insert("eyedropper".to_owned(), eyedropper.clone());
+        }
+        own = destructive_eyedropper(s, kind, &q)?.ok_or_else(|| bad(EYEDROPPER, "missing eyedropper"))?;
+        &own
+    } else {
+        adj
+    };
+    let mut tone = p.clone();
+    if let (Value::Object(tone), Value::Object(picked)) = (&mut tone, to_params(adj)) {
+        tone.remove("eyedropper");
+        if let Some(row) = picked.get("lightness") {
+            tone.insert("lightness".to_owned(), row.clone());
+        }
+    }
+    Ok(tone)
 }
 
 /// The Image > Adjustments picker: a mask/alpha/Quick Mask is sampled directly in gray levels,
@@ -983,21 +1688,146 @@ pub fn layer_eyedropper(s: &crate::Session, layer: photocraft_doc::LayerId, p: &
     let Some(e) = p.get("eyedropper") else { return Ok(None) };
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let l = d.doc.layer(layer).ok_or(EngineError::NoLayer(layer))?;
-    let (kind, adj) = match &l.content {
-        photocraft_doc::LayerContent::Adjustment(adj @ Adjustment::Curves { .. }) => ("curves", adj),
-        photocraft_doc::LayerContent::Adjustment(adj @ Adjustment::Levels { .. }) => ("levels", adj),
-        _ => return Err(bad(EYEDROPPER, "`eyedropper` applies to Levels and Curves adjustment layers only")),
-    };
     let mut rest = p.clone();
     if let Some(o) = rest.as_object_mut() {
         o.remove("eyedropper");
     }
-    let current = if user_keys(&rest).is_empty() { adj.clone() } else { from_params(kind, &rest, Some(adj), d.doc.mode)? };
+    let (kind, adj) = match &l.content {
+        photocraft_doc::LayerContent::Adjustment(adj @ Adjustment::Curves { .. }) => ("curves", adj),
+        photocraft_doc::LayerContent::Adjustment(adj @ Adjustment::Levels { .. }) => ("levels", adj),
+        photocraft_doc::LayerContent::Adjustment(adj @ Adjustment::Vibrance { .. }) => return white_balance(&d.doc, layer, adj, &rest, e).map(Some),
+        _ => return Err(bad(EYEDROPPER, "`eyedropper` applies to Levels, Curves and Vibrance adjustment layers only")),
+    };
+    if e.get("point").and_then(Value::as_str) == Some(WHITE_BALANCE) {
+        return Err(bad(EYEDROPPER, "`eyedropper.point` \"whiteBalance\" applies to Vibrance layers only"));
+    }
+    let current = if user_keys(&rest).is_empty() { adj.clone() } else { from_command_params(kind, &rest, Some(adj), d.doc.mode)? };
     let (picker, sample) = eyedropper_sample(&d.doc, Some(layer), e, None)?;
+    if kind == "levels" {
+        let cmyk = photocraft_compose::cmyk_space(&d.doc);
+        return levels_eyedropper_rows(&to_params(&current), picker, sample, levels_native_sample(&d.doc, Some(layer), e), cmyk.as_ref(), d.doc.mode).map(Some);
+    }
     adjustment_eyedropper(kind, &to_params(&current), picker, sample, d.doc.mode).map(Some)
 }
 
 const EYEDROPPER: &str = "eyedropper";
+
+/// The `eyedropper.point` of the Vibrance Properties' White balance button (#18838).
+pub const WHITE_BALANCE: &str = "whiteBalance";
+
+/// Whether `doc` takes the Vibrance White balance eyedropper (#18838): Temperature and Tint change its
+/// pixels (8- and 16-bit RGB).
+pub fn white_balance_applies(doc: &photocraft_doc::Document) -> bool {
+    photocraft_compose::adjust::temperature_tint::applies(1.0, 0.0, Some(doc.depth), doc.mode)
+}
+
+/// The White balance eyedropper of Vibrance layer `layer` (#18838): the Temperature and Tint that turn
+/// the sample (the image below the layer, as for Levels) neutral through the layer, with `rest` merged
+/// over the layer's Vibrance first; Vibrance and Saturation stay. Refused where Temperature and Tint do
+/// nothing: outside 8- and 16-bit RGB.
+fn white_balance(doc: &photocraft_doc::Document, layer: photocraft_doc::LayerId, adj: &Adjustment, rest: &Value, e: &Value) -> Result<Adjustment> {
+    if e.get("point").and_then(Value::as_str) != Some(WHITE_BALANCE) {
+        return Err(bad(EYEDROPPER, "`eyedropper.point` must be \"whiteBalance\" on a Vibrance layer"));
+    }
+    if !white_balance_applies(doc) {
+        return Err(bad(EYEDROPPER, "White balance needs an 8- or 16-bit RGB document"));
+    }
+    let current = if user_keys(rest).is_empty() { adj.clone() } else { from_params("vibrance", rest, Some(adj), doc.mode)? };
+    let Adjustment::Vibrance { vibrance, saturation, use_legacy, .. } = current else {
+        return Err(bad(EYEDROPPER, "expected a Vibrance adjustment"));
+    };
+    // The layer's own input: the layers below it only, not what is composited over it, and before the
+    // groups around it mix their result into the outside backdrop.
+    let input = layer_input_document(doc, layer);
+    let sample = eyedropper_color(&input, Some(layer), e, None, crate::sample_cmds::SampleLayers::CurrentAndBelow)?;
+    if sample.iter().any(|v| !v.is_finite() || !(0.0..=1.0).contains(v)) {
+        return Err(bad(EYEDROPPER, "sample components must be finite and in 0..1"));
+    }
+    let (temperature, tint) = photocraft_compose::adjust::temperature_tint::white_balance(sample, vibrance, saturation, use_legacy, Some(doc.depth))
+        .ok_or_else(|| EngineError::Other("the Temperature and Tint responses are unavailable".into()))?;
+    Ok(Adjustment::Vibrance { vibrance, saturation, temperature: temperature as f32, tint: tint as f32, use_legacy })
+}
+
+/// `doc` with the groups around `layer` made neutral: full opacity and fill, no masks, effects or
+/// Blend If, and a group the compositor renders isolated blending Normal (a pass-through group that
+/// composites into its backdrop stays pass-through). The compositor applies those after the group's
+/// children, so with them gone the image at `layer` (the layers below it, see
+/// [`crate::sample_cmds::SampleLayers::CurrentAndBelow`]) is the buffer the layer receives rather than
+/// the group's mix of it with what lies outside. The innermost isolated group starts from
+/// transparency, so everything outside it is hidden too: a half-transparent child there is sampled
+/// as the layer receives it, not over the layers outside the group.
+fn layer_input_document(doc: &photocraft_doc::Document, layer: photocraft_doc::LayerId) -> photocraft_doc::Document {
+    let mut input = doc.clone();
+    let walk = doc.walk();
+    let Some(path) = walk.iter().find(|(_, _, l)| l.id == layer).map(|(p, _, _)| p.clone()) else { return input };
+    let mut innermost_isolated = None;
+    for depth in 1..path.len() {
+        let at = path.get(..depth).unwrap_or_default();
+        let Some(original) = doc.layer_at(at) else { continue };
+        let isolated = !passes_through(doc, &walk, at, original);
+        if let Some(group) = input.layer_at_mut(at) {
+            group.opacity = 1.0;
+            group.fill_opacity = 1.0;
+            group.mask = None;
+            group.vector_mask = None;
+            group.effects = Default::default();
+            group.blend_if = Default::default();
+            if isolated {
+                group.blend = photocraft_color::BlendMode::Normal;
+                innermost_isolated = Some(depth);
+            }
+        }
+    }
+    if let Some(depth) = innermost_isolated {
+        let scope = path.get(..depth).unwrap_or_default();
+        // Everything that is neither inside the isolated group nor one of the groups holding it.
+        for (p, _, _) in &walk {
+            if !p.starts_with(scope)
+                && !scope.starts_with(p)
+                && let Some(l) = input.layer_at_mut(p)
+            {
+                l.visible = false;
+            }
+        }
+        // The isolated group and the groups holding it no longer clip to a base outside: that base is
+        // hidden now, and a hidden base hides its whole clipped run. Clipping inside the group stays.
+        for k in 1..=depth {
+            if let Some(l) = input.layer_at_mut(path.get(..k).unwrap_or_default()) {
+                l.clipped = false;
+            }
+        }
+    }
+    input
+}
+
+/// Whether the compositor draws group `group` (at `path`) straight into its backdrop rather than
+/// isolated: the conditions of its pass-through path (`photocraft_compose`'s `composite_layer`):
+/// Pass Through, no frame, full fill, no effects, no Blend If, and not the base of a visible
+/// clipping group while it holds an adjustment layer.
+fn passes_through(
+    doc: &photocraft_doc::Document,
+    walk: &[(photocraft_doc::LayerPath, usize, &photocraft_doc::Layer)],
+    path: &[usize],
+    group: &photocraft_doc::Layer,
+) -> bool {
+    let photocraft_doc::LayerContent::Group(g) = &group.content else { return false };
+    let Some((&index, parent)) = path.split_last() else { return false };
+    // The layers clipped to the group: the siblings right after it with the clipping flag.
+    let mut siblings: Vec<(usize, &photocraft_doc::Layer)> = walk
+        .iter()
+        .filter(|(p, _, _)| p.len() == path.len() && p.starts_with(parent) && p.last().is_some_and(|&i| i > index))
+        .filter_map(|(p, _, l)| p.last().map(|&i| (i, *l)))
+        .collect();
+    siblings.sort_by_key(|(i, _)| *i);
+    let clipped_visible = siblings.iter().map(|(_, l)| l).take_while(|l| l.clipped).any(|l| l.visible);
+    let holds_adjustment = g.children.iter().any(|c| c.visible && matches!(c.content, photocraft_doc::LayerContent::Adjustment(_)));
+    group.frame.is_none()
+        && group.blend == photocraft_color::BlendMode::PassThrough
+        && group.fill_opacity >= 1.0
+        && !photocraft_compose::effects::has_effects(group)
+        && !(clipped_visible && holds_adjustment)
+        && !photocraft_compose::blend_if_active(group, doc.mode)
+}
 
 /// The picker and sample of an `eyedropper` param; `at` samples `doc` with layer `hide` hidden.
 fn eyedropper_sample(
@@ -1013,6 +1843,20 @@ fn eyedropper_sample(
         Some("white") => CurvesEyedropper::White,
         _ => return Err(bad(CMD, "`eyedropper.point` must be \"black\", \"gray\" or \"white\"")),
     };
+    Ok((picker, eyedropper_color(doc, hide, e, gray, crate::sample_cmds::SampleLayers::All)?))
+}
+
+/// The sample of an `eyedropper` param (its `color`, or the image at `at`), whatever its `point`; `at`
+/// samples `doc` with layer `hide` hidden, through `which` with `hide` as the active layer
+/// (`CurrentAndBelow`: only the layers below it).
+fn eyedropper_color(
+    doc: &photocraft_doc::Document,
+    hide: Option<photocraft_doc::LayerId>,
+    e: &Value,
+    gray: Option<&photocraft_raster::Surface>,
+    which: crate::sample_cmds::SampleLayers,
+) -> Result<[f32; 3]> {
+    const CMD: &str = EYEDROPPER;
     let triple = |v: &Value| -> Option<[f64; 3]> {
         let a = v.as_array().filter(|a| a.len() == 3)?;
         Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2)?.as_f64()?])
@@ -1028,8 +1872,9 @@ fn eyedropper_sample(
             return Err(bad(CMD, "`eyedropper.at` is outside the image"));
         }
         let size = crate::sample_cmds::size_param(CMD, e)?;
+        let zoom = crate::sample_cmds::zoom_param(CMD, e)?;
         if let Some(surface) = gray {
-            let area = crate::sample_cmds::sample_rect(x, y, size, doc.bounds()).ok_or_else(|| bad(CMD, "invalid sample area"))?;
+            let area = crate::sample_cmds::sample_rect_at(x, y, size, zoom, doc.bounds()).ok_or_else(|| bad(CMD, "invalid sample area"))?;
             let mut sum = 0.0f64;
             for y in area.y0..area.y1 {
                 for x in area.x0..area.x1 {
@@ -1049,7 +1894,7 @@ fn eyedropper_sample(
             let mut encoded = [0u8; 4];
             photocraft_color::write_sample(&mut encoded, depth, 0, mean);
             let mean = photocraft_color::read_sample(&encoded, depth, 0);
-            return Ok((picker, [mean; 3]));
+            return Ok([mean; 3]);
         }
         let all = crate::sample_cmds::SampleLayers::All;
         let [r, g, b, a] = match hide {
@@ -1058,9 +1903,9 @@ fn eyedropper_sample(
                 if let Some(l) = below.layer_mut(id) {
                     l.visible = false;
                 }
-                crate::sample_cmds::sample_color(&below, None, x, y, size, all)
+                crate::sample_cmds::sample_color_at(&below, Some(id), x, y, size, zoom, which)
             }
-            None => crate::sample_cmds::sample_color(doc, None, x, y, size, all),
+            None => crate::sample_cmds::sample_color_at(doc, None, x, y, size, zoom, all),
         };
         if a <= 0.0 {
             return Err(bad(CMD, "the sampled pixel is transparent"));
@@ -1069,28 +1914,68 @@ fn eyedropper_sample(
     } else {
         return Err(bad(CMD, "`eyedropper` needs `at` [x, y] or `color` [r, g, b]"));
     };
-    Ok((picker, sample))
+    Ok(sample)
 }
 
-/// `[[in, out], …]` in 0..255: sorted by input, duplicates collapsed, 2..=19 points.
-pub fn parse_curve(cmd: &str, key: &str, v: &Value) -> Result<Vec<CurvePoint>> {
-    let err = || bad(cmd, format!("`{key}` must be an array of 2..={MAX_CURVE_POINTS} [input, output] pairs in 0..255"));
+/// Who wrote the `[[in, out], …]` array [`parse_curve`] is reading: points a command was given, or
+/// points the engine's own serializer wrote for a curve it holds.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CurveSource {
+    /// Points named by a script, an action step or an MCP call: 2..=16 of them, as the reference.
+    Params,
+    /// Points [`curve_arr`] wrote for a curve the engine holds, read back to check that the curve
+    /// survives the round trip: those may run to [`MAX_CURVE_POINTS`], the limit of a curve a file
+    /// carries or the engine's own edits place.
+    Serialized,
+}
+
+/// `[[in, out], …]` in 0..255 as a command names them: sorted by input, the later of two points
+/// closer than half a level wins, 2..=16 points with fractions truncated to whole levels
+/// ([`CurveSource::Params`]) or 2..=19 points at the precision they were written
+/// ([`CurveSource::Serialized`], which [`curve_arr`] writes at hundredths of a level).
+pub fn parse_curve(cmd: &str, key: &str, v: &Value, source: CurveSource) -> Result<Vec<CurvePoint>> {
+    let limit = match source {
+        CurveSource::Params => MAX_CURVE_PARAM_POINTS,
+        CurveSource::Serialized => MAX_CURVE_POINTS,
+    };
+    let err = || bad(cmd, format!("`{key}` must be an array of 2..={limit} [input, output] pairs in 0..255"));
     let a = v.as_array().ok_or_else(err)?;
-    if a.len() < 2 || a.len() > 64 {
+    if a.len() < 2 || a.len() > limit {
         return Err(err());
     }
-    let mut pts = Vec::with_capacity(a.len());
+    let mut given: Vec<[f64; 2]> = Vec::with_capacity(a.len());
     for q in a {
         let q = q.as_array().filter(|q| q.len() == 2).ok_or_else(err)?;
         // Like Photoshop, a point outside 0..255 is refused rather than moved onto the edge.
         let level = |v: Option<&Value>| v.and_then(Value::as_f64).filter(|v| (-1e-6..=255.0 + 1e-6).contains(v));
-        let x = level(q.first()).ok_or_else(err)?;
-        let y = level(q.get(1)).ok_or_else(err)?;
-        pts.push(CurvePoint { input: (x as f32).clamp(0.0, 255.0) / 255.0, output: (y as f32).clamp(0.0, 255.0) / 255.0 });
+        given.push([level(q.first()).ok_or_else(err)?, level(q.get(1)).ok_or_else(err)?]);
     }
-    pts.sort_by(|a, b| a.input.total_cmp(&b.input));
-    pts.dedup_by(|later, earlier| (later.input - earlier.input).abs() < CURVE_POINT_DUPLICATE_DISTANCE);
-    if pts.len() < 2 || pts.len() > MAX_CURVE_POINTS {
+    let point = |p: &[f64; 2]| CurvePoint { input: (p[0] as f32).clamp(0.0, 255.0) / 255.0, output: (p[1] as f32).clamp(0.0, 255.0) / 255.0 };
+    // Sort by input - a stable sort keeps points at one input in the order they were given - and
+    // let each point replace its neighbour closer than half a level: the reference keeps the point
+    // given last at one input, so the later of two duplicates wins.
+    let collapse = |mut pairs: Vec<[f64; 2]>| {
+        pairs.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut kept: Vec<[f64; 2]> = Vec::with_capacity(pairs.len());
+        for p in pairs {
+            match kept.last_mut() {
+                Some(last) if (point(&p).input - point(last).input).abs() < CURVE_POINT_DUPLICATE_DISTANCE => *last = p,
+                _ => kept.push(p),
+            }
+        }
+        kept
+    };
+    // The reference truncates fractional coordinates of what a command is given to whole levels:
+    // `127.5,160.4` acts as `127,160`. Points the engine wrote itself (an eyedropper's anchor sits at
+    // the sampled level, hundredths of a level) keep their precision.
+    if source == CurveSource::Params {
+        for p in &mut given {
+            *p = p.map(f64::trunc);
+        }
+    }
+    let given = collapse(given);
+    let pts = given.iter().map(point).collect::<Vec<_>>();
+    if pts.len() < 2 {
         return Err(err());
     }
     Ok(pts)
@@ -1112,7 +1997,10 @@ fn parse_curve_in(cmd: &str, key: &str, v: &Value, pencil: bool) -> Result<Vec<C
         let map = parse_map(cmd, key, v)?;
         Ok(if pencil { map } else { map_to_points(&map) })
     } else {
-        let pts = parse_curve(cmd, key, v)?;
+        // Both what a command names and what the engine serialized arrive here (`from_params` is
+        // also the inverse of `to_params`), so the wide limit and the written precision apply;
+        // [`from_command_params`] holds a command's own params to the reference's rules first.
+        let pts = parse_curve(cmd, key, v, CurveSource::Serialized)?;
         Ok(if pencil { points_to_map(&pts) } else { pts })
     }
 }
@@ -1181,8 +2069,8 @@ fn levels_obj(c: &LevelsChannel) -> Value {
 
 /// `[[location 0..1, colour], …]` (colour as for `color`), sorted by location.
 fn gradient_stops(cmd: &str, v: &Value) -> Result<Vec<(f32, [f32; 3])>> {
-    let err = || bad(cmd, "`stops` must be an array of 2..=64 [location 0..1, colour] pairs");
-    let a = v.as_array().filter(|a| (2..=64).contains(&a.len())).ok_or_else(err)?;
+    let err = || bad(cmd, "`stops` must be an array of 1..=64 [location 0..1, colour] pairs");
+    let a = v.as_array().filter(|a| (1..=64).contains(&a.len())).ok_or_else(err)?;
     let mut out = Vec::with_capacity(a.len());
     for s in a {
         let (t, c) = match s {
@@ -1198,6 +2086,13 @@ fn gradient_stops(cmd: &str, v: &Value) -> Result<Vec<(f32, [f32; 3])>> {
     Ok(out)
 }
 
+/// Keep a flat ramp editable and writable in formats that require at least two stops.
+fn expand_single_stop(stops: &mut Vec<(f32, [f32; 3])>) -> bool {
+    let [(_, color)] = stops.as_slice() else { return false };
+    *stops = vec![(0.0, *color), (1.0, *color)];
+    true
+}
+
 /// A Gradient Map's Photoshop gradient as params: `{"stops": [[location, "#rrggbb"], …],
 /// "midpoints": [0.05..0.95 per segment], "smoothness": 0..1, "method": name}`.
 pub fn source_params(src: &photocraft_doc::adjust::GradientSource) -> Value {
@@ -1209,8 +2104,62 @@ pub fn source_params(src: &photocraft_doc::adjust::GradientSource) -> Value {
     })
 }
 
-/// [`source_params`] read back, checked: 2..=64 stops (sorted), one midpoint (0.05..0.95) per
-/// segment (default halfway), Smoothness 0..1 (default 0), a known method (default classic).
+/// What an adjustment command has to say about params [`from_params`] takes another way than they
+/// read: a Gradient Map `source.method` that names no method draws Classic, as in the reference
+/// application (#14704), and the command's result says so in `warnings`.
+pub fn warnings(kind: &str, p: &Value) -> Vec<String> {
+    if kind == "rawDevelop" {
+        return raw_develop_warnings(p);
+    }
+    if kind != "gradientMap" {
+        return Vec::new();
+    }
+    let method = p.get("source").and_then(|s| s.get("method")).filter(|m| !m.is_null());
+    method
+        .filter(|m| m.as_str().and_then(Method::from_name).is_none())
+        .map(|m| format!("unknown `source.method` {m}: the gradient uses classic (the methods are classic, perceptual, linear and smooth)"))
+        .into_iter()
+        .collect()
+}
+
+/// The RAW Develop controls `p` sets that a RAW Develop layer keeps but doesn't apply yet (#1755): those that need the
+/// whole image or neighbouring pixels ([`photocraft_algo::camera_raw::FRAME_CONTROLS`]), which a render tile doesn't hold.
+/// A control counts by the value the layer keeps, read and clamped as the command reads it, so one clamped to neutral
+/// (`"noiseLuminance": -10` keeps 0) is not reported. Only the frame controls `p` gives are read, so a key the command
+/// ignores (a null, here or inside a grade wheel) doesn't hide the others.
+fn raw_develop_warnings(p: &Value) -> Vec<String> {
+    let given: Map<String, Value> = photocraft_algo::camera_raw::FRAME_CONTROLS
+        .iter()
+        .filter_map(|(key, _)| p.get(*key).filter(|v| !v.is_null()).map(|v| ((*key).to_string(), v.clone())))
+        .collect();
+    if given.is_empty() {
+        return Vec::new();
+    }
+    let Ok(read) = crate::lens_cmds::raw_params("rawDevelop", &Value::Object(given)) else { return Vec::new() };
+    let unapplied = photocraft_algo::camera_raw::frame_controls_set(&read);
+    if unapplied.is_empty() {
+        return Vec::new();
+    }
+    vec![format!(
+        "a RAW Develop layer doesn't apply {} yet (they need the whole image or neighbouring pixels): the layer keeps the values, the composite leaves them out",
+        unapplied.join(", ")
+    )]
+}
+
+/// An adjustment command's `result` with its [`warnings`], unchanged when there are none.
+pub(crate) fn with_warnings(mut result: Value, warnings: Vec<String>) -> Value {
+    if !warnings.is_empty() {
+        if !result.is_object() {
+            result = json!({});
+        }
+        result["warnings"] = json!(warnings);
+    }
+    result
+}
+
+/// [`source_params`] read back, checked: 1..=64 stops (sorted), one midpoint (0.05..0.95) per
+/// segment (default halfway), Smoothness 0..1 (default 0). Omitted methods use Classic, and so do
+/// unknown ones, which [`warnings`] reports.
 fn gradient_source(cmd: &str, v: &Value) -> Result<photocraft_doc::adjust::GradientSource> {
     let o = v.as_object().ok_or_else(|| bad(cmd, "`source` must be {stops, midpoints?, smoothness?, method?}"))?;
     let stops = gradient_stops(cmd, o.get("stops").ok_or_else(|| bad(cmd, "`source.stops` is missing"))?)?;
@@ -1219,7 +2168,7 @@ fn gradient_source(cmd: &str, v: &Value) -> Result<photocraft_doc::adjust::Gradi
         None | Some(Value::Null) => vec![0.5; segments],
         Some(Value::Array(a)) if a.len() == segments => a
             .iter()
-            .map(|m| m.as_f64().filter(|m| m.is_finite() && (0.05..=0.95).contains(m)).map(|m| m as f32))
+            .map(|m| m.as_f64().filter(|m| m.is_finite() && *m <= 0.95).map(|m| m.max(0.05) as f32))
             .collect::<Option<Vec<f32>>>()
             .ok_or_else(|| bad(cmd, "`source.midpoints` must be numbers in 0.05..0.95"))?,
         Some(_) => return Err(bad(cmd, format!("`source.midpoints` must hold {segments} numbers, one per segment"))),
@@ -1228,12 +2177,7 @@ fn gradient_source(cmd: &str, v: &Value) -> Result<photocraft_doc::adjust::Gradi
         None | Some(Value::Null) => 0.0,
         Some(s) => s.as_f64().filter(|s| s.is_finite() && (0.0..=1.0).contains(s)).ok_or_else(|| bad(cmd, "`source.smoothness` must be 0..1"))? as f32,
     };
-    let method = match o.get("method").and_then(Value::as_str) {
-        None => "classic".to_string(),
-        Some(m) => photocraft_io::gradient_bake::Method::from_name(m)
-            .map(|m| m.name().to_string())
-            .ok_or_else(|| bad(cmd, "`source.method` must be classic, perceptual, linear or smooth"))?,
-    };
+    let method = o.get("method").and_then(Value::as_str).and_then(Method::from_name).unwrap_or(Method::Classic).name().to_string();
     Ok(photocraft_doc::adjust::GradientSource { stops, midpoints, smoothness, method })
 }
 
@@ -1250,4 +2194,32 @@ pub fn user_keys(p: &Value) -> Map<String, Value> {
 }
 
 #[cfg(test)]
+mod curves_point_params_tests;
+#[cfg(test)]
+mod gradient_map_midpoint_clamp_tests;
+#[cfg(test)]
+mod gradient_map_script_params_tests;
+#[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod brightness_contrast_limits_tests;
+
+#[cfg(test)]
+mod gradient_map_default_gradient_tests;
+
+#[cfg(test)]
+mod gradient_map_layer_default_tests;
+
+#[cfg(test)]
+mod hue_saturation_sets_tests;
+
+#[cfg(test)]
+mod levels_degenerate_input_tests;
+#[cfg(test)]
+#[path = "levels_white_eyedropper_gamma_tests.rs"]
+mod levels_white_eyedropper_gamma_tests;
+
+#[cfg(test)]
+#[path = "photo_filter_presets_tests.rs"]
+mod photo_filter_presets_tests;

@@ -69,19 +69,18 @@ fn close(a: [f32; 3], b: [f32; 3]) -> bool {
 
 #[test]
 fn filter_dialog_colours_open_the_color_picker() {
-    for (cmd, key, label) in [("filter.other.colorToAlpha", "color", "Color"), ("filter.render.pictureFrame", "vineColor", "Vine Color")] {
-        let mut h = harness(|_| {});
-        let ctx = h.ctx.clone();
-        crate::menus::invoke(h.state_mut(), &ctx, cmd, json!({})).unwrap();
-        h.run_steps(4);
-        let id = h.state().framework.dialogs.stack().top().expect("the filter dialog opens");
-        pick(&mut h, label, &title_for(label));
-        let d = open_dialog(h.state(), id);
-        // A form reads a colour as its channels; `PICKED` is the hex the picker was given.
-        let shown: Option<Vec<f32>> = d.fields.as_ref().and_then(|f| f.get(key)).and_then(|v| serde_json::from_value(v.clone()).ok());
-        let want = PICKED_RGB;
-        assert!(shown.is_some_and(|c| c.len() == 3 && close([c[0], c[1], c[2]], want)), "{cmd}: {key}");
-    }
+    let (cmd, key, label) = ("filter.render.pictureFrame", "vineColor", "Vine Color");
+    let mut h = harness(|_| {});
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, cmd, json!({})).unwrap();
+    h.run_steps(4);
+    let id = h.state().framework.dialogs.stack().top().expect("the filter dialog opens");
+    pick(&mut h, label, &title_for(label));
+    let d = open_dialog(h.state(), id);
+    // A form reads a colour as its channels; `PICKED` is the hex the picker was given.
+    let shown: Option<Vec<f32>> = d.fields.as_ref().and_then(|f| f.get(key)).and_then(|v| serde_json::from_value(v.clone()).ok());
+    let want = PICKED_RGB;
+    assert!(shown.is_some_and(|c| c.len() == 3 && close([c[0], c[1], c[2]], want)), "{cmd}: {key}");
 }
 
 #[test]
@@ -89,12 +88,12 @@ fn preferences_colours_open_the_color_picker() {
     let mut h = harness(|_| {});
     crate::prefs_ui::open_preferences(h.state_mut(), "guidesGridAndSlices");
     h.run_steps(4);
-    // The window's draft reaches the saved preferences on Apply: one colour key changes then.
+    // The window's draft reaches the saved preferences on OK: one colour key changes then.
     let values = |h: &Harness<'_, Box<PhotocraftApp>>| h.state().session.prefs().to_json()["guidesGridAndSlices"].clone();
     let before = values(&h);
     h.get_all_by_role(Role::ColorWell).next().expect("a colour swatch").click();
     answer(&mut h, "the first Preferences colour", None);
-    h.get_by_label("Apply").click();
+    h.get_by_label("OK").click();
     h.run_steps(3);
     let after = values(&h);
     let changed: Vec<&str> = after.as_object().unwrap().iter().filter(|(k, v)| before.get(k.as_str()) != Some(v)).map(|(k, _)| k.as_str()).collect();

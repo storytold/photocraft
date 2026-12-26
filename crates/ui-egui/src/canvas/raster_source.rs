@@ -1,9 +1,9 @@
 //! A document's canvas pictures as the framework's raster displays read them: [`PhotoComposite`], the composite with
-//! the live preview and the colour management folded in, and [`ChannelOverlay`], the Channels panel's view, which a
-//! second display draws over the composite or the GPU picture.
+//! the live preview and the colour management folded in, and [`ChannelOverlay`], the Channels panel's view and the
+//! Adjustment Brush's mask tint, which a second display draws over the composite or the GPU picture.
 
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use craft::behavior::PixelSize;
 use craft::ui::canvas::{PixelRect, RasterSource};
@@ -12,7 +12,7 @@ use egui::{Color32, ColorImage};
 use photocraft_engine::display_color::CanvasDisplay;
 
 use super::channel_view::Overlay;
-use super::display::{LiveProposal, cache_key, display_image};
+use super::display::{BakedChecker, LiveProposal, cache_key, display_image};
 use super::textures::{CanvasPicture, ProxyPreview, canvas_picture, damage_since};
 use super::{Document, PhotocraftApp};
 use photocraft_geom::Rect as DRect;
@@ -21,8 +21,15 @@ use photocraft_geom::Rect as DRect;
 /// detail textures may each lag a few passes behind.
 const LOG_LEN: usize = 8;
 
+mod unmixed;
+use unmixed::Unmixed;
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "../tools/adjustment_brush_overlay_tests.rs"]
+mod adjustment_brush_overlay_tests;
 
 /// What a source's picture showed at one [`Revision`]: the state [`damage_since`] compares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,16 +42,22 @@ pub(crate) struct Shown {
     bounds: DRect,
     /// The picture is a preview reduced for a zoomed-out view, in its own pixels.
     reduced: bool,
+    /// Reduced reads sample one document pixel per texel instead of averaging (View › Pixel Art Preview, #9831), so a
+    /// switch gives the source another revision and the display keeps no texels read the other way.
+    sampled: bool,
+    /// The checkerboard mixed into the texels, so other cells or colours give another revision; the composite under
+    /// them is kept ([`Unmixed`]).
+    checker: Option<BakedChecker>,
 }
 
 impl Shown {
-    fn of(p: &CanvasPicture, display_key: u64) -> Self {
-        Shown { revision: p.revision, key: p.preview_key ^ display_key, bounds: p.bounds, reduced: p.reduced }
+    fn of(p: &CanvasPicture, display_key: u64, sampled: bool) -> Self {
+        Shown { revision: p.revision, key: p.preview_key ^ display_key, bounds: p.bounds, reduced: p.reduced, sampled, checker: None }
     }
 
     fn revision(&self, id: photocraft_doc::DocId, view: u64) -> Revision {
         let b = self.bounds;
-        Revision::of(&(id.0, self.revision, self.key, view, (b.x0, b.y0, b.x1, b.y1), self.reduced))
+        Revision::of(&(id.0, self.revision, self.key, view, (b.x0, b.y0, b.x1, b.y1), self.reduced, self.sampled, self.checker))
     }
 }
 
@@ -89,6 +102,8 @@ impl<S: Copy> SourceLog<S> {
 pub(crate) struct SourceLogs {
     composite: SourceLog<Shown>,
     overlay: SourceLog<OverlayShown>,
+    /// The CPU canvas's composite before the checkerboard is mixed into it.
+    unmixed: Mutex<Unmixed>,
 }
 
 impl SourceLogs {
@@ -112,6 +127,18 @@ impl SourceLogs {
                 shown.picture.key = 0;
             }
         }
+        if let Ok(unmixed) = self.unmixed.get_mut() {
+            unmixed.shown_as_document(display_key, was_preview);
+        }
+    }
+
+    /// Lets go of the unmixed composite, unless a canvas has read from it since the pass before `pass`.
+    pub(crate) fn release_unmixed(&mut self, pass: u64) {
+        if let Ok(unmixed) = self.unmixed.get_mut()
+            && unmixed.used.saturating_add(1) < pass
+        {
+            *unmixed = Unmixed::default();
+        }
     }
 }
 
@@ -130,8 +157,7 @@ struct Picture<'a> {
 }
 
 impl<'a> Picture<'a> {
-    fn new(app: &'a PhotocraftApp, idx: usize, p: CanvasPicture, display_key: u64) -> Self {
-        let shown = Shown::of(&p, display_key);
+    fn new(app: &'a PhotocraftApp, idx: usize, p: CanvasPicture, display_key: u64, shown: Shown) -> Self {
         Picture { app, idx, doc: p.doc, now: (p.revision, p.preview_key), display_key, last_damage: p.last_damage, shown }
     }
 
@@ -141,8 +167,9 @@ impl<'a> Picture<'a> {
 
     /// What changed since a picture of this source showed `seen`.
     fn damage(&self, seen: Shown) -> Option<PixelRect> {
-        // A reduced or moved picture is in other pixels than the document's damage.
-        if seen.reduced || self.shown.reduced || seen.bounds != self.shown.bounds {
+        // A reduced or moved picture is in other pixels than the document's damage, and texels read sampled are other
+        // pixels than texels read averaged.
+        if seen.reduced || self.shown.reduced || seen.bounds != self.shown.bounds || seen.sampled != self.shown.sampled || seen.checker != self.shown.checker {
             return None;
         }
         let r = damage_since(self.app, self.idx, (seen.revision, seen.key), self.now, self.display_key, self.last_damage)?;
@@ -183,6 +210,9 @@ pub(crate) struct PhotoComposite<'a> {
     display: Option<Arc<CanvasDisplay>>,
     revision: Revision,
     log: Option<&'a SourceLog<Shown>>,
+    part: Option<DRect>,
+    /// Where the composite is kept without the cells, for a view that mixes a checkerboard into it.
+    unmixed: Option<&'a Mutex<Unmixed>>,
 }
 
 /// A [`PhotoComposite`] prepared for this pass with the app borrowed mutably (the picture brought up to date, the
@@ -193,30 +223,103 @@ pub(crate) struct CompositePrep {
     display: Option<Arc<CanvasDisplay>>,
     revision: Revision,
     log_key: (photocraft_doc::DocId, u32),
+    shown: Shown,
+    /// The pass, when the composite is kept without the cells.
+    keep: Option<u64>,
+    /// The pixels of the picture's document it shows; `None`: all of them.
+    part: Option<DRect>,
 }
 
 impl CompositePrep {
     /// Document `idx`'s picture on `output` (`None`: the main window's display); `None` when no such document is open.
     /// `live` is the gradient a tool proposes this pass.
     pub(crate) fn new(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, output: Option<u32>, live: LiveProposal<'_>) -> Option<Self> {
+        Self::over_checker(app, ctx, idx, output, live, None, false)
+    }
+
+    /// [`new`](Self::new) for a view at `shown`: its zoom (device pixels per document pixel) and the document area it
+    /// shows. A drag that redraws much of the document then draws that area alone, at the zoom's size
+    /// ([`drag_picture`](super::drag_picture)). The canvas asks through [`in_view_over_checker`](Self::in_view_over_checker).
+    #[cfg(test)]
+    pub(crate) fn in_view(
+        app: &mut PhotocraftApp,
+        ctx: &egui::Context,
+        idx: usize,
+        output: Option<u32>,
+        live: LiveProposal<'_>,
+        shown: Option<(f32, DRect)>,
+    ) -> Option<Self> {
+        Self::in_view_over_checker(app, ctx, idx, output, live, shown, (None, false))
+    }
+
+    /// [`Self::new`] with `checker`, the checkerboard under the picture, mixed into its full-resolution texels, which
+    /// are then opaque. A picture in other pixels than the document's leaves it out. With `keep`, for a view that draws
+    /// a checkerboard, the composite is kept as read before the mix, so other cells need no new one.
+    pub(crate) fn over_checker(
+        app: &mut PhotocraftApp,
+        ctx: &egui::Context,
+        idx: usize,
+        output: Option<u32>,
+        live: LiveProposal<'_>,
+        checker: Option<BakedChecker>,
+        keep: bool,
+    ) -> Option<Self> {
+        Self::in_view_over_checker(app, ctx, idx, output, live, None, (checker, keep))
+    }
+
+    /// `in_view` with a checkerboard as [`over_checker`](Self::over_checker) mixes it, `(checker, keep)`.
+    /// A part of the document is in pixels of its own, so it neither mixes the cells in nor keeps its composite.
+    pub(crate) fn in_view_over_checker(
+        app: &mut PhotocraftApp,
+        ctx: &egui::Context,
+        idx: usize,
+        output: Option<u32>,
+        live: LiveProposal<'_>,
+        shown: Option<(f32, DRect)>,
+        (checker, keep): (Option<BakedChecker>, bool),
+    ) -> Option<Self> {
         let mut p = canvas_picture(app, ctx, idx, output, ProxyPreview::Document, live)?;
         let display = p.display.take();
-        let shown = Shown::of(&p, p.display_key);
-        let revision = shown.revision(p.id, 0);
+        let sampled = app.ui.view.pixel_art_preview;
+        let seen = app.raster_logs.get(&cache_key(p.id, output)).and_then(|l| l.composite.entries.back()).map(|(_, s)| (s.revision, s.key));
+        let part = shown.filter(|_| !sampled).zip(seen).and_then(|(shown, seen)| super::drag_picture::show_part(app, ctx, idx, &mut p, seen, shown));
+        let checker = checker.filter(|_| part.is_none() && !p.reduced && p.bounds == p.doc.bounds());
+        let shown = Shown { checker, ..Shown::of(&p, p.display_key, sampled) };
+        // A part's size follows the zoom, also over the same area.
+        let revision = shown.revision(p.id, part.map_or(0, |part| (u64::from(part.width()) << 32) | u64::from(part.height())));
         let log_key = cache_key(p.id, output);
         app.raster_logs.entry(log_key).or_default().composite.record(revision, shown);
-        Some(CompositePrep { idx, picture: p, display, revision, log_key })
+        let keep = (keep && part.is_none()).then(|| ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT));
+        Some(CompositePrep { idx, picture: p, display, revision, log_key, shown, keep, part })
+    }
+
+    /// Whether the source keeps its composite without the cells.
+    pub(crate) fn keeps_unmixed(&self) -> bool {
+        self.keep.is_some()
     }
 
     /// The source over `app`, the app this was prepared with.
     pub(crate) fn source(self, app: &PhotocraftApp) -> PhotoComposite<'_> {
-        let log = app.raster_logs.get(&self.log_key).map(|l| &l.composite);
+        let logs = app.raster_logs.get(&self.log_key);
         let display_key = self.picture.display_key;
-        PhotoComposite { picture: Picture::new(app, self.idx, self.picture, display_key), display: self.display, revision: self.revision, log }
+        let picture = Picture::new(app, self.idx, self.picture, display_key, self.shown);
+        let unmixed = logs.zip(self.keep).map(|(logs, pass)| {
+            if let Ok(mut unmixed) = logs.unmixed.lock() {
+                unmixed.follow(&picture);
+                unmixed.used = pass;
+            }
+            &logs.unmixed
+        });
+        PhotoComposite { picture, display: self.display, revision: self.revision, log: logs.map(|l| &l.composite), unmixed, part: self.part }
     }
 }
 
 impl<'a> PhotoComposite<'a> {
+    /// Whether it shows a drag's part of the document, in pixels of its own over [`bounds`](Self::bounds).
+    pub(crate) fn is_part(&self) -> bool {
+        self.part.is_some()
+    }
+
     /// Where the picture lies in the document, in document pixels: the document's bounds, or a filter preview's own
     /// area when it is reduced or changes the canvas size (its pixels are then its own, `size` of them over this).
     pub(crate) fn bounds(&self) -> DRect {
@@ -226,7 +329,7 @@ impl<'a> PhotoComposite<'a> {
 
 impl RasterSource for PhotoComposite<'_> {
     fn size(&self) -> PixelSize {
-        self.picture.size()
+        self.part.map_or_else(|| self.picture.size(), |part| PixelSize::new(part.width(), part.height()))
     }
 
     fn revision(&self) -> Revision {
@@ -242,21 +345,86 @@ impl RasterSource for PhotoComposite<'_> {
 
     fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
         let doc = &self.picture.doc;
+        // View › Pixel Art Preview: a reduced texture (a document past the texture side) holds one of the document's
+        // pixels per texel, not their average, as the display then samples it (#9831).
+        let sampled = self.picture.shown.sampled;
+        let (x, y) = self.part.map_or((0, 0), |part| (part.x0, part.y0));
+        let region = PixelRect::new(region.x0 + x, region.y0 + y, region.x1 + x, region.y1 + y);
         self.picture.read(region, factor, out, |area, factor| {
-            let buf = photocraft_compose::render_reduced_by(doc, area, factor);
-            let img = display_image(self.display.as_deref(), &buf);
+            let kept = self.unmixed.and_then(|unmixed| unmixed.lock().ok()?.copy(area, factor));
+            let mut img = kept.unwrap_or_else(|| {
+                let buf =
+                    if sampled { photocraft_compose::render_sampled_by(doc, area, factor) } else { photocraft_compose::render_reduced_by(doc, area, factor) };
+                let img = display_image(self.display.as_deref(), &buf);
+                if let Some(Ok(mut unmixed)) = self.unmixed.map(Mutex::lock) {
+                    unmixed.keep(area, factor, &img);
+                }
+                img
+            });
+            // A reduced texel covers several cells: it stays translucent over the checkerboard the canvas draws.
+            if let Some(checker) = self.picture.shown.checker.filter(|_| factor == 1) {
+                checker.mix_under(&mut img, [area.x0, area.y0]);
+            }
             Some((img.size[0], img.pixels))
         });
     }
 }
 
+/// The Adjustment Brush's Overlay (#12520): a magenta tint over what the active adjustment layer's mask reveals,
+/// scaled by the mask value (white: the full tint, black: none). The tint's colour and opacity were not measured;
+/// this is the layer mask rubylith's 50 %, in magenta. It shows while the Adjustment Brush is the tool and its
+/// Overlay box is ticked, and only over an adjustment layer with a mask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MaskTint {
+    layer: photocraft_doc::LayerId,
+}
+
+impl MaskTint {
+    const OPACITY: f32 = 0.5;
+
+    /// The tint document `idx` shows; `None` while it shows none.
+    fn of(app: &PhotocraftApp, idx: usize) -> Option<Self> {
+        if app.ui.tool != crate::state::Tool::AdjustmentBrush || !app.ui.tool_options.adjustment_brush_overlay {
+            return None;
+        }
+        let st = app.session.documents().get(idx)?;
+        let layer = st.active_layer?;
+        let l = st.doc.layer(layer)?;
+        (matches!(l.content, photocraft_doc::LayerContent::Adjustment(_)) && l.mask.is_some()).then_some(MaskTint { layer })
+    }
+
+    /// Changes with the layer tinted, so another layer redraws everything. The constant ("masktint") keeps it apart
+    /// from a channel view's key alone.
+    fn key(&self) -> u64 {
+        0x6d61_736b_7469_6e74 ^ self.layer.0.rotate_left(29)
+    }
+
+    /// `px` (`r` of `doc` at `factor`, premultiplied; `None`: transparent) with the tint over it. `px` unchanged
+    /// when `doc` has no such layer or mask, as a preview of another layout may not.
+    fn over(&self, doc: &Document, r: DRect, factor: u32, px: Option<Vec<Color32>>) -> Option<Vec<Color32>> {
+        let Some(mask) = doc.layer(self.layer).and_then(|l| l.mask.as_ref()) else { return px };
+        let tint = super::channel_view::mask_px(&mask.surface, r, factor, |g| {
+            let a = (g.clamp(0.0, 1.0) * Self::OPACITY * 255.0 + 0.5) as u8;
+            Color32::from_rgba_premultiplied(a, 0, a, a)
+        });
+        Some(match px {
+            Some(px) => px.into_iter().zip(tint).map(|(under, over)| under.blend(over)).collect(),
+            None => tint,
+        })
+    }
+}
+
 /// Document `idx`'s channel or mask view on one display (Quick Mask, a layer mask, alpha or single colour
-/// channels), drawn by a second `RasterDisplay` over the canvas picture. It shows the live preview the canvas picture
-/// shows, and also an adjustment's proxy preview, which the GPU picture draws and [`PhotoComposite`] does not.
-/// Built once per pass, only while the view is not the plain composite.
+/// channels), and the Adjustment Brush's mask tint over it, drawn by a second `RasterDisplay` over the canvas picture.
+/// It shows the live preview the canvas picture shows, and also an adjustment's proxy preview, which the GPU picture
+/// draws and [`PhotoComposite`] does not. Built once per pass, only while the view is not the plain composite or the
+/// tint shows.
 pub(crate) struct ChannelOverlay<'a> {
     picture: Picture<'a>,
-    overlay: Overlay,
+    overlay: Option<Overlay>,
+    tint: Option<MaskTint>,
+    /// The overlay's key with the tint's folded in.
+    key: u64,
     revision: Revision,
     log: Option<&'a SourceLog<OverlayShown>>,
 }
@@ -265,28 +433,37 @@ pub(crate) struct ChannelOverlay<'a> {
 pub(crate) struct OverlayPrep {
     idx: usize,
     picture: CanvasPicture,
-    overlay: Overlay,
+    overlay: Option<Overlay>,
+    tint: Option<MaskTint>,
+    key: u64,
     revision: Revision,
     log_key: (photocraft_doc::DocId, u32),
 }
 
 impl OverlayPrep {
     /// Document `idx`'s view on `output` (`None`: the main window's display); `None` when no such document is open or
-    /// it shows the plain composite. `live` is the gradient a tool proposes this pass.
+    /// it shows the plain composite and no mask tint. `live` is the gradient a tool proposes this pass.
     pub(crate) fn new(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, output: Option<u32>, live: LiveProposal<'_>) -> Option<Self> {
         let p = canvas_picture(app, ctx, idx, output, ProxyPreview::Preview, live)?;
-        let overlay = Overlay::of(app, idx, &p.doc, output)?;
-        let shown = OverlayShown { picture: Shown::of(&p, 0), view: overlay.key };
-        let revision = shown.picture.revision(p.id, overlay.key);
+        let overlay = Overlay::of(app, idx, &p.doc, output);
+        let tint = MaskTint::of(app, idx);
+        if overlay.is_none() && tint.is_none() {
+            return None;
+        }
+        let key = overlay.as_ref().map_or(0, |o| o.key) ^ tint.map_or(0, |t| t.key());
+        let shown = OverlayShown { picture: Shown::of(&p, 0, false), view: key };
+        let revision = shown.picture.revision(p.id, key);
         let log_key = cache_key(p.id, output);
         app.raster_logs.entry(log_key).or_default().overlay.record(revision, shown);
-        Some(OverlayPrep { idx, picture: p, overlay, revision, log_key })
+        Some(OverlayPrep { idx, picture: p, overlay, tint, key, revision, log_key })
     }
 
     /// The source over `app`, the app this was prepared with.
     pub(crate) fn source(self, app: &PhotocraftApp) -> ChannelOverlay<'_> {
         let log = app.raster_logs.get(&self.log_key).map(|l| &l.overlay);
-        ChannelOverlay { picture: Picture::new(app, self.idx, self.picture, 0), overlay: self.overlay, revision: self.revision, log }
+        let shown = Shown::of(&self.picture, 0, false);
+        let picture = Picture::new(app, self.idx, self.picture, 0, shown);
+        ChannelOverlay { picture, overlay: self.overlay, tint: self.tint, key: self.key, revision: self.revision, log }
     }
 }
 
@@ -304,8 +481,8 @@ impl RasterSource for ChannelOverlay<'_> {
             return Some(PixelRect::default());
         }
         let seen = self.log?.find(since)?;
-        // Another view, look or display transform draws everything differently.
-        if seen.view != self.overlay.key {
+        // Another view, look, display transform or tinted layer draws everything differently.
+        if seen.view != self.key {
             return None;
         }
         self.picture.damage(seen.picture)
@@ -315,7 +492,12 @@ impl RasterSource for ChannelOverlay<'_> {
         let doc = &self.picture.doc;
         self.picture.read(region, factor, out, |area, factor| {
             let w = area.width().div_ceil(factor) as usize;
-            self.overlay.render(doc, area, factor).map(|px| (w, px))
+            let px = self.overlay.as_ref().and_then(|o| o.render(doc, area, factor));
+            let px = match &self.tint {
+                Some(tint) => tint.over(doc, area, factor, px),
+                None => px,
+            };
+            px.map(|px| (w, px))
         });
     }
 }

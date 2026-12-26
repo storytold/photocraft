@@ -12,6 +12,7 @@
 //!   the familiar `cb + cs >= 1` rule; the asymmetric edge cases (black
 //!   source over white → white, white over black → black) match Photoshop.
 
+pub use photocraft_color::blend::fill_is_special;
 use photocraft_color::blend::{self as generic, BlendMode};
 
 fn vivid_light_ps(cb: f32, cs: f32) -> f32 {
@@ -80,6 +81,9 @@ thread_local! {
     /// and Hue, Saturation, Color and Luminosity keep values above 1 ([`generic::blend_rgb_hdr`]),
     /// as in Photoshop's 32-bit mode; integer depths clip.
     pub static HDR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set while an 8-bit RGB document composites: Darker Color and Lighter Color compare
+    /// whole-level luminosities ([`generic::blend_rgb_8bit`]).
+    pub static EIGHT_BIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Runs `f` with [`LAB_MIX`] set to `lab`, then restores the value it had (also on unwind). A
@@ -109,6 +113,19 @@ pub fn with_hdr<R>(hdr: bool, f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// Runs `f` with [`EIGHT_BIT`] set to `on`, then restores the value it had (also on unwind), like
+/// [`with_lab_mix`].
+pub fn with_eight_bit<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            EIGHT_BIT.with(|e| e.set(self.0));
+        }
+    }
+    let _restore = Restore(EIGHT_BIT.with(|e| e.replace(on)));
+    f()
+}
+
 /// `B(Cb, Cs)` with Photoshop's variants.
 pub fn blend_rgb(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
     match mode {
@@ -116,45 +133,16 @@ pub fn blend_rgb(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
         BlendMode::HardMix => std::array::from_fn(|i| hard_mix_ps(cb[i], cs[i])),
         BlendMode::ColorBurn => std::array::from_fn(|i| color_burn(cb[i], cs[i])),
         BlendMode::ColorDodge => std::array::from_fn(|i| color_dodge(cb[i], cs[i])),
+        m @ (BlendMode::DarkerColor | BlendMode::LighterColor) if EIGHT_BIT.with(|e| e.get()) => generic::blend_rgb_8bit(m, cb, cs),
         m if HDR.with(|h| h.get()) => generic::blend_rgb_hdr(m, cb, cs),
         m => generic::blend_rgb(m, cb, cs),
     }
 }
 
-/// Photoshop's "special eight": the modes for which a layer's Fill isn't just less coverage.
-/// Below 100% Fill, Photoshop blends at full strength a source pulled toward the mode's neutral
-/// colour, the one that leaves the backdrop unchanged (Hard Mix has its own formula); Opacity
-/// still mixes the result in. Measured on Photoshop 27.11 (Fill 50%, eight modes, ±1 level).
-pub fn fill_is_special(mode: BlendMode) -> bool {
-    matches!(
-        mode,
-        BlendMode::ColorBurn
-            | BlendMode::LinearBurn
-            | BlendMode::ColorDodge
-            | BlendMode::LinearDodge
-            | BlendMode::VividLight
-            | BlendMode::LinearLight
-            | BlendMode::HardMix
-            | BlendMode::Difference
-    )
-}
-
 /// [`blend_rgb`] for a layer at `fill` (0..1): the special eight ([`fill_is_special`]) change
 /// their blend below 100%; every other mode, or `fill >= 1`, is plain [`blend_rgb`].
 pub fn blend_rgb_fill(mode: BlendMode, cb: [f32; 3], cs: [f32; 3], fill: f32) -> [f32; 3] {
-    let f = fill.clamp(0.0, 1.0);
-    if f >= 1.0 || !fill_is_special(mode) {
-        return blend_rgb(mode, cb, cs);
-    }
-    let toward = |neutral: f32| -> [f32; 3] { std::array::from_fn(|i| neutral + (cs[i] - neutral) * f) };
-    match mode {
-        // Hard Mix at Fill f: (cb − f·(1 − cs)) / (1 − f), clamped. At f = 1 it is the hard
-        // threshold (cb + cs ≥ 1), at f = 0 the backdrop.
-        BlendMode::HardMix => std::array::from_fn(|i| ((cb[i] - f * (1.0 - cs[i])) / (1.0 - f)).clamp(0.0, 1.0)),
-        BlendMode::ColorBurn | BlendMode::LinearBurn => blend_rgb(mode, cb, toward(1.0)),
-        BlendMode::VividLight | BlendMode::LinearLight => blend_rgb(mode, cb, toward(0.5)),
-        _ => blend_rgb(mode, cb, toward(0.0)),
-    }
+    generic::blend_rgb_fill_with(blend_rgb, mode, cb, cs, fill)
 }
 
 /// [`composite_gamma`] for a layer with separate `opacity` and `fill`. Normal modes take both
@@ -314,18 +302,20 @@ fn normal_rgb(backdrop: [f32; 4], source: [f32; 4], as_: f32, ao: f32) -> [f32; 
 /// mix of the encoded values (psd-tools layer_effects.psd: a 69 % edge pixel of a blue overlay
 /// over grey is 57/255 in red, an encoded mix gives 40).
 pub const TEXT_GAMMA: f32 = 1.45;
+/// The highest text blending gamma Color Settings takes (Photoshop's field runs 1.00–3.00).
+pub const MAX_TEXT_GAMMA: f32 = 3.0;
 
 static TEXT_GAMMA_SETTING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3fb9_999a); // 1.45f32
 
 /// Sets Color Settings › "Blend Text Colors Using Gamma" (1 = off). It is an application
 /// setting, not stored in documents (1 here means switched off: a plain mix of the encoded
-/// values). Values are clamped to Photoshop's 1.00–2.20.
+/// values). Values are clamped to Photoshop's 1.00–3.00.
 ///
 /// The value is process-wide: a test that changes it races every concurrently running test
 /// that composites a type layer, so such tests belong in their own test binary (see
 /// `crates/engine/tests/text_gamma.rs`).
 pub fn set_text_gamma(gamma: f32) {
-    let g = if gamma.is_finite() { gamma.clamp(1.0, 2.2) } else { TEXT_GAMMA };
+    let g = if gamma.is_finite() { gamma.clamp(1.0, MAX_TEXT_GAMMA) } else { TEXT_GAMMA };
     TEXT_GAMMA_SETTING.store(g.to_bits(), std::sync::atomic::Ordering::Relaxed);
 }
 

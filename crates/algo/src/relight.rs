@@ -3,8 +3,11 @@
 
 use photocraft_geom::Rect;
 
+mod prepared;
+pub(crate) use prepared::{apply as prepared_apply, working_bytes as prepared_bytes};
+
 use crate::Ctx;
-use crate::fxutil::{MAXC, rgba, set_rgba, xy};
+use crate::fxutil::{MAXC, rgba, set_rgba};
 use crate::image::Image;
 use crate::{RELIGHT_MAX_LIGHTS, RelightLight};
 
@@ -22,7 +25,7 @@ const MAX_LUMA_PIXELS: usize = 8_000_000;
 
 /// Dialog units (degrees / 0–100), matching the command params.
 #[derive(Clone, Debug)]
-pub(crate) struct Params {
+pub(crate) struct Params<'a> {
     pub angle: f32,
     pub elevation: f32,
     pub intensity: f32,
@@ -30,7 +33,7 @@ pub(crate) struct Params {
     pub warmth: f32,
     pub softness: f32,
     /// Non-empty replaces the single lamp (see [`FilterParams::Relight`](crate::FilterParams::Relight)).
-    pub lights: Vec<RelightLight>,
+    pub lights: &'a [RelightLight],
 }
 
 /// True when Relight leaves pixels unchanged: legacy intensity 0 / non-finite, or (with `lights`)
@@ -170,12 +173,12 @@ pub(crate) fn relight(src: &Image, out: Rect, ctx: &Ctx, p: Params) -> Vec<f32> 
 }
 
 /// Relight with a bound on the luma field allocated by each band.
-fn relight_with_luma_budget(src: &Image, out: Rect, ctx: &Ctx, p: Params, max_luma_pixels: usize) -> Vec<f32> {
+fn relight_with_luma_budget(src: &Image, out: Rect, ctx: &Ctx, p: Params<'_>, max_luma_pixels: usize) -> Vec<f32> {
     let n = src.ch;
     if out.is_empty() || n == 0 {
         return src.crop(out);
     }
-    if is_identity(p.intensity, &p.lights) {
+    if is_identity(p.intensity, p.lights) {
         return src.crop(out);
     }
     let sig = sigma(p.softness, ctx.bounds);
@@ -208,7 +211,7 @@ fn luma_band_rows(out: Rect, reach: i32, max_luma_pixels: usize) -> Option<i32> 
     if inner >= out.height() as i32 { None } else { Some(inner.max(1)) }
 }
 
-fn relight_bands(src: &Image, out: Rect, ctx: &Ctx, p: &Params, sig: f32, step: i32, band_h: i32) -> Vec<f32> {
+fn relight_bands(src: &Image, out: Rect, ctx: &Ctx, p: &Params<'_>, sig: f32, step: i32, band_h: i32) -> Vec<f32> {
     let n = src.ch;
     let mut res = src.crop(out);
     let mut y = out.y0;
@@ -247,20 +250,17 @@ fn copy_band(dst: &mut [f32], dst_rect: Rect, src: &[f32], src_rect: Rect, n: us
     }
 }
 
-fn relight_rect(src: &Image, out: Rect, ctx: &Ctx, p: &Params, sig: f32, step: i32) -> Vec<f32> {
-    let n = src.ch;
-    let mut res = src.crop(out);
+fn relight_rect(src: &Image, out: Rect, ctx: &Ctx, p: &Params<'_>, sig: f32, step: i32) -> Vec<f32> {
     // Finite differences at the shading scale (`σ`), not 1 px: a 1 px step vanishes on
     // large documents and the lamp collapses to a flat multiply.
-    const SCALE: f32 = 2.0;
     let y_rect = out.inflate(read_radius(sig));
     if y_rect.is_empty() {
-        return res;
+        return src.crop(out);
     }
     let yw = y_rect.width() as usize;
     let yh = y_rect.height() as usize;
     let Some(n_px) = yw.checked_mul(yh).filter(|&count| count > 0) else {
-        return res;
+        return src.crop(out);
     };
     let mut ybuf = vec![0.5f32; n_px];
     for y in y_rect.y0..y_rect.y1 {
@@ -280,36 +280,58 @@ fn relight_rect(src: &Image, out: Rect, ctx: &Ctx, p: &Params, sig: f32, step: i
         }
     }
     let sbuf = blur_channel(&ybuf, yw, yh, sig);
+    shade(src, out, ctx, p, step, y_rect, &sbuf)
+}
+
+/// Apply the lamp to a prepared shading field. Preparation is independent of the lamp settings.
+fn shade(src: &Image, out: Rect, ctx: &Ctx, p: &Params<'_>, step: i32, y_rect: Rect, sbuf: &[f32]) -> Vec<f32> {
+    let (yw, yh) = (y_rect.width() as usize, y_rect.height() as usize);
+    shade_with(src, out, ctx, p, step, |x, y| sample_y(sbuf, yw, yh, y_rect, x, y))
+}
+
+fn shade_with(src: &Image, out: Rect, ctx: &Ctx, p: &Params<'_>, step: i32, sample: impl Fn(i32, i32) -> f32) -> Vec<f32> {
+    let mut res = src.crop(out);
     let rig = lights::Rig::new(p, ctx.bounds);
-    for (i, px) in res.chunks_exact_mut(n).enumerate() {
-        let (x, y) = xy(out, i);
-        if !finite_all(px) {
-            continue;
-        }
-        let a = if ctx.alpha { px[n - 1] } else { 1.0 };
-        if ctx.alpha && a <= 0.0 {
-            continue;
-        }
-        let c = rgba(ctx, px);
-        if !finite_all(&c) {
-            continue;
-        }
-        let s0 = sample_y(&sbuf, yw, yh, y_rect, x, y).max(0.04);
-        let nx = (sample_y(&sbuf, yw, yh, y_rect, x - step, y) - sample_y(&sbuf, yw, yh, y_rect, x + step, y)) * SCALE;
-        let ny = (sample_y(&sbuf, yw, yh, y_rect, x, y - step) - sample_y(&sbuf, yw, yh, y_rect, x, y + step)) * SCALE;
-        let nrm = norm3([nx, ny, 1.0]);
-        let out_c = rig.relit(c, s0, nrm, x, y);
-        if !finite_all(&out_c) {
-            continue;
-        }
-        set_rgba(ctx, px, out_c);
-        if ctx.alpha
-            && let Some(slot) = px.get_mut(n - 1)
-        {
-            *slot = a;
+    shade_pixels(&mut res, out, ctx, &rig, step, sample);
+    res
+}
+
+/// The lamp only needs the current pixel and the shared shading field. In-place output lets
+/// streaming callers reuse a source strip instead of filling the scratch cache with copies.
+fn shade_pixels(res: &mut [f32], out: Rect, ctx: &Ctx, rig: &lights::Rig, step: i32, sample: impl Fn(i32, i32) -> f32) {
+    let n = crate::fxutil::fmt(ctx).channels();
+    const SCALE: f32 = 2.0;
+    for (row, pixels) in res.chunks_exact_mut(out.width() as usize * n).enumerate() {
+        let y = out.y0 + row as i32;
+        for (column, px) in pixels.chunks_exact_mut(n).enumerate() {
+            let x = out.x0 + column as i32;
+            if !finite_all(px) {
+                continue;
+            }
+            let a = if ctx.alpha { px[n - 1] } else { 1.0 };
+            if ctx.alpha && a <= 0.0 {
+                continue;
+            }
+            let c = rgba(ctx, px);
+            if !finite_all(&c) {
+                continue;
+            }
+            let s0 = sample(x, y).max(0.04);
+            let nx = (sample(x - step, y) - sample(x + step, y)) * SCALE;
+            let ny = (sample(x, y - step) - sample(x, y + step)) * SCALE;
+            let nrm = norm3([nx, ny, 1.0]);
+            let out_c = rig.relit(c, s0, nrm, x, y);
+            if !finite_all(&out_c) {
+                continue;
+            }
+            set_rgba(ctx, px, out_c);
+            if ctx.alpha
+                && let Some(slot) = px.get_mut(n - 1)
+            {
+                *slot = a;
+            }
         }
     }
-    res
 }
 
 #[cfg(test)]
@@ -538,9 +560,21 @@ mod tests {
         assert!(read_radius(sigma(25.0, bounds)) > 97);
         let area = output_area(&p, s.content_bounds(), bounds, None);
         let full = apply_tiled(&s, &p, area, bounds, None, 4096, None);
-        let tiled = apply_tiled(&s, &p, area, bounds, None, 128, None);
-        let inner = Rect::new(0, 0, size, size);
-        let d = max_diff(&full.read_region(inner), &tiled.read_region(inner));
+        // Keep every tile that contributes checked pixels, including each edge tile's
+        // original rectangle and halo. The remaining tiles lie wholly outside the canvas.
+        let tile = 128;
+        let tile_start = |pixel: i32, origin: i32| origin + (pixel - origin).div_euclid(tile) * tile;
+        let visible_tiles = Rect::new(
+            tile_start(bounds.x0, area.x0),
+            tile_start(bounds.y0, area.y0),
+            tile_start(bounds.x1 - 1, area.x0) + tile,
+            tile_start(bounds.y1 - 1, area.y0) + tile,
+        )
+        .intersect(&area);
+        let tiled = apply_tiled(&s, &p, visible_tiles, bounds, None, tile, None);
+        let center = size / 2;
+        assert!(max_diff(&full.pixel(center, center), &s.pixel(center, center)) > 1e-4, "the full frame must be relit");
+        let d = max_diff(&full.read_region(bounds), &tiled.read_region(bounds));
         assert!(d <= 1e-4, "tile seam {d}");
     }
 
@@ -560,7 +594,7 @@ mod tests {
             })
             .collect();
         s.write_interleaved(bounds, &bytes);
-        let p = Params { angle: 180.0, elevation: 30.0, intensity: 90.0, ambient: 12.0, warmth: 0.0, softness: 25.0, lights: vec![] };
+        let p = Params { angle: 180.0, elevation: 30.0, intensity: 90.0, ambient: 12.0, warmth: 0.0, softness: 25.0, lights: &[] };
         let reach = read_radius(sigma(p.softness, bounds));
         assert!(luma_band_rows(bounds, reach, 20_000).is_some());
         let src = Image::read_clamped(&s, bounds.inflate(reach), bounds);

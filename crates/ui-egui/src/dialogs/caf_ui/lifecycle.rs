@@ -1,16 +1,17 @@
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use craft::behavior::PixelSize;
 use craft::imaging::ui::fill::{FillCommand, FillEvent, FillLimits, FillOpen, FillStrokeEvent};
-use craft::ui::dialog::{DialogId, dialog_id};
-use craft::ui::runtime::env::Label;
+use craft::ui::dialog::{Alert, DialogId, dialog_id};
+use craft::ui::runtime::env::{Env, Label};
 use photocraft_engine::edit_menu_cmds::{MAX_CAF_EDITS, MAX_CAF_POINTS};
+use photocraft_engine::jobs::{JobEvent, JobOutcome};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
-use super::preview::{Base, compute_base, plan_params};
-use super::{CMD, CafApp, Hosted, PROXY_SIDE, PhotocraftApp, REMEMBERED};
+use super::preview::{Base, Proxy, compute_base, custom_has_nothing_to_sample, plan_params};
+use super::{CMD, CUSTOM_HINT, CafApp, Hosted, PROXY_SIDE, PhotocraftApp, REMEMBERED};
 use crate::dialogs::shared_picture::SharedPicture;
 
 /// Opens the workspace on the active layer and its selection.
@@ -30,7 +31,7 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     // The workspace reads its remembered settings itself; the plan is made for what it opens with.
     let open = FillOpen::new([canvas.width(), canvas.height()], name, FillLimits::new(MAX_CAF_EDITS, MAX_CAF_POINTS));
     let mut workspace = craft::imaging::ui::fill::ContentAwareFillWorkspace::new(open).remember(REMEMBERED);
-    let base = compute_base(&doc, layer, &workspace.command())?;
+    let base = compute_base(&doc, layer, &workspace.command(), &Proxy { pw, ph, k, canvas }, workspace.settings().sample_all_layers)?;
     workspace.set_brush(photocraft_algo::content_aware::default_brush_size(bounds(&base)));
 
     let picture_size = PixelSize::new(canvas.width(), canvas.height());
@@ -44,7 +45,7 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
         k,
         pw,
         ph,
-        base: Base { window: Rect::EMPTY, rect: Rect::EMPTY, hole: Vec::new(), base: Vec::new() },
+        base: Base { window: Rect::EMPTY, rect: Rect::EMPTY, hole: Vec::new(), base: Vec::new(), eligible_px: Vec::new() },
         base_px: vec![false; pw * ph],
         hole_px: vec![false; pw * ph],
         mask: vec![false; pw * ph],
@@ -57,6 +58,7 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
         picture: SharedPicture::new(picture_size),
         preview_error: Arc::new(Mutex::new(None)),
         preview_runs: Arc::new(AtomicUsize::new(0)),
+        unfilled: Arc::new(AtomicBool::new(false)),
     };
     if let Some(image) = composite(app, pw, ph) {
         caf.image.replace(image, k as u32);
@@ -94,7 +96,9 @@ pub(crate) fn describe(app: &PhotocraftApp) -> Option<Value> {
     let c = app.caf.as_ref()?;
     let host = app.framework.dialogs.get_by_id::<Hosted>(c.id)?;
     let workspace = host.workspace();
-    let sampled = c.mask.iter().zip(&c.hole_px).filter(|(m, h)| **m && !**h).count();
+    // A sampled proxy pixel is in the sampling area, outside the fill area, and opaque in the image:
+    // transparent samples are left out here as the engine leaves them out of the fill.
+    let sampled = c.mask.iter().zip(&c.hole_px).zip(&c.base.eligible_px).filter(|((m, h), e)| **m && !**h && **e).count();
     let w = c.base.window;
     let mut d = json!({
         "layer": c.layer.0,
@@ -105,10 +109,11 @@ pub(crate) fn describe(app: &PhotocraftApp) -> Option<Value> {
         "sampledProxyPixels": sampled,
         "proxyScale": c.k,
         "settings": serde_json::to_value(workspace.settings()).unwrap_or(Value::Null),
-        "previewReady": c.picture.is_ready(),
+        "previewReady": c.picture.is_ready() && !c.unfilled.load(Ordering::Relaxed),
+        "previewHint": c.unfilled.load(Ordering::Relaxed).then_some(CUSTOM_HINT),
         "previewRevision": craft::ui::canvas::RasterSource::revision(&*c.picture).get(),
         "previewError": c.preview_error.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone(),
-        "previewRuns": c.preview_runs.load(std::sync::atomic::Ordering::Relaxed),
+        "previewRuns": c.preview_runs.load(Ordering::Relaxed),
         "error": c.error,
     });
     if let (Some(Value::Object(fields)), Some(map)) = (crate::distort_ui::workspace_fields(app, CMD), d.as_object_mut()) {
@@ -121,18 +126,89 @@ pub(crate) fn describe(app: &PhotocraftApp) -> Option<Value> {
 
 /// An Apply or OK that failed: the error in the panel (the caller answers the workspace) and the status bar.
 fn report(app: &mut PhotocraftApp, e: &str) {
+    // A known refusal (a locked layer, #20560) shows in the interface language.
+    let e = crate::app::refusal_status(e);
     if let Some(c) = app.caf.as_mut() {
-        c.error = Some(e.to_string());
+        c.error = Some(e.clone());
     }
-    app.ui.status = e.to_string();
+    app.ui.status = e;
     app.ui.status_error = true;
 }
 
-/// Fills with `command` (one history step); the workspace stays as it is. A refusal is reported.
+/// The settings an empty recorded Content-Aware Fill step plays with (#14254).
+const RECORDED_SETTINGS: [&str; 7] = ["sampling", "sampleAllLayers", "colorAdaptation", "rotationAdaptation", "scale", "mirror", "output"];
+
+/// The workspace's own memory names Rotation Adaptation `rotation`; an empty recorded step reads `rotationAdaptation`.
+const WORKSPACE_ROTATION: &str = "rotation";
+
+/// The settings an empty recorded step plays with, from what the workspace remembers (#14254).
+pub(crate) fn recorded_from_workspace(memory: Value) -> Value {
+    let Value::Object(mut settings) = memory else { return json!({}) };
+    if let Some(rotation) = settings.remove(WORKSPACE_ROTATION) {
+        settings.insert("rotationAdaptation".into(), rotation);
+    }
+    settings.retain(|key, _| RECORDED_SETTINGS.contains(&key.as_str()));
+    Value::Object(settings)
+}
+
+/// The settings an empty recorded step plays with, in the form the workspace remembers them.
+pub(crate) fn recorded_to_workspace(settings: &mut Value) {
+    if let Some(settings) = settings.as_object_mut()
+        && let Some(rotation) = settings.remove("rotationAdaptation")
+    {
+        settings.insert(WORKSPACE_ROTATION.into(), rotation);
+    }
+}
+
+/// `command`'s settings that an empty recorded step plays with.
+fn recorded(command: &FillCommand) -> Option<Value> {
+    let Ok(Value::Object(mut settings)) = serde_json::to_value(command) else { return None };
+    settings.retain(|key, _| RECORDED_SETTINGS.contains(&key.as_str()));
+    Some(Value::Object(settings))
+}
+
+/// Keeps `settings` in `prefs.dialogs` too, where an empty recorded step reads them: the workspace remembers its
+/// own copy in the framework's store, which the engine can't see.
+fn remember(app: &mut PhotocraftApp, settings: Value) {
+    app.session.prefs.edit(|p| p.dialogs.insert(photocraft_engine::atn_cmds::CAF_WORKSPACE_PREFS.into(), settings));
+}
+
+/// A background fill ended: its settings are remembered only when it was applied, not when it failed or was
+/// cancelled (#14254).
+pub(crate) fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) {
+    let Some(i) = app.jobs.caf_settings.iter().position(|(job, _)| *job == e.id) else { return };
+    let (_, settings) = app.jobs.caf_settings.remove(i);
+    if matches!(e.outcome, JobOutcome::Done(_)) {
+        remember(app, settings);
+    }
+}
+
+/// Fills with `command` (one history step); the workspace stays as it is. A refusal is reported and keeps the
+/// settings of the last fill that ran. Custom with nothing to sample doesn't run the fill and isn't an error: the
+/// status bar shows the hint, not in the error colour, and the panel keeps no error of its own (#10621).
 pub(super) fn apply(app: &mut PhotocraftApp, command: &FillCommand) -> Result<(), String> {
-    let layer = app.caf.as_ref().ok_or("Content-Aware Fill is not open")?.layer;
+    let c = app.caf.as_ref().ok_or("Content-Aware Fill is not open")?;
+    let layer = c.layer;
+    if custom_has_nothing_to_sample(&c.doc, layer, command) {
+        let hint = tl!(CUSTOM_HINT).to_string();
+        if let Some(c) = app.caf.as_mut() {
+            c.error = None;
+        }
+        app.ui.status = hint.clone();
+        app.ui.status_error = false;
+        return Err(hint);
+    }
     match app.run(CMD, plan_params(command, layer)) {
-        Ok(_) => Ok(()),
+        Ok(reply) => {
+            if let Some(settings) = recorded(command) {
+                match crate::jobs_ui::pending_job(&reply) {
+                    // A background fill can still fail or be cancelled: its settings wait for the job's end.
+                    Some(job) => app.jobs.caf_settings.push((job, settings)),
+                    None => remember(app, settings),
+                }
+            }
+            Ok(())
+        }
         Err(e) => {
             report(app, &e);
             Err(e)
@@ -140,9 +216,24 @@ pub(super) fn apply(app: &mut PhotocraftApp, command: &FillCommand) -> Result<()
     }
 }
 
+/// The refusal a failed Apply or OK left as the panel's error; none for Custom's hint, which isn't an error.
+fn refusal(app: &PhotocraftApp) -> Option<String> {
+    app.caf.as_ref().and_then(|c| c.error.clone())
+}
+
 fn host(app: &mut PhotocraftApp, id: DialogId) -> Option<&mut Hosted> {
     app.framework.dialogs.get_mut_by_id::<Hosted>(id)
 }
+
+/// The "Don't show again" preference of the alert that choosing Custom shows (#14249).
+pub(crate) const CUSTOM_SAMPLING_PREF: &str = "contentAwareFill.customSampling";
+
+/// The alert choosing Custom sampling shows, as in Photoshop (#14249).
+pub(crate) const CUSTOM_SAMPLING_ALERT: &str = "Use the Sampling Brush Tool to add to the sampling area in order to fill the selected region.";
+
+#[cfg(test)]
+#[path = "overlay_controls_tests.rs"]
+mod overlay_controls_tests;
 
 /// Acts on what the workspace reported since the last call: the host's answer to OK, the events of its passes and
 /// the colour the picker child returned. Every pass may call it: what it drains is gone for the next call, so a
@@ -157,10 +248,11 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     };
     let events = hosted.take_events();
     let ok = hosted.take_ok();
+    let custom = hosted.workspace().settings().sampling == craft::imaging::ui::fill::SamplingMode::Custom;
 
     // `rebased`: the plan's inputs outside the session changed (the document, Sample All Layers).
     let (mut replan, mut rebased, mut committed) = (false, false, false);
-    let (mut applies, mut picks) = (Vec::new(), Vec::new());
+    let (mut applies, mut picks, mut ranges, mut custom_chosen) = (Vec::new(), Vec::new(), Vec::new(), false);
     if let Some(c) = app.caf.as_mut() {
         for event in events {
             match event {
@@ -176,6 +268,8 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
                     c.dirty = true;
                     replan |= !c.known.strokes.is_empty() || c.mask != c.base_px;
                 }
+                // Choosing Custom (again) clears the sampling area and asks for the Sampling Brush (#14249).
+                FillEvent::Reset(craft::imaging::ui::fill::FillReset::Sampling) if custom => (replan, custom_chosen) = (true, true),
                 FillEvent::FillArea(_) | FillEvent::Reset(_) => replan = true,
                 FillEvent::SettingsChanged(settings) => {
                     if settings.sample_all_layers != c.sample_all {
@@ -185,6 +279,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 }
                 FillEvent::Apply(command) => applies.push(command),
                 FillEvent::PickColor(request) => picks.push(request),
+                FillEvent::OutOfRange(alert) => ranges.push(alert),
                 _ => {}
             }
         }
@@ -195,8 +290,8 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let mut refused = None;
     for command in applies {
         let answer = apply(app, &command);
-        if let Err(e) = &answer {
-            refused = Some(e.clone());
+        if answer.is_err() {
+            refused = refusal(app);
         }
         if let Some(h) = host(app, id) {
             h.workspace_mut().answer_apply(answer);
@@ -204,8 +299,8 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     if let Some(command) = ok {
         let answer = apply(app, &command);
-        if let Err(e) = &answer {
-            refused = Some(e.clone());
+        if answer.is_err() {
+            refused = refusal(app);
         }
         let answer = answer.map_err(Label::from);
         if let Some(h) = host(app, id) {
@@ -221,7 +316,12 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         c.error = Some(e);
     }
 
-    for request in picks {
+    for range in ranges {
+        let alert = Alert::range(tl!("PhotoCraft"), &range, &Env::of_root(ctx));
+        crate::dialogs::alerts::show(app, alert);
+    }
+    for mut request in picks {
+        request.title = None;
         crate::color_picker_ui::open_for_request(app, id, request);
     }
     if let Some((key, color)) = crate::color_picker_ui::answer_for(app, id)
@@ -240,6 +340,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             h.set_source(source);
         }
         ctx.request_repaint();
+    }
+
+    if custom_chosen {
+        let _ = crate::dialogs::alerts::info_once(app, tl!(CUSTOM_SAMPLING_ALERT), CUSTOM_SAMPLING_PREF);
     }
 }
 
@@ -286,7 +390,7 @@ fn reconcile(app: &mut PhotocraftApp, id: DialogId, replan: bool, rebased: bool,
         c.known = session;
         return;
     }
-    match compute_base(&c.doc, c.layer, &command) {
+    match compute_base(&c.doc, c.layer, &command, &Proxy { pw: c.pw, ph: c.ph, k: c.k, canvas: c.canvas }, c.sample_all) {
         Ok(base) => {
             c.set_base(base, &session.strokes);
             if rebased || session != c.known {

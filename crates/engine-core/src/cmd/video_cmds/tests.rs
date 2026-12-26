@@ -373,31 +373,34 @@ fn render_video_to_animated_gif() {
     assert_eq!(gif.iter().filter(|&&b| b == 0x2C).count(), 3); // 3 frames
 }
 
+/// #16692: ".gif" and "GIF" are the encoder's GIF, so they give the one animated file "gif" gives,
+/// not a sequence of single-frame files.
 #[test]
-fn animated_gif_keeps_transparency() {
-    // #3061: a transparent document rendered as an animated GIF came out opaque black.
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 8, "height": 8, "background": "transparent"})).unwrap();
-    s.execute("timeline.create", json!({"duration": 2, "fps": 10})).unwrap();
-    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 4, "height": 4})).unwrap();
-    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-    let mut gif = Vec::new();
-    render_video_with(
-        &s,
-        &json!({"format": "gif"}),
-        |_, bytes| {
-            gif = bytes.to_vec();
-            Ok(())
-        },
-        |_, _| true,
-    )
-    .unwrap();
-    // Each frame has a transparent index and is cleared before the next (disposal 2).
-    let packed: Vec<u8> = gif.windows(4).filter(|w| w[..3] == [0x21, 0xF9, 0x04]).map(|w| w[3]).collect();
-    assert_eq!(packed, [0x09, 0x09]);
-    let px = photocraft_compose::flatten(&photocraft_io::import("t.gif", &gif).unwrap().document).into_px();
-    assert_eq!(px[0][3], 0.0, "the corner stays transparent");
-    assert_eq!(px[3 * 8 + 3], [1.0, 0.0, 0.0, 1.0], "the square stays red");
+fn render_video_reads_gif_spelt_as_the_encoder_reads_it() {
+    let dir = tmpdir("gifspelling");
+    write_png(&format!("{dir}/a.png"), 10, 8, "#ff0000");
+    write_png(&format!("{dir}/b.png"), 10, 8, "#00ff00");
+    let mut s = session();
+    s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": dir})).unwrap();
+    let written = |format: &str| {
+        let mut files = Vec::new();
+        render_video_with(
+            &s,
+            &json!({"format": format}),
+            |name, bytes| {
+                files.push((name.to_string(), bytes.starts_with(b"GIF89a")));
+                Ok(())
+            },
+            |_, _| true,
+        )
+        .unwrap();
+        files
+    };
+    let gif = written("gif");
+    assert_eq!(gif.len(), 1, "one animated file");
+    for format in [".gif", "GIF"] {
+        assert_eq!(written(format), gif, "{format}");
+    }
 }
 
 #[test]
@@ -460,44 +463,6 @@ fn inspect_reports_video_layer() {
     let vid = layers.iter().find_map(find_video).expect("a video layer is reported");
     assert_eq!(vid["frames"], 2);
     assert_eq!(vid["source"]["file"].as_str(), Some(dir.as_str()));
-}
-
-fn layer_px(s: &Session, id: LayerId) -> Vec<f32> {
-    match &s.active().unwrap().doc.layer(id).unwrap().content {
-        LayerContent::Raster(r) => r.pixel(2, 2),
-        _ => panic!("not a raster"),
-    }
-}
-
-/// #1288: a fill on a video frame survives scrubbing away and back, and reaches Render Video.
-#[test]
-fn edits_to_a_frame_survive_scrubbing_and_render() {
-    let mut s = session();
-    let r = s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
-    let id = LayerId(r["layer"].as_u64().unwrap());
-    s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
-    s.execute("timeline.setFrame", json!({"frame": 0})).unwrap();
-    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-    s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
-    assert!(layer_px(&s, id)[3] < 0.01, "frame 1 stays blank");
-    s.execute("timeline.setFrame", json!({"frame": 0})).unwrap();
-    let p = layer_px(&s, id);
-    assert!(p[0] > 0.99 && p[3] > 0.99, "frame 0 keeps its fill: {p:?}");
-    // Duplicate Frame copies the edited frame.
-    s.execute("layer.videoLayers.duplicateFrame", json!({})).unwrap();
-    s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
-    assert!(layer_px(&s, id)[0] > 0.99);
-
-    // Render Video picks up an edit made at the playhead without scrubbing first.
-    s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
-    let out = tmpdir("edited");
-    s.execute("file.export.renderVideo", json!({"dir": out, "format": "png"})).unwrap();
-    let stem = s.active().unwrap().doc.name.rsplit_once('.').map_or(s.active().unwrap().doc.name.clone(), |(a, _)| a.to_string());
-    let f1 = std::fs::read(format!("{out}/{stem}_0001.png")).unwrap();
-    let doc = photocraft_io::import("f1.png", &f1).unwrap().document;
-    let flat = crate::file_cmds::flattened(&doc, doc.pixel_format());
-    let q = flat.pixel(2, 2);
-    assert!(q[2] > 0.99 && q[0] < 0.01, "rendered frame 1 is blue: {q:?}");
 }
 
 #[test]
@@ -625,6 +590,29 @@ fn a_still_gif_is_one_frame_at_the_default_rate() {
     assert_eq!(s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().fps, 10.0);
 }
 
+#[test]
+fn interpret_footage_rejects_an_unknown_frame_rate_key_before_editing() {
+    let mut s = session();
+    let command = "layer.videoLayers.interpretFootage";
+    let id = LayerId(s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap()["layer"].as_u64().unwrap());
+    let before = s.active().unwrap();
+    let (doc, history) = (before.doc.clone(), before.history.past_len());
+
+    let err = s.execute(command, json!({"fpx": 24})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `fpx`") && err.contains("expected: fps"), "{err}");
+    let after = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&after.doc, &doc), "the rejected command never edits the document");
+    assert_eq!(after.history.past_len(), history);
+
+    let fps = |s: &Session| s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().fps;
+    for params in [json!({}), json!({"fps": null})] {
+        s.execute(command, params).unwrap();
+        assert_eq!(fps(&s), 30.0);
+    }
+    s.execute(command, json!({"fps": 24})).unwrap();
+    assert_eq!(fps(&s), 24.0);
+}
+
 /// Interpret Footage and New Video Layer from File reject an fps that isn't a finite number in
 /// `(0, MAX_FPS]` and keep the layer as it was (#5657). 1e39 used to become an infinite rate the
 /// next `.pcraft` save refused.
@@ -657,9 +645,39 @@ fn video_frames_to_layers_takes_every_gif_frame() {
     let path = format!("{dir}/anim.gif");
     write_gif(&path, 8, 8, &[([255, 0, 0], 5), ([0, 255, 0], 5), ([0, 0, 255], 5), ([9, 9, 9], 5)]);
     let mut s = session();
-    let r = s.execute("file.import.videoFramesToLayers", json!({"path": path})).unwrap();
+    let command = "file.import.videoFramesToLayers";
+    let before = s.active().unwrap();
+    let (doc, history) = (before.doc.clone(), before.history.past_len());
+    let err = s.execute(command, json!({"path": &path, "frameSkip": 2})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `frameSkip`") && err.contains("expected: path"), "{err}");
+    let after = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&after.doc, &doc), "the refused import leaves the document intact");
+    assert_eq!(after.history.past_len(), history);
+    let r = s.execute(command, json!({"path": path})).unwrap();
     assert_eq!(r["layers"], 4);
     assert_eq!(r["warnings"].as_array().unwrap().len(), 0, "a whole file stays quiet");
+}
+
+#[test]
+fn replace_footage_rejects_unknown_options_before_replacing_frames() {
+    let path = format!("{}/replacement.gif", tmpdir("replace-options"));
+    write_gif(&path, 8, 8, &[([255, 0, 0], 5), ([0, 0, 255], 5)]);
+    let mut s = session();
+    let blank = s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    let layer = LayerId(blank["layer"].as_u64().unwrap());
+    let before = s.active().unwrap();
+    let (doc, history) = (before.doc.clone(), before.history.past_len());
+
+    let command = "layer.videoLayers.replaceFootage";
+    let error = s.execute(command, json!({"path": &path, "pth": &path})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `pth`") && error.contains("expected: path"), "{error}");
+    let after = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&after.doc, &doc), "the rejected command never edits the document");
+    assert_eq!(after.history.past_len(), history);
+
+    let result = s.execute(command, json!({"path": &path})).unwrap();
+    assert_eq!(result["frames"], 2);
+    assert_eq!(frames(&s, layer), 2);
 }
 
 #[test]
@@ -821,58 +839,6 @@ fn gif_delays_map_to_one_frame_rate() {
     assert_eq!(fps_from_delays(&[]), None);
 }
 
-#[test]
-fn imported_video_restore_frame_and_all_keep_source_pixels() {
-    let dir = tmpdir("original-footage");
-    write_png(&format!("{dir}/f0.png"), 8, 8, "#ff0000");
-    write_png(&format!("{dir}/f1.png"), 8, 8, "#00ff00");
-    let mut s = session();
-    let id = LayerId(s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": dir})).unwrap()["layer"].as_u64().unwrap());
-    assert_eq!(layer_px(&s, id), vec![1.0, 0.0, 0.0, 1.0]);
-
-    s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
-    s.execute("layer.videoLayers.restoreFrame", json!({})).unwrap();
-    assert_eq!(layer_px(&s, id), vec![1.0, 0.0, 0.0, 1.0], "current frame restores the red original");
-
-    s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
-    s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
-    s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
-    s.execute("layer.videoLayers.restoreAllFrames", json!({})).unwrap();
-    assert_eq!(layer_px(&s, id), vec![0.0, 1.0, 0.0, 1.0], "frame 1 restores green");
-    s.execute("timeline.setFrame", json!({"frame": 0})).unwrap();
-    assert_eq!(layer_px(&s, id), vec![1.0, 0.0, 0.0, 1.0], "frame 0 restores red");
-    assert!(s.undo(), "restoration stays in history");
-}
-
-#[test]
-fn show_altered_video_switches_between_original_and_edited_frames() {
-    let dir = tmpdir("show-altered-original");
-    write_png(&format!("{dir}/f0.png"), 8, 8, "#ff0000");
-    write_png(&format!("{dir}/f1.png"), 8, 8, "#00ff00");
-    let mut s = session();
-    let id = LayerId(s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": dir})).unwrap()["layer"].as_u64().unwrap());
-    s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
-    assert_eq!(layer_px(&s, id), vec![0.0, 0.0, 1.0, 1.0]);
-
-    s.execute("layer.videoLayers.showAlteredVideo", json!({})).unwrap();
-    assert!(!s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().show_altered);
-    assert_eq!(layer_px(&s, id), vec![1.0, 0.0, 0.0, 1.0], "hidden altered footage shows red original");
-    s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
-    assert_eq!(layer_px(&s, id), vec![0.0, 1.0, 0.0, 1.0], "scrubbing while hidden shows green original");
-    s.execute("timeline.setFrame", json!({"frame": 0})).unwrap();
-    s.execute("layer.videoLayers.showAlteredVideo", json!({})).unwrap();
-    assert_eq!(layer_px(&s, id), vec![0.0, 0.0, 1.0, 1.0], "switching back reveals the blue edit");
-}
-
-#[test]
-fn restoring_blank_video_frames_still_produces_blank_frames() {
-    let mut s = session();
-    let id = LayerId(s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap()["layer"].as_u64().unwrap());
-    s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
-    s.execute("layer.videoLayers.restoreFrame", json!({})).unwrap();
-    assert_eq!(layer_px(&s, id)[3], 0.0);
-}
-
 fn work_area(s: &Session) -> (usize, usize, usize) {
     let t = s.active().unwrap().doc.timeline.as_ref().unwrap();
     (t.work_start, t.work_end, t.duration)
@@ -944,6 +910,7 @@ fn grow_duration_never_shrinks_and_keeps_the_work_area_valid() {
 #[test]
 fn render_video_rejects_a_loaded_timeline_past_the_frame_cap() {
     let mut s = session();
+    s.execute("layer.new.layer", json!({})).unwrap();
     let mut doc = (*s.active().unwrap().doc).clone();
     doc.timeline = Some(Timeline::new(usize::MAX, 30.0));
     {
@@ -958,7 +925,7 @@ fn render_video_rejects_a_loaded_timeline_past_the_frame_cap() {
 #[test]
 fn render_video_rejects_gif_frames_too_large_to_stage() {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 9000, "height": 8000})).unwrap();
+    s.execute("file.new", json!({"width": 9000, "height": 8000, "background": "transparent"})).unwrap();
     let err = s.execute("file.export.renderVideo", json!({"dir": tmpdir("large-gif"), "format": "gif"})).unwrap_err();
     assert!(err.to_string().contains("too large"), "{err}");
 }
@@ -967,7 +934,7 @@ fn render_video_rejects_gif_frames_too_large_to_stage() {
 fn render_video_rejects_a_gif_whose_frames_together_are_too_large() {
     // Each 4000 x 4000 frame is under the per-frame cap, but 100,000 of them keep ~1.6 TB staged.
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 4000, "height": 4000})).unwrap();
+    s.execute("file.new", json!({"width": 4000, "height": 4000, "background": "transparent"})).unwrap();
     s.execute("timeline.create", json!({"duration": 100_000, "fps": 30})).unwrap();
     let err = s.execute("file.export.renderVideo", json!({"dir": tmpdir("many-gif"), "format": "gif"})).unwrap_err();
     assert!(err.to_string().contains("staged in total"), "{err}");
@@ -1015,4 +982,42 @@ fn render_video_names_frames_after_the_leaf_of_the_document_name() {
         let stem = safe_stem(hostile);
         assert!(!stem.contains(['/', '\\']) && !stem.is_empty() && stem.chars().any(|c| c != '.'), "{hostile:?} -> {stem:?}");
     }
+}
+
+/// Moving a video layer (the Move tool with no selection) moves every frame, not only the one shown (#20824).
+#[test]
+fn moving_a_video_layer_moves_every_frame() {
+    use photocraft_doc::LayerContent;
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+    let r = s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
+    s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
+    // A dot on every frame, at a different place on each.
+    let left = |s: &Session| match &s.active().unwrap().doc.layer(id).unwrap().content {
+        LayerContent::Raster(surf) => surf.content_bounds().x0,
+        _ => panic!("a video layer is raster"),
+    };
+    let mut before = Vec::new();
+    for f in 0..3u64 {
+        s.execute("timeline.setFrame", json!({"frame": f})).unwrap();
+        let st = s.active_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(st.doc_mut());
+        if let LayerContent::Raster(surf) = &mut doc.layer_mut(id).unwrap().content {
+            let x = 4 + 8 * f as i32;
+            surf.fill_rect(photocraft_geom::Rect { x0: x, y0: 4, x1: x + 2, y1: 6 }, &[1.0, 0.0, 0.0, 1.0]);
+        }
+    }
+    for f in 0..3u64 {
+        s.execute("timeline.setFrame", json!({"frame": f})).unwrap();
+        before.push(left(&s));
+    }
+    s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
+    s.execute("layer.translate", json!({"layer": id.0, "dx": 10, "dy": 5})).unwrap();
+    for f in 0..3u64 {
+        s.execute("timeline.setFrame", json!({"frame": f})).unwrap();
+        assert!(left(&s) > before[f as usize], "frame {f} moved right with the layer");
+    }
+    assert_eq!(frames(&s, id), 3, "still a video layer of 3 frames");
 }

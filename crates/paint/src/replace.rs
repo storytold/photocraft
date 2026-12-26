@@ -2,13 +2,13 @@
 //! (Hue, Saturation, Color or Luminosity) with the foreground colour.
 
 use photocraft_color::BlendMode;
-use photocraft_color::blend::blend_rgb;
+use photocraft_color::blend::{blend_inks, blend_rgb};
 use photocraft_geom::Rect;
 use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 use serde::{Deserialize, Serialize};
 
 use crate::Stroke;
-use crate::retouch::{Footprint, Region, StrokeTooLarge, apply_dab_stroke};
+use crate::retouch::{Footprint, Region, StrokeTooLarge, apply_color_replacement_dab_stroke};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,8 +40,22 @@ pub enum Limits {
     /// Matching pixels connected to the brush centre.
     #[default]
     Contiguous,
-    /// Contiguous, and stop at edges (no soft tolerance falloff).
+    /// Contiguous, and sharp steps inside the tolerance stop or weaken it (in Color Replacement
+    /// only with Anti-alias on).
     FindEdges,
+}
+
+/// What the Tolerance follows during a stroke (the brush popup's "Tolerance:" control, #17786).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ToleranceControl {
+    /// The full Tolerance at every dab.
+    #[default]
+    Off,
+    /// Each dab uses Tolerance x the pen pressure at that dab.
+    PenPressure,
+    /// Kept at the full Tolerance: only measured without wheel data, where it does that.
+    StylusWheel,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -50,11 +64,17 @@ pub struct ReplaceSettings {
     pub mode: ReplaceMode,
     pub sampling: Sampling,
     pub limits: Limits,
-    /// 0..1 (max per-channel RGB distance).
+    /// 0..1: the largest channel rise plus the largest drop from the sampled RGB colour (`dist`).
     pub tolerance: f32,
+    /// Whether [`ReplaceSettings::tolerance`] follows the pen pressure, dab by dab.
+    pub tolerance_control: ToleranceControl,
     pub anti_alias: bool,
     /// Replacement (foreground) colour, straight RGBA.
     pub color: [f32; 4],
+    /// The inks [`ReplaceSettings::color`] was picked as, when it was picked as CMYK (#4196, the
+    /// same pair a Brush stroke carries, `BrushSettings::color_cmyk`). In a CMYK document the ink
+    /// channels of the blend come from these rather than from converting `color` again.
+    pub color_inks: Option<[f32; 4]>,
     /// Background swatch for [`Sampling::BackgroundSwatch`].
     pub background: [f32; 4],
 }
@@ -66,15 +86,38 @@ impl Default for ReplaceSettings {
             sampling: Sampling::Continuous,
             limits: Limits::Contiguous,
             tolerance: 0.3,
+            tolerance_control: ToleranceControl::Off,
             anti_alias: true,
             color: [1.0, 0.0, 0.0, 1.0],
+            color_inks: None,
             background: [1.0; 4],
         }
     }
 }
 
+#[path = "replace_find_edges.rs"]
+mod find_edges;
+
+#[cfg(test)]
+#[path = "replace_tolerance_falloff_tests.rs"]
+mod replace_tolerance_falloff_tests;
+
+#[cfg(test)]
+#[path = "replace_stroke_end_tests.rs"]
+mod replace_stroke_end_tests;
+
+#[cfg(test)]
+#[path = "replace_tolerance_pressure_tests.rs"]
+mod replace_tolerance_pressure_tests;
+
+/// How far a colour is from the sampled one, on the scale of the Tolerance: the largest rise of a
+/// channel plus the largest drop, as the reference measures (#33074). Channels that all move the
+/// same way give the largest single change.
 fn dist(a: &[f32; 4], b: [f32; 3]) -> f32 {
-    (a[0] - b[0]).abs().max((a[1] - b[1]).abs()).max((a[2] - b[2]).abs())
+    let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let rise = d.iter().fold(0.0f32, |m, v| m.max(*v));
+    let drop = d.iter().fold(0.0f32, |m, v| m.max(-*v));
+    rise + drop
 }
 
 /// Replace colours along a stroke. Returns the damaged rectangle, or an error for a stroke too large to run.
@@ -86,7 +129,9 @@ pub fn apply_color_replacement(
     lock_transparency: bool,
 ) -> Result<Rect, StrokeTooLarge> {
     let effect = color_replacement_effect(target.clone(), rs.clone());
-    apply_dab_stroke(target, stroke, selection, lock_transparency, 0, effect)
+    // Only the Anti-alias-off branch reads a footprint's modulation map (#13160), so only that
+    // route pays the second rasterising pass that builds it.
+    apply_color_replacement_dab_stroke(target, stroke, selection, lock_transparency, !rs.anti_alias, effect)
 }
 
 /// One Color Replacement dab's edit of a working copy, matching against `pre` (the target before
@@ -95,6 +140,15 @@ pub fn apply_color_replacement(
 pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut(&mut Region, &Footprint) {
     let fmt = pre.format();
     let n = fmt.channels();
+    // The CMYK profile of the document being recoloured, in scope where this effect is built (the
+    // engine enters it for the command, as it does for a Brush stroke). Every conversion to and
+    // from the RGB blend space goes through it, so the inks mean the document's device colour and
+    // not the built-in coated CMYK (#11918). Captured here and re-entered for each dab: a live
+    // preview runs this closure after the command that built it has returned. The same scope covers
+    // the pre-stroke reads the match is measured on (`pre.rgba`, `pre.read_rgba_into`), so on a
+    // document that carries a CMYK profile of its own which pixels fall inside the tolerance can
+    // move as well as the inks the dab stores.
+    let cmyk = photocraft_color::convert::active_cmyk_space();
     let mode = match rs.mode {
         ReplaceMode::Hue => BlendMode::Hue,
         ReplaceMode::Saturation => BlendMode::Saturation,
@@ -106,24 +160,51 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
     // the reference application (#11922): the stored a, b channels move straight to its. Lab/16
     // wasn't measured and keeps the RGB blend.
     let lab_color = fmt.mode == photocraft_color::ColorMode::Lab && fmt.sample == photocraft_color::SampleType::U8 && rs.mode == ReplaceMode::Color;
+    // In a CMYK document every mode works on the document's own ink channels, the rule ISO 32000-1
+    // 11.3.5.3 gives for a non-separable blend in a CMYK space (#11918, #16876): C, M and Y
+    // complemented, blended like RGB and complemented back; K from the backdrop, and from the
+    // foreground in Luminosity. No RGB round trip goes through the pixel. Measured at 8 and 16
+    // bits; CMYK/32 wasn't and keeps the RGB blend.
+    let on_inks = fmt.mode == photocraft_color::ColorMode::Cmyk && fmt.sample != photocraft_color::SampleType::F32;
     let fg_ab = {
         let l = photocraft_color::convert::srgb_to_lab(fg);
         [(l[1] + 128.0) / 255.0, (l[2] + 128.0) / 255.0]
     };
-    let tol = rs.tolerance.clamp(0.0, 1.0);
-    let soft = rs.anti_alias && rs.limits != Limits::FindEdges;
+    // A non-finite Tolerance acts as 0, as in the Background Eraser: `clamp` alone leaves NaN,
+    // and every `d > NaN` comparison in `match_w` is false, so the whole dab would match.
+    let full_tol = if rs.tolerance.is_finite() { rs.tolerance.clamp(0.0, 1.0) } else { 0.0 };
+    let soft = rs.anti_alias;
+    // Find Edges grades by its own curve and by the steps on the way (#33286). With Anti-alias off
+    // it wasn't measured and stays like Contiguous.
+    let by_edges = soft && rs.limits == Limits::FindEdges;
     let mut once: Option<[f32; 3]> = None;
-    let match_w = move |d: f32| -> f32 {
+    // The dab's own tolerance: on Pen Pressure the Tolerance times the pen pressure at the dab, as
+    // the reference measures (#17786); a mouse reports full pressure, so it keeps the whole Tolerance.
+    // A non-finite pressure likewise acts as 0 rather than making the tolerance NaN.
+    let dab_tol = move |fp: &Footprint| match rs.tolerance_control {
+        ToleranceControl::PenPressure => full_tol * if fp.dab.pressure.is_finite() { fp.dab.pressure.clamp(0.0, 1.0) } else { 0.0 },
+        ToleranceControl::Off | ToleranceControl::StylusWheel => full_tol,
+    };
+    let match_w = move |d: f32, tol: f32| -> f32 {
         if d > tol {
             0.0
+        } else if by_edges {
+            find_edges::strength(d, tol)
         } else if soft && tol > 0.0 {
-            // Soft falloff over the last quarter of the tolerance.
-            ((tol - d) / (tol * 0.25)).clamp(0.0, 1.0)
+            // Soft across the whole tolerance, as the reference measures (#11916): each dab
+            // replaces less the further a colour is from the sample. The exponent is fitted to
+            // its eight-block table (within 6 levels at Tolerance 10, 30, 50 and 100).
+            (1.0 - (d / tol).powf(1.15)).clamp(0.0, 1.0)
         } else {
             1.0
         }
     };
-    move |work: &mut Region, fp: &Footprint| {
+    let mut dab = move |work: &mut Region, fp: &Footprint| {
+        // The foreground's inks for this dab, only where the blend runs on the ink channels: the
+        // values it was picked as when it was picked as CMYK, else its RGB through the CMYK profile
+        // of the document (the scope this runs in). The `[0.0; 4]` arm is never read: `recolor`
+        // only uses `fg_inks` where `on_inks` holds.
+        let fg_inks = if on_inks { rs.color_inks.unwrap_or_else(|| photocraft_color::convert::rgb_to_cmyk(fg)) } else { [0.0; 4] };
         let (cx, cy) = (fp.dab.center.x.floor() as i32, fp.dab.center.y.floor() as i32);
         let sampled = match rs.sampling {
             Sampling::Continuous => {
@@ -140,6 +221,7 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
         if r.is_empty() {
             return;
         }
+        let tol = dab_tol(fp);
         let (w, h) = (r.width() as usize, r.height() as usize);
         let mut pre_px = vec![[0.0f32; 4]; w * h];
         pre.read_rgba_into(r, &mut pre_px);
@@ -156,14 +238,16 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
                 if c[3] <= 0.0 {
                     continue;
                 }
-                weight[(y - r.y0) as usize * w + (x - r.x0) as usize] = match_w(dist(&c, sampled));
+                weight[(y - r.y0) as usize * w + (x - r.x0) as usize] = match_w(dist(&c, sampled), tol);
             }
         }
-        if rs.limits != Limits::Discontiguous {
+        let start = (cx.clamp(r.x0, r.x1 - 1), cy.clamp(r.y0, r.y1 - 1));
+        let si = (start.1 - r.y0) as usize * w + (start.0 - r.x0) as usize;
+        if by_edges {
+            find_edges::limit_by_edges(&mut weight, &pre_px, w, si, tol);
+        } else if rs.limits != Limits::Discontiguous {
             // Keep only the region connected to the centre (4-connected flood fill).
             let mut keep = vec![false; w * h];
-            let start = (cx.clamp(r.x0, r.x1 - 1), cy.clamp(r.y0, r.y1 - 1));
-            let si = (start.1 - r.y0) as usize * w + (start.0 - r.x0) as usize;
             if weight[si] > 0.0 {
                 let mut stack = vec![si];
                 keep[si] = true;
@@ -203,6 +287,15 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
                 out[2] += (fg_ab[1] - px[2]) * k;
                 return;
             }
+            if on_inks {
+                // `on_inks` only holds for a CMYK format, whose pixels carry the four inks first,
+                // so channels 0..4 of `px` and `out` are C, M, Y and K. The alpha stays.
+                let b = blend_inks(mode, [px[0], px[1], px[2], px[3]].map(|v| 1.0 - v), fg_inks.map(|v| 1.0 - v));
+                for i in 0..4 {
+                    out[i] = px[i] + (1.0 - b[i] - px[i]) * k;
+                }
+                return;
+            }
             let c = to_rgba(&fmt, px);
             let b = blend_rgb(mode, [c[0], c[1], c[2]], fg);
             let o = [c[0] + (b[0] - c[0]) * k, c[1] + (b[1] - c[1]) * k, c[2] + (b[2] - c[2]) * k, c[3]];
@@ -226,7 +319,9 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
                 // With Anti-alias off the tip has a hard edge (#11917): a pixel it reaches takes
                 // the dab's full strength (its flow and pressure), not its partial coverage. A soft
                 // tip too, over the same reach as with Anti-alias on: the pixels its blended edge
-                // would change as stored, not its faint tail past them.
+                // would change as stored, not its faint tail past them. Only the tip's edge is
+                // hardened that way (#13160): modulations that are not the edge — Wet Edges and
+                // per-tip Texture — keep scaling the strength the dab leaves on the pixel.
                 let k = if rs.anti_alias {
                     k
                 } else {
@@ -234,13 +329,14 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
                     if enc[..n].iter().zip(px.iter()).all(|(a, b)| stored(*a) == stored(*b)) {
                         continue;
                     }
-                    fp.dab.alpha * wt
+                    fp.modulated_at(x, y) * wt
                 };
                 recolor(px, k, &mut enc);
                 px.copy_from_slice(&enc[..n]);
             }
         }
-    }
+    };
+    move |work: &mut Region, fp: &Footprint| photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || dab(work, fp))
 }
 
 #[cfg(test)]
@@ -339,6 +435,31 @@ mod tests {
             let changed = (t.rgba(34, 20)[0] - 0.2).abs() > 0.05;
             assert_eq!(changed, island_changed, "{limits:?}");
             assert!(t.rgba(20, 20)[0] > 0.3);
+        }
+    }
+
+    #[test]
+    fn a_non_finite_tolerance_or_pressure_matches_only_the_sampled_colour() {
+        // NaN acts as Tolerance 0 (as in the Background Eraser), not as "everything matches":
+        // the sampled green still recolours, the blue half is untouched.
+        for (tolerance, tolerance_control, pressure) in
+            [(f32::NAN, ToleranceControl::Off, 1.0), (f32::INFINITY, ToleranceControl::Off, 1.0), (0.1, ToleranceControl::PenPressure, f32::NAN)]
+        {
+            let mut s = setup(PixelFormat::RGBA32F);
+            let st = Stroke { points: vec![StrokePoint::new(20.0, 20.0, pressure), StrokePoint::new(60.0, 20.0, pressure)], ..stroke() };
+            let rs = ReplaceSettings {
+                mode: ReplaceMode::Color,
+                sampling: Sampling::Once,
+                limits: Limits::Discontiguous,
+                tolerance,
+                tolerance_control,
+                color: [1.0, 0.0, 0.0, 1.0],
+                ..Default::default()
+            };
+            apply_color_replacement(&mut s, &st, &rs, None, false).unwrap();
+            assert!(s.rgba(20, 20)[0] > 0.3, "exact match still replaced: {:?}", s.rgba(20, 20));
+            let b = s.rgba(60, 20);
+            assert!((b[2] - 0.5).abs() < 1e-3 && (b[0] - 0.1).abs() < 1e-3, "blue untouched at tolerance {tolerance} pressure {pressure}: {b:?}");
         }
     }
 }

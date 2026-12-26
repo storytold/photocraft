@@ -1,13 +1,18 @@
 use super::types::Unsupported;
-use super::{Adjustment, BlendMode, Fill, Gradient, Layer, LayerContent, Pattern, StrokePosition, ToneSpace, Transfer, adjust, lut3d_len};
+use super::{Adjustment, BlendMode, Fill, Gradient, Layer, LayerContent, Pattern, Rect, StrokePosition, ToneSpace, Transfer, adjust, lut3d_len};
+use photocraft_color::SampleType;
 
 /// Paint source of an effect.
 pub(super) enum Paint<'a> {
     None,
     Color([f32; 3]),
-    Gradient(&'a Gradient),
-    /// A glow's gradient with its opacity gain (`effects::paint_glow`).
-    GlowGradient(&'a Gradient, f32),
+    /// A gradient, dithered when the flag is set (Gradient Overlay's Dither, `effects::paint_gradient`).
+    Gradient(&'a Gradient, bool),
+    /// A Gradient Overlay's gradient (`effects::paint_gradient_overlay`), dithered when the flag is set.
+    OverlayGradient(&'a Gradient, bool),
+    /// A glow's gradient with its opacity gain, Jitter and whether it colours the whole shape, as
+    /// an inner glow's does (`effects::paint_glow`).
+    GlowGradient(&'a Gradient, f32, f32, bool),
     Pattern(&'a Pattern, Placement),
 }
 
@@ -29,6 +34,55 @@ pub(super) fn placement(anchor: (f64, f64), link: bool, phase: (f32, f32), scale
     Placement { origin, cs: (a.cos(), a.sin()), inv_scale }
 }
 
+/// A Pattern Fill uses the CPU placement's origin and axes, including its quarter-turn adjustment.
+pub(super) fn fill_placement(frame: Rect, link: bool, phase: (f32, f32), scale: f32, angle: f32) -> Placement {
+    let (origin, cs, inv_scale) = photocraft_compose::pattern::Placement::fill(frame, link, phase, scale, angle).parts();
+    Placement { origin, cs, inv_scale }
+}
+
+/// `Placement::overlay`: a Pattern Overlay's placement, read from compose so the shader samples
+/// the same tile coordinates as `effects::paint_pattern` (#14961).
+pub(super) fn overlay_placement(anchor: (f64, f64), link: bool, phase: (f32, f32), scale: f32, angle: f32) -> Placement {
+    let (origin, cs, inv_scale) = photocraft_compose::pattern::Placement::overlay(anchor, link, phase, scale, angle).parts();
+    Placement { origin, cs, inv_scale }
+}
+
+/// Whether `layer` blends with the special eight taking its own alpha as Fill: Transparency
+/// Shapes Layer off on a non-adjustment layer in one of those modes (`F_SHAPELESS`).
+pub(super) fn shapeless_blend(layer: &Layer) -> bool {
+    !layer.advanced.transparency_shapes && photocraft_compose::psblend::fill_is_special(layer.blend) && !matches!(layer.content, LayerContent::Adjustment(_))
+}
+
+/// Whether `mode`'s result below full Fill divides by a quantity that reaches 0 at full Fill ×
+/// alpha (Color Burn, Color Dodge, Vivid Light, Hard Mix), so a small error in a near-opaque alpha
+/// moves it far. The other special-eight modes are linear in Fill.
+pub(crate) fn fill_divides(mode: BlendMode) -> bool {
+    matches!(mode, BlendMode::ColorBurn | BlendMode::ColorDodge | BlendMode::VividLight | BlendMode::HardMix)
+}
+
+/// One of those modes (`fill_divides`) with Transparency Shapes Layer off in a 16/32-bit document.
+/// The GPU holds such content as half floats, which can't keep a near-opaque alpha (65534/65535,
+/// 1 − 2^-12), and the Fill formula amplifies the loss. Half-float accumulation refuses these modes
+/// at any depth (`Compositor::check_accumulation`).
+pub(super) fn dividing_shapeless_on_cpu(layer: &Layer, depth: SampleType) -> bool {
+    depth != SampleType::U8 && fill_divides(layer.blend) && shapeless_blend(layer)
+}
+
+/// The Transparency Shapes Layer off case that keeps a layer drawn atop its clipping base (Blend
+/// Clipped Layers as Group on) on the CPU compositor (`composite_atop_any`, whose behaviour for it
+/// is changing separately), if any. Clipped layers blended individually run on the GPU.
+pub(super) fn clipped_on_cpu(layer: &Layer) -> Option<&'static str> {
+    if layer.advanced.transparency_shapes {
+        None
+    } else if photocraft_compose::effects::has_effects(layer) {
+        Some("Transparency Shapes Layer off with layer effects on a clipped layer")
+    } else if shapeless_blend(layer) {
+        Some("Transparency Shapes Layer off with a Color Dodge, Hard Mix or similar blend mode on a clipped layer")
+    } else {
+        None
+    }
+}
+
 /// (inside width, outside width) of a stroke.
 pub fn stroke_widths(st: &photocraft_doc::StrokeFx) -> (f32, f32) {
     match st.position {
@@ -45,6 +99,8 @@ pub(super) fn style_index(s: photocraft_doc::GradientStyle) -> f32 {
         photocraft_doc::GradientStyle::Angle => 2.0,
         photocraft_doc::GradientStyle::Reflected => 3.0,
         photocraft_doc::GradientStyle::Diamond => 4.0,
+        // Only strokes follow the outline (a Shape Burst stroke is left to the CPU, see `check_effect_gradients`).
+        photocraft_doc::GradientStyle::ShapeBurst => 0.0,
     }
 }
 
@@ -115,9 +171,9 @@ pub(super) fn row_key(adj: &Adjustment, depth: photocraft_color::SampleType) -> 
                 curve(&mut h, c);
             }
         }
-        // adjust::hue_range_tables reads only the ranges, at any depth.
+        // adjust::hue_range_tables reads the ranges and whether the depth is 32-bit.
         Adjustment::HueSaturation { ranges, .. } => {
-            2u8.hash(&mut h);
+            (2u8, depth == photocraft_color::SampleType::F32).hash(&mut h);
             for HueRange { hue, saturation, lightness, bounds } in ranges {
                 [hue, saturation, lightness].map(|v| v.to_bits()).hash(&mut h);
                 bounds.map(f32::to_bits).hash(&mut h);
@@ -156,17 +212,30 @@ fn to_row(t: &[f32]) -> [f32; 4096] {
 /// Whether the adjustment kernel can evaluate `adj` in a document of colour `mode`: Levels and
 /// Curves on CMYK ink or Lab channels convert through ICC profiles per pixel, and so do the
 /// adjustments a Lab document evaluates on L, a and b (`photocraft_compose::adjust::lab_channel_adjustment`)
-/// and a CMYK document on its inks (`cmyk_channel_adjustment`), which only the CPU does.
+/// and a CMYK document on its inks (`cmyk_channel_adjustment`), which only the CPU does. Neither
+/// can it evaluate a spatial adjustment (Clarity and Dehaze, `photocraft_compose::adjust::spatial_reach`),
+/// whose result at a pixel reads the pixels around it.
 pub fn adjustment_on_gpu(adj: &Adjustment, mode: photocraft_color::ColorMode) -> bool {
     use photocraft_compose::adjust::{cmyk_channel_adjustment, lab_channel_adjustment};
+    // A CMYK Channel Mixer mixes inks, in any document.
     let tone_in_space =
-        matches!(adj, Adjustment::Levels { space: ToneSpace::Cmyk | ToneSpace::Lab, .. } | Adjustment::Curves { space: ToneSpace::Cmyk | ToneSpace::Lab, .. });
+        matches!(adj, Adjustment::Levels { space: ToneSpace::Cmyk | ToneSpace::Lab, .. } | Adjustment::Curves { space: ToneSpace::Cmyk | ToneSpace::Lab, .. })
+            || photocraft_compose::adjust::cmyk_mixer(adj);
     let own_channels = match mode {
         photocraft_color::ColorMode::Lab => lab_channel_adjustment(adj),
         photocraft_color::ColorMode::Cmyk => cmyk_channel_adjustment(adj),
         _ => false,
     };
-    !tone_in_space && !own_channels
+    !tone_in_space && !own_channels && !reads_neighbours(adj)
+}
+
+/// Whether `adj` is Light with a setting that changes the image, or Clarity and Dehaze with one: its result reads
+/// the pixels around each pixel (Clarity, positive Dehaze), lays a veil (negative Dehaze) or
+/// follows the image's tones (Light), and the kernel does none of these, so the CPU evaluates it.
+pub(super) fn reads_neighbours(adj: &Adjustment) -> bool {
+    matches!(adj, Adjustment::ClarityDehaze { clarity, dehaze } if *clarity != 0.0 || *dehaze != 0.0)
+        || photocraft_compose::adjust::light::controls(adj).is_some_and(|c| !c.is_identity())
+        || photocraft_compose::adjust::spatial_reach(adj) > 0
 }
 
 /// A tone transfer as the shader's `t_decode`/`t_encode` exponent (0: the sRGB curve).
@@ -178,7 +247,18 @@ fn transfer_exponent(t: Transfer) -> f32 {
 }
 
 /// Adjustment → (kernel kind, parameters, LUT rows). Kinds are the `switch` in `adjust()`.
+/// With no document canvas, Grain uses pixel-sized cells.
 pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraft_color::SampleType, mode: photocraft_color::ColorMode) -> Program {
+    adjustment_program_in(adj, transfer, depth, mode, Rect::EMPTY)
+}
+
+pub(super) fn adjustment_program_in(
+    adj: &Adjustment,
+    transfer: Transfer,
+    depth: photocraft_color::SampleType,
+    mode: photocraft_color::ColorMode,
+    canvas: Rect,
+) -> Program {
     let mut p = [[0.0f32; 4]; 4];
     match adj {
         Adjustment::Invert => (1, p, None),
@@ -199,13 +279,9 @@ pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraf
             (3, p, None)
         }
         Adjustment::BrightnessContrast { brightness, contrast, legacy: true } => {
-            let c = contrast.clamp(-100.0, 99.0);
-            let k = if c >= 0.0 { 1.0 / (1.0 - c / 100.0) } else { 1.0 + c / 100.0 };
-            // Brightness before contrast when it is raised, after it when lowered (compose::adjust).
-            let (pre, post) = if c >= 0.0 { (brightness / 255.0, 0.0) } else { (0.0, brightness / 255.0) };
-            // 32-bit documents pivot at 127 of 255 and don't clip (the shader checks F_HDR).
-            let pivot = if depth == photocraft_color::SampleType::F32 { 127.0 / 255.0 } else { photocraft_compose::adjust::LEGACY_PIVOT };
-            p[0] = [pre, k, pivot, post];
+            // 32-bit documents don't clip (the shader checks F_HDR); 8/16-bit pivot at 127 and
+            // cut cleanly at Contrast 100 (shared with compose::adjust).
+            p[0] = photocraft_compose::adjust::legacy_brightness_contrast_params(*brightness, *contrast, depth);
             (4, p, None)
         }
         Adjustment::BrightnessContrast { brightness, contrast, .. } => {
@@ -237,27 +313,53 @@ pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraf
             p[0][3] = if adjust::float_tone_extrapolates(adj, Some(depth), mode) { 1.0 } else { 0.0 };
             (7, p, Some(cached_rows(adj, depth, || adjust::tone_luts_depth(adj, Some(depth)).iter().take(3).map(|t| to_row(t)).collect())))
         }
-        Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges } => {
+        Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, .. } => {
             let sat = adjust::colorize_saturation(saturation / 100.0, lightness / 100.0, *colorize, Some(depth));
             p[0] = [*hue, sat, lightness / 100.0, if *colorize { 1.0 } else { 0.0 }];
             if !*colorize && ranges.iter().any(|r| !r.is_neutral()) {
                 // Range edits: hue-indexed rows (shift, saturation, lightness), as on the CPU.
                 p[1][0] = 1.0;
-                (8, p, Some(cached_rows(adj, depth, || adjust::hue_range_tables(ranges).iter().map(|t| to_row(t)).collect())))
+                (
+                    8,
+                    p,
+                    Some(cached_rows(adj, depth, || {
+                        adjust::hue_range_tables(ranges, depth == photocraft_color::SampleType::F32).iter().map(|t| to_row(t)).collect()
+                    })),
+                )
             } else {
                 (8, p, None)
             }
         }
-        Adjustment::Vibrance { vibrance, saturation } => {
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy }
+            if adjust::vibrance_modern::applies(*vibrance, *saturation, *use_legacy, Some(depth), mode)
+                && let Some(table) = adjust::vibrance_modern::rows(*temperature, *tint, *vibrance, *saturation) =>
+        {
+            // The current method (#18837): one measured table (Temperature, Tint and the slider) in
+            // the LUT rows, as for Temperature and Tint alone, with the older maths' sliders at 0.
+            p[0] = [0.0, 0.0, transfer_exponent(transfer), 1.0];
+            p[3][0] = 1.0;
+            (9, p, Some(table))
+        }
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, .. } => {
             // compose::adjust::vibrance_px; 32-bit samples aren't clipped at 1.
             let hi = if depth == photocraft_color::SampleType::F32 { f32::MAX } else { 1.0 };
             p[0] = [vibrance / 100.0, saturation / 100.0, transfer_exponent(transfer), hi];
             let b = adjust::VIBRANCE_BOOST;
             p[1] = [b[0], b[1], b[2], b[3]];
             p[2] = [b[4], b[5], b[6], 0.0];
-            (9, p, None)
+            // Temperature and Tint (#18836): compose::adjust::temperature_tint's table in the LUT
+            // rows (already kept in compose::lut_rows), flagged by p3.x.
+            let tt = if adjust::temperature_tint::applies(*temperature, *tint, Some(depth), mode) {
+                adjust::temperature_tint::rows(*temperature, *tint)
+            } else {
+                None
+            };
+            if tt.is_some() {
+                p[3][0] = 1.0;
+            }
+            (9, p, tt)
         }
-        Adjustment::ChannelMixer { matrix, monochrome } => {
+        Adjustment::ChannelMixer { matrix, monochrome, .. } => {
             // compose::adjust: 32-bit documents cut each percentage to 1/1024, count 255/512 of
             // the constant and don't clip (the shader checks F_HDR).
             let hdr = depth == photocraft_color::SampleType::F32;
@@ -289,7 +391,9 @@ pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraf
         }
         Adjustment::GradientMap { stops, reverse, dither, .. } => {
             p[0][0] = if *reverse { 1.0 } else { 0.0 };
-            p[0][1] = if *dither { 1.0 } else { 0.0 };
+            // 1.0: slope-scaled noise (8-bit only, as on the CPU); 2.0: the ordered dither every
+            // other depth keeps.
+            p[0][1] = if *dither { if depth == photocraft_color::SampleType::U8 { 1.0 } else { 2.0 } } else { 0.0 };
             let s4: Vec<(f32, [f32; 4])> = stops.iter().map(|(t, c)| (*t, [c[0], c[1], c[2], 1.0])).collect();
             let rows = lut_rows(|r, t| if s4.is_empty() { t } else { sample_stops4(&s4, t)[r] }, 3);
             (13, p, Some(rows))
@@ -311,7 +415,9 @@ pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraf
             }
             (15, p, Some(vec![row]))
         }
-        Adjustment::ColorLookup { lut: Some(table), size, tetrahedral, dither, .. } if lut3d_len(*size).is_some_and(|len| table.len() >= len) => {
+        Adjustment::ColorLookup { lut: Some(table), size, tetrahedral, dither, .. }
+            if lut3d_len(*size).is_some_and(|len| table.len() >= len) && !photocraft_compose::adjust::color_lookup_unapplied(adj, Some(depth), mode) =>
+        {
             // The flattened table (n³ RGB triplets) spans as many 4096-wide rows as it needs.
             let n = *size as usize;
             let rows = lut3d_len(*size)
@@ -327,8 +433,19 @@ pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraf
             p[0] = [n as f32, if *tetrahedral { 1.0 } else { 0.0 }, if *dither { 1.0 } else { 0.0 }, 0.0];
             (16, p, Some(rows))
         }
-        // Identity on the CPU too (not evaluated there).
-        Adjustment::ColorLookup { .. } | Adjustment::Unsupported { .. } => (0, p, None),
+        // Identity when all are 0; every other setting is sent to the CPU by `adjustment_on_gpu`.
+        Adjustment::ClarityDehaze { .. } | Adjustment::Light { .. } => (0, p, None),
+        Adjustment::Grain { amount, size, roughness, seed, .. } => {
+            // Resolve wavelengths from the full canvas once in Rust for both compositors.
+            let g = adjust::GrainParams::new(*amount, *size, *roughness, seed.unwrap_or(0) as u32, canvas);
+            p[0] = [g.amount, g.inv_cell, g.roughness, g.inv_fine_cell];
+            // Both halves are exact in float parameters, including seeds with their high bits set.
+            p[1] = [(g.seed & 0xffff) as f32, (g.seed >> 16) as f32, 0.0, 0.0];
+            (18, p, None)
+        }
+        // Identity on the CPU too (not evaluated there). RAW Develop is never planned: the planner
+        // leaves it to the CPU (`Planner::adjust`).
+        Adjustment::ColorLookup { .. } | Adjustment::Unsupported { .. } | Adjustment::RawDevelop { .. } => (0, p, None),
     }
 }
 
@@ -354,6 +471,60 @@ pub(super) fn check_gradient_stops<T>(stops: &[(f32, T)]) -> Result<(), Unsuppor
     // A 4096-entry LUT cannot keep two stops that fall in the same entry apart (#3053).
     if positions.windows(2).any(|w| (w[1] - w[0]).abs() < 1.0 / 4095.0) {
         return Err(Unsupported("coincident gradient stops (composited on the CPU)".into()));
+    }
+    Ok(())
+}
+
+fn sample_stops3_sorted(stops: &[(f32, [f32; 3])], t: f32) -> [f32; 3] {
+    let Some(first) = stops.first() else {
+        return [0.0; 3];
+    };
+    let Some(last) = stops.last() else {
+        return [0.0; 3];
+    };
+    if t <= first.0 {
+        return first.1;
+    }
+    if t >= last.0 {
+        return last.1;
+    }
+    let idx = stops.partition_point(|s| s.0 < t);
+    let (Some(a), Some(b)) = (idx.checked_sub(1).and_then(|i| stops.get(i)), stops.get(idx)) else {
+        return last.1;
+    };
+    let k = if b.0 > a.0 { (t - a.0) / (b.0 - a.0) } else { 0.0 };
+    std::array::from_fn(|ch| a.1[ch] + (b.1[ch] - a.1[ch]) * k)
+}
+
+/// 8-bit Gradient Map dither estimates the gradient slope from the 4096-entry LUT while the CPU
+/// evaluates the stops directly. Fall back to the CPU when linear LUT interpolation clips a sharp
+/// interior corner by enough to shift the dithered 8-bit output.
+pub(super) fn check_gradient_map_dither_lut(stops: &[(f32, [f32; 3])]) -> Result<(), Unsupported> {
+    if stops.len() <= 1 {
+        return Ok(());
+    }
+    if stops.iter().any(|(t, c)| !t.is_finite() || !c.iter().all(|v| v.is_finite())) || stops.windows(2).any(|w| w[0].0 >= w[1].0) {
+        return Err(Unsupported("non-monotonic gradient map stops (composited on the CPU)".into()));
+    }
+    // Combined colour + slope-scaled dither error stays within 0.5/255:
+    // `(1 + 0.69 * (3.60 - 2.39) / 0.30) * MAX_LUT_ERR <= 0.5 / 255`.
+    const MAX_LUT_ERR: f32 = 0.5 / (255.0 * (1.0 + 0.69 * (1.21 / 0.30)));
+    for &(s, c) in stops {
+        if s <= 0.0 || s >= 1.0 {
+            continue;
+        }
+        let x = s * 4095.0;
+        let i = (x.floor() as usize).min(4095);
+        let j = (i + 1).min(4095);
+        let f = x - i as f32;
+        let lo = sample_stops3_sorted(stops, i as f32 / 4095.0);
+        let hi = sample_stops3_sorted(stops, j as f32 / 4095.0);
+        for ch in 0..3 {
+            let lut_v = lo[ch] * (1.0 - f) + hi[ch] * f;
+            if !lut_v.is_finite() || (lut_v - c[ch]).abs() > MAX_LUT_ERR {
+                return Err(Unsupported("sharp gradient map corner for 8-bit dither (composited on the CPU)".into()));
+            }
+        }
     }
     Ok(())
 }

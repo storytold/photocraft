@@ -569,6 +569,57 @@ pub fn blend_rgb_within(mode: BlendMode, cb: [f32; 3], cs: [f32; 3], top: f32) -
     }
 }
 
+/// [`blend_rgb`] on 8-bit pixels: Darker Color and Lighter Color compare luminosities rounded to
+/// a whole level ([`level_lum`]) and keep the base when the two are equal (#17533). The source
+/// compares as the 8-bit pixel it would be stored as, so a gradient's fractional colour picks the
+/// same pixel from the Gradient tool, a fill layer or an overlay; only the backdrop keeps its
+/// fractions (#24420). The other modes are [`blend_rgb`]. 16- and 32-bit documents were not
+/// measured and keep [`blend_rgb`].
+pub fn blend_rgb_8bit(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
+    match mode {
+        BlendMode::DarkerColor => {
+            if level_lum(nearest_bytes(cs)) < level_lum(cb) {
+                cs
+            } else {
+                cb
+            }
+        }
+        BlendMode::LighterColor => {
+            if level_lum(nearest_bytes(cs)) > level_lum(cb) {
+                cs
+            } else {
+                cb
+            }
+        }
+        m => blend_rgb(m, cb, cs),
+    }
+}
+
+/// The 8-bit pixel nearest `c`.
+fn nearest_bytes(c: [f32; 3]) -> [f32; 3] {
+    c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() / 255.0)
+}
+
+/// [`lum`] of `c` rounded to a whole 8-bit level 0..=255; a half level rounds down.
+///
+/// The luminosity is rounded once, not each channel first. On a whole-level pixel the two agree.
+/// Between layers the backdrop is a blend of partly transparent pixels with fractional channels.
+/// Rounding each channel first turned a backdrop of 75.3 into a tie at 76 on psd-tools
+/// `lighter-color.psd`, and kept the base where Photoshop takes the source (#24420). Truncating
+/// each channel instead misses both such pixels of `darker-color.psd`; rounding once matches both
+/// files.
+///
+/// The GPU's `color_lum` uses the same arithmetic. Half-float accumulation is too coarse for it
+/// (one step is up to 0.125 level), so the GPU leaves these two modes on 8-bit documents to the
+/// CPU there (`Compositor::check_accumulation`).
+fn level_lum(c: [f32; 3]) -> u32 {
+    let [r, g, b] = c.map(|v| f64::from(v.clamp(0.0, 1.0)) * 255.0);
+    // 100 × luminosity in levels, in sixteenths: whole-level pixels give an exact integer.
+    let sixteenths = ((30.0 * r + 59.0 * g + 11.0 * b) * 16.0 + 0.5).floor() as u32;
+    // Rounded to a whole level, a half rounding down.
+    (sixteenths + 50 * 16 - 1) / (100 * 16)
+}
+
 /// [`blend_rgb`] for 32-bit float documents: separable modes use [`blend_channel_hdr`], and the
 /// non-separable ones keep values above 1 ([`blend_rgb_within`] at `f32::MAX`).
 pub fn blend_rgb_hdr(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
@@ -647,6 +698,18 @@ fn nonseparable_hdr_wide(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3
 /// `αo·Co = (1−αs)·αb·Cb + (1−αb)·αs·Cs + αs·αb·B(Cb,Cs)`.
 /// Dissolve must be resolved by the caller (per-pixel coverage decision) before calling.
 pub fn composite(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opacity: f32) -> [f32; 4] {
+    composite_with(blend_rgb, mode, backdrop, source, opacity)
+}
+
+/// [`composite`] blending with [`blend_rgb_8bit`], for 8-bit pixels.
+pub fn composite_8bit(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opacity: f32) -> [f32; 4] {
+    composite_with(blend_rgb_8bit, mode, backdrop, source, opacity)
+}
+
+type BlendRgb = fn(BlendMode, [f32; 3], [f32; 3]) -> [f32; 3];
+
+#[inline]
+fn composite_with(blend: BlendRgb, mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opacity: f32) -> [f32; 4] {
     let ab = backdrop[3];
     let as_ = source[3] * opacity;
     if as_ <= 0.0 {
@@ -654,7 +717,7 @@ pub fn composite(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opacity:
     }
     let cb = [backdrop[0], backdrop[1], backdrop[2]];
     let cs = [source[0], source[1], source[2]];
-    let b = blend_rgb(mode, cb, cs);
+    let b = blend(mode, cb, cs);
     let ao = as_ + ab * (1.0 - as_);
     if ao <= 0.0 {
         return [0.0; 4];
@@ -672,16 +735,170 @@ pub fn composite(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opacity:
 /// Transparency): "source atop", `Co = (1−αs)·Cb + αs·B(Cb,Cs)`, `αo = αb`. Unlike source-over
 /// followed by restoring the alpha, a half-transparent backdrop takes the new colour by `αs` alone.
 pub fn composite_atop(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opacity: f32) -> [f32; 4] {
+    composite_atop_with(blend_rgb, mode, backdrop, source, opacity)
+}
+
+/// [`composite_atop`] blending with [`blend_rgb_8bit`], for 8-bit pixels.
+pub fn composite_atop_8bit(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opacity: f32) -> [f32; 4] {
+    composite_atop_with(blend_rgb_8bit, mode, backdrop, source, opacity)
+}
+
+#[inline]
+fn composite_atop_with(blend: BlendRgb, mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opacity: f32) -> [f32; 4] {
     let as_ = source[3] * opacity;
     if as_ <= 0.0 {
         return backdrop;
     }
-    let b = blend_rgb(mode, [backdrop[0], backdrop[1], backdrop[2]], [source[0], source[1], source[2]]);
+    let b = blend(mode, [backdrop[0], backdrop[1], backdrop[2]], [source[0], source[1], source[2]]);
     let mut out = backdrop;
     for i in 0..3 {
         out[i] = (1.0 - as_) * backdrop[i] + as_ * b[i];
     }
     out
+}
+
+/// The "special eight": the modes for which a layer's Fill isn't just less coverage. Below 100% Fill
+/// they blend at full strength a source pulled toward the mode's neutral colour, the one that
+/// leaves the backdrop unchanged (Hard Mix has its own formula, [`blend_rgb_fill_with`]).
+pub fn fill_is_special(mode: BlendMode) -> bool {
+    matches!(
+        mode,
+        BlendMode::ColorBurn
+            | BlendMode::LinearBurn
+            | BlendMode::ColorDodge
+            | BlendMode::LinearDodge
+            | BlendMode::VividLight
+            | BlendMode::LinearLight
+            | BlendMode::HardMix
+            | BlendMode::Difference
+    )
+}
+
+/// `blend` (a [`blend_rgb`] variant) at `fill` (0..1): the special eight ([`fill_is_special`])
+/// change their blend below 100%; every other mode, or `fill >= 1`, is plain `blend`.
+pub fn blend_rgb_fill_with(blend: impl Fn(BlendMode, [f32; 3], [f32; 3]) -> [f32; 3], mode: BlendMode, cb: [f32; 3], cs: [f32; 3], fill: f32) -> [f32; 3] {
+    let f = fill.clamp(0.0, 1.0);
+    if f >= 1.0 || !fill_is_special(mode) {
+        return blend(mode, cb, cs);
+    }
+    let toward = |neutral: f32| -> [f32; 3] { std::array::from_fn(|i| neutral + (cs[i] - neutral) * f) };
+    match mode {
+        // Hard Mix at Fill f: (cb − f·(1 − cs)) / (1 − f), clamped. At f = 1 it is the hard
+        // threshold (cb + cs ≥ 1), at f = 0 the backdrop.
+        BlendMode::HardMix => std::array::from_fn(|i| ((cb[i] - f * (1.0 - cs[i])) / (1.0 - f)).clamp(0.0, 1.0)),
+        BlendMode::ColorBurn | BlendMode::LinearBurn => blend(mode, cb, toward(1.0)),
+        BlendMode::VividLight | BlendMode::LinearLight => blend(mode, cb, toward(0.5)),
+        _ => blend(mode, cb, toward(0.0)),
+    }
+}
+
+/// [`composite`] with the strength `fill` inside the blend for the special eight
+/// ([`fill_is_special`]), as a layer's Fill; over transparency it stays coverage. The other modes
+/// are plain [`composite`].
+pub fn composite_fill(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], fill: f32) -> [f32; 4] {
+    if fill >= 1.0 || !fill_is_special(mode) {
+        return composite(mode, backdrop, source, fill);
+    }
+    let (ab, over) = (backdrop[3], source[3]);
+    let alone = over * fill.max(0.0);
+    let ao = ab + (1.0 - ab) * alone;
+    if alone <= 0.0 || ao <= 0.0 {
+        return backdrop;
+    }
+    let b = blend_rgb_fill_with(blend_rgb, mode, [backdrop[0], backdrop[1], backdrop[2]], [source[0], source[1], source[2]], fill);
+    let mut out = [0.0, 0.0, 0.0, ao];
+    for i in 0..3 {
+        out[i] = (ab * (1.0 - over) * backdrop[i] + ab * over * b[i] + (1.0 - ab) * alone * source[i]) / ao;
+    }
+    out
+}
+
+/// [`composite_fill`] with the backdrop's alpha kept, as [`composite_atop`] does: every pixel
+/// takes the colour an opaque one gets.
+pub fn composite_fill_atop(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], fill: f32) -> [f32; 4] {
+    if fill >= 1.0 || !fill_is_special(mode) {
+        return composite_atop(mode, backdrop, source, fill);
+    }
+    let o = composite_fill(mode, [backdrop[0], backdrop[1], backdrop[2], 1.0], source, fill);
+    [o[0], o[1], o[2], backdrop[3]]
+}
+
+/// Whether CMYK paint blends `mode` on the inks themselves ([`blend_inks`]): the modes measured
+/// there (#18662). Normal, Dissolve and the rest keep the RGB path.
+pub fn blends_inks(mode: BlendMode) -> bool {
+    use BlendMode::*;
+    matches!(
+        mode,
+        Darken
+            | Multiply
+            | ColorBurn
+            | LinearBurn
+            | Lighten
+            | Screen
+            | ColorDodge
+            | LinearDodge
+            | Overlay
+            | SoftLight
+            | HardLight
+            | VividLight
+            | LinearLight
+            | PinLight
+            | HardMix
+            | Difference
+            | Exclusion
+            | Subtract
+            | Divide
+            | Hue
+            | Saturation
+            | Color
+            | Luminosity
+            | DarkerColor
+            | LighterColor
+    )
+}
+
+/// `B(Cb, Cs)` on CMYK inks, each given as `v = 1 − ink` (C, M, Y, K): the separable modes apply
+/// their RGB formula to all four channels; Hue, Saturation and Color work on C, M, Y and keep the
+/// backdrop's K, Luminosity keeps the source's K; Darker and Lighter Color pick the whole pixel by
+/// `lum(C, M, Y) × K`. Hard Mix gives full ink (0) where `cb + cs` is exactly 1, measured, also
+/// at the ends (paper under full ink), where the RGB formula gives white.
+pub fn blend_inks(mode: BlendMode, cb: [f32; 4], cs: [f32; 4]) -> [f32; 4] {
+    let cmy = |c: [f32; 4]| [c[0], c[1], c[2]];
+    let with_k = |c: [f32; 3], k: f32| [c[0], c[1], c[2], k];
+    let out = match mode {
+        BlendMode::Hue | BlendMode::Saturation | BlendMode::Color => with_k(blend_rgb(mode, cmy(cb), cmy(cs)), cb[3]),
+        BlendMode::Luminosity => with_k(blend_rgb(mode, cmy(cb), cmy(cs)), cs[3]),
+        BlendMode::DarkerColor | BlendMode::LighterColor => {
+            let (b, s) = (lum(cmy(cb)) * cb[3], lum(cmy(cs)) * cs[3]);
+            let source = if mode == BlendMode::DarkerColor { s < b } else { s > b };
+            if source { cs } else { cb }
+        }
+        // Callers pass 8- or 16-bit whole levels only, so a tie is exact up to f32 rounding.
+        BlendMode::HardMix => std::array::from_fn(|i| if cb[i] + cs[i] > 1.0 + 1e-6 { 1.0 } else { 0.0 }),
+        m => std::array::from_fn(|i| blend_channel(m, cb[i], cs[i])),
+    };
+    out.map(|v| v.clamp(0.0, 1.0))
+}
+
+/// [`composite`] (or [`composite_atop`] when `atop`) on CMYK inks (0 = none, 1 = full), blended
+/// with [`blend_inks`] in `v = 1 − ink`. `ab` is the backdrop's alpha and `as_` the source's
+/// alpha times its coverage. Returns the inks and the alpha.
+pub fn composite_inks(mode: BlendMode, backdrop: [f32; 4], ab: f32, source: [f32; 4], as_: f32, atop: bool) -> ([f32; 4], f32) {
+    if as_ <= 0.0 {
+        return (backdrop, ab);
+    }
+    let (cb, cs) = (backdrop.map(|v| 1.0 - v), source.map(|v| 1.0 - v));
+    let b = blend_inks(mode, cb, cs);
+    let (v, alpha): ([f32; 4], f32) = if atop {
+        (std::array::from_fn(|i| (1.0 - as_) * cb[i] + as_ * b[i]), ab)
+    } else {
+        let ao = as_ + ab * (1.0 - as_);
+        if ao <= 0.0 {
+            return ([0.0; 4], 0.0);
+        }
+        (std::array::from_fn(|i| ((1.0 - as_) * ab * cb[i] + (1.0 - ab) * as_ * cs[i] + as_ * ab * b[i]) / ao), ao)
+    };
+    (v.map(|v| (1.0 - v).clamp(0.0, 1.0)), alpha)
 }
 
 #[cfg(test)]
@@ -720,3 +937,7 @@ mod key_tests {
         assert_eq!(BlendMode::from_key("no-such-mode"), None);
     }
 }
+
+#[cfg(test)]
+#[path = "blend/darker_lighter_tie_tests.rs"]
+mod darker_lighter_tie_tests;

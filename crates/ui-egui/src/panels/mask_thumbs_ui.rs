@@ -1,11 +1,14 @@
 //! What the mask thumbnails of a layer row do: their clicks, the selection they load, and the
 //! vector mask's picture.
 
+use craft::behavior::IconId;
+use craft::ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, PromptChoice, StackDialog, StandardPrompt, dialog_id};
+use craft::ui::runtime::overlay::CloseReason;
 use egui::Color32;
-use photocraft_doc::{Document, Layer, VectorMask};
+use photocraft_doc::{DocId, Document, Layer, LayerId, VectorMask};
 use serde_json::{Value, json};
 
-use crate::PhotocraftApp;
+use crate::{PhotocraftApp, dialogs::alerts};
 
 /// Which of a layer's masks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +79,106 @@ pub fn double_click_command(app: &PhotocraftApp, kind: MaskKind) -> Option<(&'st
         Some(("select.selectAndMask", Value::Null))
     } else {
         None
+    }
+}
+
+/// Runs the pixel-mask activation after the Layers panel has targeted its thumbnail.
+pub(crate) fn activate_pixel(app: &mut PhotocraftApp, ctx: &egui::Context, layer: LayerId) {
+    let Some((command, _)) = double_click_command(app, MaskKind::Pixel) else {
+        show_properties(app);
+        return;
+    };
+    if app.session.prefs().tools.layer_mask_double_click_answered {
+        let result = crate::menus::invoke(app, ctx, command, json!({}));
+        alerts::report(app, result);
+        return;
+    }
+    let Some(document) = app.session.active().map(|st| st.doc.id) else { return };
+    if app.framework.dialogs.get::<MaskDoubleClickQuestion>().is_none() {
+        app.framework.dialogs.open(MaskDoubleClickQuestion { document, layer, choice: PromptChoice::Proceed });
+    }
+}
+
+#[derive(Clone, Copy)]
+struct MaskDoubleClickQuestion {
+    document: DocId,
+    layer: LayerId,
+    choice: PromptChoice,
+}
+
+impl StackDialog for MaskDoubleClickQuestion {
+    type Result = (Self, PromptChoice);
+
+    fn id(&self) -> DialogId {
+        dialog_id("photocraft.maskDoubleClick")
+    }
+
+    fn key(&self) -> Option<&str> {
+        Some("layerMaskDoubleClick")
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, _: &DialogStack) -> Option<DialogResult<Self::Result>> {
+        let shown = StandardPrompt::custom(tl!("What should double-clicking a layer mask do?"))
+            .title(tl!("Layer Mask"))
+            .icon(IconId::new("info"))
+            .paragraph(tl!("You can change this choice in Tools preferences."))
+            .button(PromptChoice::Proceed, tl!("Enter Select and Mask"))
+            .button(PromptChoice::Alternate, tl!("View Mask Properties"))
+            .show(ui);
+
+        // Escape dismisses the question. The generic prompt otherwise chooses its alternate answer.
+        match shown.closed? {
+            CloseReason::Activated | CloseReason::Enter => shown.answer.map(|answer| DialogResult::Ok((*self, answer.choice))),
+            _ => Some(DialogResult::Cancel),
+        }
+    }
+
+    fn confirm(&mut self, _: &egui::Context) -> Option<Self::Result> {
+        Some((*self, self.choice))
+    }
+
+    fn json_fields(&self) -> Option<Value> {
+        Some(json!({"choice": self.choice}))
+    }
+
+    fn set_json_field(&mut self, _: &egui::Context, field: &str, value: Value) -> Result<(), String> {
+        if field != "choice" {
+            return Err(FieldRefusal::Unknown.message(field));
+        }
+        self.choice = match value.as_str() {
+            Some("proceed") => PromptChoice::Proceed,
+            Some("alternate") => PromptChoice::Alternate,
+            _ => return Err(FieldRefusal::Rejects(&value).message(field)),
+        };
+        Ok(())
+    }
+}
+
+fn show_properties(app: &mut PhotocraftApp) {
+    if let Err(error) = crate::panel_docking::show_panel(app, "properties", Some(true)) {
+        alerts::report_error(app, error);
+    }
+}
+
+pub(crate) fn take_double_click_answer(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let Some(DialogResult::Ok((question, choice))) = app.framework.dialogs.take::<MaskDoubleClickQuestion>() else { return };
+    if !app.layer_mask_targeted() || !app.session.active().is_some_and(|st| st.doc.id == question.document && st.active_layer == Some(question.layer)) {
+        return;
+    }
+    let enter_workspace = choice == PromptChoice::Proceed;
+    let prefs = json!({"values": {
+        "tools.doubleClickLayerMaskLaunchesSelectAndMask": enter_workspace,
+        "tools.layerMaskDoubleClickAnswered": true,
+    }});
+    if let Err(error) = app.run("prefs.set", prefs) {
+        alerts::report_error(app, error);
+        return;
+    }
+    if enter_workspace {
+        let result = crate::menus::invoke(app, ctx, "select.selectAndMask", json!({}));
+        alerts::report(app, result);
+    } else {
+        show_properties(app);
     }
 }
 

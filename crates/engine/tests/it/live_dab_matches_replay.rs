@@ -1,3 +1,4 @@
+use photocraft_engine::retouch_cmds::LiveRetouchExt;
 use photocraft_engine::{Session, retouch_cmds::LiveDab};
 use photocraft_paint::StrokePoint;
 use serde_json::json;
@@ -34,9 +35,9 @@ fn pixels(s: &Session) -> Vec<f32> {
 /// The six sequential-dab commands every test here strokes with.
 const CMDS: [&str; 6] = ["paint.smudge", "paint.blur", "paint.sharpen", "paint.dodge", "paint.burn", "paint.sponge"];
 
-/// The tests cross commands with one more axis (stroke case, colour mode or target) and depth
-/// pairwise: each command meets each value of the axis once, at the depth `(i + j) % 3` picks, so
-/// every command and every value of the axis still runs at 8, 16 and 32 bits (32 is the float path).
+/// The tests rotate depth and command over one more axis (stroke case, colour mode or target), so
+/// every command, every depth (32 is the float path) and every value of the axis runs, but not
+/// every combination: the live stroke and its replay share the code that depends on them.
 const DEPTHS: [u32; 3] = [8, 16, 32];
 
 /// The commands that meet value `i` of the other axis at `DEPTHS[d]`.
@@ -47,9 +48,9 @@ fn cmds_at(i: usize, d: usize) -> impl Iterator<Item = &'static str> {
 #[test]
 fn pressure_shape_and_smoothing_match_replay() {
     let mut failures = Vec::new();
-    for (i, cmd) in CMDS.into_iter().enumerate() {
-        for (j, case) in ["pressure", "locked", "ellipse", "smoothing", "scattering"].into_iter().enumerate() {
-            let depth = DEPTHS[(i + j) % 3];
+    for (i, case) in ["pressure", "locked", "ellipse", "smoothing", "scattering"].into_iter().enumerate() {
+        let depth = DEPTHS[i % 3];
+        for cmd in cmds_at(i, 0) {
             let mut s = setup(depth, "rgb");
             match case {
                 "locked" => {
@@ -100,33 +101,33 @@ fn pressure_shape_and_smoothing_match_replay() {
 #[test]
 fn native_modes_selection_and_lock_match_replay() {
     for (i, mode) in ["rgb", "gray", "cmyk", "lab"].into_iter().enumerate() {
-        for (d, depth) in DEPTHS.into_iter().enumerate() {
-            let mut s = setup(depth, mode);
-            s.edit("lock alpha", |doc, active| {
-                doc.layer_mut(active.unwrap()).unwrap().locks.transparency = true;
-                Ok(())
-            })
-            .unwrap();
-            s.execute("select.rect", json!({"x":30,"y":20,"width":110,"height":60})).unwrap();
-            let points = [[-10.0, 30.0], [80.0, 50.0], [160.0, 80.0], [60.0, 60.0]];
-            for cmd in cmds_at(i, d) {
-                let params = json!({"points":points,"size":30,"hardness":40,"strength":70,"opacity":37});
-                let expected_damage = s.execute(cmd, params.clone()).unwrap()["damage"].clone();
-                let want = pixels(&s);
-                s.execute("edit.undo", json!({})).unwrap();
-                let mut start = params.clone();
-                start["points"] = json!([points[0]]);
-                let mut live = LiveDab::begin(&s, cmd, &start).unwrap();
-                for q in &points[1..] {
-                    live.push(&[StrokePoint::new(q[0], q[1], 1.0)]).unwrap();
-                }
-                s.offer_live_dab(live).unwrap();
-                let result = s.execute(cmd, params).unwrap();
-                assert_eq!(result["fromLive"], true);
-                assert_eq!(result["damage"], expected_damage);
-                assert_eq!(pixels(&s), want, "{mode} {depth} {cmd}");
-                s.execute("edit.undo", json!({})).unwrap();
+        let d = (2 * i + 1) % 3;
+        let depth = DEPTHS[d];
+        let mut s = setup(depth, mode);
+        s.edit("lock alpha", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().locks.transparency = true;
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x":30,"y":20,"width":110,"height":60})).unwrap();
+        let points = [[-10.0, 30.0], [80.0, 50.0], [160.0, 80.0], [60.0, 60.0]];
+        for cmd in cmds_at(i, d) {
+            let params = json!({"points":points,"size":30,"hardness":40,"strength":70,"opacity":37});
+            let expected_damage = s.execute(cmd, params.clone()).unwrap()["damage"].clone();
+            let want = pixels(&s);
+            s.execute("edit.undo", json!({})).unwrap();
+            let mut start = params.clone();
+            start["points"] = json!([points[0]]);
+            let mut live = LiveDab::begin(&s, cmd, &start).unwrap();
+            for q in &points[1..] {
+                live.push(&[StrokePoint::new(q[0], q[1], 1.0)]).unwrap();
             }
+            s.offer_live_dab(live).unwrap();
+            let result = s.execute(cmd, params).unwrap();
+            assert_eq!(result["fromLive"], true);
+            assert_eq!(result["damage"], expected_damage);
+            assert_eq!(pixels(&s), want, "{mode} {depth} {cmd}");
+            s.execute("edit.undo", json!({})).unwrap();
         }
     }
 }

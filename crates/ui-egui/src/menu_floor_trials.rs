@@ -1,5 +1,5 @@
 //! PhotoCraft's frame floor (frame-design-v2 2.2, 2.3): an idle frame keys the same bytes whatever the size of the
-//! documents, presets and recent files, and builds no derived value; a status message runs only the status bar's view;
+//! documents, presets and recent files, and builds no derived value; a status message runs the status region and its body view;
 //! the menu model is built only when a fact it shows changed, never for a tool option or a button release, and the
 //! held model always equals a fresh build.
 
@@ -11,6 +11,7 @@ use photocraft_engine::presets::PresetsExt;
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::chrome_settle_trials::{ShellSlot, slot_runs};
 use crate::state::Tool;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
@@ -77,11 +78,29 @@ fn a_settled_frame_builds_no_derived_value() {
 #[test]
 fn a_status_message_runs_only_the_status_bar() {
     let mut h = harness(1, 0, 0);
+    // The new document's background redraw reports its progress in the status bar's trailing group; let it finish so
+    // only the message changes between the two frames.
+    for _ in 0..600 {
+        if h.state().redraws.is_empty() {
+            break;
+        }
+        h.run_steps(1);
+    }
     h.run_steps(2);
     h.state_mut().ui.status = "Saved".into();
     h.run_steps(1);
-    let ran: Vec<&'static str> = last_frame_memo_runs(&h.ctx).into_iter().filter(|(_, _, run)| *run == MemoRun::Ran).map(|(name, _, _)| name).collect();
-    assert!(!ran.is_empty() && ran.iter().all(|name| name.contains("status_bar::StatusProps")), "only the status bar's view runs: {ran:?}");
+    assert!(h.query_all_by_label("Saved").next().is_some(), "the new status message is visible");
+    let runs = last_frame_memo_runs(&h.ctx);
+    let ran: Vec<&'static str> = runs.iter().filter(|(_, _, run)| *run == MemoRun::Ran).map(|(name, _, _)| *name).collect();
+    let slots = [ShellSlot::Title, ShellSlot::Options].map(|slot| slot_runs(&runs, slot).0);
+    assert_eq!(slots, [0, 0], "neither of the two shell slots runs");
+    for status in ["status_bar::StatusRegion", "status_bar::StatusProps"] {
+        assert!(ran.iter().any(|name| name.contains(status)), "the status update runs {status}: {ran:?}");
+    }
+    assert!(
+        ran.iter().all(|name| ["status_bar::StatusRegion", "status_bar::StatusProps", "dock::area::TreeView<"].iter().any(|kind| name.contains(kind))),
+        "only the dock tree path to the changed status pane and its body run: {ran:?}"
+    );
 }
 
 #[test]
@@ -157,6 +176,14 @@ fn the_held_menu_model_equals_a_fresh_build_after_each_step() {
     held_is_fresh(&mut h, "closing it");
     h.state_mut().session.saved_to("/tmp/Renamed.psd".into());
     held_is_fresh(&mut h, "a save that renames the document");
+    // Extras off, a selection made then, and Extras on and off again within one pass: Selection Edges' check turns
+    // into the dash with Extras as it was (#21684).
+    pick(&mut h, "view.extras");
+    run(&mut h, "select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20}));
+    held_is_fresh(&mut h, "a selection with Extras off");
+    pick(&mut h, "view.extras");
+    pick(&mut h, "view.extras");
+    held_is_fresh(&mut h, "hiding that selection's outline");
     // Three documents, the first active: moving the second after the third keeps the active document where it was,
     // and the Window menu's second entry opens the other document now (#16252).
     for name in ["Second", "Third"] {

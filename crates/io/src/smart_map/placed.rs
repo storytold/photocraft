@@ -48,7 +48,13 @@ pub(super) fn quad_moved(template: &Descriptor, s: &PlacedSpec<'_>, warp: Option
     let Some(Value::List(pts)) = template.get("Trnf") else { return true };
     let old: Vec<f64> = pts.iter().filter_map(|v| crate::blocks::num(Some(v))).collect();
     let new = quad_points(s, warp);
-    old.len() != 8 || old.iter().zip(new).any(|(a, b)| (a - b).abs() > 1e-6 * (1.0 + a.abs()))
+    // Allow round-off from reconstructing the placement from its corners. A tolerance based on
+    // a fraction of the document position can hide a real rotation on a small, distant layer.
+    old.len() != 8
+        || old.iter().zip(new).any(|(a, b)| {
+            let roundoff = 16.0 * f64::EPSILON * a.abs().max(b.abs());
+            (a - b).abs() > 1e-9 + roundoff
+        })
 }
 
 pub(crate) fn enumv(t: &str, v: &str) -> Value {
@@ -239,6 +245,27 @@ pub fn sold_bytes(template: Option<&Descriptor>, s: &PlacedSpec<'_>, warnings: &
     out.extend_from_slice(&4u32.to_be_bytes());
     out.extend(VersionedDescriptor::new(d).to_bytes());
     pad4(out)
+}
+
+/// Rewrites only `Sz  ` on an existing `SoLd` block to `size`, preserving all other placed-layer
+/// metadata (such as PDF page selection `PgNm`, `totalPages`, `Crop`, and linked-file ids).
+/// Returns `None` when `size` is invalid, `raw` is not a valid `SoLd` block, or `Sz  ` already
+/// matches `size`. Used when Reset Transforms rebases a smart object onto source-pixel coordinates
+/// without changing its source.
+pub fn rebase_sold_size(raw: &[u8], size: (f64, f64)) -> Option<Vec<u8>> {
+    if !size.0.is_finite() || !size.1.is_finite() || size.0 <= 0.0 || size.1 <= 0.0 {
+        return None;
+    }
+    let placed = super::parse_sold(raw)?;
+    if stored_size(&placed.descriptor) == Some(size) {
+        return None;
+    }
+    let mut d = placed.descriptor;
+    set(&mut d, "Sz  ", Value::Descriptor(Descriptor::new("Pnt ").with("Wdth", Value::Double(size.0)).with("Hght", Value::Double(size.1))));
+    let mut out = b"soLD".to_vec();
+    out.extend_from_slice(&4u32.to_be_bytes());
+    out.extend(VersionedDescriptor::new(d).to_bytes());
+    Some(pad4(out))
 }
 
 /// `PlLd` block data (`plcL` version 3): the legacy placed-layer record Photoshop writes next to

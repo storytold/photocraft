@@ -58,6 +58,62 @@ fn drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2], mods: Modifiers) 
 }
 
 #[test]
+fn pen_draft_arrows_leave_unselected_anchors_and_undo_alone() {
+    for mode in [VectorMode::Shape, VectorMode::Path] {
+        let mut app = app(Tool::Pen);
+        app.ui.tool_options.vector_mode = mode;
+        for at in [[30.0, 30.0], [100.0, 80.0], [150.0, 140.0]] {
+            click(&mut app, at, Modifiers::NONE);
+        }
+        let before = app.ui.pen.as_ref().unwrap().triples();
+        let history = steps(&app);
+        for mods in [Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT] {
+            testing::key(&mut app, egui::Key::ArrowDown, mods);
+            assert_eq!(app.ui.pen.as_ref().unwrap().triples(), before, "{mode:?} {mods:?}");
+            assert_eq!(steps(&app), history);
+        }
+        testing::key(&mut app, egui::Key::Z, Modifiers::COMMAND);
+        assert_eq!(draft_len(&app), Some(2), "{mode:?}: undo retracts one anchor and keeps drawing");
+    }
+}
+
+#[test]
+fn pen_draft_arrows_move_only_the_explicitly_picked_anchor() {
+    for mode in [VectorMode::Path, VectorMode::Shape] {
+        let mut app = app(Tool::Pen);
+        app.ui.tool_options.vector_mode = mode;
+        for at in [[30.0, 30.0], [100.0, 80.0], [150.0, 140.0]] {
+            click(&mut app, at, Modifiers::NONE);
+        }
+        click(&mut app, [30.0, 30.0], Modifiers::COMMAND);
+        let before = app.ui.pen.as_ref().unwrap().triples();
+        testing::key(&mut app, egui::Key::ArrowDown, Modifiers::COMMAND);
+        let after = app.ui.pen.as_ref().unwrap().triples();
+        assert!(after[0][0][1] > before[0][0][1], "{mode:?}");
+        assert_eq!(after[1..], before[1..], "{mode:?}");
+    }
+}
+
+#[test]
+fn pen_draft_visible_handles_still_drag_after_selecting_another_anchor() {
+    for mode in [VectorMode::Path, VectorMode::Shape] {
+        for (index, from) in [(1, [110.0, 80.0]), (2, [170.0, 140.0])] {
+            let mut app = app(Tool::Pen);
+            app.ui.tool_options.vector_mode = mode;
+            click(&mut app, [30.0, 30.0], Modifiers::NONE);
+            drag(&mut app, [90.0, 80.0], [110.0, 80.0], Modifiers::NONE);
+            drag(&mut app, [150.0, 140.0], [170.0, 140.0], Modifiers::NONE);
+            click(&mut app, [30.0, 30.0], Modifiers::COMMAND);
+            let to = [from[0], from[1] + 20.0];
+            drag(&mut app, from, to, Modifiers::COMMAND);
+            let knots = app.ui.pen.as_ref().expect("still drawing after the handle drag").triples();
+            assert_eq!(knots[index][2], to, "{mode:?}");
+            assert_eq!(knots[0][0], [30.0, 30.0]);
+        }
+    }
+}
+
+#[test]
 fn dragging_an_anchor_moves_it_in_one_undoable_step() {
     let mut app = app(Tool::DirectSelection);
     with_path(&mut app);
@@ -91,8 +147,9 @@ fn pen_with_command_ends_the_path_being_drawn_when_pressed_off_it() {
     assert_eq!(draft_len(&app), Some(1));
 }
 
-/// #4022: ⌘/Ctrl-dragging an anchor of the path being drawn moves it in place; the path stays
-/// unfinished, outside the document and its history, and the Pen carries on from its last anchor.
+/// #4022: ⌘/Ctrl-dragging an anchor of the path being drawn moves it in place, and the Pen carries
+/// on from its last anchor. #12890: the path being drawn is the Work Path, so the drag is a step of
+/// its own, "Drag Anchor Point".
 #[test]
 fn pen_with_command_edits_the_path_being_drawn_in_place() {
     let mut app = app(Tool::Pen);
@@ -106,8 +163,10 @@ fn pen_with_command_edits_the_path_being_drawn_in_place() {
     assert_eq!(triples.len(), 2);
     assert_eq!(triples[1][0], [90.0, 70.0], "the anchor moved");
     assert_eq!(triples[0][0], [30.0, 30.0]);
-    assert!(app.session.active().unwrap().doc.work_path.is_none(), "not committed");
-    assert_eq!(steps(&app), before, "no history step until the path is finished");
+    let drawing = work(&app);
+    assert_eq!(drawing.subpaths[0].knots[1].anchor, Point::new(90.0, 70.0), "the Work Path is the path being drawn");
+    assert_eq!(steps(&app), before + 1, "the drag is one step");
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Drag Anchor Point"));
     // Let go of ⌘: the next click adds an anchor after the moved one.
     click(&mut app, [150.0, 150.0], Modifiers::NONE);
     assert_eq!(draft_len(&app), Some(3));
@@ -122,6 +181,10 @@ fn pen_with_command_edits_the_path_being_drawn_in_place() {
 fn shape_layer_paths_are_edited_too() {
     let mut app = app(Tool::DirectSelection);
     let id = app.run("shape.create", json!({"kind": "rect", "rect": [20, 20, 60, 60], "fill": "#3070c0"})).unwrap()["layer"].as_u64().unwrap();
+    // A live shape asks first (#13216, `live_shape_warning_tests`): this test is about the path edit
+    // itself, so the layer starts converted.
+    let path = app.run("shape.info", json!({"layer": id})).unwrap()["path"].clone();
+    app.run("shape.edit", json!({"layer": id, "path": path})).unwrap();
     drag(&mut app, [80.0, 80.0], [100.0, 90.0], Modifiers::NONE);
     assert_eq!(app.ui.direct_selection.target, Some(PathRef::Layer(id)));
     let info = app.run("shape.info", json!({"layer": id})).unwrap();
@@ -238,7 +301,7 @@ fn a_curvature_pen_double_click_through_the_canvas_rounds_a_corner() {
     app.ui.extras.rulers = false;
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1000.0, 700.0)).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, app: &mut Box<PhotocraftApp>| {
-            egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
         },
         app,
     );
@@ -321,6 +384,34 @@ fn a_targeted_vector_mask_on_type_on_a_path_is_edited_not_the_type_path() {
     assert_eq!(app.ui.direct_selection.target, Some(PathRef::TypePath(id)));
     assert!((type_path(&app).subpaths[0].knots[1].anchor.x - 160.0).abs() < 1e-6);
     assert_eq!(layer(&app).vector_mask.unwrap().path.subpaths[0].knots[0].anchor, Point::new(40.0, 30.0));
+}
+
+/// #12313: area type made from the selected work path has a Type Path too, in front of that work
+/// path. Direct Selection reshapes it and the text wraps inside the new shape, in one undoable
+/// step; the work path stays.
+#[test]
+fn dragging_an_anchor_of_area_type_reshapes_its_area() {
+    let mut app = app(Tool::DirectSelection);
+    with_path(&mut app);
+    app.ui.selected_path = Some("work".into());
+    let id = app.run("type.create", json!({"x": 50, "y": 60, "text": "Text in a shape", "size": 12})).unwrap()["layer"].as_u64().unwrap();
+    app.run("type.fillPath", json!({})).unwrap();
+    let area = |app: &PhotocraftApp| match &app.session.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).unwrap().content {
+        photocraft_doc::LayerContent::Text(t) => {
+            assert!(matches!(t.shape, photocraft_doc::text::TextShape::Area { .. }), "still area type");
+            photocraft_engine::type_extra_cmds::type_path(t).expect("area type has a Type Path")
+        }
+        _ => panic!("not a type layer"),
+    };
+    let n = steps(&app);
+    drag(&mut app, [40.2, 120.2], [20.2, 160.2], Modifiers::NONE);
+    assert_eq!(app.ui.direct_selection.target, Some(PathRef::TypePath(id)), "the Type Path, in front of the work path");
+    let corner = area(&app).subpaths[0].knots[3].anchor;
+    assert!((corner.x - 20.0).abs() < 1e-6 && (corner.y - 160.0).abs() < 1e-6, "{corner:?}");
+    assert_eq!(anchor(&app, 3), Point::new(40.0, 120.0), "the work path stays");
+    assert_eq!(steps(&app), n + 1);
+    assert!(app.session.undo());
+    assert_eq!(area(&app).subpaths[0].knots[3].anchor.y.round(), 120.0);
 }
 
 fn save_path(app: &mut PhotocraftApp) {
@@ -490,4 +581,244 @@ fn the_convert_point_tool_edits_selected_saved_paths_without_changing_the_work_p
     assert_eq!(app.ui.direct_selection.target, Some(PathRef::Saved(0)));
     assert!(app.session.undo());
     assert_eq!(saved(&app), before_saved);
+}
+
+#[test]
+fn pen_with_command_drag_on_a_visible_handle_keeps_drawing() {
+    for mode in [VectorMode::Path, VectorMode::Shape] {
+        for (index, side, from) in [(1, 2, [130.0, 80.0]), (1, 1, [70.0, 80.0]), (0, 2, [50.0, 30.0])] {
+            let mut app = app(Tool::Pen);
+            app.ui.tool_options.vector_mode = mode;
+            drag(&mut app, [30.0, 30.0], [50.0, 30.0], Modifiers::NONE);
+            drag(&mut app, [100.0, 80.0], [130.0, 80.0], Modifiers::NONE);
+            let to = [from[0], from[1] + 25.0];
+            drag(&mut app, from, to, Modifiers::COMMAND);
+            click(&mut app, [160.0, 150.0], Modifiers::NONE);
+            let knots = app.ui.pen.as_ref().expect("still drawing").triples();
+            assert_eq!(knots.len(), 3, "{mode:?} from {from:?}");
+            assert_eq!(knots[index][side], to);
+            assert_eq!(knots[2][0], [160.0, 150.0]);
+        }
+    }
+}
+
+#[test]
+fn pen_shift_drag_moves_only_the_pressed_anchor() {
+    for mode in [VectorMode::Path, VectorMode::Shape] {
+        for index in [0, 1] {
+            let mut app = app(Tool::Pen);
+            app.ui.tool_options.vector_mode = mode;
+            drag(&mut app, [30.0, 30.0], [50.0, 30.0], Modifiers::NONE);
+            drag(&mut app, [100.0, 80.0], [130.0, 80.0], Modifiers::NONE);
+            let anchors = [[30.0, 30.0], [100.0, 80.0]];
+            let from = anchors[index];
+            let to = [from[0], from[1] + 40.0];
+            drag(&mut app, from, to, Modifiers::COMMAND | Modifiers::SHIFT);
+            let knots = app.ui.pen.as_ref().unwrap().triples();
+            assert_eq!(knots[index][0], to, "{mode:?}");
+            assert_eq!(knots[1 - index][0], anchors[1 - index], "{mode:?}");
+        }
+    }
+}
+
+#[test]
+fn pen_shift_drag_on_a_visible_handle_keeps_drawing_without_selecting_the_endpoint() {
+    for mode in [VectorMode::Path, VectorMode::Shape] {
+        let mut app = app(Tool::Pen);
+        app.ui.tool_options.vector_mode = mode;
+        drag(&mut app, [30.0, 30.0], [50.0, 30.0], Modifiers::NONE);
+        drag(&mut app, [100.0, 80.0], [130.0, 80.0], Modifiers::NONE);
+        drag(&mut app, [130.0, 80.0], [130.0, 105.0], Modifiers::COMMAND | Modifiers::SHIFT);
+        let knots = app.ui.pen.as_ref().expect("still drawing").triples();
+        assert_eq!(knots.len(), 2, "{mode:?}");
+        assert_ne!(knots[1][2], [130.0, 80.0], "{mode:?}: Shift turns the handle");
+        assert_eq!(knots[1][0], [100.0, 80.0], "{mode:?}");
+    }
+}
+
+#[test]
+fn pen_can_drag_a_new_handle_after_bending_a_segment() {
+    let mut app = app(Tool::Pen);
+    app.ui.tool_options.vector_mode = VectorMode::Path;
+    drag(&mut app, [30.0, 30.0], [50.0, 30.0], Modifiers::NONE);
+    drag(&mut app, [100.0, 80.0], [130.0, 80.0], Modifiers::NONE);
+    drag(&mut app, [61.0, 55.0], [61.0, 75.0], Modifiers::COMMAND);
+    assert!(app.ui.direct_selection.segment.is_some());
+    drag(&mut app, [140.0, 130.0], [170.0, 130.0], Modifiers::NONE);
+    drag(&mut app, [170.0, 130.0], [170.0, 155.0], Modifiers::COMMAND);
+    assert_eq!(app.ui.pen.as_ref().expect("still drawing").triples()[2][2], [170.0, 155.0]);
+}
+
+#[test]
+fn pen_command_click_on_the_last_anchor_selects_it_for_a_following_shift_gesture() {
+    for mode in [VectorMode::Path, VectorMode::Shape] {
+        let draw = |mode| {
+            let mut app = app(Tool::Pen);
+            app.ui.tool_options.vector_mode = mode;
+            drag(&mut app, [30.0, 30.0], [50.0, 30.0], Modifiers::NONE);
+            drag(&mut app, [100.0, 80.0], [130.0, 80.0], Modifiers::NONE);
+            click(&mut app, [100.0, 80.0], Modifiers::COMMAND);
+            app
+        };
+        let mut app = draw(mode);
+        assert_eq!(app.ui.direct_selection.anchors, vec![[0, 1]], "{mode:?}");
+        drag(&mut app, [30.0, 30.0], [30.0, 60.0], Modifiers::COMMAND | Modifiers::SHIFT);
+        let knots = app.ui.pen.as_ref().expect("still drawing").triples();
+        assert_eq!(knots[0][0], [30.0, 60.0], "{mode:?}");
+        assert_eq!(knots[1][0], [100.0, 110.0], "{mode:?}");
+
+        let mut app = draw(mode);
+        drag(&mut app, [130.0, 80.0], [130.0, 105.0], Modifiers::COMMAND | Modifiers::SHIFT);
+        let knots = app.ui.pen.as_ref().expect("still drawing").triples();
+        assert_eq!(knots.len(), 2, "{mode:?}");
+        assert_ne!(knots[1][2], [130.0, 80.0], "{mode:?}: Shift turns the handle");
+    }
+}
+
+#[test]
+fn pen_endpoint_press_belongs_to_the_frontmost_surface() {
+    use egui::{Event, PointerButton, vec2};
+    use egui_kittest::Harness;
+    for (covered, quick) in [(true, false), (false, false), (true, true), (false, true)] {
+        let mut app = app(Tool::Pen);
+        app.ui.tool_options.vector_mode = VectorMode::Path;
+        drag(&mut app, [30.0, 30.0], [50.0, 30.0], Modifiers::NONE);
+        drag(&mut app, [100.0, 80.0], [130.0, 80.0], Modifiers::NONE);
+        let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1000.0, 700.0)).build_ui_state(
+            move |ui, app: &mut Box<PhotocraftApp>| {
+                egui::CentralPanel::default().show(ui, |ui| testing::document_area(app, ui));
+                if covered {
+                    let pos = testing::to_screen(app, [100.0, 80.0]);
+                    egui::Area::new(egui::Id::unique("pen-endpoint-cover")).order(egui::Order::Foreground).fixed_pos(pos - vec2(20.0, 20.0)).show(
+                        ui.ctx(),
+                        |ui| {
+                            ui.allocate_response(vec2(40.0, 40.0), egui::Sense::click());
+                        },
+                    );
+                }
+            },
+            app,
+        );
+        h.run_steps(4);
+        let pos = testing::to_screen(h.state(), [100.0, 80.0]);
+        h.event(Event::ModifiersChanged(Modifiers::COMMAND));
+        h.event(Event::PointerMoved(pos));
+        h.run_steps(2);
+        assert!(h.state().ui.direct_selection.anchors.is_empty());
+        let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::COMMAND };
+        h.input_mut().events.push(button(true));
+        if quick {
+            h.input_mut().events.push(button(false));
+        }
+        h.run_steps(1);
+        let expected = if covered { vec![] } else { vec![[0, 1]] };
+        assert_eq!(h.state().ui.direct_selection.anchors, expected, "covered={covered}, quick={quick}");
+    }
+}
+
+#[test]
+fn pen_command_drag_on_a_visible_handle_survives_a_key_press() {
+    for mode in [VectorMode::Path, VectorMode::Shape] {
+        for key in [egui::Key::Space, egui::Key::ArrowDown] {
+            let mut app = app(Tool::Pen);
+            app.ui.tool_options.vector_mode = mode;
+            click(&mut app, [30.0, 30.0], Modifiers::NONE);
+            drag(&mut app, [90.0, 80.0], [110.0, 80.0], Modifiers::NONE);
+            drag(&mut app, [150.0, 140.0], [170.0, 140.0], Modifiers::NONE);
+            let before = app.ui.pen.as_ref().unwrap().triples();
+            let to = [170.0, 165.0];
+            testing::press(&mut app, [170.0, 140.0], Modifiers::COMMAND);
+            testing::move_to(&mut app, [170.0, 150.0], Modifiers::COMMAND);
+            testing::key(&mut app, key, Modifiers::COMMAND);
+            testing::move_to(&mut app, to, Modifiers::COMMAND);
+            testing::release(&mut app, to, Modifiers::COMMAND);
+            let knots = app.ui.pen.as_ref().expect("still drawing").triples();
+            assert_eq!(knots[2][2], to, "{mode:?} {key:?}");
+            assert_eq!(knots[2][0], before[2][0], "{mode:?} {key:?}: the anchor stays");
+        }
+    }
+}
+
+#[test]
+fn pen_command_drag_on_a_visible_handle_survives_a_key_in_the_release_pass() {
+    use egui::{Event, PointerButton, vec2};
+    use egui_kittest::Harness;
+    for mode in [VectorMode::Path, VectorMode::Shape] {
+        for repeat in [false, true] {
+            let mut app = app(Tool::Pen);
+            app.ui.tool_options.vector_mode = mode;
+            click(&mut app, [30.0, 30.0], Modifiers::NONE);
+            drag(&mut app, [90.0, 80.0], [110.0, 80.0], Modifiers::NONE);
+            drag(&mut app, [150.0, 140.0], [170.0, 140.0], Modifiers::NONE);
+            let before = app.ui.pen.as_ref().unwrap().triples();
+            let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1000.0, 700.0)).build_ui_state(
+                move |ui, app: &mut Box<PhotocraftApp>| {
+                    egui::CentralPanel::default().show(ui, |ui| testing::document_area(app, ui));
+                },
+                app,
+            );
+            h.run_steps(4);
+            let from = testing::to_screen(h.state(), [170.0, 140.0]);
+            let to = testing::to_screen(h.state(), [170.0, 165.0]);
+            let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::COMMAND };
+            h.event(Event::ModifiersChanged(Modifiers::COMMAND));
+            h.event(Event::PointerMoved(from));
+            h.run_steps(2);
+            h.input_mut().events.push(button(from, true));
+            h.run_steps(1);
+            h.event(Event::PointerMoved((from + to.to_vec2()) / 2.0));
+            h.run_steps(2);
+            h.event(Event::PointerMoved(to));
+            h.run_steps(2);
+            let key = Event::Key { key: egui::Key::Space, physical_key: None, pressed: true, repeat, modifiers: Modifiers::COMMAND };
+            h.input_mut().events.push(key);
+            h.input_mut().events.push(button(to, false));
+            h.run_steps(1);
+            h.run_steps(2);
+            let knots = h.state().ui.pen.as_ref().expect("still drawing").triples();
+            assert_eq!(knots[2][2], [170.0, 165.0], "{mode:?} repeat={repeat}");
+            assert_eq!(knots[2][0], before[2][0], "{mode:?} repeat={repeat}: the anchor stays");
+        }
+    }
+}
+
+/// How many times the overlay of `app`'s active document holds an anchor at `at`, over all its paths.
+fn anchors_at(app: &PhotocraftApp, at: [f64; 2]) -> usize {
+    let doc = app.session.active().unwrap().doc.id;
+    crate::vector_ui::overlay::overlay_paths(app, doc)
+        .iter()
+        .flat_map(|(_, path, _)| path.subpaths.iter().flat_map(|sub| sub.knots.iter()))
+        .filter(|knot| (knot.anchor.x - at[0]).abs() < 1e-9 && (knot.anchor.y - at[1]).abs() < 1e-9)
+        .count()
+}
+
+/// Direct Selection picked while the Pen's path is still open: the Work Path already holds that path's subpath
+/// (#12890), and the overlay showed it twice, the Work Path's copy and the draft, so a drag of the draft left the old
+/// outline beside the moved one. The subpath now shows once, as the draft; the Work Path's other subpath still shows.
+#[test]
+fn the_open_pen_path_shows_once_under_direct_selection() {
+    let mut app = app(Tool::Pen);
+    app.ui.tool_options.vector_mode = craft::draw::ui::shape::VectorMode::Path;
+    for at in [[20.0, 20.0], [120.0, 20.0]] {
+        click(&mut app, at, Modifiers::NONE);
+    }
+    testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
+    for at in [[30.0, 100.0], [150.0, 100.0], [150.0, 160.0]] {
+        click(&mut app, at, Modifiers::NONE);
+    }
+    assert_eq!(work(&app).subpaths.len(), 2, "the open path is the Work Path's second subpath");
+    app.ui.group_tools = vec![Tool::DirectSelection];
+    testing::key(&mut app, egui::Key::A, Modifiers::NONE);
+    assert_eq!(app.ui.tool, Tool::DirectSelection);
+    assert!(app.ui.pen.is_some(), "the path is still open");
+    for at in [[30.0, 100.0], [150.0, 100.0], [150.0, 160.0]] {
+        assert_eq!(anchors_at(&app, at), 1, "the open path's anchor at {at:?} shows once");
+    }
+    for at in [[20.0, 20.0], [120.0, 20.0]] {
+        assert_eq!(anchors_at(&app, at), 1, "the finished subpath's anchor at {at:?} still shows");
+    }
+    // A drag of the draft's anchor edits the draft, and the Work Path follows on release.
+    drag(&mut app, [150.0, 100.0], [170.0, 90.0], Modifiers::NONE);
+    assert_eq!(work(&app).subpaths[1].knots[1].anchor, Point::new(170.0, 90.0), "{:?}", work(&app));
+    assert_eq!(work(&app).subpaths[0].knots[1].anchor, Point::new(120.0, 20.0));
 }

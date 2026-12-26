@@ -25,7 +25,7 @@ fn harness_with_passes(size: [u32; 2], tool: Tool, second_pass: bool) -> AppHarn
             if !ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
                 return;
             }
-            egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
             if second_pass && ui.ctx().current_pass_index() == 0 {
                 ui.ctx().request_discard("a second pass of the frame");
             }
@@ -121,6 +121,69 @@ fn info_panel_shows_guide_drag_position_outside_canvas() {
     }
 }
 
+/// #22443: the preview must be visible across the artwork and dark pasteboard while the button is held.
+#[test]
+fn a_guide_drag_preview_is_visible_on_the_artwork_and_pasteboard() {
+    use craft::theme::{Rgba, contrast_ratio};
+
+    for (vertical, from_ruler) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut h = canvas_harness([200, 150], Tool::Move);
+        let orientation = if vertical { "vertical" } else { "horizontal" };
+        if !from_ruler {
+            h.state_mut().run("view.newGuide", json!({"orientation": orientation, "position": 40})).unwrap();
+        }
+        h.run_steps(3);
+
+        let point = |h: &AppHarness, coordinate| {
+            if vertical { canvas_at(h, coordinate, 100.0) } else { canvas_at(h, 100.0, coordinate) }
+        };
+        let from = if from_ruler { ruler_at(&h, !vertical, 100.0, 100.0) } else { point(&h, 40.0) };
+        let first = point(&h, 60.0);
+        let last = point(&h, 90.0);
+        let before = guides(h.state());
+        let area = testing::view(h.state()).unwrap().rect;
+        let (across, along) = if vertical { (0, 1) } else { (1, 0) };
+
+        let toward = steps(from, first);
+        drag(&mut h, from, &toward[..3], Modifiers::NONE, false);
+        let mut painted = Vec::new();
+        for at in [first, last] {
+            h.event_modifiers(egui::Event::PointerMoved(at), Modifiers::NONE);
+            h.run_steps(1);
+            let lines: Vec<_> = super::super::tests::flattened_paint_shapes(h.output())
+                .iter()
+                .filter_map(|shape| match shape {
+                    egui::Shape::LineSegment { points: [a, b], stroke } if (a[across] - b[across]).abs() <= 1.0 && (b[along] - a[along]).abs() > 100.0 => {
+                        Some((a[across], (b[along] - a[along]).abs(), Rgba::from(stroke.color)))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let colors: Vec<_> = lines
+                .iter()
+                .filter_map(|&(axis, span, color)| ((axis - at[across]).abs() <= 1.0 && span > area.size()[along] * 0.8).then_some(color))
+                .collect();
+            painted.push((at, colors, lines));
+            assert_eq!(guides(h.state()), before, "dragging leaves the document guide positions alone");
+        }
+
+        h.event(egui::Event::PointerButton { pos: last, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        h.run_steps(2);
+        let after = guides(h.state());
+        assert_eq!(if vertical { after.0 } else { after.1 }, vec![90.0], "release commits the shown position");
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(guides(h.state()), before, "one undo reverses the drag");
+        for (at, colors, lines) in painted {
+            for background in [Rgba::rgb(40, 40, 40), Rgba::WHITE] {
+                assert!(
+                    colors.iter().any(|&color| contrast_ratio(color, background) >= 3.0),
+                    "{orientation}, from ruler {from_ruler}, at {at:?}: preview {colors:?} must contrast with {background:?}; parallel lines: {lines:?}"
+                );
+            }
+        }
+    }
+}
+
 /// View › Rulers is remembered: the next launch, and every document created or opened in it,
 /// shows the rulers as last set, on or off (#2918).
 #[test]
@@ -137,6 +200,8 @@ fn rulers_open_as_last_set_after_a_restart() {
     };
     for on in [true, false] {
         let mut app = launch(&files);
+        app.session.execute("file.new", json!({"width": 20, "height": 10})).unwrap();
+        app.sync_views();
         let app_ctx = app.ctx().clone();
         assert_eq!(crate::menus::invoke(&mut app, &app_ctx, "view.rulers", json!({})).unwrap(), json!(on));
         crate::prefs_ui::save_preferences(&mut app).unwrap();
@@ -175,14 +240,14 @@ fn guide_edits_run_their_view_commands() {
         drag(h, from, &steps(from, to), Modifiers::NONE, true);
     };
     type Guides = (Vec<f64>, Vec<f64>);
-    let table: [(&str, Edit, Guides); 5] = [
-        ("view.newGuide horizontal", place_horizontal, (vec![20.0, 50.0], vec![10.0, 40.0, 45.0])),
-        ("view.newGuide vertical", place_vertical, (vec![20.0, 50.0, 30.0], vec![10.0, 40.0])),
-        ("view.moveGuide vertical 1", move_second_vertical, (vec![20.0, 70.0], vec![10.0, 40.0])),
-        ("view.moveGuide horizontal 1", move_second_horizontal, (vec![20.0, 50.0], vec![10.0, 90.0])),
-        ("view.deleteGuide horizontal 1", drop_second_horizontal_on_a_ruler, (vec![20.0, 50.0], vec![10.0])),
+    let table: [(&str, &str, Edit, Guides); 5] = [
+        ("view.newGuide horizontal", "New Guide", place_horizontal, (vec![20.0, 50.0], vec![10.0, 40.0, 45.0])),
+        ("view.newGuide vertical", "New Guide", place_vertical, (vec![20.0, 50.0, 30.0], vec![10.0, 40.0])),
+        ("view.moveGuide vertical 1", "Drag Guide", move_second_vertical, (vec![20.0, 70.0], vec![10.0, 40.0])),
+        ("view.moveGuide horizontal 1", "Drag Guide", move_second_horizontal, (vec![20.0, 50.0], vec![10.0, 90.0])),
+        ("view.deleteGuide horizontal 1", "Delete Guide", drop_second_horizontal_on_a_ruler, (vec![20.0, 50.0], vec![10.0])),
     ];
-    for (name, edit, want) in table {
+    for (name, label, edit, want) in table {
         let mut h = harness_with_passes([200, 150], Tool::Move, true);
         for (orientation, position) in [("vertical", 20), ("vertical", 50), ("horizontal", 10), ("horizontal", 40)] {
             h.state_mut().run("view.newGuide", json!({"orientation": orientation, "position": position})).unwrap();
@@ -197,6 +262,7 @@ fn guide_edits_run_their_view_commands() {
         want.0.sort_by(f64::total_cmp);
         want.1.sort_by(f64::total_cmp);
         assert_eq!(got, want, "{name}");
+        assert_eq!(h.state().session.active().unwrap().history.undo_label(), Some(label), "{name}");
         h.state_mut().run("edit.undo", json!({})).unwrap();
         assert_eq!(guides(h.state()), before, "{name}: one undo step");
     }
@@ -220,6 +286,8 @@ fn command_drag_over_a_guide_moves_the_guide_with_any_tool() {
         let mut h = canvas_harness([80, 60], tool);
         let app = h.state_mut();
         app.ui.extras.lock_guides = locked;
+        // ⌘ over another tool takes Auto-Select as set (#9619): off, the ⌘-drag moves the selected layer.
+        app.ui.tool_options.move_auto_select = false;
         let layer = app.session.active().unwrap().active_layer.unwrap();
         app.session
             .edit("paint", |doc, _| {
@@ -252,6 +320,85 @@ fn command_drag_over_a_guide_moves_the_guide_with_any_tool() {
             assert_eq!((doc.guides.vertical.clone(), moved), (vec![50.0], true), "{tool:?}, guides locked: the layer moves");
         } else {
             assert_eq!((doc.guides.vertical.clone(), moved), (vec![65.0], false), "{tool:?}: the guide moves, the layer stays");
+            assert_eq!(h.state().session.active().unwrap().history.undo_label(), Some("Drag Guide"), "{tool:?}");
         }
+    }
+}
+
+/// A unit picked in the rulers' menu is the one they measure in: the menu opened again has it checked, since it checks
+/// the unit the top ruler counts in (#22160). The canvas was never given the Units & Rulers unit, so the rulers kept
+/// counting pixels whatever was picked; only the preference changed.
+#[test]
+fn a_unit_picked_in_the_rulers_menu_is_the_one_they_measure_in() {
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    let mut h = canvas_harness([300, 200], Tool::Move);
+    let at = ruler_at(&h, true, 150.0, 20.0);
+    let open_menu = |h: &mut AppHarness| {
+        h.hover_at(at);
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE });
+        h.run_steps(3);
+    };
+    let checked = |h: &AppHarness| -> Vec<String> {
+        h.query_all_by(|n| n.toggled() == Some(egui::accesskit::Toggled::True))
+            .filter_map(|n| n.accesskit_node().label())
+            .filter(|l| ["Pixels", "Inches", "Centimeters", "Millimeters", "Points", "Picas", "Percent"].contains(&l.as_str()))
+            .collect()
+    };
+    open_menu(&mut h);
+    assert_eq!(checked(&h), ["Pixels"], "a new document's rulers count pixels");
+    h.get_by_label("Inches").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.prefs().units_and_rulers.rulers, photocraft_engine::prefs::Unit::Inches, "the pick is the preference");
+    open_menu(&mut h);
+    assert_eq!(checked(&h), ["Inches"], "the rulers count inches");
+}
+
+/// A guide placed by double-pressing a ruler commits in the pass of its second press, with no drag pass before it to
+/// tell the canvas's snap a guide is placed: with a box marquee active the selection is still a target for it (#28094).
+#[test]
+fn a_guide_placed_by_a_double_press_snaps_to_the_selection_under_the_box_marquees() {
+    use crate::menus::view_cmds::SnapTo;
+    for tool in [Tool::RectMarquee, Tool::EllipseMarquee] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 1000, "height": 800})).unwrap();
+        app.run("select.rect", json!({"x": 200, "y": 100, "width": 200, "height": 100})).unwrap();
+        app.sync_views();
+        app.ui.extras.rulers = true;
+        app.ui.extras.snap = true;
+        app.ui.view.snap_to = SnapTo { guides: true, grid: true, layers: true, slices: true, document_bounds: true };
+        app.ui.tool = tool;
+        let mut h = egui_kittest::Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1000.0, 700.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+            |ui, app: &mut Box<PhotocraftApp>| {
+                if !ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
+                    return;
+                }
+                egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
+            },
+            app,
+        );
+        PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+        h.run_steps(4);
+        let v = &mut h.state_mut().ui.views[0];
+        (v.zoom, v.center) = (1.0, [500.0, 419.0]);
+        v.clear_pending();
+        h.run_steps(2);
+        // The top ruler's strip lies just above the view, and a double press there puts a horizontal guide at the
+        // document row under the pointer: three rows below the selection's top edge.
+        let at = ruler_at(&h, true, 300.0, 0.0);
+        let row = testing::view(h.state()).expect("the canvas showed").to_doc(at).y;
+        assert!((row - 103.0).abs() < 1.0, "{tool:?}: the strip is level with row {row}");
+        h.event(egui::Event::PointerMoved(at));
+        h.run_steps(1);
+        for _ in 0..2 {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+            h.run_steps(1);
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+            h.run_steps(1);
+        }
+        h.run_steps(2);
+        assert_eq!(guides(h.state()).1, [100.0], "{tool:?}: the guide lands on the selection's top edge");
     }
 }

@@ -20,7 +20,7 @@ struct Lamp {
     reach: f32,
 }
 
-/// All lights of one `relight_rect` call, built once.
+/// The resolved lights shared by the pixel loop.
 pub(super) struct Rig {
     ambient: f32,
     lamps: Vec<Lamp>,
@@ -33,7 +33,7 @@ fn fin(v: f32, default: f32) -> f32 {
 }
 
 impl Rig {
-    pub(super) fn new(p: &Params, bounds: Rect) -> Rig {
+    pub(super) fn new(p: &Params<'_>, bounds: Rect) -> Rig {
         let ambient = fin(p.ambient, 0.0).clamp(0.0, 100.0) / 100.0;
         if p.lights.is_empty() {
             let inten = p.intensity.clamp(0.0, 100.0) / 100.0;

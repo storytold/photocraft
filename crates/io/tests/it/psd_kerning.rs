@@ -563,7 +563,7 @@ fn psd_keeps_a_text_path_range() {
 
     let mut doc = Document::new("range", photocraft_geom::Size::new(64, 32), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
     let mut text = layer("hello", &[]);
-    text.shape = TextShape::Path { path: Subpath::polyline(&[(0.0, 0.0), (60.0, 0.0)]), start: 5.0, end: Some(20.0), flip: false };
+    text.shape = TextShape::Path { path: Subpath::polyline(&[(0.0, 0.0), (60.0, 0.0)]), start: 5.0, end: Some(20.0), flip: false, lower_half: false };
     doc.layers.push(Layer::new("limited", LayerContent::Text(text)));
     let result = photocraft_io::export(&doc, "range.psd", &Default::default()).unwrap();
     assert!(!result.warnings.iter().any(|w| w.contains("limited")), "{:?}", result.warnings);
@@ -572,7 +572,30 @@ fn psd_keeps_a_text_path_range() {
         LayerContent::Text(t) => Some(t.shape.clone()),
         _ => None,
     });
-    let Some(TextShape::Path { path, start, end: Some(end), flip: false }) = shape else { panic!("{shape:?}") };
+    let Some(TextShape::Path { path, start, end: Some(end), flip: false, .. }) = shape else { panic!("{shape:?}") };
     assert!(!path.closed && path.knots.len() == 2, "the whole path is saved: {path:?}");
     assert!((start - 5.0).abs() < 0.01 && (end - 20.0).abs() < 0.01, "{start} {end}");
+}
+
+/// A PSD save warns that type with `lowerHalf` loses its lower-half lines only when a closed path's type has a line
+/// after the first with something on it (#19136): a trailing paragraph or forced line break leaves nothing to lose.
+#[test]
+fn psd_warns_about_lower_half_lines_only_when_there_are_some() {
+    use photocraft_doc::text::TextShape;
+    use photocraft_doc::vector::Subpath;
+
+    let warned = |s: &str| {
+        let mut doc = Document::new("lower", photocraft_geom::Size::new(64, 64), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+        let mut text = layer(s, &[]);
+        let square = Subpath::polygon(&[(4.0, 4.0), (60.0, 4.0), (60.0, 60.0), (4.0, 60.0)]);
+        text.shape = TextShape::Path { path: square, start: 0.0, end: None, flip: false, lower_half: true };
+        doc.layers.push(Layer::new("ring", LayerContent::Text(text)));
+        let result = photocraft_io::export(&doc, "lower.psd", &Default::default()).unwrap();
+        result.warnings.iter().any(|w| w.contains("ring") && w.contains("lower half"))
+    };
+    assert!(warned("top\nbottom"), "a second paragraph is on the lower half");
+    assert!(warned("top\u{3}bottom"), "so is a line after a forced line break");
+    assert!(!warned("top"), "a single line has no lower half");
+    assert!(!warned("top\n"), "nor has an empty second line");
+    assert!(!warned("top\u{3}\n "), "or blank ones");
 }

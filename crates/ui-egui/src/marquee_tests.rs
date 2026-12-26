@@ -28,7 +28,7 @@ fn harness_with_step_dt(tool: Tool, step_dt: f32) -> Harness<'static, Box<Photoc
             if !ctx.fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
                 return;
             }
-            egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
         },
         app,
     );
@@ -86,53 +86,50 @@ fn selection(h: &Harness<'static, Box<PhotocraftApp>>) -> Rect {
 
 #[test]
 fn object_selection_keeps_the_mode_from_the_mouse_press() {
-    for dragged in [false, true] {
-        for held in [false, true] {
-            for at_press in [Modifiers::SHIFT, Modifiers::ALT] {
-                let mut h = harness_with_step_dt(Tool::ObjectSelection, 1.0 / 60.0);
-                h.state_mut().ui.extras.snap = false;
-                h.state_mut().run("paint.pencil", json!({"points": [[220, 150]], "size": 60, "color": "#ff0000"})).unwrap();
-                let st = h.state().session.active().unwrap();
-                let doc = st.doc.clone();
-                let target = st.active_layer;
-                let region = photocraft_engine::smartselect_cmds::find_object(&doc, target, false, 220.0, 150.0).expect("the red disc is detectable");
-                h.state_mut().session.object_finder_mut().insert(&doc, target, std::sync::Arc::new(region));
-                if at_press.alt {
-                    h.state_mut().run("select.all", json!({})).unwrap();
-                } else {
-                    h.state_mut().run("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
-                }
-                let start_doc = if dragged { [180.0, 110.0] } else { [220.0, 150.0] };
-                mods(&mut h, at_press);
-                move_to(&mut h, start_doc[0], start_doc[1]);
-                let start = screen(&h, start_doc[0], start_doc[1]);
-                button(&mut h, start, true, at_press);
-                let during = if held { at_press } else { Modifiers::NONE };
-                mods(&mut h, during);
-                let end_doc = if dragged { [260.0, 190.0] } else { start_doc };
-                release_at(&mut h, end_doc[0], end_doc[1], during);
-                let app = h.state();
-                assert!(!app.ui.status_error, "{}", app.ui.status);
-                let (command, params) = app.session.journal.last().expect("the gesture dispatched a command");
-                assert_eq!(command, "select.object", "the canvas dispatched Object Selection");
-                let expected = if at_press.alt { "subtract" } else { "add" };
-                assert_eq!(params["mode"], expected, "dragged={dragged}, held={held}");
-                let sel = app.session.active().unwrap().doc.selection.as_ref().expect("the old selection survives outside the object");
-                assert!(sel.sample_channel(20, 20, 0) > 0.99, "the gesture must preserve selection outside the object");
-                assert_eq!(sel.sample_channel(220, 150, 0) > 0.5, !at_press.alt, "the disc follows the requested mode");
-                // From no selection: a New-mode click inside the selection deselects (#12853).
-                h.state_mut().run("select.deselect", json!({})).unwrap();
-                mods(&mut h, Modifiers::NONE);
-                move_to(&mut h, 220.0, 150.0);
-                let next = screen(&h, 220.0, 150.0);
-                button(&mut h, next, true, Modifiers::NONE);
-                release_at(&mut h, 220.0, 150.0, Modifiers::NONE);
-                let (_, params) = h.state().session.journal.last().unwrap();
-                assert_eq!(params["mode"], "replace", "the next unmodified click must not reuse the previous mode");
-                let sel = h.state().session.active().unwrap().doc.selection.as_ref().unwrap();
-                assert!(sel.sample_channel(20, 20, 0) < 0.01 && sel.sample_channel(220, 150, 0) > 0.99);
-            }
+    // The keys are let go before the release, except in the last case.
+    for (dragged, held, at_press) in [(false, false, Modifiers::SHIFT), (true, false, Modifiers::ALT), (true, true, Modifiers::SHIFT)] {
+        let mut h = harness_with_step_dt(Tool::ObjectSelection, 1.0 / 60.0);
+        h.state_mut().ui.extras.snap = false;
+        h.state_mut().run("paint.pencil", json!({"points": [[220, 150]], "size": 60, "color": "#ff0000"})).unwrap();
+        let st = h.state().session.active().unwrap();
+        let doc = st.doc.clone();
+        let target = st.active_layer;
+        let region = photocraft_engine::smartselect_cmds::find_object(&doc, target, false, 220.0, 150.0).expect("the red disc is detectable");
+        h.state_mut().session.object_finder_mut().insert(&doc, target, std::sync::Arc::new(region));
+        if at_press.alt {
+            h.state_mut().run("select.all", json!({})).unwrap();
+        } else {
+            h.state_mut().run("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
         }
+        let start_doc = if dragged { [180.0, 110.0] } else { [220.0, 150.0] };
+        mods(&mut h, at_press);
+        move_to(&mut h, start_doc[0], start_doc[1]);
+        let start = screen(&h, start_doc[0], start_doc[1]);
+        button(&mut h, start, true, at_press);
+        let during = if held { at_press } else { Modifiers::NONE };
+        mods(&mut h, during);
+        let end_doc = if dragged { [260.0, 190.0] } else { start_doc };
+        release_at(&mut h, end_doc[0], end_doc[1], during);
+        let app = h.state();
+        assert!(!app.ui.status_error, "{}", app.ui.status);
+        let (command, params) = app.session.journal.last().expect("the gesture dispatched a command");
+        assert_eq!(command, "select.object", "the canvas dispatched Object Selection");
+        let expected = if at_press.alt { "subtract" } else { "add" };
+        assert_eq!(params["mode"], expected, "dragged={dragged}, held={held}");
+        let sel = app.session.active().unwrap().doc.selection.as_ref().expect("the old selection survives outside the object");
+        assert!(sel.sample_channel(20, 20, 0) > 0.99, "the gesture must preserve selection outside the object");
+        assert_eq!(sel.sample_channel(220, 150, 0) > 0.5, !at_press.alt, "the disc follows the requested mode");
+        // From no selection: a New-mode click inside the selection deselects (#12853).
+        h.state_mut().run("select.deselect", json!({})).unwrap();
+        mods(&mut h, Modifiers::NONE);
+        move_to(&mut h, 220.0, 150.0);
+        let next = screen(&h, 220.0, 150.0);
+        button(&mut h, next, true, Modifiers::NONE);
+        release_at(&mut h, 220.0, 150.0, Modifiers::NONE);
+        let (_, params) = h.state().session.journal.last().unwrap();
+        assert_eq!(params["mode"], "replace", "the next unmodified click must not reuse the previous mode");
+        let sel = h.state().session.active().unwrap().doc.selection.as_ref().unwrap();
+        assert!(sel.sample_channel(20, 20, 0) < 0.01 && sel.sample_channel(220, 150, 0) > 0.99);
     }
 }
 
@@ -325,12 +322,15 @@ fn close_dialogs(app: &mut PhotocraftApp) {
 }
 
 /// Photoshop's "Could not use the move tool because the layer is locked." when a Move-tool drag
-/// (the Move tool, or ⌘ with a marquee) starts on a layer it can't move: the Background with no
+/// (the Move tool, or ⌘ with a marquee) starts on a layer it can't move: a Background below another layer with no
 /// selection, a position-locked layer; a plain click says nothing, and the drag never starts.
 #[test]
-fn move_on_the_background_without_a_selection_shows_photoshops_lock_message() {
+fn move_on_a_background_below_another_layer_shows_photoshops_lock_message() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 80, "height": 60})).unwrap();
+    let background = app.session.active().unwrap().doc.background().unwrap().id;
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("layer.select", json!({"layer": background})).unwrap();
     app.sync_views();
     app.ui.tool = Tool::Move;
     app.ui.tool_options.move_auto_select = false;

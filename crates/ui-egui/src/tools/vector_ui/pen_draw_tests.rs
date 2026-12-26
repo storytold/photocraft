@@ -21,7 +21,7 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
             if !ctx.fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
                 return;
             }
-            egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
         },
         app,
     );
@@ -61,7 +61,7 @@ fn move_to(h: &mut Harness<'static, Box<PhotocraftApp>>, from: [f32; 2], to: [f3
 
 /// A drag from `pts[0]` through the other points; `alt_from` is the index of the point from
 /// which ⌥/Alt is held (`Some(0)`: before the press).
-fn drag(h: &mut Harness<'static, Box<PhotocraftApp>>, pts: &[[f32; 2]], alt_from: Option<usize>) {
+pub(super) fn drag(h: &mut Harness<'static, Box<PhotocraftApp>>, pts: &[[f32; 2]], alt_from: Option<usize>) {
     let held = |i: usize| if alt_from.is_some_and(|a| i >= a) { Modifiers::ALT } else { Modifiers::NONE };
     let p = screen(h, pts[0]);
     mods(h, held(0));
@@ -179,4 +179,33 @@ fn space_pan_keeps_the_pen_path_in_progress_visible() {
     assert!((c1[0] - (c0[0] - 50.0)).abs() < 0.5, "Space-drag panned: {c0:?} -> {c1:?}");
     assert_eq!(h.state().ui.tool, Tool::Pen);
     assert_eq!(knots(&h), Some(2), "the path in progress survives the pan");
+}
+
+// The mounted Pen owns arrow keys while drawing in either vector mode.
+#[test]
+fn arrow_keys_move_only_the_newest_pen_anchor_and_its_handles() {
+    use craft::draw::ui::VectorMode;
+
+    for mode in [VectorMode::Path, VectorMode::Shape] {
+        let mut h = harness();
+        h.state_mut().run("layer.new.layer", json!({})).unwrap();
+        h.state_mut().ui.tool_options.vector_mode = mode;
+        click(&mut h, [20.0, 20.0]);
+        drag(&mut h, &[[100.0, 70.0], [130.0, 90.0]], None);
+        let before = h.state().ui.pen.as_ref().unwrap().draft.clone();
+        assert_eq!(before.knots.len(), 2);
+        assert_ne!(before.knots[1].out_ctrl, before.knots[1].anchor, "the last point has a pulled handle");
+
+        h.key_press(Key::ArrowRight);
+        h.run_steps(2);
+
+        let after = &h.state().ui.pen.as_ref().unwrap().draft;
+        assert_eq!(after.knots.len(), before.knots.len());
+        assert_eq!(after.knots[0], before.knots[0], "earlier anchor stays put in {mode:?}");
+        let (old, new) = (before.knots[1], after.knots[1]);
+        let delta = new.anchor - old.anchor;
+        assert!((delta.x - 1.0).abs() < 1e-6 && delta.y.abs() < 1e-6, "the last anchor moves right in {mode:?}");
+        assert!((new.in_ctrl - old.in_ctrl - delta).hypot() < 1e-6, "the incoming handle follows");
+        assert!((new.out_ctrl - old.out_ctrl - delta).hypot() < 1e-6, "the outgoing handle follows");
+    }
 }

@@ -3,6 +3,8 @@
 //! changes nothing, and "Don't show again" skips the question later.
 
 use craft::ui::dialog::{DialogId, StackDialog as _, StandardPrompt};
+use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable as _;
 use serde_json::{Value, json};
 
 use super::delete_anchor_targeted_path_tests::{click, select_layer, select_saved_path, setup_asking, shape_path, steps};
@@ -63,6 +65,22 @@ fn a_click_on_a_live_shape_anchor_asks_with_yes_no_and_an_unticked_box() {
     assert_eq!(info(app, shape)["live"], Value::Null);
 }
 
+/// #13175: the question shows an info icon beside its text.
+#[test]
+fn the_question_shows_an_info_icon_beside_its_text() {
+    let (mut app, _shape) = live(Tool::DeleteAnchorPoint);
+    click(&mut app, CORNER);
+    assert!(question(&app).is_some(), "the question");
+    let ctx = app.ctx().clone();
+    let mut h =
+        egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 700.0)).with_context(ctx).build_ui_state(|ui, app| crate::dialogs::run(app, ui), app);
+    h.run_steps(5);
+    let title = h.get_by_role_and_label(Role::Heading, "Delete Anchor Point").rect();
+    let message = h.get_by_label_contains("This operation will turn a live shape").rect();
+    // The prompt draws the icon unnamed, so it shows in the layout: the message starts after the icon on its row.
+    assert!(message.left() > title.left() + 8.0, "the message starts after the icon: {message:?} vs title {title:?}");
+}
+
 #[test]
 fn yes_deletes_the_anchor_and_the_layer_is_no_longer_live() {
     let (mut app, shape) = live(Tool::DeleteAnchorPoint);
@@ -89,7 +107,9 @@ fn yes_after_another_document_became_active_deletes_nothing() {
     let first = app.session.active_index();
     app.session.execute("file.new", json!({"width": 800, "height": 600})).unwrap();
     app.sync_views();
-    let other = app.run("shape.create", json!({"kind": "rect", "rect": [450, 100, 200, 150], "fill": "#3070c0"})).unwrap()["layer"].as_u64().unwrap();
+    // Straight to the engine: `app.run` refuses edits while the question is open.
+    let other =
+        app.session.execute("shape.create", json!({"kind": "rect", "rect": [450, 100, 200, 150], "fill": "#3070c0"})).unwrap()["layer"].as_u64().unwrap();
     assert_ne!(app.session.active_index(), first, "the new document is active");
     let (before, n) = (shape_path(&mut app, other), steps(&app));
     app.ui.status_error = false;
@@ -102,14 +122,14 @@ fn yes_after_another_document_became_active_deletes_nothing() {
 }
 
 /// The question's knot index belongs to the path as it was asked: an anchor added before the
-/// corner meanwhile (through the control channel; the question is modal on screen) shifts it, so Yes
-/// is refused instead of deleting another anchor.
+/// corner meanwhile (straight through the engine: `app.run` refuses edits while the question is
+/// open) shifts it, so Yes is refused instead of deleting another anchor.
 #[test]
 fn yes_after_the_path_changed_deletes_nothing() {
     let (mut app, shape) = live(Tool::DeleteAnchorPoint);
     click(&mut app, CORNER);
     let id = question(&app).expect("the question");
-    app.run("path.addAnchor", json!({"name": "layer", "layer": shape, "subpath": 0, "knot": 0, "t": 0.5})).unwrap();
+    app.session.execute("path.addAnchor", json!({"name": "layer", "layer": shape, "subpath": 0, "knot": 0, "t": 0.5})).unwrap();
     let (before, n) = (shape_path(&mut app, shape), steps(&app));
     app.ui.status_error = false;
     confirm(&mut app, id);

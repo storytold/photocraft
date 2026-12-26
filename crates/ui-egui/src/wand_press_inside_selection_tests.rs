@@ -21,7 +21,7 @@ fn selected() -> Box<PhotocraftApp> {
     app.run("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
     app.run("select.deselect", json!({})).unwrap();
     app.ui.tool = Tool::MagicWand;
-    app.ui.tool_options.anti_alias = false;
+    app.ui.tool_options.magic_wand_anti_alias = false;
     click(&mut app, [150.0, 150.0], Modifiers::NONE);
     assert_eq!(selection(&app), Some(Rect::new(100, 100, 300, 250)), "the wand selected the block");
     app
@@ -72,7 +72,7 @@ fn a_new_mode_press_inside_the_selection_deselects_on_a_click_and_moves_the_outl
 fn add_mode_and_shift_keep_the_selection_and_move_nothing() {
     for (bar, mods) in [(1, Modifiers::NONE), (0, Modifiers::SHIFT)] {
         let mut app = selected();
-        app.ui.selection_mode = bar;
+        app.ui.set_selection_mode(bar);
         click(&mut app, [200.0, 200.0], mods);
         assert_eq!(selection(&app), Some(Rect::new(100, 100, 300, 250)), "mode {bar}, {mods:?}: click");
         drag(&mut app, [200.0, 200.0], [300.0, 250.0], mods);
