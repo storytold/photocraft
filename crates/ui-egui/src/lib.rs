@@ -296,6 +296,7 @@ use prefs::pressure_curve_ui;
 pub use services::AgentAutomationFn;
 #[cfg(not(target_arch = "wasm32"))]
 pub use services::AgentToolsService;
+pub use services::ClipboardRasterOffer;
 pub(crate) use services::SAVE_OPTIONS_OPEN;
 #[cfg(test)]
 pub(crate) use services::saved_revision_after_write;
@@ -778,7 +779,7 @@ pub struct PhotocraftApp {
     clip_unmirrored: bool,
     /// The session clipboard's RGBA8 pixels, being converted on a worker for the OS clipboard
     /// (see `export_os_clipboard`); `None` when no conversion is running.
-    os_clip_export: Option<std::sync::mpsc::Receiver<(u32, u32, Vec<u8>)>>,
+    os_clip_export: Option<std::sync::mpsc::Receiver<app::clipboard::RasterExport>>,
     /// A newer copy arrived while `os_clip_export` was converting: when that conversion lands it
     /// is dropped and the current clip exported instead, so at most one conversion runs.
     os_clip_export_again: bool,

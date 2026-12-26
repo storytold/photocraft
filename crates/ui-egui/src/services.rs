@@ -622,6 +622,8 @@ pub type TabletPollFn = Box<dyn FnMut(&egui::Context, &mut egui::RawInput)>;
 /// I/O dependencies.
 #[derive(Default)]
 pub struct Services {
+    /// Optional native raster and Craft Objects publication.
+    pub clipboard_raster_offer: Option<ClipboardRasterOffer>,
     /// Explicit interactive SVG smart-object editing; unavailable in browser and automation.
     pub open_external_svg: Option<OpenExternalSvgFn>,
     /// A capture source for the screen picker; `None` uses the platform capture (`ScreenPick::tick`).
@@ -847,4 +849,13 @@ impl Services {
         self.automation_command = a.command;
         self.automation_authorize = a.authorize;
     }
+}
+
+/// Prepare and publish enhanced raster clipboard data through the native host.
+pub type PrepareRasterOffer = fn(u32, u32, &[u8], f32) -> Option<(Vec<u8>, Vec<u8>)>;
+pub type PublishRasterOffer = Box<dyn FnMut(u32, u32, &[u8], Vec<u8>, Vec<u8>) -> Result<(), String>>;
+
+pub struct ClipboardRasterOffer {
+    pub prepare: PrepareRasterOffer,
+    pub publish: PublishRasterOffer,
 }
