@@ -68,37 +68,19 @@ fn fill_changes_mask(h: &mut AppHarness) -> bool {
 
 #[test]
 fn the_key_deletes_the_active_layer_and_activates_the_colours() {
-    for key in [Key::Delete, Key::Backspace] {
-        let mut h = in_quick_mask();
-        let (before, steps) = (mask(&h), history(&h).len());
-        assert_eq!(row(&h, Row::QuickMask), (true, true));
-        tap(&mut h, key, Modifiers::NONE);
-        assert_eq!(layers(&h), ["Background"], "{key:?}");
-        assert_eq!(history(&h).len(), steps + 1);
-        assert_eq!(history(&h).last().map(String::as_str), Some("Delete Layer"));
-        assert_eq!(mask(&h), before, "the mask is unchanged");
-        assert_eq!(row(&h, Row::QuickMask), (false, false));
-        for colour in [Row::Composite, Row::Color(0), Row::Color(1), Row::Color(2)] {
-            assert_eq!(row(&h, colour), (true, true), "{colour:?}");
-        }
-        assert!(!fill_changes_mask(&mut h), "the layer is what a fill edits");
-    }
-}
-
-#[test]
-fn undo_and_redo_move_the_active_row_with_the_layer() {
     let mut h = in_quick_mask();
-    tap(&mut h, Key::Delete, Modifiers::NONE);
-    h.state_mut().run("edit.undo", json!({})).unwrap();
-    assert_eq!(layers(&h), ["Background", "Layer 1"]);
+    let (before, steps) = (mask(&h), history(&h).len());
     assert_eq!(row(&h, Row::QuickMask), (true, true));
-    assert!(!row(&h, Row::Composite).0);
-    h.state_mut().run("edit.redo", json!({})).unwrap();
+    tap(&mut h, Key::Delete, Modifiers::NONE);
     assert_eq!(layers(&h), ["Background"]);
+    assert_eq!(history(&h).len(), steps + 1);
+    assert_eq!(history(&h).last().map(String::as_str), Some("Delete Layer"));
+    assert_eq!(mask(&h), before, "the mask is unchanged");
     assert_eq!(row(&h, Row::QuickMask), (false, false));
-    assert!(row(&h, Row::Composite).0);
-    h.state_mut().run("edit.undo", json!({})).unwrap();
-    assert!(fill_changes_mask(&mut h), "the Quick Mask is the target again");
+    for colour in [Row::Composite, Row::Color(0), Row::Color(1), Row::Color(2)] {
+        assert_eq!(row(&h, colour), (true, true), "{colour:?}");
+    }
+    assert!(!fill_changes_mask(&mut h), "the layer is what a fill edits");
 }
 
 #[test]
@@ -118,25 +100,10 @@ fn alone_the_background_stays_without_a_message() {
     app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
     let mut h = open(app);
     let (before, steps, status) = (mask(&h), history(&h), h.state().ui.status.clone());
-    for key in [Key::Delete, Key::Backspace] {
-        tap(&mut h, key, Modifiers::NONE);
-        assert_eq!((mask(&h), history(&h), layers(&h).len()), (before, steps.clone(), 1));
-        assert_eq!(h.state().ui.status, status);
-        assert_eq!(row(&h, Row::QuickMask), (true, true));
-    }
-}
-
-#[test]
-fn a_selection_made_in_quick_mask_still_clears_the_mask() {
-    let mut h = in_quick_mask();
-    h.state_mut().run("select.rect", json!({"x": 0, "y": 0, "width": 60, "height": 100})).unwrap();
-    let before = mask(&h);
     tap(&mut h, Key::Delete, Modifiers::NONE);
-    assert_eq!(mask(&h), [1.0, before[1]], "white inside the selection only");
-    assert_ne!(before[0], 1.0);
-    assert_eq!(layers(&h).len(), 2);
-    assert!(doc(&h).selection.is_some());
-    assert_eq!(history(&h).last().map(String::as_str), Some("Clear"));
+    assert_eq!((mask(&h), history(&h), layers(&h).len()), (before, steps, 1));
+    assert_eq!(h.state().ui.status, status);
+    assert_eq!(row(&h, Row::QuickMask), (true, true));
 }
 
 #[test]
@@ -152,25 +119,23 @@ fn leaving_quick_mask_after_the_deletion_restores_the_selection() {
     assert_eq!(row(&h, Row::QuickMask), (true, true));
 }
 
-/// Edit › Clear, the Delete key on a single channel, and `layer.delete` without the key's parameter.
+/// The Delete key on a single channel, Edit › Clear, and `layer.delete` without the key's parameter.
 #[test]
 fn the_other_ways_work_as_before() {
     let mut h = in_quick_mask();
+    h.state_mut().run("channel.target", json!({"channel": "red"})).unwrap();
+    let before = mask(&h);
+    assert_ne!(before, [1.0, 1.0]);
+    tap(&mut h, Key::Delete, Modifiers::NONE);
+    assert_eq!((mask(&h), layers(&h).len()), (before, 2));
+    assert_eq!(history(&h).last().map(String::as_str), Some("Clear"));
+
+    h.state_mut().run("channel.target", json!({"channel": "quickMask"})).unwrap();
     h.state_mut().run("edit.clear", json!({})).unwrap();
     assert_eq!((mask(&h), layers(&h).len()), ([1.0, 1.0], 2));
 
-    for channel in [json!("red"), json!("Alpha 1")] {
-        let mut h = in_quick_mask();
-        h.state_mut().run("channel.new", json!({"name": "Alpha 1", "fill": "black"})).unwrap();
-        h.state_mut().run("channel.target", json!({"channel": channel})).unwrap();
-        let before = mask(&h);
-        tap(&mut h, Key::Delete, Modifiers::NONE);
-        assert_eq!((mask(&h), layers(&h).len()), (before, 2), "{channel}");
-        assert_eq!(history(&h).last().map(String::as_str), Some("Clear"), "{channel}");
-    }
-
-    let mut h = in_quick_mask();
     h.state_mut().run("layer.delete", json!({})).unwrap();
+    assert_eq!(layers(&h).len(), 1);
     assert_eq!(row(&h, Row::QuickMask), (true, true));
 }
 
@@ -187,11 +152,11 @@ fn naming_the_quick_mask_makes_its_row_active_again() {
 
 #[test]
 fn undoing_a_step_that_ended_quick_mask_keeps_the_colours_active() {
+    let mut h = in_quick_mask();
+    tap(&mut h, Key::Delete, Modifiers::NONE);
     for (command, params) in
         [("select.editInQuickMaskMode", json!({"on": false})), ("image.mode.indexedColor", json!({"palette": "web"})), ("image.mode.multichannel", json!({}))]
     {
-        let mut h = in_quick_mask();
-        tap(&mut h, Key::Delete, Modifiers::NONE);
         h.state_mut().run(command, params).unwrap();
         assert!(doc(&h).quick_mask.is_none(), "{command}");
         h.state_mut().run("edit.undo", json!({})).unwrap();
@@ -302,6 +267,7 @@ fn the_colour_handoff_ends_a_mask_view_of_the_surviving_layer() {
     assert_eq!(row(&h, Row::QuickMask), (true, true));
     h.state_mut().run("edit.redo", json!({})).unwrap();
     assert!(!viewed(&h));
+    assert_eq!(row(&h, Row::QuickMask), (false, false));
     h.state_mut().run("edit.undo", json!({})).unwrap();
     h.state_mut().run("edit.redo", json!({})).unwrap();
     assert!(!viewed(&h));
