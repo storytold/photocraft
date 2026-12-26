@@ -1257,6 +1257,77 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
         "color" => "Auto Color",
         _ => "Auto Tone",
     };
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    if kind != "color" && d.doc.is_multichannel_inks_only() {
+        use crate::channel_cmds::Target;
+        let target = crate::channel_cmds::target_of(p);
+        let area = auto_area(&d.doc);
+        let colors = crate::color_channels::stroke_target(s, p)?;
+        let mut planes = Vec::new();
+        let mut combined = [0u64; 256];
+        let mut ink = 0;
+        for (index, channel) in d.doc.channels.iter().enumerate() {
+            if channel.spot.is_none() {
+                continue;
+            }
+            let selected = match target {
+                Target::Pixels => colors.is_none_or(|c| c.indices().any(|i| i == ink)),
+                Target::Alpha(i) => i == index,
+                _ => false,
+            };
+            ink += 1;
+            if !selected {
+                continue;
+            }
+            let [gray, ..] = histograms(&channel.surface, area);
+            combined.iter_mut().zip(gray).for_each(|(a, count)| *a += count);
+            planes.push((index, gray));
+        }
+        let mut changed = Vec::new();
+        for (index, gray) in planes {
+            let channel = &d.doc.channels[index];
+            let histogram = if kind == "contrast" { &combined } else { &gray };
+            let mut ends = clip_points(histogram, AUTO_CLIP);
+            if histogram.iter().filter(|count| **count > 0).take(2).count() < 2 {
+                // A deeper ink may have distinct values in a single byte bin.
+                if channel.surface.format().sample == photocraft_color::SampleType::U8 {
+                    continue;
+                }
+                let mut low = f32::INFINITY;
+                let mut high = f32::NEG_INFINITY;
+                for y in area.y0..area.y1 {
+                    let row = crate::allocation::read_region(&channel.surface, Rect::new(area.x0, y, area.x1, y + 1), "measuring an ink")?;
+                    for value in row.chunks_exact(channel.surface.channels()) {
+                        low = low.min(value[0]);
+                        high = high.max(value[0]);
+                    }
+                }
+                if low >= high {
+                    continue;
+                }
+                ends = (low, high);
+            }
+            if ends == (0.0, 1.0) {
+                continue;
+            }
+            let mut adjusted = channel.surface.clone();
+            crate::pixels::adjust_mask(&mut adjusted, &stretch(ends), d.doc.selection.as_ref()).map_err(EngineError::Other)?;
+            if adjusted != channel.surface {
+                changed.push((index, adjusted));
+            }
+        }
+        if target == Target::Pixels || matches!(target, Target::Alpha(i) if d.doc.channels.get(i).is_some_and(|c| c.spot.is_some())) {
+            if changed.is_empty() {
+                return Ok(Value::Null);
+            }
+            return s.edit(label, |doc, _| {
+                for (index, surface) in changed {
+                    doc.channels[index].surface = surface;
+                }
+                Ok(Value::Null)
+            });
+        }
+    }
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
         return auto_adjust_gray(s, label, p);
     }
@@ -1903,6 +1974,10 @@ mod merge_visible_single_tests;
 #[cfg(test)]
 #[path = "image_auto_channel_target_tests.rs"]
 mod image_auto_channel_target_tests;
+
+#[cfg(test)]
+#[path = "image_auto_multichannel_tests.rs"]
+mod image_auto_multichannel_tests;
 
 #[cfg(test)]
 #[path = "transform_again_percent_tests.rs"]
