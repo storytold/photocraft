@@ -11,7 +11,7 @@ use photocraft_color::{BlendMode, ColorMode, blend::blend_rgb};
 mod tip_shape;
 pub use tip_shape::{Ellipse, Picture, TipMask, TipShape};
 
-/// Mixes the history-state index into dab scatter so two documents with different snapshots diverge.
+/// Mixed with the stroke's own seed and the history-state index into the dab scatter, so strokes and snapshots diverge.
 pub const RNG_SEED: u32 = 0xA7B1_57E0;
 
 /// Largest number of dabs one stroke may emit.
