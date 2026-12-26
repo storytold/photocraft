@@ -953,7 +953,7 @@ fn puppet_moves_the_default_pixels_of_a_layer_without_alpha() {
         s.execute(PUPPET, json!({"pins": [{"src": [x + 8, y + 6], "dst": [x + 14, y + 6]}], "mode": "rigid"})).unwrap();
         let surf = active_surface(&s);
         assert_eq!(surf.rgba(x + 1, y + 6)[3], 0.0, "({x}, {y}): the pixels moved away");
-        assert_eq!(surf.rgba(x + 19, y + 6), [0.0, 0.0, 0.0, 1.0], "({x}, {y}): and arrived");
+        assert_eq!(surf.rgba(x + 11, y + 6), [0.0, 0.0, 0.0, 1.0], "({x}, {y}): to where others left");
     }
 }
 

@@ -1272,7 +1272,10 @@ pub fn split_selected(surf: &Surface, sel: &Surface) -> Result<(Surface, Surface
 pub fn split_layer_pixels(surf: &Surface, sel: &Surface, canvas: Rect) -> Result<(Surface, Surface)> {
     let content = surf.content_bounds();
     let opaque = !surf.format().alpha || surf.default_pixel().last().is_some_and(|a| *a > 0.0);
-    let pixels = if opaque { content.union(&canvas) } else { content };
+    if !opaque {
+        return split_area(surf, sel, content);
+    }
+    let pixels = content.union(&canvas);
     // Beyond its content a selection holds its default coverage: only where that is none do its bounds limit the lift.
     let bounded = sel.default_pixel().first().is_none_or(|k| *k <= 0.0);
     split_area(surf, sel, if bounded { pixels.intersect(&sel.content_bounds()) } else { pixels })
