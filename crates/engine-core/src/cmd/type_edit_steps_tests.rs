@@ -368,3 +368,41 @@ fn a_discarded_edit_keeps_the_script_ranges_on_their_entries() {
     assert_eq!(s.journal.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["file.new", "type.create", "swatches.add"]);
     assert_eq!(s.recording.script_files, [(2, Some(3)), (3, None)]);
 }
+
+/// #28597: joined changes are one step back and one forward, and the journal follows with all their
+/// entries. Joined to the session's first change they are the history's, and a change the steps no
+/// longer reach is not joined.
+#[test]
+fn joined_changes_are_one_step() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 10, "y": 50, "text": "Hi", "size": 20})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("type.create", json!({"x": 10, "y": 80, "text": "Other", "size": 20})).unwrap();
+    append(&mut s, id, "type-2", "a");
+    append(&mut s, id, "type-2", "b");
+    assert_eq!(step(&mut s, "type-2", "join")["joined"], true, "to the session's first change");
+    assert_eq!(step(&mut s, "type-2", "back")["stepped"], false, "the history takes them back");
+
+    for typed in ["1", "2", "3"] {
+        append(&mut s, id, "type-2", typed);
+        if typed != "1" {
+            assert_eq!(step(&mut s, "type-2", "join")["joined"], true);
+        }
+    }
+    // Another session has nothing to join or take back, and the reply says so as a step does.
+    let other = step(&mut s, "type-9", "join");
+    assert_eq!((&other["joined"], &other["back"], &other["forward"]), (&json!(false), &json!(0), &json!(0)), "{other}");
+    assert_eq!(step(&mut s, "type-9", "back")["back"], 0);
+    for _ in 0..2 {
+        assert_eq!(step(&mut s, "type-2", "back")["stepped"], true);
+        assert_eq!(text(&s, id), "Hiab");
+        assert!(replayed(&s).contains(&"Hiab".to_string()), "{:?}", s.journal);
+        assert_eq!(step(&mut s, "type-2", "join")["joined"], false, "a step taken back is not joined over");
+        assert_eq!(step(&mut s, "type-2", "forward")["stepped"], true);
+        assert_eq!(text(&s, id), "Hiab123");
+        assert!(replayed(&s).contains(&"Hiab123".to_string()), "{:?}", s.journal);
+    }
+
+    s.execute("actions.record", json!({"name": "Rec"})).unwrap();
+    append(&mut s, id, "type-2", "!");
+    assert_eq!(step(&mut s, "type-2", "join")["joined"], false, "the change before it is not in the recording");
+}

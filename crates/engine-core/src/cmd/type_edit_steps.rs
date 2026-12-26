@@ -5,6 +5,7 @@
 //! the reference application's Undo takes back its last change and leaves the text being edited;
 //! Redo puts it back. [`TypeSteps`] keeps the document before each change that joined the
 //! session's state, and `type.editStep` steps through them. The session still ends as one state.
+//! Changes that belong together (Ctrl+Backspace pressed several times, #28597) join into one step.
 
 use std::sync::Arc;
 
@@ -24,15 +25,28 @@ type Entry = (String, Value);
 /// `Session::typed_layer` holds it.
 type Fold = Option<(DocId, LayerId)>;
 
-/// A change [`TypeSteps`] stepped back from.
+/// A step [`TypeSteps`] can take back: one change, or several joined ones.
+#[derive(Clone, Debug)]
+struct Step {
+    /// The document before the step.
+    doc: Arc<Document>,
+    /// The folding layer before the step.
+    fold: Fold,
+    /// How many changes the step holds.
+    changes: usize,
+}
+
+/// A step [`TypeSteps`] stepped back from.
 #[derive(Clone, Debug)]
 struct Undone {
-    /// The document with the change.
+    /// The document with the step's changes.
     doc: Arc<Document>,
-    /// The journal entry the change wrote and where it was, taken out while the change is taken back.
-    entry: Option<(usize, Entry)>,
-    /// The folding layer with the change.
+    /// The journal entries the changes wrote and where each was when it was taken out, the last one first.
+    entries: Vec<(usize, Entry)>,
+    /// The folding layer with the step's changes.
     fold: Fold,
+    /// How many changes the step holds.
+    changes: usize,
 }
 
 /// The changes of the type session whose state is the latest one, oldest first.
@@ -40,10 +54,12 @@ struct Undone {
 pub struct TypeSteps {
     /// The session's coalesce key; `None` when no type session owns the latest state.
     key: Option<String>,
-    /// The document and the folding layer before each change, the last one before the latest change.
+    /// Whether `back` starts right after the session's first change, which made its state.
+    from_first: bool,
+    /// The steps to take back, the latest one last.
     #[plain_data(assume = "documents and layer ids: plain data")]
-    back: Vec<(Arc<Document>, Fold)>,
-    /// The changes `type.editStep` stepped back from, the next one last.
+    back: Vec<Step>,
+    /// The steps `type.editStep` stepped back from, the next one last.
     #[plain_data(assume = "documents and JSON values: plain data")]
     forward: Vec<Undone>,
     /// Where the new text's `type.create` entry the session's keystrokes fold into is in the
@@ -54,22 +70,41 @@ pub struct TypeSteps {
 impl TypeSteps {
     /// A recorded edit with coalesce key `key`: `coalesced` when it joined the latest state, whose
     /// document before it was `before` and the folding layer before it `fold`. A type session's
-    /// change is kept, at most `limit` of them; any other edit forgets the session's changes.
+    /// change is kept as a step, at most `limit` of them and the latest one, which may still join
+    /// the step before it; any other edit forgets the session's changes.
     pub(crate) fn note(&mut self, key: Option<&str>, coalesced: bool, before: &Arc<Document>, fold: Fold, limit: usize) {
         let Some(key) = key.filter(|k| k.starts_with(SESSION_PREFIX)) else {
             *self = Self::default();
             return;
         };
         if !coalesced || self.key.as_deref() != Some(key) {
-            *self = Self { key: Some(key.to_string()), ..Self::default() };
+            *self = Self { key: Some(key.to_string()), from_first: !coalesced, ..Self::default() };
             if !coalesced {
                 return;
             }
         }
-        self.back.push((before.clone(), fold));
+        self.back.push(Step { doc: before.clone(), fold, changes: 1 });
         self.forward.clear();
-        let extra = self.back.len().saturating_sub(limit.max(1));
-        self.back.drain(..extra);
+        let extra = self.back.len().saturating_sub(limit.max(1).saturating_add(1));
+        if extra > 0 {
+            self.back.drain(..extra);
+            self.from_first = false;
+        }
+    }
+
+    /// Whether the last step has a change before it to join: another step's, or the session's first.
+    fn can_join(&self) -> bool {
+        self.back.len() > 1 || (self.back.len() == 1 && self.from_first)
+    }
+
+    /// The last step's changes join the step before it, or the session's first change, which the
+    /// history takes back.
+    fn join(&mut self) {
+        if let Some(last) = self.back.pop()
+            && let Some(step) = self.back.last_mut()
+        {
+            step.changes += last.changes;
+        }
     }
 
     /// How many steps back and forward session `key` can take while its state is the latest one
@@ -85,12 +120,12 @@ impl TypeSteps {
 
     /// The documents the steps hold, which count against the history's memory budget.
     pub(crate) fn documents(&self) -> impl Iterator<Item = &Arc<Document>> {
-        self.back.iter().map(|(d, _)| d).chain(self.forward.iter().map(|u| &u.doc))
+        self.back.iter().map(|step| &step.doc).chain(self.forward.iter().map(|u| &u.doc))
     }
 
     /// Swaps each document `replacement` gives another for, as [`photocraft_ops::History::replace_documents`] does.
     pub(crate) fn replace_documents(&mut self, replacement: impl Fn(&Arc<Document>) -> Option<Arc<Document>>) {
-        for doc in self.back.iter_mut().map(|(d, _)| d).chain(self.forward.iter_mut().map(|u| &mut u.doc)) {
+        for doc in self.back.iter_mut().map(|step| &mut step.doc).chain(self.forward.iter_mut().map(|u| &mut u.doc)) {
             if let Some(new) = replacement(doc) {
                 *doc = new;
             }
@@ -121,9 +156,14 @@ fn of_session(p: &Value, key: &str) -> bool {
 /// into, past the recording's start: entries journaled after it outside history (a new swatch,
 /// another document's new text) are passed over.
 fn session_entry(s: &Session, key: &str) -> Option<usize> {
+    session_entry_before(s, key, s.journal.len())
+}
+
+/// [`session_entry`] among the entries before the one at `end`.
+fn session_entry_before(s: &Session, key: &str, end: usize) -> Option<usize> {
     let start = s.recording.target.map_or(0, |(start, _)| start);
     let folded = s.active().and_then(|st| st.type_steps.folded);
-    (start..s.journal.len()).rev().find(|&i| of_session(&s.journal[i].1, key) || folded == Some(i))
+    (start..end).rev().find(|&i| of_session(&s.journal[i].1, key) || folded == Some(i))
 }
 
 /// Keep every document's folded entry, and the journal ranges of the recorded script files, pointing at what they did
@@ -260,12 +300,31 @@ fn refold_text(s: &mut Session, key: &str, layer: Fold) {
     }
 }
 
+/// Join session `key`'s last change to the step before it, so one step takes both back. Nothing
+/// when no change is kept before it, or when one of the two folded into the new text's entry and the
+/// other has its own: the journal could not follow such a step.
+fn join_step(s: &mut Session, key: &str) -> Result<Value> {
+    let folded = |at: usize| s.journal[at].0 == "type.create";
+    let alike = session_entry(s, key).is_some_and(|last| folded(last) || session_entry_before(s, key, last).is_some_and(|before| !folded(before)));
+    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+    let (back, forward) = st.type_steps.available(key, st.coalesce.as_deref());
+    let joined = alike && back > 0 && forward == 0 && st.type_steps.can_join();
+    if joined {
+        st.type_steps.join();
+    }
+    // As a refused step answers: what session `key` can take, so another session's steps do not show. A join removes
+    // exactly one step, and `joined` needs `back > 0`.
+    let back = if joined { back - 1 } else { back };
+    Ok(json!({"stepped": false, "joined": joined, "back": back, "forward": forward}))
+}
+
 fn edit_step(s: &mut Session, p: &Value) -> Result<Value> {
     let key = p.get("session").and_then(Value::as_str).ok_or_else(|| bad("session must be the editing session's coalesce key"))?;
     let redo = match p.get("direction").and_then(Value::as_str) {
         Some("back") | None => false,
         Some("forward") => true,
-        Some(other) => return Err(bad(format!("direction must be back or forward, not {other}"))),
+        Some("join") => return join_step(s, key),
+        Some(other) => return Err(bad(format!("direction must be back, forward or join, not {other}"))),
     };
     // A background job is computing from the current state: it must not move under it.
     if s.active_job().is_some() {
@@ -276,22 +335,26 @@ fn edit_step(s: &mut Session, p: &Value) -> Result<Value> {
     if (if redo { forward } else { back }) == 0 {
         return Ok(json!({"stepped": false, "back": back, "forward": forward}));
     }
-    // The journal, and with it a recording, follows the step: the change's entry goes out with it
-    // and comes back with it (a keystroke folded into the new text's entry: the text is set again).
-    let entry = if redo { None } else { take_entry(s, key) };
-    let popped = entry.is_some();
+    // The journal, and with it a recording, follows the step: its changes' entries go out with it
+    // and come back with it (a keystroke folded into the new text's entry: the text is set again).
+    let changes = if redo { 0 } else { st.type_steps.back.last().map_or(0, |step| step.changes) };
+    let entries: Vec<_> = (0..changes).map_while(|_| take_entry(s, key)).collect();
+    let popped = !entries.is_empty();
     let fold_before = s.typed_layer;
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     let current = st.doc.clone();
-    let damage = target_damage(&current, if redo { st.type_steps.forward.last().map(|u| &u.doc) } else { st.type_steps.back.last().map(|(d, _)| d) });
+    let damage = target_damage(&current, if redo { st.type_steps.forward.last().map(|u| &u.doc) } else { st.type_steps.back.last().map(|step| &step.doc) });
     let steps = &mut st.type_steps;
     let (target, redone, fold) = if redo {
-        steps.back.push((current.clone(), fold_before));
-        steps.forward.pop().map_or((None, None, None), |u| (Some(u.doc), u.entry, u.fold))
+        steps.forward.pop().map_or((None, Vec::new(), None), |u| {
+            steps.back.push(Step { doc: current.clone(), fold: fold_before, changes: u.changes });
+            (Some(u.doc), u.entries, u.fold)
+        })
     } else {
-        let back = steps.back.pop();
-        steps.forward.push(Undone { doc: current.clone(), entry, fold: fold_before });
-        back.map_or((None, None, None), |(d, f)| (Some(d), None, f))
+        steps.back.pop().map_or((None, Vec::new(), None), |step| {
+            steps.forward.push(Undone { doc: current.clone(), entries, fold: fold_before, changes: step.changes });
+            (Some(step.doc), Vec::new(), step.fold)
+        })
     };
     let Some(mut target) = target else { return Err(EngineError::Other("the editing session has no step to take".into())) };
     let (back, forward) = (steps.back.len(), steps.forward.len());
@@ -308,14 +371,14 @@ fn edit_step(s: &mut Session, p: &Value) -> Result<Value> {
     // the entry of the layer before it, even when a later entry (a new swatch) stopped the folding.
     let folded = if redo { fold_before } else { fold };
     s.typed_layer = fold;
-    match redone {
-        Some((at, entry)) => {
-            let at = at.min(s.journal.len());
-            s.journal.insert(at, entry);
-            shift_marks(s, at, true);
-        }
-        None if !popped => refold_text(s, key, folded),
-        None => {}
+    if redone.is_empty() && !popped {
+        refold_text(s, key, folded);
+    }
+    // The first change's entry was taken out last: it goes back first, to where it was.
+    for (at, entry) in redone.into_iter().rev() {
+        let at = at.min(s.journal.len());
+        s.journal.insert(at, entry);
+        shift_marks(s, at, true);
     }
     for edited in &crate::registry::hooks().pixels_edited {
         edited(s);
@@ -329,7 +392,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Undo Typing",
         menu: &[],
         shortcut: None,
-        params: r#"{"session":str (the open type editing session's coalesce key, "type-…"),"direction":"back|forward"="back"} → {"stepped":bool,"back":n,"forward":n} (Undo or Redo inside the session: its changes stay one history state; nothing to take: "stepped" false)"#,
+        params: r#"{"session":str (the open type editing session's coalesce key, "type-…"),"direction":"back|forward|join"="back"} → {"stepped":bool,"joined":bool?,"back":n,"forward":n} (Undo or Redo inside the session: its changes stay one history state; nothing to take: "stepped" false. join: the last change and the step before it become one step; none before it: "joined" false)"#,
         enabled: crate::commands::has_doc,
         journal: false,
         run: edit_step,

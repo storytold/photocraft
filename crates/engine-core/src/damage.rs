@@ -264,6 +264,7 @@ fn doc_pixels_equal(a: &Document, b: &Document) -> bool {
         timeline: _,
         file_encoding: _,
         from_artboard,
+        first_ids: _,
     } = a;
     *size == b.size
         && resolution_dpi.to_bits() == b.resolution_dpi.to_bits()
@@ -426,6 +427,7 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         file_encoding,
         // Compared with the pixels it changes.
         from_artboard: _,
+        first_ids,
     } = a;
     // The ignored fields above are the pixel ones `pixels_equal_with` already compares.
     pixels_equal_with(a, b, video_frames_equal)
@@ -450,6 +452,7 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         && *variables == b.variables
         && *timeline == b.timeline
         && *file_encoding == b.file_encoding
+        && *first_ids == b.first_ids
 }
 
 /// Pixels a single history step can have changed between `a` and `b` (the documents on either
@@ -662,8 +665,14 @@ fn layer_damage(a: &Document, b: &Document) -> Option<Rect> {
     if !walk(&a.layers, &b.layers, (&[], &[]), Around { reach: 0, spans_frame: false }, a, b, &mut out) {
         return None;
     }
-    // A Clarity and Dehaze layer shows an edit beneath it up to its reach beyond the edit.
-    let spatial = photocraft_compose::spatial_reach_in(&a.layers).max(photocraft_compose::spatial_reach_in(&b.layers));
+    // A layer that reads other pixels (Clarity and Dehaze, Light) shows an edit beneath it up to its
+    // reach beyond the edit. One whose own mask was painted has the same input as before.
+    let first = a.layers.iter().zip(&b.layers).position(|(x, y)| x != y).unwrap_or(a.layers.len().min(b.layers.len()));
+    let own_edit =
+        |x: &Layer, y: &Layer| x.id == y.id && matches!((&x.content, &y.content), (LayerContent::Adjustment(p), LayerContent::Adjustment(q)) if p == q);
+    let from = first + usize::from(a.layers.get(first).zip(b.layers.get(first)).is_some_and(|(x, y)| own_edit(x, y)));
+    let reach = |d: &Document| photocraft_compose::spatial_reach_in(d.layers.get(from..).unwrap_or_default());
+    let spatial = reach(a).max(reach(b));
     if spatial > 0 && !out.is_empty() {
         out = out.inflate(spatial).intersect(&a.bounds().union(&b.bounds()));
     }
@@ -735,6 +744,19 @@ pub(crate) fn hint_misses(before: &Document, after: &Document, hint: Rect) -> us
 /// layer over a hidden base, and everything inside a hidden group): a change there shows nowhere,
 /// and growing by a hidden layer's effects widened every dab elsewhere.
 pub(crate) fn grow_hint(doc: &Document, hint: Rect) -> Rect {
+    grow_spatial(doc, grow_by_effects(doc, hint))
+}
+
+/// `damage`, on whichever of `doc`'s layers, grown by what the spatial adjustment layers (Clarity
+/// and Dehaze, Light) can carry it. [`step_damage`] has grown by those the change passes through.
+pub(crate) fn grow_spatial(doc: &Document, damage: Rect) -> Rect {
+    if damage.is_empty() { damage } else { damage.inflate(photocraft_compose::spatial_reach_in(&doc.layers)) }
+}
+
+/// [`grow_hint`] without the spatial adjustment layers, for damage that already covers their reach
+/// ([`crate::DocState::last_damage`]): growing it again redrew the whole canvas for a dab into a
+/// Light layer's mask.
+pub(crate) fn grow_by_effects(doc: &Document, hint: Rect) -> Rect {
     fn walk(layers: &[Layer], reach: i32, hint: Rect, out: &mut Rect) {
         let mut base_visible = true;
         for l in layers {
@@ -758,8 +780,6 @@ pub(crate) fn grow_hint(doc: &Document, hint: Rect) -> Rect {
             return hint.union(&doc.bounds());
         }
         walk(&doc.layers, 0, hint, &mut out);
-        // Spatial adjustment layers (Clarity and Dehaze) show a change beneath them that far out.
-        out = out.inflate(photocraft_compose::spatial_reach_in(&doc.layers));
     }
     out
 }

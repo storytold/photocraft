@@ -152,6 +152,9 @@ pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
         // new steps already store the source used at dispatch.
         crate::adjust_params::supply_gradient_map_source(&mut p, || Value::Null);
     }
+    if id == "layer.newFillLayer.gradient" {
+        crate::gradient_fill_cmds::played_new_layer(&mut p);
+    }
     if id == "type.create" && (p.get("xPercent").is_some() || p.get("yPercent").is_some()) {
         if p.get("box").is_some() || p.get("x").is_some() || p.get("y").is_some() {
             return Err(bad(id, "recorded type position cannot mix percentages with pixel coordinates or a box"));
@@ -750,10 +753,13 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"action": name, "index": idx}))
 }
 
-/// Whether a journal entry is recorded as an action step: a replayable command, except Check
-/// Spelling's corrections and lookups, and a script file run through Browse… (#13849).
+/// Whether a journal entry is recorded as an action step: a replayable command, except Edit › Purge
+/// (#29705) and Check Spelling's corrections and lookups, and a script file run through Browse…
+/// (#13849). The journal keeps purges for its other readers, such as the History Log, and they stay
+/// [`replayable`], so a purge step an action already has still plays.
 fn recorded(id: &str, p: &Value) -> bool {
-    (replayable(id) && (id != "edit.checkSpelling" || crate::type_spell_cmds::records(p))) || browse_file_step(id, p).is_some()
+    (replayable(id) && !id.starts_with("edit.purge.") && (id != "edit.checkSpelling" || crate::type_spell_cmds::records(p)))
+        || browse_file_step(id, p).is_some()
 }
 
 /// The script file a recorded File › Scripts › Browse… step runs (#13849): one step stands for
@@ -807,10 +813,13 @@ fn fold_recorded_nudges(steps: impl IntoIterator<Item = (String, Value)>) -> Vec
     let mut last_run: Option<String> = None;
     for (id, mut params) in steps {
         let wrap_of = |p: &Value| p.get("wrap").and_then(Value::as_bool).unwrap_or(false);
+        // `nest: false` moves as no `nest` does but keeps a smart object's pixels, so a step stays one or the other.
+        let keeps_pixels = |p: &Value| p.get("nest").is_some();
         let run = (id == "layer.translate")
             .then(|| params.as_object())
             .flatten()
-            .filter(|p| p.keys().all(|key| matches!(key.as_str(), "dx" | "dy" | "coalesce" | "wrap")) && p.get("wrap").is_none_or(|v| v.is_boolean()))
+            .filter(|p| p.keys().all(|key| matches!(key.as_str(), "dx" | "dy" | "coalesce" | "wrap" | "nest")) && p.get("wrap").is_none_or(|v| v.is_boolean()))
+            .filter(|p| p.get("nest").is_none_or(|v| v.as_bool() == Some(false)))
             .and_then(|p| p.get("coalesce").and_then(Value::as_str).filter(|run| run.starts_with("nudge:")))
             .map(str::to_string);
         if let Some(run) = &run {
@@ -825,6 +834,7 @@ fn fold_recorded_nudges(steps: impl IntoIterator<Item = (String, Value)>) -> Vec
                     && let Some((last_id, previous)) = out.last_mut()
                     && last_id == &id
                     && wrap_of(previous) == wrap_of(&params)
+                    && keeps_pixels(previous) == keeps_pixels(&params)
                 {
                     let sum_x = previous.get("dx").and_then(Value::as_f64).unwrap_or(0.0) + dx;
                     let sum_y = previous.get("dy").and_then(Value::as_f64).unwrap_or(0.0) + dy;
@@ -868,13 +878,15 @@ fn stop(s: &mut Session, _p: &Value) -> Result<Value> {
 /// is already on top (#8453). The CLI's `run` and `batch` scripts skip these too (#8802).
 pub fn noop_step(s: &Session, id: &str, params: &Value) -> bool {
     let Some(d) = s.active() else { return false };
-    let dir = match id {
+    let delta = match id {
         "select.deselect" => return d.doc.selection.is_none(),
-        "layer.arrange.bringForward" | "layer.arrange.bringToFront" => 1,
-        "layer.arrange.sendBackward" | "layer.arrange.sendToBack" => -1,
+        "layer.arrange.bringForward" => 1,
+        "layer.arrange.bringToFront" => i32::MAX,
+        "layer.arrange.sendBackward" => -1,
+        "layer.arrange.sendToBack" => i32::MIN,
         _ => return false,
     };
-    crate::commands::layer_param(s, params).is_ok_and(|layer| super::ops::arrange_at_end(&d.doc, layer, dir))
+    super::ops::arrange_moves_nothing(s, params, delta)
 }
 
 pub const SAVE_CONTENTS: &str = "layer.smartObjects.saveContents";
