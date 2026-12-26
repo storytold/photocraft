@@ -270,10 +270,12 @@ fn delete_preserves_the_pending_caret_font() {
 #[test]
 fn backspace_keeps_the_chosen_font_and_inherits_metrics_from_the_new_neighbor() {
     let (mut h, id) = fixture(0, "ABC");
-    h.state_mut().run("type.setStyle", json!({"layer": id.0, "range": [1, 2], "size": 48, "baselineShift": 9})).unwrap();
-    // The neighbor the caret inherits from carries finite metrics a PSD can supply outside the authored range
-    // (size 1536, baseline shift -5001); a font choice and the typing after it keep them as they are.
+    // Gives B a run of its own.
+    h.state_mut().run("type.setStyle", json!({"layer": id.0, "range": [1, 2], "size": 48})).unwrap();
+    // A and B carry finite metrics a PSD can supply outside the authored range, different ones so that they show which
+    // letter was inherited from. The font is chosen on B's; the X typed after Backspace takes A's.
     let (size, shift) = (1536.0, -5001.0);
+    let chosen_on = (1400.0, 6000.0);
     h.state_mut()
         .session
         .edit("Imported type metrics", |doc, _| {
@@ -281,6 +283,7 @@ fn backspace_keeps_the_chosen_font_and_inherits_metrics_from_the_new_neighbor() 
             t.runs = t.char_runs();
             t.runs[0].style.size_pt = size;
             t.runs[0].style.baseline_shift_pt = shift;
+            (t.runs[1].style.size_pt, t.runs[1].style.baseline_shift_pt) = chosen_on;
             t.sync_summary();
             Ok(())
         })
@@ -288,6 +291,8 @@ fn backspace_keeps_the_chosen_font_and_inherits_metrics_from_the_new_neighbor() 
     select(&mut h, [2, 2]);
     h.run();
     choose(&mut h, FONTS[1], "enter");
+    let (shown, _) = super::options_bar::styles_at(h.state()).unwrap();
+    assert_eq!((shown.size_pt, shown.baseline_shift_pt), chosen_on, "the font choice keeps B's metrics");
     surrender_focus(&mut h);
     key(h.state_mut(), Key::Backspace);
     h.run();
