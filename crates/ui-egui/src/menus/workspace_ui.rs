@@ -147,7 +147,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
 fn refused(error: WorkspaceError, name: &str) -> String {
     match error {
         WorkspaceError::EmptyName => tl!("Enter a name for the workspace.").to_owned(),
-        WorkspaceError::NameTaken => crate::i18n::fmt(tl!("The name \"{name}\" belongs to a built-in workspace. Choose another name."), &[("name", &name)]),
+        WorkspaceError::NameTaken => crate::i18n::fmt(tl!("The name \"{name}\" belongs to a built-in workspace. Choose another name."), &[("name", name)]),
         error => format!("{error:?}"),
     }
 }
