@@ -3,7 +3,7 @@ use craft::menu::{LANGUAGE_COMMAND, THEME_COMMAND};
 use craft::ui::contract::Revision;
 use photocraft_engine::color_cmds::ColorExt;
 
-use super::invoke::{panel_alias, proof_preset, workspace_id};
+use super::invoke::{panel_alias, proof_preset, proof_refusal, workspace_id};
 use super::{DOCUMENT_ITEM, PhotocraftApp, Value};
 
 #[cfg(test)]
@@ -369,9 +369,8 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         // open there is nothing behind Home.
         "window.home" => !app.session.documents().is_empty(),
         i if panel_alias(i).is_some() || workspace_id(i).is_some() => true,
-        i if proof_preset(i).is_some() => app.session.active().is_some(),
-        // "Custom…" is the full Proof Setup dialog.
-        "view.proofSetup.custom" => app.session.active().is_some(),
+        // The presets and "Custom…" (the full Proof Setup dialog) are greyed per colour mode (#32408).
+        i if proof_preset(i).is_some() || i == "view.proofSetup.custom" => proof_refusal(app, i).is_none(),
         "view.rulers" | "view.snap" | "view.lockGuides" => true,
         "view.editSelectedGuides" | "view.clearSelectedGuides" => crate::guide_select::selected(app).is_some(),
         "edit.cut" | "edit.copy" if app.ui.text_edit.is_some() => crate::type_tool::selected_range(app).is_some(),
