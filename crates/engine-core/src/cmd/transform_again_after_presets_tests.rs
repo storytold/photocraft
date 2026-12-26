@@ -245,7 +245,7 @@ fn a_dropped_repeat_does_not_pass_for_the_transform_after_it() {
     s.execute("edit.transform.rotate90Cw", json!({})).unwrap();
     let journal = s.journal.len();
     s.execute(AGAIN, json!({})).unwrap();
-    let repeat = s.journal.last().unwrap().1.clone();
+    let repeat = s.journal.iter().rfind(|(id, _)| id == "edit.transform").unwrap().1.clone();
     s.journal.truncate(journal);
     s.execute("edit.transform", repeat).unwrap();
     s.execute("file.new", json!({"width": 500, "height": 700})).unwrap();
