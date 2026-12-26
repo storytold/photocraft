@@ -58,8 +58,10 @@ fn hidden_colours_and_nearly_opaque_donors() {
     let mut shape = layer(SampleType::F32);
     shape.fill_rect(CANVAS, &[f32::NAN, f32::INFINITY, f32::NAN, 0.0]);
     shape.fill_rect(Rect::new(10, 10, 30, 30), &[1.0, 0.0, 0.0, 1.0 - f32::EPSILON / 2.0]);
-    let out = blurred(&shape, 3.0, 100.0);
-    assert!(pixels(&out).filter(|(_, px)| px[3] > 0.0).all(|(_, px)| px[..3] == [1.0, 0.0, 0.0]));
+    // From here on an opaque pixel has no weight for an empty one, so these have hardly any.
+    let out = blurred(&shape, 3.0, 102.0);
+    let visible = pixels(&out).filter(|(_, px)| px[3] > 0.0).inspect(|((x, y), px)| assert_eq!(px[..3], [1.0, 0.0, 0.0], "at ({x}, {y})")).count();
+    assert!(visible > 20 * 20, "empty pixels become visible: {visible}");
 }
 
 /// 8 bits take a histogram and the other depths ranked sums at a large radius, and all of them the direct sum at a small one.
