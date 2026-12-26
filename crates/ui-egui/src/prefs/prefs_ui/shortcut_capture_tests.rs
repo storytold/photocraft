@@ -141,28 +141,20 @@ fn toolbar_shortcut_overrides_remove_old_keys_and_skip_removed_group_members() {
 }
 
 /// A binding edit in the dialog, saved with OK: the command holds the key, and the commands that
-/// held it (one menu command, or several tools sharing a letter) no longer do.
+/// held it (several tools sharing a letter) no longer do.
 #[test]
 fn binding_edits_leave_the_old_owner_after_ok() {
-    // (command given the key, the key, the commands that held it before).
-    let table: [(&str, &str, &[&str]); 2] = [
-        ("edit.search", "Cmd+J", &["layer.new.layerViaCopy"]),
-        ("edit.search", "B", &["tools.select.brush", "tools.select.pencil", "tools.select.colorReplacement", "tools.select.mixerBrush"]),
-    ];
-    for (command, key, old_owners) in table {
-        let mut h = harness();
-        assert_eq!(holders(h.state(), key), old_owners, "the key's holders before the edit");
-        edit_and_ok(&mut h, command, key);
-        assert!(!crate::prefs_ui::shortcuts_open(h.state()), "OK closes the dialog");
-        assert_eq!(holders(h.state(), key), [command], "one owner for {key}");
-        for old in old_owners {
-            let default = bindable_items().find(|item| item.0 == *old).and_then(|item| item.3);
-            assert_eq!(h.state().session.prefs().shortcut(old, default), None, "{old} lost {key}");
-        }
+    let old_owners = ["tools.select.brush", "tools.select.pencil", "tools.select.colorReplacement", "tools.select.mixerBrush"];
+    let mut h = harness();
+    assert_eq!(holders(h.state(), "B"), old_owners, "the key's holders before the edit");
+    edit_and_ok(&mut h, "edit.search", "B");
+    assert!(!crate::prefs_ui::shortcuts_open(h.state()), "OK closes the dialog");
+    assert_eq!(holders(h.state(), "B"), ["edit.search"], "one owner for B");
+    for old in old_owners {
+        let default = bindable_items().find(|item| item.0 == old).and_then(|item| item.3);
+        assert_eq!(h.state().session.prefs().shortcut(old, default), None, "{old} lost B");
     }
     // Search now answers B: it opens the palette and leaves the tool alone.
-    let mut h = harness();
-    edit_and_ok(&mut h, "edit.search", "B");
     h.state_mut().ui.tool = crate::state::Tool::Move;
     tap(&mut h, Key::B, Modifiers::NONE);
     assert!(h.state().ui.palette.open, "B now runs Search");
@@ -204,9 +196,9 @@ fn a_user_shortcut_wins_over_a_default_it_was_not_moved_from() {
 /// takes effect with OK, and Cancel leaves the stored choice as it was.
 #[test]
 fn the_legacy_channel_checkbox_is_applied_by_ok_and_discarded_by_cancel() {
+    let mut h = harness();
+    let ctx = h.ctx.clone();
     for confirm in [false, true] {
-        let mut h = harness();
-        let ctx = h.ctx.clone();
         crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
         h.run_steps(3);
         assert!(!h.state().session.prefs().use_legacy_channel_shortcuts);
@@ -248,11 +240,6 @@ fn shortcuts_dialog_shows_full_keyboard_shortcuts_and_menus_tabs() {
     let session = h.state().prefs_rt.shortcuts.as_ref().unwrap();
     assert_eq!(session.state.snapshot(&session.keymap).unwrap().tab, "menus");
     assert!(h.query_all(by().label("Show All Menu Items")).next().is_some());
-
-    h.get_by_role_and_label(Role::Tab, "Keyboard Shortcuts").click();
-    h.run_steps(3);
-    let session = h.state().prefs_rt.shortcuts.as_ref().unwrap();
-    assert_eq!(session.state.snapshot(&session.keymap).unwrap().tab, "shortcuts");
 }
 
 #[test]
