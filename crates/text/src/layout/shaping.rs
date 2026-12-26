@@ -969,7 +969,7 @@ impl<'a> Para<'a> {
         let cell_of = |start: usize| self.cross_cell(start).and_then(|c| Some((c, self.cross.get(c)?)));
         let mut clusters = vec![0usize; self.cross.len()];
         for ((range, ..), a) in self.roman.iter().zip(advances) {
-            if let Some((c, cell)) = cell_of(range.start).filter(|(_, cell)| a.is_some() && range.start < cell.ink_end) {
+            if let Some((c, _)) = cell_of(range.start).filter(|(_, cell)| a.is_some() && range.start < cell.ink_end) {
                 clusters[c] += 1;
             }
         }
