@@ -1,6 +1,6 @@
 use craft::print::ui::HostedPrint;
 use craft::ui::dialog::{DialogId, StackDialog as _};
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedSaveForWeb, Resample, SAVE_PATH_KEY, WebFormat, WebSlices};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Resample, SAVE_PATH_KEY, WebFormat, WebSlices};
 use photocraft_engine::print_cmds::PrintExt;
 
 use super::*;
@@ -26,8 +26,8 @@ pub(super) fn set_option(app: &mut PhotocraftApp, id: DialogId, field: &str, val
     app.framework.dialogs.set_json_field(&ctx, id, field, value).unwrap();
 }
 
-fn web_dialog(app: &mut PhotocraftApp, id: DialogId) -> &mut HostedSaveForWeb {
-    app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id).expect("Save for Web is open")
+fn web_dialog(app: &mut PhotocraftApp, id: DialogId) -> &mut super::web::HostedWebDialog {
+    app.framework.dialogs.get_mut_by_id::<super::web::HostedWebDialog>(id).expect("Save for Web is open")
 }
 
 /// Answers the Save… request with `path`, as the save picker does.
@@ -40,7 +40,7 @@ fn answer_path(app: &mut PhotocraftApp, id: DialogId, path: &str) {
 /// a dialog still open takes OK, which needs the path.
 fn confirm(app: &mut PhotocraftApp, id: DialogId) {
     let ctx = app.ctx().clone();
-    if app.framework.dialogs.get_by_id::<HostedSaveForWeb>(id).is_some() {
+    if app.framework.dialogs.get_by_id::<super::web::HostedWebDialog>(id).is_some() {
         crate::dialogs::confirm(app, &ctx, id).expect("OK needs the path answered");
     }
     take(app, &ctx);
@@ -573,6 +573,28 @@ fn save_for_web_does_not_export_a_different_document_if_the_source_closes() {
     assert_eq!(app.active_doc_id().unwrap(), other);
 }
 
+/// A preview selected in the dialog is retained when Done closes it.
+#[test]
+fn save_for_web_view_changed_in_ui_is_remembered_when_done_closes_the_dialog() {
+    use egui_kittest::kittest::Queryable;
+    let mut app = app();
+    open_web(&mut app).expect("an open document");
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1600.0, 1100.0))
+        .with_context(app.ctx().clone())
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    h.run_steps(5);
+    h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "4-Up").click();
+    h.run_steps(1);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Done").click();
+    h.run_steps(1);
+    let mut app = h.into_state();
+    assert!(!app.framework.dialogs.is_open::<super::web::HostedWebDialog>());
+    let ctx = app.ctx().clone();
+    take(&mut app, &ctx);
+    assert_eq!(app.session.prefs().dialogs.get("ui.saveForWebPreview").and_then(|saved| saved.get("view")), Some(&json!("fourUp")));
+}
+
 /// The export policy judges the parameters when Save… asks for a path: a denied export opens no picker and writes nothing.
 #[test]
 fn save_for_web_authorizes_before_opening_a_picker() {
@@ -594,7 +616,7 @@ fn save_for_web_authorizes_before_opening_a_picker() {
         take(&mut app, &ctx);
         assert_eq!(app.ui.status, "export denied");
         assert!(app.ui.status_error);
-        assert!(app.framework.dialogs.is_open::<HostedSaveForWeb>(), "the dialog stays open for another try");
+        assert!(app.framework.dialogs.is_open::<super::web::HostedWebDialog>(), "the dialog stays open for another try");
     }
 }
 

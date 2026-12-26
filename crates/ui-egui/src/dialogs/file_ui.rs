@@ -182,6 +182,8 @@ mod droplet_save_in_tests;
 mod web_playback_tests {
     use std::sync::Arc;
 
+    use craft::ui::dialog::StackDialog as _;
+
     use craft::ui::patterns::form_dialogs::{WebFormat, WebView};
     use photocraft_engine::web_cmds::{self, Optimized, WebSettings};
 
@@ -293,6 +295,71 @@ mod web_playback_tests {
     }
 
     #[test]
+    fn ui_dialog_set_preview_view_is_remembered_after_cancel_and_restored_on_reopen() {
+        let mut app = app();
+        let ctx = app.ctx().clone();
+        let first = open_web(&mut app).expect("an open document");
+        set_option(&mut app, first, "view", json!(WebView::FourUp));
+        crate::dialogs::cancel(&mut app, &ctx, first).expect("the dialog cancels");
+        assert!(app.framework.dialogs.get_dyn(first).is_none(), "the dialog has closed before the preference is checked");
+        assert_eq!(app.session.prefs().dialogs["ui.saveForWebPreview"]["view"], json!(WebView::FourUp));
+
+        let reopened = open_web(&mut app).expect("the dialog reopens");
+        let fields = app.framework.dialogs.get_by_id::<web::HostedWebDialog>(reopened).unwrap().json_fields().unwrap();
+        assert_eq!(fields["view"], json!(WebView::FourUp));
+    }
+
+    #[test]
+    fn preview_view_changed_with_done_is_remembered_after_the_dialog_is_removed() {
+        let mut app = app();
+        let ctx = app.ctx().clone();
+        let id = open_web(&mut app).expect("an open document");
+        set_option(&mut app, id, "view", json!(WebView::FourUp));
+        set_option(&mut app, id, "choice", json!("done"));
+
+        crate::dialogs::confirm(&mut app, &ctx, id).expect("Done closes the dialog");
+        assert!(app.framework.dialogs.get_dyn(id).is_none(), "confirm removes the dialog before its result is handled");
+
+        assert_eq!(app.session.prefs().dialogs["ui.saveForWebPreview"]["view"], json!(WebView::FourUp));
+        let reopened = open_web(&mut app).expect("the dialog reopens");
+        let fields = app.framework.dialogs.get_by_id::<web::HostedWebDialog>(reopened).unwrap().json_fields().unwrap();
+        assert_eq!(fields["view"], json!(WebView::FourUp));
+    }
+
+    #[test]
+    fn opening_and_cancelling_without_changing_the_view_does_not_store_a_default() {
+        let mut app = app();
+        let ctx = app.ctx().clone();
+        let id = open_web(&mut app).expect("an open document");
+
+        crate::dialogs::cancel(&mut app, &ctx, id).expect("the dialog cancels");
+        assert!(app.framework.dialogs.get_dyn(id).is_none(), "the dialog has closed");
+        assert!(!app.session.prefs().dialogs.contains_key("ui.saveForWebPreview"));
+    }
+
+    #[test]
+    fn preview_view_is_restored_from_saved_preferences_in_a_fresh_app() {
+        let mut app = app();
+        app.session.edit_prefs(|prefs| {
+            prefs.dialogs.insert("ui.saveForWebPreview".into(), json!({"view": WebView::FourUp}));
+        });
+        let id = open_web(&mut app).expect("an open document");
+        let fields = app.framework.dialogs.get_by_id::<web::HostedWebDialog>(id).unwrap().json_fields().unwrap();
+        assert_eq!(fields["view"], json!(WebView::FourUp));
+    }
+
+    #[test]
+    fn invalid_saved_preview_view_keeps_the_default() {
+        let mut app = app();
+        app.session.edit_prefs(|prefs| {
+            prefs.dialogs.insert("ui.saveForWebPreview".into(), json!({"view": "invalid"}));
+        });
+        let id = open_web(&mut app).expect("an open document");
+        let fields = app.framework.dialogs.get_by_id::<web::HostedWebDialog>(id).unwrap().json_fields().unwrap();
+        assert_eq!(fields["view"], json!(WebView::default()));
+    }
+
+    #[test]
     fn optimized_gif_preview_matches_each_frame_at_every_depth() {
         let settings = WebSettings::from_params(&json!({"format":"gif","colors":16}), "preview").unwrap();
         for depth in [8, 16, 32] {
@@ -311,6 +378,6 @@ mod web_playback_tests {
     fn a_still_document_opens_without_an_animation() {
         let mut app = app();
         let id = open_web(&mut app).expect("an open document");
-        assert!(app.framework.dialogs.get_by_id::<craft::ui::patterns::form_dialogs::HostedSaveForWeb>(id).is_some());
+        assert!(app.framework.dialogs.get_by_id::<web::HostedWebDialog>(id).is_some());
     }
 }

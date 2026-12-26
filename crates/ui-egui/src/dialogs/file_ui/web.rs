@@ -2,13 +2,15 @@
 //! pictures; this file encodes them (`web_cmds`), answers the colour and path requests, and runs
 //! the engine's `file.export.saveForWebLegacy` at OK.
 
+use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use craft::behavior::PixelSize;
-use craft::ui::dialog::{DialogId, DialogResult, StackDialog};
+use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog};
 use craft::ui::patterns::form_dialogs::{
-    Animation, ColorTable, ColorTableEdit, Dither, HostedSaveForWeb, Resample, SaveForWebOptions, SaveForWebResult, TableMarks, WantedVariant, WebFormat,
-    WebMetadata, WebPreset, WebSlice, WebSlices, WebVariant,
+    Animation, ColorTable, ColorTableEdit, Dither, HostedSaveForWeb as HostedSaveForWebModel, Resample, SaveForWebOptions, SaveForWebResult, TableMarks,
+    WantedVariant, WebFormat, WebMetadata, WebPreset, WebSlice, WebSlices, WebVariant,
 };
 use craft::ui::runtime::env::Label;
 use egui::load::SizedTexture;
@@ -47,6 +49,125 @@ const RESAMPLES: [(Resample, &str); 5] = [
 ];
 
 pub(super) const WEB_COMMAND: &str = "file.export.saveForWebLegacy";
+const PREVIEW_VIEW_PREF: &str = "ui.saveForWebPreview";
+const PENDING_PREVIEW_VIEW: &str = "photocraft.saveForWebPreview.pendingView";
+const ACTIVE_PREVIEW_OPENING: &str = "photocraft.saveForWebPreview.activeOpening";
+static NEXT_PREVIEW_OPENING: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone)]
+struct PendingPreviewView {
+    opening: egui::Id,
+    view: Value,
+}
+
+fn next_preview_opening() -> egui::Id {
+    egui::Id::unique(("save-for-web-preview-opening", NEXT_PREVIEW_OPENING.fetch_add(1, Ordering::Relaxed)))
+}
+
+pub(super) struct HostedWebDialog {
+    dialog: HostedSaveForWebModel,
+    observed_view: Option<Value>,
+    opening: egui::Id,
+}
+
+impl Deref for HostedWebDialog {
+    type Target = HostedSaveForWebModel;
+    fn deref(&self) -> &Self::Target {
+        &self.dialog
+    }
+}
+impl DerefMut for HostedWebDialog {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.dialog
+    }
+}
+
+impl HostedWebDialog {
+    fn new(dialog: HostedSaveForWebModel, ctx: &egui::Context) -> Self {
+        let observed_view = StackDialog::json_fields(&dialog).and_then(|fields| fields.get("view").cloned());
+        let opening = next_preview_opening();
+        ctx.data_mut(|data| {
+            data.insert_temp(egui::Id::unique(ACTIVE_PREVIEW_OPENING), opening);
+            data.insert_temp(egui::Id::unique(PENDING_PREVIEW_VIEW), PendingPreviewView { opening, view: Value::Null });
+        });
+        Self { dialog, observed_view, opening }
+    }
+    fn remember_changed_view(&mut self, ctx: &egui::Context) {
+        if craft::ui::runtime::measure::active(ctx) {
+            return;
+        }
+        let Some(view) = StackDialog::json_fields(&self.dialog).and_then(|fields| fields.get("view").cloned()) else { return };
+        if self.observed_view.as_ref() == Some(&view) {
+            return;
+        }
+        self.observed_view = Some(view.clone());
+        ctx.data_mut(|data| {
+            if data.get_temp::<egui::Id>(egui::Id::unique(ACTIVE_PREVIEW_OPENING)) == Some(self.opening) {
+                data.insert_temp(egui::Id::unique(PENDING_PREVIEW_VIEW), PendingPreviewView { opening: self.opening, view });
+            }
+        });
+    }
+}
+
+impl StackDialog for HostedWebDialog {
+    type Result = SaveForWebResult;
+    fn id(&self) -> DialogId {
+        StackDialog::id(&self.dialog)
+    }
+    fn key(&self) -> Option<&str> {
+        StackDialog::key(&self.dialog)
+    }
+    fn show(&mut self, ui: &mut egui::Ui, stack: &DialogStack) -> Option<DialogResult<Self::Result>> {
+        let result = StackDialog::show(&mut self.dialog, ui, stack);
+        self.remember_changed_view(ui.ctx());
+        result
+    }
+    fn confirm(&mut self, ctx: &egui::Context) -> Option<Self::Result> {
+        let result = StackDialog::confirm(&mut self.dialog, ctx);
+        self.remember_changed_view(ctx);
+        result
+    }
+    fn held_state(&self) -> Option<craft::ui::dialog::HeldOk> {
+        StackDialog::held_state(&self.dialog)
+    }
+    fn json_fields(&self) -> Option<Value> {
+        StackDialog::json_fields(&self.dialog)
+    }
+    fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
+        StackDialog::set_json_field(&mut self.dialog, ctx, field, value)?;
+        self.remember_changed_view(ctx);
+        Ok(())
+    }
+    fn cancelled(&mut self, ctx: &egui::Context) {
+        StackDialog::cancelled(&mut self.dialog, ctx);
+    }
+    fn preview_color(&mut self, key: &str, color: Option<craft::theme::Srgba>) {
+        StackDialog::preview_color(&mut self.dialog, key, color);
+    }
+    fn take_color_request(&mut self) -> Option<craft::ui::runtime::requests::ColorRequest> {
+        StackDialog::take_color_request(&mut self.dialog)
+    }
+    fn answer_color(&mut self, key: &str, color: craft::theme::Srgba) {
+        StackDialog::answer_color(&mut self.dialog, key, color);
+    }
+}
+
+fn remember_pending_preview_view(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let pending_id = egui::Id::unique(PENDING_PREVIEW_VIEW);
+    let active_id = egui::Id::unique(ACTIVE_PREVIEW_OPENING);
+    let Some(pending) = ctx.data(|data| data.get_temp::<PendingPreviewView>(pending_id)) else { return };
+    let active = ctx.data(|data| data.get_temp::<egui::Id>(active_id));
+    if active != Some(pending.opening) || pending.view.is_null() {
+        return;
+    }
+    ctx.data_mut(|data| data.insert_temp(pending_id, PendingPreviewView { opening: pending.opening, view: Value::Null }));
+    if app.session.prefs().dialogs.get(PREVIEW_VIEW_PREF).and_then(|saved| saved.get("view")) == Some(&pending.view) {
+        return;
+    }
+    app.session.edit_prefs(|prefs| {
+        prefs.dialogs.insert(PREVIEW_VIEW_PREF.into(), json!({"view": pending.view}));
+    });
+}
 
 fn name_of<T: Copy + PartialEq>(table: &[(T, &'static str)], value: T) -> &'static str {
     table.iter().find(|(v, _)| *v == value).map_or(table[0].1, |(_, n)| n)
@@ -308,7 +429,7 @@ pub fn open_web(app: &mut PhotocraftApp) -> Option<DialogId> {
     // replaces it, as opening a dialog of the same type always did.
     if let Some(id) = app.ui.web_table.dialog
         && app.ui.web_table.source == app.session.active().map(|st| st.doc.id)
-        && app.framework.dialogs.get_by_id::<HostedSaveForWeb>(id).is_some()
+        && app.framework.dialogs.get_by_id::<HostedWebDialog>(id).is_some()
     {
         return Some(id);
     }
@@ -340,7 +461,7 @@ pub fn open_web(app: &mut PhotocraftApp) -> Option<DialogId> {
             })
             .collect()
     };
-    let mut dialog = HostedSaveForWeb::new(doc.name.clone(), PixelSize::new(doc.size.width, doc.size.height), original_texture(&ctx, &doc))
+    let mut dialog = HostedSaveForWebModel::new(doc.name.clone(), PixelSize::new(doc.size.width, doc.size.height), original_texture(&ctx, &doc))
         .options(options_of(&seed))
         .presets(presets)
         .slices(slices)
@@ -348,7 +469,10 @@ pub fn open_web(app: &mut PhotocraftApp) -> Option<DialogId> {
     if let Some(t) = doc.timeline.as_ref().filter(|t| t.duration >= 2) {
         dialog = dialog.animation(Animation::new(t.duration as u32, t.fps));
     }
-    let id = app.framework.dialogs.open(dialog);
+    if let Some(view) = app.session.prefs().dialogs.get(PREVIEW_VIEW_PREF).and_then(|saved| saved.get("view")) {
+        let _ = StackDialog::set_json_field(&mut dialog, &ctx, "view", view.clone());
+    }
+    let id = app.framework.dialogs.open(HostedWebDialog::new(dialog, &ctx));
     app.ui.web_table = WebTable { dialog: Some(id), source: Some(doc.id), shifted: Vec::new() };
     Some(id)
 }
@@ -426,23 +550,24 @@ fn engine_ext(options: &SaveForWebOptions) -> String {
 /// pick (the matte and the colour-table cells), the save path, and OK. Each request is taken once, so a second
 /// pass in the same frame finds nothing left.
 pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    remember_pending_preview_view(app, ctx);
     let WebTable { dialog: Some(id), source: Some(source), .. } = app.ui.web_table else { return };
-    if let Some(result) = app.framework.dialogs.take_by_id::<HostedSaveForWeb>(id) {
+    if let Some(result) = app.framework.dialogs.take_by_id::<HostedWebDialog>(id) {
         let shifted = std::mem::take(&mut app.ui.web_table).shifted;
         if let DialogResult::Ok(result) = result {
             finish(app, ctx, source, result, &shifted);
         }
         return;
     }
-    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id) else { return };
+    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedWebDialog>(id) else { return };
     let events = dialog.take_table_events();
     if app.ui.web_table.apply(id, events.into_iter().map(|event| (event.edit, event.colors))) {
         let marks = app.ui.web_table.marks();
-        if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id) {
+        if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedWebDialog>(id) {
             dialog.set_marks(marks);
         }
     }
-    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id) else { return };
+    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedWebDialog>(id) else { return };
     let wanted = dialog.wanted_variants();
     let (color, path, frame) = (dialog.take_color_request(), dialog.pick_path(), dialog.frame());
     let current = dialog.current().clone();
@@ -450,7 +575,7 @@ pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         crate::color_picker_ui::open_for_request(app, id, request);
     }
     if let Some((key, color)) = crate::color_picker_ui::answer_for(app, id)
-        && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id)
+        && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedWebDialog>(id)
     {
         dialog.answer_color(&key, color);
     }
@@ -463,7 +588,7 @@ pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let animated = app.session.documents().iter().find(|st| st.doc.id == source).is_some_and(|st| st.doc.timeline.as_ref().is_some_and(|t| t.duration >= 2));
     let shifted = app.ui.web_table.of(id);
     let variants: Vec<WebVariant> = wanted.iter().map(|w| encode(ctx, app, source, w, animated.then_some(frame as usize), shifted)).collect();
-    if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id) {
+    if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedWebDialog>(id) {
         for variant in variants {
             dialog.set_variant(variant);
         }
@@ -474,7 +599,7 @@ pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// opens, then the save picker answers the dialog's path request `key`.
 fn pick_save(app: &mut PhotocraftApp, id: DialogId, source: DocId, key: String, current: &SaveForWebOptions) {
     let refuse = |app: &mut PhotocraftApp, error: String| {
-        if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id) {
+        if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedWebDialog>(id) {
             dialog.cancel_requests();
         }
         report(app, error);
@@ -491,7 +616,7 @@ fn pick_save(app: &mut PhotocraftApp, id: DialogId, source: DocId, key: String, 
         // PLAN: `pick_export` has no cancel hook, so a cancelled picker leaves Save… waiting until `cancel_requests`.
         app.pick_export(&suggested, move |app, path| {
             let source_open = app.session.documents().iter().any(|st| st.doc.id == source);
-            if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id) {
+            if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedWebDialog>(id) {
                 if !source_open {
                     dialog.cancel_requests();
                     return Err("no document".into());
