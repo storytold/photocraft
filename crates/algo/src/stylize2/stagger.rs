@@ -22,12 +22,12 @@ use crate::noise::hash01;
 /// so that colours with the same sum are equal in whatever order it was added up.
 fn brightness(ctx: &Ctx, px: &[f32]) -> i64 {
     let alpha = if ctx.alpha { px.last().copied().unwrap_or(1.0).clamp(0.0, 1.0) } else { 1.0 };
-    let colour: f32 = match ctx.mode {
-        ColorMode::Grayscale | ColorMode::Bitmap | ColorMode::Duotone | ColorMode::Lab => 3.0 * px[0],
-        ColorMode::Rgb => px[0] + px[1] + px[2],
-        _ => rgba(ctx, px)[..3].iter().sum(),
+    let colour: f64 = match ctx.mode {
+        ColorMode::Grayscale | ColorMode::Bitmap | ColorMode::Duotone | ColorMode::Lab => 3.0 * f64::from(px[0]),
+        ColorMode::Rgb => px[..3].iter().copied().map(f64::from).sum(),
+        _ => rgba(ctx, px)[..3].iter().copied().map(f64::from).sum(),
     };
-    let (colour, alpha) = ((f64::from(colour) * 65535.0).round(), f64::from(alpha));
+    let (colour, alpha) = ((colour * 65535.0).round(), f64::from(alpha));
     (colour * alpha + 65535.0 * (3.0 * (1.0 - alpha) + alpha)).round() as i64
 }
 

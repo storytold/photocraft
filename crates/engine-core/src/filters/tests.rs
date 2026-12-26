@@ -1007,7 +1007,9 @@ fn stagger_turns_the_layers_pixels_past_the_canvas() {
             s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
         }
         s.execute("select.rect", json!({"x": 40, "y": 0, "width": 120, "height": 8})).unwrap();
-        let white = places(&staggered(&mut s, Value::Null));
+        let row = staggered(&mut s, Value::Null);
+        assert!(row.iter().all(|px| px[3] > 0.5), "smart: {smart}, nothing turns clear");
+        let white = places(&row);
         if smart {
             assert!(white.is_empty(), "the bar left the selection: {white:?}");
         } else {
