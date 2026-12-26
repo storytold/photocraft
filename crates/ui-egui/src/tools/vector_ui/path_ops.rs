@@ -1087,7 +1087,10 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
         }
         if let craft::ui::canvas::ToolKey::Nudge { direction, mods, .. } = key {
             let (direction, mods, now) = ([f64::from(direction.x), f64::from(direction.y)], *mods, cx.time);
-            return self.scope.with_app(|app| path_selection_nudge(app, direction, mods, now));
+            // Direct Selection lent this pass to ⌘ over a component keeps its own nudge of the selected anchors.
+            return self
+                .scope
+                .with_app(|app| crate::direct_select::edits::lent_nudge(app, direction, mods, now) || path_selection_nudge(app, direction, mods, now));
         }
         if !matches!(key, craft::ui::canvas::ToolKey::Submit) || cx.mods != craft::keymap::Mods::NONE {
             return false;

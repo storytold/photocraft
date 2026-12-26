@@ -1099,6 +1099,8 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
                     && !text_input_owns_focus(ctx);
                 if home_paste {
                     paste_home_clipboard_image(app, ctx);
+                } else if id == "select.all" && f.source == FireSource::Key && crate::direct_select::edits::lent_select_all(app) {
+                    // Direct Selection's ⌘A over a component: the anchors of the path, not the canvas's pixels.
                 } else {
                     dispatch(app, ctx, id);
                 }

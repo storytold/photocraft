@@ -37,6 +37,8 @@ pub(crate) struct VectorTools {
     pub(crate) path_selection: PathSelectionTool,
     /// The modifiers held at the last press, which can pick a Shape-tool drag's path operation (#13320).
     pub(crate) press_mods: Mods,
+    /// The last pass lent Path Selection to Direct Selection with no button down: ⌘ is held over a component.
+    pub(crate) hover_lent: bool,
 }
 
 impl Default for VectorTools {
@@ -47,6 +49,7 @@ impl Default for VectorTools {
             freeform: FreeformPenTool::default(),
             path_selection: Default::default(),
             press_mods: Mods::default(),
+            hover_lent: false,
         }
     }
 }
@@ -56,7 +59,9 @@ impl VectorTools {
     /// ([`crate::direct_select::lends_path_selection`]). The modifiers of the press decide it for the whole gesture;
     /// between presses the ones held now do. A drag another tool began and a path being drawn keep their tool (⌘⌥ while
     /// drawing was not measured, #25463). Direct Selection lends it over a component only: ⌘ off every one was not
-    /// measured and stays its marquee (#13213). `view` is the canvas's, `None` where it does not show the active document.
+    /// measured and stays its marquee (#13213). The overlay under Path Selection declares no parts, so a hover that lends
+    /// it takes the keyboard focus from the overlay's anchor too: [`Self::hover_lent`] then keeps ⌘A and ⌘ arrows
+    /// Direct Selection's (`direct_select::lent_select_all`, `lent_nudge`). `view` is the canvas's, `None` where it does not show the active document.
     pub(crate) fn path_selection_lent(&self, app: &PhotocraftApp, ctx: &egui::Context, view: Option<&CanvasView>) -> bool {
         let tool = app.ui.tool;
         if !crate::direct_select::lender(tool) {
@@ -177,10 +182,22 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut VectorTools, hos
     // A gesture the selected tool began stays its own; only a Path Selection press keeps Path Selection.
     let others_gesture = state.path_selection.drag().is_none() && ToolHost::in_gesture(scope.ctx(), host.canvas_id());
     let space = ToolHost::shown_space(scope.ctx(), host.canvas_id());
-    let which = scope.with_app(|app| {
-        let view = space.as_ref().map(|space| &space.view).filter(|_| app.session.active_index() == Some(host.idx));
-        if !others_gesture && state.path_selection_lent(app, scope.ctx(), view) { Which::PathSelection } else { configure(app, state) }
+    let (which, hover_lent) = scope.with_app(|app| {
+        let active = app.session.active_index() == Some(host.idx);
+        let view = space.as_ref().map(|space| &space.view).filter(|_| active);
+        if !others_gesture && state.path_selection_lent(app, scope.ctx(), view) {
+            let hover = app.ui.tool == Tool::DirectSelection
+                && state.path_selection.drag().is_none()
+                && craft::ui::runtime::pointer::frame(scope.ctx()).press.is_none();
+            (Which::PathSelection, active.then_some(hover))
+        } else {
+            (configure(app, state), active.then_some(false))
+        }
     });
+    // Only the active document's canvas says: another pane's pass keeps the answer.
+    if let Some(hover) = hover_lent {
+        state.hover_lent = hover;
+    }
     // `&mut T` is a `CanvasTool` where `T` is (R92): the selected tool runs as it is.
     match which {
         Which::Pen => Box::new(PenPass { scope, pen: &mut state.pen, pressed: false }),

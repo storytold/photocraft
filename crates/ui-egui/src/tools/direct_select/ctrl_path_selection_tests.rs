@@ -6,6 +6,7 @@ use serde_json::json;
 
 use super::convert_point_history_tests::{added, drag};
 use crate::PhotocraftApp;
+use crate::canvas::testing;
 use crate::state::Tool;
 
 const SQUARE: [[f64; 2]; 4] = [[40.0, 40.0], [120.0, 40.0], [120.0, 120.0], [40.0, 120.0]];
@@ -43,6 +44,31 @@ fn a_ctrl_drag_on_an_anchor_or_segment_moves_its_whole_subpath_in_one_step() {
         assert_eq!(anchors(&app, [20.0, 10.0]), start(), "{from:?}: the square moved, the line stayed");
         assert_eq!(app.ui.direct_selection.anchors, [[0, 0], [0, 1], [0, 2], [0, 3]], "{from:?}: its anchors stay selected");
         assert!(super::still_valid(&app, &app.ui.direct_selection), "{from:?}: for the next edit");
+    }
+}
+
+/// ⌘/Ctrl pressed with no button down, the pointer resting on the clicked anchor, leaves Direct Selection's own keys:
+/// ⌘A selects every anchor of the path (not the canvas) and ⌘ arrows move the selected anchor.
+#[test]
+fn ctrl_held_over_the_clicked_anchor_keeps_select_all_and_nudge() {
+    let at = [120.0, 40.0];
+    let mut app = app();
+    testing::click(&mut app, at, Modifiers::NONE);
+    assert_eq!(app.ui.direct_selection.anchors, [[0, 1]]);
+    testing::modifiers(&mut app, Modifiers::COMMAND);
+    testing::key(&mut app, egui::Key::A, Modifiers::COMMAND);
+    assert_eq!(app.ui.direct_selection.anchors, [[0, 0], [0, 1], [0, 2], [0, 3], [1, 0], [1, 1]], "every anchor of the path");
+    assert!(app.session.active().unwrap().doc.selection.is_none(), "no pixel selection was made");
+
+    let mut app = self::app();
+    testing::click(&mut app, at, Modifiers::NONE);
+    testing::modifiers(&mut app, Modifiers::COMMAND);
+    let before = anchors(&app, [0.0; 2]);
+    testing::key(&mut app, egui::Key::ArrowRight, Modifiers::COMMAND);
+    let after = anchors(&app, [0.0; 2]);
+    assert!(after[1][0] > before[1][0], "the selected anchor moved right: {before:?} -> {after:?}");
+    for i in [0, 2, 3, 4, 5] {
+        assert_eq!(after[i], before[i], "anchor {i} stayed");
     }
 }
 
