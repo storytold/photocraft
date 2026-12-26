@@ -140,10 +140,12 @@ fn a_second_empty_inline_rename_quietly_keeps_the_name_and_selection() {
 fn renaming_to_empty_respects_sort_by_tool() {
     for sorted in [false, true] {
         let mut app = app();
+        // Another tool's preset between the two brushes: unsorted, the renamed brush has no neighbour to pass.
+        app.session.presets_mut().tool_presets.insert(1, ToolPreset { name: "Heal".into(), tool: "healing".into(), options: json!({}) });
         app.run("tool.presets.sortByTool", json!({"on": sorted})).unwrap();
         rename(&mut app, SECOND, "", true).unwrap();
         let names: Vec<_> = app.session.presets().tool_presets.iter().map(|preset| preset.name.as_str()).collect();
-        assert_eq!(names, if sorted { ["", FIRST] } else { [FIRST, ""] });
+        assert_eq!(names, if sorted { ["Heal", "", FIRST] } else { [FIRST, "Heal", ""] });
     }
 }
 

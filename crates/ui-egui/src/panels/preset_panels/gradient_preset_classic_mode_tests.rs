@@ -112,3 +112,19 @@ fn reset_still_resets_the_mode() {
     crate::menus::invoke(&mut app, &ctx, crate::tool_reset::RESET_ALL, json!({"confirmed": true})).unwrap();
     assert!(!app.ui.tool_options.gradient_classic);
 }
+
+/// #31170: the + button's preset holds the tool's gradient, and a click on the preset's row brings it back.
+#[test]
+fn choosing_a_gradient_preset_restores_the_gradient() {
+    let mut app = app();
+    let current = |app: &PhotocraftApp| app.session.presets().gradient.clone();
+    app.run("gradient.presets.select", json!({"applyToLayer": false, "stops": [[0, "#0000ff"], [1, "#ffff00"]]})).unwrap();
+    let made = current(&app);
+    let (name, _) = save(&mut app);
+    app.run("gradient.presets.select", json!({"applyToLayer": false, "stops": [[0, "foreground"], [1, "background"]]})).unwrap();
+    assert_ne!(current(&app), made);
+    app.ui.tool = Tool::Brush;
+    assert!(select(&mut app, &name));
+    assert_eq!(app.ui.tool, Tool::Gradient);
+    assert_eq!(current(&app), made);
+}

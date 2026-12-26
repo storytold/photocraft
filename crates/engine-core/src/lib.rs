@@ -29,6 +29,7 @@ pub mod filters_ext;
 mod group_options;
 pub mod guide_layout;
 pub mod hidden_target;
+pub mod history_source;
 pub mod hooks;
 pub mod inspect;
 pub mod installed_profiles;
@@ -176,8 +177,8 @@ pub use doc_state::{CopiedShapeAttributes, CopiedStyle, DocState, DocStateInputs
 pub use error::{EngineError, Result};
 pub use install::{command_tables, install, register, session};
 pub use session::fix_selection;
-pub use session::move_item;
 use session::restore_target;
+pub use session::{DocInstance, UseOrder, move_item};
 pub(crate) use session::{carry_visibility, visibility_changes};
 pub use state::LiveCommit;
 
@@ -224,6 +225,11 @@ pub struct Session {
     /// Each open document's native save cache, shared with its save workers; dropped when the document closes.
     pcraft_caches: std::collections::HashMap<photocraft_doc::DocId, photocraft_io::PcraftExportCache>,
     documents_generation: u64,
+    /// Which admission of its ID each open document is: ids are not unique over time (a copy of a
+    /// closed document keeps the ID), so a clone preview mapping that names a document by ID alone
+    /// could read a later holder of it. Never reused; dropped when the document closes.
+    open_serials: std::collections::HashMap<photocraft_doc::DocId, u64>,
+    last_open_serial: u64,
     /// Override Open belongs only to one Batch scratch session, never to caller preferences.
     pub(crate) batch_open: Option<state::BatchOpen>,
     /// Import diagnostics retained by a Batch scratch that suppresses only profile prompts.
@@ -232,6 +238,22 @@ pub struct Session {
     pub(crate) batch_raw_open: Option<prefs::RawDefaults>,
     /// Admitted document identities in opening order, independent of visual-tab reordering.
     open_document_order: Vec<photocraft_doc::DocId>,
+    /// Documents in the order they were last active, most recent last: closing the active one goes
+    /// back along it.
+    used_order: Vec<photocraft_doc::DocId>,
+    /// The opening each open document id belongs to: an id that was closed and opened again is a new opening.
+    document_instances: std::collections::HashMap<photocraft_doc::DocId, DocInstance>,
+    /// The number the next opening takes ([`Self::document_instances`]).
+    next_document_instance: u64,
+    /// Openings that were closed to put a document under a new id, with the opening that took their place.
+    /// An order of use taken before gives the replacement the old document's place.
+    replaced_documents: Vec<(DocInstance, DocInstance)>,
+    /// The document the last close closed and the one it picked as a stop-gap (a neighbouring tab of a floating window
+    /// or pane), with the order of use as it was before the pick: [`Session::discard_provisional_use`] takes the pick
+    /// back out of the order.
+    provisional_use: Option<(photocraft_doc::DocId, photocraft_doc::DocId, Vec<photocraft_doc::DocId>)>,
+    /// Documents whose close keeps the neighbouring-tab choice: the shell's floating windows and arranged panes.
+    neighbour_close_documents: Vec<photocraft_doc::DocId>,
     active: Option<usize>,
     /// Monotonic counter, bumped whenever a different document becomes active (including a
     /// switch away and back inside one pass). UI work that must not cross documents (control
@@ -252,6 +274,8 @@ pub struct Session {
     pub(crate) staged_tool_preset_brush_base: Option<(String, photocraft_paint::BrushSettings)>,
     /// Log of executed commands (for action recording and debugging).
     pub journal: Vec<(String, Value)>,
+    /// What each filter last ran with, by command id (#27720).
+    pub(crate) last_runs: std::collections::HashMap<String, filters::LastRun>,
     /// Text layer changed by the last journal entry, for folding Type tool keystrokes.
     typed_layer: Option<(photocraft_doc::DocId, LayerId)>,
     /// Coalescing key of the command being executed.
@@ -293,8 +317,8 @@ pub struct Session {
     pub style_clipboard: craft_tracked::Tracked<Option<CopiedStyle>>,
     /// Shape path context menu: copied vector fill and stroke styles.
     pub path_fill_clipboard: Option<photocraft_doc::Fill>,
-    /// Complete stroke and the source layer's Align Edges setting.
-    pub path_stroke_clipboard: Option<(photocraft_doc::ShapeStroke, bool)>,
+    /// Complete stroke (`None` for a shape without one) and the source layer's Align Edges setting.
+    pub path_stroke_clipboard: Option<(Option<photocraft_doc::ShapeStroke>, bool)>,
     /// Path components copied with Path Selection (`path.copyComponents`, #7321), and the pixel
     /// clipboard's revision then: Paste adds them to a path while no pixels were copied since.
     pub path_clipboard: Option<(photocraft_doc::Path, craft_tracked::Revision)>,
@@ -307,8 +331,10 @@ pub struct Session {
     /// Open Edit Contents documents and the smart objects they update.
     pub smart_links: Vec<state::SmartLink>,
     /// Type › Save Default Type Styles: the named character and paragraph styles Load Default Type Styles adds
-    /// to a document (#27923). New type does not start from them.
-    pub default_type_styles: photocraft_doc::TextStyles,
+    /// to a document (#27923). New type does not start from them. Only a set no preset store has: with a store
+    /// attached the set is a file (`preset_store::TYPE_STYLES_FILE`, #28284) and this is `None`, unless
+    /// writing it when the store was attached failed.
+    pub default_type_styles: Option<photocraft_doc::TextStyles>,
     /// The font store `type.resolveMissingFonts` with `download` installs missing families from
     /// (#7532). `None` is the suite's store in the user's folder (native builds); tests put a
     /// stand-in here.
@@ -415,9 +441,21 @@ pub struct Session {
 }
 
 #[cfg(test)]
+mod actions_record_purge_tests;
+#[cfg(test)]
 mod bitmap_new_channel_tests;
 #[cfg(test)]
 mod bitmap_quick_mask_tests;
+#[cfg(test)]
+mod blur_filter_kernel_tests;
+#[cfg(test)]
+mod box_blur_empty_layer_tests;
+#[cfg(test)]
+mod clone_source_closed_document_tests;
+#[cfg(test)]
+mod displace_map_modes_tests;
+#[cfg(test)]
+mod displace_map_transparency_tests;
 #[cfg(test)]
 mod embed_all_linked_tests;
 #[cfg(test)]
@@ -442,7 +480,13 @@ mod new_layer_name_counter_tests;
 mod quick_mask_exit_all_white_tests;
 #[cfg(test)]
 mod quick_mask_history_name_tests;
+#[cfg(test)]
+mod reduce_noise_empty_layer_tests;
+#[cfg(test)]
+mod smart_object_interpolation_preference_tests;
 
+#[cfg(test)]
+mod crystallize_last_size_tests;
 #[cfg(test)]
 mod extrude_script_values_tests;
 #[cfg(test)]
@@ -451,17 +495,25 @@ mod second_keys_zoom_actions_tests;
 mod tests;
 
 #[cfg(test)]
+mod box_blur_script_radius_tests;
+#[cfg(test)]
 mod dense_budget_tests;
 #[cfg(test)]
 mod new_layer_cmyk_neutral_tests;
 
+#[cfg(test)]
+mod clone_source_link_tests;
 pub mod command_hints;
 #[cfg(test)]
 mod menu_sets_tests;
 
+#[cfg(test)]
+mod add_noise_script_amount_tests;
 #[cfg(test)]
 mod black_white_layer_unclamped_weights_tests;
 #[cfg(test)]
 mod dust_and_scratches_script_values_tests;
 #[cfg(test)]
 mod guide_color_at_creation_tests;
+#[cfg(test)]
+mod guides_from_hidden_layer_tests;

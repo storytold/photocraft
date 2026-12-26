@@ -87,6 +87,19 @@ fn ctrl_with_a_shown_path_shows_the_hollow_arrow_off_it_only() {
     }
 }
 
+/// A Type Path takes no copies, as a path being drawn does, but it is no draft.
+#[test]
+fn ctrl_with_a_shown_type_path_shows_the_hollow_arrow_off_it() {
+    let mut h = pen(Tool::Pen);
+    let line = json!({"subpaths": [{"closed": false, "knots": [[100, 20], [100, 180]]}]});
+    h.state_mut().run("path.set", json!({"name": "work", "path": line})).unwrap();
+    h.state_mut().run("type.create", json!({"x": 20, "y": 70, "text": "On a path", "size": 24})).unwrap();
+    h.state_mut().run("type.attachToPath", json!({})).unwrap();
+    h.run_steps(3);
+    assert_eq!(cursor(&mut h, [100.0, 180.0], Modifiers::COMMAND), None, "over its anchor: the default arrow");
+    assert_eq!(cursor(&mut h, [250.0, 200.0], Modifiers::COMMAND), HOLLOW, "off the path");
+}
+
 /// Not measured, so as before: Ctrl while a path is being drawn.
 #[test]
 fn ctrl_on_a_path_being_drawn_shows_no_hollow_arrow() {

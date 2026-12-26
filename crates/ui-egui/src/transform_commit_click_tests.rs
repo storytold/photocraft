@@ -1,5 +1,5 @@
 //! Free Transform commit rules for clicks (#11100): a click outside the box on the image keeps the
-//! box open, a click on the pasteboard commits.
+//! box open, a click on the pasteboard far from the box commits (near it: `free_transform_near_click_tests`).
 
 use egui::Modifiers;
 use photocraft_doc::LayerId;
@@ -45,6 +45,16 @@ fn click(app: &mut PhotocraftApp, p: [f64; 2]) {
     tool_event(app, ToolEvent::Up { x: p[0], y: p[1] }, Modifiers::NONE);
 }
 
+/// Zooms in on `at`, so that points at least 50 document pixels from the box are past its zone of 200 screen points.
+fn zoom_in_on(app: &mut PhotocraftApp, at: [f64; 2]) {
+    let index = app.session.active_index().unwrap();
+    let pixels_per_point = app.ctx().pixels_per_point();
+    app.ui.views[index].set_zoom(5.0, pixels_per_point);
+    app.ui.views[index].center = at.map(|v| v as f32);
+    app.ui.views[index].clear_pending();
+    crate::canvas::testing::shown(app);
+}
+
 #[test]
 fn a_click_outside_the_box_on_the_image_keeps_it_open() {
     let mut app = app();
@@ -59,13 +69,12 @@ fn a_click_outside_the_box_on_the_image_keeps_it_open() {
 fn a_click_on_the_pasteboard_commits_one_free_transform_step() {
     for p in [[-30.0, 100.0], [100.0, -30.0], [230.0, 100.0], [100.0, 230.0]] {
         let mut app = app();
-        // This oracle addresses the canvas at these same four document points.
         // The floating task bar can cover them; use the real Window command to
         // expose the pasteboard without changing the click or bypassing its route.
         let app_ctx = app.ctx().clone();
         crate::menus::invoke(&mut app, &app_ctx, "window.panel.contextualTaskBar", json!({"on": false})).unwrap();
         assert!(!app.ui.panels.context_task_bar);
-        crate::canvas::testing::shown(&mut app);
+        zoom_in_on(&mut app, p);
         let view = crate::canvas::testing::view(&app).expect("the canvas shows the original click point");
         let point = crate::canvas::testing::to_screen(&app, p);
         assert!(view.rect.contains(point), "the unchanged pasteboard point reaches the real canvas: {p:?}");
@@ -78,7 +87,7 @@ fn a_click_on_the_pasteboard_commits_one_free_transform_step() {
     }
 }
 
-/// #11100, measured in the reference application: a click outside the box on another layer's
+/// #11100, measured in the reference application: a click far outside the box on another layer's
 /// pixels commits one Free Transform step, and the transformed layer stays the only selected one
 /// (the click doesn't pick the layer under it).
 #[test]
@@ -104,6 +113,7 @@ fn a_click_on_another_layers_pixels_commits_and_keeps_the_selection() {
     let app_ctx = app.ctx().clone();
     crate::menus::invoke(&mut app, &app_ctx, "edit.freeTransform", json!({})).unwrap();
     app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.scaled_about_pivot(2.0, 2.0));
+    zoom_in_on(&mut app, [120.0, 120.0]);
     let before = steps(&app);
     click(&mut app, [140.0, 140.0]);
     assert!(app.ui.transform.is_none(), "committed");
