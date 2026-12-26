@@ -109,6 +109,25 @@ fn a_new_layer_goes_inside_an_open_active_group_and_above_a_closed_one() {
     }
 }
 
+/// With no layer selected, the group on top of the stack decides as if it were active (#32063).
+#[test]
+fn with_no_layer_selected_a_new_layer_goes_inside_an_open_top_group_and_above_a_closed_one() {
+    let (mut s, a, b) = session();
+    select(&mut s, b);
+    let g = id(s.execute("layer.groupLayers", json!({})).unwrap());
+    for open in [true, false] {
+        set_expanded(&mut s, g, open);
+        s.execute("select.deselectLayers", json!({})).unwrap();
+        let l = id(s.execute("layer.new.layer", json!({})).unwrap());
+        if open {
+            assert_eq!(children(&s, g), [b, l]);
+        } else {
+            assert_eq!(top(&s)[1..], [a, g, l]);
+        }
+        assert!(s.undo());
+    }
+}
+
 #[test]
 fn artboards_keep_shared_auto_placement_and_locked_groups_take_new_layers() {
     let (mut s, _, b) = session();

@@ -39,6 +39,12 @@ finish-args:
   # The user's CUPS settings, read-only: their default printer and saved options (lpoptions)
   # and a print server named in their client.conf, which lp reaches over the network.
   - --filesystem=~/.cups:ro
+  # Cursor theme: without the cursor-shape protocol (e.g. GNOME 46) winit loads the theme itself.
+  # The sandbox sets no XCURSOR_PATH and ships no cursor themes, so without this the pointer
+  # turns invisible over the window. The host's themes are mounted under /run/host. ~/.icons stays
+  # first, as in the default search path; the sandbox's own folders come last, so the `default`
+  # theme installed below is used only when the host's can't be read.
+  - --env=XCURSOR_PATH=~/.icons:/run/host/user-share/icons:/run/host/share/icons:/app/share/icons:/usr/share/icons:/usr/share/runtime/share/icons:~/.cursors
   # Open/Save dialogs go through the file-chooser portal (rfd's xdg-portal backend) and
   # drag-and-drop through the document portal, so picked files work anywhere without broad
   # filesystem access. Pictures and Documents are granted so files passed by path (the command
@@ -113,6 +119,9 @@ modules:
       - install -Dm644 packaging/linux/ai.storyteller.photocraft.desktop /app/share/applications/ai.storyteller.photocraft.desktop
       - install -Dm644 packaging/linux/ai.storyteller.photocraft.mime.xml /app/share/mime/packages/ai.storyteller.photocraft.xml
       - mkdir -p /app/share/icons && cp -R assets/app-icon/hicolor /app/share/icons/
+      # Fallback cursor theme (see XCURSOR_PATH above): on Ubuntu and Debian the host's `default` theme
+      # is a link into /etc/alternatives, which the sandbox can't follow. Name one GNOME installs.
+      - install -d /app/share/icons/default && printf '[Icon Theme]\nInherits=Adwaita\n' > /app/share/icons/default/index.theme
       - >-
         version=$(awk '/^\[/{p=($0=="[workspace.package]");next} p&&$1=="version"{gsub(/[" ]/,"",$3);print $3;exit}' Cargo.toml);
         install -d /app/share/metainfo;
@@ -132,5 +141,5 @@ modules:
       # The interface translations at the commit in craft-i18n.rev (a test keeps the two equal).
       - type: git
         url: https://github.com/storytold/craft-i18n
-        commit: e56d26244bbac099bfd42e23fb12f78a4be418a7
+        commit: 3cce58e1cf01573ef18ab2d80680fa1678045cbb
         dest: craft-i18n

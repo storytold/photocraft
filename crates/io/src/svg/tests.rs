@@ -493,6 +493,19 @@ fn percent_encoded_svg_child_text_renders_without_outer_text() {
     assert_eq!(ink, [true, true], "glyph ink through ordinary import and bounded rendering");
 }
 
+/// `--no-system-fonts` draws SVG text in the bundled fonts, also in a build without the craft
+/// fonts, whatever family the file names (#27729).
+#[test]
+fn svg_text_is_drawn_with_the_installed_fonts_off() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><text x="5" y="32" font-family="Not Installed, sans-serif" font-size="30">HI</text></svg>"#;
+    let imported = on_svg_stack(|| import_parsed("off.svg", parse_with(svg, || font_database(true))?, MAX_GROUP_DEPTH, None, false)).unwrap();
+    assert!(photocraft_compose::flatten(&imported.document).px.iter().any(|pixel| pixel[3] > 0.5), "{:?}", imported.warnings);
+    let db = font_database(true);
+    for family in [photocraft_text::fonts::DEFAULT_FAMILY, photocraft_text::fonts::MONO_FAMILY] {
+        assert!(db.faces().any(|face| face.families.iter().any(|(name, _)| name == family)), "{family}");
+    }
+}
+
 #[test]
 fn svg_without_text_does_not_load_fonts() {
     fn unexpected_fonts() -> Arc<usvg::fontdb::Database> {
