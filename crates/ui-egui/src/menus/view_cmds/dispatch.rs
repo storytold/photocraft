@@ -868,11 +868,19 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
         "view.patternPreview" => {
             let was = o.pattern_preview;
             o.pattern_preview = flag_param(p, o.pattern_preview);
-            if o.pattern_preview && !was {
+            let enabled = o.pattern_preview;
+            if enabled && !was {
                 // Turning Pattern Preview on checks Pattern Preview Tile Bounds again, also where it was unchecked.
                 o.tile_bounds_hidden.clear();
+                if !app.control_invoked && !app.automation_input && !app.programmatic_playback {
+                    let _ = crate::dialogs::alerts::warning_once(
+                        app,
+                        tl!("Transforming pixel layers in Pattern Preview can give unexpected results. For best results, use Smart Objects."),
+                        "patternPreviewWarning",
+                    );
+                }
             }
-            Ok(json!(o.pattern_preview))
+            Ok(json!(enabled))
         }
         "view.pixelArtPreview" => {
             o.pixel_art_preview = flag_param(p, o.pixel_art_preview);
@@ -950,3 +958,7 @@ mod snap_to_none_tests;
 #[cfg(test)]
 #[path = "../view_show_enabled_states_tests.rs"]
 mod view_show_enabled_states_tests;
+
+#[cfg(test)]
+#[path = "../view_pattern_preview_note_tests.rs"]
+mod view_pattern_preview_note_tests;
