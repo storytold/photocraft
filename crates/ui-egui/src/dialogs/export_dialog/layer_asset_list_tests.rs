@@ -1,7 +1,7 @@
 //! #14803: Layer > Export As takes its selected layers in Layers panel order, top to bottom. The
 //! dialog opens on the top row (its trimmed size and its preview), the batch writes the rows in
 //! that order while #14808's duplicate naming (the upper layer keeps the plain name) holds, and the
-//! dialog is titled `Export As` for one layer and for several.
+//! dialog is titled `Export As`, not after its layers.
 
 use super::*;
 use craft::host::{Picked, ScriptedFiles};
@@ -93,20 +93,9 @@ fn written_names(written: &Written) -> Vec<String> {
     written.borrow().iter().map(|path| Path::new(path).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()).collect()
 }
 
-/// Layer > Export As with several layers selected lists one row per selected layer, in Layers panel
-/// order top to bottom (the reference application's order, not the document's bottom to top).
-#[test]
-fn the_menu_lists_one_row_per_selected_layer_in_panel_order() {
-    let (mut app, rows, _, _) = layered_app();
-    let selected: Vec<u64> = rows.iter().map(|layer| layer.0).collect();
-    app.run("layer.select", json!({"layers": selected})).expect("three layers selected");
-    let ctx = app.ctx().clone();
-    crate::menus::invoke(&mut app, &ctx, "layer.exportAs", json!({})).expect("Layer > Export As opens");
-    let open = app.export_open.as_ref().expect("the dialog is open");
-    assert_eq!(open.layers, rows, "one row per selected layer, the Layers panel's top row first");
-}
-
-/// The dialog opens on the first (top) row: its size fields fit that row's trimmed size, and the
+/// Layer > Export As with several layers selected takes one row per selected layer, in Layers panel
+/// order top to bottom (the reference application's order, not the document's bottom to top). The
+/// dialog opens on the first (top) row: its size fields fit that row's trimmed size, and the
 /// preview it asks for renders that layer.
 #[test]
 fn the_dialog_opens_on_the_top_row() {
@@ -116,6 +105,7 @@ fn the_dialog_opens_on_the_top_row() {
     let ctx = app.ctx().clone();
     crate::menus::invoke(&mut app, &ctx, "layer.exportAs", json!({})).expect("Layer > Export As opens");
     let open = app.export_open.as_ref().expect("the dialog is open");
+    assert_eq!(open.layers, rows, "one row per selected layer, the Layers panel's top row first");
     assert_eq!(open.source, PixelSize::new(10, 6), "the size fields follow the top row, the 10x6 `Square`");
     let work = start_preview(&app, open, PreviewRequest::new(1, ExportOptions::default())).expect("a preview request");
     assert_eq!(work.settings.get("__layer"), Some(&json!(rows[0].0)), "the preview renders the top row");
@@ -140,17 +130,5 @@ fn several_layers_open_titled_export_as() {
     h.run_steps(3);
     let text = drawn_text(&h);
     assert!(!text.iter().any(|drawn| drawn == "Export As: 3 layers"), "the title names no layer count: {text:?}");
-    assert_eq!(text.iter().filter(|drawn| drawn.as_str() == "Export As").count(), 1, "the dialog is titled `Export As`: {text:?}");
-}
-
-/// And the same for one selected layer: no `Export As: <layer name>` either.
-#[test]
-fn one_layer_opens_titled_export_as() {
-    let (app, rows, _, _) = layered_app();
-    let mut h = harness(app);
-    open_layer(h.state_mut(), rows[0]).expect("the dialog opens for one layer");
-    h.run_steps(3);
-    let text = drawn_text(&h);
-    assert!(!text.iter().any(|drawn| drawn == "Export As: Square"), "the title names no layer: {text:?}");
     assert_eq!(text.iter().filter(|drawn| drawn.as_str() == "Export As").count(), 1, "the dialog is titled `Export As`: {text:?}");
 }

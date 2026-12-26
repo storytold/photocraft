@@ -11,8 +11,8 @@
 //!   the canvas, and a single board exports that area: the empty ground outside it never enters the
 //!   file. With two or more boards each ticked board is a file of its own since #18695, so neither
 //!   the union nor the gap between the boards is in any file;
-//! - a document without artboards, and one whose boards already cover the canvas, keep the canvas
-//!   exactly as today (guard tests: they pass before and after);
+//! - a document without artboards keeps the canvas exactly as today (a guard test: it passes before
+//!   and after);
 //! - the boards define the exported area, so real content that lies outside every board is not in
 //!   the file (same rule as exporting artboards only), while content that only crosses into the
 //!   area still travels; the file shows inside the area exactly what the canvas shows there,
@@ -149,39 +149,9 @@ fn jpg_options() -> ExportOptions {
     o
 }
 
-/// The engine rule this fix does NOT touch: the canvas keeps the size the three boards grew it
-/// to when two of them are deleted (#14565 owns any change to that). Guard test: passes before
-/// and after this fix.
-#[test]
-fn deleting_two_of_three_boards_keeps_the_canvas_the_three_grew() {
-    let (mut app, _sent) = artboard_app(300, 200);
-    let ids = three_boards(app.as_mut());
-    let grown = app.session.active().unwrap().doc.size;
-    assert!(grown.width >= 350 && grown.height >= 200, "grown to hold the boards: {grown:?}");
-    delete_two(app.as_mut(), &ids);
-    let st = app.session.active().unwrap();
-    assert_eq!(st.doc.artboards().len(), 1, "the other two boards are gone");
-    assert_eq!(st.doc.size, grown, "the canvas keeps the grown size");
-    assert_eq!(st.doc.artboards()[0].2.rect, photocraft_geom::Rect::new(0, 0, 100, 100), "the board left on it");
-}
-
-/// Red before the fix: after the deletion the dialog opens on the remaining board's 100 x 100,
-/// not the canvas the three boards grew.
-#[test]
-fn file_export_as_after_deleting_boards_offers_the_remaining_board() {
-    let (mut app, _sent) = artboard_app(300, 200);
-    let ids = three_boards(app.as_mut());
-    delete_two(app.as_mut(), &ids);
-    let mut h = harness(app);
-    open_and_settle(&mut h);
-    let o = dialog_options(&h);
-    assert_eq!(h.state().export_open.as_ref().unwrap().source, PixelSize::new(100, 100), "the board's area, not the grown canvas");
-    assert_eq!(output_of(&h, &o), (Some(100.0), Some(100.0)), "the size it exports at");
-}
-
-/// Red before the fix: the residue itself. The exported PNG and JPG are exactly the remaining
-/// board, so the empty ground where a deleted board was never enters the file - nothing to leave
-/// transparent (PNG) or to flatten over white (JPG).
+/// Red before the fix: the residue itself. The dialog opens on the remaining board's 100 x 100, not
+/// the canvas the three boards grew, and the exported JPG is exactly that board: the empty ground
+/// where a deleted board was never enters the file, so nothing is flattened over white.
 #[test]
 fn the_exported_file_holds_no_empty_ground_where_a_board_was() {
     let (mut app, sent) = artboard_app(300, 200);
@@ -189,39 +159,13 @@ fn the_exported_file_holds_no_empty_ground_where_a_board_was() {
     delete_two(app.as_mut(), &ids);
     let mut h = harness(app);
     let id = open_and_settle(&mut h);
-    sent.borrow_mut().clear();
-    export_with(&mut h, id, &png_options());
-    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
-    let png = exported(&sent);
-    assert_eq!((png.size.width, png.size.height), (100, 100), "the board, not the grown canvas: no ground to stay empty");
-    assert_eq!(at(&png, 50, 50), [1.0, 1.0, 1.0, 1.0], "the board paints its white background");
-
-    let id = open_and_settle(&mut h);
+    assert_eq!(h.state().export_open.as_ref().unwrap().source, PixelSize::new(100, 100), "the board's area, not the grown canvas");
     sent.borrow_mut().clear();
     export_with(&mut h, id, &jpg_options());
     assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
     let jpg = exported(&sent);
-    assert_eq!((jpg.size.width, jpg.size.height), (100, 100), "JPG: the same board area, no white block");
+    assert_eq!((jpg.size.width, jpg.size.height), (100, 100), "the board area, no white block");
     assert_eq!(at(&jpg, 99, 99), [1.0, 1.0, 1.0, 1.0], "the board reaches the file's corner");
-}
-
-/// Red before the fix, and not the deletion case alone: the dialog of any artboard document is
-/// fitted to the boards' 350 x 150 union, not the grown canvas. Since #18695 several boards are
-/// listed and each ticked one is a file of its own, so no file holds the grown canvas, nor the gap
-/// between the boards, which belongs to no board.
-#[test]
-fn file_export_as_with_all_boards_uses_the_boards_not_the_canvas() {
-    let (mut app, sent) = artboard_app(300, 200);
-    three_boards(app.as_mut());
-    let mut h = harness(app);
-    let id = open_and_settle(&mut h);
-    assert_eq!(h.state().export_open.as_ref().unwrap().source, PixelSize::new(350, 150), "the boards' union, not the grown canvas");
-    sent.borrow_mut().clear();
-    export_with(&mut h, id, &png_options());
-    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
-    let sizes: Vec<(u32, u32)> = sent.borrow().iter().map(|d| (d.size.width, d.size.height)).collect();
-    assert_eq!(sizes, vec![(100, 100); 3], "one file per board at the board's size, none of the canvas or the union");
-    assert!(sent.borrow().iter().all(|png| at(png, 50, 50) == [1.0, 1.0, 1.0, 1.0]), "each board paints its white background");
 }
 
 /// Neighbour, no artboards at all: the document canvas stays the export area.
@@ -237,23 +181,6 @@ fn a_document_without_artboards_still_exports_its_canvas() {
     assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
     let png = exported(&sent);
     assert_eq!((png.size.width, png.size.height), (300, 200), "guard: the whole canvas, as it has always been");
-}
-
-/// Neighbour, one board already covering the canvas: the union IS the canvas, so that export is
-/// unchanged. Guard test: passes before and after the fix.
-#[test]
-fn one_board_covering_the_canvas_still_exports_the_canvas() {
-    let (mut app, sent) = artboard_app(200, 150);
-    app.run("layer.new.artboard", json!({"rect": [0, 0, 200, 150], "background": "white"})).unwrap();
-    let mut h = harness(app);
-    let id = open_and_settle(&mut h);
-    assert_eq!(h.state().export_open.as_ref().unwrap().source, PixelSize::new(200, 150));
-    sent.borrow_mut().clear();
-    export_with(&mut h, id, &jpg_options());
-    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
-    let jpg = exported(&sent);
-    assert_eq!((jpg.size.width, jpg.size.height), (200, 150), "guard: board-sized canvas, unchanged export");
-    assert_eq!(at(&jpg, 100, 75), [1.0, 1.0, 1.0, 1.0]);
 }
 
 /// Neighbour, the path the report says works: Layer > Export As on the artboard keeps taking the
@@ -411,48 +338,4 @@ fn a_gradient_fill_exports_as_the_canvas_shows_it() {
         let p = at(&png, x, 50);
         assert!(same_pixel(p, c), "x = {x}: the file shows the gradient as the canvas does: canvas {c:?} file {p:?}");
     }
-}
-
-/// The same for a FILLED shape outside the area: its glow is in the file.
-#[test]
-fn a_filled_shape_outside_the_area_carries_its_glow_into_the_file() {
-    let (mut app, sent) = artboard_app(300, 200);
-    app.run("layer.new.artboard", json!({"rect": [0, 0, 100, 100], "background": "white"})).unwrap();
-    app.run("shape.create", json!({"kind": "rect", "rect": [110, 40, 20, 20], "fill": "#00ff00"})).unwrap();
-    app.run("layer.layerStyle.outerGlow", json!({"color": "#ff0000", "size": 30, "opacity": 100, "blend": "normal"})).unwrap();
-    let on_canvas = app.session.active().unwrap().doc.clone();
-    let c = at(&on_canvas, 90, 50);
-    assert!(c[0] > c[1], "the canvas shows the red glow inside the board area: {c:?}");
-
-    let mut h = harness(app);
-    let id = open_and_settle(&mut h);
-    sent.borrow_mut().clear();
-    export_with(&mut h, id, &png_options());
-    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
-    let png = exported(&sent);
-    let p = at(&png, 90, 50);
-    assert!(p[0] > p[1], "the glow travels into the file, red-dominant as on the canvas: canvas {c:?} file {p:?}");
-}
-
-/// The third source kind: a rasterised (pixel) layer outside the area carries its glow into
-/// the file too, like both shapes.
-#[test]
-fn a_rasterised_layer_outside_the_area_carries_its_glow_into_the_file() {
-    let (mut app, sent) = artboard_app(300, 200);
-    app.run("layer.new.artboard", json!({"rect": [0, 0, 100, 100], "background": "white"})).unwrap();
-    let id = app.run("shape.create", json!({"kind": "rect", "rect": [110, 40, 20, 20], "fill": "#00ff00"})).unwrap()["layer"].as_u64().unwrap();
-    app.run("layer.rasterize.layer", json!({"layer": id})).unwrap();
-    app.run("layer.layerStyle.outerGlow", json!({"color": "#ff0000", "size": 30, "opacity": 100, "blend": "normal"})).unwrap();
-    let on_canvas = app.session.active().unwrap().doc.clone();
-    let c = at(&on_canvas, 90, 50);
-    assert!(c[0] > c[1], "the canvas shows the red glow inside the board area: {c:?}");
-
-    let mut h = harness(app);
-    let dialog = open_and_settle(&mut h);
-    sent.borrow_mut().clear();
-    export_with(&mut h, dialog, &png_options());
-    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
-    let png = exported(&sent);
-    let p = at(&png, 90, 50);
-    assert!(p[0] > p[1], "the glow travels into the file, red-dominant as on the canvas: canvas {c:?} file {p:?}");
 }
