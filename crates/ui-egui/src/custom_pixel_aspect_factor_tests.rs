@@ -1,12 +1,12 @@
 //! View › Pixel Aspect Ratio › Custom Pixel Aspect Ratio…: what the Factor field stores (#27906).
 
-use craft::i18n::Format;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::app::framework::BuildApp as _;
 
 const CUSTOM: &str = "view.pixelAspectRatio.custom";
 
@@ -17,26 +17,14 @@ fn invoke(app: &mut PhotocraftApp, params: Value) -> Result<Value, String> {
     crate::menus::invoke(app, &ctx, CUSTOM, params)
 }
 
-/// Puts the app's shared number format back when the test ends, also by panic.
-struct ResetFormat;
-
-impl Drop for ResetFormat {
-    fn drop(&mut self) {
-        crate::i18n::framework_i18n().reset_format();
-    }
-}
-
+/// The app with a document, in a region that writes a decimal comma.
 fn harness() -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.framework.use_number_region("de-DE");
     app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
     app.sync_views();
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1440.0, 900.0))
-        .with_max_steps(64)
-        .with_context(app.ctx().clone())
-        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_max_steps(64).build_app(|ui, app| crate::dialogs::run(app, ui), app);
     PhotocraftApp::setup_context(&h.ctx, Default::default());
-    // A frame first: an app that has not drawn yet opens the dialog with a fallback number format.
     h.run_steps(2);
     h
 }
@@ -65,9 +53,6 @@ fn enter(h: &mut H, text: &str) -> f32 {
 
 #[test]
 fn one_enter_saves_the_factor_rounded_and_in_range() {
-    let _reset = ResetFormat;
-    // A region that writes a decimal comma.
-    crate::i18n::framework_i18n().set_format(Format::from_tag("de-DE"));
     let mut h = harness();
     assert_eq!(enter(&mut h, "1,23456"), 1.235);
     assert_eq!(enter(&mut h, "0"), 0.1);
