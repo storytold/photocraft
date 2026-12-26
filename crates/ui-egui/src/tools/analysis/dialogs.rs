@@ -10,7 +10,7 @@ use craft::ui::display::{Divider, Elide, Icon, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::primitives::IconSpec;
-use craft::ui::runtime::env::{Env, Label, UnitKind};
+use craft::ui::runtime::env::{Env, Label};
 use photocraft_doc::{DocId, Document, MeasurementScale};
 use photocraft_engine::analysis_cmds;
 use serde_json::{Value, json};
@@ -19,6 +19,9 @@ use crate::PhotocraftApp;
 use crate::canvas::document_display::CanvasHost;
 use crate::dialogs::params;
 use crate::state::Tool;
+
+const MARKER_FONT: &str = "Times New Roman";
+const MARKER_SIZE: &str = "12";
 
 /// The three analysis dialogs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,7 +96,8 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: Kind) -> Result<DialogId, Stri
         Kind::ScaleMarker => {
             let doc = app.session.active().ok_or_else(no_document)?.doc.clone();
             fields.set("length", suggested_length(&doc));
-            fields.set("fontSize", 12.0);
+            fields.set("font", MARKER_FONT);
+            fields.set("fontSize", MARKER_SIZE);
             fields.set("displayText", true);
             fields.set("textPosition", "bottom");
             fields.set("color", "black");
@@ -165,11 +169,21 @@ pub(crate) fn command(kind: Kind, f: &DialogFields) -> Option<(&'static str, Val
             let chosen = |source: &str| -> Vec<&'static str> { analysis_cmds::available(source).into_iter().filter(|c| f.bool(c) == Some(true)).collect() };
             (id, json!({"selection": chosen("selection"), "ruler": chosen("ruler"), "count": chosen("count")}))
         }
-        Kind::ScaleMarker => (
-            id,
-            json!({"length": f.number("length"), "fontSize": f.number("fontSize"), "displayText": f.bool("displayText"), "textPosition": f.text("textPosition"), "color": f.text("color")}),
-        ),
+        Kind::ScaleMarker => {
+            let selected_font = f.text("font").unwrap_or(MARKER_FONT);
+            let font = marker_font(selected_font, &mut photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()));
+            let size = f.text("fontSize").and_then(|size| size.parse::<u32>().ok());
+            (
+                id,
+                json!({"length": f.number("length"), "font": font, "fontSize": size, "displayText": f.bool("displayText"), "textPosition": f.text("textPosition"), "color": f.text("color")}),
+            )
+        }
     })
+}
+
+/// A marker's font choice names an installed family; otherwise it uses the usual type fallback.
+fn marker_font<'a>(selected: &'a str, text: &mut photocraft_text::TextEngine) -> &'a str {
+    if text.has_family(selected) { selected } else { photocraft_text::fonts::DEFAULT_FAMILY }
 }
 
 /// OK: runs the dialog's command; an engine refusal goes to the status line. Place Scale Marker on a document that
@@ -398,9 +412,15 @@ fn form(kind: Kind, fields: &mut DialogFields, scale_canvas: Option<egui::Id>) -
             ParamDialog::command(key, tl!("Select Data Points"), vec![row, data_point_bulk_buttons()]).ok_enabled(has_points)
         }
         Kind::ScaleMarker => {
+            let fonts = options(&[("Arial", "Arial"), ("Courier", "Courier"), (MARKER_FONT, MARKER_FONT)]);
+            let sizes = ["4", "6", "8", "9", "10", "11", "12", "14", "18", "24", "30", "36", "48", "60", "72"]
+                .into_iter()
+                .map(|size| (size.to_owned(), Label::from(format!("{size} {}", tl!("pt")))))
+                .collect();
             let rows = vec![
                 Param::new("length", tl!("Length:"), ParamKind::number(Some(0.0001), Some(1e7), 1.0, 1.0, 4)).not_remembered(),
-                Param::new("fontSize", tl!("Font Size:"), ParamKind::number(Some(1.0), Some(1000.0), 12.0, 1.0, 1)).unit(UnitKind::Points).not_remembered(),
+                Param::new("font", tl!("Font:"), ParamKind::choice(fonts, Some(MARKER_FONT.into()))).not_remembered(),
+                Param::new("fontSize", tl!("Font Size:"), ParamKind::choice(sizes, Some(MARKER_SIZE.into()))).not_remembered(),
                 Param::new("displayText", tl!("Display Text"), ParamKind::bool(true)).not_remembered(),
                 Param::new(
                     "textPosition",
@@ -433,6 +453,10 @@ mod scale_readout_tests;
 #[cfg(test)]
 #[path = "scale_marker_existing_tests.rs"]
 mod scale_marker_existing_tests;
+
+#[cfg(test)]
+#[path = "scale_marker_font_tests.rs"]
+mod scale_marker_font_tests;
 
 #[cfg(test)]
 #[path = "scale_dialog_open_tests.rs"]
