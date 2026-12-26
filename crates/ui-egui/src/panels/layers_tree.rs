@@ -153,6 +153,9 @@ struct LayersFacts<'a> {
     /// The Layer Style dialog's live preview document, by address (it is replaced, never changed in place): the
     /// panel's Opacity, Fill and blending badge follow it (#14861).
     live: Option<usize>,
+    /// The new Pattern Fill layer's listing while its creation dialog is open, by address (it is replaced, never
+    /// changed in place): the panel lists that document's rows (#25825).
+    listed: Option<usize>,
 }
 
 /// The id the Layers panel's model is derived under.
@@ -199,6 +202,7 @@ pub(crate) fn model(
         no_thumbnails: no_thumbnails(app),
         pixel_stretch: app.ui.view.display_aspect().to_bits(),
         live: crate::layer_style::live_document(app, st.doc.id).map(|d| Arc::as_ptr(&d) as usize),
+        listed: listed_fill(app, st).map(|(doc, _)| Arc::as_ptr(doc) as usize),
     };
     craft::ui::runtime::derived::derived(app.ctx(), model_id(), &facts, || Some(Tracked::new(PhotoLayers::new(app, st, filter, foreign_drag, picked))))
 }
@@ -207,6 +211,12 @@ pub(crate) fn model(
 /// replaced in the pass that finds the document gone.
 pub(crate) fn no_model(app: &PhotocraftApp) {
     let _ = craft::ui::runtime::derived::derived(app.ctx(), model_id(), &(), || Model::None);
+}
+
+/// While the Pattern Fill dialog for a new layer is open on `st`: the document with that layer and the layer, which the
+/// panel lists selected and active, as in the reference application (#25825). Cancel drops it; OK runs the command.
+fn listed_fill<'a>(app: &'a PhotocraftApp, st: &DocState) -> Option<(&'a Arc<Document>, LayerId)> {
+    crate::pattern_fill_ui::listed(app).filter(|l| l.doc.id == st.doc.id).map(|l| (&l.doc, l.layer))
 }
 
 /// Text being edited through the mask preview is omitted from the Layers panel.
@@ -306,11 +316,15 @@ impl PhotoLayers {
         let psd_library = photocraft_io::linked::library_uuids(&st.doc.metadata);
         let missing_fonts = photocraft_engine::type_extra_cmds::try_layers_with_missing_fonts(&st.doc).unwrap_or_default().into_iter().collect();
         let ui = &app.ui;
-        let target = edit_target(app, st);
+        // The new Pattern Fill layer is listed alone selected, its picture the edit target (#25825).
+        let (doc, active_layer, selected, target) = match listed_fill(app, st) {
+            Some((doc, layer)) => (Arc::clone(doc), Some(layer), vec![layer], LayerPart::Pixels),
+            None => (Arc::clone(&st.doc), st.active_layer, st.selected_layers().to_vec(), edit_target(app, st)),
+        };
         Self {
-            doc: Arc::clone(&st.doc),
-            active_layer: st.active_layer,
-            selected: st.selected_layers().to_vec(),
+            doc,
+            active_layer,
+            selected,
             isolated_layers: st.isolated_layers.clone(),
             fx_collapsed: st.fx_collapsed.clone(),
             filter: crate::layer_filter_ui::listing(ui).clone(),
@@ -348,7 +362,8 @@ impl PhotoLayers {
         self.live.as_deref().and_then(|d| d.layer(l.id)).unwrap_or(l)
     }
 
-    fn doc(&self) -> &Document {
+    /// The document the rows list: the active one, or its preview with a new Pattern Fill layer (#25825).
+    pub(crate) fn doc(&self) -> &Document {
         &self.doc
     }
 

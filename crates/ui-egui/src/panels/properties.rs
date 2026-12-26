@@ -202,6 +202,15 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
         inspector.show(ui, |_, _| {});
         return false;
     };
+    // While the Pattern Fill dialog for a new layer is open, the panel shows that layer, as the reference application
+    // does (#25825). It exists only at OK, so its page has no controls to edit until then.
+    if let Some(listed) = crate::pattern_fill_ui::listed(app).filter(|l| l.doc.id == st.doc.id)
+        && let Some(l) = listed.doc.layer(listed.layer)
+    {
+        let target = (st.doc.id, Some(l.id), app.ui.mask_target, app.ui.vector_mask_target, app.ui.properties_layer, Some(l.id));
+        inspector.target(target).header(l.name.clone()).icon(IconSpec::svg(kind_icon(&l.content))).kind(tl!(&kind_label(l)).to_string()).show(ui, |_, _| {});
+        return false;
+    }
     let doc = st.doc.clone();
     let active = st.active_layer;
     let selected = st.selected_layers().len();

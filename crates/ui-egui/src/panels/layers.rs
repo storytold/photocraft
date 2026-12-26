@@ -92,7 +92,8 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let model = layers_tree::model(app, st, crate::layer_filter_ui::listing(&app.ui), foreign, picked);
     let Some(tree) = &*model else { return };
     let thumbs = Thumbnails::<LayerThumb<LayerId>>::in_context(&ctx, "photocraft-layer-thumbs", ThumbnailOptions::new());
-    let source = PhotoThumbs::new(app, &st.doc);
+    // The rows' document: a new Pattern Fill layer's thumbnails come from the dialog's listing (#25825).
+    let source = PhotoThumbs::new(app, tree.doc());
     let hold = transform_hold(app);
     // Hover layer bounds › Panel Color tints the hovered row, from the row and from the canvas rollover (#18994).
     let tint = craft::ui::style::DataColor::new(crate::move_hover::hover_panel_tint(app));
