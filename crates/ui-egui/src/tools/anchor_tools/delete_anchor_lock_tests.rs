@@ -100,7 +100,7 @@ fn the_position_lock_rule_is_specific_to_shape_layers() {
 }
 
 #[test]
-fn direct_selection_convert_point_and_pen_still_edit_position_locked_shapes() {
+fn direct_selection_and_pen_still_edit_position_locked_shapes() {
     let (mut app, shape) = setup(Tool::AddAnchorPoint);
     select_layer(&mut app, shape);
     app.run("layer.lockLayers", json!({"position": true})).unwrap();
@@ -110,11 +110,8 @@ fn direct_selection_convert_point_and_pen_still_edit_position_locked_shapes() {
     assert_eq!(app.ui.direct_selection.anchors, [[0, 2]]);
 
     let count = steps(&app);
-    app.ui.tool = Tool::ConvertPoint;
-    click(&mut app, [650.0, 250.0]);
-    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Change Anchor Point"));
     app.ui.tool = Tool::Pen;
     click(&mut app, [500.0, 250.0]);
     assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Add Anchor Point"));
-    assert_eq!(steps(&app), count + 2);
+    assert_eq!(steps(&app), count + 1);
 }
