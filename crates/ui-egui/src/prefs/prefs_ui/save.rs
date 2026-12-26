@@ -237,6 +237,11 @@ fn autosave(app: &mut PhotocraftApp, now: Instant) {
             }
         }
     }
+    // Nor is the performance report's test document, and a write would slow what it times.
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::perf_report::busy(app) {
+        return;
+    }
     // Apply Data Set's Preview is not the document: autosave waits until the preview ends, and
     // the timer keeps what is due for the next tick.
     if crate::panels::apply_data_set_ui::previewing(app) {
