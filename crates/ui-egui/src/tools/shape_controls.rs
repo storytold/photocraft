@@ -217,10 +217,13 @@ fn show_box(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     let (Some((layers, bounds)), Some(salt)) = (selection(app, line.is_some()), salt(app)) else { return };
     let start = DocRect::new(bounds[0], bounds[1], bounds[2], bounds[3]);
     let given = BoxState::from_rect(start);
-    // Free mode with rotating, skewing and distorting refused: a corner scales by the drag's projection on
-    // the diagonal and an edge one way (`ScaleRule::Shape`). The outside is the tool's, so the rotate zone is
+    // The corner of one shape layer follows the pointer and ⇧ keeps the proportions (`ScaleRule::Free`, #33299). The
+    // corner of a box round several layers keeps them, by the drag's projection on the diagonal (`ScaleRule::Shape`,
+    // #11107), and so does the end of a live line (not measured). An edge scales one way in both.
+    let scale = if layers.len() == 1 && line.is_none() { ScaleRule::Free } else { ScaleRule::Shape };
+    // Free mode with rotating, skewing and distorting refused. The outside is the tool's, so the rotate zone is
     // the band that a refused rotation leaves undeclared.
-    let rules = BoxRules::in_mode(TransformMode::Free).with_allow(BoxAllow::new(false, false, false)).with_scale(ScaleRule::Shape);
+    let rules = BoxRules::in_mode(TransformMode::Free).with_allow(BoxAllow::new(false, false, false)).with_scale(scale);
     // The Ellipse and the Polygon tool mark the box's centre; a live line shows its ends and midpoint instead of the frame.
     let mut transform_box = TransformBox::new(BOX_LABEL, Bind::given(given), start, 0.0)
         .rules(rules)

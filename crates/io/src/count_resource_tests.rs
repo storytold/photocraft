@@ -97,6 +97,50 @@ fn count_groups_round_trip_through_psd() {
     }
 }
 
+/// #33354: a flat TIFF keeps the groups beside the scale, through both flat readers (with and
+/// without extra channels), and gets no resource once they are deleted.
+#[test]
+fn count_groups_round_trip_through_a_flat_tiff() {
+    let resources = |bytes: &[u8]| {
+        let tag = photocraft_codecs::tiff_photoshop_tags(bytes).0;
+        tag.map(|r| craft_psd::tiff::resources_from_bytes(r).unwrap().0).unwrap_or_default()
+    };
+    let export = |doc: &Document| crate::export(doc, "counts.tif", &crate::ExportOptions::default()).unwrap();
+    for extras in [false, true] {
+        let mut doc = Document::with_background("Counts", Size::new(16, 16), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+        doc.measurement.scale.pixel_length = 100.0;
+        doc.measurement.count_groups = groups();
+        if extras {
+            let format = photocraft_color::PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false);
+            doc.channels.push(photocraft_doc::AlphaChannel::new("Mask", photocraft_raster::Surface::new(format)));
+        }
+        let saved = export(&doc);
+        assert!(saved.warnings.is_empty(), "{:?}", saved.warnings);
+        let written = resources(&saved.bytes);
+        let counts: Vec<_> = written.iter().filter(|r| r.id == COUNT_INFO).collect();
+        assert_eq!(counts.len(), 1);
+        assert_eq!(counts[0].data, measured_resource(2.75));
+        let mut back = crate::import("counts.tif", &saved.bytes).unwrap().document;
+        assert_eq!(back.measurement, doc.measurement);
+        assert_eq!(back.channels.len(), usize::from(extras));
+        back.measurement.count_groups.clear();
+        assert!(!resources(&export(&back).bytes).iter().any(|r| r.id == COUNT_INFO));
+        // Unreadable data is kept through a save, an open and another save.
+        let raw = vec![0, 0, 0, 16, 0];
+        back.metadata.psd_resources.push((COUNT_INFO, String::new(), std::sync::Arc::new(raw.clone())));
+        let back = crate::import("counts.tif", &export(&back).bytes).unwrap().document;
+        assert!(back.measurement.count_groups.is_empty());
+        let written = resources(&export(&back).bytes);
+        assert_eq!(written.iter().find(|r| r.id == COUNT_INFO).map(|r| &r.data), Some(&raw));
+        // Every unreadable copy is kept, not only the first.
+        let mut two = back;
+        let other = vec![0, 0, 0, 16, 1];
+        two.metadata.psd_resources.push((COUNT_INFO, String::new(), std::sync::Arc::new(other.clone())));
+        let kept: Vec<_> = resources(&export(&two).bytes).into_iter().filter(|r| r.id == COUNT_INFO).map(|r| r.data).collect();
+        assert_eq!(kept, [raw, other]);
+    }
+}
+
 /// Both export routes report clamped sizes and preserve the original Count groups.
 #[test]
 fn count_size_clamps_warn_without_changing_source_groups() {
@@ -114,8 +158,8 @@ fn count_size_clamps_warn_without_changing_source_groups() {
         assert_eq!(
             warnings,
             [
-                "Count group \"Cells\" sizes adjusted for PSD (marker 0 to 1, label 73 to 72)",
-                "Count group \"Café\" sizes adjusted for PSD (marker 11 to 10, label 7 to 8)",
+                "Count group \"Cells\" sizes adjusted for the file format (marker 0 to 1, label 73 to 72)",
+                "Count group \"Café\" sizes adjusted for the file format (marker 11 to 10, label 7 to 8)",
             ]
         );
         assert_eq!(doc.measurement.count_groups, original);
@@ -203,7 +247,7 @@ fn nonfinite_count_points_warn_on_psd_export() {
         let original = doc.measurement.count_groups.clone();
         let exported = crate::export(&doc, "counts.psd", &options).unwrap();
         let warnings: Vec<_> = exported.warnings.iter().filter(|warning| warning.starts_with("Count group ")).map(String::as_str).collect();
-        assert_eq!(warnings, ["Count group \"Cells\" had nonfinite points omitted from PSD export (1 total)"]);
+        assert_eq!(warnings, ["Count group \"Cells\" had nonfinite points omitted from the file (1 total)"]);
         assert_eq!(doc.measurement.count_groups, original);
         let file = PsdFile::from_bytes(&exported.bytes).unwrap();
         assert_eq!(file.header.color_mode, wire_mode);
