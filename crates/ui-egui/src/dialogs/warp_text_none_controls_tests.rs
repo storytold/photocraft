@@ -54,12 +54,15 @@ fn style_none_greys_and_empties_the_other_rows_until_a_style_is_picked() {
     assert_eq!(rows(&h), greyed, "back to None");
 }
 
-/// A recorded step's values are set in the order of their keys, Bend before Style.
+/// Style is set before the step's other values, which None would refuse. A step without a style runs as Arc.
 #[test]
 fn a_recorded_steps_bend_shows_on_text_without_a_warp() {
-    let mut h = unwarped_text();
-    let step = json!({"style": "arc", "bend": 30.0, "horizontalDistortion": 10.0, "verticalDistortion": -20.0});
-    crate::panels::actions::open_recorded_editor(h.state_mut(), "type.warpText", &step).unwrap();
-    h.run_steps(3);
-    assert_eq!(rows(&h), (false, [(false, Some(30.0)), (false, Some(10.0)), (false, Some(-20.0))]));
+    for style in [json!({"style": "arc"}), json!({"style": "warpArc"}), json!({})] {
+        let mut h = unwarped_text();
+        let mut step = json!({"bend": 30.0, "horizontalDistortion": 10.0, "verticalDistortion": -20.0});
+        step.as_object_mut().unwrap().extend(style.as_object().unwrap().clone());
+        crate::panels::actions::open_recorded_editor(h.state_mut(), "type.warpText", &step).unwrap();
+        h.run_steps(3);
+        assert_eq!(rows(&h), (false, [(false, Some(30.0)), (false, Some(10.0)), (false, Some(-20.0))]), "{style}");
+    }
 }

@@ -246,12 +246,15 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
         let ctx = app.ctx().clone();
         let _ = app.framework.dialogs.set_json_field(&ctx, dialog, crate::dialogs::shadows_highlights_dialog::SHOW_MORE, json!(true));
     }
-    // Warp Text's Style comes first: with None the rows below it would refuse their values (#32425).
-    if id == "type.warpText"
-        && let Some(style) = values.get("style")
-    {
-        let ctx = app.ctx().clone();
-        let _ = app.framework.dialogs.set_json_field(&ctx, dialog, "style", style.clone());
+    // Warp Text's Style comes first: with None the rows below it would refuse their values (#32425). It is read as the
+    // command reads it: Arc when the step names none, and a PSD name as well as the row's own id.
+    if id == "type.warpText" {
+        use photocraft_text::warp::{psd_style, short_style};
+        let style = values.get("style").and_then(Value::as_str).unwrap_or("arc");
+        if let Some(style) = psd_style(style).and_then(short_style) {
+            let ctx = app.ctx().clone();
+            let _ = app.framework.dialogs.set_json_field(&ctx, dialog, "style", json!(style));
+        }
     }
     if !crate::sizing::is_sizing(id) {
         let refused = fill_editor(app, dialog, &values);
