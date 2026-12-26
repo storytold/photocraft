@@ -175,3 +175,61 @@ fn the_cpu_canvas_mixes_the_cells_and_follows_edits_and_the_grid_setting() {
     to_16_bits(&mut h);
     assert_near(&colors(&mut h, &cells(32.0)), &[RED_OVER[1], RED_OVER[0]], "swapped cells, 16 bits");
 }
+
+/// Compare with Original: the opened image is seen through the view the current one is, so an unedited pixel is the same
+/// on both sides of the line, whatever the canvas draws with.
+#[test]
+fn an_unedited_image_looks_the_same_on_both_sides_of_a_comparison() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    for gpu in [true, false] {
+        let Some(mut h) = harness(gpu) else { return };
+        // The copy opens with the squares in it.
+        h.state_mut().run("image.duplicate", json!({})).unwrap();
+        h.state_mut().run("view.actualPixels", json!({})).unwrap();
+        h.run_steps(8);
+        let shown = |h: &mut Harness| colors(h, &[[52.5, 84.5], [60.5, 84.5], [148.5, 84.5], [244.5, 84.5], [4.5, 4.5]]);
+        let plain = shown(&mut h);
+        for view in ["plain", "view.gamutWarning", "view.proofColors", "red channel"] {
+            match view {
+                "plain" => {}
+                "red channel" => h.state_mut().session.active_mut().unwrap().channel_view.color_hidden = vec![false, true, true],
+                id => drop(h.state_mut().run(id, json!({"on": true})).unwrap()),
+            }
+            h.run_steps(8);
+            let current = shown(&mut h);
+            assert!(view == "plain" || current != plain || !gpu && view != "red channel", "{view}, gpu {gpu}: the canvas shows the view");
+            // The line at the right edge: everything left of it is the opened image.
+            crate::canvas::compare_split::command(h.state_mut(), &json!({"position": 1.0})).unwrap();
+            h.run_steps(8);
+            let opened = shown(&mut h);
+            let near = current.iter().flatten().zip(opened.iter().flatten()).all(|(a, b)| a.abs_diff(*b) <= 2);
+            assert!(near, "{view}, gpu {gpu}: current {current:?}, opened {opened:?}");
+            crate::canvas::compare_split::command(h.state_mut(), &json!({"on": false})).unwrap();
+            if view.starts_with("view.") {
+                h.state_mut().run(view, json!({"on": false})).unwrap();
+            }
+            h.run_steps(4);
+        }
+    }
+}
+
+/// An image converted to 32 bits after it was opened: the exposure its view has is no edit, so the opened one shows it.
+#[test]
+fn the_32_bit_preview_shows_on_both_sides_of_a_converted_image() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut h) = harness(true) else { return };
+    h.state_mut().run("image.duplicate", json!({})).unwrap();
+    h.state_mut().run("image.mode.bits32", json!({})).unwrap();
+    h.state_mut().run("view.actualPixels", json!({})).unwrap();
+    h.run_steps(8);
+    let blue = |h: &mut Harness| colors(h, &[[148.5, 84.5]])[0];
+    let plain = blue(&mut h);
+    h.state_mut().run("view.thirtyTwoBitPreviewOptions", json!({"exposure": -2.0})).unwrap();
+    h.run_steps(8);
+    let current = blue(&mut h);
+    assert!(current[2] < plain[2], "the exposure darkens the current image: {plain:?}, {current:?}");
+    crate::canvas::compare_split::command(h.state_mut(), &json!({"position": 1.0})).unwrap();
+    h.run_steps(8);
+    let opened = blue(&mut h);
+    assert!(current.iter().zip(opened).all(|(a, b)| a.abs_diff(b) <= 2), "current {current:?}, opened {opened:?}");
+}

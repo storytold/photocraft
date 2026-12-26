@@ -81,6 +81,34 @@ fn a_flat_export_is_a_copy_and_leaves_the_document_dirty() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A flat save over the document's own file is what Revert goes back to, so the opened image has its canvas then (#28252).
+#[test]
+fn before_follows_a_flat_save_over_the_own_file_through_revert() {
+    let dir = tmp("flat-own");
+    let path = dir.join("a.png");
+    let path = path.to_str().unwrap();
+    let mut headless = Headless::trusted_local();
+    let run = |h: &mut Headless, id: &str, p: serde_json::Value| h.handle("engine.execute", json!({"command": id, "params": p})).unwrap();
+    headless.handle("doc.new", json!({"width": 12, "height": 8, "background": "white"})).unwrap();
+    run(&mut headless, "select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4}));
+    run(&mut headless, "edit.fill", json!({"contents": "color", "color": "#000000"}));
+    headless.handle("doc.save", json!({"path": path})).unwrap();
+    headless.handle("doc.open", json!({"path": path})).unwrap();
+    assert_eq!(headless.session.active().unwrap().path.as_deref(), Some(path));
+
+    run(&mut headless, "image.imageRotation.180", json!({}));
+    run(&mut headless, "layer.new.layer", json!({}));
+    headless.handle("doc.save", json!({"path": path})).unwrap();
+    run(&mut headless, "file.revert", json!({}));
+    let dark =
+        |at: [i32; 2], doc: &photocraft_doc::Document| photocraft_compose::render(doc, photocraft_geom::Rect::from_xywh(at[0], at[1], 1, 1)).px[0][0] < 0.5;
+    let before = headless.session.before_image().unwrap();
+    for at in [[1, 1], [10, 6]] {
+        assert_eq!(dark(at, &before), dark(at, &headless.session.active().unwrap().doc), "{at:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The control channel's `doc.save` takes the TIFF Options (#8827): compression, Save
 /// Transparency and Save Image Pyramid; a bad value is an error and writes nothing.
 #[test]

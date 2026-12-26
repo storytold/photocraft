@@ -417,6 +417,9 @@ pub struct UiState {
     /// Exposed to automation, never restored from settings.
     #[serde(default, skip_deserializing)]
     pub spring: Option<crate::spring_tools::Spring>,
+    /// View › Compare with Original while it is on. Never saved.
+    #[serde(skip)]
+    pub compare_split: Option<crate::canvas::compare_split::CompareSplit>,
     /// Recently opened file paths, most-recent first (File › Open Recent). Capped; de-duplicated.
     #[serde(default)]
     pub recent_files: craft::ui::contract::Tracked<Vec<String>>,
@@ -842,6 +845,7 @@ impl Default for UiState {
             import_data_set_dialog: Default::default(),
             group_tools: Vec::new(),
             spring: None,
+            compare_split: None,
             recent_files: Default::default(),
             recent_fonts: Vec::new(),
             text_edit: None,

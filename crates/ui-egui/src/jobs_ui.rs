@@ -1367,6 +1367,7 @@ pub(crate) fn after_open(
         }
     }
     // Script events bound to "Open Document".
+    crate::canvas::compare_split::end_before_scripts(app, "openDocument");
     photocraft_engine::automate_cmds::document_opened(&mut app.session);
     // A script that picked a preset hands it to the tool active now, not to a later command's.
     app.apply_picked_preset_captures();
