@@ -123,7 +123,12 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(alert) = guide_alert.as_ref() {
         crate::option_cells::range_alert(app, ui, alert);
     }
-    for edit in out.edits {
+    for mut edit in out.edits {
+        if let Some(current) = app.ui.transform.as_ref().filter(|t| t.content_aware.is_some())
+            && !crate::cas_transform::keep_valid_size(current, &mut edit)
+        {
+            continue;
+        }
         if let TransformEdit::ReferencePoint(show) = edit {
             if app.run("prefs.set", json!({"path": "tools.showReferencePoint", "value": show})).is_err() {
                 continue;

@@ -191,6 +191,29 @@ pub(crate) fn show_overlay<W: TransformWarp>(session: &TransformSession<W>, sett
     out
 }
 
+/// Only Content-Aware Scale needs a non-collapsed box for the pixel-size command.
+/// A zero field can end a gesture after a valid update, so finish the gesture at
+/// the current box instead of leaving it open or reverting to the starting size.
+pub(crate) fn keep_valid_size<W>(t: &FreeTransform, edit: &mut TransformEdit<W>) -> bool {
+    use craft::behavior::EditEvent;
+    let TransformEdit::Fields(event) = edit else { return true };
+    let committing = matches!(event, EditEvent::Commit { .. });
+    let row = match event {
+        EditEvent::Update { value, .. } => value,
+        EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } => after,
+        _ => return true,
+    };
+    let quad = row.state.quad;
+    if quad[0] != quad[1] && quad[0] != quad[3] {
+        return true;
+    }
+    if committing {
+        row.state = *t.session.state();
+        return true;
+    }
+    false
+}
+
 /// The box's size, document px (its bounding box: the box only scales and moves).
 fn box_size(t: &FreeTransform) -> [f64; 2] {
     let (x0, y0, x1, y1) = bounds(t);
@@ -358,6 +381,10 @@ pub fn fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, t: &FreeTransform) {
 #[cfg(test)]
 #[path = "cas_context_menu_tests.rs"]
 mod cas_context_menu_tests;
+
+#[cfg(test)]
+#[path = "cas_zero_size_tests.rs"]
+mod cas_zero_size_tests;
 
 #[cfg(test)]
 mod tests {
