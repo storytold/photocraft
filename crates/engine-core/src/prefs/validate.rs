@@ -142,7 +142,9 @@ pub fn choices(path: &str) -> Option<&'static [&'static str]> {
         "interface.canvasColor" | "interface.fullScreenWithMenusCanvasColor" | "interface.fullScreenCanvasColor" | "interface.artboardsCanvasColor" => {
             CanvasColor::NAMES
         }
-        "interface.canvasBorder" => CanvasBorder::NAMES,
+        "interface.canvasBorder" | "interface.fullScreenWithMenusCanvasBorder" | "interface.fullScreenCanvasBorder" | "interface.artboardsCanvasBorder" => {
+            CanvasBorder::NAMES
+        }
         "interface.uiScale" => UiScale::NAMES,
         "interface.uiFontSize" => UiFontSize::NAMES,
         "performance.cacheTileSize" => CacheTileSize::NAMES,

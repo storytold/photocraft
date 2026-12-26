@@ -565,8 +565,15 @@ pub struct Interface {
     /// Pasteboard colour of a document with artboards, in every screen mode (`artboardsCanvasCustomColor` when "custom").
     pub artboards_canvas_color: CanvasColor,
     pub artboards_canvas_custom_color: String,
-    /// Document border in standard screen mode.
+    /// Document border of the Standard slot ([`PasteboardSlot::Standard`]); the one border of settings saved before
+    /// the other slots had their own (#25948).
     pub canvas_border: CanvasBorder,
+    /// Document border of the Full Screen with Menus slot.
+    pub full_screen_with_menus_canvas_border: CanvasBorder,
+    /// Document border of the Full Screen slot.
+    pub full_screen_canvas_border: CanvasBorder,
+    /// Border of the boards of a document with artboards, in every screen mode.
+    pub artboards_canvas_border: CanvasBorder,
     /// UI language: `auto` (follow the system) or a language code such as `en`, `ja`. The list of
     /// languages belongs to the shell (`ui-egui` i18n); an unknown code falls back to `auto`.
     /// Command ids and the control protocol stay English.
@@ -609,8 +616,8 @@ pub struct Interface {
     pub notification_duration_seconds: u32,
 }
 
-/// The pasteboard colour slots of Preferences › Interface: one per screen mode, and one for documents with artboards.
-/// Each has its own colour and its own custom colour.
+/// The pasteboard slots of Preferences › Interface: one per screen mode, and one for documents with artboards. Each has
+/// its own colour, its own custom colour and its own border.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PasteboardSlot {
     Standard,
@@ -620,6 +627,19 @@ pub enum PasteboardSlot {
 }
 
 impl PasteboardSlot {
+    /// Every slot, in the order Preferences › Interface lists them.
+    pub const ALL: [Self; 4] = [Self::Standard, Self::FullScreenWithMenus, Self::FullScreen, Self::Artboards];
+
+    /// The `prefs.set` path of the slot's border.
+    pub fn border_key(self) -> &'static str {
+        match self {
+            Self::Standard => "interface.canvasBorder",
+            Self::FullScreenWithMenus => "interface.fullScreenWithMenusCanvasBorder",
+            Self::FullScreen => "interface.fullScreenCanvasBorder",
+            Self::Artboards => "interface.artboardsCanvasBorder",
+        }
+    }
+
     /// The `prefs.set` path of the slot's colour choice.
     pub fn color_key(self) -> &'static str {
         match self {
@@ -649,6 +669,16 @@ impl Interface {
             PasteboardSlot::FullScreenWithMenus => (self.full_screen_with_menus_canvas_color, &self.full_screen_with_menus_canvas_custom_color),
             PasteboardSlot::FullScreen => (self.full_screen_canvas_color, &self.full_screen_canvas_custom_color),
             PasteboardSlot::Artboards => (self.artboards_canvas_color, &self.artboards_canvas_custom_color),
+        }
+    }
+
+    /// The document border of pasteboard `slot`.
+    pub fn border(&self, slot: PasteboardSlot) -> CanvasBorder {
+        match slot {
+            PasteboardSlot::Standard => self.canvas_border,
+            PasteboardSlot::FullScreenWithMenus => self.full_screen_with_menus_canvas_border,
+            PasteboardSlot::FullScreen => self.full_screen_canvas_border,
+            PasteboardSlot::Artboards => self.artboards_canvas_border,
         }
     }
 
@@ -707,6 +737,9 @@ impl Default for Interface {
             show_canvas_dots: true,
             show_home_recent_files: true,
             canvas_border: CanvasBorder::DropShadow,
+            full_screen_with_menus_canvas_border: CanvasBorder::DropShadow,
+            full_screen_canvas_border: CanvasBorder::None,
+            artboards_canvas_border: CanvasBorder::Line,
             ui_scale: UiScale::Auto,
             language: "auto".into(),
             ui_font_size: UiFontSize::Small,

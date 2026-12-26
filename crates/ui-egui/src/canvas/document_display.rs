@@ -536,7 +536,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         eased
     });
 
-    let border = match app.session.prefs().interface.canvas_border {
+    let border = match app.session.prefs().interface.border(crate::prefs_ui::pasteboard_slot(app, Some(&**doc))) {
         photocraft_engine::prefs::CanvasBorder::DropShadow => PageBorder::DropShadow,
         photocraft_engine::prefs::CanvasBorder::Line => PageBorder::Line,
         _ => PageBorder::None,

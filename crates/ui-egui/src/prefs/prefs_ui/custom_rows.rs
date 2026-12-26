@@ -44,6 +44,7 @@ pub(super) mod artboard_guides;
 #[path = "path_control_color_rows.rs"]
 pub(super) mod path_control_color_rows;
 mod scratch_drives;
+pub(super) mod screen_mode_canvas;
 
 /// File Handling › Recent File List Contains, the length of File › Open Recent.
 pub(super) const RECENT_FILE_COUNT: &str = "fileHandling.recentFileCount";
@@ -93,9 +94,8 @@ pub(super) const GRID_CUSTOM_DARK: &str = "transparencyAndGamut.customDark";
 /// A picker request for the first color of Custom…, followed by the second on OK.
 pub(super) const GRID_PICK_PAIR: &str = "transparencyAndGamut.pickCustomPair";
 pub(super) const GAMUT_COLOR: &str = "transparencyAndGamut.gamutWarningColor";
-/// Interface › Canvas Color, and the colour its Custom entry applies.
+/// The Interface setting whose row is the Color / Border grid of the screen modes ([`screen_mode_canvas`]).
 pub(super) const CANVAS_COLOR: &str = "interface.canvasColor";
-pub(super) const CANVAS_CUSTOM: &str = "interface.canvasCustomColor";
 /// The page agents' settings live on, drawn whole by [`craft::automation::ui::agents::AgentsPage`].
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const AGENTS_PAGE: &str = "integrations";
@@ -294,7 +294,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             PRINT_RESOLUTION | SCREEN_RESOLUTION => preset_resolution_row(ui, draft, key),
             POINT_SIZE => point_size_rows(ui, draft),
             HOVER_LINE => hover_line_row(ui, draft, &self.pending_color),
-            CANVAS_COLOR => canvas_color_row(ui, draft, &self.pending_color),
+            CANVAS_COLOR => screen_mode_canvas::grid(ui, draft, &self.pending_color),
             HOVER_WIDTH => hover_width_row(ui, draft, self.lang),
             HOVER_PANEL => hover_panel_row(ui, draft),
             GRID_COLORS => grid_colors_row(ui, draft, &self.pending_color),
@@ -1195,33 +1195,6 @@ fn hover_line_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<
             if let Some(request) = request {
                 *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request);
             }
-        }
-    });
-}
-
-/// The Canvas Color dropdown's colour entries, in order (#25946).
-const CANVAS_COLORS: [(&str, &str); 6] =
-    [("default", "Default"), ("black", "Black"), ("darkGray", "Dark Gray"), ("mediumGray", "Medium Gray"), ("lightGray", "Light Gray"), ("custom", "Custom")];
-
-/// Interface › Canvas Color (#25946): the colour entries, a separator and Select Custom Color…, which opens the
-/// window's Color Picker at the remembered custom colour. Its OK sets Custom with the picked colour (`dialogs::take`);
-/// Custom applies the remembered colour without opening the picker.
-fn canvas_color_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Option<ColorRequest>>) {
-    let current: String = draft.get(CANVAS_COLOR).unwrap_or_default();
-    let selected = CANVAS_COLORS.iter().find(|(value, _)| *value == current).map(|(value, _)| *value);
-    let mut entries: Vec<Entry<Option<&'static str>>> = CANVAS_COLORS.iter().map(|(value, label)| Entry::new(Some(*value), tl!(label))).collect();
-    entries.push(Entry::separator());
-    entries.push(Entry::new(None, tl!("Select Custom Color…")));
-    Row::new().show(ui, |ui, _| {
-        match Select::new(tl!("Canvas Color"), Bind::given(selected), &entries).id_salt(CANVAS_COLOR).show(ui).events.committed().cloned() {
-            Some(Some(value)) => draft.set(CANVAS_COLOR, &value),
-            Some(None) => {
-                let hex: String = draft.get(CANVAS_CUSTOM).unwrap_or_default();
-                let [r, g, b] = prefs::parse_hex(&hex).unwrap_or([0x60, 0x90, 0xc0]);
-                let request = ColorRequest::new(CANVAS_CUSTOM, craft::theme::Srgba::from(craft::theme::Rgba::rgb(r, g, b))).title(tl!("Custom Canvas Color"));
-                *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request);
-            }
-            None => {}
         }
     });
 }
@@ -2504,6 +2477,10 @@ mod performance_range_alert_tests;
 #[cfg(test)]
 #[path = "select_custom_canvas_color_tests.rs"]
 mod select_custom_canvas_color_tests;
+
+#[cfg(test)]
+#[path = "screen_mode_canvas_tests.rs"]
+mod screen_mode_canvas_tests;
 
 #[cfg(test)]
 #[path = "transparency_gamut_page_tests.rs"]
