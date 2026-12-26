@@ -389,6 +389,8 @@ mod tests {
             app.run("prefs.set", json!({"path": "cursors.painting", "value": "standard"})).unwrap();
             app.run("layer.new.layer", json!({})).unwrap();
             app.ui.tool = Tool::Pencil;
+            // The press swaps in the brush of the tool that owns it; the Pencil's own is a 1 px round one.
+            app.ui.brush_tool = Tool::Pencil;
             app.session.tools.brush.size = size;
             app.session.tools.brush.square = true;
             let pointer = Point::new(30.25, 30.75);
