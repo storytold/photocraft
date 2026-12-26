@@ -828,6 +828,16 @@ fn edit_gradient_stop(sh: &mut ShapeLayer, p: &Value, cmd: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether two live shapes have the same corner radii.
+fn same_radii(a: &LiveShape, b: &LiveShape) -> bool {
+    use LiveShape::{Polygon, Rect, Triangle};
+    match (a, b) {
+        (Rect { radii: a, .. }, Rect { radii: b, .. }) => a == b,
+        (Triangle { corner_radius: a, .. } | Polygon { corner_radius: a, .. }, Triangle { corner_radius: b, .. } | Polygon { corner_radius: b, .. }) => a == b,
+        _ => false,
+    }
+}
+
 pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.edit";
     if p.get("historyName").is_some_and(|v| !v.is_null() && v.as_str() != Some("Edit Shape")) {
@@ -876,10 +886,9 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
             // A transformed live shape's path may carry nonuniform corner scaling
             // that its scalar radii cannot represent. Re-entering unchanged values
             // must not regenerate the outline and silently discard that geometry.
-            let unchanged = sh.live.as_ref() == Some(&l);
-            // A new radius is limited to what fits, as measured (#31383). A new size leaves the radii as they are.
-            let l = if ["radii", "radius", "cornerRadius"].iter().any(|k| p.get(*k).is_some()) { vector::shapes::fit_radii(l) } else { l };
-            if !unchanged && sh.live.as_ref() != Some(&l) {
+            if sh.live.as_ref() != Some(&l) {
+                // A new radius is limited to what fits, as measured (#31383). A new size leaves the radii as they are.
+                let l = if sh.live.as_ref().is_some_and(|old| same_radii(old, &l)) { l } else { vector::shapes::fit_radii(l) };
                 sh.path = vector::shapes::live_path(&l);
                 sh.live = Some(l);
                 sh.psd_raw = None;

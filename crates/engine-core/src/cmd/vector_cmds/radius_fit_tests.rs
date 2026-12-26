@@ -49,16 +49,23 @@ fn the_radii_of_a_rectangle_shrink_together() {
     assert!(matches!(shape(&s).live, Some(LiveShape::Rect { radii: kept, .. }) if kept == radii));
 }
 
-/// Squeezed, the corners are no longer round and the radius it keeps no longer fits. The same radius again changes neither.
+/// Squeezed, the corners are no longer round, and here the radius it keeps doesn't fit. The same radius again changes neither.
 #[test]
 fn the_radius_a_shape_has_leaves_its_outline_alone() {
     let mut s = session(json!({"kind": "roundedRect", "rect": [50, 50, 160, 80], "radius": 40}));
+    s.execute("shape.edit", json!({"rect": [50, 50, 160, 60]})).unwrap();
     s.execute("edit.transform", json!({"scaleX": 100, "scaleY": 50})).unwrap();
     let squeezed = shape(&s);
     let Some(LiveShape::Rect { rect, radii }) = squeezed.live else { panic!("a rectangle") };
     assert!(radii[0] > rect[3] / 2.0, "{radii:?} in {rect:?}");
     s.execute("shape.edit", json!({"radii": radii})).unwrap();
     assert_eq!(shape(&s), squeezed);
+    // Sent along with a new size it stays as well, and a new one draws round corners again.
+    s.execute("shape.edit", json!({"rect": [50, 50, 160, 20], "radii": radii})).unwrap();
+    assert!(matches!(shape(&s).live, Some(LiveShape::Rect { radii: kept, .. }) if kept == radii));
+    s.execute("shape.edit", json!({"radii": [500, 500, 500, 500]})).unwrap();
+    let round = shape(&s);
+    assert_eq!(round.path, photocraft_vector::shapes::live_path(round.live.as_ref().unwrap()));
 }
 
 #[test]
