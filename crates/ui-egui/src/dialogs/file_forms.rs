@@ -92,12 +92,12 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
         Param::framed(tl!("Save Droplet In")),
         droplet_path_row(),
         Param::section_end("__dropletPathEnd"),
-        Param::new("name", tl!("Name"), ParamKind::text(name.clone())),
+        Param::new("name", tl!("Name"), ParamKind::text(name)).not_remembered(),
     ];
     // The same Set and Action dropdowns as the Batch form (#13672). The selected action checked
     // above is what those rows open on, so their rows are here whenever this dialog opens.
     if let Some(playback) = crate::actions::set_and_action_rows(app, None) {
-        rows.extend(playback);
+        rows.extend(playback.into_iter().map(Param::not_remembered));
     }
     // The Play group (#13709): four checkboxes under the Set and Action choices, all off. The droplet saves them and
     // hands them to each run.
@@ -145,9 +145,42 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
         Param::new("errorLog", tl!("Save As…"), ParamKind::text(""))
             .browse(PathKind::SaveFile)
             .enabled_when("errors", "log")
+            .remember_text()
             .tooltip(tl!("Specify name and choose location for error log file")),
     );
-    Ok(open_form(app, CREATE_DROPLET, tl!("Create Droplet"), rows))
+    // Both custom picker rows restore saved text before rendering. Set and Action still
+    // follow the panel, so never carry permission to replace a previous droplet across opens.
+    use craft::ui::runtime::memory::{SaveKey, saved_value};
+    let legacy = saved_value::<Option<DialogFields>>(app.ctx(), &SaveKey::named(params::memory_scope(CREATE_DROPLET)));
+    let remembered =
+        |key: &str, field: &str| saved_value::<Option<String>>(app.ctx(), &SaveKey::named(key)).or_else(|| legacy.as_ref()?.text(field).map(str::to_owned));
+    let path = remembered(DROPLET_SAVED_PATH, "path").filter(|path| !path.is_empty());
+    let output = remembered(DROPLET_SAVED_OUTPUT, "output");
+    // Match create_droplet's suffix rule, including uppercase extensions selected in Browse.
+    let destination = |path: &str| {
+        let lower = path.to_ascii_lowercase();
+        if lower.ends_with(".pcdroplet") || lower.ends_with(".json") { path.to_owned() } else { format!("{path}.pcdroplet") }
+    };
+    let previous = path.as_deref().map(destination);
+    let replace = Param::new("replaceDroplet", tl!("Replace the previously saved droplet"), ParamKind::bool(false)).not_remembered();
+    let mut initial = DialogFields::new();
+    if let Some(path) = path {
+        initial.set("path", FieldValue::Text(path));
+    }
+    if let Some(output) = output {
+        initial.set("output", FieldValue::Text(output));
+    }
+    Ok(params::open_param(app, CREATE_DROPLET, initial, Value::Null, move |fields| {
+        let same =
+            previous.as_ref().zip(fields.text("path")).is_some_and(|(previous, path)| photocraft_engine::file_cmds::same_file(previous, destination(path)));
+        let replacing = same && fields.bool("replaceDroplet") != Some(true);
+        let mut rows = rows.clone();
+        if previous.is_some() {
+            rows.push(replace.clone().shown(same));
+        }
+        let dialog = ParamDialog::command(CREATE_DROPLET, tl!("Create Droplet"), rows).values(Bind::bound(fields));
+        if replacing { dialog.ok_enabled(false).ok_reason(Label::from(tl!("Choose a different path or confirm replacement."))) } else { dialog }
+    }))
 }
 
 /// The footer action of Create Droplet's Choose… under Destination Folder.
@@ -155,7 +188,7 @@ pub(crate) const CHOOSE_DROPLET_OUTPUT: &str = "chooseDropletOutput";
 
 /// Create Droplet's Destination Folder row (#15872): Choose… opens the folder picker ([`choose_droplet_output`]), and
 /// the chosen folder shows under it as a path label ending in a path separator; nothing shows before a folder is
-/// chosen. The `output` value opens empty, so OK with Destination on Folder and no folder chosen gets the "You must
+/// chosen. The `output` value opens empty if no folder was saved, so OK with Destination on Folder and no folder chosen gets the "You must
 /// choose a destination folder." alert of [`check`] (#13715). Automation sets `output` as before.
 fn droplet_output_row() -> Param {
     Param::custom("output", tl!("Output"), |ui, fields, context| {
@@ -219,6 +252,24 @@ pub(crate) fn choose_droplet_output(app: &mut PhotocraftApp, id: DialogId) {
 }
 
 const DROPLET_PATH_PICK: &str = "pickDropletPath";
+const DROPLET_SAVED_PATH: &str = "file.automate.createDroplet.savedPath";
+const DROPLET_SAVED_OUTPUT: &str = "file.automate.createDroplet.savedOutput";
+
+/// The two custom Choose rows are not SDK text rows. Keep their values only when OK
+/// successfully wrote a droplet, not when either picker answers.
+pub(super) fn keep_droplet_paths(ctx: &egui::Context, result: &ParamResult) {
+    use craft::ui::runtime::memory::{SaveKey, set_saved_value};
+    if result.key != CREATE_DROPLET {
+        return;
+    }
+    if let Some(path) = result.fields.text("path").filter(|path| !path.is_empty()) {
+        set_saved_value(ctx, &SaveKey::named(DROPLET_SAVED_PATH), Some(path.to_owned()));
+    }
+    if let Some(output) = result.fields.text("output") {
+        set_saved_value(ctx, &SaveKey::named(DROPLET_SAVED_OUTPUT), Some(output.to_owned()));
+    }
+}
+
 /// What Create Droplet's OK asks for, in the reference application's order and words (#13715).
 const NO_DROPLET_FILE: &str = "You must choose a file to save the droplet in.";
 const NO_DESTINATION_FOLDER: &str = "You must choose a destination folder.";

@@ -179,6 +179,9 @@ mod droplet_play_options_tests;
 mod droplet_save_in_tests;
 
 #[cfg(test)]
+mod droplet_sticky_settings_tests;
+
+#[cfg(test)]
 mod web_playback_tests {
     use std::sync::Arc;
 

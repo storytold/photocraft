@@ -2631,6 +2631,7 @@ pub(super) fn finish(
         if let Some(previous) = previous_brush {
             crate::paint_mouse::select_defined_brush(app, previous);
         }
+        super::file_forms::keep_droplet_paths(ctx, result);
         report_file_errors(app, command, r);
         crate::view_cmds::dialogs::photomerge_landed(app, &cmd, r);
         if command == "file.openExrParts"
