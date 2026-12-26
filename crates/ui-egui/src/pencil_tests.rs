@@ -147,6 +147,96 @@ fn shift_clicked_pencil_does_not_split_a_click_near_a_pixel_boundary() {
     assert_eq!(rgba(&app, 30, 30)[3], 1.0);
 }
 
+/// Zoomed in, a click anywhere inside pixel p paints an even tip around p's top-left corner, and a drag along the
+/// lower half of a row stays on it, also with the Eraser's Pencil mode painting from the history (#33053).
+#[test]
+fn even_sizes_paint_from_the_pixel_under_the_pointer() {
+    let columns_and_rows = |app: &PhotocraftApp| {
+        let painted_layer = layer(app);
+        let s = painted_layer.surface().unwrap();
+        let hit = |x: i32, y: i32| s.rgba(x, y)[3] > 0.0;
+        let columns: Vec<_> = (0..120).filter(|&x| (0..80).any(|y| hit(x, y))).collect();
+        let rows: Vec<_> = (0..80).filter(|&y| (0..120).any(|x| hit(x, y))).collect();
+        (columns, rows)
+    };
+    for size in [2, 4] {
+        let half = size / 2;
+        let rows: Vec<i32> = (20 - half..20 + half).collect();
+        for (fx, fy) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+            let mut app = app();
+            app.run("tools.setBrush", json!({"brush": {"size": size}})).unwrap();
+            drag(&mut app, &[(30.0 + fx, 20.0 + fy)], Modifiers::NONE);
+            assert_eq!(columns_and_rows(&app), ((30 - half..30 + half).collect(), rows.clone()), "size {size} at +{fx},+{fy}");
+        }
+        let mut app = app();
+        app.run("tools.setBrush", json!({"brush": {"size": size}})).unwrap();
+        drag(&mut app, &[(30.75, 20.75), (40.75, 20.75), (50.75, 20.75)], Modifiers::NONE);
+        assert_eq!(columns_and_rows(&app), ((30 - half..50 + half).collect(), rows), "size {size} drag");
+    }
+
+    let mut app = app();
+    app.run("paint.pencil", json!({"points": [[60.0, 40.0]], "size": 400})).unwrap();
+    app.run("history.setSource", json!({"state": 1})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.ui.tool = Tool::Eraser;
+    crate::paint_mouse::sync_tool_brush(&mut app);
+    app.run("tools.setBrush", json!({"brush": {"size": 2, "smoothing": {"amount": 0.0}}})).unwrap();
+    app.ui.tool_options.eraser_mode = "pencil".into();
+    app.ui.tool_options.erase_to_history = true;
+    drag(&mut app, &[(30.75, 20.75)], Modifiers::NONE);
+    assert_eq!(columns_and_rows(&app), (vec![29, 30], vec![19, 20]), "erase to history");
+}
+
+/// The Pencil-mode Eraser erasing to history, on a layer made after the source state, with the even size 2.
+fn erase_to_history_app() -> Box<PhotocraftApp> {
+    let mut app = app();
+    app.run("paint.pencil", json!({"points": [[60.0, 40.0]], "size": 400})).unwrap();
+    app.run("history.setSource", json!({"state": 1})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.ui.tool = Tool::Eraser;
+    crate::paint_mouse::sync_tool_brush(&mut app);
+    app.run("tools.setBrush", json!({"brush": {"size": 2, "smoothing": {"amount": 0.0}}})).unwrap();
+    app.ui.tool_options.eraser_mode = "pencil".into();
+    app.ui.tool_options.erase_to_history = true;
+    app
+}
+
+/// The ⇧-click line after an even-sized Erase to History stroke starts in the pixel the stroke ended in, whichever half
+/// of it the stroke was released in (#33053).
+#[test]
+fn a_shift_click_line_starts_where_an_even_erase_to_history_stroke_ended() {
+    for (fx, fy) in [(0.0, 0.0), (0.25, 0.25), (0.75, 0.75)] {
+        let mut app = erase_to_history_app();
+        drag(&mut app, &[(50.0 + fx, 20.0 + fy)], Modifiers::NONE);
+        drag(&mut app, &[(80.0 + fx, 20.0 + fy)], Modifiers::SHIFT);
+        let (id, p) = last(&app);
+        assert_eq!((id.as_str(), &p["eraseToHistory"]), ("paint.historyBrush", &json!(true)), "+{fx},+{fy}");
+        let painted_layer = layer(&app);
+        let s = painted_layer.surface().unwrap();
+        let hit = |x: i32, y: i32| s.rgba(x, y)[3] > 0.0;
+        // Size 2 around the corner (50, 20) to the corner (80, 20): pixels 49..=79 in x, 19..=20 in y.
+        assert!(hit(49, 19) && hit(49, 20) && hit(79, 19) && hit(79, 20), "+{fx},+{fy}: the line joins the stroke and ends at the click");
+        assert!(!hit(48, 19) && !hit(48, 20) && !hit(49, 18) && !hit(50, 18), "+{fx},+{fy}: the line starts one pixel up or left");
+    }
+}
+
+/// A tool key pressed during a Pencil-mode Erase to History stroke leaves the stroke on the grid it began on.
+#[test]
+fn an_even_erase_to_history_stroke_keeps_its_grid_after_a_tool_key() {
+    let mut app = erase_to_history_app();
+    tool_event(&mut app, ToolEvent::Down { x: 60.75, y: 40.75, pressure: 1.0 }, Modifiers::NONE);
+    app.ui.tool = Tool::Brush;
+    crate::paint_mouse::sync_tool_brush(&mut app);
+    app.run("tools.setBrush", json!({"brush": {"size": 90}})).unwrap();
+    tool_event(&mut app, ToolEvent::Up { x: 60.75, y: 40.75 }, Modifiers::NONE);
+    let painted_layer = layer(&app);
+    let s = painted_layer.surface().unwrap();
+    let hit = |x: i32, y: i32| s.rgba(x, y)[3] > 0.0;
+    let columns: Vec<_> = (0..120).filter(|&x| (0..80).any(|y| hit(x, y))).collect();
+    let rows: Vec<_> = (0..80).filter(|&y| (0..120).any(|x| hit(x, y))).collect();
+    assert_eq!((columns, rows), (vec![59, 60], vec![39, 40]));
+}
+
 #[test]
 fn ctrl_alt_drag_resizes_the_pencil_without_painting() {
     let mut app = app();

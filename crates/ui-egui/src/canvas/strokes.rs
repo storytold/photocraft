@@ -1044,7 +1044,7 @@ fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
 /// Pencil's pixel grid, as the start of the next ⇧-click line on the active document.
 fn set_stroke_end(app: &mut PhotocraftApp, d: &PaintStroke, smoothing: Option<&photocraft_paint::Smoothing>) {
     let mut end = brush_end(app, d, smoothing).or_else(|| d.points.last().copied()).unwrap_or([d.start[0], d.start[1], 1.0]);
-    let (sx, sy) = snap_aliased_tip(app, d.tool, end[0], end[1]);
+    let (sx, sy) = snap_aliased_tip(app, d.tool, d.history_params.as_ref(), end[0], end[1]);
     end[0] = sx;
     end[1] = sy;
     if let Some(st) = app.session.active() {
@@ -1190,25 +1190,45 @@ pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke, coal
     (if from_live { auto_erase_background } else { r.get("autoEraseBackground").and_then(serde_json::Value::as_bool) }, from_live)
 }
 
-/// Pencil (and a Pencil-mode Eraser) dabs sit on the pixel grid. Clicks anywhere inside one
-/// pixel must produce the same point, or a ⇧-click line changes with the sub-pixel position.
-pub(super) fn snap_aliased_tip(app: &PhotocraftApp, tool: Tool, x: f64, y: f64) -> (f64, f64) {
-    snap_press_tip(app, tool, false, x, y)
+/// The pointer's document point as a stroke of `tool` takes it: a Pencil's, or a Pencil-mode Eraser's (Erase to
+/// History too), of an even size counts from the pixel under the pointer ([`photocraft_engine::paint::pointer_on_grid`]).
+///
+/// An Eraser stroke that erases to history is a History Brush stroke from the press on: pass `Tool::HistoryBrush` with
+/// the `history_params` the stroke keeps from its press, which say whether it is Pencil-mode and its size, whatever
+/// tool and brush are current by then. Otherwise `history_params` is `None`.
+pub(super) fn aliased_point(app: &PhotocraftApp, tool: Tool, history_params: Option<&serde_json::Value>, x: f64, y: f64) -> (f64, f64) {
+    match aliased_size(app, tool, history_params) {
+        Some(size) => photocraft_engine::paint::pointer_on_grid(x, y, size),
+        None => (x, y),
+    }
 }
 
-/// [`snap_aliased_tip`] at a press, where the tool is still the Eraser though the stroke may turn into the History
-/// Brush (`history`, from `eraser_ui::planned_drag_tool`). That stroke paints with the session brush, not a stylus
-/// eraser's borrowed tip, so it snaps with the session brush's size.
-pub(super) fn snap_press_tip(app: &PhotocraftApp, tool: Tool, history: bool, x: f64, y: f64) -> (f64, f64) {
-    let pencil = tool == Tool::Pencil || crate::eraser_ui::pencil_mode(app, tool);
-    if !pencil {
-        return (x, y);
-    }
-    // The size the stroke paints: a stylus eraser's borrowed tip has its own, and an odd and an even size snap differently.
-    let borrowed = if tool == Tool::Eraser && !history { crate::stylus::Stylus::eraser_tip_brush(app) } else { None };
-    let size = borrowed.unwrap_or(&app.session.tools.brush).size;
+/// Pencil (and a Pencil-mode Eraser) dabs sit on the pixel grid. Clicks anywhere inside one
+/// pixel must produce the same point, or a ⇧-click line changes with the sub-pixel position.
+/// `tool` and `history_params` as for [`aliased_point`].
+pub(super) fn snap_aliased_tip(app: &PhotocraftApp, tool: Tool, history_params: Option<&serde_json::Value>, x: f64, y: f64) -> (f64, f64) {
+    let Some(size) = aliased_size(app, tool, history_params) else { return (x, y) };
     let (cx, cy) = photocraft_engine::paint::grid_center(x, y, size);
     (f64::from(cx), f64::from(cy))
+}
+
+/// The size of the aliased tip a stroke of `tool` paints with, `None` when the stroke isn't aliased: the Pencil's, the
+/// Eraser's in Pencil mode (the projected tip's with the stylus eraser, as in its stroke patch), and the Pencil-mode
+/// Erase to History stroke's as its press saved it.
+fn aliased_size(app: &PhotocraftApp, tool: Tool, history_params: Option<&serde_json::Value>) -> Option<f32> {
+    if tool == Tool::HistoryBrush {
+        let params = history_params?;
+        if params.get("pencil").and_then(serde_json::Value::as_bool) != Some(true) {
+            return None;
+        }
+        let size = params.get("size").and_then(serde_json::Value::as_f64).map(|size| size as f32);
+        return Some(size.unwrap_or(app.session.tools.brush.size));
+    }
+    if tool != Tool::Pencil && !crate::eraser_ui::pencil_mode(app, tool) {
+        return None;
+    }
+    let projected = if tool == Tool::Eraser { crate::stylus::Stylus::eraser_tip_brush(app) } else { None };
+    Some(projected.unwrap_or(&app.session.tools.brush).size)
 }
 
 /// "mask" when the Layers panel targets (or the canvas shows) the active layer's mask, or the layer

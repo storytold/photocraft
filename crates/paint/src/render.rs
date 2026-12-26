@@ -141,6 +141,16 @@ pub fn grid_center(x: f64, y: f64, diameter: f32) -> (f32, f32) {
     (snap(x) as f32, snap(y) as f32)
 }
 
+/// The pointer at (`x`, `y`) as the point an aliased (Pencil) stroke of `diameter` pixels goes through, for
+/// [`grid_center`] and [`grid_square`]. An even size sits on a pixel corner, for the pointer always the top-left one of
+/// the pixel under it, as in the reference application: half a pixel less makes that the nearest corner everywhere
+/// inside the pixel. A whole stroke moves by the same amount, so a drag keeps the line it was drawn on.
+pub fn pointer_on_grid(x: f64, y: f64, diameter: f32) -> (f64, f64) {
+    // Just under half, so a pointer on a pixel edge is no tie: a mirrored one would round to the other side.
+    let shift = if grid_center(0.0, 0.0, diameter).0 == 0.0 { 0.5 - 1e-6 } else { 0.0 };
+    (x - shift, y - shift)
+}
+
 /// An enlarged thin ellipse can have an even major diameter but an odd minor one. Snap each
 /// rotated extent independently so the old circular anchoring cannot leave every pixel outside.
 /// Brush Projection retains its existing center: these extents do not include its compression.

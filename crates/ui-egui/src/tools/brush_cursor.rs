@@ -98,6 +98,28 @@ pub(crate) fn aliased(app: &PhotocraftApp, tool: Tool) -> Option<(f32, bool)> {
     (tool == Tool::Pencil || crate::eraser_ui::pencil_mode(app, tool)).then_some((brush.size, false))
 }
 
+/// The whole-pixel cell the [`aliased`] tip of `size` fills with the pointer at `at`, in document coordinates, and
+/// whether it is outlined as a disc: from 4 px up, but not the Eraser's `block` nor a square brush tip.
+pub(crate) fn aliased_cell(app: &PhotocraftApp, at: Point, size: f32, block: bool) -> (Rect, bool) {
+    use photocraft_engine::paint::{block_square, grid_center, grid_square, pointer_on_grid};
+    // The Block's square is the one it erases around the pointer (#17667). A square tip the brush itself carries fills
+    // such a block too, around the grid point the press snaps to (`snap_aliased_tip`).
+    let square_tip = !block && app.session.tools.brush.square;
+    let [x0, y0, x1, y1] = if block {
+        block_square(at.x, at.y, size)
+    } else {
+        let (x, y) = pointer_on_grid(at.x, at.y, size);
+        if square_tip {
+            let (x, y) = grid_center(x, y, size);
+            block_square(f64::from(x), f64::from(y), size)
+        } else {
+            grid_square(x, y, size)
+        }
+    };
+    let round = !block && !square_tip && crate::canvas::cursor_policy::pencil_tip_is_round(size);
+    (Rect::new(x0, y0, x1, y1), round)
+}
+
 /// Whether Caps Lock swaps the Precise crosshair of `tool` for the Normal Brush Tip ring: not for the aliased tips,
 /// which [`cursor`] builds with `caps_lock_precise(false)` under Precise.
 pub(crate) fn caps_lock_swaps_precise(app: &PhotocraftApp, tool: Tool) -> bool {
@@ -222,8 +244,9 @@ fn pixel_footprint(app: &mut PhotocraftApp, at: Point, view: &CanvasView, pixels
         app.aliased_outline = Some(AliasedOutline { key, rings });
     }
     let rings = app.aliased_outline.as_ref()?.rings.as_ref()?;
-    // The dab lands on the pixel grid, so its pixels move by whole ones.
-    let ((cx, cy), (ox, oy)) = (photocraft_paint::grid_center(at.x, at.y, size), photocraft_paint::grid_center(0.0, 0.0, size));
+    // The dab lands on the pixel grid, where the press puts it (`strokes::aliased_point`), so its pixels move by whole ones.
+    let (x, y) = photocraft_paint::pointer_on_grid(at.x, at.y, size);
+    let ((cx, cy), (ox, oy)) = (photocraft_paint::grid_center(x, y, size), photocraft_paint::grid_center(0.0, 0.0, size));
     let (dx, dy) = (f64::from(cx - ox), f64::from(cy - oy));
     // In an upright view every side lies on whole device pixels, so the line stays crisp at any zoom.
     let snap = |p: Point| {
@@ -572,20 +595,8 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroke: Opti
         // The whole-pixel cell the dab fills at the pointer; without a pointer there is nothing to outline.
         let Some(pointer) = cx.pointer.as_ref() else { return arrow };
         let at = space.view.to_doc(pointer.pos);
-        // The Block's square is the one it erases around the pointer (#17667). A square tip the brush itself carries fills
-        // such a block too, around the grid point the press snaps to (`snap_aliased_tip`).
-        let square_tip = !block && app.session.tools.brush.square;
-        let [x0, y0, x1, y1] = if block {
-            photocraft_engine::paint::block_square(at.x, at.y, size)
-        } else if square_tip {
-            let (x, y) = photocraft_engine::paint::grid_center(at.x, at.y, size);
-            photocraft_engine::paint::block_square(f64::from(x), f64::from(y), size)
-        } else {
-            photocraft_engine::paint::grid_square(at.x, at.y, size)
-        };
-
-        let round = !block && !square_tip && crate::canvas::cursor_policy::pencil_tip_is_round(size);
-        let tip = BrushTip::new(f64::from(size), BrushTipOutline::pixels(Rect::new(x0, y0, x1, y1), round));
+        let (cell, round) = aliased_cell(app, at, size, block);
+        let tip = BrushTip::new(f64::from(size), BrushTipOutline::pixels(cell, round));
         // The Eraser's Block square stays as it is with Caps Lock on; Brush and Pencil mode and the Pencil keep
         // the precise crosshair (#17697). Under Precise, Caps Lock would swap to the Normal Brush Tip; the Pencil and
         // the Eraser's Pencil mode keep Precise's crosshair.
@@ -603,7 +614,6 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroke: Opti
                 app.tip_cell = Some(TipFootprint::Pixels(path));
                 return pencil_cross(tone);
             }
-            let cell = Rect::new(x0, y0, x1, y1);
             let square_pixels = (space.view.aspect - 1.0).abs() <= f64::EPSILON;
             let boxed = space.view.axis_aligned() && (!round || square_pixels);
             app.tip_cell = Some(TipFootprint::Cell(TipCellOutline { cell, round, boxed }));

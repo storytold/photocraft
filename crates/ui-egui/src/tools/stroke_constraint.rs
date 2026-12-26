@@ -222,12 +222,13 @@ pub(crate) fn show_line_preview(ui: &mut egui::Ui, app: &crate::PhotocraftApp, c
     }
 }
 
-/// The outline the line preview draws for the footprint at `pointer`: the Eraser's Block as a square, along its own
-/// path in a view turned by other than a multiple of 90°, and the other tools' footprints as discs.
+/// The outline the line preview draws for the footprint at `pointer`: the Eraser's Block and a Pencil tip that paints a
+/// square (up to 3 px, or a square brush tip) as that square, along its own path in a view turned by other than a
+/// multiple of 90°, and the other footprints as discs.
 fn line_preview_outline(app: &crate::PhotocraftApp, tool: Tool, pointer: Point) -> Option<crate::tools::brush_feedback::TipCellOutline> {
     let footprint = line_preview_footprint_cell(app, tool, pointer)?;
-    let boxed = !footprint.block || crate::canvas::document_display::active_view(app).is_none_or(|view| view.axis_aligned());
-    Some(crate::tools::brush_feedback::TipCellOutline { cell: footprint.cell, round: !footprint.block, boxed })
+    let boxed = footprint.round || crate::canvas::document_display::active_view(app).is_none_or(|view| view.axis_aligned());
+    Some(crate::tools::brush_feedback::TipCellOutline { cell: footprint.cell, round: footprint.round, boxed })
 }
 
 /// Whether the line preview for `tool` draws the brush footprint: exactly when the painting cursor shows no tip.
@@ -237,27 +238,27 @@ pub(crate) fn line_preview_footprint(app: &crate::PhotocraftApp, tool: Tool) -> 
 }
 
 /// The footprint the Shift line preview draws at `pointer`, in document coordinates. Eraser Block
-/// uses the same zoom-sized, independently rounded square as its cursor and stroke; ordinary
-/// brush-shaped tools retain their stored brush-size square.
+/// uses the same zoom-sized, independently rounded square as its cursor and stroke, the Pencil and the
+/// Eraser's Pencil mode the whole pixels a click there fills; ordinary brush-shaped tools retain their
+/// stored brush-size square.
 fn line_preview_footprint_cell(app: &crate::PhotocraftApp, tool: Tool, pointer: Point) -> Option<LinePreviewFootprint> {
     if !line_preview_footprint(app, tool) {
         return None;
     }
-    let (size, block) = crate::tools::brush_cursor::aliased(app, tool).unwrap_or((app.session.tools.brush.size, false));
-    if block {
-        let [x0, y0, x1, y1] = photocraft_engine::paint::block_square(pointer.x, pointer.y, size);
-        return Some(LinePreviewFootprint { cell: Rect::new(x0, y0, x1, y1), block });
-    }
-    let half = f64::from(size) / 2.0;
-    Some(LinePreviewFootprint { cell: Rect::new(pointer.x - half, pointer.y - half, pointer.x + half, pointer.y + half), block })
+    let Some((size, block)) = crate::tools::brush_cursor::aliased(app, tool) else {
+        let half = f64::from(app.session.tools.brush.size) / 2.0;
+        return Some(LinePreviewFootprint { cell: Rect::new(pointer.x - half, pointer.y - half, pointer.x + half, pointer.y + half), round: true });
+    };
+    let (cell, round) = crate::tools::brush_cursor::aliased_cell(app, pointer, size, block);
+    Some(LinePreviewFootprint { cell, round })
 }
 
-/// The footprint of the line preview: its cell, and whether it is the Eraser's square Block (drawn as a square,
-/// where the other tools' footprints are drawn as discs).
+/// The footprint of the line preview: its cell, and whether it is outlined as a disc. The Eraser's Block and a Pencil
+/// tip that paints a square (up to 3 px, or a square brush tip) are not; the other tools' footprints are discs.
 #[derive(Clone, Copy, Debug)]
 struct LinePreviewFootprint {
     cell: Rect,
-    block: bool,
+    round: bool,
 }
 
 /// Whether the line preview draws the brush footprint: only while the painting cursor shows no tip. Caps Lock swaps
@@ -347,6 +348,76 @@ mod tests {
             assert_eq!([eraser.x0, eraser.y0, eraser.x1, eraser.y1], [pointer.x - 20.0, pointer.y - 20.0, pointer.x + 20.0, pointer.y + 20.0]);
             assert!(line_preview_outline(&app, Tool::Eraser, pointer).unwrap().round, "Eraser Brush mode keeps the disc");
             app.ui.tool_options.eraser_mode = "block".into();
+        }
+    }
+
+    /// The Pencil's footprint is the pixels a click there fills, wherever in its pixel the pointer is (#33053).
+    #[test]
+    fn line_preview_pencil_cell_is_the_pixels_a_click_fills() {
+        let mut app = app();
+        app.run("prefs.set", json!({"path": "cursors.painting", "value": "standard"})).unwrap();
+        app.ui.tool = Tool::Pencil;
+        app.session.tools.brush.size = 2.0;
+        for at in [0.25, 0.75] {
+            let cell = line_preview_footprint_cell(&app, Tool::Pencil, Point::new(30.0 + at, 20.0 + at)).unwrap().cell;
+            assert_eq!([cell.x0, cell.y0, cell.x1, cell.y1], [29.0, 19.0, 31.0, 21.0], "+{at}");
+        }
+    }
+
+    /// The Pencil's preview is outlined in the shape the click paints, as its cursor is: a square up to 3 px or with a
+    /// square brush tip, a disc from 4 px.
+    #[test]
+    fn line_preview_pencil_outline_has_the_shape_a_click_paints() {
+        let mut app = app();
+        app.run("prefs.set", json!({"path": "cursors.painting", "value": "standard"})).unwrap();
+        app.ui.tool = Tool::Pencil;
+        let pointer = Point::new(30.25, 20.75);
+        for (size, square, round) in [(2.0, false, false), (3.0, false, false), (4.0, false, true), (9.0, false, true), (9.0, true, false), (2.0, true, false)]
+        {
+            app.session.tools.brush.size = size;
+            app.session.tools.brush.square = square;
+            let outline = line_preview_outline(&app, Tool::Pencil, pointer).unwrap();
+            assert_eq!(outline.round, round, "size {size}, square tip {square}");
+        }
+    }
+
+    /// A square brush tip's preview covers the pixels a click there fills, which are not centred on the pointer.
+    #[test]
+    fn line_preview_square_pencil_tip_covers_the_pixels_a_click_fills() {
+        for size in [2.0, 9.0, 24.0] {
+            let mut app = app();
+            app.run("prefs.set", json!({"path": "cursors.painting", "value": "standard"})).unwrap();
+            app.run("layer.new.layer", json!({})).unwrap();
+            app.ui.tool = Tool::Pencil;
+            app.session.tools.brush.size = size;
+            app.session.tools.brush.square = true;
+            let pointer = Point::new(30.25, 30.75);
+            let outline = line_preview_outline(&app, Tool::Pencil, pointer).unwrap();
+            let none = egui::Modifiers::NONE;
+            tool_event(&mut app, ToolEvent::Down { x: pointer.x, y: pointer.y, pressure: 1.0 }, none);
+            tool_event(&mut app, ToolEvent::Up { x: pointer.x, y: pointer.y }, none);
+            let st = app.session.active().unwrap();
+            let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+            for (x, y) in (0..64).flat_map(|x| (0..64).map(move |y| (x, y))) {
+                let inside = outline.cell.contains(Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5));
+                assert_eq!(surface.rgba(x, y)[3] > 0.0, inside, "{size} px: pixel ({x}, {y})");
+            }
+        }
+    }
+
+    /// In a turned view a square Pencil preview is drawn along the turned square, not as the upright box around it.
+    #[test]
+    fn line_preview_square_pencil_outline_turns_with_the_view() {
+        let mut h = crate::guide_cursor_tests::harness(Tool::Pencil);
+        h.state_mut().run("prefs.set", json!({"path": "cursors.painting", "value": "standard"})).unwrap();
+        h.state_mut().session.tools.brush.size = 3.0;
+        for (rotation, upright) in [(0.0, true), (45.0, false)] {
+            let view = &mut h.state_mut().ui.views[0];
+            view.rotation = rotation;
+            view.clear_pending();
+            h.run_steps(2);
+            let outline = line_preview_outline(h.state(), Tool::Pencil, Point::new(100.0, 150.0)).unwrap();
+            assert_eq!(outline.boxed, upright, "view turned {rotation} degrees");
         }
     }
 

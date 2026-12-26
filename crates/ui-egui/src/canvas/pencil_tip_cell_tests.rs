@@ -111,6 +111,26 @@ fn a_hidden_pointer_shows_the_tip_cell_outline() {
     }
 }
 
+/// An even size's outline is round the pixels a click paints, wherever inside its pixel the pointer is (#33053).
+#[test]
+fn an_even_tip_outlines_the_pixels_the_click_paints() {
+    let mut h = harness(Tool::Pencil);
+    h.state_mut().session.tools.brush.size = 2.0;
+    let v = &mut h.state_mut().ui.views[0];
+    v.zoom = 32.0;
+    v.center = [100.0, 150.0];
+    v.clear_pending();
+    h.run_steps(2);
+    hover(&mut h, 99.0, 150.0, Modifiers::NONE);
+    hover(&mut h, 100.75, 150.75, Modifiers::NONE);
+    let marks = marks_around(&h, screen(&h, 100.75, 150.75), cell_width(&h, Tool::Pencil) + HALO);
+    assert!(!marks.is_empty(), "the tip's outline shows");
+    for points in &marks {
+        // Pixels 99 and 100, so the square's middle is the corner between them.
+        assert!(Rect::from_points(points).center().distance(screen(&h, 100.0, 150.0)) < 2.0, "{points:?}");
+    }
+}
+
 /// In a view turned 45°, the outline follows the turned cell: a square's edges run along the cell's slanted edges, not
 /// an upright box around it, and a disc is no wider than the cell.
 #[test]
