@@ -1,11 +1,14 @@
 //! Glyphs panel support: the characters a face maps (its `cmap`), Photoshop's "Show" categories,
 //! and small glyph previews.
 
+use std::collections::{HashMap, HashSet};
+
 use parley::fontique::{FontStyle, FontWeight, FontWidth};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::TextLayer;
 use photocraft_doc::text::{CharStyle, FontFeature, TextRun};
 use photocraft_geom::Affine;
+use skrifa::instance::{LocationRef, NormalizedCoord, Size};
 use skrifa::raw::TableProvider;
 use skrifa::raw::tables::gsub::{SingleSubst, SubstitutionLookup, SubstitutionSubtables};
 use skrifa::{GlyphId, MetadataProvider};
@@ -80,33 +83,63 @@ impl FontDb {
     /// Characters mapped by the face of `family` nearest to `weight`/`italic`, ascending
     /// (controls and whitespace other than the space excluded). Empty for an unknown family.
     pub fn charmap(&mut self, family: &str, weight: u16, italic: bool) -> Vec<char> {
-        let Some(info) = self.family_info(family) else {
-            return Vec::new();
-        };
-        let fonts = info.fonts();
-        let Some(font) = fonts.iter().min_by_key(|f| {
-            let it = !matches!(f.style(), parley::fontique::FontStyle::Normal);
-            (u32::from(it != italic) * 10_000) + (f.weight().value() - f32::from(weight)).abs() as u32
-        }) else {
-            return Vec::new();
-        };
-        let Some(blob) = font.load(Some(&mut self.fcx.source_cache)) else {
-            return Vec::new();
-        };
-        let Ok(fr) = skrifa::FontRef::from_index(blob.as_ref(), font.index()) else {
-            return Vec::new();
-        };
-        let mut out: Vec<char> = fr
-            .charmap()
-            .mappings()
-            .filter(|(_, g)| g.to_u32() != 0)
-            .filter_map(|(u, _)| char::from_u32(u))
-            .filter(|c| *c == ' ' || !(c.is_control() || c.is_whitespace() || ('\u{FE00}'..='\u{FE0F}').contains(c)))
-            .collect();
-        out.sort_unstable();
-        out.dedup();
-        out
+        self.with_face(family, weight, italic, |font| {
+            let mut out: Vec<char> = mapped_chars(font).map(|(c, _)| c).filter(|c| is_listed(*c)).collect();
+            out.sort_unstable();
+            out.dedup();
+            out
+        })
+        .unwrap_or_default()
     }
+
+    /// `read` on the face of `family` nearest to `weight`/`italic`. `None` for an unknown family or an unreadable face.
+    fn with_face<T>(&mut self, family: &str, weight: u16, italic: bool, read: impl FnOnce(&skrifa::FontRef<'_>) -> T) -> Option<T> {
+        let info = self.family_info(family)?;
+        let font = info.fonts().iter().min_by_key(|f| {
+            let it = !matches!(f.style(), FontStyle::Normal);
+            (u32::from(it != italic) * 10_000) + (f.weight().value() - f32::from(weight)).abs() as u32
+        })?;
+        let blob = font.load(Some(&mut self.fcx.source_cache))?;
+        let font = skrifa::FontRef::from_index(blob.as_ref(), font.index()).ok()?;
+        Some(read(&font))
+    }
+}
+
+/// The characters `font` maps to a glyph other than glyph 0, with that glyph's id.
+fn mapped_chars<'a>(font: &skrifa::FontRef<'a>) -> impl Iterator<Item = (char, u32)> + use<'a> {
+    font.charmap().mappings().filter(|(_, g)| g.to_u32() != 0).filter_map(|(u, g)| Some((char::from_u32(u)?, g.to_u32())))
+}
+
+/// Whether [`FontDb::charmap`] lists `c`: no controls, no whitespace but the space, no variation selectors.
+fn is_listed(c: char) -> bool {
+    c == ' ' || !(c.is_control() || c.is_whitespace() || is_variation_selector(c))
+}
+
+fn is_variation_selector(c: char) -> bool {
+    ('\u{FE00}'..='\u{FE0F}').contains(&c)
+}
+
+/// The glyphs of the face `style` selects that no character of [`FontDb::charmap_for_style`] maps to (#30302), in
+/// glyph order and without glyph 0. Each has the first character that can stand in text for it, which is a wider or
+/// narrower space, or `None`: the glyph has no character, or only a control character, a line break or a variation
+/// selector. Empty for an unknown family.
+pub fn unlisted_glyphs(engine: &mut crate::TextEngine, style: &CharStyle) -> Vec<(u32, Option<char>)> {
+    let Some((layout, _)) = probe_layout(engine, style, 16.0) else { return Vec::new() };
+    let Some(font) = layout.faces.first().and_then(|face| skrifa::FontRef::from_index(face.font.data.as_ref(), face.font.index).ok()) else {
+        return Vec::new();
+    };
+    let count = font.maxp().map_or(0, |maxp| u32::from(maxp.num_glyphs()));
+    let mut listed = HashSet::new();
+    let mut spaces = HashMap::new();
+    for (c, glyph) in mapped_chars(&font) {
+        if is_listed(c) {
+            listed.insert(glyph);
+        } else if !(c.is_control() || is_variation_selector(c) || matches!(c, '\u{2028}' | '\u{2029}')) {
+            let first = spaces.entry(glyph).or_insert(c);
+            *first = c.min(*first);
+        }
+    }
+    (1..count).filter(|glyph| !listed.contains(glyph)).map(|glyph| (glyph, spaces.get(&glyph).copied())).collect()
 }
 
 /// The GSUB features whose substitutes are a glyph's alternates, in the order a glyph's alternates are listed:
@@ -249,21 +282,66 @@ fn substitute(lookup: &SubstitutionLookup<'_>, glyph: GlyphId) -> Substitute {
 /// the baseline at 80 % of the box: (width = height = `px`, alpha bytes).
 pub fn preview(engine: &mut crate::TextEngine, style: &CharStyle, c: char, px: u32) -> (u32, Vec<u8>) {
     let px = px.clamp(4, 512);
+    draw(&char_layout(engine, style, c, px as f32), px)
+}
+
+/// The same preview of the glyph `id` of the face `style` selects, which needs no character. `None` when the face
+/// has no such glyph or cannot be read.
+pub fn preview_glyph(engine: &mut crate::TextEngine, style: &CharStyle, id: u32, px: u32) -> Option<(u32, Vec<u8>)> {
+    let px = px.clamp(4, 512);
+    // The face as shaping sets it up (variations, synthetic bold and slant), with the glyph in the probe's place.
+    let (mut layout, mut glyph) = probe_layout(engine, style, px as f32)?;
+    let face = layout.faces.first()?;
+    let font = skrifa::FontRef::from_index(face.font.data.as_ref(), face.font.index).ok()?;
+    let coords: Vec<NormalizedCoord> = face.coords.iter().map(|&c| NormalizedCoord::from_bits(c)).collect();
+    let advance = font.glyph_metrics(Size::new(face.size_px), LocationRef::new(&coords)).advance_width(GlyphId::new(id))?;
+    let line = layout.lines.first_mut()?;
+    (glyph.id, glyph.x) = (id, 0.0);
+    (line.x0, line.x1) = (0.0, advance);
+    layout.glyphs = vec![glyph];
+    layout.glyph_ranges.truncate(1);
+    Some(draw(&layout, px))
+}
+
+/// One character of the face `style` selects, laid out at `px` pixels per em, and the glyph it became. That glyph's
+/// face is the layout's first. `None` for an unknown family or a face that maps no visible character.
+fn probe_layout(engine: &mut crate::TextEngine, style: &CharStyle, px: f32) -> Option<(crate::TextLayout, crate::layout::PlacedGlyph)> {
+    let mut named = style.clone();
+    engine.fonts.select_named_face(&mut named);
+    let probe = engine.fonts.with_face(&named.font_family, named.weight, named.italic, |font| {
+        // A letter where there is one: shaping can send symbols to another font.
+        let charmap = font.charmap();
+        let letter = ['A', 'a', '0'].into_iter().find(|c| charmap.map(*c).is_some_and(|g| g.to_u32() != 0));
+        letter.or_else(|| mapped_chars(font).map(|(c, _)| c).find(|c| *c != ' ' && is_listed(*c)))
+    })??;
+    let mut layout = char_layout(engine, style, probe, px);
+    let mut glyph = *layout.glyphs.first()?;
+    layout.faces = vec![layout.faces.get(glyph.face as usize)?.clone()];
+    glyph.face = 0;
+    Some((layout, glyph))
+}
+
+/// `c` alone in `style`, upright and undecorated, at `px` pixels per em.
+fn char_layout(engine: &mut crate::TextEngine, style: &CharStyle, c: char, px: f32) -> crate::TextLayout {
     let text = c.to_string();
     let mut st = style.clone();
-    st.size_pt = px as f32 * 0.72;
+    st.size_pt = px * 0.72;
     st.underline = false;
     st.strikethrough = false;
     st.tracking = 0.0;
     st.baseline_shift_pt = 0.0;
     let layer = TextLayer { runs: vec![TextRun { len: text.len(), style: st }], text, ..Default::default() };
-    let layout = engine.layout(&layer, 72.0);
+    engine.layout(&layer, 72.0)
+}
+
+/// `layout` in a `px`-pixel box, as [`preview`] places it.
+fn draw(layout: &crate::TextLayout, px: u32) -> (u32, Vec<u8>) {
     let w = layout.bounds().map_or(0.0, |b| b[2] - b[0]);
     let x0 = layout.bounds().map_or(0.0, |b| b[0]);
     let tx = (px as f32 - w) / 2.0 - x0;
     let fmt = PixelFormat::new(ColorMode::Rgb, SampleType::U8, true);
     let r = crate::render::rasterize_warped(
-        &layout,
+        layout,
         &Affine::translate(f64::from(tx), f64::from(px as f32 * 0.78)),
         fmt,
         photocraft_doc::text::AntiAlias::Smooth,
@@ -314,5 +392,15 @@ mod tests {
         assert!(ink > 20 * 255, "{ink}");
         let (_, sp) = preview(&mut eng, &st, ' ', 32);
         assert!(sp.iter().all(|&v| v == 0));
+    }
+
+    #[test]
+    fn a_glyph_id_draws_what_its_character_draws() {
+        let mut eng = crate::TextEngine::new();
+        // A weight off the variable face's default, so the coordinates count too (#30302).
+        let st = CharStyle { font_family: crate::fonts::DEFAULT_FAMILY.into(), weight: 700, ..Default::default() };
+        let id = eng.fonts.with_face(crate::fonts::DEFAULT_FAMILY, 700, false, |font| font.charmap().map('W').unwrap().to_u32()).unwrap();
+        assert_eq!(preview_glyph(&mut eng, &st, id, 32), Some(preview(&mut eng, &st, 'W', 32)));
+        assert_eq!(preview_glyph(&mut eng, &st, u32::MAX, 32), None);
     }
 }

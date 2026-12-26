@@ -34,19 +34,33 @@ fn in_category(c: char, category: &str) -> bool {
 }
 
 impl GlyphSource for PhotoGlyphs {
-    /// The face's mapped characters in the category; the engine lists no unencoded glyphs.
+    /// The face's mapped characters in the category. The entire font also has every other glyph but glyph 0: the wider
+    /// and narrower spaces as characters, then the glyphs without a character by id (#30302).
     fn cells(&self, family: &str, style: &str, category: &str) -> Vec<GlyphCell> {
         let st = char_style_for(family, style);
-        let charmap = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.charmap_for_style(&st);
-        charmap.into_iter().filter(|c| category == CATEGORIES[0] || in_category(*c, category)).map(GlyphCell::Char).collect()
+        let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+        let mut chars = eng.fonts.charmap_for_style(&st);
+        if category != CATEGORIES[0] {
+            drop(eng);
+            return chars.into_iter().filter(|c| in_category(*c, category)).map(GlyphCell::Char).collect();
+        }
+        let unlisted = photocraft_text::glyphs::unlisted_glyphs(&mut eng, &st);
+        drop(eng);
+        chars.extend(unlisted.iter().filter_map(|(_, c)| *c));
+        chars.sort_unstable();
+        let unencoded = unlisted.into_iter().filter(|(_, c)| c.is_none()).map(|(id, _)| GlyphCell::Glyph(id));
+        chars.into_iter().map(GlyphCell::Char).chain(unencoded).collect()
     }
 
     fn glyph(&self, family: &str, style: &str, cell: GlyphCell, px: u32) -> Option<egui::ColorImage> {
-        let GlyphCell::Char(c) = cell else { return None };
         let st = char_style_for(family, style);
         let (n, alpha) = {
             let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
-            photocraft_text::glyphs::preview(&mut eng, &st, c, px)
+            match cell {
+                GlyphCell::Char(c) => photocraft_text::glyphs::preview(&mut eng, &st, c, px),
+                GlyphCell::Glyph(id) => photocraft_text::glyphs::preview_glyph(&mut eng, &st, id, px)?,
+                _ => return None,
+            }
         };
         if n == 0 {
             return None;
@@ -118,10 +132,13 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         type_tool::finish_font_state(app, fonts);
         app.ui.type_panels.glyph_face = Some((family, style));
     }
-    if let Some(GlyphCell::Char(c)) = out.activated
-        && !insert(app, &c.to_string())
-    {
-        app.ui.status = tl!("Select a type layer or click into text to insert glyphs").into();
+    match out.activated {
+        Some(GlyphCell::Char(c)) if !insert(app, &c.to_string()) => {
+            app.ui.status = tl!("Select a type layer or click into text to insert glyphs").into();
+        }
+        // Text is stored as characters, so there is nothing to store for a glyph without one.
+        Some(GlyphCell::Glyph(_)) => app.ui.status = tl!("This glyph has no character, so it cannot be inserted into text").into(),
+        _ => {}
     }
 }
 
@@ -141,6 +158,10 @@ pub(crate) fn insert(app: &mut PhotocraftApp, g: &str) -> bool {
     }
     true
 }
+
+#[cfg(test)]
+#[path = "glyphs_unencoded_tests.rs"]
+mod unencoded_tests;
 
 #[cfg(test)]
 mod tests {
