@@ -790,8 +790,10 @@ impl PhotocraftApp {
         {
             self.reveal_selection_edges();
         }
-        // A legacy ⌥⌘ channel key that loaded nothing more than half selected warns (#18436); as a job, `jobs_ui` does if its document is still shown.
         if let Ok(result) = result {
+            self.target_added_filter_mask(id, result);
+            // A legacy ⌥⌘ channel key that loaded nothing more than half selected warns (#18436); as a job, `jobs_ui` does if its document is
+            // still shown.
             crate::shortcut_dispatch::warn_weak_channel_load(self, id, result);
         }
         self.select_attached_type_path(id, result);
