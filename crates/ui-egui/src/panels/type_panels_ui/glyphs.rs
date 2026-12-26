@@ -72,18 +72,23 @@ pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool) {
     (face(app), can_insert(app))
 }
 
-/// Font family and style the panel shows: its own choice, else the font at the caret or the selection's start.
-/// The style is the engine's untranslated `fontStyle`, as in the panel's style list.
+/// Font family and style the panel shows: its own choice, else the font at the caret or the selection's start,
+/// or without a text edit the layer's first. The style is the engine's untranslated `fontStyle`, as in the panel's style list.
 fn face(app: &PhotocraftApp) -> (String, String) {
     // PLAN: assumed `TypePanelsUi.glyph_face: Option<(String, String)>` (panels-w42), the panel's own pick.
     if let Some((family, style)) = &app.ui.type_panels.glyph_face {
         return (family.clone(), if style.is_empty() { "Regular".into() } else { style.clone() });
     }
     if let Some((st, _)) = type_tool::styles_at(app) {
-        let style = type_tool::selected_style(&st);
-        return (if st.font_family.is_empty() { photocraft_text::fonts::DEFAULT_FAMILY.into() } else { st.font_family }, style);
+        return font_of(&st);
     }
     (photocraft_text::fonts::DEFAULT_FAMILY.into(), "Regular".into())
+}
+
+/// The family and style of `st`, as the panel names them.
+fn font_of(st: &photocraft_doc::text::CharStyle) -> (String, String) {
+    let family = if st.font_family.is_empty() { photocraft_text::fonts::DEFAULT_FAMILY } else { &st.font_family };
+    (family.into(), type_tool::selected_style(st))
 }
 
 /// Whether a glyph has somewhere to go: a text edit, or an active type layer.
@@ -121,36 +126,38 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         app.ui.type_panels.glyph_face = Some((family.clone(), style.clone()));
     }
-    // The panel's own pick and a font chosen for the next typed character go along with the glyph (#30288). Otherwise
-    // the panel shows the font of the text there, which the glyph takes with its other settings (a weight slider value).
-    let chosen = app.ui.type_panels.glyph_face.is_some() || app.ui.type_insertion_style.as_ref().is_some_and(|p| !p.show_run_font);
     if let Some(GlyphCell::Char(c)) = out.activated
-        && !insert(app, &c.to_string(), chosen.then_some((&family, &style)))
+        && !insert(app, &c.to_string(), Some((&family, &style)))
     {
         app.ui.status = tl!("Select a type layer or click into text to insert glyphs").into();
     }
 }
 
-/// Whether the text edit's selection has several fonts. A glyph over it takes the first one.
-fn several_fonts_selected(app: &PhotocraftApp) -> bool {
-    let Some((_, Some([a, b]))) = type_tool::target(app) else { return false };
+/// Whether a glyph in the font `family` and `style` must bring it along (#30288). Not where the text has that font: the
+/// glyph takes it with its other settings (a weight slider value). Nor over a selection with several fonts, where it
+/// takes the first one.
+fn brings_font(app: &PhotocraftApp, (family, style): (&str, &str)) -> bool {
     let Some(text) = type_tool::target_text(app) else { return false };
-    let byte = |chars: usize| text.text.char_indices().nth(chars).map_or(text.text.len(), |(at, _)| at);
-    let (a, b) = (byte(a), byte(b));
+    let len = text.text.len();
+    let byte = |chars: usize| text.text.char_indices().nth(chars).map_or(len, |(at, _)| at);
+    let (a, b) = app.ui.text_edit.as_ref().map_or((len, len), |ed| (byte(ed.caret.min(ed.anchor)), byte(ed.caret.max(ed.anchor))));
+    // A caret takes the font before it, at the start the one after it, as `type.insertText` does.
+    let (a, b) = if a < b { (a, b) } else { (a.saturating_sub(1), a.max(1)) };
     let mut end = 0;
     let mut fonts = text.char_runs().into_iter().filter_map(|run| {
         let start = end;
         end += run.len;
-        (start < b && end > a).then(|| (type_tool::selected_style(&run.style), run.style.font_family))
+        // Empty text has one empty run: the font of what is typed first.
+        (len == 0 || (start < b && end > a)).then(|| font_of(&run.style))
     });
-    fonts.next().is_some_and(|first| fonts.any(|other| other != first))
+    fonts.next().is_some_and(|first| (first.0.as_str(), first.1.as_str()) != (family, style) && fonts.all(|other| other == first))
 }
 
 /// Inserts `g` into the type being edited (replacing the selection), else at the end of the active type layer, in
 /// `font` (a family and style; default, and over a selection with several fonts: the font there). Returns whether it
 /// was inserted.
 pub(crate) fn insert(app: &mut PhotocraftApp, g: &str, font: Option<(&str, &str)>) -> bool {
-    let font = font.filter(|_| !several_fonts_selected(app));
+    let font = font.filter(|font| brings_font(app, *font));
     let mut p = if let Some(ed) = app.ui.text_edit.clone() {
         let (a, b) = (ed.caret.min(ed.anchor), ed.caret.max(ed.anchor));
         json!({ "layer": ed.layer, "text": g, "range": [a, b], "coalesce": ed.session })
