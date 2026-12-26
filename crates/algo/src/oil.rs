@@ -39,8 +39,9 @@ fn round_index(v: f32, n: usize) -> usize {
     round_i32(v).clamp(0, n as i32 - 1) as usize
 }
 
-/// The smoothing that decides the direction of the strokes.
-const TENSOR_SIGMA: f32 = 1.28;
+/// The smoothing that decides the direction of the strokes: what the default Scale of 1.0 gave when Scale still set it,
+/// so the strokes at default settings keep their directions.
+const TENSOR_SIGMA: f32 = 1.4;
 
 /// Pixels read beyond an output tile.
 pub(crate) fn reach(stylization: f32) -> f32 {
