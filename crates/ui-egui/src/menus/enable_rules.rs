@@ -474,6 +474,36 @@ fn editing_here(app: &crate::PhotocraftApp) -> bool {
     app.ui.text_edit.as_ref().is_some_and(|edit| edit.document.is_none_or(|d| Some(d) == active))
 }
 
+/// Layer › Arrange is greyed while the Background is among the selected layers, whichever is active. An entry is
+/// also greyed when the layers are as far that way as the document goes: Bring to Front and Send Backward only for a
+/// single layer, as several still move next to each other (#30465). At the end of a group nothing is greyed. Artboards
+/// and an open type edit were not measured, so they grey nothing more.
+fn arrange_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
+    let Some(entry) = id.strip_prefix("layer.arrange.") else { return false };
+    let Some(st) = app.session.active() else { return false };
+    if editing_here(app) {
+        return false;
+    }
+    let selected = st.selected_layers();
+    let layers = &st.doc.layers;
+    if selected.iter().any(|l| st.doc.is_background(*l)) {
+        return true;
+    }
+    if selected.iter().any(|l| st.doc.layer(*l).is_some_and(|l| l.artboard().is_some())) {
+        return false;
+    }
+    let among = |end: Option<&Layer>| end.is_some_and(|l| selected.contains(&l.id));
+    let top = || among(layers.last());
+    let lowest = || among(layers.iter().find(|l| !st.doc.is_background(l.id)));
+    match entry {
+        "bringToFront" => selected.len() == 1 && top(),
+        "bringForward" => top(),
+        "sendBackward" => selected.len() == 1 && lowest(),
+        "sendToBack" => lowest(),
+        _ => false,
+    }
+}
+
 pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     if id == "edit.freeTransform" && free_transform_targets_one_artboard(app) {
         return true;
@@ -503,7 +533,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         let sel = st.selected_layers();
         return sel.len() < 2 || !sel.iter().all(|lid| st.doc.layer(*lid).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))));
     }
-    if several_layers_block(&st.doc, st.selected_layers(), id) || hidden_layer_blocks(app, id) {
+    if several_layers_block(&st.doc, st.selected_layers(), id) || hidden_layer_blocks(app, id) || arrange_blocks(app, id) {
         return true;
     }
     // The split warps edit the open Warp box's grid: with none they are greyed, also on a smart
@@ -1016,6 +1046,10 @@ mod transform_items_locked_hidden_tests;
 #[cfg(test)]
 #[path = "transform_position_locked_pixel_layer_tests.rs"]
 mod transform_position_locked_pixel_layer_tests;
+
+#[cfg(test)]
+#[path = "layer_arrange_enabled_tests.rs"]
+mod layer_arrange_enabled_tests;
 
 #[cfg(test)]
 #[path = "combine_shapes_enabled_states_tests.rs"]
