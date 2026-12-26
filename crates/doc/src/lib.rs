@@ -273,7 +273,8 @@ impl LayerMask {
             return 1.0;
         }
         let v = self.surface.sample_channel(x, y, 0);
-        1.0 - self.density * (1.0 - v)
+        // Match values_into: at full density the subtraction can round a faint mask to zero.
+        if self.density < 1.0 { 1.0 - self.density * (1.0 - v) } else { v }
     }
 
     /// Effective mask values over `r` (row-major) into `out`, including
@@ -1949,6 +1950,18 @@ mod tests {
         assert_eq!(d.next_layer_name("Layer"), "Layer 1");
         d.insert_above(None, Layer::raster("Layer 1", d.pixel_format()));
         assert_eq!(d.next_layer_name("Layer"), "Layer 2");
+    }
+
+    #[test]
+    fn individual_mask_samples_match_the_region_at_full_density() {
+        let r = Rect::new(0, 0, 2, 1);
+        let mut mask = LayerMask::hide_all();
+        mask.surface = Surface::new(PixelFormat::GRAY8.with_sample(SampleType::F32));
+        mask.surface.write_region(r, &[0.1, 1e-8]);
+        let mut row = Vec::new();
+        mask.values_into(r, &mut row);
+        assert_eq!(row, [0.1, 1e-8]);
+        assert_eq!([mask.value(0, 0), mask.value(1, 0)], row.as_slice());
     }
 
     #[test]
