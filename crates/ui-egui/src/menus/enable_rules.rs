@@ -155,6 +155,17 @@ fn background_blocks(id: &str, has_selection: bool) -> bool {
     )
 }
 
+/// The Vector Mask entries that work on the Background: they turn it into "Layer 0" with the mask (#30651). Not in the
+/// modes without layers, with Lock All (the command refuses) or in Quick Mask (not measured).
+fn adds_vector_mask_to_background(doc: &Document, layer: &Layer, id: &str) -> bool {
+    matches!(id, "layer.vectorMask.revealAll" | "layer.vectorMask.hideAll")
+        && doc.is_background(layer.id)
+        && layer.vector_mask.is_none()
+        && !matches!(doc.mode, ColorMode::Bitmap | ColorMode::Indexed | ColorMode::Multichannel)
+        && !doc.effective_locks(layer.id).all
+        && doc.quick_mask.is_none()
+}
+
 /// Commands that only apply to some layer kinds.
 fn kind_blocks(id: &str, l: &Layer) -> bool {
     let c = &l.content;
@@ -236,6 +247,9 @@ pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
     }
     if id == "layer.delete.hiddenLayers" && doc.walk().iter().all(|(_, _, l)| l.visible) {
         return true;
+    }
+    if active.is_some_and(|l| adds_vector_mask_to_background(doc, l, id)) {
+        return false;
     }
     if quick_mask_blocks(doc, id) {
         return true;
@@ -1039,6 +1053,10 @@ mod transform_hidden_layer_enabled_tests;
 #[cfg(test)]
 #[path = "transform_locked_smart_object_enabled_tests.rs"]
 mod transform_locked_smart_object_enabled_tests;
+
+#[cfg(test)]
+#[path = "../vector_mask_background_tests.rs"]
+mod vector_mask_background_tests;
 
 #[cfg(test)]
 #[path = "transform_again_background_tests.rs"]
