@@ -412,6 +412,7 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
             && let Some(params) = p.as_object_mut()
         {
             params.remove("useAlignedRendering");
+            params.insert("addHistoryName".into(), json!("Rectangle Tool"));
         }
         // Press operations use the tool's own step (#26360 for Ellipse); options-bar additions keep
         // the Add Shape label.

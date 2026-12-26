@@ -1,5 +1,5 @@
 //! #13335: Rectangle press modifiers choose path operations; live geometry still follows drag modifiers.
-//! History naming belongs to #13332; these operations retain Add Shape and record one undo step.
+//! #25591: press additions use Rectangle Tool; options-bar additions keep Add Shape.
 
 use craft::behavior::{PointerButton, kurbo::Rect};
 use craft::draw::{
@@ -109,7 +109,7 @@ fn operation(press: Modifiers, op: PathOp, from: [f64; 2], to: [f64; 2], expecte
     assert_eq!(shape.path.subpaths[1].op, op);
     assert_box(bounds(&shape.path.subpaths[1]), expected);
     assert_eq!(app.session.tools.foreground, foreground, "Alt must not sample the foreground with a shape active");
-    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Add Shape"));
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Rectangle Tool"));
     app
 }
 
@@ -236,6 +236,7 @@ fn operation_override_is_per_drag_and_undo_redo_restore_the_component() {
     assert_eq!(active(&app).1.path.subpaths[1].op, PathOp::Subtract);
     drag(&mut app, [450.0, 450.0], [550.0, 550.0], Modifiers::NONE, Modifiers::NONE);
     assert_eq!(active(&app).1.path.subpaths[2].op, PathOp::Exclude, "next plain drag returns to the options bar");
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Add Shape"));
 }
 
 #[test]
@@ -354,7 +355,11 @@ fn coalesced_native_batch_keeps_press_operation_geometry_and_one_history_step() 
         let mut app = app();
         let before = active(&app).1.path;
         let (layers, history) = counts(&app);
+        // A plain drag creates a layer just like the initial drag; only the additions override the step name.
+        let initial_label = app.session.active().unwrap().history.undo_label().map(str::to_owned);
         let trace = raw_rectangle_batch(&mut app, press);
+        let expected = if op.is_some() { Some("Rectangle Tool") } else { initial_label.as_deref() };
+        assert_eq!(app.session.active().unwrap().history.undo_label(), expected, "{press:?}: {trace:#?}");
         assert_eq!(counts(&app), (layers + usize::from(op.is_none()), history + 1), "{press:?}: {trace:#?}");
         let (name, shape) = active(&app);
         assert_eq!(name, if op.is_some() { "Rectangle 1" } else { "Rectangle 2" }, "{trace:#?}");
@@ -371,5 +376,8 @@ fn coalesced_native_batch_keeps_press_operation_geometry_and_one_history_step() 
         }
         app.run("edit.undo", json!({})).unwrap();
         assert_eq!(active(&app).1.path, before, "one undo restores the original shape");
+        app.run("edit.redo", json!({})).unwrap();
+        assert_eq!(active(&app).1.path, shape.path, "one redo restores the whole operation");
+        assert_eq!(app.session.active().unwrap().history.undo_label(), expected);
     }
 }
