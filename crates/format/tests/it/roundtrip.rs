@@ -667,6 +667,41 @@ fn exhausted_document_ids_and_maximal_text_runs_roundtrip() {
     assert_eq!(text.paragraph_runs().iter().map(|r| r.len).sum::<usize>(), text.text.len());
 }
 
+/// Stored zero or duplicate style ids would shadow a style behind the first match (a zero
+/// paragraph style behind Basic Paragraph); loading renumbers them, keeping the first style
+/// with an id and the references that resolved to it.
+#[test]
+fn zero_and_duplicate_text_style_ids_are_renumbered_on_load() {
+    let mut doc = Document::new("styles", photocraft_doc::Size::new(2, 1), ColorMode::Rgb, SampleType::U8);
+    let char_def = |id, name: &str| CharacterStyleDef { id, name: name.into(), ..Default::default() };
+    let para_def = |id, name: &str| ParagraphStyleDef { id, name: name.into(), ..Default::default() };
+    doc.text_styles.character = vec![char_def(0, "Zero"), char_def(1, "First"), char_def(1, "Second"), char_def(u32::MAX, "Max")];
+    doc.text_styles.paragraph = vec![para_def(0, "Shadowed"), para_def(2, "Head"), para_def(2, "Head again")];
+    doc.text_styles.basic.id = 7;
+    let text = Layer::new(
+        "Text",
+        LayerContent::Text(TextLayer {
+            text: "a".into(),
+            runs: vec![TextRun { len: 1, style: CharStyle { style_sheet: Some(0), ..Default::default() } }],
+            paragraphs: vec![photocraft_doc::text::ParagraphRun { len: 1, style: ParagraphStyle { style_sheet: Some(0), ..Default::default() } }],
+            ..Default::default()
+        }),
+    );
+    doc.layers.push(Layer::group("Group", vec![text]));
+
+    let loaded = load_from_bytes(&save_to_bytes(&doc, &SaveOptions::default()).unwrap()).unwrap();
+    let styles = &loaded.text_styles;
+    assert_eq!(styles.character.iter().map(|d| (d.id, d.name.as_str())).collect::<Vec<_>>(), [(2, "Zero"), (1, "First"), (3, "Second"), (u32::MAX, "Max")]);
+    assert_eq!(styles.paragraph.iter().map(|d| (d.id, d.name.as_str())).collect::<Vec<_>>(), [(1, "Shadowed"), (2, "Head"), (3, "Head again")]);
+    assert_eq!(styles.basic.id, 0);
+    assert_eq!(styles.char_style(3).unwrap().name, "Second", "the duplicate is reachable by its new id");
+    assert_eq!(styles.para_style(1).unwrap().name, "Shadowed", "the zero style is no longer shadowed by Basic Paragraph");
+    let LayerContent::Group(group) = &loaded.layers[0].content else { panic!("group must roundtrip") };
+    let LayerContent::Text(text) = &group.children[0].content else { panic!("text layer must roundtrip") };
+    assert_eq!(text.runs[0].style.style_sheet, Some(2), "a Some(0) character reference follows the renumbered style");
+    assert_eq!(text.paragraphs[0].style.style_sheet, Some(0), "a Some(0) paragraph reference still means Basic Paragraph");
+}
+
 #[test]
 fn text_pixel_origin_survives_native_save_and_legacy_absence() {
     let mut doc = Document::new("type caches", photocraft_doc::Size::new(2, 1), ColorMode::Rgb, SampleType::U8);

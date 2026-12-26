@@ -413,6 +413,63 @@ pub(crate) struct Loader<'a> {
     pub tiles: std::collections::HashMap<SampleType, std::collections::HashMap<Hash, Arc<Tile>>>,
 }
 
+/// Renumbers stored text style ids that break the model's identity rules: a named style's id is
+/// at least 1 (0 is "None" / Basic Paragraph) and unique in its list, because lookups take the
+/// first match — a zero paragraph style is shadowed by Basic Paragraph, and a second style with
+/// a taken id can neither be applied nor edited (deleting the id removes both). The first style
+/// with an id keeps it, so run references keep resolving as they did; a zero or duplicate gets
+/// the smallest unused id. Returns the new id of the first zero character style, whose `Some(0)`
+/// run references pointed at it, so the caller can retarget them. Basic Paragraph is id 0.
+fn renumber_text_styles(styles: &mut photocraft_doc::TextStyles) -> Option<u32> {
+    fn renumber<T>(defs: &mut [T], id: impl Fn(&mut T) -> &mut u32) -> Option<u32> {
+        let taken: std::collections::HashSet<u32> = defs.iter_mut().map(|d| *id(d)).filter(|i| *i != 0).collect();
+        let mut kept = std::collections::HashSet::new();
+        let mut seen = taken;
+        // The candidate only advances past taken ids, so it stays within the list's length.
+        let mut next = 1u64;
+        let mut zero = None;
+        for d in defs {
+            let slot = id(d);
+            if *slot != 0 && kept.insert(*slot) {
+                continue;
+            }
+            while u32::try_from(next).is_ok_and(|c| seen.contains(&c)) {
+                next += 1;
+            }
+            let fresh = u32::try_from(next).unwrap_or(u32::MAX);
+            if *slot == 0 && zero.is_none() {
+                zero = Some(fresh);
+            }
+            seen.insert(fresh);
+            *slot = fresh;
+        }
+        zero
+    }
+    styles.basic.id = 0;
+    let zero_char = renumber(&mut styles.character, |d| &mut d.id);
+    let _ = renumber(&mut styles.paragraph, |d| &mut d.id);
+    zero_char
+}
+
+/// Points `Some(0)` character style references at the renumbered zero style (see
+/// [`renumber_text_styles`]). Paragraph references need no retargeting: `Some(0)` there already
+/// meant Basic Paragraph, never the shadowed zero style.
+fn retarget_zero_char_refs(layers: &mut [Layer], fresh: u32) {
+    for layer in layers {
+        match &mut layer.content {
+            LayerContent::Group(g) => retarget_zero_char_refs(&mut g.children, fresh),
+            LayerContent::Text(t) => {
+                for run in &mut t.runs {
+                    if run.style.style_sheet == Some(0) {
+                        run.style.style_sheet = Some(fresh);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 impl Loader<'_> {
     fn video(&mut self, m: &crate::manifest::VideoDataM) -> Result<photocraft_doc::VideoData> {
         let frames = m.frames.iter().map(|f| self.surface(f)).collect::<Result<Vec<_>>>()?;
@@ -752,7 +809,7 @@ impl Loader<'_> {
             max_ids(&m.layers, 0, &mut max)?;
             self.preserve_ids = reserve_ids_through(max);
         }
-        let layers = m.layers.iter().map(|l| self.layer(l, 0)).collect::<Result<Vec<_>>>()?;
+        let mut layers = m.layers.iter().map(|l| self.layer(l, 0)).collect::<Result<Vec<_>>>()?;
         let mut channels = Vec::with_capacity(m.channels.len());
         for c in &m.channels {
             let mut ch = self.channel(c)?;
@@ -825,6 +882,13 @@ impl Loader<'_> {
                 vd.layer = self.id_map.get(&vd.layer.0).copied().unwrap_or(LayerId(u64::MAX - vd.layer.0.min(u64::MAX / 2)));
             }
         }
+        // A damaged manifest can store zero or duplicate style ids, which shadow styles behind
+        // the first match; renumber those instead of refusing the document (its runs carry
+        // resolved attributes, so nothing renders differently).
+        let mut text_styles = m.text_styles.clone();
+        if let Some(fresh) = renumber_text_styles(&mut text_styles) {
+            retarget_zero_char_refs(&mut layers, fresh);
+        }
         let id = if self.preserve_ids { DocId(m.id) } else { DocId::fresh() };
         let mut doc = Document {
             id,
@@ -861,7 +925,7 @@ impl Loader<'_> {
             last_document_state,
             measurement: m.measurement.clone(),
             notes: m.notes.clone(),
-            text_styles: m.text_styles.clone(),
+            text_styles,
             slices,
             from_artboard: Vec::new(),
         };
