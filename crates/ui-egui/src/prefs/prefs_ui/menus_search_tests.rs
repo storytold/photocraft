@@ -50,7 +50,7 @@ fn match_case_needs_the_exact_case() {
 
 #[test]
 fn localized_words_follow_the_search_language_without_changing_english_fallback() {
-    const CATALOG: &str = "\tLayer\tIŞIK\n\tLayer Via Copy\tİŞLEM\n";
+    const CATALOG: &str = "\tLayer\tIŞIK\n\tLayer Via Copy\tİŞLEM\n\tImage\tGÖRÜNTÜ\n\tLoad Multiple DICOM Files…\tÇoklu DICOM Yükle…\n";
     let h = harness();
     let item = "Layer › New › Layer Via Copy";
     for code in ["tr", "az"] {
@@ -60,6 +60,24 @@ fn localized_words_follow_the_search_language_without_changing_english_fallback(
         assert!(has(&found(h.state(), "LAYER VIA COPY", false), item), "{code}: English case folding");
         assert!(!has(&found(h.state(), "işik işlem", false), item), "{code}: dotted and dotless I stay distinct");
         assert!(!has(&found(h.state(), "ışık işlem", true), item), "{code}: Match Case still applies");
+        assert!(has(&found(h.state(), "IŞIK İŞLEM", true), item), "{code}: Match Case finds the exact letters");
+        // "Image Size…" has no translation here, so its row shows "GÖRÜNTÜ › Image Size…".
+        assert!(has(&found(h.state(), "görüntü image", false), "Image › Image Size…"), "{code}: an English part keeps the English I");
+        assert!(!has(&found(h.state(), "ımage", false), "Image › Image Size…"), "{code}: an English part has no dotless I");
+        for text in ["çoklu dicom", "ÇOKLU DİCOM"] {
+            let dicom = "File › Scripts › Load Multiple DICOM Files…";
+            assert!(has(&found(h.state(), text, false), dicom), "{code}: {text:?} finds the English name kept in a translation");
+        }
+    }
+}
+
+#[test]
+fn a_stem_finds_a_word_that_goes_on_with_a_combining_mark() {
+    let h = harness();
+    // A Hindi vowel sign and the Thai mark that silences a letter are combining characters.
+    for (code, catalog, stem) in [("hi", "\tLayer\tपरतें\n", "परत"), ("th", "\tLayer\tเลเยอร์\n", "เลเยอร")] {
+        let _language = crate::i18n::language_scope(crate::i18n::fixture_lang(code, catalog));
+        assert!(has(&found(h.state(), stem, false), "Layer › New › Layer Via Copy"), "{code}");
     }
 }
 

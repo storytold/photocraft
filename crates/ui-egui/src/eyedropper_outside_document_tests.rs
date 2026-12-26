@@ -84,14 +84,18 @@ fn on_the_image_the_eyedropper_still_samples_the_pixels() {
     assert_eq!(foreground(&app), RED);
 }
 
-/// Alt (the background) outside the image is not measured: it keeps picking nothing there.
+/// #32951: Alt samples the pasteboard too, the Eyedropper into the background and a painting tool into the foreground.
 #[test]
-fn an_alt_click_on_the_pasteboard_keeps_the_background() {
+fn an_alt_click_on_the_pasteboard_takes_its_colour() {
     let mut app = app();
     custom_pasteboard(&mut app);
     click(&mut app, -40.0, 150.0, Modifiers::ALT);
-    assert_eq!(rgb(app.session.tools.background), [255, 255, 255]);
-    assert_eq!(foreground(&app), BLUE);
+    assert_eq!((foreground(&app), rgb(app.session.tools.background)), (BLUE, CUSTOM), "the Eyedropper sets the background");
+
+    app.run("tools.setColors", json!({"background": "#ffffff"})).unwrap();
+    app.ui.tool = Tool::Brush;
+    click(&mut app, -40.0, 150.0, Modifiers::ALT);
+    assert_eq!((foreground(&app), rgb(app.session.tools.background)), (CUSTOM, [255, 255, 255]), "the Brush sets the foreground");
 }
 
 /// The window's frame as the Eyedropper last grabbed it, one colour all over: the app grabs it from the window during
@@ -138,32 +142,6 @@ fn a_drag_released_outside_the_image_area_takes_the_colour_the_window_shows_ther
         window_frame(&mut app, egui::Color32::from_rgb(10, 200, 30));
         release_screen(&mut app, bar, Modifiers::NONE);
         assert_eq!(foreground(&app), [10, 200, 30], "the release point wins, Pattern Preview {pattern_preview}");
-    }
-}
-
-/// Alt outside the document is not measured: an Alt drag outside the image area keeps today's behaviour.
-#[test]
-fn an_alt_drag_outside_the_image_area_reads_no_window_colour() {
-    for pattern_preview in [false, true] {
-        let mut app = app();
-        app.ui.view.pattern_preview = pattern_preview;
-        // Red only where the press samples: a pick from a pattern copy under the bar would be green.
-        app.session
-            .edit("green sides", |doc, active| {
-                let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
-                for (x0, x1) in [(0, 199), (202, 400)] {
-                    surface.fill_rect(photocraft_geom::Rect::new(x0, 0, x1, 300), &[0.0, 1.0, 0.0, 1.0]);
-                }
-                Ok(())
-            })
-            .unwrap();
-        let alt = Modifiers::ALT;
-        let bar = drag_to_the_scroll_bar(&mut app, alt);
-        window_frame(&mut app, egui::Color32::from_rgb(123, 83, 83));
-        move_screen(&mut app, bar, alt);
-        release_screen(&mut app, bar, alt);
-        assert_eq!(rgb(app.session.tools.background), RED, "the press took the image, and nothing after it, Pattern Preview {pattern_preview}");
-        assert_eq!(foreground(&app), BLUE);
     }
 }
 

@@ -1,8 +1,8 @@
 //! The Remove Tool as a command: paint over something and it is replaced by its surroundings.
 //!
 //! The stroke's footprint is the hole. A stroke that closes around an object also removes what it
-//! encloses (`closeLoops`), and the hole grows by [`GROW`] pixels so the object's soft edge and
-//! halo go with it. The hole is completed from a window around the stroke by patch-based
+//! encloses (`closeLoops`). The hole is every pixel the brush covers at all, its soft rim included,
+//! and nothing beyond it (#9987). The hole is completed from a window around the stroke by patch-based
 //! completion with texture features (`photocraft_algo::remove`, `photocraft_algo::nonlocal`). The
 //! selection, when there is one, limits what changes. Large holes take seconds, so the command
 //! runs as a background job (#210): with progress, cancellable, and the document unchanged until
@@ -42,9 +42,6 @@ const MAX_PIXELS: u64 = 16 << 20;
 
 /// Cap on the sampling margin around the stroke (the window grows with the stroke).
 const MAX_MARGIN: i32 = 512;
-
-/// How far the hole grows beyond the stroke, in pixels.
-const GROW: usize = 2;
 
 /// Seed of the completion, so a removal is reproducible.
 const SEED: u64 = 0x0052_e30e;
@@ -218,11 +215,9 @@ fn stamp_footprints(win: &Rect, w: usize, strokes: &[Stroke], m: &mut [bool]) ->
     Ok(())
 }
 
-/// The hole over the plan's window: the Add strokes' footprints and their enclosed areas grown by
-/// GROW, less the Subtract strokes' footprints (#12543) and limited to the selection. The
-/// Subtract strokes' footprints do not grow themselves: the difference comes out after the Add
-/// area has grown, so no grown edge reaches into them and their pixels stay as they were. Empty
-/// when nothing would change.
+/// The hole over the plan's window: the Add strokes' footprints and their enclosed areas, less the
+/// Subtract strokes' footprints (#12543) and limited to the selection. A footprint already holds the
+/// brush's soft rim, so the hole does not grow past it (#9987). Empty when nothing would change.
 fn hole(plan: &Plan, sel: Option<&Surface>) -> Result<Vec<bool>> {
     let win = plan.window;
     let (w, h) = (win.width() as usize, win.height() as usize);
@@ -231,7 +226,6 @@ fn hole(plan: &Plan, sel: Option<&Surface>) -> Result<Vec<bool>> {
     if plan.close_loops {
         m = photocraft_algo::remove::close_loops(w, h, &m);
     }
-    m = photocraft_algo::remove::dilate(w, h, &m, GROW);
     if !plan.subtracts.is_empty() {
         let mut cut = vec![false; w * h];
         stamp_footprints(&win, w, &plan.subtracts, &mut cut)?;

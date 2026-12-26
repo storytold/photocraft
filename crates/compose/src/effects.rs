@@ -685,3 +685,6 @@ mod pattern_overlay_resampling_tests;
 
 #[cfg(test)]
 mod bevel_outer_band_tests;
+
+#[cfg(test)]
+mod bevel_contour_range_tests;

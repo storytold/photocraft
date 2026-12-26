@@ -1,7 +1,7 @@
 //! #12047: a type layer named from its text keeps following that text across a PSD save and
 //! reopen. `DocState::typed_names` lives in the session only, so after a reopen the stored layer
 //! name and the round-tripped text alone decide whether the name still follows text edits. This
-//! pins that: names the current rule and the rule before it gave, and Duplicate Layer copies of
+//! pins that: names the current rule and the rules before it gave, and Duplicate Layer copies of
 //! those names, keep following; a user-given name stays the user's even with the typed-name
 //! record gone.
 
@@ -33,8 +33,8 @@ fn name_of(s: &Session, id: LayerId) -> String {
     s.active().unwrap().doc.layer(id).unwrap().name.clone()
 }
 
-/// #12047: after a real PSD save and reopen, layers named by either naming rule - and a saved
-/// Duplicate Layer copy of a name the previous rule gave - still follow their text; the file
+/// #12047: after a real PSD save and reopen, layers named by the current or an earlier naming rule - and a saved
+/// Duplicate Layer copy of a name an earlier rule gave - still follow their text; the file
 /// round trip itself is what keeps the name and the text it was derived from matching.
 #[test]
 fn text_named_layers_keep_following_their_text_after_a_psd_reopen() {
@@ -42,13 +42,17 @@ fn text_named_layers_keep_following_their_text_after_a_psd_reopen() {
     s.execute("file.new", json!({"width": 480, "height": 320})).unwrap();
     let long_name = "x".repeat(40);
     let long_text = "x".repeat(50);
-    // The first layer takes its name from the current rule at creation: every line run
-    // together (#12047). The others carry the previous rule's names, as documents saved
-    // before the rule change has them: first non-empty line cut at 40 characters, and
-    // Duplicate Layer copies of those.
-    for (y, name, text) in
-        [(0, "Hello\nworld", "Hello\nworld"), (40, "Hello", "Hello\nworld"), (80, "Hello copy", "Hello\nworld"), (120, long_name.as_str(), long_text.as_str())]
-    {
+    // The first layer takes its name from the current rule at creation: every line with a space
+    // where a line breaks (#32910), "Hello world". The others carry the names earlier rules gave,
+    // as documents saved before the rule changes have them: first non-empty line cut at 40
+    // characters, Duplicate Layer copies of those, and the lines run together without a space.
+    for (y, name, text) in [
+        (0, "Hello\nworld", "Hello\nworld"),
+        (40, "Hello", "Hello\nworld"),
+        (80, "Hello copy", "Hello\nworld"),
+        (120, long_name.as_str(), long_text.as_str()),
+        (160, "Helloworld", "Hello\nworld"),
+    ] {
         let id = s.execute("type.create", json!({"x": 0, "y": y, "text": text})).unwrap()["layer"].as_u64().unwrap();
         if name != text {
             s.execute("layer.renameLayer", json!({"layer": id, "name": name})).unwrap();
@@ -57,13 +61,19 @@ fn text_named_layers_keep_following_their_text_after_a_psd_reopen() {
     // The reopen: the PSD round trip keeps the type layers as type layers, with their names and
     // their text, so every derived name still matches the text it came from.
     let mut s = reopen(&s);
-    for (name, text) in [("Helloworld", "Hello\nworld"), ("Hello", "Hello\nworld"), ("Hello copy", "Hello\nworld"), (long_name.as_str(), long_text.as_str())] {
+    for (name, text) in [
+        ("Hello world", "Hello\nworld"),
+        ("Hello", "Hello\nworld"),
+        ("Hello copy", "Hello\nworld"),
+        (long_name.as_str(), long_text.as_str()),
+        ("Helloworld", "Hello\nworld"),
+    ] {
         let id = layer_named(&s, name);
         assert_eq!(text_of(&s, id), text, "{name}: the PSD round trip keeps the text the name was derived from");
     }
-    // A reopened session has no typed-name record; only the stored names decide, and all four
+    // A reopened session has no typed-name record; only the stored names decide, and all five
     // follow their new text.
-    let edits = [("Helloworld", "Bye"), ("Hello", "Later"), ("Hello copy", "Done"), (long_name.as_str(), "Short")];
+    let edits = [("Hello world", "Bye"), ("Hello", "Later"), ("Hello copy", "Done"), (long_name.as_str(), "Short"), ("Helloworld", "Gone")];
     for (name, new_text) in edits {
         let id = layer_named(&s, name);
         s.execute("type.edit", json!({"layer": id.0, "text": new_text})).unwrap();

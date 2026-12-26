@@ -332,6 +332,13 @@ fn replaceable_smart(s: &Session) -> std::result::Result<(), String> {
     unmixed(s).and_then(|_| has_smart(s))?;
     targets_unlocked(s, contents::replace_targets)
 }
+fn one_relinkable_smart(s: &Session) -> std::result::Result<(), String> {
+    replaceable_smart(s)?;
+    if selected_layers(s)?.is_some_and(|layers| layers.len() > 1) {
+        return Err("select one smart object to relink to a file".into());
+    }
+    Ok(())
+}
 fn any_selected_smart_unlocked(s: &Session) -> std::result::Result<(), String> {
     any_selected_smart(s)?;
     targets_unlocked(s, |s, p| unpack::convert_targets(s, &selected_target(s, p, is_smart)))
@@ -635,7 +642,7 @@ pub fn specs() -> Vec<CommandSpec> {
             one_exportable_smart,
             export_contents
         ),
-        spec!("layer.smartObjects.relinkToFile", "Relink to File…", SO, r##"{"layer":id?,"path":str}"##, replaceable_smart, |s, p| {
+        spec!("layer.smartObjects.relinkToFile", "Relink to File…", SO, r##"{"layer":id?,"path":str}"##, one_relinkable_smart, |s, p| {
             lock_all(s, &contents::replace_targets(s, p)?)?;
             let path = path_param("layer.smartObjects.relinkToFile", p)?.to_string();
             set_source(s, p, "Relink to File", false, false, |_, _| Ok(SmartSource::Linked { path }))
@@ -748,7 +755,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                 }
                 edit_filters(s, p, "Delete Filter Mask", |sm| {
-                    sm.filter_mask = None;
+                    sm.drop_filter_mask();
                     Ok(())
                 })
             }
@@ -779,7 +786,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("layer.smartFilter.clearSmartFilters", "Clear Smart Filters", SF, r##"{"layer":id?}"##, has_smart_filters, |s, p| {
             edit_filters(s, p, "Clear Smart Filters", |sm| {
                 sm.smart_filters.clear();
-                sm.filter_mask = None;
+                sm.drop_filter_mask();
                 Ok(())
             })
         }),
@@ -823,6 +830,8 @@ mod convert_opacity_tests;
 mod convert_to_linked_copies_tests;
 #[cfg(test)]
 mod document_wide_enabled_tests;
+#[cfg(test)]
+mod edit_history_name_tests;
 #[cfg(test)]
 mod export_contents_enabled_tests;
 #[cfg(test)]

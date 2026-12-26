@@ -847,7 +847,7 @@ fn plugins_page(rules: &mut BTreeMap<String, SettingRule>) {
     }
 }
 
-/// Preferences › Workspace (#26014): the panel and tab settings in Options, the narrow options bar in More Options, as in
+/// Preferences › Workspace (#26014): the panel, tab and menu alignment settings in Options, the narrow options bar in More Options, as in
 /// the reference application, and PhotoCraft's own Remember workspace changes untitled below both. Groups show in the
 /// order of their first row, so `prefs::Workspace` lists its fields in this order. Each renamed row keeps its old label
 /// as a search word: Search matches one run of text, and "Auto collapse icon panels" is not inside the new label.
@@ -862,6 +862,8 @@ fn workspace_page(rules: &mut BTreeMap<String, SettingRule>) {
     ] {
         tweak(rules, &format!("workspace.{key}"), |r| r.group(group).search_words([Word::plain(old_label)]));
     }
+    // Last in Options (#26021): `prefs::Workspace` has it right after Large Tabs.
+    tweak(rules, "workspace.alignUiToOsSettings", |r| r.group("Options"));
     tweak(rules, "workspace.rememberWorkspaceChanges", |r| r.untitled_group("below more options"));
 }
 
@@ -1014,9 +1016,7 @@ fn performance_page(rules: &mut BTreeMap<String, SettingRule>) {
     const TOP: &str = "memory and graphics";
     const HISTORY: &str = "History & Cache";
     const OTHERS: &str = "more performance settings";
-    tweak(rules, "performance.memoryUsageMb", |r| {
-        r.label("Memory Usage: Per-document RAM Limit (MB) and Memory Usage Percent").untitled_group(TOP).custom_rows()
-    });
+    tweak(rules, "performance.memoryUsageMb", |r| r.label("Memory Usage: Let PhotoCraft Use, Available RAM and Ideal Range").untitled_group(TOP).custom_rows());
     let graphics = if cfg!(target_arch = "wasm32") {
         "Graphics Processor Settings: Use Graphics Processor"
     } else if prefs::is_hidden("performance.gpuAdapter") {
@@ -1121,7 +1121,7 @@ const GENERAL_HELP: [(&str, &str); 11] = [
 ];
 
 /// English hover text of the Workspace rows the window draws.
-const WORKSPACE_HELP: [(&str, &str); 7] = [
+const WORKSPACE_HELP: [(&str, &str); 8] = [
     ("autoCollapseIconPanels", "Closes expanded icon panels when you click outside them."),
     ("autoShowHiddenPanels", "Reveals hidden panels when the pointer reaches their edge of the workspace."),
     ("openDocumentsAsTabs", "Opens documents in tabs instead of separate floating windows."),
@@ -1130,6 +1130,7 @@ const WORKSPACE_HELP: [(&str, &str); 7] = [
         "A floating document window dropped on the document tabs becomes a tab; hold Ctrl (Cmd on Mac) while dragging for the opposite.",
     ),
     ("largeTabs", "Increases the size of document tabs."),
+    ("alignUiToOsSettings", "Opens the menus of the menu bar toward the left when Windows is set to right-handed menus."),
     ("enableNarrowOptionsBar", "Uses compact options bar controls to leave more room in the workspace."),
     ("rememberWorkspaceChanges", "Saves changes to the workspace layout so they can be restored at the next launch."),
 ];
@@ -1150,7 +1151,8 @@ fn page_tooltips(rules: &mut BTreeMap<String, SettingRule>) {
 }
 
 /// The English hover text of the Interface rows the window draws, by key (#25954).
-const INTERFACE_HELP: [(&str, &str); 18] = [
+const INTERFACE_HELP: [(&str, &str); 19] = [
+    ("highlightColor", "The colour of the selected rows in lists and panels; Blue changes only the Pro (Medium Gray) theme."),
     ("canvasColor", "The colour around the document in the standard screen mode."),
     ("canvasCustomColor", "The colour Custom uses for the area around the document."),
     ("canvasBorder", "How the edge of the document is marked against the area around it."),
@@ -1204,6 +1206,7 @@ fn interface_group(key: &str) -> &'static str {
         | "lightTheme"
         | "favoriteThemes"
         | "density"
+        | "highlightColor"
         | "canvasColor"
         | "canvasCustomColor"
         | "fullScreenWithMenusCanvasColor"
@@ -1240,6 +1243,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "enableFloatingDocumentWindowDocking" => "Enable Floating Document Window Docking",
         "largeTabs" => "Large Tabs",
         "enableNarrowOptionsBar" => "Enable Narrow Options Bar",
+        "highlightColor" => "Highlight Color",
         // Interface › Presentation, as the reference application labels the three rows (#25953). The search still
         // finds them by "Language", "font size" and "scale" (the label's words and the key).
         "language" => "UI Language",
@@ -1265,6 +1269,8 @@ fn label_override(key: &str) -> Option<&'static str> {
         "disableBrushOpacityOnHud" => "Disable brush opacity based on HUD vertical movement",
         // Interface › Options, the name the Menus tab's hint points to (#25065).
         "showMenuColors" => "Show Menu Colors",
+        // Workspace, as the reference application writes it (#26021).
+        "alignUiToOsSettings" => "Align UI according to OS settings",
         "simplifiedLayerMenus" => "Show Simplified Right Click And Flyout Menus",
         "bundleNudges" => "Bundle Arrow-Key Nudges",
         "springLoadedToolShortcuts" => "Spring-loaded Tool Shortcuts",

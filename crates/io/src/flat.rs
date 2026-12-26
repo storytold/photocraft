@@ -513,6 +513,11 @@ pub(crate) fn apply_flat_format(r: &mut ImportResult, bytes: &[u8], format: Opti
     if format == Some(Format::Tga) && img.is_some_and(|i| i.layout() == ChannelLayout::Rgba) {
         tga_alpha_to_channel(&mut r.document)?;
     }
+    // A PBM file, as text or binary, holds 1-bit pixels: it opens in Bitmap mode like a 1-bit
+    // TIFF, its pixels kept as gray (#31000).
+    if format == Some(Format::Pnm) && (bytes.starts_with(b"P1") || bytes.starts_with(b"P4")) {
+        r.document.mode = ColorMode::Bitmap;
+    }
     // OpenEXR and Radiance HDR hold linear, scene-referred values (Rec. 709 primaries unless
     // stated otherwise, and an OpenEXR `Y` is linear luminance): tag them linear sRGB or linear
     // gray so they display and convert correctly.
@@ -865,9 +870,9 @@ fn import_tiff_with_extras(
         Some(p) => (codecs::decode_tiff_page(bytes, p, &keep)?, codecs::tiff_page_orientation(bytes, p)),
     };
     ctl.check().map_err(|_| IoError::Cancelled)?;
-    let scale = crate::annotations_map::tiff_scale_resource(img.meta.photoshop_resources.as_deref());
+    let analysis = crate::annotations_map::tiff_analysis_resources(img.meta.photoshop_resources.as_deref());
     let mut r = image_to_document(name, &img.oriented(orientation)?)?;
-    crate::annotations_map::import_scale_resource(&mut r.document, scale);
+    crate::annotations_map::import_analysis_resources(&mut r.document, analysis);
     Ok(r)
 }
 
@@ -989,9 +994,9 @@ fn tiff_to_document(
     let mut warnings: Vec<String> = bands.warnings.iter().map(ToString::to_string).collect();
     warnings.extend(f.warning.clone());
     let meta = std::mem::take(&mut bands.meta);
-    let scale = crate::annotations_map::tiff_scale_resource(meta.photoshop_resources.as_deref());
+    let analysis = crate::annotations_map::tiff_analysis_resources(meta.photoshop_resources.as_deref());
     let mut r = single_layer_document(name, (w, h), f, layout.has_alpha(), s, bands.icc.take(), meta, warnings);
-    crate::annotations_map::import_scale_resource(&mut r.document, scale);
+    crate::annotations_map::import_analysis_resources(&mut r.document, analysis);
     r.document.file_encoding.source_images = source_images(&bands.warnings);
     Ok(r)
 }
@@ -3841,6 +3846,10 @@ mod png_stream_tests;
 
 #[cfg(test)]
 mod jpeg_stream_tests;
+
+#[cfg(test)]
+#[path = "pbm_bitmap_tests.rs"]
+mod pbm_bitmap_tests;
 
 #[cfg(test)]
 mod bilevel_tiff_tests {

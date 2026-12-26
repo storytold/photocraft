@@ -72,6 +72,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 // document says so to every reader.
                 let linear = doc.depth == SampleType::F32 && matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale);
                 if spec != "none" && !(linear && spec == "working") {
+                    s.color().await_working(Some(spec), doc.mode);
                     let prof = s.color().resolve(spec, Some(&doc), None)?;
                     if prof.color_space != crate::color_cmds::mode_space(doc.mode) {
                         return Err(EngineError::BadParams {
