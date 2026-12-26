@@ -1408,7 +1408,8 @@ fn refine_edge(s: &mut Session, p: &Value) -> Result<Value> {
             };
             if output.starts_with("newDocument") {
                 // Same canvas, colour mode, depth and profile, so the pixels need no conversion.
-                let mut doc = Document::new("Untitled", d.doc.size, d.doc.mode, d.doc.depth);
+                let name = crate::file_cmds::untitled_name("Untitled", |n| s.documents().iter().any(|d| d.doc.name == n) || s.held_open_named(n));
+                let mut doc = Document::new(name, d.doc.size, d.doc.mode, d.doc.depth);
                 doc.resolution_dpi = d.doc.resolution_dpi;
                 doc.icc_profile = d.doc.icc_profile.clone();
                 doc.color_table = d.doc.color_table.clone();
@@ -1418,6 +1419,9 @@ fn refine_edge(s: &mut Session, p: &Value) -> Result<Value> {
                 let layer_id = layer.id;
                 doc.layers.push(layer);
                 let i = s.add_unsaved_document(doc);
+                if let Some(result) = s.active_mut() {
+                    result.history.set_current_label("Select and Mask");
+                }
                 return Ok(json!({ "output": output, "document": i, "layer": layer_id.0, "selected": false }));
             }
             let new_id = s.edit("Select and Mask", |doc, act| {
@@ -1517,6 +1521,9 @@ mod quick_add_full_tests;
 mod quick_edge_ring_depth_tests;
 #[cfg(test)]
 mod quick_pasteboard_tests;
+#[cfg(test)]
+#[path = "select_mask_new_document_tests.rs"]
+mod select_mask_new_document_tests;
 #[cfg(test)]
 #[path = "select_subject_background_bounds_tests.rs"]
 mod select_subject_background_bounds_tests;
