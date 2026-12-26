@@ -54,3 +54,20 @@ fn collapsed_fields_keep_the_previous_size_and_allow_the_next_edit() {
         assert_eq!(box_size(t), [40.0, 24.0]);
     }
 }
+
+#[test]
+fn a_box_already_flat_from_a_handle_drag_can_still_move() {
+    let mut app = scale_box();
+    let t = app.ui.transform.as_mut().unwrap();
+    t.edit_box(|state| {
+        state.quad[1] = state.quad[0];
+        state.quad[2] = state.quad[3];
+    });
+    let before = TransformRow::new(*t.session.state(), 0.0);
+    let mut moved = before;
+    for corner in &mut moved.state.quad {
+        corner.x += 5.0;
+    }
+    field(t, EditEvent::set(Mixed::Same(before), moved, "X".into(), None));
+    assert_eq!(t.session.quad(), moved.state.quad);
+}

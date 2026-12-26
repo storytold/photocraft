@@ -204,7 +204,10 @@ pub(crate) fn keep_valid_size<W>(t: &FreeTransform, edit: &mut TransformEdit<W>)
         _ => return true,
     };
     let quad = row.state.quad;
-    if quad[0] != quad[1] && quad[0] != quad[3] {
+    let current = t.session.quad();
+    let collapsed_width = current[0] != current[1] && quad[0] == quad[1];
+    let collapsed_height = current[0] != current[3] && quad[0] == quad[3];
+    if !collapsed_width && !collapsed_height {
         return true;
     }
     if committing {
