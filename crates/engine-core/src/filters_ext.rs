@@ -523,7 +523,20 @@ pub(crate) fn prepare(s: &Session, id: &str, p: &Value) -> Value {
         m.entry("foreground").or_insert_with(|| json!(s.tools.foreground));
         m.entry("background").or_insert_with(|| json!(s.tools.background));
     }
+    if id == "filter.pixelate.colorHalftone"
+        && let Some(radius) = out.get_mut("maxRadius")
+    {
+        round_halftone_radius(radius);
+    }
     out
+}
+
+/// The whole radius within the dialog's range that a new Color Halftone runs with (#27337). Stored smart filters keep
+/// the radius they hold, so this is not part of [`params_for`].
+pub(crate) fn round_halftone_radius(radius: &mut Value) {
+    if let Some(n) = radius.as_f64() {
+        *radius = json!(n.round().clamp(4.0, 127.0));
+    }
 }
 
 /// The `run_params` hook: Shape Blur by an installed shape's id or name records the geometry it

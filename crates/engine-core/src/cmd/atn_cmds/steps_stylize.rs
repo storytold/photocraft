@@ -196,6 +196,10 @@ pub(super) fn to(id: &str, p: &Value) -> Option<Descriptor> {
         {
             value = json!(n.round());
         }
+        // The native command runs a scripted radius as the closest whole one the dialog allows (#27337).
+        if (id, *param) == ("filter.pixelate.colorHalftone", "maxRadius") {
+            crate::filters_ext::round_halftone_radius(&mut value);
+        }
         // Extrude runs with the closest allowed size and depth, so the file holds that one. A fraction is still refused.
         if matches!((id, *param), ("filter.stylize.extrude", "size" | "depth"))
             && let Kind::Long(_, min, max) = kind

@@ -28,6 +28,8 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     // Script Levels input points past the dialog's range clamp, or cross into a threshold (#25750).
     ("image.adjustments.levels", "inBlack"),
     ("image.adjustments.levels", "inWhite"),
+    // A scripted Color Halftone radius clamps to the dialog's range; the reply says what it used (#27337).
+    ("filter.pixelate.colorHalftone", "maxRadius"),
     // A scripted Dust & Scratches past the dialog's range runs with the closest allowed value (#29584).
     ("filter.noise.dustAndScratches", "radius"),
     ("filter.noise.dustAndScratches", "threshold"),
