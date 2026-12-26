@@ -390,12 +390,23 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 /// Whether the View › Show item `id` shows the dash in place of its check (#18536): it is on, and
-/// Extras being off hides it. Guides and Pattern Preview Tile Bounds, which Show Extras Options
-/// does not list, keep their check: the reference keeps Tile Bounds' check with Extras off, and
-/// Guides is not measured. Selection Edges keeps its check while a selection made with Extras off shows.
+/// Extras being off hides it. Pattern Preview Tile Bounds keeps its check, as the reference does,
+/// and so does Selection Edges while a selection made with Extras off shows. Guides draws the dash
+/// while the document has a guide to hide (#31972); without one the reference is not measured, and
+/// it keeps its check.
 pub fn show_dashed(app: &PhotocraftApp, id: &str) -> bool {
-    let shown_anyway = id == "view.show.selectionEdges" && app.active_show().selection_over_extras;
-    id.starts_with("view.show.") && !matches!(id, "view.show.guides" | TILE_BOUNDS) && !app.ui.view.extras && !shown_anyway && checked(app, id) == Some(true)
+    if app.ui.view.extras || !id.starts_with("view.show.") || checked(app, id) != Some(true) {
+        return false;
+    }
+    match id {
+        TILE_BOUNDS => false,
+        "view.show.selectionEdges" => !app.active_show().selection_over_extras,
+        "view.show.guides" => {
+            let held = super::held_guide_kinds(app);
+            held.canvas || held.artboard
+        }
+        _ => true,
+    }
 }
 
 /// Checkmarks of the Type menu's anti-aliasing, orientation and OpenType items, for the layer the
