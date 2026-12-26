@@ -137,13 +137,13 @@ fn the_action_steps_turned_crop_unlocks_the_background() {
 fn content_aware_with_delete_off_unlocks_the_background() {
     // Layer 0 is transparent in the new area and the active layer is synthesised there (#28487).
     let mut s = doc();
-    let mut p = json!({"x": 0, "y": 0, "width": 90, "height": 50, "contentAware": true});
+    let mut p = json!({"x": 0, "y": 0, "width": 84, "height": 50, "contentAware": true});
     p["deleteCroppedPixels"] = json!(false);
     s.execute("image.crop", p).unwrap();
-    assert_eq!(size(&s), (90, 50));
+    assert_eq!(size(&s), (84, 50));
     assert_layer_0(&s, "contentAware");
     assert_eq!(content(&s, 0), Rect::new(0, 0, 80, 50), "Layer 0 is not extended");
-    assert_eq!(content(&s, 1), Rect::new(0, 0, 90, 50), "Quads is synthesised");
+    assert_eq!(content(&s, 1), Rect::new(0, 0, 84, 50), "Quads is synthesised");
 }
 
 #[test]
