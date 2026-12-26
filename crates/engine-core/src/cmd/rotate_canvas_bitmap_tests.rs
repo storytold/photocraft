@@ -191,6 +191,8 @@ fn only_a_bitmap_document_greys_the_arbitrary_turn_out() {
 fn crop_stays_available_in_a_bitmap_document_and_refuses_only_a_turn() {
     // #17678: only a turned crop answers the Arbitrary alert; Crop itself stays available.
     let mut s = bitmap(32, 24);
+    // Crop needs a selection (#30441); a Bitmap document does not grey it further.
+    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 24, "height": 16})).unwrap();
     assert!(s.is_enabled("image.crop"), "Crop stays available in a Bitmap document");
     let e = s.execute("image.crop", json!({"x": 4, "y": 4, "width": 24, "height": 16, "angle": 10})).unwrap_err();
     assert!(matches!(&e, EngineError::Disabled(_, why) if why == REFUSAL), "a turned crop is refused with the alert, got {e}");

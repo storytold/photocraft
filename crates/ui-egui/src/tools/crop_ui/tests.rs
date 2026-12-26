@@ -516,3 +516,26 @@ fn the_grown_area_previews_in_the_background_colour_the_crop_fills_it_with() {
     assert!(layered.background().is_none());
     assert_eq!(crop_ui::grown_fill(&app, &layered), None, "no Background: the other layers stay transparent there");
 }
+
+/// #30441: Image > Crop is greyed without a selection.
+#[test]
+fn image_crop_is_greyed_without_a_selection() {
+    let mut app = app(SampleType::U8);
+    crop_ui::each_pass(&mut app);
+    assert!(!crop_ui::pending(&app));
+    assert!(!crate::menus::is_enabled(&app, "image.crop"), "no selection, no frame: greyed");
+    app.run("select.rect", json!({"x": 5, "y": 5, "width": 10, "height": 8})).unwrap();
+    assert!(crate::menus::is_enabled(&app, "image.crop"), "with a selection: enabled");
+}
+
+/// #30441, not measured: an open Crop tool frame keeps today's behaviour, the item stays enabled and commits it.
+#[test]
+fn image_crop_stays_enabled_while_a_frame_is_pending() {
+    let mut app = app(SampleType::U8);
+    crop_ui::each_pass(&mut app);
+    drag(&mut app, &[[20.0, 20.0], [60.0, 40.0]], NONE);
+    assert!(crop_ui::pending(&app), "the drag left a pending frame");
+    assert!(crate::menus::is_enabled(&app, "image.crop"), "a pending frame is committed by the item");
+    crop_ui::discard(&mut app);
+    assert!(!crop_ui::pending(&app));
+}

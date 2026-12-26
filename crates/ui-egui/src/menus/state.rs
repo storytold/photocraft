@@ -323,6 +323,10 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
     if let Some(e) = crate::crop_ui::is_enabled(app, id) {
         return e;
     }
+    // An open Crop tool frame is committed by Image › Crop, selection or not (#30441).
+    if id == "image.crop" && crate::crop_ui::pending(app) {
+        return app.session.active().is_some();
+    }
     if let Some(e) = crate::type_tool::edit_steps::is_enabled(app, id) {
         return e;
     }
