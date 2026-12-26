@@ -133,6 +133,7 @@ struct Landing {
 struct Swatch {
     color: [f32; 4],
     quick_mask: bool,
+    /// Outside Quick Mask only: in it, a change of target swaps the pair put aside and leaves this one.
     mask_bank: bool,
     model: Option<([f32; 3], photocraft_engine::RoleModel, [f32; 3])>,
     inks: Option<([f32; 3], [f32; 4])>,
@@ -145,7 +146,7 @@ impl Swatch {
         Self {
             color: if background { tools.background } else { tools.foreground },
             quick_mask: tools.quick_mask_on,
-            mask_bank: tools.mask_swatches_active(),
+            mask_bank: !tools.quick_mask_on && tools.mask_swatches_active(),
             model: tools.model_roles[role],
             inks: tools.cmyk_roles[0][role],
         }

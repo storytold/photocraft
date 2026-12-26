@@ -253,6 +253,26 @@ fn a_waiting_colour_leaves_a_swatch_of_another_bank_or_model_alone() {
     }
 }
 
+/// In Quick Mask, targeting a layer mask swaps only the pair put aside: the waiting colour still lands.
+#[test]
+fn a_waiting_colour_lands_in_quick_mask_after_a_layer_mask_is_targeted() {
+    let mut desktop = Desktop::new();
+    desktop.h.state_mut().ui.views[0].zoom = 0.5;
+    desktop.h.state_mut().run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    desktop.steps(2);
+    desktop.press_a();
+    let b = desktop.at(true, [150.0, 150.0]);
+    let from_a = desktop.in_a(b);
+    desktop.event(false, Event::PointerMoved(from_a));
+    desktop.button(false, from_a, false);
+    desktop.steps(2);
+    near(desktop.h.state().session.tools.foreground, RED);
+    assert!(desktop.h.state_mut().session.tools.target_mask(true));
+    desktop.answer_screenshots();
+    desktop.steps(2);
+    near(desktop.h.state().session.tools.foreground, shown_in_b(b));
+}
+
 /// A quick release over the drag's own scroll bar comes before any frame of its window: the colour lands once it arrives.
 #[test]
 fn a_quick_release_outside_the_image_area_takes_the_colour_once_the_frame_arrives() {
