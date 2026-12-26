@@ -295,6 +295,32 @@ mod tests {
         assert!(added >= 3 * 4096 * 4096 * 4, "{added}");
     }
 
+    /// #10032: a small document can hold large smart objects, which Image Size renders again from
+    /// their sources, so the check charges each of them; duplicates share one render.
+    #[test]
+    fn image_size_counts_each_smart_object_source_once() {
+        use photocraft_color::{ColorMode, SampleType};
+        use photocraft_doc::{Layer, Size, SmartObject};
+        // As much of a 4000 x 3000 px PNG as its size is read from.
+        let source = |tag: u8| {
+            let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+            png.extend([4000u32.to_be_bytes(), 3000u32.to_be_bytes()].concat());
+            png.push(tag);
+            let source = SmartSource::Embedded { file_name: "a.png".into(), bytes: std::sync::Arc::new(png) };
+            Layer::new("a", LayerContent::Smart(SmartObject::new(source, photocraft_geom::Affine::IDENTITY, None)))
+        };
+        let need = |layers: Vec<Layer>| {
+            let mut doc = Document::new("s", Size::new(64, 64), ColorMode::Rgb, SampleType::U8);
+            doc.layers = layers.into();
+            image_size_need(&doc, 128, 128)
+        };
+        let (a, b) = (source(1), source(2));
+        let one = need(vec![a.clone()]);
+        assert!(one >= 4000 * 3000 * 4, "at least the decoded source: {one}");
+        assert!(need(vec![a.clone(), b]) >= 2 * one, "each source counts");
+        assert_eq!(need(vec![a.duplicate(), a]), one, "duplicates share one render");
+    }
+
     #[test]
     fn megabytes_are_rounded_up_and_grouped() {
         assert_eq!(mb(0), "0");

@@ -68,7 +68,8 @@ fn a_new_solid_fill_blends_onto_the_pixel_background_colour() {
 
 #[test]
 fn a_new_gradient_fill_blends_onto_the_pixel_background_colour() {
-    let gradient = json!({"stops": [[0.0, "#000000"], [1.0, "#ffffff"]], "angle": 0});
+    // The measured gradient was a Classic one.
+    let gradient = json!({"stops": [[0.0, "#000000"], [1.0, "#ffffff"]], "angle": 0, "method": "classic"});
     let points = [(1, 10), (20, 10), (38, 10)];
     let convert = |mask_targeted| converted_fill("layer.newFillLayer.gradient", &gradient, 0.5, None, mask_targeted, &points);
     let got = convert(true);
