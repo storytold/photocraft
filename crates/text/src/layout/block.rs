@@ -299,7 +299,9 @@ impl Layouter {
         let paragraph = block.paragraph(row);
         let list = paragraph.style.list.clone().filter(|_| block.starts_paragraph(row)).map(|l| ListStyle { start: paragraph.number, ..l });
         let direction = if paragraph.rtl { TextDirection::Rtl } else { TextDirection::Ltr };
-        let style = ParagraphStyle { direction, list, ..Default::default() };
+        // Dynamic Text's own word spacing widens the spaces the paragraph's spacing gives.
+        let ParagraphStyle { word_spacing, letter_spacing, glyph_scaling, .. } = paragraph.style;
+        let style = ParagraphStyle { direction, list, word_spacing, letter_spacing, glyph_scaling, ..Default::default() };
         let text = block.layer.text.get(range).unwrap_or("").to_string();
         let mut layer = TextLayer { paragraphs: vec![ParagraphRun { len: text.len(), style }], text, runs, ..line_layer(block.layer) };
         layer.sync_summary();
