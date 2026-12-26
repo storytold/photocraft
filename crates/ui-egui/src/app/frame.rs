@@ -112,7 +112,6 @@ impl PhotocraftApp {
         }
         // So does selecting another layer or document by any route (#6483).
         type_tool::end_if_left(self);
-        type_tool::follow_anti_alias(self);
         transform_tool::end_if_left(self);
         prefs_ui::tick(self, ctx, web_time::Instant::now());
         #[cfg(not(target_arch = "wasm32"))]
@@ -143,6 +142,9 @@ impl PhotocraftApp {
             crate::shortcut_dispatch::record_view_commands(self);
             shortcuts::handle(self, ctx);
         }
+        // After the handlers above that can make a text layer active, so a canvas release later in this frame starts new
+        // text with its method (#28616); after the commit of a left edit above.
+        type_tool::follow_anti_alias(self);
         let arrived: Vec<(String, Vec<u8>)> =
             self.services.inbox.as_ref().map(|q| std::mem::take(&mut *q.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default();
         for (name, bytes) in arrived {

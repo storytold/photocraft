@@ -562,6 +562,12 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
     let n = p.get("text").and_then(serde_json::Value::as_str).unwrap_or("").chars().count();
     let key = session_key(app);
     p["coalesce"] = json!(key);
+    // The tool's method, Sharp unless changed, is the new layer's (#9938), set in the creation itself so that a recorded
+    // action folds the typed text into that step. A Type Mask still starts Smooth when the tool is at Sharp: its method is
+    // not measured (#28616).
+    if !(mask && o.type_aa == "sharp") {
+        p["antialias"] = json!(o.type_aa);
+    }
     let from_preset = super::chosen_preset::in_force(app);
     let before = app.session.active().filter(|_| mask).map(|st| (st.active_layer, st.selected_layers.clone(), st.layer_anchor));
     // #17921: `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but the
@@ -585,12 +591,6 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
     if let Err(e) = follow_up {
         app.ui.status = e;
         app.ui.status_error = true;
-    }
-    // `type.create` makes Smooth text; the tool's method, Sharp unless changed, is the new layer's (#9938). A Type Mask
-    // still starts Smooth when the tool is at Sharp: its method is not measured (#28616).
-    let made_with = if mask { "sharp" } else { photocraft_engine::type_extra_cmds::aa_name(photocraft_doc::text::AntiAlias::default()) };
-    if o.type_aa != made_with {
-        let _ = app.run("type.edit", json!({"layer": id, "antialias": o.type_aa, "coalesce": key}));
     }
     // A Type Mask's text is a hidden working layer: the canvas shows the mask overlay
     // instead, and committing turns it into the selection.

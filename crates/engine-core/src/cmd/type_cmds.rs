@@ -1560,6 +1560,19 @@ pub fn name_selection_commit(s: &mut Session) {
     }
 }
 
+/// The method an `antialias` parameter names; an unknown name is Smooth.
+fn antialias_named(name: &str) -> AntiAlias {
+    match name {
+        "none" => AntiAlias::None,
+        "sharp" => AntiAlias::Sharp,
+        "crisp" => AntiAlias::Crisp,
+        "strong" => AntiAlias::Strong,
+        "windows" => AntiAlias::Windows,
+        "windowsLcd" => AntiAlias::WindowsLcd,
+        _ => AntiAlias::Smooth,
+    }
+}
+
 const CHAR_PARAMS: &str = r##""font":str,"fontStyle":str,"weight":100..900,"italic":bool,"size":0.01..=1296 pt,"color":"#rrggbb"|[r,g,b,a],"tracking":-1000..=10000 (1/1000 em),"leading":pt|"auto","baselineShift":pt,"horizontalScale":%,"verticalScale":%,"underline":bool,"strikethrough":bool,"fauxBold":bool,"fauxItalic":bool,"kerning":1/1000em (manual, after each character)|"metrics"|"optical"|"off","caps":"normal|small|all","baseline":"normal|superscript|subscript","ligatures":bool,"discretionaryLigatures":bool,"rotateRoman":bool (vertical type: roman text turned 90° clockwise along the column; false = upright),"features":{"ss01":1},"variations":{"wght":650},"language":str,"digits":"asTyped|western|contextual|devanagari|bengali|gurmukhi|gujarati|odia|tamil|telugu|kannada|malayalam|arabicIndic|persian""##;
 
 /// The Type commands: create and edit type layers, set styles, fill paths, and the queries about them.
@@ -1570,11 +1583,14 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Type Layer",
             menu: &["Layer", "New"],
             shortcut: None,
-            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
+            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"orientation":"horizontal|vertical"="horizontal","antialias":"none|sharp|crisp|strong|smooth|windows|windowsLcd"="smooth","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
             enabled: type_create_enabled,
             journal: true,
             run: |s, p| {
                 let mut t = new_text_layer(s, p, "type.create")?;
+                if let Some(a) = p.get("antialias").and_then(Value::as_str) {
+                    t.antialias = antialias_named(a);
+                }
                 let given = p.get("name").and_then(Value::as_str).map(str::to_string);
                 let name = given.clone().unwrap_or_else(|| layer_name(&t.text));
                 // The reference application names new vertical text after its tool (#12058).
@@ -1821,15 +1837,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         }
                     }
                     if let Some(a) = p.get("antialias").and_then(Value::as_str) {
-                        t.antialias = match a {
-                            "none" => AntiAlias::None,
-                            "sharp" => AntiAlias::Sharp,
-                            "crisp" => AntiAlias::Crisp,
-                            "strong" => AntiAlias::Strong,
-                            "windows" => AntiAlias::Windows,
-                            "windowsLcd" => AntiAlias::WindowsLcd,
-                            _ => AntiAlias::Smooth,
-                        };
+                        t.antialias = antialias_named(a);
                     }
                     // The rename lands in the same undo step as the edit (#497).
                     *rename = name.clone();

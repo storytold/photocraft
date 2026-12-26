@@ -576,6 +576,9 @@ pub fn commit_with(app: &mut PhotocraftApp, _mods: egui::Modifiers) {
 pub(crate) fn commit_before_selecting(app: &mut PhotocraftApp, selected: &[u64], toggle: bool) {
     let switches = toggle || (selected.len() > 1 && app.ui.text_edit.as_ref().is_some_and(|ed| !selected.contains(&ed.layer)));
     commit_ending(app, !switches);
+    // The row click is the user's choice, also of the layer that new text which left none made active again: the tool
+    // takes its method (#28616).
+    app.ui.type_aa_followed = None;
 }
 
 /// End a matching nonempty ordinary Type creation before Lock All makes its target uneditable.
@@ -792,6 +795,8 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         // #28617: the reference application leaves the Type tool at None after this commit, and the
         // next text in any document starts with it.
         app.ui.tool_options.type_aa = "none".into();
+        // The projection removed the working layer: the layer below it is only active again, as after a Type Mask.
+        super::chosen_preset::new_text_gone(app, &ed.session, true);
         return;
     }
     let Some(text) = text else { return };
@@ -816,7 +821,7 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         if current_text(app, LayerId(ed.layer)).is_some() {
             cancel_mask(app, &ed);
         }
-        super::chosen_preset::new_text_gone(app, &ed.session);
+        super::chosen_preset::new_text_gone(app, &ed.session, true);
         return;
     }
     // #17919: a Multichannel document prints the glyphs into its active inks in the same step.
@@ -838,11 +843,13 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
             return;
         }
         photocraft_engine::type_cmds::name_selection_commit(&mut app.session);
+        // The ink print removed the working layer too.
+        super::chosen_preset::new_text_gone(app, &ed.session, true);
         return;
     }
     if text.trim().is_empty() && ed.created {
         let _ = app.run("layer.delete", json!({"layer": ed.layer}));
-        super::chosen_preset::new_text_gone(app, &ed.session);
+        super::chosen_preset::new_text_gone(app, &ed.session, true);
     } else if ed.created {
         let name = photocraft_engine::type_cmds::layer_name(&text);
         let _ = app.run("type.edit", json!({"layer": ed.layer, "name": name, "coalesce": ed.session}));
@@ -981,7 +988,9 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
     let Some(ed) = app.ui.text_edit.as_ref() else { return };
     let layer = LayerId(ed.layer);
     if edit_home(app, ed).is_none_or(|h| Some(h) != app.session.active_index()) {
-        return commit(app);
+        commit(app);
+        app.ui.type_aa_followed = None;
+        return;
     }
     let Some(st) = app.session.active() else { return };
     if st.active_layer == Some(layer) || mask_kept_layer(app, ed) {
@@ -990,10 +999,23 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
     // The selection just made stands: ending an empty Type Mask undoes its session, and undo
     // restores the selection from before it.
     let chosen = (st.active_layer, st.selected_layers.clone(), st.layer_anchor);
+    let new_text_gone = ed.created && text_layer(&st.doc, layer).is_none();
+    // The commit takes the edit, and with it the key a chosen type preset knows the new text by.
+    let session = ed.session.clone();
+    // A selection made after the new text went away (the marker `follow_anti_alias` took) is the user's choice.
+    let chosen_since = app.ui.type_aa_gone_changes.take().is_some_and(|m| m != app.session.active_layer_changes());
     commit(app);
     let moved = app.session.active().is_some_and(|st| (st.active_layer, &st.selected_layers, st.layer_anchor) != (chosen.0, &chosen.1, chosen.2));
     if moved {
         let _ = app.session.restore_layer_selection(chosen.0, &chosen.1, chosen.2);
+    }
+    // The user chose this layer, also when the edit left none of its own: the tool takes its method (#28616). When the
+    // new text went away under the edit (a History step) and no other layer was chosen since, the layer from before it
+    // is only active again: the tool keeps its method and a type preset chosen before stays in force, as after a cancel.
+    if new_text_gone && !chosen_since {
+        super::chosen_preset::new_text_gone(app, &session, true);
+    } else {
+        app.ui.type_aa_followed = None;
     }
 }
 
@@ -1099,7 +1121,8 @@ pub fn cancel(app: &mut PhotocraftApp) {
         undo_session(app, &ed);
     }
     if ed.created {
-        super::chosen_preset::new_text_gone(app, &ed.session);
+        // A step of its own can keep the new layer (#12047): its method, restored by the undo, is then to be followed.
+        super::chosen_preset::new_text_gone(app, &ed.session, ed.mask || current_text(app, LayerId(ed.layer)).is_none());
     }
 }
 
