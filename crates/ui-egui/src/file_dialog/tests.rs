@@ -714,6 +714,44 @@ fn scripts_browse_extendscript_picks_report_the_error() {
 }
 
 #[test]
+fn scripts_browse_reports_denied_and_partial_runs_instead_of_ran_script() {
+    fn deny_invert(id: &str, _: &Value) -> photocraft_engine::Result<()> {
+        if id == "image.adjustments.invert" { Err(photocraft_engine::EngineError::Other(format!("automation command `{id}` is disabled"))) } else { Ok(()) }
+    }
+
+    let (mut app, files, _) = app();
+    app.session.automation_gate = Some(deny_invert);
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let ctx = egui::Context::default();
+
+    // Denied on the first step: reports failure, not "Ran script".
+    let denied = json!({"automation": true, "steps": [["image.adjustments.invert", {}]]}).to_string();
+    menus::invoke(&mut app, &ctx, "file.scripts.browse", json!({})).unwrap();
+    answer(&files, Picked::Contents(vec![("denied.json".into(), denied.into_bytes())]));
+    app.poll_file_dialog();
+    assert!(app.ui.status_error, "{}", app.ui.status);
+    assert!(!app.ui.status.contains("Ran script"), "{}", app.ui.status);
+    assert!(app.ui.status.contains("failed") && app.ui.status.contains("disabled"), "{}", app.ui.status);
+
+    // Succeeds on step 1, denied on step 2: reports partial run, not "Ran script".
+    let partial = json!({"automation": true, "steps": [["select.all", {}], ["image.adjustments.invert", {}]]}).to_string();
+    menus::invoke(&mut app, &ctx, "file.scripts.browse", json!({})).unwrap();
+    answer(&files, Picked::Contents(vec![("partial.json".into(), partial.into_bytes())]));
+    app.poll_file_dialog();
+    assert!(app.ui.status_error, "{}", app.ui.status);
+    assert!(!app.ui.status.contains("Ran script"), "{}", app.ui.status);
+    assert!(app.ui.status.contains("stopped after 1 of 2 step(s)") && app.ui.status.contains("disabled"), "{}", app.ui.status);
+
+    // Unmarked script completing every step still reports "Ran script".
+    let ok = json!({"steps": [["select.all", {}]]}).to_string();
+    menus::invoke(&mut app, &ctx, "file.scripts.browse", json!({})).unwrap();
+    answer(&files, Picked::Contents(vec![("ok.json".into(), ok.into_bytes())]));
+    app.poll_file_dialog();
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert!(app.ui.status.contains("Ran script"), "{}", app.ui.status);
+}
+
+#[test]
 fn untitled_save_as_starts_in_the_last_open_or_save_folder_while_it_exists() {
     let (mut first, _, _) = app();
     let last = tempfile::tempdir().unwrap();

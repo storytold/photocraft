@@ -1131,6 +1131,53 @@ fn actions_automation_wrote_keep_its_gate_when_the_user_plays_them() {
     assert!(!loaded.automation);
 }
 
+/// A marked action must never run ungated when the session has neither a caller gate nor an
+/// automation policy, whether played directly, through an unmarked caller, or through a Batch.
+#[test]
+fn marked_actions_refuse_when_no_automation_policy_is_available() {
+    /// The automation policy these tests stand in for: every `layer.new.layer` is refused.
+    fn deny_layer(id: &str, _: &Value) -> Result<()> {
+        if id == "layer.new.layer" { Err(EngineError::Other(format!("automation command `{id}` is disabled"))) } else { Ok(()) }
+    }
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let mut planted = Action::new("Planted", vec![ActionStep::new("layer.new.layer", json!({"name": "Planted"}))]);
+    planted.automation = true;
+    s.actions_mut()
+        .list
+        .push(Action::new("Caller", vec![ActionStep::new("actions.play", json!({"action": "Planted"}))]))
+        .unwrap();
+    s.actions_mut().list.push(planted).unwrap();
+    s.actions_mut()
+        .list
+        .push(Action::new("Mine", vec![ActionStep::new("layer.new.layer", json!({"name": "Mine"}))]))
+        .unwrap();
+    assert!(s.authorize.is_none() && s.automation_gate.is_none());
+    let layer_count = |s: &Session| s.active().unwrap().doc.layers.len();
+    let before = layer_count(&s);
+
+    let err = s.execute("actions.play", json!({"action": "Planted"})).unwrap_err();
+    assert!(err.to_string().contains("no automation policy"), "{err}");
+    assert_eq!(layer_count(&s), before, "the refused marked action ran no step");
+
+    let r = s.execute("actions.play", json!({"action": "Caller"})).unwrap();
+    assert!(r["failed"]["error"].as_str().unwrap().contains("no automation policy"), "{r}");
+    assert_eq!(layer_count(&s), before, "the unmarked caller ran no marked step");
+    assert!(s.authorize.is_none(), "refusal leaves no gate installed");
+
+    // An unmarked action still plays with the session's own access.
+    let r = s.execute("actions.play", json!({"action": "Mine"})).unwrap();
+    assert!(r.get("failed").is_none(), "{r}");
+    assert_eq!(layer_count(&s), before + 1);
+
+    // A session with an automation policy keeps the gate on the marked action.
+    s.automation_gate = Some(deny_layer);
+    let r = s.execute("actions.play", json!({"action": "Planted"})).unwrap();
+    assert!(r["failed"]["error"].as_str().unwrap().contains("disabled"), "{r}");
+    assert_eq!(layer_count(&s), before + 1, "the gate refused the marked step");
+    assert!(s.authorize.is_none(), "the kept gate is removed after playback");
+}
+
 /// A step a control client runs while the user records (a `file.` command, or a call to an
 /// action) marks the recorded action as automation's, so it keeps automation's gate when the user
 /// plays it later. The user's own recording, with no gate installed, stays the user's.

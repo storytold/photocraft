@@ -117,7 +117,18 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
                     let on_disk = cfg!(not(target_arch = "wasm32")) && std::path::Path::new(&name).is_absolute();
                     let params = if on_disk { json!({"path": name}) } else { json!({"name": name, "script": String::from_utf8_lossy(&bytes)}) };
                     let r = app.run("file.scripts.browse", params);
-                    if r.is_ok() {
+                    if let Ok(reply) = &r {
+                        if reply.get("ok") == Some(&Value::Bool(false)) {
+                            let results = reply.get("results").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+                            let completed = results.iter().filter(|step| step.get("error").is_none()).count();
+                            let total = reply.get("steps").and_then(Value::as_u64).unwrap_or(results.len() as u64);
+                            let error = results.iter().find_map(|step| step.get("error").and_then(Value::as_str)).unwrap_or("unknown error");
+                            return Err(if completed > 0 {
+                                format!("Script {name} stopped after {completed} of {total} step(s): {error}")
+                            } else {
+                                format!("Script {name} failed: {error}")
+                            });
+                        }
                         let template = "Ran script {name}";
                         app.ui.status = crate::i18n::fmt(tl!(template), &[("name", &name)]);
                     }

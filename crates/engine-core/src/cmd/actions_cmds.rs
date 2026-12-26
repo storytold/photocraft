@@ -73,10 +73,20 @@ pub(crate) fn note_step_origin(s: &mut Session, automation: bool, id: &str, para
     }
 }
 
+/// An authorization gate function (`Session::authorize`, `Session::automation_gate`).
+pub type GateFn = fn(&str, &Value) -> Result<()>;
+
 /// The gate to install while `action` plays: automation's, for an action automation wrote that
-/// plays with none installed. `None` when the session's own gate (or none) applies.
-pub fn kept_gate(s: &Session, action: &Action) -> Option<fn(&str, &Value) -> Result<()>> {
-    if action.automation && s.authorize.is_none() { s.automation_gate } else { None }
+/// plays with none installed. `None` when the session's own gate applies (or the action is not
+/// marked). A marked action with neither a caller gate nor an automation policy is refused
+/// fail-closed instead of running with unrestricted user access (#11578).
+pub fn kept_gate(s: &Session, action: &Action) -> Result<Option<GateFn>> {
+    if !action.automation || s.authorize.is_some() {
+        return Ok(None);
+    }
+    s.automation_gate.map(Some).ok_or_else(|| {
+        EngineError::Other(format!("action `{}` was written by automation, but no automation policy is available to run it", action.name))
+    })
 }
 
 pub const MAX_PLAYBACK_STEPS: u64 = 100_000;
@@ -1126,9 +1136,10 @@ pub fn nested_failure(id: &str, value: &Value) -> Option<String> {
 /// recording while a gate is installed marks the recorded action ([`note_automation_step`]).
 fn play(s: &mut Session, p: &Value) -> Result<Value> {
     let (idx, action, from) = playback_plan(s, p)?;
+    // Refuse a marked action without any policy before playback state changes.
+    let kept = kept_gate(s, &action)?;
     let recording = begin_playback_at(s, idx, &action, from)?;
     // Nested calls and commands the steps run on their own behalf see the kept gate too.
-    let kept = kept_gate(s, &action);
     if kept.is_some() {
         s.authorize = kept;
     }

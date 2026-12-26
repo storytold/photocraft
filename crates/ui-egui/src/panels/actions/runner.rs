@@ -343,7 +343,18 @@ fn play_owned(
     // An action automation wrote plays under automation's gate even when the user starts it (its
     // key, the panel, Button Mode); nested calls, a paused step's dialog and the steps' own
     // commands see that gate too.
-    let kept = actions_cmds::playback_plan(&app.session, params).ok().and_then(|(_, action, _)| actions_cmds::kept_gate(&app.session, &action));
+    let kept = match actions_cmds::playback_plan(&app.session, params) {
+        Ok((_, action, _)) => match actions_cmds::kept_gate(&app.session, &action) {
+            Ok(kept) => kept,
+            Err(error) => {
+                actions_cmds::finish_pending_history(&mut app.session);
+                restore_recording(app, suspended.as_ref());
+                return Err(error);
+            }
+        },
+        // `play_steps` reports the plan error after restoring its recording state.
+        Err(_) => None,
+    };
     if kept.is_some() {
         app.session.authorize = kept;
     }

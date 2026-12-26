@@ -64,6 +64,12 @@ pub type Steps = Vec<(String, Value)>;
 /// Photoshop's Batch does (#2786). A droplet plays its steps with the dependencies it captured.
 /// Other inputs supply only one action's steps ([`parse_actions`]).
 pub fn load_actions(text: &str, name: Option<&str>) -> Result<(Steps, Vec<Action>), ActionsError> {
+    load_actions_with_origin(text, name).map(|(steps, set, _)| (steps, set))
+}
+
+/// [`load_actions`] plus whether a non-set action or droplet carries automation's origin mark
+/// (`action.automation` or `automation`, #11578).
+fn load_actions_with_origin(text: &str, name: Option<&str>) -> Result<(Steps, Vec<Action>, bool), ActionsError> {
     let v: Value = serde_json::from_str(text).map_err(ActionsError::Json)?;
     let list = v.get("actions").unwrap_or(&v);
     let is_set = list.as_array().is_some_and(|a| !a.is_empty() && a.iter().all(|x| x.get("name").is_some_and(Value::is_string)));
@@ -72,9 +78,10 @@ pub fn load_actions(text: &str, name: Option<&str>) -> Result<(Steps, Vec<Action
             return Err(ActionsError::NotASet);
         }
         let steps = steps_of(&v)?;
+        let automation = photocraft_engine::automate_cmds::parse_action_automation(&v, "batch --actions")?;
         let called = v.get("photocraftDroplet").and_then(|_| v.get("calledActions"));
         let set = photocraft_engine::automate_cmds::parse_called_actions(called, "batch --actions")?.unwrap_or_default();
-        return Ok((steps, set));
+        return Ok((steps, set, automation));
     }
     let set: Vec<Action> = serde_json::from_value(list.clone()).map_err(ActionsError::Set)?;
     let action = match (name, set.as_slice()) {
@@ -83,20 +90,26 @@ pub fn load_actions(text: &str, name: Option<&str>) -> Result<(Steps, Vec<Action
         (None, _) => return Err(ActionsError::PickOne { names: names(&set) }),
     };
     let play = vec![("actions.play".to_string(), json!({"action": action.name}))];
-    Ok((play, set))
+    Ok((play, set, false))
 }
 
 /// [`load_actions`] for a file on disk: a Photoshop Actions file (`.atn`, by extension or by
 /// its version word, 12 or 16) is converted first; the played action's steps with no PhotoCraft
 /// equivalent come back as warnings (they fail at playback, as in Photoshop when a step can't run).
 pub fn load_actions_file(path: &Path, name: Option<&str>) -> Result<(Steps, Vec<Action>, Vec<String>), ActionsError> {
+    load_batch_actions_file(path, name).map(|(steps, set, warnings, _)| (steps, set, warnings))
+}
+
+/// [`load_actions_file`] plus whether a loaded droplet or single action carries automation's origin
+/// mark (#11578).
+pub(crate) fn load_batch_actions_file(path: &Path, name: Option<&str>) -> Result<(Steps, Vec<Action>, Vec<String>, bool), ActionsError> {
     let bytes = std::fs::read(path).map_err(|source| ActionsError::Read { path: path.to_path_buf(), source })?;
     let is_atn = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("atn")) || matches!(bytes.get(..4), Some([0, 0, 0, 12 | 16]));
     if !is_atn {
         let text = String::from_utf8(bytes).map_err(|source| ActionsError::Utf8 { path: path.to_path_buf(), source })?;
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-        let (steps, set) = load_actions(text, name)?;
-        return Ok((steps, set, Vec::new()));
+        let (steps, set, automation) = load_actions_with_origin(text, name)?;
+        return Ok((steps, set, Vec::new(), automation));
     }
     // The import admits a PhotoCraft command step only after checking it against the installed
     // command registry; a conflicting install shows at the first command run.
@@ -120,7 +133,7 @@ pub fn load_actions_file(path: &Path, name: Option<&str>) -> Result<(Steps, Vec<
         .chain(imp.warnings.iter().cloned())
         .collect();
     let play = vec![("actions.play".to_string(), json!({"action": action.name}))];
-    Ok((play, imp.actions, warnings))
+    Ok((play, imp.actions, warnings, false))
 }
 
 #[cfg(test)]

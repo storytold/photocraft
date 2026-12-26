@@ -1157,6 +1157,14 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
             Some(crate::actions_cmds::ActionList::from_file(crate::actions_cmds::ActionsFile::new(actions, Vec::new())))
         }
     };
+    // Refuse a called-action namespace holding marked actions when neither a caller gate nor an
+    // automation policy is installed, before any input is processed; a policy still lets the
+    // per-action kept gate judge them as they play (#11578).
+    if called.as_ref().is_some_and(|list| list.actions().iter().any(|action| action.automation)) && s.authorize.is_none() && s.automation_gate.is_none() {
+        return Err(EngineError::Other(
+            "this batch's called actions include one written by automation, but no automation policy is available to run it".into(),
+        ));
+    }
     let mut called_name = None;
     // A named action automation wrote keeps automation's gate here as when it plays (#11578).
     let mut kept = None;
@@ -1169,7 +1177,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         let index = batch_action(s.actions().playable().actions(), p)?;
         let (_, action, _) = crate::actions_cmds::playback_plan(s, &json!({"action": index}))?;
         called_name = Some(crate::actions_record::PlaybackFrame::of(index, &action));
-        kept = crate::actions_cmds::kept_gate(s, &action);
+        kept = crate::actions_cmds::kept_gate(s, &action)?;
         let mut steps: Vec<_> = action.enabled_steps().map(|(_, step)| (step.command.clone(), step.params.clone())).collect();
         if p.get("calledActions").is_some_and(|value| !value.is_null()) {
             crate::actions_cmds::restore_embedded_indices(&mut steps);

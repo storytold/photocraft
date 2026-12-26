@@ -783,3 +783,391 @@ fn droplets_forward_override_open_to_batch() {
         assert_eq!(image.dimensions(), size, "overrideOpen {override_open}: {run}");
     }
 }
+
+/// Droplets created from actions automation wrote persist the `automation` mark and keep
+/// automation's gate across Folder, Save and Close, Destination None, `calledActions`, and
+/// `file.scripts.browse` (#11578). User-authored droplets and older droplets keep user access.
+#[test]
+fn droplets_keep_automations_gate_on_actions_automation_wrote() {
+    use crate::actions_cmds::Action;
+
+    fn deny_invert(id: &str, _: &Value) -> Result<()> {
+        if id == "image.adjustments.invert" { Err(EngineError::Other(format!("automation command `{id}` is disabled"))) } else { Ok(()) }
+    }
+
+    let dir = tmp("droplet-kept-gate");
+    let inputs = images(&dir, 1, 6, 4);
+    let input = &inputs[0];
+
+    let mut maker = crate::session();
+    let mut planted = Action::new("Planted", vec![ActionStep::new("image.adjustments.invert", json!({}))]);
+    planted.automation = true;
+    let mine = Action::new("Mine", vec![ActionStep::new("image.adjustments.invert", json!({}))]);
+    let wrapper = Action::new("Wrapper", vec![ActionStep::new("actions.play", json!({"action": "Planted"}))]);
+    let helper = Action::new("Helper", vec![ActionStep::new("image.imageRotation.90cw", json!({}))]);
+    let mut planted_same_name = Action::new("SameName", vec![ActionStep::new("actions.play", json!({"action": "Helper"}))]);
+    planted_same_name.automation = true;
+    maker.actions_mut().list = list_of(vec![planted, mine, wrapper, helper, planted_same_name]);
+
+    // Persisting the mark: automation-written actions record `"automation": true`, user actions omit it.
+    let planted_folder = maker
+        .execute(
+            "file.automate.createDroplet",
+            json!({"path": format!("{dir}/PlantedFolder"), "action": "Planted", "destination": "folder", "output": format!("{dir}/out-planted"), "format": "png", "shim": false}),
+        )
+        .unwrap()["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let saved_planted: Value = serde_json::from_slice(&std::fs::read(&planted_folder).unwrap()).unwrap();
+    assert_eq!(saved_planted["action"]["automation"], json!(true), "{saved_planted}");
+
+    let mine_folder = maker
+        .execute(
+            "file.automate.createDroplet",
+            json!({"path": format!("{dir}/MineFolder"), "action": "Mine", "destination": "folder", "output": format!("{dir}/out-mine"), "format": "png", "shim": false}),
+        )
+        .unwrap()["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let saved_mine: Value = serde_json::from_slice(&std::fs::read(&mine_folder).unwrap()).unwrap();
+    assert!(saved_mine["action"].get("automation").is_none(), "user droplets omit the flag: {saved_mine}");
+
+    // Folder destination: marked droplet is refused and writes nothing; user droplet runs.
+    let mut runner = crate::session();
+    runner.automation_gate = Some(deny_invert);
+    let r = runner.execute("file.automate.runDroplet", json!({"droplet": planted_folder, "input": [input]})).unwrap();
+    assert_eq!(r["files"], json!([]), "{r}");
+    assert!(r["errors"][0]["error"].as_str().unwrap().contains("disabled"), "{r}");
+    assert!(!std::path::Path::new(&format!("{dir}/out-planted/img0.png")).exists());
+    assert!(runner.authorize.is_none(), "kept gate is not left on session");
+    assert!(runner.actions().called.is_none(), "temporary called list is restored");
+
+    let r = runner.execute("file.automate.runDroplet", json!({"droplet": mine_folder, "input": [input]})).unwrap();
+    assert_eq!(r["errors"], json!([]), "{r}");
+    assert!(std::path::Path::new(&format!("{dir}/out-mine/img0.png")).exists());
+
+    // Save and Close destination: marked droplet is refused and leaves the input file untouched.
+    let sc_input = format!("{dir}/sc.png");
+    std::fs::copy(input, &sc_input).unwrap();
+    let before = std::fs::read(&sc_input).unwrap();
+    let planted_sc = maker
+        .execute("file.automate.createDroplet", json!({"path": format!("{dir}/PlantedSC"), "action": "Planted", "destination": "saveAndClose", "shim": false}))
+        .unwrap()["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let r = runner.execute("file.automate.runDroplet", json!({"droplet": planted_sc, "input": [&sc_input]})).unwrap();
+    assert_eq!(r["files"], json!([]), "{r}");
+    assert!(r["errors"][0]["error"].as_str().unwrap().contains("disabled"), "{r}");
+    assert_eq!(std::fs::read(&sc_input).unwrap(), before, "refused Save and Close leaves input untouched");
+    assert!(runner.authorize.is_none());
+
+    // Destination None (in-app): marked droplet is refused and removes the kept gate; user droplet runs.
+    let planted_none = maker
+        .execute("file.automate.createDroplet", json!({"path": format!("{dir}/PlantedNone"), "action": "Planted", "destination": "none", "shim": false}))
+        .unwrap()["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mine_none = maker
+        .execute("file.automate.createDroplet", json!({"path": format!("{dir}/MineNone"), "action": "Mine", "destination": "none", "shim": false}))
+        .unwrap()["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut app = crate::session();
+    app.attach_preset_store(crate::preset_store::open(Box::new(crate::preset_store::MemBackend::default())));
+    app.automation_gate = Some(deny_invert);
+    let r = app.execute("file.automate.runDroplet", json!({"droplet": planted_none, "input": [input]})).unwrap();
+    assert!(r["errors"][0]["error"].as_str().unwrap().contains("disabled"), "{r}");
+    assert!(app.authorize.is_none(), "Destination None removes the kept gate after refusal");
+    let r = app.execute("file.automate.runDroplet", json!({"droplet": mine_none, "input": [input]})).unwrap();
+    assert_eq!(r["errors"], json!([]), "{r}");
+
+    // User droplet calling a marked action in `calledActions`: refused in both Folder and Destination None.
+    let wrapper_folder = maker
+        .execute(
+            "file.automate.createDroplet",
+            json!({"path": format!("{dir}/WrapperFolder"), "action": "Wrapper", "destination": "folder", "output": format!("{dir}/out-wrapper"), "format": "png", "shim": false}),
+        )
+        .unwrap()["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let r = runner.execute("file.automate.runDroplet", json!({"droplet": wrapper_folder, "input": [input]})).unwrap();
+    assert_eq!(r["files"], json!([]), "{r}");
+    assert!(r["errors"][0]["error"].as_str().unwrap().contains("disabled"), "{r}");
+    assert!(!std::path::Path::new(&format!("{dir}/out-wrapper/img0.png")).exists());
+
+    let wrapper_none = maker
+        .execute("file.automate.createDroplet", json!({"path": format!("{dir}/WrapperNone"), "action": "Wrapper", "destination": "none", "shim": false}))
+        .unwrap()["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let r = app.execute("file.automate.runDroplet", json!({"droplet": wrapper_none, "input": [input]})).unwrap();
+    assert!(r["errors"][0]["error"].as_str().unwrap().contains("disabled"), "{r}");
+    assert!(app.authorize.is_none());
+
+    // A marked droplet whose name matches `calledActions[0]` (saved as `Helper.pcdroplet`) still
+    // plays safe steps without hitting false recursion detection.
+    let same_name = maker
+        .execute(
+            "file.automate.createDroplet",
+            json!({"path": format!("{dir}/Helper"), "action": "SameName", "destination": "folder", "output": format!("{dir}/out-same-name"), "format": "png", "shim": false}),
+        )
+        .unwrap()["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let r = runner.execute("file.automate.runDroplet", json!({"droplet": same_name, "input": [input]})).unwrap();
+    assert_eq!(r["errors"], json!([]), "{r}");
+    let rotated = photocraft_codecs::decode(&std::fs::read(format!("{dir}/out-same-name/img0.png")).unwrap()).unwrap();
+    assert_eq!(rotated.dimensions(), (4, 6), "safe called action ran without false recursion");
+
+    // Running a marked `.pcdroplet` through `file.scripts.browse` also keeps automation's gate.
+    runner.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+    let browse = runner.execute("file.scripts.browse", json!({"path": planted_folder})).unwrap();
+    assert_eq!(browse["ok"], json!(false), "{browse}");
+    assert!(browse["results"][0]["error"].as_str().unwrap().contains("disabled"), "{browse}");
+    assert!(runner.authorize.is_none(), "file.scripts.browse removes the kept gate after running");
+    let browse_mine = runner.execute("file.scripts.browse", json!({"path": mine_folder})).unwrap();
+    assert_eq!(browse_mine["ok"], json!(true), "{browse_mine}");
+
+    // Non-boolean `action.automation` fails closed.
+    let bad_flag = format!("{dir}/bad-flag.pcdroplet");
+    std::fs::write(
+        &bad_flag,
+        json!({"photocraftDroplet": 1, "action": {"steps": [], "automation": "yes"}, "options": {"output": format!("{dir}/out-bad")}}).to_string(),
+    )
+    .unwrap();
+    let err = runner.execute("file.automate.runDroplet", json!({"droplet": bad_flag, "input": [input]})).unwrap_err();
+    assert!(err.to_string().contains("automation"), "{err}");
+}
+
+/// Marked droplets and scripts fail closed when neither a caller gate nor an automation policy is
+/// installed (#11578), across Folder, Save and Close, Destination None, `calledActions`,
+/// `file.scripts.browse`, and script events. Unmarked droplets and scripts keep running.
+#[test]
+fn marked_droplets_and_scripts_refuse_without_any_automation_policy() {
+    use crate::actions_cmds::Action;
+
+    let dir = tmp("droplet-no-policy");
+    let inputs = images(&dir, 1, 6, 4);
+    let input = &inputs[0];
+
+    let mut maker = crate::session();
+    let mut planted = Action::new("Planted", vec![ActionStep::new("image.adjustments.invert", json!({}))]);
+    planted.automation = true;
+    let wrapper = Action::new("Wrapper", vec![ActionStep::new("actions.play", json!({"action": "Planted"}))]);
+    let mine = Action::new("Mine", vec![ActionStep::new("image.adjustments.invert", json!({}))]);
+    maker.actions_mut().list = list_of(vec![planted, wrapper, mine]);
+
+    let planted_folder = maker
+        .execute(
+            "file.automate.createDroplet",
+            json!({"path": format!("{dir}/PlantedFolder"), "action": "Planted", "destination": "folder", "output": format!("{dir}/out-planted"), "format": "png", "shim": false}),
+        )
+        .unwrap()["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let planted_sc = maker
+        .execute("file.automate.createDroplet", json!({"path": format!("{dir}/PlantedSC"), "action": "Planted", "destination": "saveAndClose", "shim": false}))
+        .unwrap()["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let planted_none = maker
+        .execute("file.automate.createDroplet", json!({"path": format!("{dir}/PlantedNone"), "action": "Planted", "destination": "none", "shim": false}))
+        .unwrap()["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let wrapper_folder = maker
+        .execute(
+            "file.automate.createDroplet",
+            json!({"path": format!("{dir}/WrapperFolder"), "action": "Wrapper", "destination": "folder", "output": format!("{dir}/out-wrapper"), "format": "png", "shim": false}),
+        )
+        .unwrap()["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mine_folder = maker
+        .execute(
+            "file.automate.createDroplet",
+            json!({"path": format!("{dir}/MineFolder"), "action": "Mine", "destination": "folder", "output": format!("{dir}/out-mine"), "format": "png", "shim": false}),
+        )
+        .unwrap()["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let mut bare = crate::session();
+    bare.attach_preset_store(crate::preset_store::open(Box::new(crate::preset_store::MemBackend::default())));
+    assert!(bare.authorize.is_none() && bare.automation_gate.is_none());
+
+    for droplet in [&planted_folder, &planted_sc, &planted_none, &wrapper_folder] {
+        let err = bare.execute("file.automate.runDroplet", json!({"droplet": droplet, "input": [input]})).unwrap_err();
+        assert!(err.to_string().contains("no automation policy"), "{droplet}: {err}");
+    }
+    assert!(!std::path::Path::new(&format!("{dir}/out-planted/img0.png")).exists());
+    assert!(!std::path::Path::new(&format!("{dir}/out-wrapper/img0.png")).exists());
+    assert!(bare.documents().is_empty(), "refused Destination None opens no document");
+
+    // Unmarked droplet still runs without an automation policy.
+    let ok = bare.execute("file.automate.runDroplet", json!({"droplet": mine_folder, "input": [input]})).unwrap();
+    assert_eq!(ok["errors"], json!([]), "{ok}");
+    assert!(std::path::Path::new(&format!("{dir}/out-mine/img0.png")).exists());
+
+    // `file.scripts.browse` refuses a marked droplet/script without a policy and runs an unmarked one.
+    bare.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+    let err = bare.execute("file.scripts.browse", json!({"path": planted_folder})).unwrap_err();
+    assert!(err.to_string().contains("no automation policy"), "{err}");
+    let ok = bare.execute("file.scripts.browse", json!({"path": mine_folder})).unwrap();
+    assert_eq!(ok["ok"], json!(true), "{ok}");
+
+    // Script Events records a refusal instead of running a marked bound script without a policy.
+    bare.execute("file.scripts.scriptEventsManager", json!({"add": {"event": "newDocument", "script": planted_folder, "name": "PlantedEvent"}})).unwrap();
+    bare.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+    let last = bare.file_menu.event_log.last().expect("event log entry");
+    assert!(last["error"].as_str().unwrap().contains("no automation policy"), "{last}");
+}
+
+/// An unmarked droplet can hide a marked automation action inside a nested `file.automate.batch`
+/// `calledActions`. With neither a caller gate nor an automation policy, the nested batch and
+/// every deeper nesting must refuse fail-closed instead of running the marked action ungated.
+/// A gated session still runs the marked action under its gate, and unmarked actions keep running.
+#[test]
+fn unmarked_droplets_refuse_nested_marked_actions_without_automation_policy() {
+    use crate::actions_cmds::Action;
+
+    fn deny_invert(id: &str, _: &Value) -> Result<()> {
+        if id == "image.adjustments.invert" { Err(EngineError::Other(format!("automation command `{id}` is disabled"))) } else { Ok(()) }
+    }
+
+    let dir = tmp("nested-marked-no-policy");
+    let inputs = images(&dir, 1, 6, 4);
+    let input = &inputs[0];
+    let planted = json!({"name": "Planted", "steps": [["image.imageRotation.90cw", {}]], "automation": true});
+    let planted_invert = json!({"name": "PlantedInvert", "steps": [["image.adjustments.invert", {}]], "automation": true});
+
+    let write = |name: &str, steps: Value, options: Value| -> String {
+        let path = format!("{dir}/{name}.pcdroplet");
+        let mut droplet = json!({"photocraftDroplet": 1, "name": name, "action": {"name": name, "steps": steps}});
+        if !options.is_null() {
+            droplet["options"] = options;
+        }
+        std::fs::write(&path, droplet.to_string()).unwrap();
+        path
+    };
+
+    // One nested Batch hides a marked action in its calledActions; the outer droplet is unmarked.
+    let nested = write(
+        "Nested",
+        json!([["file.automate.batch", {
+            "input": [input], "output": format!("{dir}/out-nested-inner"), "format": "png",
+            "steps": [["actions.play", {"action": "Planted"}]],
+            "calledActions": [planted]
+        }]]),
+        json!({"output": format!("{dir}/out-nested"), "format": "png"}),
+    );
+    // Batch inside Batch: the innermost calledActions still hides the marked action.
+    let deeper = write(
+        "Deeper",
+        json!([["file.automate.batch", {
+            "input": [input], "output": format!("{dir}/out-deeper-outer"), "format": "png",
+            "steps": [["file.automate.batch", {
+                "input": [input], "output": format!("{dir}/out-deeper-inner"), "format": "png",
+                "steps": [["actions.play", {"action": "Planted"}]],
+                "calledActions": [planted]
+            }]]
+        }]]),
+        Value::Null,
+    );
+    // Destination None keeps the opened document in the app; the same nested refusal applies.
+    let none = write(
+        "None",
+        json!([["file.automate.batch", {
+            "input": [input], "output": format!("{dir}/out-none-inner"), "format": "png",
+            "steps": [["actions.play", {"action": "Planted"}]],
+            "calledActions": [planted]
+        }]]),
+        json!({"destination": "none"}),
+    );
+    // A gated session plays the same nested marked action under its automation policy.
+    let gated = write(
+        "Gated",
+        json!([["file.automate.batch", {
+            "input": [input], "output": format!("{dir}/out-gated-inner"), "format": "png",
+            "steps": [["actions.play", {"action": "PlantedInvert"}]],
+            "calledActions": [planted_invert]
+        }]]),
+        Value::Null,
+    );
+
+    let mut bare = crate::session();
+    bare.attach_preset_store(crate::preset_store::open(Box::new(crate::preset_store::MemBackend::default())));
+    assert!(bare.authorize.is_none() && bare.automation_gate.is_none());
+    for droplet in [&nested, &deeper, &none] {
+        let r = bare.execute("file.automate.runDroplet", json!({"droplet": droplet, "input": [input]})).unwrap();
+        assert_eq!(r["files"], json!([]), "{droplet}: {r}");
+        let error = r["errors"][0]["error"].as_str().unwrap_or("");
+        assert!(error.contains("no automation policy"), "{droplet}: {r}");
+    }
+    assert!(!std::path::Path::new(&format!("{dir}/out-nested/img0.png")).exists());
+    assert!(!std::path::Path::new(&format!("{dir}/out-nested-inner/img0.png")).exists());
+    assert!(!std::path::Path::new(&format!("{dir}/out-deeper-outer/img0.png")).exists());
+    assert!(!std::path::Path::new(&format!("{dir}/out-deeper-inner/img0.png")).exists());
+    assert!(!std::path::Path::new(&format!("{dir}/out-none-inner/img0.png")).exists());
+    for state in bare.documents() {
+        assert_eq!((state.doc.size.width, state.doc.size.height), (6, 4), "refused Destination None ran no marked step");
+    }
+
+    // A session with an automation policy still plays the nested marked action under that gate.
+    let mut runner = crate::session();
+    runner.automation_gate = Some(deny_invert);
+    let r = runner.execute("file.automate.runDroplet", json!({"droplet": gated, "input": [input]})).unwrap();
+    assert_eq!(r["files"], json!([]), "{r}");
+    assert!(r["errors"][0]["error"].as_str().unwrap().contains("disabled"), "{r}");
+    assert!(!std::path::Path::new(&format!("{dir}/out-gated-inner/img0.png")).exists());
+
+    // A direct Batch whose calledActions include a marked action is refused without a policy.
+    let mut batch_droplet = crate::session();
+    batch_droplet.attach_preset_store(crate::preset_store::open(Box::new(crate::preset_store::MemBackend::default())));
+    let err = batch_droplet
+        .execute(
+            "file.automate.batch",
+            json!({
+                "input": [input], "output": format!("{dir}/out-batch"), "format": "png",
+                "steps": [["actions.play", {"action": "Planted"}]], "calledActions": [planted]
+            }),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("no automation policy"), "{err}");
+    assert!(!std::path::Path::new(&format!("{dir}/out-batch/img0.png")).exists());
+
+    // A named Batch of a marked action is refused the same way, while an unmarked action runs.
+    let mut named = crate::session();
+    let mut marked = Action::new("Planted", vec![ActionStep::new("image.imageRotation.90cw", json!({}))]);
+    marked.automation = true;
+    named.actions_mut().list = list_of(vec![marked, Action::new("Mine", vec![ActionStep::new("image.imageRotation.90cw", json!({}))])]);
+    let err = named
+        .execute(
+            "file.automate.batch",
+            json!({"action": "Planted", "input": [input], "output": format!("{dir}/out-named"), "format": "png"}),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("no automation policy"), "{err}");
+    assert!(!std::path::Path::new(&format!("{dir}/out-named/img0.png")).exists());
+    let r = named
+        .execute(
+            "file.automate.batch",
+            json!({"action": "Mine", "input": [input], "output": format!("{dir}/out-mine"), "format": "png"}),
+        )
+        .unwrap();
+    assert_eq!(r["errors"], json!([]), "{r}");
+    assert!(std::path::Path::new(&format!("{dir}/out-mine/img0.png")).exists());
+}

@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::{
     CliError, Result,
-    actions::load_actions_file,
+    actions::load_batch_actions_file,
     args::{BatchArgs, DropletArgs},
     output::{warn_all, warn_dedup},
 };
@@ -76,7 +76,7 @@ fn shared_target_warnings(inputs: &[photocraft_engine::file_cmds::BatchInput], t
 
 pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result {
     let (in_dir, out_dir) = (a.in_dir.as_path(), a.out.as_path());
-    let (actions, mut set, warnings) = load_actions_file(&a.actions, a.action.as_deref())?;
+    let (actions, mut set, warnings, automation) = load_batch_actions_file(&a.actions, a.action.as_deref())?;
     set.iter_mut().for_each(strip_shell_steps);
     let mut seen_warnings = std::collections::HashSet::<String>::new();
     warn_dedup(err, &warnings, &mut seen_warnings);
@@ -157,24 +157,44 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
             // Steps that play another action find it in the set; the session's playback stack
             // stops an action that calls itself.
             h.session.actions_mut().list = ActionList::from_file(ActionsFile::new(set.clone(), Vec::new()));
+            // Actions automation wrote (marked droplets, actions.json entries, or calledActions)
+            // keep automation's gate in CLI batch runs too (#11578).
+            h.session.automation_gate = Some(photocraft_automation::workspace::authorize_desktop_engine_step);
             let opened = h.open_with_approval(input, a.approve_high_memory)?;
             import_warnings = serde_json::from_value(opened["warnings"].clone()).unwrap_or_default();
             for warning in &import_warnings {
                 let _ = writeln!(err, "warning: {}: {warning}", input.display());
             }
-            for (id, p) in &actions {
-                if photocraft_engine::actions_cmds::shell_view_command(id)
-                    || photocraft_engine::actions_cmds::shell_save_command(id)
-                    || photocraft_engine::actions_cmds::noop_step(&h.session, id, p)
-                {
-                    continue;
+            let step_result = (|| -> Result {
+                if automation {
+                    h.session.authorize = h.session.automation_gate;
                 }
-                let r = h.command_run(id, p.clone()).map_err(|source| CliError::Command { id: id.clone(), source })?;
-                // A failed step inside a called action makes this file an error, not a saved result.
-                if let Some(message) = photocraft_engine::actions_cmds::nested_failure(id, &r) {
-                    return Err(CliError::NestedFailure { id: id.clone(), message });
+                for (id, p) in &actions {
+                    if photocraft_engine::actions_cmds::shell_view_command(id) || photocraft_engine::actions_cmds::noop_step(&h.session, id, p) {
+                        continue;
+                    }
+                    if photocraft_engine::actions_cmds::shell_save_command(id) {
+                        // The CLI writes the batch target itself, but a recorded Save is still a
+                        // step of an automation-marked action/droplet: judge it with the kept gate
+                        // as engine Batch and droplets do, so a refused Save command cannot ride
+                        // along by being skipped here.
+                        if let Some(gate) = h.session.authorize {
+                            gate(id, p).map_err(|source| CliError::Command { id: id.clone(), source: source.into() })?;
+                        }
+                        continue;
+                    }
+                    let r = h.command_run(id, p.clone()).map_err(|source| CliError::Command { id: id.clone(), source })?;
+                    // A failed step inside a called action makes this file an error, not a saved result.
+                    if let Some(message) = photocraft_engine::actions_cmds::nested_failure(id, &r) {
+                        return Err(CliError::NestedFailure { id: id.clone(), message });
+                    }
                 }
+                Ok(())
+            })();
+            if automation {
+                h.session.authorize = None;
             }
+            step_result?;
             let r = h.save(None, Some(&target), Some(&ext), &opts)?;
             Ok(serde_json::from_value(r["warnings"].clone()).unwrap_or_default())
         })();
@@ -238,6 +258,9 @@ pub(crate) fn droplet(a: &DropletArgs, out: &mut dyn Write, err: &mut dyn Write)
         p["output"] = json!(text(o, "--out")?);
     }
     let mut s = photocraft_engine::Session::new();
+    // Droplets made from an action automation wrote (or calling one in `calledActions`) keep
+    // automation's gate when run through `photocraft-cli droplet` too (#11578).
+    s.automation_gate = Some(photocraft_automation::workspace::authorize_desktop_engine_step);
     let id = "file.automate.runDroplet";
     let r = s.execute(id, p)?;
     for f in r["files"].as_array().into_iter().flatten() {
@@ -302,6 +325,77 @@ mod batch_action_set_tests {
         assert_eq!(code, 0, "{stderr}");
         let info: Value = serde_json::from_str(&info).unwrap();
         assert_eq!((info["width"].as_u64(), info["height"].as_u64()), (Some(6), Some(8)), "the captured leaf rotated the input");
+    }
+
+    /// `photocraft-cli droplet` and `photocraft-cli batch --actions <droplet>` keep automation's
+    /// gate on droplets made from actions automation wrote (directly or via `calledActions`), while
+    /// allowing safe steps in marked droplets and keeping user-authored droplets unconfined (#11578).
+    #[test]
+    fn droplet_and_batch_cli_keep_automations_gate_on_marked_droplets() {
+        use photocraft_engine::actions_cmds::ActionStep;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        std::fs::create_dir(dir.path().join("in")).unwrap();
+        let Invoke { code, stderr, .. } = invoke(&["run", "--new", r#"{"width":8,"height":6}"#, "--out", &path("in/a.png")]);
+        assert_eq!(code, 0, "{stderr}");
+        let Invoke { code, stderr, .. } = invoke(&["run", "--new", r#"{"width":4,"height":4}"#, "--out", &path("secret.png")]);
+        assert_eq!(code, 0, "{stderr}");
+
+        let mut maker = photocraft_engine::Session::new();
+        let open_step = ActionStep::new("file.openAs", json!({"path": path("secret.png"), "as": "png"}));
+        let mut planted = Action::new("Planted", vec![open_step.clone()]);
+        planted.automation = true;
+        let mut planted_safe = Action::new("PlantedSafe", vec![ActionStep::new("image.imageRotation.90cw", json!({}))]);
+        planted_safe.automation = true;
+        let mine = Action::new("Mine", vec![open_step]);
+        let wrapper = Action::new("Wrapper", vec![ActionStep::new("actions.play", json!({"action": "Planted"}))]);
+        let list = &mut maker.actions_mut().list;
+        list.push(planted).unwrap();
+        list.push(planted_safe).unwrap();
+        list.push(mine).unwrap();
+        list.push(wrapper).unwrap();
+
+        for (file, action) in
+            [("planted.pcdroplet", "Planted"), ("planted-safe.pcdroplet", "PlantedSafe"), ("mine.pcdroplet", "Mine"), ("wrapper.pcdroplet", "Wrapper")]
+        {
+            maker.execute("file.automate.createDroplet", json!({"path": path(file), "action": action, "format": "png", "shim": false})).unwrap();
+        }
+
+        // `photocraft-cli droplet`: marked ambient file access is refused (direct and via calledActions).
+        let Invoke { code, stderr, .. } = invoke(&["droplet", &path("planted.pcdroplet"), &path("in/a.png"), "--out", &path("drop-planted")]);
+        assert_ne!(code, 0, "marked droplet with file.openAs must fail");
+        assert!(stderr.contains("disabled"), "{stderr}");
+        assert!(!dir.path().join("drop-planted/a.png").exists());
+
+        let Invoke { code, stderr, .. } = invoke(&["droplet", &path("wrapper.pcdroplet"), &path("in/a.png"), "--out", &path("drop-wrapper")]);
+        assert_ne!(code, 0, "user droplet calling marked action with file.openAs must fail");
+        assert!(stderr.contains("disabled"), "{stderr}");
+        assert!(!dir.path().join("drop-wrapper/a.png").exists());
+
+        // Safe steps in a marked droplet and user-authored droplets still run.
+        let Invoke { code, stdout, stderr } = invoke(&["droplet", &path("planted-safe.pcdroplet"), &path("in/a.png"), "--out", &path("drop-safe")]);
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        assert!(dir.path().join("drop-safe/a.png").is_file());
+
+        let Invoke { code, stdout, stderr } = invoke(&["droplet", &path("mine.pcdroplet"), &path("in/a.png"), "--out", &path("drop-mine")]);
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        assert!(dir.path().join("drop-mine/a.png").is_file());
+
+        // `photocraft-cli batch --actions <droplet>`: keeps the same gate.
+        let Invoke { code, stderr, .. } = invoke(&["batch", "--actions", &path("planted.pcdroplet"), "--in", &path("in"), "--out", &path("batch-planted")]);
+        assert_ne!(code, 0, "CLI batch on marked droplet with file.openAs must fail");
+        assert!(stderr.contains("disabled"), "{stderr}");
+        assert!(!dir.path().join("batch-planted/a.png").exists());
+
+        let Invoke { code, stderr, .. } = invoke(&["batch", "--actions", &path("wrapper.pcdroplet"), "--in", &path("in"), "--out", &path("batch-wrapper")]);
+        assert_ne!(code, 0, "CLI batch on wrapper droplet calling marked action must fail");
+        assert!(stderr.contains("disabled"), "{stderr}");
+        assert!(!dir.path().join("batch-wrapper/a.png").exists());
+
+        let Invoke { code, stdout, stderr } = invoke(&["batch", "--actions", &path("mine.pcdroplet"), "--in", &path("in"), "--out", &path("batch-mine")]);
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        assert!(dir.path().join("batch-mine/a.png").is_file());
     }
 
     /// A folder of `.tx` textures (tiled MIP-mapped TIFFs the codecs read but can't write) is picked

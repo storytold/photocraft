@@ -366,7 +366,7 @@ fn processor_action(s: &Session, p: &Value) -> Result<Option<ProcessorAction>> {
         return Err(image_processor_param(format!("unknown command `{id}` in the action")));
     }
     let library = crate::actions_cmds::ActionState { list: s.actions().list.clone(), called: s.actions().called.clone(), ..Default::default() };
-    let gate = crate::actions_cmds::kept_gate(s, &action);
+    let gate = crate::actions_cmds::kept_gate(s, &action)?;
     Ok(Some(ProcessorAction {
         steps,
         library,

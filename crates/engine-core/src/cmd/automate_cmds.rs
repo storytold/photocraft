@@ -14,7 +14,7 @@
 //! bound in Preferences (`scriptEvents`) and fired by [`fire_event`]: the engine fires New,
 //! Close, Print and Export itself; the app shell fires Start, Open and Save.
 
-use crate::actions_cmds::{Action, ActionList, ActionsExt, ActionsFile};
+use crate::actions_cmds::{Action, ActionList, ActionStep, ActionsExt, ActionsFile, GateFn};
 use crate::color_cmds::ColorExt;
 use crate::preset_store::PresetStoreExt;
 use photocraft_doc::{Layer, LayerContent};
@@ -51,11 +51,18 @@ pub use crate::state::FileMenuState;
 /// Parses an action script: JSON (array of steps, `{"steps"|"action": …}`, a droplet) or one
 /// `command.id {json}` per line.
 pub fn parse_script(text: &str) -> Result<Vec<(String, Value)>> {
+    parse_script_with_origin(text).map(|(steps, _)| steps)
+}
+
+/// [`parse_script`] plus whether the parsed JSON action or droplet carries automation's origin
+/// mark (`action.automation` or `automation`). Plain-text scripts have no such mark.
+fn parse_script_with_origin(text: &str) -> Result<(Vec<(String, Value)>, bool)> {
     let cmd = "file.scripts.browse";
     let t = text.trim_start_matches('\u{feff}').trim();
     if t.starts_with('[') || t.starts_with('{') {
         let v: Value = serde_json::from_str(t).map_err(|e| bad(cmd, format!("script JSON: {e}")))?;
-        return parse_action(&v, cmd);
+        let automation = parse_action_automation(&v, cmd)?;
+        return Ok((parse_action(&v, cmd)?, automation));
     }
     let mut out = Vec::new();
     for (n, line) in t.lines().enumerate() {
@@ -67,7 +74,45 @@ pub fn parse_script(text: &str) -> Result<Vec<(String, Value)>> {
         let params = if rest.is_empty() { json!({}) } else { serde_json::from_str(rest).map_err(|e| bad(cmd, format!("line {}: {e}", n + 1)))? };
         out.push((id.to_string(), params));
     }
-    Ok(out)
+    Ok((out, false))
+}
+
+fn parse_bool_field(value: Option<&Value>, label: &str, cmd: &str) -> Result<bool> {
+    match value {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(on)) => Ok(*on),
+        Some(_) => Err(bad(cmd, format!("\"{label}\" must be true or false"))),
+    }
+}
+
+/// Whether a parsed JSON action or droplet carries automation's origin mark (`action.automation`
+/// on a droplet, or `automation` on an action object). Older files omit the key and default to
+/// `false`; a non-boolean value fails closed (#11578).
+pub fn parse_action_automation(v: &Value, cmd: &str) -> Result<bool> {
+    let top = parse_bool_field(v.get("automation"), "automation", cmd)?;
+    let nested = parse_bool_field(v.get("action").and_then(|a| a.get("automation")), "action.automation", cmd)?;
+    Ok(top || nested)
+}
+
+/// The gate to install for a droplet or script marked as written by automation: automation's gate
+/// when no caller gate is installed, else `None` (#11578). Refuses marked playback when neither
+/// a caller gate nor an automation policy is available so it never fails open.
+fn kept_droplet_gate(s: &Session, automation: bool, cmd: &str) -> Result<Option<GateFn>> {
+    if !automation || s.authorize.is_some() {
+        return Ok(None);
+    }
+    s.automation_gate.map(Some).ok_or_else(|| bad(cmd, "this file was written by automation, but no automation policy is available to run it"))
+}
+
+/// Run `f` under `kept`, automation's gate for an action automation wrote, removing it again after.
+fn with_kept_gate<T>(s: &mut Session, kept: Option<GateFn>, f: impl FnOnce(&mut Session) -> T) -> T {
+    if kept.is_none() {
+        return f(s);
+    }
+    s.authorize = kept;
+    let result = f(s);
+    s.authorize = None;
+    result
 }
 
 /// The steps of a JSON action: an array of steps (`[id, params]`, `{"command", "params"}` or a
@@ -163,13 +208,14 @@ fn browse(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(name) = p.get("name").and_then(Value::as_str) {
         reject_extendscript(cmd, name)?;
     }
-    let steps = match (p.get("path").and_then(Value::as_str), p.get("script").and_then(Value::as_str), p.get("steps")) {
-        (Some(path), _, _) => parse_script(&String::from_utf8_lossy(&read_file(path)?))?,
-        (_, Some(text), _) => parse_script(text)?,
-        (_, _, Some(v)) => parse_steps(v, cmd)?,
+    let (steps, automation) = match (p.get("path").and_then(Value::as_str), p.get("script").and_then(Value::as_str), p.get("steps")) {
+        (Some(path), _, _) => parse_script_with_origin(&String::from_utf8_lossy(&read_file(path)?))?,
+        (_, Some(text), _) => parse_script_with_origin(text)?,
+        (_, _, Some(v)) => (parse_steps(v, cmd)?, false),
         _ => return Err(bad(cmd, "give \"path\" (a script file), \"script\" (its text) or \"steps\"")),
     };
     check_known(&steps, cmd)?;
+    let kept = kept_droplet_gate(s, automation, cmd)?;
     if s.recording.script_depth >= MAX_SCRIPT_DEPTH {
         return Err(bad(cmd, format!("scripts are nested more than {MAX_SCRIPT_DEPTH} deep")));
     }
@@ -185,7 +231,7 @@ fn browse(s: &mut Session, p: &Value) -> Result<Value> {
         s.recording.script_files.push((s.journal.len(), None));
         s.recording.script_files.len() - 1
     });
-    let results = run_steps(s, &steps);
+    let results = with_kept_gate(s, kept, |s| run_steps(s, &steps));
     // A recording the script stopped (or started over) has emptied the list.
     if let Some(range) = file_run.and_then(|at| s.recording.script_files.get_mut(at)) {
         range.1 = Some(s.journal.len());
@@ -291,12 +337,18 @@ pub fn fire_event(s: &mut Session, event: &str) -> usize {
     s.file_menu.firing = true;
     for b in &jobs {
         let steps = match (&b.steps, &b.script) {
-            (Some(st), _) => parse_steps(st, "scriptEvent"),
-            (None, Some(path)) => read_file(path).and_then(|bytes| parse_script(&String::from_utf8_lossy(&bytes))),
-            _ => Ok(Vec::new()),
+            (Some(st), _) => parse_steps(st, "scriptEvent").map(|steps| (steps, false)),
+            (None, Some(path)) => read_file(path).and_then(|bytes| parse_script_with_origin(&String::from_utf8_lossy(&bytes))),
+            _ => Ok((Vec::new(), false)),
         };
         let entry = match steps {
-            Ok(steps) => json!({"event": event, "binding": b.name, "results": run_steps(s, &steps)}),
+            Ok((steps, automation)) => match kept_droplet_gate(s, automation, "scriptEvent") {
+                Ok(kept) => {
+                    let results = with_kept_gate(s, kept, |s| run_steps(s, &steps));
+                    json!({"event": event, "binding": b.name, "results": results})
+                }
+                Err(e) => json!({"event": event, "binding": b.name, "error": e.to_string()}),
+            },
             Err(e) => json!({"event": event, "binding": b.name, "error": e.to_string()}),
         };
         s.file_menu.event_log.push(entry);
@@ -340,9 +392,9 @@ pub fn document_saved(s: &mut Session, doc: photocraft_doc::DocId) -> Option<Val
 
 // ---------- Create Droplet ----------
 
-/// Resolve the enabled steps of the saved action chosen for a droplet: by name, refused when a
-/// given `set` does not hold it, else by name or index.
-pub(crate) fn named_action_steps(s: &Session, p: &Value, cmd: &str) -> Result<Vec<(String, Value)>> {
+/// Resolve the enabled steps (and automation origin mark) of the saved action chosen for a
+/// droplet: by name, refused when a given `set` does not hold it, else by name or index.
+fn named_action_for_droplet(s: &Session, p: &Value, cmd: &str) -> Result<(Vec<(String, Value)>, bool)> {
     crate::actions_cmds::refuse_deleted(p, "action", cmd)?;
     let index = match p.get("set").filter(|v| !v.is_null()) {
         Some(set) => {
@@ -358,7 +410,7 @@ pub(crate) fn named_action_steps(s: &Session, p: &Value, cmd: &str) -> Result<Ve
         None => crate::actions_cmds::resolve(s.actions().list.actions(), p, cmd)?,
     };
     let action = s.actions().list.action(index).ok_or_else(|| bad(cmd, "the selected action no longer exists"))?;
-    Ok(action.enabled_steps().map(|(_, step)| (step.command.clone(), step.params.clone())).collect())
+    Ok((action.enabled_steps().map(|(_, step)| (step.command.clone(), step.params.clone())).collect(), action.automation))
 }
 
 /// The Play options of Create Droplet, in the dialog's order: Override Action "Open" Commands,
@@ -369,10 +421,11 @@ const DROPLET_PLAY_OPTIONS: [&str; 4] = ["overrideOpen", "includeSubfolders", "s
 fn create_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.automate.createDroplet";
     let path = p.get("path").and_then(Value::as_str).filter(|v| !v.is_empty()).ok_or_else(|| bad(cmd, "missing \"path\" (where to save the droplet)"))?;
-    let mut steps = match p.get("steps").or_else(|| p.get("action").filter(|v| v.is_array())) {
-        Some(steps) => parse_steps(steps, cmd)?,
-        None => named_action_steps(s, p, cmd)?,
+    let (mut steps, action_automation) = match p.get("steps").or_else(|| p.get("action").filter(|v| v.is_array())) {
+        Some(steps) => (parse_steps(steps, cmd)?, false),
+        None => named_action_for_droplet(s, p, cmd)?,
     };
+    let automation = action_automation || s.authorize.is_some();
     // As in batch, the droplet's output folder replaces recorded saves, which are kept to mark the
     // result, and view steps don't apply.
     steps.retain(|(id, _)| crate::file_cmds::batch_keeps_step(id));
@@ -459,7 +512,13 @@ fn create_droplet(s: &mut Session, p: &Value) -> Result<Value> {
             Some(_) => return Err(bad(cmd, format!("\"{k}\" must be true or false"))),
         }
     }
-    let mut droplet = json!({"photocraftDroplet": 1, "name": name, "action": {"name": name, "steps": steps_json}, "options": options});
+    let mut droplet_action = json!({"name": name, "steps": steps_json});
+    // Persist automation's origin mark on droplets made from an action automation wrote so running
+    // the droplet keeps automation's gate (#11578). Omitted for user-authored droplets.
+    if automation {
+        droplet_action["automation"] = json!(true);
+    }
+    let mut droplet = json!({"photocraftDroplet": 1, "name": name, "action": droplet_action, "options": options});
     if !called.is_empty() {
         droplet["calledActions"] = json!(called);
     }
@@ -870,6 +929,7 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(cmd, format!("{path} is not a PhotoCraft droplet")));
     }
     let steps = v.get("action").and_then(|a| a.get("steps")).cloned().ok_or_else(|| bad(cmd, "droplet has no action"))?;
+    let automation = parse_action_automation(&v, cmd)?;
     let opts = v.get("options").cloned().unwrap_or(json!({}));
     // Where the run writes (the Create Droplet Destination dropdown, #13711), stored with the
     // droplet. A droplet written before the change names no destination: it runs as Folder, which
@@ -923,18 +983,52 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     // A droplet that logs errors writes the log itself, so its frame lines say Droplet (#13713).
     // Batch is deliberately not given `errorLog`: its own log rules (#13665) stay untouched.
     let error_log = opts.get("errorLog").and_then(Value::as_str).filter(|path| !path.trim().is_empty()).map(str::to_string);
+    // Refuse marked droplets (and droplets whose embedded calledActions contain marked actions)
+    // when neither a caller gate nor an automation policy is installed (#11578).
+    let has_automation = automation || parse_called_actions(v.get("calledActions"), cmd)?.is_some_and(|actions| actions.iter().any(|action| action.automation));
+    kept_droplet_gate(s, has_automation, cmd)?;
     // Destination None never reaches Batch (#13711): it keeps the opened documents here and writes
     // nothing but the error log, and a headless run of it is refused - see `run_droplet_open`. The
     // Errors choice applies to it as to the other destinations.
     if destination == "none" {
         let stop_on_error = opts.get("stopOnError").and_then(Value::as_bool).unwrap_or(false);
-        let mut result = run_droplet_open(s, cmd, path, &steps, &inputs, v.get("calledActions"), stop_on_error)?;
+        let mut result = run_droplet_open(s, cmd, path, &steps, automation, &inputs, v.get("calledActions"), stop_on_error)?;
         if let Some(log) = error_log {
             write_droplet_log(&mut result, &log, &inputs, &[], path, &opts);
         }
         return Ok(result);
     }
-    let mut bp = json!({"steps": steps, "input": inputs, "format": opts.get("format").cloned().unwrap_or(json!("same"))});
+    // A droplet made from an action automation wrote keeps automation's gate when Batch runs its
+    // steps (#11578): pass it as a marked named action in a temporary `called` list so Batch
+    // installs `kept_gate` on every scratch session while keeping the droplet's own `calledActions`
+    // as the scratch sessions' playable namespace. This intentionally also charges the marked
+    // droplet to Batch's named-action playback budget (`MAX_PLAYBACK_STEPS`): an automation-written
+    // action/droplet must stay bounded like any other named action, and only marked droplets take
+    // this path (user-authored droplets keep their explicit-step behavior).
+    let kept_action = if automation {
+        let parsed_steps = parse_steps(&steps, cmd)?;
+        let called_actions = parse_called_actions(v.get("calledActions"), cmd)?;
+        let action_name = v.get("action").and_then(|action| action.get("name")).or_else(|| v.get("name")).and_then(Value::as_str).unwrap_or("Batch");
+        let mut action = Action::new(action_name, parsed_steps.into_iter().map(|(command, params)| ActionStep::new(command, params)).collect());
+        action.automation = true;
+        // Distinct set tag so `PlaybackFrame::same` never mistakes a same-named called or
+        // enclosing action at index 0 for a recursive call.
+        let mut tag = "\0droplet".to_string();
+        while called_actions.as_ref().and_then(|list| list.first()).and_then(|a| a.set.as_deref()) == Some(tag.as_str())
+            || s.recording.playback_stack.iter().any(|frame| frame.row.as_ref().and_then(|(_, set)| set.as_deref()) == Some(tag.as_str()))
+        {
+            tag.push('_');
+        }
+        action.set = Some(tag);
+        Some(ActionList::from_file(ActionsFile::new(vec![action], Vec::new())))
+    } else {
+        None
+    };
+    let mut bp = if kept_action.is_some() {
+        json!({"action": 0, "input": inputs, "format": opts.get("format").cloned().unwrap_or(json!("same"))})
+    } else {
+        json!({"steps": steps, "input": inputs, "format": opts.get("format").cloned().unwrap_or(json!("same"))})
+    };
     let output = if destination == "saveAndClose" {
         // Batch's Save and Close (#13659) uses each source's own format and path. A stored output
         // folder has no effect, and an explicit output folder was refused before finding inputs.
@@ -947,7 +1041,9 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
         bp["output"] = json!(&output);
         json!(output)
     };
-    if let Some(name) = v.get("action").and_then(|action| action.get("name")).or_else(|| v.get("name")) {
+    if kept_action.is_none()
+        && let Some(name) = v.get("action").and_then(|action| action.get("name")).or_else(|| v.get("name"))
+    {
         bp["action"] = name.clone();
     }
     // Override Open is saved with the droplet: a recorded Open then reads each dropped input, and the
@@ -961,12 +1057,19 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
             bp[key] = value.clone();
         }
     }
-    if let Some(called) = v.get("calledActions") {
+    if let Some(called) = v.get("calledActions").filter(|value| !value.is_null()) {
         bp["calledActions"] = called.clone();
+    } else if kept_action.is_some() {
+        // Explicit empty scope so Batch never inherits the temporary wrapper list as `called`.
+        bp["calledActions"] = json!([]);
     }
+    let previous_called = kept_action.map(|list| s.actions_mut().called.replace(list));
     let prior = std::mem::replace(&mut s.slot_or_default_mut::<DropletExportNoticeSources>().0, destination == "folder");
     let batch = s.execute("file.automate.batch", bp);
     s.slot_or_default_mut::<DropletExportNoticeSources>().0 = prior;
+    if let Some(previous) = previous_called {
+        s.actions_mut().called = previous;
+    }
     let r = batch?;
     let mut result = json!({"droplet": path, "output": output, "files": r["files"], "errors": r["errors"]});
     for key in ["stopped", "skipped"] {
@@ -1022,7 +1125,17 @@ fn write_droplet_log(result: &mut Value, log: &str, inputs: &[String], outputs: 
 /// and there the run is refused with an error naming the app instead of opening documents nobody
 /// will see. (The shells attach the store a few frames into startup; a droplet drop or a menu run
 /// is a user action after that, and an early refusal says so rather than guessing.)
-fn run_droplet_open(s: &mut Session, cmd: &str, path: &str, steps: &Value, inputs: &[String], called: Option<&Value>, stop_on_error: bool) -> Result<Value> {
+#[allow(clippy::too_many_arguments)]
+fn run_droplet_open(
+    s: &mut Session,
+    cmd: &str,
+    path: &str,
+    steps: &Value,
+    automation: bool,
+    inputs: &[String],
+    called: Option<&Value>,
+    stop_on_error: bool,
+) -> Result<Value> {
     if s.preset_store().is_none() {
         return Err(EngineError::Other(format!(
             "{cmd}: this droplet's Destination is None, which leaves the opened documents in the app: run it in the app, or give the droplet a Folder or Save and Close"
@@ -1040,6 +1153,7 @@ fn run_droplet_open(s: &mut Session, cmd: &str, path: &str, steps: &Value, input
     // the folder path forwards `calledActions` to Batch, so a Play Action step cannot fall back to
     // - or play a wrong same-named action of - the app's live list.
     let embedded = parse_called_actions(called, cmd)?.map(|actions| ActionList::from_file(ActionsFile::new(actions, Vec::new())));
+    let kept = kept_droplet_gate(s, automation, cmd)?;
     let previous_called = std::mem::replace(&mut s.actions_mut().called, embedded);
     // The folder run nests through Batch's own scratch sessions, each raised `batch_depth`; this
     // run plays in the caller's session, so it raises the depth itself and hands it back - a
@@ -1055,30 +1169,35 @@ fn run_droplet_open(s: &mut Session, cmd: &str, path: &str, steps: &Value, input
             // Raw Defaults resolution, the Color Settings policy and the read-only source mark -
             // not a bare import (#13711 review MEDIUM-3).
             crate::file_cmds::open_bytes_as(s, &file_name(input), &read_file(input)?, None, Some(input.clone()))?;
-            for (id, params) in &steps {
-                if crate::file_cmds::batch_save_point(id) {
-                    continue;
-                }
-                // A droplet run inside a script charges each step to the script's total, as Batch does.
-                if s.recording.script_depth > 0 {
-                    if s.recording.script_steps >= MAX_SCRIPT_STEPS {
-                        return Err(EngineError::Other(format!("the script ran more than {MAX_SCRIPT_STEPS} steps in all (scripts calling scripts)")));
+            with_kept_gate(s, kept, |s| -> Result<()> {
+                for (id, params) in &steps {
+                    if crate::file_cmds::batch_save_point(id) {
+                        if let Some(gate) = s.authorize {
+                            gate(id, params)?;
+                        }
+                        continue;
                     }
-                    s.recording.script_steps += 1;
+                    // A droplet run inside a script charges each step to the script's total, as Batch does.
+                    if s.recording.script_depth > 0 {
+                        if s.recording.script_steps >= MAX_SCRIPT_STEPS {
+                            return Err(EngineError::Other(format!("the script ran more than {MAX_SCRIPT_STEPS} steps in all (scripts calling scripts)")));
+                        }
+                        s.recording.script_steps += 1;
+                    }
+                    let params = crate::actions_cmds::playback_params(s, id, params)?;
+                    let response = s.execute(id, params)?;
+                    // A nested batch, droplet or played action that hit the nesting or shared playback
+                    // limit fails this input too, instead of letting it pass as processed - Batch's own
+                    // step-loop promotion, mirrored so the stop reaches the outermost answer.
+                    if let Some(limit) = crate::actions_cmds::limit_stop(&response) {
+                        return Err(EngineError::BatchLimit(limit));
+                    }
+                    if let Some(error) = crate::actions_cmds::nested_failure(id, &response) {
+                        return Err(EngineError::Other(error));
+                    }
                 }
-                let params = crate::actions_cmds::playback_params(s, id, params)?;
-                let response = s.execute(id, params)?;
-                // A nested batch, droplet or played action that hit the nesting or shared playback
-                // limit fails this input too, instead of letting it pass as processed - Batch's own
-                // step-loop promotion, mirrored so the stop reaches the outermost answer.
-                if let Some(limit) = crate::actions_cmds::limit_stop(&response) {
-                    return Err(EngineError::BatchLimit(limit));
-                }
-                if let Some(error) = crate::actions_cmds::nested_failure(id, &response) {
-                    return Err(EngineError::Other(error));
-                }
-            }
-            Ok(())
+                Ok(())
+            })
         })();
         if let Err(error) = ran {
             errors.push(open_run_failure(input, &error));
