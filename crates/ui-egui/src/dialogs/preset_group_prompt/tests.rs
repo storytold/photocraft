@@ -114,12 +114,9 @@ impl Fixture {
         self.check_import(id, choice == "replace");
     }
 
-    /// The name of the n-th group beside the file's: brushes take "Kit 2", gradients "Kit (2)".
+    /// The name of the n-th group beside the file's: "Kit 2" for brushes and gradients alike.
     fn numbered(&self, n: u32) -> String {
-        match self.kind {
-            Kind::Brushes => format!("{} {n}", self.stem),
-            Kind::Gradients => format!("{} ({n})", self.stem),
-        }
+        format!("{} {n}", self.stem)
     }
 
     /// Compare every imported entry and check that a second confirmation cannot replay the import.

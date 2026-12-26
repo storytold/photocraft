@@ -3,7 +3,7 @@
 //! name, so it can be another author's set, or hold brushes the user edited or moved there, and
 //! the preset libraries are outside document history.
 //!
-//! Import as New Group (the default) imports beside it as "Kit 2" ("Kit (2)" for gradients);
+//! Import as New Group (the default) imports beside it as "Kit 2" (for brushes, gradients and swatches alike);
 //! Replace deletes the group's presets first, which can't be undone; Cancel imports nothing.
 //! Without a clash the file imports at once, as before.
 //!

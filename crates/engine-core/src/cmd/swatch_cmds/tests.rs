@@ -458,8 +458,8 @@ fn repeated_group_names_take_the_first_free_number() {
     let entries = ["Brand", "Brand", "Brand", "Brand 1"].into_iter().map(|name| AseEntry::Group { name: name.into(), swatches: vec![paper.clone()] }).collect();
     let file = b64_encode(&craft_psd::ase::write(&AseFile { entries }).unwrap());
     let r = s.execute("swatches.import", json!({"data": file})).unwrap();
-    // The file's "Brand 1" comes after the first "Brand" took that name.
-    assert_eq!(r["groups"], json!(["Brand 1", "Brand 3", "Brand 4", "Brand 1 1"]));
+    // "Brand" is in the library, so its repeats number from 2 (#30940); "Brand 2" is taken too.
+    assert_eq!(r["groups"], json!(["Brand 3", "Brand 4", "Brand 5", "Brand 1"]));
 }
 
 /// A value beyond f32 range used to pass the finite check, become inf as f32 and wrap to a NaN
