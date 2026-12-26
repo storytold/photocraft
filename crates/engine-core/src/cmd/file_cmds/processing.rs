@@ -637,8 +637,10 @@ fn has_live_effects(l: &Layer) -> bool {
 }
 
 /// The layer of `doc` rendered alone, through its enabled masks and with or without its effects, with
-/// the document's Global Light, patterns and canvas, as a surface in the document's format.
-fn bake(doc: &Document, l: &Layer, keep_effects: bool) -> Surface {
+/// the document's Global Light, patterns and canvas, as a surface in the document's format. An area
+/// past the compositor's render cap is an error: the render would come back empty, and the caller
+/// would replace the layer (and drop its masks) with nothing.
+fn bake(doc: &Document, l: &Layer, keep_effects: bool) -> Result<Surface> {
     let canvas = doc.bounds();
     let mut tmp = l.clone();
     tmp.opacity = 1.0;
@@ -652,7 +654,10 @@ fn bake(doc: &Document, l: &Layer, keep_effects: bool) -> Surface {
     // Render over the union of the canvas and the content so off-canvas pixels survive.
     let area = l.surface().map_or(canvas, |s| s.content_bounds().union(&canvas));
     let area = if keep_effects { area.inflate(256) } else { area };
-    buffer_surface(&photocraft_compose::render_layer_in(doc, &tmp, area), doc.pixel_format())
+    if u64::from(area.width()) * u64::from(area.height()) > photocraft_compose::MAX_RENDER_PIXELS {
+        return Err(EngineError::Other(format!("the layer \"{}\" is too large to bake: {} x {} px", l.name, area.width(), area.height())));
+    }
+    Ok(buffer_surface(&photocraft_compose::render_layer_in(doc, &tmp, area), doc.pixel_format()))
 }
 
 fn walk_ids(doc: &Document) -> Vec<LayerId> {
@@ -669,7 +674,7 @@ pub(super) fn flatten_all_effects(s: &mut Session) -> Result<Value> {
             }
             // The effects are drawn around the shape that the masks leave, so the masks are applied with
             // them (#30001). A disabled one hides nothing and stays on the layer.
-            let px = bake(doc, l, true);
+            let px = bake(doc, l, true)?;
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
             l.content = LayerContent::Raster(px);
             l.mask = l.mask.take().filter(|m| !m.enabled);
@@ -700,7 +705,7 @@ pub(super) fn flatten_all_masks(s: &mut Session) -> Result<Value> {
                 skipped += 1;
                 continue;
             }
-            let px = bake(doc, l, false);
+            let px = bake(doc, l, false)?;
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
             l.content = LayerContent::Raster(px);
             l.mask = None;

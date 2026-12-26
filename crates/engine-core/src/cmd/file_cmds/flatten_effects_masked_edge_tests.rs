@@ -99,6 +99,27 @@ fn a_vector_mask_and_a_mask_on_a_fill_layer_are_applied_too() {
     assert!(flat.mask.is_none() && matches!(flat.content, LayerContent::Raster(_)));
 }
 
+/// A layer whose bake area is past the compositor's render cap is an error that leaves the document,
+/// its effects and its masks as they were, instead of a blank raster without them.
+#[test]
+fn a_layer_too_large_to_bake_is_an_error_and_keeps_its_masks() {
+    let mut s = crate::session();
+    run(&mut s, "file.new", json!({"width": 40000, "height": 30000, "background": "transparent"}));
+    run(&mut s, "layer.new.layer", json!({}));
+    let id = s.active().unwrap().active_layer.unwrap();
+    run(&mut s, "layer.layerMask.revealAll", json!({}));
+    stroke(&mut s);
+    let before = layer(&s, id).clone();
+    assert!(before.mask.is_some() && !before.effects.items.is_empty());
+
+    for cmd in [FLATTEN, "file.scripts.flattenAllMasks"] {
+        let err = s.execute(cmd, json!({})).unwrap_err().to_string();
+        assert!(err.contains("too large"), "{cmd}: {err}");
+        let after = layer(&s, id);
+        assert!(after.mask == before.mask && after.effects == before.effects && after.content == before.content, "{cmd}: the layer is untouched");
+    }
+}
+
 #[test]
 fn a_disabled_mask_and_the_masks_of_other_layers_stay() {
     let (mut s, id) = session();
