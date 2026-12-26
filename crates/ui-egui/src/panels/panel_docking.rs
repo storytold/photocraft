@@ -86,6 +86,14 @@ pub(crate) fn is_front(app: &PhotocraftApp, id: &str) -> bool {
 /// The panel that is a transient window: a fresh launch closes it, and a toggle that finds it in front closes it.
 const TRANSIENT_PANEL: &str = "brushSettings";
 
+/// Whether Brush Settings is one of the current workspace's own icons, as in Painting and Motion (#28311), and an icon
+/// in `layout`: then it is no window left open, and stays where it is.
+fn brush_settings_is_an_icon(app: &PhotocraftApp, layout: &Layout<String>) -> bool {
+    let panel = TRANSIENT_PANEL.to_owned();
+    let set = &app.workspaces.set;
+    layout.opens_in_flyout(&panel) && set.find(&set.current).is_some_and(|workspace| workspace.layout.layout().opens_in_flyout(&panel))
+}
+
 /// Focuses a rendered panel control. A flyout chooses its initial stop when its popup finishes opening,
 /// so the control's focus request goes after that step.
 pub(crate) fn focus_panel_body(app: &mut PhotocraftApp, ui: &egui::Ui, panel: &'static str, target: DocKey) -> bool {
@@ -112,7 +120,9 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) 
     // (F5) that finds it in front closes it as it did when it floated, and does not only close the flyout. A locked
     // workspace refuses the close: in a flyout the toggle then closes only the flyout, as for any panel of icons.
     // The style panels start closed too, so their menu entries hide them the same way (#27594).
-    if show.is_none() && (panel == TRANSIENT_PANEL || registry::STYLE_GROUP.contains(&panel)) && is_front(app, panel) {
+    // An icon of the workspace itself (Painting's Brush Settings) stays: its toggle closes only the flyout.
+    let starts_closed = (panel == TRANSIENT_PANEL && !brush_settings_is_an_icon(app, app.ui.docking.layout())) || registry::STYLE_GROUP.contains(&panel);
+    if show.is_none() && starts_closed && is_front(app, panel) {
         // The flyout id outlives an expanded column until the next dock pass: only a column of icons opens it.
         let in_flyout = app.ui.docking.layout().opens_in_flyout(&owned) && app.ui.flyout.as_ref() == Some(&owned);
         if let Err(error) = apply(app, vec![Action::close(owned)])
@@ -1485,11 +1495,13 @@ pub(crate) fn close_unoffered_agent(app: &mut PhotocraftApp) {
 }
 
 /// [`load`] at launch: Brush Settings is a transient window, so a remembered workspace that holds it loads with it
-/// closed (its place kept for when it opens). A workspace switch loads it as saved.
+/// closed (its place kept for when it opens), unless it is an icon of the workspace itself. A workspace switch loads it
+/// as saved.
 pub(crate) fn load_at_launch(app: &mut PhotocraftApp, saved: &Value) {
     let mut workspace = loaded(app, saved);
     let transient = TRANSIENT_PANEL.to_owned();
     if workspace.layout().contains(&transient)
+        && !brush_settings_is_an_icon(app, workspace.layout())
         && let Err(error) = workspace.apply(Action::close(transient), false, |panel: &String| permissions(panel))
     {
         app.ui.status = error.to_string();
@@ -1513,7 +1525,12 @@ fn loaded(app: &PhotocraftApp, saved: &Value) -> Workspace {
         },
         _ => {
             predates_toolbar = true;
-            migrated(saved, &default)
+            // A save that names groups changed the default workspace of its time; any other shows today's.
+            let names_groups = saved.get("dock").is_some()
+                || saved.get("dockTabs").is_some()
+                || saved.get("timelineOpen").is_some()
+                || LEGACY_GROUPS.iter().any(|(key, _)| saved.get("panels").is_some_and(|panels| panels.get(key).is_some()));
+            if names_groups { migrated(saved, &registry::legacy_workspace()) } else { default.clone() }
         }
     };
     workspace.reconcile(|panel: &String| registry::registered(panel), |panel: &String| permissions(panel), &default);

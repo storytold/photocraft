@@ -31,8 +31,8 @@ fn a_collapsed_dock_shows_named_flyouts_and_keeps_the_built_in_icon_rail() {
         app
     });
     h.run_steps(8);
-    assert!(column(&h, "navigator").iconic);
-    assert_eq!(column(&h, "navigator").iconic_width, None, "the stock rail keeps its icon-only width");
+    assert!(column(&h, "history").iconic);
+    assert_eq!(column(&h, "history").iconic_width, None, "the stock rail keeps its icon-only width");
 
     invoke(&mut h, "window.panel.character", json!({"show": true}));
     invoke(&mut h, "window.panel.dock", json!({"panel": "character", "side": "start"}));
@@ -44,7 +44,7 @@ fn a_collapsed_dock_shows_named_flyouts_and_keeps_the_built_in_icon_rail() {
     assert!(column(&h, "character").iconic);
     assert!(column(&h, "character").iconic_width.expect("named column width") >= sizes.labels);
     assert!(collapsed.left() < expanded.left(), "collapsing gives the document more space");
-    assert_eq!(column(&h, "navigator").iconic_width, None);
+    assert_eq!(column(&h, "history").iconic_width, None);
 
     let icon = h.query_by_label("Character").expect("the collapsed icon exposes its panel name").rect();
     let gap = StyleCx::with_root(&h.ctx, |cx| cx.tokens.space.gap.item);
@@ -62,14 +62,14 @@ fn a_collapsed_dock_shows_named_flyouts_and_keeps_the_built_in_icon_rail() {
     assert_eq!(column(&h, "character").iconic_width, Some(sizes.column.iconic_least), "an explicitly resized rail keeps its width");
 
     // The built-in rail keeps icons only after the user expands it and collapses it again (#20451).
-    let rail = h.query_by_label("Navigator").expect("the built-in rail shows the Navigator icon").rect();
+    let rail = h.query_by_label("History").expect("the built-in rail shows the History icon").rect();
     let rail_canvas = h.state().last_canvas_rect;
-    invoke(&mut h, "window.panel.iconic", json!({"panel": "navigator", "iconic": false}));
-    assert!(!column(&h, "navigator").iconic);
-    invoke(&mut h, "window.panel.iconic", json!({"panel": "navigator", "iconic": true}));
-    assert!(column(&h, "navigator").iconic);
-    assert!(column(&h, "navigator").iconic_width.is_none_or(|width| width < sizes.labels), "the re-collapsed rail is too narrow for names");
-    let again = h.query_by_label("Navigator").expect("the re-collapsed rail shows the Navigator icon").rect();
+    invoke(&mut h, "window.panel.iconic", json!({"panel": "history", "iconic": false}));
+    assert!(!column(&h, "history").iconic);
+    invoke(&mut h, "window.panel.iconic", json!({"panel": "history", "iconic": true}));
+    assert!(column(&h, "history").iconic);
+    assert!(column(&h, "history").iconic_width.is_none_or(|width| width < sizes.labels), "the re-collapsed rail is too narrow for names");
+    let again = h.query_by_label("History").expect("the re-collapsed rail shows the History icon").rect();
     assert!(again.width() <= rail.width(), "the re-collapsed icon is no wider than before");
     assert!(h.state().last_canvas_rect.width() >= rail_canvas.width(), "the re-collapsed rail takes no more document space");
 }

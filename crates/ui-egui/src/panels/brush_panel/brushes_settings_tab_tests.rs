@@ -20,9 +20,7 @@ fn invoke(app: &mut PhotocraftApp, id: &str, params: serde_json::Value) {
 #[test]
 fn default_workspace_puts_brush_settings_with_brushes() {
     let mut app = app();
-    // Brushes starts as an icon in the Essentials column: shown, not front until its flyout opens.
-    assert!(is_shown(&app, "brushes"), "Brushes starts in the default workspace");
-    assert!(!is_shown(&app, "brushSettings"), "Brush Settings starts closed");
+    assert!(!is_shown(&app, "brushes") && !is_shown(&app, "brushSettings"), "neither starts in the default workspace");
 
     show_panel(&mut app, "brushSettings", Some(true)).unwrap();
     assert_eq!(probe::group_of(&app, "brushes"), vec!["brushSettings".to_owned(), "brushes".to_owned()], "they share one tab group");

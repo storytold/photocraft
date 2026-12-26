@@ -69,7 +69,7 @@ fn the_other_entry_brings_the_other_tab_to_the_front_of_the_same_group() {
 #[test]
 fn the_group_is_the_last_one_of_the_icon_column() {
     let mut app = app();
-    let (before, _) = column_of(&app, "navigator");
+    let (before, _) = column_of(&app, "history");
     choose(&mut app, "characterStyles");
     let (after, iconic) = column_of(&app, "characterStyles");
     assert!(iconic);

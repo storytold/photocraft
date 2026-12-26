@@ -10,12 +10,12 @@ use serde_json::{Value, json};
 const PANELS: [&str; 6] = ["color", "properties", "navigator", "history", "character", "layers"];
 
 const PRESETS: [(&str, &str, &[&str], bool); 6] = [
-    ("essentials", "Essentials", &["color", "properties", "navigator", "history", "layers"], false),
+    ("essentials", "Essentials", &["color", "properties", "history", "layers"], false),
     ("photography", "Photography", &["properties", "navigator", "history", "layers"], false),
-    ("painting", "Painting", &["color", "layers"], false),
-    ("graphicAndWeb", "Graphic and Web", &["properties", "character", "layers"], false),
+    ("painting", "Painting", &["navigator", "history", "layers"], false),
+    ("graphicAndWeb", "Graphic and Web", &["color", "properties", "history", "character", "layers"], false),
     ("pixelArt", "Pixel Art", &["color", "navigator", "layers"], false),
-    ("motion", "Motion", &["properties", "layers"], true),
+    ("motion", "Motion", &["properties", "history", "character", "layers"], true),
 ];
 
 fn app() -> Box<PhotocraftApp> {
@@ -163,7 +163,7 @@ fn legacy_workspace_without_timeline_visibility_still_loads() {
     app.workspaces.set.saved.push(craft::behavior::dock::NamedWorkspace::new("legacy", "Legacy", painting));
     select(&mut app, "motion");
     invoke(&mut app, "window.workspace.select", json!({"name": "Legacy"}));
-    assert_eq!(shown(&app), ["color", "layers"]);
+    assert_eq!(shown(&app), ["navigator", "history", "layers"]);
     assert!(!is_open(&app, "timeline"));
 }
 
