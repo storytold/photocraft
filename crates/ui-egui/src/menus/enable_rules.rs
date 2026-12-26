@@ -43,14 +43,18 @@ pub(crate) fn is_drawing(id: &str) -> bool {
 
 /// The alert `id` answers with instead of opening its dialog, and the error for automation: Flame, Picture Frame or Tree
 /// on a pixel layer with Lock All or Lock Image Pixels, or on a type layer. A step of an action has its `recorded`
-/// parameters, which can name another layer than the active one or ask for a new one.
+/// parameters, which can name another layer or target than the active one or ask for a new layer.
 pub(crate) fn drawing_refusal(app: &crate::PhotocraftApp, id: &str, recorded: &serde_json::Value) -> Option<(String, &'static str)> {
     if !is_drawing(id) || recorded["newLayer"] == true {
         return None;
     }
     let st = app.session.active()?;
     let l = photocraft_engine::cmd::explicit_layer(&app.session, recorded).ok()?.or(st.active_layer).and_then(|a| st.doc.layer(a))?;
-    if !edits_pixels(&crate::canvas::paint_target(app)) {
+    let pixels = match &recorded["target"] {
+        serde_json::Value::Null => edits_pixels(&crate::canvas::paint_target(app)),
+        target => edits_pixels(target),
+    };
+    if !pixels {
         return None;
     }
     let (message, error) = match (&l.content, id) {

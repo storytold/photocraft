@@ -68,7 +68,11 @@ fn a_recorded_step_is_judged_on_its_own_layer() {
         let mut app = app();
         let text = app.session.active().unwrap().active_layer.unwrap();
         let paper = app.session.active().unwrap().doc.layers[0].id;
-        for (step, opens) in [(json!({}), false), (json!({"layer": text.0}), false), (json!({"newLayer": true}), true), (json!({"layer": paper.0}), true)] {
+        app.run("layer.layerMask.revealAll", json!({})).unwrap();
+        app.ui.mask_target = false;
+        let mask = json!({"layer": text.0, "target": "mask"});
+        let steps = [(json!({}), false), (json!({"layer": text.0}), false), (json!({"newLayer": true}), true), (json!({"layer": paper.0}), true), (mask, true)];
+        for (step, opens) in steps {
             let editor = crate::panels::actions::open_recorded_editor(&mut app, id, &step);
             assert_eq!(editor.is_ok(), opens, "{id} {step}: {editor:?}");
             assert_eq!(messages(&app).len(), usize::from(!opens), "{id} {step}");
@@ -77,7 +81,7 @@ fn a_recorded_step_is_judged_on_its_own_layer() {
                 crate::dialogs::cancel(&mut app, &ctx, open.id).unwrap();
             }
             let kept = crate::filter_dialog::hidden_values(id, &step);
-            assert_eq!(kept.get("newLayer"), step.get("newLayer"), "{id} {step}: OK draws on the new layer as well");
+            assert_eq!(serde_json::Value::Object(kept), step, "{id}: OK draws where the step does");
         }
     }
 }

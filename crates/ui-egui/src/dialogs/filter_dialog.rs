@@ -434,12 +434,12 @@ fn document_derived(command: &str, key: &str) -> bool {
 
 /// The values of a recorded step that `command`'s form has no row for but its answer must keep:
 /// New Artboard from Layers hides Background and Color, and a step recorded with another
-/// background still makes that artboard. Render's drawings have no row for the new layer that a step
-/// can ask for.
+/// background still makes that artboard. Render's drawings have no row for the layer, the target and
+/// the new layer that a step can name.
 pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Value> {
     let keys: &[&str] = match command {
         "layer.new.artboardFromLayers" => &["background", "color"],
-        _ if crate::enable_rules::is_drawing(command) => &["newLayer"],
+        _ if crate::enable_rules::is_drawing(command) => &["newLayer", "layer", "target"],
         _ => return Map::new(),
     };
     keys.iter().filter_map(|key| recorded.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect()
