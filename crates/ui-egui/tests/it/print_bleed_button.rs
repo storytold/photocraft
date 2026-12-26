@@ -187,3 +187,13 @@ fn the_limit_is_the_widest_bleed_the_engine_takes_in_each_unit() {
     let text = bleed_refusal(none, "in");
     assert!(text.contains("Enter 0 in") && !text.contains("0.00"), "{text}");
 }
+
+/// A one-point image takes no width above zero: the alert the Bleed dialog's OK shows says to enter 0, and does not
+/// offer an empty range (0.00 in or less) or the generic refusal; the bleed stays.
+#[test]
+fn a_print_too_small_for_any_bleed_says_to_enter_zero() {
+    let (mut h, id) = print_dialog_with(json!({"width": 1, "height": 1, "resolution": 72, "name": "Bleed"}), json!({}));
+    let alert = refusal_alert(&mut h, id, "in", "3");
+    assert!(alert.contains("Enter 0 in"), "{alert}");
+    assert!(!alert.contains("0.00"), "{alert}");
+}
