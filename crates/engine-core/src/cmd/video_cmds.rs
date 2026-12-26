@@ -114,12 +114,24 @@ pub fn paint_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static s
 
 /// Whether `id` puts new pixels on its target layer. The other filters and the adjustments leave a blank frame blank.
 fn paints_frame(id: &str, params: &Value) -> bool {
-    let makes_layer = params.get("newLayer").and_then(Value::as_bool) == Some(true);
     let paints = id.starts_with("paint.") && crate::channel_cmds::follows_target(id);
     let fills = id.starts_with("edit.fill")
-        || matches!(id, "edit.stroke" | "path.fill" | "path.stroke" | "shape.paint")
-        || matches!(id, "filter.render.clouds" | "filter.render.differenceClouds" | "filter.render.fibers");
-    (paints || fills) && !makes_layer
+        || matches!(id, "edit.stroke" | "edit.contentAwareFill" | "edit.deleteAndFillSelection" | "image.applyImage")
+        || matches!(id, "path.fill" | "path.stroke" | "shape.paint");
+    let renders = matches!(id, "filter.render.clouds" | "filter.render.differenceClouds" | "filter.render.fibers")
+        || matches!(id, "filter.render.flame" | "filter.render.pictureFrame" | "filter.render.tree" | crate::vp_cmds::VP);
+    (paints || fills || renders) && !paints_new_layer(id, params)
+}
+
+/// Whether the options of `id` send its pixels to a layer of their own, which leaves the target as it was.
+fn paints_new_layer(id: &str, params: &Value) -> bool {
+    match id {
+        "paint.outlineFill" | "paint.remove" | "filter.render.flame" | "filter.render.pictureFrame" | "filter.render.tree" | crate::vp_cmds::VP => {
+            params.get("newLayer").and_then(Value::as_bool) == Some(true)
+        }
+        "edit.contentAwareFill" => params.get("output").and_then(Value::as_str) == Some("new"),
+        _ => false,
+    }
 }
 
 /// The active layer, if it's a video layer.
@@ -133,6 +145,13 @@ fn active_video(s: &Session) -> std::result::Result<(), String> {
 
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document".into())
+}
+
+/// Rasterize keeps the frame at the playhead, so the active video layer's clip must have started there.
+fn rasterize_enabled(s: &Session) -> std::result::Result<(), String> {
+    active_video(s)?;
+    let shown = s.active().and_then(|st| st.doc.layer(st.active_layer?)?.video.as_ref()?.frame_at(st.doc.timeline.as_ref()));
+    shown.map(|_| ()).ok_or_else(|| NOT_STARTED.into())
 }
 
 /// Render Video needs a layer other than the Background, in any mode and depth (#18258).
@@ -1008,8 +1027,8 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("layer.videoLayers.restoreFrame", "Restore Frame", vl, active_video, |s, p| restore_frame(s, p)),
         spec!("layer.videoLayers.restoreAllFrames", "Restore All Frames", vl, active_video, |s, p| restore_all(s, p)),
         spec!("layer.videoLayers.showAlteredVideo", "Show Altered Video", vl, active_video, |s, p| show_altered(s, p)),
-        spec!("layer.videoLayers.rasterize", "Rasterize", vl, active_video, |s, p| rasterize(s, p)),
-        spec!("layer.rasterize.video", "Video", &["Layer", "Rasterize"], active_video, |s, p| rasterize(s, p)),
+        spec!("layer.videoLayers.rasterize", "Rasterize", vl, rasterize_enabled, |s, p| rasterize(s, p)),
+        spec!("layer.rasterize.video", "Video", &["Layer", "Rasterize"], rasterize_enabled, |s, p| rasterize(s, p)),
         spec!("layer.videoLayers.newVideoLayerFromFile", "New Video Layer from File…", vl, has_doc, |s, p| new_from_file(s, p)),
         CommandSpec {
             params: r#"{"path":file} → {frames, warnings?}"#,

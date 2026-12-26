@@ -455,15 +455,23 @@ fn press_refused(app: &mut PhotocraftApp, tool: Tool, alt: bool, context: crate:
         }
         return true;
     }
-    refuse_before_clip(app, tool)
+    refuse_before_clip(app, tool, alt)
 }
 
 /// A press that would paint a video layer before its clip starts is refused in the status bar, as the engine refuses the
-/// stroke. Returns whether it was refused.
-fn refuse_before_clip(app: &mut PhotocraftApp, tool: Tool) -> bool {
-    let target = serde_json::json!({"target": super::paint_target(app)});
-    let refusal = photocraft_engine::video_cmds::paint_refusal(&app.session, "paint.stroke", &target);
-    let Some(why) = refusal.filter(|_| crate::rasterize_prompt::paints_pixels(app, tool)) else { return false };
+/// stroke. An ⌥-click that only picks a colour or a source goes on. Returns whether it was refused.
+fn refuse_before_clip(app: &mut PhotocraftApp, tool: Tool, alt: bool) -> bool {
+    let mods = egui::Modifiers { alt, ..Default::default() };
+    if !crate::rasterize_prompt::paints_pixels(app, tool) || crate::alt_grab::alt_click_tool(tool, mods) {
+        return false;
+    }
+    let (command, mut params) = match tool {
+        // Its fill can go to a new layer above the target.
+        Tool::Remove => ("paint.remove", crate::retouch_ui::remove_press_params(app)),
+        _ => ("paint.stroke", serde_json::json!({})),
+    };
+    params["target"] = super::paint_target(app);
+    let Some(why) = photocraft_engine::video_cmds::paint_refusal(&app.session, command, &params) else { return false };
     app.ui.status = why.into();
     app.ui.status_error = true;
     true

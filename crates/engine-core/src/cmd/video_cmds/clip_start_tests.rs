@@ -174,6 +174,24 @@ fn frame_commands_act_on_the_frame_shown() {
 }
 
 /// After the clip's end its last frame shows, so the commands act on that one.
+/// Rasterize keeps the frame shown: none before the start, the last one after the end.
+#[test]
+fn rasterize_is_refused_before_the_start() {
+    for command in ["layer.videoLayers.rasterize", "layer.rasterize.video"] {
+        let mut s = session(9, 3);
+        let id = add(&mut s, &footage(command));
+        go_to(&mut s, 2);
+        let error = s.execute(command, json!({})).unwrap_err().to_string();
+        assert!(error.contains(NOT_STARTED), "{command}: {error}");
+        assert_eq!(levels(&mut s, id, 2..5), [None, Some(51), Some(102)], "{command}");
+
+        go_to(&mut s, 8);
+        s.execute(command, json!({})).unwrap();
+        assert!(s.active().unwrap().doc.layer(id).unwrap().video.is_none(), "{command}");
+        assert_eq!(level(&s, id), Some(204), "{command}");
+    }
+}
+
 #[test]
 fn past_the_end_frame_commands_act_on_the_last_frame() {
     let mut s = session(9, 1);
