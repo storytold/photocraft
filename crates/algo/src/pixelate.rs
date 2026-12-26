@@ -23,10 +23,10 @@ use crate::{Ctx, MezzotintType};
 /// uncapped, the halo window grows without bound (the tiled apply then
 /// rejects the run or reads gigabytes per tile) and the scalar kernels'
 /// `i32` cell geometry saturates. The floor stays at the kernels' historic
-/// 2 px (preview-scaled calls go below the dialog minimum); `max`/`min`
-/// also map NaN to the floor and +∞ to the ceiling.
+/// 2 px (preview-scaled calls go below the dialog minimum); NaN maps to
+/// the floor (guarded, as `clamp` propagates it) and +∞ to the ceiling.
 pub(crate) fn clamped_cell_size(cell_size: f32) -> f32 {
-    cell_size.max(2.0).min(300.0)
+    if cell_size.is_nan() { 2.0 } else { cell_size.clamp(2.0, 300.0) }
 }
 
 /// Colour Halftone: each channel is screened at its own angle into dots
@@ -412,7 +412,7 @@ mod cell_size_tests {
         let bounds = Rect::new(0, 0, 700, 24);
         let ctx = Ctx { bounds, mode: ColorMode::Rgb, alpha: true };
         let mut src = Image::new(bounds, 4);
-        for (i, px) in src.data.chunks_exact_mut(4).enumerate() {
+        for (i, px) in src.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let x = (i % 700) as f32 / 700.0;
             px.copy_from_slice(&[x, 1.0 - x, 0.25 + 0.5 * x, 1.0]);
         }
