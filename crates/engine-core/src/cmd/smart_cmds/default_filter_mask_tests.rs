@@ -133,7 +133,7 @@ fn a_further_filter_keeps_the_mask_made_from_a_selection() {
 }
 
 #[test]
-fn psd_export_loads_back_the_same_with_the_white_mask() {
+fn psd_round_trip_keeps_the_white_mask_and_the_picture() {
     let (mut s, id) = smart_session("rgb", 8);
     s.execute(BLUR, json!({"radius": 3})).unwrap();
     let doc = &s.active().unwrap().doc;
@@ -141,6 +141,14 @@ fn psd_export_loads_back_the_same_with_the_white_mask() {
     let reopened = photocraft_io::import("test.psd", &exported.bytes).unwrap().document;
     let again = photocraft_io::export(&reopened, "test.psd", &Default::default()).unwrap();
     let reopened_again = photocraft_io::import("test.psd", &again.bytes).unwrap().document;
+    let mask_of = |d: &photocraft_doc::Document| {
+        d.walk().into_iter().find_map(|(_, _, l)| if let LayerContent::Smart(sm) = &l.content { Some(sm.filter_mask.clone()) } else { None }).flatten()
+    };
+    let kept = mask_of(&reopened).expect("the white mask is kept (#10956 drops only an enabled, unlinked white mask)");
+    assert!(kept.enabled && kept.linked);
+    for (x, y) in [(0, 0), (47, 31), (20, 15)] {
+        assert_eq!(kept.value(x, y), 1.0, "white at {x},{y}");
+    }
     let smart = |d: &photocraft_doc::Document| {
         d.walk()
             .into_iter()
