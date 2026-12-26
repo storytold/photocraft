@@ -1111,12 +1111,62 @@ fn group_order_param(p: &Value) -> Vec<usize> {
 
 /// Where a preset stands in the library, by name: the names of its groups from the top, its own name and the folders
 /// of its path. Unlike a position it does not move when the user deletes, adds or moves another group, so a note
-/// can keep telling equal presets in two groups apart (the Basics "Black, White" and its Legacy copy).
+/// can keep telling equal presets in two groups apart (the Basics "Black, White" and its Legacy copy). An edit that
+/// renames or moves the preset, or renames its group, takes the rows noted for it along ([`carry_rows`]); one that
+/// deletes it leaves them without a preset.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Row {
     groups: Vec<String>,
     name: String,
     folder: Vec<String>,
+}
+
+/// The row of every preset of `groups`, in a fixed order that renaming a group or a preset does not change.
+fn rows_of(groups: &[Group<GradientPreset>]) -> Vec<Row> {
+    fn walk(group: &Group<GradientPreset>, path: &mut Vec<String>, out: &mut Vec<Row>) {
+        path.push(group.name.clone());
+        out.extend(group.items.iter().map(|g| Row { groups: path.clone(), name: g.name.clone(), folder: g.folder.clone() }));
+        for sub in &group.subgroups {
+            walk(sub, path, out);
+        }
+        path.pop();
+    }
+    let mut out = Vec::new();
+    for group in groups {
+        walk(group, &mut Vec::new(), &mut out);
+    }
+    out
+}
+
+/// After a library edit: the rows noted before it (`before`, from [`rows_of`]) that the edit renamed or moved are
+/// the ones now in their place. A rename of a preset or a group, or a move of a preset, takes away as many rows as it
+/// adds, in the same order; an edit that deletes or adds presets pairs none.
+fn carry_rows(s: &mut Session, before: &[Row]) {
+    let mut gone: Vec<&Row> = before.iter().collect();
+    let mut added = Vec::new();
+    for row in rows_of(&s.presets().gradients) {
+        match gone.iter().position(|old| **old == row) {
+            Some(at) => {
+                gone.remove(at);
+            }
+            None => added.push(row),
+        }
+    }
+    if gone.is_empty() || gone.len() != added.len() {
+        return;
+    }
+    let moved = |row: &mut Row| {
+        if let Some(at) = gone.iter().position(|old| **old == *row) {
+            *row = added[at].clone();
+        }
+    };
+    s.slot_or_default_mut::<GivenPresets>().0.iter_mut().filter_map(|given| given.row.as_mut()).for_each(&moved);
+    s.slot_or_default_mut::<ToolRow>().0.iter_mut().for_each(|(_, row)| moved(row));
+}
+
+/// Whether two presets are the same gradient, whatever they are called.
+fn same_gradient(a: &GradientPreset, b: &GradientPreset) -> bool {
+    a.stops == b.stops && a.opacity == b.opacity && a.color_midpoints == b.color_midpoints && a.opacity_midpoints == b.opacity_midpoints
 }
 
 /// The row of `target`, a preset of `groups` (the same object, not an equal one).
@@ -1135,7 +1185,8 @@ fn row_of(groups: &[Group<GradientPreset>], target: &GradientPreset) -> Option<R
     groups.iter().find_map(|group| walk(group, &mut Vec::new(), target))
 }
 
-/// The preset at `row` in `groups` now, `None` once the library no longer has it there (a group renamed or deleted).
+/// The preset at `row` in `groups` now, `None` once the library no longer has it there (deleted, or changed by an edit
+/// that [`carry_rows`] could not follow).
 fn row_preset<'a>(groups: &'a [Group<GradientPreset>], row: &Row) -> Option<&'a GradientPreset> {
     fn walk<'a>(groups: &'a [Group<GradientPreset>], path: &[String], row: &Row) -> Option<&'a GradientPreset> {
         let (name, rest) = path.split_first()?;
@@ -1201,7 +1252,7 @@ fn plan_next_preset(s: &Session, p: &Value) -> Result<Option<NextStep>> {
     // Where `preset` stands in the panel's order: at its `row` while the library still has it there, else the first
     // preset that looks the same.
     let place = |preset: &GradientPreset, row: Option<&Row>| {
-        let at_row = row.and_then(|row| row_preset(&presets.gradients, row)).filter(|found| *found == preset);
+        let at_row = row.and_then(|row| row_preset(&presets.gradients, row)).filter(|found| same_gradient(found, preset));
         at_row.and_then(|found| order.iter().position(|g| std::ptr::eq(*g, found))).or_else(|| order.iter().position(|g| *g == preset))
     };
     let tool = &presets.gradient;
@@ -1601,7 +1652,9 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     let action = req_str(p, "action", "gradient.presets.edit")?.to_string();
+    let rows = rows_of(&s.presets().gradients);
     let r = edit_groups(&mut s.presets_mut().gradients, &action, p, "gradient.presets.edit")?;
+    carry_rows(s, &rows);
     presets_changed(s);
     Ok(r)
 }

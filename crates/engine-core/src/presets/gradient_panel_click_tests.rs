@@ -466,3 +466,44 @@ fn next_preset_follows_a_preset_an_action_gave() {
     assert!(played.get("failed").is_none(), "{played}");
     assert_eq!(step(&mut s), order[twin + 1], "the layer has the preset the action gave");
 }
+
+/// #32956: a note keeps its row when an edit renames its preset or its group, or moves the preset, instead of
+/// the step going on from the equal Basics preset.
+#[test]
+fn next_preset_keeps_the_row_when_its_preset_or_group_is_renamed_or_moved() {
+    let legacy = || {
+        let mut s = session();
+        s.execute("gradient.presets.appendLegacy", json!({})).unwrap();
+        s.execute("gradient.fill.create", json!({"from": [6, 24], "to": [58, 24]})).unwrap();
+        s.execute("gradient.presets.select", json!({"preset": "Black, White", "presetPath": legacy_black_white()})).unwrap();
+        s
+    };
+    let mut s = legacy();
+    s.execute("gradient.presets.edit", json!({"action": "renameGroup", "group": "Legacy Gradients", "name": "Old Gradients"})).unwrap();
+    assert_eq!(step(&mut s), "Spectrum", "the top group renamed");
+
+    let mut s = legacy();
+    s.execute("gradient.presets.edit", json!({"action": "renameGroup", "parent": "Legacy Gradients", "group": "Legacy Default Gradients", "name": "Defaults"}))
+        .unwrap();
+    assert_eq!(step(&mut s), "Spectrum", "the subgroup renamed");
+
+    let mut s = legacy();
+    let path = json!(["Legacy Gradients", "Legacy Default Gradients", "Black, White"]);
+    s.execute("gradient.presets.edit", json!({"action": "rename", "preset": "Black, White", "presetPath": path, "name": "Mono"})).unwrap();
+    assert_eq!(step(&mut s), "Spectrum", "the preset renamed");
+
+    let mut s = legacy();
+    let before = s.presets().gradients.iter().map(crate::presets::gradients::panel_names).collect::<Vec<_>>().concat();
+    s.execute("gradient.presets.edit", json!({"action": "move", "preset": "Black, White", "presetPath": legacy_black_white(), "to": "Metals"})).unwrap();
+    let groups = &s.presets().gradients;
+    let flat: Vec<String> = groups.iter().map(crate::presets::gradients::panel_names).collect::<Vec<_>>().concat();
+    assert_eq!(flat.len(), before.len());
+    let top = groups.iter().position(|g| g.subgroups.iter().any(|sub| sub.name == "Metals")).expect("a Metals subgroup");
+    let metals = groups[top].subgroups.iter().position(|sub| sub.name == "Metals").unwrap();
+    let ahead: usize = groups[..top].iter().map(|g| crate::presets::gradients::panel_names(g).len()).sum::<usize>()
+        + groups[top].subgroups[..=metals].iter().map(|sub| crate::presets::gradients::panel_names(sub).len()).sum::<usize>();
+    let expected = flat.get(ahead).cloned();
+    assert_ne!(expected.as_deref(), Some("Blue_01"));
+    let r = s.execute("gradient.fill.nextPreset", json!({})).unwrap();
+    assert_eq!(r.get("preset").and_then(|p| p.as_str()).map(str::to_string), expected, "the moved preset");
+}
