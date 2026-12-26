@@ -270,7 +270,7 @@ pub(crate) fn apply_filter_to_surface_in(
     let frame = if id == "filter.distort.displace" && params["__mockupSurface"] == true {
         crate::smart_cmds::mockup::sampling_frame(params, bounds)
     } else {
-        distort_frame(id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()))
+        distort_frame(id, &fp, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()))
     };
     algo::try_apply_in_with(surf, &fp, area, frame, selection, canvas.union(&content), &ctl).map(Some).map_err(filter_error)
 }
@@ -306,6 +306,8 @@ fn auto_levels(kind: algo::tone::auto_levels::Kind, surf: &Surface, bounds: Rect
 fn pixel_filter_area(surf: &Surface, params: &FilterParams, content: Rect, bounds: Rect, selection: Option<Rect>) -> Rect {
     let bounds = if matches!(params, FilterParams::Average) && surf.format().alpha && surf.default_pixel().iter().all(|&sample| sample == 0.0) {
         bounds.intersect(&content)
+    } else if turns_rows(params) && selection.is_none_or(|s| s.is_empty()) {
+        bounds.union(&content)
     } else {
         bounds
     };
@@ -317,12 +319,17 @@ fn filter_error(error: algo::ApplyError) -> EngineError {
     if error.is_cancelled() { EngineError::Cancelled } else { EngineError::Other(error.to_string()) }
 }
 
+/// Whether the filter turns whole rows of the layer, its pixels past the canvas included (measured, #32458).
+fn turns_rows(params: &FilterParams) -> bool {
+    matches!(params, FilterParams::Wind { method: algo::WindMethod::Stagger, .. })
+}
+
 /// The frame of filter `id` on pixels covering `content`: without a selection, Displace frames the
 /// canvas and the layer's pixels past it, as Photoshop does: it stretches or tiles its map over
-/// them and repeats their edge pixels (#10444). Anything else keeps `bounds`, the selection's or
-/// the canvas. The output area is unchanged.
-fn distort_frame(id: &str, bounds: photocraft_geom::Rect, content: photocraft_geom::Rect, selected: bool) -> photocraft_geom::Rect {
-    if selected || content.is_empty() || id != "filter.distort.displace" { bounds } else { bounds.union(&content) }
+/// them and repeats their edge pixels (#10444). Wind's Stagger turns the same rows. Anything else keeps `bounds`, the selection's or
+/// the canvas. Displace's output area is unchanged.
+fn distort_frame(id: &str, params: &FilterParams, bounds: photocraft_geom::Rect, content: photocraft_geom::Rect, selected: bool) -> photocraft_geom::Rect {
+    if selected || content.is_empty() || (id != "filter.distort.displace" && !turns_rows(params)) { bounds } else { bounds.union(&content) }
 }
 
 pub(crate) fn has_filterable_layer(s: &Session) -> std::result::Result<(), String> {
@@ -683,7 +690,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 // or texture map, and colour-valued settings belong to the source colour model.
                 let before = surf.clone();
                 // Displace frames the layer's pixels past the canvas here too, as on all channels.
-                let frame = distort_frame(&id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()));
+                let frame = distort_frame(&id, &fp, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()));
                 *surf = filter(surf, &fp, area, frame, selection.as_ref(), extent)?;
                 crate::color_channels::restrict_surface_in(&before, surf, colors, extent)?;
                 return Ok(fp);
@@ -691,7 +698,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             let before = locks.transparency.then(|| surf.clone());
             let content = surf.content_bounds();
             let area = pixel_filter_area(surf, &fp, content, bounds, sel_bounds);
-            let frame = distort_frame(&id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()));
+            let frame = distort_frame(&id, &fp, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()));
             // `filter` admits `working_bytes` with this same frame. Displace reads the area grown
             // by its map's reach, past the canvas into the frame, and is priced for that; a layer
             // pixel far off the canvas widens the frame but not what it reads.

@@ -3,6 +3,7 @@
 use photocraft_geom::Rect;
 
 mod extrude;
+mod stagger;
 mod wind;
 
 use crate::fxutil::{MAXC, luma, native, ncol, subtractive, xy};
@@ -376,12 +377,15 @@ pub(crate) fn wind_reach(method: WindMethod) -> f32 {
 }
 
 /// Wind: streaks trail downwind from edges (Blast: longer and denser);
-/// Stagger rotates whole rows along the wind.
+/// Stagger turns each row up to a dark run by part of that run ([`stagger`]).
 pub(crate) fn wind(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right: bool, seed: u32) -> Vec<f32> {
     wind::streaks(src, out, ctx, method, from_right, seed).unwrap_or_else(|| wind_direct(src, out, ctx, method, from_right, seed))
 }
 
 fn wind_direct(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right: bool, seed: u32) -> Vec<f32> {
+    if method == WindMethod::Stagger {
+        return stagger::rows(src, out, ctx, from_right, seed);
+    }
     let n = src.ch;
     let lmax = wind_reach(method) as i32;
     // Streaks move downwind: from the left they extend to the right (+x).
@@ -394,36 +398,6 @@ fn wind_direct(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right
         luma(ctx, &buf[..n])
     };
     let w = out.width() as usize;
-    if method == WindMethod::Stagger {
-        let b = ctx.bounds;
-        if b.is_empty() || out.is_empty() {
-            return res;
-        }
-        let width = i64::from(b.width());
-        for (y, row) in (out.y0..out.y1).zip(res.chunks_exact_mut(w * n)) {
-            if y < b.y0 || y >= b.y1 {
-                continue;
-            }
-            // Scan the entire row even when this tile contains only the light side.
-            let drops = (b.x0 + 1..b.x1).any(|x| {
-                let delta = lum(x, y, &mut tmp) - lum(x - 1, y, &mut tmp2);
-                if from_right { delta > 0.0 } else { delta < 0.0 }
-            });
-            if !drops {
-                continue;
-            }
-            let fraction = 0.27 + 0.08 * hash01(0, y, 43, seed);
-            let shift = (fraction * width as f32).round() as i64 * i64::from(d);
-            for (x, px) in (out.x0..out.x1).zip(row.chunks_exact_mut(n)) {
-                if x >= b.x0 && x < b.x1 {
-                    let offset = (i64::from(x) - i64::from(b.x0) - shift).rem_euclid(width);
-                    let source = (i64::from(b.x0) + offset) as i32;
-                    read_px(src, source, y, px);
-                }
-            }
-        }
-        return res;
-    }
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = (out.x0 + (i % w) as i32, out.y0 + (i / w) as i32);
         let strength = if method == WindMethod::Blast { 8.0 } else { 4.0 };

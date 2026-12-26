@@ -943,6 +943,29 @@ fn displace_wraps_around_the_far_side_of_a_layer_past_the_canvas() {
     }
 }
 
+/// #32458: Stagger turns the rows of the whole layer, its pixels past the canvas too. The dark run
+/// after the white bar is 190 px long, 90 px of it on the canvas.
+#[test]
+fn stagger_turns_the_layers_pixels_past_the_canvas() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 8, "background": "transparent"})).unwrap();
+    s.edit("bar", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surface.fill_rect(photocraft_geom::Rect::new(0, 0, 400, 8), &[0.0, 0.0, 0.0, 1.0]);
+        surface.fill_rect(photocraft_geom::Rect::new(190, 0, 210, 8), &[1.0; 4]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.canvasSize", json!({"width": 200, "height": 8, "anchor": "center"})).unwrap();
+    s.execute("filter.stylize.wind", json!({"method": "stagger", "direction": "fromLeft", "seed": 1})).unwrap();
+    let d = s.active().unwrap();
+    let surface = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap();
+    let row = surface.read_region(photocraft_geom::Rect::new(-100, 4, 300, 5));
+    let white: Vec<usize> = row.chunks_exact(surface.channels()).enumerate().filter(|(_, px)| px[0] > 0.5).map(|(x, _)| x).collect();
+    assert_eq!(white.len(), 20, "{white:?}");
+    assert!(white[0] > 190 + 100, "moved by the whole layer's dark run: {white:?}");
+}
+
 /// FredApps on #10462: at 0 % both ways Displace leaves the layer exactly as it was, bit for bit,
 /// with a map far from its zero, at every depth and on a layer past the canvas too.
 #[test]
