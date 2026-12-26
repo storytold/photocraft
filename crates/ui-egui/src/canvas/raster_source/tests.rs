@@ -278,6 +278,32 @@ fn overlay_damage_after_a_spot_edit_covers_the_ink() {
     check_damage(setup, |app, ctx, since| pass(&OverlayPrep::new(app, ctx, 0, None, None).unwrap().source(app), since), &cases);
 }
 
+/// #15980: painting with a spot channel shown redraws the overlay around the dab, not over the whole canvas.
+#[test]
+fn a_dab_under_a_shown_spot_redraws_only_its_part_of_the_overlay() {
+    let mut app = app_with(1024, 1024, "white");
+    app.run("select.rect", json!({"x": 20, "y": 20, "width": 40, "height": 40})).unwrap();
+    app.run("channel.newSpot", json!({"color": "#00ffff"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("tools.setBrush", json!({"brush": {"size": 12, "hardness": 1.0, "smoothing": {"amount": 0.0}}})).unwrap();
+    app.ui.tool = crate::state::Tool::Brush;
+    let ctx = app.ctx().clone();
+    let mut since = OverlayPrep::new(&mut app, &ctx, 0, None, None).unwrap().source(&app).revision();
+    let (down, up) = (crate::canvas::ToolEvent::Down { x: 40.0, y: 40.0, pressure: 1.0 }, crate::canvas::ToolEvent::Up { x: 40.0, y: 40.0 });
+    for (step, event) in [("the live dab", down), ("its commit", up)] {
+        crate::canvas::tool_event(&mut app, event, egui::Modifiers::NONE);
+        let source = OverlayPrep::new(&mut app, &ctx, 0, None, None).unwrap().source(&app);
+        assert_ne!(source.revision(), since, "{step} changes the picture");
+        let damage = source.damage(since).unwrap_or_else(|| panic!("{step}: everything is redrawn"));
+        assert!(damage.width() < 1024 && damage.height() < 1024, "{step}: {damage:?}");
+        if step == "the live dab" {
+            let dab = PixelRect::new(36, 36, 44, 44);
+            assert_eq!(damage.intersect(&dab), dab, "{step}: {damage:?}");
+        }
+        since = source.revision();
+    }
+}
+
 #[test]
 fn read_reduces_from_the_region_origin() {
     // Columns 1 and 2 red, 0 and 3 blue: the texel of columns 1..3 at factor 2 is red, where cells counted from the
