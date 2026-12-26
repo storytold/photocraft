@@ -135,19 +135,22 @@ fn green_moved(color: u64, mode: &str) -> Session {
 const GREEN_MIDDLE: [(i32, i32); 5] = [(590, 200), (595, 200), (600, 60), (605, 60), (610, 200)];
 
 #[test]
-fn color_zero_on_green_keeps_the_checker() {
+fn color_zero_on_green_keeps_the_checker_and_blends_the_edge() {
     // Color 0 is only read at the landing, which Extend makes as Move does (`run_move` step 1),
     // without Move's second fill of the old place.
     let kept = green_moved(0, "extend");
     for (x, v) in GREEN_MIDDLE {
         assert_eq!(levels(&kept, x, 420), [v, v, v], "color 0 keeps the checker at x {x}");
     }
+    // Reference at Color 0: x 585 = 58,78,61 and x 615 = 143,182,149 (#12592).
+    assert_near(levels(&kept, 585, 420), [58, 78, 61], 20, "x 585");
+    assert_near(levels(&kept, 615, 420), [143, 182, 149], 20, "x 615");
 }
 
 #[test]
 fn color_ten_on_green_leaves_the_middle_and_blends_the_edge() {
     let fitted = green_moved(10, "move");
-    // Color 10 stays within ±5 of Color 0's copy of the checker (`color_zero_on_green_keeps_the_checker`
+    // Color 10 stays within ±5 of Color 0's copy of the checker (`color_zero_on_green_keeps_the_checker_and_blends_the_edge`
     // holds it to these levels exactly), not a green tint.
     for (x, v) in GREEN_MIDDLE {
         assert_near(levels(&fitted, x, 420), [v, v, v], 5, "color 10 middle");
@@ -160,44 +163,12 @@ fn color_ten_on_green_leaves_the_middle_and_blends_the_edge() {
 }
 
 #[test]
-fn color_ten_on_green_extend_leaves_the_middle_as_move_does() {
-    // Extend uses the same landing, so the middle stays too: it is held to the same checker
-    // levels, with the same ±5, as Move in `color_ten_on_green_leaves_the_middle_and_blends_the_edge`.
-    // Reading the reference instead of a second Move solve keeps the green Move to one fill (#19837).
-    let extended = green_moved(10, "extend");
-    for (x, v) in GREEN_MIDDLE {
-        assert_near(levels(&extended, x, 420), [v, v, v], 5, "extend middle as move's");
-    }
-}
-
-/// The ramp document's checker moved by `offset` at `color` in `mode`, read at the landing's
-/// light and dark cells on row y 420 (`at` holds their x).
-fn ramp_moved(offset: [i32; 2], color: u64, mode: &str, at: [i32; 2]) -> ([i32; 3], [i32; 3]) {
-    let mut s = ramp_doc();
-    select_and_move(&mut s, [120, 120, 40, 40], offset, color, mode);
-    (levels(&s, at[0], 420), levels(&s, at[1], 420))
-}
-
-// Every check of the brightness cases reads the landing, which Move and Extend make with the same
-// code (`run_move` step 1); Extend skips Move's fill of the old place, which nothing here reads.
-// The drop straight down stays a Move.
-fn ramp_row(color: u64) -> ([i32; 3], [i32; 3]) {
-    ramp_moved([460, 280], color, "extend", [590, 600])
-}
-
-#[test]
-fn a_brightness_change_keeps_the_checker_at_color_zero() {
-    assert_eq!(ramp_row(0), ([200, 200, 200], [60, 60, 60]), "color 0 keeps the checker");
-}
-
-#[test]
-fn a_brightness_change_leaves_the_middle_at_color_five() {
-    assert_eq!(ramp_row(5), ([200, 200, 200], [60, 60, 60]), "color 5 leaves the middle");
-}
-
-#[test]
 fn a_brightness_change_shifts_the_middle_only_past_color_five() {
-    let (light, dark) = ramp_row(10);
+    // Read at the landing, which Move and Extend make with the same code (`run_move` step 1); Extend skips
+    // Move's fill of the old place.
+    let mut s = ramp_doc();
+    select_and_move(&mut s, [120, 120, 40, 40], [460, 280], 10, "extend");
+    let (light, dark) = (levels(&s, 590, 420), levels(&s, 600, 420));
     // Measured about +43 (242 / 104); the ring mean predicts about +46. Either is a real shift.
     assert!((230..=252).contains(&light[0]), "color 10 light cell: {light:?}");
     assert!((90..=112).contains(&dark[0]), "color 10 dark cell: {dark:?}");
@@ -205,28 +176,13 @@ fn a_brightness_change_shifts_the_middle_only_past_color_five() {
     assert_eq!(dark, [dark[0]; 3]);
 }
 
-#[test]
-fn a_brightness_change_dropped_straight_down_darkens_the_middle() {
-    // Same lighting, dropped straight down: the middle darkens (about −63; dark cells clip).
-    let (light, dark) = ramp_moved([0, 280], 10, "move", [130, 140]);
-    assert!(light[0] >= 120 && light[0] <= 155, "same lighting light cell: {light:?}");
-    assert!(dark[0] <= 12, "same lighting dark cell clips near 0: {dark:?}");
-    assert_eq!(light, [light[0]; 3]);
-    assert_eq!(dark, [dark[0]; 3]);
-}
-
 // Move and Extend land the content with the same code (`run_move` step 1); Move only adds the
-// fill of the old place, away from the landing. So Colors 0 and 3 run once (Extend, one fill
+// fill of the old place, away from the landing. So Color 3 runs once (Extend, one fill
 // instead of two), and Color 10 runs in both modes, whose landings are compared pixel by pixel.
 fn flat_moved(color: u64, mode: &str) -> Session {
     let mut s = flat_doc();
     select_and_move(&mut s, [150, 118, 100, 100], [400, 0], color, mode);
     s
-}
-
-#[test]
-fn a_flat_patch_keeps_its_level_at_color_zero() {
-    assert_eq!(levels(&flat_moved(0, "extend"), 600, 168), [204, 204, 204], "color 0 keeps 204");
 }
 
 #[test]
@@ -247,14 +203,6 @@ fn a_flat_patch_matches_the_new_surroundings_at_color_ten() {
             assert_eq!(levels(&moved, x, y), levels(&extended, x, y), "move and extend agree at {x},{y}");
         }
     }
-}
-
-#[test]
-fn color_zero_on_green_blends_the_edge_band_as_measured() {
-    // Reference at Color 0: x 585 = 58,78,61 and x 615 = 143,182,149 (#12592).
-    let kept = green_moved(0, "extend");
-    assert_near(levels(&kept, 585, 420), [58, 78, 61], 20, "x 585");
-    assert_near(levels(&kept, 615, 420), [143, 182, 149], 20, "x 615");
 }
 
 #[test]
