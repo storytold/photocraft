@@ -162,9 +162,11 @@ pub struct Sensor {
     pub orientation: u16,
     /// Exposure compensation baked into the default rendering (DNG BaselineExposure), in EV.
     pub baseline_exposure: f64,
-    /// DNG OpcodeList2 gain maps (lens shading), applied to the normalized data.
+    /// DNG GainMap opcodes (lens shading) development applies, in list and entry
+    /// order among themselves; [`crate::GainMap::order`] places each among the
+    /// polynomials too.
     pub gain_maps: Vec<crate::opcodes::GainMap>,
-    /// DNG MapPolynomial opcodes applied in the develop pipeline.
+    /// DNG MapPolynomial opcodes development applies, likewise ordered.
     pub polynomials: Vec<crate::opcodes::MapPolynomial>,
     /// DNG OpcodeList3 WarpRectilinear opcodes (lens distortion), applied in list order to the
     /// developed frame, before orientation.

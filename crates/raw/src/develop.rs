@@ -87,16 +87,27 @@ pub struct Developed {
     pub warnings: Vec<String>,
 }
 
+/// Whether a gain map is listed before a polynomial. Development's stages apply
+/// every polynomial here and every gain map after the white-balance clip
+/// ([`gain_row`]), which is the listed order only when no gain map precedes a
+/// polynomial; when one does, [`Scale::value`] applies both kinds in list and
+/// entry order instead and [`gain_row`] applies nothing.
+fn corrections_interleave(s: &Sensor) -> bool {
+    s.gain_maps.iter().any(|m| s.polynomials.iter().any(|p| m.order < p.order))
+}
+
 /// Linearization + black/white scaling for one sample (pre white balance), without clipping.
 pub(crate) struct Scale<'a> {
     s: &'a Sensor,
     lin: Option<&'a [u16]>,
+    /// Apply gain maps here too, interleaved with the polynomials in listed order.
+    ordered: bool,
 }
 
 impl<'a> Scale<'a> {
     /// The scale for `s` (lazily: `lin` is the sensor's linearization table).
     pub(crate) fn new(s: &'a Sensor) -> Self {
-        Scale { s, lin: s.linearization.as_deref() }
+        Scale { s, lin: s.linearization.as_deref(), ordered: corrections_interleave(s) }
     }
 
     #[inline]
@@ -123,8 +134,51 @@ impl<'a> Scale<'a> {
         let n = (v - black) / range;
         let mut n = if n.is_finite() { n } else { 0.0 };
         let (ax, ay) = (x.saturating_sub(s.active.x), y.saturating_sub(s.active.y));
-        for p in s.polynomials.iter().filter(|p| p.covers(ax, ay, sample)) {
-            n = p.eval(f64::from(n)) as f32;
+        if !self.ordered {
+            for p in s.polynomials.iter().filter(|p| p.covers(ax, ay, sample)) {
+                n = p.eval(f64::from(n)) as f32;
+            }
+            return n;
+        }
+        // Both kinds in listed order: each vector is already in that order among
+        // itself, so merge by `order`. Map points are placed relative to the
+        // active image, as in `gain_row`.
+        let a = s.active;
+        let (mut gains, mut polys) = (s.gain_maps.iter().peekable(), s.polynomials.iter().peekable());
+        loop {
+            match (gains.peek(), polys.peek()) {
+                (Some(m), Some(p)) if m.order > p.order => {
+                    let Some(p) = polys.next() else { break };
+                    if p.covers(ax, ay, sample) {
+                        n = p.eval(f64::from(n)) as f32;
+                    }
+                }
+                (Some(_), _) => {
+                    let Some(m) = gains.next() else { break };
+                    if sample >= m.plane
+                        && sample - m.plane < m.planes
+                        && m.points_v > 0
+                        && m.points_h > 0
+                        && m.map_planes > 0
+                        && x >= a.x
+                        && y >= a.y
+                        && a.width > 0
+                        && a.height > 0
+                        && m.covers(ax, ay)
+                    {
+                        let rv = (ay as f64 + 0.5) / a.height as f64;
+                        let rh = (ax as f64 + 0.5) / a.width as f64;
+                        n *= m.at_rv(rv, sample - m.plane, rh);
+                    }
+                }
+                (None, Some(_)) => {
+                    let Some(p) = polys.next() else { break };
+                    if p.covers(ax, ay, sample) {
+                        n = p.eval(f64::from(n)) as f32;
+                    }
+                }
+                (None, None) => break,
+            }
         }
         n
     }
@@ -1053,7 +1107,8 @@ fn working_memory(w: usize, h: usize, cfa: bool, bayer: bool, shape: Shape, opts
 /// `x0..x0 + w`, sample `k`; `None` when no map touches the row.
 fn gain_row(s: &Sensor, y: usize, x0: usize, w: usize, k: usize) -> Option<Vec<f32>> {
     let a = s.active;
-    if s.gain_maps.is_empty() || y < a.y || a.width == 0 || a.height == 0 {
+    // Interleaved corrections already ran in `Scale::value`, in listed order.
+    if s.gain_maps.is_empty() || corrections_interleave(s) || y < a.y || a.width == 0 || a.height == 0 {
         return None;
     }
     let ay = y - a.y;
@@ -1277,6 +1332,58 @@ mod tests {
             black_point: 0.0,
             warnings: Vec::new(),
         }
+    }
+
+    /// A constant gain and a squaring polynomial do not commute: at 0.25, gain
+    /// then square is 0.25 and square then gain is 0.125. Both listed orders
+    /// execute as listed — the gain-first order inside `Scale::value` (so
+    /// `gain_row` must not apply it again), the polynomial-first order through
+    /// the usual stages.
+    #[test]
+    fn a_gain_map_and_a_polynomial_execute_in_listed_order() {
+        use crate::opcodes::{GainMap, MapPolynomial};
+        let gain = |order| GainMap {
+            top: 0,
+            left: 0,
+            bottom: 4,
+            right: 4,
+            plane: 0,
+            planes: 1,
+            row_pitch: 1,
+            col_pitch: 1,
+            points_v: 1,
+            points_h: 1,
+            spacing_v: 1.0,
+            spacing_h: 1.0,
+            origin_v: 0.0,
+            origin_h: 0.0,
+            map_planes: 1,
+            gains: vec![2.0],
+            order,
+        };
+        let square = |order| MapPolynomial {
+            top: 0,
+            left: 0,
+            bottom: 4,
+            right: 4,
+            plane: 0,
+            planes: 1,
+            row_pitch: 1,
+            col_pitch: 1,
+            coefficients: vec![0.0, 0.0, 1.0],
+            order,
+        };
+        // Black 64, white 4000: 1048 normalizes to exactly 0.25.
+        let mut s = test_sensor(4, 4, None, 1);
+        s.data = vec![1048; 16];
+        s.gain_maps = vec![gain(0)];
+        s.polynomials = vec![square(1)];
+        assert_eq!(Scale::new(&s).value(0, 0, 0), 0.25, "gain first: (2 * 0.25)^2");
+        assert_eq!(gain_row(&s, 0, 0, 4, 0), None, "the gain already ran in listed order");
+        s.gain_maps = vec![gain(1)];
+        s.polynomials = vec![square(0)];
+        assert_eq!(Scale::new(&s).value(0, 0, 0), 0.0625, "polynomial first: 0.25^2");
+        assert_eq!(gain_row(&s, 0, 0, 4, 0), Some(vec![2.0; 4]), "then the gain stage doubles it to 0.125");
     }
 
     /// `f` on a pool of `n` threads (the browser builds have none).

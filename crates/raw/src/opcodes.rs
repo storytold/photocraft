@@ -22,6 +22,9 @@ pub struct GainMap {
     pub map_planes: usize,
     /// `points_v × points_h × map_planes` gains.
     pub gains: Vec<f32>,
+    /// Position among the development corrections (gain maps and polynomials
+    /// together), in OpcodeList1/2/3 list and entry order, as decode assigns it.
+    pub order: usize,
 }
 
 impl GainMap {
@@ -101,6 +104,8 @@ pub struct MapPolynomial {
     pub col_pitch: usize,
     /// `c₀ … c_degree` (degree at most 8).
     pub coefficients: Vec<f64>,
+    /// Position among the development corrections, as [`GainMap::order`].
+    pub order: usize,
 }
 
 impl MapPolynomial {
