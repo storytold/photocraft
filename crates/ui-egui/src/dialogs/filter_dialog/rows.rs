@@ -70,6 +70,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         RADIAL_BLUR => radial_blur(params),
         HDR_TONING => hdr_toning(params),
         DE_INTERLACE => de_interlace(params),
+        "filter.stylize.tiles" => tiles(params),
         _ if crate::blur_pins::handles(command) => {
             if let Some((kind, bounds, start)) = crate::blur_pins::initial(app, command) {
                 let canvas = crate::blur_pins::canvas_bounds(app).unwrap_or(bounds);
@@ -82,6 +83,20 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
     // the user sets.
     if photocraft_engine::smart_cmds::is_blur_gallery(command) {
         params.retain(|p| p.key != photocraft_engine::smart_cmds::PIN_SPACE);
+    }
+}
+
+fn tiles(params: &mut [Param]) {
+    for p in params {
+        match p.key.as_str() {
+            "count" => p.label = Label::from(tl!("Number Of Tiles")),
+            "maxOffset" => {
+                p.label = Label::from(tl!("Maximum Offset"));
+                p.unit = Some(super::UnitKind::Percent);
+            }
+            "fill" => p.label = Label::from(tl!("Fill Empty Area With")),
+            _ => {}
+        }
     }
 }
 
