@@ -137,6 +137,34 @@ pub fn catalogue() -> Value {
     json!({"categories": photocraft_algo::GALLERY_CATEGORIES, "filters": filters})
 }
 
+/// Whether the call only asks for the catalogue: it reads no pixels and edits nothing.
+pub(crate) fn is_catalogue_query(id: &str, p: &Value) -> bool {
+    id == "filter.filterGallery" && p.get("list").and_then(Value::as_bool) == Some(true)
+}
+
+/// Check a new gallery stack before the pixel-layer check can offer rasterization.
+/// Individual effects and existing smart filters keep their own rendering paths.
+pub(crate) fn mode_refusal(s: &Session, id: &str, p: &Value) -> Option<String> {
+    use photocraft_color::{ColorMode, SampleType};
+
+    if !matches!(id, "filter.filterGallery" | "filter.lastFilter") {
+        return None;
+    }
+    let doc = &s.active()?.doc;
+    let reason = match doc.mode {
+        ColorMode::Cmyk | ColorMode::Lab | ColorMode::Multichannel => format!("not available in {} mode", doc.mode.short_name()),
+        ColorMode::Rgb | ColorMode::Grayscale if doc.depth != SampleType::U8 => format!("not available in {}-bit documents", doc.depth.bits()),
+        _ => return None,
+    };
+    if crate::channel_cmds::gray_target(p).is_some() || crate::color_channels::target(s, p).ok().flatten().is_some() {
+        return None;
+    }
+    if id == "filter.lastFilter" && crate::filters::last_filter(s)?.0 != "filter.filterGallery" {
+        return None;
+    }
+    Some(reason)
+}
+
 fn run_gallery(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("list").and_then(Value::as_bool) == Some(true) {
         return Ok(catalogue());

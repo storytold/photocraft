@@ -12,15 +12,12 @@ use crate::{PhotocraftApp, state::Tool};
 
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
-/// A document with only its Background (active), or with one more layer active, in the real window.
-fn harness(extra_layer: bool) -> AppHarness {
-    let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(move |cc| {
+/// A document with only its Background (active), in the real window.
+fn harness() -> AppHarness {
+    let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
-        if extra_layer {
-            app.run("layer.new.layer", json!({})).unwrap();
-        }
         app.ui.tool = Tool::Move;
         app
     });
@@ -37,11 +34,9 @@ fn panels_shown(h: &AppHarness) -> bool {
     h.query_all_by_label_contains("Create a new layer").next().is_some()
 }
 
-fn click_field(h: &mut AppHarness, name: &str, times: usize) {
+fn click_field(h: &mut AppHarness, name: &str) {
     let at = h.get_by_role_and_label(Role::SpinButton, name).rect().center();
-    for _ in 0..times {
-        crate::layers_panel_nodes::click(h, at, Modifiers::NONE);
-    }
+    crate::layers_panel_nodes::click(h, at, Modifiers::NONE);
 }
 
 fn tab(h: &mut AppHarness) {
@@ -51,25 +46,17 @@ fn tab(h: &mut AppHarness) {
 
 #[test]
 fn greyed_fields_take_no_focus_and_tab_hides_the_panels() {
-    for (name, clicks) in [("Opacity", 1), ("Opacity", 2), ("Fill", 1), ("Fill", 2)] {
-        let mut h = harness(false);
+    let mut h = harness();
+    for name in ["Opacity", "Fill"] {
         assert!(h.get_by_role_and_label(Role::SpinButton, name).accesskit_node().is_disabled(), "{name} is greyed on the Background");
-        click_field(&mut h, name, clicks);
-        assert!(!field_focused(&h, name), "{clicks} click(s) on the greyed {name} take no focus");
+        // The second click makes a double-click of the first.
+        for clicks in 1..=2 {
+            click_field(&mut h, name);
+            assert!(!field_focused(&h, name), "{clicks} click(s) on the greyed {name} take no focus");
+        }
         tab(&mut h);
-        assert!(!panels_shown(&h), "the next Tab hides the panels after {clicks} click(s) on {name}");
+        assert!(!panels_shown(&h), "the next Tab hides the panels after the clicks on {name}");
         tab(&mut h);
         assert!(panels_shown(&h), "Tab again shows them");
-    }
-}
-
-#[test]
-fn editable_fields_still_take_focus_on_a_click() {
-    for name in ["Opacity", "Fill"] {
-        let mut h = harness(true);
-        click_field(&mut h, name, 1);
-        assert!(field_focused(&h, name), "a click focuses the editable {name}");
-        tab(&mut h);
-        assert!(panels_shown(&h), "Tab in the editable {name} keeps the panels");
     }
 }

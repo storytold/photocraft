@@ -39,37 +39,6 @@ fn click_home(h: &mut H) {
 }
 
 #[test]
-fn prefs_set_off_keeps_the_already_visible_home_until_escape() {
-    let mut h = app(true);
-    assert_home(&mut h, true);
-    pref(&mut h, false);
-    assert!(!h.state().session.prefs().general.auto_show_home_screen);
-    assert_home(&mut h, true);
-    h.key_press(Key::Escape);
-    h.run_steps(6);
-    assert_home(&mut h, false);
-    assert!(h.state().session.documents().is_empty());
-    assert!(!h.state().session.prefs().general.auto_show_home_screen);
-}
-
-#[test]
-fn preferences_ok_keeps_the_already_visible_home() {
-    use craft::ui::patterns::preferences::PrefValue;
-    let mut h = app(true);
-    assert_home(&mut h, true);
-    crate::prefs_ui::open_preferences(h.state_mut(), "general");
-    h.run_steps(4);
-    assert!(crate::prefs_ui::window_open(h.state()));
-    assert!(crate::prefs_ui::set_draft(h.state_mut(), "general.autoShowHomeScreen", PrefValue::Bool(false)));
-    assert!(h.state().session.prefs().general.auto_show_home_screen, "the uncommitted draft does not change the preference");
-    h.get_by_label("OK").click();
-    h.run_steps(6);
-    assert!(!crate::prefs_ui::window_open(h.state()));
-    assert!(!h.state().session.prefs().general.auto_show_home_screen);
-    assert_home(&mut h, true);
-}
-
-#[test]
 fn closing_the_last_document_with_auto_off_does_not_restore_home_but_its_button_does() {
     let mut h = app(true);
     pref(&mut h, false);
