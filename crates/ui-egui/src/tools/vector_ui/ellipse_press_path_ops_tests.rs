@@ -3,6 +3,7 @@
 //! through the options bar is "Add Shape".
 //! The unmeasured presses are `rectangle_press_path_ops_tests`'s, for every shape.
 
+use craft::draw::ui::VectorMode;
 use egui::Modifiers;
 use photocraft_doc::{
     LayerContent, ShapeLayer,
@@ -135,4 +136,23 @@ fn late_modifiers_keep_new_layer_and_live_shape_constraints() {
     let original = state.doc.layers.iter().find(|layer| layer.name == "Ellipse 1").unwrap();
     let LayerContent::Shape(original) = &original.content else { panic!("original shape") };
     assert_eq!(original.path, before);
+}
+
+/// #33961: in Path mode Shift or Alt at the press picks the Work Path component's operation.
+#[test]
+fn path_mode_presses_choose_the_work_path_operation() {
+    for tool in [Tool::EllipseShape, Tool::Line] {
+        let mut app = app();
+        app.ui.tool = tool;
+        app.ui.tool_options.shape_mode = VectorMode::Path;
+        // The first component combines whatever the press asks for; modifiers held only later do not count.
+        for (press, rest) in
+            [(Modifiers::ALT, Modifiers::ALT), (Modifiers::ALT, Modifiers::NONE), (Modifiers::SHIFT, Modifiers::ALT), (Modifiers::NONE, Modifiers::SHIFT)]
+        {
+            drag(&mut app, [450.0, 250.0], [550.0, 350.0], press, rest);
+        }
+        let path = app.session.active().unwrap().doc.work_path.clone().unwrap();
+        let ops: Vec<PathOp> = path.subpaths.iter().map(|sub| sub.op).collect();
+        assert_eq!(ops, [PathOp::Combine, PathOp::Subtract, PathOp::Combine, PathOp::Exclude], "{tool:?}");
+    }
 }
