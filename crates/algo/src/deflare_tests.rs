@@ -161,3 +161,13 @@ fn a_small_image_keeps_the_texture_under_a_ghost() {
     let (detail, kept) = (texture(&before), texture(&px));
     assert!(kept > detail * 0.7, "the texture under the ghost stays ({detail} → {kept})");
 }
+
+#[test]
+fn a_negative_value_in_linear_light_stays() {
+    // A 32-bit colour outside the gamut: red is below zero, in and beside the ghost.
+    let mut px: Vec<[f32; 4]> = scene(true).iter().map(|p| [-0.05, p[1], p[2], 1.0]).collect();
+    let before = px.clone();
+    assert!(reduce(&mut px, &selection(), W, H, diag(), 1.0, true));
+    assert!(px.iter().all(|p| p[0] == -0.05), "red had no flare to remove");
+    assert!(px.iter().zip(&before).any(|(p, q)| p[1] < q[1] - 0.05), "the ghost in green still fades");
+}

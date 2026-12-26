@@ -100,8 +100,8 @@ pub fn reduce(px: &mut [[f32; 4]], sel: &[f32], w: usize, h: usize, diag: f32, a
         return true;
     }
     let decode = |v: f32| {
-        let v = if v.is_finite() { v.max(0.0) } else { 0.0 };
-        if linear { v } else { srgb_to_linear(v.min(1.0)) }
+        let v = if v.is_finite() { v } else { 0.0 };
+        if linear { v } else { srgb_to_linear(v.clamp(0.0, 1.0)) }
     };
     let lin: Vec<f32> = px[..n].iter().flat_map(|p| [decode(p[0]), decode(p[1]), decode(p[2])]).collect();
     // The background: the unselected pixels lightly blurred (divided by how much of them the blur
@@ -143,7 +143,9 @@ pub fn reduce(px: &mut [[f32; 4]], sel: &[f32], w: usize, h: usize, diag: f32, a
             continue;
         }
         for c in 0..3 {
-            let out = (lin[i * 3 + c] - glow[i * 3 + c] * k).max(0.0);
+            let v = lin[i * 3 + c];
+            // Never below black, except a value that already was (32-bit colours outside the gamut).
+            let out = (v - glow[i * 3 + c] * k).max(v.min(0.0));
             p[c] = if linear { out } else { linear_to_srgb(out.min(1.0)) };
         }
     }

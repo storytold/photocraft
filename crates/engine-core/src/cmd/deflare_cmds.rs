@@ -40,6 +40,13 @@ fn read_area(bounds: Rect, canvas: Rect) -> Rect {
     bounds.inflate(deflare::reach(diagonal(canvas))).intersect(&canvas)
 }
 
+/// The bytes a run that reads `area` allocates at most: its pixels, the coverage and
+/// [`deflare::reduce`]'s planes come to 27 values a pixel, the blurs and the coarser levels of the
+/// fill to less than 5 more.
+fn working_bytes(area: Rect) -> u64 {
+    (area.width() as u64 * area.height() as u64).saturating_mul(32 * size_of::<f32>() as u64)
+}
+
 /// Reduce Lens Flare on `surf` inside `sel`, within `canvas` (RGB / Gray via RGBA, at the
 /// surface's depth), and whether it changed anything. Only the selection's bounds and the
 /// background around them are read.
@@ -89,7 +96,8 @@ fn reduce_lens_flare(s: &mut Session, p: &Value) -> Result<Value> {
         .filter(|sel| !sel.content_bounds().is_empty())
         .ok_or_else(|| refuse("select the flare first: Reduce Lens Flare works inside the selection"))?;
     let bounds = sel.content_bounds().intersect(&d.doc.bounds());
-    if lens_cmds::raw_pixels(read_area(bounds, d.doc.bounds())).is_none() {
+    let area = read_area(bounds, d.doc.bounds());
+    if lens_cmds::raw_pixels(area).is_none() {
         return Err(refuse(&format!(
             "the selection is too large for Reduce Lens Flare ({}×{} px; max {} megapixels)",
             bounds.width(),
@@ -112,6 +120,7 @@ fn reduce_lens_flare(s: &mut Session, p: &Value) -> Result<Value> {
         stored,
         false,
         false,
+        working_bytes(area),
         move |surf, canvas| {
             let (out, changed) = deflare_surface(surf, &sel, canvas, amount);
             seen.store(if changed { CHANGED } else { UNCHANGED }, Ordering::Relaxed);
@@ -135,19 +144,19 @@ fn enabled(s: &Session) -> std::result::Result<(), String> {
     if d.doc.selection.is_none() {
         return Err("select the flare first: Reduce Lens Flare works inside the selection".into());
     }
+    // And before it too: rasterizing would not help in a document the filter can't edit.
+    if !matches!(d.doc.mode, ColorMode::Rgb | ColorMode::Grayscale) {
+        return Err(format!("Reduce Lens Flare needs an RGB or Grayscale document (this one is {:?})", d.doc.mode));
+    }
     match d.active_layer.and_then(|id| d.doc.layer(id)).map(|l| &l.content) {
         Some(LayerContent::Smart(_)) => {
-            return Err("Reduce Lens Flare needs a pixel layer: it can't be kept as a smart filter, so rasterize the smart object first".into());
+            Err("Reduce Lens Flare needs a pixel layer: it can't be kept as a smart filter, so rasterize the smart object first".into())
         }
         // Its own wording, so the menu offers to rasterize a type layer but not to convert it.
         Some(other) if !matches!(other, LayerContent::Raster(_)) => {
-            return Err(format!("Reduce Lens Flare needs a pixel layer (active layer is {} {} layer)", other.article(), other.kind_name()));
+            Err(format!("Reduce Lens Flare needs a pixel layer (active layer is {} {} layer)", other.article(), other.kind_name()))
         }
-        _ => crate::filters::has_filterable_layer(s)?,
-    }
-    match d.doc.mode {
-        ColorMode::Rgb | ColorMode::Grayscale => Ok(()),
-        m => Err(format!("Reduce Lens Flare needs an RGB or Grayscale document (this one is {m:?})")),
+        _ => crate::filters::has_filterable_layer(s),
     }
 }
 

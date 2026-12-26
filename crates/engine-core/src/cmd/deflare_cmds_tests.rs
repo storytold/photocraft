@@ -154,3 +154,32 @@ fn a_type_layer_is_refused_for_the_selection_first() {
     select_ghost(&mut s);
     assert!(why(&s).starts_with("Reduce Lens Flare needs a pixel layer (active layer is a Type layer"), "{}", why(&s));
 }
+
+/// The menu would rasterize the type layer first, and the filter would then refuse the document.
+#[test]
+fn a_type_layer_in_a_cmyk_document_is_refused_for_the_mode() {
+    let mut s = scene(true);
+    s.execute("type.create", json!({"text": "A", "x": 10, "y": 30})).unwrap();
+    s.edit("mode", |doc, _| {
+        doc.mode = photocraft_doc::ColorMode::Cmyk;
+        Ok(())
+    })
+    .unwrap();
+    select_ghost(&mut s);
+    let why = s.disabled_reason_with(REDUCE_LENS_FLARE, &json!({})).unwrap();
+    assert!(why.contains("needs an RGB or Grayscale document"), "{why}");
+}
+
+#[test]
+fn a_filter_that_needs_more_memory_than_there_is_is_refused_before_it_runs() {
+    let mut s = scene(true);
+    let before = pixels(&s);
+    let run = |s: &mut Session, working| {
+        let p = json!({});
+        crate::lens_cmds::run_filter(s, REDUCE_LENS_FLARE, "Test", &p, p.clone(), false, false, working, |surf, _| surf.clone(), |_, _| json!({}))
+    };
+    assert!(run(&mut s, super::working_bytes(Rect::new(0, 0, W, H))).is_ok());
+    let refused = run(&mut s, u64::MAX / 2).unwrap_err().to_string();
+    assert!(refused.contains("not enough working memory"), "{refused}");
+    assert_eq!(pixels(&s), before);
+}

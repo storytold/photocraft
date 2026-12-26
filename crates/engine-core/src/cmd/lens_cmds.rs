@@ -594,6 +594,8 @@ fn check_target(doc: &Document, id: LayerId, label: &str) -> Result<()> {
 /// `Session::start` (#210): `f` runs on a worker against a copy of the document, with progress,
 /// and can be cancelled; its result applies as one undo step. `finish` makes the command's result
 /// from the target and the milliseconds the filter itself took (on the worker for a job).
+/// `working`: the bytes `f` allocates, when that can be more than the 64 a canvas pixel reserved
+/// for every filter.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_filter(
     s: &mut Session,
@@ -603,6 +605,7 @@ pub(crate) fn run_filter(
     stored: Value,
     float_bg: bool,
     whole_layer: bool,
+    working: u64,
     f: impl FnOnce(&Surface, Rect) -> Surface + Send + 'static,
     finish: impl FnOnce(LayerId, f64) -> Value + Send + 'static,
 ) -> Result<Value> {
@@ -631,7 +634,7 @@ pub(crate) fn run_filter(
             ctx.check()?;
             // Reserved where the filter runs: waiting for memory held by other jobs must not
             // block the UI thread.
-            let _working = photocraft_raster::memory::try_reserve_operation(doc.size.area().saturating_mul(64)).map_err(EngineError::Other)?;
+            let _working = photocraft_raster::memory::try_reserve_operation(doc.size.area().saturating_mul(64).max(working)).map_err(EngineError::Other)?;
             let t0 = Stopwatch::start();
             let canvas = doc.bounds();
             let selection = doc.selection.clone();
@@ -701,6 +704,7 @@ fn lens_correction_with_profile(s: &mut Session, p: &Value, resolved: Option<&le
         stored.clone(),
         float_bg,
         false,
+        0,
         move |surf, canvas| lens::correct(surf, canvas, &lc),
         move |id, ms| json!({"layer": id.0, "profile": profile, "angle": angle, "scale": scale, "params": stored, "ms": ms}),
     )
@@ -741,6 +745,7 @@ fn adaptive_wide_angle(s: &mut Session, p: &Value) -> Result<Value> {
         given,
         true,
         true,
+        0,
         move |surf, canvas| {
             let tris = mesh.triangles();
             if canvas == frame {
@@ -811,6 +816,7 @@ fn camera_raw_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         p.clone(),
         false,
         false,
+        0,
         move |surf, canvas| camera_raw_surface(surf, canvas.union(&surf.content_bounds()), &cr, &camera_raw::DevelopInputs::default()),
         move |id, ms| json!({"layer": id.0, "identity": identity, "ms": ms}),
     )
