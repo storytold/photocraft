@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::app::framework::{SourceStates, derived_states};
-use crate::dialogs::delete_character_styles_prompt;
+use crate::dialogs::delete_text_styles_prompt;
 
 /// The Type menu's commands that the Character Styles panel menu lists as well.
 const DEFAULT_TYPE_STYLES: [&str; 2] = ["type.loadDefaultTypeStyles", "type.saveDefaultTypeStyles"];
@@ -141,25 +141,15 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         Some(TextStyleAction::Duplicate(id)) => {
             super::run(app, &format!("{prefix}.duplicate"), json!({ "id": id }));
         }
-        // Deleting a character style asks first (#27579).
-        Some(TextStyleAction::Delete(id)) if !paragraph => delete_character_styles_prompt::request(app, &[id]),
-        Some(TextStyleAction::DeleteHighlighted) if !paragraph => delete_character_styles_prompt::request(app, &highlighted),
-        Some(TextStyleAction::Delete(id)) => {
-            super::run(app, &format!("{prefix}.delete"), json!({ "id": id }));
-            app.ui.type_panels.options = None;
-        }
+        // Deleting a style asks first (#27579, #31491).
+        Some(TextStyleAction::Delete(id)) => delete_text_styles_prompt::request(app, paragraph, &[id]),
+        Some(TextStyleAction::DeleteHighlighted) => delete_text_styles_prompt::request(app, paragraph, &highlighted),
         Some(TextStyleAction::Options(id)) => app.ui.type_panels.options = Some((paragraph, id as u32)),
         Some(TextStyleAction::DuplicateHighlighted) => {
             // "No character style" (id 0) is never duplicated; the base paragraph style is.
             for id in highlighted.iter().filter(|id| **id != 0 || paragraph) {
                 super::run(app, &format!("{prefix}.duplicate"), json!({ "id": id }));
             }
-        }
-        Some(TextStyleAction::DeleteHighlighted) => {
-            for id in highlighted.iter().filter(|id| **id != 0) {
-                super::run(app, &format!("{prefix}.delete"), json!({ "id": id }));
-            }
-            app.ui.type_panels.options = None;
         }
         // PLAN: SelectUnused needs an engine query of the unused styles (`{prefix}.unused` returning their ids,
         // for `style_selection`); `type_styles_cmds.rs` has none yet.
