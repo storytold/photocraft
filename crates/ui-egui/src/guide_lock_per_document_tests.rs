@@ -227,8 +227,65 @@ fn only_the_first_of_a_batch_opened_with_no_document_takes_the_lock() {
     for name in ["first", "second", "third"] {
         app.session.add_document(bare_document(name), None);
     }
+    let ids: Vec<_> = app.session.documents().iter().map(|st| st.doc.id).collect();
+    let before_sync: Vec<_> = ids.iter().map(|&id| app.document_guide_lock(Some(id))).collect();
+    assert_eq!(before_sync, [true, false, false], "the lookup before the sync says what the sync will give");
     app.sync_views();
     assert_eq!(checks(&mut app), [true, false, false]);
+}
+
+/// The new document opens before the last old one closes, so the session is never empty and it starts unlocked, though
+/// the final document list is the same as for a close and a new.
+#[test]
+fn opening_a_document_before_closing_the_last_old_one_starts_it_unlocked() {
+    let mut app = app_without_document();
+    new_doc(&mut app);
+    toggle(&mut app);
+    app.session.add_document(bare_document("replacement"), None);
+    drop(app.session.close(0));
+    app.sync_views();
+    assert_eq!(checks(&mut app), [false], "the replacement opens unlocked");
+}
+
+/// Lock Guides invoked before the UI syncs a replacement opened after the last locked document closed: the replacement
+/// shows the lock it will start with, so the toggle unlocks it.
+#[test]
+fn locking_before_the_sync_toggles_a_replacement_opened_after_the_last_close() {
+    let mut app = app_without_document();
+    new_doc(&mut app);
+    toggle(&mut app);
+    drop(app.session.close(0));
+    app.session.add_document(bare_document("replacement"), None);
+    toggle(&mut app);
+    assert_eq!(checks(&mut app), [false], "the first toggle unlocks it");
+    toggle(&mut app);
+    assert_eq!(checks(&mut app), [true]);
+}
+
+/// An unfinished Edit Selected Guides draft belongs to the opening it began on: a document reopened under the same ID
+/// with the same revision, guide and lock is a successor, not the same document.
+#[test]
+fn an_edit_selected_guides_draft_does_not_apply_to_a_reopened_document() {
+    let mut app = app_without_document();
+    // Opened as it is, with its guide: no command has moved its revision.
+    let mut first = bare_document("first");
+    first.guides.vertical.push(100.0);
+    let a = app.session.add_document(first, None);
+    app.sync_views();
+    new_doc(&mut app);
+    activate(&mut app, a);
+    testing::click(&mut app, [100.0, 50.0], Modifiers::NONE);
+    crate::new_guide_ui::open_edit(&mut app).unwrap();
+    activate(&mut app, 1);
+    toggle(&mut app);
+    activate(&mut app, a);
+    let saved = (*app.session.active().unwrap().doc).clone();
+    let revision = app.session.active().unwrap().revision;
+    drop(app.session.close(a));
+    app.session.add_document(saved, None);
+    app.sync_views();
+    assert_eq!(app.session.active().unwrap().revision, revision, "the successor matches the draft's document in everything but its opening");
+    assert!(!crate::guide_edit::retryable(&app));
 }
 
 /// Not measured in the reference: whether the lock lasts past a restart. As today, the remembered View items leave

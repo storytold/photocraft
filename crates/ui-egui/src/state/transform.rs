@@ -561,6 +561,8 @@ pub(crate) struct DocumentGuideLock {
     pub(crate) values: std::collections::HashMap<photocraft_doc::DocId, bool>,
     pub(crate) serials: std::collections::HashMap<photocraft_doc::DocId, u64>,
     pub(crate) last_toggle: bool,
+    /// `Session::documents_emptied` at the last sync.
+    pub(crate) emptied: u64,
 }
 
 impl DocumentGuideLock {

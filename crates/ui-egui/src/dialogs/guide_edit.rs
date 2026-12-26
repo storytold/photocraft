@@ -21,6 +21,9 @@ struct Guide {
 #[derive(Debug, PartialEq)]
 struct Context {
     doc: DocId,
+    /// Which opening of the ID this is ([`photocraft_engine::Session::document_serial`]): a document closed and
+    /// reopened under the same ID, revision and guide is another document, whose lock may match by chance.
+    opening: Option<u64>,
     revision: u64,
     rulers: Unit,
     points: PointSize,
@@ -51,11 +54,18 @@ impl Draft {
     }
 }
 
-/// Identity, revision, units and lock state that must still match at confirmation.
+/// Identity, opening, revision, units and lock state that must still match at confirmation.
 fn context(app: &PhotocraftApp) -> Option<Context> {
     let st = app.session.active()?;
     let units = &app.session.prefs().units_and_rulers;
-    Some(Context { doc: st.doc.id, revision: st.revision, rulers: units.rulers, points: units.point_size, locked: app.document_guide_lock(Some(st.doc.id)) })
+    Some(Context {
+        doc: st.doc.id,
+        opening: app.session.document_serial(st.doc.id),
+        revision: st.revision,
+        rulers: units.rulers,
+        points: units.point_size,
+        locked: app.document_guide_lock(Some(st.doc.id)),
+    })
 }
 
 /// Read a guide and its explicit colour without trusting a saved index.
