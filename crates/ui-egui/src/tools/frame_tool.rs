@@ -253,8 +253,7 @@ fn content_layer(app: &PhotocraftApp, r: [i64; 4]) -> Result<Option<u64>, String
             if !matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_)) || st.doc.is_background(l.id) || !path_visible(&st.doc, &path) {
                 return None;
             }
-            let locks = st.doc.effective_locks(l.id);
-            if locks.position || locks.all || photocraft_engine::frame_cmds::frame_of(&st.doc, l.id).is_some() {
+            if photocraft_engine::frame_cmds::locked_out_of_new_frame(&st.doc, l.id) || photocraft_engine::frame_cmds::frame_of(&st.doc, l.id).is_some() {
                 return None;
             }
             let b = photocraft_engine::transform_cmds::transform_bounds(&st.doc, l);
