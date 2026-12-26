@@ -4,6 +4,7 @@
 use egui::accesskit::{Role, Toggled};
 use egui::{Event, Key, Modifiers};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use photocraft_doc::{LayerContent, LayerId};
 use serde_json::{Value, json};
 
 use crate::character_style_options_basic_tests::{Window, choose, click, control, opened, pending, stored, text_style};
@@ -38,7 +39,9 @@ fn well(h: &Window) -> String {
 
 /// The family the Font family field shows.
 fn family(h: &Window) -> String {
-    h.query_all_by_label("Font family").filter_map(|n| n.accesskit_node().value()).find(|shown| !shown.is_empty()).unwrap_or_default()
+    let shown: Vec<String> = h.query_all_by_label("Font family").map(|n| n.accesskit_node().value().unwrap_or_default()).collect();
+    assert!(!shown.is_empty(), "the family field is there");
+    shown.into_iter().find(|shown| !shown.is_empty()).unwrap_or_default()
 }
 
 fn style_is_greyed(h: &Window) -> bool {
@@ -178,4 +181,20 @@ fn the_picker_of_an_unset_colour_starts_at_white_and_cancel_leaves_it_unset() {
     click(&mut h, Role::Button, "OK");
     let rgba = text_style(&h, layers[0]).color.to_rgba8();
     assert_eq!(rgba, [0, 255, 0, 255]);
+}
+
+#[test]
+fn a_colour_picked_after_the_style_dropped_its_own_shows_on_the_canvas() {
+    let (mut h, layers) = opened(json!({"color": "#ff0000"}));
+    let id = h.state().session.active().unwrap().doc.text_styles.character[0].id;
+    let ctx = h.ctx.clone();
+    let options = h.state().framework.dialogs.stack().top().unwrap();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, options, "attrs", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!((pending(&h), well(&h)), (json!({}), "Not set".to_owned()), "the style dropped its red");
+    let picker = color_picker::open(h.state_mut(), Kind::Character, id).unwrap();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, picker, "color", json!("#00ff00")).unwrap();
+    let (doc, _) = color_picker::display_doc(h.state_mut(), 0).expect("the canvas shows the picked colour");
+    let LayerContent::Text(text) = &doc.layer(LayerId(layers[0])).unwrap().content else { panic!("a type layer") };
+    assert_eq!(text.char_runs()[0].style.color.to_rgba8(), [0, 255, 0, 255]);
 }
