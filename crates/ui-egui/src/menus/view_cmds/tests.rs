@@ -980,6 +980,43 @@ fn batch_pdf_save_option_is_forwarded_for_same_folder_format_only() {
     assert!(!opened_params.contains_key("overrideSaveAs"), "Opened Files does not redirect recorded Save As");
 }
 
+/// Folder Batch takes over the destination of a recorded PDF/X save, not its print choices.
+#[test]
+fn batch_writes_the_actions_pdf_x() {
+    let (mut app, _) = app_with(0);
+    let dir = tempfile::tempdir().unwrap();
+    let (input, output) = (dir.path().join("in"), dir.path().join("out"));
+    std::fs::create_dir(&input).unwrap();
+    app.session.execute("file.new", json!({"width": 72, "height": 72})).unwrap();
+    app.session.execute("channel.newSpot", json!({"name": "Varnish"})).unwrap();
+    app.session.execute("file.saveACopy", json!({"path": input.join("source.psd").to_string_lossy()})).unwrap();
+    let recorded = json!({"path": "r.pdf", "pdfStandard": "x4-2008", "pdfOutputProfile": "working-cmyk", "pdfBleedMm": 3.0, "pdfConvert": false});
+    app.session.actions_mut().list.push(Action::new("Print", vec![ActionStep::new("file.saveAs", recorded)])).unwrap();
+    let mut params = serde_json::Map::new();
+    params.insert("action".into(), json!("Print"));
+    params.insert("input".into(), json!(input.to_string_lossy()));
+    params.insert("output".into(), json!(output.to_string_lossy()));
+    let fields = craft::ui::patterns::form_dialogs::DialogFields::from_pairs([
+        ("source", FieldValue::from("folder")),
+        ("__batchFormatExplicit", FieldValue::Bool(false)),
+    ]);
+    super::dialogs::batch_playback_params(&app, &fields, &mut params);
+    let result = app.session.execute("file.automate.batch", Value::Object(params)).unwrap();
+    assert_eq!(result["errors"], json!([]), "{result}");
+    let pdf = std::fs::read(output.join("source.pdf")).unwrap();
+    let has = |text: &str| pdf.windows(text.len()).any(|window| window == text.as_bytes());
+    assert!(has("GTS_PDFX") && has("/ICCBased"), "PDF/X-4 with the colour kept");
+    assert!(has("/TrimBox [8.50"), "the 3 mm bleed is outside the trim");
+    // The spot ink has no plate there, and the window says so.
+    crate::dialogs::batch_result(&mut app, &result);
+    assert!(app.ui.notices.iter().any(|notice| notice.lines.iter().any(|line| line.contains("Varnish"))));
+    // Stopped after that file, the run reads as canceled, not as failed.
+    let mut stopped = result;
+    stopped["cancelled"] = json!(true);
+    crate::dialogs::batch_result(&mut app, &stopped);
+    assert!(app.ui.status.contains("Canceled") && !app.ui.status_error, "{}", app.ui.status);
+}
+
 /// A fresh form leaves the documented `same` default when an action has multiple save points.
 #[test]
 fn batch_form_does_not_infer_pdf_from_multiple_recorded_saves() {
@@ -1567,10 +1604,10 @@ fn esc_leaves_full_screen_with_the_crop_tool_showing_its_default_frame() {
     crate::canvas::testing::frame(&mut app);
     let default_frame = |app: &PhotocraftApp| crate::crop_ui::frame(app).is_some() && crate::crop_ui::is_default_frame(app);
     assert!(default_frame(&app));
-    for mode in ["fullScreen", "fullScreenWithMenuBar"] {
+    for (mode, after) in [("fullScreen", "standard"), ("fullScreenWithMenuBar", "fullScreenWithMenuBar")] {
         screen_mode(&mut app, &ctx, &format!("view.screenMode.{mode}"));
         press_esc(&mut app, &ctx);
-        assert_mode(&app, "standard");
+        assert_mode(&app, after);
         assert!(default_frame(&app), "{mode}: the default frame stays");
     }
     // With Straighten armed, Esc drops it first and the mode stays.
@@ -1586,14 +1623,12 @@ fn esc_leaves_full_screen_with_the_crop_tool_showing_its_default_frame() {
 }
 
 #[test]
-fn esc_leaves_full_screen_modes_unless_something_else_owns_it() {
+fn esc_leaves_full_screen_mode_unless_something_else_owns_it() {
     let (mut app, ctx) = app_with(1);
-    // Both full screen modes return to Standard, and the menu check follows (#4116).
-    for mode in ["fullScreen", "fullScreenWithMenuBar"] {
-        screen_mode(&mut app, &ctx, &format!("view.screenMode.{mode}"));
-        press_esc(&mut app, &ctx);
-        assert_mode(&app, "standard");
-    }
+    // Full Screen Mode returns to Standard, and the menu check follows (#4116).
+    screen_mode(&mut app, &ctx, "view.screenMode.fullScreen");
+    press_esc(&mut app, &ctx);
+    assert_mode(&app, "standard");
     // In Standard, Esc leaves the mode alone.
     press_esc(&mut app, &ctx);
     assert_mode(&app, "standard");
@@ -1618,6 +1653,20 @@ fn esc_leaves_full_screen_modes_unless_something_else_owns_it() {
     press_esc(&mut app, &ctx);
     assert_mode(&app, "standard");
     assert!(app.session.active().unwrap().doc.selection.is_some());
+}
+
+/// Full Screen Mode With Menu Bar keeps the mode on Esc (#31531); the key does there what it does in Standard.
+#[test]
+fn esc_in_full_screen_with_menu_bar_deselects_and_keeps_the_mode() {
+    let (mut app, ctx) = app_with(1);
+    app.ui.tool = crate::Tool::RectMarquee;
+    app.run("select.all", json!({})).unwrap();
+    screen_mode(&mut app, &ctx, "view.screenMode.fullScreenWithMenuBar");
+    press_esc(&mut app, &ctx);
+    assert_mode(&app, "fullScreenWithMenuBar");
+    assert!(app.session.active().unwrap().doc.selection.is_none(), "the first Esc deselects");
+    press_esc(&mut app, &ctx);
+    assert_mode(&app, "fullScreenWithMenuBar");
 }
 
 /// A selection command that makes a new selection shows Extras again; anything else leaves them as the user set
