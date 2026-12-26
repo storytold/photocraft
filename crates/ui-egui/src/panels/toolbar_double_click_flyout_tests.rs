@@ -12,6 +12,7 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 fn harness(current: Tool) -> H {
     let mut h = Harness::builder().with_step_dt(1.0 / 60.0).with_size(egui::vec2(1200.0, 1100.0)).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
+        crate::canvas::testing::not_a_mac(&cc.egui_ctx);
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
         app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
         app.ui.remember_group_tool(Tool::PaintBucket);

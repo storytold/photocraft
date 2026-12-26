@@ -8,7 +8,7 @@ use photocraft_doc::text::AntiAlias;
 use serde_json::json;
 
 use super::mask_replace_selection_tests::click;
-use super::{commit, text_layer, values};
+use super::{cancel, commit, text_layer, values};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
@@ -94,4 +94,24 @@ fn new_text_starts_with_the_method_of_the_last_active_text_layer() {
         commit(&mut app);
         run(&mut app, "layer.select", json!({"layer": crisp}));
     }
+}
+
+/// New text that leaves no layer makes the layer before it active again, which keeps a chosen preset (#31404): that
+/// return must not give the tool the layer's method.
+#[test]
+fn cancelled_text_under_a_chosen_preset_keeps_the_tools_method() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    run(&mut app, "file.new", json!({"width": 800, "height": 600}));
+    run(&mut app, "type.create", json!({"text": "Abc", "size": 24, "x": 40, "y": 100}));
+    app.ui.tool = Tool::Type;
+    app.ui.tool_options.type_aa = "none".into();
+    assert!(crate::panels::preset_panels::tool_presets::select(&mut app, "Body Text 12 pt"));
+    frame(&mut app);
+
+    assert_eq!(new_text(&mut app, 280.0), AntiAlias::None);
+    frame(&mut app);
+    cancel(&mut app);
+    frame(&mut app);
+    assert_eq!(app.ui.tool_options.type_aa, "none");
+    assert!(crate::type_tool::chosen_preset::in_force(&app));
 }
