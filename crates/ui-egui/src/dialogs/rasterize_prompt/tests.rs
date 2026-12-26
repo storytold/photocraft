@@ -490,6 +490,7 @@ fn last_filter_repeating_a_drawing_filter_asks_nothing_it_would_refuse() {
         let mut app = app_with(Kind::Type);
         app.run("channel.new", json!({"name": "Alpha 1", "fill": "black"})).unwrap();
         app.run("channel.target", json!({"channel": "composite"})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
         app.run(filter, json!({})).unwrap();
         let drawn = app.session.active().unwrap().active_layer.unwrap();
         app.run("layer.new.group", json!({})).unwrap();
