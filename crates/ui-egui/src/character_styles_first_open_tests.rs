@@ -218,8 +218,8 @@ fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, pos: egui::Pos2) {
     h.run_steps(4);
 }
 
-/// With Auto-Collapse Iconic Panels a press beside the open panel closes it. One in the Color Picker of a style doesn't: the
-/// picker is bound to its panel and would end with it.
+/// With Auto-Collapse Iconic Panels a press beside the open panel closes it. One in the Color Picker of a style or in
+/// the options dialog under it doesn't.
 #[test]
 fn with_auto_collapse_a_style_panel_stays_open_under_its_color_picker() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
