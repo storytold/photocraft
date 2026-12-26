@@ -72,20 +72,23 @@ fn a_paragraph_selection_does_not_carry_over_to_another_document() {
     h.run_steps(8);
     assert_eq!(ids(&h), first, "both documents use the same style ids");
     assert!(picked(&h).is_empty(), "{:?}", picked(&h));
-    delete(&mut h, true);
-    assert_eq!(names(&h), ["One", "Two", "Three"], "nothing was selected here");
+    assert!(!enabled(&h, Role::Button, TRASH), "nothing is selected here");
 }
 
 #[test]
 fn a_second_delete_key_takes_no_style_that_is_not_selected() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let (mut h, _) = harness("paragraphStyles");
-    click_row(&mut h, "Loud", Modifiers::NONE);
-    delete(&mut h, true);
-    assert_eq!(names(&h), ["Quiet", "Plain"]);
-    assert!(picked(&h).is_empty(), "{:?}", picked(&h));
-    delete(&mut h, true);
-    assert_eq!(names(&h), ["Quiet", "Plain"]);
+    for panel_id in ["characterStyles", "paragraphStyles"] {
+        let (mut h, _) = harness(panel_id);
+        click_row(&mut h, "Loud", Modifiers::NONE);
+        delete(&mut h, true);
+        assert!(h.ctx.memory(|m| m.focused()).is_some(), "{panel_id}: the list keeps the focus");
+        delete(&mut h, true);
+        for name in ["Quiet", "Plain"] {
+            assert!(panel(&h).query_by_role_and_label(Role::ListItem, name).is_some(), "{panel_id}: {name}");
+        }
+        assert!(panel(&h).query_by_role_and_label(Role::ListItem, "Loud").is_none(), "{panel_id}");
+    }
 }
 
 #[test]

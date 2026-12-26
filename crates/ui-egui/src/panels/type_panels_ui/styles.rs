@@ -93,8 +93,8 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     };
 
     let mut selection = app.ui.type_panels.style_selection[kind_index].clone();
-    // Two documents share style ids, so a selection and the list's keyboard row, which Delete falls back to, count only
-    // in the document they were made in (#27582, #31492).
+    // Two documents share style ids, so a selection and the list's keyboard row count only in the
+    // document they were made in (#27582, #31492).
     let document = app.session.active_tracked().map(|st| st.source());
     if app.ui.type_panels.style_selection_document[kind_index] != document {
         app.ui.type_panels.style_selection_document[kind_index] = document;
