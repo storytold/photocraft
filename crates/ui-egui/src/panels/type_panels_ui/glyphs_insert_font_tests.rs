@@ -20,6 +20,8 @@ fn insert_dollar(h: &mut H, anchor: usize, caret: usize) {
     }
     let ed = app.ui.text_edit.as_mut().expect("the edit starts");
     (ed.anchor, ed.caret) = (anchor, caret);
+    // Off the cell: its tooltip has the same label.
+    h.hover_at(egui::Pos2::ZERO);
     // Longer than the double-click delay, so that the clicks don't add up with those of the glyph before.
     h.run_steps(40);
     // The grid's cell; the recent row above it shows the glyph as well once it was used.
