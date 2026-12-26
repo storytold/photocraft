@@ -15,8 +15,9 @@ fn entry_json(entry: &Entry<String>) -> Value {
 }
 
 /// The menu rows of a panel as they show: without the ones the user hid and the separators that would then stand at an
-/// end or twice in a row. A command row's `id` runs with `ui.menu.invoke`; its check and enabled state come from
-/// `states`, which a command run in the same batch has already changed, else from the last frame.
+/// end or twice in a row. A command row's `id` runs with `ui.menu.invoke`; its title, check and enabled state come from
+/// `states`, which a command run in the same batch has already changed, else from the last frame. A submenu row has
+/// `entries`, and the `key` that names it in Edit › Menus when it has one.
 fn panel_rows_json(ctx: &egui::Context, states: &SourceStates, rows: &[PanelRow]) -> Vec<Value> {
     fn row_json(ctx: &egui::Context, states: &SourceStates, row: &PanelRow) -> Option<Value> {
         let submenu =
@@ -27,7 +28,7 @@ fn panel_rows_json(ctx: &egui::Context, states: &SourceStates, rows: &[PanelRow]
             PanelRow::Keyed(key, row) => {
                 let mut json = row_json(ctx, states, row)?;
                 if let Some(json) = json.as_object_mut().filter(|json| json.contains_key("entries")) {
-                    json.insert("id".to_owned(), json!(&**key));
+                    json.insert("key".to_owned(), json!(&**key));
                 }
                 Some(json)
             }
@@ -37,9 +38,10 @@ fn panel_rows_json(ctx: &egui::Context, states: &SourceStates, rows: &[PanelRow]
             _ => {
                 let command = crate::panel_docking::panel_row_command(row)?;
                 let shown = craft::ui::runtime::commands::resolve(ctx, command.clone());
-                let label = if let PanelRow::Labelled(label, _) = row { label.as_str() } else { &*shown.label };
-                let now = states.iter().find(|(of, _)| of == command).map(|(_, state)| (state.is_enabled(), state.is_checked()));
-                let (enabled, checked) = now.unwrap_or((shown.enabled, shown.checked));
+                let now = states.iter().find(|(of, _)| of == command).map(|(_, state)| state);
+                let title = now.and_then(|state| state.title_ref()).unwrap_or(&shown.label);
+                let label = if let PanelRow::Labelled(label, _) = row { label.as_str() } else { &**title };
+                let (enabled, checked) = now.map_or((shown.enabled, shown.checked), |state| (state.is_enabled(), state.is_checked()));
                 Some(json!({"label": label, "id": command.id.as_str(), "enabled": enabled, "checked": checked}))
             }
         }
@@ -57,13 +59,9 @@ fn panel_rows_json(ctx: &egui::Context, states: &SourceStates, rows: &[PanelRow]
     shown
 }
 
-/// The panel menu of each panel in front that has rows of its own, by panel id (#31470); none while the panels are
-/// hidden. The dock's rows (Tab Group, Close …) are not listed: every panel has them.
+/// The panel menu of each panel in front in the dock's layout that has rows of its own, by panel id (#31470), also while
+/// Tab hides the panels. The rows the dock adds (Tab Group, Close …, Show All Menu Items) are not listed.
 fn panel_menus(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
-    let chrome = craft::ui::shell::chrome_state(ctx, egui::ViewportId::ROOT);
-    if (chrome.hidden || chrome.chrome_hidden || chrome.panels_hidden) && chrome.revealed.is_none() {
-        return json!({});
-    }
     let front = crate::panels::registry::PANELS.iter().filter(|panel| crate::panel_docking::is_front(app, panel.id));
     let menus = front.map(|panel| {
         let states = (panel.states)(app, panel.id);

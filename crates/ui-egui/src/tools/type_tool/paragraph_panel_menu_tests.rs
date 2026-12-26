@@ -102,11 +102,11 @@ fn the_menu_lists_the_reference_entries_and_the_keyboard_chooses_a_feature_set()
         seen.as_array().unwrap().iter().find(|row| row["label"] == label).cloned().unwrap_or_default()
     };
     assert_eq!(row(&h, "East Asian Features")["checked"], true);
-    for label in ["Default Features", "Middle Eastern Features"] {
+    let sets = ["Default Features", "East Asian Features", "Middle Eastern Features"];
+    for label in [sets[0], sets[2]] {
         let id = row(&h, label)["id"].as_str().expect("the row has its command id").to_owned();
         crate::menus::invoke(h.state_mut(), &ctx, &id, json!({})).unwrap();
-        assert_eq!(row(&h, label)["checked"], true, "{label} is on");
-        assert_eq!(row(&h, "East Asian Features")["checked"], false, "one choice at a time");
+        assert_eq!(sets.map(|set| row(&h, set)["checked"] == true), sets.map(|set| set == label), "only {label} is on");
     }
     let greyed = row(&h, "Reset Paragraph");
     assert_eq!(greyed["enabled"], false, "ui.inspect lists the greyed rows too");
