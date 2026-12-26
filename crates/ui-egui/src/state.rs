@@ -31,7 +31,7 @@ pub use text_edit::{MaskSelectionMode, StyledTextClipboard, TextEdit, TypeInsert
 pub use tool::Tool;
 pub use tool_options::{
     GenerativeMode, GenerativeProcessing, ObjectFinderMode, OverlayShow, QuickSelectionMode, REMOVE_OVERLAY_COLOR, REMOVE_OVERLAY_OPACITY, RemoveGenerative,
-    SampleAllLayers, SelectionOverlayColor, ToolOptions, WarpGuideColor, WarpGuideOptions, WarpGuideShow,
+    SampleAllLayers, SelectionOverlayColor, ToolOptions, TypeColor, WarpGuideColor, WarpGuideOptions, WarpGuideShow,
 };
 use tool_options::{default_brush_tool, yes};
 pub(crate) use transform::TransformHint;
@@ -453,6 +453,9 @@ pub struct UiState {
     /// Last explicit writer of the shared Type size, separate from the currently active tab.
     #[serde(skip)]
     pub type_size_default_choice: Option<(u64, f32)>,
+    /// The type tool preset chosen with type layers selected, which the type controls show instead of the layers (#31404).
+    #[serde(skip)]
+    pub chosen_type_preset: Option<crate::type_tool::chosen_preset::ChosenTypePreset>,
     /// Tool to restore when an inline type edit session commits or cancels (e.g. Move tool, #1132).
     #[serde(skip)]
     pub text_edit_return_tool: Option<Tool>,
@@ -530,7 +533,7 @@ pub struct UiState {
     #[serde(skip)]
     pub gradient_opacity_stops: bool,
     /// The Brush Preset picker's list: search, collapsed groups, view, size and the parts shown.
-    #[serde(skip)]
+    #[serde(skip, default = "brush_picker_start")]
     pub(crate) brush_picker_state: Tracked<BrushPickerState<BrushKey>>,
     /// The tool preset picker under the options bar's tool icon is open (#16796). Never restored into another session.
     #[serde(skip)]
@@ -728,6 +731,9 @@ pub struct UiState {
     /// The Properties panel's Transform link: W and H change together. On at start; not saved.
     #[serde(skip, default = "yes")]
     pub properties_linked: bool,
+    /// The units picked for the Properties panel's Transform fields. Not saved.
+    #[serde(skip)]
+    pub properties_field_units: crate::layer_props_ui::FieldUnits,
     /// Brush Settings: selected section (0 = Brush Tip Shape).
     #[serde(default)]
     pub brush_section: usize,
@@ -781,6 +787,19 @@ const BRUSHES_DEFAULT_OPEN: DefaultOpen = DefaultOpen::All;
 fn brushes_list() -> Tracked<PresetState<BrushKey>> {
     let mut state = PresetState::new();
     state.view = PresetView::List;
+    close_builtin_groups(&mut state);
+    Tracked::new(state)
+}
+
+/// The Brush Preset picker's state at start: the four built-in groups collapsed, as in the Brushes panel (#27093).
+pub(crate) fn brush_picker_start() -> Tracked<BrushPickerState<BrushKey>> {
+    let mut state = BrushPickerState::new();
+    close_builtin_groups(&mut state.browser);
+    Tracked::new(state)
+}
+
+/// Collapses the four built-in brush groups of a list that opens every group by default.
+fn close_builtin_groups(state: &mut PresetState<BrushKey>) {
     // `toggled` holds the groups whose state differs from the panel's default, so close each group
     // through the library rather than by inserting keys.
     let rows: Vec<PresetRow<BrushKey>> =
@@ -788,7 +807,6 @@ fn brushes_list() -> Tracked<PresetState<BrushKey>> {
     for at in 0..rows.len() {
         state.set_open(&rows, at, BRUSHES_DEFAULT_OPEN, false);
     }
-    Tracked::new(state)
 }
 
 /// A saved Brushes panel state: groups opened or closed under a built-in group's old name keep
@@ -824,6 +842,7 @@ impl Default for UiState {
             styled_text_clipboard: None,
             type_size_overrides: HashMap::new(),
             type_size_default_choice: None,
+            chosen_type_preset: None,
             text_edit_return_tool: None,
             type_mask_layer_changes: None,
             type_transform: None,
@@ -839,7 +858,7 @@ impl Default for UiState {
             filter_mask_target: None,
             properties_layer: None,
             brush_picker: None,
-            brush_picker_state: Tracked::default(),
+            brush_picker_state: brush_picker_start(),
             tool_preset_picker: false,
             gradient_picker: None,
             gradient_opacity_stops: false,
@@ -907,6 +926,7 @@ impl Default for UiState {
             history_snapshot: None,
             history_reveal: None,
             properties_linked: true,
+            properties_field_units: Default::default(),
             brush_section: 0,
             brush_curves_open: BTreeSet::new(),
             brushes_panel: brushes_list(),
@@ -1001,8 +1021,8 @@ mod tests {
     #[test]
     fn sample_all_layers_is_per_tool_and_old_prefs_load() {
         // The single shared flag of older preferences is dropped: every tool starts off (#5524).
-        let o: ToolOptions = serde_json::from_str(r#"{"sample_all_layers": true, "feather": 3.0}"#).unwrap();
-        assert_eq!((o.sample_all, o.feather), (SampleAllLayers::default(), 3.0));
+        let o: ToolOptions = serde_json::from_str(r#"{"sample_all_layers": true, "magic_wand_tolerance": 3.0}"#).unwrap();
+        assert_eq!((o.sample_all, o.magic_wand_tolerance), (SampleAllLayers::default(), 3.0));
         let mut o = ToolOptions::default();
         o.sample_all.magic_wand = true;
         let back: ToolOptions = serde_json::from_value(serde_json::to_value(&o).unwrap()).unwrap();

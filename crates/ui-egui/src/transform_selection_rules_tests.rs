@@ -53,14 +53,15 @@ fn nudge(app: &mut PhotocraftApp, dx: f64) {
 
 #[test]
 fn the_background_among_several_layers_shows_the_locked_alert_and_opens_no_box() {
-    for id in ["edit.freeTransform", "edit.transform.scale", "edit.transform.rotate"] {
+    use crate::canvas::CONTROLS_LOCKED;
+    for (id, message) in [("edit.freeTransform", LOCKED), ("edit.transform.scale", CONTROLS_LOCKED), ("edit.transform.rotate", CONTROLS_LOCKED)] {
         let (mut app, bg, a, _) = app();
         select(&mut app, a, "replace");
         select(&mut app, bg, "add");
         let before = app.session.active().unwrap().doc.clone();
-        assert_eq!(invoke(&mut app, id), Err(LOCKED.into()), "{id}");
+        assert_eq!(invoke(&mut app, id), Err(message.into()), "{id}");
         assert!(app.ui.transform.is_none(), "{id}: no box opens");
-        assert_eq!(alerts(&app).len(), 1, "{id}: the same alert as a position-locked layer");
+        assert_eq!(alerts(&app).len(), 1, "{id}: one alert");
         assert!(app.session.active().unwrap().doc == before, "{id}: nothing moved");
     }
 }

@@ -195,3 +195,46 @@ fn values_set_over_the_control_channel_show_and_reach_the_command() {
         assert_eq!(mode(&h), converted, "{from} to {to}");
     }
 }
+
+/// #29064: To Grayscale with one channel active discards the layers and the other channels, so OK asks first; Cancel
+/// keeps everything. A target that keeps them is not asked about.
+#[test]
+fn to_grayscale_with_one_channel_active_asks_before_discarding() {
+    use crate::dialogs::grayscale_mode_prompt::open_question;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 40, "height": 20})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("channel.new", json!({"name": "Alpha 1"})).unwrap();
+    let kept = |h: &H| {
+        let doc = &h.state().session.active().unwrap().doc;
+        (doc.layer_count(), doc.channels.len())
+    };
+    let (mut h, id) = open_in(app);
+    let before = steps(&h);
+    ok(&mut h, id);
+    let (question, flatten) = open_question(h.state()).expect("the flatten question");
+    assert!(flatten);
+    set(&mut h, question, "choice", json!("cancel"));
+    ok(&mut h, question);
+    assert_eq!((mode(&h), kept(&h), steps(&h)), (ColorMode::Rgb, (2, 1), before));
+
+    let id = open_dialog(h.state_mut());
+    h.run_steps(3);
+    ok(&mut h, id);
+    for flatten in [true, false] {
+        let (question, first) = open_question(h.state()).expect("a question");
+        assert_eq!(first, flatten);
+        set(&mut h, question, "choice", json!("proceed"));
+        ok(&mut h, question);
+    }
+    assert_eq!((mode(&h), kept(&h), steps(&h)), (ColorMode::Grayscale, (1, 0), before + 1));
+
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.state_mut().run("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+    let id = open_dialog(h.state_mut());
+    h.run_steps(3);
+    set(&mut h, id, "to", json!("lab"));
+    ok(&mut h, id);
+    assert!(open_question(h.state()).is_none());
+    assert_eq!((mode(&h), kept(&h)), (ColorMode::Lab, (2, 1)));
+}

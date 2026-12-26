@@ -89,6 +89,44 @@ fn lab8_a_and_b_switch() {
     assert_eq!(ab, [[197, 180], [128, 128], [197, 180]]);
 }
 
+/// What the Pencil without Auto Erase writes with `colour` into a white layer's `target`.
+fn plain(mode: &str, depth: u32, colour: &str, target: &Value) -> Vec<f32> {
+    let mut s = session(mode, depth, WHITE, colour, WHITE);
+    s.execute("paint.pencil", json!({"points": [[12, 12]], "size": 3, "target": target})).unwrap();
+    stored(&s, &s.active().unwrap().doc)
+}
+
+/// The levels of #28557 with Auto Erase on, and the background's level in the same scale.
+#[test]
+fn one_channel_outside_rgb8_switches_between_the_grey_levels() {
+    for (mode, depth, full, want) in [("rgb", 16, 65535.0, 22360.0), ("rgb", 32, 1.0, 0.3412), ("lab", 8, 255.0, 87.0), ("lab", 16, 65535.0, 22360.0)] {
+        let mut s = session(mode, depth, WHITE, RED, "#1e78c8");
+        let target = json!({"color": 0});
+        let [first, second, third] = [(); 3].map(|()| click(&mut s, Some(&target)));
+        assert!((first[0] * full - want).abs() <= full * 0.0002, "{mode}/{depth}: {}", first[0] * full);
+        assert_eq!(second, plain(mode, depth, "#1e78c8", &target), "{mode}/{depth}: the background's level");
+        assert_eq!(third, first, "{mode}/{depth}");
+    }
+}
+
+/// The live stroke decides in the document's own CMYK profile, as the command does.
+#[test]
+fn a_cmyk_document_with_its_own_profile_switches() {
+    for target in [None, Some(json!({"color": 0})), Some(json!({"colors": [0, 1]}))] {
+        let mut s = session("cmyk", 8, WHITE, BROWN, WHITE);
+        let untagged = click(&mut s, target.as_ref());
+        let mut s = session("cmyk", 8, WHITE, BROWN, WHITE);
+        std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).icc_profile = Some(craft_cms::Builtin::CoatedFogra39.profile().to_bytes());
+        let [first, second, third] = [(); 3].map(|()| click(&mut s, target.as_ref()));
+        // One ink holds a level in the working gray, whatever the profile.
+        if target != Some(json!({"color": 0})) {
+            assert_ne!(first, untagged, "{target:?}: the profile gives other inks");
+        }
+        assert_ne!(second, first, "{target:?}: the second click");
+        assert_eq!(third, first, "{target:?}: the third click");
+    }
+}
+
 #[test]
 fn other_modes_and_depths_switch_and_keep_the_untargeted_components() {
     let one = |n: usize| (0..n).map(|i| vec![i]).collect::<Vec<_>>();
@@ -110,7 +148,8 @@ fn other_modes_and_depths_switch_and_keep_the_untargeted_components() {
             for (i, start) in white.iter().enumerate() {
                 assert_eq!(first[i] != *start, colors.contains(&i), "{what}: component {i} after the first click");
             }
-            assert_eq!(second, white, "{what}: the background colour");
+            assert_eq!(second, plain(mode, depth, WHITE, &target), "{what}: what the background colour writes there");
+            assert_ne!(second, first, "{what}: the second click");
             assert_eq!(third, first, "{what}: the foreground colour again");
         }
     }

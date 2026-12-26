@@ -38,6 +38,8 @@ pub struct HistoryState {
     /// state from the one before it in the list must apply it; see [`History::current_visibility`].
     pub visibility: Vec<LayerId>,
     color_samplers: Option<ColorSamplerChange>,
+    /// See [`History::stroke_end`].
+    stroke_end: Option<[f64; 3]>,
     /// Stable while the state is held: indices shift when older states fall off, ids don't.
     pub id: u64,
 }
@@ -102,6 +104,8 @@ pub struct History {
     /// The sampler edit producing the current state, if any. Ordinary pixel/geometry steps
     /// leave the live sampler list alone when stepped through.
     current_color_samplers: Option<ColorSamplerChange>,
+    /// See [`History::stroke_end`].
+    current_stroke_end: Option<[f64; 3]>,
     /// Counts sampler edits and history moves over those edits for action consolidation.
     color_sampler_history_revision: u64,
     /// Optional compound-operation accumulator; snapshots and rollback carry it with the history.
@@ -142,6 +146,14 @@ pub struct History {
     /// Use Legacy Undo Shortcuts: the run of Step Backward / Step Forward moves ⌘Z treats as one
     /// state change ([`History::set_step_run`]). Any change to the list ends it.
     step_run: Option<StepRun>,
+    /// Edit › Undo or Redo made the last move ([`History::note_undo_or_redo`]). A new step or any other move ends it;
+    /// dropping states (memory budget, the kept source) is neither and leaves it.
+    undo_or_redo_last: bool,
+    /// The state a caller asked to follow ([`History::watch`]) and whether History has stepped back since, from it
+    /// or from a later state: a redo, or a later step in non-linear history, can put the rows back as they were, so
+    /// the list alone no longer tells.
+    watched: Option<u64>,
+    watched_left: bool,
 }
 
 /// A run of Step Backward / Step Forward moves (Use Legacy Undo Shortcuts): one state change
@@ -198,6 +210,8 @@ struct LastRecord {
     /// [`History::kept_source`] before it: a non-linear record releases the kept source, and a
     /// rollback that moves that state back to the later side marks it again (#12844).
     kept_source_before: Option<u64>,
+    /// [`History::undo_or_redo_last`] before it.
+    undo_or_redo_before: bool,
 }
 
 #[derive(Clone, Debug, craft_ui_macros::PlainData)]
@@ -254,6 +268,7 @@ impl History {
             current_layers: LayerTarget::default(),
             current_visibility: Vec::new(),
             current_color_samplers: None,
+            current_stroke_end: None,
             color_sampler_history_revision: 0,
             visibility_capture: None,
             purge_generation: 0,
@@ -268,6 +283,9 @@ impl History {
             generation: NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             held_undone: None,
             step_run: None,
+            undo_or_redo_last: false,
+            watched: None,
+            watched_left: false,
         }
     }
 
@@ -280,6 +298,7 @@ impl History {
             tiles.remove(&state.doc);
         }
         self.step_run = None;
+        self.undo_or_redo_last = false;
     }
 
     /// A number that identifies what the history holds: every call that changes it takes a fresh one, clones keep
@@ -315,6 +334,7 @@ impl History {
         color_samplers: Option<ColorSamplerChange>,
     ) {
         self.changed();
+        let undo_or_redo_before = self.undo_or_redo_last;
         self.end_legacy();
         self.note_color_sampler_change(color_samplers.is_some());
         if self.max_bytes == 0 {
@@ -338,6 +358,8 @@ impl History {
             layers: prev_layers,
             visibility: prev_visibility,
             color_samplers: self.current_color_samplers.take(),
+            // The new step keeps it: a step that is no Brush stroke moves no end.
+            stroke_end: self.current_stroke_end,
             id: prev_id,
         });
         let mut moved = 0;
@@ -404,6 +426,7 @@ impl History {
             merged_visibility_before,
             visibility_capture_before: self.visibility_capture.clone(),
             kept_source_before,
+            undo_or_redo_before,
         });
     }
 
@@ -477,6 +500,19 @@ impl History {
     pub fn set_current_layers(&mut self, layers: LayerTarget) {
         self.changed();
         self.current_layers = layers;
+    }
+
+    /// Where the last Brush stroke in the current document ended (x, y, pressure), as
+    /// [`History::set_stroke_end`] noted it. Each step keeps the end of the state it was made from, and
+    /// moving through History brings back the one of the state it reaches (#31941).
+    pub fn stroke_end(&self) -> Option<[f64; 3]> {
+        self.current_stroke_end
+    }
+
+    /// Note where the Brush stroke that made the current state ended.
+    pub fn set_stroke_end(&mut self, end: Option<[f64; 3]>) {
+        self.changed();
+        self.current_stroke_end = end;
     }
 
     /// The sampler edit made by the step at the current History position.
@@ -670,10 +706,12 @@ impl History {
         if let Some(capture) = &mut self.visibility_capture {
             merge_ids(Arc::make_mut(capture), &visibility);
         }
+        self.watched_left = self.watched.is_some();
         let id = std::mem::replace(&mut self.current_id, prev.id);
         let color_samplers = std::mem::replace(&mut self.current_color_samplers, prev.color_samplers);
         self.note_color_sampler_change(color_samplers.is_some());
-        Some((HistoryState { label, doc: current, layers, visibility, color_samplers, id }, prev.doc, prev.layers))
+        let stroke_end = std::mem::replace(&mut self.current_stroke_end, prev.stroke_end);
+        Some((HistoryState { label, doc: current, layers, visibility, color_samplers, stroke_end, id }, prev.doc, prev.layers))
     }
 
     /// `next` becomes current and `current` the last past state: returns the document to make
@@ -698,7 +736,8 @@ impl History {
         let id = std::mem::replace(&mut self.current_id, next.id);
         let color_samplers = std::mem::replace(&mut self.current_color_samplers, next.color_samplers);
         self.note_color_sampler_change(self.current_color_samplers.is_some());
-        self.undo.push_back(HistoryState { label, doc: current, layers, visibility, color_samplers, id });
+        let stroke_end = std::mem::replace(&mut self.current_stroke_end, next.stroke_end);
+        self.undo.push_back(HistoryState { label, doc: current, layers, visibility, color_samplers, stroke_end, id });
         (next.doc, next.layers)
     }
 
@@ -733,6 +772,27 @@ impl History {
         self.held_undone.as_ref().map(|state| state.label.as_str())
     }
 
+    /// Follow the state with id `id` (the current one, say) from now on, in place of any state followed before:
+    /// [`History::left_since_watch`] tells whether History has stepped back since, from that state or a later one.
+    /// Unlike the rows, this stays true after a redo, and when a new step in non-linear history has put the state
+    /// among the past rows.
+    pub fn watch(&mut self, id: u64) {
+        self.watched = Some(id);
+        self.watched_left = false;
+    }
+
+    /// Whether the state with id `id` is the one [`History::watch`] follows and History has stepped back since.
+    pub fn left_since_watch(&self, id: u64) -> bool {
+        self.watched == Some(id) && self.watched_left
+    }
+
+    /// Follow what `later` follows, with whether it has stepped back since: for a history consolidated from an
+    /// earlier snapshot, whose steps back are in `later` only.
+    pub fn keep_watch_from(&mut self, later: &Self) {
+        self.watched = later.watched;
+        self.watched_left = later.watched_left;
+    }
+
     /// [`HistoryState::id`] of the current state.
     pub fn current_id(&self) -> u64 {
         self.current_id
@@ -750,6 +810,17 @@ impl History {
     pub fn set_step_run(&mut self, anchor: u64, stood: Option<u64>) {
         self.changed();
         self.step_run = Some(StepRun { anchor, stood });
+    }
+
+    /// Note that Edit › Undo or Redo made the move just taken, for Toggle Last State (#29663). Call it after the move.
+    pub fn note_undo_or_redo(&mut self) {
+        self.changed();
+        self.undo_or_redo_last = true;
+    }
+
+    /// Whether Edit › Undo or Redo made the last move: there is no last state to toggle until a new step.
+    pub fn undo_or_redo_last(&self) -> bool {
+        self.undo_or_redo_last
     }
 
     /// What Use Legacy Undo Shortcuts' ⌘Z does now: undo Clear History while it can, else bring
@@ -975,10 +1046,12 @@ impl History {
         }
         self.current_label = prev.label;
         self.current_layers = prev.layers.clone();
+        self.watched_left = self.watched.is_some();
         self.current_id = prev.id;
         let dropped = std::mem::replace(&mut self.current_visibility, prev.visibility);
         let color_samplers = std::mem::replace(&mut self.current_color_samplers, prev.color_samplers);
         self.note_color_sampler_change(color_samplers.is_some());
+        self.current_stroke_end = prev.stroke_end;
         // The next later state now follows `prev`.
         if let Some(next) = self.redo.last_mut() {
             merge_ids(&mut next.visibility, &dropped);
@@ -1000,9 +1073,10 @@ impl History {
         if self.undo.len().saturating_add(held.evicted.len()) <= held.moved {
             return None;
         }
-        let LastRecord { moved, evicted, merged_visibility_before, visibility_capture_before, kept_source_before, color_samplers, .. } =
+        let LastRecord { moved, evicted, merged_visibility_before, visibility_capture_before, kept_source_before, color_samplers, undo_or_redo_before, .. } =
             self.last_record.take()?;
         self.end_legacy();
+        self.undo_or_redo_last = undo_or_redo_before;
         self.visibility_capture = visibility_capture_before;
         self.note_color_sampler_change(color_samplers.is_some());
         // The state a linear record kept as the source follows the state before the record again.
@@ -1043,7 +1117,10 @@ impl History {
         self.current_label = prev.label;
         self.current_layers = prev.layers.clone();
         self.current_visibility = prev.visibility;
+        self.current_stroke_end = prev.stroke_end;
         self.current_color_samplers = prev.color_samplers;
+        // Taking back a later step that failed is no move: only the followed state's own rollback leaves it.
+        self.watched_left |= self.watched == Some(self.current_id);
         self.current_id = prev.id;
         Some((prev.doc, prev.layers))
     }
@@ -1120,6 +1197,7 @@ impl History {
         self.cleared = None;
         self.held_undone = None;
         self.step_run = None;
+        self.undo_or_redo_last = false;
         self.reset_brush_source();
     }
 
