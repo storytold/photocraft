@@ -134,3 +134,12 @@ fn a_pixel_and_thin_lines_keep_their_area() {
         }
     }
 }
+
+/// A value of exactly one half puts several points of the contour on one pixel centre, also at the loop's start and end.
+#[test]
+fn the_pixels_own_outline_keeps_its_corner_where_the_contour_repeats_a_point() {
+    let path = trace_outline(&[0.5, 1.0], Rect::new(0, 0, 1, 2), 0.0, 10.0);
+    let mut got = anchors(&path);
+    got.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert_eq!(got, [(0.0, 1.0), (0.0, 2.0), (1.0, 1.0), (1.0, 2.0)]);
+}

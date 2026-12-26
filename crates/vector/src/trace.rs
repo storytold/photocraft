@@ -518,6 +518,13 @@ fn segments_area(segs: &[[P; 4]]) -> f64 {
 
 /// The outline of the pixels themselves, `grid` corner by corner.
 fn pixel_polygon(grid: &[P]) -> Subpath {
+    // Steps around one corner repeat it, also from the end of the loop to its start (a value of exactly 0.5 puts several
+    // points of the contour on one pixel centre); a repeat has no direction, and would hide the corner it stands at.
+    let mut grid = grid.to_vec();
+    grid.dedup();
+    while grid.len() > 1 && grid.first() == grid.last() {
+        grid.pop();
+    }
     let n = grid.len();
     let bends = (0..n).filter(|&i| {
         let (before, at, after) = (grid[(i + n - 1) % n], grid[i], grid[(i + 1) % n]);
