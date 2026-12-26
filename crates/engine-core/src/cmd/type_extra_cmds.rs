@@ -269,10 +269,6 @@ fn then_translate(m: &Affine, tx: f64, ty: f64) -> Affine {
     Affine { m: [a, b, c, d, a * tx + c * ty + e, b * tx + d * ty + f] }
 }
 
-fn first_align(t: &TextLayer) -> TextAlign {
-    t.paragraph_runs().first().map(|p| p.style.align).unwrap_or_default()
-}
-
 fn char_index(text: &str, byte: usize) -> usize {
     text[..byte.min(text.len())].chars().count()
 }
@@ -382,7 +378,9 @@ pub(crate) fn point_to_box(t: &mut TextLayer, dpi: f32) -> Value {
     let [x0, y0, x1, y1] = l.bounds().unwrap_or([0.0, -t.size_pt, t.size_pt, 0.0]);
     // Alignment bounds trim trailing whitespace. Reserve its advance for later typing (#9945)
     // where widening the shared frame leaves each paragraph at its original horizontal anchor.
-    let full_width = if matches!(ps.align, TextAlign::Left | TextAlign::Center | TextAlign::Right) && paragraphs.iter().all(|p| p.style.align == ps.align) {
+    let align = ps.box_align(false);
+    let full_width = if matches!(align, TextAlign::Left | TextAlign::Center | TextAlign::Right) && paragraphs.iter().all(|p| p.style.box_align(false) == align)
+    {
         widest_indented_line(&l, &t.text, &paragraphs)
     } else {
         0.0
@@ -391,7 +389,7 @@ pub(crate) fn point_to_box(t: &mut TextLayer, dpi: f32) -> Value {
     let width = ((x1 - x0).max(1.0) + indents).max(full_width) + (size_px * 0.5).max(4.0);
     let text_height = (y1 - y0).max(1.0);
     let probe_height = text_height + size_px * 0.5;
-    let x = match ps.align {
+    let mut x = match align {
         TextAlign::Center | TextAlign::JustifyCenter => -width / 2.0,
         TextAlign::Right | TextAlign::JustifyRight => -width,
         _ => 0.0,
@@ -402,6 +400,12 @@ pub(crate) fn point_to_box(t: &mut TextLayer, dpi: f32) -> Value {
     // shift the box so that baseline stays at the point-text anchor (y = 0).
     let boxed = layout_at(dpi, &probe);
     let b0 = boxed.lines.first().map_or(0.0, |ln| ln.baseline);
+    if ps.set_from_right(false) {
+        // Point text sets these lines from the left, the box from the right: the widest one stays
+        // put (#31461).
+        let right = |l: &photocraft_text::TextLayout| l.lines.iter().map(|ln| ln.x1).reduce(f32::max).unwrap_or(0.0);
+        x += right(&l) - right(&boxed);
+    }
     let mut height = text_height;
     if t.text.is_empty() || l.lines.is_empty() {
         height = probe_height;
@@ -480,7 +484,13 @@ fn to_point(s: &mut Session, p: &Value) -> Result<Value> {
                 replace_text(t, *at, *at, "\n");
             }
         }
-        let ax = match first_align(t) {
+        let first = t.paragraph_runs().first().map(|p| p.style.clone()).unwrap_or_default();
+        let ax = match first.align {
+            // Set from the right in the box, from the left as point text: the widest line stays
+            // put (#31461).
+            _ if first.set_from_right(l.vertical) => {
+                l.lines.iter().map(|ln| ln.x0).reduce(f32::min).map_or(x, |left| left - first.start_indent_pt * l.px_per_pt)
+            }
             TextAlign::Center | TextAlign::JustifyCenter => x + width / 2.0,
             TextAlign::Right | TextAlign::JustifyRight => x + width,
             _ => x,

@@ -392,7 +392,7 @@ pub(super) struct Para<'a> {
     roman: Vec<(Range<usize>, f32, f32, usize)>,
     fallback: Vec<String>,
     pub(super) indent_start: f32,
-    indent_end: f32,
+    pub(super) indent_end: f32,
     pub(super) first_indent: f32,
     /// Box extent along the lines: where they start.
     pub(super) line_origin: f32,
@@ -917,22 +917,12 @@ impl<'a> Para<'a> {
         None
     }
 
-    /// The side the lines of box and area text are set to. A paragraph set right-to-left keeps Left
-    /// as its stored alignment, but its lines start at the right edge (#31461). Vertical type and a
-    /// direction taken from the text (Auto) keep the stored side.
-    pub(super) fn wrapped_align(&self) -> TextAlign {
-        match self.ps.align {
-            TextAlign::Left if self.ps.direction == TextDirection::Rtl && !self.env.vertical => TextAlign::Right,
-            align => align,
-        }
-    }
-
     /// How parley aligns the paragraph's lines.
     pub(super) fn alignment(&self) -> Alignment {
         if !self.env.wraps {
             return Alignment::Left;
         }
-        match self.wrapped_align() {
+        match self.ps.box_align(self.env.vertical) {
             TextAlign::Left => Alignment::Left,
             TextAlign::Center => Alignment::Center,
             TextAlign::Right => Alignment::Right,

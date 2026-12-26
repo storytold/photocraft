@@ -237,6 +237,20 @@ pub struct ParagraphStyle {
     pub list: Option<ListStyle>,
 }
 
+impl ParagraphStyle {
+    /// The side the lines of box and area text are set to. Horizontal text set right-to-left keeps
+    /// Left as its stored alignment, but its lines start at the right edge (#31461). Vertical type,
+    /// point text and a direction taken from the text (Auto) keep the stored side.
+    pub fn box_align(&self, vertical: bool) -> TextAlign {
+        if self.set_from_right(vertical) { TextAlign::Right } else { self.align }
+    }
+
+    /// Whether box and area text stored as Left is set from the right edge.
+    pub fn set_from_right(&self, vertical: bool) -> bool {
+        self.align == TextAlign::Left && self.direction == TextDirection::Rtl && !vertical
+    }
+}
+
 impl Default for ParagraphStyle {
     fn default() -> Self {
         Self {

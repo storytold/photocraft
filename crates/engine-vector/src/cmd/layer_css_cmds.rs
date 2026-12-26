@@ -247,7 +247,11 @@ pub fn rule(doc: &Document, z: usize, l: &Layer) -> Option<String> {
                 Some(leading) if size_pt > 0.0 => f64::from(leading / size_pt),
                 _ => f64::from(paragraph.auto_leading),
             };
-            let align = match paragraph.align {
+            let shown = match t.shape {
+                TextShape::Box { .. } | TextShape::Area { .. } => paragraph.box_align(t.orientation == Orientation::Vertical),
+                _ => paragraph.align,
+            };
+            let align = match shown {
                 TextAlign::Left => "left",
                 TextAlign::Center => "center",
                 TextAlign::Right => "right",

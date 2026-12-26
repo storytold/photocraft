@@ -52,6 +52,27 @@ fn converting_48_point_arial_uses_its_line_height() {
     }
 }
 
+/// #31461: right-to-left Left text is set from the left as point text and from the right in a box:
+/// the widest line stays where it is through both conversions.
+#[test]
+fn right_to_left_text_keeps_its_widest_line_in_place() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 640, "height": 480, "resolution": 72})).unwrap();
+    let result = s.execute("type.create", json!({"x": 100, "y": 200, "text": "A long first line\nshort", "font": "Inter", "size": 24})).unwrap();
+    let id = LayerId(result["layer"].as_u64().unwrap());
+    s.execute("type.setStyle", json!({"layer": id.0, "direction": "rtl", "startIndent": 10})).unwrap();
+    let widest = |s: &Session| {
+        let (text, _) = text_and_ink(s, id);
+        let line = &super::layout_at(72.0, text).lines[0];
+        text.transform.m[4] + f64::from(line.x0)
+    };
+    let before = widest(&s);
+    for command in ["type.convertToParagraphText", "type.convertToPointText"] {
+        s.execute(command, json!({"layer": id.0})).unwrap();
+        assert!((widest(&s) - before).abs() < 0.05, "{command}: {} from {before}", widest(&s));
+    }
+}
+
 #[test]
 fn smaller_text_gets_a_shorter_box_and_multiline_text_still_fits() {
     let (single, _) = convert("Hello World", 48);
