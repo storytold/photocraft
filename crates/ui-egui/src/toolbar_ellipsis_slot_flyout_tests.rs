@@ -29,6 +29,8 @@ const HELD_STEPS: usize = 16;
 fn harness(rail: f32) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.ui.tool = Tool::Move;
+    // A pick leaves the pointer over another slot in the wide rail, whose flyout would open under it (#28430).
+    app.run("prefs.set", serde_json::json!({"path": "tools.showToolGroupsOnHoverInToolbar", "value": false})).unwrap();
     let mut ready = false;
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(400.0, 1800.0)).with_step_dt(STEP).build_ui_state(
         move |ui, app: &mut Box<PhotocraftApp>| {

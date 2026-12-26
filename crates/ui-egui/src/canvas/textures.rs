@@ -75,8 +75,7 @@ pub(crate) fn canvas_picture(
 ) -> Option<CanvasPicture> {
     let (revision, last_damage, id, committed) = {
         let st = app.session.documents().get(idx)?;
-        let reach = |r: DRect| if r.is_empty() { r } else { r.inflate(effect_reach(&st.doc.layers)) };
-        (st.revision, (st.damage_from(), st.last_damage.map(reach)), st.doc.id, st.doc.bounds())
+        (st.revision, committed_damage(st), st.doc.id, st.doc.bounds())
     };
     let (mut doc, mut preview_key) = display_doc_live(app, idx, live);
     // A filter dialog's live preview: the GPU canvas draws it from its own texture, but the CPU canvas (no usable
@@ -131,7 +130,7 @@ pub(crate) fn damage_since(
         } else {
             r.union(&c.relayout)
         };
-        return Some(if r.is_empty() { r } else { r.inflate(stroke_reach(&st.doc)) });
+        return Some(if r.is_empty() { r } else { r.inflate(stroke_reach(&st.doc, st.active_layer)) });
     }
     // `seen` is within the span the document's damage covers.
     let in_span = seen.0 >= damage_from && seen.0 < now.0;
@@ -172,6 +171,13 @@ pub(crate) fn damage_since(
             .or_else(|| crate::type_path_placement::damage(app, st.doc.id, now.0, seen.1 ^ display_key, now.1))
     {
         return Some(if r.is_empty() { r } else { r.inflate(effect_reach(&st.doc.layers)) });
+    }
+    // Between a lone layer mask's Free Transform frames: where its moving values are.
+    if seen.0 == now.0
+        && let Some(st) = app.session.documents().get(idx)
+        && let Some(r) = crate::transform_tool::live_mask_damage(app, st.doc.id, now.0, seen.1 ^ display_key, now.1)
+    {
+        return Some(if r.is_empty() { r } else { r.inflate(stroke_reach(&st.doc, None)).intersect(&st.doc.bounds()) });
     }
     // Between an adjustment dialog's previews (and the document): the target's area.
     if seen.0 == now.0
@@ -240,13 +246,18 @@ pub(crate) fn damage_since(
     }
     let l = live_stroke(app, idx).filter(|l| seen.0 == now.0 && l.display_key() == now.1)?;
     let r = l.since(seen.1 ^ display_key)?;
-    Some(if r.is_empty() { r } else { r.inflate(stroke_reach(l.doc())) })
+    let painted = app.session.documents().get(idx).and_then(|st| st.active_layer);
+    Some(if r.is_empty() { r } else { r.inflate(stroke_reach(l.doc(), painted)) })
 }
 
-/// How far beyond a brush stroke's dabs the composite of `doc` can change: the [`effect_reach`],
-/// and what the filter layers read past them.
-fn stroke_reach(doc: &Document) -> i32 {
-    effect_reach(&doc.layers).saturating_add(photocraft_compose::filter_layer::spread(doc))
+/// How far beyond a brush stroke's dabs on layer `painted` the composite of `doc` can change: the
+/// [`effect_reach`] without the spatial adjustment layers the stroke does not pass through (a dab
+/// into a Light layer's mask, or above one, changes nothing it reads), and what the filter layers
+/// read past them.
+pub(super) fn stroke_reach(doc: &Document, painted: Option<photocraft_doc::LayerId>) -> i32 {
+    let spatial =
+        painted.and_then(|id| photocraft_compose::spatial_reach_above(&doc.layers, id)).unwrap_or_else(|| photocraft_compose::spatial_reach_in(&doc.layers));
+    effects_only_reach(&doc.layers).saturating_add(spatial).saturating_add(photocraft_compose::filter_layer::spread(doc))
 }
 
 /// Document `doc`'s canvas caches showed a preview that the edit just committed reproduces
@@ -281,6 +292,14 @@ pub(crate) fn shown_as_document(app: &mut PhotocraftApp, doc: photocraft_doc::Do
 /// The spatial adjustment layers (Clarity and Dehaze) above it reach their summed reach further.
 pub(crate) fn effect_reach(layers: &[photocraft_doc::Layer]) -> i32 {
     effects_only_reach(layers).saturating_add(photocraft_compose::spatial_reach_in(layers))
+}
+
+/// Document `st`'s damage span start and its last damage, grown by its layer effects' reach. The
+/// engine's damage already covers what the spatial adjustment layers above the edit carry it: grown
+/// by all of theirs, a dab into a Light layer's mask redrew the whole canvas.
+pub(super) fn committed_damage(st: &photocraft_engine::DocState) -> (u64, Option<DRect>) {
+    let grow = |r: DRect| if r.is_empty() { r } else { r.inflate(effects_only_reach(&st.doc.layers)) };
+    (st.damage_from(), st.last_damage.map(grow))
 }
 
 fn effects_only_reach(layers: &[photocraft_doc::Layer]) -> i32 {
@@ -325,17 +344,39 @@ fn fill(gpu: &crate::gpu_canvas::GpuCanvas, doc: &Document, encode_srgb: bool, p
     Some(out)
 }
 
+/// The view that [`ensure_gpu`] cuts a change from `seen` to `now` (revision and preview key, as
+/// in [`damage_since`]) to before drawing it: only a hovered blend mode's, an adjustment dialog's
+/// and a Properties-panel drag's previews are. `None` for a change drawn whole. Records nothing.
+fn preview_clip(
+    app: &PhotocraftApp,
+    id: photocraft_doc::DocId,
+    seen: (u64, u64),
+    (revision, key): (u64, u64),
+    display_key: u64,
+    visible: DRect,
+    blend_visible: DRect,
+) -> Option<DRect> {
+    // Back to the document (key 0): the whole area.
+    if key == 0 {
+        return None;
+    }
+    let from = seen.1 ^ display_key;
+    if seen.0 == revision
+        && (crate::adjust_preview::switch_region(app, id, revision, from, key).is_some()
+            || crate::adjust_preview::live_switch_region(app, id, revision, from, key).is_some())
+    {
+        return Some(visible);
+    }
+    crate::blend_preview::clips(app, id, revision, key).then_some(blend_visible)
+}
+
 /// GPU path: make sure document `idx` is current in the GPU canvas. Edits draw their damage;
 /// unchanged lower-stack composites can be reused by the compositor inside that region.
 /// Returns false if there is no GPU canvas. `live` is the gradient a tool proposes this pass.
 /// `scale` is the view's physical pixels per document pixel, for a deferred redraw's first reduced picture.
 pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, visible: DRect, live: LiveProposal<'_>, scale: f32) -> bool {
     let Some(gpu) = app.gpu.clone() else { return false };
-    let Some((revision, last_damage, id)) =
-        app.session.documents().get(idx).map(|st| {
-            (st.revision, (st.damage_from(), st.last_damage.map(|r| if r.is_empty() { r } else { r.inflate(effect_reach(&st.doc.layers)) })), st.doc.id)
-        })
-    else {
+    let Some((revision, last_damage, id)) = app.session.documents().get(idx).map(|st| (st.revision, committed_damage(st), st.doc.id)) else {
         return false;
     };
     let (doc, raw_key) = display_doc_live(app, idx, live);
@@ -348,6 +389,23 @@ pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usiz
     let seen = app.canvases.get(&(id, GPU_OUTPUT)).map(|c| (c.revision, c.preview_key));
     let damage_start = crate::gpu_canvas::now_ms();
     let mut damage = seen.and_then(|seen| damage_since(app, idx, seen, (revision, raw_key), display_key, last_damage));
+    // Decided before the previews below note what they drew. The cache keeps its old revision and
+    // key, so the frame the picture lands in comes back here.
+    if seen.is_some_and(|seen| seen != (revision, raw_key ^ display_key))
+        && app.canvases.get(&(id, GPU_OUTPUT)).is_some_and(|c| c.on_gpu)
+        && gpu.has(id.0, [doc.size.width, doc.size.height])
+    {
+        // What would be redrawn: all of it, except for the previews cut to the view below.
+        let mut region = damage.unwrap_or(doc.bounds());
+        if damage.is_some()
+            && let Some(view) = seen.and_then(|seen| preview_clip(app, id, seen, (revision, raw_key), display_key, visible, blend_visible))
+        {
+            region = region.intersect(&view);
+        }
+        if crate::background_redraw::waits_for_first_picture(app, &gpu, &doc, display_key, region, scale) && gpu.fits_canvas(&doc) {
+            return true;
+        }
+    }
     if let Some(region) = damage {
         damage = Some(crate::blend_preview::clip_damage(app, id, revision, raw_key, region, blend_visible));
     }
@@ -406,11 +464,11 @@ pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usiz
     if present && current {
         // An adjustment preview composited where the view was: catch up where it moved to.
         if let Some(r) = crate::adjust_preview::uncovered(app, id, raw_key, visible) {
-            let r = gpu.refresh(id.0, &doc, Some(r), display.as_deref());
+            let r = gpu.refresh_with(id.0, &doc, Some(r), display.as_deref(), false, Some(&|| crate::background_redraw::prefix_budget(app, id)));
             app.perf.record_refresh(&r);
         }
         if let Some(r) = crate::adjust_preview::live_uncovered(app, id, raw_key, visible) {
-            let r = gpu.refresh(id.0, &doc, Some(r), display.as_deref());
+            let r = gpu.refresh_with(id.0, &doc, Some(r), display.as_deref(), false, Some(&|| crate::background_redraw::prefix_budget(app, id)));
             app.perf.record_refresh(&r);
         }
         // Blend previews keep offscreen pixels untouched until the view reaches them.
@@ -450,6 +508,7 @@ pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usiz
             app.perf.record_refresh(&r);
             app.perf.gpu_uploads = r.uploads;
             crate::background_redraw::cancel(app, id);
+            gpu.cpu_prefix().release(id);
             crate::render_path::note(app, id.0, crate::render_path::Path::Gpu { full: true });
             app.canvases.insert((id, GPU_OUTPUT), super::CanvasCache { revision, preview_key, on_gpu: true, unfilled: parts });
             ctx.request_repaint();
@@ -457,8 +516,25 @@ pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usiz
         }
     }
     // A CPU fallback's cached composites stay within what Memory Usage leaves, as kept redraws do.
-    gpu.cpu_prefix().set_budget(crate::background_redraw::prefix_budget(app, id));
-    let r = gpu.refresh_with(id.0, &doc, if partial { damage } else { None }, display.as_deref(), defer);
+    // Sizing them counts every tile History holds, so frames the GPU draws skip it while
+    // none of this document's are held.
+    let prefix = gpu.cpu_prefix();
+    let sized = std::cell::Cell::new(false);
+    let prefix_budget = || {
+        sized.set(true);
+        crate::background_redraw::prefix_budget(app, id)
+    };
+    let held = prefix.owner() == Some(id);
+    if held {
+        prefix.set_budget(id, prefix_budget());
+    }
+    let ask = if held { None } else { Some(&prefix_budget as &dyn Fn() -> u64) };
+    let r = gpu.refresh_with(id.0, &doc, if partial { damage } else { None }, display.as_deref(), defer, ask);
+    if r.kind == "gpu-full" {
+        // The GPU draws all of the document again (its compositor was still building, say). Also when
+        // none are held: a redraw cancelled just now may still be compositing its last batch.
+        prefix.release(id);
+    }
     app.perf.gpu_layer_fit = gpu.layer_fit();
     if r.kind == "lost" || r.kind == crate::gpu_canvas::REFRESH_OVER_BUDGET {
         // The device is gone (`gpu_status` then drops the GPU canvas) or the canvas is over the
@@ -474,7 +550,12 @@ pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usiz
         let region = if partial { damage.unwrap_or(doc.bounds()) } else { doc.bounds() };
         crate::background_redraw::start(app, ctx, &gpu, doc.clone(), display.clone(), visible, scale, region, r.fallback.clone(), r.gpu_attempt_ms);
     } else if partial {
-        // The edit drew its damage; blocks of a running redraw still to come follow the edit.
+        // The edit drew its damage; blocks of a running redraw still to come follow the edit. The GPU
+        // drawing the damage skips sizing the cache, and Memory Usage or History may have moved
+        // since the redraw started: the restarted worker stores composites only under the current cap.
+        if !sized.get() && r.kind != "gpu-full" && app.redraws.contains_key(&id) {
+            prefix.set_budget(id, crate::background_redraw::prefix_budget(app, id));
+        }
         crate::background_redraw::restart(app, ctx, &gpu, doc.clone(), display.clone(), visible);
     } else {
         crate::background_redraw::cancel(app, id);
@@ -514,9 +595,16 @@ fn gpu_budget(app: &mut PhotocraftApp, gpu: &crate::gpu_canvas::GpuCanvas, idx: 
     if partial && !changed && gpu.memory_budget().is_some() {
         return;
     }
+    // Composites cached for a document, this one or another, keep to the new Memory Usage too.
+    let prefix = gpu.cpu_prefix();
+    if changed && let Some(owner) = prefix.owner() {
+        prefix.set_budget(owner, crate::background_redraw::prefix_budget(app, owner));
+    }
     let Some(st) = app.session.documents().get(idx) else { return };
-    let pixels = st.memory_bytes() as u64;
-    let budget = crate::gpu_canvas::memory_budget(allowance.0, pixels, crate::gpu_canvas::physical_memory(), gpu.video_memory(), allowance.1);
+    let vram = gpu.video_memory();
+    // Counted only where it comes off the budget: the count walks every tile History holds.
+    let pixels = if crate::gpu_canvas::charges_pixels(vram, allowance.1) { st.memory_bytes() as u64 } else { 0 };
+    let budget = crate::gpu_canvas::memory_budget(allowance.0, pixels, crate::gpu_canvas::physical_memory(), vram, allowance.1);
     gpu.set_memory_budget(budget);
     app.perf.gpu_budget_mb = budget >> 20;
     app.perf.gpu_budget_allowance = allowance;
