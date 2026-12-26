@@ -88,3 +88,42 @@ fn stored_values_and_wrong_types_are_refused() {
     }
     s.execute(SURFACE_BLUR, json!({"radius": 100, "threshold": 255})).unwrap();
 }
+
+/// The runner itself, called without the session's admission, stores no value the dialog could not show.
+#[test]
+fn the_runner_stores_no_value_past_the_dialog() {
+    let mut s = session();
+    let spec = crate::registry::spec(SURFACE_BLUR).unwrap();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let (doc, steps) = (s.active().unwrap().doc.clone(), s.active().unwrap().history.past_len());
+    for (key, value) in [("radius", 101), ("radius", 0), ("threshold", 300), ("threshold", 1)] {
+        let error = (spec.run)(&mut s, &json!({key: value})).expect_err(key);
+        assert!(matches!(&error, EngineError::BadParams { .. }) && error.to_string().contains(key), "{key} {value}: {error}");
+        let st = s.active().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&st.doc, &doc) && st.history.past_len() == steps, "{key} {value}: nothing changes");
+    }
+    (spec.run)(&mut s, &json!({"radius": 100, "threshold": 255})).unwrap();
+}
+
+/// A call that names a smart object and goes past its ranges is refused before a floating selection on the active layer drops.
+#[test]
+fn a_refused_call_leaves_a_floating_selection_floating() {
+    let mut s = session();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let smart = s.active().unwrap().active_layer.unwrap().0;
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 10, 10), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    let st = s.active().unwrap();
+    let (steps, revision) = (st.history.past_len(), st.revision);
+    let error = s.execute(SURFACE_BLUR, json!({"layer": smart, "radius": 500})).expect_err("a smart object keeps the dialog's range");
+    assert!(error.to_string().contains("radius"), "{error}");
+    let st = s.active().unwrap();
+    assert_eq!((st.history.past_len(), st.revision), (steps, revision), "no Move step");
+    assert!(crate::float_cmds::floating(st).is_some(), "the selection still floats");
+}

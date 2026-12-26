@@ -102,8 +102,9 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
     Ok(())
 }
 
-/// Surface Blur keeps to its documented ranges where the filter command or a filter layer stores its parameters: its dialog
-/// could not show another value (#32145). `layer.smartFilter.setParams` has its own checks.
+/// Surface Blur keeps to its documented ranges where the filter command adds a smart filter or a filter layer is made, so
+/// these do not store a value its dialog could not show (#32145). Editing a stored filter with `layer.smartFilter.setParams`
+/// merges its values without this check, as it did before.
 pub(crate) fn validate_stored_params(id: &str, params: &Value) -> Result<()> {
     let Some(schema) = crate::commands::find(id).filter(|_| id == "filter.blur.surfaceBlur").and_then(crate::param_schema::of) else { return Ok(()) };
     for key in ["radius", "threshold"] {
