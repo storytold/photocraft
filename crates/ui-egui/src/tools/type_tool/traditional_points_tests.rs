@@ -63,6 +63,11 @@ fn shown(h: &Harness<'static, Box<PhotocraftApp>>, name: &str) -> String {
 fn type_into(h: &mut Harness<'static, Box<PhotocraftApp>>, name: &str, text: &str) {
     h.get_by_role_and_label(Role::SpinButton, name).click();
     h.run_steps(2);
+    enter(h, text);
+}
+
+/// Replaces the text of the focused field with `text` and commits it.
+fn enter(h: &mut Harness<'static, Box<PhotocraftApp>>, text: &str) {
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     h.event(egui::Event::Text(text.into()));
     h.run_steps(2);
@@ -117,7 +122,9 @@ fn a_typed_size_and_leading_store_traditional_points() {
         prefer(&mut h, "pointSize", "traditional");
         type_into(&mut h, name, "36");
         let size = style(&h, id).size_pt;
-        assert!((size - 36.0 * TRADITIONAL).abs() < 1e-3, "{name}: {size}");
+        // The options bar stores its sizes to two decimals (#28398): half a hundredth off at most.
+        let off = if name == SIZE_FIELDS[0] { 5.1e-3 } else { 1e-3 };
+        assert!((size - 36.0 * TRADITIONAL).abs() < off, "{name}: {size}");
         assert!(reads_whole(&shown(&h, name), "36"), "{name} reads what was typed: {}", shown(&h, name));
     }
     let (mut h, id) = controls("Leading");
@@ -134,10 +141,14 @@ fn a_typed_size_and_leading_store_traditional_points() {
 fn the_task_bar_leading_reads_and_stores_traditional_points() {
     let (mut h, id) = controls(TASK_BAR);
     prefer(&mut h, "pointSize", "traditional");
-    h.get_by_label("More text options").click();
+    h.get_by_role_and_label(Role::Button, "More text options").click();
     h.run_steps(4);
-    assert!(shown(&h, "Leading").starts_with("30.11"), "{}", shown(&h, "Leading"));
-    type_into(&mut h, "Leading", "48");
+    // The Character panel has a field of the same name, so only the popover's is asked for.
+    let reads = h.get_by_role_and_label(Role::Dialog, "More text options").get_by_role_and_label(Role::SpinButton, "Leading").value().unwrap_or_default();
+    assert!(reads.replace(',', ".").starts_with("30.11"), "{reads}");
+    h.get_by_role_and_label(Role::Dialog, "More text options").get_by_role_and_label(Role::SpinButton, "Leading").click();
+    h.run_steps(2);
+    enter(&mut h, "48");
     let leading = style(&h, id).leading_pt;
     assert!(leading.is_some_and(|leading| (leading - 48.0 * TRADITIONAL).abs() < 1e-3), "{leading:?}");
 }
