@@ -1302,8 +1302,6 @@ mod character_styles_delete_confirm_tests;
 #[cfg(test)]
 mod character_styles_multi_select_tests;
 #[cfg(test)]
-mod paragraph_styles_multi_select_tests;
-#[cfg(test)]
 mod color_replacement_digit_keys_tests;
 #[cfg(test)]
 mod color_replacement_size_pressure_default_tests;
@@ -1327,6 +1325,8 @@ mod layers_panel_nodes;
 mod live_retouch_tests;
 #[cfg(test)]
 mod lock_layers_shortcut_tests;
+#[cfg(test)]
+mod paragraph_styles_multi_select_tests;
 #[cfg(test)]
 mod pencil_field_range_alerts_tests;
 #[cfg(test)]

@@ -94,6 +94,11 @@ pub(crate) fn delete(h: &mut AppHarness, by_key: bool) {
         h.get_by_role_and_label(Role::Button, TRASH).click();
     }
     h.run_steps(6);
+    agree(h);
+}
+
+/// Answers the question before a delete, where the panel asks one.
+pub(crate) fn agree(h: &mut AppHarness) {
     if h.state().dialog_open() {
         h.key_press(Key::Enter);
         h.run_steps(6);

@@ -28,7 +28,7 @@ pub use spelling::{SPELLING, SpellDialog, open_spelling};
 pub struct TypePanelsUi {
     /// Style Options editor open for (paragraph?, id).
     pub options: Option<(bool, u32)>,
-    /// The selected row of the Character Styles list (0) and of the Paragraph Styles list (1).
+    /// The selected rows of the Character Styles list (0) and of the Paragraph Styles list (1).
     #[serde(skip)]
     pub style_selection: [Selection<u64>; 2],
     /// The tracked source of the document each selection of `style_selection` was made in. A file closed and opened again keeps

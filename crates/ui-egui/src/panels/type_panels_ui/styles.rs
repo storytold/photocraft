@@ -125,7 +125,10 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         app.ui.status = message.text.as_str().to_owned();
         app.ui.status_error = matches!(message.tone, craft::theme::variant::Tone::Bad);
     }
-    match output.action {
+    // After a delete the list's keyboard row moves to a neighbour that nobody selected: the next Delete key leaves it alone
+    // (#31492). Without a selected row the footer's Delete acts on the style in use.
+    let deletable = |id: u64| highlighted.contains(&id) || (highlighted.is_empty() && cur_id == Some(id));
+    match output.action.filter(|action| !matches!(action, TextStyleAction::Delete(id) if !deletable(*id))) {
         Some(TextStyleAction::Apply { id, clear_overrides, .. }) => {
             let mut p = tgt.clone();
             p["id"] = json!(id);
