@@ -506,12 +506,16 @@ impl<'a> PcEyedropper<'a> {
             if let Some(inks) = inks {
                 params[format!("{key}Cmyk")] = json!(inks);
             }
-            if app.run("tools.setColors", params).is_ok() && shape_fill {
-                app.ui.tool_options.shape_fill = true;
-                app.ui.tool_options.shape_fill_gradient = None;
-                // The tool keeps its own Fill colour (#6695): the pick is that colour too.
-                app.ui.tool_options.shape_fill_color = [c.r, c.g, c.b, 1.0];
-                app.ui.tool_options.shape_fill_cmyk = inks;
+            if app.run("tools.setColors", params).is_ok() {
+                // A sample joins the Recently Used Colors the popovers show, as the pickers do (#11524).
+                crate::paint_picker::remember(app, [c.r, c.g, c.b]);
+                if shape_fill {
+                    app.ui.tool_options.shape_fill = true;
+                    app.ui.tool_options.shape_fill_gradient = None;
+                    // The tool keeps its own Fill colour (#6695): the pick is that colour too.
+                    app.ui.tool_options.shape_fill_color = [c.r, c.g, c.b, 1.0];
+                    app.ui.tool_options.shape_fill_cmyk = inks;
+                }
             }
         });
     }
