@@ -323,6 +323,25 @@ pub fn resolve_source(st: &photocraft_engine::DocState, choice: HistSourceChoice
     }
 }
 
+/// Keeps the fallback to Entire Image: when the selected layer changes within the same document and the stored
+/// choice is Adjustment Composite, which the new layer can't use, the stored choice becomes Entire Image, so
+/// selecting the adjustment layer again doesn't bring Adjustment Composite back. A document switch, the first
+/// frame and a layer that keeps the choice applicable leave the stored choice as it is.
+fn keep_source_fallback(app: &mut PhotocraftApp) {
+    let Some(st) = app.session.active() else { return };
+    let now = (st.doc.id, st.active_layer);
+    let previous = app.hist_layer.replace(now);
+    let Some((doc, layer)) = previous else { return };
+    if doc != now.0 || layer == now.1 {
+        return;
+    }
+    let choice = HistSourceChoice::from_key(&app.ui.histogram.settings.source);
+    if choice == HistSourceChoice::AdjustmentComposite && resolve_source(st, choice).0 != choice {
+        app.ui.histogram.settings.source = HistSourceChoice::EntireImage.key().into();
+        persist_options(app);
+    }
+}
+
 /// Whether Adjustment Composite applies to `st` (an adjustment layer is selected).
 fn adjustment_selected(st: &photocraft_engine::DocState) -> bool {
     st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Adjustment(_)))
@@ -403,6 +422,7 @@ fn refresh_sel_key(app: &mut PhotocraftApp) {
 /// it again in 30 ms to land the result: a worker thread cannot wake one settled region, and the
 /// panel's version holds no worker state.
 pub fn update(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    keep_source_fallback(app);
     refresh_sel_key(app);
     let want = want(app);
     // A finished worker lands its histogram in the slot its key names — unless it was computed

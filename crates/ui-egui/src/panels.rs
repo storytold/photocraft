@@ -323,6 +323,8 @@ mod history_panel_select_tests;
 
 #[cfg(test)]
 mod histogram_readout_clear_tests;
+#[cfg(test)]
+mod histogram_source_fallback_tests;
 
 #[cfg(test)]
 mod layers_alt_drag_only_layer_tests;
