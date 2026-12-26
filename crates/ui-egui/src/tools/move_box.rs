@@ -30,9 +30,11 @@ pub(crate) struct LayerBox {
     add: bool,
     /// The actual Move tool skips Position locks. Temporary Move keeps ordinary rectangle picks.
     move_auto_select: bool,
-    /// An empty plain marquee from a locked-only hit clears the selection.
+    /// An empty plain marquee from a locked-only hit clears the selection. One from beside the artboards does too
+    /// ([`began_beside_boards`]).
     clear_on_empty: bool,
-    /// The layer selection the drag began with: what ⇧ adds to, and what a box that touches nothing leaves.
+    /// The layer selection the drag began with: what ⇧ adds to, and what a box that touches nothing leaves
+    /// unless it clears the selection.
     before: Option<LayersBefore>,
 }
 
@@ -111,6 +113,19 @@ pub(crate) fn drag_to(app: &mut PhotocraftApp, p: [f64; 2], reposition: bool) ->
     true
 }
 
+fn outside(rect: photocraft_geom::Rect, [x, y]: [f64; 2]) -> bool {
+    x < f64::from(rect.x0) || y < f64::from(rect.y0) || x >= f64::from(rect.x1) || y >= f64::from(rect.y1)
+}
+
+/// Whether the button went down for `b` beside every artboard of a document that has some, with Auto-Select on.
+fn began_beside_boards(app: &PhotocraftApp, b: &LayerBox) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    b.move_auto_select
+        && app.ui.tool_options.move_auto_select
+        && st.doc.has_artboards()
+        && st.doc.layers.iter().filter_map(|layer| layer.artboard()).all(|board| outside(board.rect, b.press))
+}
+
 /// Selects the layers the box `b` touches, starting over from the layer selection at the press, so a box that
 /// shrank drops layers again. A box without an area touches none, and neither does one drawn in a document that is
 /// no longer the active one.
@@ -121,11 +136,13 @@ fn select(app: &mut PhotocraftApp, b: &LayerBox) -> Result<(), String> {
     if w == 0.0 || h == 0.0 {
         return Ok(());
     }
+    // Beside the artboards a box that touches no layer leaves none selected (#28547), as a click does.
+    let clear_on_empty = b.clear_on_empty || began_beside_boards(app, b);
     let reach = b.reach();
     let params = json!({
         "x": reach.x0, "y": reach.y0, "width": reach.width(), "height": reach.height(),
         "target": app.ui.tool_options.move_target, "mode": if b.add { "add" } else { "replace" },
-        "moveAutoSelect": b.move_auto_select, "clearOnEmpty": b.clear_on_empty,
+        "moveAutoSelect": b.move_auto_select, "clearOnEmpty": clear_on_empty,
     });
     app.run("layer.selectInRect", params).map(|_| ())
 }
@@ -163,16 +180,8 @@ pub(crate) fn release(app: &mut PhotocraftApp, p: [f64; 2], reposition: bool) ->
         // empty canvas between artboards. Wait for release so a drag still uses the marquee. A box that Space
         // moved without a size is no click, wherever it ends up (#28545).
         if let Some(st) = app.session.active() {
-            let at = b.press;
-            let outside = |rect: photocraft_geom::Rect| {
-                at[0] < f64::from(rect.x0) || at[1] < f64::from(rect.y0) || at[0] >= f64::from(rect.x1) || at[1] >= f64::from(rect.y1)
-            };
-            let between_boards = b.move_auto_select
-                && app.ui.tool_options.move_auto_select
-                && !b.clear_on_empty
-                && st.doc.has_artboards()
-                && st.doc.layers.iter().filter_map(|layer| layer.artboard()).all(|board| outside(board.rect));
-            if outside(st.doc.bounds()) || between_boards {
+            let between_boards = !b.clear_on_empty && began_beside_boards(app, &b);
+            if outside(st.doc.bounds(), b.press) || between_boards {
                 let _ = app.run("select.deselectLayers", json!({}));
             }
         }
@@ -211,6 +220,10 @@ pub(crate) fn show(app: &PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect) {
     let rect = Rect::from_points(Point::new(b.start[0], b.start[1]), Point::new(b.end[0], b.end[1]));
     Marquee::rect(tl!("Layer marquee"), rect).show_at(ui, canvas);
 }
+
+#[cfg(test)]
+#[path = "move_marquee_empty_artboard_tests.rs"]
+mod move_marquee_empty_artboard_tests;
 
 #[cfg(test)]
 #[path = "move_marquee_reach_tests.rs"]
