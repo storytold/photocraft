@@ -176,7 +176,7 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut VectorTools, hos
         Which::Anchors(tool) => Box::new(AnchorTool::new(tool).draft(&mut state.pen)),
         Which::Shapes => Box::new(&mut state.shapes),
         Which::Freeform => {
-            scope.with_app(|app| state.freeform.work_path_ends(app, host.idx));
+            scope.with_app(|app| state.freeform.path_ends(app, host.idx));
             Box::new(&mut state.freeform)
         }
         Which::PathSelection => Box::new(PathSelectionPass { scope, tool: &mut state.path_selection }),
@@ -409,8 +409,8 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
     if let Some((points, straight, owner, target)) = state.freeform.take_finished()
         && target.is_none_or(|t| t.valid(app))
     {
-        if let Some(subpath) = state.freeform.take_continuation() {
-            pen::freeform_finish_continued(app, &points, &straight, owner, Some(subpath));
+        if let Some(end) = state.freeform.take_continuation() {
+            pen::freeform_finish_continued(app, &points, &straight, owner, Some(end));
         } else {
             pen::freeform_finish_owned(app, &points, &straight, owner);
         }

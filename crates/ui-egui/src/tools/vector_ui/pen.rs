@@ -113,7 +113,7 @@ fn commit_path_current(app: &mut PhotocraftApp, pen: &PenPath, closed: bool, fre
     let path = path_json(&pen_path(pen));
     let op = pen_path_op(&app.ui.tool_options);
     let into_shape = op.and_then(|_| selected_shape(&app.session)).map(|id| id.0);
-    let r = if let Some(r) = commit_resumed_on_layer(app, pen, &path, closed) {
+    let r = if let Some(r) = commit_resumed_on_layer(app, pen, &path, closed, freeform) {
         r
     } else if let (Some(op), Some(layer), true) = (op, into_shape, shape_mode) {
         // The selected shape layer keeps its fill and stroke; the new component cuts, intersects…
@@ -379,7 +379,7 @@ fn resumed_path<'a>(doc: &'a Document, r: &Resumed) -> Option<&'a Path> {
 /// takes its old place, one step. Closing the open path a shape layer was made of gives it the
 /// options bar's fill and stroke, as drawing it closed would have. `None` when the draft resumes
 /// a document path, or its subpath changed meanwhile.
-fn commit_resumed_on_layer(app: &mut PhotocraftApp, pen: &PenPath, path: &Value, closed: bool) -> Option<Result<Value, String>> {
+fn commit_resumed_on_layer(app: &mut PhotocraftApp, pen: &PenPath, path: &Value, closed: bool, freeform: bool) -> Option<Result<Value, String>> {
     let r = pen.resumes.as_ref()?;
     let id = r.layer?;
     let st = app.session.active()?;
@@ -404,7 +404,10 @@ fn commit_resumed_on_layer(app: &mut PhotocraftApp, pen: &PenPath, path: &Value,
         params["fill"] = fill_param(app);
         params["stroke"] = stroke_param(app);
     }
-    if app.ui.tool_options.vector_mode == craft::draw::ui::shape::VectorMode::Shape {
+    if freeform {
+        // The stroke's own step (#33954). The layer keeps its Align Edges: the option is the next new shape's.
+        params["stepName"] = json!("Freeform Pen");
+    } else if app.ui.tool_options.vector_mode == craft::draw::ui::shape::VectorMode::Shape {
         params["useAlignedRendering"] = json!(app.ui.tool_options.align_edges);
     }
     Some(app.run("shape.edit", params))
@@ -948,8 +951,15 @@ pub(crate) fn freeform_finish_owned(app: &mut PhotocraftApp, points: &[[f64; 3]]
     freeform_finish_continued(app, points, straight, owner, None);
 }
 
-/// Fits a trace started at the final anchor of a selected, open Work Path subpath.
-pub(super) fn freeform_finish_continued(app: &mut PhotocraftApp, points: &[[f64; 3]], straight: &[usize], owner: PenOwner, continuation: Option<usize>) {
+/// Fits a trace started at an end of an open subpath of the Work Path or the selected shape: `continuation` is the
+/// subpath and its first or last knot. From the first knot the subpath is turned round, so the trace is always its new end.
+pub(super) fn freeform_finish_continued(
+    app: &mut PhotocraftApp,
+    points: &[[f64; 3]],
+    straight: &[usize],
+    owner: PenOwner,
+    continuation: Option<(usize, usize)>,
+) {
     if !owner.valid(app) {
         return;
     }
@@ -970,13 +980,13 @@ pub(super) fn freeform_finish_continued(app: &mut PhotocraftApp, points: &[[f64;
     } else {
         fit_with_straight_segments(&trace, straight, fit, closed)
     };
-    if let Some(subpath) = continuation
+    if let Some((subpath, knot)) = continuation
         && !closed
-        && let Some((_, _, path)) = resume_target(app)
-        && let Some(sub) = path.subpaths.get(subpath)
-        && let Some(first) = sub.knots.first()
-        && !near_start(&[first.anchor.x, first.anchor.y], last, reach)
-        && let Some(mut joined) = resume_end(app, subpath, sub.knots.len() - 1)
+        // A trace back at the end it started from, however short, is not a continuation: it adds its own subpath.
+        && !near_start(first, last, reach)
+        && let Some(mut joined) = resume_end(app, subpath, knot)
+        && let Some(far) = joined.draft.knots.first()
+        && !near_start(&[far.anchor.x, far.anchor.y], last, reach)
         && let Some(join) = joined.draft.knots.last_mut()
     {
         // The recorded shared anchor is a corner; its incoming handle stays as it was.

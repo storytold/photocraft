@@ -831,6 +831,9 @@ fn edit_gradient_stop(sh: &mut ShapeLayer, p: &Value, cmd: &str) -> Result<()> {
 /// The History name of a fill colour changed in Layer Content Options, the same as a Solid Color fill layer's (#27157).
 pub const MODIFY_COLOR_FILL: &str = "Modify Color Fill Layer";
 
+/// The History name of a Freeform Pen stroke, also one that continues a shape.
+const FREEFORM_PEN: &str = "Freeform Pen";
+
 pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.edit";
     if p.get("historyName").is_some_and(|v| !v.is_null() && v.as_str() != Some("Edit Shape")) {
@@ -846,7 +849,11 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) if v.as_str() == Some(super::paths::DRAG_PATHS) => super::paths::DRAG_PATHS,
         // Layer Content Options' Color Picker (Solid Color) changing the fill, as a Solid Color fill layer's (#27157).
         Some(v) if v.as_str() == Some(MODIFY_COLOR_FILL) && p.get("fill").is_some() => MODIFY_COLOR_FILL,
-        Some(_) => return Err(bad(CMD, "`stepName` must be \"Drag Paths\", or \"Modify Color Fill Layer\" with `fill`")),
+        // A Freeform Pen stroke that carries the shape's open path on (#33954).
+        Some(v) if v.as_str() == Some(FREEFORM_PEN) && p.get("path").is_some() => FREEFORM_PEN,
+        Some(_) => {
+            return Err(bad(CMD, "`stepName` must be \"Drag Paths\", \"Modify Color Fill Layer\" with `fill`, or \"Freeform Pen\" with `path`"));
+        }
     };
     with_shape(s, id, label, |sh, layer| {
         if let Some(v) = p.get("path") {
