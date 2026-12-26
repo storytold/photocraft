@@ -284,6 +284,54 @@ fn an_ended_type_mask_keeps_the_redo_of_a_selection_made_meanwhile() {
     }
 }
 
+/// #33252: with Allow Non-Linear History, a mask started after stepping back over a step (Canvas
+/// Size) has that step listed before the mask's own. Cancel still gives the document the mask started
+/// from, leaves the stepped-back state to redo, and no state left holds the working layer (so Undo
+/// brings none back); undoing the mask leaves nothing of it to redo.
+#[test]
+fn a_type_mask_started_after_stepping_back_in_non_linear_history_is_taken_back_cleanly() {
+    let has_text = |doc: &photocraft_doc::Document| doc.walk().iter().any(|(_, _, l)| matches!(l.content, photocraft_doc::LayerContent::Text(_)));
+    for cancelled in [true, false] {
+        let what = format!("cancelled={cancelled}");
+        let mut app = new_app(Tool::HorizontalTypeMask);
+        app.session.active_mut().unwrap().history.non_linear = true;
+        let (size, layers) = {
+            let st = app.session.active().unwrap();
+            (st.doc.size, st.doc.layers.len())
+        };
+        app.run("image.canvasSize", json!({"width": 900, "height": 500})).unwrap();
+        app.run("history.stepBackward", json!({})).unwrap();
+        assert_eq!(app.session.active().unwrap().doc.size, size, "{what}: stepped back over Canvas Size");
+        type_mask(&mut app, false);
+        if cancelled {
+            cancel(&mut app);
+        } else {
+            for _ in 0..10 {
+                if app.ui.text_edit.is_some() {
+                    app.run("edit.undo", json!({})).unwrap();
+                }
+            }
+        }
+        assert!(app.ui.text_edit.is_none(), "{what}: the session ended");
+        let st = app.session.active().unwrap();
+        if cancelled {
+            assert_eq!((st.doc.size, st.doc.layers.len()), (size, layers), "{what}: the document the mask started from");
+            assert_eq!(st.history.redo_labels().count(), 1, "{what}: the state stepped back over stays to redo");
+        } else {
+            assert_eq!(st.history.redo_labels().count(), 0, "{what}: nothing of the mask is left to redo");
+        }
+        assert!(!has_text(&st.doc), "{what}: no text layer");
+        let h = &st.history;
+        assert!((0..h.past_len()).all(|i| h.state(i).is_some_and(|d| !has_text(&d))), "{what}: no past state holds the working layer");
+        if cancelled {
+            app.run("edit.redo", json!({})).unwrap();
+            let st = app.session.active().unwrap();
+            assert_eq!((st.doc.size.width, st.doc.size.height), (900, 500), "{what}: Redo brings Canvas Size back");
+            assert!(!has_text(&st.doc), "{what}: Redo brings no text layer");
+        }
+    }
+}
+
 /// #33252: Image Size that changes only the resolution is another command's step too, though it
 /// leaves the layers as they were but for the working layer's type: Cancel keeps it, also with a
 /// step of the mask after it, and takes back only the mask.

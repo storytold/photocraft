@@ -550,6 +550,9 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
     // #17921: `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but the
     // tools still edit and show their text on this working layer there; the commit decides what it
     // becomes. Only this call makes it past the refusal.
+    // The document a Type Mask starts from: History may list another state before the mask's first (non-linear
+    // History moves the later states in between), so Cancel and Undo compare with this one (#33252).
+    let start = app.session.active().filter(|_| mask).map(|st| st.doc.clone());
     app.session.type_tool_working_layer = true;
     let made = app.run("type.create", p);
     app.session.type_tool_working_layer = false;
@@ -580,6 +583,7 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
             let _ = app.session.restore_layer_selection(*active, selected, *anchor);
         }
         app.ui.type_mask_layer_changes = Some(app.session.active_layer_changes());
+        app.ui.type_mask_start = start;
         // The session's one state is the mask's from the start, not a New Type Layer (#12071).
         if let Some(st) = app.session.active_mut() {
             st.history.set_current_label(photocraft_engine::type_mask_cmds::TYPE_MASK_LABEL);
