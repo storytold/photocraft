@@ -1,8 +1,6 @@
 //! Glyphs panel support: the characters a face maps (its `cmap`), Photoshop's "Show" categories,
 //! and small glyph previews.
 
-use std::collections::HashMap;
-
 use parley::fontique::{FontStyle, FontWeight, FontWidth};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::TextLayer;
@@ -83,8 +81,11 @@ impl FontDb {
     /// (controls and whitespace other than the space excluded). Empty for an unknown family.
     pub fn charmap(&mut self, family: &str, weight: u16, italic: bool) -> Vec<char> {
         self.with_face(family, weight, italic, |font| {
-            let mut out: Vec<char> = mapped_chars(font)
-                .map(|(c, _)| c)
+            let mut out: Vec<char> = font
+                .charmap()
+                .mappings()
+                .filter(|(_, g)| g.to_u32() != 0)
+                .filter_map(|(u, _)| char::from_u32(u))
                 .filter(|c| *c == ' ' || !(c.is_control() || c.is_whitespace() || ('\u{FE00}'..='\u{FE0F}').contains(c)))
                 .collect();
             out.sort_unstable();
@@ -94,11 +95,11 @@ impl FontDb {
         .unwrap_or_default()
     }
 
-    /// The glyph id of every character the face of [`Self::charmap_for_style`] maps.
-    pub fn glyph_ids_for_style(&mut self, style: &CharStyle) -> HashMap<char, u32> {
+    /// The id of the glyph the face of [`Self::charmap_for_style`] maps `c` to. `None` when it maps none.
+    pub fn glyph_id_for_style(&mut self, style: &CharStyle, c: char) -> Option<u32> {
         let mut style = style.clone();
         self.select_named_face(&mut style);
-        self.with_face(&style.font_family, style.weight, style.italic, |font| mapped_chars(font).collect()).unwrap_or_default()
+        self.with_face(&style.font_family, style.weight, style.italic, |font| font.charmap().map(c)).flatten().map(|g| g.to_u32()).filter(|g| *g != 0)
     }
 
     /// `read` on the face of `family` nearest to `weight`/`italic`. `None` for an unknown family or an unreadable face.
@@ -112,11 +113,6 @@ impl FontDb {
         let font = skrifa::FontRef::from_index(blob.as_ref(), font.index()).ok()?;
         Some(read(&font))
     }
-}
-
-/// The characters `font` maps to a glyph other than glyph 0, with that glyph's id.
-fn mapped_chars<'a>(font: &skrifa::FontRef<'a>) -> impl Iterator<Item = (char, u32)> + use<'a> {
-    font.charmap().mappings().filter(|(_, g)| g.to_u32() != 0).filter_map(|(u, g)| Some((char::from_u32(u)?, g.to_u32())))
 }
 
 /// The Unicode name of `c`. `None` where the standard gives none, as for controls and private use.
@@ -305,6 +301,17 @@ mod tests {
         assert_eq!(latin.len(), 95);
         assert!(in_category('€', "Currency") && in_category('—', "Punctuation") && in_category('→', "Arrows"));
         assert!(!in_category('A', "Punctuation") && in_category('A', "Entire Font"));
+    }
+
+    #[test]
+    fn a_character_has_the_glyph_id_it_is_laid_out_with() {
+        let mut eng = crate::TextEngine::new();
+        let style = CharStyle { font_family: crate::fonts::DEFAULT_FAMILY.into(), ..Default::default() };
+        let layer = TextLayer { text: "%".into(), runs: vec![TextRun { len: 1, style: style.clone() }], ..Default::default() };
+        let laid_out = eng.layout(&layer, 72.0).glyphs.first().map(|g| g.id);
+        assert!(laid_out.is_some());
+        assert_eq!(eng.fonts.glyph_id_for_style(&style, '%'), laid_out);
+        assert_eq!(eng.fonts.glyph_id_for_style(&style, '\u{10FFFD}'), None);
     }
 
     #[test]
