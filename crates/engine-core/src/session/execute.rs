@@ -337,6 +337,10 @@ impl Session {
         if let Some(r) = crate::type_extra_cmds::japanese_feature_enabled_with(spec.id, self, params) {
             return r;
         }
+        // Reset Paragraph listing its `layers` is judged on those layers, not on the selection the menu reads (#31471).
+        if let Some(r) = crate::type_extra_cmds::reset_paragraph_enabled_with(spec.id, self, params) {
+            return r;
+        }
         // A type convert command naming its layer is judged on that layer, not on the selection the
         // menu reads (#27881).
         if let Some(r) = crate::type_extra_cmds::named_convert_enabled(spec.id, self, params) {
