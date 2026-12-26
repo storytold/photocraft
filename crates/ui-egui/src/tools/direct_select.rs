@@ -295,20 +295,20 @@ pub(crate) fn escape_hidden_path(app: &PhotocraftApp) -> Option<usize> {
 }
 
 /// The active shape layer whose path Escape put away with this tool, Add Anchor Point (#33102) or Convert Point
-/// (#12745): the tool neither shows nor edits it until another tool, layer, document or path is chosen, or something on
-/// it is picked, which ⌘/Ctrl (Direct Selection while held, so it shows the path) can do.
+/// (#12745): the tool neither shows nor edits it until another tool, layer, document or path is chosen, the path
+/// changes, or something on it is picked, which ⌘/Ctrl (Direct Selection while held, so it shows the path) can do.
 pub(crate) fn escape_put_away_shape(app: &PhotocraftApp) -> Option<u64> {
-    let (_, _, tool) = app.ui.put_away_shape?;
-    (app.ui.tool == tool).then(|| put_away_target(app)).flatten()
+    let (_, _, tool, _) = app.ui.put_away_shape.as_ref()?;
+    (app.ui.tool == *tool).then(|| put_away_target(app)).flatten()
 }
 
-/// The layer of `put_away_shape` while it is still the active shape layer, with nothing picked on it and no path
-/// selected in the Paths panel.
+/// The layer of `put_away_shape` while it is still the active shape layer with the path it had when put away, with
+/// nothing picked on it and no path selected in the Paths panel.
 fn put_away_target(app: &PhotocraftApp) -> Option<u64> {
-    let (doc, layer, _) = app.ui.put_away_shape.filter(|(_, layer, _)| app.ui.direct_selection.target != Some(PathRef::Layer(*layer)))?;
-    let st = app.session.active().filter(|st| st.doc.id == doc && app.ui.selected_path.is_none())?;
-    let active = st.active_layer.filter(|id| id.0 == layer).and_then(|id| st.doc.layer(id))?;
-    matches!(active.content, LayerContent::Shape(_)).then_some(layer)
+    let (doc, layer, _, path) = app.ui.put_away_shape.as_ref().filter(|(_, layer, _, _)| app.ui.direct_selection.target != Some(PathRef::Layer(*layer)))?;
+    let st = app.session.active().filter(|st| st.doc.id == *doc && app.ui.selected_path.is_none())?;
+    let active = st.active_layer.filter(|id| id.0 == *layer).and_then(|id| st.doc.layer(id))?;
+    matches!(&active.content, LayerContent::Shape(sh) if sh.path == *path).then_some(*layer)
 }
 
 /// Whether Convert Point's Escape put the Work Path away (#12745), until another tool or document is chosen, it or a
@@ -371,7 +371,10 @@ pub(crate) fn escape_put_away(app: &mut PhotocraftApp, PutAway { shape, work }: 
         app.ui.put_away_work = app.session.active().and_then(|st| st.doc.work_path.clone().map(|path| (st.doc.id, path)));
     }
     if let Some(id) = shape {
-        app.ui.put_away_shape = app.session.active().map(|st| (st.doc.id, id, app.ui.tool));
+        app.ui.put_away_shape = app.session.active().and_then(|st| match &st.doc.layer(photocraft_doc::LayerId(id))?.content {
+            LayerContent::Shape(sh) => Some((st.doc.id, id, app.ui.tool, sh.path.clone())),
+            _ => None,
+        });
     }
     app.ui.direct_selection = DirectSelection::default();
     // A path put away here is no longer the panel's target; another layer path selected there stays.
@@ -384,7 +387,7 @@ pub(crate) fn escape_put_away(app: &mut PhotocraftApp, PutAway { shape, work }: 
 /// Work Path once it no longer applies.
 pub(crate) fn clear_stale_escape(app: &mut PhotocraftApp) {
     // A tool held by its key gives the anchor tool back on release, so it ends nothing.
-    let other_tool = app.ui.put_away_shape.is_some_and(|(_, _, tool)| app.ui.tool != tool);
+    let other_tool = app.ui.put_away_shape.as_ref().is_some_and(|(_, _, tool, _)| app.ui.tool != *tool);
     if put_away_target(app).is_none() || (other_tool && app.ui.spring.is_none()) {
         app.ui.put_away_shape = None;
     }

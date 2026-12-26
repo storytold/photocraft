@@ -131,9 +131,16 @@ fn convert_point_escape_puts_the_shape_path_and_the_work_path_away() {
     crate::tool_memory::select(&mut app, Tool::ConvertPoint);
     assert!(paths.iter().all(|path| shown(&app, *path).is_some()));
 
-    // So does selecting the Work Path in the Paths panel, and it converts again.
+    // A change to the shape's path (an Undo of a conversion, say) brings its outline back; the Work Path stays away.
     escape(&mut app);
+    assert!(paths.iter().all(|path| shown(&app, *path).is_none()));
+    app.run("shape.edit", json!({"layer": id, "path": square(460, 110)})).unwrap();
+    app.sync_views();
+    assert!(shown(&app, PathRef::Layer(id)).is_some(), "the changed shape path is shown again");
     assert!(shown(&app, PathRef::Work).is_none());
+    let n = steps(&app);
+
+    // So does selecting the Work Path in the Paths panel, and it converts again.
     crate::vector_ui::apply_paths_event(&mut app, craft::draw::ui::paths::PathsEvent::Select(Some(PathRef::Work)));
     drag(&mut app, corners[1], [140.0, 70.0], Modifiers::NONE);
     assert_eq!(steps(&app), n + 1);

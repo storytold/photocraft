@@ -598,10 +598,10 @@ pub struct UiState {
     /// Work Path changes.
     #[serde(default)]
     pub hidden_work_path: Option<(u64, photocraft_doc::Path)>,
-    /// The document and shape layer whose path Escape put away with this tool, Add Anchor Point (#33102) or Convert
-    /// Point (#12745): see [`crate::direct_select::escape_put_away_shape`].
+    /// The document, shape layer, tool and path of the shape that Escape put away with Add Anchor Point (#33102) or
+    /// Convert Point (#12745): see [`crate::direct_select::escape_put_away_shape`]. The shape's path changing ends it.
     #[serde(skip)]
-    pub(crate) put_away_shape: Option<(photocraft_doc::DocId, u64, Tool)>,
+    pub(crate) put_away_shape: Option<(photocraft_doc::DocId, u64, Tool, photocraft_doc::Path)>,
     /// The document and Work Path that Convert Point's Escape put away (#12745), for that tool only.
     #[serde(skip)]
     pub(crate) put_away_work: Option<(photocraft_doc::DocId, photocraft_doc::Path)>,
