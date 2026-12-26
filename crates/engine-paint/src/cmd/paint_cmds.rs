@@ -98,6 +98,20 @@ fn indexed_fill_color(doc: &photocraft_doc::Document, p: &Value, c: [f32; 4]) ->
     Some([r, g, b, 1.0])
 }
 
+/// Refuses a click the document's colour mode can't take, before it settles a floating selection
+/// (#26993): any in Bitmap, and Clear on the pixels in Indexed Color.
+pub(crate) fn bucket_mode_refusal(s: &Session, p: &Value) -> Result<()> {
+    let clears_pixels =
+        || crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels && matches!(fill_mode(p, "paint.bucket", true), Ok(FillMode::Clear));
+    match s.active().map(|st| st.doc.mode) {
+        Some(ColorMode::Bitmap) => Err(EngineError::Other(BITMAP_REFUSAL.into())),
+        Some(ColorMode::Indexed) if clears_pixels() => {
+            Err(EngineError::Other("Paint Bucket Clear is unavailable in Indexed Color. Convert the image to RGB Color to clear pixels.".into()))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// `paint.bucket`. A spot or alpha channel targeted together with the colour channels is filled too (#28470); a
 /// pattern was not measured there and fills the colour channels only, as do the modes that need colour.
 fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
@@ -116,17 +130,8 @@ fn bucket_on_target(s: &mut Session, p: &Value) -> Result<Value> {
     let (tol, contiguous, aa) = (f(p, "tolerance", 32.0), b(p, "contiguous", true), b(p, "antiAlias", true));
     let opacity = opacity(p, "paint.bucket")?;
     let mode = fill_mode(p, "paint.bucket", true)?;
-    if mode == FillMode::Clear
-        && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
-        && s.active().is_some_and(|d| d.doc.mode == ColorMode::Indexed)
-    {
-        return Err(EngineError::Other("Paint Bucket Clear is unavailable in Indexed Color. Convert the image to RGB Color to clear pixels.".into()));
-    }
+    bucket_mode_refusal(s, p)?;
     let all = b(p, "sampleAllLayers", false) && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
-    // Before the region, the target and the document copy: a Bitmap click changes nothing.
-    if s.active().is_some_and(|d| d.doc.mode == photocraft_color::ColorMode::Bitmap) {
-        return Err(EngineError::Other(BITMAP_REFUSAL.into()));
-    }
     // Fill source: foreground colour (default) or a pattern (the Paint Bucket "Fill" dropdown).
     let source = p.get("contents").or_else(|| p.get("source")).and_then(Value::as_str).unwrap_or("foreground");
     // An Indexed Color fill writes one colour-table entry over the whole region, so it never adds
@@ -302,13 +307,13 @@ fn bucket_on_target(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "filled": filled }))
 }
 
-/// Outline Fill (#13506): fills the polygon `points` (document pixels, even-odd, as the Lasso
+/// Outline Fill (#13506): fills the polygon `points` (document pixels, by winding, as the Lasso
 /// selects it) with the foreground colour on the target, as one history step, without making
 /// or changing a selection. The active selection still clips the fill, as it clips the Paint
 /// Bucket's. `erase` clears the enclosed area instead. `source: "average"` fills with the average
 /// colour of what `sampleLayer` shows inside the outline (default: the layer being filled).
 /// `style` strokes the outline (`strokeWidth`, `strokeLocation`, as Edit › Stroke) instead of or
-/// after filling it, `feather` softens both, and `newLayer` paints on a new layer above the
+/// after filling it (along the edge of the area it fills), `feather` softens both, and `newLayer` paints on a new layer above the
 /// target, which becomes active, in the same history step.
 fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "paint.outlineFill";
@@ -532,7 +537,7 @@ fn outline_masks(
         return (None, None);
     }
     let (w, h) = (window.width() as usize, window.height() as usize);
-    let cov = sel::polygon(pts, window, anti_alias);
+    let cov = sel::lasso_window(pts, window, window, anti_alias);
     let soften = |m: Vec<f32>| if feather > 0.0 { sel::feather(&m, w, h, feather) } else { m };
     let crop = |m: Vec<f32>| {
         let mask: Vec<u8> = (area.y0..area.y1)
@@ -644,7 +649,7 @@ fn outline_region(pts: &[(f32, f32)], canvas: Rect, anti_alias: bool) -> Option<
     if window.is_empty() {
         return None;
     }
-    let coverage = photocraft_algo::selection::polygon_window(pts, canvas, window, anti_alias);
+    let coverage = photocraft_algo::selection::lasso_window(pts, canvas, window, anti_alias);
     let mask: Vec<u8> = coverage.iter().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
     mask.iter().any(|&v| v > 0).then_some(Region { bbox: window, mask })
 }

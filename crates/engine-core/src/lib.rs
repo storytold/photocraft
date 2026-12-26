@@ -58,6 +58,7 @@ pub use scratch::system_temp_dir;
 pub mod select_mask_edits;
 pub mod shell_commands;
 pub mod shortcut_sets;
+mod silent_path;
 mod slots;
 pub mod snap;
 mod state;
@@ -508,6 +509,8 @@ mod tests;
 mod box_blur_script_radius_tests;
 #[cfg(test)]
 mod dense_budget_tests;
+#[cfg(test)]
+mod despeckle_32_bit_tests;
 #[cfg(test)]
 mod new_layer_cmyk_neutral_tests;
 #[cfg(test)]
