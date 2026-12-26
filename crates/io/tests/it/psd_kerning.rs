@@ -174,6 +174,43 @@ fn fresh_stylistic_sets_round_trip_through_psd() {
     }
 }
 
+/// A copied layer still points at slot 1. Slot 0 has no object, which makes
+/// Photoshop 2020 reject the whole document when it reads the native model.
+#[test]
+fn sparse_native_text_keeps_its_index_without_publishing_a_broken_txt2() {
+    let mut doc = Document::new("k", photocraft_geom::Size::new(128, 64), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let text = "标题";
+    let mut t = layer(text, &[(text.len(), Kerning::Optical, 0.0)]);
+    photocraft_text::TextEngine::new().render_layer(&mut t, doc.resolution_dpi, doc.pixel_format());
+    let raw = photocraft_text::psd::build_tysh(&t, doc.resolution_dpi, None).unwrap();
+    t.psd_raw = Some(std::sync::Arc::new(photocraft_text::psd::set_text_index(&raw, 1).unwrap()));
+    let old = photocraft_text::psd::build_txt2(&[(1, &t)], None);
+    doc.layers.push(Layer::new(text, LayerContent::Text(t)));
+    for previous in [None, Some(old)] {
+        let mut current = doc.clone();
+        if let Some(data) = previous {
+            current.metadata.psd_global_blocks.push((*b"8BIM", *b"Txt2", std::sync::Arc::new(data)));
+        }
+        for _ in 0..2 {
+            let out = photocraft_io::export(&current, "k.psd", &Default::default()).unwrap();
+            assert_eq!(crate::common::strict_block_errors(&out.bytes), Vec::<String>::new());
+            let file = craft_psd::PsdFile::from_bytes(&out.bytes).unwrap();
+            assert!(file.global_block(b"Txt2").is_none());
+            assert_eq!(file.global_blocks.iter().filter(|b| &b.key == b"PcTx").count(), 1);
+            let tysh = &file.layers()[0].block(b"TySh").unwrap().data;
+            assert_eq!(photocraft_text::psd::text_index(tysh), Some(1));
+            let model = photocraft_text::psd::parse_txt2(&file.global_block(b"PcTx").unwrap().data).unwrap();
+            let objects = model.path(&["1", "1"]).and_then(E::as_array).unwrap();
+            assert_eq!(objects[1].path(&["0", "0"]).and_then(E::as_str), Some("标题\r"));
+            current = photocraft_io::import("k.psd", &out.bytes).unwrap().document;
+            assert_eq!(current.layers[0].name, text);
+            let LayerContent::Text(back) = &current.layers[0].content else { panic!("editable type lost") };
+            assert_eq!(back.text, text);
+            assert!(chars(back).iter().all(|(mode, _)| *mode == Kerning::Optical));
+        }
+    }
+}
+
 /// Two imported layers can name the same Txt2 object; export must update the second
 /// preserved TySh pointer so each layer restores its own automatic kerning mode.
 #[test]
@@ -244,6 +281,22 @@ fn photoshop_txt2(objects: &[(&str, &str)]) -> Vec<u8> {
     }
     let font: String = "MyriadPro-Regular".chars().flat_map(|c| ['\0', c]).collect();
     format!("\n\n/98 << /0 7 >> /0 << /1 << /0 [ << /0 << /99 /CoolTypeFont /0 << /0 ({bom}{font}) /2 1 >> >> >> ] >> /8 << /0 [ {frames}] >> >> /1 << /0 << /0 1 >> /1 [ {body}] /2 << /0 7 >> >>").chars().map(|c| c as u32 as u8).collect()
+}
+
+/// Another editor can write its own Txt2 and leave the private one untouched.
+/// The current document model must win even if the private block comes first.
+#[test]
+fn standard_txt2_supersedes_an_old_private_copy() {
+    let t = layer("AV", &[(2, Kerning::Optical, 0.0)]);
+    let old = photocraft_text::psd::build_txt2(&[(1, &t)], None);
+    let current = photoshop_txt2(&[("A", ""), ("AV", "")]);
+    let mut file = craft_psd::testgen::small(craft_psd::Version::Psd, craft_psd::Compression::Raw);
+    file.global_blocks = vec![craft_psd::TaggedBlock::new(*b"PcTx", old), craft_psd::TaggedBlock::new(*b"Txt2", current.clone())];
+    let (doc, _) = photocraft_io::psd_to_document(&file);
+    let blocks = &doc.metadata.psd_global_blocks;
+    assert!(!blocks.iter().any(|(_, key, _)| key == b"PcTx"));
+    let models: Vec<_> = blocks.iter().filter(|(_, key, _)| key == b"Txt2").map(|(_, _, data)| data.as_slice()).collect();
+    assert_eq!(models, [current.as_slice()]);
 }
 
 /// A reopened type layer: its name, `TextIndex` and font features.
