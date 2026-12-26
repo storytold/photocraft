@@ -126,6 +126,16 @@ struct LineCtx<'a> {
     slots: &'a [KernSlot],
     kern_px: &'a [f32],
     line_index: usize,
+    /// Width factor of the line's glyphs (see [`PlacedGlyph::x_scale`]).
+    x_scale: f32,
+}
+
+/// What [`Para::fit_to_limits`] did to a line.
+struct Fitted {
+    /// The width factor of the line's glyphs.
+    x_scale: f32,
+    /// Whether the line was wider than its room and now fills it.
+    squeezed: bool,
 }
 
 /// The horizontal extent of one glyph run on the line.
@@ -825,6 +835,67 @@ impl Para<'_> {
         }
     }
 
+    /// Fits a justified line to its room within the paragraph's minimum and maximum spacing, through `kern_px`: a line
+    /// that is wider than its room at the desired spacing (`Para::break_squeezed` put one more word on it) is squeezed,
+    /// one that `fills` its room gives its letters and glyphs a part of the stretch. Parley has justified the line by
+    /// its word spaces already; a stretch that only they take stays as it is.
+    fn fit_to_limits(&self, line: &Line<'_>, f: &LineFrame, slots: &[KernSlot], kern_px: &mut [f32], hangs: &[bool], fills: bool) -> Fitted {
+        let kept = Fitted { x_scale: 1.0, squeezed: false };
+        if !self.fits_to_limits() || f.rtl || slots.iter().any(|s| s.rtl) {
+            return kept;
+        }
+        let (Some(first), Some(last)) = (slots.iter().position(|s| s.ink), slots.iter().rposition(|s| s.ink)) else { return kept };
+        let is_space = |j: usize, s: &KernSlot| s.space && j > first && j < last && s.start >= self.lead();
+        let inside = || slots.iter().enumerate().filter(|&(j, _)| hangs.get(j) == Some(&false));
+        let spaces = inside().filter(|(j, s)| is_space(*j, s)).count();
+        // What parley added to each word space (before horizontal scale).
+        let m = line.metrics();
+        let added = inside().map(|(_, s)| s.advance - s.growth).sum::<f32>() - (m.advance - m.trailing_whitespace);
+        let added = if spaces > 0 && added > 0.0 { added / spaces as f32 } else { 0.0 };
+        let scale = |s: &KernSlot| self.env.styles.get(self.env.style_at(self.map_offset(s.start))).map_or(1.0, effective_horizontal_scale);
+        let widened = |j: usize, s: &KernSlot| if is_space(j, s) { added * scale(s) } else { 0.0 };
+        let natural: f32 = inside().map(|(j, s)| s.advance - widened(j, s)).sum();
+        let room = self.justify_avail(f);
+        let squeezed = natural > room + 0.01;
+        let reach = if squeezed { self.least } else { self.most };
+        let keeps = if squeezed { !self.env.is_box || reach.is_zero() } else { !fills || (reach.letter == 0.0 && reach.glyph == 0.0) };
+        if keeps {
+            return kept;
+        }
+        // The most each character may change: as a word space, by its letter spacing and by its width.
+        let limits: Vec<[f32; 3]> = slots
+            .iter()
+            .enumerate()
+            .map(|(j, s)| {
+                if hangs.get(j) != Some(&false) || s.start < self.lead() || self.is_hidden_soft_hyphen(&s.text_range) {
+                    return [0.0; 3];
+                }
+                let space = self.env.space_px.get(self.env.style_at(self.map_offset(s.start))).copied().unwrap_or(0.0) * scale(s);
+                let word = if is_space(j, s) { reach.word * space } else { 0.0 };
+                let letter = if j < last { reach.letter * space } else { 0.0 };
+                [word, letter, reach.glyph * (s.advance - widened(j, s))]
+            })
+            .collect();
+        let total = limits.iter().fold([0.0f32; 3], |t, l| [t[0] + l[0], t[1] + l[1], t[2] + l[2]]);
+        let kerning: f32 = inside().filter_map(|(j, _)| kern_px.get(j)).sum();
+        let change = room - natural - kerning;
+        // Text that may not break can be wider than any squeeze makes room for: it stays as it is. The last character's
+        // letter spacing, which the line was broken with, and kerning come on top of the limits.
+        let spare = kerning.abs() + limits.get(last.saturating_sub(1)).map_or(0.0, |l| l[1].abs()) + 0.5;
+        if !change.is_finite() || (squeezed && (change >= 0.0 || -change > total.iter().sum::<f32>().abs() + spare)) {
+            return kept;
+        }
+        let (used, left) = super::limits::split(change, total);
+        let rest = if spaces > 0 { left / spaces as f32 } else { 0.0 };
+        for (j, (s, (kern, limit))) in slots.iter().zip(kern_px.iter_mut().zip(&limits)).enumerate() {
+            *kern += limit.iter().zip(used).map(|(limit, used)| limit * used).sum::<f32>();
+            if is_space(j, s) {
+                *kern += rest - widened(j, s);
+            }
+        }
+        Fitted { x_scale: 1.0 + reach.glyph * used[2], squeezed }
+    }
+
     /// How much too wide parley's justification made a right-to-left line, at most. It fills the
     /// line as if the whitespace at the right end of its visually first run hung off it, but that
     /// whitespace can be inside the line: the space it wraps at after a left-to-right word, or
@@ -903,10 +974,12 @@ impl Para<'_> {
         let mut kern_px = self.kerning(optical, &slots);
         let hangs = hanging_slots(&slots);
         let justified = matches!(self.ps.align, TextAlign::JustifyLeft | TextAlign::JustifyCenter | TextAlign::JustifyRight | TextAlign::JustifyAll);
+        // Justified lines fill their width, except a paragraph's last unless it is Justify All.
+        let fills_width = env.wraps && justified && (!f.last || self.ps.align == TextAlign::JustifyAll);
+        let Fitted { x_scale, squeezed } = self.fit_to_limits(line, f, &slots, &mut kern_px, &hangs, fills_width);
+        let fills_width = fills_width || squeezed;
         let (mut exact_kern, mut unjustified) = (None, None);
         if let Some(px) = env.whole_pixel {
-            // Justified lines fill their width, except a paragraph's last unless it is Justify All.
-            let fills_width = env.wraps && justified && (!f.last || self.ps.align == TextAlign::JustifyAll);
             if fills_width {
                 exact_kern = Some(kern_px.clone());
             } else if env.wraps {
@@ -940,7 +1013,7 @@ impl Para<'_> {
         };
         let x0 = self.line_start(f, placed, span.kerning);
         let dx = x0 - lead - m.offset;
-        let lc = LineCtx { dx, baseline: f.baseline, slots: &slots, kern_px: &kern_px, line_index: out.lines.len() };
+        let lc = LineCtx { dx, baseline: f.baseline, slots: &slots, kern_px: &kern_px, line_index: out.lines.len(), x_scale };
         let (g0, c0, d0) = (out.glyphs.len(), out.clusters.len(), out.decorations.len());
         let mut state =
             LineState { cursors: kern_cursors(line, &slots), seen_runs: Vec::new(), vinfo: Vec::new(), extra: 0.0, owners: Owners::default(), content_x: None };
@@ -1174,6 +1247,7 @@ impl Para<'_> {
                 y: lc.baseline + g.y,
                 style: gr.style().brush.0,
                 orient: GlyphOrient::Horizontal,
+                x_scale: lc.x_scale,
                 line_center: None,
             });
             out.glyph_ranges.push(range);

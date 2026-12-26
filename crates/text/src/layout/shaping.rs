@@ -6,10 +6,11 @@ use std::cell::{Cell, RefCell};
 use std::ops::Range;
 
 use parley::{Alignment, AlignmentOptions, FontFeatures, Layout, LayoutContext, PositionedLayoutItem, StyleProperty};
-use photocraft_doc::text::{CharStyle, ParagraphStyle, TextAlign, TextDirection};
+use photocraft_doc::text::{CharStyle, DesiredSpacing, ParagraphStyle, TextAlign, TextDirection};
 
 use super::area::{AreaPasses, LineMetrics, MAX_AREA_PASSES, area_metrics, break_area, tight_room};
 use super::hyphen::{Hyphens, LineEnd, MAX_HYPHEN_REBREAKS, SOFT_HYPHEN};
+use super::limits::Reach;
 use super::paragraphs::{TabWidth, strip_break, tab_widths};
 use super::style::{
     PALT, SYNTHETIC_SMALL_CAPS_SCALE, SmallCapsMode, drawn_style, effective_horizontal_scale, feature_list, hangul_runs, letter_spacing, probe_smcp,
@@ -410,6 +411,11 @@ pub(super) struct Para<'a> {
     /// Whether each soft hyphen starts a shaping run of its own, so no ligature joins the letters
     /// around it and the line can break there (see `hyphens_in_ligatures`).
     pub(super) split_hyphens: bool,
+    /// The paragraph's word and letter spacing (shares of a space).
+    spacing: DesiredSpacing,
+    /// How far its justified lines may be squeezed and stretched.
+    pub(super) least: Reach,
+    pub(super) most: Reach,
 }
 
 impl<'a> Para<'a> {
@@ -459,9 +465,13 @@ impl<'a> Para<'a> {
         let (box_x, box_y, box_w, box_h) = env.box_rect;
         let (line_origin, line_len) = if env.vertical { (box_y, box_h) } else { (box_x, box_w) };
         let avail = if env.is_box { Some((line_len - indent_start - indent_end).max(1.0)) } else { None };
+        let (least, most) = Reach::both(&ps);
         let mut para = Self {
             env,
             index,
+            spacing: ps.desired_spacing(),
+            least,
+            most,
             ps,
             start: range.start,
             content_end,
@@ -504,7 +514,7 @@ impl<'a> Para<'a> {
                 for (i, ch) in self.text_of(self.prefix.len()..self.lead()).char_indices() {
                     if upright_roman(ch) && !ch.is_whitespace() {
                         let at = self.prefix.len() + i;
-                        roman.push((at..at + ch.len_utf8(), st.tracking / 1000.0 * px, px, self.si0));
+                        roman.push((at..at + ch.len_utf8(), st.tracking / 1000.0 * px + self.added_spacing(self.si0).0, px, self.si0));
                     }
                 }
             }
@@ -519,7 +529,7 @@ impl<'a> Para<'a> {
                 let px = st.size_pt * env.k;
                 for (i, ch) in piece.char_indices() {
                     if upright_roman(ch) && !ch.is_whitespace() {
-                        roman.push(((base + i)..(base + i + ch.len_utf8()), st.tracking / 1000.0 * px, px, ri));
+                        roman.push(((base + i)..(base + i + ch.len_utf8()), st.tracking / 1000.0 * px + self.added_spacing(ri).0, px, ri));
                     }
                 }
             }
@@ -570,11 +580,11 @@ impl<'a> Para<'a> {
     /// line holds nothing but the soft hyphen: its hyphen would draw on no line) and whether the
     /// line has room for it.
     pub(super) fn hyphen_ends(&self, layout: &Layout<RunBrush>, slots: &[Slot]) -> Vec<LineEnd> {
-        layout.lines().enumerate().filter_map(|(li, line)| self.hyphen_end(&line, slots.get(li))).collect()
+        layout.lines().enumerate().filter_map(|(li, line)| self.hyphen_end(layout, &line, slots.get(li))).collect()
     }
 
     /// The hyphenation point `line` ends at (see `hyphen_ends`), if it ends at one.
-    fn hyphen_end(&self, line: &parley::Line<'_, RunBrush>, slot: Option<&Slot>) -> Option<LineEnd> {
+    fn hyphen_end(&self, layout: &Layout<RunBrush>, line: &parley::Line<'_, RunBrush>, slot: Option<&Slot>) -> Option<LineEnd> {
         let end = line.text_range().end;
         let at = end.saturating_sub(SOFT_HYPHEN.len());
         if !self.is_soft_hyphen(&(at..end)) {
@@ -597,7 +607,7 @@ impl<'a> Para<'a> {
             let m = line.metrics();
             let indent = if line.text_range().start == 0 { self.first_indent } else { 0.0 };
             let room = slot.map(|s| s.width).or(self.avail).map_or(f32::INFINITY, |w| (w - indent) / self.break_scale);
-            m.advance - m.trailing_whitespace + width.unwrap_or(0.0) <= room + HYPHEN_ROOM_SLACK
+            m.advance - m.trailing_whitespace - self.line_give(layout, line) + width.unwrap_or(0.0) <= room + HYPHEN_ROOM_SLACK
         };
         Some(LineEnd { at: point, width, fits })
     }
@@ -607,7 +617,7 @@ impl<'a> Para<'a> {
     /// much taken off its width is as narrow as it gets.
     fn tight_line(&self, layout: &Layout<RunBrush>, slots: &[Slot], tight: &[(usize, f32)]) -> Option<(usize, (usize, f32))> {
         layout.lines().enumerate().find_map(|(li, line)| {
-            let end = self.hyphen_end(&line, slots.get(li)).filter(|e| !e.fits)?;
+            let end = self.hyphen_end(layout, &line, slots.get(li)).filter(|e| !e.fits)?;
             let width = end.width?;
             (tight_room(tight, li) < width).then_some((li, (end.at, width)))
         })
@@ -625,11 +635,27 @@ impl<'a> Para<'a> {
             })
     }
 
-    /// Whether a run of the paragraph has letter spacing: tracking, or faux bold's widening. The
+    /// What the paragraph's spacing adds after each character of run `ri`, and to each of its word spaces (px, before
+    /// horizontal scale).
+    fn added_spacing(&self, ri: usize) -> (f32, f32) {
+        let space = self.env.space_px.get(ri).copied().unwrap_or(0.0);
+        (self.spacing.letter * space, (self.spacing.word - 1.0) * space)
+    }
+
+    /// The letter and word spacing of run `ri`, when the paragraph sets them.
+    fn spacing_props(&self, ri: usize) -> Option<[StyleProperty<'static, RunBrush>; 2]> {
+        let (letter, word) = self.added_spacing(ri);
+        let st = &self.env.styles[ri];
+        let own = letter_spacing(st, (st.size_pt * self.env.k).max(0.001), self.env.vertical);
+        (self.spacing.letter != 0.0 || self.spacing.word != 1.0).then_some([StyleProperty::LetterSpacing(own + letter), StyleProperty::WordSpacing(word)])
+    }
+
+    /// Whether a run of the paragraph has letter spacing: its own, tracking, or faux bold's widening. The
     /// shaper starts a new run where letter spacing changes, so such a word is shaped in pieces
     /// around its soft hyphens.
     pub(super) fn is_letter_spaced(&self) -> bool {
-        self.env.styles.get(self.si0..self.si_end).is_some_and(|s| s.iter().any(|st| letter_spacing(st, 1.0, self.env.vertical) != 0.0))
+        self.spacing.letter != 0.0
+            || self.env.styles.get(self.si0..self.si_end).is_some_and(|s| s.iter().any(|st| letter_spacing(st, 1.0, self.env.vertical) != 0.0))
     }
 
     pub(super) fn first_style(&self) -> &'a CharStyle {
@@ -683,6 +709,9 @@ impl<'a> Para<'a> {
         // Paragraph-start style as the default (covers the direction mark and empty
         // paragraphs), then every run piece intersecting this paragraph.
         for p in style_props(&env.styles[self.si0], env.k, &self.fallback, self.si0 as u32, env.small_caps[self.si0], env.vertical) {
+            b.push_default(p);
+        }
+        for p in self.spacing_props(self.si0).into_iter().flatten() {
             b.push_default(p);
         }
         // Paragraph text breaks a word wider than the box at the box edge, as Photoshop
@@ -740,6 +769,7 @@ impl<'a> Para<'a> {
         }
         for (&at, &spacing) in self.tabs.iter().zip(tab_spacing) {
             b.push(StyleProperty::LetterSpacing(spacing), at..at + 1);
+            b.push(StyleProperty::WordSpacing(0.0), at..at + 1);
         }
         for ((range, _, _, ri), &spacing) in self.roman.iter().zip(roman_spacing) {
             b.push(StyleProperty::LetterSpacing(spacing), range.clone());
@@ -760,6 +790,9 @@ impl<'a> Para<'a> {
         }
         let range = self.to_ptext(a)..self.to_ptext(z);
         for p in style_props(&env.styles[ri], env.k, &self.fallback, ri as u32, env.small_caps[ri], env.vertical) {
+            b.push(p, range.clone());
+        }
+        for p in self.spacing_props(ri).into_iter().flatten() {
             b.push(p, range.clone());
         }
         if env.vertical {
@@ -819,9 +852,14 @@ impl<'a> Para<'a> {
         }
         let Some(a) = &env.area else {
             let max = self.avail.map(|a| a / self.break_scale);
-            match max.filter(|_| !tight.is_empty()) {
-                Some(max) => break_tight(layout, max, tight),
-                None => layout.break_all_lines(max),
+            let squeezes = self.may_squeeze() && {
+                layout.break_all_lines(None);
+                self.squeezes(layout)
+            };
+            match max {
+                Some(max) if squeezes => self.break_squeezed(layout, max, tight),
+                Some(max) if !tight.is_empty() => break_tight(layout, max, tight),
+                _ => layout.break_all_lines(max),
             }
             return (Vec::new(), false);
         };

@@ -89,7 +89,7 @@ pub(crate) fn paragraph_properties(p: &ParagraphStyle, k: f32) -> E {
         TextAlign::JustifyCenter => 5,
         TextAlign::JustifyAll => 6,
     };
-    E::Dict(vec![
+    let mut items = vec![
         ("Justification".into(), E::Int(j)),
         ("FirstLineIndent".into(), real(p.first_line_indent_pt / k)),
         ("StartIndent".into(), real(p.start_indent_pt / k)),
@@ -99,7 +99,9 @@ pub(crate) fn paragraph_properties(p: &ParagraphStyle, k: f32) -> E {
         ("AutoHyphenate".into(), E::Bool(p.hyphenate)),
         ("AutoLeading".into(), real(p.auto_leading)),
         ("LeadingType".into(), E::Int(0)),
-    ])
+    ];
+    items.extend(super::spacing::engine_items(p));
+    E::Dict(items)
 }
 
 pub(super) fn utf16_len(s: &str) -> i64 {
@@ -739,6 +741,11 @@ fn td_refit_entry(entries: &mut [E], at: usize, layer: &TextLayer, text: &str, f
             None => matches = false,
         }
     }
+    if let Some(model) = entries.get_mut(at).and_then(|entry| entry.get_mut("Model")) {
+        let spaced = super::spacing::set_older(model, layer);
+        changed |= spaced.changed;
+        matches &= spaced.complete;
+    }
     if let Some(entry) = entries.get(at) {
         matches &= td_reopens_txt2_only(layer, entry);
     }
@@ -963,11 +970,18 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
                 .collect()
         });
         model.set("0", E::String(text));
+        let spaced = super::spacing::set_txt2(&mut model, layer);
         match model.get_mut("6") {
             Some(style_run @ E::Dict(_)) => style_run.set("0", E::Array(runs)),
             _ => model.set("6", E::Dict(vec![("0".into(), E::Array(runs))])),
         }
         object.set("0", model);
+        if spaced.changed
+            && let E::Dict(entries) = &mut object
+        {
+            // Pen positions laid out with the old spacing no longer apply.
+            entries.retain(|(key, _)| key != "21");
+        }
         if let Some(frame) = object_frame(&object, true) {
             frame_shapes.push((at, frame, &layer.shape));
         }
@@ -1160,7 +1174,7 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
     let mut pruns = Vec::new();
     let mut plens = Vec::new();
     for (p, (old, n)) in paras.iter().zip(para_at) {
-        // Spacing, hyphenation zones, composer, kinsoku and `LeadingType` aren't in the model:
+        // Hyphenation zones, composer, kinsoku and `LeadingType` aren't in the model:
         // the paragraph the text came from keeps them.
         let old = old.and_then(|i| old_props.get(i)).and_then(Option::as_ref);
         let mut props = paragraph_properties(&p.style, k);
