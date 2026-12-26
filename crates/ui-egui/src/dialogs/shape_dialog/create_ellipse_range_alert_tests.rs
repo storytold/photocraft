@@ -89,6 +89,21 @@ fn a_size_typed_past_the_range_alerts_once_under_the_dialogs_own_title() {
     }
 }
 
+/// #33982: `3 cm` converts at the document's 72 ppi, and text that is no number brings that width back with one alert.
+#[test]
+fn a_typed_unit_converts_and_text_that_is_no_number_alerts_and_restores() {
+    let mut h = dialog(Tool::EllipseShape);
+    type_into(&mut h, "Width", "3 cm");
+    let width = size(&h, "width");
+    assert_eq!(width.round(), 85.0, "3 cm at 72 ppi is about 85 px: {width}");
+    assert!(alert_titles(&h).is_empty(), "a unit raises no alert");
+    type_into(&mut h, "Width", "abc");
+    assert_eq!(alert_titles(&h), ["Create Ellipse"]);
+    assert!(messages(&h).iter().any(|m| m.contains("Restored last valid value")), "{:?}", messages(&h));
+    ok_on_the_alert(&mut h);
+    assert_eq!(size(&h, "width"), width, "the last valid width is back, with Create Ellipse still open");
+}
+
 #[test]
 fn the_other_create_dialogs_keep_the_apps_name_on_their_alert() {
     for tool in [Tool::Rectangle, Tool::Triangle, Tool::Polygon] {

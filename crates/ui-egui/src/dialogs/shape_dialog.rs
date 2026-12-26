@@ -182,7 +182,7 @@ pub(crate) fn click_inside_active_ellipse(app: &PhotocraftApp, kind: ShapeKind, 
     dx.hypot(dy) <= 1.0
 }
 
-/// Opens the alert of a size typed past its range, once, then draws the shape of a Create Shape dialog that
+/// Opens the alert of a size typed past its range or of text that is no number, once, then draws the shape of a Create Shape dialog that
 /// finished OK this pass.
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     if let Some(alert) = app.framework.dialogs.get_mut::<CreateShapeDialog>().and_then(CreateShapeDialog::take_range_alert) {
