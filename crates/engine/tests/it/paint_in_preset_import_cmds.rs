@@ -200,6 +200,21 @@ fn a_group_export_leaves_out_erodible_brushes_with_a_warning() {
     assert!(s.execute("brush.presets.exportAbr", json!({"groups": ["Kit"]})).is_err(), "nothing left to write");
 }
 
+/// A stored preset can hold an erodible Dual Brush tip under an ordinary main tip: a group export leaves
+/// it out with a warning like any other, instead of failing as a whole.
+#[test]
+fn a_group_export_leaves_out_a_brush_with_an_erodible_dual_tip() {
+    let mut s = Session::new();
+    let group = "Dry Media Brushes";
+    let name = s.tools.presets.iter().find(|p| p.group == group && p.brush.tip.erodible().is_none()).unwrap().name.clone();
+    for p in std::sync::Arc::make_mut(&mut *s.tools.presets).iter_mut().filter(|p| p.name == name) {
+        p.brush.dual_brush.tip = photocraft_paint::TipShape::Erodible(Default::default());
+    }
+    let out = s.execute("brush.presets.exportAbr", json!({"groups": [group]})).unwrap();
+    let warnings = out["warnings"].as_array().unwrap();
+    assert!(warnings.iter().any(|w| w.as_str().unwrap().contains(name.as_str())), "{warnings:?}");
+}
+
 /// An unknown or empty choice is an error, not a file that silently misses brushes.
 #[test]
 fn exporting_brushes_that_do_not_exist_is_refused() {

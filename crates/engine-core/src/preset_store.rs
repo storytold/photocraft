@@ -362,6 +362,19 @@ struct GroupFile {
     /// is kept as it is. Missing in older files, whose built-in group names load renamed.
     #[serde(default)]
     current_names: bool,
+    /// Presets with an erodible tip (#28360), kept apart from `presets`: a build from before that tip
+    /// fails to read a whole group file that holds one inline and skips the group, while it ignores
+    /// this field and still loads the group's other presets. Missing when the group has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    erodible: Vec<StoredErodible>,
+}
+
+/// A preset with an erodible tip and where it stands among the group's presets.
+#[derive(Serialize, Deserialize)]
+struct StoredErodible {
+    /// Its index in the group, counting every preset (the ones in `presets` too).
+    at: usize,
+    preset: StoredPreset,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -854,8 +867,8 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
             } else if g.group.len() > MAX_GROUP_NAME_BYTES {
                 // Copied into every preset of the group.
                 Err(format!("group name of {} bytes (limit {MAX_GROUP_NAME_BYTES})", g.group.len()))
-            } else if g.presets.len() > MAX_PRESETS_PER_GROUP {
-                Err(format!("{} presets (limit {MAX_PRESETS_PER_GROUP})", g.presets.len()))
+            } else if g.presets.len() + g.erodible.len() > MAX_PRESETS_PER_GROUP {
+                Err(format!("{} presets (limit {MAX_PRESETS_PER_GROUP})", g.presets.len() + g.erodible.len()))
             } else {
                 Ok(g)
             }
@@ -873,7 +886,12 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
     // no full tip is decoded here (they load when a brush is used, `PresetStore::load_tile`).
     let wanted: Vec<String> = {
         let mut seen = HashSet::new();
-        parsed.iter().flat_map(|(_, _, g)| g.presets.iter().flat_map(|p| p.tips.hashes())).filter(|h| seen.insert(h.as_str())).cloned().collect()
+        parsed
+            .iter()
+            .flat_map(|(_, _, g)| g.presets.iter().chain(g.erodible.iter().map(|e| &e.preset)).flat_map(|p| p.tips.hashes()))
+            .filter(|h| seen.insert(h.as_str()))
+            .cloned()
+            .collect()
     };
     let mut info: HashMap<String, TipInfo> = HashMap::new();
     for (_, _, g) in &parsed {
@@ -910,11 +928,13 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
         // A built-in group's old name in an older file loads into the renamed group (#17654); the
         // next sync writes it under the new name and removes the old file once that is saved.
         let group = if g.current_names { g.group.clone() } else { photocraft_paint::presets::current_group(&g.group).to_string() };
-        let mut items = Vec::with_capacity(g.presets.len());
+        let mut items = Vec::with_capacity(g.presets.len() + g.erodible.len());
+        let mut erodible = Vec::with_capacity(g.erodible.len());
         let mut hashes = Vec::new();
         let mut missing = 0;
         let mut stale = false;
-        for sp in g.presets {
+        let stored = g.presets.into_iter().map(|sp| (None, sp)).chain(g.erodible.into_iter().map(|e| (Some(e.at), e.preset)));
+        for (at, sp) in stored {
             match join_tips(sp.brush, &sp.tips, &tiles) {
                 Some(brush) => {
                     for h in sp.tips.hashes() {
@@ -924,17 +944,20 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
                             hashes.push(i.preview.clone());
                         }
                     }
-                    items.push(BrushPreset {
-                        name: sp.name,
-                        brush,
-                        builtin: false,
-                        group: group.clone(),
-                        folder: sanitize_folder(sp.folder),
-                        captures: sp.captures,
-                    });
+                    let preset =
+                        BrushPreset { name: sp.name, brush, builtin: false, group: group.clone(), folder: sanitize_folder(sp.folder), captures: sp.captures };
+                    match at {
+                        None => items.push(preset),
+                        Some(at) => erodible.push((at, preset)),
+                    }
                 }
                 None => missing += 1,
             }
+        }
+        // Back to where they were saved: in ascending order each lands at its own index.
+        erodible.sort_by_key(|(at, _)| *at);
+        for (at, preset) in erodible {
+            items.insert(at.min(items.len()), preset);
         }
         if missing > 0 {
             // Left on disk untouched (a sync never deletes a file it did not load).
@@ -1454,7 +1477,8 @@ impl PresetStore {
         let mut hashes = Vec::new();
         let mut infos = BTreeMap::new();
         let mut new_bytes = 0u64;
-        for p in items.iter_mut() {
+        let mut erodible = Vec::new();
+        for (at, p) in items.iter_mut().enumerate() {
             let mut refs: [Option<StoredTile>; 3] = [None, None, None];
             for (slot, bm) in refs.iter_mut().zip(bitmaps(&p.brush)) {
                 let tile = match bm {
@@ -1487,16 +1511,17 @@ impl PresetStore {
             }
             let key = |r: &Option<StoredTile>| r.as_ref().map(|t| t.key.clone());
             let tips = TipRefs { tip: key(&refs[0]), dual_tip: key(&refs[1]), texture: key(&refs[2]) };
-            stored.push(StoredPreset {
-                name: p.name.clone(),
-                brush: settings_only(&mut p.brush),
-                tips,
-                folder: p.folder.clone(),
-                captures: p.captures.clone(),
-            });
+            let preset =
+                StoredPreset { name: p.name.clone(), brush: settings_only(&mut p.brush), tips, folder: p.folder.clone(), captures: p.captures.clone() };
+            // A group file an older build can read keeps its other presets in `presets`.
+            if preset.brush.tip.erodible().is_some() {
+                erodible.push(StoredErodible { at, preset });
+            } else {
+                stored.push(preset);
+            }
             tiles.push(refs);
         }
-        let gf = GroupFile { format: GROUP_FORMAT.into(), version: 1, group: group.to_string(), presets: stored, tips: infos, current_names: true };
+        let gf = GroupFile { format: GROUP_FORMAT.into(), version: 1, group: group.to_string(), presets: stored, tips: infos, current_names: true, erodible };
         let bytes = serde_json::to_vec(&gf).map_err(|e| WriteError::permanent(e.to_string()))?;
         if bytes.len() as u64 > MAX_GROUP_BYTES {
             return Err(WriteError::permanent(format!("the group is too large to save ({} MB limit)", MAX_GROUP_BYTES >> 20)));

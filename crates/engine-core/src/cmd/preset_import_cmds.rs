@@ -281,7 +281,8 @@ fn export_abr(s: &mut Session, p: &Value) -> Result<Value> {
     let (mut written, mut left_out) = (false, false);
     for (i, asked, folder) in picked {
         let Some(mut preset) = s.tools.presets.get(i).cloned() else { continue };
-        if !asked && preset.brush.tip.erodible().is_some() {
+        // The Dual Brush tip counts too: the writer refuses it as well.
+        if !asked && (preset.brush.tip.erodible().is_some() || preset.brush.dual_brush.tip.erodible().is_some()) {
             writer.leave_out_erodible(&preset);
             left_out = true;
             continue;

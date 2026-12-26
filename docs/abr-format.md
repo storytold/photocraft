@@ -50,7 +50,7 @@ The mapper normalizes percentages and clamps fields to supported brush ranges. `
 
 The engine commands live in [preset_import_cmds.rs](../crates/engine-core/src/cmd/preset_import_cmds.rs). `brush.presets.importAbr` accepts `path` or base64 `data`, an optional group name, `replace` (default false) and `select` (default false). It reads and maps the file before applying changes to the library. It places the file's nested folders inside its import group, normally the filename stem. The group and individual preset names are made unique when necessary. Explicit replacement removes the group's existing user presets. The result includes `group`, `imported`, `count`, `folders`, `version` and `warnings`.
 
-The desktop's [preset store](../crates/engine-core/src/preset_store.rs) persists imported brushes and loads full-resolution stored tips when needed. It uses `.pcbrushes` group files, content-addressed `tips/*.pctip` bitmaps and an `index.json` holding library ordering and deleted built-ins. Inspect the full bitmap for sample precision, since list thumbnails may be reduced previews.
+The desktop's [preset store](../crates/engine-core/src/preset_store.rs) persists imported brushes and loads full-resolution stored tips when needed. It uses `.pcbrushes` group files (presets with an erodible tip are listed apart under `erodible`, each with its position in the group, so a build that does not know the tip still reads the group's other presets), content-addressed `tips/*.pctip` bitmaps and an `index.json` holding library ordering and deleted built-ins. Inspect the full bitmap for sample precision, since list thumbnails may be reduced previews.
 
 ## Export and limits
 

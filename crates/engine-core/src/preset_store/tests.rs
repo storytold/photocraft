@@ -363,6 +363,38 @@ fn an_erodible_tip_survives_a_restart() {
     assert_eq!(user(&t)[0].brush.tip.erodible(), Some(&tip));
 }
 
+/// A build from before the erodible tip fails to read a whole group file with the tip inline and skips
+/// the group: the file keeps those presets apart, so the group's other presets stay readable there, and
+/// a reload puts each preset back where it was.
+#[test]
+fn an_erodible_preset_is_kept_apart_in_its_group_file() {
+    let dir = TempDir::new("erodible-apart");
+    let (mut s, _) = session(&dir);
+    let tip = photocraft_paint::ErodibleTip { shape: photocraft_paint::ErodibleShape::Flat, softness: 0.3, ..Default::default() };
+    let mut worn = sampled("Worn", "G", tip8(2, 2, 1));
+    worn.brush.tip = TipShape::Erodible(tip).into();
+    let mut worn_last = worn.clone();
+    worn_last.name = "Worn last".into();
+    let presets = vec![worn, sampled("Plain A", "G", tip8(3, 3, 2)), sampled("Plain B", "G", tip8(4, 4, 3)), worn_last];
+    Arc::make_mut(&mut *s.tools.presets).extend(presets);
+    s.brush_presets_changed();
+    s.sync_preset_store();
+
+    let file = DirBackend::new(&dir.0).list().unwrap().into_iter().map(|(n, _)| n).find(|n| n.ends_with(&format!(".{GROUP_EXT}"))).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&DirBackend::new(&dir.0).read(&file, MAX_GROUP_BYTES).unwrap()).unwrap();
+    let names = |key: &str| saved[key].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(names("presets"), ["Plain A", "Plain B"]);
+    assert!(!saved["presets"].to_string().contains("erodible"), "{}", saved["presets"]);
+    assert_eq!(saved["erodible"].as_array().unwrap().len(), 2);
+
+    let (t, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    let loaded = user(&t);
+    assert_eq!(loaded.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Worn", "Plain A", "Plain B", "Worn last"]);
+    assert_eq!(loaded[0].brush.tip.erodible(), Some(&tip));
+    assert_eq!(loaded[3].brush.tip.erodible(), Some(&tip));
+}
+
 #[test]
 fn a_group_name_over_the_limit_is_not_written() {
     let dir = TempDir::new("long-group");
