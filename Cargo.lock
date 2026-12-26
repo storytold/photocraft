@@ -1396,6 +1396,7 @@ dependencies = [
  "craft-palette",
  "craft-platform",
  "craft-print",
+ "craft-proof",
  "craft-quit",
  "craft-review",
  "craft-settings",
@@ -2429,6 +2430,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-proof"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=f3391440c7afa3943626fd7a57d04776f96b70c7#f3391440c7afa3943626fd7a57d04776f96b70c7"
+dependencies = [
+ "log",
+ "miniz_oxide 0.9.1",
+ "toml",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "craft-ps"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=f3391440c7afa3943626fd7a57d04776f96b70c7#f3391440c7afa3943626fd7a57d04776f96b70c7"
@@ -2959,6 +2971,7 @@ dependencies = [
  "craft-behavior",
  "craft-host",
  "craft-settings",
+ "craft-wayland",
  "craft-win32",
  "egui",
  "muda",
@@ -7098,6 +7111,7 @@ dependencies = [
  "photocraft-io",
  "photocraft-raster",
  "photocraft-raw",
+ "photocraft-text",
  "serde",
  "serde_json",
  "tempfile",
@@ -7122,6 +7136,7 @@ name = "photocraft-compose"
 version = "0.24.6"
 dependencies = [
  "craft-cms",
+ "craft-develop",
  "criterion",
  "flate2",
  "photocraft-algo",
@@ -7173,6 +7188,7 @@ dependencies = [
  "photocraft-geom",
  "photocraft-io",
  "photocraft-paint",
+ "photocraft-plugins",
  "photocraft-raster",
  "photocraft-testkit",
  "photocraft-text",
@@ -7180,6 +7196,7 @@ dependencies = [
  "rayon",
  "serde_json",
  "tempfile",
+ "winsafe",
 ]
 
 [[package]]
@@ -7350,6 +7367,7 @@ name = "photocraft-io"
 version = "0.24.6"
 dependencies = [
  "blake3",
+ "chrono",
  "craft",
  "craft-affinity",
  "craft-cms",
@@ -7393,6 +7411,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "ttf-parser",
+ "web-time",
  "winapi-util",
  "zune-core",
  "zune-jpegxl",
@@ -7504,6 +7523,7 @@ name = "photocraft-text"
 version = "0.24.6"
 dependencies = [
  "base64 0.23.1",
+ "craft",
  "craft-font-catalog",
  "craft-font-manager",
  "craft-image-codecs",
@@ -7518,6 +7538,18 @@ dependencies = [
  "photocraft-raster",
  "rayon",
  "skrifa 0.47.0",
+]
+
+[[package]]
+name = "photocraft-ui-base"
+version = "0.24.6"
+dependencies = [
+ "craft",
+ "craft-i18n",
+ "egui",
+ "log",
+ "photocraft-text",
+ "sys-locale",
 ]
 
 [[package]]
@@ -7556,6 +7588,7 @@ dependencies = [
  "photocraft-raw",
  "photocraft-testkit",
  "photocraft-text",
+ "photocraft-ui-base",
  "photocraft-vector",
  "rayon",
  "robius-share",

@@ -41,6 +41,9 @@ use crate::blocks::{enum_of, get_desc, num};
 #[cfg(test)]
 #[path = "smart_map/halftone_tests.rs"]
 mod halftone_tests;
+#[cfg(test)]
+#[path = "smart_map/negative_seed_tests.rs"]
+mod negative_seed_tests;
 
 #[path = "camera_raw_map.rs"]
 mod camera_raw;
@@ -379,5 +382,7 @@ pub fn uuid_from(seed: &[u8]) -> String {
     format!("{}-{}-{}-{}-{}", &x[..8], &x[8..12], &x[12..16], &x[16..20], &x[20..32])
 }
 
+#[cfg(test)]
+mod levels_auto_flag_tests;
 #[cfg(test)]
 mod tests;

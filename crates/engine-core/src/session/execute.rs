@@ -43,6 +43,9 @@ impl Session {
         if id == "layer.setProps" {
             crate::cmd::table::model::layer_menu::refuse_locks_in_indexed(self, params)?;
         }
+        if id == "slice.combine" {
+            crate::slice_cmds::precheck_combine(params)?;
+        }
         // The one place New Group and Group from Layers refuse a Mode the document greys (#18278): `execute` and
         // `precheck` both come through here.
         if id == "layer.new.group" || id == "layer.new.groupFromLayers" {
@@ -91,12 +94,20 @@ impl Session {
     }
 
     /// What `dispatch` checks once the params are valid, before a floating selection drops (so a
-    /// refused command leaves it floating) and again after: the precondition (on a named layer
-    /// for commands that take one), a job running on the document, a hidden target, then the
+    /// refused command leaves it floating) and again after: a hidden layer the Edit commands and
+    /// filters would change, the precondition (on a named layer for commands that take one), a job
+    /// running on the document, a hidden target of the painting tools and Move, a refusal
+    /// that would otherwise come after the drop (Black & White, Shadows/Highlights, a Levels
+    /// pick in CMYK or Lab), then the
     /// engine crates' `admit` hooks (the Magic Eraser's colour-mode alert). The run params (the Channels panel's target filled in) when it
     /// may run.
     pub(crate) fn admit(&mut self, id: &str, spec: &commands::CommandSpec, params: &Value) -> Result<Value> {
         let run_params = channel_cmds::inject_target(self, id, commands::inject_kind(id, params.clone()));
+        // Before the checks of the layer's kind: showing the layer comes first (#27088).
+        if let Some(why) = hidden_target::menu_refusal(self, id, params) {
+            // Greyed, so automation gets `command_disabled`; the message stays the bare alert text.
+            return Err(EngineError::Automation { code: crate::error::AutomationErrorCode::CommandDisabled, message: why.into() });
+        }
         if let Some(why) = color_channels::refusal(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), why));
         }
@@ -107,9 +118,21 @@ impl Session {
         if let Some(why) = self.job_conflict(id, spec.journal) {
             return Err(EngineError::Disabled(id.to_string(), why));
         }
+        // The last channel of a Multichannel document stays: refused here, before dispatch drops a floating selection.
+        channel_cmds::refuse_last_channel_call(self, id, &run_params)?;
+        // Checked here and not in the precondition, which menus ask while they draw.
+        if id == "file.revert"
+            && let Some(why) = crate::file_cmds::revert_refusal(self)
+        {
+            return Err(EngineError::Disabled(id.to_string(), why));
+        }
         // Painting on or moving a hidden layer is refused, as in Photoshop (#571).
         if let Some(why) = hidden_target::refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
+        }
+        // An empty Box Blur target is refused before dispatch drops a floating selection (#27243).
+        if id == crate::filters::BOX_BLUR_ID && crate::float_cmds::drops_for(self, id) {
+            crate::filters::box_blur_empty_refusal(self, &run_params)?;
         }
         // An empty Black & White target stays enabled, but must refuse before dispatch drops a
         // floating selection: dropping it would move the selection and add a History step.
@@ -117,20 +140,44 @@ impl Session {
         if id == crate::adjust_cmds::BLACK_WHITE_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::black_white_refusal(self, &run_params)?;
         }
-        // Crystallize on an empty layer likewise (#27719).
-        if id == "filter.pixelate.crystallize" && crate::float_cmds::drops_for(self, id) {
-            crate::filters::crystallize_refusal(self, &run_params)?;
+        // The filters that need pixels, on an empty layer likewise (#27719, #30223, #31760).
+        if crate::filters::requires_pixels(id) && crate::float_cmds::drops_for(self, id) {
+            crate::filters::empty_layer_refusal(self, &run_params)?;
         }
         if id == crate::adjust_cmds::SHADOWS_HIGHLIGHTS_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::shadows_highlights_refusal(self, &run_params)?;
+        }
+        // A Levels pick in a CMYK or Lab document that cannot move its target refuses likewise (#25748).
+        if id == "image.adjustments.levels" && crate::float_cmds::drops_for(self, id) {
+            crate::adjust_params::levels_pick_refusal(self, &run_params)?;
+        }
+        // Posterize on an empty layer likewise (#25893).
+        if id == crate::adjust_cmds::POSTERIZE_ID && crate::float_cmds::drops_for(self, id) {
+            crate::adjust_cmds::posterize_empty_refusal(self, &run_params)?;
         }
         // Selective Color on an empty pixel layer likewise (#26545).
         if id == crate::adjust_cmds::SELECTIVE_COLOR_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::selective_color_refusal(self, &run_params)?;
         }
+        // Threshold on an empty pixel layer likewise (#26665).
+        if id == crate::adjust_cmds::THRESHOLD_ID && crate::float_cmds::drops_for(self, id) {
+            crate::adjust_cmds::threshold_refusal(self, &run_params)?;
+        }
         // Content-Aware Fill on a locked layer likewise (#23469).
         if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
             crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
+        }
+        // Auto Tone with an algorithm it doesn't know, or one the document's mode can't use, likewise (#28043).
+        if id == "image.autoTone" {
+            crate::edit_cmds::auto_tone_kind(self, &run_params)?;
+        }
+        // Trim based on Transparent pixels over a visible Background likewise (#26687).
+        if id == "image.trim" && crate::float_cmds::drops_for(self, id) {
+            crate::image_cmds::trim_refusal(self, &run_params)?;
+        }
+        // Make Selection with a wrong `subpaths` list likewise (#29267).
+        if crate::float_cmds::drops_for(self, id) {
+            crate::vector_cmds::make_selection_subpaths_refusal(self, id, params)?;
         }
         // A document with no room for another channel likewise (#29077).
         if crate::float_cmds::drops_for(self, id) {
@@ -158,8 +205,8 @@ impl Session {
         commands::find(id).is_some_and(|spec| self.spec_disabled_reason(spec, id, params).is_none())
     }
 
-    /// Why the command can't run now (None = it can): its own precondition, or a background job
-    /// running on the active document.
+    /// Why the command can't run now (None = it can): a hidden target layer (#10476, #27088), its own
+    /// precondition, or a background job running on the active document.
     pub fn disabled_reason(&self, id: &str) -> Option<String> {
         self.disabled_reason_with(id, &Value::Null)
     }
@@ -175,7 +222,10 @@ impl Session {
 
     /// [`Self::disabled_reason_with`] for the catalogue entry `spec` of `id`.
     fn spec_disabled_reason(&self, spec: &commands::CommandSpec, id: &str, params: &Value) -> Option<String> {
-        self.precondition(spec, &channel_cmds::inject_target(self, id, params.clone())).err().or_else(|| self.job_conflict(id, spec.journal))
+        hidden_target::menu_refusal(self, id, params)
+            .map(String::from)
+            .or_else(|| self.precondition(spec, &channel_cmds::inject_target(self, id, params.clone())).err())
+            .or_else(|| self.job_conflict(id, spec.journal))
     }
 
     /// Why a background job on the active document stops `id` now, if one does. The Frame tool's
@@ -193,6 +243,11 @@ impl Session {
         }
         if self.names_existing_layer(spec.id, params) {
             return Ok(());
+        }
+        if !params.is_null()
+            && let Some(r) = channel_cmds::removal_call_enabled(self, spec.id)
+        {
+            return r;
         }
         if let Some(r) = crate::type_dynamic_cmds::enabled_for_layer(self, spec.id, params) {
             return r;
@@ -234,6 +289,11 @@ impl Session {
             let d = self.active().ok_or_else(|| "no document open".to_string())?;
             return if d.selected_layers().is_empty() { Err("no layer selected".into()) } else { Ok(()) };
         }
+        // A call can name its target, which decides whether Paste Into and Paste Outside need a
+        // shown active layer; the menu (no params) reads the Channels panel's (#29687).
+        if matches!(spec.id, "edit.pasteSpecial.pasteInto" | "edit.pasteSpecial.pasteOutside") {
+            return crate::extra_cmds::paste_into_ready(self, params);
+        }
         // An explicit `rect` defines a pattern directly without reading the active selection.
         if spec.id == "edit.definePattern" && params.get("rect").and_then(Value::as_array).is_some_and(|a| a.len() == 4) {
             self.active().ok_or_else(|| "no document open".to_string())?;
@@ -244,6 +304,11 @@ impl Session {
         if spec.id == "layer.layerStyle.scaleEffects" && params.get("layer").is_some_and(|l| !l.is_null()) {
             return crate::layer_menu_cmds::has_effects(self);
         }
+        // Merge Down naming its layer (a script or an action) is not refused for the state of the pair; only the menu
+        // entry and a call without `layer` are (#27146).
+        if spec.id == "layer.mergeDown" && params.get("layer").is_some_and(|l| !l.is_null()) {
+            return crate::active_layer_of(self).map(|_| ());
+        }
         // Align To = Canvas (#10337 / PR #10358): an explicit `to: "canvas"` aligns one layer to the
         // canvas, so it needs only a document and one selected layer; the menu (no `to`) keeps the
         // two-layer rule.
@@ -251,11 +316,24 @@ impl Session {
             let d = self.active().ok_or_else(|| "no document open".to_string())?;
             return if d.selected_layers().is_empty() { Err("no layer selected".into()) } else { Ok(()) };
         }
+        if let Some(why) = indexed_filter_refusal(self, spec.id, params) {
+            return Err(why.into());
+        }
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
             return Err(why.into());
         }
+        if sharpen_edges_refused(self, spec.id, params) {
+            return Err("not available in 32-bit documents".into());
+        }
         if let Some(why) = commands::fill_several_layers_refusal(self, spec.id, params) {
             return Err(why.into());
+        }
+        // A catalogue request reads no pixels, even if the current layer cannot be filtered.
+        if crate::gallery_cmds::is_catalogue_query(spec.id, params) {
+            return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
+        }
+        if let Some(why) = crate::gallery_cmds::mode_refusal(self, spec.id, params) {
+            return Err(why);
         }
         // A named layer is converted whatever else is selected; the menu (no params) is greyed
         // with several layers selected (#17306).
@@ -299,6 +377,16 @@ impl Session {
             let target = commands::explicit_layer(self, params).map_err(|e| e.to_string())?;
             return crate::vector_cmds::shape_attributes_paste_refusal(self, target.as_slice());
         }
+        // Group Layers naming an existing layer is judged on that layer, as the call runs it (the layer
+        // temporarily active), so an enablement query (no temporary activation) agrees with it: naming
+        // another layer groups it while only the Background is selected (#27147).
+        if spec.id == "layer.groupLayers"
+            && params.get("layer").is_some_and(|l| !l.is_null())
+            && let Ok(Some(target)) = commands::explicit_layer(self, params)
+            && self.active().is_some_and(|d| d.doc.layer(target).is_some())
+        {
+            return crate::layer_multi_cmds::can_group_named_layer(self, target);
+        }
         // Copy Shape Attributes naming its layer likewise copies that shape layer whatever is active
         // or selected.
         if spec.id == "layer.copyShapeAttributes" && params.get("layer").is_some_and(|l| !l.is_null()) {
@@ -316,6 +404,9 @@ impl Session {
             .or_else(|| smart_cmds::explicit_convert_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_replace_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_export_enabled(self, spec.id, params))
+            .or_else(|| crate::layer_menu_cmds::explicit_mask_from_transparency_enabled(self, spec.id, params))
+            .or_else(|| crate::slice_cmds::combine_enabled(self, spec.id, params))
+            .or_else(|| crate::slice_cmds::arrange_enabled(self, spec.id, params))
             .unwrap_or_else(|| (spec.enabled)(self))
     }
 
@@ -548,7 +639,7 @@ impl Session {
             && let (Some(view), Some(from)) = (view_before_mode, from)
         {
             let redo = channel_cmds::RedoView::ChangeMode { before: channel_cmds::color_count(&before), after: channel_cmds::color_count(&st.doc) };
-            channel_cmds::keep_step_view(st, from, view, Some(redo));
+            channel_cmds::keep_step_view(st, from, Some(view), Some(redo));
         }
         st.note_moved_samplers(&samplers_before);
         // The state the edit made keeps the symmetry in force, so Undo puts back one it moved and
@@ -609,6 +700,39 @@ fn makes_selection(params: &Value) -> bool {
     params.get("edits").and_then(Value::as_array).is_some_and(|edits| {
         edits.iter().any(|e| matches!(e.get("tool").and_then(Value::as_str), Some("quick" | "brush" | "lasso" | "object" | "subject" | "invert")))
     })
+}
+
+/// Last Filter repeats on the current target. Only RGB pixels have the measured depth restriction (#30251).
+fn sharpen_edges_refused(s: &Session, id: &str, params: &Value) -> bool {
+    const EDGES: &str = "filter.sharpen.sharpenEdges";
+    if !matches!(id, EDGES | "filter.lastFilter")
+        || !s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Rgb && st.doc.depth == photocraft_color::SampleType::F32)
+    {
+        return false;
+    }
+    if id == EDGES {
+        return channel_cmds::gray_target(params).is_none();
+    }
+    // A repeat is redirected before dispatch, so resolve the target as the repeated filter does.
+    crate::filters::repeat_last_filter(s, id, params)
+        .is_some_and(|(filter, p)| filter == EDGES && channel_cmds::gray_target(&channel_cmds::inject_target(s, EDGES, p)).is_none())
+}
+
+/// The image of an Indexed Color document takes no filter: the whole Filter menu is greyed there
+/// (#27244). An alpha channel or the Quick Mask, which hold no palette colours, still take the
+/// filters that draw into the targeted channel, and catalogue queries answer. The filters that
+/// act on the image layer whatever is targeted (the Render filters Flame, Picture Frame and Tree,
+/// `render_cmds::draw`; Convert for Smart Filters, which wraps the layer; Vanishing Point) ignore
+/// a channel target, so it is no exception for them.
+fn indexed_filter_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
+    let lists = id.ends_with(".list") || (id == "filter.filterGallery" && params.get("list").and_then(Value::as_bool) == Some(true));
+    let draws_into_channel = channel_cmds::is_channel_target(params)
+        && !matches!(
+            id,
+            "filter.render.flame" | "filter.render.pictureFrame" | "filter.render.tree" | "filter.convertForSmartFilters" | "filter.vanishingPoint"
+        );
+    (id.starts_with("filter.") && !lists && !draws_into_channel && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Indexed))
+        .then_some("not available in Indexed Color mode")
 }
 
 /// A Bitmap document holds only black and white, so Photoshop greys out its filters and its
@@ -713,3 +837,7 @@ mod bitmap_mode_tests {
         assert!(s.execute("image.adjustments.colorLookup.list", json!({})).is_ok());
     }
 }
+
+#[cfg(test)]
+#[path = "../box_blur_indexed_tests.rs"]
+mod box_blur_indexed_tests;
