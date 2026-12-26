@@ -847,7 +847,7 @@ fn plugins_page(rules: &mut BTreeMap<String, SettingRule>) {
     }
 }
 
-/// Preferences › Workspace (#26014): the panel and tab settings in Options, the narrow options bar in More Options, as in
+/// Preferences › Workspace (#26014): the panel, tab and menu alignment settings in Options, the narrow options bar in More Options, as in
 /// the reference application, and PhotoCraft's own Remember workspace changes untitled below both. Groups show in the
 /// order of their first row, so `prefs::Workspace` lists its fields in this order. Each renamed row keeps its old label
 /// as a search word: Search matches one run of text, and "Auto collapse icon panels" is not inside the new label.

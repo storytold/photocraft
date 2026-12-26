@@ -96,6 +96,8 @@ fn the_workspace_page_offers_the_checkbox_last_in_options_on_windows_only() -> R
     };
     let large_tabs = top("Large tabs").expect("Large Tabs");
     let more_options = top("Enable narrow options bar").expect("the first row of More Options");
-    assert_eq!(top(LABEL).is_some_and(|align| large_tabs < align && align < more_options), cfg!(target_os = "windows"));
+    let align = top(LABEL);
+    assert_eq!(align.is_some(), cfg!(target_os = "windows"));
+    assert!(align.is_none_or(|align| large_tabs < align && align < more_options), "{large_tabs} {align:?} {more_options}");
     Ok(())
 }
