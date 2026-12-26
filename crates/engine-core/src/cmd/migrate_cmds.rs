@@ -46,9 +46,13 @@ fn migrate(s: &mut Session, p: &Value) -> Result<Value> {
     // Tool presets are a flat list. Read them like the launch loader does (entry by entry, checked
     // names), and keep the library within its cap, so what we import survives a restart.
     let mut tool_presets = Vec::new();
-    if let Some(arr) = v.get("tool_presets").cloned() {
+    let first = v.get("tool_presets").filter(|list| !list.is_null()).cloned();
+    let later = v.get("tool_presets_same_name").filter(|list| !list.is_null());
+    if first.is_some() || later.is_some() {
         let room = crate::presets::tools::MAX_PRESETS.saturating_sub(ps.tool_presets.len());
-        let file = crate::presets::tools::with_same_names(crate::presets::tools::load(arr), &v["tool_presets_same_name"]);
+        // The settings leave out a first list that is the built-in set.
+        let first = first.map_or_else(crate::presets::tools::builtin, crate::presets::tools::load);
+        let file = crate::presets::tools::with_same_names(first, later.unwrap_or(&Value::Null));
         for t in new_tool_presets(&ps.tool_presets, file) {
             if tool_presets.len() >= room {
                 break;
@@ -241,6 +245,24 @@ mod tests {
             assert_eq!(r["added"]["toolPresets"], added);
             assert_eq!(s.presets().tool_presets, [ink(20.0), ink(80.0)]);
         }
+        let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn migrating_reads_same_named_tool_presets_next_to_a_left_out_built_in_list() {
+        use crate::prefs::SavedPrefsExt;
+        let file = std::env::temp_dir().join(format!("pc-migrate-left-out-{}.json", std::process::id()));
+        let mut source = crate::session();
+        let mut own = source.presets().tool_presets[0].clone();
+        own.options = json!({"own": true});
+        source.presets_mut().tool_presets.insert(3, own.clone());
+        let saved = source.saved_prefs().presets;
+        assert!(saved.get("tool_presets").is_none());
+        std::fs::write(&file, json!({"presets": saved}).to_string()).unwrap();
+        let mut s = crate::session();
+        let r = s.execute("edit.presets.migratePresets", json!({"path": file.to_string_lossy()})).unwrap();
+        assert_eq!(r["added"]["toolPresets"], 1);
+        assert!(s.presets().tool_presets.contains(&own));
         let _ = std::fs::remove_file(file);
     }
 

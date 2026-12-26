@@ -35,7 +35,83 @@ pub(crate) fn row_parts(key: &str) -> (String, Option<usize>) {
     {
         return (name, Some(occurrence));
     }
+    if let Some(encoded) = key.strip_prefix("tool-row:")
+        && let Ok((name, occurrence, _)) = serde_json::from_str::<(String, usize, bool)>(encoded)
+    {
+        return (name, Some(occurrence));
+    }
     (key.to_owned(), None)
+}
+
+/// The key the Tool Presets panel gives the row `key` for one pass, when `key` has come to stand for another preset
+/// ([`take_moved_rows`]).
+pub(crate) fn moved_row_key(key: &str) -> String {
+    let (name, occurrence) = row_parts(key);
+    format!("tool-row:{}", json!([name, occurrence.unwrap_or(0), true]))
+}
+
+/// The tool preset list as last seen.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ToolRows {
+    revision: Option<(u64, u64)>,
+    changes: u64,
+    rows: Vec<ToolPreset>,
+}
+
+impl ToolRows {
+    /// How often the list changed, as [`rows_changes`] last counted.
+    pub(crate) fn changes(&self) -> u64 {
+        self.changes
+    }
+}
+
+/// A number that moves when the tool preset list changes, unlike [`revision`], which every kind of preset moves: a
+/// right-click that applies a Gradient preset sets the current gradient.
+pub(crate) fn rows_changes(app: &mut PhotocraftApp) -> u64 {
+    let now = revision(app);
+    let seen = &mut app.ui.presets_ui.tool_rows;
+    if seen.revision != Some(now) {
+        let rows = &app.session.presets().tool_presets;
+        let first = seen.revision.is_none();
+        if first || seen.revision.is_some_and(|(source, _)| source != now.0) || seen.rows != *rows {
+            seen.changes += u64::from(!first);
+            seen.rows.clone_from(rows);
+        }
+        seen.revision = Some(now);
+    }
+    seen.changes
+}
+
+/// The keys that stand for another preset than when the Tool Presets panel was last drawn, once: a row of the same name
+/// before them was deleted, say.
+pub(crate) fn take_moved_rows(app: &mut PhotocraftApp) -> std::collections::HashSet<String> {
+    let changes = rows_changes(app);
+    let ui = &mut app.ui.presets_ui;
+    if ui.tool_rows_drawn.as_ref().is_some_and(|drawn| drawn.changes == changes) {
+        return Default::default();
+    }
+    let Some(drawn) = ui.tool_rows_drawn.replace(ui.tool_rows.clone()) else { return Default::default() };
+    let before: std::collections::HashMap<String, &ToolPreset> = keyed(&drawn.rows).collect();
+    keyed(&ui.tool_rows.rows).filter(|(key, row)| before.get(key).is_some_and(|old| old != row)).map(|(key, _)| key).collect()
+}
+
+/// Every preset of `rows` with its [`row_key`].
+fn keyed(rows: &[ToolPreset]) -> impl Iterator<Item = (String, &ToolPreset)> {
+    let mut counts = std::collections::HashMap::<&str, usize>::new();
+    rows.iter().map(move |preset| {
+        let count = counts.entry(&preset.name).or_default();
+        let key = row_key(&preset.name, *count);
+        *count += 1;
+        (key, preset)
+    })
+}
+
+/// Notes the row `name` a right-click menu is open on, with the [`rows_changes`] at its opening: a menu that stays open
+/// on the same row keeps its first note.
+pub(crate) fn observe_menu(stamp: &mut Option<(String, u64)>, name: &str, changes: u64) {
+    if !stamp.as_ref().is_some_and(|(target, _)| target == name) {
+        *stamp = Some((name.to_owned(), changes));
+    }
 }
 
 /// A selected row and its uniqueness at the time its key was captured.
@@ -195,17 +271,9 @@ pub(crate) fn clear_other_tool_selection(app: &mut PhotocraftApp) {
 pub(crate) fn listed(app: &PhotocraftApp) -> Vec<(String, String)> {
     let only = super::current_tool_only(app);
     let current = app.ui.tool;
-    let mut counts = std::collections::HashMap::<&str, usize>::new();
-    app.session
-        .presets()
-        .tool_presets
-        .iter()
-        .filter_map(|preset| {
-            let count = counts.entry(&preset.name).or_default();
-            let key = row_key(&preset.name, *count);
-            *count += 1;
-            (!only || Tool::from_name(&preset.tool) == Some(current)).then(|| (key, preset.tool.clone()))
-        })
+    keyed(&app.session.presets().tool_presets)
+        .filter(|(_, preset)| !only || Tool::from_name(&preset.tool) == Some(current))
+        .map(|(key, preset)| (key, preset.tool.clone()))
         .collect()
 }
 

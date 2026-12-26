@@ -1499,8 +1499,22 @@ pub(crate) fn tool_preset_row_run(app: &mut PhotocraftApp, ctx: &egui::Context, 
 /// menu. Current Tool Only lists the current tool's presets.
 pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     tool_presets::reconcile_selection(app);
+    // A key that now stands for another preset gets a different one for a pass, so an open inline rename ends as for a
+    // deleted row instead of renaming the row that took its place.
+    let real = super::region_versions::real_pass(ui);
+    let moved = if real { tool_presets::take_moved_rows(app) } else { Default::default() };
+    let changes = tool_presets::rows_changes(app);
     let only = current_tool_only(app);
-    let presets = tool_presets::listed(app);
+    let mut presets = tool_presets::listed(app);
+    for (key, _) in presets.iter_mut().filter(|(key, _)| moved.contains(key)) {
+        *key = tool_presets::moved_row_key(key);
+    }
+    // The row the right-click menu is open on, as the list was then. A new right-click starts anew.
+    let kept = app.ui.presets_ui.tool_row_menu.take().filter(|_| !ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary)));
+    // While a menu is open the rows are asked for in every pass, which tells when it has closed.
+    let menu_open = kept.is_some();
+    let menu = std::cell::RefCell::new(kept);
+    let menu_seen = std::cell::Cell::new(!real || !moved.is_empty());
     let source = PresetSource::new(presets.as_slice(), PresetFns::new(tool_preset_rows));
     // The footer's closure is `Fn`, so the check box's value goes through a cell.
     let flag = std::cell::Cell::new(only);
@@ -1521,15 +1535,37 @@ pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         leading: Some(Box::new(leading)),
         list_style: Some(list_style),
         list_columns: Some(tool_presets_columns(style, &Env::of(ui))),
-        row_items: Some(Box::new(|key: &PresetKey| tool_preset_row_items(&presets, key))),
+        row_items: Some(Box::new(|key: &PresetKey| {
+            if let PresetKey::Item(name) = key {
+                menu_seen.set(true);
+                tool_presets::observe_menu(&mut menu.borrow_mut(), name, changes);
+            }
+            tool_preset_row_items(&presets, key)
+        })),
         row_menu: PresetRowMenu::Host,
-        host_version: Some(version.finish()),
+        host_version: (!menu_open).then(|| version.finish()),
         // A right-click below the rows opens nothing, as in the reference application (#19815).
         row_menu_needs_row: true,
         ..Look::default()
     };
     let panel = ui.max_rect();
-    let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, TOOL_PRESETS, &source, look);
+    let (mut events, keys) = show(&mut app.ui.presets_ui, zone, ui, TOOL_PRESETS, &source, look);
+    let menu = menu.into_inner().filter(|_| menu_seen.get());
+    if !moved.is_empty() {
+        // What the user picked was aimed at the rows before the change.
+        events.retain(|event| matches!(event, PresetEvent::Footer(PresetFooterEvent::New)));
+        ui.ctx().request_repaint();
+    }
+    let picked = events.iter().find_map(|event| match event {
+        PresetEvent::Menu { target: PresetKey::Item(name), .. } => Some(name),
+        _ => None,
+    });
+    let stale = picked.is_some_and(|name| menu.as_ref().is_none_or(|(target, then)| target != name || *then != changes));
+    app.ui.presets_ui.tool_row_menu = menu.filter(|_| picked.is_none());
+    if stale {
+        events.retain(|event| !matches!(event, PresetEvent::Menu { .. }));
+        report_stale_tool_preset(app);
+    }
     keys_to_canvas_after_click(ui, panel);
     remember_current_tool_only(app, flag.get());
     apply(app, ui.ctx(), TOOL_PRESETS, &[], &keys, events);

@@ -66,8 +66,8 @@ pub(super) struct PickerProps {
     only: bool,
     /// The presets listed, as (name, tool name).
     presets: Vec<(String, String)>,
-    /// Source and write count at render time.
-    revision: (u64, u64),
+    /// [`tool_presets::rows_changes`] at render time.
+    changes: u64,
     /// The selected tool preset, which the list highlights.
     selected: Option<String>,
     /// The gear menu's rows: the Tool Presets panel menu's, with its enabled and checked states (#16797).
@@ -88,7 +88,8 @@ impl PickerProps {
             open: app.ui.tool_preset_picker,
             only: current_tool_only(app),
             presets: if app.ui.tool_preset_picker { tool_presets::listed(app) } else { Vec::new() },
-            revision: tool_presets::revision(app),
+            // [`raw_keys`] brings it up to date before every frame.
+            changes: app.ui.presets_ui.tool_rows.changes(),
             selected: app.ui.presets_ui.selected.get("toolPresets").cloned(),
             gear: if app.ui.tool_preset_picker { tool_presets_menu_entries(app) } else { Vec::new() },
             size: app.ui.tool_preset_picker_size,
@@ -111,16 +112,9 @@ pub(super) enum PickerEvent {
     /// panel menu does.
     Command(ToolPresetsCommand),
     /// A row of a preset's right-click menu was picked: the browser key and command (#19787).
-    RowMenu(String, String, (u64, u64)),
+    RowMenu(String, String, u64),
     /// The picker was shown at this size, in points, other than the one last reported (#19786).
     Size(egui::Vec2),
-}
-
-/// Preserve the opening revision while the browser reports the same requested target.
-fn observe_menu(stamp: &mut Option<(String, (u64, u64))>, name: &str, revision: (u64, u64)) {
-    if !stamp.as_ref().is_some_and(|(target, _)| target == name) {
-        *stamp = Some((name.to_owned(), revision));
-    }
 }
 
 /// Where the picker's key state is stored between passes.
@@ -135,8 +129,8 @@ struct KeyState {
     popover: Option<egui::Id>,
     controls: Vec<egui::Id>,
     reveal: Option<String>,
-    /// The actual context-menu target and revision when its request first appeared.
-    menu_stamp: Option<(String, (u64, u64))>,
+    /// The actual context-menu target and [`tool_presets::rows_changes`] when its request first appeared.
+    menu_stamp: Option<(String, u64)>,
 }
 
 /// Whether `key` is a letter or a digit key.
@@ -152,6 +146,7 @@ fn key_is(key: egui::Key, letter: bool) -> bool {
 /// list's focus given up for them. Enter closes the picker; Escape is its own close.
 pub(crate) fn raw_keys(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
     tool_presets::reconcile_selection(app);
+    tool_presets::rows_changes(app);
     if !app.ui.tool_preset_picker {
         return;
     }
@@ -252,7 +247,7 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
         let key = opener.id.with("tool-preset-picker");
         let mut state: PresetState<PresetKey> = ui.ctx().data(|d| d.get_temp(key)).unwrap_or_default();
         // The browser calls row_items for the requested target, including keyboard and
-        // accessibility requests. Keep the first revision until that target is gone.
+        // accessibility requests. Keep the first note until that target is gone.
         let menu_stamp = RefCell::new(kept.menu_stamp.take());
         let menu_seen = Cell::new(false);
         let reveal = kept.reveal.take();
@@ -318,7 +313,7 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                                     .row_items(|key: &PresetKey| {
                                         if let PresetKey::Item(name) = key {
                                             menu_seen.set(true);
-                                            observe_menu(&mut menu_stamp.borrow_mut(), name, props.revision);
+                                            tool_presets::observe_menu(&mut menu_stamp.borrow_mut(), name, props.changes);
                                         }
                                         tool_preset_row_items(presets, key)
                                     })
@@ -412,10 +407,10 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
         }
         kept.menu_stamp = if menu_seen.get() { menu_stamp.into_inner() } else { None };
         if let Some((name, command)) = row_menu
-            && let Some((target, revision)) = kept.menu_stamp.take()
+            && let Some((target, changes)) = kept.menu_stamp.take()
             && target == name
         {
-            events.push(PickerEvent::RowMenu(name, command, revision));
+            events.push(PickerEvent::RowMenu(name, command, changes));
         }
     }
     if !open {
@@ -529,8 +524,8 @@ pub(super) fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, event: PickerE
         PickerEvent::Command(command) => {
             let _ = tool_presets_run(app, ctx, &CommandRef::from(command));
         }
-        PickerEvent::RowMenu(name, command, revision) => {
-            if revision == tool_presets::revision(app) {
+        PickerEvent::RowMenu(name, command, changes) => {
+            if changes == tool_presets::rows_changes(app) {
                 tool_preset_row_run(app, ctx, &name, &command);
             } else {
                 report_stale_tool_preset(app);
@@ -547,16 +542,16 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn menu_stamp_keeps_the_first_revision_for_the_same_target() {
+    fn menu_stamp_keeps_the_first_note_for_the_same_target() {
         let mut stamp = None;
-        observe_menu(&mut stamp, "Ink", (1, 2));
-        observe_menu(&mut stamp, "Ink", (1, 3));
-        assert_eq!(stamp, Some(("Ink".into(), (1, 2))));
-        observe_menu(&mut stamp, "Other", (1, 3));
-        assert_eq!(stamp, Some(("Other".into(), (1, 3))));
+        tool_presets::observe_menu(&mut stamp, "Ink", 2);
+        tool_presets::observe_menu(&mut stamp, "Ink", 3);
+        assert_eq!(stamp, Some(("Ink".into(), 2)));
+        tool_presets::observe_menu(&mut stamp, "Other", 3);
+        assert_eq!(stamp, Some(("Other".into(), 3)));
         stamp = None;
-        observe_menu(&mut stamp, "Ink", (1, 3));
-        assert_eq!(stamp, Some(("Ink".into(), (1, 3))));
+        tool_presets::observe_menu(&mut stamp, "Ink", 3);
+        assert_eq!(stamp, Some(("Ink".into(), 3)));
     }
 
     #[test]
@@ -564,17 +559,19 @@ mod tests {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
         app.session.presets_mut().tool_presets =
             [10, 80].map(|size| ToolPreset { name: "Ink".into(), tool: "brush".into(), options: json!({"size": size}) }).into();
-        let revision = tool_presets::revision(&app);
+        let changes = tool_presets::rows_changes(&mut app);
         let key = tool_presets::row_key("Ink", 1);
         app.run("tool.presets.edit", json!({"action": "delete", "preset": "Ink", "occurrence": 0})).unwrap();
         let ctx = app.ctx().clone();
-        let command = CommandRef::from(ToolPresetsCommand::Delete).id.to_string();
-        apply(&mut app, &ctx, PickerEvent::RowMenu(key, command.clone(), revision));
-        assert!(!app.ui.presets_ui.selected.contains_key("toolPresets"));
+        let command = CommandRef::from(ToolPresetsCommand::Rename).id.to_string();
+        apply(&mut app, &ctx, PickerEvent::RowMenu(key, command.clone(), changes));
+        let dialog_open = |app: &PhotocraftApp| app.framework.dialogs.get::<craft::ui::patterns::form_dialogs::HostedParamDialog>().is_some();
+        assert!(!dialog_open(&app));
         assert!(app.ui.status_error, "the dropped pick is reported");
-        let revision = tool_presets::revision(&app);
-        apply(&mut app, &ctx, PickerEvent::RowMenu("Ink".into(), command, revision));
-        assert_eq!(app.ui.presets_ui.selected.get("toolPresets").map(String::as_str), Some("Ink"));
-        assert!(tool_presets::selection_is_current(&app));
+        let changes = tool_presets::rows_changes(&mut app);
+        // A write to another kind of preset moves no row.
+        app.session.presets_mut().pattern = None;
+        apply(&mut app, &ctx, PickerEvent::RowMenu("Ink".into(), command, changes));
+        assert!(dialog_open(&app), "the row's own command runs");
     }
 }
