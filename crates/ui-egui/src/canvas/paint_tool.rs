@@ -806,12 +806,18 @@ impl CanvasTool for PaintTool<'_> {
             // (Build-up) were not measured and keep the discard, as do Mixer Brush and the other cancel reasons.
             // An Art History Brush stroke is kept with a mouse and a pen (#31976).
             // A mouse Pencil stroke is kept the same way as a Brush one (#33021); the Pencil has no Airbrush.
+            // A mouse Eraser stroke is kept the same way (#33097); its Pencil and Block modes have no Airbrush, so a
+            // setting left from Brush mode does not count. Erase to History runs as the History Brush and is discarded.
             let mouse = app.stylus.feed.get().is_none();
-            let keep_brush = mouse && !app.session.tools.brush.build_up;
+            let airbrush = app.session.tools.brush.build_up;
             let keeps = |stroke: &PaintStroke| match stroke.tool {
                 Tool::ArtHistoryBrush => true,
-                Tool::Brush => !stroke.pen && keep_brush,
+                Tool::Brush => mouse && !stroke.pen && !airbrush,
                 Tool::Pencil => !stroke.pen && mouse,
+                Tool::Eraser => {
+                    let no_airbrush = crate::eraser_ui::pencil_mode(app, stroke.tool) || crate::eraser_ui::block_mode(app, stroke.tool);
+                    mouse && !stroke.pen && (no_airbrush || !airbrush)
+                }
                 _ => false,
             };
             match state.stroke.take() {
@@ -821,7 +827,7 @@ impl CanvasTool for PaintTool<'_> {
                     app.trail = None;
                     crate::selection_brush_preview::clear(app);
                 }
-                // As `release` ends it. A Brush or Pencil ⇧-click already holds its connecting point in the stroke's
+                // As `release` ends it. A Brush, Pencil or Eraser ⇧-click already holds its connecting point in the stroke's
                 // points (`background_connection` is only the Background Eraser's), and the live stroke stays
                 // for `finish`, whose commit reads its seed.
                 Some(mut stroke) if reason == CancelReason::Escape && keeps(&stroke) => {
