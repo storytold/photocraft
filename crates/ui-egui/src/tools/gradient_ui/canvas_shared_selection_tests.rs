@@ -163,18 +163,13 @@ fn a_canvas_stop_stays_selected_in_properties_until_it_is_deleted_and_undo_does_
 }
 
 #[test]
-fn a_properties_stop_stays_selected_on_the_canvas_until_it_is_deleted_and_undo_does_not_select_it_again() {
+fn deleting_a_properties_stop_and_undo_leave_none_selected_and_a_picked_one_is_the_canvas_ones() {
     let mut app = make_fill_app();
     // A click beside the line adds a middle stop (#17497).
     let beside = crate::gradient_ui::testing::above(&mut app, [20.0 + 160.0 / 3.0, 60.0], 15.0);
     click(&mut app, beside, Modifiers::NONE);
     let layer = fill_layer(&app);
     let mut h = props(app);
-    let end = marker(&h, "Color stop 3 of 3").center();
-    click_at(&mut h, end);
-    assert_eq!(selected(h.state(), layer), Some(StopRef::Color(2)), "Properties selects the end colour stop");
-    frame(h.state_mut());
-    assert_eq!(selected(h.state(), layer), Some(StopRef::Color(2)), "the canvas keeps the Properties selection");
     let middle = marker(&h, "Color stop 2 of 3");
     click_at(&mut h, middle.center());
     assert_eq!(selected(h.state(), layer), Some(StopRef::Color(1)));
@@ -194,6 +189,12 @@ fn a_properties_stop_stays_selected_on_the_canvas_until_it_is_deleted_and_undo_d
     assert_eq!(selected(h.state(), layer), None, "Properties undo does not revive an old index");
     assert!(!has_location(&h), "Properties remains unselected after undo");
     assert!(!has_delete_stop(&h), "undo leaves the restored stop unselected");
+
+    let end = marker(&h, "Color stop 3 of 3").center();
+    click_at(&mut h, end);
+    assert_eq!(selected(h.state(), layer), Some(StopRef::Color(2)), "Properties selects the end colour stop");
+    frame(h.state_mut());
+    assert_eq!(selected(h.state(), layer), Some(StopRef::Color(2)), "the canvas keeps the Properties selection");
 }
 
 #[test]

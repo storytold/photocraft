@@ -176,7 +176,7 @@ fn a_sample_that_is_cancelled_or_whose_target_changed_edits_nothing() {
 #[test]
 fn without_a_selected_colour_stop_alt_keeps_the_foreground_eyedropper() {
     let (mut app, _) = setup();
-    let mut picks_foreground = |app: &mut PhotocraftApp, what: &str| {
+    let picks_foreground = |app: &mut PhotocraftApp, what: &str| {
         app.session.tools.foreground = [1.0, 0.0, 0.0, 1.0];
         let rgb = expected(app, BESIDE);
         let was = before(app);
