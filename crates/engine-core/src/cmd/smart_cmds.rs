@@ -829,6 +829,8 @@ mod menu_enabled_selection_tests;
 #[cfg(test)]
 mod menu_lock_all_tests;
 #[cfg(test)]
+mod place_cmyk_lab_bounds_tests;
+#[cfg(test)]
 mod psd_embedded_kind_tests;
 #[cfg(test)]
 mod psd_library_link_tests;

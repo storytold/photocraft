@@ -57,6 +57,7 @@ fn assert_placed_bounds_and_pixels(s: &mut Session, id: LayerId, mode: ColorMode
         assert_eq!(layer_bounds(layer), Some(EXPECTED_RECT), "{label}: layer_bounds");
         assert_eq!(transform_bounds(doc, layer), EXPECTED_RECT, "{label}: Properties transform_bounds");
         let surf = layer.surface().expect("placed smart object cache");
+        assert!(surf.default_pixel().iter().all(|&v| v == 0.0), "{label}: default pixel must stay all zeros");
         assert_eq!(surf.content_bounds(), EXPECTED_RECT, "{label}: surface content_bounds");
         expected_converted_pixel(doc)
     };
@@ -125,5 +126,48 @@ fn place_bytes_in_cmyk_and_lab_8bit_keeps_exact_bounds() {
         let placed = crate::file_cmds::place_bytes(&mut s, "art.png", bytes.clone(), None, &json!({"smartObject": true})).unwrap();
         let id = LayerId(placed["layer"].as_u64().unwrap());
         assert_placed_bounds_and_pixels(&mut s, id, mode, &format!("{mode_str} place_bytes"));
+    }
+}
+
+#[test]
+fn placed_cmyk_and_lab_smart_object_with_twirl_keeps_bounds_inside_canvas() {
+    let bytes = opaque_png(200, 150, RGB_SAMPLE);
+    for mode_str in ["cmyk", "lab"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 800, "height": 600, "mode": mode_str, "depth": 8, "background": "white"})).unwrap();
+        let placed = crate::file_cmds::place_bytes(&mut s, "art.png", bytes.clone(), None, &json!({"smartObject": true})).unwrap();
+        let id = LayerId(placed["layer"].as_u64().unwrap());
+        s.execute("filter.distort.twirl", json!({"angle": 50})).unwrap();
+
+        let doc = &s.active().unwrap().doc;
+        let bounds = layer_bounds(doc.layer(id).unwrap()).expect("filtered layer bounds");
+        assert!(bounds.x0 > 0 && bounds.y0 > 0 && bounds.x1 < 800 && bounds.y1 < 600, "{mode_str} twirl bounds expanded to canvas: {bounds:?}");
+    }
+}
+
+#[test]
+fn placed_cmyk_and_lab_smart_object_with_average_keeps_visible_colour() {
+    let bytes = opaque_png(200, 150, RGB_SAMPLE);
+    for mode_str in ["cmyk", "lab"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 800, "height": 600, "mode": mode_str, "depth": 8, "background": "white"})).unwrap();
+        let placed = crate::file_cmds::place_bytes(&mut s, "art.png", bytes.clone(), None, &json!({"smartObject": true})).unwrap();
+        let id = LayerId(placed["layer"].as_u64().unwrap());
+        let (fmt, before) = {
+            let doc = &s.active().unwrap().doc;
+            let surf = doc.layer(id).unwrap().surface().unwrap();
+            (surf.format(), surf.read_region(Rect::new(400, 300, 401, 301)))
+        };
+        s.execute("filter.blur.average", json!({})).unwrap();
+
+        let doc = &s.active().unwrap().doc;
+        let surf = doc.layer(id).unwrap().surface().unwrap();
+        assert_eq!(surf.content_bounds(), EXPECTED_RECT, "{mode_str} average bounds");
+        let after = surf.read_region(Rect::new(400, 300, 401, 301));
+        let before_rgba = photocraft_raster::to_rgba(&fmt, &before);
+        let after_rgba = photocraft_raster::to_rgba(&fmt, &after);
+        for (ch, (&g, &e)) in after_rgba.iter().zip(&before_rgba).enumerate() {
+            assert!((g - e).abs() < 0.02, "{mode_str} average RGBA channel {ch}: got {after_rgba:?}, before {before_rgba:?}");
+        }
     }
 }
