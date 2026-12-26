@@ -167,7 +167,7 @@ pub(crate) fn delete_state(s: &mut Session, i: usize, current: usize) -> Result<
     let samplers = st.history.current_color_sampler_change().cloned();
     let (mut d, layers) = st.history.drop_current().ok_or_else(|| EngineError::Other("the history can't step back right now".into()))?;
     if let Some(change) = samplers {
-        st.color_samplers = change.before().to_vec();
+        st.step_samplers(&change, false);
     }
     // As Undo does: Save As changes file identity outside history.
     st.keep_file_identity(&mut d);

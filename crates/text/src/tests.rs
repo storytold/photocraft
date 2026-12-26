@@ -250,6 +250,94 @@ fn tabs_keep_point_text_alignment() {
 }
 
 #[test]
+fn justify_all_keeps_tab_stops_and_stretches_only_the_last_field() {
+    let mut engine = TextEngine::new();
+    for fractional_widths in [true, false] {
+        for text in ["a b\tc d", "a b\tc d\te f"] {
+            let shape = TextShape::Box { x: 0.0, y: 0.0, width: 400.0, height: 100.0 };
+            let layer = TextLayer { shape, fractional_widths, ..point(text, 12.0) };
+            let natural = engine.layout(&with_para(layer.clone(), ParagraphStyle { align: TextAlign::JustifyLeft, ..Default::default() }), 72.0);
+            let justified = engine.layout(&with_para(layer, ParagraphStyle { align: TextAlign::JustifyAll, ..Default::default() }), 72.0);
+            for (tab, _) in text.match_indices('\t') {
+                assert!((cluster_x(&justified, tab + 1) - cluster_x(&natural, tab + 1)).abs() < 0.01, "{text:?}");
+            }
+            assert!((justified.lines[0].x1 - 400.0).abs() < 0.01);
+        }
+    }
+}
+
+#[test]
+fn justify_all_expands_only_the_final_lines_word_spaces() {
+    let mut engine = TextEngine::new();
+    let text = "  Nova blue sky  ";
+    let layer = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 100.0 }, ..point(text, 20.0) };
+    let natural = engine.layout(&with_para(layer.clone(), ParagraphStyle { align: TextAlign::JustifyLeft, ..Default::default() }), 72.0);
+    let justified = engine.layout(&with_para(layer, ParagraphStyle { align: TextAlign::JustifyAll, ..Default::default() }), 72.0);
+    assert_eq!(justified.lines.len(), 1);
+    assert!((justified.lines[0].x1 - 300.0).abs() < 0.01);
+
+    let space_growth: Vec<f32> = natural
+        .clusters
+        .iter()
+        .zip(&justified.clusters)
+        .filter_map(|(before, after)| {
+            let growth = after.advance - before.advance;
+            if [6, 11].contains(&before.range.start) {
+                Some(growth)
+            } else {
+                assert!(growth.abs() < 0.01, "only spaces between words should grow: {after:?}");
+                None
+            }
+        })
+        .collect();
+    assert_eq!(space_growth.len(), 2);
+    let extra = justified.lines[0].x1 - natural.lines[0].x1;
+    assert!(extra > 0.0);
+    assert!(space_growth.iter().all(|growth| (growth - extra / 2.0).abs() < 0.01));
+
+    for ((before, after), range) in natural.glyphs.iter().zip(&justified.glyphs).zip(&natural.glyph_ranges) {
+        let spaces_before = [6, 11].into_iter().filter(|space| *space < range.start).count();
+        assert!((after.x - before.x - extra * spaces_before as f32 / 2.0).abs() < 0.01, "glyph at {range:?} should move with its word");
+    }
+}
+
+#[test]
+fn justify_all_keeps_a_right_to_left_final_line_inside_its_box() {
+    let mut engine = TextEngine::new();
+    let text = "שלום עולם";
+    let layer = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 100.0 }, ..point(text, 20.0) };
+    let style = ParagraphStyle { align: TextAlign::JustifyAll, direction: TextDirection::Rtl, first_line_indent_pt: 20.0, ..Default::default() };
+    let justified = engine.layout(&with_para(layer, style), 72.0);
+    let line = &justified.lines[0];
+    assert!(line.x0.abs() < 0.01 && (line.x1 - 280.0).abs() < 0.01, "{line:?}");
+    let (left, right) = justified
+        .clusters
+        .iter()
+        .filter(|c| text.get(c.range.clone()) != Some(" "))
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(left, right), c| (left.min(c.x), right.max(c.x + c.advance)));
+    assert!((left - line.x0).abs() < 0.01 && (right - line.x1).abs() < 0.01, "{left}..{right}, {line:?}");
+}
+
+#[test]
+fn justify_all_preserves_fallback_for_non_ascii_spaces() {
+    let mut engine = TextEngine::new();
+    for text in ["Nova\u{a0}blue", "1.\u{2007}Nova", "東京\u{3000}大阪"] {
+        let layer = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 100.0 }, ..point(text, 20.0) };
+        let justified = engine.layout(&with_para(layer, ParagraphStyle { align: TextAlign::JustifyAll, ..Default::default() }), 72.0);
+        assert!((justified.lines[0].x1 - 300.0).abs() < 0.01, "{text:?}: {:?}", justified.lines[0]);
+    }
+}
+
+#[test]
+fn justify_all_keeps_a_single_rtl_cluster_at_the_right_edge() {
+    let mut engine = TextEngine::new();
+    let layer = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 100.0 }, ..point("א", 20.0) };
+    let style = ParagraphStyle { align: TextAlign::JustifyAll, direction: TextDirection::Rtl, ..Default::default() };
+    let justified = engine.layout(&with_para(layer, style), 72.0);
+    assert!((justified.lines[0].x1 - 300.0).abs() < 0.01, "{:?}", justified.lines[0]);
+}
+
+#[test]
 fn metrics_are_stable_and_scale_with_dpi() {
     let mut e = TextEngine::new();
     let a = e.layout(&point("Hamburgefonstiv", 12.0), 72.0);
@@ -1697,6 +1785,36 @@ fn legacy_file_with_both_object_lists_repairs_the_stale_one() {
     let slots = out.path(&["1", "1"]).and_then(E::as_array).expect("the numbered objects");
     assert_eq!(slots.first().and_then(|o| o.path(&["0", "0"])).and_then(E::as_str), Some("AVA\r"), "the numbered object is kept as it was");
     assert_eq!(before.path(&["1", "1"]).and_then(E::as_array).and_then(|s| s.first()), slots.first(), "the numbered object changes not at all");
+}
+
+/// #29151: capitalized words kept whole are only in the paragraph runs of a numbered object. A file
+/// whose block has only the older Photoshop's objects has none, so the save gives the object it
+/// writes for the layer the paragraph runs, and the setting is read back.
+#[test]
+fn capitalized_words_off_are_kept_in_a_block_with_only_the_older_objects() {
+    use crate::engine_data::Value as E;
+    use photocraft_doc::text::{ParagraphRun, ParagraphStyle};
+    let prev = photoshop_era_txt2(&["AVA", "Two"]);
+    let mut layers = [styled("AVA", CharStyle::default()), styled("Two", CharStyle::default())];
+    let off = ParagraphStyle { hyphenate_capitalized: false, ..Default::default() };
+    layers[1].paragraphs = vec![ParagraphRun { len: 3, style: off }];
+    // The unedited layers keep the file's bytes: nothing needs the numbered objects.
+    assert_eq!(crate::psd::build_txt2(&[(0, &layers[0])], Some(&prev)), prev);
+
+    let block = crate::psd::build_txt2(&[(0, &layers[0]), (1, &layers[1])], Some(&prev));
+    let out = crate::psd::parse_txt2(&block).unwrap();
+    let flag = |slot: usize| {
+        let runs = out.path(&["1", "1"]).and_then(E::as_array).and_then(|s| s.get(slot)).and_then(|o| o.path(&["0", "5", "0"])).and_then(E::as_array);
+        runs.map(|runs| runs.iter().map(|r| r.path(&["0", "0", "5", "15"]).and_then(E::as_bool)).collect::<Vec<_>>())
+    };
+    assert_eq!(flag(1), Some(vec![Some(false)]), "the layer that turned them off");
+    assert!(flag(0).is_none_or(|f| f.iter().all(|v| *v != Some(false))), "the other layer is not touched");
+
+    let tysh = crate::psd::set_text_index(&crate::psd::build_tysh(&layers[1], 72.0, None).unwrap(), 1).unwrap();
+    let mut opened = styled("Two", CharStyle::default());
+    opened.paragraphs = vec![ParagraphRun { len: 3, style: ParagraphStyle::default() }];
+    crate::psd::apply_txt2(&mut opened, &tysh, &out);
+    assert!(!opened.paragraph_runs()[0].style.hyphenate_capitalized, "the setting is read back");
 }
 
 /// #23443: a block holding only the older Photoshop's objects (no numbered `/1 /1` list) is
@@ -5138,7 +5256,7 @@ fn rebuilt_engine_data(layer: &TextLayer) -> crate::engine_data::Value {
 }
 
 /// #6129: an edit rebuilds the paragraph runs from the model, which has no word spacing,
-/// hyphenation zone, composer, kinsoku or leading type. Each paragraph keeps the file's values
+/// kinsoku order, composer or leading type. Each paragraph keeps the file's values
 /// for those, while the keys the model holds take the edited values.
 #[test]
 fn tysh_rebuild_keeps_paragraph_keys_the_model_does_not_hold() {
@@ -5157,7 +5275,7 @@ fn tysh_rebuild_keeps_paragraph_keys_the_model_does_not_hold() {
         for (i, r) in runs.iter_mut().enumerate() {
             let props = r.get_mut("ParagraphSheet").and_then(|s| s.get_mut("Properties")).unwrap();
             props.set("WordSpacing", E::Array(vec![E::Real(0.5), E::Real(1.0), E::Real(1.5)]));
-            props.set("Zone", E::Real(30.0 + i as f64));
+            props.set("KinsokuOrder", E::Int(30 + i as i64));
             props.set("EveryLineComposer", E::Bool(true));
             props.set("LeadingType", E::Int(1));
         }
@@ -5173,7 +5291,7 @@ fn tysh_rebuild_keeps_paragraph_keys_the_model_does_not_hold() {
     assert_eq!(runs.len(), 2);
     for (i, r) in runs.iter().enumerate() {
         let p = r.path(&["ParagraphSheet", "Properties"]).unwrap();
-        assert_eq!(p.get("Zone").and_then(E::as_f64), Some(30.0 + i as f64), "paragraph {i} keeps its own zone");
+        assert_eq!(p.get("KinsokuOrder").and_then(E::as_i64), Some(30 + i as i64), "paragraph {i} keeps its own kinsoku order");
         assert_eq!(p.get("LeadingType").and_then(E::as_i64), Some(1));
         assert_eq!(p.get("EveryLineComposer").and_then(E::as_bool), Some(true));
         assert_eq!(p.get("WordSpacing").and_then(E::as_array).map(<[E]>::len), Some(3));
@@ -5201,19 +5319,19 @@ fn tysh_rebuild_keeps_keys_with_their_text_when_the_length_changes() {
                 panic!("paragraph runs")
             };
             for (i, r) in runs.iter_mut().enumerate() {
-                r.get_mut("ParagraphSheet").and_then(|s| s.get_mut("Properties")).unwrap().set("Zone", E::Real(30.0 + i as f64));
+                r.get_mut("ParagraphSheet").and_then(|s| s.get_mut("Properties")).unwrap().set("KinsokuOrder", E::Int(30 + i as i64));
             }
         },
     );
-    let zones = |text: &str, lens: &[usize]| {
+    let orders = |text: &str, lens: &[usize]| {
         let paragraphs = lens.iter().map(|len| ParagraphRun { len: *len, style: ParagraphStyle::default() }).collect();
         let e = rebuilt_engine_data(&TextLayer { text: text.into(), paragraphs, ..paragraph_file.clone() });
         let runs = e.path(&["EngineDict", "ParagraphRun", "RunArray"]).and_then(E::as_array).unwrap().to_vec();
-        runs.iter().map(|r| r.path(&["ParagraphSheet", "Properties", "Zone"]).and_then(E::as_f64)).collect::<Vec<_>>()
+        runs.iter().map(|r| r.path(&["ParagraphSheet", "Properties", "KinsokuOrder"]).and_then(E::as_i64)).collect::<Vec<_>>()
     };
-    let inserted = zones("Zero\nOne\nTwo", &[5, 4, 3]);
-    assert_eq!(inserted[1..], [Some(30.0), Some(31.0)], "text inserted before the paragraphs");
-    assert_eq!(zones("Two", &[3]), [Some(31.0)], "the first paragraph deleted");
+    let inserted = orders("Zero\nOne\nTwo", &[5, 4, 3]);
+    assert_eq!(inserted[1..], [Some(30), Some(31)], "text inserted before the paragraphs");
+    assert_eq!(orders("Two", &[3]), [Some(31)], "the first paragraph deleted");
 
     let sized = |size_pt| CharStyle { font_family: "Inter".into(), size_pt, ..Default::default() };
     let source = TextLayer { runs: vec![TextRun { len: 3, style: sized(20.0) }, TextRun { len: 1, style: sized(30.0) }], ..point("XXAB", 20.0) };

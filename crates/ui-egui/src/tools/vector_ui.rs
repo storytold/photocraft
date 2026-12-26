@@ -26,6 +26,7 @@ mod path_ops;
 mod paths_panel;
 mod pen;
 mod pen_resume;
+mod several_paths;
 pub(crate) mod shapes;
 
 pub(crate) use options::enabled_stroke_width;
@@ -40,9 +41,10 @@ pub use path_ops::{
     with_active_path,
 };
 pub(crate) use path_ops::{
-    active_shape_path, active_type_path, delete_key_edits_path, deselect_loaded_path, edit_path, free_transform_path, free_transform_point_anchors,
-    free_transform_point_bounds, free_transform_points, outline_bounds, path_selection_moving_layer, path_selection_skips_locked,
-    saved_path_components_selected, targeted_vector_mask, task_bar_free_transform_path, work_path_shown,
+    active_shape_path, active_type_path, delete_key_deletes_anchors, delete_key_edits_path, delete_key_other_path, deselect_loaded_path, edit_path,
+    free_transform_path, free_transform_point_anchors, free_transform_point_bounds, free_transform_points, keep_after_delete_key, outline_bounds,
+    path_selection_moving_layer, path_selection_pick, path_selection_skips_locked, saved_path_components_selected, select_picked_layer, selected_work_path,
+    targeted_vector_mask, task_bar_free_transform_path, work_path_shown,
 };
 #[cfg(test)]
 pub(crate) use paths_panel::apply as apply_paths_event;
@@ -52,6 +54,8 @@ pub use paths_panel::{PathEntry, PathRow, path_rows, paths_panel};
 use pen::pen_path_op;
 pub(crate) use pen::{PATH_OPS, pen_path, pen_path_mode_op, set_path_op};
 pub use pen::{cancel_stale, pen_commit};
+pub use several_paths::AlsoSelectedPaths;
+pub(crate) use several_paths::{also_editable as also_editable_paths, forget_stale as forget_stale_paths};
 pub use shapes::is_shape_tool;
 pub(crate) use shapes::{create_geometry, kind_of, tool_history_name};
 
@@ -64,6 +68,8 @@ pub(crate) use host::{VectorTools, replace_draft, replace_draft_as_moved};
 pub(crate) use path_ops::delete_key_deletes_work_path;
 #[cfg(test)]
 pub(crate) use pen::freeform_finish_owned;
+pub(crate) use pen::{draft_adds_layer, save_draft};
+pub(crate) use pen_resume::keeping_draft;
 
 /// Copy only the selected arrow's live parameters into new-arrow defaults.
 /// Existing shapes and geometry are not modified.
@@ -130,12 +136,20 @@ pub struct PenPath {
     /// The draft's Work Path was made on its first anchor (#12890) and takes each click as its own History step;
     /// `resumes` names that path and its subpath.
     pub(crate) live_path: bool,
+    /// A save put the anchors drawn so far into the document (#33131); `resumes` names the path that took them.
+    pub(crate) saved: bool,
     /// The ids of the History states this draft's own live writes minted (#16686 review), oldest first.
     /// A step's name is not proof of who wrote it - `path.set` takes a Pen step name from any caller - while a
     /// History state id (`History::row_id`) is minted by History, never reused, and no parameter can carry one.
     /// A live draft follows its path only onto a state it minted itself, or one whose successor is waiting to be
     /// redone; anything else the document moved to is a step from elsewhere and makes the draft stale.
     pub(crate) live_steps: Vec<u64>,
+    /// The press now down is the Curvature Pen's on an anchor of the live draft: released without a change it is still
+    /// a "Drag Anchor Point" step (#12752).
+    pub(crate) pressed_anchor: bool,
+    /// The Curvature Pen carries an open subpath of the Work Path on: the knot it was picked up at and the subpath as it
+    /// was, so Undo past the first new anchor puts that endpoint's selection back (#12752).
+    pub(crate) carried: Option<(usize, photocraft_doc::vector::Subpath)>,
 }
 
 /// The subpath a Pen path carries on: where it is and what it was when drawing resumed. The
@@ -195,7 +209,13 @@ mod paths_stroke_subpath_tests;
 mod saved_layer_path_keyboard_tests;
 
 #[cfg(test)]
+mod paths_load_alt_click_tests;
+
+#[cfg(test)]
 mod paths_symmetry_menu_tests;
+
+#[cfg(test)]
+mod paths_multi_select_tests;
 
 #[cfg(test)]
 mod path_drag_preview_tests;
@@ -265,7 +285,13 @@ mod ellipse_path_menus_tests;
 mod curvature_delete_key_tests;
 
 #[cfg(test)]
+mod curvature_save_tests;
+
+#[cfg(test)]
 mod curvature_ctrl_drag_tests;
+
+#[cfg(test)]
+mod curvature_history_tests;
 
 #[cfg(test)]
 mod shape_properties_tests;
@@ -494,6 +520,7 @@ pub(crate) fn cancel_stale_pen(app: &mut PhotocraftApp) -> bool {
             let active = app.session.active_index();
             let saved_ui = app.ui.clone();
             let draft = app.ui.pen.take();
+            let used = app.session.use_order();
             app.session.set_active(index);
             app.ui.pen = draft;
             // This source matches the immutable owner; normal commit validation still applies.
@@ -501,6 +528,7 @@ pub(crate) fn cancel_stale_pen(app: &mut PhotocraftApp) -> bool {
             if let Some(active) = active {
                 app.session.set_active(active);
             }
+            app.session.restore_use_order(used);
             let failed = app.ui.pen.take();
             let message = app.ui.status.clone();
             // The temporary source commit ran sync_views on that document. Rebind its runtime
