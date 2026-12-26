@@ -76,6 +76,13 @@ pub(super) const NOT_FLAT: &str = "only a single-layer image can be split: flatt
 
 /// Split Channels: one grayscale document per colour and alpha channel; closes the original.
 pub(super) fn split(s: &mut Session, p: &Value) -> Result<Value> {
+    // A wrong-typed value (e.g. the string "false") must not fall back to the default:
+    // that would close the original the caller asked to keep.
+    let close_original = match p.get("closeOriginal") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(b)) => *b,
+        Some(v) => return Err(bad("channel.split", format!("`closeOriginal` must be a boolean, got {v}"))),
+    };
     let idx = s.active_index().ok_or(EngineError::NoDocument)?;
     if !s.documents().get(idx).is_some_and(|d| is_flat(&d.doc)) {
         return Err(bad("channel.split", NOT_FLAT));
@@ -109,7 +116,7 @@ pub(super) fn split(s: &mut Session, p: &Value) -> Result<Value> {
     for ch in &doc.channels {
         docs.push(gray_document(&format!("{}_{}", doc.name, ch.name), &doc, &read_plane(&ch.surface, area)));
     }
-    if p.get("closeOriginal").and_then(Value::as_bool).unwrap_or(true) {
+    if close_original {
         s.close(idx);
     }
     let mut made: Vec<usize> = Vec::with_capacity(docs.len());

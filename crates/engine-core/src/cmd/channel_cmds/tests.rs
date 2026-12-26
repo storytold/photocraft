@@ -1026,6 +1026,19 @@ fn a_groups_transparency_leaves_a_floating_selection_floating() {
 }
 
 #[test]
+fn split_channels_rejects_a_non_boolean_close_original() {
+    let mut s = session();
+    for bad in [json!("false"), json!(0)] {
+        let err = s.execute("channel.split", json!({"closeOriginal": bad})).unwrap_err().to_string();
+        assert!(err.contains("closeOriginal"), "{err}");
+        assert_eq!(s.documents().len(), 1, "nothing split or closed");
+    }
+    // A real `false` still splits and keeps the original alongside the three colour docs.
+    s.execute("channel.split", json!({"closeOriginal": false})).unwrap();
+    assert_eq!(s.documents().len(), 4);
+}
+
+#[test]
 fn loading_a_layers_transparency_reads_only_its_tiles_with_the_same_result() {
     // A layer's own transparency is read from its tiles alone (`transparency_band`); the
     // selection must match the full-canvas path (`planes` + `combine_scaled`) for the same source.
