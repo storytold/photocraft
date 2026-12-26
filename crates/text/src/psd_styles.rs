@@ -115,6 +115,22 @@ const FONT_ATTRS: [&str; 3] = ["font_family", "weight", "italic"];
 /// (a `Font` entry alone does not tell a set default value from an inherited one).
 const FONT_PARTS: &str = "FontParts";
 
+/// The [`FONT_PARTS`] of a character style with `attrs`. A PostScript name chooses a face and is
+/// not kept when the file is opened, so the style also sets what the name gives: each part that
+/// differs from the default, and the family when `attrs` holds no part of its own.
+fn font_parts(attrs: &StyleAttrs) -> Vec<&'static str> {
+    let face = attrs.get("postscript_name").and_then(|v| v.as_str()).filter(|ps| !ps.is_empty()).map(crate::fonts::guess_from_postscript);
+    let bare = !FONT_ATTRS.iter().any(|a| attrs.contains_key(*a));
+    let named = |attr: &str| {
+        face.as_ref().is_some_and(|f| match attr {
+            "font_family" => bare || f.family != crate::fonts::DEFAULT_FAMILY,
+            "weight" => f.weight != 400,
+            _ => f.italic,
+        })
+    };
+    FONT_ATTRS.into_iter().filter(|a| attrs.contains_key(*a) || named(a)).collect()
+}
+
 /// The entries every version before #27571 wrote for a character style, whatever the style set.
 const COMPLETE_SHEET: [&str; 16] = [
     "Font",
@@ -296,7 +312,7 @@ pub fn write_style_sheets(tysh: &[u8], layer: &TextLayer, styles: &TextStyles, d
             }
             let mut sheet = vec![("Name".into(), E::String(d.name.clone())), ("Parent".into(), E::Int(0)), ("StyleSheetData".into(), data)];
             if sets("Font") {
-                let parts = FONT_ATTRS.into_iter().filter(|a| d.attrs.contains_key(*a)).map(|a| E::String(a.into())).collect();
+                let parts = font_parts(&d.attrs).into_iter().map(|a| E::String(a.into())).collect();
                 sheet.push((FONT_PARTS.into(), E::Array(parts)));
             }
             sset.push(E::Dict(sheet));

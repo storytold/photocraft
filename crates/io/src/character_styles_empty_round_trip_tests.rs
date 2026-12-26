@@ -99,6 +99,25 @@ fn a_font_part_a_style_sets_at_its_default_value_is_kept() {
     }
 }
 
+/// The PostScript name itself is not kept, so the style comes back with the font it names.
+#[test]
+fn a_postscript_name_keeps_the_font_it_names() {
+    let styles = [
+        ("Face", json!({"postscript_name": "Georgia-Bold"})),
+        ("Face and weight", json!({"postscript_name": "Georgia-Bold", "weight": 700})),
+        ("Default face", json!({"postscript_name": "Inter-Regular"})),
+        // A face label alone names no font.
+        ("Label", json!({"font_style": "Bold"})),
+    ];
+    let back = reopened(&styled_document(blue_48_pt(), &styles));
+    let georgia_bold = json!({"font_family": "Georgia", "weight": 700});
+    for (name, want) in
+        [("Face", georgia_bold.clone()), ("Face and weight", georgia_bold), ("Default face", json!({"font_family": "Inter"})), ("Label", json!({}))]
+    {
+        assert_eq!(attrs(&back, name), want, "{name}");
+    }
+}
+
 #[test]
 fn a_second_save_and_reopen_changes_nothing_more() {
     let styles = [("Empty", json!({})), ("Size", json!({"size_pt": 48.0})), ("Font", json!({"font_family": "Georgia", "weight": 700}))];
