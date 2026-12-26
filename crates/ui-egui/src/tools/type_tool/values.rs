@@ -850,7 +850,8 @@ pub(crate) fn apply_character_events(app: &mut PhotocraftApp, events: &[EditEven
 #[derive(Clone, Default)]
 struct ParagraphTarget {
     document: Option<u64>,
-    params: serde_json::Value,
+    /// `None`: the defaults for new type.
+    params: Option<serde_json::Value>,
 }
 
 /// Applies the Paragraph controls' events in order, one history step per gesture.
@@ -859,15 +860,16 @@ pub(crate) fn apply_paragraph_events(app: &mut PhotocraftApp, events: &[EditEven
     for event in events {
         let key = event.id().map(|id| egui::Id::unique("photocraft.paragraph-gesture-target").with(id));
         let document = app.session.active_tracked().map(|st| st.source());
-        if let (EditEvent::Begin { .. }, Some(key), Some(target)) = (event, key, paragraph_formatting_params(app)) {
-            app.ctx().data_mut(|data| data.insert_temp(key, ParagraphTarget { document, params: target }));
+        if let (EditEvent::Begin { .. }, Some(key)) = (event, key) {
+            let params = paragraph_formatting_params(app);
+            app.ctx().data_mut(|data| data.insert_temp(key, ParagraphTarget { document, params }));
         }
         let begun = key.and_then(|key| app.ctx().data(|data| data.get_temp::<ParagraphTarget>(key)));
         if let Some(props) = applied(event).as_ref().and_then(paragraph_props)
             && begun.as_ref().is_none_or(|begun| begun.document == document)
         {
             remember_defaults(app, &props);
-            let target = begun.map(|begun| begun.params).or_else(|| paragraph_formatting_params(app));
+            let target = begun.map_or_else(|| paragraph_formatting_params(app), |begun| begun.params);
             apply_to_paragraphs(app, target, props, crate::history_keys::coalesce("type", event));
         }
         if let (EditEvent::Commit { .. } | EditEvent::Cancel { .. }, Some(key)) = (event, key) {

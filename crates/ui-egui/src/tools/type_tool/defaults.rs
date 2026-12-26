@@ -414,13 +414,14 @@ pub(super) fn apply(app: &mut PhotocraftApp, props: serde_json::Value, coalesce:
     apply_to_layers(app, props, coalesce, |_| true);
 }
 
-/// [`apply`] for the Paragraph controls' settings, on the paragraphs `target` names ([`paragraph_formatting_params`]).
+/// [`apply`] for the Paragraph controls' settings, on the paragraphs `target` names ([`paragraph_formatting_params`]);
+/// `None` sets the defaults for new type.
 pub(super) fn apply_to_paragraphs(app: &mut PhotocraftApp, target: Option<serde_json::Value>, props: serde_json::Value, coalesce: Option<String>) {
     match target {
         Some(params) => {
             let _ = apply_with_params(app, params, props, coalesce);
         }
-        None => apply(app, props, coalesce),
+        None => apply_defaults(app, &props),
     }
 }
 
