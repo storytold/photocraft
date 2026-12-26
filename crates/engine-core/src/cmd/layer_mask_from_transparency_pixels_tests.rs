@@ -54,7 +54,10 @@ fn from_transparency_shows_a_layer_whose_opaque_colour_is_its_default_pixel() {
     })
     .unwrap();
     s.execute("layer.layerMask.fromTransparency", json!({})).unwrap();
-    assert_eq!(photocraft_compose::flatten(&s.active().unwrap().doc).into_px()[0], blue);
+    let st = s.active().unwrap();
+    assert_eq!(photocraft_compose::flatten(&st.doc).into_px()[0], blue);
+    let mask = st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().unwrap();
+    assert_eq!(mask.value(500, 500), 1.0, "the layer shows past the canvas too");
 }
 
 /// An aligned Gradient Overlay on the layer or its group spans the layer's bounds: the fill must
@@ -79,7 +82,9 @@ fn from_transparency_keeps_the_look_of_an_aligned_gradient_overlay() {
         }
         s.execute("layer.layerStyle.gradientOverlay", json!({"angle": 0.0})).unwrap();
         s.execute("layer.select", json!({"layer": id.0})).unwrap();
-        let before = photocraft_compose::flatten(&s.active().unwrap().doc).into_px();
+        let doc = &s.active().unwrap().doc;
+        assert_eq!(doc.layer(id).unwrap().effects.items.is_empty(), grouped, "the overlay is on the group");
+        let before = photocraft_compose::flatten(doc).into_px();
         assert_ne!(before[3 * 40 + 5], before[3 * 40 + 14], "the overlay is drawn");
         s.execute("layer.layerMask.fromTransparency", json!({})).unwrap();
         let doc = &s.active().unwrap().doc;

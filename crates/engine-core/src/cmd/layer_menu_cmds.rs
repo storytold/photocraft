@@ -220,7 +220,8 @@ fn apply_mask(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Layer › Layer Mask › From Transparency: the alpha becomes a layer mask and the pixels opaque,
 /// over the whole canvas. Fully transparent pixels turn white, whatever the background colour (#30516).
-/// Under an effect laid out over the layer's bounds only the pixels within them change.
+/// With an effect laid out over the bounds of the layer or a group around it, only the pixels within
+/// the layer's bounds change.
 fn mask_from_transparency(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     s.edit("Add Layer Mask", |doc, _| {
