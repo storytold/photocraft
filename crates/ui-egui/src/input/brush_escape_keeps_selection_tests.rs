@@ -53,6 +53,12 @@ fn brush_escape_keeps_the_selection_and_adds_no_history_state() {
     assert_eq!(selection_bounds(&h), Some(SELECTED), "Content-Aware Move keeps the selection");
     assert_eq!(history(&h), steps, "Content-Aware Move adds no Deselect state");
     assert!(!h.state().ui.status_error, "no error: {}", h.state().ui.status);
+    // #33502: the Dodge tool too.
+    h.state_mut().ui.tool = Tool::Dodge;
+    h.run_steps(2);
+    escape(&mut h);
+    assert_eq!(selection_bounds(&h), Some(SELECTED), "Dodge keeps the selection");
+    assert_eq!(history(&h), steps, "Dodge adds no Deselect state");
 }
 
 #[test]
