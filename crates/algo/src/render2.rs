@@ -658,9 +658,10 @@ pub fn flame(spec: &FlameSpec, paths: &[Vec<(f32, f32)>]) -> Vec<Prim> {
                 };
                 let sway = width * 0.1 * turb;
                 let phase = rng.f() * std::f32::consts::TAU;
-                // Evenly spaced samples, plus the vertices that keep the joining capsules
-                // within half a pixel of the path (at most `MAX_BENDS` of them, the most
-                // significant first, so the work stays bounded on paths with many bends).
+                // Evenly spaced samples, plus up to `MAX_BENDS` significant vertices, the most
+                // significant first, selected with a half-pixel tolerance. The fixed budget
+                // bounds the work on paths with many bends, but the tolerance is not
+                // guaranteed once the budget is used up.
                 const MAX_BENDS: usize = 128;
                 let len = spine.len();
                 let corners: Vec<f32> = spine
