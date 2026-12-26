@@ -31,9 +31,10 @@ fn alt_click_in_a_text_edit_still_clears_the_overrides() {
     let ctx = h.ctx.clone();
     crate::type_tool::edit_active(h.state_mut(), &ctx).unwrap();
     h.run_steps(4);
-    assert!(h.state().ui.text_edit.is_some(), "all the text is selected in an edit");
-    let before = text(&h, layer).char_runs()[0].style.size_pt;
+    assert!(h.state().ui.text_edit.is_some(), "a text edit runs");
+    let before = text(&h, layer);
     click_row(&mut h, "Quiet", Modifiers::ALT);
-    let after = text(&h, layer).char_runs()[0].style.size_pt;
-    assert!(after < before, "the style's own size counts: {before} to {after}");
+    let after = text(&h, layer);
+    assert_ne!(after.paragraph_runs()[0].style.style_sheet, before.paragraph_runs()[0].style.style_sheet, "the style is applied");
+    assert_eq!(after.char_runs()[0].style.size_pt, 8.0, "the size of the style Quiet counts");
 }
