@@ -1,5 +1,7 @@
 pub mod adjustment_brush;
 pub(super) mod align_bar;
+#[cfg(test)]
+mod align_panel_tests;
 pub mod analysis;
 pub mod artboard_tool;
 pub mod bg_eraser_popup;
@@ -99,6 +101,8 @@ mod crop_ratio_field_range_tests;
 #[cfg(test)]
 mod crop_size_field_range_tests;
 #[cfg(test)]
+mod crop_ui_fill_multi_layer_tests;
+#[cfg(test)]
 mod freeform_shift_tests;
 #[cfg(test)]
 mod gradient_enter_picker_tests;
@@ -125,6 +129,8 @@ mod note_import_show_tests;
 #[cfg(test)]
 mod object_finder_overlay_tests;
 #[cfg(test)]
+mod object_selection_gear_heading_tests;
+#[cfg(test)]
 mod object_selection_gear_tests;
 #[cfg(test)]
 mod object_selection_mode_tests;
@@ -136,6 +142,8 @@ mod path_selection_ctrl_direct_tests;
 mod path_selection_select_mode_tests;
 #[cfg(test)]
 mod path_selection_shape_over_saved_path_tests;
+#[cfg(test)]
+mod pen_ctrl_alt_path_selection_tests;
 #[cfg(test)]
 mod symmetry_unsupported_alert_tests;
 
@@ -152,3 +160,5 @@ mod object_selection_not_found_tests;
 mod options_bar_field_labels_tests;
 #[cfg(test)]
 mod remove_overlay_options_tests;
+#[cfg(test)]
+mod retouch_angle_scrub_icon_tests;

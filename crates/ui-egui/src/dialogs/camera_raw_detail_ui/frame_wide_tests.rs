@@ -83,7 +83,7 @@ fn each_frame_wide_stage_refines_only_the_part_on_screen_as_the_whole_develop_do
     for (order, (name, params)) in cases.into_iter().enumerate() {
         let mut preview = DetailPreview::new(source.clone(), area, Coverage::None);
         preview.want(&ctx, order as u64 + 1, &params, &inputs(), visible);
-        let developing = preview.developing().unwrap_or_else(|| panic!("{name}: a refinement started"));
+        let developing = preview.wait_started();
         assert!(developing.contains_rect(&visible), "{name}: the refinement covers the part on screen: {developing:?}");
         assert!(
             u64::from(developing.width()) * u64::from(developing.height()) * 4 < u64::from(area.width()) * u64::from(area.height()),
