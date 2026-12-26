@@ -1049,40 +1049,7 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
         }
         // With path components selected, Copy copies them, not the layer (#7321).
         "edit.copy" if params.as_object().is_none_or(|o| o.is_empty()) && crate::path_components::copies(app) => crate::path_components::copy(app),
-        "edit.paste" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
-            // An image copied in another app since the path components is newer: it is read first.
-            let read = app.import_os_clipboard();
-            // While a Copy job still runs, the pixels it makes are the newer copy: Paste waits for
-            // it (the busy error from the read) rather than pasting the older components.
-            if app.session.clipboard_busy().is_none() && crate::path_components::pastes(app) {
-                return crate::path_components::paste(app);
-            }
-            read.map_err(EngineError::Other)?;
-            // The engine centres on an active selection first. Without one, a copy from this document
-            // goes to the middle of the canvas while the whole canvas shows (#29661). In a view of a
-            // part of it, such a copy keeps its origin while that is visible. What is not visible, or
-            // comes from another application, is centred in the view. A copy from another open
-            // document whose old place is in view is centred on the canvas.
-            app.clip_read_for_paste = true;
-            let external = app.clip_external;
-            let visible = !external
-                && app.session.active_index().zip(app.session.clipboard.as_ref()).is_some_and(|(i, clip)| {
-                    let v = &app.ui.views[i];
-                    let pz = app.point_zoom();
-                    let (hw, hh) = (app.last_canvas_rect.width() / 2.0 / pz / app.ui.view.display_aspect(), app.last_canvas_rect.height() / 2.0 / pz);
-                    let r =
-                        photocraft_geom::Rect::new((v.center[0] - hw) as i32, (v.center[1] - hh) as i32, (v.center[0] + hw) as i32, (v.center[1] + hh) as i32);
-                    !clip.bounds.intersect(&r).is_empty()
-                });
-            let own = !external && app.session.active().zip(app.session.clipboard.as_ref()).is_some_and(|(st, clip)| clip.source == Some(st.doc.id));
-            let p = match app.session.active_index() {
-                Some(_) if own && whole_canvas_shows(app) => json!({}),
-                Some(i) if !visible => json!({"viewportCenter": app.ui.views[i].center}),
-                Some(_) if own => json!({"keepPosition": true}),
-                _ => json!({}),
-            };
-            app.run_typed("edit.paste", p)
-        }
+        "edit.paste" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => paste_from_menu(app),
         // Components copied after any pixels paste in place here too (they always paste in place);
         // otherwise the engine's Paste in Place runs as before.
         "edit.pasteSpecial.pasteInPlace" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
@@ -1411,6 +1378,41 @@ fn type_command_target(app: &PhotocraftApp) -> Option<Value> {
         params["coalesce"] = json!(session);
     }
     Some(params)
+}
+
+/// Edit > Paste without parameters: reads the OS clipboard first, then picks where the pixels land.
+fn paste_from_menu(app: &mut PhotocraftApp) -> EngineResult<Value> {
+    // An image copied in another app since the path components is newer: it is read first.
+    let read = app.import_os_clipboard();
+    // While a Copy job still runs, the pixels it makes are the newer copy: Paste waits for
+    // it (the busy error from the read) rather than pasting the older components.
+    if app.session.clipboard_busy().is_none() && crate::path_components::pastes(app) {
+        return crate::path_components::paste(app);
+    }
+    read.map_err(EngineError::Other)?;
+    // The engine centres on an active selection first. Without one, a copy from this document
+    // goes to the middle of the canvas while the whole canvas shows (#29661). In a view of a
+    // part of it, such a copy keeps its origin while that is visible. What is not visible, or
+    // comes from another application, is centred in the view. A copy from another open
+    // document whose old place is in view is centred on the canvas.
+    app.clip_read_for_paste = true;
+    let external = app.clip_external;
+    let visible = !external
+        && app.session.active_index().zip(app.session.clipboard.as_ref()).is_some_and(|(i, clip)| {
+            let v = &app.ui.views[i];
+            let pz = app.point_zoom();
+            let (hw, hh) = (app.last_canvas_rect.width() / 2.0 / pz / app.ui.view.display_aspect(), app.last_canvas_rect.height() / 2.0 / pz);
+            let r = photocraft_geom::Rect::new((v.center[0] - hw) as i32, (v.center[1] - hh) as i32, (v.center[0] + hw) as i32, (v.center[1] + hh) as i32);
+            !clip.bounds.intersect(&r).is_empty()
+        });
+    let own = !external && app.session.active().zip(app.session.clipboard.as_ref()).is_some_and(|(st, clip)| clip.source == Some(st.doc.id));
+    let p = match app.session.active_index() {
+        Some(_) if own && whole_canvas_shows(app) => json!({}),
+        Some(i) if !visible => json!({"viewportCenter": app.ui.views[i].center}),
+        Some(_) if own => json!({"keepPosition": true}),
+        _ => json!({}),
+    };
+    app.run_typed("edit.paste", p)
 }
 
 /// Whether the active document's canvas shows all of the document. A corner may lie half a point
