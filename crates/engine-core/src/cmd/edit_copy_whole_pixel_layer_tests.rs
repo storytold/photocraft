@@ -75,7 +75,9 @@ fn paste_into_takes_the_pixels() {
     s.execute("layer.setProps", json!({"locks": {"all": true}})).unwrap();
     s.execute("edit.copy", json!({})).unwrap();
     s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    let revision = s.clipboard.revision();
     s.execute("edit.pasteSpecial.pasteInto", json!({})).unwrap();
+    assert_eq!(s.clipboard.revision(), revision, "the clipboard is not written, so the pixels are not marked as copied anew");
     assert_ne!(active(&s).name, "Blue");
     assert_eq!(active(&s).opacity, 1.0);
     assert!(active(&s).mask.is_some());
@@ -83,4 +85,22 @@ fn paste_into_takes_the_pixels() {
     assert_eq!(s.active().unwrap().history.undo_label(), Some("Paste Into"));
     s.execute("edit.paste", json!({})).unwrap();
     assert!(active(&s).name == "Blue" && active(&s).locks.all, "the layer with its lock");
+}
+
+/// Paste Outside and a Paste Into of pixels copied with a selection leave the clipboard's revision alone too.
+#[test]
+fn paste_outside_and_plain_pixels_keep_the_clipboard_revision() {
+    let mut s = session();
+    s.execute("edit.copy", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    let revision = s.clipboard.revision();
+    s.execute("edit.pasteSpecial.pasteOutside", json!({})).unwrap();
+    assert_eq!(s.clipboard.revision(), revision);
+
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 100, "height": 80})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    let revision = s.clipboard.revision();
+    s.execute("edit.pasteSpecial.pasteInto", json!({})).unwrap();
+    assert_eq!(s.clipboard.revision(), revision);
 }

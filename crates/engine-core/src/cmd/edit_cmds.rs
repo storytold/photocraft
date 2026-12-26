@@ -43,7 +43,7 @@ pub(crate) fn whole_pixel_layer(clip: &Clip) -> bool {
 
 /// Whether `clip` holds whole layers that are placed as layers, not as their pixels
 /// ([`whole_pixel_layer`]).
-fn placed_as_layers(clip: &Clip) -> bool {
+pub(crate) fn placed_as_layers(clip: &Clip) -> bool {
     clip.layers.is_some() && !whole_pixel_layer(clip)
 }
 
@@ -727,7 +727,11 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
         super::vector_clipboard::layer_target(s)?;
     }
     crate::allocation::checkpoint("pasting pixels")?;
-    let clip = s.clipboard.as_ref().cloned().ok_or(EngineError::Other("the clipboard is empty".into()))?;
+    let mut clip = s.clipboard.as_ref().cloned().ok_or(EngineError::Other("the clipboard is empty".into()))?;
+    // Paste Into / Outside take the pixels of one pixel layer copied whole (#29629); the clipboard itself stays as it is.
+    if s.paste_pixel_layer_as_pixels && whole_pixel_layer(&clip) {
+        clip.layers = None;
+    }
     let Some(d) = s.active() else {
         // Retain the existing Paste in Place path. Ordinary Paste requires a document.
         return new_from_clipboard(s);

@@ -525,18 +525,18 @@ fn paste_into(s: &mut Session, p: &Value, outside: bool) -> Result<Value> {
     if let Some(g) = group {
         crate::commands::check_all_unlocked(&d.doc, g)?;
     }
-    // One whole pixel layer goes in as its pixels: the paste below gets the clip without the layer (#29629).
-    let pixel_layer = s.clipboard.as_mut().filter(|clip| crate::edit_cmds::whole_pixel_layer(clip)).and_then(|clip| clip.layers.take());
     // Other whole copied layers are pasted by `paste_layers`, which names some of them "Duplicate Layer" (#29650).
+    // One whole pixel layer goes in as its pixels (#29629).
     let whole_layers =
-        s.clipboard.as_ref().is_some_and(|clip| clip.layers.is_some()) && s.active().is_some_and(|d| crate::layer_copy_cmds::layered(d.doc.mode));
+        s.clipboard.as_ref().is_some_and(crate::edit_cmds::placed_as_layers) && s.active().is_some_and(|d| crate::layer_copy_cmds::layered(d.doc.mode));
     let key = step_key(s, "pasteInto");
     params["coalesce"] = json!(key);
     params["target"] = json!("pixels");
+    // The paste takes the pixels of that layer without the clipboard being written: its revision tells
+    // whether pixels were copied since the path components or the text.
+    s.paste_pixel_layer_as_pixels = true;
     let r = s.execute("edit.paste", params);
-    if let (Some(clip), Some(layers)) = (s.clipboard.as_mut(), pixel_layer) {
-        clip.layers = Some(layers);
-    }
+    s.paste_pixel_layer_as_pixels = false;
     let r = r?;
     let id = layer_param(s, &Value::Null)?;
     s.execute("layer.layerMask.revealAll", json!({"layer": id.0, "coalesce": key}))?;
