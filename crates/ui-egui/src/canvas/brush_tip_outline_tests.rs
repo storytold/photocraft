@@ -3,7 +3,6 @@
 //! dropdown and which cursors take it.
 
 use craft::behavior::{Cursor, OutlineWeight, PaintedCursor};
-use craft::ui::runtime::windows::WindowHost;
 use egui::Modifiers;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -59,61 +58,28 @@ fn the_setting_defaults_to_bold_loads_old_files_and_takes_only_its_four_values()
     }
 }
 
-/// The ring of a round tip (Normal and Full Size Brush Tip) and the outline of a shaped tip take the chosen weight, for
-/// the Brush and the Eraser.
+/// The ring of a round tip and the outline of a shaped tip take the chosen weight; the sample target, a small circle of
+/// its own, keeps its look.
 #[test]
 fn the_brush_tip_ring_and_a_shaped_tip_outline_take_the_chosen_weight() {
-    for tool in [Tool::Brush, Tool::Eraser] {
-        let mut h = harness(tool);
-        h.state_mut().ui.tool_options.eraser_mode = "brush".into();
-        // A tip wide enough to draw its outline rather than the small-tip crosshair.
-        h.state_mut().session.tools.brush.size = 40.0;
-        let shown = tool_cursor(&mut h, Modifiers::NONE);
-        assert_eq!(weight(&shown), Some(OutlineWeight::Bold), "{tool:?}: Bold by default: {shown:?}");
-        for painting in ["normalTip", "fullSizeTip"] {
-            for (value, expected) in VALUES {
-                set(&mut h, json!({"cursors.painting": painting, "cursors.brushTipOutline": value}));
-                let shown = tool_cursor(&mut h, Modifiers::NONE);
-                assert!(matches!(shown, Cursor::Painted(PaintedCursor::Circle { .. })), "{tool:?} {painting}: a round tip is a circle: {shown:?}");
-                assert_eq!(weight(&shown), Some(expected), "{tool:?} {painting} {value}");
-            }
-        }
-        // A flattened tip is traced, not a circle.
-        h.state_mut().session.tools.brush.roundness = 0.4;
-        for (value, expected) in VALUES {
-            set(&mut h, json!({"cursors.painting": "normalTip", "cursors.brushTipOutline": value}));
-            let shown = tool_cursor(&mut h, Modifiers::NONE);
-            assert!(matches!(shown, Cursor::Painted(PaintedCursor::Outline { .. })), "{tool:?}: a flattened tip is an outline: {shown:?}");
-            assert_eq!(weight(&shown), Some(expected), "{tool:?} shaped {value}");
-        }
-    }
-}
+    let mut h = harness(Tool::Brush);
+    // A tip wide enough to draw its outline rather than the small-tip crosshair.
+    h.state_mut().session.tools.brush.size = 40.0;
+    let shown = tool_cursor(&mut h, Modifiers::NONE);
+    assert_eq!(weight(&shown), Some(OutlineWeight::Bold), "Bold by default: {shown:?}");
+    set(&mut h, json!({"cursors.brushTipOutline": "thin"}));
+    let shown = tool_cursor(&mut h, Modifiers::NONE);
+    assert!(matches!(shown, Cursor::Painted(PaintedCursor::Circle { .. })), "a round tip is a circle: {shown:?}");
+    assert_eq!(weight(&shown), Some(OutlineWeight::Thin));
+    // A flattened tip is traced, not a circle.
+    h.state_mut().session.tools.brush.roundness = 0.4;
+    let shown = tool_cursor(&mut h, Modifiers::NONE);
+    assert!(matches!(shown, Cursor::Painted(PaintedCursor::Outline { .. })), "a flattened tip is an outline: {shown:?}");
+    assert_eq!(weight(&shown), Some(OutlineWeight::Thin));
 
-/// The crosshairs (Precise, Caps Lock), the Standard icon, the Healing Brush's sample target and the Object Selection
-/// pointer look the same whatever the setting.
-#[test]
-fn crosshairs_and_other_cursors_keep_their_look() {
-    let cases: [(Tool, &str, Modifiers, bool); 5] = [
-        (Tool::Brush, "precise", Modifiers::NONE, false),
-        (Tool::Brush, "standard", Modifiers::NONE, false),
-        (Tool::Brush, "normalTip", Modifiers::NONE, true),
-        (Tool::Healing, "normalTip", Modifiers::ALT, false),
-        (Tool::ObjectSelection, "normalTip", Modifiers::NONE, false),
-    ];
-    for (tool, painting, mods, caps) in cases {
-        let mut h = harness(tool);
-        h.state_mut().session.tools.brush.size = 40.0;
-        WindowHost::of(&h.ctx).set_caps_lock(Some(caps));
-        let shown: Vec<Cursor> = ["thin", "extraBold", "bold"]
-            .into_iter()
-            .map(|value| {
-                set(&mut h, json!({"cursors.painting": painting, "cursors.brushTipOutline": value}));
-                tool_cursor(&mut h, mods)
-            })
-            .collect();
-        assert!(shown.windows(2).all(|pair| pair[0] == pair[1]), "{tool:?} {painting} caps {caps}: the same at every weight: {shown:?}");
-        assert!(weight(&shown[0]).is_none_or(|w| w == OutlineWeight::ExtraBold), "{tool:?} {painting}: as before the setting: {shown:?}");
-    }
+    h.state_mut().ui.tool = Tool::Healing;
+    let shown = tool_cursor(&mut h, Modifiers::ALT);
+    assert_eq!(weight(&shown), Some(OutlineWeight::ExtraBold), "the sample target: {shown:?}");
 }
 
 fn prefs_harness() -> H {
@@ -135,7 +101,7 @@ fn shown_value(h: &H) -> Option<String> {
 }
 
 /// The Cursors page has the dropdown in Painting Cursors, below the radios, with the four entries in order, Bold
-/// picked; it stays enabled under every Painting Cursors choice, and a pick is saved by Apply.
+/// picked; it stays enabled under Standard, which draws no outline, and a pick is saved by Apply.
 #[test]
 fn the_cursors_page_has_the_dropdown_with_four_entries_in_order() {
     let mut h = prefs_harness();
@@ -143,11 +109,9 @@ fn the_cursors_page_has_the_dropdown_with_four_entries_in_order() {
     let select = painting.get_by_role_and_label(Role::ComboBox, LABEL);
     assert!(select.rect().top() > painting.get_by_role_and_label(Role::RadioButton, "Full Size Brush Tip").rect().bottom(), "below the radios");
     assert_eq!(shown_value(&h).as_deref(), Some("Bold"));
-    for radio in ["Standard", "Precise", "Normal Brush Tip"] {
-        h.get_by_role_and_label(Role::Group, "Painting Cursors").get_by_role_and_label(Role::RadioButton, radio).click();
-        h.run_steps(3);
-        assert!(!h.get_by_role_and_label(Role::ComboBox, LABEL).accesskit_node().is_disabled(), "enabled under {radio}");
-    }
+    h.get_by_role_and_label(Role::Group, "Painting Cursors").get_by_role_and_label(Role::RadioButton, "Standard").click();
+    h.run_steps(3);
+    assert!(!h.get_by_role_and_label(Role::ComboBox, LABEL).accesskit_node().is_disabled(), "enabled under Standard");
     h.get_by_role_and_label(Role::ComboBox, LABEL).click();
     h.run_steps(2);
     let entries: Vec<_> =

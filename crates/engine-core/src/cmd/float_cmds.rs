@@ -544,6 +544,10 @@ pub(crate) fn before_dispatch(s: &mut Session, id: &str, spec: &CommandSpec, par
     if id == "layer.new.artboardFromGroup" && crate::artboard_cmds::from_group_does_nothing(s, params) {
         return Ok(None);
     }
+    // The next gradient preset on a layer it does not change leaves the piece floating too; a pixel lock refuses first.
+    if id == crate::presets::gradients::NEXT_PRESET && drops_for(s, id) && !crate::presets::gradients::next_preset_edits(s, params)? {
+        return Ok(None);
+    }
     // Load Selection of a group's transparency (not an artboard's) loads nothing, so the piece stays (#17050).
     if id == "select.loadSelection" && drops_for(s, id) && crate::channel_cmds::loads_nothing(s, params) {
         return Ok(None);

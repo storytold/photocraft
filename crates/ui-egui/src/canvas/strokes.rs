@@ -921,13 +921,26 @@ impl StrokeHistory {
 
 /// The endpoint both the actual Shift gesture and its cursor preview may use.
 pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f64; 3]> {
+    // After a step back through History the Dodge tool's next ⇧-click lightens a lone spot (#33522); the note
+    // on the other tools below leaves it out.
+    if tool == Tool::Dodge && app.last_stroke_history.is_some_and(|stroke| stroke.moved(app)) {
+        return None;
+    }
     let st = app.session.active()?;
     let (doc, point) = app.last_stroke_end?;
+    // After a step back through History the Clone Stamp's next ⇧-click clones a lone dab too (#33271); what is said of
+    // the other tools below leaves it out.
+    if tool == Tool::CloneStamp && app.last_stroke_history.is_some_and(|stroke| stroke.moved(app)) {
+        return None;
+    }
     if doc != st.doc.id {
         return None;
     }
-    // Only Block mode: the other modes and tools keep their line (#28495).
-    if crate::eraser_ui::block_mode(app, tool) && app.last_stroke_history.is_some_and(|stroke| stroke.moved(app)) {
+    // Only the Pencil (#33044) and the Eraser in every mode (#28495, #33103): the other tools keep their line.
+    if matches!(tool, Tool::Pencil | Tool::Eraser) && app.last_stroke_history.is_some_and(|stroke| stroke.moved(app)) {
+        return None;
+    }
+    if tool == Tool::Brush && on_layer_added_since_stroke(app) {
         return None;
     }
     if tool == Tool::Pencil && app.ui.tool_options.pencil_auto_erase && PencilAutoEraseEndpoint::current(app) != app.last_pencil_auto_erase {
@@ -939,6 +952,18 @@ pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f6
         return in_effect;
     }
     Some(point)
+}
+
+/// Whether the active layer was added after the last stroke: the Brush starts afresh there (#32202). A layer that a
+/// Brush press added itself (Create new layer when brushing) is judged by the Smart Object or type layer that was
+/// active at that press, as the line preview before the press judged it. Layer from Background and Background from
+/// Layer can put a layer under another id, so such a layer is judged by the id it was first made under.
+fn on_layer_added_since_stroke(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let Some(active) = st.active_layer else { return false };
+    let judged = app.brush_added_layer.filter(|(added, _)| *added == active).map_or(active, |(_, painted_for)| painted_for);
+    let judged = st.first_id(judged).unwrap_or(judged);
+    app.layers_since_stroke.is_some_and(|mark| judged > mark)
 }
 
 /// Ends a painting gesture at its release: the painting part of the old gesture finish. A click
@@ -1043,12 +1068,16 @@ fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
 /// Records where the stroke's paint ended ([`brush_end`] with `smoothing`, else its last point), snapped to the
 /// Pencil's pixel grid, as the start of the next ⇧-click line on the active document.
 fn set_stroke_end(app: &mut PhotocraftApp, d: &PaintStroke, smoothing: Option<&photocraft_paint::Smoothing>) {
-    let mut end = brush_end(app, d, smoothing).or_else(|| d.points.last().copied()).unwrap_or([d.start[0], d.start[1], 1.0]);
-    let (sx, sy) = snap_aliased_tip(app, d.tool, end[0], end[1]);
-    end[0] = sx;
-    end[1] = sy;
+    let released = || {
+        let (i, last) = d.points.iter().enumerate().next_back()?;
+        Some(app.stylus.stroke_point(i, last))
+    };
+    let end = brush_end(app, d, smoothing).or_else(released).unwrap_or_else(|| photocraft_paint::StrokePoint::new(d.start[0], d.start[1], 1.0));
+    let (x, y) = snap_aliased_tip(app, d.tool, end.x, end.y);
     if let Some(st) = app.session.active() {
-        app.last_stroke_end = Some((st.doc.id, end));
+        app.last_stroke_end = Some((st.doc.id, [x, y, f64::from(end.pressure)]));
+        app.stylus.stroke_end_tilt = [end.tilt_x, end.tilt_y];
+        app.layers_since_stroke = Some(photocraft_doc::LayerId::fresh());
     }
 }
 
@@ -1073,15 +1102,13 @@ fn note_brush_end(app: &mut PhotocraftApp, revision_before: Option<u64>) {
 /// `None`), at the stroke's zoom, run over the same timed points.
 /// `None` for other tools, for the Eraser in Block mode (its block isn't smoothed) and for a ⇧-click line,
 /// which isn't smoothed.
-fn brush_end(app: &PhotocraftApp, d: &PaintStroke, smoothing: Option<&photocraft_paint::Smoothing>) -> Option<[f64; 3]> {
+fn brush_end(app: &PhotocraftApp, d: &PaintStroke, smoothing: Option<&photocraft_paint::Smoothing>) -> Option<photocraft_paint::StrokePoint> {
     if d.line || !matches!(d.tool, Tool::Brush | Tool::Pencil | Tool::Eraser) || crate::eraser_ui::block_mode(app, d.tool) {
         return None;
     }
     let points: Vec<_> = d.points.iter().enumerate().map(|(i, p)| app.stylus.stroke_point(i, p)).collect();
     let smoothing = smoothing.unwrap_or(&app.session.tools.brush.smoothing);
-    let smoothed = photocraft_paint::dynamics::smooth_points(smoothing, app.point_zoom(), &points);
-    let last = smoothed.last()?;
-    Some([last.x, last.y, f64::from(last.pressure)])
+    photocraft_paint::dynamics::smooth_points(smoothing, app.point_zoom(), &points).last().copied()
 }
 
 /// The Mixer Brush's release: its live stroke's pixels are committed when the preview held, else
@@ -1315,14 +1342,21 @@ pub(crate) fn set_eraser_mode(app: &mut PhotocraftApp, mode: &str) {
 }
 
 #[cfg(test)]
+#[path = "brush_shift_click_new_layer_tests.rs"]
+mod brush_shift_click_new_layer_tests;
+
+#[cfg(test)]
 #[path = "eraser_shift_click_mode_change_tests.rs"]
 mod eraser_shift_click_mode_change_tests;
+
+#[cfg(test)]
+#[path = "shift_line_tilt_tests.rs"]
+mod shift_line_tilt_tests;
 
 #[cfg(test)]
 #[path = "eraser_shift_click_history_change_tests.rs"]
 mod eraser_shift_click_history_change_tests;
 
-#[cfg(test)]
 #[cfg(test)]
 #[path = "eraser_block_anchor_tests.rs"]
 mod eraser_block_anchor_tests;
@@ -1336,6 +1370,10 @@ mod shift_line_document_switch_tests;
 mod eraser_shift_click_undo_tests;
 
 #[cfg(test)]
+#[path = "dodge_shift_click_undo_tests.rs"]
+mod dodge_shift_click_undo_tests;
+
+#[cfg(test)]
 #[path = "eraser_shift_click_tool_switch_tests.rs"]
 mod eraser_shift_click_tool_switch_tests;
 
@@ -1346,6 +1384,10 @@ mod brush_shift_click_undo_tests;
 #[cfg(test)]
 #[path = "eraser_history_build_up_tests.rs"]
 mod eraser_history_build_up_tests;
+
+#[cfg(test)]
+#[path = "clone_stamp_shift_click_undo_tests.rs"]
+mod clone_stamp_shift_click_undo_tests;
 
 #[cfg(test)]
 mod live_gradient_tests;

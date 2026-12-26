@@ -4,6 +4,7 @@
 //! of key and route is pressed from the places focus usually is (#15678).
 
 use photocraft_engine::actions_cmds::ActionsExt;
+use photocraft_engine::presets::PresetsExt;
 use std::collections::HashSet;
 
 use craft::behavior::{geometry::CropBox, kurbo::Rect};
@@ -196,6 +197,54 @@ fn brush_bracket_repeats_step_size_and_hardness() {
     send(&mut h, Key::CloseBracket, Modifiers::NONE, true, true);
     send(&mut h, Key::CloseBracket, Modifiers::NONE, false, false);
     assert_eq!(h.state().ui.tool_options.magnetic.width, width);
+}
+
+/// #32956: with the Gradient tool the Next Brush key steps the active gradient layer's preset and leaves the brush alone.
+#[test]
+fn period_with_the_gradient_tool_steps_the_layer_preset_not_the_brush() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("gradient.fill.create", json!({"from": [2, 5], "to": [20, 5]})).unwrap();
+    app.run("tools.firstBrush", json!({})).unwrap();
+    app.ui.tool = Tool::Gradient;
+    h.run_steps(2);
+    let state = |h: &Harness<'_, Box<PhotocraftApp>>| {
+        let session = &h.state().session;
+        (session.active().unwrap().history.past_len(), session.tools.current_preset.clone())
+    };
+    let (steps, brush) = state(&h);
+    h.key_press(Key::Period);
+    h.run_steps(3);
+    assert_eq!(state(&h), (steps + 1, brush));
+    assert_eq!(h.state().session.active().unwrap().history.undo_label(), Some("Change gradient preset"));
+}
+
+/// #32956: the key steps through the folders in the order the user dragged them into in the Gradients panel.
+#[test]
+fn period_with_the_gradient_tool_follows_the_folder_order_of_the_gradients_panel() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("gradient.fill.create", json!({"from": [2, 5], "to": [20, 5]})).unwrap();
+    let groups = app.session.presets().gradients.clone();
+    let names: Vec<String> = groups.iter().map(|group| group.name.clone()).collect();
+    let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
+    let last_of_second = groups[1].all_items().last().unwrap().name.clone();
+    app.run("gradient.presets.select", json!({"preset": last_of_second})).unwrap();
+    // The second folder moves above the first: the first now follows it.
+    app.ui.presets_ui.move_group("gradients", &names, &names[1], Some(&names[0]));
+    app.ui.tool = Tool::Gradient;
+    h.run_steps(2);
+    h.key_press(Key::Period);
+    h.run_steps(3);
+    let app = h.state();
+    let st = app.session.active().unwrap();
+    let Some(photocraft_doc::LayerContent::Fill(photocraft_doc::Fill::Gradient { stops, .. })) =
+        st.active_layer.and_then(|id| st.doc.layer(id)).map(|l| &l.content)
+    else {
+        panic!("a gradient layer")
+    };
+    let first = groups[0].all_items()[0].fill_stops(fg, bg).0;
+    assert_eq!(stops, &first, "the layer takes the first preset of the folder the panel draws next");
 }
 
 fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, at: Pos2) {
@@ -462,6 +511,12 @@ fn every_displayed_shortcut_runs_its_menu_item() {
     assert!(failures.is_empty(), "{} shortcut failures:\n{}", failures.len(), failures.join("\n"));
 }
 
+/// Whether the menu row of `id` is live now.
+fn menu_enabled(app: &PhotocraftApp, id: &str) -> bool {
+    let rows = crate::menus::menu_rows(app);
+    rows.iter().find(|i| i.command.id == id).map_or_else(|| crate::menus::is_enabled(app, id), |i| i.enabled)
+}
+
 /// Press one displayed shortcut of each (route, kind of key, modifiers) from a usual focus position: each
 /// dispatches its command, or the menu shows it disabled and the press reports why; a focused field keeps its typing
 /// keys and a focused component the keys it holds. The other shortcuts of a group take the same path to a different
@@ -474,11 +529,12 @@ fn assert_shortcut_dispatch_at_focus(place: Place) {
     set_dry_run(&h.ctx, true);
     put_focus(&mut h, place);
     let typing = WindowHost::of(&h.ctx).typing();
-    let items = crate::menus::menu_rows(h.state());
     for (id, sc, chord) in representatives(h.state()) {
         // A press the focused component holds (the Layers rows' stacking and visibility keys)
         // is the component's and reaches no app command.
         let held = focus_holds(&h.ctx, chord);
+        // Read before each press: an earlier one may have hidden the layer, which greys its edits.
+        let enabled = menu_enabled(h.state(), &id);
         press(&mut h, &sc);
         let log = take_log(&h.ctx);
         if typing && !chord.has_command() && !chord.is_function_key() {
@@ -488,7 +544,6 @@ fn assert_shortcut_dispatch_at_focus(place: Place) {
             }
             continue;
         }
-        let enabled = items.iter().find(|i| i.command.id == id).map_or_else(|| crate::menus::is_enabled(h.state(), &id), |i| i.enabled);
         match log.as_slice() {
             [] if held || typing => {}
             [(bound, Outcome::Ran)] if same(&id, bound) && enabled => {}
@@ -525,13 +580,13 @@ fn every_displayed_shortcut_dispatches_from_where_focus_usually_is_for(place: Pl
         if !live {
             continue;
         }
-        // Read again for each press: an earlier one may have changed an entry's state, as Hide Layers does for Merge
-        // Down (#27146).
-        let items = crate::menus::menu_rows(h.state());
         let chord = Chord::parse(&sc).unwrap_or_else(|_| panic!("{id}: unparsable {sc}"));
         // A press the focused component holds (the Layers rows' stacking and visibility keys)
         // is the component's and reaches no app command.
         let held = focus_holds(&h.ctx, chord);
+        // Read again for each press: an earlier one may have changed an entry's state, as Hide Layers does for Merge
+        // Down (#27146), and hiding the layer greys its edits.
+        let enabled = menu_enabled(h.state(), &id);
         press(&mut h, &sc);
         let log = take_log(&h.ctx);
         if typing && !chord.has_command() && !chord.is_function_key() {
@@ -541,7 +596,6 @@ fn every_displayed_shortcut_dispatches_from_where_focus_usually_is_for(place: Pl
             }
             continue;
         }
-        let enabled = items.iter().find(|i| i.command.id == id).map_or_else(|| crate::menus::is_enabled(h.state(), &id), |i| i.enabled);
         match log.as_slice() {
             [] if held || typing => {}
             [(bound, Outcome::Ran)] if same(&id, bound) && enabled => {}
@@ -1460,6 +1514,10 @@ fn legacy_channel_keys_follow_cmyk_lab_and_grayscale() {
         let pressed: Vec<&str> = keys.iter().map(|(key, _)| *key).collect();
         let fired = legacy_channel_fired(true, mode, json!({}), &pressed);
         for ((key, want), log) in keys.iter().zip(&fired) {
+            // A Mac keeps ⌘` for itself (`legacy_channel_keys_mac_tests`).
+            if cfg!(target_os = "macos") && *key == "Cmd+`" {
+                continue;
+            }
             assert_eq!(log, &[want.to_string()], "{mode} {key} with the box on");
         }
     }

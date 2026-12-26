@@ -104,6 +104,10 @@ fn carry_warning(app: &mut PhotocraftApp, v: &mut Value, warning: Option<String>
 /// Engine steps keep the headless action semantics (no dialogs or background jobs).
 pub(crate) fn play(app: &mut PhotocraftApp, params: &Value) -> photocraft_engine::Result<Value> {
     actions_cmds::check_playback_params(params)?;
+    // Waiting Remove strokes hold playback, as they hold the menu and shortcut routes to it (#33029).
+    if crate::retouch_ui::wait::blocks(app, "actions.play") {
+        return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: tl!("Apply or reset the Remove strokes first").into() });
+    }
     // A new Play ends a Step by Step or Pause For playback that is waiting for its next step (none
     // waits while a playback runs its steps, so a Play Action step never ends its own).
     playback::stop(app);
@@ -233,7 +237,7 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
         crate::menus::view_cmds::dialogs::batch_recorded_values(&mut values);
     }
     let seeded = crate::menus::seed_frame_size(app, id, &mut values);
-    let dialog = open_step_editor(app, id, &values)?;
+    let dialog = crate::bitmap_dialog::opening_recorded_step(app, |app| open_step_editor(app, id, &values))?;
     if let Some(seeded) = seeded {
         crate::menus::keep_frame_opened_size(app, id, seeded);
     }
@@ -250,6 +254,16 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
         let refused = fill_editor(app, dialog, &values);
         if id == "file.automate.batch" {
             crate::menus::view_cmds::dialogs::batch_keep_refused(app, dialog, refused);
+        } else if id == crate::filter_dialog::COLOR_HALFTONE {
+            // Preserve recorded screen angles outside the dialog's ±360 range when confirming untouched (#27322).
+            let angles = crate::filter_dialog::color_halftone_raw_angles(refused.iter().map(|(k, v)| (k.as_str(), v)));
+            if !angles.is_empty()
+                && let Some(form) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(dialog)
+            {
+                for (key, field) in angles {
+                    form.set_field(key, field);
+                }
+            }
         }
     }
     // A saved center belongs to the action even when the current method hides its row.
@@ -598,6 +612,12 @@ impl ActionRunner for ShellRunner<'_> {
             self.ending = Some(entry);
             return outcome;
         }
+        // Strokes that came to wait since the playback began (a paced or resumed one) hold each step that would change the
+        // document under them or drop them (#33029). An Insert Menu Item step is held by the command it carries.
+        let held = if id == photocraft_engine::atn_cmds::MENU_ITEM { photocraft_engine::atn_cmds::menu_item_command(&p).unwrap_or(id) } else { id };
+        if crate::retouch_ui::wait::blocks(self.app, held) {
+            return StepOutcome::Failed(tl!("Apply or reset the Remove strokes first").into());
+        }
         match pause_menu_item(self.app, &PlayRef::of(action), i + 1, id, &p) {
             Ok(Some(dialog)) => return self.pause(json!({"step": i, "id": id, "dialog": dialog.value()})),
             Err(error) => return StepOutcome::Failed(error),
@@ -673,7 +693,14 @@ impl ActionRunner for ShellRunner<'_> {
             "select.findLayers" | "select.isolateLayers" | "select.allLayers" => app.run_typed(id, p.clone()),
             // The Mixer Brush's switches need the Mixer Brush selected, as their keys do (#13056).
             _ if crate::paint_mouse::is_mixer_toggle(id) => crate::paint_mouse::run_mixer_toggle(app, id, p.clone()),
-            _ if actions_cmds::saves_smart_contents(&app.session, id) => app.session.execute(actions_cmds::SAVE_CONTENTS, json!({})),
+            _ if id == actions_cmds::SAVE_CONTENTS || actions_cmds::saves_smart_contents(&app.session, id) => {
+                // The step's own parameters (`coalesce`) go on to an explicit Save Contents; the `file.save` alias has none.
+                let params = if id == actions_cmds::SAVE_CONTENTS { p.clone() } else { json!({}) };
+                // On a document that is no smart object's contents the command is refused whatever is drawn: the
+                // drawing stays the Pen's then.
+                let drawn = if app.session.is_enabled(actions_cmds::SAVE_CONTENTS) { crate::vector_ui::save_draft(app) } else { Ok(()) };
+                drawn.map_err(EngineError::Other).and_then(|()| app.session.execute(actions_cmds::SAVE_CONTENTS, params))
+            }
             _ if actions_cmds::shell_save_command(id) => {
                 // Write synchronously, so the next step doesn't meet a document locked by a
                 // background save.
@@ -740,6 +767,9 @@ impl ActionRunner for ShellRunner<'_> {
                 r
             }
         };
+        // A pick in this step (`tools.setBrush`, a script, a Save Document script event) applies to the tool active
+        // now, not to a later step's. Whichever branch ran the step, none leaves it pending.
+        self.app.apply_picked_preset_captures();
         // A called action that paused for a dialog continues here after it once confirmed.
         self.after_call(action, i, id, result, target)
     }
@@ -1462,10 +1492,10 @@ pub fn resume(app: &mut PhotocraftApp, token: u64) -> Result<(), String> {
         return Err(e.to_string());
     }
     // The dialog's command may run as a background job; the next step needs its result.
-    if let Some(doc) = app.session.active().map(|d| d.doc.id)
-        && let Some(job) = app.session.job_on(doc)
-        && let Err(e) = app.session.wait_job(job.id)
-    {
+    let waited = app.session.active().map(|d| d.doc.id).and_then(|doc| app.session.job_on(doc)).map(|job| app.session.wait_job(job.id));
+    // The job's finishing step may have picked a preset (a Print Document script event).
+    app.apply_picked_preset_captures();
+    if let Some(Err(e)) = waited {
         actions_cmds::finish_pending_history(&mut app.session);
         restore_recording(app, owner.as_ref());
         let template = "Action playback failed: {error}";

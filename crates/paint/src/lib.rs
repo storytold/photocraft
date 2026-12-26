@@ -38,7 +38,7 @@ pub mod tile;
 
 pub use brush::{
     BrushPreset, BrushSettings, ColorDynamics, Control, DualBrush, Dynamic, MAX_BRUSH_SIZE, MAX_SCATTER, MaskMode, Pattern, PatternStyle, Pose, PresetCaptures,
-    Scattering, SectionLocks, ShapeDynamics, Smoothing, TargetColor, Texture, TipShape, Transfer,
+    PresetEraserMode, Scattering, SectionLocks, ShapeDynamics, Smoothing, TargetColor, Texture, TipShape, Transfer,
 };
 pub use curve::ResponseCurve;
 pub use mip_cache::{mip_cache_bytes, purge_mip_cache};
@@ -595,6 +595,8 @@ mod airbrush_rate_tests;
 #[cfg(test)]
 mod bg_eraser_spacing_half_tip_tests;
 #[cfg(test)]
+mod brush_one_pixel_tip_tests;
+#[cfg(test)]
 mod brush_tests;
 #[cfg(test)]
 mod eraser_soft_build_up_falloff_tests;
@@ -658,6 +660,9 @@ mod brush_wet_edges_profile_tests;
 
 #[cfg(test)]
 mod pressure_toggle_override_tests;
+
+#[cfg(test)]
+mod pressure_for_size_tilt_tests;
 
 #[cfg(test)]
 mod symmetry_diagonal_angle_tests;
