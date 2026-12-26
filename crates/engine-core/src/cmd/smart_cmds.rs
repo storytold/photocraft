@@ -421,7 +421,7 @@ fn embed_all_linked(s: &mut Session, _p: &Value) -> Result<Value> {
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
-fn has_smart_filters(s: &Session) -> std::result::Result<(), String> {
+pub(crate) fn has_smart_filters(s: &Session) -> std::result::Result<(), String> {
     if active_smart(s)?.smart_filters.is_empty() { Err("the smart object has no smart filters".into()) } else { Ok(()) }
 }
 /// Delete Filter Mask with `ifPresent` needs only a smart object.
@@ -794,7 +794,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartFilter.blendingOptions",
             "Blending Options…",
             SF,
-            r##"{"layer":id?,"index":u32? (0 = bottom; default top),"blend":str?,"opacity":0..1?}"##,
+            r##"{"layer":id?,"index":u32? (0 = bottom; default top),"blend":str?,"opacity":0..1?,"activeLayer":bool=false (true: a call that names no `layer` edits the active layer, whatever else is selected, as a Photoshop action's step that targets the active layer needs)}"##,
             menu_has_smart_filters,
             blending_options
         ),

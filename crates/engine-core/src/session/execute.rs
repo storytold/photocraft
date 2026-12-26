@@ -257,6 +257,11 @@ impl Session {
         if spec.id == "layer.smartFilter.deleteFilterMask" && params.get("ifPresent").and_then(Value::as_bool) == Some(true) {
             return smart_cmds::smart_layer_active(self);
         }
+        // A loaded action's Blending Options step targets the active layer, as the format says; `activeLayer` keeps that
+        // with several layers selected, where the menu entry and other calls without `layer` are refused (#30609).
+        if spec.id == "layer.smartFilter.blendingOptions" && params.get("activeLayer").and_then(Value::as_bool) == Some(true) {
+            return smart_cmds::has_smart_filters(self);
+        }
         // Artboard from Group run directly (a script or a recorded action, which pass an object)
         // on a layer that is not a plain group does nothing without an error; the menu, which
         // asks without params, stays greyed (#14560).

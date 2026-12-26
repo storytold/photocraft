@@ -99,3 +99,21 @@ fn a_named_layer_and_single_filters_work_with_several_layers_selected() {
     let refused = s.execute("layer.smartFilter.clearSmartFilters", json!({"layer": background.0}));
     assert!(refused.is_err(), "a named layer without filters");
 }
+
+/// A loaded action's Blending Options step targets the active layer: with `activeLayer` it runs with several layers
+/// selected and changes only that one, where the same call without it is refused.
+#[test]
+fn an_action_step_for_the_active_layer_works_with_several_layers_selected() {
+    let (mut s, background, [a, b]) = session();
+    select(&mut s, a, b);
+    let step = json!({"index": 0, "opacity": 0.5, "activeLayer": true});
+    assert!(s.is_enabled_with("layer.smartFilter.blendingOptions", &step));
+    assert!(matches!(s.execute("layer.smartFilter.blendingOptions", json!({"index": 0, "opacity": 0.5})), Err(EngineError::Disabled(..))));
+    s.execute("layer.smartFilter.blendingOptions", step.clone()).unwrap();
+    assert_eq!(so(&s, b).smart_filters[0].opacity, 0.5);
+    assert_eq!(so(&s, a).smart_filters[0].opacity, 1.0, "the other selected layer is left as it is");
+    // Still a smart object with filters is needed.
+    select(&mut s, a, background);
+    assert!(!s.is_enabled_with("layer.smartFilter.blendingOptions", &step));
+    assert!(s.execute("layer.smartFilter.blendingOptions", step).is_err());
+}
