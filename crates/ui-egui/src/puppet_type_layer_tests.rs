@@ -1,0 +1,91 @@
+//! #29675: the pin warp on a type layer is live in the Edit menu, asks to rasterize the text first, and opens its
+//! session on the rasterized layer.
+
+use serde_json::{Value, json};
+
+use super::tests::{active_content, answer, app_with, choose, menu, past, prompt};
+use super::*;
+
+fn control(app: &mut PhotocraftApp, method: &str, params: Value) -> Value {
+    let ctx = app.ctx().clone();
+    let (request, _reply) = crate::control::ControlRequest::new(method, params);
+    match crate::control::handle(app, &ctx, &request) {
+        crate::control::Reply::Done(reply) => reply,
+        _ => panic!("{method}: deferred"),
+    }
+}
+
+/// `enabled` of the pin warp in `ui.menu.list`.
+fn listed(app: &mut PhotocraftApp) -> bool {
+    let list = control(app, "ui.menu.list", json!({}));
+    let row = list["result"].as_array().unwrap().iter().find(|row| row["id"] == PUPPET).cloned();
+    row.expect("the item is listed")["enabled"].as_bool().unwrap()
+}
+
+#[test]
+fn ok_rasterizes_in_one_step_and_opens_the_session_and_cancel_changes_nothing() {
+    let mut app = app_with(Kind::Type);
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let before = past(&app);
+    assert!(listed(&mut app));
+
+    menu(&mut app, PUPPET).unwrap();
+    let id = prompt(&app).expect("the question opens");
+    choose(&mut app, id, "cancel").unwrap();
+    assert!(prompt(&app).is_none() && app.distort.puppet.is_none());
+    assert_eq!((active_content(&app), past(&app)), ("Type", before));
+
+    menu(&mut app, PUPPET).unwrap();
+    let id = prompt(&app).expect("the question opens again");
+    answer(&mut app, id);
+    assert_eq!((active_content(&app), past(&app)), ("Pixel", before + 1), "{}", app.ui.status);
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Rasterize Type"));
+    assert_eq!(app.distort.puppet.as_ref().map(|s| s.layer), Some(layer), "the session is open on the layer");
+}
+
+/// The greyed cases, and OK after one of them came up while the question was open.
+#[test]
+fn a_selection_a_lock_a_hidden_layer_and_a_targeted_mask_keep_it_greyed() {
+    let cases: [(&str, &[(&str, Value)]); 4] = [
+        ("selection", &[("select.rect", json!({"x": 5, "y": 5, "width": 60, "height": 60}))]),
+        ("position lock", &[("layer.setProps", json!({"locks": {"position": true}}))]),
+        ("hidden", &[("layer.setProps", json!({"visible": false}))]),
+        ("mask", &[("layer.layerMask.revealAll", json!({})), ("channel.target", json!({"channel": "mask"}))]),
+    ];
+    for (case, commands) in cases {
+        let mut app = app_with(Kind::Type);
+        menu(&mut app, PUPPET).unwrap();
+        let id = prompt(&app).expect("the question opens");
+        for (command, params) in commands {
+            app.run(command, params.clone()).unwrap();
+        }
+        app.sync_mask_targets();
+        let before = past(&app);
+        answer(&mut app, id);
+        assert_eq!((active_content(&app), past(&app)), ("Type", before), "{case}: OK rasterizes nothing");
+        assert!(app.distort.puppet.is_none(), "{case}");
+        assert!(!listed(&mut app), "{case}: greyed");
+        assert!(menu(&mut app, PUPPET).is_err(), "{case}: refused");
+        assert!(prompt(&app).is_none(), "{case}: no question");
+    }
+}
+
+/// Text without pixels has nothing to warp: OK must not cost the user the text.
+#[test]
+fn a_session_that_cannot_open_leaves_the_text_and_a_direct_call_never_asks() {
+    let mut app = app_with(Kind::Type);
+    app.run("type.create", json!({"x": 10, "y": 40, "text": " "})).unwrap();
+    let before = past(&app);
+    menu(&mut app, PUPPET).unwrap();
+    let id = prompt(&app).expect("the question opens");
+    answer(&mut app, id);
+    assert_eq!((active_content(&app), past(&app)), ("Type", before));
+    assert!(app.ui.status_error && app.distort.puppet.is_none());
+
+    let mut app = app_with(Kind::Type);
+    let pins = json!({"pins": [{"src": [20, 30], "dst": [25, 35]}]});
+    let reply = control(&mut app, "engine.execute", json!({"command": PUPPET, "params": pins}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(active_content(&app), "Type");
+    assert!(prompt(&app).is_none());
+}

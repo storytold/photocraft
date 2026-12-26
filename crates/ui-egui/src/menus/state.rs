@@ -284,6 +284,10 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
     if crate::rasterize_prompt::filter_needs(app, id).is_some() {
         return true;
     }
+    // So does the pin warp (#29675).
+    if crate::rasterize_prompt::pin_warp_needs(app, id).is_some() {
+        return true;
+    }
     // Rulers, Flip Horizontal, Pattern Preview, Extras and Pixel Aspect Ratio are greyed with no document open (#19551).
     if crate::view_cmds::needs_document(id) {
         return app.session.active().is_some();

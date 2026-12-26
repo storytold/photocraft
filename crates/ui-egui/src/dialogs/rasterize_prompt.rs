@@ -15,6 +15,9 @@
 //! Object. `ui.dialog.set` with `"choice": "alternate"` picks the conversion (the control adapter's `smartObject`);
 //! on a painting tool's question the same Alternate is Learn More (the adapter's `learnMore`).
 //!
+//! The pin warp (`edit.puppetWarp`) chosen on a type layer asks too, with OK and Cancel (#29675): the layer is
+//! rasterized, then the warp's session opens on it.
+//!
 //! The Classic gradient asks nothing on a type layer or a Smart Object: it shows the reference's
 //! alert and paints nothing (#12016). The Smart Object's alert also has Learn More, which opens the
 //! user guide's page about painting on a Smart Object (#12584). A painting tool's question about a type
@@ -24,6 +27,8 @@ use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
 use std::sync::Mutex;
 
 use serde_json::{Value, json};
+
+use photocraft_engine::distort_cmds::PUPPET;
 
 use super::alerts;
 use crate::PhotocraftApp;
@@ -41,7 +46,7 @@ pub enum Kind {
 }
 
 /// What the prompt asked about: rasterize `layer` (a `kind` layer); with `filter`, then run that
-/// filter and its params on it; with `patch`, then run `paint.patch` with those params (#12121); with
+/// filter (or the pin warp, #29675) and its params on it; with `patch`, then run `paint.patch` with those params (#12121); with
 /// `cam`, then drop the selection as the Content-Aware Move drag had worked out (#12187).
 // Whether Convert is offered is fixed when the prompt opens (the button exists or not), so the tag does not carry it.
 pub(crate) struct Rasterize {
@@ -417,6 +422,42 @@ pub fn intercept_filter(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
     Some(Ok(json!({"dialog": dialog.value()})))
 }
 
+/// The active type layer when `id` is the pin warp and only needs it rasterized (#29675): nothing is selected, and the
+/// layer itself is the target, shown and free of locks. A hidden or locked type layer, one whose mask or path is
+/// targeted and one whose text is being edited were not measured and stay greyed, as the engine greys them.
+pub fn pin_warp_needs(app: &PhotocraftApp, id: &str) -> Option<photocraft_doc::LayerId> {
+    if id != PUPPET || app.ui.transform.is_some() || app.ui.text_edit.is_some() || app.distort.puppet.is_some() || app.distort.perspective.is_some() {
+        return None;
+    }
+    let (Kind::Type, layer) = target(app)? else { return None };
+    if app.vector_mask_targeted() || app.ui.selected_path.is_some() {
+        return None;
+    }
+    let doc = &app.session.active()?.doc;
+    let shown = doc.path_of(layer).is_some_and(|path| doc.shown_at(&path));
+    if doc.selection.is_some() || !shown || doc.effective_locks(layer) != photocraft_doc::Locks::default() {
+        return None;
+    }
+    // Any other reason (several layers selected, a job running) keeps the item grey.
+    app.session.disabled_reason(id)?.contains("active layer is a Type layer").then_some(layer)
+}
+
+/// The pin warp chosen on a type layer: open the prompt instead and return its answer to the caller. A call with
+/// params (pins, or a control call for an open session) is not the menu's and goes on to the engine, which refuses it.
+pub fn intercept_pin_warp(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    if params.as_object().is_some_and(|given| !given.is_empty()) {
+        return None;
+    }
+    let layer = pin_warp_needs(app, id)?;
+    let prompt = StandardPrompt::custom(tl!(Kind::Type.message()).to_owned())
+        .title(tl!("PhotoCraft").to_owned())
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .tag(Rasterize { kind: Kind::Type, doc: active_doc(app), layer: layer.0, filter: Some((id.to_owned(), json!({}))), patch: None, cam: None });
+    let dialog = alerts::open_prompt(app, prompt).unwrap_or_else(|open| open);
+    Some(Ok(json!({"dialog": dialog.value()})))
+}
+
 /// The `PROMPTS` entry: Proceed rasterizes, Alternate converts to a Smart Object (the filter prompt)
 /// or opens the help page (a painting tool's Learn More, #28508), Cancel does nothing. The filter of
 /// a filter prompt runs at once, as the menu would, now that the layer can take it. A patch prompt's
@@ -521,7 +562,7 @@ fn rasterize_then_move(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64
         open_cam(app, kind, doc, layer_id, drop, Some(why));
         return Err(why.to_owned());
     }
-    let toggle_greyed = app.session.active().is_some_and(|st| st.history.undo_or_redo_last());
+    let toggle_greyed = toggle_greyed(app);
     let rasterized = app.run(kind.command(), json!({ "layer": layer }))?;
     app.ui.tool = Tool::ContentAwareMove;
     let before = app.session.active().map(|st| st.history.past_len());
@@ -529,13 +570,7 @@ fn rasterize_then_move(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64
     let painted = app.session.active().map(|st| st.history.past_len()) != before;
     if !app.ui.tool_options.cam_transform_on_drop && !painted && app.ui.status_error {
         let err = app.ui.status.clone();
-        // Taking back the rasterize step is not an Edit › Undo: Toggle Last State stays as it was.
-        if app.session.step_back()
-            && toggle_greyed
-            && let Some(st) = app.session.active_mut()
-        {
-            st.history.note_undo_or_redo();
-        }
+        take_back_rasterize(app, toggle_greyed);
         app.ui.status = err.clone();
         app.ui.status_error = true;
         return Err(err);
@@ -543,10 +578,45 @@ fn rasterize_then_move(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64
     Ok(json!({ "rasterized": rasterized, "painted": painted }))
 }
 
+/// Whether Toggle Last State is greyed now, for [`take_back_rasterize`].
+fn toggle_greyed(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| st.history.undo_or_redo_last())
+}
+
+/// Takes the rasterize step back after what it was for failed. That is not an Edit › Undo: Toggle Last State stays as
+/// it was before the step (`toggle_greyed`).
+fn take_back_rasterize(app: &mut PhotocraftApp, toggle_greyed: bool) {
+    if app.session.step_back()
+        && toggle_greyed
+        && let Some(st) = app.session.active_mut()
+    {
+        st.history.note_undo_or_redo();
+    }
+}
+
+/// OK on the pin warp's prompt (#29675): rasterize the layer, then open the warp's session on it. The menu's rule is
+/// asked again first, as the active layer, the selection or a lock may have changed since. A session that cannot open
+/// (text without opaque pixels) takes the rasterizing back, so the text stays editable.
+fn rasterize_then_pin_warp(app: &mut PhotocraftApp, ctx: &egui::Context, params: Value, layer: u64) -> Result<Value, String> {
+    if pin_warp_needs(app, PUPPET).map(|id| id.0) != Some(layer) {
+        return Err("the type layer this question was about can no longer be warped, so nothing was rasterized".into());
+    }
+    let toggle_greyed = toggle_greyed(app);
+    let rasterized = app.run(Kind::Type.command(), json!({ "layer": layer }))?;
+    if let Err(why) = crate::menus::invoke(app, ctx, PUPPET, params) {
+        take_back_rasterize(app, toggle_greyed);
+        return Err(why);
+    }
+    Ok(json!({ "rasterized": rasterized }))
+}
+
 /// The filter prompt's answer: convert (`smart`) or rasterize the layer, then run the filter.
 fn convert_for_filter(app: &mut PhotocraftApp, ctx: &egui::Context, smart: bool, filter: &str, params: Value, doc: u64, layer: u64) -> Result<Value, String> {
     if let Some(why) = stale_document(app, doc) {
         return Err(why);
+    }
+    if filter == PUPPET {
+        return rasterize_then_pin_warp(app, ctx, params, layer);
     }
     let command = if smart { "layer.smartObjects.convertToSmartObject" } else { Kind::Type.command() };
     let converted = app.run(command, json!({ "layer": layer }))?;
@@ -561,6 +631,10 @@ mod gradient_rasterize_alert_tests;
 mod learn_more_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "../puppet_type_layer_tests.rs"]
+mod puppet_type_layer_tests;
 
 #[cfg(test)]
 #[path = "../cam_rasterize_prompt_tests.rs"]
