@@ -83,9 +83,19 @@ fn only_the_final_field_spreads_its_letters_when_it_has_no_gap() {
             let growth = |j: usize| all.clusters[j].x - natural.clusters[j].x;
             let gap = growth(last) / (last - start) as f32;
             assert!(gap > 1.0);
-            for i in start..last {
-                let tolerance = if fractional_widths { 0.01 } else { 1.01 };
-                assert!((growth(i + 1) - growth(i) - gap).abs() < tolerance, "{text:?}: gap at {i}");
+            if fractional_widths {
+                for i in start..last {
+                    assert!((growth(i + 1) - growth(i) - gap).abs() < 0.01, "{text:?}: gap at {i}");
+                }
+            } else {
+                // The two whole-pixel layouts round on different baselines (each advance, and each
+                // pen position), so compare with the exact spread: half a pixel for the layout's
+                // own rounding and half a pixel for the spread's.
+                let exact = lay(&TextLayer { fractional_widths: true, ..boxed(text) }, TextAlign::JustifyAll);
+                for i in start..=last {
+                    let (got, want) = (all.clusters[i].x, exact.clusters[i].x);
+                    assert!((got - want).abs() < 1.01, "{text:?}: cluster {i} is at {got}, the exact spread puts it at {want}");
+                }
             }
         }
     }
@@ -140,5 +150,26 @@ fn a_final_ligature_reaches_the_box_edge_and_spread_letters_grow_their_advance()
                 assert!(pair[0].x + pair[0].advance + tolerance >= pair[1].x, "{text:?}: a gap after {:?}", pair[0]);
             }
         }
+    }
+}
+
+/// A zero-width character between letters is no gap of its own: the visible letters spread evenly
+/// and the last visible letter, not a trailing zero-width one, ends at the box edge.
+#[test]
+fn zero_width_clusters_take_no_share_of_the_spread() {
+    let zwsp = '\u{200B}';
+    for text in [format!("AB{zwsp}CD"), format!("AB{zwsp}{zwsp}CD"), format!("{zwsp}ABCD"), format!("ABCD{zwsp}")] {
+        let layer = TextLayer { fractional_widths: true, ..boxed(&text) };
+        let natural = lay(&layer, TextAlign::JustifyLeft);
+        let all = lay(&layer, TextAlign::JustifyAll);
+        let letters: Vec<usize> = (0..all.clusters.len()).filter(|&i| text[all.clusters[i].range.clone()].chars().all(|c| c != zwsp)).collect();
+        let growth = |i: usize| all.clusters[i].x - natural.clusters[i].x;
+        let gap = growth(letters[3]) / 3.0;
+        assert!(gap > 1.0, "{text:?}");
+        for pair in letters.windows(2) {
+            assert!((growth(pair[1]) - growth(pair[0]) - gap).abs() < 0.01, "{text:?}: uneven gap before cluster {}", pair[1]);
+        }
+        let end = &all.clusters[letters[3]];
+        assert!((end.x + end.advance - LENGTH).abs() < 0.01, "{text:?}: the last letter ends at {}", end.x + end.advance);
     }
 }

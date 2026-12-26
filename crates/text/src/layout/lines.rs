@@ -473,11 +473,14 @@ fn justify_last(
     }
     let ids = &owners.clusters;
     let Some(last_ink) = ids.iter().rposition(|&i| slots[i].ink && !slots[i].tab) else { return 0.0 };
-    // The cluster that owns each cluster's glyph: a glyphless drawn cluster is a ligature
-    // component, which follows its owner in visual order in both directions.
+    // The cluster each cluster moves with: a glyphless drawn cluster is a ligature component,
+    // which follows its owner in visual order in both directions, and a zero-width one (a
+    // zero-width space) is no letter of its own, so it follows the cluster before it.
+    let zero_width = |i: usize| slots[i].advance <= 0.0;
     let mut head: Vec<usize> = Vec::with_capacity(ids.len());
     for (j, &i) in ids.iter().enumerate() {
-        head.push(if j > 0 && slots[i].ink && slots[i].first.is_none() { head[j - 1] } else { j });
+        let follows = slots[i].ink && (slots[i].first.is_none() || zero_width(i));
+        head.push(if j > 0 && follows { head[j - 1] } else { j });
     }
     let last = head[last_ink];
     let start = ids[..last].iter().rposition(|&i| slots[i].tab && !hangs[i]).map_or(0, |i| i + 1);
@@ -490,7 +493,7 @@ fn justify_last(
     // Spread letters only from the first ink in this field to its last. Keep shifts
     // indexed by the entire line so glyphs and decorations follow their owners.
     // A ligature's components move with their owner, so its glyph and the box edge agree.
-    let first = start + ids[start..=last].iter().position(|&i| slots[i].ink).unwrap_or(0);
+    let first = start + ids[start..=last].iter().position(|&i| slots[i].ink && !zero_width(i)).unwrap_or(0);
     if first == last {
         return 0.0;
     }
