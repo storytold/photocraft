@@ -1064,14 +1064,21 @@ pub(crate) fn unfloored_base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
     b.size * f
 }
 
+/// Whether Tilt Scale shapes this brush's dabs. Pressure for Size replaces the size control along
+/// with its Tilt Scale (#28482); flat and sampled tips were not measured with it and still stretch.
+fn tilt_scales(b: &BrushSettings) -> bool {
+    let sd = &b.shape_dynamics;
+    let replaced = b.pressure_size && b.roundness >= 1.0 && matches!(&*b.tip, crate::brush::TipShape::Round);
+    sd.enabled && sd.size.control == Control::PenTilt && sd.tilt_scale > 0.0 && !replaced
+}
+
 /// How much a leaning pen stretches the tip's height with the size control on Pen Tilt: measured
 /// as 1 + Tilt Scale × tilt / 90°, whatever the direction of the lean; the width stays (#27096).
 fn tilt_height(b: &BrushSettings, p: &StrokePoint) -> f32 {
-    let sd = &b.shape_dynamics;
-    if !sd.enabled || sd.size.control != Control::PenTilt {
+    if !tilt_scales(b) {
         return 1.0;
     }
-    let k = 1.0 + sd.tilt_scale.clamp(0.0, 2.0) * p.tilt_x.hypot(p.tilt_y).clamp(0.0, 90.0) / 90.0;
+    let k = 1.0 + b.shape_dynamics.tilt_scale.clamp(0.0, 2.0) * p.tilt_x.hypot(p.tilt_y).clamp(0.0, 90.0) / 90.0;
     if k.is_finite() { k } else { 1.0 }
 }
 
@@ -1195,8 +1202,7 @@ impl DabBuilder {
             }
             // Jittered sizes, flattened and projected tips were not measured: they keep the plain dab. The
             // settings decide, so a stroke does not switch shape where a jittered dab lands on full size.
-            let tilt_scaled = sd.size.control == Control::PenTilt && sd.tilt_scale > 0.0;
-            let round_varied = sd.roundness.jitter > 0.0 || sd.roundness.control != Control::Off || sd.brush_projection || tilt_scaled;
+            let round_varied = sd.roundness.jitter > 0.0 || sd.roundness.control != Control::Off || sd.brush_projection || tilt_scales(b);
             let varied = sd.enabled && (sd.size.jitter > 0.0 || round_varied);
             let plain_circle = !varied && roundness >= 1.0;
             let fine = if self.eraser && plain_circle { eraser_fine_dab(b, s, base_d) } else { None };

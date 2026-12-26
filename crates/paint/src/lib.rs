@@ -646,6 +646,9 @@ mod brush_wet_edges_profile_tests;
 mod pressure_toggle_override_tests;
 
 #[cfg(test)]
+mod pressure_for_size_tilt_tests;
+
+#[cfg(test)]
 mod symmetry_diagonal_angle_tests;
 
 #[cfg(test)]
