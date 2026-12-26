@@ -307,8 +307,14 @@ fn apply_values(app: &mut PhotocraftApp, tool: Tool, brush: &mut BrushSettings, 
 /// value while one is open adds none.
 fn open_range_alert(app: &mut PhotocraftApp, ui: &egui::Ui, range: &RangeAlert) {
     let alert = Alert::range(tl!("PhotoCraft").to_owned(), range, &Env::of(ui));
-    // An `Err` is the alert that was not opened because one is already up.
-    let _ = app.framework.dialogs.open_unless_open(HostedAlert::new(alert));
+    open_alert(app, alert);
+}
+
+/// Opens `alert`, titled PhotoCraft, unless one is already up.
+fn open_alert(app: &mut PhotocraftApp, alert: Alert<'static>) {
+    if app.framework.dialogs.get::<HostedAlert>().is_none() {
+        crate::dialogs::alerts::show_titled(app, alert, Some(tl!("PhotoCraft")), None);
+    }
 }
 
 /// The alert for text the Brush's Angle does not take (#17613): a fraction or no number. The
@@ -325,8 +331,7 @@ fn open_invalid_entry_alert(app: &mut PhotocraftApp, ui: &egui::Ui, range: &Rang
         &[("low", end(*range.range.start()).as_str()), ("high", end(*range.range.end()).as_str())],
     );
     let alert = Alert::new(tl!("PhotoCraft").to_owned(), message);
-    // An `Err` is the alert that was not opened because one is already up.
-    let _ = app.framework.dialogs.open_unless_open(HostedAlert::new(alert));
+    open_alert(app, alert);
 }
 
 /// Every input of the paint members' view: what `PaintBar` and the symmetry menu show.

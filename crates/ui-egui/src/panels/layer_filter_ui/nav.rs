@@ -73,7 +73,10 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
     // Adding stops once every listed row is selected, as the engine's does with every row.
     if !(add && full) {
         let params = json!({"layer": layer.0, "mode": if add { "add" } else { "replace" }});
-        failed = app.run_typed("layer.select", params).err();
+        failed = crate::menus::development::without_steps(app, |app| app.run_typed("layer.select", params)).err();
+    }
+    if failed.is_none() {
+        app.session.record_shell_step(id, &json!({}));
     }
     if let Some(recording) = recording {
         app.session.journal.truncate(steps);

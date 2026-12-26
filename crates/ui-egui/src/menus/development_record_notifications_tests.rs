@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use craft::host::{Picked, ScriptedFiles};
-use photocraft_engine::development_record_cmds::{RECORD_COMMANDS, RECORD_EVENTS, STOP};
+use photocraft_engine::development_record_cmds::{RECORD_EVENTS, STOP};
 use serde_json::{Value, json};
 
 use super::{PhotocraftApp, development, menu_rows};
@@ -89,18 +89,19 @@ fn the_entry_of_the_running_recording_stops_it_and_the_other_is_greyed() {
         menu_rows(app)
             .into_iter()
             .filter(|row| row.path == ["Plugins", "Development"] && row.label != "---")
-            .map(|row| (row.command.id, row.enabled))
+            .map(|row| (row.label, row.enabled))
             .skip(1)
             .collect()
     };
-    let idle = [(RECORD_EVENTS.to_owned(), true), (RECORD_COMMANDS.to_owned(), true)];
+    let idle = [("Record Events to File…".to_owned(), true), ("Record Commands to File…".to_owned(), true)];
     assert_eq!(entries(&app), idle);
     record(&mut app, RECORD_EVENTS);
     assert_eq!(entries(&app), idle, "the dialog was cancelled");
     record(&mut app, RECORD_EVENTS);
-    assert_eq!(entries(&app), [(STOP.to_owned(), true), (RECORD_COMMANDS.to_owned(), false)]);
+    assert_eq!(entries(&app), [("Stop Recording".to_owned(), true), ("Record Commands to File…".to_owned(), false)]);
+    // The same entry again.
     let ctx = app.ctx().clone();
-    dispatch(&mut app, &ctx, STOP);
+    dispatch(&mut app, &ctx, RECORD_EVENTS);
     assert_eq!(entries(&app), idle);
     assert_eq!(events(&path), [json!({"event": "command", "command": STOP})]);
 }

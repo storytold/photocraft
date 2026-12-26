@@ -57,7 +57,7 @@ pub(crate) fn note_automation_edit(s: &mut Session, idx: usize) {
 /// runs during the user's recording keeps automation's gate when the action plays.
 pub fn note_automation_step(s: &mut Session, id: &str, params: &Value) {
     note_step_origin(s, s.authorize.is_some(), id, params);
-    s.note_shell_step(id, params);
+    s.record_shell_step(id, params);
 }
 
 /// Mark the action being recorded as automation's when `id` (with `params`) becomes one of its

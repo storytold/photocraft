@@ -36,7 +36,7 @@ pub(crate) fn show_under(app: &mut PhotocraftApp, alert: Alert<'static>, parent:
 }
 
 /// [`show_under`]; `title` is the alert's, which it doesn't tell, for a recording of the events (#29391).
-fn show_titled(app: &mut PhotocraftApp, alert: Alert<'static>, title: Option<&str>, parent: Option<DialogId>) -> DialogId {
+pub(crate) fn show_titled(app: &mut PhotocraftApp, alert: Alert<'static>, title: Option<&str>, parent: Option<DialogId>) -> DialogId {
     let dialog = HostedAlert::new(alert);
     let message = |dialog: &HostedAlert| dialog.json_fields().and_then(|fields| fields.get("message").and_then(Value::as_str).map(str::to_owned));
     let host = &mut app.framework.dialogs;

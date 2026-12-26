@@ -637,8 +637,8 @@ struct Running {
     /// by `dispatch`). Applied, its step marks the recording that owns it as automation's,
     /// whoever polls the job then (`actions_cmds::note_step_origin`).
     automation: bool,
-    /// A person started it while a Plugins › Development recording ran, which gets its step once it is applied.
-    recorded_for_development: bool,
+    /// The Plugins › Development recording a person started it in, which gets its step once it is applied.
+    recorded_for_development: Option<u64>,
     pre_selected: Option<Vec<LayerId>>,
     before: crate::actions_record::Before,
     doc: Option<DocId>,
@@ -1016,7 +1016,7 @@ fn new_job<T: Send + 'static>(
         started_in_take: None,
         recorded_by: None,
         automation: false,
-        recorded_for_development: false,
+        recorded_for_development: None,
         pre_selected: None,
         before: crate::actions_record::Before::capture(s),
         doc,
@@ -2028,7 +2028,7 @@ impl Session {
         // The offer belongs to this one dispatch. Early errors drop it locally, including
         // authorization, validation, floating-selection and admission failures.
         let live_commit = self.live_commit.take();
-        self.begin_recorded_command(id, None);
+        self.begin_recorded_command(id);
         self.sync_scratch_state();
         self.sync_mask_overlays();
         // A refused Exact conversion, Fill or Fill Path must also undo its automatic floating-selection drop:
@@ -2283,7 +2283,7 @@ impl Session {
                 job.started_in_take = self.recording.target.map(|_| self.recording.take);
                 job.recorded_by = job.started_in_take.filter(|_| self.recording.record_tools || !crate::actions_record::tool_stroke(id));
                 job.automation = automation;
-                job.recorded_for_development = self.development.by_person();
+                job.recorded_for_development = self.development.admitted();
                 job.pre_selected = pre_selected.clone();
                 job.before = std::mem::take(&mut record_before);
                 let jid = job.id;
@@ -2361,7 +2361,7 @@ impl Session {
                     self.action_history = action_history;
                 }
                 // A plate that was kept before another failed is not a step of the recording.
-                self.journal.truncate(journal_mark);
+                self.rewind_journal(journal_mark);
                 Err(e)
             }
         }
@@ -2490,8 +2490,7 @@ impl Session {
         }
         crate::filters::note_run(self, id, &params);
         if let Some(from) = nested_from.filter(|_| crate::actions_record::replayable(id)) {
-            self.journal.truncate(from);
-            self.development.drop_nested_steps();
+            self.rewind_journal(from);
         }
         // The edit is committed, so a panic in the journal steps is logged and the step is still
         // journaled with the params the command ran with, not reported as a failed command (#8604).
@@ -2565,7 +2564,7 @@ impl Session {
 
     /// [`Self::apply_job`], its history change and step written to a running Plugins › Development recording.
     fn apply_recorded_job(&mut self, job: &Running, apply: Option<Apply>, payload: Payload) -> Result<Value> {
-        self.begin_recorded_command(&job.command, Some(job.recorded_for_development));
+        self.begin_recorded_job(job.recorded_for_development);
         let applied = self.apply_job(job, apply, payload);
         self.end_recorded_command(&job.command);
         applied

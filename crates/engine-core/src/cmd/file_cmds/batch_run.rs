@@ -1823,7 +1823,7 @@ impl Session {
                 let journal_tail = self.journal.last().cloned();
                 let typed_layer = self.typed_layer.take();
                 let progress = paused.run.drive(self, true, owns_history);
-                self.journal.truncate(journal_end);
+                self.rewind_journal(journal_end);
                 if let Some((last, original)) = self.journal.last_mut().zip(journal_tail) {
                     *last = original;
                 }

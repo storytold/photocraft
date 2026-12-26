@@ -47,3 +47,26 @@ fn a_write_error_ends_the_recording_and_is_reported() {
     assert_eq!(s.development.kind(), None);
     assert!(s.development.take_failure().unwrap().contains("Action.json"));
 }
+
+/// A command that was taken back with the one that ran it is no step; a job of an earlier recording isn't one either.
+#[test]
+fn a_taken_back_step_and_an_earlier_recordings_job_are_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Action.json");
+    let mut s = crate::session();
+    s.execute(RECORD_COMMANDS, json!({"path": path.to_str().unwrap()})).unwrap();
+    let earlier = s.development.serial();
+    s.execute(STOP, json!({})).unwrap();
+    s.execute(RECORD_COMMANDS, json!({"path": path.to_str().unwrap()})).unwrap();
+
+    s.begin_recorded_command("outer");
+    let from = s.journal.len();
+    s.note_recorded_step("inner", &json!({}));
+    s.rewind_journal(from);
+    s.end_recorded_command("outer");
+    s.begin_recorded_job(earlier);
+    s.note_recorded_step("job", &json!({}));
+    s.end_recorded_command("job");
+    s.execute(STOP, json!({})).unwrap();
+    assert_eq!(commands(&std::fs::read_to_string(&path).unwrap()), Vec::<String>::new());
+}

@@ -1039,10 +1039,14 @@ pub(crate) fn record_view_commands(app: &mut PhotocraftApp) {
     for fired in std::mem::take(&mut app.framework.delivered) {
         match bridge_of(&fired.command) {
             Some((id, Bridged::View(_))) => {
+                app.session.record_command_event(id);
                 crate::panels::actions::journal_view(app, id, json!({}));
                 record(app.ctx(), id, Outcome::Ran);
             }
-            Some((id, Bridged::ScreenMode(_))) if fired.phase == FirePhase::Press => record(app.ctx(), id, Outcome::Ran),
+            Some((id, Bridged::ScreenMode(_))) if fired.phase == FirePhase::Press => {
+                app.session.record_command_event(id);
+                record(app.ctx(), id, Outcome::Ran);
+            }
             _ => {}
         }
     }
@@ -1406,10 +1410,12 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
         // A finished work path shown by a Pen or Path Selection, or the path or segment Direct Selection targets:
         // ⌫/Delete edits the path, as in Photoshop (#5702, #12695, #13203), never Edit › Clear on the pixels under it.
         if let Some((path, anchors)) = crate::vector_ui::delete_key_deletes_anchors(app) {
+            app.session.record_command_event(id);
             crate::direct_select::edits::delete_anchors(app, path, &anchors, true);
             return;
         }
         if let Some((command, params)) = crate::vector_ui::delete_key_edits_path(app) {
+            app.session.record_command_event(command);
             if let Err(e) = app.run(command, params) {
                 app.ui.status = e;
                 app.ui.status_error = true;
@@ -1418,6 +1424,7 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
         }
         // The anchor the Add Anchor Point tool just added goes with its segments, not the layer (#33039).
         if let Some((path, anchors)) = crate::direct_select::delete_key_added_anchors(app) {
+            app.session.record_command_event(id);
             crate::direct_select::edits::delete_anchors(app, path, &anchors, true);
             return;
         }
@@ -1506,7 +1513,7 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
     let id = command.id.as_str();
     let action =
         id.starts_with(crate::actions::SHORTCUT_PREFIX).then(|| photocraft_engine::actions_cmds::play_shortcut_row(app.session.actions().list.actions(), id));
-    let command_id = if action.is_some() { "actions.play" } else { id };
+    let command_id = if action.is_some() { "actions.play" } else { crate::menus::development::picked(app, id) };
     // A key saved for an action that was since deleted or renamed names no action.
     let missing = action.is_some_and(|row| row.is_none());
     let action = action.flatten();
