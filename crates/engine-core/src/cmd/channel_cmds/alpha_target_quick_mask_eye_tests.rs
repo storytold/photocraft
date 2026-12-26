@@ -186,6 +186,24 @@ fn undoing_exit_quick_mask_shows_the_targeted_alpha_channel_alone_again() {
     }
 }
 
+/// A command may set another target for the length of an edit, as the Pen tool's commit does, and put the alpha target
+/// back: the edit must not end the hide the alpha channel made.
+#[test]
+fn an_edit_under_a_temporary_target_keeps_the_quick_mask_hide_of_the_alpha_channel() {
+    let mut s = quick_mask();
+    click(&mut s, "Alpha 1");
+    let alpha = target(&s);
+    for temporary in [ChannelTarget::Composite, ChannelTarget::VectorMask] {
+        let st = s.active_mut().unwrap();
+        st.channel_view.target = temporary;
+        super::fix_view(st);
+        st.channel_view.target = alpha;
+        assert!(!quick_eye(&s), "{temporary:?}");
+    }
+    click(&mut s, "composite");
+    assert_eq!(shown(&s), QUICK_MASK_ROW);
+}
+
 /// The target stays at the same index while the channel there becomes a spot channel, which does not hide the mask.
 #[test]
 fn a_targeted_channel_made_a_spot_channel_gives_the_quick_mask_eye_back() {

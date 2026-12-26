@@ -386,7 +386,10 @@ pub(crate) fn fix_view(st: &mut DocState) {
         }
         // The slot no longer holds a channel that hides the Quick Mask (a history jump put a spot channel there,
         // Channel Options made it one, the mode or Quick Mask itself changed): the eye it turned off comes back (#28367).
-        if v.quick_mask_hidden_by_alpha && !hides_target {
+        // While another row is the target, which a command may set for the length of an edit (the Pen tool's commit), the
+        // hide stays with the alpha channel that is targeted again afterwards; only the end of Quick Mask ends it then.
+        let alpha_target = matches!(v.target, ChannelTarget::Alpha(_));
+        if v.quick_mask_hidden_by_alpha && ((alpha_target && !hides_target) || !quick) {
             v.leave_alpha_target();
         }
         match v.target {
