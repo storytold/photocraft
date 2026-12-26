@@ -539,10 +539,16 @@ fn lens_enabled(s: &Session) -> std::result::Result<(), String> {
 /// Adaptive Wide Angle is also off in 32-bit RGB (#27519). 32-bit Grayscale was not measured and keeps it.
 fn wide_angle_enabled(s: &Session) -> std::result::Result<(), String> {
     // First the depth: `lens_enabled`'s reason on a type layer makes the menu offer to rasterize the layer, here for nothing.
+    wide_angle_depth(s)?;
+    lens_enabled(s)
+}
+
+/// The document-depth part of [`wide_angle_enabled`], which a refusal that comes before it can give first.
+pub(crate) fn wide_angle_depth(s: &Session) -> std::result::Result<(), String> {
     if s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::F32) {
         return Err("not available in 32-bit documents".into());
     }
-    lens_enabled(s)
+    Ok(())
 }
 
 fn raw_enabled(s: &Session) -> std::result::Result<(), String> {
