@@ -193,6 +193,21 @@ pub(super) fn rename_layer(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// Reverse needs two or more selected layers with one parent (#30466). For a group selected with only
+/// its own descendants the greying was not measured: the entry stays enabled and [`reverse`] refuses.
+pub(super) fn can_reverse(s: &Session) -> std::result::Result<(), String> {
+    super::two_plus(s)?;
+    let d = super::doc_state(s)?;
+    let sel = d.selected_layers();
+    if top_level(&d.doc, sel).len() < 2 {
+        return Ok(());
+    }
+    let index = d.doc.layers.index();
+    let mut parents = sel.iter().map(|id| index.parent(*id));
+    let first = parents.next();
+    if parents.all(|parent| Some(parent) == first) { Ok(()) } else { Err("the selected layers are not in the same group".into()) }
+}
+
 pub(super) fn reverse(s: &mut Session) -> Result<Value> {
     let sel = selected(s);
     s.edit("Reverse Layers", |doc, _| {
