@@ -64,6 +64,8 @@ fn a_type_mask_edit_leaves_the_text_alone() {
     crate::menus::invoke(&mut app, &ctx, "type.editText", json!({})).unwrap();
     let edit = app.ui.text_edit.as_mut().unwrap();
     (edit.anchor, edit.caret, edit.mask) = (0, 5, true);
+    app.ui.tool = Tool::HorizontalTypeMask;
+    assert!(crate::type_tool::active_edit(&app).is_some_and(|ed| ed.mask), "the mask edit is the active edit");
     assert!(!enabled(&app), "a type mask edit greys the row");
     let _ = crate::menus::invoke(&mut app, &ctx, PASTE_TEXT_ATTRIBUTES, json!({}));
     let LayerContent::Text(after) = &app.session.active().unwrap().doc.layer(LayerId(layer)).unwrap().content else { panic!("the layer stays type") };
