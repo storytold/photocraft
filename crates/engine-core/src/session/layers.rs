@@ -90,10 +90,10 @@ impl Session {
                     st.before.redrawn(doc);
                 }
             }
-            // While shared, a layer picked in the snapshot is a layer of the open document too
-            // (a document busy when its font arrived can be back at the snapshot by the retry).
+            // While shared, a layer picked in the snapshot or the kept opened document is a layer of the
+            // open document too (a document busy when its font arrived can be back at it by the retry).
             let mut open = ids(false);
-            if first_is_doc {
+            if first_is_doc || Arc::ptr_eq(&opened, &st.doc) {
                 for id in ids(true) {
                     if !open.contains(&id) {
                         open.push(id);

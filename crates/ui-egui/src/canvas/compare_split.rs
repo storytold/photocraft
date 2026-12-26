@@ -176,9 +176,11 @@ pub(crate) fn view(app: &PhotocraftApp) -> Option<CompareView> {
     on(app).then(|| view_now(app))
 }
 
-/// The part of the canvas's version the mode holds: whether it shows, how, and where its line is.
-pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<(CompareView, Option<u64>)> {
-    shown(app).map(|compare| (view_now(app), compare.position.map(f64::to_bits)))
+/// The part of the canvas's version the mode holds: whether it shows, how, where its line is, and the opened document,
+/// which a late font draws again without a change of the current one.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<(CompareView, Option<u64>, usize)> {
+    let opened = Arc::as_ptr(app.session.active()?.opened_document()) as usize;
+    shown(app).map(|compare| (view_now(app), compare.position.map(f64::to_bits), opened))
 }
 
 /// Drops the place of a line of another view than the one shown, so that the new view's line starts at the centre.
@@ -196,17 +198,19 @@ pub(crate) fn tool_before(app: &PhotocraftApp) -> Option<Tool> {
 }
 
 /// Whether View › Compare with Original can start: a document without artboards, and no edit or dialog open whose
-/// own tool the mode would take away.
+/// own tool the mode would take away. Clicked corners of an unfinished Perspective Crop leave every menu alone.
 pub(crate) fn available(app: &PhotocraftApp) -> bool {
     let ui = &app.ui;
     app.session.active().is_some_and(|st| !st.doc.has_artboards())
         && ui.transform.is_none()
         && ui.text_edit.is_none()
         && ui.symmetry_transform.is_none()
-        && app.distort.puppet.is_none()
+        && !app.distort.active()
+        && !crate::cam_transform::active(app)
+        && !crate::actions::playback::pending(app)
         && !app.dialog_open()
         && !crate::crop_ui::pending(app)
-        && crate::perspective_crop_ui::menu_document(app).is_none()
+        && crate::perspective_crop_ui::quad(app).is_none()
         && !crate::retouch_ui::bar::strokes_wait(app)
         && !super::tools::in_gesture(app)
 }
@@ -239,7 +243,7 @@ pub(crate) fn command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, 
     if view.is_some_and(|view| view != CompareView::Single) && SingleOnly::of(app).is_some() {
         return Err("the split views need a document in the color mode and bit depth it was opened with, other than Indexed Color and Bitmap".into());
     }
-    if position.is_some() && want && view.unwrap_or(view_now(app)) == CompareView::Single {
+    if position.is_some() && view.unwrap_or(view_now(app)) == CompareView::Single {
         return Err("the view \"single\" has no line to put at a position".into());
     }
     if want && !on(app) {
@@ -427,7 +431,16 @@ fn runs_while_on(id: &str) -> bool {
 
 /// Whether the mode holds command `id` back.
 pub(crate) fn blocks(app: &PhotocraftApp, id: &str) -> bool {
-    on(app) && !runs_while_on(id)
+    on(app) && (!runs_while_on(id) || read_drops_piece(app, id))
+}
+
+/// Whether command `id`, which only reads, would drop a floating selection first: that is an edit of the image. Save,
+/// Close and another document drop it as always.
+fn read_drops_piece(app: &PhotocraftApp, id: &str) -> bool {
+    photocraft_engine::float_cmds::drops_for(&app.session, id)
+        && id != "document.activate"
+        && menu_of(id).is_none()
+        && photocraft_engine::commands::find(id).is_some()
 }
 
 /// What a command held back answers.
@@ -597,7 +610,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareC
     let view = view_now(app);
     let centre = image_centre(canvas.view, state.doc.size);
     let position = compare.position.unwrap_or_else(|| share(canvas.rect, centre, view.level()));
-    let before = match state.before_image() {
+    let before = match app.session.before_image() {
         Ok(before) => before,
         Err(error) => {
             // Never the current image under the name of the opened one.

@@ -209,7 +209,9 @@ fn automation_sets_and_reads_the_view() {
     let mut h = harness(None);
     assert_eq!(compare(&mut h, json!({"view": "topBottom", "position": 0.25})).unwrap(), json!({"on": true, "position": 0.25, "view": "topBottom"}));
     assert_eq!(compare(&mut h, json!({"view": "topBottom"})).unwrap()["position"], 0.25, "the same view: the line stays");
-    for bad in [json!({"view": "diagonal"}), json!({"view": 1}), json!({"view": "single", "position": 0.5})] {
+    for bad in
+        [json!({"view": "diagonal"}), json!({"view": 1}), json!({"view": "single", "position": 0.5}), json!({"on": false, "view": "single", "position": 0.5})]
+    {
         assert!(compare(&mut h, bad.clone()).is_err(), "{bad}");
         assert_eq!((shown(&h), position(&h)), (json!("topBottom"), 0.25), "{bad} changes nothing");
     }
