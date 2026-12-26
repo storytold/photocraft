@@ -194,18 +194,21 @@ fn a_handle_drag_of_a_live_shape_asks_first_and_a_plain_click_never_asks() {
     assert_eq!(steps(&app), n);
 }
 
-/// Direct Selection's ⌥-drag on a segment copies the subpath (#13211) — still an edit of the live
-/// shape, so it asks.
+/// Direct Selection's ⌥-drag on a segment (#13211) or an anchor (#33524) copies the subpath — still an edit of the
+/// live shape, so it asks. The copy exists only after Yes, and is selected then, so the next nudge moves it.
 #[test]
-fn an_alt_segment_drag_of_a_live_shape_asks_and_yes_copies_in_one_step() {
-    let (mut app, shape) = live(Tool::DirectSelection);
-    let n = steps(&app);
-    drag(&mut app, [650.0, 50.0], [650.0, 90.0], Modifiers::ALT);
-    let id = question(&app).expect("the ⌥-drag asks");
-    assert_eq!(steps(&app), n, "nothing ran while the question was open");
-    answer_yes(&mut app, id, false);
-    assert_eq!(&info(&mut app, shape)["live"], &Value::Null);
-    assert_eq!(steps(&app), n + 1, "one History step for the answered copy");
+fn an_alt_drag_of_a_live_shape_asks_and_yes_copies_in_one_step_and_selects_the_copy() {
+    for from in [[650.0, 50.0], CORNER] {
+        let (mut app, shape) = live(Tool::DirectSelection);
+        let n = steps(&app);
+        drag(&mut app, from, [from[0], from[1] + 40.0], Modifiers::ALT);
+        let id = question(&app).expect("the ⌥-drag asks");
+        assert_eq!(steps(&app), n, "nothing ran while the question was open");
+        answer_yes(&mut app, id, false);
+        assert_eq!(&info(&mut app, shape)["live"], &Value::Null);
+        assert_eq!(steps(&app), n + 1, "one History step for the answered copy");
+        assert_eq!(app.ui.direct_selection.anchors, vec![[1, 0], [1, 1], [1, 2], [1, 3]], "the copy is selected, dragged from {from:?}");
+    }
 }
 
 /// The Insert key edits the path through `edits::insert`, not through `change_path` (the issue's

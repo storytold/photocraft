@@ -218,7 +218,10 @@ fn confirm(app: &mut PhotocraftApp, ask: PathEdit) -> Result<(), String> {
     if ask.command != "path.deleteAnchor" {
         // The edit's Yes runs the gesture's own command as the drag's release would have: one
         // History step, and its anchor selection bound to the revision the answer made.
-        crate::direct_select::edits::command(app, r, ask.command, ask.params);
+        let copies = ask.params.get("duplicate").and_then(Value::as_bool).unwrap_or(false);
+        if crate::direct_select::edits::command(app, r, ask.command, ask.params).is_some() && copies {
+            crate::direct_select::edits::select_last_subpath(app, r);
+        }
         return Ok(());
     }
     if crate::direct_select::edits::delete_selected_after_question(app, r, &ask.params) {

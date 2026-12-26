@@ -567,6 +567,16 @@ pub(crate) fn command(app: &mut PhotocraftApp, r: PathRef, id: &str, params: Val
     }
 }
 
+/// Selects the anchors of the last subpath of `r`: the copy a live shape's question held back, which `apply` could not
+/// select at the release because it did not exist yet.
+pub(crate) fn select_last_subpath(app: &mut PhotocraftApp, r: PathRef) {
+    let Some((last, knots)) = super::path_of(app, &r).and_then(|path| path.subpaths.last().map(|sub| (path.subpaths.len() - 1, sub.knots.len()))) else {
+        return;
+    };
+    let anchors = (0..knots).map(|knot| [last, knot]).collect();
+    app.ui.direct_selection = DirectSelection { target: Some(r), anchors, owner: Owner::current(app), ..Default::default() };
+}
+
 /// Edits the pen draft as a path of its own key and hands the result back to the pen. `moved` is the ⌘/Ctrl-drag
 /// of an anchor: the Pen takes the draft as the gesture left it, and a Curvature Pen draft is not solved again
 /// under it (#12757). Every other edit of the draft keeps the solve.
