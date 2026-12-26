@@ -517,7 +517,8 @@ fn a_preview_computed_mid_drag_reaches_the_canvas_and_then_converges() {
     let (resume, wait) = std::sync::mpsc::channel();
     app.filter_preview_worker.wait_before_next_job = Some(wait);
     release.send(()).expect("released");
-    drive_until(&mut app, &ctx, "the mid-drag frame", |a| a.filter_preview.is_some());
+    app.filter_preview_worker.wait_for_result();
+    ensure_filter_preview(&mut app, 0, &ctx);
 
     // The finished frame is painted even though the dialog has moved on.
     let shown = app.filter_preview.as_ref().expect("the mid-drag frame was published");

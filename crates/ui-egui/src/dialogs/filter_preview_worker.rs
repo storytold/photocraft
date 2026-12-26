@@ -58,6 +58,17 @@ impl Worker {
         self.running.is_some()
     }
 
+    /// Wait for the channel handoff before the test starts the slider's settle timer.
+    /// Leave the frame queued for the normal canvas poll, including its cancellation check.
+    #[cfg(test)]
+    pub(crate) fn wait_for_result(&mut self) {
+        let running = self.running.as_mut().expect("a preview is running");
+        let frame = running.rx.recv_timeout(std::time::Duration::from_secs(60)).expect("the first preview finished");
+        let (tx, rx) = std::sync::mpsc::channel();
+        running.rx = rx;
+        assert!(tx.send(frame).is_ok());
+    }
+
     /// Never wait for a previous computation and never spawn a second concurrent preview.
     /// `compute` gets the preview's cancellation context ([`Worker::supersede`]).
     pub fn start(
