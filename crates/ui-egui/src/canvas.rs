@@ -28,11 +28,13 @@ pub(crate) mod background_redraw;
 pub(crate) mod cam_preview;
 pub mod canvas_tool_menu;
 pub mod channel_view;
+pub(crate) mod crop_past_canvas;
 pub(crate) mod cursor_policy;
 mod display;
 pub(crate) mod document_area;
 pub(crate) mod document_display;
 pub(crate) mod document_windows;
+pub(crate) mod drag_picture;
 mod eyedropper_tool;
 pub(crate) mod filter_preview;
 pub mod gpu_canvas;
@@ -142,6 +144,7 @@ pub(crate) use tools::selection::floating_outline;
 pub(crate) use transform_controls::frame as transform_controls_frame;
 #[cfg(test)]
 pub(crate) use transform_controls::layer_edges;
+pub(crate) use transform_controls::on_edge_line as on_transform_controls_line;
 
 /// One document view's cached display state.
 #[derive(Default)]
@@ -262,6 +265,9 @@ mod tab_profile_mismatch_mark_tests;
 mod tabs_tests;
 
 #[cfg(test)]
+mod document_tab_empty_bar_menu_tests;
+
+#[cfg(test)]
 mod document_tab_consolidate_here_tests;
 
 #[cfg(test)]
@@ -320,6 +326,10 @@ mod move_readout_ruler_unit_tests;
 #[cfg(test)]
 #[path = "canvas/transformation_values_position_tests.rs"]
 mod transformation_values_position_tests;
+
+#[cfg(test)]
+#[path = "canvas/transform_readout_format_tests.rs"]
+mod transform_readout_format_tests;
 
 #[cfg(test)]
 #[path = "canvas/move_autonest_option_tests.rs"]
@@ -897,6 +907,9 @@ mod direct_selection_cursor_tests;
 #[path = "pen_gesture_owner_tests.rs"]
 mod pen_gesture_owner_tests;
 
+#[cfg(test)]
+#[path = "path_selection_ctrl_alt_cursor_tests.rs"]
+mod path_selection_ctrl_alt_cursor_tests;
 #[cfg(test)]
 #[path = "path_selection_cursor_tests.rs"]
 mod path_selection_cursor_tests;

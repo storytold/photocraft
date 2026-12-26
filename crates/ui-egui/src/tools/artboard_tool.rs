@@ -97,6 +97,15 @@ fn active_board(app: &PhotocraftApp) -> Option<(LayerId, [i64; 4])> {
     Some((id, edges(st.doc.layer(id).and_then(Layer::artboard)?.rect)))
 }
 
+/// Whether layers inside board `id` are selected and nothing outside it: a click on the board's name then selects the
+/// board itself (#25453). A selection that reaches outside the board stays as it is: not measured.
+fn selected_inside(app: &PhotocraftApp, id: LayerId) -> bool {
+    app.session.active().is_some_and(|st| {
+        let selected = st.selected_layers();
+        selected != [id] && selected.iter().all(|&layer| st.doc.artboard_of(layer) == Some(id))
+    })
+}
+
 fn report(app: &mut PhotocraftApp, r: Result<Value, String>) {
     if let Err(e) = r {
         app.ui.status = e;
@@ -439,7 +448,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
             }
             ArtboardEvent::Select { indices, .. } => {
                 let Some(id) = indices.first().copied().and_then(id_of) else { continue };
-                if active_board(app).map(|b| b.0) == Some(id) {
+                if active_board(app).map(|b| b.0) == Some(id) && !selected_inside(app, id) {
                     continue;
                 }
                 app.run("layer.select", json!({"layer": id.0}))
@@ -523,6 +532,9 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
 #[cfg(test)]
 #[path = "artboard_label_alt_copy_tests.rs"]
 mod artboard_label_alt_copy_tests;
+#[cfg(test)]
+#[path = "artboard_label_click_selects_board_tests.rs"]
+mod artboard_label_click_selects_board_tests;
 #[cfg(test)]
 #[path = "artboard_label_drag_history_tests.rs"]
 mod artboard_label_drag_history_tests;

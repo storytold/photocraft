@@ -67,6 +67,22 @@ fn delete_on_a_selected_anchor_removes_it_and_its_segments_not_the_layer() {
     }
 }
 
+/// #33039: the anchor a click just added is selected, but the keyboard is not on it.
+#[test]
+fn delete_right_after_adding_an_anchor_removes_that_anchor_not_the_layer() {
+    let mut app = app();
+    let (n, count) = (steps(&app), layers(&app));
+    testing::click(&mut app, [200.0, 300.0], Modifiers::NONE);
+    assert_eq!((anchors(&path1(&app)).len(), app.ui.direct_selection.anchors.len()), (5, 1), "the click adds an anchor and selects it");
+    press(&mut app, egui::Key::Delete);
+    assert_eq!(layers(&app), count, "every layer is still there");
+    let p = path1(&app);
+    assert!(!p.subpaths[0].closed, "the square opens where the anchor was");
+    assert_eq!(anchors(&p), vec![[300.0, 300.0], [300.0, 500.0], [100.0, 500.0], [100.0, 300.0]]);
+    let st = app.session.active().unwrap();
+    assert_eq!((st.history.past_len(), st.history.undo_label()), (n + 2, Some("Delete Anchor Point")));
+}
+
 #[test]
 fn without_a_selected_anchor_delete_keeps_its_usual_route() {
     let mut app = app();

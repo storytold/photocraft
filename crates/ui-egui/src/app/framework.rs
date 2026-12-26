@@ -89,7 +89,9 @@ pub(crate) fn install(
     let system = if frame.is_some() { SystemReader::start(move || wake.request_repaint()) } else { SystemReader::unwatched() };
     #[cfg(all(test, target_os = "linux"))]
     let watching = system.watching();
-    let mut spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), desktop).wheel(wheel).app_id(crate::os_window::app_id()).system(system);
+    // Tests place windows, which a Wayland session of the developer would not allow.
+    let backend = if cfg!(test) { Backend::X11 } else { Backend::from_env() };
+    let mut spec = InstallSpec::new(ShellInfo::default().backend(backend), desktop).wheel(wheel).app_id(crate::os_window::app_id()).system(system);
     if let Some(decision) = frame {
         spec = spec.frame(decision);
     }
@@ -110,6 +112,7 @@ pub(crate) fn install(
     ctx.add_plugin(crate::canvas::tools::PersonPress);
     ctx.add_plugin(crate::type_tool::WindowKeypadEnter);
     ctx.add_plugin(crate::shortcuts::WakeMainWindow);
+    ctx.add_plugin(crate::panels::preset_browser::TabAfterClick);
     match embed::install(ctx, spec, fonts) {
         Ok(_) => {
             #[cfg(all(test, target_os = "linux"))]
@@ -195,6 +198,9 @@ pub struct Framework {
     /// Whether the start's agreement ran: the suite's chosen fields over the preferences, once the
     /// suite's selection is read.
     started: bool,
+    /// Whether the theme on screen is one the open Preferences window picked and has not saved: a library theme the
+    /// suite is loading must not keep it on screen once the pick is gone (#25942).
+    pub(crate) preview_shown: bool,
     /// How many times `theme_for` ran, for tests that count resolves.
     #[cfg(test)]
     pub(crate) theme_resolves: std::sync::atomic::AtomicUsize,
@@ -386,6 +392,8 @@ fn base_root() -> RootEnv {
     // The window behind a modal dialog stays as it is, the reference application's: no dim fading in over a window
     // whose controls all turned grey at once, which read as a blink (#26844).
     root.values.set(craft::ui::style::ModalBackdrop::Clear);
+    // The readout of a transform box's drag: whole pixels, arrows for a move, the angle alone (#28336).
+    root.values.set(craft::draw::ui::transform::BoxReadout::Compact);
     root
 }
 
@@ -490,6 +498,7 @@ impl Framework {
             synced: None,
             synced_rev: None,
             started: false,
+            preview_shown: false,
             #[cfg(test)]
             theme_resolves: Default::default(),
         }
@@ -665,7 +674,8 @@ impl Framework {
         if let Some(theme) = AppTheme::palette(id, dark) {
             return theme;
         }
-        let Some(def) = self.suite.theme(id) else {
+        // An installed theme Preferences only previews is in the library but not loaded: `preview` has it too.
+        let Some(def) = self.suite.preview(id) else {
             let defaults = defaults().theme;
             return AppTheme::palette(if dark { &defaults.dark } else { &defaults.light }, dark).unwrap_or_default();
         };
@@ -940,6 +950,9 @@ impl PhotocraftApp {
         if self.framework.sync_theme(&mut self.session) {
             crate::prefs_ui::show_selected_theme(self, ctx);
         }
+        // Before the pass, so every window and the runtime's own root take a theme picked in Preferences, or the saved
+        // one after Cancel, in the same frame (#25942).
+        crate::prefs_ui::sync_appearance(self, ctx);
         let mut held = std::mem::take(&mut self.framework.held_states);
         command_states(self, &mut held);
         self.framework.held_states = held;
