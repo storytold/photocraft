@@ -103,7 +103,8 @@ fn flood(t: f32, before: f32, second: f32, last: f32) -> f32 {
     // More light than white doesn't show.
     let (second, last) = (second.min(1.0), last.min(1.0));
     let step = last - second;
-    if step >= 0.0 { grown.max(second + t.powi(6) * step).min(last) } else { second + steps.min(1.0) * step }
+    // Where the 300 % image has less light, as beyond the edge of its largest disc, it fades evenly.
+    if step >= 0.0 { grown.max(second + t.powi(6) * step).min(last) } else { second + t * step }
 }
 
 /// The profile at distance `d`; `None` outside it.
