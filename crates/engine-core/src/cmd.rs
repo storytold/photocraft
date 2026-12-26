@@ -212,6 +212,8 @@ mod transform_preset_history_name_tests;
 mod transform_preset_refusal_tests;
 #[cfg(test)]
 mod transform_presets_background_tests;
+#[cfg(test)]
+mod tree_selection_tests;
 pub mod type_cmds;
 #[cfg(test)]
 mod type_create_special_modes_refused_tests;
