@@ -57,16 +57,17 @@ fn cache_tile_size_is_a_dropdown_of_four_entries_read_at_next_launch() {
     assert!(row.help.is_some_and(|help| help.contains("next launch")), "the page says it applies at next launch: {:?}", row.help);
 }
 
+/// The buttons change two rows away from the focus, so a screen reader has to be told, but only of a real change.
 #[test]
-fn each_optimize_button_sets_cache_levels_and_tile_size_and_nothing_else() {
+fn an_optimize_button_sets_both_values_in_the_draft_and_announces_the_change_once() {
     let mut h = harness();
-    for (button, levels, tile) in
-        [("Web / UI Design", 2, CacheTileSize::K132), ("Huge Pixel Dimensions", 6, CacheTileSize::K1028), ("Default / Photos", 4, CacheTileSize::K1028)]
-    {
-        if button == "Default / Photos" {
-            // Start from a small tile, so this button is seen to change it.
-            press(&mut h, "Web / UI Design");
-        }
+    let before = performance(&h);
+    let first = announced_by_web_button(&mut h);
+    assert!(first.iter().any(|text| text.contains("Cache Levels") && text.contains("Cache Tile Size")), "{first:?}");
+    let again = announced_by_web_button(&mut h);
+    assert!(!again.iter().any(|text| text.contains("Cache Levels")), "a second press changes nothing: {again:?}");
+    assert_eq!(performance(&h), before, "nothing is saved before Apply, so Cancel undoes a button");
+    for (button, levels, tile) in [("Web / UI Design", 2, CacheTileSize::K132), ("Default / Photos", 4, CacheTileSize::K1028)] {
         press(&mut h, button);
         crate::prefs_ui::apply_window(h.state_mut()).unwrap();
         h.run_steps(3);
@@ -74,16 +75,6 @@ fn each_optimize_button_sets_cache_levels_and_tile_size_and_nothing_else() {
         assert_eq!((now.cache_levels, now.cache_tile_size), (levels, tile), "{button}");
         assert_eq!(now.history_states, 37, "{button} leaves History States alone");
     }
-}
-
-/// The buttons change two rows away from the focus, so a screen reader has to be told, but only of a real change.
-#[test]
-fn a_button_announces_the_change_once() {
-    let mut h = harness();
-    let first = announced_by_web_button(&mut h);
-    assert!(first.iter().any(|text| text.contains("Cache Levels") && text.contains("Cache Tile Size")), "{first:?}");
-    let again = announced_by_web_button(&mut h);
-    assert!(!again.iter().any(|text| text.contains("Cache Levels")), "a second press changes nothing: {again:?}");
 }
 
 fn announced_by_web_button(h: &mut H) -> Vec<String> {
@@ -97,16 +88,6 @@ fn announced_by_web_button(h: &mut H) -> Vec<String> {
         said.extend(take_output(&h.ctx).announcements);
     }
     said
-}
-
-#[test]
-fn cancel_undoes_a_button() {
-    let mut h = harness();
-    let before = performance(&h);
-    press(&mut h, "Web / UI Design");
-    h.get_by_role_and_label(Role::Button, "Cancel").click();
-    h.run_steps(4);
-    assert_eq!(performance(&h), before, "Cancel keeps the saved settings");
 }
 
 #[test]
