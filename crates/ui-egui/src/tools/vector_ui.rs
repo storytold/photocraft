@@ -41,9 +41,10 @@ pub use path_ops::{
     with_active_path,
 };
 pub(crate) use path_ops::{
-    active_shape_path, active_type_path, delete_key_edits_path, delete_key_other_path, deselect_loaded_path, edit_path, free_transform_path,
-    free_transform_point_anchors, free_transform_point_bounds, free_transform_points, keep_after_delete_key, outline_bounds, path_selection_moving_layer,
-    path_selection_skips_locked, saved_path_components_selected, targeted_vector_mask, task_bar_free_transform_path, work_path_shown,
+    active_shape_path, active_type_path, delete_key_deletes_anchors, delete_key_edits_path, delete_key_other_path, deselect_loaded_path, edit_path,
+    free_transform_path, free_transform_point_anchors, free_transform_point_bounds, free_transform_points, keep_after_delete_key, outline_bounds,
+    path_selection_moving_layer, path_selection_pick, path_selection_skips_locked, saved_path_components_selected, select_picked_layer, selected_work_path,
+    targeted_vector_mask, task_bar_free_transform_path, work_path_shown,
 };
 #[cfg(test)]
 pub(crate) use paths_panel::apply as apply_paths_event;
@@ -192,7 +193,13 @@ mod tests;
 mod paths_saved_layer_stroke_dialog_tests;
 
 #[cfg(test)]
+mod paths_stroke_subpath_tests;
+
+#[cfg(test)]
 mod saved_layer_path_keyboard_tests;
+
+#[cfg(test)]
+mod paths_load_alt_click_tests;
 
 #[cfg(test)]
 mod paths_symmetry_menu_tests;
@@ -497,6 +504,7 @@ pub(crate) fn cancel_stale_pen(app: &mut PhotocraftApp) -> bool {
             let active = app.session.active_index();
             let saved_ui = app.ui.clone();
             let draft = app.ui.pen.take();
+            let used = app.session.use_order();
             app.session.set_active(index);
             app.ui.pen = draft;
             // This source matches the immutable owner; normal commit validation still applies.
@@ -504,6 +512,7 @@ pub(crate) fn cancel_stale_pen(app: &mut PhotocraftApp) -> bool {
             if let Some(active) = active {
                 app.session.set_active(active);
             }
+            app.session.restore_use_order(used);
             let failed = app.ui.pen.take();
             let message = app.ui.status.clone();
             // The temporary source commit ran sync_views on that document. Rebind its runtime

@@ -1,9 +1,9 @@
-//! Image › Mode confirmation for conversions that cannot keep a Vibrance layer.
+//! Image › Mode confirmation for conversions that cannot keep an adjustment layer.
 
 use craft::behavior::IconId;
 use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
 use photocraft_doc::DocId;
-use photocraft_engine::image_cmds::mode_change_warns_about_vibrance;
+use photocraft_engine::image_cmds::mode_change_warns_about_adjustments;
 use serde_json::json;
 
 use super::alerts;
@@ -17,7 +17,9 @@ struct ModeChange {
 
 pub(crate) fn ask(app: &mut PhotocraftApp, command: &str) -> Option<Result<DialogId, String>> {
     let state = app.session.active()?;
-    if !mode_change_warns_about_vibrance(&state.doc, command) {
+    // Grayscale of one active channel flattens, and asks its own questions (#29064).
+    let one_channel = command == "image.mode.grayscale" && photocraft_engine::color_cmds::grayscale_keeps_one_channel(state);
+    if one_channel || !mode_change_warns_about_adjustments(&state.doc, command) {
         return None;
     }
     let prompt = StandardPrompt::custom(tl!("Changing modes will discard an adjustment layer; change mode anyway?"))
@@ -33,7 +35,7 @@ pub(crate) fn ask(app: &mut PhotocraftApp, command: &str) -> Option<Result<Dialo
 pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     let Some(change) = answer.take_tag::<ModeChange>() else { return false };
     let params = match answer.choice {
-        PromptChoice::Proceed => json!({}),
+        PromptChoice::Proceed => json!({"flatten": false}),
         PromptChoice::Alternate => json!({"flatten": true}),
         _ => return true,
     };
@@ -41,7 +43,7 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         alerts::report_error(app, tl!("The document changed. Choose the image mode again."));
         return true;
     }
-    // Grayscale then asks whether to discard the colour, as without a Vibrance layer (#23482).
+    // Grayscale then asks whether to discard the colour, as without a discarded layer (#23482).
     if change.command == "image.mode.grayscale" {
         let flatten = answer.choice == PromptChoice::Alternate;
         super::grayscale_mode_prompt::after_vibrance(app, change.document, change.revision, flatten);
@@ -135,14 +137,40 @@ mod tests {
         assert!(active.doc.layer(adjustment).is_none());
         assert_eq!(active.history.past_len(), before + 1);
 
+        // OK keeps the layers below the discarded one (#28452).
+        let (mut third, grouped) = document("Third");
+        third.remove(grouped);
+        third.layers.pop();
+        third.layers.push(Layer::raster("Pixels", photocraft_doc::PixelFormat::RGBA8));
+        let kept: Vec<_> = third.layers.iter().map(|layer| layer.id).collect();
+        third.layers.push(Layer::new(
+            "Vibrance",
+            LayerContent::Adjustment(Adjustment::Vibrance { vibrance: 25.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: true }),
+        ));
+        h.state_mut().session.add_document(third, None);
+        choose_mode(&mut h, "image.mode.bits32");
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(4);
+        let doc = &h.state().session.active().unwrap().doc;
+        assert_eq!(doc.depth, SampleType::F32);
+        assert_eq!(doc.layers.iter().map(|layer| layer.id).collect::<Vec<_>>(), kept);
+
         assert!(h.state_mut().session.set_active(other));
         let before = h.state().session.active().unwrap().history.past_len();
-        choose_mode(&mut h, "image.mode.bits32");
-        h.get_by_role_and_label(Role::Button, "Flatten").click();
-        h.run_steps(4);
-        let active = h.state().session.active().unwrap();
-        assert_eq!(active.doc.depth, SampleType::F32);
-        assert_eq!(active.doc.layer_count(), 1);
-        assert_eq!(active.history.past_len(), before + 1);
+        // CMYK and Lab ask as well (#28453).
+        for (command, mode, depth) in [
+            ("image.mode.cmyk", ColorMode::Cmyk, SampleType::U8),
+            ("image.mode.lab", ColorMode::Lab, SampleType::U8),
+            ("image.mode.bits32", ColorMode::Rgb, SampleType::F32),
+        ] {
+            choose_mode(&mut h, command);
+            h.get_by_role_and_label(Role::Button, "Flatten").click();
+            h.run_steps(4);
+            let active = h.state().session.active().unwrap();
+            assert_eq!((active.doc.mode, active.doc.depth), (mode, depth), "{command}");
+            assert_eq!(active.doc.layer_count(), 1);
+            assert_eq!(active.history.past_len(), before + 1);
+            h.state_mut().run("edit.undo", json!({})).unwrap();
+        }
     }
 }

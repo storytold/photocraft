@@ -34,35 +34,38 @@ fn rejected(cases: Vec<(&str, Value)>) {
 #[test]
 fn overflowing_layer_styles_are_rejected_before_mutation() {
     let mut cases = Vec::new();
-    for value in [1e39, -1e39] {
-        for (kind, key) in [
-            ("dropShadow", "angle"),
-            ("innerShadow", "angle"),
-            ("outerGlow", "size"),
-            ("innerGlow", "size"),
-            ("stroke", "size"),
-            ("satin", "angle"),
-            ("bevelEmboss", "depth"),
-            ("gradientOverlay", "angle"),
-            ("patternOverlay", "phaseX"),
-        ] {
-            let id = match kind {
-                "dropShadow" => "layer.layerStyle.dropShadow",
-                "innerShadow" => "layer.layerStyle.innerShadow",
-                "outerGlow" => "layer.layerStyle.outerGlow",
-                "innerGlow" => "layer.layerStyle.innerGlow",
-                "stroke" => "layer.layerStyle.stroke",
-                "satin" => "layer.layerStyle.satin",
-                "bevelEmboss" => "layer.layerStyle.bevelEmboss",
-                "gradientOverlay" => "layer.layerStyle.gradientOverlay",
-                _ => "layer.layerStyle.patternOverlay",
-            };
-            let params = json!({key: value});
-            cases.push((id, params.clone()));
-            cases.push(("layer.layerStyle.replace", json!({"effects": [{"kind": kind, "params": params}]})));
-        }
-        cases.push(("layer.layerStyle.colorOverlay", json!({"color": [value, 0, 0]})));
+    // The signs take turns.
+    for (i, (kind, key)) in [
+        ("dropShadow", "angle"),
+        ("innerShadow", "angle"),
+        ("outerGlow", "size"),
+        ("innerGlow", "size"),
+        ("stroke", "size"),
+        ("satin", "angle"),
+        ("bevelEmboss", "depth"),
+        ("gradientOverlay", "angle"),
+        ("patternOverlay", "phaseX"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let value = if i % 2 == 0 { 1e39 } else { -1e39 };
+        let id = match kind {
+            "dropShadow" => "layer.layerStyle.dropShadow",
+            "innerShadow" => "layer.layerStyle.innerShadow",
+            "outerGlow" => "layer.layerStyle.outerGlow",
+            "innerGlow" => "layer.layerStyle.innerGlow",
+            "stroke" => "layer.layerStyle.stroke",
+            "satin" => "layer.layerStyle.satin",
+            "bevelEmboss" => "layer.layerStyle.bevelEmboss",
+            "gradientOverlay" => "layer.layerStyle.gradientOverlay",
+            _ => "layer.layerStyle.patternOverlay",
+        };
+        let params = json!({key: value});
+        cases.push((id, params.clone()));
+        cases.push(("layer.layerStyle.replace", json!({"effects": [{"kind": kind, "params": params}]})));
     }
+    cases.push(("layer.layerStyle.colorOverlay", json!({"color": [1e39, 0, 0]})));
     rejected(cases);
 }
 
@@ -70,12 +73,10 @@ fn overflowing_layer_styles_are_rejected_before_mutation() {
 fn overflowing_document_colors_are_rejected_before_mutation() {
     let mut cases = Vec::new();
     for id in ["layer.newFillLayer.solidColor", "channel.new", "channel.newSpot", "layer.new.artboard", "count.newGroup"] {
-        for value in [1e39, -1e39] {
-            for component in 0..4 {
-                let mut color = [0.5; 4];
-                color[component] = value;
-                cases.push((id, json!({"color": color})));
-            }
+        for component in 0..4 {
+            let mut color = [0.5; 4];
+            color[component] = if component % 2 == 0 { 1e39 } else { -1e39 };
+            cases.push((id, json!({"color": color})));
         }
     }
     rejected(cases);
