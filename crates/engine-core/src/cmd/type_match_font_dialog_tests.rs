@@ -43,14 +43,17 @@ fn row_of(reply: &Value, family: &str) -> Value {
 }
 
 #[test]
-fn the_default_box_ranks_the_face_of_the_text_inside_it_first() {
+fn the_default_box_ranks_the_face_of_the_text_inside_it_first_and_marks_favourites() {
     let (mut s, _) = session_with(MONO);
+    s.execute("type.font.favorite", json!({"family": MONO, "on": true})).unwrap();
     let before = past(&s);
     let reply = s.execute(COMMAND, json!({})).unwrap();
     let rows = results(&reply);
     assert!(!rows.is_empty() && rows.len() <= 10, "{reply}");
     assert_eq!(rows[0]["family"], MONO, "{reply}");
     assert_eq!(rows[0]["name"], format!("{} {}", rows[0]["family"].as_str().unwrap(), rows[0]["style"].as_str().unwrap()), "rows are named \"Family Style\"");
+    assert!(rows.iter().all(|r| r["favorite"] == (r["family"] == MONO)), "{reply}");
+    assert!(rows.iter().any(|r| r["family"] != MONO), "a row that is no favourite: {reply}");
     assert_eq!(reply["found"], true);
     assert_eq!(past(&s), before, "a search adds no History state");
 }
@@ -112,14 +115,6 @@ fn with_a_pixel_layer_active_the_document_is_left_alone() {
 }
 
 #[test]
-fn rows_show_the_font_favourites() {
-    let (mut s, _) = session_with(MONO);
-    assert_eq!(row_of(&s.execute(COMMAND, json!({})).unwrap(), MONO)["favorite"], false);
-    s.execute("type.font.favorite", json!({"family": MONO, "on": true})).unwrap();
-    assert_eq!(row_of(&s.execute(COMMAND, json!({})).unwrap(), MONO)["favorite"], true);
-}
-
-#[test]
 fn bad_params_are_refused() {
     let (mut s, _) = session_with(MONO);
     let before = past(&s);
@@ -153,7 +148,7 @@ fn the_command_needs_a_document() {
 /// `source` renamed to the family `family` with the PostScript name `ps` and, with `instances`
 /// given, made a variable face: a `wght` axis (100-900, default 400) with those named instances
 /// (subfamily name, weight), none naming its own PostScript name. Outlines do not vary.
-fn probe_face(source: &[u8], family: &str, ps: &str, instances: &[(&str, f32)]) -> Vec<u8> {
+pub(super) fn probe_face(source: &[u8], family: &str, ps: &str, instances: &[(&str, f32)]) -> Vec<u8> {
     let mut names = vec![(1u16, family), (2, "Regular"), (6, ps), (16, family), (17, "Regular")];
     if !instances.is_empty() {
         names.push((256, "Weight"));
@@ -246,7 +241,7 @@ fn a_chosen_instance_of_a_variable_face_gives_its_own_face() {
 }
 
 /// `font` marked italic in its OS/2 and head tables, as an italic face of a family is.
-fn slanted(mut font: Vec<u8>) -> Vec<u8> {
+pub(super) fn slanted(mut font: Vec<u8>) -> Vec<u8> {
     let count = u16::from_be_bytes([font[4], font[5]]) as usize;
     for i in 0..count {
         let r = 12 + i * 16;
