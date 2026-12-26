@@ -84,6 +84,34 @@ fn a_type_layer_in_lab_is_refused_for_the_mode_not_the_layer() {
     }
 }
 
+/// Asking to rasterize first changes nothing and names the colour mode, also on a locked type layer (which would
+/// otherwise give the lock error) and for Last Filter repeating Solarize.
+#[test]
+fn rasterize_before_solarize_in_lab_is_refused_for_the_mode_even_when_locked() {
+    let mut rgb = session("rgb");
+    rgb.execute(SOLARIZE, json!({})).unwrap();
+    let mut s = session("lab");
+    s.execute("type.create", json!({"text": "A", "x": 2, "y": 12})).unwrap();
+    for lock in [false, true] {
+        if lock {
+            s.execute("layer.lockLayers", json!({"pixels": true})).unwrap();
+        }
+        let (doc, past) = (s.active().unwrap().doc.clone(), s.active().unwrap().history.past_len());
+        let journal = s.journal.len();
+        let err = s.execute(SOLARIZE, json!({"rasterize": true})).expect_err("refused").to_string();
+        assert!(err.contains("Lab"), "locked {lock}: {err}");
+        assert!(s.active().unwrap().doc == doc, "locked {lock}: the document is unchanged");
+        assert_eq!(s.active().unwrap().history.past_len(), past, "locked {lock}: no history state");
+        assert_eq!(s.journal.len(), journal, "locked {lock}: no journal entry");
+    }
+    // Last Filter repeating Solarize, from a session that ran it in RGB.
+    rgb.execute("file.new", json!({"width": 24, "height": 16, "mode": "lab", "background": "white"})).unwrap();
+    rgb.execute("type.create", json!({"text": "A", "x": 2, "y": 12})).unwrap();
+    rgb.execute("layer.lockLayers", json!({"pixels": true})).unwrap();
+    let err = rgb.execute("filter.lastFilter", json!({"rasterize": true})).expect_err("refused").to_string();
+    assert!(err.contains("Lab"), "{err}");
+}
+
 /// Last Filter repeats Solarize on a shown filter mask, as Solarize itself runs on it, so it isn't greyed there.
 #[test]
 fn last_filter_repeats_solarize_on_a_shown_filter_mask_in_lab() {

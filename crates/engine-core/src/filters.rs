@@ -359,7 +359,8 @@ pub(crate) fn pixel_layer_filterable(s: &Session) -> std::result::Result<(), Str
 /// journal entries, so a recorded action replays them as two steps. A filter refused right after the rasterize step
 /// (inline) leaves the layer as it was; one that runs as a background job and then fails or is
 /// cancelled keeps the rasterize step, which `edit.undo` takes back. A locked layer is refused
-/// before anything is rasterized.
+/// before anything is rasterized. A filter the document's mode refuses (Solarize in Lab, or a Last
+/// Filter that repeats it) rasterizes nothing and gives the mode's reason, also for a locked layer.
 /// Without the flag, or with `false`, the filter runs as it would, refused on such a layer. `None`
 /// when the call has no `rasterize` param.
 pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, background: bool) -> Option<Result<crate::jobs::Started>> {
@@ -387,6 +388,8 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
     // A Filter Gallery that the document's mode or depth refuses (or a Last Filter that repeats it)
     // rasterizes nothing: the dispatch below gives that reason, also for a locked layer.
     let refused = crate::gallery_cmds::mode_refusal(s, id, &crate::channel_cmds::inject_target(s, id, params.clone())).is_some();
+    // Solarize in a Lab document likewise (#30264), whether the call is Solarize or a Last Filter that repeats it; a targeted mask or channel is not refused.
+    let refused = refused || s.lab_refuses_solarize(id, &params);
     let command = if rasterize && !lists && !refused { rasterize_command(s, &params) } else { None };
     // Whether the filter can run on the target layer as it is: the precondition is checked on the
     // layer the call names, not the active one, as the filter itself resolves it.
