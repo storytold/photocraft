@@ -396,6 +396,9 @@ pub fn build_palette(px: &[[f32; 4]], kind: PaletteKind, colors: usize, forced: 
     } else {
         Vec::new()
     };
+    // Colours already present in the forced prefix need no additional slots.
+    // Only check for overlap when the image alone fits in the requested palette.
+    let fits = hist.len() <= room || (hist.len() <= colors && hist.iter().filter(|(c, _)| !pal.contains(c)).count() <= room);
     let computed: Vec<Rgb8> = match kind {
         PaletteKind::Exact => {
             if hist.len() > 256 {
@@ -423,7 +426,7 @@ pub fn build_palette(px: &[[f32; 4]], kind: PaletteKind, colors: usize, forced: 
         // Not measured, so the forced colours stay first and count: clear pixels.
         PaletteKind::Uniform => uniform_palette(room.max(8)),
         PaletteKind::Adaptive => {
-            if hist.len() <= room {
+            if fits {
                 hist.iter().map(|h| h.0).collect()
             } else {
                 let pts: Vec<([f32; 3], u32)> = hist.iter().map(|(c, n)| (c.map(f32::from), *n)).collect();
@@ -433,7 +436,7 @@ pub fn build_palette(px: &[[f32; 4]], kind: PaletteKind, colors: usize, forced: 
             }
         }
         PaletteKind::Perceptual | PaletteKind::Selective => {
-            if hist.len() <= room {
+            if fits {
                 hist.iter().map(|h| h.0).collect()
             } else {
                 let pts = lab_points(&hist);
