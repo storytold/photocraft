@@ -225,6 +225,14 @@ fn bar_stroke(colour: &str, mode: BlendMode) -> (Vec<[f32; 4]>, Vec<[f32; 4]>, V
     };
     let before = row(&app);
     stroke(&mut app);
+    // Every press paints its own random strokes (#31194): the stroke the canvas sent, run again
+    // with one seed, so two calls differ by their mode alone.
+    let (id, mut sent) = app.session.journal.last().cloned().unwrap();
+    assert_eq!(id, "paint.artHistoryBrush");
+    sent["seed"] = json!(1);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(row(&app), before, "the undo takes the canvas stroke back");
+    app.run("paint.artHistoryBrush", sent).unwrap();
     let after = row(&app);
     (before, after, alerts(&app))
 }
