@@ -113,8 +113,8 @@ fn target_alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String>
     // The Magic Eraser has nothing to erase in Quick Mask (#31477) or on an alpha channel (#34062), whatever layer is
     // behind it, nor on a layer mask. A hidden layer's mask was not measured and keeps the hidden alert, as in the engine.
     if tool == Tool::MagicEraser
-        && !(hidden && mask_target(&crate::canvas::paint_target(app)))
         && let Some(why) = photocraft_engine::eraser_cmds::magic_eraser_press_refusal(&app.session, &json!({"target": crate::canvas::paint_target(app)}))
+        && !(hidden && why == photocraft_engine::eraser_cmds::MAGIC_ERASER_MASK_ERROR)
     {
         return Some(crate::eraser_ui::alert_text(why).to_owned());
     }

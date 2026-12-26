@@ -87,6 +87,11 @@ fn a_layer_mask_or_an_alpha_channel_is_the_target() {
     let doc = app.session.active().unwrap().doc.clone();
     refused(&mut app, "Could not use the magic eraser because the target channels do not cover the composite.");
     assert!(std::sync::Arc::ptr_eq(&doc, &app.session.active().unwrap().doc), "the layer and its mask are unchanged");
+    // On a hidden layer the hidden alert comes first, as it did.
+    let id = active(&app);
+    app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
+    refused(&mut app, "Could not use the magic eraser because the target layer is hidden.");
+    app.run("layer.setProps", json!({"layer": id, "visible": true})).unwrap();
 
     app.ui.mask_target = false;
     app.run("channel.new", json!({"name": "A1"})).unwrap();

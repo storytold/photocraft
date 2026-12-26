@@ -152,8 +152,9 @@ pub const MAGIC_ERASER_MASK_ERROR: &str = "Could not use the magic eraser becaus
 pub const MAGIC_ERASER_ALPHA_ERROR: &str = "Could not use the magic eraser because it does not work with alpha channels.";
 
 /// Why `paint.magicEraser` with `p` must not run: the document's mode ([`magic_eraser_refusal`]), then the target, named
-/// in `p` or followed from the Channels panel: the Quick Mask, an alpha channel or a pixel layer's mask. The masks of
-/// other layers were not measured and keep the command's own refusal of a layer without pixels.
+/// in `p` or followed from the Channels panel: the Quick Mask, an alpha channel or a pixel layer's mask. Not measured: a
+/// spot channel and a Multichannel document's inks, which still erase the layer, and the masks of other layers, which
+/// keep the command's own refusal of a layer without pixels.
 pub fn magic_eraser_press_refusal(s: &Session, p: &Value) -> Option<&'static str> {
     use crate::channel_cmds::{Target, inject_target, target_of};
 
@@ -163,10 +164,14 @@ pub fn magic_eraser_press_refusal(s: &Session, p: &Value) -> Option<&'static str
     }
     match target_of(&inject_target(s, "paint.magicEraser", p.clone())) {
         Target::QuickMask => Some(MAGIC_ERASER_QUICK_MASK_ERROR),
-        Target::Alpha(_) => Some(MAGIC_ERASER_ALPHA_ERROR),
+        Target::Alpha(i) => st.doc.channels.get(i).is_none_or(|c| c.spot.is_none()).then_some(MAGIC_ERASER_ALPHA_ERROR),
         Target::Mask => {
             let layer = st.doc.layer(crate::commands::layer_param(s, p).ok()?)?;
-            (matches!(layer.content, LayerContent::Raster(_)) && layer.mask.is_some()).then_some(MAGIC_ERASER_MASK_ERROR)
+            // The panel's mask target is the active layer's: a call that names another layer erases that one.
+            if !matches!(layer.content, LayerContent::Raster(_)) || (p.get("target").is_none() && st.active_layer != Some(layer.id)) {
+                return None;
+            }
+            Some(if layer.mask.is_some() { MAGIC_ERASER_MASK_ERROR } else { MISSING_LAYER_MASK })
         }
         Target::Pixels | Target::FilterMask => None,
     }
@@ -566,7 +571,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Magic Eraser",
             menu: &[],
             shortcut: None,
-            params: r##"{"x":px,"y":px,"tolerance":0..255=32,"antiAlias":bool=true,"contiguous":bool=true,"sampleAllLayers":bool=false,"opacity":1..100=100,"layer":id|name? (the layer to erase; default active)} (one undo step; a click off the canvas erases nothing and records no step; refused with the tool's alert and nothing changes: an Indexed Color document answers "Could not use the magic eraser because it does not work with Indexed Color images (convert image to RGB Color mode to edit).", a Bitmap document "Could not use the magic eraser because it does not work with Bitmap images (convert image to Grayscale mode to edit).", Quick Mask "The Magic Eraser does not work on channels. Leave Quick Mask, then click again."; Duotone and Multichannel erase as before)"##,
+            params: r##"{"x":px,"y":px,"tolerance":0..255=32,"antiAlias":bool=true,"contiguous":bool=true,"sampleAllLayers":bool=false,"opacity":1..100=100,"layer":id|name? (the layer to erase; default active),"target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target} (one undo step; a click off the canvas erases nothing and records no step; refused with the tool's alert and nothing changes: an Indexed Color document answers "Could not use the magic eraser because it does not work with Indexed Color images (convert image to RGB Color mode to edit).", a Bitmap document "Could not use the magic eraser because it does not work with Bitmap images (convert image to Grayscale mode to edit).", Quick Mask "The Magic Eraser does not work on channels. Leave Quick Mask, then click again.", a pixel layer's mask "Could not use the magic eraser because the target channels do not cover the composite.", an alpha channel "Could not use the magic eraser because it does not work with alpha channels."; Duotone and Multichannel erase as before)"##,
             enabled: has_pixel_layer,
             run: magic_eraser,
             journal: true,

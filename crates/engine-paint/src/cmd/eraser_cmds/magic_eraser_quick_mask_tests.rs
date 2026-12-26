@@ -63,5 +63,45 @@ fn a_layer_mask_or_alpha_channel_target_changes_nothing() {
         assert!(std::sync::Arc::ptr_eq(&doc, &st.doc), "{target}: layer, mask and channel are untouched");
         assert_eq!(st.history.past_len(), steps, "{target}: no History step");
         s.execute("paint.magicEraser", json!({"x": 4, "y": 4, "target": "pixels"})).unwrap();
+        assert_eq!(alpha(&s), 0.0, "{target}: the named pixels are erased");
     }
+}
+
+/// The active layer's alpha where the tests click.
+fn alpha(s: &Session) -> f32 {
+    let st = s.active().unwrap();
+    st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(4, 4)[3]
+}
+
+/// The panel's mask target belongs to the active layer, so a call that names another layer erases that one; a mask
+/// named on a layer that has none is refused instead of erasing the pixels.
+#[test]
+fn a_mask_target_is_judged_on_the_layer_it_belongs_to() {
+    let mut s = session(8);
+    s.execute("select.editInQuickMaskMode", json!({})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    assert_eq!(s.execute("paint.magicEraser", json!({"x": 4, "y": 4, "target": "mask"})).unwrap_err().to_string(), MISSING_LAYER_MASK);
+    assert_eq!(alpha(&s), 1.0, "no mask: the pixels are untouched");
+
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    let below = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": "mask"})).unwrap();
+    s.execute("paint.magicEraser", json!({"x": 4, "y": 4, "layer": below.0})).unwrap();
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.layer(below).unwrap().surface().unwrap().rgba(4, 4)[3], 0.0, "the named layer is erased");
+}
+
+/// Not measured, so as before: a spot channel, which is how a Multichannel document's inks are stored too, is no alpha
+/// channel, and the layer is erased.
+#[test]
+fn a_spot_channel_target_still_erases_the_layer() {
+    let mut s = session(8);
+    s.execute("select.editInQuickMaskMode", json!({})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    s.execute("channel.newSpot", json!({"name": "Ink"})).unwrap();
+    s.execute("channel.target", json!({"channel": {"alpha": 0}})).unwrap();
+    s.execute("paint.magicEraser", json!({"x": 4, "y": 4})).unwrap();
+    assert_eq!(alpha(&s), 0.0);
 }
