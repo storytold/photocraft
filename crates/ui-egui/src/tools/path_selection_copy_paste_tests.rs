@@ -213,7 +213,8 @@ fn cut_on_a_live_shape_asks_first() {
 /// With no clipboard to read at all it goes through.
 #[test]
 fn cut_is_refused_while_the_system_clipboard_cannot_be_read() {
-    for (gone, components) in [(false, 1), (true, 0)] {
+    // `unmirrored`: the pixels are our own copy, made with Export Clipboard off, which Paste keeps when a read fails.
+    for (gone, unmirrored, components) in [(false, false, 1), (false, true, 1), (true, false, 0), (true, true, 0)] {
         let services = crate::Services {
             clipboard_get_image: Some(Box::new(|| Err("clipboard is busy".into()))),
             clipboard_unreadable: Some(Box::new(move || gone)),
@@ -221,10 +222,10 @@ fn cut_is_refused_while_the_system_clipboard_cannot_be_read() {
         };
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
         app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
-        // An image another app copied earlier, which only a successful read can replace.
+        // Pixels copied earlier; another app may have copied an image since.
         app.run("select.all", json!({})).unwrap();
         app.session.execute("edit.copy", json!({})).unwrap();
-        app.clip_unmirrored = false;
+        app.clip_unmirrored = unmirrored;
         app.run("select.deselect", json!({})).unwrap();
         app.run("path.set", json!({"name": "Path 1", "path": {"subpaths": [{"closed": true, "knots": [[100, 300], [300, 300], [300, 500]]}]}})).unwrap();
         app.sync_views();
@@ -232,7 +233,7 @@ fn cut_is_refused_while_the_system_clipboard_cannot_be_read() {
         app.ui.tool = Tool::DirectSelection;
         crate::canvas::testing::click(&mut app, [300.0, 300.0], Modifiers::ALT);
         let ctx = app.ctx().clone();
-        assert_eq!(crate::menus::invoke(&mut app, &ctx, "edit.cut", json!({})).is_err(), !gone, "no clipboard at all: {gone}");
-        assert_eq!(app.session.active().unwrap().doc.paths[0].path.components().len(), components, "no clipboard at all: {gone}");
+        assert_eq!(crate::menus::invoke(&mut app, &ctx, "edit.cut", json!({})).is_err(), !gone, "no clipboard at all: {gone}, unmirrored: {unmirrored}");
+        assert_eq!(app.session.active().unwrap().doc.paths[0].path.components().len(), components, "no clipboard at all: {gone}, unmirrored: {unmirrored}");
     }
 }

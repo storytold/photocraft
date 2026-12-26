@@ -321,10 +321,7 @@ fn settle_older_copies(app: &mut PhotocraftApp) -> EngineResult<()> {
     if let Some(why) = app.session.clipboard_busy() {
         return Err(EngineError::Other(why));
     }
-    match app.import_os_clipboard() {
-        Err(error) if !app.services.clipboard_unreadable.as_ref().is_some_and(|unreadable| unreadable()) => Err(EngineError::Other(error)),
-        _ => Ok(()),
-    }
+    app.import_os_clipboard_before_copy().map(|_| ()).map_err(EngineError::Other)
 }
 
 /// Does Edit › Cut act on the path (#33233): where Copy does, and with a segment selected, which [`cut`]
