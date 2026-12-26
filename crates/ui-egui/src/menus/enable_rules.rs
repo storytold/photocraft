@@ -474,10 +474,10 @@ fn editing_here(app: &crate::PhotocraftApp) -> bool {
     app.ui.text_edit.as_ref().is_some_and(|edit| edit.document.is_none_or(|d| Some(d) == active))
 }
 
-/// Layer › Arrange is greyed while the Background is among the selected layers, whichever is active. An entry is
-/// also greyed when the layers are as far that way as the document goes: Bring to Front and Send Backward only for a
-/// single layer, as several still move next to each other (#30465). At the end of a group nothing is greyed. Artboards
-/// and an open type edit were not measured, so they grey nothing more.
+/// Layer › Arrange is greyed while the Background is among the selected layers, whichever is active (#30465). Bring
+/// Forward is also greyed as soon as the top layer of the document is among them, and Send to Back as soon as the lowest
+/// is; Bring to Front and Send Backward only when that layer is the one selected layer, as measured. The end of a group
+/// greys nothing. Not measured, so nothing more is greyed: the ends of a document with artboards, and an open type edit.
 fn arrange_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
     let Some(entry) = id.strip_prefix("layer.arrange.") else { return false };
     let Some(st) = app.session.active() else { return false };
@@ -489,7 +489,7 @@ fn arrange_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
     if selected.iter().any(|l| st.doc.is_background(*l)) {
         return true;
     }
-    if selected.iter().any(|l| st.doc.layer(*l).is_some_and(|l| l.artboard().is_some())) {
+    if st.doc.has_artboards() {
         return false;
     }
     let among = |end: Option<&Layer>| end.is_some_and(|l| selected.contains(&l.id));
