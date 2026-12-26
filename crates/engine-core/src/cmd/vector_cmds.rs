@@ -391,7 +391,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.combineShapes.mergeShapeComponents",
             "Merge Shape Components",
             [],
-            r##"{"layer":id?,"tolerance":px=0.1} (bakes the path operations into plain combined outlines, traced from the exact coverage; no layer and several shape layers selected: merges them into the top-most first)"##,
+            r##"{"layer":id?,"tolerance":px=0.1} (bakes the path operations into plain combined outlines that keep the curves and their anchors; tolerance = how closely curves too complex for that are traced from their coverage; no layer and several shape layers selected: merges them into the top-most first)"##,
             has_layer,
             merge_components
         ),
