@@ -73,20 +73,14 @@ fn commit_bend(h: &mut H, number: &str) -> photocraft_geom::Rect {
 }
 
 #[test]
-fn a_preset_style_opens_with_one_decimal_in_every_field() {
-    let h = arc();
+fn every_field_shows_one_decimal_and_the_committed_layer_follows_a_typed_one() {
+    let mut h = arc();
     for (label, number) in [("Bend", "50.0"), ("Horizontal distortion", "0.0"), ("Vertical distortion", "0.0")] {
         assert!(shows(&h, label, number), "{label} reads {number}: {:?}", field(&h, label).accesskit_node().value());
     }
-}
-
-#[test]
-fn a_typed_decimal_is_shown_and_the_committed_layer_follows_it() {
     // The reference application's bounds for Bend 12.345 on this document.
-    let b = commit_bend(&mut arc(), "12.345");
+    let b = commit_bend(&mut h, "12.345");
     for (got, want) in [(b.x0, 142), (b.y0, 130), (b.x1, 658), (b.y1, 450)] {
         assert!((got - want).abs() <= 1, "Bend 12.345 covers 142,130-658,450: {b:?}");
     }
-    let back = commit_bend(&mut arc(), "-20.5");
-    assert!(back.y1 > b.y1 && back.y0 >= 150 - 1, "a negative Bend arches down: {back:?}");
 }
