@@ -138,25 +138,32 @@ fn a_stroke_from_an_open_shapes_end_continues_it() {
     assert_eq!(layers(&app), count + 2);
 }
 
+/// A refused stroke goes in later by a retry or by a save: the same step either way.
 #[test]
 fn a_retried_continuation_is_still_a_freeform_stroke() {
-    let mut app = with_open_work_path();
-    app.ui.tool_options.vector_mode = VectorMode::Shape;
-    drag(&mut app, [100.0, 300.0], [300.0, 300.0]);
-    let before = shape(&app);
-    app.ui.tool_options.align_edges = !before.use_aligned_rendering;
-    app.session.authorize = Some(|id, _| if id == "shape.edit" { Err(photocraft_engine::EngineError::Other("refused".into())) } else { Ok(()) });
-    drag(&mut app, [300.0, 300.0], [300.0, 100.0]);
-    assert_eq!(shape(&app).path, before.path, "the edit was refused");
-    app.session.authorize = None;
-    let history = app.session.active().unwrap().history.past_len();
+    for by_save in [false, true] {
+        let mut app = with_open_work_path();
+        app.ui.tool_options.vector_mode = VectorMode::Shape;
+        drag(&mut app, [100.0, 300.0], [300.0, 300.0]);
+        let before = shape(&app);
+        app.ui.tool_options.align_edges = !before.use_aligned_rendering;
+        app.session.authorize = Some(|id, _| if id == "shape.edit" { Err(photocraft_engine::EngineError::Other("refused".into())) } else { Ok(()) });
+        drag(&mut app, [300.0, 300.0], [300.0, 100.0]);
+        assert_eq!(shape(&app).path, before.path, "the edit was refused");
+        app.session.authorize = None;
+        let history = app.session.active().unwrap().history.past_len();
 
-    assert!(crate::vector_ui::pen_commit(&mut app, false), "{}", app.ui.status);
-    let after = shape(&app);
-    assert_eq!(after.path.subpaths[0].knots.len(), 3);
-    assert_eq!(after.use_aligned_rendering, before.use_aligned_rendering);
-    let h = &app.session.active().unwrap().history;
-    assert_eq!((h.past_len(), h.undo_label()), (history + 1, Some("Freeform Pen")));
+        if by_save {
+            crate::vector_ui::save_draft(&mut app).unwrap();
+        } else {
+            assert!(crate::vector_ui::pen_commit(&mut app, false), "{}", app.ui.status);
+        }
+        let after = shape(&app);
+        assert_eq!(after.path.subpaths[0].knots.len(), 3);
+        assert_eq!(after.use_aligned_rendering, before.use_aligned_rendering);
+        let h = &app.session.active().unwrap().history;
+        assert_eq!((h.past_len(), h.undo_label()), (history + 1, Some("Freeform Pen")));
+    }
 }
 
 #[test]

@@ -37,7 +37,9 @@ pub(super) fn clone_sample(
         let src = rect.translate(off.0, off.1);
         // `translate` saturates at the i32 edges, so a far source (issue #1111) yields a window
         // smaller than `rect`; relabelling that as `rect` would index past the sampled pixels.
-        if src.width() != rect.width() || src.height() != rect.height() {
+        // The offset itself saturates there too, and then says nothing about the real source.
+        let saturated = [off.0, off.1].iter().any(|v| matches!(*v, i32::MIN | i32::MAX));
+        if saturated || src.width() != rect.width() || src.height() != rect.height() {
             return Err(bad(cmd, format!("source offset [{}, {}] is too far: the sample window leaves the coordinate range", off.0, off.1)));
         }
         let mut r = read(src)?;
