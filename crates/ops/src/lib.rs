@@ -772,6 +772,11 @@ impl History {
         self.held_undone.as_ref().map(|state| state.label.as_str())
     }
 
+    /// The [`HistoryState::id`] of the state [`Self::hold_current`] took off the list, while it is held.
+    pub fn held_id(&self) -> Option<u64> {
+        self.held_undone.as_ref().map(|state| state.id)
+    }
+
     /// Follow the state with id `id` (the current one, say) from now on, in place of any state followed before:
     /// [`History::left_since_watch`] tells whether History has stepped back since, from that state or a later one.
     /// Unlike the rows, this stays true after a redo, and when a new step in non-linear history has put the state
