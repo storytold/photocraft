@@ -14,7 +14,7 @@
 //! All pixel data here is the surface's *native* channels as normalised `f32` (any depth, any colour
 //! model); colour-space-specific work happens in the callbacks.
 
-use photocraft_color::{BlendMode, PixelFormat};
+use photocraft_color::{BlendMode, PixelFormat, SampleType};
 use photocraft_geom::{Rect, TILE_SIZE};
 use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 
@@ -325,8 +325,9 @@ pub fn apply_coverage(
 
 /// [`apply_coverage`] for the History Brush (#14701): in Normal mode the paint image *replaces*
 /// the pixels at the per-pixel weight (a premultiplied mix, alpha included), so a transparent
-/// source pixel clears what is there instead of leaving it under the restored pixels. Other
-/// modes, locked transparency and targets without alpha composite as [`apply_coverage`] does.
+/// source pixel clears what is there instead of leaving it under the restored pixels. The special
+/// eight blend modes scale the source by the weight before the blend, as the Brush does (#33979).
+/// Other modes, locked transparency and targets without alpha composite as [`apply_coverage`] does.
 #[allow(clippy::too_many_arguments)]
 pub fn restore_coverage(
     target: &mut Surface,
@@ -431,8 +432,13 @@ fn composite_coverage(
             }
             let d = to_rgba(&fmt, px);
             let s = to_rgba(&fmt, src);
-            let o =
-                if lock_transparency { photocraft_color::blend::composite_atop(blend, d, s, k) } else { photocraft_color::blend::composite(blend, d, s, k) };
+            // A 32-bit target fades the finished blend in the special eight too, as the Brush does.
+            let o = match (replace && fmt.sample != SampleType::F32, lock_transparency) {
+                (true, false) => photocraft_color::blend::composite_fill(blend, d, s, k),
+                (true, true) => photocraft_color::blend::composite_fill_atop(blend, d, s, k),
+                (false, false) => photocraft_color::blend::composite(blend, d, s, k),
+                (false, true) => photocraft_color::blend::composite_atop(blend, d, s, k),
+            };
             let mut enc = [0.0f32; 8];
             from_rgba_into(&fmt, o, &mut enc);
             px.copy_from_slice(&enc[..n]);
