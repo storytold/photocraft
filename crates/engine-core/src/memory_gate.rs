@@ -196,34 +196,42 @@ pub(crate) fn flatten_need(doc: &Document) -> u64 {
     px.saturating_mul(COMPOSITE_BYTES_PER_PX.saturating_add(doc.pixel_format().bytes_per_pixel() as u64))
 }
 
-/// Image Size to `nw` x `nh`: the resampled pixel surfaces and masks (each layer's tiles scaled
-/// by the change of area, capped at a full canvas) and a generative layer's variations (each
-/// scaled whole, not capped at the canvas) in the document's pixel size, plus every distinct
-/// embedded smart object re-rendered from its source at once.
-pub(crate) fn image_size_need(doc: &Document, nw: u32, nh: u32) -> u64 {
+/// The resampled-layer forecast, before counting distinct Smart sources.
+/// Generative variations are charged whole; ordinary layer pixels and masks are capped at the canvas.
+/// Kept separate so a positive-noise intermediate can credit precisely the layer
+/// allocation this estimate already assigns to it.
+pub(crate) fn image_size_surface_need(doc: &Document, nw: u32, nh: u32) -> impl Fn(usize, bool) -> u64 + use<> {
     let bpp = doc.pixel_format().bytes_per_pixel().max(1) as u64;
     let old_px = (u64::from(doc.size.width) * u64::from(doc.size.height)).max(1);
     let new_px = u64::from(nw) * u64::from(nh);
     let canvas_bytes = new_px.saturating_mul(bpp);
     let tile_bytes = (TILE_SIZE as u64) * (TILE_SIZE as u64) * bpp;
-    let scaled = |tiles: usize| -> u64 {
+    move |tiles, whole| {
         let old = (tiles as u64).saturating_mul(tile_bytes);
-        (old as u128 * u128::from(new_px) / u128::from(old_px)).min(u128::from(u64::MAX)) as u64
-    };
-    let resized = |tiles: usize| -> u64 { scaled(tiles).max(tile_bytes.min(canvas_bytes)).min(canvas_bytes) };
+        let scaled = (old as u128 * u128::from(new_px) / u128::from(old_px)).min(u128::from(u64::MAX)) as u64;
+        let at_least_one_tile = scaled.max(tile_bytes.min(canvas_bytes));
+        if whole { at_least_one_tile } else { at_least_one_tile.min(canvas_bytes) }
+    }
+}
+
+/// Image Size to `nw` x `nh`: the resampled pixel surfaces and masks (each layer's tiles scaled
+/// by the change of area, capped at a full canvas) in the document's pixel size, plus every
+/// distinct embedded smart object re-rendered from its source at once.
+pub(crate) fn image_size_need(doc: &Document, nw: u32, nh: u32) -> u64 {
+    let resized = image_size_surface_need(doc, nw, nh);
     let mut need = 0u64;
     let mut seen = std::collections::HashSet::new();
     for (_, _, layer) in doc.walk() {
         if let Some(s) = layer.surface() {
-            need = need.saturating_add(resized(s.tile_count()));
+            need = need.saturating_add(resized(s.tile_count(), false));
         }
         // A generative layer's variations are resized with it, each to a surface of its own
         // (#17243), whole: pixels past the canvas are scaled too, so they aren't capped at it.
         for v in layer.generative.iter().flat_map(|g| &g.variations) {
-            need = need.saturating_add(scaled(v.tile_count()).max(tile_bytes.min(canvas_bytes)));
+            need = need.saturating_add(resized(v.tile_count(), true));
         }
         if let Some(m) = &layer.mask {
-            need = need.saturating_add(resized(m.surface.tile_count()));
+            need = need.saturating_add(resized(m.surface.tile_count(), false));
         }
         if let LayerContent::Smart(so) = &layer.content {
             let embedded = match &so.source {
@@ -285,6 +293,32 @@ mod tests {
         // Each 512 × 512 variation is 8 times as wide and tall after the resize: 4096 × 4096 RGBA8
         // pixels, four times the new canvas.
         assert!(added >= 3 * 4096 * 4096 * 4, "{added}");
+    }
+
+    /// #10032: a small document can hold large smart objects, which Image Size renders again from
+    /// their sources, so the check charges each of them; duplicates share one render.
+    #[test]
+    fn image_size_counts_each_smart_object_source_once() {
+        use photocraft_color::{ColorMode, SampleType};
+        use photocraft_doc::{Layer, Size, SmartObject};
+        // As much of a 4000 x 3000 px PNG as its size is read from.
+        let source = |tag: u8| {
+            let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+            png.extend([4000u32.to_be_bytes(), 3000u32.to_be_bytes()].concat());
+            png.push(tag);
+            let source = SmartSource::Embedded { file_name: "a.png".into(), bytes: std::sync::Arc::new(png) };
+            Layer::new("a", LayerContent::Smart(SmartObject::new(source, photocraft_geom::Affine::IDENTITY, None)))
+        };
+        let need = |layers: Vec<Layer>| {
+            let mut doc = Document::new("s", Size::new(64, 64), ColorMode::Rgb, SampleType::U8);
+            doc.layers = layers.into();
+            image_size_need(&doc, 128, 128)
+        };
+        let (a, b) = (source(1), source(2));
+        let one = need(vec![a.clone()]);
+        assert!(one >= 4000 * 3000 * 4, "at least the decoded source: {one}");
+        assert!(need(vec![a.clone(), b]) >= 2 * one, "each source counts");
+        assert_eq!(need(vec![a.duplicate(), a]), one, "duplicates share one render");
     }
 
     #[test]

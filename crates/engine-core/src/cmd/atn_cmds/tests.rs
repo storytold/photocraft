@@ -1226,6 +1226,7 @@ fn every_mapped_command_exports_and_imports_back() {
             json!({"background":"custom","color":[0.25,0.5,0.75],"recordedPreset":"","guideIDs":[],"recordedRect":[2,2,6,6],"changeSizes":8,"changeBackground":1}),
         ),
         ("layer.new.layerViaCopy", json!({})),
+        ("layer.new.layerViaCopy", json!({"pixels": true})),
         ("layer.newFillLayer.solidColor", json!({"color": "#336699"})),
         ("layer.newAdjustmentLayer.hueSaturation", json!({})),
         ("layer.newAdjustmentLayer.threshold", json!({"level": 77})),
@@ -2888,13 +2889,13 @@ fn transform_selection_keeps_its_interpolation_and_refuses_what_it_cannot_carry(
     }
 }
 
-/// #7540-#7542: Feather, Contract and Smooth (and Expand) with Apply Effect at Canvas Bounds, and
-/// #7543-#7546: a pattern Paint Bucket with a chosen pattern, scale, angle or phase, can't be
-/// written, so strict export refuses them. Their defaults still export and round-trip.
+/// #7540-#7542: Feather and Smooth with Apply Effect at Canvas Bounds (Expand and Contract carry
+/// that choice), and #7543-#7546: a pattern Paint Bucket with a chosen pattern, scale, angle or
+/// phase, can't be written, so strict export refuses them. Their defaults still export and round-trip.
 #[test]
 fn canvas_bound_modify_and_placed_pattern_bucket_refuse_strict_export() {
     let one = |id: &str, p: Value| Action { name: "Probe".into(), steps: vec![ActionStep::new(id, p)], ..Default::default() };
-    for id in ["select.modify.feather", "select.modify.expand", "select.modify.smooth"] {
+    for id in ["select.modify.feather", "select.modify.smooth"] {
         assert!(export("Audit7", &[&one(id, json!({"radius": 2, "applyAtCanvasBounds": true}))], &[], false).is_err(), "{id}");
         let plain = json!({"radius": 2, "applyAtCanvasBounds": false});
         let (bytes, _) = export("Audit7", &[&one(id, plain)], &[], false).unwrap_or_else(|e| panic!("{id}: {e}"));
@@ -5296,14 +5297,14 @@ fn mapped_shape_creation_is_kept_with_its_geometry_and_stroke() {
 /// Copy and Cut retain all recorded layer options, including labels and fractional opacity.
 #[test]
 fn mapped_copy_cut_layer_options_survive_export() {
-    for (copy, id) in [(true, "layer.new.layerViaCopy"), (false, "layer.new.layerViaCut")] {
+    for (copy, id, params) in [(true, "layer.new.layerViaCopy", json!({"pixels": true})), (false, "layer.new.layerViaCut", json!({}))] {
         let options = desc("Lyr ").with("Nm  ", text("Extracted")).with("Md  ", enm("BlnM", "Mltp")).with("Opct", pct(37.5)).with("Clr ", enm("Clr ", "Bl  "));
         let d = desc("null").with("Nw  ", D::Descriptor(options)).with("Usng", enm("ArSl", "Slct")).with("Cpy ", D::Boolean(copy));
         let loaded = mapped_recording("Mk  ", d);
         assert_eq!(
             loaded.actions[0].steps,
             vec![
-                ActionStep::new(id, json!({})),
+                ActionStep::new(id, params),
                 ActionStep::new("layer.setLabelColor", json!({"color":"blue"})),
                 ActionStep::new("layer.setProps", json!({"name":"Extracted","blend":"Multiply","opacity":0.375}))
             ]
@@ -7625,6 +7626,62 @@ fn an_indexed_conditional_set_stays_explicit_in_an_atn_round_trip() {
 /// Every engine command id, one per line: the app's registry order, which the top crate's order
 /// test keeps equal to the ids every engine crate installs.
 const ENGINE_COMMAND_IDS: &str = include_str!("../../../../engine/src/install/command_ids.txt");
+
+#[test]
+fn image_size_atn_records_and_replays_reduce_noise() {
+    let mut session = crate::session();
+    session.execute("file.new", json!({"width":8,"height":8})).unwrap();
+    session.execute("actions.record", json!({"name":"Resize"})).unwrap();
+    session.execute("image.imageSize", json!({"resample":"preserveDetails","percent":200,"noise":40})).unwrap();
+    session.execute("actions.stop", json!({})).unwrap();
+    let saved = session.execute("actions.save", json!({"action":"Resize"})).unwrap();
+    assert_eq!(saved["skipped"], json!([]));
+    let file = atn::parse(&photocraft_paint::tile::b64_decode(saved["data"].as_str().unwrap()).unwrap()).unwrap();
+    let descriptor = file.actions[0].items[0].descriptor.as_ref().unwrap();
+    assert_eq!(descriptor.get("Nose"), Some(&pct(40.0)));
+
+    let mut playback = crate::session();
+    playback.execute("file.new", json!({"width":6,"height":6})).unwrap();
+    playback.execute("actions.load", json!({"data":saved["data"]})).unwrap();
+    let step = playback.execute("actions.get", json!({"action":"Resize"})).unwrap()["steps"][0][1].clone();
+    assert_eq!(step["noise"], 40);
+    assert_eq!(step["resample"], "preserveDetails");
+    playback.execute("actions.play", json!({"action":"Resize"})).unwrap();
+    assert_eq!(playback.active().unwrap().doc.size.width, 12);
+}
+
+#[test]
+fn image_size_atn_keeps_noise_independent_of_playback_size() {
+    for params in [
+        json!({"width":4,"percent":50,"resample":"preserveDetails","noise":1}),
+        json!({"height":2,"units":"pt","resample":"preserveDetails","noise":100}),
+        json!({"resolution":72,"keepPrintSize":true,"resample":"preserveDetails","noise":40}),
+        json!({"percent":50,"resample":"preserveDetails","noise":40}),
+        json!({"percent":100,"resample":"preserveDetails","noise":40}),
+        json!({"percent":200,"resample":"bicubic","noise":40}),
+        json!({"width":80,"resolution":72,"resample":"none","noise":40}),
+        json!({"percent":50,"resample":"preserveDetails","noise":0}),
+    ] {
+        assert_eq!(image_size_round_trip(&params).unwrap()["noise"], params["noise"]);
+    }
+}
+
+#[test]
+fn image_size_atn_does_not_silently_drop_malformed_noise() {
+    let params = json!({"percent":200,"resample":"preserveDetails"});
+    assert!(image_size_round_trip(&params).unwrap().get("noise").is_none());
+    for bad in [json!(-1), json!(101), json!(0.5), json!("40"), Value::Null] {
+        let mut invalid = params.clone();
+        invalid["noise"] = bad;
+        assert!(image_size_round_trip(&invalid).is_none());
+    }
+    let item = export_item("image.imageSize", &params, "S").unwrap();
+    let event = event_for(&item.event).unwrap();
+    let descriptor = item.descriptor.unwrap();
+    for bad in [pct(-1.0), pct(101.0), pct(0.5), pct(f64::NAN), px(40.0), D::Boolean(true)] {
+        assert!(matches!((event.from)(&descriptor.clone().with("Nose", bad)), Mapped::Unsupported { harmless: false }));
+    }
+}
 
 #[test]
 fn hue_saturation_exports_the_active_named_set_with_top_level_overrides() {

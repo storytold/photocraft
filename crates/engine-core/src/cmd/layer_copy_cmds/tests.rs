@@ -101,6 +101,37 @@ fn copied_link_groups_are_distinct_from_each_other_and_destination() {
     assert_ne!(first, second);
 }
 
+/// #32895: Duplicate Layer (`centerOutside`) into a document whose active layer is a group puts the copies directly
+/// above the group, not inside it. With a layer in the group active they still go inside, above that layer.
+#[test]
+fn duplicated_layers_land_above_an_active_group() {
+    let names = |layers: &[photocraft_doc::Layer]| layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
+    for (inner_active, expanded) in [(false, true), (false, false), (true, true)] {
+        let (mut s, paint) = two_docs(60, 50, 8);
+        let top = s.execute("layer.new.layer", json!({"name": "top"})).unwrap()["layer"].as_u64().unwrap();
+        s.set_active(1);
+        let group = LayerId(s.execute("layer.new.group", json!({"name": "G"})).unwrap()["layer"].as_u64().unwrap());
+        let inner = LayerId(s.execute("layer.new.layer", json!({"name": "In"})).unwrap()["layer"].as_u64().unwrap());
+        s.edit("Expand", |d, active| {
+            let Some(LayerContent::Group(g)) = d.layer_mut(group).map(|l| &mut l.content) else { panic!("not a group") };
+            g.expanded = expanded;
+            *active = Some(if inner_active { inner } else { group });
+            Ok(())
+        })
+        .unwrap();
+        s.set_active(0);
+        s.execute("layer.copyToDocument", json!({"document": 1, "layers": [paint.0, top], "centerOutside": true, "activate": false})).unwrap();
+        let (inside, outside) = (names(doc(&s, 1).layer(group).unwrap().children().unwrap()), names(&doc(&s, 1).layers));
+        let case = format!("inner active {inner_active}, open {expanded}");
+        if inner_active {
+            assert_eq!((inside, outside.len()), (vec!["In".into(), "paint".into(), "top".into()], 2), "{case}");
+        } else {
+            assert_eq!(inside, ["In"], "{case}");
+            assert_eq!(outside[1..], ["G", "paint", "top"], "{case}");
+        }
+    }
+}
+
 /// The type layer `id` of document `i`.
 fn text(s: &Session, i: usize, id: LayerId) -> &photocraft_doc::TextLayer {
     match &doc(s, i).layer(id).unwrap().content {
@@ -565,4 +596,18 @@ fn a_copy_job_renders_a_pattern_shape_with_a_pattern_the_destination_took_meanwh
     let mut px = [[0.0f32; 4]; 1];
     sh.cache.as_ref().expect("a rendered shape").read_rgba_into(Rect::new(30, 20, 31, 21), &mut px);
     assert!(px[0][1] > 0.5 && px[0][2] < 0.5, "the copy shows the destination's green pattern, not the source's blue: {:?}", px[0]);
+}
+
+/// #32915: Duplicate Layer (`centerOutside`) of the Background and another layer into another document: the Background's
+/// copy is a normal, unlocked layer that keeps its name.
+#[test]
+fn a_background_duplicated_with_other_layers_keeps_its_name() {
+    let (mut s, paint) = two_docs(60, 50, 8);
+    let background = doc(&s, 0).background().unwrap().id;
+    let r = s.execute("layer.copyToDocument", json!({"document": 1, "layers": [background.0, paint.0], "centerOutside": true, "activate": false})).unwrap();
+    let target = doc(&s, 1);
+    let copy = target.layer(copied(&r)).unwrap();
+    assert_eq!(copy.name, "Background");
+    assert!(!target.is_background(copy.id));
+    assert_eq!(copy.locks, Default::default());
 }

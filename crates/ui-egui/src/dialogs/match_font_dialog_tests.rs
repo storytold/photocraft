@@ -47,6 +47,14 @@ fn other_family(found: &Value, not: &str) -> Value {
     found["results"].as_array().unwrap().iter().find(|r| r["family"] != not).cloned().unwrap_or_else(|| panic!("no family but {not} in {found}"))
 }
 
+/// The window as after a search that found Inter and JetBrains Mono, without running one: a real search compares every
+/// installed face and takes seconds (`a_row_previews_on_the_selected_type_layers_and_ok_applies_it_in_one_state` runs it).
+fn searched(app: &mut PhotocraftApp) -> Value {
+    let found = ["Inter", "JetBrains Mono"].map(|family| FontMatch { family: family.into(), style: "Regular".into(), postscript_name: None, score: 0.0 });
+    finish(app, Ok(found.into()));
+    inspect(app).expect("the window is open")
+}
+
 #[test]
 fn the_menu_item_is_greyed_without_a_document_and_while_text_is_edited() {
     let empty = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -162,7 +170,7 @@ fn cancel_drops_the_preview_and_changes_nothing() {
     let (mut app, id) = app_with("Inter");
     let default_font = app.ui.tool_options.type_font.clone();
     opened(&mut app);
-    let found = command(&mut app, "search").unwrap();
+    let found = searched(&mut app);
     let row = other_family(&found, "Inter");
     let before = past(&app);
     set_field(&mut app, "font", row["name"].clone()).unwrap();
@@ -180,7 +188,7 @@ fn with_a_pixel_layer_ok_changes_only_the_type_tool_default() {
     let (mut app, id) = app_with("Inter");
     app.run("layer.new.layer", json!({})).unwrap();
     opened(&mut app);
-    let found = command(&mut app, "search").unwrap();
+    let found = searched(&mut app);
     let row = other_family(&found, "Inter");
     set_field(&mut app, "font", row["name"].clone()).unwrap();
     assert_eq!(crate::type_font_preview::shown_family(&app), None, "nothing to preview on a pixel layer");
@@ -209,10 +217,34 @@ fn nothing_found_says_so_and_ok_changes_nothing() {
 }
 
 #[test]
-fn a_star_toggles_the_font_favourite_and_selects_its_row() {
+fn favorite_buttons_name_their_font_and_report_the_toggled_state() {
+    use egui::accesskit::Toggled;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
     let (mut app, _) = app_with("Inter");
     opened(&mut app);
     let found = command(&mut app, "search").unwrap();
+    let row = &found["results"][0];
+    let label = format!("Favorite: {}", row["name"].as_str().unwrap());
+    let mut h =
+        egui_kittest::Harness::builder().with_size(egui::vec2(960.0, 660.0)).build_ui_state(|ui, app: &mut Box<PhotocraftApp>| show(app, ui.ctx()), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
+    h.run_steps(4);
+    for (before, after) in [(Toggled::False, Toggled::True), (Toggled::True, Toggled::False)] {
+        let star = h.get_by_label(&label);
+        assert_eq!(star.accesskit_node().toggled(), Some(before));
+        star.click();
+        h.run_steps(3);
+        assert_eq!(h.get_by_label(&label).accesskit_node().toggled(), Some(after));
+        assert_eq!(inspect(h.state()).unwrap()["selected"], row["name"]);
+    }
+}
+
+#[test]
+fn a_star_toggles_the_font_favourite_and_selects_its_row() {
+    let (mut app, _) = app_with("Inter");
+    opened(&mut app);
+    let found = searched(&mut app);
     let row = other_family(&found, "Inter");
     let family = row["family"].as_str().unwrap().to_string();
     let shown = set_field(&mut app, "favorite", row["name"].clone()).unwrap();

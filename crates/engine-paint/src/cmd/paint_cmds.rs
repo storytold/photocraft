@@ -3,7 +3,7 @@
 mod deep_mask_ramp;
 
 use photocraft_algo::paint::{
-    FillMode, GradientDither, GradientShape, bucket_fill_inks, bucket_fill_region_inks, in_linear_light, paint_gradient, sample_stops,
+    FillMode, GradientDither, GradientShape, bucket_fill_inks, bucket_fill_region_inks, in_linear_light, paint_gradient_inks, sample_stops,
     smooth_black_to_white_in_linear_light,
 };
 use photocraft_algo::selection::Region;
@@ -747,6 +747,12 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
         && s.active().is_some_and(|st| matches!((st.doc.mode, st.doc.depth), (ColorMode::Rgb | ColorMode::Grayscale, SampleType::F32)))
         && normalize_black_to_white(&mut stops, &mut reverse);
     let dither = GradientDither::from(b(p, "dither", true)); // Photoshop dithers by default.
+    // The CMYK profile was measured for two opaque colour stops, Dither off and Smoothness 100 only;
+    // other gradients keep the built-in conversion (#28529). Read before the stops are baked.
+    let profile_measured = dither == GradientDither::Off && smoothness >= 1.0 && stops.len() == 2 && stops.iter().all(|(_, c)| c[3] >= 1.0);
+    // The Classic method blends inks between these two stops (#28532).
+    let blends_inks = profile_measured && classic_tool && method == Some(photocraft_io::GradientMethod::Classic);
+    let ink_ends = classic_ink_ends(&stops, target, mode).filter(|_| blends_inks);
     // 16- and 32-bit masks of an RGB document bake the method's ramp in luminance (#19361). Other
     // blend modes on a 32-bit mask were not measured and keep their path.
     let tool = deep_mask_ramp::Tool { method, classic: classic_tool, use_transparency, smoothness, normal_float: rgb32_mask };
@@ -854,6 +860,12 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     }
     check_gradient_mode(s, mode)?;
     let layer = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
+    // The ramp becomes inks through the document's own CMYK profile, as the Brush's colour does (#28529).
+    // 32-bit CMYK and the gradients that were not measured keep the built-in conversion.
+    let cmyk = (profile_measured && s.active().is_some_and(|st| st.doc.mode == ColorMode::Cmyk && st.doc.depth != SampleType::F32))
+        .then(|| crate::brush_cmds::doc_cmyk_space(s))
+        .flatten();
+    let (stops, ink_stops) = classic_ink_ramp(s, p, cmyk.as_ref(), ink_ends, stops)?;
     s.edit(step_name(s, p), |doc, _| {
         // The measured 50% setting uses 8-bit source coverage for these layer masks and Classic pixel gradients.
         // Dissolve's strength already counts in 8-bit levels: it keeps 50 %, so its pixels are the same at
@@ -899,8 +911,10 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
             });
         }
         let paint = |surf: &mut photocraft_raster::Surface, area: Rect| {
-            photocraft_algo::paint::in_document_mode(doc_mode, || {
-                paint_gradient(surf, area, from, to, shape, &stops, reverse, opacity, mode, dither, sel.as_ref(), lock);
+            photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+                photocraft_algo::paint::in_document_mode(doc_mode, || {
+                    paint_gradient_inks(surf, area, from, to, shape, &stops, ink_stops.as_deref(), reverse, opacity, mode, dither, sel.as_ref(), lock);
+                });
             });
         };
         if ink {
@@ -913,6 +927,59 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(Value::Null)
+}
+
+/// The two stops a Classic gradient blends in inks (#28532): only Normal on a layer's pixels was measured.
+fn classic_ink_ends(stops: &[(f32, [f32; 4])], target: crate::channel_cmds::Target, mode: FillMode) -> Option<[(f32, [f32; 4]); 2]> {
+    let measured = target == crate::channel_cmds::Target::Pixels && mode == FillMode::Blend(photocraft_color::BlendMode::Normal);
+    match *stops {
+        [a, b] if measured && a.0 < b.0 => Some([a, b]),
+        _ => None,
+    }
+}
+
+/// The ramp as RGB, and as inks for a gradient that blends `ends` in a document's inks; otherwise
+/// `stops` as they are. An end that is the foreground or background keeps the inks it was picked as.
+fn classic_ink_ramp(
+    s: &Session,
+    p: &Value,
+    space: Option<&std::sync::Arc<photocraft_color::convert::CmykSpace>>,
+    ends: Option<[(f32, [f32; 4]); 2]>,
+    stops: gradients::Stops,
+) -> Result<(gradients::Stops, Option<gradients::Stops>)> {
+    let Some((space, ends)) = space.zip(ends) else { return Ok((stops, None)) };
+    let picked = match gradients::tool_stop_roles(s, p)?[..] {
+        [a, b] => [a, b].map(|role| role.and_then(|role| s.tools.picked_role_cmyk(role))),
+        _ => [None; 2],
+    };
+    let (rgb, inks) = classic_ink_stops(space, ends, picked);
+    Ok((rgb, Some(inks)))
+}
+
+/// A Classic gradient's ramp in a CMYK document whose profile is `space` (#28532), as RGB and as inks.
+/// The two `ends` become inks first, unless `picked` has the inks an end was picked as; then each ink
+/// runs on its own from one end to the other.
+fn classic_ink_stops(
+    space: &std::sync::Arc<photocraft_color::convert::CmykSpace>,
+    [(t0, a), (t1, b)]: [(f32, [f32; 4]); 2],
+    picked: [Option<[f32; 4]>; 2],
+) -> (gradients::Stops, gradients::Stops) {
+    use photocraft_color::convert::{cmyk_to_rgb, rgb_to_cmyk, with_cmyk_space};
+    const STEPS: usize = 96;
+    with_cmyk_space(Some(space), || {
+        let inks = |[r, g, b, _]: [f32; 4], picked: Option<[f32; 4]>| picked.unwrap_or_else(|| rgb_to_cmyk([r, g, b]));
+        let (a, b) = (inks(a, picked[0]), inks(b, picked[1]));
+        (0..=STEPS)
+            .map(|k| {
+                let u = k as f32 / STEPS as f32;
+                let w = photocraft_compose::gradient_fill::classic_weight(u);
+                let ink: [f32; 4] = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * w);
+                let [r, g, b] = cmyk_to_rgb(ink);
+                let t = t0 + (t1 - t0) * u;
+                ((t, [r, g, b, 1.0]), (t, ink))
+            })
+            .unzip()
+    })
 }
 
 /// `area` in pieces of up to 16 tiles side by side, for [`paint_over_tone`]: `paint` runs the tiles of a piece in
@@ -1108,8 +1175,8 @@ fn rgb32_mask_dot_gain(s: &Session, rgb: [f32; 3]) -> Option<f32> {
 /// levels then (`rgb_to_gray`, as the document converts a painted colour) and unchanged otherwise. The stops become
 /// grey levels first, so red to blue runs evenly between the two converted greys instead of dipping through the RGB blend, and
 /// the method interpolates the greys as it does an RGB document's neutral ramps. Measured for opaque stops in
-/// Normal mode on an 8- or 16-bit Grayscale document's pixels; stops with transparency, other modes and CMYK
-/// (whose measured ramp follows the RGB blend: Y and K are 0 from the middle on) keep the RGB blend.
+/// Normal mode on an 8- or 16-bit Grayscale document's pixels; stops with transparency and other modes keep the
+/// RGB blend. So does CMYK, except for the Classic method ([`classic_ink_stops`]).
 fn gray_channel_stops(
     s: &Session,
     classic: bool,
@@ -1330,12 +1397,14 @@ fn retain_gradient_plateaus(baked: &mut gradients::Stops, ends: [Option<(f32, ph
     }
 }
 
-/// The History step `p` makes: a classic drag names its target, pixels or layer mask (#12014), and an ink
-/// channel is named as pixels are (#27163); every other target (an alpha channel, Quick Mask; not measured)
-/// keeps the command's own name.
+/// The History step `p` makes: a drag names its target, pixels or layer mask (#12014), and on a layer mask
+/// also its mode, Gradient (`"classic": false`) or Classic (#32949). The Quick Mask (#32949) and an ink
+/// channel (#27163) are named as pixels are; every other target (an alpha channel, a filter mask; not
+/// measured) keeps the command's own name.
 pub(crate) fn step_name(s: &Session, p: &Value) -> &'static str {
     match crate::channel_cmds::target_of(p) {
-        crate::channel_cmds::Target::Pixels => GRADIENT_PIXELS_STEP,
+        crate::channel_cmds::Target::Pixels | crate::channel_cmds::Target::QuickMask => GRADIENT_PIXELS_STEP,
+        crate::channel_cmds::Target::Mask if p.get("classic") == Some(&Value::Bool(false)) => GRADIENT_MODE_MASK_STEP,
         crate::channel_cmds::Target::Mask => GRADIENT_MASK_STEP,
         _ if s.active().is_some_and(|st| crate::channel_cmds::is_spot_target(&st.doc, p)) => GRADIENT_PIXELS_STEP,
         _ => GRADIENT_STEP,
@@ -1346,8 +1415,10 @@ pub(crate) fn step_name(s: &Session, p: &Value) -> &'static str {
 pub(crate) const GRADIENT_STEP: &str = "Gradient";
 /// The Classic gradient's step on a layer's own pixels (#12014).
 pub(crate) const GRADIENT_PIXELS_STEP: &str = "Draw classic gradient";
-/// The Classic gradient's step on a layer mask (#17519, #12014).
+/// The Classic gradient's step on a layer mask (#12014).
 pub(crate) const GRADIENT_MASK_STEP: &str = "Draw classic gradient on mask";
+/// Gradient mode's step on a layer mask (#17519, #32949).
+pub(crate) const GRADIENT_MODE_MASK_STEP: &str = "Draw gradient on mask";
 
 /// Smooth's colour and opacity stops baked apart, then joined. Both bakes sample the same
 /// positions, so the alpha is multiplied in at each one: [`gradients::apply_opacity`] would cut
@@ -1444,7 +1515,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Gradient",
             menu: &[],
             shortcut: None,
-            params: r##"{"from":[x,y],"to":[x,y],"style":"linear|radial|angle|reflected|diamond"="linear","colors":["#rrggbb",…]? (evenly spaced),"gradient":preset name?,"stops":[[t,"#rrggbb"|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]? (default: the current gradient, see gradient.presets.select),"method":"classic|perceptual|linear|smooth|stripes"? (Photoshop's interpolation; stripes: each stop's colour up to the next; omitted: straight stops; in an 8-bit RGB document a gray Smooth or Perceptual ramp of this tool stays neutral, live Gradient Fill layers keep their own bake),"smoothness":0..100=100,"useTransparency":bool=true (false: the opacity stops are ignored, every colour opaque),"reverse":bool=false,"dither":bool=true,"opacity":1..100=100,"mode":"normal|multiply|…|behind (paints only transparency)|clear (erases by the gradient's strength)"="normal","layer":id? (default: the active layer; a layer name also works),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target,"classic":bool? (the Gradient tool's mode: false = Gradient mode, whose refusals on a hidden or Lock All layer's mask use that mode's texts; true or omitted = the generic refusals)}"##,
+            params: r##"{"from":[x,y],"to":[x,y],"style":"linear|radial|angle|reflected|diamond"="linear","colors":["#rrggbb",…]? (evenly spaced),"gradient":preset name?,"stops":[[t,"#rrggbb"|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]? (default: the current gradient, see gradient.presets.select),"method":"classic|perceptual|linear|smooth|stripes"? (Photoshop's interpolation; stripes: each stop's colour up to the next; omitted: straight stops; in an 8-bit RGB document a gray Smooth or Perceptual ramp of this tool stays neutral, live Gradient Fill layers keep their own bake),"smoothness":0..100=100,"useTransparency":bool=true (false: the opacity stops are ignored, every colour opaque),"reverse":bool=false,"dither":bool=true,"opacity":1..100=100,"mode":"normal|multiply|…|behind (paints only transparency)|clear (erases by the gradient's strength)"="normal","layer":id? (default: the active layer; a layer name also works),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target,"classic":bool? (the Gradient tool's mode: false = Gradient mode, whose History step on a layer mask and refusals on a hidden or Lock All layer's mask use that mode's texts; true or omitted = Classic mode's step and the generic refusals)}"##,
             enabled: crate::cmd::has_paintable,
             run: gradient,
             journal: true,
@@ -1535,6 +1606,14 @@ mod gradient_mask_method_levels_tests;
 #[cfg(test)]
 #[path = "gradient_classic_mask_gray_tests.rs"]
 mod gradient_classic_mask_gray_tests;
+
+#[cfg(test)]
+#[path = "gradient_cmyk_classic_method_tests.rs"]
+mod gradient_cmyk_classic_method_tests;
+
+#[cfg(test)]
+#[path = "gradient_cmyk_profile_tests.rs"]
+mod gradient_cmyk_profile_tests;
 
 #[cfg(test)]
 #[path = "gradient_multichannel_ink_tests.rs"]

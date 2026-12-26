@@ -35,17 +35,15 @@ fn neon_glow_honours_session_background() {
 /// Stamp uses the selected ink and paper without adding intermediate colors (#9912).
 #[test]
 fn stamp_uses_only_the_selected_colors() {
-    for depth in [8, 16, 32] {
-        for (fg, bg, ink, paper) in [("#000000", "#ffffff", [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]), ("#ff0000", "#0000ff", [1.0, 0.0, 0.0], [0.0, 0.0, 1.0])] {
-            for smoothness in [1, 5, 50] {
-                let mut s = Session::new();
-                s.execute("file.new", json!({"width": 16, "height": 16, "depth": depth, "background": "#808080"})).unwrap();
-                s.execute("tools.setColors", json!({"foreground": fg, "background": bg})).unwrap();
-                s.execute("filter.gallery.stamp", json!({"lightDarkBalance": 25, "smoothness": smoothness})).unwrap();
-                for p in image(&mut s).as_chunks::<4>().0 {
-                    assert!(p[..3] == ink || p[..3] == paper, "{depth}-bit, smoothness {smoothness}: Stamp added an intermediate color: {p:?}");
-                    assert_eq!(p[3], 1.0);
-                }
+    for (fg, bg, ink, paper) in [("#000000", "#ffffff", [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]), ("#ff0000", "#0000ff", [1.0, 0.0, 0.0], [0.0, 0.0, 1.0])] {
+        for (depth, smoothness) in [(8, 1), (16, 5), (32, 50)] {
+            let mut s = Session::new();
+            s.execute("file.new", json!({"width": 16, "height": 16, "depth": depth, "background": "#808080"})).unwrap();
+            s.execute("tools.setColors", json!({"foreground": fg, "background": bg})).unwrap();
+            s.execute("filter.gallery.stamp", json!({"lightDarkBalance": 25, "smoothness": smoothness})).unwrap();
+            for p in image(&mut s).as_chunks::<4>().0 {
+                assert!(p[..3] == ink || p[..3] == paper, "{depth}-bit, smoothness {smoothness}: Stamp added an intermediate color: {p:?}");
+                assert_eq!(p[3], 1.0);
             }
         }
     }

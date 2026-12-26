@@ -119,6 +119,32 @@ fn with_anchors_of_one_subpath_selected_the_rows_name_the_subpath() {
     assert_rows(&h, ["Fill Subpath…", "Stroke Subpath…", "Free Transform Points"]);
 }
 
+/// #33087: Free Transform Points opens the box on the canvas, not the whole path's number dialog, and
+/// moves only the selected corner.
+#[test]
+fn free_transform_points_opens_the_box_and_moves_only_the_selected_anchor() {
+    let mut h = right_clicked(TOOL, [300.0, 300.0]);
+    let (mut expected, before) = (saved(h.state()), steps(h.state()));
+    h.get_by_label("Free Transform Points").click();
+    h.run_steps(2);
+    let rect = h.state().ui.transform.as_ref().expect("the box opened").rect_array();
+    assert_eq!(rect, [100.0, 300.0, 300.0, 500.0], "the box frames the corner's square");
+    for _ in 0..5 {
+        h.key_press(egui::Key::ArrowRight);
+        h.run_steps(1);
+    }
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().ui.transform.is_none(), "Enter commits the box");
+    let corner = &mut expected.subpaths[0].knots[1];
+    for p in [&mut corner.anchor, &mut corner.in_ctrl, &mut corner.out_ctrl] {
+        p.x += 5.0;
+    }
+    assert_eq!(saved(h.state()), expected, "only the corner moved");
+    assert_eq!(steps(h.state()), before + 1);
+    assert_eq!(h.state().session.active().unwrap().history.undo_label(), Some("Transform Points"));
+}
+
 /// Anchors in two subpaths selected: the plural labels.
 #[test]
 fn with_anchors_of_two_subpaths_selected_the_rows_name_the_subpaths() {
