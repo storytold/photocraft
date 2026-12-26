@@ -243,7 +243,7 @@ fn a_one_shot_cancellation_never_writes_an_incomplete_strip() {
     let area = Rect::new(0, 0, 512, 64);
     let surface = fixture(PixelFormat::RGBA8, area, false);
     let ctx = Ctx { bounds: area, mode: ColorMode::Rgb, alpha: true };
-    let p = Params { angle: 45.0, elevation: 40.0, intensity: 40.0, ambient: 55.0, warmth: 0.0, softness: 25.0 };
+    let p = Params { angle: 45.0, elevation: 40.0, intensity: 40.0, ambient: 55.0, warmth: 0.0, softness: 25.0, lights: &[] };
     let step = 2;
     let shading_rows = 2 * step as usize + STRIP;
     let mut output = Output {
@@ -252,7 +252,7 @@ fn a_one_shot_cancellation_never_writes_an_incomplete_strip() {
         area,
         field: area,
         ctx,
-        p,
+        rig: Rig::new(&p, area),
         step,
         shading: vec![0.5; area.width() as usize * shading_rows],
         shading_rows,
