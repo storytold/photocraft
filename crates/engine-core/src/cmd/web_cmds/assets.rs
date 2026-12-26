@@ -266,23 +266,28 @@ fn stamp(path: &std::path::Path) -> Option<(u64, std::time::SystemTime)> {
 }
 
 /// [`generate_assets`] for the document at `index`. A file that an earlier run of this session wrote is removed when
-/// its layer is gone or names other files now (#29958). It stays when another layer still names it, when its layer
-/// names no file at all, when only the `default` layer changed, and when another program changed it: the
-/// last three were not measured.
+/// its layer is gone or names other files now (#29958). It stays when another layer still names it, when its layer is
+/// hidden or could not write its new files, when its layer names no file at all, when only the `default` layer
+/// changed, and when another program changed it: the last three were not measured.
 pub(super) fn update_assets(s: &mut Session, index: usize, dir: &str) -> (Vec<String>, Vec<Value>) {
     let Some(doc) = s.documents().get(index).map(|d| d.doc.clone()) else { return Default::default() };
-    let AssetRun { files, mut errors, written, named } = run_assets(&doc, dir);
+    let AssetRun { files, mut errors, written, named, failed } = run_assets(&doc, dir);
     let Some(named) = named else { return (files, errors) };
     let dpi = f64::from(doc.resolution_dpi.max(1.0));
     let open: Vec<DocId> = s.documents().iter().map(|d| d.doc.id).collect();
     let fresh: std::collections::HashMap<_, _> = written.iter().filter_map(|new| Some((asset_key(&new.file).ok()?, new.stamp))).collect();
     let mut kept = std::mem::take(&mut s.file_menu.written_assets);
     kept.retain(|old| {
-        if old.doc != doc.id || old.dir != dir {
+        // As paths: the same folder can be written with or without a separator at its end.
+        if old.doc != doc.id || std::path::Path::new(&old.dir) != std::path::Path::new(dir) {
             return open.contains(&old.doc);
         }
         if written.iter().any(|new| new.file == old.file) {
             return false;
+        }
+        let hidden = doc.path_of(old.layer).is_some_and(|path| !doc.shown_at(&path));
+        if hidden || failed.contains(&old.layer) {
+            return true;
         }
         let renamed = doc.layer(old.layer).is_none_or(|l| {
             let assets = parse_asset_name(&l.name, dpi);
@@ -291,10 +296,11 @@ pub(super) fn update_assets(s: &mut Session, index: usize, dir: &str) -> (Vec<St
         // In its parts, since a layer can write its folder with either separator.
         let Ok(parts) = asset_path_components(&old.file) else { return false };
         let now = stamp(&parts.iter().fold(std::path::PathBuf::from(dir), |path, part| path.join(part)));
-        let key = parts.join("/").to_lowercase();
+        let name = parts.join("/");
+        let key = name.to_lowercase();
         // The same name in another case: one file or two, as the file system has it.
         let other_case = fresh.get(&key);
-        if !renamed || (other_case.is_none() && named.contains(&key)) {
+        if !renamed || named.get(&key).is_some_and(|names| other_case.is_none() || names.contains(&name)) {
             return true;
         }
         // Gone already, not the file that was written, or the one just written: forgotten in each case.
@@ -317,14 +323,15 @@ fn asset_key(relative: &str) -> Result<String> {
     Ok(asset_path_components(relative)?.join("/").to_lowercase())
 }
 
-/// What [`run_assets`] did: the files it wrote, and the keys of every file the layers name, written or not. No
-/// keys when the run stopped before it started.
+/// What [`run_assets`] did: the files it wrote, every file the layers name, written or not, by its key, and the layers
+/// that did not get all of theirs. No names when the run stopped before it started.
 #[derive(Default)]
 struct AssetRun {
     files: Vec<String>,
     errors: Vec<Value>,
     written: Vec<WrittenAsset>,
-    named: Option<std::collections::HashSet<String>>,
+    named: Option<std::collections::HashMap<String, std::collections::HashSet<String>>>,
+    failed: std::collections::HashSet<LayerId>,
 }
 
 fn run_assets(doc: &Document, dir: &str) -> AssetRun {
@@ -360,9 +367,11 @@ fn run_assets(doc: &Document, dir: &str) -> AssetRun {
     if jobs.len().saturating_mul(variants.len()) > MAX_ASSET_REQUESTS {
         return too_many(MAX_ASSET_REQUESTS, "asset names");
     }
-    let mut named = std::collections::HashSet::new();
+    let mut named = std::collections::HashMap::<String, std::collections::HashSet<String>>::new();
     for (_, spec) in &jobs {
-        named.extend(variants.iter().filter_map(|v| file_key(&relative(spec, v)).ok()));
+        for name in variants.iter().filter_map(|v| Some(asset_path_components(&relative(spec, v)).ok()?.join("/"))) {
+            named.entry(name.to_lowercase()).or_default().insert(name);
+        }
         if named.len() > MAX_ASSET_FILES {
             return too_many(MAX_ASSET_FILES, "asset files");
         }
@@ -370,6 +379,7 @@ fn run_assets(doc: &Document, dir: &str) -> AssetRun {
     let mut files = Vec::new();
     let mut errors = Vec::new();
     let mut written = std::collections::HashSet::new();
+    let mut failed = std::collections::HashSet::new();
     let mut records = Vec::new();
     let mut record = |layer: LayerId, spec: &AssetSpec, file: String, out: &str| {
         let stamp = stamp(std::path::Path::new(out));
@@ -446,11 +456,14 @@ fn run_assets(doc: &Document, dir: &str) -> AssetRun {
             })();
             match r {
                 Ok(f) => files.push(f),
-                Err(e) => errors.push(json!({"asset": spec.file, "error": e.to_string()})),
+                Err(e) => {
+                    failed.insert(*id);
+                    errors.push(json!({"asset": spec.file, "error": e.to_string()}));
+                }
             }
         }
     }
-    AssetRun { files, errors, written: records, named: Some(named) }
+    AssetRun { files, errors, written: records, named: Some(named), failed }
 }
 
 /// Whether any pixel of `doc` is not fully transparent.

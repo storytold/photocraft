@@ -93,6 +93,31 @@ fn a_hidden_layer_and_a_file_another_layer_names_keep_theirs() {
     assert_eq!(listed(dir.path()), ["other.png", "red.png"]);
 }
 
+/// The old file goes only when the new one is there, and when its layer is shown.
+#[test]
+fn a_failed_or_hidden_layer_keeps_its_old_file() {
+    let (mut s, dir, id) = session(&["red.png", "blue.png"]);
+    // A folder in the way of the new file.
+    std::fs::create_dir(dir.path().join("red2.png")).unwrap();
+    std::fs::write(dir.path().join("red2.png/notes.txt"), "in the way").unwrap();
+    rename(&mut s, id[0], "red2.png");
+    let slash = format!("{}/", dir.path().to_string_lossy());
+    let reply = run(&mut s, ASSETS, json!({"on": true, "dir": slash}));
+    assert_eq!(reply["errors"].as_array().map(Vec::len), Some(1), "{reply}");
+    assert_eq!(listed(dir.path()), ["blue.png", "red.png", "red2.png/notes.txt"]);
+    std::fs::remove_dir_all(dir.path().join("red2.png")).unwrap();
+    assets(&mut s, Path::new(&slash));
+    assert_eq!(listed(dir.path()), ["blue.png", "red2.png"], "the next run removes it, also with the folder written in another way");
+
+    run(&mut s, "layer.setProps", json!({"layer": id[1].0, "visible": false}));
+    rename(&mut s, id[1], "blue2.png");
+    assets(&mut s, dir.path());
+    assert!(listed(dir.path()).contains(&"blue.png".into()), "hidden");
+    run(&mut s, "layer.setProps", json!({"layer": id[1].0, "visible": true}));
+    assets(&mut s, dir.path());
+    assert_eq!(listed(dir.path()), ["blue2.png", "red2.png"], "shown again");
+}
+
 #[test]
 fn switching_off_removes_nothing_and_forgets() {
     let (mut s, dir, id) = session(&["red.png"]);
