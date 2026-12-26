@@ -2323,6 +2323,55 @@ fn an_airbrush_tip_takes_sizes_from_one_to_three_hundred_and_keeps_an_explicit_d
     assert_eq!(s.tools.brush.dual_brush.size, 18.0, "a call without a dual size rescales it");
 }
 
+/// A size the airbrush tip caps scales the implicit Dual Brush from the size it ends with, whatever cap an earlier
+/// resize met: the same dimensions as a request for the capped size itself, by `tools.setBrush` (top-level and nested
+/// size), the `brush` patch of a stroke and its legacy `size`.
+#[test]
+fn a_capped_size_scales_the_implicit_dual_brush_once() {
+    let airbrush = json!({"airbrush": {}});
+    let ready = || {
+        let mut s = crate::session();
+        s.execute("tools.setBrush", json!({"size": 100, "dualBrush": {"enabled": true, "size": 1000}})).unwrap();
+        s
+    };
+    let mut direct = ready();
+    direct.execute("tools.setBrush", json!({"size": 300, "tip": airbrush})).unwrap();
+    assert_eq!((direct.tools.brush.size, direct.tools.brush.dual_brush.size), (300.0, 3000.0));
+    for patch in [
+        json!({"size": 1000, "tip": airbrush}),
+        json!({"brush": {"size": 1000, "tip": airbrush}}),
+        json!({"brush": {"size": 1000}, "size": 2000, "tip": airbrush}),
+    ] {
+        let mut s = ready();
+        s.execute("tools.setBrush", patch.clone()).unwrap();
+        assert_eq!((s.tools.brush.size, s.tools.brush.dual_brush.size), (300.0, 3000.0), "{patch}");
+    }
+    let s = ready();
+    for p in [json!({"brush": {"size": 1000, "tip": airbrush}}), json!({"brush": {"tip": airbrush}, "size": 1000})] {
+        let b = resolve_brush(&s, &p, "paint.stroke").unwrap();
+        assert_eq!((b.size, b.dual_brush.size), (300.0, 3000.0), "{p}");
+    }
+    // A final round tip keeps the whole size, and the Dual Brush at the same ratio.
+    let mut s = ready();
+    s.execute("tools.setBrush", json!({"brush": {"size": 1000, "tip": airbrush}, "tip": "round"})).unwrap();
+    assert_eq!((s.tools.brush.size, s.tools.brush.dual_brush.size), (1000.0, 5000.0));
+}
+
+/// A hardness a nested `brush` patch asks for below an Airbrush tip's 1 % comes back when a top-level `tip` makes the
+/// final tip a round one, as in a flat patch; one the top-level patch sets itself wins.
+#[test]
+fn a_nested_airbrush_hardness_floor_does_not_reach_a_final_round_tip() {
+    let mut s = crate::session();
+    s.execute("tools.setBrush", json!({"brush": {"tip": {"airbrush": {}}, "hardness": 0}, "tip": "round"})).unwrap();
+    assert!(s.tools.brush.tip.airbrush().is_none());
+    assert_eq!(s.tools.brush.hardness, 0.0);
+    s.execute("tools.setBrush", json!({"brush": {"tip": {"airbrush": {}}, "hardness": 0}, "tip": "round", "hardness": 0.3})).unwrap();
+    assert_eq!(s.tools.brush.hardness, 0.3);
+    // The final Airbrush tip keeps its floor.
+    s.execute("tools.setBrush", json!({"brush": {"tip": {"airbrush": {}}, "hardness": 0}, "tip": {"airbrush": {"distortion": 0.5}}})).unwrap();
+    assert_eq!(s.tools.brush.hardness, 0.01);
+}
+
 /// A value of a nested `brush` patch no airbrush tip takes is brought to the closest one, as at the top level, also when
 /// the top-level patch sets the tip or the hardness too.
 #[test]

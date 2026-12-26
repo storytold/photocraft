@@ -12,6 +12,7 @@ use crate::preset_store::PresetStoreExt;
 use photocraft_compose::{Buffer, RenderBandsError};
 use photocraft_doc::Document;
 use photocraft_geom::Rect;
+use photocraft_paint::brush::MAX_BRUSH_SIZE;
 use photocraft_paint::mixer::MixerSettings;
 use photocraft_paint::replace::{Limits, ReplaceMode, ReplaceSettings, Sampling, ToleranceControl, apply_color_replacement, color_replacement_effect};
 use photocraft_paint::tile::PREVIEW_SIDE;
@@ -26,6 +27,7 @@ use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 pub use crate::brush_defs::{MAX_DEFINED_TIP, MAX_TIP};
+
 use crate::brush_defs::{sampled_brush, sampled_paint, validate_brush};
 use crate::brush_preset_cmds::{addressed, occurrence_param, preserve_selection};
 use crate::cmd::has_paintable;
@@ -165,20 +167,42 @@ fn sets_dual_size(patch: &Value) -> bool {
     patch.get("dualBrush").and_then(|d| d.get("size")).is_some()
 }
 
+/// A brush's main and Dual Brush diameters before a call resizes it: the Dual Brush a patch does not size itself is
+/// scaled once from these to the main size the call ends with, not step by step through a cap on the way.
+#[derive(Clone, Copy)]
+struct Sizes {
+    main: f32,
+    dual: f32,
+}
+
+impl Sizes {
+    fn of(b: &BrushSettings) -> Self {
+        Self { main: b.size, dual: b.dual_brush.size }
+    }
+}
+
 /// Brings a bristle or airbrush tip to the values it takes ([`BrushSettings::fit_to_tip`]); an explicit Dual Brush
-/// size (`keep_dual`) is kept when that caps the main size, as the patch asked for exactly that diameter.
-fn fit_keeping_dual(b: &mut BrushSettings, keep_dual: bool) {
+/// size (`keep_dual`) is kept when that caps the main size, as the patch asked for exactly that diameter. Any other
+/// enabled Dual Brush ends at `before`'s ratio to the main size the brush ends with, as a request for that main size
+/// from the start would give, whatever cap an earlier resize met on the way.
+fn fit_keeping_dual(b: &mut BrushSettings, keep_dual: bool, before: Sizes) {
     let dual = b.dual_brush.size;
     b.fit_to_tip();
     if keep_dual {
         b.dual_brush.size = dual;
+    } else if b.dual_brush.enabled && b.size != before.main && b.size.is_finite() && b.size > 0.0 && before.main.is_finite() && before.main > 0.0 {
+        let scaled = before.dual * (b.size / before.main);
+        // NaN fails the comparison; infinity is capped.
+        if scaled > 0.0 {
+            b.dual_brush.size = scaled.min(MAX_BRUSH_SIZE);
+        }
     }
 }
 
 /// Apply a JSON brush patch onto a brush.
 pub fn merge_brush(base: &BrushSettings, patch: &Value, cmd: &str) -> Result<BrushSettings> {
     let mut out = merge_patch(base, patch, cmd)?;
-    fit_keeping_dual(&mut out, sets_dual_size(patch));
+    fit_keeping_dual(&mut out, sets_dual_size(patch), Sizes::of(base));
     Ok(out)
 }
 
@@ -258,8 +282,9 @@ pub fn resolve_brush(s: &Session, p: &Value, cmd: &str) -> Result<BrushSettings>
     // A library preset's tips stay on disk until a stroke uses them (#1843).
     s.load_brush_tips(&mut b).map_err(|e| bad(cmd, e))?;
     if let Some(v) = num(p, "size") {
+        let before = Sizes::of(&b);
         b.resize_with_dual_brush(v.max(0.5));
-        b.fit_to_tip();
+        fit_keeping_dual(&mut b, false, before);
     }
     if let Some(v) = num(p, "hardness") {
         b.hardness = v.clamp(0.0, 1.0);
@@ -2370,9 +2395,14 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
     if reset {
         b = BrushSettings::default();
     }
+    // The sizes the patches start from: the Dual Brush is scaled once from these to the final main size.
+    let before = Sizes::of(&b);
     let mut patch = p.clone();
     // The Dual Brush size the nested `brush` patch sets: the top-level `size` below must not rescale it.
     let mut nested_dual = None;
+    // The hardness the nested `brush` patch asked for when its Airbrush tip's floor raised it: a final tip with no such
+    // floor takes the asked one back.
+    let mut nested_hardness = None;
     if let Some(o) = patch.as_object_mut() {
         for k in ["preset", "presetOccurrence", "reset", "coalesce", "allowZeroOpacity"] {
             o.remove(k);
@@ -2382,7 +2412,11 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
             // The tip's values reach the next merge's JSON round trip when the top-level patch sets the tip or the
             // hardness; an out-of-range one must be clamped by then, not become `null` there. The size is left for the
             // final fit.
+            let asked_hardness = tmp.hardness;
             tmp.fit_tip_values();
+            if tmp.hardness != asked_hardness {
+                nested_hardness = Some(asked_hardness);
+            }
             if sets_dual_size(&inner) {
                 nested_dual = Some(tmp.dual_brush.size);
             }
@@ -2400,7 +2434,15 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Once, for the final tip: the nested `brush` merge above must not cap a size the top-level patch keeps (a later
     // round tip takes up to 5000 px), nor rescale a Dual Brush size either patch sets.
-    fit_keeping_dual(&mut b, nested_dual.is_some() || sets_dual_size(&patch));
+    fit_keeping_dual(&mut b, nested_dual.is_some() || sets_dual_size(&patch), before);
+    // A final tip without the Airbrush floor (a top-level `tip` replaced the nested Airbrush) keeps the hardness the
+    // nested patch asked for, unless the top-level patch sets one itself; the range is the other tips' 0 to 1.
+    if let Some(asked) = nested_hardness
+        && b.tip.airbrush().is_none()
+        && patch.get("hardness").is_none()
+    {
+        b.hardness = asked.clamp(0.0, 1.0);
+    }
     validate_brush(&b, cmd)?;
     // The painting tools' Opacity takes 1-100 %, as in Photoshop: a 0 % brush paints nothing (#11812).
     // The on-canvas HUD opacity drag is allowed to reach 0 % (#17618).
