@@ -269,18 +269,23 @@ fn target_ref(app: &PhotocraftApp, name: &str, layer: Option<u64>) -> Option<cra
     })
 }
 
+/// Runs an open subpath's knots the other way, their handles swapped.
+fn turn_round(knots: &mut [Knot]) {
+    knots.reverse();
+    for k in knots {
+        std::mem::swap(&mut k.in_ctrl, &mut k.out_ctrl);
+    }
+}
+
 /// Subpath `index` of the path a Pen path carries on, as a Pen path to carry on drawing from its
 /// last anchor, or from its first when `reversed`: then its knots run backwards, handles swapped.
 /// The carried knots are the draft's `kept` run.
 fn resumed(doc: u64, name: String, layer: Option<u64>, index: usize, sub: &photocraft_doc::vector::Subpath, reversed: bool) -> PenPath {
     let mut knots: Vec<Knot> = sub.knots.iter().map(edit_knot).collect();
     if reversed {
-        knots.reverse();
-        for k in &mut knots {
-            std::mem::swap(&mut k.in_ctrl, &mut k.out_ctrl);
-        }
+        turn_round(&mut knots);
     }
-    let resumes = Resumed { doc, path: name, layer, index, was: sub.clone() };
+    let resumes = Resumed { doc, path: name, layer, index, was: sub.clone(), joined: None };
     PenPath { kept: knots.len(), draft: EditSubpath::new(knots, false), resumes: Some(resumes), ..Default::default() }
 }
 
@@ -352,11 +357,19 @@ fn with_resumed_subpath(doc: &Document, r: &Resumed, drawn: &Value) -> Option<Va
     if path.subpaths.get(r.index) != Some(&r.was) {
         return None;
     }
+    if r.joined.as_ref().is_some_and(|(index, was)| path.subpaths.get(*index) != Some(was)) {
+        return None;
+    }
     let mut p = path_json(path);
-    let slot = p.get_mut("subpaths")?.as_array_mut()?.get_mut(r.index)?.as_object_mut()?;
+    let subpaths = p.get_mut("subpaths")?.as_array_mut()?;
+    let slot = subpaths.get_mut(r.index)?.as_object_mut()?;
     let new = drawn.get("subpaths")?.get(0)?;
     for key in ["closed", "knots"] {
         slot.insert(key.into(), new.get(key)?.clone());
+    }
+    // Last, as it moves the later subpaths up.
+    if let Some((index, _)) = r.joined {
+        subpaths.remove(index);
     }
     Some(p)
 }
@@ -465,7 +478,7 @@ pub(super) fn start_live_shape(app: &mut PhotocraftApp) {
         Some((st.doc.id.0, id, sh.path.subpaths.first()?.clone()))
     });
     if let Some((doc, id, was)) = made {
-        pen.resumes = Some(Resumed { doc, path: "layer".into(), layer: Some(id), index: 0, was });
+        pen.resumes = Some(Resumed { doc, path: "layer".into(), layer: Some(id), index: 0, was, joined: None });
         pen.live_layer = true;
         pen.kept = 0;
     }
@@ -673,7 +686,7 @@ pub(super) fn start_live_path(app: &mut PhotocraftApp) {
     let made: Option<(u64, photocraft_doc::vector::Subpath)> =
         app.session.active().and_then(|st| Some((st.doc.id.0, st.doc.work_path.as_ref()?.subpaths.get(index)?.clone())));
     if let Some((doc, was)) = made {
-        pen.resumes = Some(Resumed { doc, path: "work".into(), layer: None, index, was });
+        pen.resumes = Some(Resumed { doc, path: "work".into(), layer: None, index, was, joined: None });
         pen.live_path = true;
         pen.kept = 0;
     }
@@ -949,7 +962,8 @@ pub(crate) fn freeform_finish_owned(app: &mut PhotocraftApp, points: &[[f64; 3]]
 }
 
 /// Fits a trace started at an end of an open Work Path subpath: `continuation` is the subpath and its first or last knot.
-/// From the first knot the subpath is turned round, so the trace is always its new end.
+/// From the first knot the subpath is turned round, so the trace is always its new end. A release on an end of an open
+/// Work Path subpath joins that one too (#33971), and closes the subpath the trace started from.
 pub(super) fn freeform_finish_continued(
     app: &mut PhotocraftApp,
     points: &[[f64; 3]],
@@ -970,20 +984,19 @@ pub(super) fn freeform_finish_continued(
     let length: f64 = trace.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum();
     let closed = near_start(first, last, reach) && length > min_length;
     let fit = f64::from(app.ui.tool_options.curve_fit);
-    let (mut pen, closed) = if straight.is_empty() {
+    let (mut pen, mut closed) = if straight.is_empty() {
         let Some(sub) = photocraft_vector::trace::fit_trace(&trace, fit, closed) else { return };
         let knots = sub.knots.iter().map(edit_knot).collect();
         (PenPath { draft: EditSubpath::new(knots, sub.closed), ..Default::default() }, sub.closed)
     } else {
         fit_with_straight_segments(&trace, straight, fit, closed)
     };
+    // A trace back at the end it started from, however short, joins nothing: it adds its own subpath.
+    let joins = !closed && !near_start(first, last, reach);
+    let release = if joins && pen.draft.knots.len() > 1 { released_on(app, &owner, last, 4.5 / zoom, continuation) } else { None };
     if let Some((subpath, knot)) = continuation
-        && !closed
-        // A trace back at the end it started from, however short, is not a continuation: it adds its own subpath.
-        && !near_start(first, last, reach)
+        && joins
         && let Some(mut joined) = resume_end(app, subpath, knot)
-        && let Some(far) = joined.draft.knots.first()
-        && !near_start(&[far.anchor.x, far.anchor.y], last, reach)
         && let Some(join) = joined.draft.knots.last_mut()
     {
         // The recorded shared anchor is a corner; its incoming handle stays as it was.
@@ -991,6 +1004,9 @@ pub(super) fn freeform_finish_continued(
         join.smooth = false;
         joined.draft.knots.extend(pen.draft.knots.into_iter().skip(1));
         pen = joined;
+    }
+    if let Some((subpath, knot)) = release {
+        closed = join_release(app, &mut pen, subpath, knot);
     }
     pen.owner = Some(owner);
     // A targeted vector mask takes the stroke whatever path is selected, so it is not a stroke into the Work Path.
@@ -1006,6 +1022,54 @@ pub(super) fn freeform_finish_continued(
             app.ui.status_error = true;
         }
     }
+}
+
+/// The end of an open Work Path subpath a trace was released on, as its subpath and knot: the nearest within `reach`
+/// document px (measured as a distance, unlike the square of [`near_start`]) other than `start`, the end the trace
+/// started from. `None` for a trace that goes anywhere but into the displayed Work Path.
+fn released_on(app: &PhotocraftApp, owner: &PenOwner, last: &[f64; 2], reach: f64, start: Option<(usize, usize)>) -> Option<(usize, usize)> {
+    if owner.vector_mask || !matches!(&owner.target, super::PenTarget::Path { name, append: true } if name == "work") {
+        return None;
+    }
+    let (_, _, path) = resume_target(app)?;
+    let last = Point::new(last[0], last[1]);
+    ends(app)
+        .into_iter()
+        .map(|(_, at, point)| ((at.subpath, at.knot), point.distance(last)))
+        // A single anchor is no end to continue from, so none to join either.
+        .filter(|(at, distance)| *distance <= reach && Some(*at) != start && path.subpaths.get(at.0).is_some_and(|s| s.knots.len() > 1))
+        .min_by(|(_, a), (_, b)| a.total_cmp(b))
+        .map(|(at, _)| at)
+}
+
+/// Joins the last anchor of the trace `pen` to the end `knot` of the open subpath `subpath`; `true` when that closed the
+/// path. The shared anchor stays where it was and takes the trace's incoming handle. The joined subpath follows in the
+/// trace's direction from a corner.
+fn join_release(app: &PhotocraftApp, pen: &mut PenPath, subpath: usize, knot: usize) -> bool {
+    let Some(mut other) = resume_end(app, subpath, knot) else { return false };
+    let Some(last) = pen.draft.knots.pop() else { return false };
+    let incoming = |at: Point| at + (last.in_ctrl - last.anchor);
+    if pen.resumes.as_ref().is_some_and(|r| r.index == subpath) {
+        let mut knots = std::mem::take(&mut pen.draft.knots);
+        if let Some(first) = knots.first_mut() {
+            first.in_ctrl = incoming(first.anchor);
+            first.smooth = false;
+        }
+        pen.draft = EditSubpath::new(knots, true);
+        return true;
+    }
+    turn_round(&mut other.draft.knots);
+    if let Some(join) = other.draft.knots.first_mut() {
+        join.in_ctrl = incoming(join.anchor);
+        join.out_ctrl = join.anchor;
+        join.smooth = false;
+    }
+    pen.draft.knots.append(&mut other.draft.knots);
+    match &mut pen.resumes {
+        Some(resumes) => resumes.joined = other.resumes.map(|o| (o.index, o.was)),
+        none => *none = other.resumes,
+    }
+    false
 }
 
 /// Is the Freeform Pen's `end` within `reach` of its `start` on both axes?
