@@ -166,16 +166,27 @@ fn every_page_shows_its_captions_and_fields_at_the_opening_width_also_when_it_sc
 }
 
 #[test]
-fn at_least_three_tips_fit_in_a_row_at_the_opening_width() {
+fn at_least_five_tips_fit_in_a_row_at_the_opening_width() {
     let mut h = app();
     open_flyout(&mut h, 2000.0);
     show_page(&mut h, 0);
     let room = page_rect(&h);
-    let tips: Vec<Rect> =
-        painted(&h).into_iter().filter(|shown| shown.text.ends_with(" px") && room.contains_rect(shown.rect)).map(|shown| shown.rect).collect();
-    let first = tips.iter().map(|rect| rect.center().y).reduce(f32::min).expect("the tip grid shows");
-    let row = tips.iter().filter(|rect| (rect.center().y - first).abs() < 4.0).count();
-    assert!(row >= 3, "{row} tips in the first row: {tips:?}");
+    // A tip shows its size number; its accessible name is the preset's name and size (#28353).
+    let is_tip = |label: &str| label.contains(", ") && label.ends_with(" px");
+    let tips: Vec<(String, Rect)> = h
+        .query_all_by(|node| node.label().is_some_and(|label| is_tip(&label)))
+        .map(|node| (node.accesskit_node().label().unwrap_or_default(), node.rect()))
+        .filter(|(_, rect)| room.contains_rect(*rect))
+        .collect();
+    let texts = painted(&h);
+    for (name, tip) in &tips {
+        let size = name.trim_end_matches(" px").rsplit(' ').next().unwrap_or_default();
+        let shown: Vec<&str> = texts.iter().filter(|text| tip.contains(text.rect.center())).map(|text| text.text.as_str()).collect();
+        assert_eq!(shown, [size], "{name} shows its size number alone");
+    }
+    let first = tips.iter().map(|(_, rect)| rect.center().y).reduce(f32::min).expect("the tip grid shows");
+    let row = tips.iter().filter(|(_, rect)| (rect.center().y - first).abs() < 4.0).count();
+    assert!(row >= 5, "{row} tips in the first row: {tips:?}");
 }
 
 #[test]

@@ -24,6 +24,7 @@ use craft::ui::runtime::derived::derived;
 use craft::ui::runtime::env::{Env, UnitKind};
 use craft::ui::style::{StyleCx, TypeRole};
 use craft::ui::text::{NumberField, RangeAlert};
+use craft::ui::tile_grid::CaptionPlace;
 use egui::Ui;
 use photocraft_engine::BrushSettings;
 use photocraft_engine::brush_defs::MIN_BRUSH_SIZE;
@@ -72,10 +73,12 @@ const PATTERNS: [(PatternStyle, &str); 5] = [
     (PatternStyle::Wash, "Wash"),
 ];
 
+/// The tip grids' thumbnail size, as a factor of the grid's large thumbnail (48 pt): 32 pt.
+const TIP_ZOOM: f64 = 2.0 / 3.0;
+/// The rows of tips a grid keeps in a panel too short for its page, which then scrolls.
+const LEAST_TIP_ROWS: u16 = 2;
 /// The Control row of Roundness Jitter, whose Minimum row opens no range alert.
 const ROUNDNESS_CONTROL: &str = "brush-round-ctl";
-/// The tip grids' height before they scroll.
-const GRID_HEIGHT: f32 = 104.0;
 
 /// Accessible name for the warning icon, without adding hover text.
 const PRESSURE_OVERRIDE_LABEL: &str = "Controlled by the options bar pressure toggle";
@@ -351,19 +354,23 @@ fn dual_tip_name(presets: &[BrushPreset], (shape, _, hardness, _, roundness, _):
     .to_owned()
 }
 
-/// The tip grids' rows: [`tip_entries`] without groups, each showing its tip and size. The flag draws the tips as the
-/// Pencil stamps them (#28356).
+/// The tip grids' rows: [`tip_entries`] without groups, each showing its tip over the size number alone. A tip's name is
+/// the tooltip, and its accessible name says both. The flag draws the tips as the Pencil stamps them (#28356).
 fn tip_rows(&(presets, pencil): &(&Tracked<Arc<Vec<BrushPreset>>>, bool), env: &Env) -> Vec<PresetRow<TipKey>> {
-    let parts = BrushCardParts::ALL.set(BrushCardPart::Name, false).set(BrushCardPart::Stroke, false);
+    // The grid shows no stroke.
+    let parts = BrushCardParts::ALL.set(BrushCardPart::Stroke, false);
     let presets = presets.as_slice();
     let row = |key: TipKey| {
         let tip = key.tip_in(presets)?;
         let (shape, size, hardness, angle, roundness, _) = tip;
         let name = if key.dual { dual_tip_name(presets, tip) } else { preset_label(presets.get(key.preset)?).to_owned() };
-        // The grid shows no stroke.
         let face = if pencil { pencil_tip_paint(shape, (angle, roundness)) } else { tip_paint(shape, (hardness, angle, roundness)) };
         let paint = BrushRowPaint::new(face, FacePaint::new(0_u64, |_, _| {}));
-        Some(brush_row(key, name, 0, f64::from(size), parts, env, &paint))
+        let mut row = brush_row(key, name, 0, f64::from(size), parts, env, &paint);
+        let shown = env.format().integer(f64::from(size).round() as u64);
+        row.tooltip = Some(std::mem::replace(&mut row.label, shown));
+        row.caption = None;
+        Some(row)
     };
     tip_entries(presets).into_iter().filter_map(row).collect()
 }
@@ -483,11 +490,13 @@ impl Pane<'_> {
             })
         });
         let mut state = PresetState::<TipKey>::new();
+        state.zoom = TIP_ZOOM;
         let mut browser = PresetBrowser::new(tl!("Brush tips"), Bind::bound(&mut state), &source)
             .browser_id(egui::Id::unique(id))
             .view_lock(PresetView::Grid)
             .toolbar(false)
-            .room_height(GRID_HEIGHT);
+            .caption_place(CaptionPlace::Below)
+            .min_rows(LEAST_TIP_ROWS);
         if right_click_picks {
             browser = browser.row_menu(PresetRowMenu::Off).secondary_picks(true);
         }
