@@ -173,3 +173,27 @@ fn define_drops_the_values_of_a_variable_held_for_a_missing_layer() {
     assert!(!set_values(&s).contains(&"a".to_string()), "{:?}", set_values(&s));
     assert!(set_values(&s).contains(&"b".to_string()));
 }
+
+#[test]
+fn define_with_data_sets_drops_the_values_of_a_missing_layer_in_one_step() {
+    let (mut s, a, b, _) = session();
+    lose(&mut s, a);
+    let before = s.active().unwrap().doc.variables.clone();
+    let steps = s.active().unwrap().history.past_len();
+    // As the dialog's OK does: both pages, the values of the lost layer's variable included.
+    s.execute(
+        "image.variables.define",
+        json!({
+            "defs": [{"name": "a", "layer": a.0, "type": "visibility"}, {"name": "b", "layer": b.0, "type": "visibility"}],
+            "dataSets": [{"name": "Set 1", "values": [
+                {"variable": "a", "kind": "visibility", "value": false},
+                {"variable": "b", "kind": "visibility", "value": true},
+            ]}],
+        }),
+    )
+    .unwrap();
+    assert_eq!((names(&s), set_values(&s)), (vec!["b".to_string()], vec!["b".to_string()]));
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc.variables, before);
+}

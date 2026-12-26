@@ -14,8 +14,8 @@
 //!   between q = 1, 2, 4 and 8 by a strength s = 3 at 100, 2 at 50 and 1 near 15. Shadows lift each
 //!   channel by mask × (curve − v); highlights darken with the mirrored curve.
 //! - **Colour.** Only the luma of that result is kept: the pixel's own colour differences are
-//!   added back, scaled by the Color slider (by exp(h · ΔY / max Y) for positive values, by
-//!   1 + h · ΔY / max Y for negative ones) and shortened where they would leave the gamut.
+//!   added back, scaled by the Color slider (by exp(h · F^p) for positive values, by 1 − h · F^p
+//!   for negative ones, with F = ΔY / max Y) and shortened where they would leave the gamut.
 //! - **Midtone** is a global S-curve on the luma, k · (Y − ½) · (4Y(1 − Y))^p.
 
 use crate::fxutil::gauss_blur_n;
@@ -193,24 +193,16 @@ fn interp(table: &[(f32, f32)], x: f32) -> f32 {
     table.last().map_or(0.0, |p| p.1)
 }
 
-/// Color: the h of the colour-difference gain for positive values (exp(h · F))…
-const COLOR_UP: [(f32, f32); 12] = [
-    (0.0, 0.0),
-    (1.0, 0.1566),
-    (2.0, 0.2271),
-    (5.0, 0.3776),
-    (10.0, 0.5653),
-    (20.0, 0.8669),
-    (30.0, 1.1299),
-    (40.0, 1.3748),
-    (50.0, 1.6093),
-    (60.0, 1.8375),
-    (75.0, 2.1721),
-    (100.0, 2.7193),
-];
-/// … and for negative values (1 + h · F), by −Color.
-const COLOR_DOWN: [(f32, f32); 9] =
-    [(0.0, 0.0), (1.0, -0.0145), (5.0, -0.0709), (10.0, -0.1373), (20.0, -0.2570), (30.0, -0.3612), (50.0, -0.5312), (75.0, -0.6866), (100.0, -0.7968)];
+/// Color: the h of the colour-difference gain for positive values, exp(h · F^p). From 40 up, h and
+/// p are fitted to the reference's results at Color 40, 60, 75 and 100 (#26558).
+const COLOR_UP: [(f32, f32); 10] =
+    [(0.0, 0.0), (1.0, 0.1566), (2.0, 0.2271), (5.0, 0.3776), (10.0, 0.5653), (20.0, 0.8669), (40.0, 1.315), (60.0, 1.578), (75.0, 1.747), (100.0, 1.965)];
+/// The p of the positive gain: 1 up to Color 20, then falling, so small and large corrections
+/// saturate closer together as Color rises.
+const COLOR_UP_POWER: [(f32, f32); 5] = [(20.0, 1.0), (40.0, 0.99), (60.0, 0.94), (75.0, 0.905), (100.0, 0.87)];
+/// … and the h of the gain for negative values, 1 − h · F^[`COLOR_DOWN_POWER`], by −Color.
+const COLOR_DOWN: [(f32, f32); 5] = [(0.0, 0.0), (25.0, 0.494), (50.0, 0.813), (75.0, 1.027), (100.0, 1.212)];
+const COLOR_DOWN_POWER: f32 = 1.26;
 
 /// Midtone: (value, k, p) of k · (Y − ½) · (4Y(1 − Y))^p.
 const MIDTONE: [(f32, f32, f32); 11] = [
@@ -291,6 +283,7 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
     let color = if amounts { p.color } else { 0.0 };
     let positive_color = color >= 0.0;
     let color_gain = if positive_color { interp(&COLOR_UP, color) } else { interp(&COLOR_DOWN, -color) };
+    let color_power = if positive_color { interp(&COLOR_UP_POWER, color) } else { COLOR_DOWN_POWER };
     par_rows(px, w, 1, |y, row| {
         for (x, q) in row.iter_mut().enumerate() {
             if q[3] <= 0.0 {
@@ -299,7 +292,8 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
             let y1 = luma([q[0], q[1], q[2]]);
             let yn = y2[y * w + x];
             let f = (yn - y1).abs() / yn.max(y1).max(1e-6);
-            let g = if positive_color { (color_gain * f).exp() } else { 1.0 + color_gain * f };
+            let change = color_gain * f.powf(color_power);
+            let g = if positive_color { change.exp() } else { (1.0 - change).max(0.0) };
             let d = [(q[0] - y1) * g, (q[1] - y1) * g, (q[2] - y1) * g];
             // Shorten the colour difference where it would leave 0..=1.
             let mut k = 1.0f32;
@@ -480,3 +474,7 @@ mod tests {
 #[cfg(test)]
 #[path = "shadows_highlights_clip_gate_tests.rs"]
 mod clip_gate_tests;
+
+#[cfg(test)]
+#[path = "shadows_highlights_color_strength_tests.rs"]
+mod color_strength_tests;
