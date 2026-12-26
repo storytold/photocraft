@@ -128,6 +128,18 @@ thread_local! {
 const SMALL_TIP_RADIUS: f32 = 3.0;
 /// Sub-pixel sample offsets (a 4×4 grid) for the area coverage of small tips.
 const SUBPIXEL: [f32; 4] = [-0.375, -0.125, 0.125, 0.375];
+
+/// Whether a computed, anti-aliased tip is one pixel wide. Measured in the reference (#31954): at
+/// any hardness such a dab is a 1 x 1 px square, shared out by area over the pixels it overlaps,
+/// so on a pixel's centre it fills that pixel and leaves the others alone. The set size decides,
+/// not the dab's: larger tips that pressure or a control thins out keep their round tip, and so
+/// do Brush Projection and a tip that Tilt Scale stretches (not measured; the callers check the
+/// stretch, which is the dab's own).
+pub(crate) fn one_pixel_tip(b: &BrushSettings) -> bool {
+    let projected = b.shape_dynamics.enabled && b.shape_dynamics.brush_projection;
+    b.size <= 1.0 && !b.aliased && !projected && matches!(&*b.tip, TipShape::Round)
+}
+
 const NOISE_SALT: u64 = 0x006E_6F69_7365;
 
 #[inline]
@@ -729,6 +741,7 @@ impl BrushContext {
         // sampling only the pixel centre made a tiny dab's total coverage swing with its sub-pixel
         // position, and thin lines beaded.
         let small = mips.is_none() && !aliased && rm < SMALL_TIP_RADIUS;
+        let unit = small && !dual && proj.is_none() && d.height_factor() == 1.0 && one_pixel_tip(b);
         // Only ordinary hard ellipses use the geometric edge. Small tips retain their measured
         // supersampling, and sampled, aliased, projected and dual tips keep their own coverage.
         let hard_ellipse = !dual && hardness >= 1.0 && ro != 1.0 && mips.is_none() && !aliased && !small && proj.is_none();
@@ -765,6 +778,7 @@ impl BrushContext {
             y0: rect.y0,
             aliased,
             small,
+            unit,
             hard_ellipse,
             noise,
             tex_tip,
@@ -1287,6 +1301,24 @@ struct RegionPool(Vec<Vec<f32>>);
 impl Clone for RegionPool {
     fn clone(&self) -> Self {
         Self::default()
+    }
+}
+
+/// Multiply `src` into `px` on the stored values of a CMYK or Lab pixel (#28564) with coverage `k`. A format
+/// without alpha (`a_idx` is `None`) ignores the colour's alpha, as `over_native` does.
+fn multiply_native(fmt: &PixelFormat, px: &mut [f32], src: &[f32; 8], a_idx: Option<usize>, k: f32, atop: bool) {
+    let (da, sa) = a_idx.map_or((1.0, k), |a| (px[a], src[a] * k));
+    let alpha = if fmt.mode == ColorMode::Cmyk {
+        let (out, alpha) = blend::composite_inks(BlendMode::Multiply, [px[0], px[1], px[2], px[3]], da, [src[0], src[1], src[2], src[3]], sa, atop);
+        px[..4].copy_from_slice(&out);
+        alpha
+    } else {
+        let (out, alpha) = blend::composite_lab_multiply([px[0], px[1], px[2]], da, [src[0], src[1], src[2]], sa, atop);
+        px[..3].copy_from_slice(&out);
+        alpha
+    };
+    if let Some(a) = a_idx {
+        px[a] = alpha;
     }
 }
 
@@ -2010,6 +2042,8 @@ impl StrokeRenderer {
                         } else if matches!(b.mode, BlendMode::Normal | BlendMode::Dissolve) {
                             let src = covered.as_ref().filter(|_| k >= 1.0).unwrap_or(&src);
                             over_native(&fmt, px, &src[..n], k, lock_transparency);
+                        } else if b.native_multiply && b.mode == BlendMode::Multiply && matches!(fmt.mode, ColorMode::Cmyk | ColorMode::Lab) {
+                            multiply_native(&fmt, px, &src, a_idx, k, lock_transparency);
                         } else {
                             let d = to_rgba(&fmt, px);
                             let sr = to_rgba(&fmt, &src[..n]);
@@ -2288,6 +2322,8 @@ struct GeneralTip<'a> {
     y0: i32,
     aliased: bool,
     small: bool,
+    /// The square of a [`one_pixel_tip`], instead of the round tip's samples.
+    unit: bool,
     hard_ellipse: bool,
     noise: bool,
     tex_tip: bool,
@@ -2435,6 +2471,7 @@ impl GeneralTip<'_> {
             y0,
             aliased,
             small,
+            unit,
             hard_ellipse,
             noise,
             tex_tip,
@@ -2482,6 +2519,7 @@ impl GeneralTip<'_> {
                     }
                     (1.0, 0.0)
                 }
+                None if unit => ((1.0 - dx.abs()).max(0.0) * (1.0 - dy.abs()).max(0.0), dx.hypot(dy) / rm),
                 None if small => {
                     let d2 = (u * ax).powi(2) + (v * ay).powi(2);
                     if d2 >= small_reach2 {

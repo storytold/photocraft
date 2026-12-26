@@ -228,6 +228,10 @@ pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
     if only_background && matches!(id, "layer.mergeVisible" | "layer.flattenImage" | "layer.mergeLayers" | "layer.rasterize.allLayers") {
         return true;
     }
+    // Hiding a lone Background would leave nothing to show (#30569). One that is hidden already can still be shown.
+    if only_background && id == "layer.hideLayers" && doc.layers.iter().all(|l| l.visible) {
+        return true;
+    }
     // A lone Background has no transparency or mask to load: Load Selection waits for a saved
     // selection or Quick Mask (#13293). The command itself still loads the colour channels, as a
     // Ctrl-click on a channel does.
@@ -675,6 +679,25 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     {
         return true;
     }
+    // One point type layer with a pixel selection in an RGB 8-bit document: the reference greys Free Transform and the
+    // whole Transform submenu, Again included (#29669), as the right-click selection menus already do. Only that was
+    // measured, for the type itself, so paragraph type, other modes and depths, a targeted mask, channel or path, several
+    // selected layers (a group and the type in it too) and a type layer linked to others keep their own rules. A box
+    // already open can still be committed or cancelled.
+    if (id == "edit.freeTransform" || id.starts_with("edit.transform."))
+        && app.ui.transform.is_none()
+        && st.doc.mode == ColorMode::Rgb
+        && st.doc.depth == photocraft_doc::SampleType::U8
+        && st.doc.selection.is_some()
+        && active.is_some_and(|l| matches!(&l.content, LayerContent::Text(t) if matches!(t.shape, photocraft_doc::text::TextShape::Point)))
+        && target == "pixels"
+        && !app.vector_mask_targeted()
+        && crate::vector_ui::free_transform_path(app).is_none()
+        && st.selected_layers().len() == 1
+        && photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers()) == st.selected_layers()
+    {
+        return true;
+    }
     // Only these commands depend on the selection; skip walking the layers for the rest.
     if selection_targets(id).is_some() || matches!(id, "layer.new.groupFromLayers" | "layer.layerMask.fromTransparency") {
         return disabled_for_selection(&st.doc, st.selected_layers(), active, id);
@@ -1019,6 +1042,10 @@ mod quick_mask_select_menu_tests;
 #[cfg(test)]
 #[path = "select_menu_multichannel_tests.rs"]
 mod select_menu_multichannel_tests;
+
+#[cfg(test)]
+#[path = "hide_flat_document_tests.rs"]
+mod hide_flat_document_tests;
 
 #[cfg(test)]
 #[path = "locked_layer_filter_enable_tests.rs"]

@@ -126,6 +126,8 @@ struct UiRuleFacts<'a> {
     crop: (Option<bool>, Option<bool>, bool),
     /// Perspective Crop blocks File and Window rows once a complete quad exists.
     perspective_crop: bool,
+    /// Remove strokes waiting for Apply grey most rows.
+    remove_strokes: bool,
     /// Mask targets the rules fill into a command's target, and a multi-channel colour target.
     targets: (bool, bool, bool, bool),
     /// Symmetry › Transform.
@@ -152,8 +154,9 @@ struct UiRuleFacts<'a> {
     document_windows: (usize, usize, usize),
     /// File › Automate › Batch: an action is selected in the Actions panel.
     batch_action: bool,
-    /// Edit › Copy: path components are selected, so it copies them.
-    components_selected: bool,
+    /// Edit › Copy and Cut, in this order: anchors or components of a path are selected, so they act on it. A
+    /// selected segment counts for Cut alone.
+    path_selected: (bool, bool),
     /// View › Show: Target Path needs a path targeted (the Paths panel's pick moves no document revision) and Mesh and
     /// Selection Edges follow the pin warp session.
     path_targeted: bool,
@@ -300,6 +303,7 @@ impl<'a> RuleFacts<'a> {
                 pen: (crate::vector_ui::pen_history_enabled(app, "edit.undo"), crate::vector_ui::pen_history_enabled(app, "edit.redo")),
                 crop: (crate::crop_ui::is_enabled(app, "edit.undo"), crate::crop_ui::is_enabled(app, "edit.redo"), crate::crop_ui::pending(app)),
                 perspective_crop: crate::perspective_crop_ui::menu_document(app).is_some(),
+                remove_strokes: crate::retouch_ui::bar::strokes_wait(app),
                 targets: (app.filter_mask_targeted(), app.vector_mask_targeted(), app.layer_mask_targeted(), crate::canvas::multiple_color_target(app)),
                 symmetry: crate::symmetry_ui::can_transform(app),
                 modal: (
@@ -320,7 +324,7 @@ impl<'a> RuleFacts<'a> {
                 workspaces_locked: app.workspaces.set.locked,
                 document_windows: (ui.document_windows.docked.len(), ui.document_windows.floating.len(), crate::canvas::tabs::view_count(app)),
                 batch_action: crate::actions::selected_action(app).is_some(),
-                components_selected: crate::path_components::copies(app),
+                path_selected: crate::path_components::copies_and_cuts(app),
                 path_targeted: crate::view_cmds::active_path_targeted(app),
                 current_path: crate::vector_ui::current_path_params(app).is_some(),
                 pin_warp: app.distort.puppet.is_some(),
