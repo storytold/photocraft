@@ -436,7 +436,8 @@ fn the_gallery_does_not_offer_to_rasterize_in_an_unsupported_document() {
     assert!(prompt(&app).is_some());
 }
 
-/// Last Filter asks only when there is a filter to repeat, then repeats it on the rasterized layer.
+/// Last Filter is live only when there is a filter to repeat. It asks nothing: it rasterizes the layer and filters it in
+/// one step (#30213).
 #[test]
 fn last_filter_on_a_type_layer_needs_a_filter_to_repeat() {
     let mut app = app_with(Kind::Type);
@@ -450,11 +451,10 @@ fn last_filter_on_a_type_layer_needs_a_filter_to_repeat() {
     assert!(crate::menus::is_enabled(&app, "filter.lastFilter"));
     let before = past(&app);
     menu(&mut app, "filter.lastFilter").unwrap();
-    let id = prompt(&app).expect("the prompt");
-    answer(&mut app, id);
+    assert!(prompt(&app).is_none(), "Last Filter does not ask");
     assert!(!app.ui.status_error, "{}", app.ui.status);
     assert_eq!(active_content(&app), "Pixel");
-    assert_eq!(past(&app), before + 2, "rasterize, then Blur More again");
+    assert_eq!(past(&app), before + 1, "rasterizing is part of the Blur More step");
     assert_eq!(app.session.journal.iter().filter(|(id, _)| id == "filter.blur.blurMore").count(), 2);
 }
 

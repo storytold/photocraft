@@ -9,7 +9,7 @@
 //! click paints. Cancel does nothing. The Patch tool's prompt is the exception (#12121): its drag is
 //! over when that prompt opens, so OK also applies the `paint.patch` the drag worked out.
 //!
-//! A filter on a type layer asks the same question (#4303), with Photoshop's Convert to Smart
+//! A filter on a type layer, except Last Filter (#30213), asks the same question (#4303), with Photoshop's Convert to Smart
 //! Object / Rasterize / Cancel: the layer is converted or rasterized, then the filter is chosen
 //! again from the menu (its dialog, window or mode opens, or it runs), a smart filter on the Smart
 //! Object. `ui.dialog.set` with `"choice": "alternate"` picks the conversion (the control adapter's `smartObject`);
@@ -396,9 +396,15 @@ pub fn filter_needs(app: &PhotocraftApp, id: &str) -> Option<(photocraft_doc::La
     (reason.contains("active layer is a Type layer") && reason.contains("pixel layer")).then(|| (layer, reason.starts_with("filters need a pixel layer")))
 }
 
-/// A filter chosen on a type layer: open the prompt instead and return its answer to the caller.
+/// A filter chosen on a type layer: open the prompt instead and return its answer to the caller. Last Filter asks
+/// nothing: it rasterizes the layer and filters it, as one history step (#30213).
 pub fn intercept_filter(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     let (layer, smart) = filter_needs(app, id)?;
+    if id == "filter.lastFilter" {
+        let mut params = if params.is_object() { params.clone() } else { json!({}) };
+        params["rasterize"] = json!(true);
+        return Some(app.run(id, params));
+    }
     let mut prompt = StandardPrompt::custom(tl!(Kind::Type.message()).to_owned())
         .title(tl!("PhotoCraft").to_owned())
         .button(PromptChoice::Proceed, tl!("Rasterize").to_owned());
