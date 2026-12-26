@@ -33,9 +33,9 @@ fn app(board: bool) -> (Box<PhotocraftApp>, LayerId) {
 fn selected(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2], mods: Modifiers) -> Vec<LayerId> {
     tool_event(app, ToolEvent::Down { x: from[0], y: from[1], pressure: 1.0 }, mods);
     tool_event(app, ToolEvent::Move { x: to[0], y: to[1], pressure: 1.0 }, mods);
-    let dragged = app.session.active().unwrap().selected_layers();
+    let dragged = app.session.active().unwrap().selected_layers().to_vec();
     tool_event(app, ToolEvent::Up { x: to[0], y: to[1] }, mods);
-    let released = app.session.active().unwrap().selected_layers();
+    let released = app.session.active().unwrap().selected_layers().to_vec();
     assert_eq!(dragged, released);
     released
 }
