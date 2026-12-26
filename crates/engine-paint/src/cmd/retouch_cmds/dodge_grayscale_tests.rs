@@ -53,7 +53,7 @@ fn dodge_keeps_the_rgb_curve_where_the_reference_was_not_measured() {
 
 /// #33508: measured in the reference, 128 gives 138 on an alpha channel, in Quick Mask and on one
 /// colour channel, whatever the other channels hold, and 32 / 128 / 224 give 45 / 139 / 227 in 16-bit
-/// Grayscale. More Exposure dodges further.
+/// Grayscale. Twice the Exposure dodges twice as far.
 #[test]
 fn dodge_on_the_other_single_channel_targets_matches_grayscale() {
     let got = click_each(&mut doc("gray", 16), "paint.dodge", &json!({}));
@@ -68,6 +68,7 @@ fn dodge_on_the_other_single_channel_targets_matches_grayscale() {
     }
     let (less, half, full) = (red([128; 3], 49)[0], red([128; 3], 50)[0], red([128; 3], 100)[0]);
     assert!(less <= half && half < full, "Red of a grey: 49 / 50 / 100 % give {less} / {half} / {full}");
+    assert_near(&[full - 128.0], &[2.0 * (half - 128.0)], 2.0, "Dodge grows linearly with Exposure");
 }
 
 #[test]
