@@ -46,3 +46,23 @@ fn right_to_left_reverses_the_letters_and_the_caret_follows() {
     let ltr = ids(&e.layout(&layer(hebrew, &[(6, Ltr)]), 72.0), 0..6);
     assert_eq!(ltr, own.into_iter().rev().collect::<Vec<_>>());
 }
+
+/// The values were measured in a file of the reference application: 1 left to right, 2 right to left.
+#[test]
+fn a_psd_keeps_each_runs_direction() {
+    use CharacterDirection::{Default as Own, Ltr, Rtl};
+    let directions = |t: &TextLayer| -> Vec<_> { t.char_runs().iter().map(|r| (r.len, r.style.character_direction)).collect() };
+    let runs = [(1, Own), (2, Ltr), (1, Rtl)];
+    let tysh = crate::psd::build_tysh(&layer("abcd", &runs), 72.0, None).unwrap();
+    let back = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+    assert_eq!(directions(&back), runs);
+    // Set back to the default, the saved file no longer holds the direction it had.
+    let reset = TextLayer { runs: layer("abcd", &[(4, Own)]).runs, ..back };
+    let tysh = crate::psd::build_tysh(&reset, 72.0, None).unwrap();
+    assert_eq!(directions(&crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap()), [(4, Own)]);
+    // The document's own text block, which the reference application reads first, says the same.
+    let e = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &layer("abcd", &runs))], None)).unwrap();
+    let written = e.path(&["1", "1"]).unwrap().as_array().unwrap()[0].path(&["0", "6", "0"]).unwrap().as_array().unwrap();
+    let written: Vec<_> = written.iter().map(|r| r.path(&["0", "0", "6", "69"]).and_then(crate::engine_data::Value::as_i64)).collect();
+    assert_eq!(written, [None, Some(1), Some(2)]);
+}

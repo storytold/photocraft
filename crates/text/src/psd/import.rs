@@ -1,7 +1,7 @@
 use super::build::engine_antialias;
 use super::{
-    Affine, AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Kerning, Orientation, ParagraphRun, ParagraphStyle, Point, TextAlign,
-    TextLayer, TextRun, TextShape, TextWarp, TySh, dnum, ed, engine_data, enum_value, guess_from_postscript, parse_tysh,
+    Affine, AntiAlias, Caps, CharStyle, CharacterDirection, Color, ColorMode, D, Descriptor, E, FontBaseline, Kerning, Orientation, ParagraphRun,
+    ParagraphStyle, Point, TextAlign, TextLayer, TextRun, TextShape, TextWarp, TySh, dnum, ed, engine_data, enum_value, guess_from_postscript, parse_tysh,
 };
 use photocraft_doc::text::{DynamicLayout, DynamicPosition, DynamicText};
 
@@ -791,6 +791,11 @@ pub(crate) fn char_style(base: &[Option<&E>], d: &E, fonts: &[String], k: f32) -
     // Vertical type's roman text: 2 rotated along the column, 1 upright (#9470). A run without
     // its own value takes the style sheet's, which Photoshop writes as 2.
     s.rotate_roman = g("BaselineDirection").and_then(E::as_i64) == Some(2);
+    s.character_direction = match g("CharacterDirection").and_then(E::as_i64) {
+        Some(1) => CharacterDirection::Ltr,
+        Some(2) => CharacterDirection::Rtl,
+        _ => CharacterDirection::Default,
+    };
     if let Some(c) = g("FillColor") {
         // Positions matter (alpha, then the channels): a non-finite entry voids the colour.
         let v: Vec<f64> = c.get("Values").and_then(E::as_array).map(|a| a.iter().filter_map(E::as_f64).collect()).unwrap_or_default();
