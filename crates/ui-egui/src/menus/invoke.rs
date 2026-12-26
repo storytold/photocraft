@@ -608,13 +608,20 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                     // Whether its own file can hold the document counts the path being drawn (#33131). With no file
                     // yet the save dialog comes first, and cancelling it must change nothing. With a file, the path
                     // goes in before the prompt or dialog below opens, so cancelling the changed-on-disk prompt,
-                    // the format options or the Save dialog leaves that History step (Undo takes it back).
+                    // the format options or the Save dialog leaves that History step (Undo takes it back). A shape being
+                    // drawn adds a layer, which its own file can't hold if it doesn't hold the document now: the Save
+                    // dialog then comes first, as with no file, and the shape goes in once a file is chosen.
+                    let mut defer = false;
                     if app.session.active().is_some_and(|d| d.path.is_some()) {
                         // Another save waiting on its format options refuses this one: before the drawing goes in.
                         if app.save_options_open() {
                             return Err(crate::SAVE_OPTIONS_OPEN.into());
                         }
-                        crate::vector_ui::save_draft(app)?;
+                        defer = crate::vector_ui::draft_adds_layer(app)
+                            && app.session.active().is_some_and(|d| d.path.as_deref().is_some_and(|p| !photocraft_engine::file_cmds::holds_at(&d.doc, p)));
+                        if !defer {
+                            crate::vector_ui::save_draft(app)?;
+                        }
                     }
                     let own = app.session.active().and_then(|d| d.path.clone().map(|p| (photocraft_engine::file_cmds::holds_at(&d.doc, &p), p, d)));
                     match own {
@@ -639,7 +646,7 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                         // asking first if another app changed it (#6596), then JPEG Options for a
                         // JPEG (#2223), or TIFF, Targa or DDS Options for those. Cancel in either writes
                         // nothing.
-                        Some((false, path, d)) if crate::saves_flat_in_place(&d.doc, &path) => {
+                        Some((false, path, d)) if !defer && crate::saves_flat_in_place(&d.doc, &path) => {
                             let doc = d.doc.id;
                             if app.save_options_open() {
                                 return Err(crate::SAVE_OPTIONS_OPEN.into());
