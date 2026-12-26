@@ -52,6 +52,33 @@ fn failed_effect_build_is_not_reused_after_original_pixels_recover() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// With no room for tiles, sources and finished result tiles leave memory while others are filled.
+#[test]
+fn reduced_copy_keeps_its_pixels_when_every_tile_is_evicted() {
+    let _guard = SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
+    spill::use_test_volume_space();
+    let mut source = photocraft_raster::Surface::with_default(PixelFormat::RGBA8, &[1.0; 4]);
+    let area = Rect::new(-300, -40, 1300, 900);
+    let bytes: Vec<u8> = (0..area.width() as usize * area.height() as usize * 4).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    source.write_interleaved(area, &bytes);
+    let reduced = || {
+        let copy = photocraft_compose::proxy::downsample(&source, 2);
+        copy.to_interleaved(copy.tile_bounds())
+    };
+    let expected = reduced();
+    let dir = std::env::temp_dir().join(format!("photocraft-reduced-copy-{}", std::process::id()));
+    spill::configure(Some(&dir), 1).unwrap();
+    spill::settle();
+    assert_eq!(spill::stats().resident_bytes, 0);
+    let spilled = reduced();
+    let health = spill::check_integrity();
+    drop(source);
+    spill::configure(None, 0).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    assert!(health.is_ok());
+    assert!(spilled == expected, "the copy differs when its tiles are on the scratch disk");
+}
+
 #[test]
 fn split_retries_an_already_unreadable_pattern_after_recovery() {
     use photocraft_compose::{pattern::PatternSpace, shape_split};
