@@ -34,9 +34,9 @@ fn entries(dir: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
-fn package_asks_for_a_folder_and_packages_into_it() {
+fn package_asks_for_a_folder_every_time_and_packages_into_it_unless_cancelled() {
     let (home, dest) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![dest.path().to_path_buf()])]));
+    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![dest.path().to_path_buf()]), Picked::Cancelled]));
     let mut app = app(files.clone(), home.path());
     let reply = package(&mut app);
     assert!(reply.get("dialog").is_none() && app.framework.dialogs.open_dialogs().is_empty(), "no form opens: {reply}");
@@ -45,34 +45,19 @@ fn package_asks_for_a_folder_and_packages_into_it() {
     assert_eq!(asked[0].kind, PickKind::Folder);
     assert_eq!(asked[0].title.as_deref(), Some("Choose package destination"));
     assert_eq!(asked[0].directory.as_deref(), Some(home.path()), "starts in the document's folder");
-    assert!(!entries(dest.path()).is_empty(), "the package was written into the chosen folder");
-    assert!(
-        app.session.journal.iter().any(|(id, p)| id == "file.package" && p["dir"] == json!(dest.path().to_string_lossy())),
-        "file.package ran with that dir"
-    );
-}
+    let written = entries(dest.path());
+    assert!(!written.is_empty(), "the package was written into the chosen folder");
+    let packaged = |app: &PhotocraftApp| app.session.journal.iter().filter(|(id, _)| id == "file.package").map(|(_, p)| p["dir"].clone()).collect::<Vec<_>>();
+    assert_eq!(packaged(&app), [json!(dest.path().to_string_lossy())], "file.package ran with that dir");
 
-#[test]
-fn the_picker_starts_in_the_documents_folder_every_time() {
-    let (home, dest) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![dest.path().to_path_buf()]), Picked::Cancelled]));
-    let mut app = app(files.clone(), home.path());
-    package(&mut app);
+    app.ui.status.clear();
     package(&mut app);
     let asked = files.requests();
     assert_eq!(asked.len(), 2);
     assert_eq!(asked[1].directory.as_deref(), Some(home.path()), "not the folder picked last time");
-}
-
-#[test]
-fn cancel_writes_nothing_and_says_nothing() {
-    let (home, dest) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let files = Arc::new(ScriptedFiles::answering([Picked::Cancelled]));
-    let mut app = app(files, home.path());
-    package(&mut app);
-    assert!(entries(dest.path()).is_empty() && entries(home.path()).is_empty(), "nothing written");
-    assert!(!app.session.journal.iter().any(|(id, _)| id == "file.package"), "file.package did not run");
-    assert!(!app.ui.status_error, "no message: {:?}", app.ui.status);
+    assert_eq!((entries(dest.path()), entries(home.path())), (written, Vec::new()), "Cancel writes nothing");
+    assert_eq!(packaged(&app).len(), 1, "Cancel does not run file.package");
+    assert!(!app.ui.status_error && app.ui.status.is_empty(), "Cancel says nothing: {:?}", app.ui.status);
 }
 
 /// #13098: the package folder is the document's name with " Folder" appended, in the interface
