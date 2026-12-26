@@ -119,11 +119,14 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Re
 }
 
 /// Commits the session: one `edit.perspectiveWarp` step. No planes, or planes that all map onto themselves, run no
-/// command.
+/// command. A failed commit (a lock, for example) keeps the session open with its planes and mode, and leaves the
+/// error in the status bar (#31110).
 pub fn commit(app: &mut PhotocraftApp) {
     let Some(s) = app.distort.perspective.take() else { return };
     let Some(planes) = s.warp.result() else { return };
-    let _ = app.run(&s.command, json!({"planes": to_algo(planes), "layer": s.layer.0}));
+    if app.run(&s.command, json!({"planes": to_algo(planes), "layer": s.layer.0})).is_err() {
+        app.distort.perspective = Some(s);
+    }
 }
 
 /// Control channel: `edit.perspectiveWarp {"ui": {...}}` while the mode is active.

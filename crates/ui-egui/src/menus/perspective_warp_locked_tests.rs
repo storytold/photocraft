@@ -1,0 +1,128 @@
+//! #31110: Edit › Perspective Warp is greyed on a pixel layer with Lock all or Lock position, and
+//! invoking it anyway opens no session and adds no History step. Lock transparent pixels stays
+//! enabled and commits; Lock image pixels stays enabled too, and its commit fails while keeping the
+//! session (planes and mode) open and showing the error. A session already open can still be
+//! committed or cancelled.
+
+use serde_json::{Value, json};
+
+use crate::PhotocraftApp;
+use crate::control::{ControlRequest, Reply};
+
+const ID: &str = "edit.perspectiveWarp";
+
+fn app_with_lock(lock: Option<Value>) -> (Box<PhotocraftApp>, u64) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 100, "height": 80, "background": "transparent"})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Paint"})).unwrap();
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 60, "height": 50})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#3366cc"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    if let Some(lock) = lock {
+        app.run("layer.lockLayers", lock).unwrap();
+    }
+    app.sync_views();
+    let id = app.session.active().unwrap().active_layer.unwrap().0;
+    (app, id)
+}
+
+fn enabled(app: &PhotocraftApp, id: &str) -> bool {
+    let rows = crate::menus::menu_rows(app);
+    crate::menus::items::row(&rows, id).unwrap_or_else(|| panic!("{id} is in the menu")).enabled
+}
+
+fn control(app: &mut PhotocraftApp, method: &str, params: Value) -> Result<Value, String> {
+    let ctx = app.ctx().clone();
+    let (request, _reply) = ControlRequest::new(method, params);
+    match crate::control::handle(app, &ctx, &request) {
+        Reply::Done(reply) if reply["ok"] == true => Ok(reply),
+        Reply::Done(reply) => Err(reply["error"].as_str().unwrap_or_default().to_owned()),
+        _ => panic!("expected an immediate reply to {method}"),
+    }
+}
+
+fn listed(app: &mut PhotocraftApp, id: &str) -> bool {
+    let list = control(app, "ui.menu.list", json!({})).unwrap();
+    let rows = list["result"].as_array().unwrap();
+    rows.iter().find(|row| row["id"] == id).unwrap_or_else(|| panic!("{id} is listed"))["enabled"].as_bool().unwrap()
+}
+
+fn history_len(app: &PhotocraftApp) -> usize {
+    app.session.active().unwrap().history.entries().len()
+}
+
+const PLANES: fn() -> Value = || {
+    json!([{
+        "src": [[10.0, 10.0], [70.0, 10.0], [70.0, 60.0], [10.0, 60.0]],
+        "dst": [[15.0, 12.0], [70.0, 10.0], [70.0, 60.0], [10.0, 60.0]]
+    }])
+};
+
+#[test]
+fn lock_all_and_lock_position_grey_the_entry_with_a_reason_and_open_no_session() {
+    for lock in [json!({"all": true}), json!({"position": true})] {
+        let (mut app, _) = app_with_lock(Some(lock.clone()));
+        assert!(!enabled(&app, ID), "{lock}: greyed in the menu rows");
+        assert!(!listed(&mut app, ID), "{lock}: disabled in ui.menu.list");
+        let steps = history_len(&app);
+        let error = control(&mut app, "ui.menu.invoke", json!({"id": ID})).expect_err("invoking it is refused");
+        assert!(error.contains("locked"), "{lock}: the refusal says why: {error}");
+        assert!(app.distort.perspective.is_none(), "{lock}: no session opened");
+        assert_eq!(history_len(&app), steps, "{lock}: no History step");
+    }
+}
+
+#[test]
+fn lock_transparent_pixels_stays_enabled_and_commits() {
+    let (mut app, _) = app_with_lock(Some(json!({"transparency": true})));
+    assert!(enabled(&app, ID), "Lock transparent pixels keeps the entry enabled");
+    assert!(listed(&mut app, ID));
+    control(&mut app, "ui.menu.invoke", json!({"id": ID})).unwrap_or_else(|e| panic!("the session opens: {e}"));
+    assert!(app.distort.perspective.is_some(), "the session opened");
+    control(&mut app, "ui.menu.invoke", json!({"id": ID, "params": {"ui": {"planes": PLANES(), "mode": "warp"}}})).unwrap();
+    control(&mut app, "ui.menu.invoke", json!({"id": ID, "params": {"ui": {"commit": true}}})).unwrap();
+    assert!(app.distort.perspective.is_none(), "the commit closed the session");
+}
+
+#[test]
+fn lock_image_pixels_stays_enabled_and_a_failed_commit_keeps_the_session_with_the_error() {
+    let (mut app, _) = app_with_lock(Some(json!({"pixels": true})));
+    assert!(enabled(&app, ID), "Lock image pixels keeps the entry enabled");
+    assert!(listed(&mut app, ID));
+    control(&mut app, "ui.menu.invoke", json!({"id": ID})).unwrap();
+    control(&mut app, "ui.menu.invoke", json!({"id": ID, "params": {"ui": {"planes": PLANES(), "mode": "warp"}}})).unwrap();
+    let before = app.distort.perspective.as_ref().expect("the session is open").describe();
+    let steps = history_len(&app);
+    control(&mut app, "ui.menu.invoke", json!({"id": ID, "params": {"ui": {"commit": true}}})).unwrap();
+    // The engine refuses the locked layer; the session stays with its planes and mode, and the
+    // status bar shows the reason.
+    assert!(app.distort.perspective.is_some(), "the failed commit keeps the session open");
+    let after = app.distort.perspective.as_ref().unwrap().describe();
+    assert_eq!(after["planes"], before["planes"], "the planes are kept");
+    assert_eq!(after["mode"], before["mode"], "the mode is kept");
+    assert!(app.ui.status_error, "the error is shown in the status bar");
+    assert!(app.ui.status.contains("is locked"), "the status says the layer is locked: {}", app.ui.status);
+    assert_eq!(history_len(&app), steps, "the failed commit adds no History step");
+}
+
+#[test]
+fn an_already_open_session_can_still_be_committed_or_cancelled_after_locking() {
+    // Cancel an open session even when its layer is now Lock all (which greys new sessions).
+    let (mut app, _) = app_with_lock(None);
+    control(&mut app, "ui.menu.invoke", json!({"id": ID})).unwrap();
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    assert!(enabled(&app, ID), "an open session keeps the entry enabled so it can still be committed or cancelled");
+    control(&mut app, "ui.menu.invoke", json!({"id": ID, "params": {"ui": {"cancel": true}}})).unwrap_or_else(|e| panic!("the open session cancels: {e}"));
+    assert!(app.distort.perspective.is_none(), "Cancel closed the session");
+
+    // Commit an open session on a Lock position layer: the control call reaches the session (not
+    // refused for a new one), the engine refuses the commit, and the session stays open.
+    let (mut app, _) = app_with_lock(None);
+    control(&mut app, "ui.menu.invoke", json!({"id": ID})).unwrap();
+    control(&mut app, "ui.menu.invoke", json!({"id": ID, "params": {"ui": {"planes": PLANES(), "mode": "warp"}}})).unwrap();
+    app.run("layer.lockLayers", json!({"position": true})).unwrap();
+    let reply = control(&mut app, "ui.menu.invoke", json!({"id": ID, "params": {"ui": {"commit": true}}}));
+    assert!(reply.is_ok(), "the control call is not refused before the session: {reply:?}");
+    assert!(app.distort.perspective.is_some(), "the failed commit keeps the open session");
+    assert!(app.ui.status_error);
+}

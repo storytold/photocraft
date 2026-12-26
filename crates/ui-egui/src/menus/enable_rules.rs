@@ -334,6 +334,17 @@ fn lock_blocks_transform(app: &crate::PhotocraftApp, target: &serde_json::Value)
     })
 }
 
+/// Perspective Warp's measured lock rule (#31110): a pixel layer whose own Lock all or Lock position
+/// is on is greyed, with no selection. Lock transparent pixels and Lock image pixels keep the entry;
+/// on a smart object, a lock held by a group or with a selection today's state stays.
+fn perspective_warp_locks_grey(app: &crate::PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    if st.doc.selection.is_some() {
+        return false;
+    }
+    st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)) && (l.locks.all || l.locks.position))
+}
+
 /// Free Transform of one targeted artboard is disabled. Transforming its contents,
 /// a targeted path or channel, or a selection that includes other layers is separate.
 fn free_transform_targets_one_artboard(app: &crate::PhotocraftApp) -> bool {
@@ -368,6 +379,9 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
     let st = app.session.active()?;
     if hidden_layer_refuses(app, id, params) {
         return Some(tl!("This command is unavailable because the target layer is hidden.").into());
+    }
+    if id == "edit.perspectiveWarp" && app.distort.perspective.is_none() && perspective_warp_locks_grey(app) {
+        return Some(tl!("This command is unavailable because the layer is locked.").into());
     }
     // Quick Mask refuses the Select menu's image-based selections, as `disabled_for` greys them (#17794).
     if st.doc.quick_mask.is_some() && matches!(id, "select.colorRange" | "select.focusArea" | "select.subject" | "select.sky") {
@@ -421,6 +435,13 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         return sel.len() < 2 || !sel.iter().all(|lid| st.doc.layer(*lid).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))));
     }
     if several_layers_block(&st.doc, st.selected_layers(), id) || hidden_layer_blocks(app, id) {
+        return true;
+    }
+    // Perspective Warp is greyed on a pixel layer with Lock all or Lock position (#31110, measured):
+    // the commit refuses those locks, so the session would open and only fail at Commit. Lock
+    // transparent pixels and Lock image pixels keep the entry enabled, and so does an open
+    // session, so it can still be committed or cancelled.
+    if id == "edit.perspectiveWarp" && app.distort.perspective.is_none() && perspective_warp_locks_grey(app) {
         return true;
     }
     // The split warps edit the open Warp box's grid: with none they are greyed, also on a smart
@@ -889,3 +910,7 @@ mod transform_locked_selection_enabled_tests;
 #[cfg(test)]
 #[path = "combine_shapes_enabled_states_tests.rs"]
 mod combine_shapes_enabled_states_tests;
+
+#[cfg(test)]
+#[path = "perspective_warp_locked_tests.rs"]
+mod perspective_warp_locked_tests;
