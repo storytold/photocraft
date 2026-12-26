@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use photocraft_algo::liquify::{LiquifyField, LiquifyStroke, apply_liquify, apply_liquify_with, auto_cell};
 use photocraft_algo::perspective::{PerspectiveMap, Plane, Straighten, straighten};
-use photocraft_algo::puppet::{PuppetDensity, PuppetMesh, PuppetMode, PuppetPin, PuppetWarp, puppet_warp_with_mask_with, warp_with_mesh_with};
+use photocraft_algo::puppet::{PuppetDensity, PuppetMesh, PuppetMode, PuppetPin, PuppetWarp, build_mesh, puppet_warp_with_mask_with, warp_with_mesh_with};
 use photocraft_algo::transform::Interp;
 use photocraft_algo::warp::{Fold, Outline, warp_mesh_gray_checked, warp_mesh_surface_checked};
 use photocraft_color::PixelFormat;
@@ -684,8 +684,11 @@ fn puppet(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             // The selection becomes what the moved pixels cover, as a move leaves it: its part
             // over transparent pixels goes, and soft pixels stay softly selected (#31167). Not
             // when the selection is not written back (a targeted mask or colour channel), nor
-            // when nothing moved (an empty mesh returns the lifted pixels as they were).
-            if let Some(sel) = sel.as_ref().filter(|_| carries && out != *x) {
+            // when the mesh is empty (the lifted pixels come back as they were). A warp with a
+            // mesh moves the selection even when its pixels render the same (a sub-pixel move
+            // with nearest sampling); the mesh is only rebuilt to tell, when the pixels match.
+            let moved = || out != *x || !build_mesh(x, b, w.density, w.expansion).tris.is_empty();
+            if let Some(sel) = sel.as_ref().filter(|_| carries && moved()) {
                 moved_selection = Some(crate::float_cmds::piece_outline(&out, sel.format().sample)?);
             }
             Ok(out)

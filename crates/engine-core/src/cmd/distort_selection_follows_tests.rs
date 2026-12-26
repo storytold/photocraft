@@ -65,6 +65,18 @@ fn empty_mesh_keeps_a_selection_over_transparent_pixels() {
 }
 
 #[test]
+fn a_sub_pixel_warp_with_nearest_sampling_still_follows_the_moved_pixels() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 80, "background": "transparent"})).unwrap();
+    crate::tests::fill_active(&mut s, Some(Rect::new(40, 30, 50, 40)), "#336699");
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 80, "height": 60})).unwrap();
+    s.execute(PUPPET, json!({"pins": [{"src": [45, 35], "dst": [45.2, 35.1]}], "mode": "rigid", "interpolation": "nearest"})).unwrap();
+    let selection = s.active().unwrap().doc.selection.as_ref().unwrap();
+    assert!(selection.pixel(45, 35)[0] > 0.99);
+    assert!(selection.pixel(15, 15)[0] < 0.01);
+}
+
+#[test]
 fn moving_the_selection_off_canvas_does_not_deselect() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 80, "height": 60})).unwrap();
