@@ -770,12 +770,14 @@ pub fn purge_stack_cache() -> usize {
 
 /// The smart object's pixels below smart filter `index` (the input that filter edits): the placed
 /// source and the filters under it, without the filter mask. `Ok(None)` when the source is
-/// unavailable.
+/// unavailable. For a dialog on the interface thread: a plug-in filter below `index` whose folder is still loading is
+/// waited for at most [`crate::silent_path::WAIT`] in all, then left out of these pixels (the edit itself is rendered
+/// again by the command that applies it, which waits for the plug-in).
 pub fn render_below_filter(doc: &Document, sm: &SmartObject, index: usize) -> Result<Option<Surface>> {
     let mut below = sm.clone();
     below.smart_filters.truncate(index);
     below.filter_mask = None;
-    render(doc, &below)
+    render_in(doc, &below, &JobCtx::for_interface_thread())
 }
 
 /// The bounds smart filters that work within the object (Blur Gallery, Lens Flare, Clouds, ...)

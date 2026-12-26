@@ -427,6 +427,27 @@ fn a_late_folder_load_yields_to_what_was_chosen_meanwhile() {
     for id in [replaced, removed, other] {
         registry::remove(id);
     }
+
+    // A dialog reading the pixels below a smart filter does not wait on a folder that stays silent for good.
+    let gone = "test.late.gone";
+    let mut d = doc(8);
+    d.execute("plugin.install", json!({"data": b64(&wat_plugin(gone, "{}", GREY))})).unwrap();
+    d.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    d.execute("plugin.run", json!({"id": gone})).unwrap();
+    d.execute("plugin.remove", json!({"id": gone})).unwrap();
+    let late = folder_load().begin(folder);
+    let started = std::time::Instant::now();
+    {
+        let st = d.active().unwrap();
+        let LayerContent::Smart(sm) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("not a smart object") };
+        assert!(crate::smart_cmds::render_below_filter(&st.doc, sm, 1).unwrap().is_some());
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(15), "gave up on the folder after {:?}", started.elapsed());
+    assert!(folder_load().running, "the folder is still loading");
+    finish(folder, late, read(folder, &|| true));
+    for id in [gone, replaced, removed, other] {
+        registry::remove(id);
+    }
 }
 
 /// A smart filter whose plug-in is missing leaves the pixels alone, which must not outlast the plug-in's arrival.

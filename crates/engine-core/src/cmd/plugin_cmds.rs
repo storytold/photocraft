@@ -397,13 +397,22 @@ fn folder_load() -> MutexGuard<'static, FolderLoad> {
 static FOLDER_ENDED: Condvar = Condvar::new();
 
 /// Waits while the folder is still loading and plug-in `id` may yet come from it: what treats it as missing meanwhile
-/// would leave a smart filter out of a result, or miss a plug-in it must not replace.
+/// would leave a smart filter out of a result, or miss a plug-in it must not replace. A context made for the interface
+/// thread ([`crate::jobs::JobCtx::for_interface_thread`]) gives up at its deadline and leaves the plug-in missing,
+/// as the result only shows pixels; any other waits until the load ends or the job is cancelled.
 #[cfg(not(target_arch = "wasm32"))]
 fn await_plugin(id: &str, ctx: &crate::jobs::JobCtx) -> Result<()> {
     let mut load = folder_load();
     while load.running && !load.kept.contains(id) && registry::get(id).is_none() {
         ctx.check()?;
-        load = FOLDER_ENDED.wait_timeout(load, std::time::Duration::from_millis(100)).unwrap_or_else(|e| e.into_inner()).0;
+        let mut slice = std::time::Duration::from_millis(100);
+        if let Some(deadline) = ctx.plugin_deadline() {
+            match deadline.checked_duration_since(std::time::Instant::now()).filter(|left| !left.is_zero()) {
+                Some(left) => slice = slice.min(left),
+                None => break,
+            }
+        }
+        load = FOLDER_ENDED.wait_timeout(load, slice).unwrap_or_else(|e| e.into_inner()).0;
     }
     Ok(())
 }

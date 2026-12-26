@@ -26,7 +26,8 @@ installed at startup and whenever the preference changes (native builds only; th
 from bytes). A folder that takes more than 2 s does not hold up startup; `plugin.list` reports
 `"loading": true` until it answers. Meanwhile whatever needs a plug-in that is not installed yet
 (running or removing it, a smart filter's re-render, `plugin.install` with `"replace": false`) waits
-for the folder.
+for the folder. The exception is a dialog that reads the pixels below a smart filter (Filter Gallery,
+Liquify): it waits at most 2 s in all and then leaves the missing plug-in out of those pixels.
 
 Plug-ins are installed **per process**, not per document. A smart filter recorded from a plug-in
 (`{"command": "plugin.run", "params": {"id", "params"}}`) re-runs on re-render while that plug-in is
