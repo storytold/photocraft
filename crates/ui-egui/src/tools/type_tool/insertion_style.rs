@@ -149,6 +149,17 @@ fn keep_requested_font(style: &mut photocraft_doc::text::CharStyle, chosen: &pho
     style.variations.clone_from(&chosen.variations);
 }
 
+/// Runs a command that changes no character at the caret, so the style chosen there for the characters typed next stays.
+pub(crate) fn run_keeping_caret_style(app: &mut PhotocraftApp, command: &str, params: serde_json::Value) -> Result<(), String> {
+    let kept = pending(app).cloned();
+    app.run(command, params)?;
+    if let (Some(mut kept), Some(st)) = (kept, app.session.active()) {
+        kept.revision = st.revision;
+        app.ui.type_insertion_style = Some(kept);
+    }
+    Ok(())
+}
+
 /// Keeps pending choices after a character change at the same caret. Metrics just written to the
 /// document are inherited from it, and pending overrides for other metrics stay in the layer's own units.
 pub(super) fn rebase(app: &mut PhotocraftApp, mut kept: TypeInsertionStyle, props: &serde_json::Value) {
@@ -238,9 +249,27 @@ fn remember_range(app: &mut PhotocraftApp, a: usize, b: usize) {
     if runs.is_empty() {
         return;
     }
+    let paragraph = Some(photocraft_engine::type_cmds::paragraph_style_at(t, ba));
     let character_styles =
         doc.text_styles.character.iter().filter(|sheet| runs.iter().any(|(_, style)| style.style_sheet == Some(sheet.id))).cloned().collect();
-    app.ui.styled_text_clipboard = Some(StyledTextClipboard { text, runs, character_styles });
+    let resolution_dpi = doc.resolution_dpi;
+    app.ui.styled_text_clipboard = Some(StyledTextClipboard { text, runs, character_styles, paragraph, resolution_dpi });
+}
+
+/// The first copied character's style and its paragraph's, for Paste Text Attributes. Between documents of different
+/// resolutions the lengths keep their size in pixels, so their points are converted (#28248); automatic leading stays
+/// automatic.
+pub(crate) fn attributes_to_paste(app: &PhotocraftApp) -> (Option<photocraft_doc::text::CharStyle>, Option<photocraft_doc::text::ParagraphStyle>) {
+    use photocraft_engine::canvas_geom;
+    let Some(clip) = &app.ui.styled_text_clipboard else { return (None, None) };
+    let mut character = clip.runs.first().map(|(_, style)| style.clone());
+    let mut paragraph = clip.paragraph.clone();
+    let target = app.session.active().map_or(clip.resolution_dpi, |st| st.doc.resolution_dpi);
+    if let Some(k) = canvas_geom::type_points_ratio(clip.resolution_dpi, target) {
+        character.iter_mut().for_each(|style| canvas_geom::scale_char_points(style, k));
+        paragraph.iter_mut().for_each(|style| canvas_geom::scale_paragraph_points(style, k));
+    }
+    (character, paragraph)
 }
 
 /// When `text` still matches the in-app styled copy, its character runs for a paste at `start`.
@@ -647,6 +676,10 @@ mod bare_caret_toggle_keys_tests;
 #[cfg(test)]
 #[path = "styled_text_clipboard_tests.rs"]
 mod styled_text_clipboard_tests;
+
+#[cfg(test)]
+#[path = "paste_attributes_resolution_tests.rs"]
+mod paste_attributes_resolution_tests;
 
 #[cfg(test)]
 #[path = "missing_glyph_runs_tests.rs"]

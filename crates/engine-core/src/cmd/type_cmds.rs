@@ -122,9 +122,13 @@ fn check_auto_leading(p: &Value) -> std::result::Result<(), String> {
     }
 }
 
-/// The `check_params` hook: an `autoLeading` outside 0 to 500 % is refused before a floating selection drops, so a
-/// refused call changes nothing and adds no History step. The commands check it again when they run (direct callers).
+/// The `check_params` hook: an `autoLeading` outside 0 to 500 %, or a `paragraph` to paste that cannot be
+/// applied, is refused before a floating selection drops, so a refused call changes nothing and adds no History step.
+/// The commands check it again when they run (direct callers).
 pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == "type.pasteTextAttributes" {
+        return check_pasted_paragraph(p).map_err(|m| bad(id, m));
+    }
     if !matches!(id, "type.create" | "type.createSelection" | "type.setStyle" | "type.edit") {
         return Ok(());
     }
@@ -869,7 +873,7 @@ pub fn style_range(t: &mut TextLayer, a: usize, b: usize, f: &dyn Fn(&mut CharSt
 }
 
 /// The style of the paragraph at byte `at`: the last paragraph run starting at or before it.
-fn paragraph_style_at(t: &TextLayer, at: usize) -> ParagraphStyle {
+pub fn paragraph_style_at(t: &TextLayer, at: usize) -> ParagraphStyle {
     let mut start = 0usize;
     let mut style = ParagraphStyle::default();
     for r in t.paragraph_runs() {
@@ -1899,7 +1903,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             params: Box::leak(
                 format!(
-                    r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"fromLayer":id? (copy character attributes from another type layer),"fromRange":[startChar,endChar]? (character range on fromLayer; default first char),"style":object? (character attributes object),"metricsAsShown":bool=false, {CHAR_PARAMS}}}"##
+                    r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"fromLayer":id? (copy the character and paragraph attributes from another type layer),"fromRange":[startChar,endChar]? (character range on fromLayer, whose first character and its paragraph are the source; default first char),"style":object? (character attributes object),"paragraph":{{"align":"left|center|right|justify|justifyLeft|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"hyphenate":bool}}? (applied to every paragraph the range touches, or the caret's for an empty range; each key given wins over fromLayer's, null leaves it),"metricsAsShown":bool=false, {CHAR_PARAMS}}}"##
                 )
                 .into_boxed_str(),
             ),
@@ -2052,11 +2056,78 @@ fn step_size(s: &mut Session, p: &Value, up: bool, step: SizeStep) -> Result<Val
     info(s, &json!({ "layer": id.0 }))
 }
 
-/// Applies copied character attributes to the target type layer's selected range without changing
-/// any characters (#19578). With no attributes (plain clipboard text) or an explicit empty range
-/// (bare caret), the target keeps its existing attributes and records no edit.
+/// The paragraph attributes a paste of text attributes carries, as the command's `paragraph` object (#28246). Lists,
+/// auto leading, direction and the link to a named paragraph style are not part of it.
+pub fn pasted_paragraph(style: &ParagraphStyle) -> Value {
+    let align = match style.align {
+        TextAlign::Left => "left",
+        TextAlign::Center => "center",
+        TextAlign::Right => "right",
+        TextAlign::JustifyLeft => "justifyLeft",
+        TextAlign::JustifyCenter => "justifyCenter",
+        TextAlign::JustifyRight => "justifyRight",
+        TextAlign::JustifyAll => "justifyAll",
+    };
+    json!({
+        "align": align,
+        "firstLineIndent": style.first_line_indent_pt,
+        "startIndent": style.start_indent_pt,
+        "endIndent": style.end_indent_pt,
+        "spaceBefore": style.space_before_pt,
+        "spaceAfter": style.space_after_pt,
+        "hyphenate": style.hyphenate,
+    })
+}
+
+/// Validates the `paragraph` object of `type.pasteTextAttributes`: only the keys of [`pasted_paragraph`], each a value
+/// the command can apply. A null leaves that attribute as it is.
+fn check_pasted_paragraph(p: &Value) -> std::result::Result<(), String> {
+    let paragraph = match p.get("paragraph") {
+        None | Some(Value::Null) => return Ok(()),
+        Some(v) => v.as_object().ok_or("`paragraph` must be an object")?,
+    };
+    for (key, value) in paragraph {
+        let expected = match key.as_str() {
+            "align" => {
+                let known = ["left", "center", "right", "justify", "justifyLeft", "justifyCenter", "justifyRight", "justifyAll"];
+                (!value.as_str().is_some_and(|v| known.contains(&v))).then(|| format!("one of {}", known.join(", ")))
+            }
+            "firstLineIndent" | "startIndent" | "endIndent" | "spaceBefore" | "spaceAfter" => {
+                f32p(&Value::Object(paragraph.clone()), key).is_none().then(|| "a number of points".to_string())
+            }
+            "hyphenate" => (!value.is_boolean()).then(|| "true or false".to_string()),
+            _ => return Err(format!("`paragraph.{key}` is not an attribute this command pastes")),
+        };
+        if let Some(expected) = expected.filter(|_| !value.is_null()) {
+            return Err(format!("`paragraph.{key}` must be {expected}"));
+        }
+    }
+    Ok(())
+}
+
+/// The character style of the first copied character of `src`, and its paragraph's attributes.
+fn copied_attributes(src: &TextLayer, p: &Value) -> (CharStyle, Value) {
+    let first = p.get("fromRange").and_then(Value::as_array).and_then(|r| r.first()).and_then(Value::as_u64).unwrap_or(0) as usize;
+    let at = Some(byte_at(&src.text, first)).filter(|at| *at < src.text.len()).unwrap_or(0);
+    let mut end = 0usize;
+    let mut style = CharStyle::default();
+    for run in src.char_runs() {
+        style = run.style;
+        end = end.saturating_add(run.len);
+        if at < end {
+            break;
+        }
+    }
+    (style, pasted_paragraph(&paragraph_style_at(src, at)))
+}
+
+/// Applies copied text attributes to the target type layer without changing any characters: the character attributes
+/// to the selected range (#19578), the paragraph attributes to every paragraph the range touches (#28246). An explicit
+/// empty range (bare caret) takes the paragraph attributes only. With no attributes (plain clipboard text) the target
+/// keeps its own and records no edit.
 fn paste_text_attributes(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "type.pasteTextAttributes";
+    check_pasted_paragraph(p).map_err(|m| bad(CMD, m))?;
     let ids = format_targets(s, p)?;
     let first = *ids.first().ok_or_else(|| EngineError::Other("select a type layer".into()))?;
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
@@ -2064,46 +2135,67 @@ fn paste_text_attributes(s: &mut Session, p: &Value) -> Result<Value> {
         check_text_unlocked(doc, *id)?;
     }
 
-    // Explicit empty range [i, i] (bare caret): keep today's behaviour without editing.
-    let explicit_empty = p.get("range").and_then(Value::as_array).is_some_and(|r| {
+    let caret = p.get("range").and_then(Value::as_array).is_some_and(|r| {
         r.len() == 2
             && match (r[0].as_u64(), r[1].as_u64()) {
                 (Some(a), Some(b)) => a == b,
                 _ => false,
             }
     });
-    if explicit_empty {
+
+    // Source 1: another type layer's first copied character (`fromRange`, default char 0) and its paragraph.
+    let copied = match p.get("fromLayer").and_then(Value::as_u64) {
+        Some(src_id) => {
+            let src_layer = doc.layer(LayerId(src_id)).ok_or(EngineError::NoLayer(LayerId(src_id)))?;
+            let LayerContent::Text(src) = &src_layer.content else {
+                return Err(bad(CMD, format!("fromLayer {src_id} is not a type layer")));
+            };
+            Some(copied_attributes(src, p))
+        }
+        None => None,
+    };
+    let (source, copied_paragraph) = copied.unzip();
+    let mut paragraph = copied_paragraph.unwrap_or_else(|| json!({}));
+    for (key, value) in p.get("paragraph").and_then(Value::as_object).into_iter().flatten().filter(|(_, v)| !v.is_null()) {
+        paragraph[key] = value.clone();
+    }
+    let paragraph = Some(paragraph).filter(|v| apply_para_props(&mut ParagraphStyle::default(), v));
+    let paste_paragraph = |t: &mut TextLayer, a: usize, b: usize| {
+        if let Some(paragraph) = &paragraph {
+            style_paragraphs(t, a, b, &|st| {
+                apply_para_props(st, paragraph);
+            });
+        }
+    };
+
+    if caret {
+        if paragraph.is_some() && p.get("layers").is_some() && p.get("layer").is_none() {
+            return Err(bad(CMD, "an empty `range` is a caret in one layer: give `layer`, not `layers`"));
+        }
+        // A paragraph that has the attributes already records no edit.
+        let changes = paragraph.as_ref().is_some_and(|paragraph| {
+            let Some(LayerContent::Text(t)) = doc.layer(first).map(|l| &l.content) else { return false };
+            let own = paragraph_style_at(t, range_param(&t.text, p).0);
+            let mut after = own.clone();
+            apply_para_props(&mut after, paragraph);
+            after != own
+        });
+        if changes {
+            with_text_targets(s, p, "Paste Text Attributes", |t, (a, b)| {
+                paste_paragraph(t, a, b);
+                Ok(())
+            })?;
+        }
         return info(s, &json!({ "layer": first.0 }));
     }
 
-    // Source 1: another type layer's character style at fromRange[0] (default char 0).
-    let copied_style = if let Some(src_id) = p.get("fromLayer").and_then(Value::as_u64) {
-        let src_layer = doc.layer(LayerId(src_id)).ok_or(EngineError::NoLayer(LayerId(src_id)))?;
-        let LayerContent::Text(src) = &src_layer.content else {
-            return Err(bad(CMD, format!("fromLayer {src_id} is not a type layer")));
-        };
-        let char_idx = p.get("fromRange").and_then(Value::as_array).and_then(|r| r.first()).and_then(Value::as_u64).unwrap_or(0) as usize;
-        let byte_idx = byte_at(&src.text, char_idx);
-        let runs = src.char_runs();
-        let mut at = 0usize;
-        let mut found = None;
-        for r in &runs {
-            let end = at.saturating_add(r.len);
-            if byte_idx < end {
-                found = Some(r.style.clone());
-                break;
-            }
-            at = end;
-        }
-        Some(found.or_else(|| runs.into_iter().next().map(|r| r.style)).unwrap_or_default())
-    } else {
-        None
-    };
-
-    if let Some(source) = copied_style {
+    if let Some(source) = source {
         let ids = with_text_targets(s, p, "Paste Text Attributes", |t, (a, b)| {
             if a < b {
                 style_range(t, a, b, &|st| *st = source.clone());
+            }
+            if a < b || t.text.is_empty() {
+                paste_paragraph(t, a, b);
             }
             Ok(())
         })?;
@@ -2134,8 +2226,9 @@ fn paste_text_attributes(s: &mut Session, p: &Value) -> Result<Value> {
         check_char_metrics(style_props).map_err(|m| bad(CMD, m))?;
     }
     let mut probe = CharStyle::default();
-    if !apply_char_props(&mut probe, style_props) {
-        // Clipboard text carried no character attributes: keep the selection's attributes.
+    let styles_characters = apply_char_props(&mut probe, style_props);
+    if !styles_characters && paragraph.is_none() {
+        // Clipboard text carried no attributes: keep the selection's.
         return info(s, &json!({ "layer": first.0 }));
     }
     let clear_features = style_props.get("features").and_then(Value::as_object).is_some();
@@ -2151,7 +2244,7 @@ fn paste_text_attributes(s: &mut Session, p: &Value) -> Result<Value> {
             style_props.clone()
         };
         check_char_metrics(&props).map_err(|m| bad(CMD, m))?;
-        if a < b {
+        if styles_characters && a < b {
             style_range(t, a, b, &|st| {
                 if clear_features {
                     st.features.clear();
@@ -2161,6 +2254,9 @@ fn paste_text_attributes(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 apply_char_props(st, &props);
             });
+        }
+        if a < b || t.text.is_empty() {
+            paste_paragraph(t, a, b);
         }
         Ok(())
     })?;
@@ -2184,6 +2280,9 @@ mod rotate_roman_tests;
 mod scale_zero_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path = "type_paste_paragraph_attributes_tests.rs"]
+mod type_paste_paragraph_attributes_tests;
 #[cfg(test)]
 #[path = "type_paste_text_attributes_tests.rs"]
 mod type_paste_text_attributes_tests;

@@ -333,7 +333,8 @@ pub const EDIT_CLEAR: &str = "edit.clear";
 pub const SHOW_ALTERNATES: &str = "type.showAlternatesForSelection";
 
 /// The type edit menu's Paste Text Attributes row: applies copied character attributes to the
-/// selected characters without changing the text (#19578).
+/// selected characters (#19578) and the copied paragraph's to their paragraphs, or to the caret's (#28246), without
+/// changing the text.
 pub const PASTE_TEXT_ATTRIBUTES: &str = "type.pasteTextAttributes";
 
 /// The right-click menu while a Type Mask tool edits its mask text (#12084): the type edit rows
@@ -3028,20 +3029,25 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str, editing: b
                 return Err(tl!("The Type editor could not paste").into());
             }
         }
-        // #19578: apply copied character attributes to the selection without changing characters;
-        // the edit stays live and coalesces into the edit session's history state.
+        // #19578: apply copied character attributes to the selection without changing characters, and the copied
+        // paragraph's to every paragraph it touches or the caret's (#28246); the edit stays live and coalesces into
+        // the edit session's history state.
         PASTE_TEXT_ATTRIBUTES if editing => {
             let mut p = crate::type_tool::formatting_params(app).ok_or("No type to format")?;
+            let (character, paragraph) = crate::type_tool::insertion_style::attributes_to_paste(app);
             if let Some([start, end]) = crate::type_tool::selected_range(app) {
                 p["range"] = json!([start, end]);
-                if let Some((_, style)) = app.ui.styled_text_clipboard.as_ref().and_then(|c| c.runs.first()) {
+                if let Some(style) = &character {
                     p["style"] = pasted_char_style_json(style);
                 }
             } else {
                 let caret = app.ui.text_edit.as_ref().map_or(0, |e| e.caret);
                 p["range"] = json!([caret, caret]);
             }
-            app.run(PASTE_TEXT_ATTRIBUTES, p)?;
+            if let Some(paragraph) = &paragraph {
+                p["paragraph"] = photocraft_engine::type_cmds::pasted_paragraph(paragraph);
+            }
+            crate::type_tool::insertion_style::run_keeping_caret_style(app, PASTE_TEXT_ATTRIBUTES, p)?;
         }
         // #19575: Clear deletes the selected characters as the Delete key does; the edit stays live.
         EDIT_CLEAR if app.ui.text_edit.is_some() => clear_selected_text(app)?,
@@ -3743,7 +3749,13 @@ mod type_edit_menu_paste_attributes_tests {
             ed.anchor = 2;
             ed.caret = 2;
         }
-        app.ui.styled_text_clipboard = Some(StyledTextClipboard { text: "wrold".into(), runs: vec![(5, regular_style)], character_styles: Vec::new() });
+        app.ui.styled_text_clipboard = Some(StyledTextClipboard {
+            text: "wrold".into(),
+            runs: vec![(5, regular_style)],
+            character_styles: Vec::new(),
+            paragraph: None,
+            resolution_dpi: 72.0,
+        });
         assert!(available(&app, &menu, PASTE_TEXT_ATTRIBUTES));
 
         // Select All and choose Paste Text Attributes: Faux Bold clears, characters stay, edit stays live.
@@ -3761,7 +3773,8 @@ mod type_edit_menu_paste_attributes_tests {
 
         // Plain clipboard text with no runs keeps the selection's attributes.
         app.run("type.setStyle", json!({"layer": layer, "fauxBold": true})).unwrap();
-        app.ui.styled_text_clipboard = Some(StyledTextClipboard { text: "plain".into(), runs: Vec::new(), character_styles: Vec::new() });
+        app.ui.styled_text_clipboard =
+            Some(StyledTextClipboard { text: "plain".into(), runs: Vec::new(), character_styles: Vec::new(), paragraph: None, resolution_dpi: 72.0 });
         assert!(open_here(&mut app, Tool::Type, [150.0, 100.0]));
         choose(&mut app, &ctx, PASTE_TEXT_ATTRIBUTES);
         assert!(app.ui.canvas_tool_menu.is_none(), "reopened menu handled Paste Text Attributes");

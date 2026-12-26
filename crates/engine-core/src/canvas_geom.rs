@@ -120,27 +120,16 @@ pub(crate) fn set_resolution(doc: &mut Document, dpi: f32) {
 /// compensating transform. Box, path and transform are in pixels and stay; tracking and kerning
 /// (1/1000 em) and auto leading (a multiple of the size) follow the size.
 pub(crate) fn retarget_type_resolution(doc: &mut Document, dpi: f32) {
-    // The text engine lays out a resolution that isn't a positive number at 72 ppi.
-    let effective = |d: f32| if d.is_finite() && d > 0.0 { f64::from(d) } else { 72.0 };
     let old = std::mem::replace(&mut doc.resolution_dpi, dpi);
-    let k = effective(old) / effective(dpi);
-    if !(k.is_finite() && k > 0.0) || k == 1.0 {
-        return;
-    }
+    let Some(k) = type_points_ratio(old, dpi) else { return };
     crate::image_cmds::for_each_layer(&mut doc.layers, &mut |l| {
         let LayerContent::Text(t) = &mut l.content else { return };
         t.size_pt = point_size(t.size_pt, k);
         for r in &mut t.runs {
-            let st = &mut r.style;
-            st.size_pt = point_size(st.size_pt, k);
-            st.leading_pt = st.leading_pt.map(|v| point_size(v, k));
-            st.baseline_shift_pt = grown(st.baseline_shift_pt, k);
+            scale_char_points(&mut r.style, k);
         }
         for p in &mut t.paragraphs {
-            let st = &mut p.style;
-            for v in [&mut st.first_line_indent_pt, &mut st.start_indent_pt, &mut st.end_indent_pt, &mut st.space_before_pt, &mut st.space_after_pt] {
-                *v = grown(*v, k);
-            }
+            scale_paragraph_points(&mut p.style, k);
         }
         retag_text(dpi, t);
     });
@@ -163,6 +152,28 @@ pub(crate) fn retarget_type_resolution(doc: &mut Document, dpi: f32) {
             };
             *v = serde_json::json!(scaled);
         }
+    }
+}
+
+/// What points at `old` ppi are multiplied by to keep their size in pixels at `new` ppi; `None` when nothing changes.
+/// The text engine lays out a resolution that isn't a positive number at 72 ppi.
+pub fn type_points_ratio(old: f32, new: f32) -> Option<f64> {
+    let effective = |d: f32| if d.is_finite() && d > 0.0 { f64::from(d) } else { 72.0 };
+    let k = effective(old) / effective(new);
+    (k.is_finite() && k > 0.0 && k != 1.0).then_some(k)
+}
+
+/// Multiplies the lengths in points of a character style by `k`. Automatic leading stays automatic.
+pub fn scale_char_points(st: &mut photocraft_doc::text::CharStyle, k: f64) {
+    st.size_pt = point_size(st.size_pt, k);
+    st.leading_pt = st.leading_pt.map(|v| point_size(v, k));
+    st.baseline_shift_pt = grown(st.baseline_shift_pt, k);
+}
+
+/// Multiplies the lengths in points of a paragraph style by `k`.
+pub fn scale_paragraph_points(st: &mut photocraft_doc::text::ParagraphStyle, k: f64) {
+    for v in [&mut st.first_line_indent_pt, &mut st.start_indent_pt, &mut st.end_indent_pt, &mut st.space_before_pt, &mut st.space_after_pt] {
+        *v = grown(*v, k);
     }
 }
 
