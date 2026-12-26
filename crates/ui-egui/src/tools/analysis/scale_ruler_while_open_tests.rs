@@ -51,7 +51,11 @@ fn an_exposed_drag_updates_only_pixel_length_and_ok_restores_the_tool() {
     let original = app.session.active().unwrap().doc.measurement.ruler;
     open(&mut app);
     assert_eq!(app.ui.tool, Tool::Ruler);
-    assert!(app.ctx().text_edit_focused(), "the form opens with the keyboard in Pixel Length");
+    let focused = |app: &PhotocraftApp| app.ctx().memory(|m| m.focused());
+    let field = focused(&app).expect("the form opens with the keyboard in a field");
+    testing::raw_frame(&mut app, vec![egui::Event::Text("7".into())]);
+    testing::shown(&mut app);
+    assert_eq!(fields(&app).number("pixelLength"), Some(7.0), "that field is Pixel Length: typing goes there");
     let primary = CanvasHost::primary(&app, 0);
     assert!(scale_ruler_on(&app, primary));
     assert!(!scale_ruler_on(&app, CanvasHost { idx: 0, window: Some(99), view: 0 }));
@@ -59,7 +63,7 @@ fn an_exposed_drag_updates_only_pixel_length_and_ok_restores_the_tool() {
     assert!(testing::in_gesture(&app), "the visible canvas claims the modal ruler drag");
     let f = fields(&app);
     assert_eq!((f.number("pixelLength"), f.number("logicalLength"), f.text("units")), (Some(200.0), Some(3.5), Some("cm")));
-    assert!(app.ctx().text_edit_focused(), "the admitted canvas press leaves keyboard focus in the form");
+    assert_eq!(focused(&app), Some(field), "the admitted canvas press leaves the keyboard in Pixel Length");
     testing::release(&mut app, TO, Modifiers::NONE);
     assert!(app.canvas_tools.analysis.scale.line.is_some(), "the temporary line stays while the form is open");
     let ctx = app.ctx().clone();
