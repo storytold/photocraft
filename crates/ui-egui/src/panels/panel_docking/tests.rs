@@ -104,7 +104,7 @@ fn window_panel_ids_drive_the_workspace() {
             minimized(a, "layers") && !is_front(a, "layers")
         }),
         row("window.panel.layers", json!({}), |a| is_front(a, "layers") && !minimized(a, "layers")),
-        // The Type panels' ids: the style panels and Glyphs toggle; Character and Paragraph only show.
+        // The Type panels' ids toggle like the Window menu's (#32348).
         row("type.panels.characterStyles", json!({}), |a| is_front(a, "characterStyles")),
         row("type.panels.characterStyles", json!({}), |a| !is_shown(a, "characterStyles")),
         row("type.panels.paragraphStyles", json!({}), |a| is_front(a, "paragraphStyles")),
@@ -112,9 +112,12 @@ fn window_panel_ids_drive_the_workspace() {
         row("type.panels.glyphs", json!({}), |a| is_front(a, "glyphs")),
         row("type.panels.glyphs", json!({}), |a| !is_shown(a, "glyphs")),
         row("type.panels.character", json!({}), |a| is_front(a, "character")),
-        row("type.panels.character", json!({}), |a| is_front(a, "character")),
-        row("type.panels.paragraph", json!({}), |a| is_front(a, "paragraph")),
-        row("type.panels.paragraph", json!({}), |a| is_front(a, "paragraph")),
+        // Character and Paragraph share a group: the one behind comes to the front and closes nothing.
+        row("type.panels.paragraph", json!({}), |a| is_front(a, "paragraph") && is_shown(a, "character")),
+        row("type.panels.character", json!({}), |a| is_front(a, "character") && is_shown(a, "paragraph")),
+        row("type.panels.character", json!({}), |a| !is_shown(a, "character")),
+        row("type.panels.paragraph", json!({"show": true}), |a| is_front(a, "paragraph")),
+        row("type.panels.paragraph", json!({}), |a| !is_shown(a, "paragraph")),
         // Windows: float, minimize and restore the window, the shared action form, and `ui.dock`.
         row("window.panel.float", json!({"panel": "properties", "x": 50, "y": 70, "width": 330, "height": 410}), |a| floating(a, "properties")),
         row("window.panel.minimize", json!({"panel": "properties", "minimized": true}), |a| minimized(a, "properties")),
