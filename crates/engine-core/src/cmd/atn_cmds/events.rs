@@ -511,6 +511,7 @@ pub(super) const EVENTS: &[Event] = &[
         from: super::steps_render::flare_from,
         to: super::steps_render::flare_to,
     },
+    Event { code: "", name: "decoRenderFlame", label: "Flame", ids: &["filter.render.flame"], from: super::steps_flame::from, to: super::steps_flame::to },
     stylize_event!("FndE", "findEdges", "Find Edges", "filter.stylize.findEdges"),
     stylize_event!("Slrz", "solarize", "Solarize", "filter.stylize.solarize"),
     stylize_event!("Fct ", "facet", "Facet", "filter.pixelate.facet"),

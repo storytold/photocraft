@@ -48,6 +48,7 @@ mod steps_direct_adjustments;
 mod steps_distort;
 mod steps_doc;
 mod steps_droplet;
+mod steps_flame;
 mod steps_frame_section;
 mod steps_gallery;
 mod steps_gradient;
@@ -272,3 +273,6 @@ mod levels_auto_entry_tests;
 #[cfg(test)]
 #[path = "atn_cmds/canvas_size_default_anchor_tests.rs"]
 mod canvas_size_default_anchor_tests;
+
+#[cfg(test)]
+mod flame_tests;
