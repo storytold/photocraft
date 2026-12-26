@@ -168,6 +168,7 @@ fn pause_menu_item(app: &mut PhotocraftApp, action: &PlayRef, from: usize, id: &
     }
     let defaults = json!({});
     authorize_owned(app, command, &defaults, app.session.authorize, app.automation_input)?;
+    crate::filter_dialog::refuse_recorded_warp_text(app, command, &defaults)?;
     app.session.precheck(command, &defaults).map_err(|error| error.to_string())?;
     let receiver = app.session.active().and_then(|st| st.active_layer);
     let doc = app.session.active().map(|st| st.doc.id);
@@ -593,6 +594,8 @@ impl ActionRunner for ShellRunner<'_> {
         let id = step.command.as_str();
         let p = self.resolved.take().unwrap_or_else(|| step.params.clone());
         let interactive = self.interactive;
+        // Steps run on the session directly, also after a pause in which a text edit may have ended.
+        crate::type_tool::tell_edited_layer(self.app);
         // A Stop shows its message or ends the playback (`stop_step`). Agents keep the headless
         // semantics of the engine command.
         if id == photocraft_engine::atn_cmds::STOP_MESSAGE && interactive {

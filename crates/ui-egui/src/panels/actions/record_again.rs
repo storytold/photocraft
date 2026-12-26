@@ -71,6 +71,7 @@ pub(super) fn open(app: &mut PhotocraftApp, action: usize, step: usize) -> Resul
     authorize(app, &held, COMMAND, &held.selection)?;
     authorize(app, &held, &held.command, &target.params)?;
     let resolved = photocraft_engine::actions_cmds::playback_params(&app.session, &held.command, &target.params).map_err(|e| e.to_string())?;
+    crate::filter_dialog::refuse_recorded_warp_text(app, &held.command, &target.params)?;
     app.session.precheck(&held.command, &resolved).map_err(|e| e.to_string())?;
     let dialog = super::open_recorded_editor(app, &held.command, &target.params)?;
     // The editor files its OK for `check` instead of closing, so a refusal reaches the caller and the editor stays.

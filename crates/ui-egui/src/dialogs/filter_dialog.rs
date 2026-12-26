@@ -1518,10 +1518,28 @@ fn refuse_locked_warp_text(app: &mut PhotocraftApp, params: &Value) -> Result<()
     Err(message.into())
 }
 
-/// Warp Text for a recorded step, played or recorded again: OK runs the step, so the layers its own `params` target
-/// decide, not the ones a menu entry would change.
+/// The settings that name the layers a Warp Text step changes.
+const WARP_TARGETS: [&str; 3] = ["layer", "layers", "range"];
+
+/// The [`WARP_TARGETS`] a recorded step's `params` set.
+fn own_warp_targets(params: &Value) -> Map<String, Value> {
+    WARP_TARGETS.iter().filter_map(|key| params.get(key).filter(|value| !value.is_null()).map(|value| ((*key).to_owned(), value.clone()))).collect()
+}
+
+/// The alert of [`refuse_locked_warp_text`] for a recorded step of `command`, played or recorded again. OK runs the
+/// step, so the layers its own `params` name decide; a step that names none changes the ones a menu entry would.
+/// Asked before the engine's precheck, which refuses without an alert while a selection floats.
+pub(crate) fn refuse_recorded_warp_text(app: &mut PhotocraftApp, command: &str, params: &Value) -> Result<(), String> {
+    if command != "type.warpText" {
+        return Ok(());
+    }
+    let menu = if own_warp_targets(params).is_empty() { crate::type_tool::formatting_params(app) } else { None };
+    refuse_locked_warp_text(app, menu.as_ref().unwrap_or(params))
+}
+
+/// Opens Warp Text for a recorded step on the layers its own `params` name.
 pub(crate) fn open_recorded_warp_text(app: &mut PhotocraftApp, params: &Value) -> Result<DialogId, String> {
-    refuse_locked_warp_text(app, params)?;
+    refuse_recorded_warp_text(app, "type.warpText", params)?;
     open_as(app, "type.warpText", previews("type.warpText"), None, Some(params))
 }
 
@@ -1576,12 +1594,15 @@ fn open_as(
     }
     let mut fields = fields(app, command, &params);
     if let Some(recorded) = recorded {
-        const TARGETS: [&str; 3] = ["layer", "layers", "range"];
-        let own: Map<String, Value> =
-            TARGETS.iter().filter_map(|key| recorded.get(key).filter(|value| !value.is_null()).map(|value| ((*key).to_owned(), value.clone()))).collect();
+        let own = own_warp_targets(recorded);
         if !own.is_empty() {
-            for key in TARGETS.into_iter().chain(["coalesce"]) {
+            for key in WARP_TARGETS {
                 fields.remove(key);
+            }
+            // A step on the text being edited stays part of that edit, so cancelling the edit takes it back too.
+            let edited = app.session.edited_text_layer.map(|id| id.0);
+            if edited.is_none() || own.get("layer").and_then(Value::as_u64) != edited {
+                fields.remove("coalesce");
             }
             overlay(&params, &own, &mut fields);
         }
@@ -2949,6 +2970,14 @@ pub(crate) fn preview_document_for_target(
     }
     s.set_inline_job_ctx(cancel.cloned());
     let doc_id = proxy.id;
+    // A locked position was asked about when the dialog opened, and OK asks again. This copy doesn't know which text is
+    // being edited, which passes the lock, so it shows the warp without asking (#32434).
+    if command == "type.warpText" {
+        let locked: Vec<_> = proxy.walk().iter().filter(|(_, _, l)| l.locks.position).map(|(_, _, l)| l.id).collect();
+        for id in locked {
+            proxy.layer_mut(id)?.locks.position = false;
+        }
+    }
     s.add_document(proxy, None);
     // Bitmap's Output resolution resamples the image: the preview keeps the canvas's size and
     // resolution, so its dots and halftone screen show at their printed size (#5559).
@@ -2962,10 +2991,6 @@ pub(crate) fn preview_document_for_target(
         s.select_layer(id).ok()?;
     }
     s.active_mut()?.channel_view.target = target;
-    // The lock was asked when the dialog opened; only a text being edited names its layer and passes it.
-    if command == "type.warpText" {
-        s.edited_text_layer = p.get("layer").and_then(Value::as_u64).map(photocraft_doc::LayerId);
-    }
     // The composite of a Multichannel document is every ink, for the filters that run on them all (#27246).
     if target == photocraft_engine::channel_cmds::ChannelTarget::Composite
         && photocraft_engine::channel_cmds::INK_FILTERS.contains(&command)
