@@ -356,8 +356,38 @@ fn widest_indented_line(l: &photocraft_text::TextLayout, text: &str, paragraphs:
         .fold(0.0, f32::max)
 }
 
+/// The room the widest left-aligned list item of `t` needs to stay on its lines in a box, where its
+/// text starts further from its marker than in point text (#31460): measured in a box too wide to
+/// wrap it. 0 without such an item.
+fn widest_list_line(t: &TextLayer, paragraphs: &[ParagraphRun], dpi: f32) -> f32 {
+    const UNBOUNDED_PX: f32 = 1.0e5;
+    if !paragraphs.iter().any(|p| p.style.list.is_some() && p.style.align == TextAlign::Left) {
+        return 0.0;
+    }
+    let mut wide = t.clone();
+    // A Block without its box is no Block yet: in this one it would scale up to fill it.
+    wide.dynamic = None;
+    wide.shape = TextShape::Box { x: 0.0, y: 0.0, width: UNBOUNDED_PX, height: UNBOUNDED_PX };
+    let run_ends: Vec<usize> = paragraphs
+        .iter()
+        .scan(0usize, |end, run| {
+            *end = end.saturating_add(run.len);
+            Some(*end)
+        })
+        .collect();
+    let l = layout_at(dpi, &wide);
+    l.lines
+        .iter()
+        .filter_map(|line| {
+            let style = &paragraphs.get(run_ends.partition_point(|&end| end <= line.range.start).min(paragraphs.len() - 1))?.style;
+            (style.list.is_some() && style.align == TextAlign::Left).then_some(line.x1 + style.end_indent_pt * l.px_per_pt)
+        })
+        .fold(0.0, f32::max)
+}
+
 /// Turns point text into paragraph text in a box that holds it as it stands; returns the box in the text space it had.
-pub(crate) fn point_to_box(t: &mut TextLayer, dpi: f32) -> Value {
+/// With `hang_lists`, the box has room for the text of list items, which a box sets further in.
+pub(crate) fn point_to_box(t: &mut TextLayer, dpi: f32, hang_lists: bool) -> Value {
     let l = layout_at(dpi, t);
     let size_px = t.char_runs().iter().map(|r| r.style.size_pt).fold(t.size_pt, f32::max) * dpi / 72.0;
     let paragraphs = t.paragraph_runs();
@@ -388,7 +418,9 @@ pub(crate) fn point_to_box(t: &mut TextLayer, dpi: f32) -> Value {
         0.0
     };
     // Keep the existing width floor and some slack for typing.
-    let width = ((x1 - x0).max(1.0) + indents).max(full_width) + (size_px * 0.5).max(4.0);
+    let listed = if hang_lists { widest_list_line(t, &paragraphs, dpi) } else { 0.0 };
+    // A list item needs an em of room beside its marker to have its text there.
+    let width = (((x1 - x0).max(1.0) + indents).max(full_width) + (size_px * 0.5).max(4.0)).max(if listed > 0.0 { listed + size_px } else { 0.0 });
     let text_height = (y1 - y0).max(1.0);
     let probe_height = text_height + size_px * 0.5;
     let x = match ps.align {
@@ -428,7 +460,7 @@ pub(crate) fn point_to_box(t: &mut TextLayer, dpi: f32) -> Value {
 
 fn to_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = convert_targets(s, p, paragraph_refusal).map_err(EngineError::Other)?;
-    let boxes = with_texts(s, &ids, "Convert to Paragraph Text", |t, dpi| Ok(point_to_box(t, dpi)))?;
+    let boxes = with_texts(s, &ids, "Convert to Paragraph Text", |t, dpi| Ok(point_to_box(t, dpi, true)))?;
     Ok(json!({"box": boxes.get(lead_index(s, &ids)), "layers": id_list(&ids)}))
 }
 

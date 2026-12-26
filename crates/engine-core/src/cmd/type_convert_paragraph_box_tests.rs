@@ -59,3 +59,21 @@ fn smaller_text_gets_a_shorter_box_and_multiline_text_still_fits() {
     let (multiline, _) = convert("Hello World\nThird?\nA final line", 48);
     assert!(small < single && single < multiline, "{small}, {single}, {multiline}");
 }
+
+#[test]
+fn a_list_item_still_fits_one_line_in_its_new_box() {
+    // In a box a list's text starts further from its marker (#31460); narrow type needs that most.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 640, "height": 480, "resolution": 72})).unwrap();
+    let result = s.execute("type.create", json!({"x": 100, "y": 200, "text": "One list item long enough to hang", "size": 48})).unwrap();
+    let id = LayerId(result["layer"].as_u64().unwrap());
+    s.execute("type.setStyle", json!({"horizontalScale": 30, "list": "numbered"})).unwrap();
+    s.execute("type.convertToParagraphText", json!({})).unwrap();
+    let (paragraph, _) = text_and_ink(&s, id);
+    assert!(paragraph.paragraphs.iter().all(|p| p.style.list.is_some()));
+    let after = super::layout_at(72.0, paragraph);
+    assert!(after.clusters[0].x > 48.0, "the text starts at the distance it has in a box");
+    assert_eq!(after.lines.len(), 1);
+    // A wrapped line would be cut by the box, not counted.
+    assert!(!after.overflows(&paragraph.text), "the new box must keep the whole item");
+}

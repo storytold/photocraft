@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::ops::Range;
 
 use parley::{Alignment, AlignmentOptions, FontFeatures, Layout, LayoutContext, PositionedLayoutItem, StyleProperty};
-use photocraft_doc::text::{CharStyle, ParagraphStyle, TextAlign, TextDirection};
+use photocraft_doc::text::{CharStyle, ListMarker, ParagraphStyle, TextAlign, TextDirection};
 
 use super::area::{AreaPasses, LineMetrics, MAX_AREA_PASSES, area_metrics, break_area, tight_room};
 use super::hyphen::{Hyphens, LineEnd, MAX_HYPHEN_REBREAKS, SOFT_HYPHEN};
@@ -20,9 +20,16 @@ use super::{Env, FORCED_LINE_BREAK, Flow, LRM, RLM, RunBrush, Slot, VClass};
 use crate::fonts::FontDb;
 use crate::layout::DEFAULT_TAB_STOP_PT;
 
-/// The space between a list marker and the paragraph's text (a figure space, about an en wide).
+/// The space between a list marker and the paragraph's text (a figure space, about an en wide;
+/// `Para::hang_list` widens it).
 /// No break is allowed after it (see `Para::shape`), which would leave the marker alone on its line.
 const LIST_MARKER_GAP: char = '\u{2007}';
+
+/// How far from its marker's start a list item's text starts, in ems of its first character
+/// (#31460): measured in the reference application at 18 px, 24 px after a bullet and 34 px after
+/// a one-digit number. A marker too wide for that keeps [`LIST_MARKER_GAP`] before the text.
+const BULLET_INDENT_EM: f32 = 24.0 / 18.0;
+const NUMBER_INDENT_EM: f32 = 34.0 / 18.0;
 
 /// How far (shaped px) a line's text and hyphen may pass the width the line was broken at and
 /// still count as fitting: rounding in the sums, not room.
@@ -379,6 +386,9 @@ pub(super) struct Para<'a> {
     /// The list marker after it (#6725), with its gap; empty when the paragraph is no list item.
     /// It is drawn, but it is not part of the layer's text: no caret stops in it.
     marker: String,
+    /// The width the list marker and its gap take, where the item's other lines hang under its
+    /// text (see `hang_list`), and the letter spacing (shaped px) that gives the gap that width.
+    list_indent: Option<(f32, f32)>,
     ptext: String,
     synthetic_small_caps: Vec<(Range<usize>, f32)>,
     /// Offsets in the paragraph text of the spaces standing in for tabs.
@@ -467,6 +477,7 @@ impl<'a> Para<'a> {
             content_end,
             prefix,
             marker,
+            list_indent: None,
             ptext,
             synthetic_small_caps,
             tabs,
@@ -491,6 +502,85 @@ impl<'a> Para<'a> {
         para.break_scale = para.horizontal_break_scale();
         para.roman = para.roman_ranges();
         para
+    }
+
+    /// Hangs a list item's wrapped lines under its text (#31460): the marker and its gap take a
+    /// fixed width, which becomes the indent of every line but the first. The first line still
+    /// starts at the paragraph's own indents, and the stored style keeps them. Only for left-aligned,
+    /// left-to-right, horizontal box text; other lists and nested items keep their lines at the
+    /// paragraph's indent, as does an item whose box would leave its text less than an em.
+    pub(super) fn hang_list(&mut self, lcx: &mut LayoutContext<RunBrush>, fcx: &mut parley::FontContext) {
+        let env = self.env;
+        let Some(list) = self.ps.list.as_ref().filter(|l| l.tier == 0) else { return };
+        let em = match list.marker {
+            ListMarker::Bullet { .. } => BULLET_INDENT_EM,
+            ListMarker::Numbered { .. } => NUMBER_INDENT_EM,
+        };
+        let text = env.text.get(self.start..self.content_end).unwrap_or("");
+        // A right-to-left marker or text can take the marker's gap along to its right. A tab goes to
+        // its stop from where the marker ends, which a paragraph's own hanging indent counts on.
+        if self.marker.is_empty()
+            || crate::digits::starts_rtl(&self.marker)
+            || crate::digits::starts_rtl(text)
+            || (self.first_indent < 0.0 && text.contains('\t'))
+            || !env.is_box
+            || env.vertical
+            || self.prefix != LRM
+            || self.ps.align != TextAlign::Left
+        {
+            return;
+        }
+        let st = self.first_style();
+        let px = st.size_pt * env.k;
+        let (shaped, drawn) = self.lead_advance(lcx, fcx);
+        let fixed = env.whole_pixel.map_or(em * px, |step| (em * px / step).round() * step);
+        // A paragraph's own hanging indent keeps its other lines where they are when it is wider.
+        let width = fixed.max(drawn).max(-self.first_indent);
+        let indent = self.indent_start + self.first_indent + width;
+        let avail = env.box_rect.2 - indent - self.indent_end;
+        let spacing = letter_spacing(st, px, false) + width / self.break_scale - shaped;
+        // Not finite with extreme sizes or indents.
+        if !(avail >= px && avail.is_finite() && spacing.is_finite()) {
+            return;
+        }
+        self.list_indent = Some((width, spacing));
+        self.indent_start = indent;
+        self.first_indent = -width;
+        self.avail = Some(avail);
+    }
+
+    /// The advance of the direction mark and the list marker with its gap: as shaped, and as drawn
+    /// with horizontal scale and whole-pixel spacing.
+    fn lead_advance(&self, lcx: &mut LayoutContext<RunBrush>, fcx: &mut parley::FontContext) -> (f32, f32) {
+        let env = self.env;
+        let lead = self.text_of(0..self.lead());
+        let mut b = lcx.ranged_builder(fcx, lead, 1.0, false);
+        for p in style_props(self.first_style(), env.k, &self.fallback, self.si0 as u32, env.small_caps[self.si0], env.vertical) {
+            b.push_default(p);
+        }
+        b.push(StyleProperty::LetterSpacing(0.0), 0..self.prefix.len());
+        for (range, size) in self.synthetic_small_caps.iter().filter(|(range, _)| range.end <= lead.len()) {
+            b.push(StyleProperty::FontSize(*size), range.clone());
+        }
+        let mut layout = b.build(lead);
+        layout.break_all_lines(None);
+        let scale = effective_horizontal_scale(self.first_style());
+        let (mut shaped, mut drawn) = (0.0, 0.0);
+        for line in layout.lines() {
+            for run in line.runs() {
+                for cluster in run.visual_clusters() {
+                    let advance = cluster.advance() * scale;
+                    shaped += cluster.advance();
+                    drawn += env.whole_pixel.map_or(advance, |step| (advance / step).round() * step);
+                }
+            }
+        }
+        (shaped, drawn)
+    }
+
+    /// The width the list marker and its gap take, where the item's other lines hang under its text.
+    pub(super) fn list_indent(&self) -> Option<f32> {
+        self.list_indent.map(|(width, _)| width)
     }
 
     fn roman_ranges(&self) -> Vec<(Range<usize>, f32, f32, usize)> {
@@ -702,6 +792,9 @@ impl<'a> Para<'a> {
         if !self.marker.is_empty() {
             b.push(StyleProperty::TextWrapMode(parley::style::TextWrapMode::NoWrap), self.prefix.len()..self.lead());
         }
+        if let Some((_, spacing)) = self.list_indent {
+            b.push(StyleProperty::LetterSpacing(spacing), self.lead() - LIST_MARKER_GAP.len_utf8()..self.lead());
+        }
         // The list marker, in the paragraph's first style, stands upright or turns as that style
         // sets its text.
         if env.vertical && !self.marker.is_empty() {
@@ -837,7 +930,10 @@ impl<'a> Para<'a> {
 
     /// The widths of the tabs on the broken lines of `layout`.
     fn tab_widths(&self, layout: &Layout<RunBrush>) -> Vec<TabWidth> {
-        tab_widths(layout, &self.tabs, self.env.styles, self.indent_start, self.first_indent, self.tab_px)
+        // The room a list marker is shaped with counts at the paragraph's largest horizontal scale:
+        // the pen after it is where the item's text is drawn.
+        let short = self.list_indent().map_or(0.0, |width| width * (1.0 - effective_horizontal_scale(self.first_style()) / self.break_scale));
+        tab_widths(layout, &self.tabs, self.env.styles, self.indent_start, self.first_indent + short, self.tab_px)
     }
 
     /// Shapes and breaks the paragraph into lines (and area slots).
