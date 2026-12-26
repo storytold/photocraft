@@ -1012,6 +1012,7 @@ impl PhotocraftApp {
         if self.type_layout.as_ref().is_some_and(|((doc, ..), _)| !ids.iter().any(|id| id.0 == *doc)) {
             self.type_layout = None;
         }
+        self.ui.drawn_work_paths.retain(|id, _| ids.contains(id));
         self.ui.type_size_overrides.retain(|source, _| documents.iter().any(|document| document.source() == *source));
         // So does a document's Pattern Preview Tile Bounds choice, which a document reopened under its id doesn't take (#18315).
         self.ui.view.tile_bounds_hidden.retain(|(id, source)| documents.iter().any(|document| document.doc.id == *id && document.source() == *source));

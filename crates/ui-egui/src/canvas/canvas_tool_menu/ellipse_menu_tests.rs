@@ -261,53 +261,79 @@ fn path_mode_opens_the_menu_and_acts_on_the_shape_drawn_last() {
             }
         }
 
-        // An edit that moves no anchor ends it as well.
+        // An edit that moves no anchor ends it as well. The selection just made is not part of the check.
         h.state_mut().run("select.deselect", json!({})).unwrap();
         h.state_mut().run("path.setOperation", json!({"subpaths": [1], "op": "subtract"})).unwrap();
         assert_eq!(live(&path_entries(&mut h, tool)), with_path("Fill Path…", "Stroke Path…"), "{tool:?}");
     }
 }
 
-/// #33967: a drawn shape of several components counts as one: alone it is the whole path, after another it
-/// is taken as a whole.
+/// Whether the menu has a row called `label`.
+fn has(entries: &[Value], label: &str) -> bool {
+    entries.iter().any(|e| e["label"] == json!(label))
+}
+
+/// #33967: a preset the Custom Shape tool can't join into one component counts as one shape: alone it is
+/// the whole path, after another it is taken as a whole.
 #[test]
 fn a_drawn_shape_of_several_components_stays_one_shape() {
     let mut h = path_mode(Tool::EllipseShape);
-    draw(h.state_mut(), [20.0, 20.0], [80.0, 80.0]);
-    draw(h.state_mut(), [110.0, 20.0], [170.0, 80.0]);
-    let app = h.state_mut();
-    let st = app.session.active().unwrap();
-    let (doc, path) = (st.doc.id, st.doc.work_path.clone().unwrap());
-    // As the Custom Shape tool leaves it for a preset it can't join into one component.
-    app.ui.drawn_work_paths.insert(doc, (path.clone(), 0));
-    let has = |entries: &[Value], label: &str| entries.iter().any(|e| e["label"] == json!(label));
+    let crescent = |h: &mut Harness<'static, Box<PhotocraftApp>>| {
+        let app = h.state_mut();
+        app.ui.presets_ui.custom_shape = "Crescent Moon".into();
+        app.ui.tool = Tool::CustomShape;
+        draw(app, [110.0, 20.0], [170.0, 80.0]);
+        app.ui.tool = Tool::EllipseShape;
+        app.session.active().unwrap().doc.work_path.clone().unwrap()
+    };
+    assert!(crescent(&mut h).components().len() > 1, "the preset stays several components");
     assert!(has(&path_entries(&mut h, Tool::EllipseShape), "Fill Path…"));
 
-    draw(h.state_mut(), [20.0, 110.0], [80.0, 170.0]);
-    let app = h.state_mut();
-    let path = app.session.active().unwrap().doc.work_path.clone().unwrap();
-    app.ui.drawn_work_paths.insert(doc, (path, 1));
+    h.state_mut().run("path.delete", json!({"name": "work"})).unwrap();
+    draw(h.state_mut(), [20.0, 20.0], [80.0, 80.0]);
+    let count = crescent(&mut h).subpaths.len();
     assert!(has(&path_entries(&mut h, Tool::EllipseShape), "Fill Subpath…"));
     let ctx = h.ctx.clone();
     super::choose(h.state_mut(), &ctx, "path.fill");
     confirm_hosted(h.state_mut(), &ctx);
     let params = h.state().session.journal.iter().rev().find(|(id, _)| id == "path.fill").map(|(_, p)| p.clone()).expect("the row ran");
-    assert_eq!(params["subpaths"], json!([1, 2]));
+    assert_eq!(params["subpaths"], json!((1..count).collect::<Vec<_>>()));
 }
 
-/// A Pen path being drawn wasn't measured in Path mode: no menu, with the Work Path active too.
+/// #33967: drawing in another document keeps this one's Subpath rows; Undo of the shape ends them.
+#[test]
+fn the_shape_drawn_last_is_kept_per_document_until_undo() {
+    let mut h = path_mode(Tool::EllipseShape);
+    for x in [10.0, 70.0, 130.0] {
+        draw(h.state_mut(), [x, 20.0], [x + 50.0, 70.0]);
+    }
+    let app = h.state_mut();
+    app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
+    draw(app, [20.0, 20.0], [80.0, 80.0]);
+    assert!(app.session.set_active(0));
+    h.run_steps(3);
+    assert!(has(&path_entries(&mut h, Tool::EllipseShape), "Fill Subpath…"));
+
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.state().session.active().unwrap().doc.work_path.as_ref().unwrap().subpaths.len(), 2);
+    assert!(has(&path_entries(&mut h, Tool::EllipseShape), "Fill Path…"));
+}
+
+/// A Pen path being drawn wasn't measured in Path mode: no menu, with the Work Path active or no path.
 #[test]
 fn path_mode_opens_no_menu_while_a_pen_path_is_drawn() {
-    for tool in [Tool::EllipseShape, Tool::Line] {
+    for (tool, with_path) in [(Tool::EllipseShape, true), (Tool::EllipseShape, false), (Tool::Line, true), (Tool::Line, false)] {
         let mut app = pixel_layer();
-        work_path(&mut app);
-        app.ui.selected_path = Some("work".into());
+        if with_path {
+            work_path(&mut app);
+            app.ui.selected_path = Some("work".into());
+        }
         app.ui.tool_options.shape_mode = VectorMode::Path;
-        assert!(open_here(&mut app, tool, [10.0, 10.0]), "{tool:?}: with the Work Path");
+        assert!(open_here(&mut app, tool, [10.0, 10.0]), "{tool:?}, Work Path {with_path}");
         app.ui.canvas_tool_menu = None;
         pen_clicks(&mut app, &[(5.0, 5.0), (25.0, 5.0)]);
         app.ui.tool = tool;
-        assert!(!open_here(&mut app, tool, [10.0, 10.0]), "{tool:?}: with a Pen path being drawn");
+        assert!(!open_here(&mut app, tool, [10.0, 10.0]), "{tool:?}, Work Path {with_path}: a Pen path is being drawn");
     }
 }
 

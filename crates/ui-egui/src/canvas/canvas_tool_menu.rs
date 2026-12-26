@@ -1181,8 +1181,9 @@ fn path_mode_without_path(tool: Tool) -> bool {
 }
 
 /// The subpaths Fill Subpath… and Stroke Subpath… act on in the Ellipse's and Line's Path mode menu:
-/// the shape a shape tool just added to a Work Path that already held another (#33967). `None` once
-/// the path changed otherwise, by Undo too, or with one shape: the rows then act on the whole path.
+/// the shape a shape tool just added to a Work Path that already held another (#33967). `None` with
+/// one shape, or while the path is not the one that shape left, after Undo of the shape too: the rows
+/// then act on the whole path.
 fn drawn_subpaths(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<Vec<usize>> {
     if !path_mode_without_path(menu.tool)
         || app.ui.tool_options.shape_mode != craft::draw::ui::VectorMode::Path
@@ -3129,8 +3130,9 @@ fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, com
         return Ok(());
     }
     // The shape menu's fill rows act on the active layer, not on a path. Over a pixel layer, where
-    // they stay live (#13705), there is no path to name: they run as they are, and the command
-    // reports the layer it can't use, as New Guides From Shape does there.
+    // they stay live (#13705; not for the Ellipse and the Line in Path mode, #33967), there is no path
+    // to name: they run as they are, and the command reports the layer it can't use, as New Guides
+    // From Shape does there.
     if shape_tool_menu(menu.tool) && matches!(command, "path.style.copyFill" | "path.style.pasteFill") {
         app.run(command, json!({}))?;
         return Ok(());
