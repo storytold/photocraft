@@ -45,7 +45,7 @@ fn confirmed_reset_on_quit_overrides_the_final_tool_save_but_cancel_keeps_it() {
 
         // No frame runs after these changes: the real shutdown path must save them first.
         h.state_mut().ui.tool = Tool::Eraser;
-        h.state_mut().ui.tool_options.tolerance = 72.0;
+        h.state_mut().ui.tool_options.magic_wand_tolerance = 72.0;
         eframe::App::on_exit(h.state_mut().as_mut());
         drop(h);
         let reopened = PhotocraftApp::new(photocraft_engine::Session::new(), crate::testing::services_over(&files));
@@ -53,10 +53,10 @@ fn confirmed_reset_on_quit_overrides_the_final_tool_save_but_cancel_keeps_it() {
         assert_eq!(reopened.session.prefs().file_handling.recent_files, ["example.psd"]);
         if confirmed {
             assert_ne!(reopened.ui.tool, Tool::Eraser);
-            assert_eq!(reopened.ui.tool_options.tolerance, ToolOptions::default().tolerance);
+            assert_eq!(reopened.ui.tool_options.magic_wand_tolerance, ToolOptions::default().magic_wand_tolerance);
         } else {
             assert_eq!(reopened.ui.tool, Tool::Eraser);
-            assert_eq!(reopened.ui.tool_options.tolerance, 72.0);
+            assert_eq!(reopened.ui.tool_options.magic_wand_tolerance, 72.0);
         }
     }
 }
