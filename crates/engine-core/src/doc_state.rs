@@ -246,6 +246,19 @@ impl DocState {
         self.history.trim_with(&self.inputs.doc, &snaps)
     }
 
+    /// After a step that [`History::record`] recorded in non-linear history with later states in front of it, adds the
+    /// state [`History::stand_in_for_current`] describes for the current document. The state keeps the symmetry in
+    /// force, as every state does, and the history is trimmed to its limits. Returns whether it added the state.
+    pub fn add_stand_in_state(&mut self) -> bool {
+        if !self.history.stand_in_for_current(self.doc.clone()) {
+            return false;
+        }
+        let stand_in = self.history.past_len().checked_sub(1).and_then(|i| self.history.row_id(i));
+        symmetry_cmds::state_made(self, stand_in, self.symmetry.clone());
+        self.trim_history();
+        true
+    }
+
     /// Pixel bytes of the document, the tiles only its history holds and the tiles only its
     /// History panel snapshots and open type edit's steps hold; embedded smart object contents
     /// count too.
