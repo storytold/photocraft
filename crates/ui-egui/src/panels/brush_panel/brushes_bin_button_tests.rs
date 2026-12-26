@@ -85,12 +85,17 @@ fn the_bin_deletes_the_clicked_preset_and_keeps_the_others() {
 
 #[test]
 fn the_bin_deletes_the_highlighted_row_and_not_the_loaded_preset() {
-    // A click with the command key and a right-click move the highlight without loading the preset.
+    // Clicks with the command key (Gamma joins the selection, Alpha leaves it) and a right-click move the highlight
+    // without loading the preset.
     for (button, modifiers) in [(PointerButton::Primary, Modifiers::COMMAND), (PointerButton::Secondary, Modifiers::NONE)] {
         let mut h = panel_over(PresetView::List, &["Alpha", "Beta", "Gamma"]);
         click_row(&mut h, "Alpha");
         let gamma = rows(&h, "Gamma")[0];
         click_with(&mut h, gamma, button, modifiers);
+        if modifiers.command {
+            let alpha = rows(&h, "Alpha")[0];
+            click_with(&mut h, alpha, button, modifiers);
+        }
         h.key_press(egui::Key::Escape);
         h.run_steps(3);
         assert_eq!(h.state().session.tools.current_preset.as_deref(), Some("Alpha"), "{button:?}: Alpha stays loaded");
