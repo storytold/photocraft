@@ -180,7 +180,9 @@ do not necessarily add one history entry each. For undoable edits, use `command_
 `{"id":"edit.undo","params":{}}` once per undoable history entry added, inspecting history
 as you recover. In the desktop app an open transform, crop or dropped-patch box takes
 `edit.undo` for its own step and leaves the history unchanged; when the history did not
-change, use `history.undo` (and `history.redo`) to step the document. Undo does not roll back files written to disk. If a reply-budget error says
+change, use `history.undo` (and `history.redo`) to step the document, but that discards the
+box's uncommitted change and `history.redo` does not bring it back, so commit or deliberately
+cancel the box first. Undo does not roll back files written to disk. If a reply-budget error says
 the current step may have completed, inspect its effects before retrying or undoing it.
 
 Before experiments, use `command_run` with `image.duplicate` and `{}` params, or
