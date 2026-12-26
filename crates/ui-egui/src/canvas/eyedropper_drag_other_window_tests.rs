@@ -178,6 +178,143 @@ fn a_quick_release_takes_the_other_windows_colour_once_its_frame_arrives() {
     }
 }
 
+/// With Alt the other window's colour goes to the background (#28261), during the drag and also when the release comes
+/// before B's frame; a background changed meanwhile stays.
+#[test]
+fn an_alt_drag_onto_another_window_puts_its_colour_in_the_background() {
+    for (quick, changed) in [(false, false), (true, false), (true, true)] {
+        let mut desktop = Desktop::new();
+        desktop.h.state_mut().ui.views[0].zoom = 0.5;
+        desktop.steps(2);
+        let foreground = desktop.h.state().session.tools.foreground;
+        let a = desktop.at(false, [250.0, 200.0]);
+        desktop.event(false, Event::PointerMoved(a));
+        let viewport = desktop.viewport(false);
+        desktop.host.borrow_mut().focused = Some(viewport);
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::ALT };
+        desktop.event(false, button(a, true));
+        near(desktop.h.state().session.tools.background, RED);
+        let b = desktop.at(true, [150.0, 150.0]);
+        let from_a = desktop.in_a(b);
+        desktop.event(false, Event::PointerMoved(from_a));
+        if !quick {
+            desktop.answer_screenshots();
+            desktop.event(false, Event::PointerMoved(from_a));
+            near(desktop.h.state().session.tools.background, shown_in_b(b));
+        }
+        desktop.event(false, button(from_a, false));
+        // The tool gets the release a pass later: without these passes B's frame would be there first.
+        desktop.steps(2);
+        if changed {
+            desktop.h.state_mut().run("tools.setColors", json!({"background": "#112233"})).unwrap();
+        }
+        desktop.answer_screenshots();
+        desktop.steps(2);
+        let expected = if changed { [17.0 / 255.0, 34.0 / 255.0, 51.0 / 255.0] } else { shown_in_b(b) };
+        near(desktop.h.state().session.tools.background, expected);
+        assert_eq!(desktop.h.state().session.tools.foreground, foreground, "the foreground stays");
+    }
+}
+
+/// A colour waiting for B's frame belongs to the swatch it was released for: with Quick Mask on by the time the frame
+/// arrives, or the colour model the swatch was picked as changed, the same RGBA is another swatch and stays as it is.
+#[test]
+fn a_waiting_colour_leaves_a_swatch_of_another_bank_or_model_alone() {
+    for quick_mask in [false, true] {
+        let mut desktop = Desktop::new();
+        desktop.h.state_mut().ui.views[0].zoom = 0.5;
+        desktop.steps(2);
+        let a = desktop.at(false, [250.0, 200.0]);
+        desktop.event(false, Event::PointerMoved(a));
+        let viewport = desktop.viewport(false);
+        desktop.host.borrow_mut().focused = Some(viewport);
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::ALT };
+        desktop.event(false, button(a, true));
+        let b = desktop.at(true, [150.0, 150.0]);
+        let from_a = desktop.in_a(b);
+        desktop.event(false, Event::PointerMoved(from_a));
+        desktop.event(false, button(from_a, false));
+        desktop.steps(2);
+        let background = desktop.h.state().session.tools.background;
+        if quick_mask {
+            desktop.h.state_mut().run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+        } else {
+            let [r, g, b, _] = background;
+            desktop.h.state_mut().run("tools.setColors", json!({"background": [r, g, b, 1.0], "backgroundHsb": [0.0, 0.0, 50.0]})).unwrap();
+        }
+        let swatches = |desktop: &Desktop| {
+            let tools = &desktop.h.state().session.tools;
+            (tools.foreground, tools.background, tools.model_roles)
+        };
+        let kept = swatches(&desktop);
+        desktop.answer_screenshots();
+        desktop.steps(2);
+        assert_eq!(swatches(&desktop), kept, "the waiting colour is dropped (Quick Mask {quick_mask})");
+    }
+}
+
+/// In Quick Mask, targeting an alpha channel swaps only the pair put aside: the waiting colour still lands.
+#[test]
+fn a_waiting_colour_lands_in_quick_mask_after_an_alpha_channel_is_targeted() {
+    let mut desktop = Desktop::new();
+    desktop.h.state_mut().ui.views[0].zoom = 0.5;
+    let app = desktop.h.state_mut();
+    app.run("channel.new", json!({"name": "Alpha 1"})).unwrap();
+    app.run("channel.target", json!({"channel": "composite"})).unwrap();
+    app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    desktop.steps(2);
+    let a = desktop.at(false, [250.0, 200.0]);
+    desktop.event(false, Event::PointerMoved(a));
+    let viewport = desktop.viewport(false);
+    desktop.host.borrow_mut().focused = Some(viewport);
+    desktop.button(false, a, true);
+    let b = desktop.at(true, [150.0, 150.0]);
+    let from_a = desktop.in_a(b);
+    desktop.event(false, Event::PointerMoved(from_a));
+    desktop.button(false, from_a, false);
+    desktop.steps(2);
+    let waiting = desktop.h.state().session.tools.foreground;
+    assert!(!desktop.h.state().session.tools.mask_swatches_active());
+    desktop.h.state_mut().run("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+    desktop.answer_screenshots();
+    desktop.steps(2);
+    let tools = &desktop.h.state().session.tools;
+    assert!(tools.quick_mask_on && tools.mask_swatches_active(), "the alpha channel is still targeted");
+    // Quick Mask keeps greys: B's is not A's.
+    assert_ne!(tools.foreground, waiting, "B's colour landed");
+}
+
+/// A quick release over the drag's own scroll bar comes before any frame of its window: the colour lands once it arrives.
+#[test]
+fn a_quick_release_outside_the_image_area_takes_the_colour_once_the_frame_arrives() {
+    for modifiers in [Modifiers::NONE, Modifiers::ALT] {
+        let mut desktop = Desktop::new();
+        desktop.h.state_mut().ui.views[0].zoom = 0.5;
+        desktop.steps(2);
+        let a = desktop.at(false, [250.0, 200.0]);
+        desktop.event(false, Event::PointerMoved(a));
+        let viewport = desktop.viewport(false);
+        desktop.host.borrow_mut().focused = Some(viewport);
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+        desktop.event(false, button(a, true));
+        let host = CanvasHost { idx: 0, window: Some(desktop.a), view: 0 };
+        let rect = ToolHost::shown_space(&desktop.h.ctx, host.canvas_id()).unwrap().view.rect;
+        let bar = pos2(rect.center().x, rect.max.y + 4.0);
+        desktop.event(false, button(bar, false));
+        // The tool gets the release a pass later: without these passes the frame would be there first.
+        desktop.steps(2);
+        let swatch = |desktop: &Desktop| {
+            let tools = &desktop.h.state().session.tools;
+            if modifiers.alt { tools.background } else { tools.foreground }
+        };
+        near(swatch(&desktop), RED);
+        desktop.answer_screenshots();
+        desktop.steps(2);
+        let shown = drawn(false, bar.x as usize, bar.y as usize);
+        near(swatch(&desktop), [shown.r(), shown.g(), shown.b()].map(|v| f32::from(v) / 255.0));
+    }
+}
+
 /// Windows on displays of different scales report their places in different units: B's place in its own points lies
 /// inside A's rect here, but off A on the desktop. On a Mac both report the desktop's points.
 #[test]
