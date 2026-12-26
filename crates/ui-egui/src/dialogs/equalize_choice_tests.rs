@@ -61,6 +61,38 @@ fn cancel_keeps_the_last_ok_choice() {
     assert_eq!(shown(&app, id), json!(ENTIRE), "Cancel remembers nothing");
 }
 
+/// A smart object takes only the selected area: the dialog opens on it, so OK unchanged records the smart filter, and
+/// the entire image, refused there, is not remembered.
+#[test]
+fn a_smart_object_opens_on_the_choice_it_can_run() {
+    let mut app = setup();
+    let ctx = app.ctx().clone();
+    let id = open(&mut app);
+    app.framework.dialogs.set_json_field(&ctx, id, KEY, json!(SELECTED)).unwrap();
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 20, "height": 30})).unwrap();
+    let filters = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        match &st.doc.layer(st.active_layer.unwrap()).unwrap().content {
+            photocraft_doc::LayerContent::Smart(sm) => sm.smart_filters.len(),
+            _ => panic!("not a smart object"),
+        }
+    };
+    let id = open(&mut app);
+    app.framework.dialogs.set_json_field(&ctx, id, KEY, json!(ENTIRE)).unwrap();
+    let _ = crate::dialogs::confirm(&mut app, &ctx, id);
+    assert_eq!(filters(&app), 0, "the engine refuses the entire image");
+    let last = app.ctx().data(|d| d.get_temp::<bool>(last_choice_id()));
+    assert_eq!(last, Some(true), "a refused choice is not remembered");
+    // The entire image was the last choice on a pixel layer.
+    app.ctx().data_mut(|d| d.insert_temp(last_choice_id(), false));
+    let id = open(&mut app);
+    assert_eq!(shown(&app, id), json!(SELECTED));
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    assert_eq!(filters(&app), 1, "OK unchanged records the smart filter");
+}
+
 #[test]
 fn the_command_default_is_still_selected_area_only() {
     let mut app = setup();

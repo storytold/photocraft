@@ -35,8 +35,13 @@ fn last_choice_id() -> egui::Id {
     egui::Id::unique("photocraft.equalize.last_choice")
 }
 
-/// The choice the dialog opens on: the last OK's in this app run, else the entire image.
+/// The choice the dialog opens on: the last OK's in this app run, else the entire image. On a smart
+/// object it is always the selected area, the only choice Equalize can record as a smart filter.
 fn opening_choice(app: &PhotocraftApp) -> &'static str {
+    let params = app.with_mask_target(COMMAND, json!({}));
+    if photocraft_engine::extra_cmds::equalize_needs_selected_area_only(&app.session, &params).unwrap_or(false) {
+        return SELECTED;
+    }
     match app.ctx().data(|d| d.get_temp::<bool>(last_choice_id())) {
         Some(true) => SELECTED,
         _ => ENTIRE,
@@ -133,13 +138,16 @@ pub fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label>
     Ok(())
 }
 
-/// OK: equalizes with the chosen scope and keeps the choice for the next opening in this app run.
+/// OK: equalizes with the chosen scope and, once that worked, keeps the choice for the next opening in
+/// this app run.
 pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let only = result.fields.text(KEY) != Some(ENTIRE);
-    // The app's own context, which `open` reads: a confirm over the control channel can pass another one.
-    app.ctx().data_mut(|d| d.insert_temp(last_choice_id(), only));
-    if let Err(e) = app.run(COMMAND, json!({ KEY: only })) {
-        crate::dialogs::alerts::report_error(app, e);
+    match app.run(COMMAND, json!({ KEY: only })) {
+        // The app's own context, which `open` reads: a confirm over the control channel can pass another one.
+        Ok(_) => app.ctx().data_mut(|d| {
+            d.insert_temp(last_choice_id(), only);
+        }),
+        Err(e) => crate::dialogs::alerts::report_error(app, e),
     }
 }
 
