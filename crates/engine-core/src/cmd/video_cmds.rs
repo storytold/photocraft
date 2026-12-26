@@ -504,9 +504,9 @@ fn load_frames_for(path: &str, fmt: photocraft_color::PixelFormat, opts: &photoc
                 continue;
             }
         }
-        let mut doc = crate::file_cmds::import_with_options(&name, &bytes, opts)?;
         // Animations and multi-page TIFFs were handled above. A folder is already a
-        // sequence, and single-frame GIFs and WebPs remain valid footage.
+        // sequence, and single-frame GIFs and WebPs remain valid footage. Refuse by name
+        // before decoding, so a large still is not decoded only to be thrown away.
         if replacing
             && f == p
             && format != Some(photocraft_formats::Format::WebP)
@@ -514,6 +514,7 @@ fn load_frames_for(path: &str, fmt: photocraft_color::PixelFormat, opts: &photoc
         {
             return Err(EngineError::Other(format!("Cannot replace footage: `{path}` is not part of a numbered series.")));
         }
+        let mut doc = crate::file_cmds::import_with_options(&name, &bytes, opts)?;
         // A Targa's alpha opens as a channel (as in Photoshop); a frame's alpha is transparency.
         if f.extension().is_some_and(|e| e.eq_ignore_ascii_case("tga")) {
             photocraft_io::tga_alpha_channel_to_transparency(&mut doc);

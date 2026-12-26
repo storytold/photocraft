@@ -22,6 +22,12 @@ fn replace_footage_requires_a_number_for_a_lone_still() {
     assert!(std::sync::Arc::ptr_eq(&doc, &after.doc));
     assert_eq!(after.history.past_len(), history);
 
+    // The name is refused before decoding: a still that cannot decode gets the same answer.
+    let broken = dir.path().join("broken.png");
+    std::fs::write(&broken, b"\x89PNG\r\n\x1a\n").unwrap();
+    let err = s.execute(cmd, json!({"path": broken})).unwrap_err().to_string();
+    assert!(err.contains("numbered series"), "{err}");
+
     // A folder is a sequence even when only one frame is present.
     assert_eq!(s.execute(cmd, json!({"path": folder})).unwrap()["frames"], 1);
     let numbered = folder.join("still01.png");
