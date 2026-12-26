@@ -276,9 +276,10 @@ pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
     }
     // Mosaic and Pointillize run with whole pixels: 10 px cells at k = 4 became 3 proxy px = 12 px.
     // Divide the size they run with evenly instead.
+    // In 32 bits, as the filters have it: 8.99999999 is 9 there.
     let whole: fn(f64) -> f64 = match command {
-        MOSAIC => f64::trunc,
-        "filter.pixelate.pointillize" => f64::round,
+        MOSAIC => |size| f64::from((size as f32).trunc()),
+        "filter.pixelate.pointillize" => |size| f64::from((size as f32).round()),
         _ => return k,
     };
     match params.get("cellSize").and_then(Value::as_f64) {
