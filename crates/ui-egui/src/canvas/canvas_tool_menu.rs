@@ -342,7 +342,7 @@ pub const SHOW_ALTERNATES: &str = "type.showAlternatesForSelection";
 
 /// Paste Text Attributes, in the type edit menu and in Edit › Paste Special: applies copied character attributes to the
 /// selected characters (#19578) and the copied paragraph's to their paragraphs, or to the caret's (#28246), without
-/// changing the text.
+/// changing the text. At a caret the copied character attributes wait for the characters typed next (#28247).
 pub const PASTE_TEXT_ATTRIBUTES: &str = "type.pasteTextAttributes";
 
 /// The right-click menu while a Type Mask tool edits its mask text (#12084): the type edit rows
@@ -3158,20 +3158,32 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str, editing: b
         PASTE_TEXT_ATTRIBUTES if editing => {
             let mut p = crate::type_tool::formatting_params(app).ok_or("No type to format")?;
             // Text without attributes (#28245) changes nothing, the edit's history name included. A bare caret takes
-            // the copied paragraph's attributes for its paragraph (#28246), and no character's.
+            // the copied paragraph's attributes for its paragraph (#28246), and the characters typed next the style.
             let Some((style, paragraph)) = crate::type_tool::insertion_style::copied_attributes(app)? else { return Ok(()) };
             if let Some([start, end]) = crate::type_tool::selected_range(app) {
                 p["range"] = json!([start, end]);
                 p["style"] = pasted_char_style_json(&style);
+                if let Some(paragraph) = &paragraph {
+                    p["paragraph"] = photocraft_engine::type_cmds::pasted_paragraph(paragraph);
+                }
+                crate::type_tool::insertion_style::run_keeping_caret_style(app, PASTE_TEXT_ATTRIBUTES, p)?;
             } else {
-                let Some(_) = paragraph else { return Ok(()) };
-                let caret = app.ui.text_edit.as_ref().map_or(0, |e| e.caret);
-                p["range"] = json!([caret, caret]);
+                // The copied paragraph's attributes go to the caret's paragraph (#28246).
+                let mut changed = false;
+                if let Some(paragraph) = &paragraph {
+                    changed = true;
+                    let caret = app.ui.text_edit.as_ref().map_or(0, |e| e.caret);
+                    p["range"] = json!([caret, caret]);
+                    p["paragraph"] = photocraft_engine::type_cmds::pasted_paragraph(paragraph);
+                    crate::type_tool::insertion_style::run_keeping_caret_style(app, PASTE_TEXT_ATTRIBUTES, p)?;
+                }
+                // #28247: the copied style waits for the characters typed next; no existing character changes.
+                changed |= crate::type_tool::insertion_style::paste_attributes_at_caret(app)?;
+                if !changed {
+                    // Nothing in the document changed: no history step to name.
+                    return Ok(());
+                }
             }
-            if let Some(paragraph) = &paragraph {
-                p["paragraph"] = photocraft_engine::type_cmds::pasted_paragraph(paragraph);
-            }
-            crate::type_tool::insertion_style::run_keeping_caret_style(app, PASTE_TEXT_ATTRIBUTES, p)?;
         }
         // #19575: Clear deletes the selected characters as the Delete key does; the edit stays live.
         EDIT_CLEAR if app.ui.text_edit.is_some() => clear_selected_text(app)?,
