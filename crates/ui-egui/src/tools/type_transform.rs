@@ -25,7 +25,8 @@ const PREVIEW_BASE: u64 = 1 << 37;
 /// screen points. Photoshop 2025, measured at 100 %: a drag from 35 pt off the glyphs moved the
 /// text without ending typing, one from 48 pt committed it instead. Kept under 40 pt, so a press
 /// 40 pt outside a paragraph box still commits the text (#7606). Beside a paragraph box the same press turns the box
-/// instead (#33075); measured at 15 and 20 pt, how much further out it still turns is not.
+/// instead (#33075); measured at 15 and 20 pt, how much further out it still turns is not. Below a box the task bar
+/// hangs about 30 pt down and takes the presses within its width, so there the turning zone ends at the bar's top edge.
 pub(crate) const MOVE_REACH_PT: f64 = 38.0;
 /// How far outside the text's sides a press with ⌘ held rotates it, in screen points; further out the press does
 /// nothing (production `ROTATE_PX`, type_transform.rs:213-216, 310-318).
