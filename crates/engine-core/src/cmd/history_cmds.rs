@@ -158,7 +158,13 @@ fn new_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     let (doc, layers) = match from {
         "mergedLayers" => {
             let fmt = st.doc.pixel_format();
-            one_layer(&st.doc, Layer::new("Merged Layers", LayerContent::Raster(crate::file_cmds::flattened(&st.doc, fmt))))
+            let mut merged = Layer::new("Merged Layers", LayerContent::Raster(crate::file_cmds::flattened(&st.doc, fmt)));
+            if st.doc.background().is_some_and(|bg| bg.visible) {
+                merged.name = "Background".into();
+                merged.locks.transparency = true;
+                merged.locks.position = true;
+            }
+            one_layer(&st.doc, merged)
         }
         "currentLayer" => {
             let layer = st.active_layer.and_then(|id| st.doc.layer(id)).ok_or_else(|| bad(CMD, "no active layer"))?;
@@ -333,3 +339,7 @@ pub fn specs() -> Vec<CommandSpec> {
         },
     ]
 }
+
+#[cfg(test)]
+#[path = "history_merged_snapshot_tests.rs"]
+mod history_merged_snapshot_tests;
