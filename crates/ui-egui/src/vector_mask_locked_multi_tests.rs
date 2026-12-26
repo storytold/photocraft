@@ -4,11 +4,11 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 
-/// The submenu's entries that can be picked.
-fn enabled(app: &PhotocraftApp) -> Vec<&'static str> {
+/// The submenu's entries that can be picked; a separator is a row without an id.
+fn enabled(app: &PhotocraftApp) -> Vec<String> {
     let rows: Vec<_> = crate::menus::menu_rows(app).into_iter().filter(|row| row.path == ["Layer", "Vector Mask"]).collect();
     assert!(!rows.is_empty());
-    rows.into_iter().filter(|row| row.enabled).map(|row| row.command.id).collect()
+    rows.into_iter().filter(|row| row.enabled && !row.command.id.is_empty()).map(|row| row.command.id).collect()
 }
 
 /// A pixel layer above the Background.
@@ -23,7 +23,7 @@ fn app() -> Box<PhotocraftApp> {
 fn lock_all_leaves_only_the_toggles_of_a_mask() {
     let mut app = app();
     let unlocked = enabled(&app);
-    assert!(unlocked.contains(&"layer.vectorMask.revealAll"));
+    assert!(unlocked.iter().any(|id| id == "layer.vectorMask.revealAll"));
     app.run("layer.lockLayers", json!({"transparency": true, "pixels": true, "position": true})).unwrap();
     assert_eq!(enabled(&app), unlocked, "the other locks");
     app.run("layer.lockLayers", json!({"all": true})).unwrap();
