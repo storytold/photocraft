@@ -150,8 +150,14 @@ fn other_modes_and_locked_transparency_keep_compositing() {
 /// the blend. Expected: the reference application's pixels for a grey and a green source over orange.
 #[test]
 fn special_blend_modes_scale_the_source_by_opacity_and_flow() {
+    for depth in [8u64, 16] {
+        special_blend_modes_match_the_reference(depth);
+    }
+}
+
+fn special_blend_modes_match_the_reference(depth: u64) {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": W, "height": H, "depth": 8, "mode": "rgb"})).unwrap();
+    s.execute("file.new", json!({"width": W, "height": H, "depth": depth, "mode": "rgb"})).unwrap();
     for (left, right) in [([128, 128, 128], [40, 160, 60]), ([200, 100, 50], [200, 100, 50])] {
         s.edit("setup", |doc, active| {
             let b = doc.bounds();
@@ -177,7 +183,8 @@ fn special_blend_modes_scale_the_source_by_opacity_and_flow() {
         ("vividLight", [200, 100, 50], [161, 118, 0]),
         ("linearLight", [200, 100, 50], [94, 138, 0]),
         ("hardMix", [255, 59, 0], [178, 106, 0]),
-        ("difference", [123, 23, 27], [176, 4, 14]),
+        // At 16 bit Difference fades the finished blend.
+        if depth == 16 { ("difference", [123, 57, 67], [176, 76, 26]) } else { ("difference", [123, 23, 27], [176, 4, 14]) },
         // Not one of the eight: the finished blend, faded (computed values).
         ("multiply", [140, 70, 35], [99, 78, 27]),
     ] {
@@ -191,8 +198,8 @@ fn special_blend_modes_scale_the_source_by_opacity_and_flow() {
             for (x, want, shown) in [(14, grey, shown[0]), (34, green, shown[1])] {
                 let got = layer_rgba(&doc, &s, x, 8);
                 let [r, g, b] = want.map(|v: u8| f32::from(v) / 255.0);
-                assert!(close(got, [r, g, b, 1.0], 3.1 / 255.0), "{mode}, {strength} 60 %, x {x}: {:?}, not {want:?}", got.map(|v| v * 255.0));
-                assert!(close(shown, got, 1e-6), "{mode}, {strength} 60 %, x {x}: the live stroke shows {shown:?}, not {got:?}");
+                assert!(close(got, [r, g, b, 1.0], 3.1 / 255.0), "{depth}-bit {mode}, {strength} 60 %, x {x}: {:?}, not {want:?}", got.map(|v| v * 255.0));
+                assert!(close(shown, got, 1e-6), "{depth}-bit {mode}, {strength} 60 %, x {x}: the live stroke shows {shown:?}, not {got:?}");
             }
             s.execute("edit.undo", json!({})).unwrap();
         }

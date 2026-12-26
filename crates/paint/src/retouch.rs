@@ -327,8 +327,9 @@ pub fn apply_coverage(
 /// the pixels at the per-pixel weight (a premultiplied mix, alpha included), so a transparent
 /// source pixel clears what is there instead of leaving it under the restored pixels. The special
 /// eight blend modes scale the source by the weight before the blend, as the Brush does (#33979),
-/// except on 32-bit targets and in Difference on 16-bit ones. Everything else, Normal mode under locked transparency or without
-/// alpha included, composites as [`apply_coverage`] does.
+/// except on 32-bit targets and in Difference on 16-bit ones (the Brush still scales there,
+/// #34331). Everything else, Normal mode under locked transparency or without alpha included,
+/// composites as [`apply_coverage`] does.
 #[allow(clippy::too_many_arguments)]
 pub fn restore_coverage(
     target: &mut Surface,
@@ -433,8 +434,8 @@ fn composite_coverage(
             }
             let d = to_rgba(&fmt, px);
             let s = to_rgba(&fmt, src);
-            // As measured, a 32-bit target fades the finished blend in the special eight too, and a
-            // 16-bit one does in Difference.
+            // A 32-bit target fades the finished blend in the special eight too, as the Brush does. A
+            // 16-bit one does so in Difference, as measured (#33979).
             let fades = fmt.sample == SampleType::F32 || (fmt.sample == SampleType::U16 && blend == BlendMode::Difference);
             let o = match (replace && !fades, lock_transparency) {
                 (true, false) => photocraft_color::blend::composite_fill(blend, d, s, k),
@@ -1006,7 +1007,7 @@ mod tests {
     fn special_modes_scale_the_source_only_for_the_history_brush() {
         use photocraft_color::{ColorMode, blend};
         let r = Rect::new(0, 0, 4, 4);
-        let (base, source) = ([0.8, 0.4, 0.2], [0.16, 0.63, 0.24, 1.0]);
+        let (base, source) = ([0.8, 0.4, 0.2], [0.16, 0.9, 0.24, 1.0]);
         let mut partly = Surface::new(PixelFormat::GRAY8);
         partly.fill_rect(r, &[0.6]);
         let strengths = [(1.0, 0.6, None), (0.6, 1.0, None), (1.0, 1.0, Some(&partly))];
