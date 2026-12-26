@@ -575,6 +575,36 @@ pub fn bucket_fill_inks(
         return false;
     }
     let img = crate::selection::rgba8_image(s, area);
+    let Some(found) = bucket_find(s, &img, area, seed, BucketMatch { tolerance, contiguous, anti_alias }, lock_transparency) else { return false };
+    drop(img);
+    bucket_fill_found(s, &found, opacity, selection, src, inks, mode);
+    true
+}
+
+/// What the Paint Bucket found to fill: the flood's region, and whether it was clicked on transparency with Anti-alias
+/// on (the flood then gets a rim, see [`bucket_find`]).
+pub struct BucketFound {
+    pub region: crate::selection::Region,
+    rim: bool,
+    lock_transparency: bool,
+}
+
+/// How similar a pixel must be to the seed, and where, for the Paint Bucket's flood.
+#[derive(Clone, Copy)]
+pub struct BucketMatch {
+    pub tolerance: f32,
+    pub contiguous: bool,
+    pub anti_alias: bool,
+}
+
+/// The region [`bucket_fill_inks`] fills, found on `img`, the RGBA8 copy of `area` of `s`, without painting: a caller can
+/// read `img` from somewhere other than `s` (the tone of an ink channel) and prepare only the tiles under the region.
+/// `s` gives the format, and with it the match rule.
+pub fn bucket_find(s: &Surface, img: &[[u8; 4]], area: Rect, seed: (i32, i32), rule: BucketMatch, lock_transparency: bool) -> Option<BucketFound> {
+    let BucketMatch { tolerance, contiguous, anti_alias } = rule;
+    if !area.contains(seed.0, seed.1) {
+        return None;
+    }
     // #17733 measured unlocked RGB at 8 bits and at exact 8-bit alpha steps in 16 bits.
     // Keep the previous alpha band for every other mode and depth, and for the semi-transparent
     // seeds and pixels of a locked fill, which were not measured either.
@@ -586,7 +616,7 @@ pub fn bucket_fill_inks(
         (photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8 | photocraft_color::SampleType::U16, true) => crate::selection::BucketAlpha::Locked,
         _ => crate::selection::BucketAlpha::Band,
     };
-    let Some(region) = crate::selection::wand_region_bucket(&img, area, seed, tolerance, contiguous, anti_alias, alpha) else { return false };
+    let region = crate::selection::wand_region_bucket(img, area, seed, tolerance, contiguous, anti_alias, alpha)?;
     // Clicked on transparency with Anti-alias on: the wand's fringe gives the partly transparent
     // pixels around the flood no coverage (their alpha is measured against the seed's 0), but the
     // reference application fills each pixel 8-adjacent to the flood at coverage `1 − α`, so the
@@ -598,10 +628,21 @@ pub fn bucket_fill_inks(
         .ok()
         .and_then(|y| y.checked_mul(area.width() as usize))
         .and_then(|row| row.checked_add(usize::try_from(seed.0 - area.x0).ok()?));
-    let empty_seed = anti_alias && at_seed.and_then(|i| img.get(i)).is_some_and(|p| p[3] == 0);
-    drop(img);
-    fill_region(s, &region, opacity, selection, lock_transparency, src, inks, mode, empty_seed);
-    true
+    let rim = anti_alias && at_seed.and_then(|i| img.get(i)).is_some_and(|p| p[3] == 0);
+    Some(BucketFound { region, rim, lock_transparency })
+}
+
+/// Paints what [`bucket_find`] found, as [`bucket_fill_inks`] does (with the transparency lock it was found under).
+pub fn bucket_fill_found(
+    s: &mut Surface,
+    found: &BucketFound,
+    opacity: f32,
+    selection: Option<&Surface>,
+    src: impl Fn(i32, i32) -> [f32; 4] + Sync,
+    inks: Option<[f32; 4]>,
+    mode: FillMode,
+) {
+    fill_region(s, &found.region, opacity, selection, found.lock_transparency, src, inks, mode, found.rim);
 }
 
 /// Paints a bucket region sampled before the edit, so its boundary can come from the visible

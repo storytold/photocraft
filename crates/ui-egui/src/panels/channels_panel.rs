@@ -66,7 +66,7 @@ struct RowPresentationContext<'a> {
     quick: bool,
     mask_targeted: bool,
     masked: Option<&'a photocraft_doc::Layer>,
-    /// The alpha channel targeted together with the colour channels (#28560).
+    /// The alpha or spot channel targeted together with the colour channels (#28560).
     joint_alpha: Option<usize>,
 }
 
@@ -103,10 +103,11 @@ fn row_presentation(row: Row, context: &RowPresentationContext<'_>, mask_visible
         ),
         Row::Alpha(i) => {
             let channel = &context.doc.channels[i];
-            // The engine's real target: one row, or every ink while a Multichannel document has all
+            // The engine's real target: one row, several rows picked with Shift (#28470), or every ink while a Multichannel document has all
             // its inks targeted, as the colour rows are while the composite is (#19850).
             let targeted = context.view.target == ChannelTarget::Alpha(i)
                 || context.joint_alpha == Some(i)
+                || context.view.several_alphas().is_some_and(|several| several.contains(&i))
                 || (context.view.all_inks && !context.quick && channel.spot.is_some());
             (channel.name.clone(), context.view.alpha_shown(i), targeted)
         }
@@ -421,7 +422,15 @@ fn load_selection(app: &mut PhotocraftApp, key: Row, operation: SelectionOperati
 /// A footer click. `rows` is the targeted row's key (empty without rows). Alt on New and on Save Selection asks for
 /// the channel's options first; Shift and Alt on Load Selection add, subtract and intersect, as on a row's thumbnail.
 fn apply_footer(app: &mut PhotocraftApp, ctx: &egui::Context, button: ChannelsFooterButton, rows: &[Row], mods: Mods) {
+    let several = app.session.active().is_some_and(|st| st.channel_view.several_alphas().is_some());
     match button {
+        // Several channels are targeted: the engine says that it needs one, instead of taking the first (#28470).
+        ChannelsFooterButton::LoadSelection if several => {
+            let _ = app.run("select.loadSelection", json!({ "channel": "targeted" }));
+        }
+        ChannelsFooterButton::Delete if several => {
+            let _ = app.run("channel.delete", json!({}));
+        }
         ChannelsFooterButton::New if mods.alt => {
             let asked = crate::menus::invoke(app, ctx, "channel.new", json!({}));
             report(app, asked)

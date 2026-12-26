@@ -13,6 +13,7 @@
 use photocraft_doc::{LayerContent, LayerId};
 use serde_json::{Map, Value, json};
 
+use crate::brush_cmds::with_joint_alpha;
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
@@ -51,7 +52,9 @@ fn enabled(s: &Session) -> std::result::Result<(), String> {
 fn foreground_enabled(s: &Session) -> std::result::Result<(), String> {
     use crate::channel_cmds::ChannelTarget;
     let locked = s.active().filter(|st| st.doc.mode != photocraft_doc::ColorMode::Multichannel).is_some_and(|st| {
-        let spot = matches!(st.channel_view.target, ChannelTarget::Alpha(i) if st.doc.channels.get(i).is_some_and(|channel| channel.spot.is_some()));
+        let first = if let ChannelTarget::Alpha(i) = st.channel_view.target { Some(i) } else { None };
+        let mut targeted = first.into_iter().chain(st.channel_view.several_alphas().unwrap_or_default());
+        let spot = targeted.any(|i| st.doc.channels.get(i).is_some_and(|channel| channel.spot.is_some()));
         let locks = st.active_layer.map(|id| st.doc.effective_locks(id)).unwrap_or_default();
         spot && (locks.all || locks.pixels)
     });
@@ -134,7 +137,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: Some("Alt+Backspace"),
             params: PARAMS,
             enabled: foreground_enabled,
-            run: |s, p| fill(s, p, "edit.fillForeground", false, false),
+            run: |s, p| with_joint_alpha(s, p, |s, p| fill(s, p, "edit.fillForeground", false, false)),
             journal: true,
         },
         CommandSpec {
@@ -144,7 +147,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: Some("Cmd+Backspace"),
             params: PARAMS,
             enabled,
-            run: |s, p| fill(s, p, "edit.fillBackground", true, false),
+            run: |s, p| with_joint_alpha(s, p, |s, p| fill(s, p, "edit.fillBackground", true, false)),
             journal: true,
         },
         CommandSpec {
@@ -154,7 +157,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: Some("Alt+Shift+Backspace"),
             params: PARAMS,
             enabled,
-            run: |s, p| fill(s, p, "edit.fillForegroundPreserve", false, true),
+            run: |s, p| with_joint_alpha(s, p, |s, p| fill(s, p, "edit.fillForegroundPreserve", false, true)),
             journal: true,
         },
         CommandSpec {
@@ -164,7 +167,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: Some("Cmd+Shift+Backspace"),
             params: PARAMS,
             enabled,
-            run: |s, p| fill(s, p, "edit.fillBackgroundPreserve", true, true),
+            run: |s, p| with_joint_alpha(s, p, |s, p| fill(s, p, "edit.fillBackgroundPreserve", true, true)),
             journal: true,
         },
         CommandSpec {

@@ -137,8 +137,24 @@ pub fn enabled(s: &Session) -> std::result::Result<(), String> {
     crate::commands::has_pixel_or_channel(s)
 }
 
-/// Edit › Fill.
+/// Edit › Fill. A spot or alpha channel targeted together with the colour channels takes the plain colours too
+/// (#28470); the other contents were not measured there and fill the colour channels only.
 pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
+    let plain = match contents(p)? {
+        "foreground" | "background" | "black" | "white" | "gray" => true,
+        // No contents and no colour is the foreground too.
+        "color" => ["color", "colorCmyk"].iter().all(|k| p.get(k).is_none_or(Value::is_null)),
+        _ => false,
+    };
+    // A channel can't take the colour-only modes: they fill the colour channels only.
+    let on_channel = mode(p, s.active().map(|st| st.doc.mode)).is_ok_and(|(mode, _)| !is_color_only(mode));
+    if plain && on_channel {
+        return crate::brush_cmds::with_joint_alpha(s, p, fill_on_target);
+    }
+    fill_on_target(s, p)
+}
+
+fn fill_on_target(s: &mut Session, p: &Value) -> Result<Value> {
     let contents = contents(p)?;
     let (mode, alpha_paint) = mode(p, s.active().map(|st| st.doc.mode))?;
     let opacity = opacity(p, mode)?;
@@ -305,6 +321,14 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
                 ));
             }
             match crate::channel_cmds::read_target_surface(history_doc.as_ref(), id, p) {
+                // A spot channel stores ink and any other channel the grey it shows, so Channel Options turns the samples
+                // over when it switches one into the other: a source of the other kind would fill the opposite level.
+                Ok(_) if crate::channel_cmds::is_spot_target(&st.doc, p) != crate::channel_cmds::is_spot_target(history_doc.as_ref(), p) => {
+                    return Err(EngineError::Other(
+                        "Fill with History needs a source in which the channel was the same kind (spot or not): a spot channel stores its ink the other way round; set a matching source in the History panel"
+                            .into(),
+                    ));
+                }
                 Ok(src) => Source::Surface(src),
                 // A pixel layer the source state lacks (a new, duplicated or flattened layer) counts as transparent
                 // there, as in the reference application; the Background (after Flatten Image) takes white, not the
@@ -358,19 +382,17 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         }
         _ => return Err(bad(format!("unknown contents `{contents}`"))),
     };
-    // The reference writes a colour's one grey into every ink channel; it is not split into inks.
+    // The reference writes a colour's one grey into every ink channel; it is not split into inks. One ink
+    // or spot channel takes one grey too (#28466).
+    let ink_grey = |c| if inks { Some(crate::channel_cmds::multichannel_grey(s, c)) } else { crate::brush_cmds::ink_grey(s, p, c) };
     let remembered = if contents == "color" { remembered_color(s, p, &source) } else { None };
     // A colour filled into the Quick Mask of a Grayscale, CMYK or Lab document becomes its grey through the grey
     // profile, as the reference writes it: (200,30,30) gives 104, not the RGB weights' 81 (#17487); RGB takes 0.30/0.59/0.11
     // (#17485), on the 0..=255 grid at 8 bit and the 0..=32768 grid at 16 bit (#28220).
     let source = match source {
-        Source::Color(c) | Source::Cmyk { rgba: c, .. } if inks && matches!(contents, "foreground" | "background" | "color") => {
-            Source::Color(multichannel_grey(s, c))
+        Source::Color(c) | Source::Cmyk { rgba: c, .. } if matches!(contents, "foreground" | "background" | "color") => {
+            ink_grey(c).or_else(|| quick_mask_gray(s, p, c)).map_or(source, Source::Color)
         }
-        Source::Color(c) | Source::Cmyk { rgba: c, .. } if matches!(contents, "foreground" | "background" | "color") => match quick_mask_gray(s, p, c) {
-            Some(g) => Source::Color(g),
-            None => source,
-        },
         source => source,
     };
     // One colour fills as its nearest table entry, uniform over the area, with no dither.
@@ -437,8 +459,14 @@ fn apply(s: &mut Session, id: Option<photocraft_doc::LayerId>, p: &Value, area: 
             // measured: Black at 50 % leaves 127/255 (#28218). Other modes and targets keep the fraction.
             let opacity_steps =
                 target == crate::channel_cmds::Target::QuickMask && doc.mode == ColorMode::Rgb && doc.depth != SampleType::U8 && how.mode == BlendMode::Normal;
+            let spot = crate::channel_cmds::is_spot_target(doc, p);
             let float_quick_mask = target == crate::channel_cmds::Target::QuickMask && doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32;
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
+            if spot {
+                let blend =
+                    Blend { mode: how.mode, opacity: how.opacity, keep_alpha: false, restore: how.restore, threshold: false, mask_target, opacity_steps };
+                return ink_fill(surf, area, source, sel.as_ref(), blend);
+            }
             let pre = how.table.as_ref().map(|_| surf.clone());
             if let Some(paint) = how.alpha_paint {
                 return alpha_paint_into(surf, area, source, sel.as_ref(), paint, how.opacity);
@@ -480,22 +508,6 @@ fn indexed_table(doc: &photocraft_doc::Document, p: &Value) -> Option<photocraft
     doc.color_table.clone().filter(|t| pixels && doc.mode == ColorMode::Indexed && !t.colors.is_empty())
 }
 
-/// A fill colour as a Multichannel document takes it (#17479, #19721): its grey in the working Gray space of
-/// Color Settings, the one value the reference writes into every channel (RGB 200,30,30 gives 82 with the default
-/// Dot Gain 20 % and 104 with Gray Gamma 2.2; the Spot working space plays no part). A failed conversion keeps the colour.
-fn multichannel_grey(s: &Session, c: [f32; 4]) -> [f32; 4] {
-    use crate::color_cmds::ColorExt;
-    let dst = s.color().working(ColorMode::Grayscale);
-    let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
-    let Ok(t) = craft_cms::cached(&s.color().working(ColorMode::Rgb), &dst, opts) else { return c };
-    let mut out = [0.0f32; 16];
-    if t.eval(&[c[0], c[1], c[2]], &mut out).is_err() || !out[0].is_finite() {
-        return c;
-    }
-    let g = out[0].clamp(0.0, 1.0);
-    [g, g, g, c[3]]
-}
-
 /// Blends `src` into an ink channel, which stores density, as if over its tone. Normal blends linearly, so the
 /// source is turned into density instead and the channel is filled as it is, solid tiles shared. Other modes turn
 /// the channel into tone and back one tile at a time.
@@ -506,16 +518,34 @@ fn ink_fill(surf: &mut photocraft_raster::Surface, area: Rect, src: &Source, sel
         Source::Pixels(r, px) if blend.mode == BlendMode::Normal => {
             blend_into(surf, area, &Source::Pixels(*r, px.iter().map(|c| density(*c)).collect()), sel, blend)
         }
-        _ => {
-            for tc in area.tiles() {
-                let r = tc.rect().intersect(&area);
-                invert(surf, r)?;
-                blend_into(surf, r, src, sel, blend)?;
-                invert(surf, r)?;
-            }
-            Ok(())
+        // A history state's channel holds density already.
+        Source::Surface(_) if blend.mode == BlendMode::Normal => blend_into(surf, area, src, sel, blend),
+        Source::Surface(ink) => {
+            let tone = crate::channel_cmds::turned_over_within(ink, area)?;
+            fill_tone(surf, area, &Source::Surface(&tone), sel, blend)
         }
+        _ => fill_tone(surf, area, src, sel, blend),
     }
+}
+
+/// Blends `src` over the tone of an ink channel, one tile at a time. A sample the blend left alone (outside the
+/// selection, zero coverage or opacity) goes back as it was stored: turning a 32-bit value over twice can move it by a
+/// rounding step.
+fn fill_tone(surf: &mut photocraft_raster::Surface, area: Rect, src: &Source, sel: Option<&photocraft_raster::Surface>, blend: Blend) -> Result<()> {
+    const WHY: &str = "filling a Multichannel channel";
+    for tc in area.tiles() {
+        let r = tc.rect().intersect(&area);
+        let ink = crate::allocation::read_region(surf, r, WHY)?;
+        invert(surf, r)?;
+        let tone = crate::allocation::read_region(surf, r, WHY)?;
+        blend_into(surf, r, src, sel, blend)?;
+        let mut now = crate::allocation::read_region(surf, r, WHY)?;
+        for ((now, tone), ink) in now.iter_mut().zip(&tone).zip(&ink) {
+            *now = if *now == *tone { *ink } else { 1.0 - *now };
+        }
+        surf.try_write_region(r, &now)?;
+    }
+    Ok(())
 }
 
 /// Inverts `area` of a channel (density to tone and back).
@@ -631,11 +661,16 @@ fn selected_path(s: &Session, p: &Value) -> Result<photocraft_doc::Path> {
     path.cloned().ok_or_else(|| EngineError::Other(NONE.into()))
 }
 
+/// The blend modes that need colour: a mask or a channel can't take them.
+pub(super) fn is_color_only(mode: BlendMode) -> bool {
+    use BlendMode::*;
+    matches!(mode, Hue | Saturation | Color | Luminosity | DarkerColor | LighterColor)
+}
+
 /// The reference application refuses Fill on a mask, an alpha channel or the Quick Mask with a colour-only blend mode or
 /// Preserve Transparency, and on the Quick Mask with History contents too; the target stays as it was (#17489, #27910).
 fn check_gray_target(target: crate::channel_cmds::Target, contents: &str, mode: BlendMode, preserve: bool) -> Result<()> {
     use crate::channel_cmds::Target;
-    use BlendMode::*;
     let place = match target {
         Target::Pixels => return Ok(()),
         Target::Mask => "a layer mask",
@@ -643,7 +678,7 @@ fn check_gray_target(target: crate::channel_cmds::Target, contents: &str, mode: 
         Target::Alpha(_) => "a channel",
         Target::QuickMask => "the Quick Mask",
     };
-    if matches!(mode, Hue | Saturation | Color | Luminosity | DarkerColor | LighterColor) {
+    if is_color_only(mode) {
         return Err(bad(format!("{} is not available on {place}", mode.label())));
     }
     if preserve {

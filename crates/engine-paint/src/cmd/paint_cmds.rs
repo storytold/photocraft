@@ -3,8 +3,8 @@
 mod deep_mask_ramp;
 
 use photocraft_algo::paint::{
-    FillMode, GradientDither, GradientShape, bucket_fill_inks, bucket_fill_region_inks, in_linear_light, paint_gradient_inks, sample_stops,
-    smooth_black_to_white_in_linear_light,
+    BucketMatch, FillMode, GradientDither, GradientShape, bucket_fill_found, bucket_fill_inks, bucket_fill_region_inks, bucket_find, in_linear_light,
+    paint_gradient_inks, sample_stops, smooth_black_to_white_in_linear_light,
 };
 use photocraft_algo::selection::Region;
 use photocraft_color::{ColorMode, SampleType};
@@ -112,7 +112,18 @@ pub(crate) fn bucket_mode_refusal(s: &Session, p: &Value) -> Result<()> {
     }
 }
 
+/// `paint.bucket`. A spot or alpha channel targeted together with the colour channels is filled too (#28470); a
+/// pattern was not measured there and fills the colour channels only, as do the modes that need colour.
 fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
+    let pattern = p.get("contents").or_else(|| p.get("source")).and_then(Value::as_str) == Some("pattern");
+    let color_only = matches!(fill_mode(p, "paint.bucket", true)?, FillMode::Blend(mode) if super::fill_cmds::is_color_only(mode));
+    if pattern || color_only {
+        return bucket_on_target(s, p);
+    }
+    crate::brush_cmds::with_joint_alpha(s, p, bucket_on_target)
+}
+
+fn bucket_on_target(s: &mut Session, p: &Value) -> Result<Value> {
     let fg = s.tools.foreground;
     let c = color(p.get("color"), fg);
     let (x, y) = (f(p, "x", 0.0).floor() as i32, f(p, "y", 0.0).floor() as i32);
@@ -131,6 +142,8 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
         .active()
         .filter(|_| source != "pattern" && (opacity <= 0.49 || opacity >= 0.5))
         .and_then(|d| indexed_fill_color(&d.doc, p, c).map(|entry| (entry, d.doc.color_table.clone())));
+    // One grey on an ink or spot channel, as Edit › Fill paints it (#28466).
+    let c = crate::brush_cmds::ink_grey(s, p, c).unwrap_or(c);
     let (c, aa, table) = match indexed {
         Some((entry, table)) => (entry, false, table),
         None => (c, aa, None),
@@ -228,7 +241,26 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
         s.edit("Paint Bucket", |doc, _| {
             let area = doc.bounds();
             let sel = doc.selection.clone();
-            let (surf, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
+            let ink = crate::channel_cmds::is_spot_target(doc, p);
+            let (stored, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
+            // An ink channel stores ink: the fill goes over its tone (#28466). The flood is found on the tone read tile by tile,
+            // and only the tiles under the region are turned over to paint on, so a small fill costs what it covers.
+            let mut reach = area;
+            let mut found = None;
+            if ink {
+                if let Some(r) = &region {
+                    reach = r.bbox.intersect(&area);
+                } else if !all {
+                    let img = crate::channel_cmds::tone_rgba8(stored, area)?;
+                    let f = bucket_find(stored, &img, area, (x, y), BucketMatch { tolerance: tol, contiguous, anti_alias: aa }, lock);
+                    reach = f.as_ref().map_or(photocraft_geom::Rect::EMPTY, |f| f.region.bbox.intersect(&area));
+                    found = Some(f);
+                } else {
+                    reach = photocraft_geom::Rect::EMPTY;
+                }
+            }
+            let mut tone = ink.then(|| crate::channel_cmds::InkTone::within(stored, reach)).transpose()?;
+            let surf = tone.as_mut().map_or(&mut *stored, |t| &mut t.painted);
             let pre = table.as_ref().map(|_| surf.clone());
             let ok = if all && region.is_none() {
                 false
@@ -242,18 +274,33 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
                     bucket_fill_region_inks(surf, region, opacity, sel.as_ref(), lock, src, None, mode);
                     true
                 } else {
-                    bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, src, None, mode)
+                    match &found {
+                        Some(f) => f.as_ref().is_some_and(|f| {
+                            bucket_fill_found(surf, f, opacity, sel.as_ref(), src, None, mode);
+                            true
+                        }),
+                        None => bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, src, None, mode),
+                    }
                 }
             } else if let Some(region) = &region {
                 bucket_fill_region_inks(surf, region, opacity, sel.as_ref(), lock, foreground, inks, mode);
                 true
             } else {
-                bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, foreground, inks, mode)
+                match &found {
+                    Some(f) => f.as_ref().is_some_and(|f| {
+                        bucket_fill_found(surf, f, opacity, sel.as_ref(), foreground, inks, mode);
+                        true
+                    }),
+                    None => bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, foreground, inks, mode),
+                }
             };
             if let (Some(t), Some(pre)) = (&table, &pre) {
-                crate::brush_cmds::keep_in_color_table(t, pre, surf, area);
+                crate::brush_cmds::keep_in_color_table(t, pre, surf, reach);
             }
             surf.prune();
+            if let Some(tone) = tone {
+                tone.store(stored, reach)?;
+            }
             Ok(ok)
         })
     })?;
@@ -398,6 +445,8 @@ fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
         (c, inks)
     };
     let (sc, stroke_inks) = stroke_paint.unwrap_or((c, inks));
+    let grey = |c| if new_layer { c } else { crate::brush_cmds::ink_grey(s, p, c).unwrap_or(c) };
+    let (c, sc) = (grey(c), grey(sc));
     // Behind skips every pixel that is already opaque (and every pixel when transparency is locked). A region
     // paints only with its own paint's alpha, so a transparent fill leaves an opaque stroke eligible. An outline
     // that can only skip pixels must not count as an Undo step.
@@ -434,7 +483,14 @@ fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
             } else {
                 (layer, p)
             };
-            let (surf, lock) = crate::channel_cmds::target_surface(doc, target, tp)?;
+            let area = doc.bounds();
+            let ink = crate::channel_cmds::is_spot_target(doc, tp);
+            let (stored, lock) = crate::channel_cmds::target_surface(doc, target, tp)?;
+            // Over the tone of an ink channel, as the Paint Bucket (#28466). The regions paint inside their boxes only, so
+            // only the tiles under them are turned over.
+            let reach = fill_region.iter().chain(&stroke_region).fold(Rect::EMPTY, |r, region| r.union(&region.bbox)).intersect(&area);
+            let mut tone = ink.then(|| crate::channel_cmds::InkTone::within(stored, reach)).transpose()?;
+            let surf = tone.as_mut().map_or(&mut *stored, |t| &mut t.painted);
             if let Some(r) = &fill_region {
                 bucket_fill_region_inks(surf, r, paint_opacity, paint_sel.as_ref(), lock, |_, _| c, inks, mode);
             }
@@ -442,6 +498,9 @@ fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
                 bucket_fill_region_inks(surf, r, paint_opacity, paint_sel.as_ref(), lock, |_, _| sc, stroke_inks, mode);
             }
             surf.prune();
+            if let Some(tone) = tone {
+                tone.store(stored, reach)?;
+            }
             Ok(target.filter(|_| new_layer))
         })
     })?;

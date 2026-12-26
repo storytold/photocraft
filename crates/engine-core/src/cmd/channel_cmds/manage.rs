@@ -384,7 +384,8 @@ pub(super) fn toggle_colors(s: &mut Session, _: &Value) -> Result<Value> {
     let all = !gray && v.visible_colors(colors) == colors;
     // A spot ink is drawn as part of the normal picture (New Spot Channel turns its eye on), so a shown one counts only
     // when it is the target; otherwise it would hide the colours it is printed over.
-    let other_shown = (0..st.doc.channels.len()).any(|i| v.alpha_shown(i) && (st.doc.channels[i].spot.is_none() || v.target == ChannelTarget::Alpha(i)))
+    let targeted = |i| v.target == ChannelTarget::Alpha(i) || v.other_alphas.contains(&i) || super::joint_alpha(st) == Some(i);
+    let other_shown = (0..st.doc.channels.len()).any(|i| v.alpha_shown(i) && (st.doc.channels[i].spot.is_none() || targeted(i)))
         || (st.doc.quick_mask.is_some() && !v.quick_mask_hidden);
     let nothing_else = all && !other_shown;
     if nothing_else && mask.is_none() {

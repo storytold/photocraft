@@ -2358,7 +2358,7 @@ impl Session {
         out
     }
 
-    /// Every ink of a Multichannel document is the target (#19850): run `id` on each ink plate in
+    /// Every ink of a Multichannel document (#19850) or several channels (#28470) are the target: run `id` on each ink plate in
     /// turn, as one history step, and give back the last plate's result. A failure on any plate
     /// leaves the document as it was. Runs inline: a plate's filter or stroke finishes before the
     /// next starts, so a job-capable command is not started in the background here.
@@ -2376,14 +2376,18 @@ impl Session {
             params.get("coalesce").and_then(Value::as_str).map_or_else(|| format!("inks:{id}:{:?}:{}", checkpoint.doc.id, checkpoint.revision), str::to_string);
         let mut last = Value::Null;
         // Each plate is a single-channel target while its command runs, so it isn't fanned out again.
+        let every_ink = checkpoint.channel_view.all_inks;
+        let mut others = Vec::new();
         if let Some(st) = self.active_mut() {
             st.channel_view.all_inks = false;
+            others = std::mem::take(&mut st.channel_view.other_alphas);
         }
         let result = self.run_on_inks(id, &params, inks, &key, &mut last);
         match result {
             Ok(()) => {
                 if let Some(st) = self.docs.get_mut(index).filter(|d| d.doc.id == checkpoint.doc.id) {
-                    st.channel_view.all_inks = true;
+                    st.channel_view.all_inks = every_ink;
+                    st.channel_view.other_alphas = others;
                 }
                 if crate::channel_cmds::INK_FILTERS.contains(&id) {
                     let own_key = params.get("coalesce").and_then(Value::as_str).is_none();
@@ -2431,7 +2435,7 @@ impl Session {
     fn run_on_inks(&mut self, id: &str, params: &Value, inks: &[usize], key: &str, last: &mut Value) -> Result<()> {
         for &ink in inks {
             let mut each = if params.is_object() { params.clone() } else { json!({}) };
-            each["target"] = json!({ "channel": ink });
+            each["target"] = crate::channel_cmds::one_of_channels(inks, ink);
             each["coalesce"] = json!(key);
             match self.dispatch(id, each, false)? {
                 Started::Done(v) => *last = v,

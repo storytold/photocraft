@@ -12,12 +12,14 @@ pub(super) fn merge_spot(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => alpha_index(doc, p, "channel", cmd)?,
         None => {
             let view = &s.active().ok_or(EngineError::NoDocument)?.channel_view;
+            let joint = s.active().and_then(super::joint_alpha).filter(|i| doc.channels[*i].spot.is_some());
             // With one channel left, every ink is that channel: the last-channel refusal below is the reason.
             if !is_last_channel(doc) {
                 view.refuse_all_inks(cmd)?;
             }
             match view.target {
                 ChannelTarget::Alpha(i) => i,
+                _ if let Some(i) = joint => i,
                 _ => doc.channels.iter().position(|c| c.spot.is_some()).ok_or_else(|| bad(cmd, "no spot channel"))?,
             }
         }

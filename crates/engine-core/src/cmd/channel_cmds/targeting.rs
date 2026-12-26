@@ -1,7 +1,7 @@
 use super::manage::fix_view_now;
 use super::planes::{GraySurface, color_count, materialize};
 use super::refs::{ChanRef, bad, parse_ref};
-use super::view::{ChannelTarget, can_join_colors, color_names, display_mode, joint_alpha, touch};
+use super::view::{ChannelTarget, ChannelView, can_join_colors, color_names, display_mode, joint_alpha, touch};
 use super::{ColorMode, DocState, Document, EngineError, Layer, LayerId, Rect, Result, Session, Surface, Value, from_rgba, json, list};
 use photocraft_paint::BrushSettings;
 
@@ -69,12 +69,227 @@ pub fn is_spot_target(doc: &Document, p: &Value) -> bool {
     matches!(target_of(p), Target::Alpha(i) if doc.channels.get(i).is_some_and(|c| c.spot.is_some()))
 }
 
+/// The grey a colour paints on the inks of a Multichannel document (#17479, #19721, #28466): in the working Gray space
+/// of Color Settings (RGB 200,30,30 gives 82 with the default Dot Gain 20 % and 104 with Gray Gamma 2.2; the Spot
+/// working space plays no part). A failed conversion keeps the colour.
+pub fn multichannel_grey(s: &Session, c: [f32; 4]) -> [f32; 4] {
+    use crate::color_cmds::ColorExt;
+    let dst = s.color().working(ColorMode::Grayscale);
+    let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
+    let Ok(t) = craft_cms::cached(&s.color().working(ColorMode::Rgb), &dst, opts) else { return c };
+    let mut out = [0.0f32; 16];
+    if t.eval(&[c[0], c[1], c[2]], &mut out).is_err() || !out[0].is_finite() {
+        return c;
+    }
+    let g = out[0].clamp(0.0, 1.0);
+    [g, g, g, c[3]]
+}
+
+/// Whether a colour paints on the target of `p` the grey a spot channel takes: it is one, or an alpha channel painted
+/// together with one ([`one_of_channels`]), which gets the same level (#28470).
+pub fn takes_spot_grey(doc: &Document, p: &Value) -> bool {
+    let spot = |i: u64| usize::try_from(i).ok().and_then(|i| doc.channels.get(i)).is_some_and(|c| c.spot.is_some());
+    is_spot_target(doc, p)
+        || p.get("target").and_then(|t| t.get("of")).and_then(Value::as_array).is_some_and(|of| of.iter().filter_map(Value::as_u64).any(spot))
+}
+
+/// The target of the pass over channel `i` of the several targeted `channels` (#28470). `of` says that the pass is one
+/// of them, so that it is not taken for the panel's target and run on each, also when an action plays it back.
+pub fn one_of_channels(channels: &[usize], i: usize) -> Value {
+    json!({ "channel": i, "of": channels })
+}
+
+/// Whether `p` targets an ink of a Multichannel document, where a colour paints its [`multichannel_grey`].
+pub fn is_multichannel_ink(doc: &Document, p: &Value) -> bool {
+    doc.mode == ColorMode::Multichannel && takes_spot_grey(doc, p)
+}
+
 /// Inverts `r` of a channel surface (ink to tone and back).
 pub fn invert_region(s: &mut Surface, r: Rect) -> Result<()> {
     let mut v = crate::allocation::read_region(s, r, "inverting a channel")?;
     v.iter_mut().for_each(|x| *x = 1.0 - *x);
     s.try_write_region(r, &v)?;
     Ok(())
+}
+
+/// A spot channel or Multichannel ink while a tool paints it (#28466): the channel stores ink (1 = solid), the tools
+/// work on its tone (black = full ink), so they paint this copy and [`store`](Self::store) turns the result back.
+/// Tiles are turned over as the tool gets to them ([`reach`](Self::reach)): a stroke costs what it covers, not the channel.
+pub struct InkTone {
+    ink: Surface,
+    before: Surface,
+    /// The tone the tool paints on.
+    pub painted: Surface,
+    turned: TurnedTiles,
+}
+
+impl InkTone {
+    /// The tone of `ink` with no tile turned over yet: the tool must [`reach`](Self::reach) what it reads or writes first,
+    /// as every other stored tile reads as blank paper here.
+    pub fn lazy(ink: &Surface) -> Result<Self> {
+        crate::allocation::checkpoint("painting an ink channel")?;
+        let blank: Vec<f32> = ink.default_pixel().into_iter().map(|v| 1.0 - v).collect();
+        let before = Surface::with_default(ink.format(), &blank);
+        Ok(Self { ink: ink.clone(), painted: before.clone(), before, turned: TurnedTiles::default() })
+    }
+
+    /// The tone of the whole channel, for a tool that can read any of it.
+    pub fn of(ink: &Surface) -> Result<Self> {
+        Self::within(ink, ink.tile_bounds())
+    }
+
+    /// The tone of the tiles of `area` only, for a tool that reads and writes nothing outside it.
+    /// [`store`](Self::store) must then be given `area` or a part of it.
+    pub fn within(ink: &Surface, area: Rect) -> Result<Self> {
+        let mut tone = Self::lazy(ink)?;
+        tone.reach([area])?;
+        Ok(tone)
+    }
+
+    /// Turns over the stored tiles under `areas` that are not yet. A tile that can't be read back or allocated is an
+    /// error, not invented pixels; the tiles before it stay turned over, and the call can be repeated.
+    pub fn reach(&mut self, areas: impl IntoIterator<Item = Rect>) -> Result<()> {
+        for area in areas {
+            // The smaller of the two: the tiles of `area`, or the stored ones it reaches.
+            let coords: Vec<_> = if area.tile_count() <= self.ink.tile_count() as u64 {
+                area.tiles().collect()
+            } else {
+                self.ink.tiles().map(|(c, _)| *c).filter(|c| !c.rect().intersect(&area).is_empty()).collect()
+            };
+            for c in coords {
+                if let (Some(tile), None) = (self.ink.tile(c), self.before.tile(c)) {
+                    let tile = self.turned.of(&self.before, tile)?;
+                    self.before.put_tiles([(c, tile.clone())]);
+                    self.painted.put_tiles([(c, tile)]);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The tone before the tool painted, and the tone it paints on.
+    pub fn split(&mut self) -> (&Surface, &mut Surface) {
+        (&self.before, &mut self.painted)
+    }
+
+    /// An error when the tone the tool started from could not be read back over `area` since `generation`
+    /// ([`read_error_generation`](photocraft_raster::spill::read_error_generation)): the tool then painted over
+    /// placeholder pixels, so what it painted must be dropped.
+    pub fn check_read(&self, area: Rect, generation: u64) -> Result<()> {
+        photocraft_raster::spill::check_since(generation)
+            .and_then(|()| self.before.region_health(area))
+            .map_err(|e| photocraft_raster::AllocationError::ScratchRead(e).into())
+    }
+
+    /// Writes the painted tone over `area` into `to`, a copy of the channel, as ink. Only tiles the tool wrote are
+    /// touched. A 32-bit sample it left alone goes back as it was stored: turning it over twice can move it by a
+    /// rounding step.
+    pub fn store(&self, to: &mut Surface, area: Rect) -> Result<()> {
+        // Only tiles of `area`: its own tiles when it holds fewer than the channel stores, else the stored ones it reaches,
+        // so the cost of a push follows the smaller of the two.
+        let stored = self.painted.tile_count() + self.before.tile_count();
+        let coords: std::collections::BTreeSet<_> = if area.tile_count() <= stored as u64 {
+            area.tiles().collect()
+        } else {
+            self.painted.tiles().chain(self.before.tiles()).map(|(c, _)| *c).filter(|c| !c.rect().intersect(&area).is_empty()).collect()
+        };
+        let mut turned = TurnedTiles::default();
+        for c in coords {
+            let r = c.rect().intersect(&area);
+            let (now, was) = (self.painted.tile(c), self.before.tile(c));
+            if r.is_empty() || now.map(std::sync::Arc::as_ptr) == was.map(std::sync::Arc::as_ptr) {
+                continue;
+            }
+            if to.format().sample == photocraft_color::SampleType::F32 {
+                let (mut out, tone, ink) = (self.painted.try_read_region(r)?, self.before.try_read_region(r)?, self.ink.try_read_region(r)?);
+                for ((now, tone), ink) in out.iter_mut().zip(&tone).zip(&ink) {
+                    *now = if *now == *tone { *ink } else { 1.0 - *now };
+                }
+                to.try_write_region(r, &out)?;
+            } else if let Some(now) = now {
+                to.put_tiles([(c, turned.of(to, now)?)]);
+            } else {
+                // The tool dropped the tile: it is blank paper, which the channel doesn't store.
+                to.take_tiles(c.rect());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `s` with the samples of its tiles that reach `area` turned over (ink to tone and back), what its missing tiles read as
+/// included. The other tiles are left out, so they read as blank paper: the caller reads nothing outside `area`. A failed
+/// read or allocation is an error.
+pub fn turned_over_within(s: &Surface, area: Rect) -> Result<Surface> {
+    Ok(InkTone::within(s, area)?.before)
+}
+
+/// The tone of `area` of an ink channel as straight RGBA8, for a tool that has to look at the canvas before it knows
+/// which tiles it paints (the Paint Bucket's flood). Each tile is turned over, read and let go, so no tone tile is kept
+/// and only one is held at a time; a tile that can't be read back or allocated is an error, not invented pixels.
+pub fn tone_rgba8(ink: &Surface, area: Rect) -> Result<Vec<[u8; 4]>> {
+    crate::allocation::checkpoint("painting an ink channel")?;
+    let (w, h) = (area.width() as usize, area.height() as usize);
+    let mut img = vec![[0u8; 4]; w.saturating_mul(h)];
+    let blank: Vec<f32> = ink.default_pixel().into_iter().map(|v| 1.0 - v).collect();
+    let paper = Surface::with_default(ink.format(), &blank);
+    let mut turned = TurnedTiles::default();
+    let mut part = Vec::new();
+    for c in area.tiles() {
+        let r = c.rect().intersect(&area);
+        if r.is_empty() {
+            continue;
+        }
+        // A missing tile reads as the blank paper's default, which is the turned default of the ink.
+        let mut one = paper.clone();
+        if let Some(tile) = ink.tile(c) {
+            turned.0.retain(|k, _| *k == std::sync::Arc::as_ptr(tile) as usize);
+            one.put_tiles([(c, turned.of(&paper, tile)?)]);
+        }
+        let rw = r.width() as usize;
+        part.clear();
+        part.resize(rw * r.height() as usize, [0u8; 4]);
+        one.read_rgba8_into(r, &mut part);
+        for (row, from) in part.chunks_exact(rw).enumerate() {
+            let at = (r.y0 - area.y0) as usize + row;
+            let o = at * w + (r.x0 - area.x0) as usize;
+            img[o..o + rw].copy_from_slice(from);
+        }
+    }
+    Ok(img)
+}
+
+/// Tiles turned over once each: coordinates that share a tile keep sharing it. The sources outlive the map, so an
+/// address (a number, so that a live stroke can move to its thread) stands for one tile.
+#[derive(Default)]
+struct TurnedTiles(std::collections::HashMap<usize, std::sync::Arc<photocraft_raster::Tile>>);
+
+impl TurnedTiles {
+    /// `tile` turned over, for a surface of the format of `like`; an error when `tile` can't be read back from
+    /// the scratch disk (its placeholder pixels must not become real ones) or the new tile can't be allocated.
+    fn of(&mut self, like: &Surface, tile: &std::sync::Arc<photocraft_raster::Tile>) -> Result<std::sync::Arc<photocraft_raster::Tile>> {
+        let key = std::sync::Arc::as_ptr(tile) as usize;
+        if let Some(done) = self.0.get(&key) {
+            return Ok(done.clone());
+        }
+        let from = tile.try_bytes().map_err(photocraft_raster::AllocationError::ScratchRead)?;
+        let float = like.format().sample == photocraft_color::SampleType::F32;
+        let turn = |out: &mut [u8]| {
+            if float {
+                for (o, v) in out.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0) {
+                    *o = (1.0 - f32::from_ne_bytes(*v)).to_ne_bytes();
+                }
+            } else {
+                // 255 - v and 65535 - v are the bits turned over.
+                for (o, v) in out.iter_mut().zip(from.iter()) {
+                    *o = !*v;
+                }
+            }
+        };
+        let done = like.try_filled_tile(turn)?;
+        self.0.insert(key, done.clone());
+        Ok(done)
+    }
 }
 
 /// The surface a pixel command writes to and whether the layer's transparency is locked.
@@ -172,6 +387,9 @@ fn refuses_masks(id: &str) -> bool {
 /// command's own precondition applies. Channel Mixer and Hue/Saturation check every target but the
 /// filter mask itself, a layer mask included (#14406, #14749).
 pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    if refuses_several_alphas(s, id, p) {
+        return Some(Err("several channels are targeted; target one channel first".into()));
+    }
     // Black & White's mode/visibility rule applies only to the resolved pixel target (#14401).
     // A mask or channel named in the call must keep its existing path, even over hidden pixels.
     if id == crate::adjust_cmds::BLACK_WHITE_ID
@@ -537,32 +755,77 @@ fn names_first_ink_while_all_are_targeted(s: &Session, params: &Value) -> bool {
         && params.get("target").and_then(|t| t.get("channel")).and_then(Value::as_u64) == Some(first as u64)
 }
 
-/// The ink plates a pixel command runs on, one after the other, when every ink of a Multichannel
-/// document is targeted (#19850): the engine's real target there is all of them, as it is every
-/// colour channel while the composite is targeted in RGB. `None` for any other target, for a
-/// call that names a different one, and for commands that don't paint on the plates (see
-/// [`fans_out_over_inks`]).
-pub(crate) fn ink_fan_out(s: &Session, id: &str, params: &Value) -> Option<Vec<usize>> {
+/// Whether `params` name no target, or the first one of the targeted channels, as the panels and the canvas do. A
+/// target with `of` ([`one_of_channels`]) means that channel alone.
+fn follows_panel_channel(view: &ChannelView, params: &Value) -> bool {
+    let ChannelTarget::Alpha(first) = view.target else { return false };
+    params
+        .get("target")
+        .is_none_or(|t| t.is_null() || t.get("of").and_then(Value::as_array).is_none() && t.get("channel").and_then(Value::as_u64) == Some(first as u64))
+}
+
+/// Whether `id` runs on each of several targeted channels ([`ChannelView::several_alphas`]): the paint tools and Fill
+/// (#28470). The Art History Brush paints one channel at a time (#18510), and Patch and Content-Aware Move take the
+/// selection along, so a second channel would get another area.
+fn fans_out_over_alphas(id: &str) -> bool {
+    PAINT_IDS.contains(&id) && !matches!(id, "paint.artHistoryBrush" | "paint.patch" | "paint.contentAwareMove")
+        || id == "edit.fill"
+        || FILL_KEY_IDS.contains(&id)
+}
+
+/// Whether `id` would edit only one of several targeted channels: what it does with several was not measured, so it is
+/// refused instead of leaving the others out (#28470).
+fn refuses_several_alphas(s: &Session, id: &str, params: &Value) -> bool {
+    let unnamed = |k| matches!(params.get(k), None | Some(Value::Null));
+    let edits_target = match id {
+        "edit.transform" | "edit.transform.again" | "edit.transform.againCopy" | "edit.freeTransform" => unnamed("layer") && unnamed("layers"),
+        // The Rotate and Flip presets turn a named layer itself, and smart filters belong to the layer.
+        _ if follows_vector_mask_target(id) => routed(id) && unnamed("layer"),
+        "filter.convertForSmartFilters" => false,
+        // A new layer above takes the fill, whatever is targeted.
+        "paint.outlineFill" => false,
+        _ => (routed(id) || id == "select.float") && !fans_out_over_alphas(id),
+    };
+    edits_target
+        && params.get("list").and_then(Value::as_bool) != Some(true)
+        && s.active().is_some_and(|st| st.channel_view.several_alphas().is_some() && follows_panel_channel(&st.channel_view, params))
+}
+
+/// The channels a pixel command runs on, one after the other: every ink of a Multichannel document while all are
+/// targeted (#19850), where the engine's real target is all of them, as it is every colour channel while the
+/// composite is targeted in RGB, or the several channels picked in the panel (#28470). `None` for any other target, for
+/// a call that names a different one, and for commands that don't run on each (see [`fans_out_over_inks`] and
+/// [`fans_out_over_alphas`]).
+pub fn ink_fan_out(s: &Session, id: &str, params: &Value) -> Option<Vec<usize>> {
     let st = s.active()?;
-    if !st.channel_view.all_inks || st.doc.mode != ColorMode::Multichannel || !fans_out_over_inks(s, id, params) {
+    let several = st.channel_view.several_alphas();
+    let runs_on_each = if several.is_some() {
+        // An Outline Fill on a new layer runs once.
+        fans_out_over_alphas(id) && params.get("newLayer").and_then(Value::as_bool) != Some(true)
+    } else {
+        st.channel_view.all_inks && st.doc.mode == ColorMode::Multichannel && fans_out_over_inks(s, id, params)
+    };
+    if !runs_on_each {
         return None;
     }
     if params.get("list").and_then(Value::as_bool) == Some(true) {
         return None;
     }
-    // No target, or the one the panel and canvas send for the first ink.
-    let ChannelTarget::Alpha(first) = st.channel_view.target else { return None };
-    match params.get("target") {
-        None | Some(Value::Null) => {}
-        // Nothing sends that for a filter, so a filter that names the first ink means it alone.
-        Some(t) if !INK_FILTERS.contains(&id) && t.get("channel").and_then(Value::as_u64) == Some(first as u64) => {}
-        Some(_) => return None,
+    if !follows_panel_channel(&st.channel_view, params) {
+        return None;
     }
-    let inks: Vec<usize> = st.doc.channels.iter().enumerate().filter(|(_, c)| c.spot.is_some()).map(|(i, _)| i).collect();
+    // Nothing sends the first ink for a filter, so a filter that names it means it alone.
+    if INK_FILTERS.contains(&id) && params.get("target").is_some_and(|t| !t.is_null()) {
+        return None;
+    }
+    if several.is_some() {
+        return several;
+    }
+    let inks = ink_channels(&st.doc);
     (inks.len() > 1).then_some(inks)
 }
 
-/// The alpha channel a stroke with `params` paints besides the colour channels (#28560): the one targeted
+/// The alpha or spot channel a stroke or fill with `params` paints besides the colour channels (#28560, #28470): the one targeted
 /// with them, when the call names no other target or layer. The canvas sends the colour target it shows.
 pub fn joint_alpha_of_stroke(s: &Session, params: &Value) -> Option<usize> {
     let st = s.active()?;
@@ -675,7 +938,8 @@ pub(crate) fn targeted_channel(s: &Session) -> Option<Value> {
 
 /// Clear (Delete) with an alpha channel or the Quick Mask targeted (`target` from
 /// [`targeted_channel`]): fill the selected area (or the canvas) of it with the background colour,
-/// as gray, as Photoshop does. Partly selected pixels blend.
+/// as gray, as Photoshop does. Partly selected pixels blend. A spot channel or ink takes it as tone:
+/// black clears to full ink (#28466).
 pub(crate) fn clear_channel(doc: &mut Document, target: &Value, background: [f32; 4]) -> Result<()> {
     let canvas = doc.bounds();
     let sel = doc.selection.clone();
@@ -683,8 +947,10 @@ pub(crate) fn clear_channel(doc: &mut Document, target: &Value, background: [f32
     if area.is_empty() {
         return Ok(());
     }
+    let [r, g, b, _] = background;
+    let color = if is_spot_target(doc, target) { [1.0 - r, 1.0 - g, 1.0 - b, 1.0] } else { [r, g, b, 1.0] };
     let (surf, _) = target_surface(doc, None, target)?;
-    crate::pixel_fill::fill_color(surf, area, [background[0], background[1], background[2], 1.0], sel.as_ref())
+    crate::pixel_fill::fill_color(surf, area, color, sel.as_ref())
 }
 
 /// Whether a filter would edit a mask or channel instead of the layer's pixels: a targeted layer
@@ -730,6 +996,7 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
         v.target = first_ink.map_or(t, ChannelTarget::Alpha);
         v.all_inks = first_ink.is_some();
         v.joint_alpha = None;
+        v.other_alphas.clear();
         v.selected_colors.clear();
         v.adjustment_icon = icon;
         match t {
@@ -783,12 +1050,14 @@ fn parse_target(s: &Session, p: &Value, cmd: &str) -> Result<ChannelTarget> {
 }
 
 /// Whether `t` can be added to (or taken out of) the current target, as Shift-click asks: a colour channel
-/// always; the composite and an alpha channel only together with each other or with colour channels, on the
-/// Background (#28560). Otherwise a Shift-click targets the clicked row alone.
+/// always; the composite and an alpha or spot channel only together with each other or with colour channels, on the
+/// Background (#28560, #28470); alpha channels, spot channels and inks with one another on any layer, but not in Quick
+/// Mask (not measured). Otherwise a Shift-click targets the clicked row alone.
 pub fn can_extend_target(st: &DocState, t: ChannelTarget) -> bool {
     match (t, st.channel_view.target) {
         (ChannelTarget::Color(_), _) => true,
-        (ChannelTarget::Composite, ChannelTarget::Alpha(i)) => can_join_colors(st, i),
+        (ChannelTarget::Alpha(_), ChannelTarget::Alpha(_)) => st.doc.quick_mask.is_none(),
+        (ChannelTarget::Composite, ChannelTarget::Alpha(i)) => can_join_colors(st, i) && st.channel_view.several_alphas().is_none(),
         (ChannelTarget::Composite, _) => joint_alpha(st).is_some(),
         (ChannelTarget::Alpha(i), ChannelTarget::Composite | ChannelTarget::Color(_)) => {
             can_join_colors(st, i) && joint_alpha(st).is_none_or(|joint| joint == i)
@@ -803,11 +1072,23 @@ fn extend_target(s: &mut Session, t: ChannelTarget, count: usize) -> Result<Valu
     if !can_extend_target(st, t) {
         return Err(bad(
             "channel.target",
-            "only colour channels can be selected together, or one alpha channel with them while the Background of an RGB or Lab document is active",
+            "these channels cannot be targeted together: only one alpha channel joins the colour channels, while the Background of an RGB or Lab document is active, or one spot channel in a flat RGB or CMYK document; and alpha and spot channels are not targeted together in Quick Mask",
         ));
     }
     let view = &st.channel_view;
+    if let (ChannelTarget::Alpha(i), ChannelTarget::Alpha(first)) = (t, view.target) {
+        let mut channels = if view.all_inks { ink_channels(&st.doc) } else { view.several_alphas().unwrap_or_else(|| vec![first]) };
+        match channels.iter().position(|c| *c == i) {
+            // The last targeted channel stays.
+            Some(at) if channels.len() > 1 => drop(channels.remove(at)),
+            Some(_) => {}
+            None => channels.push(i),
+        }
+        target_alphas(s, channels);
+        return Ok(list(s));
+    }
     let mut alpha = match view.target {
+        ChannelTarget::Alpha(_) if view.several_alphas().is_some() => None,
         ChannelTarget::Alpha(i) => Some(i).filter(|i| can_join_colors(st, *i)),
         _ => joint_alpha(st),
     };
@@ -836,6 +1117,27 @@ fn extend_target(s: &mut Session, t: ChannelTarget, count: usize) -> Result<Valu
         touch(st);
     }
     Ok(list(s))
+}
+
+fn ink_channels(doc: &Document) -> Vec<usize> {
+    doc.channels.iter().enumerate().filter(|(_, c)| c.spot.is_some()).map(|(i, _)| i).collect()
+}
+
+/// Target a set of alpha channels, spot channels and inks and show them; every ink of a Multichannel document is the
+/// target its composite stands for.
+fn target_alphas(s: &mut Session, mut channels: Vec<usize>) {
+    channels.sort_unstable();
+    let every_ink = s.active().is_some_and(|st| st.doc.mode == ColorMode::Multichannel && channels.len() > 1 && channels == ink_channels(&st.doc));
+    let Some((&first, others)) = channels.split_first() else { return };
+    if every_ink {
+        return target(s, ChannelTarget::Composite);
+    }
+    target(s, ChannelTarget::Alpha(first));
+    if let Some(st) = s.active_mut() {
+        others.iter().for_each(|i| st.channel_view.set_alpha_visible(*i, true));
+        st.channel_view.other_alphas = others.to_vec();
+        touch(st);
+    }
 }
 
 /// Target a set of colour channels; all of them are the composite.

@@ -419,7 +419,10 @@ fn render_with_source(
     } else if vis == 0 {
         if !overlays.is_empty() {
             let first = overlays.remove(0);
-            gray(&doc.channels.get(first)?.surface)
+            let ch = doc.channels.get(first)?;
+            // A spot channel or ink stores ink and reads dark where it prints (#28466).
+            let shown = |g: f32| if ch.spot.is_some() { 1.0 - g } else { g };
+            sample(&ch.surface, r, factor).into_iter().map(|g| [shown(g), shown(g), shown(g), 1.0]).collect()
         } else if let Some(q) = doc.quick_mask.as_ref().filter(|_| !v.quick_mask_hidden) {
             solo_quick = true;
             gray(&q.surface)

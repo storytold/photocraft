@@ -172,6 +172,7 @@ pub fn channels_json(st: &DocState) -> Value {
         "target": v.target,
         "selectedColors": v.color_selection(colors).map(|c| c.indices().collect::<Vec<_>>()),
         "jointAlpha": joint_alpha(st),
+        "selectedAlphas": v.several_alphas(),
         "compositeVisible": composite_visible,
         "layerMaskView": crate::mask_view_cmds::view_json(st),
     })
@@ -209,6 +210,9 @@ mod channel_limit_tests;
 #[cfg(test)]
 mod mode_change_view_tests;
 #[cfg(test)]
+#[path = "../several_ink_targets_tests.rs"]
+mod several_ink_targets_tests;
+#[cfg(test)]
 mod split_names_tests;
 #[cfg(test)]
 mod undo_channel_target_tests;
@@ -235,7 +239,6 @@ pub use targeting::Target;
 pub use targeting::color_restriction;
 pub use targeting::edits_channel;
 pub use targeting::inject_target;
-pub(crate) use targeting::ink_fan_out;
 pub use targeting::is_channel_target;
 pub use targeting::remove_fills_pixels;
 pub use targeting::restrict_to_color;
@@ -246,13 +249,14 @@ pub use targeting::uses_multichannel_shortcuts;
 pub use targeting::{
     FILL_KEY_IDS, INK_FILTERS, follows_filter_mask, follows_target, follows_vector_mask_target, gray_target, ink_filter_refusal, read_target_surface,
 };
+pub use targeting::{InkTone, invert_region, is_multichannel_ink, is_spot_target, multichannel_grey, tone_rgba8, turned_over_within};
 use targeting::{SLOT_KEY, target_cmd, target_slot};
 pub use targeting::{can_extend_target, joint_alpha_of_stroke};
 pub(crate) use targeting::{
     channel_surface_for_filter, clear_channel, clear_color_channel, cut_color_channel, filter_mask_layer, filters_every_ink, filters_target_a_channel,
     mask_target_enabled, routed, targeted_channel,
 };
-pub use targeting::{invert_region, is_spot_target};
+pub use targeting::{ink_fan_out, one_of_channels, takes_spot_grey};
 pub use tone_target::{ToneTarget, resolve_tone_target};
 pub use view::{ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name, display_mode, joint_alpha, target_layer_mask_on_redo};
 pub(crate) use view::{
@@ -334,7 +338,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Target Channel",
             [],
             None,
-            r##"{"channel":"composite"|"mask"|"vectorMask"|"quickMask"|"red|green|blue|…"|index|name|{"color":index|name}|{"alpha":index}="composite","colors":[index,…]?,"extend":bool=false} (a color object selects only a native component, never a named alpha channel; colors selects native colour components only; extend toggles one channel, as Shift-click: a colour channel, or, while the Background of an RGB or Lab document is active, one alpha channel together with the composite or colour channels, listed as jointAlpha; all components select the composite)"##,
+            r##"{"channel":"composite"|"mask"|"vectorMask"|"quickMask"|"red|green|blue|…"|index|name|{"color":index|name}|{"alpha":index}="composite","colors":[index,…]?,"extend":bool=false} (a color object selects only a native component, never a named alpha channel; colors selects native colour components only; extend toggles one channel, as Shift-click: a colour channel; or one alpha channel, while the Background of an RGB or Lab document is active, or one spot channel, in a flat RGB or CMYK document, together with the composite or colour channels, listed as jointAlpha; or an alpha channel, spot channel or ink together with others, outside Quick Mask, listed as selectedAlphas (a paint command or edit.fill whose target is the first of them runs on all of them; a tool that works on one channel, such as paint.patch or paint.artHistoryBrush, is refused); all components select the composite)"##,
             has_doc,
             target_cmd
         ),

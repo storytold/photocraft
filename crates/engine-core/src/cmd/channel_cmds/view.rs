@@ -49,9 +49,15 @@ pub struct ChannelView {
     /// the composite is targeted in RGB (#19850). `target` is then the first ink, and pixel commands
     /// run on each ink plate in turn (`ink_fan_out`). Targeting a row clears it.
     pub all_inks: bool,
-    /// The alpha channel targeted together with the colour channels `target` names (#28560). Read it
-    /// through [`joint_alpha`]: it applies only while the Background is the active layer.
+    /// The alpha channel (#28560) or spot channel (#28470) targeted together with the colour channels `target`
+    /// names. Read it through [`joint_alpha`], which knows where that is possible.
     pub joint_alpha: Option<usize>,
+    /// The other alpha channels, spot channels and inks targeted together with the one `target` names
+    /// (#28470). Read them through [`Self::several_alphas`].
+    pub other_alphas: Vec<usize>,
+    /// `other_alphas` as it was when Quick Mask was entered, given back with `before_quick_mask`.
+    #[serde(skip)]
+    pub other_alphas_before_quick_mask: Vec<usize>,
     /// The ink channel targeted when a Multichannel document entered Quick Mask, targeted
     /// again on exit (#19853).
     #[serde(skip)]
@@ -69,6 +75,19 @@ pub struct ChannelView {
 }
 
 impl ChannelView {
+    /// The alpha channels, spot channels and inks targeted together (#28470), in panel order. `None` with one
+    /// target, and with every ink of a Multichannel document, which is [`Self::all_inks`].
+    pub fn several_alphas(&self) -> Option<Vec<usize>> {
+        let ChannelTarget::Alpha(first) = self.target else { return None };
+        if self.all_inks || self.other_alphas.is_empty() {
+            return None;
+        }
+        let mut channels = self.other_alphas.clone();
+        channels.push(first);
+        channels.sort_unstable();
+        Some(channels)
+    }
+
     /// The Quick Mask is what pixel commands edit: it is on and its row is the active one.
     pub fn quick_mask_targeted(&self, doc: &Document) -> bool {
         self.target == ChannelTarget::Composite && self.quick_mask_takes_composite(doc)
@@ -98,12 +117,15 @@ impl ChannelView {
     }
 
     /// The refusal for a command that reads one channel from the Channels target while every ink
-    /// of a Multichannel document is targeted (#19850): the target is then all of the inks, and
+    /// of a Multichannel document (#19850) or several channels (#28470) are targeted: the target is then all of them, and
     /// the command has no defined result for them, so it names no channel rather than picking the
     /// first ink. Naming a channel in the call still works.
     pub(crate) fn refuse_all_inks(&self, cmd: &str) -> Result<(), super::EngineError> {
         if self.all_inks {
             return Err(super::EngineError::BadParams { cmd: cmd.into(), msg: "every ink is targeted; target one channel (or name it) first".into() });
+        }
+        if self.several_alphas().is_some() {
+            return Err(super::EngineError::BadParams { cmd: cmd.into(), msg: "several channels are targeted; target one channel (or name it) first".into() });
         }
         Ok(())
     }
@@ -191,6 +213,7 @@ impl ChannelView {
     pub(super) fn target_alpha_alone(&mut self, i: usize, n: usize, colors: usize) {
         self.target = ChannelTarget::Alpha(i);
         self.all_inks = false;
+        self.other_alphas.clear();
         self.selected_colors.clear();
         self.adjustment_icon = None;
         self.color_hidden = vec![true; colors];
@@ -201,6 +224,14 @@ impl ChannelView {
     /// document, which has no composite, a channel that is left in `doc`, the document after the
     /// deletion ([`channel_after_delete`]), shown if the deleted one was (#28413).
     pub(crate) fn remove_alpha(&mut self, i: usize, doc: &Document) {
+        // Of several targeted channels the others stay the target (#28470).
+        for (named, others) in [(Some(&mut self.target), &mut self.other_alphas), (self.before_quick_mask.as_mut(), &mut self.other_alphas_before_quick_mask)] {
+            others.retain(|other| *other != i);
+            if let Some(named) = named.filter(|t| **t == ChannelTarget::Alpha(i) && !others.is_empty()) {
+                *named = ChannelTarget::Alpha(others.remove(0));
+            }
+            others.iter_mut().filter(|other| **other > i).for_each(|other| *other -= 1);
+        }
         let shown = i < self.alpha_visible.len() && self.alpha_visible.remove(i);
         let next = channel_after_delete(doc, i);
         if let Some(n) = next
@@ -275,6 +306,7 @@ impl ChannelView {
             self.target = ChannelTarget::Alpha(remap(t));
         }
         self.joint_alpha = self.joint_alpha.map(remap);
+        self.other_alphas.iter_mut().chain(&mut self.other_alphas_before_quick_mask).for_each(|other| *other = remap(*other));
         if let Some(ChannelTarget::Alpha(t)) = self.before_quick_mask {
             self.before_quick_mask = Some(ChannelTarget::Alpha(remap(t)));
         }
@@ -318,16 +350,20 @@ pub(crate) fn is_lone_ink(doc: &Document) -> bool {
     doc.mode == ColorMode::Multichannel && matches!(doc.channels.as_slice(), [ink] if ink.spot.is_some())
 }
 
-/// Whether alpha channel `i` can be targeted together with colour channels: only while the Background is
-/// the active layer, in the RGB and Lab documents this was measured in (#28560).
+/// Whether alpha or spot channel `i` can be targeted together with colour channels, where this was measured: an
+/// alpha channel while the Background is the active layer of an RGB or Lab document (#28560), a spot channel
+/// only in a flat RGB or CMYK document (#28470).
 pub(super) fn can_join_colors(st: &DocState, i: usize) -> bool {
-    matches!(st.doc.mode, ColorMode::Rgb | ColorMode::Lab)
-        && st.doc.quick_mask.is_none()
-        && st.active_layer.is_some_and(|id| st.doc.is_background(id))
-        && st.doc.channels.get(i).is_some_and(|channel| channel.spot.is_none())
+    let Some(channel) = st.doc.channels.get(i) else { return false };
+    let measured = if channel.spot.is_some() {
+        matches!(st.doc.mode, ColorMode::Rgb | ColorMode::Cmyk) && st.doc.layers.len() == 1
+    } else {
+        matches!(st.doc.mode, ColorMode::Rgb | ColorMode::Lab)
+    };
+    measured && st.doc.quick_mask.is_none() && st.active_layer.is_some_and(|id| st.doc.is_background(id))
 }
 
-/// The alpha channel targeted together with the composite or colour channels, if any.
+/// The alpha or spot channel targeted together with the composite or colour channels, if any.
 pub fn joint_alpha(st: &DocState) -> Option<usize> {
     let view = &st.channel_view;
     view.joint_alpha.filter(|i| matches!(view.target, ChannelTarget::Composite | ChannelTarget::Color(_)) && can_join_colors(st, *i))
@@ -378,6 +414,20 @@ pub(crate) fn fix_view(st: &mut DocState) {
         if !matches!(v.target, ChannelTarget::Color(_)) {
             v.selected_colors.clear();
         }
+        if v.before_quick_mask.is_none() {
+            v.other_alphas_before_quick_mask.clear();
+        }
+        // Several targeted channels: `target` names the first one, and every ink together is `all_inks`.
+        v.other_alphas.retain(|i| *i < n);
+        v.other_alphas = match v.several_alphas() {
+            Some(mut channels) => {
+                channels.dedup();
+                v.all_inks = multichannel && channels.len() > 1 && channels.iter().copied().eq((0..n).filter(|i| st_inks[*i]));
+                v.target = ChannelTarget::Alpha(channels.remove(0));
+                if v.all_inks { Vec::new() } else { channels }
+            }
+            None => Vec::new(),
+        };
     }
     crate::mask_view_cmds::fix(st);
     // An alpha/spot eye, Quick Mask, or the active layer's mask can be the only thing on the
@@ -493,6 +543,7 @@ impl RedoView {
                 let ink = doc.mode == ColorMode::Multichannel && matches!(v.target, ChannelTarget::Alpha(_));
                 v.before_quick_mask = ink.then_some(v.target);
                 v.all_inks_before_quick_mask = ink && v.all_inks;
+                v.other_alphas_before_quick_mask = std::mem::take(&mut v.other_alphas);
                 v.all_inks = false;
                 v.target = ChannelTarget::Composite;
                 v.quick_mask_hidden = false;
@@ -502,6 +553,7 @@ impl RedoView {
             Self::ExitQuickMask => {
                 let ink = v.before_quick_mask.take();
                 let every_ink = std::mem::take(&mut v.all_inks_before_quick_mask);
+                let others = std::mem::take(&mut v.other_alphas_before_quick_mask);
                 if let Some(ink) = ink
                     && v.target == ChannelTarget::Composite
                     && doc.mode == ColorMode::Multichannel
@@ -509,6 +561,7 @@ impl RedoView {
                 {
                     v.target = ink;
                     v.all_inks = every_ink;
+                    v.other_alphas = others;
                 }
             }
             Self::TargetLayerMask => {

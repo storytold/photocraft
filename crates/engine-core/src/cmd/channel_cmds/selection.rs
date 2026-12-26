@@ -417,6 +417,7 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
             let ink = multichannel && matches!(v.target, ChannelTarget::Alpha(_));
             v.before_quick_mask = ink.then_some(v.target);
             v.all_inks_before_quick_mask = ink && v.all_inks;
+            v.other_alphas_before_quick_mask = std::mem::take(&mut v.other_alphas);
             v.all_inks = false;
             v.target = ChannelTarget::Composite;
             v.quick_mask_hidden = false;
@@ -434,9 +435,10 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
         // selected"; the reply says so for the UI's warning (#17492).
         let before = super::view_before_step(s);
         // Taken before the edit: `fix_view` drops it once Quick Mask is off.
-        let (ink, every_ink) = s
-            .active_mut()
-            .map_or((None, false), |st| (st.channel_view.before_quick_mask.take(), std::mem::take(&mut st.channel_view.all_inks_before_quick_mask)));
+        let (ink, every_ink, others) = s.active_mut().map_or((None, false, Vec::new()), |st| {
+            let v = &mut st.channel_view;
+            (v.before_quick_mask.take(), std::mem::take(&mut v.all_inks_before_quick_mask), std::mem::take(&mut v.other_alphas_before_quick_mask))
+        });
         // A Multichannel document's only channel shows again, also when its eye was turned off in
         // Quick Mask (#28415). Set before the edit: with nothing left to show, `fix_view` would
         // bring the hidden colour channels back. Undo and redo keep the eye as they find it (not
@@ -456,6 +458,7 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
                 if let Some(st) = s.active_mut() {
                     st.channel_view.before_quick_mask = ink;
                     st.channel_view.all_inks_before_quick_mask = every_ink;
+                    st.channel_view.other_alphas_before_quick_mask = others;
                     if only_channel_hidden {
                         st.channel_view.set_alpha_visible(0, false);
                     }
@@ -480,6 +483,7 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
             {
                 st.channel_view.target = ink;
                 st.channel_view.all_inks = every_ink;
+                st.channel_view.other_alphas = others;
                 super::fix_view(st);
             }
         }
