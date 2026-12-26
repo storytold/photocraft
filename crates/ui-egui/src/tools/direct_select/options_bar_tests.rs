@@ -64,6 +64,7 @@ fn the_bar_shows_path_operations_without_new_layer_or_select() {
     app.ui.tool_options.vector_mode = craft::draw::ui::shape::VectorMode::Shape;
     let mut h = bar(app, Tool::DirectSelection);
     assert!(h.query_by_label("Select:").is_none());
+    assert!(h.query_by_label_contains("Click: select anchor").is_none(), "no hint text");
     let x = |h: &Harness<'_, Box<PhotocraftApp>>| h.get_by_label("Path operations").rect().min.x;
     assert!(x(&h) < x(&path_selection), "Path operations leads the bar");
     open_path_operations(&mut h);

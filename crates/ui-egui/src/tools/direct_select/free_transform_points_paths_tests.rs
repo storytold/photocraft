@@ -195,11 +195,16 @@ fn nudge_box(app: &mut PhotocraftApp) {
 /// Done when: anchors on a shape layer's path, ⌘T frames only them, and the commit asks the
 /// live-shape question. No changes nothing; Yes transforms only those anchors in one "Transform
 /// Points" step and the shape is no longer live. With "Don't show again" ticked nothing asks.
+/// On a shape layer the Edit menu reads Free Transform Points once the corners are selected, and the
+/// menu model is rebuilt when the selection changes, not only when the document does.
 #[test]
 fn anchors_on_a_live_shape_ask_then_transform_alone() {
     let (mut app, layer) = shape_app();
     let (held, _) = shape(&app, layer);
+    let key = crate::menus::facts::key(&app);
     select_two_shape_corners(&mut app, layer);
+    assert_eq!(edit_labels(&app).0, "Free Transform Points");
+    assert_ne!(crate::menus::facts::key(&app), key, "the menu model is keyed on the point transform");
     let before = steps(&app);
     open_box(&mut app);
     assert_eq!(box_rect(&app), [550.0, 50.0, 750.0, 200.0]);
@@ -237,14 +242,12 @@ fn anchors_on_a_live_shape_ask_then_transform_alone() {
 
 /// Done when: the Edit menu reads Free Transform Points and Transform Points while anchors are
 /// selected. Otherwise the targeted saved path reads Free Transform Path (#19685) and the submenu
-/// Transform. The menu model is rebuilt when the selection changes, not only when the document does.
+/// Transform.
 #[test]
 fn the_edit_menu_names_the_point_transform() {
     let mut app = saved_path_app();
     assert_eq!(edit_labels(&app), ("Free Transform Path".into(), "Transform".into()), "nothing selected");
-    let key = crate::menus::facts::key(&app);
     select_across_subpaths(&mut app);
-    assert_ne!(crate::menus::facts::key(&app), key, "the menu model is keyed on the point transform");
     assert_eq!(edit_labels(&app), ("Free Transform Points".into(), "Transform Points".into()), "anchors selected");
     app.ui.tool = Tool::PathSelection;
     assert_eq!(edit_labels(&app), ("Free Transform Path".into(), "Transform".into()), "Path Selection transforms the whole path");

@@ -98,9 +98,11 @@ fn delete_on_a_selected_anchor_or_segment_of_a_saved_path_keeps_every_layer() {
     assert_eq!(path1(&app), before, "Undo restores the closed square");
 
     click(&mut app, [400.0, 300.0]);
+    assert_eq!(app.ui.direct_selection.anchors, vec![[1, 0]], "the click selects the open line's start");
     press(&mut app, egui::Key::Delete);
     assert_eq!(layers(&app), count);
     assert_eq!(anchors(&path1(&app).unwrap(), 1), (vec![[700.0, 300.0]], false), "the open line's end stays");
+    assert_eq!((steps(&app), last_step(&app).as_deref()), (n + 1, Some("Delete Anchor Point")));
 }
 
 /// #13606: an open subpath that intersects splits into halves the reference may fold in

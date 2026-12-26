@@ -278,18 +278,24 @@ fn type_on_a_path(app: &mut PhotocraftApp) -> u64 {
 fn a_targeted_vector_mask_on_type_on_a_path_is_edited_not_the_type_path() {
     let mut app = app(Tool::DirectSelection);
     let id = type_on_a_path(&mut app);
-    drag(&mut app, [100.2, 180.2], [160.2, 180.2], Modifiers::NONE);
-    assert_eq!(app.ui.direct_selection.target, Some(PathRef::TypePath(id)), "without a mask, the Type Path");
-    assert!(app.session.undo());
-    let rect = json!({"subpaths": [{"closed": true, "knots": [[20, 20], [180, 20], [180, 160], [20, 160]]}]});
-    app.run("layer.vectorMask.add", json!({"layer": id, "path": rect})).unwrap();
-    app.ui.vector_mask_target = true;
     let layer = |app: &PhotocraftApp| app.session.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).unwrap().clone();
     let type_path = |app: &PhotocraftApp| match &layer(app).content {
         photocraft_doc::LayerContent::Text(t) => photocraft_engine::type_extra_cmds::type_path(t).unwrap(),
         _ => panic!("not a type layer"),
     };
     let before = type_path(&app);
+    let n = steps(&app);
+    drag(&mut app, [100.2, 180.2], [160.2, 180.2], Modifiers::NONE);
+    assert_eq!(app.ui.direct_selection.target, Some(PathRef::TypePath(id)), "without a mask, the Type Path");
+    let end = type_path(&app).subpaths[0].knots[1].anchor;
+    assert!((end.x - 160.0).abs() < 1e-6 && (end.y - 180.0).abs() < 1e-6, "{end:?}");
+    assert_eq!(work(&app).subpaths[0].knots[1].anchor, Point::new(100.0, 180.0), "the work path stays");
+    assert_eq!(steps(&app), n + 1, "one history step");
+    assert!(app.session.undo());
+    assert_eq!(type_path(&app), before, "Undo restores the Type Path");
+    let rect = json!({"subpaths": [{"closed": true, "knots": [[20, 20], [180, 20], [180, 160], [20, 160]]}]});
+    app.run("layer.vectorMask.add", json!({"layer": id, "path": rect})).unwrap();
+    app.ui.vector_mask_target = true;
     drag(&mut app, [20.2, 20.2], [40.2, 30.2], Modifiers::NONE);
     assert_eq!(app.ui.direct_selection.target, Some(PathRef::Layer(id)));
     assert_eq!(layer(&app).vector_mask.unwrap().path.subpaths[0].knots[0].anchor, Point::new(40.0, 30.0), "the mask's corner moved");
