@@ -132,7 +132,13 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     // one, or the Satin one. A page change runs no command, so each hint is in the version.
     let hint = (crate::layer_style::canvas_drag_hint(app), crate::dialogs::canvas_input::drag_hint(app));
     let view = (bar_view(app), new_type_size(app));
-    version(app, (view, sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar(), hint))
+    // The Pattern Stamp's pattern swatch and the style swatches draw from pattern tiles: a tile that failed to
+    // read and reads again repaints the bar through this, without a command or a revision (#23957 review).
+    let scratch = crate::scratch_reads::generation();
+    version(
+        app,
+        (view, sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar(), hint, scratch),
+    )
 }
 
 /// The version of the docked Search panel: the query, the row the arrows reached and the commands last run; the rows'
@@ -1131,5 +1137,20 @@ mod tests {
         let after = (options_bar(&app), panel(&app, "layers"), title_bar(&app), toolbar(&app));
         assert!(after.0 != before.0 && after.1 != before.1, "the options bar and the panels moved");
         assert_eq!((after.2, after.3), (before.2, before.3), "the title bar and the toolbar held");
+    }
+
+    /// #23957 review: the Pattern Stamp's pattern swatch (and the style swatches) draw from pattern tiles, so a
+    /// tile that failed to read and reads again must move the options bar's version: the bar replays its last run
+    /// while its version holds and would keep the zeros. The other regions do not show the swatch and hold.
+    #[test]
+    fn a_scratch_read_error_transition_moves_only_the_options_bar_version() {
+        let _catalog = steady_fonts();
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.ui.tool = Tool::PatternStamp;
+        let before = (options_bar(&app), panel(&app, "layers"), panel(&app, "brushes"), status_bar(&app));
+        crate::scratch_reads::tests::simulate_read_error_transition();
+        let after = (options_bar(&app), panel(&app, "layers"), panel(&app, "brushes"), status_bar(&app));
+        assert_ne!(after.0, before.0, "the options bar redraws its pattern swatch");
+        assert_eq!((after.1, after.2, after.3), (before.1, before.2, before.3), "the other regions hold");
     }
 }
