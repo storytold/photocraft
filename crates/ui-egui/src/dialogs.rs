@@ -419,7 +419,7 @@ pub(crate) mod params {
         Ok(())
     }
 
-    pub(super) fn check_frame_dialog(app: &PhotocraftApp, id: DialogId) -> Result<(), Label> {
+    pub(crate) fn check_frame_dialog(app: &PhotocraftApp, id: DialogId) -> Result<(), Label> {
         key_of(app, id).map_or(Ok(()), |key| check_frame_document(app, &key))
     }
 

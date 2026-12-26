@@ -277,10 +277,16 @@ fn removing_faux_bold_is_refused_while_another_document_is_active() {
 
     let copy = (*app.session.active().unwrap().doc).clone();
     app.session.add_document(copy, None);
+    let other = app.session.active_index().unwrap();
+    assert_ne!(other, 0);
+    crate::canvas::ensure_filter_preview(&mut app, other, &ctx);
+    assert!(app.filter_preview.is_none(), "the other document shows no preview of the removal");
     assert!(crate::dialogs::testing::confirm(&mut app, id).is_err(), "OK is refused");
     assert!(faux_bold(&app) && warp(&app).is_none(), "the other document is untouched");
 
     assert!(app.session.set_active(0));
+    crate::canvas::ensure_filter_preview(&mut app, 0, &ctx);
+    assert!(app.filter_preview.as_ref().is_some_and(|p| p.result.is_some()), "the question's document previews the warp");
     confirm(&mut app, id);
     assert!(!faux_bold(&app) && warp(&app).is_some(), "OK is taken back on the question's document");
 }
