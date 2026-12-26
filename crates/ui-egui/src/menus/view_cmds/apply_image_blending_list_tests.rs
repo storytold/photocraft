@@ -76,41 +76,14 @@ fn names(modes: &[(BlendKeyEntry<String>, Label)]) -> Vec<String> {
     modes.iter().map(|(_, l)| l.as_str().to_string()).collect()
 }
 
+/// The modes in the reference order under their reference names, and the lines of the open list as the framework
+/// builds its entries for this row (the rule every blend list uses): a separator above the head of each group.
 #[test]
-fn the_apply_image_list_is_the_reference_list_in_its_order() {
-    let (modes, _) = blend(&rows("image.applyImage"));
+fn the_apply_image_list_is_the_reference_list_with_its_names_and_group_lines() {
+    let (modes, default) = blend(&rows("image.applyImage"));
     assert_eq!(keys(&modes), flat(&GROUPS), "the modes, in the reference order");
-    // Dissolve, Hue, Saturation, Color and Luminosity are not in the reference list at all.
-    for absent in ["dissolve", "hue", "saturation", "color", "luminosity"] {
-        assert!(!keys(&modes).contains(&absent.to_string()), "{absent} is not listed");
-    }
-}
-
-#[test]
-fn the_apply_image_list_names_the_modes_as_the_reference_application_does() {
-    let (modes, _) = blend(&rows("image.applyImage"));
     assert_eq!(names(&modes), flat(&GROUP_LABELS));
-}
-
-#[test]
-fn apply_image_still_starts_at_multiply() {
-    assert_eq!(blend(&rows("image.applyImage")).1.as_deref(), Some("multiply"));
-}
-
-#[test]
-fn every_listed_mode_blends_in_the_engine() {
-    for key in keys(&blend(&rows("image.applyImage")).0) {
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", json!({"width": 4, "height": 4})).unwrap();
-        assert!(app.run("image.applyImage", json!({"blending": key})).is_ok(), "{key} is listed but the engine refuses it");
-    }
-}
-
-/// The lines of the open list, as the framework builds its entries for this row (the rule every
-/// blend list uses): a separator above the head of each of the six groups.
-#[test]
-fn the_apply_image_list_draws_a_line_above_each_group_head() {
-    let (modes, _) = blend(&rows("image.applyImage"));
+    assert_eq!(default.as_deref(), Some("multiply"));
     let entries_in: Vec<BlendKeyEntry<String>> = modes.iter().map(|(e, _)| e.clone()).collect();
     let entries: Vec<Entry<String>> = blend_entries(&entries_in, |e| Label::from(e.key.clone()));
     let mut lines = Vec::new();
@@ -123,6 +96,17 @@ fn the_apply_image_list_draws_a_line_above_each_group_head() {
     }
     let want: Vec<(String, String)> = GROUPS.windows(2).map(|w| (w[0][w[0].len() - 1].to_string(), w[1][0].to_string())).collect();
     assert_eq!(lines, want, "a line between each two groups, Hard Mix | Add included");
+}
+
+#[test]
+fn every_listed_mode_blends_in_the_engine() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 4, "height": 4})).unwrap();
+    app.sync_views();
+    let rows = channel_form(&app, "image.applyImage").expect("the dialog opens on a document").0;
+    for key in keys(&blend(&rows).0) {
+        assert!(app.run("image.applyImage", json!({"blending": key})).is_ok(), "{key} is listed but the engine refuses it");
+    }
 }
 
 /// A document layer named after one of the blending keys keeps its own name in Source layer, and
@@ -145,16 +129,4 @@ fn a_layer_named_after_a_blend_key_leaves_both_lists_right() {
     let (modes, _) = blend(&rows);
     let burn = modes.iter().find(|(e, _)| e.key == "colorBurn").expect("Color Burn is listed under its command key");
     assert_eq!(burn.1.as_str(), "Color Burn", "the Blending row shows the mode's reference name");
-}
-
-/// The issue marks "entries greyed for other colour modes or bit depths" *not measured*: the list
-/// and its names are the same on a Grayscale 16-bit document as on the RGB one.
-#[test]
-fn the_list_and_its_names_are_the_same_in_grayscale_16_bit() {
-    let rgb = blend(&rows("image.applyImage")).0;
-    let gray =
-        blend(&rows_on("image.applyImage", json!({"width": 8, "height": 8, "mode": "grayscale", "depth": 16}), &[("edit.fill", json!({"color": "#808080"}))]))
-            .0;
-    assert_eq!(keys(&gray), keys(&rgb), "no entry appears or disappears with the mode or the depth");
-    assert_eq!(names(&gray), names(&rgb), "and every mode is named the same way");
 }

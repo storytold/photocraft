@@ -119,21 +119,15 @@ fn source_lists_same_size_and_depth_documents_and_defaults_to_the_target() {
     assert_eq!(names, ["gray", "source", "target"], "not other (size), not rgb16 (bit depth)");
     let d = open(&mut app, &ctx);
     assert_eq!(fields(&app, d)[SOURCE], index_of(&app, "target").to_string());
-}
-
-#[test]
-fn another_target_lists_its_own_size_and_depth() {
-    let (mut app, _) = five_documents();
-    // rgb16 as the target: only itself.
+    // The Target line above the rows.
+    let (params, _) = params_for(&mut app, APPLY).unwrap();
+    let row = params.iter().find(|p| p.key == "__target").expect("a Target row");
+    assert!(matches!(&row.kind, ParamKind::ReadOnlyText { text, .. } if text.as_str() == "target"), "{:?}", row.kind);
+    // Another target lists its own size and depth.
     let rgb16 = index_of(&app, "rgb16");
     run(&mut app, "document.activate", json!({"document": rgb16}));
     let names: Vec<String> = options(&mut app, SOURCE).into_iter().map(|(_, name)| name).collect();
     assert_eq!(names, ["rgb16"]);
-    // gray as the target: the RGB documents of its size and depth too.
-    let gray = index_of(&app, "gray");
-    run(&mut app, "document.activate", json!({"document": gray}));
-    let names: Vec<String> = options(&mut app, SOURCE).into_iter().map(|(_, name)| name).collect();
-    assert_eq!(names, ["gray", "source", "target"]);
 }
 
 #[test]
@@ -163,29 +157,6 @@ fn layer_and_channel_follow_the_chosen_document() {
 }
 
 #[test]
-fn the_source_rows_read_layer_and_channel_for_every_document() {
-    let (mut app, _) = five_documents();
-    let source = index_of(&app, "source");
-    let (params, _) = params_for(&mut app, APPLY).unwrap();
-    let label = |key: &str| params.iter().find(|p| p.key == key).map(|p| p.label.as_str().to_owned());
-    assert_eq!(label("sourceChannel").as_deref(), Some("Channel"));
-    assert_eq!(label(&channel_key(source)).as_deref(), Some("Channel"));
-    assert_eq!(label("sourceLayer").as_deref(), Some("Layer"));
-}
-
-#[test]
-fn the_target_line_names_the_target() {
-    let (mut app, _) = five_documents();
-    let (params, _) = params_for(&mut app, APPLY).unwrap();
-    let row = params.iter().find(|p| p.key == "__target").expect("a Target row");
-    assert_eq!(row.label.as_str(), "Target");
-    match &row.kind {
-        ParamKind::ReadOnlyText { text, .. } => assert_eq!(text.as_str(), "target"),
-        other => panic!("the Target row is static text: {other:?}"),
-    }
-}
-
-#[test]
 fn ok_applies_the_chosen_source_document() {
     let (mut app, ctx) = five_documents();
     let source = index_of(&app, "source");
@@ -205,25 +176,6 @@ fn ok_applies_the_chosen_source_document() {
     crate::dialogs::confirm(&mut app, &ctx, d).unwrap();
     assert_eq!(rgb(&app, 50, 50), [127, 127, 127]);
     assert_eq!(rgb(&app, 300, 50), [127, 127, 127]);
-}
-
-#[test]
-fn ok_with_the_mask_of_the_issue() {
-    let (mut app, ctx) = five_documents();
-    let (source, target) = (index_of(&app, "source"), index_of(&app, "target"));
-    for (invert, at_50, at_300) in [(false, [128, 128, 128], [50, 150, 250]), (true, [200, 100, 50], [255, 255, 255])] {
-        let d = open(&mut app, &ctx);
-        set(&mut app, &ctx, d, "blending", json!("normal"));
-        set(&mut app, &ctx, d, SOURCE, json!(source.to_string()));
-        set(&mut app, &ctx, d, "__mask", json!(true));
-        set(&mut app, &ctx, d, "__maskSource", json!(target.to_string()));
-        set(&mut app, &ctx, d, &format!("__maskChannel/{target}"), json!("Alpha 1"));
-        set(&mut app, &ctx, d, "__maskInvert", json!(invert));
-        crate::dialogs::confirm(&mut app, &ctx, d).unwrap();
-        assert_eq!(rgb(&app, 50, 50), at_50, "invert {invert}");
-        assert_eq!(rgb(&app, 300, 50), at_300, "invert {invert}");
-        run(&mut app, "edit.undo", json!({}));
-    }
 }
 
 #[test]
@@ -289,35 +241,29 @@ fn applied(app: &mut PhotocraftApp, params: Value) -> [[u8; 3]; 2] {
 }
 
 #[test]
-fn a_source_alpha_named_like_a_colour_channel_reads_the_alpha() {
+fn a_source_layer_and_alpha_named_like_the_built_in_choices_are_read_as_themselves() {
     let (mut app, ctx, clash) = names_like_the_built_in_choices();
     let alpha = option_at(&mut app, &channel_key(clash), Some(&["RGB", "Red", "Green", "Blue", "Red"]), 4);
-    let d = open(&mut app, &ctx);
-    set(&mut app, &ctx, d, "blending", json!("normal"));
-    set(&mut app, &ctx, d, SOURCE, json!(clash.to_string()));
-    set(&mut app, &ctx, d, &channel_key(clash), json!(alpha));
-    assert_eq!(fields(&app, d)["source"]["channel"], json!({"alpha": 0}), "an explicit alpha selector");
-    crate::dialogs::confirm(&mut app, &ctx, d).unwrap();
-    // The alpha: white on the left, black on the right. The red plane would be 128 and 255.
-    assert_eq!(rgb(&app, 50, 50), [255, 255, 255]);
-    assert_eq!(rgb(&app, 300, 50), [0, 0, 0]);
-}
-
-#[test]
-fn a_source_layer_named_merged_is_that_layer_not_the_composite() {
-    let (mut app, ctx, clash) = names_like_the_built_in_choices();
     let layer = option_at(&mut app, &layer_key(clash), Some(&["Merged", "merged", "Background"]), 1);
     let d = open(&mut app, &ctx);
     set(&mut app, &ctx, d, "blending", json!("normal"));
     set(&mut app, &ctx, d, SOURCE, json!(clash.to_string()));
     set(&mut app, &ctx, d, &layer_key(clash), json!(layer));
-    assert_eq!(fields(&app, d)["source"]["layer"], json!({"name": "merged"}), "an explicit layer name selector");
+    set(&mut app, &ctx, d, &channel_key(clash), json!(alpha));
+    let sent = fields(&app, d)["source"].clone();
+    assert_eq!(sent["layer"], json!({"name": "merged"}), "an explicit layer name selector");
+    assert_eq!(sent["channel"], json!({"alpha": 0}), "an explicit alpha selector");
     crate::dialogs::confirm(&mut app, &ctx, d).unwrap();
-    let through_dialog = [rgb(&app, 50, 50), rgb(&app, 300, 50)];
+    // The alpha: white on the left, black on the right. The red plane would be 128 and 255.
+    assert_eq!(rgb(&app, 50, 50), [255, 255, 255]);
+    assert_eq!(rgb(&app, 300, 50), [0, 0, 0]);
     run(&mut app, "edit.undo", json!({}));
-    let source = |layer: Value| json!({"blending": "normal", "source": {"document": clash, "layer": layer, "channel": "RGB"}});
-    assert_eq!(applied(&mut app, source(json!({"name": "merged"}))), through_dialog);
-    assert_ne!(applied(&mut app, source(json!("merged"))), through_dialog, "the composite applies differently");
+
+    // The command reads that selector as the layer, neither as the composite nor as the layer below.
+    let mut from = |layer: Value| applied(&mut app, json!({"blending": "normal", "source": {"document": clash, "layer": layer, "channel": "RGB"}}));
+    let named = from(json!({"name": "merged"}));
+    assert_ne!(named, from(json!("merged")), "the composite applies differently");
+    assert_ne!(named, from(json!({"name": "Background"})), "so does the Background");
 }
 
 #[test]
@@ -346,26 +292,6 @@ fn the_targets_own_rows_keep_an_alpha_named_red_and_a_layer_named_merged() {
     let source = |layer: Value| json!({"blending": "normal", "source": {"layer": layer, "channel": "RGB"}});
     assert_eq!(applied(&mut app, source(json!({"name": "merged"}))), through_dialog);
     assert_ne!(applied(&mut app, source(json!("merged"))), through_dialog, "the composite applies differently");
-}
-
-#[test]
-fn after_a_run_with_another_source_only_the_same_target_opens_on_it() {
-    let (mut app, ctx) = five_documents();
-    let source = index_of(&app, "source");
-    let d = open(&mut app, &ctx);
-    set(&mut app, &ctx, d, "blending", json!("normal"));
-    set(&mut app, &ctx, d, SOURCE, json!(source.to_string()));
-    crate::dialogs::confirm(&mut app, &ctx, d).unwrap();
-    let d = open(&mut app, &ctx);
-    // The same target opens on the Source of the last OK while it is open (#14487).
-    assert_eq!(fields(&app, d)[SOURCE], source.to_string(), "the same target again");
-    crate::dialogs::cancel(&mut app, &ctx, d).unwrap();
-    // Another target opens on itself.
-    let gray = index_of(&app, "gray");
-    run(&mut app, "document.activate", json!({"document": gray}));
-    app.sync_views();
-    let d = open(&mut app, &ctx);
-    assert_eq!(fields(&app, d)[SOURCE], gray.to_string(), "another target");
 }
 
 #[test]

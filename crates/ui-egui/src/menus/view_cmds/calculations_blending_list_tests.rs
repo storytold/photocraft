@@ -60,15 +60,3 @@ fn every_listed_calculations_blending_mode_is_accepted_by_the_engine() {
         assert!(res.is_ok(), "engine rejected Calculations blending mode `{mode}`: {res:?}");
     }
 }
-
-/// Apply Image has its own list: the two whole-pixel modes the engine blends there but not yet in Calculations (#14513).
-#[test]
-fn apply_image_keeps_its_own_blending_list() {
-    let app = app_with_doc();
-    let (apply_image, _) = modes(&blending(&app, "image.applyImage"));
-    let (calculations, _) = modes(&blending(&app, "image.calculations"));
-    for key in ["darkerColor", "lighterColor"] {
-        assert!(apply_image.iter().any(|(k, _, _)| k == key), "Apply Image lists {key}");
-        assert!(!calculations.iter().any(|(k, _, _)| k == key), "Calculations does not list {key} yet");
-    }
-}

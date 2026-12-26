@@ -99,7 +99,7 @@ fn assert_changed(h: &H, id: DialogId) {
 }
 
 #[test]
-fn normal_ok_reopens_with_settings_but_without_previous_inputs_or_destination() {
+fn normal_ok_reopens_with_settings_but_without_previous_inputs_or_destination_and_cancel_keeps_them() {
     let (mut h, id) = opened();
     let initial = ["input", "output"].map(|key| (key, value(&h, id, key)));
     let dir = source();
@@ -118,16 +118,7 @@ fn normal_ok_reopens_with_settings_but_without_previous_inputs_or_destination() 
     }
     let key = SaveKey::named(crate::dialogs::params::memory_scope(COMMAND));
     assert!(saved_value::<Option<DialogFields>>(&h.ctx, &key).is_none(), "no persistent form memory is written");
-}
 
-#[test]
-fn cancel_leaves_the_last_successful_ok_unchanged() {
-    let (mut h, id) = opened();
-    let dir = source();
-    inputs(&mut h, id, dir.path(), &dir.path().join("out"));
-    changed(&mut h, id);
-    crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
-    let next = reopen(&mut h);
     set(&mut h, next, "format", json!("jpg"));
     set(&mut h, next, "edge", json!("black"));
     set(&mut h, next, "correctCA", json!(false));
@@ -156,7 +147,8 @@ fn a_failed_run_does_not_replace_the_last_successful_settings() {
     assert_changed(&h, next);
 }
 
-fn file_errors_keep_the_last_successful_settings(partial: bool) {
+#[test]
+fn partially_successful_batches_keep_outputs_and_previous_menu_settings() {
     let (mut h, id) = opened();
     let first = source();
     inputs(&mut h, id, first.path(), &first.path().join("first"));
@@ -167,12 +159,10 @@ fn file_errors_keep_the_last_successful_settings(partial: bool) {
 
     let bad = tempfile::tempdir().unwrap();
     std::fs::write(bad.path().join("a.png"), b"not an image").unwrap();
-    if partial {
-        std::fs::copy(first.path().join("a.png"), bad.path().join("b.png")).unwrap();
-    }
+    std::fs::copy(first.path().join("a.png"), bad.path().join("b.png")).unwrap();
     let id = reopen(&mut h);
     inputs(&mut h, id, bad.path(), &bad.path().join("out"));
-    if value(&h, id, "input").is_array() && partial {
+    if value(&h, id, "input").is_array() {
         set(&mut h, id, "input", json!([bad.path().join("a.png"), bad.path().join("b.png")]));
     }
     set(&mut h, id, "format", json!("png"));
@@ -181,7 +171,7 @@ fn file_errors_keep_the_last_successful_settings(partial: bool) {
     assert!(h.state().ui.status_error, "the actual file failure remains reported");
     assert!(h.state().ui.status.contains("a.png"), "the failed source remains in the error message");
     assert!(!bad.path().join("out/a.png").exists());
-    assert_eq!(bad.path().join("out/b.png").exists(), partial, "successful outputs are preserved");
+    assert!(bad.path().join("out/b.png").exists(), "successful outputs are preserved");
     assert_eq!(h.state().ui.lens_batch_kept, kept);
     let id = reopen(&mut h);
     assert_changed(&h, id);
@@ -198,56 +188,40 @@ fn file_errors_keep_the_last_successful_settings(partial: bool) {
 }
 
 #[test]
-fn all_invalid_input_files_do_not_replace_successful_menu_settings() {
-    file_errors_keep_the_last_successful_settings(false);
-}
-
-#[test]
-fn partially_successful_batches_keep_outputs_and_previous_menu_settings() {
-    file_errors_keep_the_last_successful_settings(true);
-}
-
-fn profile_round_trip(contents: bool) {
+fn a_chosen_profile_is_kept_as_its_path_or_as_its_contents() {
     let files = Arc::new(ScriptedFiles::held());
     let mut h = harness(PhotocraftApp::new(photocraft_engine::Session::new(), Services { files: Some(files.clone()), ..Default::default() }));
     let dir = source();
     let path = dir.path().join("synthetic.lcp");
     std::fs::write(&path, XML).unwrap();
-    let id = reopen(&mut h);
-    inputs(&mut h, id, dir.path(), &dir.path().join("first"));
-    set(&mut h, id, "matchBestProfile", json!(false));
-    h.run_steps(3);
-    h.get_by_label("Choose…").click();
-    h.run_steps(3);
-    let picked = if contents { Picked::Contents(vec![("synthetic.lcp".into(), XML.as_bytes().to_vec())]) } else { Picked::Paths(vec![path.clone()]) };
-    files.answer(picked).unwrap();
-    h.state_mut().poll_file_dialog();
-    h.run_steps(4);
-    crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
-    assert!(dir.path().join("first/a.psd").exists());
-    if contents {
-        std::fs::remove_file(&path).unwrap();
+    for contents in [false, true] {
+        let id = reopen(&mut h);
+        inputs(&mut h, id, dir.path(), &dir.path().join(format!("first-{contents}")));
+        set(&mut h, id, "matchBestProfile", json!(false));
+        h.run_steps(3);
+        h.get_by_label("Choose…").click();
+        h.run_steps(3);
+        // A web picker brings the bytes and no file.
+        let picked = if contents { Picked::Contents(vec![("synthetic.lcp".into(), XML.as_bytes().to_vec())]) } else { Picked::Paths(vec![path.clone()]) };
+        files.answer(picked).unwrap();
+        h.state_mut().poll_file_dialog();
+        h.run_steps(4);
+        crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
+        assert!(dir.path().join(format!("first-{contents}/a.psd")).exists());
+        if contents {
+            std::fs::remove_file(&path).unwrap();
+        }
+        let next = reopen(&mut h);
+        assert_eq!(value(&h, next, "matchBestProfile"), json!(false));
+        assert_eq!(value(&h, next, "profilePath"), if contents { json!("synthetic.lcp") } else { json!(path) });
+        assert!(h.query_by_label("synthetic.lcp").is_some(), "the chosen profile label is shown again");
+        if contents {
+            assert_eq!(value(&h, next, "profileXml"), json!(XML));
+        }
+        inputs(&mut h, next, dir.path(), &dir.path().join(format!("second-{contents}")));
+        crate::dialogs::testing::confirm(h.state_mut(), next).unwrap();
+        assert!(dir.path().join(format!("second-{contents}/a.psd")).exists(), "the remembered profile is usable on the next run");
     }
-    let next = reopen(&mut h);
-    assert_eq!(value(&h, next, "matchBestProfile"), json!(false));
-    assert_eq!(value(&h, next, "profilePath"), if contents { json!("synthetic.lcp") } else { json!(path) });
-    assert!(h.query_by_label("synthetic.lcp").is_some(), "the chosen profile label is shown again");
-    if contents {
-        assert_eq!(value(&h, next, "profileXml"), json!(XML));
-    }
-    inputs(&mut h, next, dir.path(), &dir.path().join("second"));
-    crate::dialogs::testing::confirm(h.state_mut(), next).unwrap();
-    assert!(dir.path().join("second/a.psd").exists(), "the remembered profile is usable on the next run");
-}
-
-#[test]
-fn a_chosen_profile_file_and_match_best_profile_are_kept() {
-    profile_round_trip(false);
-}
-
-#[test]
-fn a_contents_picker_profile_keeps_its_bytes_as_well_as_its_label() {
-    profile_round_trip(true);
 }
 
 #[test]

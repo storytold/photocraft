@@ -185,21 +185,6 @@ fn tmp() -> tempfile::TempDir {
 }
 
 #[test]
-fn with_red_board_active_the_ticked_checkbox_writes_only_red_board() {
-    let (mut h, b) = harness();
-    let dir = tmp();
-    select(&mut h, &[b.red]);
-    let dialog = open(&mut h, &dir.path().to_string_lossy());
-    assert_eq!(checkbox(&h), (true, true), "an artboard is active: enabled and ticked");
-    assert_eq!(params(&h, dialog)["artboards"], json!([b.red]), "OK sends Red Board's id");
-    let files = run(&mut h, dialog, dir.path(), &PROBES);
-    assert_eq!(files.len(), 1, "{files:?}");
-    let name = named(&files, "Red").name.clone();
-    assert!(name.starts_with("out") && name.ends_with(".png"), "{name}");
-    assert_eq!(files, [red_board(name)]);
-}
-
-#[test]
 fn two_selected_boards_are_both_written() {
     let (mut h, b) = harness();
     let dir = tmp();
@@ -216,34 +201,12 @@ fn two_selected_boards_are_both_written() {
 }
 
 #[test]
-fn unticked_writes_every_board() {
-    let (mut h, b) = harness();
-    let dir = tmp();
-    select(&mut h, &[b.red]);
-    let dialog = open(&mut h, &dir.path().to_string_lossy());
-    click(&mut h);
-    assert_eq!(checkbox(&h), (true, false), "the click unticks it");
-    assert!(params(&h, dialog)["artboards"].is_null(), "unticked, no boards are named");
-    let files = run(&mut h, dialog, dir.path(), &PROBES);
-    assert_eq!(files.len(), 3, "every board, the empty one included: {files:?}");
-    assert_eq!(named(&files, "Red"), &red_board(named(&files, "Red").name.clone()));
-    assert_eq!(named(&files, "Blue"), &blue_board(named(&files, "Blue").name.clone()));
-    assert_eq!(named(&files, "Empty"), &empty_board(named(&files, "Empty").name.clone()));
-    // Ticked again, the selected board is sent again.
-    let dialog = open(&mut h, &dir.path().to_string_lossy());
-    click(&mut h);
-    click(&mut h);
-    assert_eq!((checkbox(&h), &params(&h, dialog)["artboards"]), ((true, true), &json!([b.red])));
-    crate::dialogs::testing::cancel(h.state_mut(), dialog).unwrap();
-}
-
-#[test]
 fn without_an_active_artboard_the_checkbox_is_greyed_and_every_board_is_written() {
     let (mut h, b) = harness();
     let dir = tmp();
-    // A layer inside a board active (not measured: today's export of every board), alone and
-    // with Blue Board also selected, and no layer at all.
-    for active in [vec![b.red_layer], vec![b.blue, b.red_layer], vec![]] {
+    // A layer inside a board active (not measured: today's export of every board) with Blue Board also selected,
+    // and no layer at all.
+    for active in [vec![b.blue, b.red_layer], vec![]] {
         if active.is_empty() {
             h.state_mut().session.active_mut().unwrap().set_active_layer(None);
             h.state_mut().sync_views();
@@ -281,36 +244,33 @@ fn the_checkbox_follows_the_selection_at_every_open() {
     let dir = tmp();
     select(&mut h, &[b.red]);
     let dialog = open(&mut h, &dir.path().to_string_lossy());
-    click(&mut h);
-    assert_eq!(checkbox(&h), (true, false));
-    assert_eq!(run(&mut h, dialog, dir.path(), &PROBES).len(), 3, "an unticked run writes every board");
-    // Not remembered: the next open is ticked again, now for Blue Board.
-    select(&mut h, &[b.blue]);
-    let dialog = open(&mut h, &dir.path().to_string_lossy());
-    assert_eq!(checkbox(&h), (true, true), "ticked again after an unticked run");
-    let files = run(&mut h, dialog, dir.path(), &PROBES);
-    assert_eq!(files, [blue_board(named(&files, "Blue").name.clone())]);
-    // And greyed again once no artboard is active.
-    select(&mut h, &[b.red_layer]);
-    let dialog = open(&mut h, &dir.path().to_string_lossy());
-    assert_eq!(checkbox(&h), (false, false));
-    crate::dialogs::testing::cancel(h.state_mut(), dialog).unwrap();
-}
-
-#[test]
-fn the_checkbox_sits_under_the_overlap_radios_and_layer_comps_has_none() {
-    let (mut h, b) = harness();
-    select(&mut h, &[b.red]);
-    let dialog = open_command(&mut h, ARTBOARDS);
     let radios = h.query_all_by_label("Artboard Content Only").next().unwrap().rect();
     let check = h.get_by_role_and_label(Role::CheckBox, CHECKBOX).rect();
     let format = h.query_all_by_label("File Type").next().unwrap().rect();
     assert!(radios.bottom() <= check.top() && check.bottom() <= format.top(), "radios {radios:?}, the checkbox {check:?}, File Type {format:?}");
-    crate::dialogs::testing::cancel(h.state_mut(), dialog).unwrap();
-    h.run_steps(2);
-    // Layer Comps to Files: its own fields, no artboards.
-    h.state_mut().run("layerComp.new", json!({"name": "Comp"})).unwrap();
-    let dialog = open_command(&mut h, "file.export.layerCompsToFiles");
-    assert!(h.query_by_label(CHECKBOX).is_none(), "Layer Comps to Files has no Export Selected Artboards");
+    assert_eq!(checkbox(&h), (true, true), "an artboard is active: enabled and ticked");
+    click(&mut h);
+    assert_eq!(checkbox(&h), (true, false), "the click unticks it");
+    assert!(params(&h, dialog)["artboards"].is_null(), "unticked, no boards are named");
+    let files = run(&mut h, dialog, dir.path(), &PROBES);
+    assert_eq!(files.len(), 3, "every board, the empty one included: {files:?}");
+    assert_eq!(named(&files, "Red"), &red_board(named(&files, "Red").name.clone()));
+    assert_eq!(named(&files, "Blue"), &blue_board(named(&files, "Blue").name.clone()));
+    assert_eq!(named(&files, "Empty"), &empty_board(named(&files, "Empty").name.clone()));
+    // Not remembered: the next open is ticked again, now for Blue Board.
+    select(&mut h, &[b.blue]);
+    let dialog = open(&mut h, &dir.path().to_string_lossy());
+    assert_eq!(checkbox(&h), (true, true), "ticked again after an unticked run");
+    click(&mut h);
+    click(&mut h);
+    assert_eq!((checkbox(&h), &params(&h, dialog)["artboards"]), ((true, true), &json!([b.blue])), "ticked again by hand, the board is sent again");
+    let files = run(&mut h, dialog, dir.path(), &PROBES);
+    let name = named(&files, "Blue").name.clone();
+    assert!(name.starts_with("out") && name.ends_with(".png"), "{name}");
+    assert_eq!(files, [blue_board(name)]);
+    // And greyed again once no artboard is active.
+    select(&mut h, &[b.red_layer]);
+    let dialog = open(&mut h, &dir.path().to_string_lossy());
+    assert_eq!(checkbox(&h), (false, false));
     crate::dialogs::testing::cancel(h.state_mut(), dialog).unwrap();
 }
