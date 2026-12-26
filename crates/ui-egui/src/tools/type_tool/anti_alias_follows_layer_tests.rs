@@ -224,6 +224,29 @@ fn new_text_undone_by_key_keeps_the_tools_method_and_a_later_choice_is_followed(
     }
 }
 
+/// New text undone by key while it is being typed leaves a type preset chosen before in force, as a cancel does (#31404).
+#[test]
+fn new_text_undone_by_key_keeps_the_chosen_preset() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    run(&mut app, "file.new", json!({"width": 800, "height": 600}));
+    run(&mut app, "type.create", json!({"text": "Big", "x": 40, "y": 100, "font": "Inter", "fontStyle": "Bold", "size": 50}));
+    app.ui.tool = Tool::Type;
+    app.ui.tool_options.type_aa = "none".into();
+    assert!(crate::panels::preset_panels::tool_presets::select(&mut app, "Body Text 12 pt"));
+    frame(&mut app);
+    assert!(crate::type_tool::chosen_preset::in_force(&app));
+
+    new_text(&mut app, 280.0);
+    frame(&mut app);
+    let id = app.ui.text_edit.as_ref().unwrap().layer;
+    undo_by_key_in_the_frame_logic(&mut app);
+    assert!(text_layer(&app.session.active().unwrap().doc, LayerId(id)).is_none(), "the key undid the new text");
+    frame(&mut app);
+    assert!(app.ui.text_edit.is_none());
+    assert_eq!(app.ui.tool_options.type_aa, "none");
+    assert!(crate::type_tool::chosen_preset::in_force(&app), "the preset stays in force");
+}
+
 /// New text that becomes a glyph selection leaves no layer (Indexed Color): the text layer below the working layer is
 /// active again, which is no choice of the user's, so the tool stays at the None that commit sets (#28617).
 #[test]
