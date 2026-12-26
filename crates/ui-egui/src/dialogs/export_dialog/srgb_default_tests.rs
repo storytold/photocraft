@@ -37,8 +37,14 @@ fn harness() -> (Harness<'static, Box<PhotocraftApp>>, Writes) {
     surface.fill_rect(photocraft_geom::Rect::new(50, 25, 150, 125), &photocraft_raster::from_rgba(&surface.format(), blue));
     doc.icc_profile = Some(Builtin::AdobeRgbCompat.profile().to_bytes());
     app.session.add_document(doc, None);
-    // The whole app on its own context: its frame runs the dialog host and the file service's answers.
-    let h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(1100.0, 800.0)).with_max_steps(64).build_eframe(move |_cc| app);
+    // The dialog host and the file service's answers, as a frame of the app runs them, without its panels and canvas.
+    let h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(1100.0, 800.0)).with_max_steps(64).build_ui_state(
+        |ui, app: &mut Box<PhotocraftApp>| {
+            app.poll_file_dialog();
+            crate::dialogs::run(app, ui);
+        },
+        app,
+    );
     (h, writes)
 }
 

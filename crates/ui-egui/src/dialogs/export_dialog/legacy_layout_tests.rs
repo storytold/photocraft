@@ -44,17 +44,20 @@ fn harness_with_files(doc: Document, files: Arc<craft::host::ScriptedFiles>) -> 
         })),
         ..Default::default()
     };
-    let mut h = Harness::builder().with_size(egui::vec2(1300.0, 1000.0)).with_max_steps(64).build_eframe(move |cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), services);
-        // The tests type `13.5`: not the machine's own number region.
-        app.use_en_us_number_region();
-        app.session.add_document(doc, None);
-        app.run("prefs.set", json!({"path": "interface.language", "value": "en"})).unwrap();
-        app.run("prefs.set", json!({"path": "export.useLegacyExportAs", "value": true})).unwrap();
-        app
-    });
-    h.run_steps(4);
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    // The tests type `13.5`: not the machine's own number region.
+    app.use_en_us_number_region_in_raw_ui();
+    app.session.add_document(doc, None);
+    app.run("prefs.set", json!({"path": "interface.language", "value": "en"})).unwrap();
+    app.run("prefs.set", json!({"path": "export.useLegacyExportAs", "value": true})).unwrap();
+    // The dialog host and the file service's answers, as a frame of the app runs them, without its panels and canvas.
+    let h = Harness::builder().with_size(egui::vec2(1300.0, 1000.0)).with_max_steps(64).with_context(app.ctx().clone()).build_ui_state(
+        |ui, app: &mut Box<PhotocraftApp>| {
+            app.poll_file_dialog();
+            crate::dialogs::run(app, ui);
+        },
+        app,
+    );
     (h, writes)
 }
 
@@ -619,6 +622,9 @@ fn a_format_change_under_an_open_picker_says_why_its_answer_is_not_exported() {
 fn the_size_caption_uses_the_locales_file_size_units() {
     let (mut h, _) = harness(document());
     h.state_mut().framework.use_number_region("de-DE");
+    let host = Arc::clone(h.state().framework.host());
+    let input = craft::ui::runtime::frame::FrameInput::new(craft::ui::runtime::env::RootEnv::default()).host(host);
+    craft::ui::runtime::frame::set_input(&h.ctx, input);
     invoke(&mut h, COMMAND);
     let revision = h.state().export_open.as_ref().unwrap().last.as_ref().unwrap().0;
     for (estimate, approximate) in [(SizeEstimate::Exact(1_300_000), false), (SizeEstimate::Proxy(1_300_000), true)] {
