@@ -862,21 +862,20 @@ pub(crate) fn channel_paste_offset(clip: &Clip, doc: &Document, p: &Value, in_pl
 /// top. `None` leaves the placement to [`paste_offset`]: with an active selection, a given centre,
 /// `keepPosition`, artboards, or content larger than the canvas.
 fn canvas_centre_offset(clip: &Clip, doc: &Document, p: &Value) -> Option<(i32, i32)> {
-    let given = |key| p.get(key).is_some_and(|v| !v.is_null());
     let keep = p.get("keepPosition").and_then(Value::as_bool) == Some(true);
-    if keep || given("center") || given("viewportCenter") || clip.source != Some(doc.id) || doc.has_artboards() {
+    if keep || given(p, "center") || given(p, "viewportCenter") || clip.source != Some(doc.id) || doc.has_artboards() {
         return None;
     }
     if doc.selection.as_ref().is_some_and(|m| !m.content_bounds().is_empty()) {
         return None;
     }
-    // Layers copied whole count with what hangs over the canvas edge, which `surface` leaves out. One
-    // without pixels of its own (a group, a fill) counts as it shows on the canvas.
-    let whole = clip
-        .layers
-        .as_deref()
-        .filter(|_| crate::layer_copy_cmds::layered(doc.mode))
-        .and_then(|copied| copied.layers.iter().try_fold(Rect::EMPTY, |all, layer| Some(all.union(&layer.surface()?.covered_bounds()))));
+    // One layer copied whole counts with what hangs over the canvas edge, which `surface` leaves out.
+    // Without pixels of its own (a group, a fill), or as one of several, it counts as it shows.
+    let one = clip.layers.as_deref().filter(|_| p.get("as").is_none() && crate::layer_copy_cmds::layered(doc.mode));
+    let whole = one.and_then(|copied| match copied.layers.as_slice() {
+        [layer] => layer.surface().filter(|s| s.default_is_clear()).map(Surface::covered_bounds),
+        _ => None,
+    });
     let painted = whole.filter(|b| !b.is_empty()).unwrap_or_else(|| clip.surface.covered_bounds());
     let b = if painted.is_empty() { clip.bounds } else { painted };
     let canvas = doc.bounds();
@@ -900,7 +899,7 @@ fn canvas_centre_offset(clip: &Clip, doc: &Document, p: &Value) -> Option<(i32, 
 /// pixels instead of the whole copied area.
 fn paste_offset(clip: &Clip, doc: DocId, canvas: Rect, p: &Value, in_place: bool, selection: Option<Rect>, painted: bool) -> (i32, i32) {
     let home = clip.source == Some(doc);
-    let unplaced = p.get("center").is_none() && p.get("viewportCenter").is_none() && selection.is_none();
+    let unplaced = !given(p, "center") && !given(p, "viewportCenter") && selection.is_none();
     if in_place || (home && clip.bounds.intersect(&canvas) == clip.bounds && unplaced) {
         return (0, 0);
     }
@@ -931,6 +930,11 @@ fn paste_offset(clip: &Clip, doc: DocId, canvas: Rect, p: &Value, in_place: bool
         return (dx as i32, dy as i32);
     }
     (clamp_shift(dx, b.x0, b.x1, canvas.x0, canvas.x1), clamp_shift(dy, b.y0, b.y1, canvas.y0, canvas.y1))
+}
+
+/// Whether the parameters `p` set `key`; null counts as left out.
+fn given(p: &Value, key: &str) -> bool {
+    p.get(key).is_some_and(|v| !v.is_null())
 }
 
 /// The midpoint of `a..b`, each edge converted before adding so extreme coordinates can't overflow.
@@ -1789,7 +1793,7 @@ pub fn specs() -> Vec<CommandSpec> {
             &["Edit"],
             Some("Cmd+V"),
             concat!(
-                r#"{"as":"pixels|path|shape"? (explicit mode: active layered document/composite only; SVG canvas is centred, Path/Shape require retained vector source),"center":[x,y]? (finite explicit coordinates within ±10 million; default centres on the active selection, else on the canvas; copied in the same document, a paste into a mask or channel, a whole layer pasted with a selection and a paste in a document with artboards keep the original position when it fits),"keepPosition":bool=false (without a selection, content copied in the same document keeps its original position when it fits),"viewportCenter":[x,y]? (fallback view center if there is no selection placement),"clampToCanvas":bool=true (legacy mode only; keep the paste on the canvas, or at its top-left when larger),"#,
+                r#"{"as":"pixels|path|shape"? (explicit mode: active layered document/composite only; SVG canvas is centred, Path/Shape require retained vector source),"center":[x,y]? (finite explicit coordinates within ±10 million; default centres on the active selection, else on the canvas; copied in the same document, a paste into a mask or channel, a whole layer or an explicit mode pasted with a selection, content larger than the canvas and a paste in a document with artboards keep the original position when it fits),"keepPosition":bool=false (without a selection, center or viewportCenter, content copied in the same document keeps its original position when it fits),"viewportCenter":[x,y]? (fallback view center if there is no selection placement),"clampToCanvas":bool=true (legacy mode only; keep the paste on the canvas, or at its top-left when larger),"#,
                 paste_target!(),
                 "}"
             ),
