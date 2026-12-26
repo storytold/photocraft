@@ -94,3 +94,16 @@ fn a_partly_replaced_area_shows_the_dabs() {
     let turns = blue.windows(2).map(|w| w[1] - w[0]).filter(|d| d.abs() > 1.0).map(f32::signum).collect::<Vec<_>>();
     assert!(turns.windows(2).filter(|w| w[0] != w[1]).count() >= 8, "one scallop per 10 px dab step: {blue:?}");
 }
+
+/// A dab held back at a pointer sample keeps the path length it was due at, not the pointer's when it is laid.
+#[test]
+fn a_held_dab_keeps_its_own_path_length() {
+    let brush = BrushSettings { size: 20.0, spacing: 0.5, smoothing: crate::Smoothing { enabled: false, ..Default::default() }, ..Default::default() };
+    let mut g = crate::dynamics::DabGenerator::new(&brush, 1.0).for_color_replacement();
+    let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+    // The pointer trembles on the dab due at 30, then goes on.
+    let xs = [20.0, 30.0, 30.003, 29.997, 30.003, 29.997, 55.0];
+    g.push(&xs.map(|x| StrokePoint::new(x, 5.0, 1.0)), &mut dabs, &mut dual);
+    let held = dabs.iter().find(|d| (d.center.x - 30.0).abs() < 1e-6).expect("the held dab is laid");
+    assert!((held.path - 10.0).abs() < 1e-3, "{}", held.path);
+}

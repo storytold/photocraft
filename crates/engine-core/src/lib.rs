@@ -330,6 +330,13 @@ pub struct Session {
     pub shape_attributes_clipboard: Option<CopiedShapeAttributes>,
     /// Open Edit Contents documents and the smart objects they update.
     pub smart_links: Vec<state::SmartLink>,
+    /// The file each embedded smart object's contents were placed from (File › Place Embedded,
+    /// Open as Smart Object), by document and contents (ids can repeat across documents): the folder Edit Contents resolves their relative
+    /// links against (#12239). Session state only. The entry also points at the embedded bytes it was
+    /// recorded for, without keeping them in memory: Edit Contents uses it only while the object
+    /// still holds those very bytes, so Replace Contents, Relink and Convert to Linked end it, and
+    /// Undo of that step (the history holds the bytes) brings it back.
+    pub smart_origins: Vec<state::SmartOrigin>,
     /// Type › Save Default Type Styles: the named character and paragraph styles Load Default Type Styles adds
     /// to a document (#27923). New type does not start from them. Only a set no preset store has: with a store
     /// attached the set is a file (`preset_store::TYPE_STYLES_FILE`, #28284) and this is `None`, unless

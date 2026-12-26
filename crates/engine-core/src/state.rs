@@ -59,6 +59,10 @@ pub struct Clip {
 // ---------------------------------------------------------------------------------------------
 // Smart objects (`smart_cmds`)
 
+/// One entry of [`Session::smart_origins`]: the document, the contents, the file they came from and the bytes it holds
+/// for.
+pub type SmartOrigin = (DocId, SmartContentsId, String, std::sync::Weak<Vec<u8>>);
+
 /// An open Edit Contents document and the shared contents it updates when saved or closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SmartLink {

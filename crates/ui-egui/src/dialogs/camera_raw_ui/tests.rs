@@ -1789,6 +1789,7 @@ fn a_pathless_raw_held_behind_a_prompt_keeps_bytes_when_the_camera_raw_preferenc
             question: None,
             policy_applied: false,
             smart_object: false,
+            smart_origins: Vec::new(),
         },
     );
     app.open_bytes("IMG_0001.dng", &dng).unwrap();

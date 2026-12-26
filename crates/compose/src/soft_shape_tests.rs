@@ -174,6 +174,35 @@ fn soft_shape_frame_skips_a_subtracted_margin() {
     }
 }
 
+#[test]
+fn crossing_frame_combines_cached_interior_with_painted_overhang() {
+    let canvas = Rect::new(0, 0, 16000, 16000);
+    let mut cut = Subpath::polygon(&[(-50.0, 50.0), (15950.0, 50.0), (15950.0, 15700.0), (-50.0, 15700.0)]);
+    cut.op = photocraft_doc::vector::PathOp::Subtract;
+    let path = Path::new(vec![Subpath::polygon(&[(-10.0, 100.0), (15900.0, 100.0), (15900.0, 15900.0), (-10.0, 15900.0)]), cut]);
+    let format = doc(SampleType::U8).pixel_format();
+    let mut sh = ShapeLayer { path, fill: Some(Fill::Solid(Color::BLACK)), ..ShapeLayer::default() };
+    let painted = Rect::new(0, 15700, 15900, 15900);
+    sh.cache = Some(photocraft_vector::render_shape(&sh, format, painted));
+    let mut document = doc(SampleType::U8);
+    document.size = canvas.size();
+    assert_eq!(shape_transform_frame(&sh, &document), Rect::new(-10, 15700, 15900, 15900));
+}
+
+/// A soft shape inside a large canvas keeps its exact frame, however many pixels the scan of its
+/// empty margin covers: the scan budget applies only beyond the canvas.
+#[test]
+fn soft_shape_transform_frame_is_exact_inside_a_large_canvas() {
+    let canvas = Rect::new(0, 0, 4000, 4000);
+    let mut cut = Subpath::polygon(&[(50.0, 50.0), (3950.0, 50.0), (3950.0, 3700.0), (50.0, 3700.0)]);
+    cut.op = photocraft_doc::vector::PathOp::Subtract;
+    let path = Path::new(vec![Subpath::polygon(&[(100.0, 100.0), (3900.0, 100.0), (3900.0, 3900.0), (100.0, 3900.0)]), cut]);
+    let sh = ShapeLayer { path, fill: Some(Fill::Solid(Color::BLACK)), density: 0.5, feather: 4.0, ..ShapeLayer::default() };
+    let mut document = doc(SampleType::U8);
+    document.size = canvas.size();
+    assert_eq!(shape_transform_frame(&sh, &document), Rect::new(100, 3700, 3900, 3900));
+}
+
 /// The frame scan renders a few strips per edge, not one per empty row or column: a 2-px
 /// painted spot in a 4000 × 3000 bounds takes a handful of renders and is found exactly.
 #[test]
@@ -197,6 +226,42 @@ fn soft_shape_frame_scan_is_bounded() {
     assert!(calls <= 14, "an empty shape stops after the top edge: {calls} renders");
     assert_eq!(trim_to_painted(Rect::EMPTY, |r| r), None);
     assert_eq!(trim_to_painted(Rect::new(3, 4, 9, 7), |r| r), Some(Rect::new(3, 4, 9, 7)), "a full rect keeps its edges");
+}
+
+#[test]
+fn soft_shape_crossing_the_edge_trims_a_large_empty_margin() {
+    let canvas = Rect::new(0, 0, 2000, 1500);
+    let mut cut = Subpath::polygon(&[(-50.0, 50.0), (1950.0, 50.0), (1950.0, 1200.0), (-50.0, 1200.0)]);
+    cut.op = photocraft_doc::vector::PathOp::Subtract;
+    let path = Path::new(vec![Subpath::polygon(&[(-10.0, 100.0), (1900.0, 100.0), (1900.0, 1400.0), (-10.0, 1400.0)]), cut]);
+    let sh = ShapeLayer { path, fill: Some(Fill::Solid(Color::BLACK)), density: 0.5, ..ShapeLayer::default() };
+    let mut document = doc(SampleType::U8);
+    document.size = canvas.size();
+    assert_eq!(shape_transform_frame(&sh, &document), Rect::new(-10, 1200, 1900, 1400));
+}
+
+/// An effect looks a few pixels past the canvas: a feathered mask far larger than the canvas is built only that far,
+/// with the values the whole mask has.
+#[test]
+fn a_huge_feathered_mask_is_extended_only_where_it_is_read() {
+    let canvas = Rect::new(0, 0, 200, 200);
+    let mut l = Layer::new("Color Fill 1", LayerContent::Fill(Fill::Solid(Color::BLACK)));
+    let mask = |side: f64| Path::new(vec![Subpath::polygon(&[(20.0, 20.0), (side, 20.0), (side, side), (20.0, side)])]);
+    l.vector_mask = Some(VectorMask { feather: 10.0, ..VectorMask::new(mask(900.0)) });
+    let read = canvas.inflate(8);
+    let area = extents::bounded_fill_mask_area(&l).unwrap();
+    let grown = extents::extended_canvas(&l, canvas, area, read);
+    assert!(grown.contains_rect(&read.intersect(&area)) && !grown.contains_rect(&area), "{grown:?} of {area:?}");
+    let values = |over: Rect| {
+        let mut v = vec![0.0; read.size().area() as usize];
+        masks::combined_mask(&l, over).unwrap().read_region_into(read, &mut v);
+        v
+    };
+    assert_eq!(values(grown), values(canvas.union(&area)));
+
+    l.vector_mask = Some(VectorMask { feather: 10.0, ..VectorMask::new(mask(60_000.0)) });
+    let area = extents::bounded_fill_mask_area(&l).unwrap();
+    assert_eq!(extents::extended_canvas(&l, canvas, area, read), grown, "the path's size does not matter");
 }
 
 /// A stroked shape's path frame is the frame the shape has without the stroke, at the document's

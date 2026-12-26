@@ -91,7 +91,7 @@ pub(crate) mod tools;
 mod transform_controls;
 pub(crate) use transform_controls::{CONTROLS_LOCKED, PlacedBoxMemo, PointBoxMemo};
 pub(crate) mod viewport_pages;
-mod window_drop;
+pub(crate) mod window_drop;
 pub(crate) mod zoom_all_windows;
 
 pub(crate) use cursor_policy::alt_samples;

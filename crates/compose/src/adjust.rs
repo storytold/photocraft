@@ -3,6 +3,8 @@
 //! Formulas are documented approximations of Photoshop behaviour. Exact matching is tuned in
 //! milestone M7 against Photoshop-rendered PSD composites (the oracle in `testkit`).
 
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+
 use photocraft_color::convert::{D50, SRGB_TO_XYZ_D50, XYZ_D50_TO_SRGB, lab_to_srgb, mat3_mul, rgb_to_gray, srgb_to_lab, srgb_to_linear};
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::Adjustment;
@@ -20,6 +22,10 @@ pub mod raw_develop;
 pub mod temperature_tint;
 mod tone;
 pub mod vibrance_modern;
+
+#[cfg(test)]
+#[path = "exposure_gray_gamma_tests.rs"]
+mod exposure_gray_gamma_tests;
 
 #[cfg(test)]
 use channels::lab_denorm;
@@ -47,8 +53,8 @@ pub use tone::{
 use tone::{lut, map_rgb};
 
 /// The document tone curve used to linearize values for adjustments that
-/// work in linear light (Exposure). Until ICC profiles are wired in (M8) this
-/// approximates the Photoshop defaults: sRGB for colour documents and the
+/// work in linear light (Exposure). The fallback approximates the defaults:
+/// sRGB for colour documents and the
 /// "Dot Gain 20%" grey profile (≈ gamma 1.73, fitted on the corpus) for
 /// grayscale documents. 32-bit documents store linear light already.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -72,13 +78,25 @@ impl Transfer {
             _ => Transfer::Srgb,
         }
     }
+
+    /// Transfer for adjustments on document pixels. Integer Gray Gamma 2.2 documents
+    /// use their embedded tone curve. Other modes and profiles use the default transfer.
+    pub fn for_profile(mode: ColorMode, depth: SampleType, icc: Option<&Arc<Vec<u8>>>) -> Self {
+        if mode == ColorMode::Grayscale && depth != SampleType::F32 && icc.is_some_and(is_gray_gamma_22) {
+            Self::Gamma(2.2)
+        } else {
+            Self::for_document(mode, depth)
+        }
+    }
+
     /// Whether the samples are linear light already (a 32-bit document's).
     pub(crate) fn is_linear(self) -> bool {
         self == Transfer::Gamma(1.0)
     }
+
     /// The tone curve Exposure linearises through: RGB documents use a pure 2.2 power, not the
     /// sRGB curve (psd-tools adjustment_nested_composition_4: an offset of 0.1738 lifts 76 to 134,
-    /// not 136; ag-psd masks), grey documents their dot-gain gamma.
+    /// not 136; ag-psd masks). Grayscale uses the selected gamma.
     pub fn for_exposure(self) -> Self {
         match self {
             Transfer::Srgb => Transfer::Gamma(2.2),
@@ -103,16 +121,37 @@ impl Transfer {
     }
 }
 
-/// Where Exposure's encode in RGB documents turns from the 2.2 power into a straight line, and
-/// that line's slope, which meets the power at the turn. Fitted on Photoshop's 8-bit Exposure
+/// Where Exposure's encode turns from the 2.2 power into a straight line, in RGB documents and in
+/// grey ones with a Gray Gamma 2.2 profile (#14633), and that line's slope, which meets the power
+/// at the turn. Fitted on Photoshop's 8-bit Exposure
 /// ramps (#14635), not derived: a pure power is up to 2 levels off in the darkest results.
 const EXPOSURE_TOE: f32 = 2.44e-4;
 const EXPOSURE_TOE_SLOPE: f32 = 93.4;
 
-/// Linear light → an RGB document's tone, for Exposure only: `x ^ (1/2.2)` with a linear toe
+/// Linear light → tone through the 2.2 transfer, for Exposure only: `x ^ (1/2.2)` with a linear toe
 /// below [`EXPOSURE_TOE`]. compose.wgsl's `exposure_encode` does the same.
 fn exposure_encode(v: f32) -> f32 {
     if v < EXPOSURE_TOE { v.max(0.0) * EXPOSURE_TOE_SLOPE } else { v.powf(1.0 / 2.2) }
+}
+
+fn is_gray_gamma_22(bytes: &Arc<Vec<u8>>) -> bool {
+    // Render contexts can be recreated each frame. Cache the decision for the immutable
+    // profile allocation without keeping the profile alive after the document drops it.
+    type Cache = Mutex<Vec<(Weak<Vec<u8>>, bool)>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    cache.retain(|(key, _)| key.strong_count() > 0);
+    if let Some((_, matches)) = cache.iter().find(|(key, _)| key.as_ptr() == Arc::as_ptr(bytes)) {
+        return *matches;
+    }
+    let matches = craft_cms::Profile::parse(bytes).is_ok_and(|p| {
+        p.color_space == craft_cms::ColorSpace::Gray
+            && p.a2b.iter().chain(&p.b2a).all(Option::is_none)
+            // ICC v2 curveType stores the exponent in unsigned 8.8 fixed point.
+            && matches!(p.gray_trc, Some(craft_cms::Curve::Gamma(g)) if (g - 2.2).abs() <= 0.5 / 256.0)
+    });
+    cache.push((Arc::downgrade(bytes), matches));
+    matches
 }
 
 /// Applies an adjustment assuming an sRGB document.

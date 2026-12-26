@@ -205,6 +205,9 @@ pub struct Dab {
     /// The pen pressure at this dab (0..1, 1 for an input without pen data), for effects whose
     /// own setting follows it, like Color Replacement's Tolerance control (#17786).
     pub pressure: f32,
+    /// Path length walked from the stroke's start to this dab, in px. The Mixer Brush's load
+    /// supply is measured along it (#13158).
+    pub path: f32,
     /// Laid by the airbrush's clock rather than by spacing ([`dynamics::StepInput::timed`]).
     pub timed: bool,
     /// The shape of a light-pressure Eraser dab, instead of the round tip's own (#19086).
@@ -249,6 +252,7 @@ impl Dab {
             wet: 1.0,
             mix: 1.0,
             pressure: 1.0,
+            path: 0.0,
             timed: false,
             fine: None,
         }

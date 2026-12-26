@@ -60,7 +60,7 @@ use paint::dissolves;
 pub use paint::{
     GradientMapping, aa_shift, anti_aliased_contour, bevel_contour_lut, glow_gradient_gain, glow_lut, glow_paint_lut, gradient_t, gradient_units, hash_noise,
     inner_glow_pixel_area, measured_glow_jitter, outer_glow_size_one_remainder, overlay_gradient_t, precise_outer_glow_alpha_distance_scale, ranged_lut,
-    sample_gradient, satin_aa_shift, satin_lut, spread_split,
+    sample_gradient, satin_aa_shift, satin_lut, spread_split, supersample_glow,
 };
 pub use paint::{PRECISE_INNER_GLOW_ALPHA_OFFSET, PRECISE_INNER_GLOW_PATCH_LIMIT, PRECISE_INNER_GLOW_PATCH_SLACK, precise_inner_glow_uses_alpha};
 #[cfg(test)]
@@ -69,6 +69,12 @@ use paint::{glow_map, lut_at, noise, offset, outer_glow_noise, shadow_map};
 /// `true` if the layer has at least one enabled effect and the master switch is on.
 pub fn has_effects(layer: &Layer) -> bool {
     layer.effects.enabled && layer.effects.items.iter().any(Effect::enabled)
+}
+
+/// A higher-Range linear Precise Outer Glow uses the same ramp through its rounded spread
+/// (#26288). At Range 50% or less, the existing LUT already saturates the spread in full.
+pub fn precise_outer_glow_spread_ramp(g: &Glow, inner: bool) -> bool {
+    !inner && g.technique == GlowTechnique::Precise && matches!(g.contour, Contour::Linear) && (g.size * g.spread).round() > 0.0 && g.range > 0.5
 }
 
 /// Whether an enabled effect is laid out over the layer's frame ([`crate::effects_frame`]), so

@@ -179,3 +179,22 @@ fn the_live_generator_carries_the_last_stamp_between_pointer_events() {
     assert_eq!(stamps, background_dabs(&stroke));
     assert_pitch(&stamps, 24.0, 400.0);
 }
+
+/// Each stamp carries the path walked up to it, however the input is cut into points and where it turns.
+#[test]
+fn stamps_carry_the_path_walked_to_them() {
+    let mut points = drag(Point::new(100.0, 30.0), Point::new(300.0, 30.0));
+    points.extend(drag(Point::new(300.0, 30.0), Point::new(100.0, 30.0)));
+    let stamps = background_dabs(&Stroke { brush: brush(40.0, 0.6, 1.0, 0.0), points });
+    let mut there = 0;
+    for pair in stamps.windows(2) {
+        assert!(pair[1].path > pair[0].path, "{} then {}", pair[0].path, pair[1].path);
+    }
+    for stamp in &stamps {
+        let out = stamp.center.x - 100.0;
+        let path = f64::from(stamp.path);
+        there += usize::from((path - out).abs() < 0.01);
+        assert!((path - out).abs() < 0.01 || (path - (400.0 - out)).abs() < 0.01, "x {} at path {path}", stamp.center.x);
+    }
+    assert!(there > 1 && there < stamps.len(), "stamps on the way out and on the way back");
+}
