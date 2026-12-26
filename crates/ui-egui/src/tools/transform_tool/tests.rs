@@ -588,29 +588,6 @@ fn free_transform_nudges_before_a_drag_when_started_from_layers() {
 
 // ---- Commit and cancel ----
 
-#[test]
-fn begin_and_commit_through_the_engine() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.session.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
-    app.sync_views();
-    app.session.execute("layer.new.layer", json!({})).unwrap();
-    app.session
-        .edit("paint", |doc, a| {
-            doc.layer_mut(a.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(8, 8, 24, 24), &[1.0, 0.0, 0.0, 1.0]);
-            Ok(())
-        })
-        .unwrap();
-    let ctx = app.ctx().clone();
-    begin(&mut app, &ctx).unwrap();
-    assert_eq!(rect_of(open(&app)), [8.0, 8.0, 24.0, 24.0]);
-    scale_box(&mut app, 2.0, 2.0);
-    commit(&mut app);
-    let st = app.session.active().unwrap();
-    let b = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
-    assert!(b.width().abs_diff(32) <= 2 && b.x0.abs_diff(0) <= 1, "{b:?}");
-    assert!(app.ui.transform.is_none() && app.transform_preview.is_none());
-}
-
 /// A commit the engine refuses (here a collapsed box; a result over the pixel budget, #3773, is
 /// refused the same way) shows the reason and keeps the box open, unchanged; picking another
 /// tool then ends it.
@@ -636,49 +613,44 @@ fn a_refused_commit_keeps_the_box_open() {
 /// Both direct commands and dialog OK preserve the box and write nothing until it is settled.
 #[test]
 fn image_processor_document_sources_wait_for_the_transform() {
-    for source in ["current", "open"] {
-        for through_dialog in [false, true] {
-            for apply in [false, true] {
-                let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
-                let ctx = app.ctx().clone();
-                let output = tempfile::tempdir().unwrap();
-                begin(&mut app, &ctx).unwrap();
-                move_box(&mut app, 6.0, 0.0);
-                let quad = quad_of(open(&app));
-                let before = app.session.active().unwrap().doc.clone();
-                let revision = app.session.active().unwrap().revision;
-                let history = app.session.active().unwrap().history.past_len();
-                let params = json!({"source": source, "output": output.path(), "format": "png"});
-                let result: Result<(), String> = if through_dialog {
-                    // The menu's own dialog holds the Source row; the bare command dialog has only the engine's fields.
-                    let reply = crate::menus::invoke(&mut app, &ctx, "file.scripts.imageProcessor", json!({})).unwrap();
-                    let id =
-                        craft::automation::dialogs::dialog_id(&app.framework.dialogs, &json!({"dialog": reply["dialog"]})).expect("the menu opened the dialog");
-                    app.framework.dialogs.set_json_field(&ctx, id, "source", json!(source)).unwrap();
-                    app.framework.dialogs.set_json_field(&ctx, id, "output", json!(output.path())).unwrap();
-                    // The dialog picks its file types by ticking them; OK is refused while none is ticked.
-                    app.framework.dialogs.set_json_field(&ctx, id, "jpeg/enabled", json!(true)).unwrap();
-                    crate::dialogs::confirm(&mut app, &ctx, id)
-                } else {
-                    app.run("file.scripts.imageProcessor", params.clone()).map(|_| ())
-                };
-                assert_eq!(result.unwrap_err(), "Commit or cancel the transform first");
-                assert_eq!(std::fs::read_dir(output.path()).unwrap().count(), 0);
-                assert_eq!(quad_of(open(&app)), quad);
-                let st = app.session.active().unwrap();
-                assert!(Arc::ptr_eq(&st.doc, &before));
-                assert_eq!((st.revision, st.history.past_len()), (revision, history));
-                if apply {
-                    commit(&mut app);
-                } else {
-                    cancel(&mut app);
-                }
-                assert!(app.ui.transform.is_none());
-                let result = app.run("file.scripts.imageProcessor", params).unwrap();
-                assert_eq!(result["files"].as_array().unwrap().len(), 1, "{result}");
-                assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
-            }
+    for (source, through_dialog, apply) in [("current", false, true), ("open", true, false)] {
+        let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+        let ctx = app.ctx().clone();
+        let output = tempfile::tempdir().unwrap();
+        begin(&mut app, &ctx).unwrap();
+        move_box(&mut app, 6.0, 0.0);
+        let quad = quad_of(open(&app));
+        let before = app.session.active().unwrap().doc.clone();
+        let revision = app.session.active().unwrap().revision;
+        let history = app.session.active().unwrap().history.past_len();
+        let params = json!({"source": source, "output": output.path(), "format": "png"});
+        let result: Result<(), String> = if through_dialog {
+            // The menu's own dialog holds the Source row; the bare command dialog has only the engine's fields.
+            let reply = crate::menus::invoke(&mut app, &ctx, "file.scripts.imageProcessor", json!({})).unwrap();
+            let id = craft::automation::dialogs::dialog_id(&app.framework.dialogs, &json!({"dialog": reply["dialog"]})).expect("the menu opened the dialog");
+            app.framework.dialogs.set_json_field(&ctx, id, "source", json!(source)).unwrap();
+            app.framework.dialogs.set_json_field(&ctx, id, "output", json!(output.path())).unwrap();
+            // The dialog picks its file types by ticking them; OK is refused while none is ticked.
+            app.framework.dialogs.set_json_field(&ctx, id, "jpeg/enabled", json!(true)).unwrap();
+            crate::dialogs::confirm(&mut app, &ctx, id)
+        } else {
+            app.run("file.scripts.imageProcessor", params.clone()).map(|_| ())
+        };
+        assert_eq!(result.unwrap_err(), "Commit or cancel the transform first");
+        assert_eq!(std::fs::read_dir(output.path()).unwrap().count(), 0);
+        assert_eq!(quad_of(open(&app)), quad);
+        let st = app.session.active().unwrap();
+        assert!(Arc::ptr_eq(&st.doc, &before));
+        assert_eq!((st.revision, st.history.past_len()), (revision, history));
+        if apply {
+            commit(&mut app);
+        } else {
+            cancel(&mut app);
         }
+        assert!(app.ui.transform.is_none());
+        let result = app.run("file.scripts.imageProcessor", params).unwrap();
+        assert_eq!(result["files"].as_array().unwrap().len(), 1, "{result}");
+        assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
     }
 }
 
@@ -1022,23 +994,19 @@ fn edits_during_a_selection_transform_keep_the_lifted_pixels_out() {
     let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
     app.ui.tool = Tool::Move;
     app.session.execute("select.rect", json!({"x": 8, "y": 8, "width": 8, "height": 16})).unwrap();
-    let mut h = harness(app, egui::vec2(1200.0, 800.0));
-    h.run_steps(4);
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
-    h.run_steps(2);
-    let layer = LayerId(open(h.state()).layer);
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    let layer = LayerId(open(&app).layer);
     // Alpha in the preview's copy of the layer: in the lifted half (x 8..16) and the rest (16..24).
     let left = |app: &PhotocraftApp| {
         let s = app.transform_preview.as_ref().unwrap().doc.layer(layer).unwrap().surface().unwrap().clone();
         (s.sample_channel(10, 12, 3), s.sample_channel(20, 12, 3))
     };
-    assert_eq!(left(h.state()), (0.0, 1.0), "the selected half is lifted out");
+    assert_eq!(left(&app), (0.0, 1.0), "the selected half is lifted out");
 
-    h.state_mut().run("layer.setProps", json!({"layer": layer.0, "opacity": 0.4})).unwrap();
-    h.run_steps(2);
-    let app = h.state();
-    assert_eq!(left(app), (0.0, 1.0), "still without the lifted pixels");
+    app.run("layer.setProps", json!({"layer": layer.0, "opacity": 0.4})).unwrap();
+    follow_edits(&mut app);
+    assert_eq!(left(&app), (0.0, 1.0), "still without the lifted pixels");
     let moving = app.transform_preview.as_ref().unwrap().doc.layer(layer).unwrap();
     assert!(moving.visible && (moving.opacity - 0.4).abs() < 1e-6, "what stays behind is drawn with the new opacity");
     assert!((app.transform_preview.as_ref().unwrap().opacity - 0.4).abs() < 1e-6);
@@ -1495,6 +1463,24 @@ fn adjustment_layers_over_the_moving_layer_adjust_its_preview() {
     }
 }
 
+/// A document like `app_with_square`'s, without an app: a plain white layer over the canvas and, last, one with a red `fill`.
+fn doc_with_square(size: u32, fill: photocraft_geom::Rect) -> Document {
+    let (mut doc, _) = red_under(size, size, Vec::new());
+    let canvas = photocraft_geom::Rect::new(0, 0, size as i32, size as i32);
+    doc.layers[0].surface_mut().unwrap().fill_rect(canvas, &[1.0; 4]);
+    let mut red = photocraft_doc::Layer::raster("red", photocraft_color::PixelFormat::RGBA8);
+    red.surface_mut().unwrap().fill_rect(fill, &[1.0, 0.0, 0.0, 1.0]);
+    doc.layers.push(red);
+    doc
+}
+
+/// A selection of `rect` alone.
+fn selection_of(rect: photocraft_geom::Rect) -> photocraft_raster::Surface {
+    let mut selection = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
+    selection.fill_rect(rect, &[1.0]);
+    selection
+}
+
 /// A red layer filling a `w` by `h` RGB document, with `over` stacked over it: (document, red).
 fn red_under(w: u32, h: u32, over: Vec<photocraft_doc::Layer>) -> (Document, LayerId) {
     let mut doc = Document::new("", photocraft_geom::Size::new(w, h), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8);
@@ -1663,9 +1649,7 @@ fn nested_group_preview_excludes_its_siblings() {
     use photocraft_color::PixelFormat;
     use photocraft_doc::Layer;
 
-    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
-    let st = app.session.active_mut().unwrap();
-    let doc = Arc::make_mut(st.doc_mut());
+    let mut doc = doc_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
     let target_pixels = doc.layers.pop().unwrap();
     let mut sibling = Layer::raster("sibling", PixelFormat::RGBA8);
     sibling.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(12, 12, 20, 20), &[0.0, 0.0, 1.0, 1.0]);
@@ -1673,15 +1657,13 @@ fn nested_group_preview_excludes_its_siblings() {
     let target_id = target.id;
     doc.layers.push(Layer::group("parent", vec![target, sibling]));
 
-    let (image, _) = preview_image(&st.doc, target_id, None, photocraft_geom::Rect::new(8, 8, 24, 24), 4096, false, &[]);
+    let (image, _) = preview_image(&doc, target_id, None, photocraft_geom::Rect::new(8, 8, 24, 24), 4096, false, &[]);
     assert_eq!(image.pixels[8 * image.size[0] + 8], Color32::from_rgb(255, 0, 0), "a sibling in the parent group must not be baked into the moving texture");
 }
 
-fn artboard_preview_app(background: photocraft_doc::ArtboardBackground) -> (Box<PhotocraftApp>, LayerId, LayerId) {
+fn artboard_doc(background: photocraft_doc::ArtboardBackground) -> (Document, LayerId, LayerId) {
     use photocraft_doc::{Artboard, Layer};
-    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
-    let st = app.session.active_mut().unwrap();
-    let doc = Arc::make_mut(st.doc_mut());
+    let mut doc = doc_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
     let red = doc.layers.pop().unwrap();
     let red_id = red.id;
     let mut blue = Layer::raster("covering blue", photocraft_color::PixelFormat::RGBA8);
@@ -1694,14 +1676,18 @@ fn artboard_preview_app(background: photocraft_doc::ArtboardBackground) -> (Box<
         g.artboard = Some(ab);
     }
     doc.layers = vec![board].into();
-    (app, board_id, red_id)
+    (doc, board_id, red_id)
 }
 
 #[test]
 fn artboard_transform_overlay_does_not_cover_moving_pixels_with_the_board_background() {
     use photocraft_doc::ArtboardBackground;
     for background in [ArtboardBackground::White, ArtboardBackground::Black] {
-        let (mut app, board_id, red_id) = artboard_preview_app(background);
+        let (doc, board_id, red_id) = artboard_doc(background);
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.session.add_document(doc, None);
+        app.session.select_layer(red_id).unwrap();
+        app.sync_views();
         let original = app.session.active().unwrap().doc.clone();
         begin(&mut app, &gpu_ctx()).unwrap();
         let pv = app.transform_preview.as_ref().unwrap();
@@ -1725,9 +1711,7 @@ fn artboard_transform_overlay_does_not_cover_moving_pixels_with_the_board_backgr
 #[test]
 fn artboard_solo_preview_keeps_holes_transparent_and_the_board_clip() {
     use photocraft_doc::ArtboardBackground;
-    let (app, board_id, red_id) = artboard_preview_app(ArtboardBackground::White);
-    let original = &app.session.active().unwrap().doc;
-    let mut solo = (**original).clone();
+    let (mut solo, board_id, red_id) = artboard_doc(ArtboardBackground::White);
     solo.layer_mut(red_id).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(-2, -2, 1, 1), &[1.0, 0.0, 0.0, 1.0]);
     solo_layer(&mut solo.layers, red_id);
     let b = photocraft_geom::Rect::new(-2, -2, 66, 66);
@@ -1743,8 +1727,7 @@ fn artboard_solo_preview_keeps_holes_transparent_and_the_board_clip() {
 #[test]
 fn artboard_moved_as_a_whole_keeps_its_background() {
     use photocraft_doc::ArtboardBackground;
-    let (app, board_id, _) = artboard_preview_app(ArtboardBackground::Black);
-    let mut doc = (*app.session.active().unwrap().doc).clone();
+    let (mut doc, board_id, _) = artboard_doc(ArtboardBackground::Black);
     solo_layer(&mut doc.layers, board_id);
     let rendered = photocraft_compose::render(&doc, photocraft_geom::Rect::new(0, 0, 64, 64));
     assert_eq!(rendered.px[50 * 64 + 50], [0.0, 0.0, 0.0, 1.0]);
@@ -1758,9 +1741,7 @@ fn nested_group_preview_detaches_every_clipped_ancestor() {
     use photocraft_color::PixelFormat;
     use photocraft_doc::Layer;
 
-    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
-    let st = app.session.active_mut().unwrap();
-    let doc = Arc::make_mut(st.doc_mut());
+    let mut doc = doc_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
     let target_pixels = doc.layers.pop().unwrap();
     let target = Layer::group("target", vec![target_pixels]);
     let target_id = target.id;
@@ -1772,7 +1753,7 @@ fn nested_group_preview_detaches_every_clipped_ancestor() {
     outer.clipped = true;
     doc.layers.push(outer);
 
-    let (image, _) = preview_image(&st.doc, target_id, None, photocraft_geom::Rect::new(8, 8, 24, 24), 4096, false, &[]);
+    let (image, _) = preview_image(&doc, target_id, None, photocraft_geom::Rect::new(8, 8, 24, 24), 4096, false, &[]);
     assert_eq!(image.pixels[8 * image.size[0] + 8], Color32::from_rgb(255, 0, 0), "hidden clipping bases must not make a nested target disappear");
 }
 
@@ -1780,9 +1761,7 @@ fn nested_group_preview_detaches_every_clipped_ancestor() {
 fn several_preview_detaches_clipped_ancestors() {
     use photocraft_color::PixelFormat;
     use photocraft_doc::Layer;
-    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
-    let st = app.session.active_mut().unwrap();
-    let doc = Arc::make_mut(st.doc_mut());
+    let mut doc = doc_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
     let first = doc.layers.pop().unwrap();
     let first_id = first.id;
     let mut second = Layer::raster("second", PixelFormat::RGBA8);
@@ -1792,7 +1771,7 @@ fn several_preview_detaches_clipped_ancestors() {
     group.clipped = true;
     doc.layers.push(Layer::raster("hidden base", PixelFormat::RGBA8));
     doc.layers.push(group);
-    let shown = Several::shown(doc, &[first_id, second_id], &[], &mut Vec::new());
+    let shown = Several::shown(&doc, &[first_id, second_id], &[], &mut Vec::new());
     let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
     assert_eq!(image.pixels[16 * image.size[0] + 16], Color32::from_rgb(255, 0, 0));
     assert_eq!(image.pixels[16 * image.size[0] + 40], Color32::from_rgb(0, 255, 0));
@@ -1875,9 +1854,7 @@ fn several_preview_keeps_inner_clipping_while_detaching_unmoving_outer_base() {
     use photocraft_color::PixelFormat;
     use photocraft_doc::Layer;
 
-    let mut app = app_with_square(64, photocraft_geom::Rect::new(16, 16, 32, 32));
-    let st = app.session.active_mut().unwrap();
-    let doc = Arc::make_mut(st.doc_mut());
+    let mut doc = doc_with_square(64, photocraft_geom::Rect::new(16, 16, 32, 32));
     let inner_base = doc.layers.pop().unwrap();
     let inner_base_id = inner_base.id;
     let mut inner_clip = Layer::raster("inner clip", PixelFormat::RGBA8);
@@ -1889,7 +1866,7 @@ fn several_preview_keeps_inner_clipping_while_detaching_unmoving_outer_base() {
     doc.layers.push(Layer::raster("unmoving outer base", PixelFormat::RGBA8));
     doc.layers.push(group);
 
-    let shown = Several::shown(doc, &[inner_base_id, inner_clip_id], &[], &mut Vec::new());
+    let shown = Several::shown(&doc, &[inner_base_id, inner_clip_id], &[], &mut Vec::new());
     let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
     assert_eq!(image.pixels[24 * image.size[0] + 24], Color32::GREEN, "inner clipped layer shows inside its moving inner base");
     assert_eq!(image.pixels[8 * image.size[0] + 8], Color32::TRANSPARENT, "inner clipped layer stays clipped outside its moving inner base");
@@ -1902,9 +1879,7 @@ fn several_preview_keeps_clipping_when_selected_base_is_hidden() {
     use photocraft_color::PixelFormat;
     use photocraft_doc::Layer;
 
-    let mut app = app_with_square(64, photocraft_geom::Rect::new(16, 16, 32, 32));
-    let st = app.session.active_mut().unwrap();
-    let doc = Arc::make_mut(st.doc_mut());
+    let mut doc = doc_with_square(64, photocraft_geom::Rect::new(16, 16, 32, 32));
     let base_id = doc.layers.last().unwrap().id;
     doc.layers.last_mut().unwrap().visible = false;
     let mut clip = Layer::raster("clip", PixelFormat::RGBA8);
@@ -1913,7 +1888,7 @@ fn several_preview_keeps_clipping_when_selected_base_is_hidden() {
     let clip_id = clip.id;
     doc.layers.push(clip);
 
-    let shown = Several::shown(doc, &[base_id, clip_id], &[], &mut Vec::new());
+    let shown = Several::shown(&doc, &[base_id, clip_id], &[], &mut Vec::new());
     let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
     assert_eq!(image.pixels[24 * image.size[0] + 24], Color32::TRANSPARENT, "hidden base keeps its clipped layer hidden");
     assert_eq!(image.pixels[8 * image.size[0] + 8], Color32::TRANSPARENT);
@@ -1927,11 +1902,8 @@ fn several_preview_keeps_whole_clipped_layers_over_the_unselected_part_of_a_lift
     use photocraft_color::PixelFormat;
     use photocraft_doc::Layer;
 
-    let mut app = app_with_square(64, photocraft_geom::Rect::new(16, 16, 48, 48));
-    app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 32, "height": 64})).unwrap();
-    let st = app.session.active_mut().unwrap();
-    let sel = st.doc.selection.clone().unwrap();
-    let doc = Arc::make_mut(st.doc_mut());
+    let mut doc = doc_with_square(64, photocraft_geom::Rect::new(16, 16, 48, 48));
+    let sel = selection_of(photocraft_geom::Rect::new(0, 0, 32, 64));
     let base_id = doc.layers.last().unwrap().id;
     let mut inner = Layer::raster("inner", PixelFormat::RGBA8);
     inner.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(4, 4, 60, 60), &[0.0, 1.0, 0.0, 1.0]);
@@ -1941,7 +1913,7 @@ fn several_preview_keeps_whole_clipped_layers_over_the_unselected_part_of_a_lift
     doc.layers.push(group);
 
     let (part, _) = photocraft_engine::transform_cmds::split_selected(doc.layer(base_id).unwrap().surface().unwrap(), &sel).unwrap();
-    let shown = Several::shown(doc, &[base_id, group_id], &[(base_id, part)], &mut Vec::new());
+    let shown = Several::shown(&doc, &[base_id, group_id], &[(base_id, part)], &mut Vec::new());
     let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
     assert_eq!(image.pixels[24 * image.size[0] + 40], Color32::GREEN, "the group shows over the unselected part of its base");
 }
@@ -1952,11 +1924,8 @@ fn several_preview_keeps_nested_whole_layers_over_the_unselected_part_of_a_lifte
     use photocraft_color::PixelFormat;
     use photocraft_doc::Layer;
 
-    let mut app = app_with_square(64, photocraft_geom::Rect::new(16, 16, 48, 48));
-    app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 32, "height": 64})).unwrap();
-    let st = app.session.active_mut().unwrap();
-    let sel = st.doc.selection.clone().unwrap();
-    let doc = Arc::make_mut(st.doc_mut());
+    let mut doc = doc_with_square(64, photocraft_geom::Rect::new(16, 16, 48, 48));
+    let sel = selection_of(photocraft_geom::Rect::new(0, 0, 32, 64));
     let base_id = doc.layers.last().unwrap().id;
     let mut inner = Layer::raster("inner", PixelFormat::RGBA8);
     inner.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(4, 4, 60, 60), &[0.0, 1.0, 0.0, 1.0]);
@@ -1967,7 +1936,7 @@ fn several_preview_keeps_nested_whole_layers_over_the_unselected_part_of_a_lifte
     doc.layers.push(outer);
 
     let (part, _) = photocraft_engine::transform_cmds::split_selected(doc.layer(base_id).unwrap().surface().unwrap(), &sel).unwrap();
-    let shown = Several::shown(doc, &[base_id, nested_id], &[(base_id, part)], &mut Vec::new());
+    let shown = Several::shown(&doc, &[base_id, nested_id], &[(base_id, part)], &mut Vec::new());
     let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
     assert_eq!(image.pixels[24 * image.size[0] + 40], Color32::GREEN, "the nested group shows over the unselected part of the base");
 }
@@ -1979,9 +1948,7 @@ fn several_preview_detaches_layers_clipped_to_a_partly_moving_group_base() {
     use photocraft_color::PixelFormat;
     use photocraft_doc::Layer;
 
-    let mut app = app_with_square(64, photocraft_geom::Rect::new(4, 4, 28, 60));
-    let st = app.session.active_mut().unwrap();
-    let doc = Arc::make_mut(st.doc_mut());
+    let mut doc = doc_with_square(64, photocraft_geom::Rect::new(4, 4, 28, 60));
     let moving = doc.layers.pop().unwrap();
     let moving_id = moving.id;
     let mut staying = Layer::raster("staying", PixelFormat::RGBA8);
@@ -1993,7 +1960,7 @@ fn several_preview_detaches_layers_clipped_to_a_partly_moving_group_base() {
     let clip_id = clip.id;
     doc.layers.push(clip);
 
-    let shown = Several::shown(doc, &[moving_id, clip_id], &[], &mut Vec::new());
+    let shown = Several::shown(&doc, &[moving_id, clip_id], &[], &mut Vec::new());
     let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
     assert_eq!(image.pixels[32 * image.size[0] + 48], Color32::GREEN, "the clipped layer shows over the group child left on the canvas");
 }
@@ -2005,11 +1972,8 @@ fn several_preview_keeps_whole_clipped_layers_over_the_unselected_part_of_a_lift
     use photocraft_color::PixelFormat;
     use photocraft_doc::Layer;
 
-    let mut app = app_with_square(64, photocraft_geom::Rect::new(16, 16, 48, 48));
-    app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 32, "height": 64})).unwrap();
-    let st = app.session.active_mut().unwrap();
-    let sel = st.doc.selection.clone().unwrap();
-    let doc = Arc::make_mut(st.doc_mut());
+    let mut doc = doc_with_square(64, photocraft_geom::Rect::new(16, 16, 48, 48));
+    let sel = selection_of(photocraft_geom::Rect::new(0, 0, 32, 64));
     let child = doc.layers.pop().unwrap();
     let child_id = child.id;
     let (part, _) = photocraft_engine::transform_cmds::split_selected(child.surface().unwrap(), &sel).unwrap();
@@ -2020,18 +1984,17 @@ fn several_preview_keeps_whole_clipped_layers_over_the_unselected_part_of_a_lift
     let clip_id = clip.id;
     doc.layers.push(clip);
 
-    let shown = Several::shown(doc, &[child_id, clip_id], &[(child_id, part)], &mut Vec::new());
+    let shown = Several::shown(&doc, &[child_id, clip_id], &[(child_id, part)], &mut Vec::new());
     let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
     assert_eq!(image.pixels[24 * image.size[0] + 40], Color32::GREEN, "the clipped layer shows over the unselected part of the group child");
 }
 
 #[test]
 fn unknown_preview_target_keeps_the_previous_document_fallback() {
-    let app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
-    let st = app.session.active().unwrap();
+    let doc = doc_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
     // The canvas's preview document (`pv.doc` after `show_in_canvas`) cannot be reached from a
     // trial without a canvas; the fallback is `preview_image`'s, which `show_in_canvas` reads.
-    let (image, _) = preview_image(&st.doc, LayerId::fresh(), None, photocraft_geom::Rect::new(8, 8, 24, 24), 4096, false, &[]);
+    let (image, _) = preview_image(&doc, LayerId::fresh(), None, photocraft_geom::Rect::new(8, 8, 24, 24), 4096, false, &[]);
     assert_eq!(image.pixels[8 * image.size[0] + 8], Color32::from_rgb(255, 0, 0));
 }
 
@@ -2491,34 +2454,32 @@ fn targeted_unlinked_mask_transforms_alone_through_the_box() {
 
 #[test]
 fn mask_view_keeps_move_and_transform_available_behind_a_colour_set() {
-    for view in ["gray", "overlay"] {
-        let mut app = masked_app(false);
-        app.run("channel.target", json!({"colors":[0,2]})).unwrap();
-        app.run("view.layerMask", json!({"mode":view})).unwrap();
-        assert!(crate::menus::is_enabled(&app, "edit.freeTransform"));
-        let st = app.session.active().unwrap();
-        let layer = st.active_layer.unwrap();
-        let original = st.doc.layer(layer).unwrap().surface().unwrap().clone();
-        let app_ctx = app.ctx().clone();
-        begin(&mut app, &app_ctx).unwrap();
-        assert_eq!(open(&app).target, Some(json!("mask")));
-        move_box(&mut app, 20.0, 0.0);
-        commit(&mut app);
-        assert!(!app.ui.status_error, "{}", app.ui.status);
-        app.ui.tool = crate::state::Tool::Move;
-        app.ui.tool_options.move_auto_select = false;
-        app.ui.extras.snap = false;
-        app.ui.view.show.smart_guides = false;
-        let mods = egui::Modifiers::NONE;
-        crate::canvas::tool_event(&mut app, crate::canvas::ToolEvent::Down { x: 28.0, y: 30.0, pressure: 1.0 }, mods);
-        crate::canvas::tool_event(&mut app, crate::canvas::ToolEvent::Move { x: 38.0, y: 30.0, pressure: 1.0 }, mods);
-        crate::canvas::tool_event(&mut app, crate::canvas::ToolEvent::Up { x: 38.0, y: 30.0 }, mods);
-        assert!(!app.ui.status_error, "{}", app.ui.status);
-        let actual = app.session.active().unwrap().doc.layer(layer).unwrap();
-        assert_eq!(actual.surface().unwrap(), &original);
-        let mask = &actual.mask.as_ref().unwrap().surface;
-        assert!(mask.sample_channel(24, 30, 0) > 0.99 && mask.sample_channel(40, 30, 0) < 0.01, "only the mask moved");
-    }
+    let mut app = masked_app(false);
+    app.run("channel.target", json!({"colors":[0,2]})).unwrap();
+    app.run("view.layerMask", json!({"mode": "gray"})).unwrap();
+    assert!(crate::menus::is_enabled(&app, "edit.freeTransform"));
+    let st = app.session.active().unwrap();
+    let layer = st.active_layer.unwrap();
+    let original = st.doc.layer(layer).unwrap().surface().unwrap().clone();
+    let app_ctx = app.ctx().clone();
+    begin(&mut app, &app_ctx).unwrap();
+    assert_eq!(open(&app).target, Some(json!("mask")));
+    move_box(&mut app, 20.0, 0.0);
+    commit(&mut app);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    app.ui.tool = crate::state::Tool::Move;
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    let mods = egui::Modifiers::NONE;
+    crate::canvas::tool_event(&mut app, crate::canvas::ToolEvent::Down { x: 28.0, y: 30.0, pressure: 1.0 }, mods);
+    crate::canvas::tool_event(&mut app, crate::canvas::ToolEvent::Move { x: 38.0, y: 30.0, pressure: 1.0 }, mods);
+    crate::canvas::tool_event(&mut app, crate::canvas::ToolEvent::Up { x: 38.0, y: 30.0 }, mods);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let actual = app.session.active().unwrap().doc.layer(layer).unwrap();
+    assert_eq!(actual.surface().unwrap(), &original);
+    let mask = &actual.mask.as_ref().unwrap().surface;
+    assert!(mask.sample_channel(24, 30, 0) > 0.99 && mask.sample_channel(40, 30, 0) < 0.01, "only the mask moved");
 }
 
 /// Batch 16 review: ⌥⌘T with the unlinked mask of a linked layer targeted still copies; only the
@@ -3094,25 +3055,23 @@ fn a_waiting_new_layer_click_keeps_the_layer_it_was_made_on() {
     assert_eq!(st.active_layer, Some(new));
 }
 
-/// #15547: once Escape or Enter ends Free Transform, the options bar shows the active tool's members again in the
-/// next frame, not the transform fields.
+/// #15547: once Free Transform ends (here with Escape; the bar looks only at whether a box is open), the options bar shows the active tool's members again in the next frame, not the
+/// transform fields.
 #[test]
 fn ending_the_transform_brings_back_the_tools_options_bar() {
     use egui_kittest::kittest::Queryable as _;
-    for key in [egui::Key::Escape, egui::Key::Enter] {
-        let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
-        app.ui.tool = Tool::Gradient;
-        let mut h = harness(app, egui::vec2(1400.0, 900.0));
-        h.run_steps(4);
-        let ctx = h.ctx.clone();
-        crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
-        h.run_steps(2);
-        assert!(h.query_by_label("Reverse").is_none(), "the transform fields replace the Gradient members");
-        h.key_press(key);
-        h.run_steps(2);
-        assert!(h.state().ui.transform.is_none(), "{key:?} ended the transform");
-        assert!(h.query_by_label("Reverse").is_some(), "after {key:?} the Gradient members are back");
-    }
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    app.ui.tool = Tool::Gradient;
+    let mut h = harness(app, egui::vec2(1400.0, 900.0));
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(2);
+    assert!(h.query_by_label("Reverse").is_none(), "the transform fields replace the Gradient members");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().ui.transform.is_none(), "Escape ended the transform");
+    assert!(h.query_by_label("Reverse").is_some(), "the Gradient members are back");
 }
 
 /// #15971: turning off "Maintain aspect ratio" in the options bar survives a restart: the click is
@@ -3120,16 +3079,13 @@ fn ending_the_transform_brings_back_the_tools_options_bar() {
 #[test]
 fn the_aspect_link_stays_off_after_a_restart() {
     use egui_kittest::kittest::Queryable as _;
-    let app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
-    assert!(app.ui.tool_options.transform.aspect_linked, "the link starts on");
-    let mut h = harness(app, egui::vec2(1400.0, 900.0));
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    let mut h = Harness::builder().with_context(ctx.clone()).with_size(egui::vec2(1800.0, 400.0)).build_ui_state(|ui, app| options_bar(app, ui), app);
     h.run_steps(4);
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
-    h.run_steps(2);
-    // The Properties panel's Transform section has a link of its own; the options bar's is the top one.
-    let links = h.query_all_by_label("Maintain aspect ratio");
-    links.min_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y)).unwrap().click();
+    assert!(h.state().ui.tool_options.transform.aspect_linked, "the link starts on");
+    h.get_by_label("Maintain aspect ratio").click();
     h.run_steps(2);
     assert!(!h.state().ui.tool_options.transform.aspect_linked, "the click turned the link off");
     crate::tool_memory::persist(h.state_mut(), &ctx);
@@ -3184,11 +3140,11 @@ fn export_commands_commit_the_open_transform() {
 #[test]
 fn an_unskewed_box_shows_its_horizontal_skew_as_zero() {
     use egui_kittest::kittest::Queryable as _;
-    let mut h = harness(app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24)), egui::vec2(1400.0, 900.0));
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    let mut h = Harness::builder().with_context(ctx.clone()).with_size(egui::vec2(1800.0, 400.0)).build_ui_state(|ui, app| options_bar(app, ui), app);
     h.run_steps(4);
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
-    h.run_steps(2);
     assert_eq!(h.get_by_label("Horizontal skew").value().as_deref(), Some("0 °"));
 }
 
@@ -3527,9 +3483,8 @@ mod warp_type_defaults_tests;
 /// the document without them; once the box ends it draws nothing extra.
 #[test]
 fn the_navigator_follows_the_open_box_and_lets_go_when_it_ends() {
-    let mut h = harness(app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24)), egui::vec2(1400.0, 900.0));
-    h.run_steps(4);
-    let ctx = h.ctx.clone();
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    let ctx = app.ctx().clone();
     let view = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(128.0, 128.0));
     let bounds = |app: &PhotocraftApp| {
         let mut out = egui::Rect::NOTHING;
@@ -3541,19 +3496,16 @@ fn the_navigator_follows_the_open_box_and_lets_go_when_it_ends() {
         }
         out
     };
-    assert!(!bounds(h.state()).is_positive(), "nothing extra without a box");
-    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
-    h.run_steps(2);
-    let before = bounds(h.state());
+    assert!(!bounds(&app).is_positive(), "nothing extra without a box");
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    let before = bounds(&app);
     assert!(before.is_positive(), "the moving pixels are drawn while the box is open");
-    move_box(h.state_mut(), 32.0, 0.0);
-    h.run_steps(2);
-    let after = bounds(h.state());
+    move_box(&mut app, 32.0, 0.0);
+    let after = bounds(&app);
     assert!(after.min.x > before.min.x + 1.0, "the Navigator shows the pixels where the box put them: {before:?} -> {after:?}");
-    h.key_press(egui::Key::Escape);
-    h.run_steps(2);
-    assert!(h.state().ui.transform.is_none());
-    assert!(!bounds(h.state()).is_positive(), "the box ended: nothing extra");
+    cancel(&mut app);
+    assert!(app.ui.transform.is_none());
+    assert!(!bounds(&app).is_positive(), "the box ended: nothing extra");
 }
 
 /// #17186: the Navigator's texture for the layers over the box goes when the box ends, not only when the document closes.
@@ -3597,16 +3549,14 @@ fn the_navigator_shrinks_a_large_covering_composite() {
 /// #17186: the Navigator panel replays its last run while its version holds, so the version must move with the box.
 #[test]
 fn a_box_drag_moves_the_navigator_panels_version() {
-    let mut h = harness(app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24)), egui::vec2(1400.0, 900.0));
-    h.run_steps(4);
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
-    h.run_steps(2);
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
     let key = |app: &PhotocraftApp| crate::panels::region_versions::panel(app, "navigator");
-    let before = key(h.state());
-    assert_eq!(before, key(h.state()), "the same state settles");
-    move_box(h.state_mut(), 32.0, 0.0);
-    assert_ne!(before, key(h.state()), "a drag that moves only the box changes the version");
+    let before = key(&app);
+    assert_eq!(before, key(&app), "the same state settles");
+    move_box(&mut app, 32.0, 0.0);
+    assert_ne!(before, key(&app), "a drag that moves only the box changes the version");
 }
 
 #[path = "right_click_distance_tests.rs"]

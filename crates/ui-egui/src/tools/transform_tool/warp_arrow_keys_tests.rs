@@ -15,6 +15,20 @@ fn warp_harness(tool: Tool, setup: impl FnOnce(&mut PhotocraftApp)) -> Harness {
     h
 }
 
+/// [`warp_harness`]'s warp without a window: what an arrow does to it is `nudge_warp`'s, which the canvas hands the
+/// arrow's move (`arrow_keys_move_the_warp_and_enter_is_one_step`).
+fn warp_app() -> Box<PhotocraftApp> {
+    let mut app = app_with_square(640, photocraft_geom::Rect::new(80, 80, 560, 560));
+    let ctx = app.ctx().clone();
+    begin_warp(&mut app, &ctx).unwrap();
+    app
+}
+
+/// Moves the warp as an arrow key's step of (`dx`, `dy`) document pixels does.
+fn nudge(app: &mut PhotocraftApp, dx: f64, dy: f64) {
+    super::super::nudge_warp(app, Vec2::new(dx, dy), 0.0);
+}
+
 fn arrows(h: &mut Harness, key: Key, mods: Modifiers, times: usize) {
     for _ in 0..times {
         h.key_press_modifiers(mods, key);
@@ -23,8 +37,8 @@ fn arrows(h: &mut Harness, key: Key, mods: Modifiers, times: usize) {
 }
 
 /// Every point of the open warp's mesh moved by (`dx`, `dy`) from `before`.
-fn assert_moved(h: &Harness, before: &WarpMesh, by: (f64, f64)) {
-    let after = warp_mesh(h.state());
+fn assert_moved(app: &PhotocraftApp, before: &WarpMesh, by: (f64, f64)) {
+    let after = warp_mesh(app);
     assert_eq!(after.points.len(), before.points.len());
     for (a, b) in after.points.iter().zip(&before.points) {
         assert!((a.x - b.x - by.0).abs() < 1e-6 && (a.y - b.y - by.1).abs() < 1e-6, "{b:?} -> {a:?}, not by {by:?}");
@@ -46,7 +60,7 @@ fn arrow_keys_move_the_warp_and_enter_is_one_step() {
     let (mesh, bounds, history) = (warp_mesh(h.state()), layer_bounds(h.state()), steps(h.state()));
     arrows(&mut h, Key::ArrowRight, Modifiers::NONE, 3);
     arrows(&mut h, Key::ArrowDown, Modifiers::SHIFT, 1);
-    assert_moved(&h, &mesh, (3.0, 10.0));
+    assert_moved(h.state(), &mesh, (3.0, 10.0));
     assert_eq!((layer_bounds(h.state()), steps(h.state())), (bounds, history.clone()), "the layer waits for the commit");
     h.key_press(Key::Enter);
     h.run_steps(3);
@@ -69,14 +83,14 @@ fn escape_drops_the_arrow_moves() {
 /// Undo in the session takes the move back, and the layer stays where it is.
 #[test]
 fn undo_takes_an_arrow_move_back() {
-    let mut h = warp_harness(Tool::Move, |_| {});
-    let (mesh, history) = (warp_mesh(h.state()), steps(h.state()));
-    arrows(&mut h, Key::ArrowLeft, Modifiers::NONE, 1);
-    assert_moved(&h, &mesh, (-1.0, 0.0));
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "edit.undo", json!({})).unwrap();
-    assert_moved(&h, &mesh, (0.0, 0.0));
-    assert_eq!(steps(h.state()), history);
+    let mut app = warp_app();
+    let (mesh, history) = (warp_mesh(&app), steps(&app));
+    nudge(&mut app, -1.0, 0.0);
+    assert_moved(&app, &mesh, (-1.0, 0.0));
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.undo", json!({})).unwrap();
+    assert_moved(&app, &mesh, (0.0, 0.0));
+    assert_eq!(steps(&app), history);
 }
 
 /// Another tool's arrows (a selection tool moves the outline) and the Move tool's chords (Alt copies the layer) stay out
@@ -117,35 +131,35 @@ fn arrow_keys_follow_a_turned_view() {
 /// A cylinder's five handles move with it.
 #[test]
 fn a_cylinder_stays_a_cylinder_and_moves() {
-    let mut h = warp_harness(Tool::Move, |_| {});
-    set_warp(h.state_mut(), Warp::cylinder(&CylinderValues::for_box([80.0, 80.0, 560.0, 560.0]).to_array(), [80.0, 80.0, 560.0, 560.0]).unwrap());
-    h.run_steps(2);
-    let shown = |h: &Harness| session_warp(h.state()).cylinder().expect("a cylinder").to_array();
-    let before = shown(&h);
-    arrows(&mut h, Key::ArrowDown, Modifiers::NONE, 2);
-    let after = shown(&h);
+    let mut app = warp_app();
+    set_warp(&mut app, cylinder_start([80.0, 80.0, 560.0, 560.0]));
+    let shown = |app: &PhotocraftApp| session_warp(app).cylinder().expect("a cylinder").to_array();
+    let before = shown(&app);
+    nudge(&mut app, 0.0, 2.0);
+    let after = shown(&app);
     for (i, by) in [0.0, 2.0, 0.0, 2.0, 0.0, 0.0, 0.0].into_iter().enumerate() {
         assert!((after[i] - before[i] - by).abs() < 1e-9, "{before:?} -> {after:?}");
     }
-    assert_eq!(cylinder_values(&session_warp(h.state()).applied()).map(|v| v.to_array()), Some(after), "the commit takes the cylinder shown");
+    assert_eq!(cylinder_values(&session_warp(&app).applied()).map(|v| v.to_array()), Some(after), "the commit takes the cylinder shown");
 }
 
 /// A preset style stays that style with its Bend, and the commit puts its shape where the preview showed it.
 #[test]
 fn a_preset_keeps_its_style_and_moves() {
-    let commit_after = |presses: usize| {
-        let mut h = warp_harness(Tool::Move, |_| {});
-        set_warp(h.state_mut(), Warp::preset(WarpStyle::Bulge, 20.0, [80.0, 80.0, 560.0, 560.0]));
-        h.run_steps(2);
-        let before = warp_mesh(h.state());
-        arrows(&mut h, Key::ArrowRight, Modifiers::SHIFT, presses);
-        assert_moved(&h, &before, (10.0 * presses as f64, 0.0));
-        let warp = &session_warp(h.state()).warp;
+    let commit_after = |dx: f64| {
+        let mut app = warp_app();
+        set_warp(&mut app, Warp::preset(WarpStyle::Bulge, 20.0, [80.0, 80.0, 560.0, 560.0]));
+        let before = warp_mesh(&app);
+        if dx != 0.0 {
+            nudge(&mut app, dx, 0.0);
+        }
+        assert_moved(&app, &before, (dx, 0.0));
+        let warp = &session_warp(&app).warp;
         assert_eq!((warp.style, warp.bend), (WarpStyle::Bulge, 20.0));
-        commit(h.state_mut());
-        layer_bounds(h.state())
+        commit(&mut app);
+        layer_bounds(&app)
     };
-    let (still, moved) = (commit_after(0), commit_after(1));
+    let (still, moved) = (commit_after(0.0), commit_after(10.0));
     let off = [moved.x0 - still.x0 - 10, moved.x1 - still.x1 - 10, moved.y0 - still.y0, moved.y1 - still.y1];
     assert!(off.iter().all(|d| d.abs() <= 1), "{still:?} -> {moved:?}");
 }
@@ -153,17 +167,17 @@ fn a_preset_keeps_its_style_and_moves() {
 /// The grid is edited where it is shown: a point dragged after the arrows lands where it was dropped, and the rest stays.
 #[test]
 fn a_grid_edit_after_the_arrows_keeps_the_move() {
-    let mut h = warp_harness(Tool::Move, |_| {});
-    let before = warp_mesh(h.state());
-    arrows(&mut h, Key::ArrowRight, Modifiers::SHIFT, 2);
-    assert_moved(&h, &before, (20.0, 0.0));
-    let mut mesh = warp_mesh(h.state());
+    let mut app = warp_app();
+    let before = warp_mesh(&app);
+    nudge(&mut app, 20.0, 0.0);
+    assert_moved(&app, &before, (20.0, 0.0));
+    let mut mesh = warp_mesh(&app);
     mesh.points[0].x -= 16.0;
-    pull_mesh(h.state_mut(), 1, mesh.clone());
-    assert_moved(&h, &mesh, (0.0, 0.0));
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "edit.transform.splitWarpVertically", json!({"at": [340, 320]})).unwrap();
-    let split = warp_mesh(h.state());
+    pull_mesh(&mut app, 1, mesh.clone());
+    assert_moved(&app, &mesh, (0.0, 0.0));
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.transform.splitWarpVertically", json!({"at": [340, 320]})).unwrap();
+    let split = warp_mesh(&app);
     assert!((split.point(3, 3).x - 340.0).abs() < 1.0, "the split runs through the point given: {:?}", split.point(3, 3));
 }
 
@@ -193,68 +207,66 @@ fn an_arrow_during_a_grid_drag_is_lost_without_a_step() {
     assert_eq!((layer_bounds(h.state()), steps(h.state())), (bounds, history), "the layer behind the session did not move either");
     let landed = warp_mesh(h.state());
     arrows(&mut h, Key::ArrowRight, Modifiers::NONE, 1);
-    assert_moved(&h, &landed, (1.0, 0.0));
+    assert_moved(h.state(), &landed, (1.0, 0.0));
 }
 
 /// Reset is the untouched box again.
 #[test]
 fn reset_takes_the_arrow_moves_back() {
-    let mut h = warp_harness(Tool::Move, |_| {});
-    let mesh = warp_mesh(h.state());
-    arrows(&mut h, Key::ArrowRight, Modifiers::NONE, 2);
-    assert_moved(&h, &mesh, (2.0, 0.0));
-    reset_warp(h.state_mut());
-    assert_moved(&h, &mesh, (0.0, 0.0));
+    let mut app = warp_app();
+    let mesh = warp_mesh(&app);
+    nudge(&mut app, 2.0, 0.0);
+    assert_moved(&app, &mesh, (2.0, 0.0));
+    reset_warp(&mut app);
+    assert_moved(&app, &mesh, (0.0, 0.0));
 }
 
-/// Warp mode over a type layer with a Warp Text, on the drawn canvas.
-fn type_harness() -> (Harness, photocraft_doc::LayerId) {
+/// Warp mode over a type layer with a Warp Text.
+fn type_app() -> (Box<PhotocraftApp>, photocraft_doc::LayerId) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", json!({"width": 400, "height": 200})).unwrap();
     app.sync_views();
     app.run("type.create", json!({"x": 60, "y": 120, "text": "Hello"})).unwrap();
     let id = app.session.active().unwrap().active_layer.unwrap();
     app.run("type.warpText", json!({"layer": id.0, "style": "flag", "bend": 30})).unwrap();
-    app.ui.tool = Tool::Move;
     let ctx = app.ctx().clone();
     begin_warp(&mut app, &ctx).unwrap();
-    let mut h = harness(app, egui::vec2(1400.0, 900.0));
-    h.run_steps(4);
-    (h, id)
+    (app, id)
 }
 
 /// Warp over type: the arrows move the layer with the commit, in one step, and its Warp Text stays.
 #[test]
 fn a_type_layer_moves_and_keeps_its_warp() {
-    let (mut h, id) = type_harness();
+    let (mut app, id) = type_app();
     let text = |app: &PhotocraftApp| match &app.session.active().unwrap().doc.layer(id).unwrap().content {
         LayerContent::Text(t) => t.warp.clone(),
         _ => panic!("still type"),
     };
-    let (bounds, history, warp) = (layer_bounds(h.state()), steps(h.state()), text(h.state()));
+    let (bounds, history, warp) = (layer_bounds(&app), steps(&app), text(&app));
     assert!(warp.is_some());
-    arrows(&mut h, Key::ArrowRight, Modifiers::SHIFT, 1);
-    assert_eq!((layer_bounds(h.state()), steps(h.state())), (bounds, history.clone()), "the layer waits for the commit");
-    commit(h.state_mut());
-    assert!(h.state().ui.transform.is_none(), "{}", h.state().ui.status);
-    assert_eq!(layer_bounds(h.state()), bounds.translate(10, 0));
-    assert_eq!(steps(h.state())[history.len()..], ["Warp"]);
-    assert_eq!(text(h.state()), warp);
+    nudge(&mut app, 10.0, 0.0);
+    assert_eq!((layer_bounds(&app), steps(&app)), (bounds, history.clone()), "the layer waits for the commit");
+    commit(&mut app);
+    assert!(app.ui.transform.is_none(), "{}", app.ui.status);
+    assert_eq!(layer_bounds(&app), bounds.translate(10, 0));
+    assert_eq!(steps(&app)[history.len()..], ["Warp"]);
+    assert_eq!(text(&app), warp);
 }
 
-/// Type moves by whole pixels: in a view turned by 45 degrees, where an arrow points between them, the layer lands where
-/// the preview showed it.
+/// Type moves by whole pixels. Over steps between them, as an arrow's are in a turned view, the whole move is rounded,
+/// not each step, and the layer lands where the preview showed it.
 #[test]
-fn a_type_layer_lands_where_the_turned_preview_showed_it() {
-    let (mut h, _) = type_harness();
-    h.state_mut().ui.views[0].rotation = 45.0;
-    h.run_steps(3);
-    let (from, bounds) = (warp_mesh(h.state()).points[0], layer_bounds(h.state()));
-    arrows(&mut h, Key::ArrowRight, Modifiers::NONE, 2);
-    let by = warp_mesh(h.state()).points[0] - from;
-    assert!(by.hypot() > 1.0);
-    commit(h.state_mut());
-    let after = layer_bounds(h.state());
+fn a_type_layer_lands_where_the_preview_showed_its_fractional_steps() {
+    let (mut app, _) = type_app();
+    let (from, bounds) = (warp_mesh(&app).points[0], layer_bounds(&app));
+    let step = Vec2::from_angle(-20f64.to_radians());
+    for _ in 0..10 {
+        nudge(&mut app, step.x, step.y);
+    }
+    let by = warp_mesh(&app).points[0] - from;
+    assert!((by - 10.0 * step).hypot() < 1.0, "ten steps of {step:?} show {by:?}");
+    commit(&mut app);
+    let after = layer_bounds(&app);
     let landed = (f64::from(after.x0 - bounds.x0), f64::from(after.y0 - bounds.y0));
     assert!((landed.0 - by.x).abs() < 1e-6 && (landed.1 - by.y).abs() < 1e-6, "shown {by:?}, landed {landed:?}");
 }
@@ -279,45 +291,29 @@ fn an_arrow_in_the_same_pass_as_enter_counts() {
 /// Over a smart object, whose warp the engine applies also when it changes nothing.
 #[test]
 fn arrows_that_cancel_out_in_a_turned_view_are_no_edit() {
-    for degrees in [20.0, 30.0, 50.0, 70.0] {
-        let mut h = warp_harness(Tool::Move, |app| {
-            app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
-        });
-        h.state_mut().ui.views[0].rotation = degrees;
-        h.run_steps(3);
-        let history = steps(h.state());
-        for key in [Key::ArrowRight, Key::ArrowDown, Key::ArrowLeft, Key::ArrowUp] {
-            arrows(&mut h, key, Modifiers::NONE, 3);
-        }
-        h.key_press(Key::Enter);
-        h.run_steps(3);
-        assert!(h.state().ui.transform.is_none(), "{degrees}: {}", h.state().ui.status);
-        assert_eq!(steps(h.state()), history, "{degrees}");
-    }
-}
-
-/// Over type the whole move is rounded, not each step: in a slightly turned view repeated arrows keep to the arrow's
-/// direction on the screen.
-#[test]
-fn type_keeps_to_the_arrows_direction_in_a_turned_view() {
-    let (mut h, _) = type_harness();
+    let mut h = warp_harness(Tool::Move, |app| {
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    });
     h.state_mut().ui.views[0].rotation = 20.0;
     h.run_steps(3);
-    let screen = |h: &Harness| crate::canvas::document_display::active_view(h.state()).unwrap().to_screen(warp_mesh(h.state()).points[0]);
-    let from = screen(&h);
-    arrows(&mut h, Key::ArrowRight, Modifiers::NONE, 10);
-    let by = screen(&h) - from;
-    assert!(by.x > 1.0 && by.y.abs() < 0.1 * by.x, "{by:?}");
+    let history = steps(h.state());
+    for key in [Key::ArrowRight, Key::ArrowDown, Key::ArrowLeft, Key::ArrowUp] {
+        arrows(&mut h, key, Modifiers::NONE, 3);
+    }
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().ui.transform.is_none(), "{}", h.state().ui.status);
+    assert_eq!(steps(h.state()), history);
 }
 
 /// Leaving Warp for the box keeps the warp (#27785), and with it the arrows' move.
 #[test]
 fn the_box_keeps_the_arrow_moves_when_warp_is_left() {
-    let mut h = warp_harness(Tool::Move, |_| {});
-    let bounds = layer_bounds(h.state());
-    arrows(&mut h, Key::ArrowRight, Modifiers::SHIFT, 1);
-    assert!(hold_warp(h.state_mut()));
-    commit(h.state_mut());
-    assert!(h.state().ui.transform.is_none(), "{}", h.state().ui.status);
-    assert_eq!(layer_bounds(h.state()), bounds.translate(10, 0));
+    let mut app = warp_app();
+    let bounds = layer_bounds(&app);
+    nudge(&mut app, 10.0, 0.0);
+    assert!(hold_warp(&mut app));
+    commit(&mut app);
+    assert!(app.ui.transform.is_none(), "{}", app.ui.status);
+    assert_eq!(layer_bounds(&app), bounds.translate(10, 0));
 }

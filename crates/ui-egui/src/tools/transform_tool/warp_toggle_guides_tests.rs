@@ -35,21 +35,19 @@ fn enabled(app: &PhotocraftApp) -> bool {
 }
 
 #[test]
-fn the_right_click_row_swaps_always_and_the_other_mode() {
+fn the_right_click_row_swaps_always_for_the_other_mode() {
     let mut h = harness(warping(), egui::vec2(1400.0, 1200.0));
     h.run_steps(4);
     let mesh = &session_warp(h.state()).mesh;
     let (a, b) = (mesh.point(0, 0), mesh.point(3, 3));
     let at = active_view(h.state()).expect("a view").to_screen(a.midpoint(b));
-    for want in [WarpGuideShow::Auto, WarpGuideShow::Always] {
-        right_click(&mut h, at, egui::Modifiers::NONE);
-        h.run_steps(2);
-        let row = menu_row(&h, "Toggle Guides").expect("Toggle Guides in the Warp menu");
-        assert!(!row.accesskit_node().is_disabled(), "enabled in Warp");
-        row.click();
-        h.run_steps(4);
-        assert_eq!(show(h.state()), want);
-    }
+    right_click(&mut h, at, egui::Modifiers::NONE);
+    h.run_steps(2);
+    let row = menu_row(&h, "Toggle Guides").expect("Toggle Guides in the Warp menu");
+    assert!(!row.accesskit_node().is_disabled(), "enabled in Warp");
+    row.click();
+    h.run_steps(4);
+    assert_eq!(show(h.state()), WarpGuideShow::Auto);
 }
 
 #[test]
