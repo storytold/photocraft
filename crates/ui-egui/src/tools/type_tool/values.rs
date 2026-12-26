@@ -21,7 +21,8 @@ use photocraft_engine::type_extra_cmds::{feature_on, feature_on_at};
 
 use super::chosen_preset::{begin_gestures, finish_gestures, in_force, in_force_in};
 use super::defaults::{
-    apply, default_styles, formatting_params, formatting_targets, open_color_picker, shown_scale, style_for_family, target, target_doc, target_text,
+    apply, apply_to_paragraphs, default_styles, formatting_params, formatting_targets, open_color_picker, paragraph_formatting_params, shown_scale,
+    style_for_family, target, target_doc, target_text,
 };
 use super::editing::name_edit_history;
 use super::fonts;
@@ -821,8 +822,8 @@ pub(super) fn align_name(align: TextAlign) -> Option<&'static str> {
     })
 }
 
-fn paragraph_step(change: &ParagraphChange) -> Option<Step> {
-    let props = match change {
+fn paragraph_props(change: &ParagraphChange) -> Option<serde_json::Value> {
+    Some(match change {
         ParagraphChange::Align(a) => json!({"align": align_name(*a)?}),
         ParagraphChange::Direction(d) => json!({"direction": match d {
             ParagraphDirection::Automatic => "auto",
@@ -837,14 +838,13 @@ fn paragraph_step(change: &ParagraphChange) -> Option<Step> {
         ParagraphChange::SpaceAfter(v) => json!({"spaceAfter": v}),
         ParagraphChange::Hyphenate(on) => json!({"hyphenate": on}),
         _ => return None,
-    };
-    Some(Step::Style(props))
+    })
 }
 
 fn bar_step(change: &TypeBarChange) -> Option<Step> {
     match change {
         TypeBarChange::Character(c) => character_step(c),
-        TypeBarChange::Paragraph(p) => paragraph_step(p),
+        TypeBarChange::Paragraph(p) => paragraph_props(p).map(Step::Style),
         TypeBarChange::AntiAlias(aa) => aa_id(*aa).map(|id| Step::Command(format!("type.antiAlias.{id}"))),
         TypeBarChange::Orientation(o) => {
             let name = match o {
@@ -979,15 +979,43 @@ pub(crate) fn apply_character_events(app: &mut PhotocraftApp, events: &[EditEven
     super::options_bar::finish_size_gestures(app, events);
 }
 
+/// The document and `type.setStyle` target a paragraph gesture began on. A field applies as it is typed in and once more
+/// when it loses the focus, and the press that takes the focus may have moved the caret or ended the edit by then.
+#[derive(Clone, Default)]
+struct ParagraphTarget {
+    document: Option<u64>,
+    /// `None`: the defaults for new type.
+    params: Option<serde_json::Value>,
+}
+
 /// Applies the Paragraph controls' events in order, one history step per gesture. In an edit of an existing
 /// type layer they are part of its one Edit Type Layer state, also when they open it (#31465).
 pub(crate) fn apply_paragraph_events(app: &mut PhotocraftApp, events: &[EditEvent<ParagraphChange>]) {
     begin_gestures(app, events);
-    let mut pending = Vec::new();
-    collect(&mut pending, events, paragraph_step);
     // Runs every frame: only a change names the edit's state.
-    let changes = !pending.is_empty();
-    run(app, pending);
+    let mut changes = false;
+    for event in events {
+        let key = event.id().map(|id| egui::Id::unique("photocraft.paragraph-gesture-target").with(id));
+        let document = app.session.active_tracked().map(|st| st.source());
+        if let (EditEvent::Begin { .. }, Some(key)) = (event, key) {
+            let params = paragraph_formatting_params(app);
+            app.ctx().data_mut(|data| data.insert_temp(key, ParagraphTarget { document, params }));
+        }
+        let begun = key.and_then(|key| app.ctx().data(|data| data.get_temp::<ParagraphTarget>(key)));
+        if let Some(props) = applied(event).as_ref().and_then(paragraph_props)
+            && begun.as_ref().is_none_or(|begun| begun.document == document)
+        {
+            remember_defaults(app, &props);
+            changes = true;
+            if !presses_the_shown_paragraph_button(app, &props) {
+                let target = begun.map_or_else(|| paragraph_formatting_params(app), |begun| begun.params);
+                apply_to_paragraphs(app, target, props, crate::history_keys::coalesce("type", event));
+            }
+        }
+        if let (EditEvent::Commit { .. } | EditEvent::Cancel { .. }, Some(key)) = (event, key) {
+            app.ctx().data_mut(|data| data.remove_temp::<ParagraphTarget>(key));
+        }
+    }
     if changes {
         name_edit_history(app);
     }
