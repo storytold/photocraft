@@ -95,7 +95,7 @@ pub(crate) fn params(values: &NewGuideValues, edit: Option<&Target>) -> Value {
             }
             p
         }
-        None => json!({"orientation": along, "position": values.position_px, "color": hex(values.color)}),
+        None => json!({"orientation": along, "position": values.position_px, "origin": "artboard", "color": hex(values.color)}),
     }
 }
 

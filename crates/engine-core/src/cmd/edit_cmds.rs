@@ -1489,9 +1489,9 @@ const MAX_GUIDE_PX: f64 = 1_000_000.0;
 /// New Guide dialog ("50%", "2.5 cm", "12 pt"). Percent is of the document's width for a vertical
 /// guide and its height for a horizontal one; points and picas follow Units & Rulers › Point Size.
 /// `None` when there is no `position`.
-fn guide_position(s: &Session, p: &Value, vertical: bool) -> Result<Option<f64>> {
+fn guide_position(s: &Session, p: &Value, vertical: bool, artboard_origin: bool) -> Result<Option<f64>> {
     let Some(v) = p.get("position") else { return Ok(None) };
-    let px = match (v.as_f64(), v.as_str()) {
+    let mut px = match (v.as_f64(), v.as_str()) {
         (Some(n), _) => n,
         (None, Some(text)) => {
             let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
@@ -1507,6 +1507,9 @@ fn guide_position(s: &Session, p: &Value, vertical: bool) -> Result<Option<f64>>
         }
         _ => return Err(EngineError::Other("`position` must be a number of pixels or text with a unit".into())),
     };
+    if artboard_origin && let [board] = crate::guide_layout::selected_artboards(s).as_slice() {
+        px += f64::from(if vertical { board.x0 } else { board.y0 });
+    }
     if !px.is_finite() || px.abs() > MAX_GUIDE_PX {
         return Err(EngineError::Other(format!("`position` is out of range (at most {MAX_GUIDE_PX} px from the canvas origin)")));
     }
@@ -1551,7 +1554,7 @@ fn edit_guide(s: &mut Session, p: &Value) -> Result<Value> {
     let from = orientation("orientation")?.unwrap_or(false);
     let to = orientation("newOrientation")?.unwrap_or(from);
     let index = p.get("index").and_then(Value::as_u64).ok_or(EngineError::Other("missing `index`".into()))?;
-    let pos = guide_position(s, p, to)?;
+    let pos = guide_position(s, p, to, false)?;
     let color = guide_color(p)?;
     s.edit("Edit Selected Guides", |doc, _| {
         let guides = &mut doc.guides;
@@ -1590,7 +1593,16 @@ fn guide_cmd(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         return Err(EngineError::Other("`toOrientation` applies to view.moveGuide only".into()));
     }
     // A % position is of the axis the guide ends up on.
-    let pos = guide_position(s, p, to_vertical)?;
+    let artboard_origin = if op == "new" {
+        match p.get("origin").map(Value::as_str) {
+            None | Some(Some("document")) => false,
+            Some(Some("artboard")) => true,
+            _ => return Err(EngineError::Other("`origin` must be \"document\" or \"artboard\"".into())),
+        }
+    } else {
+        false
+    };
+    let pos = guide_position(s, p, to_vertical, artboard_origin)?;
     let color = if op == "new" { guide_color(p)? } else { None };
     let preference = crate::guide_layout::preference_color(s);
     let index = p.get("index").and_then(Value::as_u64).map(|v| v as usize);
@@ -1814,7 +1826,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "New Guide…",
             &["View"],
             None,
-            r##"{"orientation":"horizontal|vertical","position":px or "<number><unit>","color":"lightBlue|lightRed|green|mediumBlue|yellow|magenta|cyan|lightGray|black" or "#rrggbb"?} (units px, in, cm, mm, pt, pc or %; % is of the width for a vertical guide, the height for a horizontal one; without a color the guide uses the guide colour in Preferences)"##,
+            r##"{"orientation":"horizontal|vertical","position":px or "<number><unit>","origin":"document|artboard"="document","color":"lightBlue|lightRed|green|mediumBlue|yellow|magenta|cyan|lightGray|black" or "#rrggbb"?} (artboard measures from the left or top edge of the single selected artboard, including a selected layer inside it; otherwise from the document origin. Units px, in, cm, mm, pt, pc or %; % is of the document width for a vertical guide, the document height for a horizontal one; without a color the guide uses the guide colour in Preferences)"##,
             has_doc,
             |s, p| guide_cmd(s, p, "new")
         ),
