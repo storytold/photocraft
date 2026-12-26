@@ -58,10 +58,11 @@ pub struct SessionWarp {
     /// The box the warp was entered from, when it had been changed: Properties keeps showing its bounds in Warp
     /// mode (#17888), where a [`stored`](Self::stored) warp's session has put its own frame in the box's place.
     pub entered_from: Option<[Point; 4]>,
-    /// How far the arrow keys moved the whole warp (#27831), as shown and committed: whole pixels over type. Kept beside
-    /// the warp, since a preset style is defined over its box and has no place of its own.
+    /// How far the arrow keys (#27831) and drags inside a preset (#29968) moved the whole warp, as shown and committed:
+    /// whole pixels over type. Kept beside the warp, since a preset style is defined over its box and has no place of its
+    /// own.
     pub moved: Vec2,
-    /// The exact sum of the arrow keys' steps, which [`moved`](Self::moved) is made from: over type the sum is rounded,
+    /// The exact sum of those moves, which [`moved`](Self::moved) is made from: over type the sum is rounded,
     /// not each step, so in a turned view the warp keeps to the arrow's direction.
     pub nudged: Vec2,
     /// The grid with no edits, where the box (or a smart object's placement) holds it. It may have other patches than
@@ -351,6 +352,17 @@ impl FreeTransform {
             (Some(p), None) => self.session.quad() == p.quad,
             _ => self.session.is_untouched(),
         }
+    }
+
+    /// Whether the box has been changed by what is applied so far: a running drag on the box counts once it ends.
+    /// In Warp mode the warp alone decides, against the one the box opened with; the session stores a warp drag as it
+    /// runs, so that one counts from its first move.
+    pub(crate) fn change_applied(&self) -> bool {
+        if self.session.warp().is_some() {
+            return if self.warp_opening.is_some() { self.warp_differs_from_opening() } else { !self.untouched() };
+        }
+        let opened = self.placed.as_ref().map_or_else(|| BoxState::from_rect(self.session.rect()).quad, |p| p.quad);
+        self.session.applied_state().quad != opened
     }
 
     /// The corners of a changed box, also through a running drag; in Warp mode those of the box it was entered

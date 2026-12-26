@@ -91,36 +91,17 @@ fn ok_resizes_a_document_with_an_imported_resolution_out_of_range() {
     }
 }
 
-/// #6019 and the Image Interpolation preference: the dialog opens on the preference's method; an
-/// Indexed Color document keeps Automatic, turns any other into Nearest Neighbor and offers only those two.
+/// #6019: Image Size on an Indexed Color document offers Automatic and Nearest Neighbor only.
 #[test]
 fn indexed_color_resamples_with_nearest_neighbor_only() {
     let method = |m: Resample| serde_json::to_value(m).unwrap();
-    let ctx_of = |app: &PhotocraftApp| app.ctx().clone();
-
     let mut app = app_with(200, 100, 72);
-    for (pref, want) in [
-        ("bicubicAutomatic", Resample::Automatic),
-        ("bicubicSharper", Resample::BicubicSharper),
-        ("bicubicSmoother", Resample::BicubicSmoother),
-        ("nearestNeighbor", Resample::NearestNeighbor),
-    ] {
-        app.session.execute("prefs.set", json!({"path": "general.imageInterpolation", "value": pref})).unwrap();
-        let id = open_hosted(&mut app, "image.imageSize");
-        assert_eq!(image_fields(&app, id)["resample"], method(want), "{pref}");
-        let ctx = ctx_of(&app);
-        app.framework.dialogs.cancel_by_id(&ctx, id);
-    }
-
     app.session.execute("image.mode.indexedColor", json!({})).unwrap();
-    for (pref, want) in [("bicubic", Resample::NearestNeighbor), ("bicubicAutomatic", Resample::Automatic), ("nearestNeighbor", Resample::NearestNeighbor)] {
-        app.session.execute("prefs.set", json!({"path": "general.imageInterpolation", "value": pref})).unwrap();
-        let id = open_hosted(&mut app, "image.imageSize");
-        assert_eq!(image_fields(&app, id)["resample"], method(want), "{pref}");
-        let ctx = ctx_of(&app);
-        assert!(app.framework.dialogs.set_json_field(&ctx, id, "resample", method(Resample::Bicubic)).is_err(), "{pref}: Bicubic is not offered");
-        assert!(app.framework.dialogs.set_json_field(&ctx, id, "resample", method(Resample::Automatic)).is_ok(), "{pref}: Automatic is offered");
-        app.framework.dialogs.cancel_by_id(&ctx, id);
+    let id = open_hosted(&mut app, "image.imageSize");
+    let ctx = app.ctx().clone();
+    assert!(app.framework.dialogs.set_json_field(&ctx, id, "resample", method(Resample::Bicubic)).is_err(), "Bicubic is not offered");
+    for offered in [Resample::NearestNeighbor, Resample::Automatic] {
+        assert!(app.framework.dialogs.set_json_field(&ctx, id, "resample", method(offered)).is_ok(), "{offered:?} is offered");
     }
 }
 

@@ -34,8 +34,9 @@ fn closing_a_background_document_keeps_the_active_document() {
 }
 
 #[test]
-fn closing_the_active_document_selects_the_next_or_previous_document() {
-    for (closing, next) in [(0, 1), (1, 2), (2, 1)] {
+fn closing_the_active_document_selects_the_last_used_document() {
+    // The documents were opened in order, so the last one opened was in front before `closing`.
+    for (closing, next) in [(0, 2), (1, 2), (2, 1)] {
         let (mut session, mut ids) = session_with_documents(3);
         assert!(session.set_active(closing));
         let next_id = ids[next];
