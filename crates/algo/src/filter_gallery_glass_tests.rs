@@ -129,7 +129,10 @@ fn glass_only(distortion: f32) -> GalleryEffect {
     e
 }
 
-/// Admission counts the texture grids and shifts that Glass holds beside its source window, on every worker.
+/// Bytes for a pixel: the colours twice, two texture grids and the shift.
+const HELD: u64 = 2 * 12 + 2 * 4 + 8;
+
+/// Admission counts what Glass holds beside its source window, on every worker.
 #[test]
 fn admission_counts_what_glass_holds_per_tile() {
     let area = Rect::new(0, 0, 1024, 1024);
@@ -140,8 +143,8 @@ fn admission_counts_what_glass_holds_per_tile() {
     let workers = (rayon::current_num_threads().max(1) as u64).min(16);
     let side = 256 + 4;
     let extra = glass - pencil;
-    assert!(extra >= workers * 16 * side * side, "{extra}");
-    assert!(extra <= workers * 16 * (side + 40) * (side + 40), "{extra}");
+    assert!(extra >= workers * HELD * side * side, "{extra}");
+    assert!(extra <= workers * HELD * (side + 40) * (side + 40), "{extra}");
 }
 
 /// A Glass before a Cutout runs over the whole image, one after it over each worker's tile.
@@ -152,7 +155,7 @@ fn admission_counts_what_glass_holds_around_a_cutout() {
     let cutout = || GalleryEffect::new(GalleryFilter::Cutout);
     let alone = bytes(vec![cutout()]);
     let before = bytes(vec![glass_only(5.0), cutout()]);
-    let whole = 600 * 400 * 16;
+    let whole = 600 * 400 * HELD;
     assert!(before - alone >= whole && before - alone <= whole + whole / 5, "{}", before - alone);
     assert!(bytes(vec![cutout(), glass_only(5.0)]) > alone);
 }

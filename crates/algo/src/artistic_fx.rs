@@ -975,8 +975,8 @@ fn glass_step_and_blur(e: &GalleryEffect) -> (usize, f32) {
     if e.choice("texture") == "frosted" { (1, 0.3 * smoothness.max(3.0)) } else { (2, 0.3 * (smoothness - 3.0)) }
 }
 
-/// Bytes Glass holds beside a window of `w` x `h` pixels: its two texture grids (a margin wider than the window on every
-/// side, see [`glass_shifts`]) and the shift of every pixel. The widest Glass of `effects` counts; none gives 0.
+/// Bytes Glass holds beside a window of `w` x `h` pixels: the window's colours and their copy, its two texture grids (a margin
+/// wider than the window on every side, see [`glass_shifts`]) and the shift of every pixel. The widest Glass of `effects` counts; none gives 0.
 fn glass_scratch_bytes(effects: &[GalleryEffect], w: u64, h: u64) -> u64 {
     let margin = effects
         .iter()
@@ -989,7 +989,8 @@ fn glass_scratch_bytes(effects: &[GalleryEffect], w: u64, h: u64) -> u64 {
         .max();
     let Some(margin) = margin else { return 0 };
     let grids = w.saturating_add(2 * margin).saturating_mul(h.saturating_add(2 * margin)).saturating_mul(2 * std::mem::size_of::<f32>() as u64);
-    grids.saturating_add(w.saturating_mul(h).saturating_mul(std::mem::size_of::<(f32, f32)>() as u64))
+    let pixel = 2 * std::mem::size_of::<Px>() + std::mem::size_of::<(f32, f32)>();
+    grids.saturating_add(w.saturating_mul(h).saturating_mul(pixel as u64))
 }
 
 /// What the Glass effects of a stack hold at once, for the admission of a run with `workers` tiles in flight. A stack without a
@@ -1038,7 +1039,10 @@ fn glass_shifts(e: &GalleryEffect, r: Rect) -> Vec<(f32, f32)> {
         ((far + (near - far) * fine) * gain).clamp(-limit, limit)
     };
     let inside = (margin..h - margin).flat_map(|row| (margin..w - margin).map(move |column| row * w + column));
-    inside.map(|i| (shift(i, 1), shift(i, w))).collect()
+    // The iterator does not know its length, and a vector that grows takes up to twice the memory.
+    let mut shifts = Vec::with_capacity(r.width() as usize * r.height() as usize);
+    shifts.extend(inside.map(|i| (shift(i, 1), shift(i, w))));
+    shifts
 }
 
 /// Distort filters.
