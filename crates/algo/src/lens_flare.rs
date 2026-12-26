@@ -89,11 +89,14 @@ fn bracket(levels: &[Level], brightness: f32) -> Option<(&Level, &Level, f32)> {
 
 /// The light of a channel between the last two levels, 200 and 300 %, at `t` from 0 to 1 of the way, from its light at the level
 /// `before` the two and at the two. It goes on growing as it does up to 200 %, and faster and faster: half of the picture is
-/// white long before 300 %. Fitted to the image measured at 230 % (#30723). It never passes its light at 300 %, so the picture
-/// doesn't get darker again close to there.
+/// white long before 300 %. Fitted to the image measured at 230 % (#30723). It never passes its light at 300 %, so the mean
+/// doesn't fall again close to there.
 fn flood(t: f32, before: f32, second: f32, last: f32) -> f32 {
     if ![before, second, last].iter().all(|v| v.is_finite()) {
         return 0.0;
+    }
+    if t >= 1.0 {
+        return last;
     }
     let steps = 2.0 * t + 8.2 * t * t;
     let grown = second + steps * (second - before);
