@@ -224,7 +224,8 @@ fn path_entries(h: &mut Harness<'static, Box<PhotocraftApp>>, tool: Tool) -> Vec
 }
 
 /// #33967: Path mode over an empty pixel layer, with both tools. The menu follows the Work Path: none,
-/// one shape, and a second one, which the Subpath rows then act on alone, until the path changes.
+/// one shape, and a second one, which the Subpath rows then act on alone, while
+/// the path is the one that shape left.
 #[test]
 fn path_mode_opens_the_menu_and_acts_on_the_shape_drawn_last() {
     for tool in [Tool::EllipseShape, Tool::Line] {
@@ -261,10 +262,13 @@ fn path_mode_opens_the_menu_and_acts_on_the_shape_drawn_last() {
             }
         }
 
-        // An edit that moves no anchor ends it as well. The selection just made is not part of the check.
+        // An edit that moves no anchor makes it another path as well, until it is undone. The selection just
+        // made is not part of the check.
         h.state_mut().run("select.deselect", json!({})).unwrap();
         h.state_mut().run("path.setOperation", json!({"subpaths": [1], "op": "subtract"})).unwrap();
         assert_eq!(live(&path_entries(&mut h, tool)), with_path("Fill Path…", "Stroke Path…"), "{tool:?}");
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(live(&path_entries(&mut h, tool)), with_path("Fill Subpath…", "Stroke Subpath…"), "{tool:?}");
     }
 }
 
@@ -300,7 +304,8 @@ fn a_drawn_shape_of_several_components_stays_one_shape() {
     assert_eq!(params["subpaths"], json!((1..count).collect::<Vec<_>>()));
 }
 
-/// #33967: drawing in another document keeps this one's Subpath rows; Undo of the shape ends them.
+/// #33967: drawing in another document keeps this one's Subpath rows; without the shape, after
+/// Undo, they are gone.
 #[test]
 fn the_shape_drawn_last_is_kept_per_document_until_undo() {
     let mut h = path_mode(Tool::EllipseShape);
@@ -310,6 +315,7 @@ fn the_shape_drawn_last_is_kept_per_document_until_undo() {
     let app = h.state_mut();
     app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
     draw(app, [20.0, 20.0], [80.0, 80.0]);
+    assert!(app.session.active().unwrap().doc.work_path.is_some(), "drawn in the other document");
     assert!(app.session.set_active(0));
     h.run_steps(3);
     assert!(has(&path_entries(&mut h, Tool::EllipseShape), "Fill Subpath…"));
