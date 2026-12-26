@@ -59,6 +59,7 @@ fn identity_app() -> (Box<PhotocraftApp>, RawOpen, Control) {
         developed_with: Default::default(),
         demosaic: Default::default(),
         decoded: None,
+        curve: None,
         crop: None,
         initial_auto: None,
         marks: Default::default(),
@@ -196,4 +197,15 @@ fn queue_identity_rejects_a_missing_document_without_replacing_the_pending_revie
     assert_eq!((&queued.name, &queued.path, &queued.bytes), (&pending.name, &pending.path, &pending.bytes));
     assert_eq!(app.session.active().unwrap().doc.id, control.doc.id);
     control.assert_untouched(&app);
+}
+
+/// The interactive open's develop step is part of opening, not the user's last filter (#27219).
+#[test]
+fn developing_while_opening_does_not_become_the_last_filter() {
+    let (mut app, raw, _) = identity_app();
+    let (params, result, replacement) = completed_redevelop(&mut app, &raw);
+    finish_redevelop(&mut app, &params, &raw, &result, &Default::default()).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.id, replacement);
+    assert!(app.session.journal.iter().any(|(id, _)| id == "filter.cameraRaw"), "the remaining settings were applied");
+    assert!(!app.session.is_enabled("filter.lastFilter"), "{:?}", app.session.journal);
 }
