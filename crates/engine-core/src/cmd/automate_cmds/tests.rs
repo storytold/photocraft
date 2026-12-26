@@ -783,3 +783,17 @@ fn droplets_forward_override_open_to_batch() {
         assert_eq!(image.dimensions(), size, "overrideOpen {override_open}: {run}");
     }
 }
+
+#[test]
+fn script_steps_inside_an_action_playback_draw_on_the_playbacks_budget() {
+    // A script run while an action plays does not start its own count: its steps are playback
+    // steps, so sibling script calls of one action cannot each run a fresh full budget.
+    let mut s = crate::session();
+    s.recording.playing = 1;
+    s.recording.playback_steps = crate::actions_cmds::MAX_PLAYBACK_STEPS;
+    let steps = vec![("edit.undo".to_string(), json!({}))];
+    let results = run_steps(&mut s, &steps);
+    assert_eq!(results.len(), 1);
+    assert!(results[0]["error"].as_str().is_some_and(|e| e.contains("steps in all")), "{results:?}");
+    assert_eq!(s.recording.script_steps, 0, "the script's own counter is not what the budget reads");
+}

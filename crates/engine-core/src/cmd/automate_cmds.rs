@@ -123,12 +123,25 @@ fn check_known(steps: &[(String, Value)], cmd: &str) -> Result<()> {
 const MAX_SCRIPT_DEPTH: u8 = 16;
 pub(crate) const MAX_SCRIPT_STEPS: u64 = crate::actions_cmds::MAX_PLAYBACK_STEPS;
 
+/// Whether an action's playback (or a batch sharing its budget) is running, so its step budget covers scripts too.
+fn shared_playback_budget(s: &Session) -> bool {
+    s.recording.playing > 0 || s.recording.budget_shared
+}
+
 /// Direct Batch file errors remain script results; called action failures stop later script steps.
 fn run_steps(s: &mut Session, steps: &[(String, Value)]) -> Vec<Value> {
     let mut results = Vec::new();
     for (id, params) in steps {
-        s.recording.script_steps = s.recording.script_steps.saturating_add(1);
-        if s.recording.script_steps > MAX_SCRIPT_STEPS {
+        // Inside an action's playback the script's steps are steps of that playback: they draw on the playback's own
+        // budget, which sibling script calls of one action share, instead of a counter each call starts again.
+        let over = if shared_playback_budget(s) {
+            s.recording.playback_steps = s.recording.playback_steps.saturating_add(1);
+            s.recording.playback_steps > crate::actions_cmds::MAX_PLAYBACK_STEPS
+        } else {
+            s.recording.script_steps = s.recording.script_steps.saturating_add(1);
+            s.recording.script_steps > MAX_SCRIPT_STEPS
+        };
+        if over {
             results.push(json!({"command": id, "error": format!("the script ran more than {MAX_SCRIPT_STEPS} steps in all (scripts calling scripts)")}));
             break;
         }

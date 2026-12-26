@@ -173,11 +173,19 @@ fn blend_donor(doc: &Document, selected: &[LayerId]) -> Option<(LayerId, LayerId
     Some((*g, child.id))
 }
 
+/// Most layers one Auto-Align run matches.
+const MAX_ALIGN_LAYERS: usize = 256;
+
 fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "edit.autoAlignLayers";
     let ids = selected_pixel_layers(s);
     if ids.len() < 2 {
         return Err(bad(cmd, "select two or more pixel layers"));
+    }
+    // Feature matching compares layers pairwise: the work grows with the square of the count. 256
+    // layers (32,640 pairs) is far past any real panorama or focus stack.
+    if ids.len() > MAX_ALIGN_LAYERS {
+        return Err(bad(cmd, format!("Auto-Align takes at most {MAX_ALIGN_LAYERS} layers (selected {})", ids.len())));
     }
     let projection = p.get("projection").and_then(Value::as_str).unwrap_or("auto");
     let layout = Layout::parse(projection)
@@ -258,10 +266,17 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
             // Masks warp as masks: one grey channel whose outside keeps its default (reveal-all
             // stays revealed), not as colour, which would come back grey + alpha reading 0 outside.
             let mask = match l.mask.as_ref() {
-                Some(m) => Some(match plane_matrix(pl, (0.0, 0.0)) {
-                    Some(h) => crate::transform_cmds::warp_gray(&m.surface, &h, Interp::Bilinear)?,
-                    None => warp_mesh_gray_checked(&m.surface, &|x, y| pl.forward(x, y), Fold::Rows, Interp::Bilinear, &photocraft_raster::Interrupt::NONE)?
-                        .ok_or(EngineError::Cancelled)?,
+                Some(m) => Some({
+                    // The mask warp expands the mask's whole content bounds: the grey samples, their grey+alpha copy and the
+                    // warped result (about 24 bytes a pixel), however few tiles are stored.
+                    crate::allocation::check_dense(m.surface.content_bounds(), 24, "Auto-Align Layers")?;
+                    match plane_matrix(pl, (0.0, 0.0)) {
+                        Some(h) => crate::transform_cmds::warp_gray(&m.surface, &h, Interp::Bilinear)?,
+                        None => {
+                            warp_mesh_gray_checked(&m.surface, &|x, y| pl.forward(x, y), Fold::Rows, Interp::Bilinear, &photocraft_raster::Interrupt::NONE)?
+                                .ok_or(EngineError::Cancelled)?
+                        }
+                    }
                 }),
                 None => None,
             };
