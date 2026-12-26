@@ -93,7 +93,10 @@ use shape::{
     merge_components, paste_shape_fill, paste_shape_stroke, path_to_shape, round_corners, selection_to_shape, shape_create, shape_edit, shape_info,
     shape_rasterize,
 };
-pub use shape::{line_frame_min_size, line_frame_scale, line_frame_size, preview_shape_stroke, refresh_shape, shape_path, transform_shape, translate_vectors};
+pub use shape::{
+    line_end_dragged, line_frame_min_size, line_frame_scale, line_frame_size, line_side_dragged, line_sides, preview_shape_stroke, refresh_shape, shape_path,
+    transform_shape, translate_vectors,
+};
 pub(crate) use shape::{map_path, map_shape, shift_shape, translate_vectors_wrapped};
 pub use shape::{shape_attributes_paste_refusal, shape_look_locked};
 pub use vector_mask::{VectorMaskDropTarget, vector_mask_drop_target};
@@ -122,7 +125,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Edit Shape",
             [],
             leak(format!(
-                r##"{{"layer":id?,"path":{{…}}? (replaces; drops live shape),"kind":str?,"rect":[x,y,w,h]?,"radii":[tl,tr,br,bl]|r?,"sides":n?,"starRatio":r?,"cornerRadius":px?,"historyName":str? ("Edit Shape" forces the generic label. Omission or null uses the normal label.),"from":[x,y]?,"to":[x,y]?,"weight":px? (live-shape params regenerate the path),"arrowStart":bool?,"arrowEnd":bool?,"arrowWidth":px?,"arrowLength":px?,"arrowConcavity":-50..50? (line arrows),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"op":"combine|…"? + "subpath":index? (default all but the first),"fillRule":"nonzero|evenodd"?,{fill}?,{stroke}? (merged into the current stroke),"gradientStop":{{"paint":"fill|stroke","index":n,"color":[r,g,b]}}? (one stop by location, RGB channels 0..1),"useAlignedRendering":bool?,"name":str?,"stepName":"Drag Paths|Modify Color Fill Layer"? (History step name; Path Selection sends "Drag Paths" when it drags the whole shape, Layer Content Options' colour picker "Modify Color Fill Layer" with a `fill`; default "Edit Shape" or the edit's own name; any other value is refused)}} → shape.info"##
+                r##"{{"layer":id?,"path":{{…}}? (replaces; drops live shape),"kind":str?,"rect":[x,y,w,h]?,"radii":[tl,tr,br,bl]|r?,"sides":n?,"starRatio":r?,"cornerRadius":px?,"historyName":str? ("Edit Shape" forces the generic label. Omission or null uses the normal label.),"from":[x,y]?,"to":[x,y]?,"weight":px? (live-shape params regenerate the path),"arrowStart":bool?,"arrowEnd":bool?,"arrowWidth":px?,"arrowLength":px?,"arrowConcavity":-50..50? (line arrows),"scaleLength":{{"factor":n,"keep":"from|to|middle"}}? (makes a live line factor times as long along its own direction, keeping that point; weight and arrowhead width stay, an arrowhead length scales with it; stops at 1 px or the arrowheads' minimum; not with geometry params or path),"scaleThickness":{{"factor":n,"keep":"left|right|middle"}}? (makes a live line factor times as thick across its own direction, keeping that side seen from start to end; an arrowhead's width scales with it, lengths stay; a negative factor passes over to the other side; not under 0.1 px; not with scaleLength, geometry params or path),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"op":"combine|…"? + "subpath":index? (default all but the first),"fillRule":"nonzero|evenodd"?,{fill}?,{stroke}? (merged into the current stroke),"gradientStop":{{"paint":"fill|stroke","index":n,"color":[r,g,b]}}? (one stop by location, RGB channels 0..1),"useAlignedRendering":bool?,"name":str?,"stepName":"Drag Paths|Transform Path|Modify Color Fill Layer"? (History step name; Path Selection sends Drag Paths when it drags the whole shape, the Line tool's handles Transform Path with `scaleLength` or `scaleThickness`, which a locked position refuses, Layer Content Options' colour picker "Modify Color Fill Layer" with a `fill`; default "Edit Shape" or the edit's own name; any other value is refused)}} → shape.info"##
             )),
             has_layer,
             shape_edit
