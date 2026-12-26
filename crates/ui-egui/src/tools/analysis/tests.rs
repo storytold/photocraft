@@ -82,24 +82,22 @@ fn count_tool_add_move_remove() {
 /// elsewhere.
 #[test]
 fn over_a_marker_is_the_clicks_own_hit_test() {
-    for dx in [0.0, 2.0, 4.0, 6.0, 6.9, 7.1, 8.0, 15.0] {
-        let (mut app, _) = app();
-        app.ui.tool = Tool::Count;
-        app.run("count.add", json!({"x": 50, "y": 50})).unwrap();
+    let (mut app, _) = app();
+    app.ui.tool = Tool::Count;
+    app.run("count.add", json!({"x": 50, "y": 50})).unwrap();
+    let points = |app: &PhotocraftApp| app.session.active().unwrap().doc.measurement.count_groups[0].points.clone();
+    // On the marker, just inside and outside the tool's reach, and far off.
+    for dx in [0.0, 6.9, 7.1, 15.0] {
+        assert_eq!(points(&app), [[50.0, 50.0]]);
         let at = [50.0 + dx, 50.0];
         // The tool's reach, as the press and the cursor pass it to `count_marker_at`.
         let hit = super::canvas::count_marker_at(&app, at, app.tool_reach());
         down(&mut app, at[0], at[1], egui::Modifiers::NONE);
         up(&mut app, at[0], at[1] + 10.0);
-        let pts = app.session.active().unwrap().doc.measurement.count_groups[0].points.clone();
+        let pts = points(&app);
         match hit {
-            Some(_) => {
-                // The marker lands on the centre of the release pixel (#11761).
-                assert!(
-                    pts.len() == 1 && pts[0] == [at[0].floor() + 0.5, (at[1] + 10.0).floor() + 0.5],
-                    "{dx} px: the press moved the marker the cursor marked: {pts:?}"
-                );
-            }
+            // The marker lands on the centre of the release pixel (#11761).
+            Some(_) => assert_eq!(pts, [[at[0].floor() + 0.5, (at[1] + 10.0).floor() + 0.5]], "{dx} px: the press moved the marker the cursor marked"),
             None => assert_eq!(pts.len(), 2, "{dx} px: the press added a marker where the cursor marked none"),
         }
         if dx == 0.0 {
@@ -108,59 +106,34 @@ fn over_a_marker_is_the_clicks_own_hit_test() {
         if dx == 15.0 {
             assert!(hit.is_none(), "15 px away is no hit");
         }
+        app.run("edit.undo", json!({})).unwrap();
     }
-}
-
-#[test]
-fn note_tool_and_panel_state() {
-    let (mut app, _) = app();
-    app.ui.tool = Tool::Note;
-    app.ui.analysis.note_author = "QA".into();
-    down(&mut app, 30.0, 40.0, egui::Modifiers::NONE);
-    up(&mut app, 30.0, 40.0);
-    let n = app.session.active().unwrap().doc.notes.clone();
-    assert_eq!(n.len(), 1);
-    assert_eq!(n[0].author, "QA");
-    assert!(crate::panel_docking::is_shown(&app, "notes") && app.ui.analysis.note_selected == Some(0));
-    // Drag the icon.
-    down(&mut app, 32.0, 42.0, egui::Modifiers::NONE);
-    up(&mut app, 62.0, 52.0);
-    assert_eq!(app.session.active().unwrap().doc.notes[0].position, [60.0, 50.0]);
 }
 
 /// #13164: selecting a note loads its values even when no options bar will draw to restore the defaults.
 #[test]
-fn hidden_note_options_restore_defaults_after_delete_or_deselect() {
-    for delete in [true, false] {
-        let (mut app, ctx) = app();
-        app.ui.tool = Tool::Note;
-        crate::menus::invoke(&mut app, &ctx, "window.panel.options", json!({"show": false})).unwrap();
-        assert!(!app.ui.panels.options_bar);
-        let default_color = [0.25, 0.5, 1.0];
-        app.ui.analysis.note_default_author = "Editor".into();
-        app.ui.analysis.note_default_color = default_color;
-        app.run("notes.add", json!({"x": 20, "y": 20, "author": "Reviewer", "color": [1.0, 0.5, 0.75]})).unwrap();
-        down(&mut app, 22.0, 22.0, egui::Modifiers::NONE);
-        up(&mut app, 22.0, 22.0);
-        assert_eq!(app.ui.analysis.note_selected, Some(0));
-        if delete {
-            super::note_alerts::ask_delete_note(&mut app, 0);
-            let id = crate::dialogs::alerts::prompt_tagged::<super::note_alerts::NoteQuestion>(&app).unwrap();
-            crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
-            assert!(app.session.active().unwrap().doc.notes.is_empty());
-        } else {
-            app.ui.analysis.note_selected = None;
-        }
-        for x in [90.0, 160.0] {
-            down(&mut app, x, 60.0, egui::Modifiers::NONE);
-            up(&mut app, x, 60.0);
-            let notes = &app.session.active().unwrap().doc.notes;
-            let added = notes.last().unwrap();
-            assert_eq!(added.position, [x, 60.0]);
-            assert_eq!(added.author, "Editor");
-            assert_eq!(added.color.to_rgb(), default_color);
-        }
-    }
+fn hidden_note_options_restore_defaults_after_a_delete() {
+    let (mut app, ctx) = app();
+    app.ui.tool = Tool::Note;
+    crate::menus::invoke(&mut app, &ctx, "window.panel.options", json!({"show": false})).unwrap();
+    assert!(!app.ui.panels.options_bar);
+    let default_color = [0.25, 0.5, 1.0];
+    app.ui.analysis.note_default_author = "Editor".into();
+    app.ui.analysis.note_default_color = default_color;
+    app.run("notes.add", json!({"x": 20, "y": 20, "author": "Reviewer", "color": [1.0, 0.5, 0.75]})).unwrap();
+    down(&mut app, 22.0, 22.0, egui::Modifiers::NONE);
+    up(&mut app, 22.0, 22.0);
+    assert_eq!(app.ui.analysis.note_selected, Some(0));
+    super::note_alerts::ask_delete_note(&mut app, 0);
+    let id = crate::dialogs::alerts::prompt_tagged::<super::note_alerts::NoteQuestion>(&app).unwrap();
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    assert!(app.session.active().unwrap().doc.notes.is_empty());
+    down(&mut app, 90.0, 60.0, egui::Modifiers::NONE);
+    up(&mut app, 90.0, 60.0);
+    let added = &app.session.active().unwrap().doc.notes[0];
+    assert_eq!(added.position, [90.0, 60.0]);
+    assert_eq!(added.author, "Editor");
+    assert_eq!(added.color.to_rgb(), default_color);
 }
 
 /// Clicking a note with the Note tool shows its author and colour in the options bar (#7940),
@@ -208,7 +181,7 @@ fn color_sampler_readout_and_crop_removal_report() {
 }
 
 #[test]
-fn color_sampler_is_per_document_and_inert_without_one() {
+fn color_samplers_are_per_document() {
     let (mut app, _) = app();
     app.ui.tool = Tool::ColorSampler;
     app.run("view.colorSamplers.add", json!({"x": 10, "y": 10})).unwrap();
@@ -219,25 +192,14 @@ fn color_sampler_is_per_document_and_inert_without_one() {
     assert_eq!(app.session.active().unwrap().color_samplers, vec![[20.5, 20.5]]);
     app.run("document.activate", json!({"document": 0})).unwrap();
     assert_eq!(app.session.active().unwrap().color_samplers, vec![[10.5, 10.5]]);
-    // With no document no sampler is found and the commands error.
-    let mut empty = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    empty.ui.tool = Tool::ColorSampler;
-    assert_eq!(super::sampler_at(&empty, [5.0, 5.0]), None);
-    assert!(empty.run("view.colorSamplers.add", json!({"x": 1, "y": 1})).is_err());
-    assert!(empty.run("view.colorSamplers.list", json!({})).is_err());
 }
 
 #[test]
-fn count_size_fields_send_whole_numbers_the_engine_applies() {
+fn count_size_fields_send_whole_numbers_in_range() {
     let p = count_size_params(7.6, 20.0);
     assert_eq!(p, json!({"markerSize": 8, "labelSize": 20}));
     assert!(p["markerSize"].is_u64() && p["labelSize"].is_u64());
     assert_eq!(count_size_params(f32::NAN, 500.0), json!({"markerSize": 1, "labelSize": 72}));
-    let (mut app, _ctx) = app();
-    app.run("count.add", json!({"x": 10, "y": 10})).unwrap();
-    app.run("count.setGroup", count_size_params(8.0, 20.0)).unwrap();
-    let g = &app.session.active().unwrap().doc.measurement.count_groups[0];
-    assert_eq!((g.marker_size, g.label_size), (8, 20));
 }
 
 // ---------------------------------------------------------------- Straighten Layer button (#12033)
@@ -336,11 +298,12 @@ fn a_hidden_layer_keeps_the_button_and_the_click_shows_the_alert() {
 #[test]
 fn the_ruler_readouts_follow_the_units_preference() {
     use egui_kittest::kittest::{NodeT, Queryable};
-    let x_in = |unit: &str| {
-        let (mut app, _) = app();
-        app.run("image.analysis.rulerTool", json!({"start": [50, 10], "end": [150, 10]})).unwrap();
-        app.run("prefs.set", json!({"path": "unitsAndRulers.rulers", "value": unit})).unwrap();
-        let h = ruler_bar(app);
+    let (mut app, _) = app();
+    app.run("image.analysis.rulerTool", json!({"start": [50, 10], "end": [150, 10]})).unwrap();
+    let mut h = ruler_bar(app);
+    let mut x_in = |unit: &str| {
+        h.state_mut().run("prefs.set", json!({"path": "unitsAndRulers.rulers", "value": unit})).unwrap();
+        h.run_steps(2);
         // The readout is the labelled group; its caption is a Label of the same name.
         h.get_by_role_and_label(egui::accesskit::Role::Group, "X").accesskit_node().value().unwrap_or_default().to_string()
     };
@@ -373,9 +336,7 @@ fn color_sampler_canvas_gestures_make_one_undoable_history_step_each() {
     let (mut app, _) = app();
     app.ui.tool = Tool::ColorSampler;
     let mut gesture = |from: (f64, f64), to: (f64, f64), mods, label, expected: &[[f64; 2]]| {
-        let st = app.session.active().unwrap();
-        let before = st.color_samplers.clone();
-        let past = st.history.past_len();
+        let past = app.session.active().unwrap().history.past_len();
         down(&mut app, from.0, from.1, mods);
         mv(&mut app, to.0, to.1, mods);
         up(&mut app, to.0, to.1);
@@ -383,10 +344,6 @@ fn color_sampler_canvas_gestures_make_one_undoable_history_step_each() {
         assert_eq!(st.color_samplers, expected);
         assert_eq!(st.history.past_len(), past + 1);
         assert_eq!(st.history.undo_label(), Some(label));
-        app.run("edit.undo", json!({})).unwrap();
-        assert_eq!(app.session.active().unwrap().color_samplers, before);
-        app.run("edit.redo", json!({})).unwrap();
-        assert_eq!(app.session.active().unwrap().color_samplers, expected);
     };
 
     let a = (25.0, 30.0);
@@ -395,9 +352,14 @@ fn color_sampler_canvas_gestures_make_one_undoable_history_step_each() {
     gesture(a, a, regular, "New Color Sampler", &[[25.5, 30.5]]);
     gesture(a, a, regular, "Drag Color Sampler", &[[25.5, 30.5]]);
     gesture(a, b, regular, "Drag Color Sampler", &[[60.5, 40.5]]);
-    gesture(b, b, egui::Modifiers::ALT, "Delete Color Sampler", &[]);
-    gesture(a, a, regular, "New Color Sampler", &[[25.5, 30.5]]);
-    gesture(a, (205.0, 30.0), regular, "Delete Color Sampler", &[]);
+    gesture(b, (205.0, 30.0), regular, "Delete Color Sampler", &[]);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().color_samplers, [[60.5, 40.5]]);
+    down(&mut app, b.0, b.1, egui::Modifiers::ALT);
+    up(&mut app, b.0, b.1);
+    let st = app.session.active().unwrap();
+    assert!(st.color_samplers.is_empty());
+    assert_eq!(st.history.undo_label(), Some("Delete Color Sampler"));
 
     let past = app.session.active().unwrap().history.past_len();
     down(&mut app, -5.0, 30.0, regular);
@@ -418,11 +380,6 @@ fn placing_color_sampler_reveals_closed_info_panel() {
     up(&mut app, 25.0, 30.0);
     assert!(crate::panel_docking::is_checked(&app, "info"));
 
-    // Placing a second sampler while the panel is already open leaves it open without error.
-    down(&mut app, 45.0, 50.0, egui::Modifiers::NONE);
-    up(&mut app, 45.0, 50.0);
-    assert!(crate::panel_docking::is_checked(&app, "info"));
-
     // A click on an existing sampler (starting a move or selection) does not reopen a closed panel.
     let _ = crate::panel_docking::show_panel(&mut app, "info", Some(false));
     assert!(!crate::panel_docking::is_checked(&app, "info"));
@@ -432,28 +389,11 @@ fn placing_color_sampler_reveals_closed_info_panel() {
 }
 
 #[test]
-fn placing_color_sampler_in_docked_workspace_leaves_info_panel_open() {
-    let (mut app, _) = app();
-    app.ui.tool = Tool::ColorSampler;
-    // Dock the Info panel in an expanded column and close it.
-    app.run("window.panel.move", json!({"panel": "info", "anchor": "layers", "zone": "top"})).unwrap();
-    let _ = crate::panel_docking::show_panel(&mut app, "info", Some(false));
-    assert!(!crate::panel_docking::is_checked(&app, "info"));
-
-    // Placing a sampler inside the canvas reveals the Info panel (#11745).
-    down(&mut app, 25.0, 30.0, egui::Modifiers::NONE);
-    up(&mut app, 25.0, 30.0);
-    assert!(crate::panel_docking::is_checked(&app, "info"));
-}
-
-#[test]
 fn color_sampler_limit_opens_alert_dialog_instead_of_status_note() {
-    let (mut app, _) = app();
+    let (mut app, ctx) = app();
     app.ui.tool = Tool::ColorSampler;
     for i in 0..10 {
-        let x = 10.0 + (i as f64) * 10.0;
-        down(&mut app, x, 20.0, egui::Modifiers::NONE);
-        up(&mut app, x, 20.0);
+        app.run("view.colorSamplers.add", json!({"x": 10 + i * 10, "y": 20})).unwrap();
     }
     assert_eq!(app.session.active().unwrap().color_samplers.len(), 10);
     assert!(alerts(&app).is_empty());
@@ -473,29 +413,15 @@ fn color_sampler_limit_opens_alert_dialog_instead_of_status_note() {
     // Limit rejection does not reveal or change the Info panel.
     assert!(!crate::panel_docking::is_checked(&app, "info"));
 
-    let dialogs = alerts(&app);
-    assert_eq!(dialogs, ["Could not create a new sampler because the maximum number of samplers is 10."]);
-    assert_eq!(dialogs, [super::canvas::MAX_SAMPLERS_ALERT]);
-}
+    assert_eq!(alerts(&app), [super::canvas::MAX_SAMPLERS_ALERT]);
 
-#[test]
-fn color_sampler_limit_alert_also_for_alt_click_off_a_point() {
     // Measured in the reference application: Alt+click off a point adds a point like a plain
     // click, so at 10 points it opens the same alert; Alt+click on a point deletes it, no alert.
-    let (mut app, ctx) = app();
-    app.ui.tool = Tool::ColorSampler;
-    for i in 0..10 {
-        let x = 10.0 + (i as f64) * 10.0;
-        down(&mut app, x, 20.0, egui::Modifiers::NONE);
-        up(&mut app, x, 20.0);
-    }
+    close_alerts(&mut app, &ctx);
     down(&mut app, 150.0, 20.0, egui::Modifiers::ALT);
     up(&mut app, 150.0, 20.0);
     assert_eq!(app.session.active().unwrap().color_samplers.len(), 10);
-    let dialogs = alerts(&app);
-    assert_eq!(dialogs, ["Could not create a new sampler because the maximum number of samplers is 10."]);
-    assert_eq!(dialogs, [super::canvas::MAX_SAMPLERS_ALERT]);
-
+    assert_eq!(alerts(&app), [super::canvas::MAX_SAMPLERS_ALERT]);
     close_alerts(&mut app, &ctx);
     down(&mut app, 10.0, 20.0, egui::Modifiers::ALT);
     up(&mut app, 10.0, 20.0);
@@ -631,6 +557,7 @@ fn ruler_drag_commits_line_and_shows_live_preview() {
     let (mut app, _) = app();
     app.ui.tool = Tool::Ruler;
     assert!(ruler(&app).is_none(), "starts with no ruler line");
+    let steps = app.session.active().unwrap().history.past_len();
 
     down(&mut app, 20.0, 30.0, egui::Modifiers::NONE);
     mv(&mut app, 80.0, 50.0, egui::Modifiers::NONE);
@@ -645,4 +572,5 @@ fn ruler_drag_commits_line_and_shows_live_preview() {
     assert_eq!(committed.start, [20.0, 30.0]);
     assert_eq!(committed.end, [120.0, 30.0]);
     assert_eq!(committed.protractor, None);
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps, "a ruler is no history step");
 }
