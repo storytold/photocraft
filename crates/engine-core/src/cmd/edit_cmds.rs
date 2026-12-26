@@ -860,18 +860,29 @@ pub(crate) fn channel_paste_offset(clip: &Clip, doc: &Document, p: &Value, in_pl
 /// The move that puts a new layer copied in this document on the middle of the canvas (#29661): its
 /// painted pixels, not the larger area they were copied with, an odd remainder going to the left and
 /// top. `None` leaves the placement to [`paste_offset`]: with an active selection, a given centre,
-/// artboards, or a copy that does not lie on the canvas.
+/// `keepPosition`, artboards, or content larger than the canvas.
 fn canvas_centre_offset(clip: &Clip, doc: &Document, p: &Value) -> Option<(i32, i32)> {
-    let canvas = doc.bounds();
-    let placed = p.get("center").is_some() || p.get("viewportCenter").is_some();
-    if placed || clip.source != Some(doc.id) || clip.bounds.intersect(&canvas) != clip.bounds || doc.has_artboards() {
+    let given = |key| p.get(key).is_some_and(|v| !v.is_null());
+    let keep = p.get("keepPosition").and_then(Value::as_bool) == Some(true);
+    if keep || given("center") || given("viewportCenter") || clip.source != Some(doc.id) || doc.has_artboards() {
         return None;
     }
     if doc.selection.as_ref().is_some_and(|m| !m.content_bounds().is_empty()) {
         return None;
     }
-    let painted = clip.surface.covered_bounds();
+    // Layers copied whole count with what hangs over the canvas edge, which `surface` leaves out. One
+    // without pixels of its own (a group, a fill) counts as it shows on the canvas.
+    let whole = clip
+        .layers
+        .as_deref()
+        .filter(|_| crate::layer_copy_cmds::layered(doc.mode))
+        .and_then(|copied| copied.layers.iter().try_fold(Rect::EMPTY, |all, layer| Some(all.union(&layer.surface()?.covered_bounds()))));
+    let painted = whole.filter(|b| !b.is_empty()).unwrap_or_else(|| clip.surface.covered_bounds());
     let b = if painted.is_empty() { clip.bounds } else { painted };
+    let canvas = doc.bounds();
+    if b.width() > canvas.width() || b.height() > canvas.height() {
+        return None;
+    }
     let shift = |b0: i32, b1: i32, c0: i32, c1: i32| {
         let twice = i64::from(c0) + i64::from(c1) - i64::from(b0) - i64::from(b1);
         i32::try_from(twice.div_euclid(2)).ok()
@@ -879,7 +890,7 @@ fn canvas_centre_offset(clip: &Clip, doc: &Document, p: &Value) -> Option<(i32, 
     Some((shift(b.x0, b.x1, canvas.x0, canvas.x1)?, shift(b.y0, b.y1, canvas.y0, canvas.y1)?))
 }
 
-/// How far a paste moves the clipboard pixels: not at all in place (or when they lie on the
+/// How far a paste that [`canvas_centre_offset`] does not place moves the clipboard pixels: not at all in place (or when they lie on the
 /// canvas and no `center` is given), else onto `center` (the view centre from the UI) or the
 /// canvas centre, then kept on the canvas as Photoshop keeps it: pixels that fit stay wholly
 /// inside, larger ones start at the canvas's top-left corner (#6759). `"clampToCanvas": false`
@@ -1778,7 +1789,7 @@ pub fn specs() -> Vec<CommandSpec> {
             &["Edit"],
             Some("Cmd+V"),
             concat!(
-                r#"{"as":"pixels|path|shape"? (explicit mode: active layered document/composite only; SVG canvas is centred, Path/Shape require retained vector source),"center":[x,y]? (finite explicit coordinates within ±10 million; default centres on the active selection, else on the canvas; in a document with artboards, a copy that fits keeps its original position),"viewportCenter":[x,y]? (fallback view center if there is no selection placement),"clampToCanvas":bool=true (legacy mode only; keep the paste on the canvas, or at its top-left when larger),"#,
+                r#"{"as":"pixels|path|shape"? (explicit mode: active layered document/composite only; SVG canvas is centred, Path/Shape require retained vector source),"center":[x,y]? (finite explicit coordinates within ±10 million; default centres on the active selection, else on the canvas; copied in the same document, a paste into a mask or channel, a whole layer pasted with a selection and a paste in a document with artboards keep the original position when it fits),"keepPosition":bool=false (without a selection, content copied in the same document keeps its original position when it fits),"viewportCenter":[x,y]? (fallback view center if there is no selection placement),"clampToCanvas":bool=true (legacy mode only; keep the paste on the canvas, or at its top-left when larger),"#,
                 paste_target!(),
                 "}"
             ),

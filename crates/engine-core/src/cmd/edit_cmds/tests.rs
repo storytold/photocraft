@@ -132,6 +132,18 @@ fn same_document_paste_centres_on_the_active_selection() {
     assert_eq!(paste(&mut s), Rect::from_xywh(180, 140, 40, 20));
     rect(&mut s, [200, 150, 60, 40]);
     assert_eq!(paste(&mut s), Rect::from_xywh(50, 50, 40, 20));
+    // Measured: 75 x 27 px at 62,224 land at 162,136. A layer over the canvas edge counts whole.
+    for (at, expected) in [([62, 224], [162, 136]), ([-20, 224], [162, 136])] {
+        s.execute("layer.new.layer", json!({})).unwrap();
+        s.edit("paint", |doc, a| {
+            let r = Rect::from_xywh(at[0], at[1], 75, 27);
+            doc.layer_mut(a.unwrap()).unwrap().surface_mut().unwrap().fill_rect(r, &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("edit.copy", json!({})).unwrap();
+        assert_eq!(paste(&mut s), Rect::from_xywh(expected[0], expected[1], 75, 27), "from {at:?}");
+    }
 }
 
 #[test]

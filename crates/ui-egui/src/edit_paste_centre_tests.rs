@@ -22,15 +22,13 @@ fn a_copied_layer_pastes_on_the_canvas_centre_only_while_the_whole_canvas_shows(
         app.ui.views[0].zoom = zoom;
         app.ui.views[0].center = centre;
         let r = crate::menus::invoke(&mut app, &ctx, "edit.paste", json!({})).unwrap();
-        let offset = [&r["offset"][0], &r["offset"][1]].map(|v| v.as_i64().unwrap());
+        let st = app.session.active().unwrap();
+        let pasted = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().covered_bounds();
         if whole {
-            let left = i64::from(copied.x0) + offset[0];
-            let right = 400 - i64::from(copied.x1) - offset[0];
-            let top = i64::from(copied.y0) + offset[1];
-            let bottom = 300 - i64::from(copied.y1) - offset[1];
-            assert!((left - right).abs() <= 1 && (top - bottom).abs() <= 1, "margins {left} {right} {top} {bottom}");
+            let (across, down) = (pasted.x0 - (400 - pasted.x1), pasted.y0 - (300 - pasted.y1));
+            assert!(across.abs() <= 1 && down.abs() <= 1, "in the middle: {pasted:?}, {r}");
         } else {
-            assert_eq!(offset, [0, 0], "zoom {zoom}, centre {centre:?}");
+            assert_eq!(pasted, copied, "zoom {zoom}, centre {centre:?}: {r}");
         }
     }
 }
