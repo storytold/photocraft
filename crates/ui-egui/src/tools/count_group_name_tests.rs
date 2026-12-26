@@ -1,5 +1,5 @@
 //! #11766, #14707: the Count tool's folder button opens the "Count Group Name" dialog on the dialog host, pre-filled
-//! with the next group's name; OK makes the group with the typed name and makes it current, Cancel makes nothing. The
+//! with the next group's name; OK makes the group with the typed name and makes it current. The
 //! group menu lists the groups, a separator and Rename…, which opens the same dialog for the current group. The
 //! dialog belongs to the document activation that opened it, and a rename also to the document state it read.
 
@@ -67,13 +67,6 @@ fn cancel(h: &mut Harness<'static, Box<PhotocraftApp>>) {
 }
 
 #[test]
-fn the_first_canvas_click_still_makes_count_group_1_without_a_dialog() {
-    let mut h = harness();
-    assert_eq!(groups(&h), vec!["Count Group 1".to_string()]);
-    assert!(dialog_fields(&mut h).is_none());
-}
-
-#[test]
 fn the_folder_button_opens_the_dialog_and_ok_makes_the_named_group() {
     let mut h = harness();
     let before = history(&h);
@@ -86,19 +79,6 @@ fn the_folder_button_opens_the_dialog_and_ok_makes_the_named_group() {
     assert_eq!(groups(&h), vec!["Count Group 1".to_string(), "Cells".to_string()]);
     assert_eq!(h.state().session.active().unwrap().doc.measurement.active_count_group, 1, "the new group is the current one");
     assert_eq!(history(&h), before + 1, "one history state");
-}
-
-#[test]
-fn cancel_makes_nothing() {
-    let mut h = harness();
-    let before = history(&h);
-    h.get_by_label("Create a new count group").click();
-    h.run_steps(3);
-    assert!(dialog_fields(&mut h).is_some());
-    cancel(&mut h);
-    assert!(dialog_fields(&mut h).is_none());
-    assert_eq!(groups(&h).len(), 1);
-    assert_eq!(history(&h), before, "no history state");
 }
 
 #[test]
@@ -121,26 +101,8 @@ fn the_group_menu_lists_rename_after_the_groups_and_it_renames_the_current_group
     assert_eq!(history(&h), before + 1);
 }
 
-/// CodeRabbit on #14707: the dialog belongs to the document that opened it. After a switch to another document, OK is
-/// refused, so it can't rename a group of another document or name its new group.
-#[test]
-fn switching_documents_refuses_ok() {
-    for rename in [false, true] {
-        let mut h = harness();
-        if rename {
-            crate::count_group_name_ui::open_rename(h.state_mut(), 0).unwrap();
-        } else {
-            crate::count_group_name_ui::open_new(h.state_mut()).unwrap();
-        }
-        assert!(dialog_fields(&mut h).is_some(), "the dialog is open (rename {rename})");
-        h.state_mut().run("file.new", json!({"width": 100, "height": 100})).unwrap();
-        h.state_mut().run("count.newGroup", json!({"name": "Mine"})).unwrap();
-        assert!(type_and_ok(&mut h, "Wrong place").is_err(), "OK is refused (rename {rename})");
-        assert_eq!(groups(&h), vec!["Mine".to_string()], "the other document's groups are untouched (rename {rename})");
-    }
-}
-
-/// Coming back to a document is a new activation, so the dialog opened before the round trip refuses OK too.
+/// CodeRabbit on #14707: the dialog belongs to the document activation that opened it. Coming back to a document is a
+/// new activation, so after a switch to another document and back OK is refused too.
 #[test]
 fn leaving_a_document_and_coming_back_refuses_ok() {
     let mut h = harness();

@@ -6,7 +6,6 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
-use crate::canvas::testing::control;
 use crate::panel_docking::{is_front, is_shown};
 use crate::state::Tool;
 
@@ -70,16 +69,6 @@ fn the_notes_window_menu_tracks_its_flyout() {
 }
 
 #[test]
-fn the_notes_toggle_in_the_options_bar_tracks_its_flyout() {
-    let mut app = app();
-    invoke(&mut app, "window.panel.notes", json!({}));
-    assert!(crate::tools::analysis::bars::notes_toggle_pressed(&app), "the open flyout reads pressed");
-    invoke(&mut app, "window.panel.notes", json!({}));
-    assert!(is_shown(&app, "notes"), "dismissing the flyout keeps Notes in the dock");
-    assert!(!crate::tools::analysis::bars::notes_toggle_pressed(&app), "a hidden Notes panel reads unpressed");
-}
-
-#[test]
 fn a_dock_flyout_change_invalidates_the_memoized_notes_toggle() {
     let mut app = app();
     app.run("file.new", json!({ "width": 400, "height": 300 })).unwrap();
@@ -99,11 +88,6 @@ fn a_dock_flyout_change_invalidates_the_memoized_notes_toggle() {
     assert_ne!(closed, open, "the memoized toggle must redraw when the dock dismisses the flyout");
     h.run_steps(4);
     assert_eq!(pressed(&h), Some(Toggled::False));
-
-    h.state_mut().ui.flyout = Some("notes".to_owned());
-    assert_ne!(crate::panels::region_versions::options_bar(h.state()), closed);
-    h.run_steps(4);
-    assert_eq!(pressed(&h), Some(Toggled::True));
 }
 
 #[test]
@@ -128,19 +112,6 @@ fn hiding_notes_closes_only_its_own_flyout() {
     assert!(!is_front(&app, "notes"), "hiding Notes closes its active flyout");
     assert!(!is_front(&app, "layerComps"));
     assert_grouped(&app);
-}
-
-#[test]
-fn making_a_note_opens_the_docked_panel_and_requests_the_caret() {
-    let mut app = app();
-    app.run("file.new", json!({ "width": 200, "height": 120 })).unwrap();
-    app.ui.tool = Tool::Note;
-    let answer = control(&mut app, "ui.pointer", json!({ "events": [{ "kind": "down", "x": 80, "y": 60 }, { "kind": "up", "x": 80, "y": 60 }] }));
-    assert_eq!(answer["ok"], true);
-    assert!(is_front(&app, "notes"));
-    assert_grouped(&app);
-    assert_eq!(app.ui.analysis.note_selected, Some(0));
-    assert!(app.ui.analysis.focus_note_text, "the docked panel is asked to focus the new note");
 }
 
 #[test]

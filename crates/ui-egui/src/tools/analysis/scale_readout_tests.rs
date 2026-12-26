@@ -97,6 +97,14 @@ fn dialog_width(h: &H) -> f32 {
 #[test]
 fn the_readout_follows_typing_and_long_units_stay_on_one_line_without_growing_the_dialog() {
     let mut h = open();
+    // The frame draws its title as a heading; a second copy in the body would be a label.
+    let shown = h
+        .query_all_by_role(Role::Heading)
+        .chain(h.query_all_by_role(Role::Label))
+        .filter(|n| n.accesskit_node().value().or_else(|| n.accesskit_node().label()).as_deref() == Some("Measurement Scale"))
+        .count();
+    assert_eq!(shown, 1, "\"Measurement Scale\" is drawn {shown} times");
+
     let (default_text, default_rect) = readout(&h);
     assert_eq!(default_text, localized("1 pixel(s) = 1.0000 pixels"));
     set(&mut h, "preset", json!("custom"));
@@ -113,16 +121,4 @@ fn the_readout_follows_typing_and_long_units_stay_on_one_line_without_growing_th
     let (_, long) = readout(&h);
     assert!((long.height() - short.height()).abs() < 1.0, "one line: {short:?} vs {long:?}");
     assert!((dialog_width(&h) - width).abs() < 1.0, "the dialog keeps its width");
-}
-
-#[test]
-fn the_title_shows_once() {
-    let h = open();
-    // The frame draws its title as a heading; a second copy in the body would be a label.
-    let shown = h
-        .query_all_by_role(Role::Heading)
-        .chain(h.query_all_by_role(Role::Label))
-        .filter(|n| n.accesskit_node().value().or_else(|| n.accesskit_node().label()).as_deref() == Some("Measurement Scale"))
-        .count();
-    assert_eq!(shown, 1, "\"Measurement Scale\" is drawn {shown} times");
 }

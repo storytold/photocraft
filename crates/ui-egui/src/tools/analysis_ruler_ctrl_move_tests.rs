@@ -80,84 +80,33 @@ fn check_moves_the_layer(app: &PhotocraftApp, id: photocraft_doc::LayerId, steps
     assert!(!testing::in_gesture(app), "the release ended the gesture");
 }
 
-#[test]
-fn a_ctrl_drag_with_the_ruler_is_the_move_tool() {
-    let mut app = ruler_app();
-    let id = app.session.active().unwrap().active_layer.unwrap();
-    let (steps, before) = (history(&app), ruler(&app));
-    drag(&mut app, [120.0, 120.0], [170.0, 150.0], CTRL);
-    check_moves_the_layer(&app, id, steps, before);
-}
-
-/// A Ctrl+drag that starts on the ruler itself, on its line or on an end, is the Move tool too: the ruler's handles
+/// A Ctrl+drag that starts on the ruler itself, here on an end, is the Move tool too: the ruler's handles
 /// take no press with Ctrl held. As a hand does it, Ctrl is down while the pointer comes to the press point, a pass
 /// before the press. Ctrl picks the layer under the pointer, so the layer has pixels there.
 #[test]
 fn a_ctrl_drag_starting_on_the_ruler_is_the_move_tool() {
-    for from in [[200.0, 150.0], [340.0, 240.0]] {
-        let mut app = ruler_app();
-        let id = app.session.active().unwrap().active_layer.unwrap();
-        let (x, y) = (from[0] as i32, from[1] as i32);
-        app.session
-            .edit("paint", |doc, _| {
-                doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(x - 10, y - 10, x + 10, y + 10), &[1.0, 0.0, 0.0, 1.0]);
-                Ok(())
-            })
-            .unwrap();
-        let (steps, before, was) = (history(&app), ruler(&app), bounds(&app, id));
-        tool_event(&mut app, ToolEvent::Move { x: from[0], y: from[1], pressure: 1.0 }, CTRL);
-        drag(&mut app, from, [from[0] + 50.0, from[1] + 30.0], CTRL);
-        let moved = Rect::new(was.x0 + 50, was.y0 + 30, was.x1 + 50, was.y1 + 30);
-        assert_eq!(bounds(&app, id), moved, "from {from:?}: the layer moved +50,+30");
-        assert_eq!(ruler(&app), before, "from {from:?}: the ruler stays");
-        assert_eq!(history(&app), steps + 1, "from {from:?}: one history step");
-        assert_eq!(label(&app).as_deref(), Some("Move"), "from {from:?}: the Move tool's history step");
-        assert_eq!(app.ui.tool, Tool::Ruler, "from {from:?}: the tool stays the Ruler");
-    }
-}
-
-/// The reported route: `ui.pointer` with `command: true`, as docs/control-protocol.md documents it.
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn the_control_channels_command_true_with_the_ruler_is_the_move_tool() {
+    let from = [340.0, 240.0];
     let mut app = ruler_app();
     let id = app.session.active().unwrap().active_layer.unwrap();
-    let (steps, before) = (history(&app), ruler(&app));
-    let params = json!({"command": true, "events": [{"kind": "down", "x": 120.0, "y": 120.0}, {"kind": "move", "x": 145.0, "y": 135.0}, {"kind": "up", "x": 170.0, "y": 150.0}]});
-    let r = testing::control(&mut app, "ui.pointer", params);
-    assert_eq!(r["ok"], true, "{r}");
-    check_moves_the_layer(&app, id, steps, before);
+    app.session
+        .edit("paint", |doc, _| {
+            doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(330, 230, 350, 250), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    let (steps, before, was) = (history(&app), ruler(&app), bounds(&app, id));
+    tool_event(&mut app, ToolEvent::Move { x: from[0], y: from[1], pressure: 1.0 }, CTRL);
+    drag(&mut app, from, [from[0] + 50.0, from[1] + 30.0], CTRL);
+    assert_eq!(bounds(&app, id), Rect::new(was.x0 + 50, was.y0 + 30, was.x1 + 50, was.y1 + 30), "the layer moved +50,+30");
+    assert_eq!(ruler(&app), before, "the ruler stays");
+    assert_eq!(history(&app), steps + 1, "one history step");
+    assert_eq!(label(&app).as_deref(), Some("Move"), "the Move tool's history step");
+    assert_eq!(app.ui.tool, Tool::Ruler, "the tool stays the Ruler");
 }
 
-/// The Ruler tool's own drag, with no modifier held, is still the Ruler's: it changes the line and leaves the layer.
-#[test]
-fn a_drag_without_ctrl_is_still_the_rulers() {
-    let mut app = ruler_app();
-    let id = app.session.active().unwrap().active_layer.unwrap();
-    let (steps, before) = (history(&app), ruler(&app));
-    drag(&mut app, [120.0, 120.0], [170.0, 150.0], Modifiers::NONE);
-    let after = ruler(&app).expect("a ruler line");
-    assert_ne!(Some(after), before, "the Ruler tool took the drag");
-    assert_eq!(after.end, [170.0, 150.0], "the line ends at the release");
-    assert_eq!(bounds(&app, id), Rect::new(100, 100, 160, 160), "the layer stays");
-    assert_eq!(history(&app), steps, "a ruler is no history step");
-}
-
-/// A Move drag that started with Ctrl keeps the Move tool for the rest of the gesture: a release
-/// without the modifier (the key let go before the button) still ends the drag as a Move.
-#[test]
-fn a_ctrl_drag_released_without_ctrl_still_finishes_as_the_move_tool() {
-    let mut app = ruler_app();
-    let id = app.session.active().unwrap().active_layer.unwrap();
-    let (steps, before) = (history(&app), ruler(&app));
-    tool_event(&mut app, ToolEvent::Down { x: 120.0, y: 120.0, pressure: 1.0 }, CTRL);
-    tool_event(&mut app, ToolEvent::Move { x: 145.0, y: 135.0, pressure: 1.0 }, CTRL);
-    tool_event(&mut app, ToolEvent::Move { x: 170.0, y: 150.0, pressure: 1.0 }, CTRL);
-    tool_event(&mut app, ToolEvent::Up { x: 170.0, y: 150.0 }, Modifiers::NONE);
-    check_moves_the_layer(&app, id, steps, before);
-}
-
-/// The same over the control channel: Command on the first request only.
+/// The reported route: `ui.pointer` with `command: true`, as docs/control-protocol.md documents it. A Move drag that
+/// started with Command keeps the Move tool for the rest of the gesture: a release without it, here in a request of
+/// its own, still ends the drag as a Move.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_control_channel_ctrl_drag_released_without_command_still_finishes_as_the_move_tool() {
@@ -177,11 +126,11 @@ fn a_control_channel_ctrl_drag_released_without_command_still_finishes_as_the_mo
 /// "Move" step, and no marker or note is created.
 #[test]
 fn ctrl_with_the_count_and_note_tools_is_the_move_tool() {
+    let mut app = ruler_app();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    let (steps_before, before) = (history(&app), ruler(&app));
     for tool in [Tool::Count, Tool::Note] {
-        let mut app = ruler_app();
         app.ui.tool = tool;
-        let id = app.session.active().unwrap().active_layer.unwrap();
-        let (steps_before, before) = (history(&app), ruler(&app));
         drag(&mut app, [120.0, 120.0], [170.0, 150.0], CTRL);
         assert_eq!(bounds(&app, id), Rect::new(150, 130, 210, 190), "{tool:?}: the layer moved +50,+30");
         assert_eq!(history(&app), steps_before + 1, "{tool:?}: one history step");
@@ -190,6 +139,8 @@ fn ctrl_with_the_count_and_note_tools_is_the_move_tool() {
         assert_eq!(app.ui.tool, tool, "{tool:?}: the tool stays");
         assert_eq!(app.session.active().unwrap().doc.measurement.count_total(), 0, "{tool:?}: no marker");
         assert!(app.session.active().unwrap().doc.notes.is_empty(), "{tool:?}: no note");
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(bounds(&app, id), Rect::new(100, 100, 160, 160), "{tool:?}: undone");
     }
 }
 

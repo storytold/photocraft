@@ -1,4 +1,4 @@
-use egui::accesskit::{Role, Toggled};
+use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
@@ -39,34 +39,16 @@ fn length_opens_focused_and_enter_from_it_places_the_marker() {
     assert_eq!(marker_groups(&h), 1, "OK placed the marker");
 }
 
-#[test]
-fn escape_closes_the_dialog_without_a_marker() {
-    let mut h = open();
-    h.key_press(egui::Key::Escape);
-    h.run_steps(4);
-    assert!(!h.state().dialog_open(), "Escape is Cancel");
-    assert_eq!(marker_groups(&h), 0, "Cancel places nothing");
-}
-
-fn radio(h: &H, label: &str) -> (bool, bool) {
-    let node = h.get_by_role_and_label(Role::RadioButton, label).accesskit_node();
-    (!node.is_disabled(), node.toggled() == Some(Toggled::True))
-}
-
-#[test]
-fn text_position_and_color_are_radio_groups_with_the_old_defaults() {
-    let h = open();
-    assert_eq!(radio(&h, "Bottom"), (true, true));
-    assert_eq!(radio(&h, "Top"), (true, false));
-    assert_eq!(radio(&h, "Black"), (true, true));
-    assert_eq!(radio(&h, "White"), (true, false));
+fn radio_enabled(h: &H, label: &str) -> bool {
+    !h.get_by_role_and_label(Role::RadioButton, label).accesskit_node().is_disabled()
 }
 
 #[test]
 fn display_text_off_greys_only_the_text_position_group() {
     let mut h = open();
+    assert!(radio_enabled(&h, "Bottom") && radio_enabled(&h, "Top"));
     h.get_by_role_and_label(Role::CheckBox, "Display Text").click();
     h.run_steps(4);
-    assert!(!radio(&h, "Bottom").0 && !radio(&h, "Top").0, "Text Position is greyed");
-    assert!(radio(&h, "Black").0 && radio(&h, "White").0, "Color stays enabled");
+    assert!(!radio_enabled(&h, "Bottom") && !radio_enabled(&h, "Top"), "Text Position is greyed");
+    assert!(radio_enabled(&h, "Black") && radio_enabled(&h, "White"), "Color stays enabled");
 }

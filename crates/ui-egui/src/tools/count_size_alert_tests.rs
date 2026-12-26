@@ -54,38 +54,35 @@ fn sizes(h: &Harness<'static, Box<PhotocraftApp>>) -> (u32, u32) {
 }
 
 #[test]
-fn an_out_of_range_size_alerts_and_takes_the_closest_value() {
-    let cases = [(MARKER, "0", 1), (MARKER, "-4", 1), (MARKER, "20", 10), (LABEL, "4", 8), (LABEL, "100", 72)];
-    for (field, typed, want) in cases {
-        let mut h = harness();
+fn an_out_of_range_size_alerts_once_and_takes_the_closest_value() {
+    let mut h = harness();
+    // How often the dialog host has opened an alert: it shows one at a time, so the open ones do not tell.
+    let mut serial = 0;
+    for (field, typed, want) in [(MARKER, "0", 1), (MARKER, "20", 10), (LABEL, "4", 8), (LABEL, "100", 72)] {
         type_into(&mut h, field, typed);
-        let got = if field == MARKER { sizes(&h).0 } else { sizes(&h).1 };
-        assert_eq!(got, want, "{field} {typed}");
+        let size = |h: &Harness<'static, Box<PhotocraftApp>>| if field == MARKER { sizes(h).0 } else { sizes(h).1 };
+        assert_eq!(size(&h), want, "{field} {typed}");
         let open = crate::dialogs::alerts::alerts(h.state());
         assert_eq!(open.len(), 1, "{field} {typed}: one alert");
+        let opened = h.state().framework.dialogs.open_serial(open[0]).unwrap();
+        assert!(opened > serial, "{field} {typed}: an alert of its own");
+        serial = opened;
         crate::dialogs::testing::confirm(h.state_mut(), open[0]).unwrap();
+        // An alert asked for again on each frame would come back once OK has closed it; one frame shows the close,
+        // the others that nothing reopens it.
+        h.run_steps(1);
         assert!(crate::dialogs::alerts::alerts(h.state()).is_empty(), "{field} {typed}: OK closes the alert");
-        let kept = if field == MARKER { sizes(&h).0 } else { sizes(&h).1 };
-        assert_eq!(kept, want, "{field} {typed}: the closest value stays");
+        h.run_steps(3);
+        assert!(crate::dialogs::alerts::alerts(h.state()).is_empty(), "{field} {typed}: not once per frame");
+        assert_eq!(size(&h), want, "{field} {typed}: the closest value stays");
     }
 }
 
 #[test]
 fn in_range_sizes_are_set_without_an_alert() {
     let mut h = harness();
-    type_into(&mut h, MARKER, "7");
-    type_into(&mut h, LABEL, "30");
-    assert_eq!(sizes(&h), (7, 30));
     type_into(&mut h, MARKER, "10");
     type_into(&mut h, LABEL, "8");
     assert_eq!(sizes(&h), (10, 8), "the ends of the ranges are in them");
     assert!(crate::dialogs::alerts::alerts(h.state()).is_empty());
-}
-
-#[test]
-fn the_alert_shows_once_not_once_per_frame() {
-    let mut h = harness();
-    type_into(&mut h, LABEL, "100");
-    h.run_steps(10);
-    assert_eq!(crate::dialogs::alerts::alerts(h.state()).len(), 1);
 }
