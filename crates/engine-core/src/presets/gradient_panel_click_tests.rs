@@ -341,3 +341,75 @@ fn next_preset_follows_the_panels_folder_order() {
     s.execute("gradient.presets.select", json!({"preset": "Plain Sky"})).unwrap();
     assert_eq!(step(&mut s), "Dawn Glow", "the panel shows the preset without a folder first");
 }
+
+/// Draws a layer with "Foreground to Background", gives it the look-alike "Black, White" with `give`, and undoes that.
+/// Returns the layer, the library's preset names, and the position of the twin in them.
+fn layer_after_undone_twin(s: &mut Session, give: impl Fn(&mut Session, &str)) -> (LayerId, Vec<String>, usize) {
+    let order = order(s);
+    let twin = order.iter().position(|n| n == "Black, White").unwrap();
+    let id = LayerId(s.execute("gradient.fill.create", json!({"from": [6, 24], "to": [58, 24]})).unwrap()["layer"].as_u64().unwrap());
+    give(s, &order[twin]);
+    s.execute("edit.undo", json!({})).unwrap();
+    (id, order, twin)
+}
+
+/// #32956: an edit after an undo does not bring back the preset the undo took off, with History's non-linear option
+/// (which moves the undone state before the new one) and without it, also once Clear History took the older rows off.
+#[test]
+fn next_preset_ignores_a_preset_an_undo_took_off() {
+    for (non_linear, clear) in [(true, false), (false, true), (true, true)] {
+        let mut s = session();
+        s.active_mut().unwrap().history.non_linear = non_linear;
+        let (id, order, _) = layer_after_undone_twin(&mut s, |s, name| {
+            click(s, name);
+        });
+        s.execute("layer.setProps", json!({"layer": id.0, "opacity": 0.5})).unwrap();
+        if clear {
+            assert!(s.active_mut().unwrap().history.clear_states());
+        }
+        assert_eq!(step(&mut s), order[1], "non-linear {non_linear}, cleared {clear}: the layer has the first preset");
+    }
+}
+
+/// #32956: a layer keeps its preset when History trims the state it got it in, also while an older state is the
+/// History Brush's source, which History then keeps in front of the states it trims.
+#[test]
+fn next_preset_keeps_the_preset_of_a_trimmed_state_behind_a_pinned_source() {
+    let mut s = session();
+    let order = order(&s);
+    let twin = order.iter().position(|n| n == "Black, White").unwrap();
+    assert!(s.active_mut().unwrap().history.set_brush_source(0) || s.active().unwrap().history.past_len() == 0);
+    let id = LayerId(s.execute("gradient.fill.create", json!({"from": [6, 24], "to": [58, 24]})).unwrap()["layer"].as_u64().unwrap());
+    s.execute("gradient.presets.select", json!({"preset": &order[twin], "applyToLayer": false})).unwrap();
+    s.active_mut().unwrap().history.max_states = 3;
+    for _ in 0..4 {
+        new_layer(&mut s);
+    }
+    s.execute("layer.select", json!({"layer": id.0})).unwrap();
+    assert_eq!(step(&mut s), order[1], "the layer still has the first preset");
+}
+
+/// #32956: the step follows the folders as the user ordered them in the panel (`groupOrder`), also past the library's
+/// last group.
+#[test]
+fn next_preset_follows_the_panels_group_order() {
+    let mut s = session();
+    let groups: Vec<Vec<String>> = s.presets().gradients.iter().map(crate::presets::gradients::panel_names).collect();
+    let last = groups.len() - 1;
+    s.execute("gradient.fill.create", json!({"from": [6, 24], "to": [58, 24]})).unwrap();
+    // The second group first, the first after it, the others as they are.
+    let mut moved: Vec<usize> = vec![1, 0];
+    moved.extend(2..groups.len());
+    click(&mut s, groups[1].last().unwrap());
+    let r = s.execute("gradient.fill.nextPreset", json!({"groupOrder": moved})).unwrap();
+    assert_eq!(r["preset"], json!(groups[0][0]), "the first group now follows the second");
+    // The last group first: its last preset is followed by the next group's first, where it was the last of the library.
+    let mut first_last: Vec<usize> = vec![last];
+    first_last.extend(0..last);
+    click(&mut s, groups[last].last().unwrap());
+    let steps = past(&s);
+    s.execute("gradient.fill.nextPreset", json!({})).unwrap();
+    assert_eq!(past(&s), steps, "in library order nothing follows the last preset");
+    let r = s.execute("gradient.fill.nextPreset", json!({"groupOrder": first_last})).unwrap();
+    assert_eq!(r["preset"], json!(groups[0][0]));
+}

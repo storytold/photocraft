@@ -619,6 +619,13 @@ fn gradient_inputs(app: &PhotocraftApp) -> (Vec<String>, PanelInputs<Vec<Resolve
     (names, PanelInputs::new(&app.ui.presets_ui, GRADIENTS, folders, stops))
 }
 
+/// The library positions of the Gradients panel's top-level folders in the order it draws them (the order the user
+/// dragged them into), for the commands that step through the panel's presets.
+pub(crate) fn gradient_group_order(app: &PhotocraftApp) -> Vec<usize> {
+    let names: Vec<String> = app.session.presets().gradients.iter().map(|group| group.name.clone()).collect();
+    app.ui.presets_ui.display_order(GRADIENTS.id, &names)
+}
+
 /// A gradient preset's row key (its name, or its qualified subgroup key), its folder path below its group or
 /// subgroup, and its stops (offset, RGBA), resolved against the current colours.
 type ResolvedGradient = (String, Vec<String>, Vec<(f32, [f32; 4])>);

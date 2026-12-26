@@ -1036,14 +1036,12 @@ pub(crate) fn note_given(s: &mut Session, id: LayerId, preset: &GradientPreset, 
 }
 
 /// The preset layer `id` got last on the way to the current history state, while it still has those stops. A note
-/// whose state History has trimmed (older than every state it still holds) still counts: the layer keeps what it got.
+/// counts while the current state was made from its state (`History::derives_from`), whether or not History still
+/// holds that state: the layer keeps what it got when History trims the state. A state an undo left behind does not
+/// count after a new step discarded it, or moved it before the new step in non-linear history.
 fn given_preset<'a>(s: &'a Session, id: LayerId, held: &FillStops) -> Option<&'a GivenPreset> {
     let d = s.active()?;
-    let history = &d.history;
-    let now = history.row_of(history.current_id())?;
-    let oldest = history.row_id(0)?;
-    let led_here = |state: u64| history.row_of(state).map_or(state < oldest, |row| row <= now);
-    let given = s.slot_or_default::<GivenPresets>().0.iter().rev().find(|g| (g.doc, g.layer) == (d.doc.id, id) && led_here(g.state))?;
+    let given = s.slot_or_default::<GivenPresets>().0.iter().rev().find(|g| (g.doc, g.layer) == (d.doc.id, id) && d.history.derives_from(g.state))?;
     same_ramp(&given.stops, held).then_some(given)
 }
 
@@ -1069,9 +1067,37 @@ fn panel_order(group: &Group<GradientPreset>) -> Vec<&GradientPreset> {
     out
 }
 
-/// Every preset of `groups` in the Gradients panel's order.
+/// The names of `group`'s presets in [`panel_order`], for tests.
+#[cfg(test)]
+pub(crate) fn panel_names(group: &Group<GradientPreset>) -> Vec<String> {
+    panel_order(group).into_iter().map(|g| g.name.clone()).collect()
+}
+
+/// Every preset of `groups`, the groups in library order and each in the panel's row order. A preset's place here
+/// does not move when the user drags a folder in the panel, so a note can keep it.
 fn library_order(groups: &[Group<GradientPreset>]) -> Vec<&GradientPreset> {
     groups.iter().flat_map(panel_order).collect()
+}
+
+/// Every preset of `groups` as the Gradients panel draws them: its top-level folders in `first` (library positions,
+/// the panel's folder order the user dragged them into) then the others in library order, as the panel completes a
+/// stored order; a repeated or out of range position is skipped.
+fn shown_order<'a>(groups: &'a [Group<GradientPreset>], first: &[usize]) -> Vec<&'a GradientPreset> {
+    let mut seen = vec![false; groups.len()];
+    let mut out = Vec::new();
+    for at in first.iter().copied().chain(0..groups.len()) {
+        let Some(group) = groups.get(at) else { continue };
+        if seen.get_mut(at).map(|done| std::mem::replace(done, true)) == Some(false) {
+            out.extend(panel_order(group));
+        }
+    }
+    out
+}
+
+/// The `groupOrder` of a call: the library positions of the top-level groups in the order the Gradients panel draws
+/// them. Without it the groups stand in library order.
+fn group_order_param(p: &Value) -> Vec<usize> {
+    p.get("groupOrder").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_u64().and_then(|v| usize::try_from(v).ok())).collect()
 }
 
 /// The position in [`library_order`] of the preset a call names (`preset`, with `group` or `presetPath`), which tells
@@ -1085,7 +1111,8 @@ fn preset_index(s: &Session, p: &Value) -> Option<usize> {
 /// The id of the command that gives a Gradient Fill layer the next preset.
 pub(crate) const NEXT_PRESET: &str = "gradient.fill.nextPreset";
 
-/// What [`NEXT_PRESET`] does now: the layer, the preset it gets and the preset's position in [`library_order`].
+/// What [`NEXT_PRESET`] does now: the layer, the preset it gets and the preset's position in [`library_order`] (not
+/// in the panel's order, which the user can change).
 struct NextStep {
     layer: LayerId,
     preset: GradientPreset,
@@ -1094,7 +1121,7 @@ struct NextStep {
 
 /// The step [`NEXT_PRESET`] takes, without taking it: `None` when nothing changes (no Gradient Fill layer or a fully
 /// locked one, the last preset); a pixel lock is an error.
-fn plan_next_preset(s: &Session) -> Result<Option<NextStep>> {
+fn plan_next_preset(s: &Session, p: &Value) -> Result<Option<NextStep>> {
     let Some(id) = gradient_fill_target(s, true)? else { return Ok(None) };
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let Some(held) = held_stops(doc, id) else { return Ok(None) };
@@ -1110,28 +1137,38 @@ fn plan_next_preset(s: &Session) -> Result<Option<NextStep>> {
         same_ramp(&(stops, opacity), &held) || same_ramp(&converted, &held) || same_ramp(&merged, &held)
     };
     let presets = s.presets();
-    let order = library_order(&presets.gradients);
+    let library = library_order(&presets.gradients);
+    let order = shown_order(&presets.gradients, &group_order_param(p));
     let place = |preset: &GradientPreset| order.iter().position(|g| *g == preset);
+    // A note's index is a library position: where that preset stands in the panel's order now.
+    let shown_at = |at: usize| {
+        let noted = library.get(at)?;
+        order.iter().position(|g| std::ptr::eq(*g, *noted))
+    };
     let current = given_preset(s, id, &held)
-        .and_then(|given| given.index.filter(|i| order.get(*i) == Some(&&given.preset)).or_else(|| place(&given.preset)))
+        .and_then(|given| given.index.filter(|i| library.get(*i) == Some(&&given.preset)).and_then(shown_at).or_else(|| place(&given.preset)))
         .or_else(|| place(&presets.gradient).filter(|_| looks_held(&presets.gradient)))
         .or_else(|| order.iter().position(|g| looks_held(g)))
         .or_else(|| place(&presets.gradient));
-    let index = current.map_or(0, |i| i + 1);
-    Ok(order.get(index).map(|g| NextStep { layer: id, preset: (*g).clone(), index }))
+    let next = order.get(current.map_or(0, |i| i + 1)).copied();
+    Ok(next.and_then(|next| {
+        let index = library.iter().position(|g| std::ptr::eq(*g, next))?;
+        Some(NextStep { layer: id, preset: next.clone(), index })
+    }))
 }
 
 /// Whether [`NEXT_PRESET`] would edit the document now, for the dispatcher to ask before it drops a floating selection:
 /// a call that changes nothing leaves the piece floating, and a pixel lock refuses before the drop.
-pub(crate) fn next_preset_edits(s: &Session) -> Result<bool> {
-    Ok(plan_next_preset(s)?.is_some())
+pub(crate) fn next_preset_edits(s: &Session, p: &Value) -> Result<bool> {
+    Ok(plan_next_preset(s, p)?.is_some())
 }
 
-/// Gives the active Gradient Fill layer the preset after its own, in the Gradients panel's order, and leaves the
+/// Gives the active Gradient Fill layer the preset after its own, in the Gradients panel's order (its folders as the
+/// call's `groupOrder` puts them), and leaves the
 /// Gradient tool's gradient alone (#32956). A layer whose gradient is no preset steps from the tool's, or gets the first
 /// preset when that is none either. Nothing changes on the last preset, without a gradient layer or on a fully locked one.
-fn next_preset(s: &mut Session, _: &Value) -> Result<Value> {
-    let Some(step) = plan_next_preset(s)? else { return Ok(json!({"unchanged": true})) };
+fn next_preset(s: &mut Session, p: &Value) -> Result<Value> {
+    let Some(step) = plan_next_preset(s, p)? else { return Ok(json!({"unchanged": true})) };
     replace_gradient_fill_preset(s, step.layer, &step.preset, "Change gradient preset", Some(step.index))?;
     Ok(json!({"layer": step.layer.0, "preset": step.preset.name}))
 }
@@ -1584,7 +1621,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Next Gradient Preset",
             menu: &[],
             shortcut: None,
-            params: r##"{} → {"layer","preset"} or {"unchanged":true} (the active Gradient Fill layer takes the preset after its own; the Gradient tool's gradient stays)"##,
+            params: r##"{"groupOrder":[int]? (library positions of the top-level groups in the order the Gradients panel draws them; default library order)} → {"layer","preset"} or {"unchanged":true} (the active Gradient Fill layer takes the preset after its own; the Gradient tool's gradient stays)"##,
             enabled: super::has_doc,
             run: next_preset,
             journal: true,

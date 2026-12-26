@@ -1298,7 +1298,9 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     if f.source == FireSource::Key && (id == NEXT_PRESET || id == "tools.nextBrush" && app.ui.tool == Tool::Gradient) {
         // Not in the middle of a drag, whose release writes the layer.
         if !ctx.input(|input| input.pointer.primary_down()) {
-            dispatch(app, ctx, NEXT_PRESET);
+            // The step follows the folders as the Gradients panel draws them, which the user can reorder.
+            let params = json!({"groupOrder": crate::panels::preset_browser::gradient_group_order(app)});
+            dispatch_as(app, ctx, &CommandRef::with_params(NEXT_PRESET, params), false);
         }
         return;
     }

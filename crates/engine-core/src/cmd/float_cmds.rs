@@ -538,7 +538,7 @@ pub(crate) fn before_dispatch(s: &mut Session, id: &str, spec: &CommandSpec, par
         return Ok(None);
     }
     // The next gradient preset on a layer it does not change leaves the piece floating too; a pixel lock refuses first.
-    if id == crate::presets::gradients::NEXT_PRESET && drops_for(s, id) && !crate::presets::gradients::next_preset_edits(s)? {
+    if id == crate::presets::gradients::NEXT_PRESET && drops_for(s, id) && !crate::presets::gradients::next_preset_edits(s, params)? {
         return Ok(None);
     }
     if drops_for(s, id) {
