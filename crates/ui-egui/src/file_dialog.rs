@@ -136,6 +136,7 @@ enum SaveKind {
     SaveAs,
     Unnamed,
     Export,
+    DeferredLegacyExport,
 }
 
 /// A save picker's title: a command label shown on every desktop OS (Save As, Save a Copy), or a picker's own
@@ -345,8 +346,9 @@ impl PhotocraftApp {
 
     /// [`Self::pick_save`] for File › Save As: with `listed`, only the types Edit › Customize Save
     /// Dialog File Formats leaves enabled, in its order (#18241). A File › Save that has to ask for
-    /// a name passes false and keeps every type (not measured). With a customised list, a layered
-    /// document is not offered the types that can't keep its layers (measured on #18241). `title`
+    /// a name passes false and keeps every type (not measured). With `listed`, the default list as
+    /// well as a customised one holds only the types that keep the whole document
+    /// ([`save_as_keeps`], measured on #18241 and #26060). `title`
     /// is the command label the dialog is titled with on every desktop OS (#26070).
     pub(crate) fn pick_save_as(
         &mut self,
@@ -382,6 +384,15 @@ impl PhotocraftApp {
     /// chosen file's folder in `export.lastFolder`; a failed or cancelled export leaves it alone.
     pub(crate) fn pick_export(&mut self, suggested: &str, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
         self.pick_save_in(suggested, SaveKind::Export, None, Listed::All, None, then)
+    }
+
+    /// The compact dialog accepts a path now; it remembers its folder after the write.
+    pub(crate) fn pick_deferred_legacy_export(
+        &mut self,
+        suggested: &str,
+        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        self.pick_save_in(suggested, SaveKind::DeferredLegacyExport, None, Listed::All, None, then)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -421,7 +432,7 @@ impl PhotocraftApp {
         title: Option<PickerTitle>,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
-        let export = matches!(kind, SaveKind::Export);
+        let export = matches!(kind, SaveKind::Export | SaveKind::DeferredLegacyExport);
         let mut suggested = PathBuf::from(suggested);
         let doc = self.session.active().map(|d| d.doc.id);
         // Closed documents' folders are no longer needed.
@@ -436,7 +447,7 @@ impl PhotocraftApp {
             // Successful opens and saves share the recent list across sessions. An untitled
             // document's export folder is independent of where Save As starts.
             let (remembered, fallback) = match kind {
-                SaveKind::Export => (Some(self.session.prefs().export.last_folder.clone()), document_dir),
+                SaveKind::Export | SaveKind::DeferredLegacyExport => (Some(self.session.prefs().export.last_folder.clone()), document_dir),
                 SaveKind::SaveAs if self.session.active().is_some_and(|d| d.path.is_none()) => (last_used_dir(&self.ui.recent_files), None),
                 _ => (None, document_dir),
             };
@@ -474,14 +485,20 @@ impl PhotocraftApp {
                 app.save_dirs.insert(doc, dir);
             }
             let exported = then(app, path.clone())?;
-            if export {
-                if let Some((doc, dir)) = dir {
-                    app.save_dirs.insert(doc, dir);
-                }
-                app.remember_export_folder(&path);
+            if matches!(kind, SaveKind::Export) {
+                app.remember_picked_export_path(doc, Path::new(&path));
             }
             Ok(exported)
         })
+    }
+
+    /// Update both folder memories after a picked export writes successfully.
+    pub(crate) fn remember_picked_export_path(&mut self, doc: Option<DocId>, path: &Path) {
+        let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) else { return };
+        if let Some(doc) = doc {
+            self.save_dirs.insert(doc, dir.to_path_buf());
+        }
+        self.remember_export_folder(&path.to_string_lossy());
     }
 
     /// Remember the folder of an export that succeeded as where the next export dialog starts.
@@ -538,6 +555,33 @@ impl PhotocraftApp {
         if let Some(dir) = last_used_dir(&self.ui.recent_files) {
             request = request.directory(dir);
         }
+        self.ask_file_limited(request, max, then)
+    }
+
+    /// [`Self::pick_file_bytes_limited`] with the picker's `title` and the filter's name, as
+    /// [`Self::pick_file_bytes_titled`] gives them.
+    pub(crate) fn pick_file_bytes_limited_titled(
+        &mut self,
+        extensions: &[&str],
+        max: u64,
+        title: &str,
+        filter_name: &str,
+        then: impl FnOnce(&mut Self, Result<(String, Vec<u8>), String>) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let mut request = open_filters_named(PickRequest::new(PickKind::Open, "file"), extensions, filter_name).title(title);
+        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
+            request = request.directory(dir);
+        }
+        self.ask_file_limited(request, max, then)
+    }
+
+    /// Asks `request` for one file of at most `max` bytes: see [`Self::pick_file_bytes_limited`].
+    fn ask_file_limited(
+        &mut self,
+        request: PickRequest,
+        max: u64,
+        then: impl FnOnce(&mut Self, Result<(String, Vec<u8>), String>) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
         let read = move |picked| -> Result<(String, Vec<u8>), String> {
             let (name, bytes) = match picked {
                 Picked::Paths(paths) => {
@@ -640,6 +684,23 @@ impl PhotocraftApp {
         self.ask_file(request, move |app, picked| {
             let (name, bytes) = read_picked(picked)?;
             then(app, name, bytes)
+        })
+    }
+
+    /// [`Self::pick_file_bytes_typed`] titled `title`, handing a desktop file over by its path, unread.
+    pub(crate) fn pick_file_typed_with_path(
+        &mut self,
+        title: &str,
+        types: &[(&str, &[&str])],
+        then: impl FnOnce(&mut Self, PickedFile) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let mut request = types.iter().fold(PickRequest::open("file").title(title), |req, (name, exts)| req.filter(*name, exts));
+        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
+            request = request.directory(dir);
+        }
+        self.ask_file(request, move |app, picked| {
+            let file = picked_files(picked)?.into_iter().next().ok_or(CANCELLED)?;
+            then(app, file)
         })
     }
 
@@ -762,10 +823,18 @@ impl PhotocraftApp {
     /// tab. Restore by ID as script events can close or reorder documents during a save.
     pub(crate) fn with_document<T>(&mut self, id: DocId, run: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
         let active = self.session.active().map(|d| d.doc.id);
+        let used = self.session.use_order();
+        // The user doesn't visit `id`, so a view sync while it is active leaves the Eraser its last point (#28525).
+        let stroke_end = self.last_stroke_end;
         self.refocus(id)?;
         let result = run(self);
         if let Some(active) = active {
-            let _ = self.refocus(active);
+            if self.refocus(active).is_ok() {
+                self.session.restore_use_order(used);
+            }
+            if active != id {
+                self.last_stroke_end = stroke_end;
+            }
         }
         result
     }
@@ -954,8 +1023,8 @@ enum Listed {
     All,
     /// Only those Edit › Customize Save Dialog File Formats enables, in its order (Save a Copy).
     Enabled,
-    /// [`Listed::Enabled`], and with a customised list a layered document drops the types that
-    /// can't keep its layers, as measured on #18241 (Save As). The default list keeps every type.
+    /// [`Listed::Enabled`] without the types that can't keep the whole document
+    /// ([`save_as_keeps`]), as measured on #18241 and #26060 (Save As).
     KeepingLayers,
 }
 
@@ -966,21 +1035,152 @@ impl PhotocraftApp {
             Listed::All => return None,
             Listed::Enabled | Listed::KeepingLayers => self.session.prefs().save_formats.clone(),
         };
+        // Save As offers only what keeps the whole document, the default list as well as a
+        // customised one; Save a Copy offers the rest (#26060).
         if matches!(listed, Listed::KeepingLayers)
-            && formats != SaveFormats::default()
             && let Some(st) = self.session.active()
-            && crate::services::plain_raster(&st.doc).is_none()
         {
-            // TIFF keeps the layers too: a save to it is not a copy (`saves_copy`).
-            formats.enabled.retain(|id| id == "tif" || photocraft_engine::file_cmds::holds(&st.doc, id));
+            let state = save_as_state(&st.doc);
+            formats.enabled.retain(|id| state.keeps(&st.doc, id));
         }
         Some(formats)
     }
 }
 
+/// How the lone layer of a flat document stands, which decides the flat types that keep it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LoneLayer {
+    /// The Background layer.
+    Background,
+    /// A layer that is not the Background, opaque over the whole canvas.
+    Opaque,
+    /// A layer that is not the Background, with transparent pixels.
+    Transparent,
+}
+
+/// What decides the types Save As offers for a document, worked out once for the whole list
+/// ([`save_as_state`]): the opacity of a lone layer is read from its tiles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SaveAsState {
+    /// A state #26060 did not measure (Multichannel, Duotone, or a mode and depth with no list):
+    /// every type stays.
+    Unmeasured,
+    /// Several layers, or one with a mask, style or blending a flat file drops. `tiff` when a
+    /// TIFF keeps them, by the rule that makes a TIFF save the document's own file (`saves_copy`).
+    Layered { tiff: bool },
+    /// A flat document, for [`flat_keeps`]; `icon` when it fits an icon's 256 × 256 pixels.
+    Flat { mode: ColorMode, depth: SampleType, lone: LoneLayer, alpha: bool, icon: bool },
+}
+
+/// The [`SaveAsState`] of `doc`.
+pub(crate) fn save_as_state(doc: &photocraft_doc::Document) -> SaveAsState {
+    // Not measured, with or without layers (a Multichannel document may have no layer row).
+    if matches!(doc.mode, ColorMode::Multichannel | ColorMode::Duotone) {
+        return SaveAsState::Unmeasured;
+    }
+    let Some(layer) = crate::services::plain_raster(doc) else {
+        // Not a Lab document's layers, nor what PSD's layer blocks can't keep.
+        let tiff = photocraft_io::tiff_layers::keeps_layers(doc) && photocraft_engine::file_cmds::losses_at(doc, "doc.tif").is_empty();
+        return SaveAsState::Layered { tiff };
+    };
+    let lone = if doc.background().is_some() {
+        LoneLayer::Background
+    } else if !flat_reads_lone(doc.mode, doc.depth) || crate::opaque_layer(doc, layer) {
+        // Only RGB/8 was measured with a layer that is not the Background: the other modes
+        // don't read the layer's tiles.
+        LoneLayer::Opaque
+    } else {
+        LoneLayer::Transparent
+    };
+    // Spot channels are not measured: only alpha channels count.
+    let alpha = doc.channels.iter().any(|channel| channel.spot.is_none());
+    let icon = doc.size.width <= 256 && doc.size.height <= 256;
+    SaveAsState::Flat { mode: doc.mode, depth: doc.depth, lone, alpha, icon }
+}
+
+impl SaveAsState {
+    /// Whether Save As offers the type `id` (a save type's first extension) for `doc`, whose
+    /// state this is: only types that keep the whole document, as measured on #26060. PSD, PSB,
+    /// .pcraft and OpenRaster when they drop nothing ([`photocraft_engine::file_cmds::holds`]); a
+    /// layered document also PDF, and TIFF where it keeps the layers; a flat document the types
+    /// [`flat_keeps`] names. States the measurements don't cover keep every type.
+    pub(crate) fn keeps(self, doc: &photocraft_doc::Document, id: &str) -> bool {
+        if matches!(id, "psd" | "psb" | "pcraft" | "ora") {
+            return photocraft_engine::file_cmds::holds(doc, id);
+        }
+        match self {
+            SaveAsState::Unmeasured => true,
+            SaveAsState::Layered { tiff } => id == "pdf" || (id == "tif" && tiff),
+            SaveAsState::Flat { icon: false, .. } if id == "ico" => false,
+            SaveAsState::Flat { mode, depth, lone, alpha, .. } => flat_keeps(mode, depth, lone, alpha, id).unwrap_or(true),
+        }
+    }
+}
+
+/// [`SaveAsState::keeps`] for one type of `doc`.
+pub(crate) fn save_as_keeps(doc: &photocraft_doc::Document, id: &str) -> bool {
+    save_as_state(doc).keeps(doc, id)
+}
+
+/// Whether [`flat_keeps`] reads the lone layer and the alpha channels for `mode` and `depth`:
+/// they were measured on RGB/8 only.
+fn flat_reads_lone(mode: ColorMode, depth: SampleType) -> bool {
+    matches!((mode, depth), (ColorMode::Rgb, SampleType::U8))
+}
+
+/// Whether the flat type `id` keeps a flat document of `mode` and `depth` whose lone layer is
+/// `lone`, with alpha channels when `alpha`; `None` for a mode and depth #26060 did not measure,
+/// which keep every type. The reference application's lists, with PhotoCraft's own DDS, FITS and
+/// ICO where they keep the image. The lone layer and the alpha channels were measured on RGB/8.
+pub(crate) fn flat_keeps(mode: ColorMode, depth: SampleType, lone: LoneLayer, alpha: bool, id: &str) -> Option<bool> {
+    let types: &[&str] = match (mode, depth) {
+        (ColorMode::Rgb, SampleType::U8) => &["bmp", "dds", "fits", "gif", "ico", "iff", "jpg", "jxl", "pdf", "png", "pnm", "tga", "tif", "webp"],
+        (ColorMode::Rgb, SampleType::U16) => &["cin", "dpx", "fits", "iff", "jxl", "pdf", "png", "pnm", "tif"],
+        (ColorMode::Rgb, SampleType::F32) => &["exr", "fits", "hdr", "jxl", "pnm", "tif"],
+        (ColorMode::Cmyk, SampleType::U8) => &["jpg", "pdf", "tif"],
+        (ColorMode::Lab, SampleType::U8) => &["pdf", "tif"],
+        (ColorMode::Grayscale, SampleType::U8) => &["bmp", "fits", "gif", "iff", "jpg", "jxl", "pdf", "png", "pnm", "tga", "tif"],
+        (ColorMode::Bitmap, _) => &["bmp", "gif", "iff", "pdf", "png", "pnm", "tif"],
+        (ColorMode::Indexed, _) => &["bmp", "gif", "iff", "pdf", "png", "tga", "tif"],
+        _ => return None,
+    };
+    let mut keeps = types.contains(&id);
+    if flat_reads_lone(mode, depth) {
+        // An alpha channel stays only in the types that store extra channels.
+        if alpha {
+            keeps &= ["bmp", "iff", "pdf", "tga", "tif"].contains(&id);
+        }
+        // A layer that is not the Background drops BMP, GIF, Netpbm and Targa; transparency drops
+        // JPEG too, and FITS, which stores no alpha.
+        keeps &= match lone {
+            LoneLayer::Background => true,
+            LoneLayer::Opaque => ["dds", "fits", "ico", "iff", "jpg", "jxl", "pdf", "png", "tif", "webp"].contains(&id),
+            LoneLayer::Transparent => ["dds", "ico", "iff", "jxl", "pdf", "png", "tif", "webp"].contains(&id),
+        };
+    }
+    Some(keeps)
+}
+
+/// Why `file.saveAs` refuses to save `doc` to `path`: its type can't keep the whole document
+/// ([`save_as_keeps`]), so the save would be a flattened copy, which is Save a Copy's job
+/// (#26060). `None` when the type keeps it, or `path` names no save type.
+pub(crate) fn save_as_refusal(doc: &photocraft_doc::Document, path: &str) -> Option<String> {
+    let ext = photocraft_engine::file_cmds::extension(path)?;
+    let id = filters::save_type(&ext)?;
+    if save_as_keeps(doc, id) {
+        return None;
+    }
+    let format = photocraft_engine::prefs::save_formats::name(id).unwrap_or(id);
+    Some(crate::i18n::fmt(tl!("{format} can't keep everything this document has. Use File › Save a Copy to save it as {format}."), &[("format", format)]))
+}
+
 #[cfg(test)]
 #[path = "file_dialog/save_formats_custom_list_tests.rs"]
 mod save_formats_custom_list_tests;
+
+#[cfg(test)]
+#[path = "save_as_format_list_tests.rs"]
+mod save_as_format_list_tests;
 
 #[cfg(test)]
 #[path = "file_dialog/save_dialog_title_tests.rs"]

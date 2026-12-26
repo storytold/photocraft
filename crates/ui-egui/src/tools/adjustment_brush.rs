@@ -13,7 +13,7 @@ use craft::ui::choice::{Checkbox, Segmented};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, bind_tracked};
 use craft::ui::display::Divider;
 use craft::ui::pickers::Select;
-use photocraft_engine::adjustment_brush_cmds::{self as ab, ENTRIES, INDEXED_ALERT};
+use photocraft_engine::adjustment_brush_cmds::{self as ab, ENTRIES, INDEXED_ALERT, NO_MASK_ERROR};
 use photocraft_engine::paint::MAX_BRUSH_SIZE;
 use serde_json::json;
 
@@ -39,20 +39,27 @@ fn offered_or_fallback(app: &PhotocraftApp, stored: &'static str) -> &'static st
     }
 }
 
-/// These measured mode changes keep the chosen entry visible but refuse to paint with it (#25443).
+/// These measured mode changes keep the chosen entry visible but refuse to paint with it (#25443, in Lab #28455).
 fn unavailable_kind(app: &PhotocraftApp) -> Option<&'static str> {
     use photocraft_doc::{ColorMode, SampleType};
 
     let st = app.session.active()?;
     let (mode, depth) = (st.doc.mode, st.doc.depth);
     let stored = stored_kind(app);
-    let measured = matches!((stored, mode, depth), ("colorVibrance" | "grain", ColorMode::Grayscale, _) | ("colorVibrance", ColorMode::Rgb, SampleType::F32));
+    let measured = matches!(
+        (stored, mode, depth),
+        ("colorVibrance" | "grain", ColorMode::Grayscale, _) | ("colorVibrance", ColorMode::Rgb, SampleType::F32) | ("colorVibrance", ColorMode::Lab, _)
+    );
     (measured && !ab::enabled_in(stored, mode, depth)).then_some(stored)
 }
 
 /// Keeps the tool's options in step with the active layer: the dropdown's kind, and Add wherever a stroke would make
-/// a new layer, as Subtract acts on an existing adjustment layer's mask only.
+/// a new layer, as Subtract acts on an existing adjustment layer's mask only. Without an active layer "Choose an
+/// object" ends: its greyed buttons could not turn it off, and a stroke then paints a new layer (#28456).
 pub fn follow_active_layer(app: &mut PhotocraftApp) {
+    if !can_choose_object(app) {
+        app.ui.tool_options.adjustment_brush_choose_object = false;
+    }
     follow_kind(app);
     if app.ui.tool_options.adjustment_brush_subtract && !stroke_paints_active(app) {
         app.ui.tool_options.adjustment_brush_subtract = false;
@@ -75,8 +82,8 @@ pub fn kind_to_follow(app: &PhotocraftApp) -> Option<&'static str> {
     if app.ui.tool_options.adjustment_brush_followed == active {
         return None;
     }
-    // Light is the one kind that may be unusable here: a Brightness/Contrast layer without a mask in 8 or 16 bit
-    // RGB can't be painted and Light can't make a layer there, so the chosen adjustment stays.
+    // In a mode without the Light entry (Multichannel) a Brightness/Contrast layer without a mask can't be
+    // painted, so the chosen adjustment stays.
     ab::active_kind(&app.session).filter(|k| *k != "light" || ab::offered_now(&app.session, k))
 }
 
@@ -156,7 +163,14 @@ pub fn press_refused(app: &mut PhotocraftApp) -> bool {
 /// Whether a press of `tool` is a "Choose an object" click or drag (#17619, #17620): the Adjustment
 /// Brush with its button on.
 pub fn choosing(app: &PhotocraftApp, tool: Tool) -> bool {
-    tool == Tool::AdjustmentBrush && app.ui.tool_options.adjustment_brush_choose_object
+    tool == Tool::AdjustmentBrush && choose_on(app)
+}
+
+/// Whether "Choose an object" is on and usable. Without an active layer a stroke paints a new layer
+/// (#28456), so the mode counts as off for the cursor, the object finder and a drag's rectangle even
+/// while no bar is drawn to end it ([`follow_active_layer`]).
+pub fn choose_on(app: &PhotocraftApp) -> bool {
+    app.ui.tool_options.adjustment_brush_choose_object && can_choose_object(app)
 }
 
 /// The ⌥-click with "Choose an object" on (#20043): the pick goes to the foreground colour and the
@@ -292,6 +306,10 @@ pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], l
         Err(e) if e.contains(INDEXED_ALERT) => {
             let _ = crate::dialogs::alerts::alert(app, indexed_alert());
         }
+        Err(e) if e.contains(NO_MASK_ERROR) => {
+            app.ui.status = tl!("The active adjustment layer has no layer mask to paint on. Add a layer mask first.").into();
+            app.ui.status_error = true;
+        }
         Err(e) => {
             app.ui.status = e;
             app.ui.status_error = true;
@@ -375,12 +393,20 @@ pub fn task_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) ->
     true
 }
 
+/// Whether "Choose an object" and "Apply to object" can be used: the document has an active layer
+/// (#28456). A stroke needs none.
+fn can_choose_object(app: &PhotocraftApp) -> bool {
+    app.session.active().is_none_or(|st| st.active_layer.is_some())
+}
+
 fn task_bar_contents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     follow_active_layer(app);
     let selected = kind(app);
     kind_select(ui, app, tl!("Adjustment"), selected);
     // The options bar's "Choose an object" under its own visible label: one state, both pressed or both released.
+    let can_choose = can_choose_object(app);
     ToggleButton::new(tl!("Apply to object").to_owned(), bind_tracked!(app.ui.tool_options => adjustment_brush_choose_object))
+        .enabled(can_choose)
         .icon(IconId::new("square-dashed-mouse-pointer"))
         .tooltip(tl!("Choose an object and have the adjustment applied to it").to_owned())
         .show(ui);
@@ -433,7 +459,9 @@ pub fn options_bar(ui: &mut egui::Ui, app: &mut PhotocraftApp, tool: Tool) -> bo
     // tints the object the finder shows on the composite, and the click applies the adjustment to
     // it. It is a one-shot: applying an object turns it off again.
     let choose = tl!("Choose an object and have the adjustment applied to it");
+    let can_choose = can_choose_object(app);
     ToggleButton::new(choose.to_owned(), bind_tracked!(app.ui.tool_options => adjustment_brush_choose_object))
+        .enabled(can_choose)
         .icon(IconId::new("square-dashed-mouse-pointer"))
         .icon_only()
         .tooltip(choose.to_owned())
@@ -498,6 +526,10 @@ fn out_unchanged(before: &photocraft_engine::BrushSettings, after: &photocraft_e
 mod adjustment_brush_task_bar_tests;
 
 #[cfg(test)]
+#[path = "../adjustment_brush_choose_object_enabled_tests.rs"]
+mod adjustment_brush_choose_object_enabled_tests;
+
+#[cfg(test)]
 #[path = "../adjustment_brush_choose_object_tests.rs"]
 mod adjustment_brush_choose_object_tests;
 
@@ -512,6 +544,10 @@ mod adjustment_brush_choose_rect_tests;
 #[cfg(test)]
 #[path = "../adjustment_brush_tool_tests.rs"]
 mod adjustment_brush_tool_tests;
+
+#[cfg(test)]
+#[path = "../adjustment_brush_greyed_in_lab_tests.rs"]
+mod adjustment_brush_greyed_in_lab_tests;
 
 #[cfg(test)]
 #[path = "../adjustment_brush_greyed_entry_tests.rs"]

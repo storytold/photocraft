@@ -262,18 +262,19 @@ fn background_active_takes_the_fill_alone() {
     }
 }
 
-/// Verifies Background-only fill for ineligible active layers and Delete Cropped Pixels off.
+/// Verifies Background-only fill for ineligible active layers, also as the Layer 0 that Delete
+/// Cropped Pixels off makes of it, and the active layer's fill above that Layer 0 (#28487).
 /// Which active layers take the fill from the Background is a pure function of the layer tree, checked for every
 /// unmeasured state (type, hidden, each lock, hidden or locked ancestor) by `crop_fill`'s
 /// `only_a_visible_unlocked_active_raster_takes_the_fill`. Through the command, straight and
 /// turned, run one state the layer itself rules out (type), one an ancestor rules out (a locked
-/// group) and Delete Cropped Pixels off, its own branch of `fill_uncovered`.
+/// group), and the type layer and an eligible one with Delete Cropped Pixels off.
 #[test]
-fn unmeasured_active_targets_and_delete_off_keep_the_legacy_target() {
+fn unmeasured_active_targets_keep_the_background_target_with_delete_on_and_off() {
     let (source, ids) = scene();
     for turned in [false, true] {
         let (x, y) = extension_sample();
-        for (text, locked_group, delete) in [(true, false, true), (false, true, true), (false, false, false)] {
+        for (text, locked_group, delete) in [(true, false, true), (false, true, true), (true, false, false), (false, false, false)] {
             // Reuse the fixture pixels while giving each pair of crops independent history.
             let mut original = doc(&source).clone();
             original.id = photocraft_doc::DocId::fresh();
@@ -297,8 +298,14 @@ fn unmeasured_active_targets_and_delete_off_keep_the_legacy_target() {
             p["deleteCroppedPixels"] = json!(delete);
             let plain = plain_control(&mut s, &p);
             crop(&mut s, p, true);
-            pixel(doc(&s), ids.background, x, y, WHITE);
-            unchanged(doc(&s), &plain, &[ids.quads, ids.small, ids.edge, ids.hidden, ids.text]);
+            assert_eq!(doc(&s).background().is_some(), delete, "Delete Cropped Pixels off unlocks the Background");
+            if text || locked_group {
+                pixel(doc(&s), ids.background, x, y, WHITE);
+                unchanged(doc(&s), &plain, &[ids.quads, ids.small, ids.edge, ids.hidden, ids.text]);
+            } else {
+                assert!(doc(&s).layer(ids.quads).unwrap().surface().unwrap().rgba(x, y)[3] > 0.9, "the active layer is synthesised");
+                unchanged(doc(&s), &plain, &[ids.background, ids.small, ids.edge, ids.hidden, ids.text]);
+            }
         }
     }
 }

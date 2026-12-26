@@ -5,7 +5,7 @@
 use photocraft_doc::{Adjustment, ColorMode, LayerContent, SampleType};
 use serde_json::{Value, json};
 
-use super::adjustment_brush_cmds::{ENTRIES, INDEXED_ALERT, NEW_LAYER_LABEL, STROKE_LABEL, enabled_in, starting_adjustment};
+use super::adjustment_brush_cmds::{ENTRIES, INDEXED_ALERT, NEW_LAYER_LABEL, NO_MASK_ERROR, STROKE_LABEL, enabled_in, starting_adjustment};
 use crate::Session;
 
 const CMD: &str = "paint.adjustmentBrush";
@@ -81,6 +81,26 @@ fn a_soft_dab_falls_off_like_the_reference() {
     assert!(row[7] <= 3.0 && row[0] < 128.0 && row[3] > 240.0, "{row:?}");
 }
 
+/// A layer of the chosen kind without a mask takes no stroke, rather than a second adjustment above it (#31669);
+/// another kind still makes its layer.
+#[test]
+fn a_maskless_layer_of_the_kind_gets_no_second_adjustment() {
+    let mut s = doc();
+    s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    s.execute("layer.layerMask.delete", json!({})).unwrap();
+    let before = (layer_count(&s), past(&s), active(&s).id, s.tools.foreground, s.tools.background);
+    for subtract in [false, true] {
+        let mut p = dab("invert");
+        p["subtract"] = json!(subtract);
+        let e = s.execute(CMD, p).unwrap_err().to_string();
+        assert!(e.contains(NO_MASK_ERROR), "{e}");
+        assert_eq!((layer_count(&s), past(&s), active(&s).id, s.tools.foreground, s.tools.background), before);
+        assert!(active(&s).mask.is_none());
+    }
+    let r = s.execute(CMD, dab("levels")).unwrap();
+    assert_eq!((r["created"].clone(), layer_count(&s)), (json!(true), before.0 + 1));
+}
+
 #[test]
 fn layer_names_count_per_label() {
     let mut s = doc();
@@ -130,7 +150,7 @@ fn starting_values_are_read_back_from_the_new_layer() {
         let LayerContent::Adjustment(adj) = &active(&s).content else { panic!("{}: an adjustment layer", e.kind) };
         // The entry id and the layer's own label differ for "colorVibrance" (the Vibrance layer),
         // so that one entry pins the measured starting values instead of the two labels.
-        let mut start = starting_adjustment(e.kind, ColorMode::Rgb).unwrap();
+        let mut start = starting_adjustment(e.kind, ColorMode::Rgb, SampleType::U8).unwrap();
         // The seed is each layer's own (#25442).
         if let (Adjustment::Grain { seed: start, .. }, Adjustment::Grain { seed, .. }) = (&mut start, adj) {
             *start = *seed;
@@ -147,7 +167,9 @@ fn starting_values_are_read_back_from_the_new_layer() {
 #[test]
 fn starting_values_match_the_reference() {
     let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
-    let adj = |kind: &str| starting_adjustment(kind, ColorMode::Rgb).unwrap();
+    let adj = |kind: &str| starting_adjustment(kind, ColorMode::Rgb, SampleType::U8).unwrap();
+    let light = Adjustment::Light { exposure: 0.0, contrast: 25.0, highlights: 15.0, shadows: 15.0, whites: 10.0, blacks: -10.0 };
+    assert_eq!(adj("light"), light);
     let Adjustment::Levels { master, .. } = adj("levels") else { panic!() };
     assert!(close(master.in_black * 255.0, 20.0) && close(master.in_white * 255.0, 220.0) && close(master.gamma, 1.0));
     assert!(close(master.out_black, 0.0) && close(master.out_white, 1.0));
@@ -174,8 +196,8 @@ fn starting_values_match_the_reference() {
     assert_eq!(adj("invert"), Adjustment::Invert);
     assert_eq!(adj("posterize"), Adjustment::Posterize { levels: 4 });
     assert!(matches!(adj("threshold"), Adjustment::Threshold { level } if close(level * 255.0, 128.0)));
-    let Adjustment::GradientMap { stops, reverse, dither, .. } = adj("gradientMap") else { panic!() };
-    assert_eq!((stops.first().map(|s| s.1), stops.last().map(|s| s.1), reverse, dither), (Some([0.0; 3]), Some([1.0; 3]), false, false));
+    let Adjustment::GradientMap { source: Some(source), reverse, dither, .. } = adj("gradientMap") else { panic!() };
+    assert_eq!((source.stops, source.method.as_str(), reverse, dither), (vec![(0.0, [0.0; 3]), (1.0, [1.0; 3])], "smooth", false, false));
 }
 
 #[test]
@@ -246,8 +268,8 @@ fn subtract_does_not_empty_a_new_layers_mask() {
 fn entries_grey_out_per_mode_and_depth() {
     let off = |mode, depth| -> Vec<&str> { ENTRIES.iter().map(|e| e.kind).filter(|k| !enabled_in(k, mode, depth)).collect() };
     let with = |kinds: &[&'static str]| -> Vec<&'static str> { ENTRIES.iter().map(|e| e.kind).filter(|k| kinds.contains(k)).collect() };
-    assert_eq!(off(ColorMode::Rgb, SampleType::U8), with(&["light"]));
-    assert_eq!(off(ColorMode::Rgb, SampleType::U16), with(&["light"]));
+    assert_eq!(off(ColorMode::Rgb, SampleType::U8), with(&[]));
+    assert_eq!(off(ColorMode::Rgb, SampleType::U16), with(&[]));
     assert_eq!(off(ColorMode::Rgb, SampleType::F32), with(&["colorVibrance", "clarityDehaze", "grain", "invert", "posterize", "threshold", "gradientMap"]));
     assert_eq!(
         off(ColorMode::Grayscale, SampleType::U8),
@@ -330,7 +352,7 @@ fn bad_params_are_errors_not_panics() {
     ] {
         let _ = s.execute(CMD, p.clone());
     }
-    for p in [json!({"kind": "light", "points": [[10, 10]]}), json!({"kind": "nope", "points": [[10, 10]]}), json!({"kind": "levels", "subtract": 1})] {
+    for p in [json!({"kind": "grain", "points": "x"}), json!({"kind": "nope", "points": [[10, 10]]}), json!({"kind": "levels", "subtract": 1})] {
         let n = layer_count(&s);
         assert!(s.execute(CMD, p).is_err());
         assert_eq!(layer_count(&s), n, "a refused stroke leaves no layer behind");
