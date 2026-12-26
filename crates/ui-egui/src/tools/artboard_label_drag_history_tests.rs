@@ -249,13 +249,18 @@ fn an_alt_drag_of_position_locked_boards_leaves_nothing_behind() {
     for id in ids {
         app.run("layer.setProps", json!({"layer": id, "locks": {"position": true}})).unwrap();
     }
+    // A step taken back, so that there is a Redo state for the failed drag to keep.
+    app.run("layer.setProps", json!({"layer": ids[0], "name": "Renamed"})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
     app.run("layer.select", json!({"layers": ids})).unwrap();
+    assert!(app.session.active().unwrap().history.can_redo());
     let (steps, journal, layers) = {
         let st = app.session.active().unwrap();
         (st.history.past_len(), app.session.journal.len(), st.doc.layers.len())
     };
     alt_drag_first_label(&mut app, ids[0]);
     let st = app.session.active().unwrap();
+    assert!(st.history.can_redo(), "the refused drag keeps the Redo states");
     assert_eq!((st.history.past_len(), app.session.journal.len(), st.doc.layers.len()), (steps, journal, layers));
     let mut selected = st.selected_layers().to_vec();
     selected.sort_unstable();
