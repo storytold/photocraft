@@ -225,7 +225,7 @@ fn keep_as_opened(doc: &mut Document) -> Result<()> {
     for l in doc.layers.iter_mut().filter(|l| !l.clipped && l.advanced.knockout == Knockout::Shallow) {
         l.advanced.knockout = Knockout::Deep;
     }
-    walk(&mut doc.layers, false, &mut |l, in_cut_group| {
+    walk(&mut doc.layers, canvas, false, &mut |l, in_cut_group| {
         if let LayerContent::Smart(sm) = &mut l.content
             && matches!(&sm.source, SmartSource::Linked { path } if photocraft_io::linked::embedded_payload(metadata, path).is_none())
         {
@@ -252,30 +252,69 @@ fn keep_as_opened(doc: &mut Document) -> Result<()> {
         let is_background = Some(l.id) == background;
         // A stroke is drawn over the canvas, whatever the masks of the frame say: only a group around it ends it.
         if !is_background && !in_cut_group && frame_stroke_reaches(l, canvas) {
-            enclose(l, canvas);
-            return true;
+            return Edge::Around;
         }
         // The Background is cut itself ([`open_background`]).
         let reaches = !is_background && reaches_past(l, canvas);
         let fill = matches!(l.content, LayerContent::Fill(_));
         // What is inside a group that ends at the edge ends with it, so pixels outside keep casting their shadows inside.
         // A fill has none of those: it ends itself.
-        if reaches && (!in_cut_group || fill) {
-            end_at(l, canvas);
+        if reaches && (!in_cut_group || fill) && !end_at(l, canvas) {
+            return Edge::Around;
         }
-        in_cut_group || (reaches && matches!(l.content, LayerContent::Group(_)) && l.artboard().is_none())
+        if reaches && matches!(l.content, LayerContent::Group(_)) && l.artboard().is_none() { Edge::Inside } else { Edge::Open }
     });
     failure.map_or(Ok(()), Err)
 }
 
-/// `f` for every layer of `layers` and, after it, the layers of its group. `f` says, for a group, whether what it holds
-/// is cut at the canvas edge already; it is given that of the groups around the layer.
-fn walk(layers: &mut [Layer], in_cut_group: bool, f: &mut dyn FnMut(&mut Layer, bool) -> bool) {
-    for l in layers {
-        let cut = f(l, in_cut_group);
-        if let Some(children) = l.children_mut() {
-            walk(children, cut, f);
+/// What a layer needs for the canvas edge.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    /// Nothing more. What it holds, if anything, is looked at layer by layer.
+    Open,
+    /// It is a group that ends at the edge, and what it holds ends with it.
+    Inside,
+    /// None of its masks can carry the edge: something around it has to.
+    Around,
+}
+
+/// `f` for every layer of `layers` and, after it, the layers of its group; `f` is given whether something around the layer
+/// ends at the canvas edge already: a group, or the base it is clipped to, as it shows only where that does. A layer that
+/// needs the edge around it goes into a group of its own ([`enclose`]). A Shallow knockout would stop at the bottom of
+/// that one instead of its own group's, so its own group has to end at the edge: returns whether `layers` holds such a one.
+fn walk(layers: &mut Vec<Layer>, canvas: Rect, in_cut_group: bool, f: &mut dyn FnMut(&mut Layer, bool) -> Edge) -> bool {
+    let (mut has_base, mut group_ends, mut around) = (false, false, Vec::new());
+    for (i, l) in layers.iter_mut().enumerate() {
+        let cut = in_cut_group || (l.clipped && has_base);
+        has_base |= !l.clipped;
+        let edge = f(l, cut);
+        if edge == Edge::Around {
+            if !l.clipped && l.advanced.knockout == Knockout::Shallow {
+                group_ends = true;
+            } else {
+                around.push(i);
+            }
         }
+        if let Some(children) = l.children_mut()
+            && walk(children, canvas, cut || edge != Edge::Open, f)
+            && !photocraft_compose::effects::has_effects(l)
+        {
+            // A group with effects has the edge in its masks already.
+            end_group(l, canvas);
+        }
+    }
+    // From the top, so the places below stay.
+    for i in around.into_iter().rev() {
+        enclose(layers, i, canvas);
+    }
+    group_ends
+}
+
+/// Ends a group without effects at `canvas`, in its pixel mask: the vector mask can be the shape of a frame.
+fn end_group(l: &mut Layer, canvas: Rect) {
+    match l.mask.as_mut().filter(|m| m.enabled) {
+        Some(pixel) => cut_mask(pixel, canvas),
+        None => l.mask = Some(canvas_mask(canvas)),
     }
 }
 
@@ -398,30 +437,35 @@ fn edge(canvas: Rect) -> photocraft_doc::Path {
     photocraft_vector::shapes::rect(f64::from(canvas.x0), f64::from(canvas.y0), f64::from(canvas.width()), f64::from(canvas.height()))
 }
 
-/// Puts `l` into a group that ends at `canvas`, where it was: the group takes its id, visibility and clipping, so the
-/// layer list keeps its length and order, and the layer goes inside as it is, blending and masking as before. For what
-/// none of its masks can carry the edge of: a frame's stroke, which they do not cut, and effects that a mask of its own
-/// shapes.
-fn enclose(l: &mut Layer, canvas: Rect) {
-    let mut group = Layer::group(l.name.clone(), Vec::new());
-    group.id = l.id;
-    group.visible = l.visible;
-    group.clipped = l.clipped;
+/// Puts the layer at `at` into a group that ends at `canvas`, where it was, with the layers clipped to it: they blend with
+/// it, under its effects, before it blends with what is beneath. The group takes its id and visibility, and the layers go
+/// inside as they are. For what none of the layer's masks can carry the edge of: a frame's stroke, which they do not cut,
+/// and effects that a mask of its own shapes.
+fn enclose(layers: &mut Vec<Layer>, at: usize, canvas: Rect) {
+    let Some(base) = layers.get_mut(at) else { return };
+    let mut group = Layer::group(base.name.clone(), Vec::new());
+    group.id = base.id;
+    group.visible = base.visible;
     group.vector_mask = Some(VectorMask::new(edge(canvas)));
-    let mut inner = std::mem::replace(l, group);
-    inner.id = LayerId::fresh();
-    inner.clipped = false;
-    if let Some(children) = l.children_mut() {
-        children.push(inner);
+    base.id = LayerId::fresh();
+    // Clipped here means that there is no base beneath it, and so nothing it is clipped to.
+    let alone = std::mem::take(&mut base.clipped);
+    let clipped = if alone { 0 } else { layers[at + 1..].iter().take_while(|l| l.clipped).count() };
+    group.clipped = alone;
+    let inner: Vec<Layer> = layers.drain(at..=at + clipped).collect();
+    if let Some(children) = group.children_mut() {
+        *children = inner;
     }
+    layers.insert(at, group);
 }
 
 /// Hides what `l` shows outside `canvas`, effects included, and nothing inside it: its pixels stay, as a shadow that falls
 /// inside can come from outside. The edge goes into a mask that hides the effects, which the layer does not use, or else
 /// one it uses with the edge cut into it. The compositor builds a layer's effects from its content with the masks that
 /// do not hide them, so a mask that carries the edge and shapes the effects would cut them at it: when no mask can carry
-/// it, the layer goes into a group that ends at the edge ([`enclose`]).
-fn end_at(l: &mut Layer, canvas: Rect) {
+/// it, returns false and leaves the layer as it is.
+#[must_use]
+fn end_at(l: &mut Layer, canvas: Rect) -> bool {
     let (is_fill, effects) = (matches!(l.content, LayerContent::Fill(_)), photocraft_compose::effects::has_effects(l));
     let (hides_pixel, hides_vector) = (l.advanced.layer_mask_hides_effects, l.advanced.vector_mask_hides_effects);
     // Whether the vector mask is a plain path, which the edge can be intersected into.
@@ -442,7 +486,7 @@ fn end_at(l: &mut Layer, canvas: Rect) {
                 }
             }
         }
-        return;
+        return true;
     };
     let has_pixel = l.mask.as_ref().is_some_and(|m| m.enabled);
     let intersect = |l: &mut Layer| {
@@ -459,7 +503,7 @@ fn end_at(l: &mut Layer, canvas: Rect) {
                 l.advanced.layer_mask_hides_effects = true;
             }
         }
-        return;
+        return true;
     }
     if !effects {
         if plain {
@@ -470,7 +514,7 @@ fn end_at(l: &mut Layer, canvas: Rect) {
             l.mask = Some(canvas_mask(canvas));
             l.advanced.layer_mask_hides_effects = true;
         }
-        return;
+        return true;
     }
     if !has_pixel {
         l.mask = Some(canvas_mask(canvas));
@@ -480,7 +524,7 @@ fn end_at(l: &mut Layer, canvas: Rect) {
     } else if hides_vector && !hides_pixel {
         // The vector mask hides the effects but is not a plain path, and the pixel mask shapes them: neither can take the
         // edge without cutting the effects' source or the vector mask's own shape.
-        enclose(l, canvas);
+        return false;
     } else if hides_pixel {
         // The pixel mask hides the effects: the edge goes into it, and the effects' source keeps what is outside.
         if let Some(pixel) = l.mask.as_mut() {
@@ -496,6 +540,7 @@ fn end_at(l: &mut Layer, canvas: Rect) {
         l.advanced.layer_mask_hides_effects = false;
         l.advanced.vector_mask_hides_effects = true;
     }
+    true
 }
 
 /// How far from the canvas a mask of `l` can change what shows inside it: as far as its effects reach. The compositor

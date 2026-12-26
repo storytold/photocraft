@@ -684,6 +684,44 @@ fn a_knockout_still_shows_the_background_in_before() {
     }
 }
 
+/// A layer whose masks can't take the canvas edge blends in "before" with what it blends with in the opened image: the base
+/// it is clipped to, the layers clipped to it, and what is beneath its group where it knocks out to that.
+#[test]
+fn a_layer_no_mask_of_which_takes_the_canvas_edge_blends_as_opened() {
+    let shadow = json!({"distance": 30, "size": 4, "angle": 180, "useGlobalLight": false, "opacity": 100});
+    let shadow = Effects { items: vec![crate::layer_style::effect_from_params("dropShadow", &shadow).unwrap()], enabled: true, ..Effects::default() };
+    let pixels = |at: Rect, colour: [f32; 4]| {
+        let mut layer = Layer::raster("Pixels", PixelFormat::RGBA8);
+        layer.surface_mut().unwrap().fill_rect(at, &colour);
+        layer
+    };
+    let wide = Rect::new(5, 5, 98, 55);
+    // Its soft vector mask hides its shadow, and its pixel mask shapes it.
+    let soft = |colour: [f32; 4]| {
+        let mut layer = Layer {
+            vector_mask: Some(VectorMask { feather: 4.0, ..VectorMask::new(photocraft_vector::shapes::rect(20.0, 10.0, 90.0, 40.0)) }),
+            mask: Some(LayerMask::reveal_all()),
+            effects: shadow.clone(),
+            ..pixels(Rect::new(20, 20, 65, 40), colour)
+        };
+        layer.advanced.vector_mask_hides_effects = true;
+        layer
+    };
+    let clipped = |layer: Layer| Layer { clipped: true, blend: photocraft_color::BlendMode::Multiply, ..layer };
+    let mut hole = Layer { fill_opacity: 0.0, ..soft(GREEN) };
+    hole.advanced.knockout = Knockout::Shallow;
+    let cases = [
+        ("clipped to a base", vec![pixels(wide, GREEN), clipped(soft(RED))]),
+        ("a base with a layer clipped to it", vec![soft(GREEN), clipped(pixels(wide, RED))]),
+        ("a knockout in a group", vec![pixels(wide, RED), Layer::group("Group", vec![pixels(wide, GREEN), hole])]),
+    ];
+    for (what, layers) in cases {
+        let mut doc = Document::new("page", Size::new(80, 60), ColorMode::Rgb, SampleType::U8);
+        doc.layers.extend(layers);
+        added_area_stays_transparent(what, doc, 0);
+    }
+}
+
 /// Makes the canvas of `doc`, 80 x 60, 100 wide: its "before" shows nothing in the added area and what the opened image
 /// showed in the rest, but for the `inset` columns at its right edge: a filter takes what lies beyond an edge from the
 /// canvas, which is a different one. A CMYK document keeps its inks too.
