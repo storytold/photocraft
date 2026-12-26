@@ -97,7 +97,7 @@ fn close_all(app: &mut PhotocraftApp) {
     }
 }
 
-/// The settings an empty recorded step reads (#14254); `{}` until a fill ran.
+/// The settings an empty recorded step reads (#14254); `{}` in a new profile until a fill ran.
 fn recorded_settings(app: &PhotocraftApp) -> Value {
     app.session.prefs().dialogs.get(photocraft_engine::atn_cmds::CAF_WORKSPACE_PREFS).cloned().expect("every profile has the entry")
 }
@@ -206,6 +206,7 @@ fn an_erased_sampling_area_previews_as_an_error() {
 #[test]
 fn a_failed_ok_keeps_the_workspace_open() {
     let mut app = app_with_selection();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
     open(&mut app).unwrap();
     ui(&mut app, json!({"output": "current"})).unwrap();
     let last_fill = json!({"output": "duplicate"});
@@ -213,19 +214,28 @@ fn a_failed_ok_keeps_the_workspace_open() {
     let steps = app.session.active().unwrap().history.past_len();
     app.session.execute("layer.setProps", json!({"locks": {"pixels": true}})).unwrap();
     let steps = app.session.active().unwrap().history.past_len().max(steps);
+    ui(&mut app, json!({"apply": true})).unwrap();
+    assert!(facts(&app)["error"].as_str().is_some_and(|e| e.contains("locked")), "a refused Apply reports in the panel: {}", facts(&app));
+    assert_eq!(recorded_settings(&app), last_fill, "a refused Apply remembers nothing");
+    app.caf.as_mut().unwrap().error = None;
+    app.ui.status_error = false;
     let refusal = ui(&mut app, json!({"commit": true})).unwrap_err();
     assert!(refusal.contains("locked"), "the refused OK replies with the engine's reason: {refusal}");
     assert!(app.caf.is_some(), "OK keeps the workspace open when the fill fails");
     assert!(facts(&app)["error"].as_str().is_some_and(|e| e.contains("locked")), "{}", facts(&app));
     assert!(app.ui.status_error);
     assert_eq!(app.session.active().unwrap().history.past_len(), steps, "a refused fill adds no step");
-    assert_eq!(recorded_settings(&app), last_fill, "a refused fill remembers nothing");
+    assert_eq!(recorded_settings(&app), last_fill, "a refused OK remembers nothing");
     app.session.execute("layer.setProps", json!({"locks": {"pixels": false}})).unwrap();
     let steps = app.session.active().unwrap().history.past_len().max(steps);
+    let layers = app.session.active().unwrap().doc.layers.len();
     ui(&mut app, json!({"commit": true})).unwrap();
     close_all(&mut app);
     assert!(app.caf.is_none(), "OK closes once the fill runs");
-    assert!(app.session.active().unwrap().history.past_len() > steps, "and fills");
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), layers, "Current Layer adds none");
+    let after = px(&app, layer, 100, 80);
+    assert!(after[0] < 0.9 && after[1] > 0.1 && after[3] > 0.99, "Current Layer fills the layer itself: {after:?}");
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1, "and fills once");
 }
 
 /// Undo or Redo of a sampling stroke changes what OK would fill, so it clears the error a failed OK left, as a new
@@ -282,7 +292,9 @@ fn apply_writes_the_preview_and_stays_open_and_cancel_keeps_what_was_applied() {
     assert_eq!(px(&app, layer, 100, 80)[0], 1.0, "the original layer keeps its blemish");
     let after = px(&app, top, 100, 80);
     assert!(after[0] < 0.9 || after[1] > 0.1, "the blemish is filled: {after:?}");
-    assert!((f32::from(shown.r()) / 255.0 - after[0]).abs() < 0.01 && (f32::from(shown.b()) / 255.0 - after[2]).abs() < 0.01, "preview {shown:?} vs {after:?}");
+    assert!(after[3] > 0.99, "the new layer holds the fill: {after:?}");
+    let differs = [shown.r(), shown.g(), shown.b()].iter().zip(&after).any(|(s, a)| (f32::from(*s) / 255.0 - a).abs() >= 0.01);
+    assert!(!differs, "preview {shown:?} vs {after:?}");
     assert!(!image_shows_blemish(&app), "the fill on the new layer shows");
     let steps = app.session.active().unwrap().history.past_len();
     ui(&mut app, json!({"cancel": true})).unwrap();
@@ -292,7 +304,7 @@ fn apply_writes_the_preview_and_stays_open_and_cancel_keeps_what_was_applied() {
 }
 
 /// A fill keeps its settings where an empty recorded step reads them (#14254), as the workspace's own store is out of
-/// the engine's reach.
+/// the engine's reach. The workspace Apply left open fills again, with the settings as they are then.
 #[test]
 fn apply_keeps_the_settings_for_an_empty_recorded_step() {
     let mut app = app_with_selection();
@@ -307,6 +319,13 @@ fn apply_keeps_the_settings_for_an_empty_recorded_step() {
     assert_eq!(after_apply["mirror"], true);
     let keys: Vec<&str> = after_apply.as_object().unwrap().keys().map(String::as_str).collect();
     assert_eq!(keys.len(), 7, "only the seven recorded settings: {keys:?}");
+    let layers = app.session.active().unwrap().doc.layers.len();
+    ui(&mut app, json!({"output": "duplicate"})).unwrap();
+    ui(&mut app, json!({"commit": true})).unwrap();
+    close_all(&mut app);
+    assert!(app.caf.is_none(), "OK fills after an Apply");
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), layers + 1, "Duplicate Layer adds one");
+    assert_eq!(recorded_settings(&app)["output"], "duplicate", "OK remembers too");
 }
 
 /// A background fill (the desktop app) remembers its settings once its job is applied; a job that fails or is
@@ -317,11 +336,13 @@ fn a_background_fill_remembers_its_settings_only_when_its_job_is_applied() {
     let mut app = app_with_selection();
     open(&mut app).unwrap();
     app.background_jobs = true;
+    let last_fill = json!({"output": "duplicate"});
+    app.session.edit_prefs(|p| p.dialogs.insert(photocraft_engine::atn_cmds::CAF_WORKSPACE_PREFS.into(), last_fill.clone()));
     ui(&mut app, json!({"output": "current", "colorAdaptation": "none"})).unwrap();
     let id = app.caf.as_ref().unwrap().id;
     let command = app.framework.dialogs.get_by_id::<Hosted>(id).unwrap().workspace().command();
     super::lifecycle::apply(&mut app, &command).unwrap();
-    assert_eq!(recorded_settings(&app), json!({}), "nothing is remembered while the fill runs");
+    assert_eq!(recorded_settings(&app), last_fill, "the last fill's settings stay while the fill runs");
     assert_eq!(app.jobs.caf_settings.len(), 1, "the fill runs as a background job");
     let ctx = ctx(&app);
     // No deadline of its own: a loaded runner can take over a minute for the fill, and the test runner's
@@ -439,10 +460,14 @@ fn strokes_are_painted_once_and_the_overlay_is_the_engines_sampling_area() {
         hosted(&mut app).workspace_mut().perform(FillOp::Stroke(Stroke::new(mode, f64::from(6 + (i % 4) * 3), pts))).unwrap();
     }
     pass(&mut app);
+    // Painting a stroke again would leave the mask as it is, so it is inverted for the second `take`.
     let once = app.caf.as_ref().unwrap().mask.clone();
+    let inverted: Vec<bool> = once.iter().map(|m| !m).collect();
+    app.caf.as_mut().unwrap().mask = inverted.clone();
     let ctx = ctx(&app);
     take(&mut app, &ctx);
-    assert!(app.caf.as_ref().unwrap().mask == once, "a second pass of the frame applies nothing again");
+    assert!(app.caf.as_ref().unwrap().mask == inverted, "a second pass of the frame applies nothing again");
+    app.caf.as_mut().unwrap().mask = once;
     let c = app.caf.as_ref().unwrap();
     assert_eq!((c.k, c.known.strokes.len()), (1, 40));
     let (rect, source, hole) = engine_source(&app);
@@ -613,9 +638,9 @@ fn painted(app: &PhotocraftApp) -> Vec<String> {
 }
 
 /// Picking Custom before anything is painted is how Photoshop starts it: the preview shows the image unfilled and a
-/// hint to paint with the Sampling Brush, not the fill's "custom sampling needs `area`…" refusal (#10621), and the framework
-/// draws no red "Preview failed" notice over it (FredApps on #10624). An erasing
-/// stroke paints nothing in an empty area: still the hint. The first added stroke previews the fill.
+/// hint to paint with the Sampling Brush, not the fill's "custom sampling needs `area`…" refusal (#10621), and the
+/// framework draws no red "Preview failed" notice over it (FredApps on #10624). An erasing stroke paints nothing in an
+/// empty area: still the hint. The first added stroke previews the fill, and erasing all of it brings the hint back.
 #[test]
 fn custom_sampling_with_nothing_painted_hints_instead_of_failing() {
     let mut app = app_with_selection();
@@ -637,6 +662,10 @@ fn custom_sampling_with_nothing_painted_hints_instead_of_failing() {
     ui(&mut app, json!({"stroke": {"points": [[20.0, 120.0], [60.0, 120.0]], "size": 8}})).unwrap();
     let d = settle(&mut app, |d| d["previewReady"] == json!(true));
     assert!(d["previewHint"].is_null() && d["previewError"].is_null(), "the fill previews: {d}");
+    ui(&mut app, json!({"stroke": {"points": [[20.0, 120.0], [60.0, 120.0]], "size": 8, "alt": true}})).unwrap();
+    let d = settle(&mut app, hint);
+    assert!(d["previewError"].is_null() && d["previewReady"] == json!(false), "the image shows unfilled again: {d}");
+    assert_eq!(ui(&mut app, json!({"commit": true})).unwrap_err(), format!("`commit`: {CUSTOM_HINT}"), "OK answers with the hint");
 }
 
 /// Apply and OK with nothing to sample in Custom put the hint in the status bar in the UI's language, not in the
@@ -667,7 +696,8 @@ fn custom_apply_and_ok_with_nothing_painted_show_the_translated_hint_not_an_erro
 }
 
 /// Custom's hint follows the fill area as well as the strokes: Contract uncovers a stroke and takes the hint away, and
-/// undoing it covers the stroke and brings the hint back, without anything being painted again.
+/// undoing it covers the stroke and brings the hint back, without anything being painted again. A lasso over a stroke
+/// beside the area brings it back too.
 #[test]
 fn custom_hint_follows_fill_area_changes_under_the_strokes() {
     let mut app = app_with_selection();
@@ -680,12 +710,17 @@ fn custom_hint_follows_fill_area_changes_under_the_strokes() {
     let d = settle_after(&mut app, before, |_| true);
     assert!(hint(&d) && d["previewError"].is_null(), "{d}");
     ui(&mut app, json!({"contract": 5})).unwrap();
-    let d = settle(&mut app, |d| !hint(d));
+    let d = settle(&mut app, |d| !hint(d) && d["previewReady"] == json!(true));
     assert!(d["error"].is_null() && d["previewError"].is_null(), "contracted off the stroke: {d}");
     ui(&mut app, json!({"undo": true})).unwrap();
     let d = settle(&mut app, hint);
     assert_eq!(d["strokes"].as_u64(), Some(1), "the stroke is kept: {d}");
-    assert_eq!(ui(&mut app, json!({"commit": true})).unwrap_err(), format!("`commit`: {CUSTOM_HINT}"), "OK answers with the hint");
+    ui(&mut app, json!({"stroke": {"points": [[112.0, 76.0], [112.0, 84.0]], "size": 2}})).unwrap();
+    let d = settle(&mut app, |d| !hint(d) && d["previewReady"] == json!(true));
+    assert!(d["previewError"].is_null(), "the stroke beside the area previews: {d}");
+    ui(&mut app, json!({"lasso": {"op": "add", "points": [[110.0, 70.0], [114.0, 70.0], [114.0, 90.0], [110.0, 90.0]]}})).unwrap();
+    let d = settle(&mut app, hint);
+    assert!(d["strokes"] == json!(2) && d["previewError"].is_null(), "both strokes are kept: {d}");
 }
 
 /// Custom's "nothing to sample" follows what the fill samples, the full-resolution area, not the proxy (2 document px
