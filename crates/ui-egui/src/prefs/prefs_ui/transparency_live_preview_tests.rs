@@ -69,7 +69,7 @@ fn assert_grid(h: &H, colors: [[u8; 3]; 2], pixels: f32) {
 }
 
 #[test]
-fn grid_size_and_preset_preview_until_cancel_while_gamut_stays_saved() {
+fn grid_size_and_colors_preview_until_cancel_and_apply_or_ok_keeps_them_while_gamut_stays_saved() {
     let mut h = window();
     assert_grid(&h, LIGHT, 8.0);
     let saved = h.state().session.prefs().transparency_and_gamut.clone();
@@ -93,17 +93,14 @@ fn grid_size_and_preset_preview_until_cancel_while_gamut_stays_saved() {
     assert_eq!(h.state().session.prefs().transparency_and_gamut, saved);
     assert_eq!(crate::prefs_ui::canvas_style(h.state()), gamut);
 
-    crate::dialogs::testing::cancel(h.state_mut(), dialog_id("photocraft.preferences")).unwrap();
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
     h.run_steps(3);
     assert_grid(&h, LIGHT, 8.0);
     assert!(cell_side(&h, DARK).is_none());
     assert_eq!(h.state().session.prefs().transparency_and_gamut, saved);
-}
 
-#[test]
-fn custom_grid_previews_and_apply_and_ok_keep_the_new_values() {
-    let mut h = window();
-    let saved = h.state().session.prefs().transparency_and_gamut.clone();
+    // Custom colours preview as well, and Apply keeps them.
+    open_preferences(h.state_mut(), PAGE);
     let d = draft(h.state_mut());
     d.set("transparencyAndGamut.gridColors", &CheckerColors::Custom);
     d.set("transparencyAndGamut.customLight", &"#123456");
@@ -132,6 +129,7 @@ fn custom_grid_previews_and_apply_and_ok_keep_the_new_values() {
     assert_grid(&h, CUSTOM, 4.0);
     assert_eq!(h.state().session.prefs().transparency_and_gamut, applied);
 
+    // OK keeps a preview in the one step that also closes the window.
     open_preferences(h.state_mut(), PAGE);
     draft(h.state_mut()).set("transparencyAndGamut.gridSize", &CheckerSize::Large);
     draft(h.state_mut()).set("transparencyAndGamut.gridColors", &CheckerColors::Dark);
@@ -140,6 +138,7 @@ fn custom_grid_previews_and_apply_and_ok_keep_the_new_values() {
     crate::dialogs::testing::confirm(h.state_mut(), dialog_id("photocraft.preferences")).unwrap();
     h.run_steps(3);
     assert_grid(&h, DARK, 16.0);
-    assert_eq!(h.state().session.prefs().transparency_and_gamut.grid_colors, CheckerColors::Dark);
-    assert_eq!(h.state().session.prefs().transparency_and_gamut.grid_size, CheckerSize::Large);
+    assert!(!window_open(h.state()));
+    let kept = &h.state().session.prefs().transparency_and_gamut;
+    assert_eq!((kept.colors(), kept.grid_size), (DARK, CheckerSize::Large));
 }

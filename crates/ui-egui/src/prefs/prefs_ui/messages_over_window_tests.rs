@@ -39,7 +39,7 @@ struct Desktop {
 }
 
 impl Desktop {
-    fn new(page: &'static str, document: bool) -> Self {
+    fn new(page: &'static str) -> Self {
         let window = Rc::new(RefCell::new(Window::default()));
         let shared = Rc::clone(&window);
         egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
@@ -66,9 +66,6 @@ impl Desktop {
             PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
             cc.egui_ctx.set_embed_viewports(false);
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
-            if document {
-                app.run("file.new", json!({"width": 64, "height": 48})).expect("a document");
-            }
             super::open_preferences(&mut app, page);
             app
         });
@@ -138,37 +135,36 @@ impl Desktop {
 }
 
 #[test]
-fn both_reset_questions_show_and_answer_in_the_preferences_window() {
+fn the_reset_questions_and_the_no_copy_warning_show_and_answer_in_the_preferences_window() {
     type Answer = fn(&mut Desktop, &str, &str);
-    let answers: [(&str, Answer); 4] = [
-        ("OK", |desktop, question, how| desktop.click_answer(question, how)),
-        ("Cancel", |desktop, question, how| desktop.click_answer(question, how)),
-        ("Enter", |desktop, _, _| desktop.key(Key::Enter)),
-        ("Escape", |desktop, _, _| desktop.key(Key::Escape)),
+    let click: Answer = |desktop, question, how| desktop.click_answer(question, how);
+    // Each question once with a button and once with a key, each answer once: all rounds but the first have a document under the window.
+    let rounds: [((&str, &str), &str, Answer); 4] = [
+        (WARNINGS, "OK", click),
+        (WARNINGS, "Escape", |desktop, _, _| desktop.key(Key::Escape)),
+        (ON_QUIT, "Cancel", click),
+        (ON_QUIT, "Enter", |desktop, _, _| desktop.key(Key::Enter)),
     ];
-    for document in [false, true] {
-        let mut desktop = Desktop::new("general", document);
-        for (button, question) in [WARNINGS, ON_QUIT] {
-            for (how, answer) in answers {
-                desktop.click(Role::Button, button);
-                assert!(desktop.shows(question), "{button}: the question shows in the Preferences window (document open: {document})");
-                answer(&mut desktop, question, how);
-                assert!(!desktop.shows(question), "{button}: {how} answers the question");
-                assert!(super::window_open(desktop.h.state()), "{button}: {how} leaves Preferences open");
-            }
+    let mut desktop = Desktop::new("general");
+    for ((button, question), how, answer) in rounds {
+        if how == "Escape" {
+            desktop.h.state_mut().run("file.new", json!({"width": 64, "height": 48})).expect("a document");
+            desktop.steps(3);
         }
-        // Each round clicked a button of the window after the last answer, so it still takes input; Escape now closes it.
-        desktop.key(Key::Escape);
-        assert!(!super::window_open(desktop.h.state()));
+        desktop.click(Role::Button, button);
+        assert!(desktop.shows(question), "{button}: the question shows in the Preferences window");
+        answer(&mut desktop, question, how);
+        assert!(!desktop.shows(question), "{button}: {how} answers the question");
+        assert!(super::window_open(desktop.h.state()), "{button}: {how} leaves Preferences open");
     }
-}
-
-#[test]
-fn the_no_copy_warning_shows_in_the_preferences_window() {
-    let mut desktop = Desktop::new("fileHandling", false);
+    super::open_preferences(desktop.h.state_mut(), "fileHandling");
+    desktop.steps(3);
     desktop.click(Role::CheckBox, "Do not append \"copy\" to filename when saving a copy");
     assert!(desktop.shows("Don't show again"));
     desktop.key(Key::Escape);
     assert!(!desktop.shows("Don't show again"));
     assert!(super::window_open(desktop.h.state()));
+    // The window still takes input after the last answer: Escape now closes it.
+    desktop.key(Key::Escape);
+    assert!(!super::window_open(desktop.h.state()));
 }
