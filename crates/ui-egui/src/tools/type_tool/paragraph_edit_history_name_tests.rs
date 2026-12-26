@@ -16,7 +16,7 @@ fn states_added(button: &str, edit: Option<(usize, usize)>) -> Vec<String> {
     app.run("type.create", json!({"text": "One\nTwo\nThree", "x": 300, "y": 80})).unwrap();
     let before = app.session.active().unwrap().history.entries().len();
     if let Some((caret, anchor)) = edit {
-        let ctx = crate::canvas::testing::ctx(&mut app);
+        let ctx = crate::canvas::testing::ctx(&app);
         crate::type_tool::edit_active(&mut app, &ctx).unwrap();
         let ed = app.ui.text_edit.as_mut().unwrap();
         (ed.caret, ed.anchor) = (caret, anchor);
