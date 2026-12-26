@@ -305,6 +305,8 @@ mod clipping_indicator_tests;
 mod curves_points_mode_tests;
 
 #[cfg(test)]
+mod mask_field_tooltip_tests;
+#[cfg(test)]
 mod mask_properties_tests;
 
 #[cfg(test)]
