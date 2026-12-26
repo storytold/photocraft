@@ -95,6 +95,12 @@ impl DocState {
         self.sampler_readouts.ids.get(index).and_then(|id| self.sampler_readouts.set.get(id)).copied().unwrap_or_default()
     }
 
+    /// The id of sampler `index`, which stays with that sampler as others come and go; `None` for a point that has no
+    /// id yet or is not placed.
+    pub fn sampler_id(&self, index: usize) -> Option<u32> {
+        self.sampler_readouts.ids.get(index).copied()
+    }
+
     /// The ids of the samplers, in their order.
     pub(crate) fn sampler_ids(&mut self) -> Vec<u32> {
         self.sampler_readouts.ids_for(self.color_samplers.len())

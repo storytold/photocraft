@@ -126,6 +126,31 @@ fn delete_never_removes_another_sampler_after_the_list_changes_under_the_menu() 
     assert_eq!(samplers(&app).len(), 2, "another document's sampler is not deleted");
 }
 
+/// A perspective crop that drops the menu's sampler leaves another one at its index and spot: still not this menu's
+/// sampler, so no readout row or Delete acts on it.
+#[test]
+fn a_readout_row_never_changes_another_sampler_that_took_the_menus_index_and_spot() {
+    let (mut app, ctx) = app();
+    app.run("file.new", json!({"width": 100, "height": 100})).unwrap();
+    for x in [5, 55] {
+        app.run("view.colorSamplers.add", json!({"x": x, "y": 5})).unwrap();
+    }
+    right_click(&mut app, 5.0, 5.0);
+    assert_eq!(app.ui.canvas_tool_menu.as_ref().and_then(|m| m.sampler), Some(0));
+    let original_menu = app.ui.canvas_tool_menu.clone().unwrap();
+    assert!(crate::canvas_tool_menu::entry_enabled(&app, &original_menu, "colorSampler.readout.hsl"));
+    app.run("image.perspectiveCrop", json!({"corners": [[50, 0], [100, 0], [100, 100], [50, 100]]})).unwrap();
+    assert_eq!(samplers(&app), [[5.5, 5.5]], "the other sampler stands where the first did");
+    for row in ["colorSampler.readout.hsl", SAMPLER_DELETE] {
+        assert!(!crate::canvas_tool_menu::entry_enabled(&app, &original_menu, row), "{row}");
+    }
+    crate::canvas_tool_menu::close_stale(&mut app);
+    assert!(app.ui.canvas_tool_menu.is_none(), "the menu closes");
+    crate::canvas_tool_menu::choose(&mut app, &ctx, "colorSampler.readout.hsl");
+    let listed = app.run("view.colorSamplers.list", json!({})).unwrap();
+    assert_eq!(listed["samplers"][0]["mode"], "actual", "the kept sampler's readout is not changed");
+}
+
 /// A stale index, a non-finite point, or no document at all: `sampler_at` answers `None`, and a
 /// Delete then changes nothing and never panics.
 #[test]

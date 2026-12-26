@@ -111,11 +111,12 @@ pub struct CanvasToolMenu {
     /// `None` off a sampler, where every row is greyed.
     #[serde(default)]
     pub sampler: Option<usize>,
-    /// Where that sampler was when the menu opened: the active document's index and the sampler's
-    /// position. Once a control command deletes, moves or renumbers samplers, or another document
-    /// becomes active, the index may name a different sampler, so the menu closes and Delete greys.
+    /// Which sampler that was when the menu opened: the active document's index, the sampler's
+    /// position and its id (`None` while it has none). Once a control command deletes, moves or renumbers
+    /// samplers, or another document becomes active, the index may name a different sampler, so the menu closes
+    /// and its rows grey. The id tells two samplers apart that meet at the same index and position.
     #[serde(default)]
-    pub sampler_at: Option<(usize, [f64; 2])>,
+    pub sampler_at: Option<(usize, [f64; 2], Option<u32>)>,
     /// The Eyedropper's menu (#11747): the composite colour under the right-click, averaged with
     /// the Sample Size, which its Copy Color rows put on the clipboard. `None` over transparency.
     #[serde(default)]
@@ -1588,12 +1589,17 @@ fn crop_target(app: &PhotocraftApp) -> Option<MenuTarget> {
     crate::crop_ui::frame(app).map(|f| MenuTarget::CropFrame([f.rect.x0, f.rect.y0, f.rect.x1, f.rect.y1, f.angle]))
 }
 
-/// Does the Color Sampler menu's index still name the sampler it opened on, in the same document?
-/// `true` off a sampler, where there is nothing to go stale.
+/// Does the Color Sampler menu's index still name the sampler it opened on (same position and id), in the same
+/// document? `true` off a sampler, where there is nothing to go stale.
 fn sampler_current(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
     let Some(i) = menu.sampler else { return true };
-    let now = app.session.active_index().zip(app.session.active().and_then(|d| d.color_samplers.get(i).copied()));
-    now.is_some() && now == menu.sampler_at
+    now_sampler_at(app, i).is_some_and(|now| Some(now) == menu.sampler_at)
+}
+
+/// The active document's index, and sampler `i`'s position and id there.
+fn now_sampler_at(app: &PhotocraftApp, i: usize) -> Option<(usize, [f64; 2], Option<u32>)> {
+    let doc = app.session.active()?;
+    Some((app.session.active_index()?, *doc.color_samplers.get(i)?, doc.sampler_id(i)))
 }
 
 /// Is `menu` the Color Sampler's own menu (not the pasteboard or guide menu opened with it)?
@@ -2732,7 +2738,7 @@ fn capture(app: &mut PhotocraftApp, menu: &mut CanvasToolMenu, doc: [f64; 2], po
     });
     if menu.tool == Tool::ColorSampler {
         menu.sampler = crate::analysis::sampler_at(app, doc); // PLAN: assumed name `analysis::sampler_at` (tools-w53)
-        menu.sampler_at = menu.sampler.and_then(|i| Some((app.session.active_index()?, *app.session.active()?.color_samplers.get(i)?)));
+        menu.sampler_at = menu.sampler.and_then(|i| now_sampler_at(app, i));
     }
 }
 

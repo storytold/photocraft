@@ -87,7 +87,12 @@ pub(super) fn reading(doc: &Document, pos: [f64; 2], sample: &Sample, reader: &R
             ("rgb", json!([value(sample.rgba[0]), value(sample.rgba[1]), value(sample.rgba[2])]))
         }
         SamplerMode::Gray => {
-            let gray = convert::rgb_to_gray(rgb);
+            // The 32-bit range keeps a 32-bit document's values above 1, so its gray is taken from the unclipped channels.
+            let gray = if readout.range == SamplerRange::Bits32 {
+                convert::rgb_to_gray([0, 1, 2].map(|i| if sample.rgba[i].is_finite() { sample.rgba[i] } else { 0.0 }))
+            } else {
+                convert::rgb_to_gray(rgb)
+            };
             // An 8-bit document's gray is one of its 256 levels: the red 220, 30, 30 is level 87, which is 11180 of 32768.
             let gray = if doc.depth == SampleType::U8 { (gray * 255.0).round() / 255.0 } else { gray };
             // Ink in the 8-bit range, but the gray value itself in the others.

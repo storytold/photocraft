@@ -102,6 +102,23 @@ fn a_picked_mode_and_range_change_only_that_samplers_values() {
     assert_eq!(s.active().unwrap().history.past_len(), steps, "no History step");
 }
 
+/// A 32-bit Grayscale document's value above white stays visible in the 32-bit range; the 8-bit range still clips.
+#[test]
+fn a_32_bit_grayscale_reading_keeps_values_above_white() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 4, "height": 4, "mode": "grayscale", "depth": 32})).unwrap();
+    s.edit("Fill", |doc, _| {
+        doc.layers[0].surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 4, 4), &[2.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("view.colorSamplers.add", json!({"x": 1, "y": 1})).unwrap();
+    set(&mut s, json!({"index": 0, "mode": "gray", "range": 32}));
+    assert_eq!(values(&mut s, 0), json!([2.0]));
+    set(&mut s, json!({"index": 0, "range": 8}));
+    assert_eq!(values(&mut s, 0), json!([0]));
+}
+
 /// The readout belongs to the sampler, not to its number: it follows it when others go, and Undo does not take it back.
 #[test]
 fn a_readout_stays_with_its_sampler() {
