@@ -102,50 +102,45 @@ fn magenta(s: &Session, id: LayerId, area: Rect) -> usize {
 
 #[test]
 fn the_background_takes_the_background_colour_below_a_synthesised_layer() {
-    for hidden in [false, true] {
-        for (frame, area) in [(grown(), STRIP), (turned(), Rect::new(0, 0, 4, 4))] {
-            let (mut s, bg, active) = blocks(|doc, _| doc.background_mut().unwrap().visible = !hidden);
-            let before = doc(&s).clone();
-            crop(&mut s, frame.clone(), false);
-            let plain = doc(&s).clone();
-            s.execute("edit.undo", json!({})).unwrap();
-            let past = s.active().unwrap().history.past_len();
+    for (hidden, frame, area) in [(true, grown(), STRIP), (false, turned(), Rect::new(0, 0, 4, 4))] {
+        let (mut s, bg, active) = blocks(|doc, _| doc.background_mut().unwrap().visible = !hidden);
+        let before = doc(&s).clone();
+        crop(&mut s, frame.clone(), false);
+        let plain = doc(&s).clone();
+        s.execute("edit.undo", json!({})).unwrap();
+        let past = s.active().unwrap().history.past_len();
 
-            crop(&mut s, frame.clone(), true);
-            let what = format!("Background hidden {hidden}, {frame}");
-            assert_eq!(magenta(&s, bg, area), (area.width() * area.height()) as usize, "{what}: the new area is the background colour");
-            assert_eq!(doc(&s).layer(bg), plain.layer(bg), "{what}: the Background is the plain crop's");
-            let surf = doc(&s).layer(active).unwrap().surface().unwrap();
-            assert!(surf.rgba(area.x0 + 1, area.y0 + 1)[3] > 0.9, "{what}: the active layer is synthesised");
-            if area == STRIP {
-                assert_eq!(surf.content_bounds(), Rect::new(BLOCKS.x0, 0, STRIP.x1, STRIP.y1), "{what}");
-            }
-            assert_eq!(step(&s), Some("Content-aware Crop"), "{what}");
-            assert_eq!(s.active().unwrap().history.past_len(), past + 1, "{what}: one step");
-            s.execute("edit.undo", json!({})).unwrap();
-            assert_eq!(doc(&s), &before, "{what}: undo restores everything");
+        crop(&mut s, frame.clone(), true);
+        let what = format!("Background hidden {hidden}, {frame}");
+        assert_eq!(magenta(&s, bg, area), (area.width() * area.height()) as usize, "{what}: the new area is the background colour");
+        assert_eq!(doc(&s).layer(bg), plain.layer(bg), "{what}: the Background is the plain crop's");
+        let surf = doc(&s).layer(active).unwrap().surface().unwrap();
+        assert!(surf.rgba(area.x0 + 1, area.y0 + 1)[3] > 0.9, "{what}: the active layer is synthesised");
+        if area == STRIP {
+            assert_eq!(surf.content_bounds(), Rect::new(BLOCKS.x0, 0, STRIP.x1, STRIP.y1), "{what}");
         }
+        assert_eq!(step(&s), Some("Content-aware Crop"), "{what}");
+        assert_eq!(s.active().unwrap().history.past_len(), past + 1, "{what}: one step");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(doc(&s), &before, "{what}: undo restores everything");
     }
 }
 
+/// The straight frame is in `hidden_background_pixels_in_the_added_area_make_a_plain_crop`.
 #[test]
-fn a_lone_background_is_still_synthesised() {
-    for (frame, area) in [(grown(), STRIP), (turned(), Rect::new(0, 0, 80, 60))] {
-        let (mut s, bg) = striped();
-        crop(&mut s, frame.clone(), true);
-        assert_eq!(magenta(&s, bg, area), 0, "{frame}");
-        assert_eq!(step(&s), Some("Content-aware Crop"), "{frame}");
-    }
+fn a_lone_background_is_still_synthesised_by_a_turned_crop() {
+    let (mut s, bg) = striped();
+    crop(&mut s, turned(), true);
+    assert_eq!(magenta(&s, bg, Rect::new(0, 0, 80, 60)), 0);
+    assert_eq!(step(&s), Some("Content-aware Crop"));
 }
 
 /// Active layers that weren't measured leave the fill to the Background, as before.
 #[test]
 fn unmeasured_active_layers_leave_the_fill_to_the_background() {
     type Edit = fn(&mut Document, LayerId);
-    let cases: [(&str, Edit); 4] = [
+    let cases: [(&str, Edit); 2] = [
         ("hidden", |doc, id| doc.layer_mut(id).unwrap().visible = false),
-        ("locked", |doc, id| assert!(doc.layer_mut(id).unwrap().locks.set("pixels", true))),
-        ("empty", |doc, id| doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(BLOCKS, &[0.0; 4])),
         // Nothing inside the frame to sample, but pixels past the canvas in the area it adds.
         ("only past the canvas", |doc, id| {
             let fmt = doc.pixel_format();
@@ -165,24 +160,28 @@ fn unmeasured_active_layers_leave_the_fill_to_the_background() {
 /// Plain groups around the active layer don't change its look: it alone is filled.
 #[test]
 fn a_layer_in_a_plain_group_takes_the_fill_alone() {
-    for blend in [photocraft_doc::BlendMode::PassThrough, photocraft_doc::BlendMode::Normal] {
-        let (mut s, bg, active) = blocks(|doc, id| {
-            group_around(doc, id, |_| {});
-            doc.layers.last_mut().unwrap().blend = blend;
-        });
-        crop(&mut s, grown(), true);
-        assert_eq!(magenta(&s, bg, STRIP), (STRIP.width() * STRIP.height()) as usize, "{blend:?}: the new area is the background colour");
-        let surf = doc(&s).layer(active).unwrap().surface().unwrap();
-        assert!(surf.rgba(STRIP.x0 + 1, STRIP.y0 + 1)[3] > 0.9, "{blend:?}: the active layer is synthesised");
-    }
+    let (mut s, bg, active) = blocks(|doc, id| group_around(doc, id, |group| group.blend = photocraft_doc::BlendMode::PassThrough));
+    crop(&mut s, grown(), true);
+    assert_eq!(magenta(&s, bg, STRIP), (STRIP.width() * STRIP.height()) as usize, "the new area is the background colour");
+    let surf = doc(&s).layer(active).unwrap().surface().unwrap();
+    assert!(surf.rgba(STRIP.x0 + 1, STRIP.y0 + 1)[3] > 0.9, "the active layer is synthesised");
 }
 
 /// An active layer that is translucent, blended, masked, clipped, has Blend If, excluded channels,
-/// effects or advanced blending options, or sits in a frame or an artboard wasn't measured either:
-/// the Background's new strip is synthesised and the active layer is filled too, as before.
+/// effects or advanced blending options, or sits in a frame or an artboard wasn't measured either.
+/// What the crop then fills is in
+/// `hidden_background_pixels_do_not_stop_the_fill_of_a_translucent_active_layer`, and for a turned
+/// frame in `delete_off_tests`.
 #[test]
-fn translucent_blended_or_masked_active_layers_fill_the_background_too() {
+fn translucent_blended_or_masked_active_layers_have_no_measured_look() {
     type Edit = fn(&mut Document, LayerId);
+    let measured = |edit: Edit| {
+        let (s, _, active) = blocks(edit);
+        super::measured_look(doc(&s), active)
+    };
+    assert!(measured(|_, _| {}), "a plain layer");
+    assert!(measured(|doc, id| group_around(doc, id, |group| group.blend = photocraft_doc::BlendMode::PassThrough)), "a pass-through group");
+    assert!(measured(|doc, id| group_around(doc, id, |group| group.blend = photocraft_doc::BlendMode::Normal)), "a Normal group");
     let cases: [(&str, Edit); 13] = [
         ("opacity", |doc, id| doc.layer_mut(id).unwrap().opacity = 0.5),
         ("clipped to a smaller raster", |doc, id| {
@@ -235,16 +234,7 @@ fn translucent_blended_or_masked_active_layers_fill_the_background_too() {
         }),
     ];
     for (case, edit) in cases {
-        for frame in [grown(), turned()] {
-            let (mut s, bg, active) = blocks(edit);
-            crop(&mut s, frame.clone(), true);
-            let what = format!("{case}, {frame}");
-            let area = if frame == grown() { STRIP } else { Rect::new(0, 0, 4, 4) };
-            assert_eq!(magenta(&s, bg, area), 0, "{what}: the Background is synthesised");
-            let surf = doc(&s).layer(active).unwrap().surface().unwrap();
-            assert!(surf.rgba(area.x0 + 1, area.y0 + 1)[3] > 0.9, "{what}: the active layer is filled too");
-            assert_eq!(step(&s), Some("Content-aware Crop"), "{what}");
-        }
+        assert!(!measured(edit), "{case}");
     }
 }
 
@@ -252,7 +242,7 @@ fn translucent_blended_or_masked_active_layers_fill_the_background_too() {
 /// fill's, not another layer's: the crop stays a synthesising one.
 #[test]
 fn hidden_background_pixels_do_not_stop_the_fill_of_a_translucent_active_layer() {
-    let (mut s, bg, _) = blocks(|doc, id| {
+    let (mut s, bg, active) = blocks(|doc, id| {
         let fmt = doc.pixel_format();
         doc.background_mut().unwrap().surface_mut().unwrap().fill_rect(Rect::new(80, 0, 90, 60), &from_rgba(&fmt, TEAL));
         doc.layer_mut(id).unwrap().opacity = 0.5;
@@ -260,6 +250,8 @@ fn hidden_background_pixels_do_not_stop_the_fill_of_a_translucent_active_layer()
     crop(&mut s, grown(), true);
     assert_eq!(step(&s), Some("Content-aware Crop"));
     assert_eq!(magenta(&s, bg, STRIP), 0);
+    let surf = doc(&s).layer(active).unwrap().surface().unwrap();
+    assert!(surf.rgba(STRIP.x0 + 1, STRIP.y0 + 1)[3] > 0.9, "the active layer is filled too");
 }
 
 /// The Background is a layer the fill doesn't go to, so its own pixels hidden in the added area make

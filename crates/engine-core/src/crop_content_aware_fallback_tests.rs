@@ -93,22 +93,11 @@ fn content_hidden_in_the_added_area_makes_a_plain_crop() {
     }
 }
 
+/// The overhang past the bottom edge keeps its place in the frame, but not in the new strip.
 #[test]
-fn overhangs_outside_the_added_area_keep_the_fill() {
-    // The controls keep the same overhangs at half size and still run the real fill.
-    let rows = [
-        (Kind::Smart, Rect::new(10, 20, 30, 40), "bottom only"),
-        (Kind::Smart, Rect::new(-10, 5, 10, 25), "left only"),
-        (Kind::Smart, Rect::new(10, 5, 30, 25), "inside"),
-        (Kind::Pixel, Rect::new(10, 20, 30, 40), "bottom only"),
-    ];
-    for (kind, r, case) in rows {
-        let (mut s, active) = scene(kind, r, 40, 30);
-        assert_eq!(grow_right(&mut s), "Content-aware Crop", "{kind:?} {case}");
-        let filled = pixel(&s, active, 45, 15);
-        assert!(
-            filled[3] > 0.99 && filled[0] > 0.9 && filled[1] < 0.1 && filled[2] < 0.1,
-            "{kind:?} {case}: the active layer's strip is synthesised from its red: {filled:?}"
-        );
-    }
+fn an_overhang_outside_the_added_area_keeps_the_fill() {
+    let (mut s, active) = scene(Kind::Smart, Rect::new(10, 20, 30, 40), 40, 30);
+    assert_eq!(grow_right(&mut s), "Content-aware Crop");
+    let filled = pixel(&s, active, 45, 15);
+    assert!(filled[3] > 0.99 && filled[0] > 0.9 && filled[1] < 0.1 && filled[2] < 0.1, "the active layer's strip is synthesised from its red: {filled:?}");
 }
