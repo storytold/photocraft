@@ -152,15 +152,33 @@ pub(crate) fn wave(src: &Image, out: Rect, ctx: &Ctx, w: WaveSpec) -> Vec<f32> {
         })
         .collect();
     let b = ctx.bounds;
-    remap(src, out, ctx, edge_of(w.undefined), |x, y| {
+    // Wave wraps the sample position first, then repeats the last pixel across
+    // the fractional part of the seam. Other distortions wrap each tap instead.
+    let wrap = w.undefined == UndefinedAreas::Wrap;
+    let edge = if wrap { Edge::Repeat } else { edge_of(w.undefined) };
+    remap(src, out, ctx, edge, |x, y| {
         let (lx, ly) = (x - b.x0 as f32, y - b.y0 as f32);
         let (mut dx, mut dy) = (0.0, 0.0);
         for &(len, amp, p1, p2) in &gens {
             dx += amp * shape(w.wave_type, std::f32::consts::TAU * ly / len + p1);
             dy += amp * shape(w.wave_type, std::f32::consts::TAU * lx / len + p2);
         }
-        (x + dx / n as f32, y + dy / n as f32)
+        let (sx, sy) = (x + dx / n as f32, y + dy / n as f32);
+        if wrap { (wave_coordinate(sx, b.x0, b.width()), wave_coordinate(sy, b.y0, b.height())) } else { (sx, sy) }
     })
+}
+
+fn wave_coordinate(position: f32, start: i32, length: u32) -> f32 {
+    let first = start as f32 + 0.5;
+    let offset = position - first;
+    // A round-off error just before the first centre must not jump to the last.
+    if offset.abs() <= f32::EPSILON * first.abs().max(1.0) {
+        first
+    } else if offset >= 0.0 && offset < length as f32 {
+        position
+    } else {
+        first + offset.rem_euclid(length.max(1) as f32)
+    }
 }
 
 pub(crate) fn ripple(src: &Image, out: Rect, ctx: &Ctx, amount: f32, size: RippleSize) -> Vec<f32> {
