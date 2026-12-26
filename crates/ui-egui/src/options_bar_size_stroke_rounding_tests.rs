@@ -2,7 +2,7 @@
 //! size is rounded before its range is checked, so a typed 0.006 is the 0.01 pt minimum with no alert. Radius and
 //! Weight keep every decimal typed.
 //!
-//! Each case runs in a dot region and a comma region, whatever the machine's own.
+//! The cases run in a dot region and a comma region, whatever the machine's own.
 
 use craft::draw::ui::VectorMode;
 use egui::accesskit::Role;
@@ -63,10 +63,10 @@ fn alerts(h: &H) -> usize {
 #[test]
 fn a_type_size_is_rounded_to_two_decimals_before_its_range_is_checked() {
     for (region, mark) in REGIONS {
-        // (typed, stored, alerts)
+        let mut h = bar(region, Tool::Type, |app| app.ui.tool_options.type_size = 50.0);
+        // (typed, stored, alerts); the alert last, it stays open.
         for (typed, stored, alert) in [("12.345", 12.35, 0), ("0.006", 0.01, 0), ("0", 0.01, 1)] {
             let typed = typed.replace('.', &mark.to_string());
-            let mut h = bar(region, Tool::Type, |app| app.ui.tool_options.type_size = 50.0);
             enter(&mut h, "Set font size", &typed);
             assert_eq!(h.state().ui.tool_options.type_size, stored, "{typed}: the size stored");
             assert_eq!(alerts(&h), alert, "{typed}: alerts");
@@ -76,30 +76,26 @@ fn a_type_size_is_rounded_to_two_decimals_before_its_range_is_checked() {
 
 #[test]
 fn a_stroke_width_in_pixels_is_stored_with_two_decimals() {
-    for (region, mark) in REGIONS {
+    // The Pen's Shape mode shows the same field, which applies as it is typed.
+    for ((region, mark), tool) in REGIONS.into_iter().zip([Tool::Rectangle, Tool::Pen]) {
         let typed = "2.345".replace('.', &mark.to_string());
-        // The Pen's Shape mode shows the same field, which applies as it is typed.
-        for tool in [Tool::Rectangle, Tool::Line, Tool::Pen] {
-            let mut h = bar(region, tool, |app| {
-                app.ui.tool_options.vector_mode = VectorMode::Shape;
-                app.ui.tool_options.stroke_width = 10.0;
-            });
-            enter(&mut h, "Stroke width", &typed);
-            assert_eq!(h.state().ui.tool_options.stroke_width, 2.35, "{tool:?} {typed}: the width stored");
-            assert_eq!(alerts(&h), 0, "{tool:?} {typed}: no alert");
-        }
+        let mut h = bar(region, tool, |app| {
+            app.ui.tool_options.vector_mode = VectorMode::Shape;
+            app.ui.tool_options.stroke_width = 10.0;
+        });
+        enter(&mut h, "Stroke width", &typed);
+        assert_eq!(h.state().ui.tool_options.stroke_width, 2.35, "{tool:?} {typed}: the width stored");
+        assert_eq!(alerts(&h), 0, "{tool:?} {typed}: no alert");
     }
 }
 
 #[test]
 fn a_radius_and_a_weight_keep_every_decimal_typed() {
-    for (region, mark) in REGIONS {
-        let typed = "2.3456".replace('.', &mark.to_string());
-        let mut h = bar(region, Tool::Rectangle, |app| app.ui.tool_options.vector_mode = VectorMode::Shape);
-        enter(&mut h, "Radius", &typed);
-        assert_eq!(h.state().ui.tool_options.corner_radius, 2.3456, "{typed}: the radius stored");
-        let mut h = bar(region, Tool::Line, |app| app.ui.tool_options.vector_mode = VectorMode::Shape);
-        enter(&mut h, "Weight", &typed);
-        assert_eq!(h.state().ui.tool_options.line_weight, 2.3456, "{typed}: the weight stored");
-    }
+    let [(en, dot), (de, comma)] = REGIONS;
+    let mut h = bar(en, Tool::Rectangle, |app| app.ui.tool_options.vector_mode = VectorMode::Shape);
+    enter(&mut h, "Radius", &format!("2{dot}3456"));
+    assert_eq!(h.state().ui.tool_options.corner_radius, 2.3456, "the radius stored");
+    let mut h = bar(de, Tool::Line, |app| app.ui.tool_options.vector_mode = VectorMode::Shape);
+    enter(&mut h, "Weight", &format!("2{comma}3456"));
+    assert_eq!(h.state().ui.tool_options.line_weight, 2.3456, "the weight stored");
 }

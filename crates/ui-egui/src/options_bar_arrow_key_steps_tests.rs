@@ -89,65 +89,43 @@ fn ctrl() -> Modifiers {
 /// (Selection Brush).
 const PERCENT_FIELDS: [(Tool, &str); 3] = [(Tool::Brush, "Opacity"), (Tool::CloneStamp, "Opacity"), (Tool::SelectionBrush, "Opacity")];
 
+/// Shift+Up and Shift+Down add ten to the value as it is and clamp, Alt+Up steps like Up, and Ctrl with an arrow and the
+/// page keys change nothing.
 #[test]
-fn shift_arrows_add_ten_to_the_value_as_it_is_and_the_range_clamps() {
+fn whole_percent_fields_step_by_one_and_ten_and_ignore_ctrl_and_the_page_keys() {
     for (tool, label) in PERCENT_FIELDS {
         let mut h = bar(tool);
-        set(&mut h, label, "53");
-        assert_eq!(shown(&h, label), 53.0, "{tool:?} {label} typed 53");
-        press(&mut h, Modifiers::SHIFT, Key::ArrowUp);
-        assert_eq!(shown(&h, label), 63.0, "{tool:?} {label}: 53, Shift+Up");
-        set(&mut h, label, "57");
-        press(&mut h, Modifiers::SHIFT, Key::ArrowDown);
-        assert_eq!(shown(&h, label), 47.0, "{tool:?} {label}: 57, Shift+Down");
-        set(&mut h, label, "98");
-        press(&mut h, Modifiers::SHIFT, Key::ArrowUp);
-        assert_eq!(shown(&h, label), 100.0, "{tool:?} {label}: 98, Shift+Up clamps");
-        set(&mut h, label, "3");
-        press(&mut h, Modifiers::SHIFT, Key::ArrowDown);
-        assert_eq!(shown(&h, label), 1.0, "{tool:?} {label}: 3, Shift+Down clamps");
-    }
-    // The step reaches the tool, not only the field.
-    let mut h = bar(Tool::Brush);
-    set(&mut h, "Opacity", "53");
-    press(&mut h, Modifiers::SHIFT, Key::ArrowUp);
-    assert_eq!((h.state().session.tools.brush.opacity * 100.0).round(), 63.0, "the brush holds 63 %");
-}
+        let mut step = |typed: &str, mods: Modifiers, key: Key, expected: f64| {
+            set(&mut h, label, typed);
+            press(&mut h, mods, key);
+            assert_eq!(shown(&h, label), expected, "{tool:?} {label}: {typed}, {mods:?} {key:?}");
+        };
+        step("53", Modifiers::SHIFT, Key::ArrowUp, 63.0);
+        step("57", Modifiers::SHIFT, Key::ArrowDown, 47.0);
+        step("98", Modifiers::SHIFT, Key::ArrowUp, 100.0);
+        step("3", Modifiers::SHIFT, Key::ArrowDown, 1.0);
 
-#[test]
-fn alt_arrows_step_a_whole_number_field_like_the_plain_arrows() {
-    let mut seen = Vec::new();
-    for (tool, label) in PERCENT_FIELDS {
-        let mut h = bar(tool);
-        set(&mut h, label, "50");
-        press(&mut h, Modifiers::ALT, Key::ArrowUp);
-        seen.push((tool, shown(&h, label)));
-    }
-    // Alt+Up is also a popup slider's close key: the Brush's and Selection Brush's Opacity have one.
-    assert!(seen.iter().all(|(_, up)| *up == 51.0), "50, Alt+Up gives 51: {seen:?}");
-    // Alt+Down on a field without a popup slider (it opens the slider where there is one).
-    let mut h = bar(Tool::CloneStamp);
-    set(&mut h, "Opacity", "50");
-    press(&mut h, Modifiers::ALT, Key::ArrowDown);
-    assert_eq!(shown(&h, "Opacity"), 49.0, "Clone Stamp 50, Alt+Down");
-}
-
-#[test]
-fn ctrl_arrows_and_the_page_keys_change_nothing() {
-    for (tool, label) in PERCENT_FIELDS {
-        let mut h = bar(tool);
         set(&mut h, label, "51");
-        press(&mut h, ctrl(), Key::ArrowUp);
-        assert_eq!(shown(&h, label), 51.0, "{tool:?} {label}: 51, Ctrl+Up");
-        press(&mut h, ctrl(), Key::ArrowDown);
-        assert_eq!(shown(&h, label), 51.0, "{tool:?} {label}: 51, Ctrl+Down");
-        press(&mut h, Modifiers::NONE, Key::PageUp);
-        assert_eq!(shown(&h, label), 51.0, "{tool:?} {label}: 51, Page Up");
-        press(&mut h, Modifiers::NONE, Key::PageDown);
-        assert_eq!(shown(&h, label), 51.0, "{tool:?} {label}: 51, Page Down");
+        for (mods, key) in [(ctrl(), Key::ArrowUp), (ctrl(), Key::ArrowDown), (Modifiers::NONE, Key::PageUp), (Modifiers::NONE, Key::PageDown)] {
+            press(&mut h, mods, key);
+            assert_eq!(shown(&h, label), 51.0, "{tool:?} {label}: 51, {mods:?} {key:?}");
+        }
         // The plain arrow still steps: the field had the keys.
         press(&mut h, Modifiers::NONE, Key::ArrowUp);
         assert_eq!(shown(&h, label), 52.0, "{tool:?} {label}: 51, Up");
+        if tool == Tool::Brush {
+            assert_eq!((h.state().session.tools.brush.opacity * 100.0).round(), 52.0, "the step reaches the brush, not only the field");
+        }
+
+        // Alt+Down opens the popup slider of a field that has one; the Clone Stamp's has none. Alt+Up is that slider's
+        // close key as well, so it comes last.
+        if tool == Tool::CloneStamp {
+            press(&mut h, Modifiers::ALT, Key::ArrowDown);
+            assert_eq!(shown(&h, label), 51.0, "{tool:?} {label}: 52, Alt+Down");
+        }
+        set(&mut h, label, "50");
+        press(&mut h, Modifiers::ALT, Key::ArrowUp);
+        assert_eq!(shown(&h, label), 51.0, "{tool:?} {label}: 50, Alt+Up");
     }
 }
 

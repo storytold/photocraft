@@ -39,6 +39,13 @@ fn point(tool: Tool, at: i32) -> [f64; 2] {
     if tool == Tool::SingleRowMarquee { [350.0, at] } else { [at, 350.0] }
 }
 
+/// The next case of a shared app, without the selection of the one before.
+fn deselect(app: &mut PhotocraftApp) {
+    if app.session.active().unwrap().doc.selection.is_some() {
+        app.run("select.deselect", json!({})).unwrap();
+    }
+}
+
 /// Clicks line `at`, scrolled to the middle of the canvas so the press is not off its edge.
 fn click(app: &mut PhotocraftApp, at: i32, mods: Modifiers) {
     let [x, y] = point(app.ui.tool, at);
@@ -75,13 +82,15 @@ fn beside(tool: Tool, zoom: f32) -> &'static [i32] {
 #[test]
 fn clicks_beside_layer_and_canvas_lines_select_the_line_under_the_pointer() {
     for tool in TOOLS {
+        let mut app = app(tool, 1.0);
         for (zoom, background) in [(1.0, false), (2.0, false), (1.0, true)] {
+            app.ui.views[0].zoom = zoom;
+            if background {
+                let id = app.session.active().unwrap().doc.background().unwrap().id;
+                app.run("layer.select", json!({"layer": id.0})).unwrap();
+            }
             for &at in beside(tool, zoom) {
-                let mut app = app(tool, zoom);
-                if background {
-                    let id = app.session.active().unwrap().doc.background().unwrap().id;
-                    app.run("layer.select", json!({"layer": id.0})).unwrap();
-                }
+                deselect(&mut app);
                 click(&mut app, at, Modifiers::NONE);
                 assert_eq!(lines(&app), [at], "{tool:?} at zoom {zoom}, Background active: {background}");
             }
@@ -91,8 +100,10 @@ fn clicks_beside_layer_and_canvas_lines_select_the_line_under_the_pointer() {
 
 #[test]
 fn a_drag_selects_the_line_at_its_release() {
+    let mut app = app(Tool::SingleColumnMarquee, 1.0);
     for (tool, from, to) in [(Tool::SingleColumnMarquee, 322, 98), (Tool::SingleColumnMarquee, 322, 298), (Tool::SingleRowMarquee, 322, 248)] {
-        let mut app = app(tool, 1.0);
+        deselect(&mut app);
+        app.ui.tool = tool;
         let m = Modifiers::NONE;
         let ([x, y], [to_x, to_y]) = (point(tool, from), point(tool, to));
         app.ui.views[0].center = [x.midpoint(to_x) as f32, y.midpoint(to_y) as f32];
@@ -136,10 +147,11 @@ fn clicks_with_a_selection_act_on_the_line_under_the_pointer() {
 #[test]
 fn guides_and_the_visible_grid_still_pull() {
     for (tool, orientation, guide) in [(Tool::SingleColumnMarquee, "vertical", 500), (Tool::SingleRowMarquee, "horizontal", 450)] {
+        let mut app = app(tool, 1.0);
+        app.run("view.newGuide", json!({"orientation": orientation, "position": guide})).unwrap();
         for at in [guide - 5, guide + 5] {
             for inside in [false, true] {
-                let mut app = app(tool, 1.0);
-                app.run("view.newGuide", json!({"orientation": orientation, "position": guide})).unwrap();
+                deselect(&mut app);
                 if inside {
                     select_part(&mut app);
                 }
@@ -147,9 +159,9 @@ fn guides_and_the_visible_grid_still_pull() {
                 assert_eq!(lines(&app), [guide], "{tool:?}: a click on {at}, inside a selection: {inside}");
             }
         }
-    }
-    for tool in TOOLS {
-        let mut app = app(tool, 1.0);
+
+        app.run("view.clearGuides", json!({})).unwrap();
+        deselect(&mut app);
         app.run(
             "prefs.set",
             json!({"values": {"guidesGridAndSlices.gridUnit": "pixels", "guidesGridAndSlices.gridlineEvery": 120.0, "guidesGridAndSlices.subdivisions": 3}}),

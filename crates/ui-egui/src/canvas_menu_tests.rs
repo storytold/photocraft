@@ -215,17 +215,11 @@ fn alt_right_click_with_the_move_tool_reads_press_time_and_latched_alt() {
     tap(&mut h, at, Modifiers::NONE, false);
     assert!(!is_open(&h, Popup::Layers), "latched Alt: no menu");
     assert_eq!(h.state().session.active().unwrap().active_layer, Some(color), "latched Alt picks the layer");
-}
+    h.state_mut().ui.shell.latched = Default::default();
 
-/// #10447 review: a quick Alt+right-click whose press, Alt release and button release all land in
-/// one frame still reads the Alt carried by the press event, not the frame's (already released) Alt.
-#[test]
-fn alt_right_click_with_the_move_tool_reads_alt_from_a_same_frame_press() {
-    let mut h = harness(Tool::Move, false, 1.0);
-    let color = h.state().session.active().unwrap().active_layer.unwrap();
-    let bg = h.state().session.active().unwrap().doc.layers.first().unwrap().id;
-    let at = fractional_point(&h, 1.0);
-    h.state_mut().run("layer.select", json!({"layer": bg.0})).unwrap();
+    // #10447 review: press, Alt release and button release all in one frame. The press event's Alt counts, not the
+    // frame's (already released) Alt.
+    select_bg(&mut h);
     h.event(Event::ModifiersChanged(Modifiers::NONE));
     h.event(Event::PointerMoved(at));
     h.run_steps(2);
@@ -234,19 +228,12 @@ fn alt_right_click_with_the_move_tool_reads_alt_from_a_same_frame_press() {
     h.run_steps(3);
     assert!(!is_open(&h, Popup::Layers), "Alt on the press event: no menu");
     assert_eq!(h.state().session.active().unwrap().active_layer, Some(color), "Alt on the press event picks the layer");
-}
 
-/// #10447 review (mirror case): Alt that goes down after the right button, in the press's own frame,
-/// is not Alt+right-click even though the frame's modifiers end with Alt: the plain right-click
-/// opens the layer menu and the selection is unchanged. Released in that frame or a later one.
-#[test]
-fn alt_after_the_right_press_in_the_same_frame_is_a_plain_right_click() {
-    let mut h = harness(Tool::Move, false, 1.0);
-    let bg = h.state().session.active().unwrap().doc.layers.first().unwrap().id;
-    let at = fractional_point(&h, 1.0);
+    // The mirror case: Alt that goes down after the button, in the press's own frame, is a plain right-click, released in
+    // that frame or a later one.
     for release_later in [false, true] {
         h.state_mut().ui.canvas_tool_menu = None;
-        h.state_mut().run("layer.select", json!({"layer": bg.0})).unwrap();
+        select_bg(&mut h);
         h.event(Event::ModifiersChanged(Modifiers::NONE));
         h.event(Event::PointerMoved(at));
         h.run_steps(2);

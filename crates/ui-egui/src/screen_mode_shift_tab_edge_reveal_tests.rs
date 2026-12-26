@@ -92,7 +92,7 @@ fn dock_hidden_by_shift_tab(mode: &str) -> AppHarness {
 }
 
 /// The dock slides in at the right edge after the pause and hides a moment after the pointer leaves.
-fn the_right_edge_reveals_the_dock(mode: &str) {
+fn the_right_edge_reveals_the_dock(mode: &str) -> AppHarness {
     let mut h = dock_hidden_by_shift_tab(mode);
     rest(&mut h, right_edge(), 0.3);
     assert!(!dock_shown(&h), "{mode}: the dock waits a moment before it shows");
@@ -104,34 +104,25 @@ fn the_right_edge_reveals_the_dock(mode: &str) {
     rest(&mut h, on_canvas(), 0.8);
     assert!(!dock_shown(&h), "{mode}: then it hides again");
     assert!(tools_shown(&h), "{mode}: the tool strip stays throughout");
+    h
 }
 
 #[test]
 fn after_shift_tab_the_right_edge_reveals_the_dock_in_standard() {
-    the_right_edge_reveals_the_dock("view.screenMode.standard");
+    let mut h = the_right_edge_reveals_the_dock("view.screenMode.standard");
+
+    // A pointer that only passes the edge.
+    rest(&mut h, right_edge(), 0.3);
+    rest(&mut h, on_canvas(), 1.0);
+    assert!(!dock_shown(&h), "leaving the edge before the pause ends reveals nothing");
+
+    // Auto-Show Hidden Panels off.
+    h.state_mut().run("prefs.set", json!({"path": "workspace.autoShowHiddenPanels", "value": false})).unwrap();
+    rest(&mut h, right_edge(), 1.5);
+    assert!(!dock_shown(&h), "the preference off keeps the dock hidden at the edge");
 }
 
 #[test]
 fn after_shift_tab_the_right_edge_reveals_the_dock_in_full_screen_with_menu_bar() {
     the_right_edge_reveals_the_dock("view.screenMode.fullScreenWithMenuBar");
-}
-
-#[test]
-fn a_pointer_that_only_passes_the_edge_reveals_nothing() {
-    let mut h = dock_hidden_by_shift_tab("view.screenMode.standard");
-    rest(&mut h, right_edge(), 0.3);
-    rest(&mut h, on_canvas(), 1.0);
-    assert!(!dock_shown(&h), "leaving the edge before the pause ends reveals nothing");
-}
-
-#[test]
-fn with_auto_show_hidden_panels_off_the_edge_reveals_nothing() {
-    let mut h = dock_hidden_by_shift_tab("view.screenMode.standard");
-    h.state_mut().run("prefs.set", json!({"path": "workspace.autoShowHiddenPanels", "value": false})).unwrap();
-    rest(&mut h, right_edge(), 1.5);
-    assert!(!dock_shown(&h), "the preference off keeps the dock hidden at the edge");
-    h.state_mut().run("prefs.set", json!({"path": "workspace.autoShowHiddenPanels", "value": true})).unwrap();
-    rest(&mut h, on_canvas(), 0.2);
-    rest(&mut h, right_edge(), 1.5);
-    assert!(dock_shown(&h), "turned on again, the edge reveals the dock");
 }

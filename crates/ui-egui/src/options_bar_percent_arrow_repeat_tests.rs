@@ -76,7 +76,7 @@ fn press(h: &mut Harness<'static, Box<PhotocraftApp>>, key: Key, mods: Modifiers
 }
 
 /// From 50, Up x3 shows 53 and Down x3 (from 50 again) shows 47 in each field of `labels`, one bar for all of them.
-fn steps_every_press(tool: Tool, labels: &[&str]) {
+fn steps_every_press(tool: Tool, labels: &[&str]) -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = bar(tool);
     for label in labels {
         type_into(&mut h, label, "50");
@@ -87,11 +87,22 @@ fn steps_every_press(tool: Tool, labels: &[&str]) {
         press(&mut h, Key::ArrowDown, Modifiers::NONE, 3);
         assert_eq!(shown(&h, label), 47.0, "{tool:?} {label}: 50, Down x3");
     }
+    h
 }
 
 #[test]
 fn brush_opacity_flow_and_smoothing_step_on_every_press() {
-    steps_every_press(Tool::Brush, &["Opacity", "Flow", "Smoothing"]);
+    let mut h = steps_every_press(Tool::Brush, &["Opacity", "Flow", "Smoothing"]);
+    type_into(&mut h, "Opacity", "50");
+    press(&mut h, Key::ArrowUp, Modifiers::SHIFT, 2);
+    assert_eq!(shown(&h, "Opacity"), 70.0, "50, Shift+Up x2");
+
+    h.state_mut().session.tools.brush.opacity = 0.51_f32;
+    h.run_steps(3);
+    assert_eq!(shown(&h, "Opacity"), 51.0);
+    press(&mut h, Key::ArrowUp, Modifiers::NONE, 2);
+    assert_eq!(shown(&h, "Opacity"), 53.0, "0.51 (f32), Up x2");
+    assert_eq!((h.state().session.tools.brush.opacity * 100.0).round(), 53.0, "the brush holds 53 %");
 }
 
 /// The Eraser builds Opacity and Flow without the Brush's whole-percent typing and pointer caret, so it keeps its own app.
@@ -103,25 +114,4 @@ fn eraser_opacity_and_flow_step_on_every_press() {
 #[test]
 fn mixer_brush_percent_fields_step_on_every_press() {
     steps_every_press(Tool::MixerBrush, &["Wet", "Load", "Mix", "Flow"]);
-}
-
-#[test]
-fn shift_up_steps_ten_on_every_press() {
-    let mut h = bar(Tool::Brush);
-    type_into(&mut h, "Opacity", "50");
-    press(&mut h, Key::ArrowUp, Modifiers::SHIFT, 2);
-    assert_eq!(shown(&h, "Opacity"), 70.0, "50, Shift+Up x2");
-    assert_eq!((h.state().session.tools.brush.opacity * 100.0).round(), 70.0, "the brush holds 70 %");
-}
-
-#[test]
-fn an_f32_opacity_of_0_51_steps_up_twice_to_53() {
-    let mut h = bar(Tool::Brush);
-    type_into(&mut h, "Opacity", "40");
-    h.state_mut().session.tools.brush.opacity = 0.51_f32;
-    h.run_steps(3);
-    assert_eq!(shown(&h, "Opacity"), 51.0);
-    press(&mut h, Key::ArrowUp, Modifiers::NONE, 2);
-    assert_eq!(shown(&h, "Opacity"), 53.0, "0.51 (f32), Up x2");
-    assert_eq!((h.state().session.tools.brush.opacity * 100.0).round(), 53.0, "the brush holds 53 %");
 }

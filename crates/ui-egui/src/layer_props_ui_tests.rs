@@ -72,9 +72,12 @@ fn control_click(h: &mut Harness<'static, Box<PhotocraftApp>>, params: serde_jso
 /// finishes the new Type layer before locking it, as the person's own click does.
 #[test]
 fn a_control_channel_lock_all_click_commits_a_new_type_name_first() {
+    let mut h = app();
+    craft::ui::runtime::windows::WindowHost::of(&h.ctx).keep_access_trees();
     for by_label in [true, false] {
-        let mut h = app();
-        craft::ui::runtime::windows::WindowHost::of(&h.ctx).keep_access_trees();
+        // The second round in a document of its own: the first one's type layer is locked.
+        h.state_mut().run("file.new", json!({"width": 64, "height": 64, "background": "white"})).unwrap();
+        h.run_steps(3);
         let id = typing_hi(&mut h);
         let params = if by_label {
             json!({"label": "Lock all"})
@@ -92,42 +95,27 @@ fn a_control_channel_lock_all_click_commits_a_new_type_name_first() {
     }
 }
 
-/// An injected Lock all click the automation gate refuses leaves the Type session open and the layer unlocked.
+/// An injected Lock all click leaves the Type session open and the layer unlocked when the automation gate or a
+/// command-only automation policy refuses it.
 #[test]
-fn a_lock_all_click_the_automation_gate_refuses_keeps_the_type_session() {
+fn a_refused_lock_all_click_keeps_the_type_session() {
     fn deny_props(id: &str, _: &serde_json::Value) -> Result<(), photocraft_engine::EngineError> {
         if id == "layer.setProps" { Err(photocraft_engine::EngineError::Other("refused".into())) } else { Ok(()) }
     }
     let mut h = app();
-    h.state_mut().services.automation_authorize = Some(deny_props);
     craft::ui::runtime::windows::WindowHost::of(&h.ctx).keep_access_trees();
     let id = typing_hi(&mut h);
-    control_click(&mut h, json!({"label": "Lock all"}));
+    for gate in [true, false] {
+        let services = &mut h.state_mut().services;
+        services.automation_authorize = if gate { Some(deny_props) } else { None };
+        services.automation_command = if gate { None } else { Some(Box::new(deny_props)) };
+        control_click(&mut h, json!({"label": "Lock all"}));
 
-    let state = h.state();
-    let layer = state.session.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).unwrap();
-    assert!(state.ui.text_edit.is_some(), "the refused lock ends no Type session");
-    assert!(!layer.locks.all, "the refused lock does not apply");
-}
-
-/// A command-only automation policy that refuses the lock also leaves the Type session open and the layer unlocked.
-#[test]
-fn a_lock_all_click_the_command_policy_refuses_keeps_the_type_session() {
-    let mut h = app();
-    h.state_mut().services.automation_command =
-        Some(Box::new(
-            |id: &str, _: &serde_json::Value| {
-                if id == "layer.setProps" { Err(photocraft_engine::EngineError::Other("refused".into())) } else { Ok(()) }
-            },
-        ));
-    craft::ui::runtime::windows::WindowHost::of(&h.ctx).keep_access_trees();
-    let id = typing_hi(&mut h);
-    control_click(&mut h, json!({"label": "Lock all"}));
-
-    let state = h.state();
-    let layer = state.session.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).unwrap();
-    assert!(state.ui.text_edit.is_some(), "the refused lock ends no Type session");
-    assert!(!layer.locks.all, "the refused lock does not apply");
+        let state = h.state();
+        let layer = state.session.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).unwrap();
+        assert!(state.ui.text_edit.is_some(), "gate {gate}: the refused lock ends no Type session");
+        assert!(!layer.locks.all, "gate {gate}: the refused lock does not apply");
+    }
 }
 
 /// The Layers panel's lock buttons change every selected layer (as do blend mode, Opacity and
@@ -146,28 +134,6 @@ fn the_layers_panel_locks_every_selected_layer() {
     let locked = |id: u64| st.doc.layer(photocraft_doc::LayerId(id)).unwrap().locks.all;
     assert!(locked(extra) && locked(ids[1]), "both selected layers lock");
     assert!(!locked(ids[0]), "the unselected Background doesn't");
-}
-
-/// The panel's Lock all locks every selected layer.
-#[test]
-fn lock_all_locks_every_selected_layer() {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::studio());
-        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
-        app.save_theme(&crate::theme::AppTheme::studio()).unwrap();
-        app.ui.theme = crate::theme::AppTheme::studio();
-        app.run("file.new", json!({"width": 64, "height": 64, "background": "white"})).unwrap();
-        app
-    });
-    let a = h.state_mut().run("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
-    let b = h.state_mut().run("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
-    h.state_mut().run("layer.select", json!({"layer": a, "mode": "add"})).unwrap();
-    h.run_steps(4);
-    h.get_by_label("Lock all").click();
-    h.run_steps(3);
-    let st = h.state().session.active().unwrap();
-    let locked = |id: u64| st.doc.layer(photocraft_doc::LayerId(id)).unwrap().locks.all;
-    assert!(locked(a) && locked(b), "both selected layers lock");
 }
 
 /// The Background, selected with other layers, is left out of their change (Opacity here)
