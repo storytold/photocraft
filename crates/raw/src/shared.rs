@@ -45,6 +45,7 @@ fn gain_map(op: &craft_raw::Opcode) -> Option<GainMap> {
         origin_h: origin[1],
         map_planes: *map_planes as usize,
         gains: gains.clone(),
+        order: 0,
     })
 }
 
@@ -60,15 +61,69 @@ fn polynomial(op: &craft_raw::Opcode) -> Option<MapPolynomial> {
         row_pitch: area.row_pitch as usize,
         col_pitch: area.col_pitch as usize,
         coefficients: coefficients.clone(),
+        order: 0,
     })
 }
 
-fn gain_maps(image: &craft_raw::RawImage) -> Vec<GainMap> {
-    image.opcodes.list1.iter().chain(&image.opcodes.list2).chain(&image.opcodes.list3).filter_map(gain_map).collect()
+/// One axis of an OpcodeList1 area, moved from stored-image coordinates to the active-area
+/// coordinates development uses: the end shifts by the active area's origin, and the start
+/// shifts to the first row or column at or after that origin the pitch selects, so a pitch
+/// above 1 keeps its phase. An area ending at or before the origin becomes empty.
+fn shift_axis(start: usize, end: usize, origin: usize, pitch: usize) -> (usize, usize) {
+    let pitch = pitch.max(1);
+    let start = if start >= origin {
+        start - origin
+    } else {
+        // The first selected position at or after `origin`, relative to it.
+        (pitch - (origin - start) % pitch) % pitch
+    };
+    (start, end.saturating_sub(origin))
 }
 
-fn polynomials(image: &craft_raw::RawImage) -> Vec<MapPolynomial> {
-    image.opcodes.list1.iter().chain(&image.opcodes.list2).chain(&image.opcodes.list3).filter_map(polynomial).collect()
+/// The gain maps and polynomials development applies, each in list and entry
+/// order among themselves and numbered by `order` across both kinds, so a gain
+/// map listed before a polynomial is not executed after it. OpcodeList2/3 areas
+/// are already in active-area coordinates; a leftover OpcodeList1 opcode (one
+/// decode did not apply to the stored codes) is in stored-image coordinates, so
+/// its area is shifted and a gain map's points, placed relative to the stored
+/// image, are re-placed relative to the active area.
+fn corrections(image: &craft_raw::RawImage) -> (Vec<GainMap>, Vec<MapPolynomial>) {
+    let a = image.active_area;
+    let (mut gain_maps, mut polynomials, mut order) = (Vec::new(), Vec::new(), 0);
+    for (list, leftover) in [(&image.opcodes.list1, true), (&image.opcodes.list2, false), (&image.opcodes.list3, false)] {
+        for op in list {
+            if let Some(mut m) = gain_map(op) {
+                if leftover {
+                    (m.top, m.bottom) = shift_axis(m.top, m.bottom, a.y, m.row_pitch);
+                    (m.left, m.right) = shift_axis(m.left, m.right, a.x, m.col_pitch);
+                    if a.width > 0 && a.height > 0 {
+                        // Multiply by the stored-to-active ratio before subtracting the
+                        // normalized offset: `origin * stored` overflows for a huge finite
+                        // origin even when the active area is the whole stored image,
+                        // where the ratio is 1 and the map must pass through unchanged.
+                        let ratio_v = image.height as f64 / a.height as f64;
+                        m.origin_v = m.origin_v * ratio_v - a.y as f64 / a.height as f64;
+                        m.spacing_v *= ratio_v;
+                        let ratio_h = image.width as f64 / a.width as f64;
+                        m.origin_h = m.origin_h * ratio_h - a.x as f64 / a.width as f64;
+                        m.spacing_h *= ratio_h;
+                    }
+                }
+                m.order = order;
+                order += 1;
+                gain_maps.push(m);
+            } else if let Some(mut p) = polynomial(op) {
+                if leftover {
+                    (p.top, p.bottom) = shift_axis(p.top, p.bottom, a.y, p.row_pitch);
+                    (p.left, p.right) = shift_axis(p.left, p.right, a.x, p.col_pitch);
+                }
+                p.order = order;
+                order += 1;
+                polynomials.push(p);
+            }
+        }
+    }
+    (gain_maps, polynomials)
 }
 
 /// Apply the OpcodeList1 GainMap and MapPolynomial opcodes of integer data to the stored codes,
@@ -204,8 +259,7 @@ fn warnings(image: &craft_raw::RawImage) -> Vec<String> {
 
 /// Convert a validated craft-raw image into the app's neutral processing model.
 pub(crate) fn adapt(image: craft_raw::RawImage) -> Sensor {
-    let gain_maps = gain_maps(&image);
-    let polynomials = polynomials(&image);
+    let (gain_maps, polynomials) = corrections(&image);
     let warps = warps(&image);
     let warnings = warnings(&image);
     let white = [0, 1, 2].map(|i| image.white.get(i).or_else(|| image.white.first()).copied().unwrap_or(65535.0));
@@ -392,5 +446,70 @@ mod tests {
         image.opcodes.list3.clear();
         image.opcodes.list2 = vec![warp];
         assert!(warnings(&image).iter().any(|w| w.contains("not applied")));
+    }
+
+    /// A leftover OpcodeList1 opcode is handed to development, which reads areas in
+    /// active-area coordinates, so adapt moves its stored-image area there: one over the
+    /// masked rows alone becomes empty instead of landing on the first active rows, a
+    /// pitched area keeps its phase, and a gain map's points are re-placed relative to
+    /// the active area. An OpcodeList2 area is already active-relative and stays put.
+    #[test]
+    fn a_leftover_opcode_list1_area_moves_to_active_area_coordinates() {
+        let area = |top, bottom, row_pitch| craft_raw::opcodes::Area { top, left: 0, bottom, right: 64, plane: 0, planes: 1, row_pitch, col_pitch: 1 };
+        let poly = |top, bottom, row_pitch| craft_raw::Opcode::MapPolynomial { area: area(top, bottom, row_pitch), coefficients: vec![0.0, 2.0] };
+        let mut image = raw_image();
+        image.active_area = craft_raw::Rect { x: 16, y: 16, width: 32, height: 32 };
+        image.opcodes.list1 = vec![
+            poly(15, 20, 2),
+            poly(0, 2, 1),
+            craft_raw::Opcode::GainMap {
+                area: area(0, 64, 1),
+                points_v: 2,
+                points_h: 2,
+                spacing: [1.0, 1.0],
+                origin: [0.0, 0.0],
+                map_planes: 1,
+                gains: vec![2.0; 4],
+            },
+        ];
+        image.opcodes.list2 = vec![poly(15, 20, 2)];
+        let sensor = adapt(image);
+        let (pitched, masked, list2) = (&sensor.polynomials[0], &sensor.polynomials[1], &sensor.polynomials[2]);
+        assert_eq!((pitched.top, pitched.bottom, pitched.left, pitched.right), (1, 4, 0, 48), "stored rows 17 and 19 are active rows 1 and 3");
+        assert!(pitched.covers(0, 1, 0) && !pitched.covers(0, 0, 0), "the pitch phase survives the shift");
+        assert_eq!(masked.bottom, 0, "an area over masked rows alone covers no active row");
+        assert!(!masked.covers(0, 0, 0));
+        assert_eq!((list2.top, list2.bottom), (15, 20), "OpcodeList2 areas are not shifted");
+        let map = &sensor.gain_maps[0];
+        assert_eq!((map.top, map.bottom, map.left, map.right), (0, 48, 0, 48));
+        assert_eq!((map.origin_v, map.spacing_v, map.origin_h, map.spacing_h), (-0.5, 2.0, -0.5, 2.0), "points re-placed on the active area");
+    }
+
+    /// A full-frame leftover List1 gain map passes through unchanged, however huge
+    /// its finite origin and spacing: rescaling by the stored size first would
+    /// overflow the origin to infinity. Corrections are also numbered across
+    /// kinds in list and entry order, so development can execute that order.
+    #[test]
+    fn a_full_frame_leftover_gain_map_is_unchanged_and_corrections_keep_list_order() {
+        let area = || craft_raw::opcodes::Area { top: 0, left: 0, bottom: 64, right: 64, plane: 0, planes: 1, row_pitch: 1, col_pitch: 1 };
+        let gain = craft_raw::Opcode::GainMap {
+            area: area(),
+            points_v: 2,
+            points_h: 2,
+            spacing: [1e308, 1e308],
+            origin: [-1e307, -1e307],
+            map_planes: 1,
+            gains: vec![1.0, 1.0, 2.0, 2.0],
+        };
+        let poly = craft_raw::Opcode::MapPolynomial { area: area(), coefficients: vec![0.0, 0.0, 1.0] };
+        let mut image = raw_image();
+        image.active_area = craft_raw::Rect { x: 0, y: 0, width: 64, height: 64 };
+        image.opcodes.list1 = vec![gain, poly.clone()];
+        image.opcodes.list2 = vec![poly];
+        let sensor = adapt(image);
+        let map = &sensor.gain_maps[0];
+        assert_eq!((map.origin_v, map.spacing_v, map.origin_h, map.spacing_h), (-1e307, 1e308, -1e307, 1e308), "unchanged, not infinite");
+        assert_eq!(map.order, 0, "the List1 gain map is listed first");
+        assert_eq!(sensor.polynomials.iter().map(|p| p.order).collect::<Vec<_>>(), [1, 2], "then the List1 and List2 polynomials");
     }
 }
