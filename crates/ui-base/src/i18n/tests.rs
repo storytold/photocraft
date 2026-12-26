@@ -525,3 +525,29 @@ fn language_cache_separates_catalogs_and_keys() {
     with_language(second, || assert_eq!(cache.get_or_build(1, || t("All").to_owned()), "second"));
     with_language(first, || assert_eq!(cache.get_or_build(1, || "unexpected rebuild".to_owned()), "first"));
 }
+
+#[test]
+fn mongolian_is_registered_and_resolves_embedded_locales() {
+    assert!(LANGUAGES.iter().any(|l| l.code == "mn"));
+    let Some(mn) = Lang::from_code("mn") else {
+        eprintln!("skipped: Mongolian catalog not embedded");
+        return;
+    };
+    for tag in ["mn", "MN", "mn-MN", "mn-Cyrl-MN", "mn_MN.UTF-8"] {
+        assert_eq!(lang_from_tag(tag), Some(mn), "{tag}");
+        assert_eq!(Lang::from_pref(tag), mn, "{tag}");
+    }
+    assert_eq!(mn.name(), "Монгол");
+    assert!(mn.complete_menus());
+    assert_eq!(mn.dir(), Dir::Ltr);
+    assert_eq!(tr(mn, "untranslated test label"), "untranslated test label");
+    super::system::with_system_tags(&["mn-MN"], || assert_eq!(system_lang(), mn));
+}
+
+#[test]
+fn mongolian_counted_nouns_use_the_same_wording_in_both_cldr_forms() {
+    let mn = fixture_lang("mn", "@id\tlanguage.name\tМонгол\n@plural\t{n} layer|{n} layers\t{n} давхарга|{n} давхарга\n");
+    for n in [0, 1, 2, 21, 100, u64::MAX] {
+        assert_eq!(trn(mn, n, "{n} layer", "{n} layers"), format!("{n} давхарга"));
+    }
+}

@@ -86,6 +86,26 @@ fn request(h: &mut Harness<'_, Box<PhotocraftApp>>, p: Value) -> Result<Value, S
     settle(h);
     Ok(inspect(h))
 }
+
+#[test]
+fn mongolian_raw_develop_switch_preserves_edits() {
+    use egui_kittest::kittest::Queryable;
+    use photocraft_ui_egui::i18n::{Lang, tr};
+
+    let Some(mn) = Lang::from_code("mn") else { return };
+    assert_ne!(tr(mn, "Exposure"), tr(Lang::EN, "Exposure"));
+    let mut h = fixture(AppTheme::pro());
+    let initial = inspect(&h);
+    let edited = request(&mut h, json!({"ui":{"set":{"exposure":0.5}}})).unwrap();
+    assert_ne!(initial["params"], edited["params"]);
+    for lang in [Lang::EN, mn, Lang::EN] {
+        h.state_mut().run("prefs.set", json!({"path":"interface.language","value":lang.code()})).unwrap();
+        h.run_steps(4);
+        assert!(h.query_all_by_label(tr(lang, "Exposure")).next().is_some(), "{}", lang.code());
+        assert_eq!(inspect(&h)["params"], edited["params"]);
+    }
+}
+
 /// A harness on a `width` x `height` document filled with `color`, Camera Raw closed.
 fn plain_app(width: u32, height: u32, color: &'static str) -> Harness<'static, Box<PhotocraftApp>> {
     app_harness(AppTheme::pro(), false, move |app| {
