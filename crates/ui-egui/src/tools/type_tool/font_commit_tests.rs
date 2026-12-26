@@ -213,203 +213,183 @@ fn global_commit_clears_hover_before_preview_can_expand_to_the_whole_layer() {
     assert_eq!(styles(&shown, id), saved(&h, id), "the first committed frame shows real runs, not a full-layer hover preview");
 }
 
+/// The app with a text layer `content` in an edit session, the caret at `caret` and no window: a font picked in the family
+/// field at a caret is `apply`'s, which the first test connects to the field.
+fn caret_at(content: &str, caret: usize) -> (Box<PhotocraftApp>, LayerId) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 240, "height": 160})).unwrap();
+    app.sync_views();
+    app.ui.tool = crate::state::Tool::Type;
+    app.run("type.create", json!({"text": content, "font": FONTS[0], "size": 18})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    let ctx = app.ctx().clone();
+    super::edit_active(&mut app, &ctx).unwrap();
+    let e = app.ui.text_edit.as_mut().unwrap();
+    (e.anchor, e.caret) = (caret, caret);
+    (app, id)
+}
+
+/// Picks the other font for the characters typed next at the caret.
+fn choose_at_caret(app: &mut PhotocraftApp) {
+    super::apply(app, json!({"font": FONTS[1]}), None);
+    assert_eq!(super::insertion_style::pending(app).expect("a pending font at the caret").style.font_family, FONTS[1]);
+}
+
+fn doc(app: &PhotocraftApp) -> &Document {
+    &app.session.active().unwrap().doc
+}
+
+/// The font family of each character of layer `id`.
+fn fonts_of(app: &PhotocraftApp, id: LayerId) -> Vec<String> {
+    families(&styles(doc(app), id))
+}
+
 /// The pending caret style goes with a caret move, a cancel, an undo and a document switch.
 #[test]
 fn caret_style_is_discarded_by_navigation_cancel_undo_and_document_switch() {
-    for action in ["navigation", "cancel", "undo", "document-switch"] {
-        let (mut h, id) = fixture(0, "abcdef");
-        select(&mut h, [3, 3]);
-        h.run();
-        choose(&mut h, FONTS[1], "enter");
-        match action {
-            "navigation" => {
-                surrender_focus(&mut h);
-                key(h.state_mut(), Key::ArrowLeft);
-                h.run();
-                key(h.state_mut(), Key::ArrowRight);
-                h.run();
-                super::host::type_text(h.state_mut(), "Z");
-                assert!(families(&saved(&h, id)).iter().all(|f| f == FONTS[0]));
-            }
-            "cancel" => {
-                super::cancel(h.state_mut());
-                assert!(h.state().ui.type_insertion_style.is_none());
-            }
-            "undo" => {
-                h.state_mut().run("type.setStyle", json!({"layer": id.0, "range": [0, 1], "font": FONTS[1]})).unwrap();
-                assert!(h.state_mut().session.undo());
-                assert!(super::insertion_style::pending(h.state()).is_none());
-            }
-            _ => {
-                h.state_mut().run("file.new", json!({"width": 80, "height": 60})).unwrap();
-                super::end_if_left(h.state_mut());
-                h.state_mut().session.set_active(0);
-                h.run();
-                assert!(h.state().ui.type_insertion_style.is_none());
-            }
-        }
-    }
+    let (mut app, id) = caret_at("abcdef", 3);
+    // The editor shows and takes the keyboard.
+    crate::canvas::testing::frame(&mut app);
+    choose_at_caret(&mut app);
+    key(&mut app, Key::ArrowLeft);
+    key(&mut app, Key::ArrowRight);
+    assert_eq!(app.ui.text_edit.as_ref().unwrap().caret, 3, "the caret is back where the font was chosen");
+    super::host::type_text(&mut app, "Z");
+    assert_eq!(fonts_of(&app, id), [FONTS[0]; 7]);
+
+    choose_at_caret(&mut app);
+    app.run("type.setStyle", json!({"layer": id.0, "range": [0, 1], "font": FONTS[1]})).unwrap();
+    assert!(app.session.undo());
+    assert!(super::insertion_style::pending(&app).is_none(), "undo");
+
+    choose_at_caret(&mut app);
+    super::cancel(&mut app);
+    assert!(app.ui.type_insertion_style.is_none(), "cancel");
+
+    let ctx = app.ctx().clone();
+    super::edit_active(&mut app, &ctx).unwrap();
+    let e = app.ui.text_edit.as_mut().unwrap();
+    e.anchor = e.caret;
+    choose_at_caret(&mut app);
+    app.run("file.new", json!({"width": 80, "height": 60})).unwrap();
+    super::end_if_left(&mut app);
+    app.session.set_active(0);
+    assert!(app.ui.type_insertion_style.is_none(), "a document switch");
 }
 
 /// Delete keeps the pending caret font where the caret stays; Backspace, which moves the caret, is the next test's.
 #[test]
 fn delete_preserves_the_pending_caret_font() {
-    let (mut h, id) = fixture(0, "abcdef");
-    select(&mut h, [3, 3]);
-    h.run();
-    choose(&mut h, FONTS[1], "enter");
-    surrender_focus(&mut h);
-    key(h.state_mut(), Key::Delete);
-    h.run();
-    assert!(super::insertion_style::pending(h.state()).is_some());
-    super::host::type_text(h.state_mut(), "Z");
-    h.run();
-    assert_eq!(families(&saved(&h, id)), [FONTS[0], FONTS[0], FONTS[0], FONTS[1], FONTS[0], FONTS[0]]);
+    let (mut app, id) = caret_at("abcdef", 3);
+    crate::canvas::testing::frame(&mut app);
+    choose_at_caret(&mut app);
+    key(&mut app, Key::Delete);
+    assert!(super::insertion_style::pending(&app).is_some());
+    super::host::type_text(&mut app, "Z");
+    assert_eq!(styles(doc(&app), id)["text"], "abcZef");
+    assert_eq!(fonts_of(&app, id), [FONTS[0], FONTS[0], FONTS[0], FONTS[1], FONTS[0], FONTS[0]]);
 }
 
 #[test]
 fn backspace_keeps_the_chosen_font_and_inherits_metrics_from_the_new_neighbor() {
-    let (mut h, id) = fixture(0, "ABC");
-    h.state_mut().run("type.setStyle", json!({"layer": id.0, "range": [1, 2], "size": 48, "baselineShift": 9})).unwrap();
-    select(&mut h, [2, 2]);
-    h.run();
-    choose(&mut h, FONTS[1], "enter");
-    surrender_focus(&mut h);
-    key(h.state_mut(), Key::Backspace);
-    h.run();
-    let (shown, _) = super::options_bar::styles_at(h.state()).unwrap();
+    let (mut app, id) = caret_at("ABC", 2);
+    app.run("type.setStyle", json!({"layer": id.0, "range": [1, 2], "size": 48, "baselineShift": 9})).unwrap();
+    crate::canvas::testing::frame(&mut app);
+    choose_at_caret(&mut app);
+    key(&mut app, Key::Backspace);
+    let (shown, _) = super::options_bar::styles_at(&app).unwrap();
     assert_eq!((shown.size_pt, shown.baseline_shift_pt), (18.0, 0.0));
-    super::host::type_text(h.state_mut(), "X");
-    checkmark(&mut h);
-    let t = layer(&h.state().session.active().unwrap().doc, id);
+    super::host::type_text(&mut app, "X");
+    super::commit(&mut app);
+    let t = layer(doc(&app), id);
     assert_eq!(t.text, "AXC");
-    assert_eq!(families(&saved(&h, id)), [FONTS[0], FONTS[1], FONTS[0]]);
+    assert_eq!(fonts_of(&app, id), [FONTS[0], FONTS[1], FONTS[0]]);
     assert!(t.char_runs().iter().all(|r| (r.style.size_pt, r.style.baseline_shift_pt) == (18.0, 0.0)));
 }
 
 #[test]
 fn caret_font_insertion_preserves_variable_axes_and_style_changes_can_clear_weight_axis() {
-    let (mut h, id) = fixture(0, "abcdef");
-    h.state_mut().run("type.setStyle", json!({"layer": id.0, "variations": {"wght": 650, "wdth": 95}})).unwrap();
-    select(&mut h, [3, 3]);
-    h.run();
-    choose(&mut h, FONTS[1], "enter");
-    super::host::type_text(h.state_mut(), "X");
-    let variations = |app: &PhotocraftApp, at: usize| {
-        let mut offset = 0;
-        layer(&app.session.active().unwrap().doc, id)
-            .char_runs()
-            .into_iter()
-            .find_map(|r| {
-                offset += r.len;
-                (offset > at).then_some(r.style.variations)
-            })
-            .unwrap()
-    };
-    let axes = variations(h.state(), 3);
+    let (mut app, id) = caret_at("abcdef", 3);
+    app.run("type.setStyle", json!({"layer": id.0, "variations": {"wght": 650, "wdth": 95}})).unwrap();
+    choose_at_caret(&mut app);
+    super::host::type_text(&mut app, "X");
+    let axes = char_style(&app, id, 3).variations;
     assert!(axes.iter().any(|v| v.axis == "wght" && v.value == 650.0));
     assert!(axes.iter().any(|v| v.axis == "wdth" && v.value == 95.0));
-    super::apply(h.state_mut(), json!({"fontStyle": "Bold"}), None);
-    super::host::type_text(h.state_mut(), "Y");
-    let axes = variations(h.state(), 4);
+    super::apply(&mut app, json!({"fontStyle": "Bold"}), None);
+    super::host::type_text(&mut app, "Y");
+    let axes = char_style(&app, id, 4).variations;
     assert!(!axes.iter().any(|v| v.axis == "wght"));
     assert!(axes.iter().any(|v| v.axis == "wdth" && v.value == 95.0));
 }
 
 #[test]
 fn caret_font_and_face_persist_across_more_font_choices_and_paste() {
-    let (mut h, id) = fixture(0, "abcdef");
-    select(&mut h, [3, 3]);
-    h.run();
-    choose(&mut h, FONTS[1], "enter");
-    super::apply(h.state_mut(), json!({"fontStyle": "Bold"}), None);
-    choose(&mut h, FONTS[0], "enter");
-    surrender_focus(&mut h);
-    h.event(egui::Event::Paste("éX".into()));
-    h.run();
-    let t = saved(&h, id);
-    for (i, c) in t["chars"].as_array().unwrap().iter().enumerate() {
+    let (mut app, id) = caret_at("abcdef", 3);
+    crate::canvas::testing::frame(&mut app);
+    choose_at_caret(&mut app);
+    super::apply(&mut app, json!({"fontStyle": "Bold"}), None);
+    super::apply(&mut app, json!({"font": FONTS[0]}), None);
+    crate::canvas::testing::raw_frame(&mut app, vec![egui::Event::Paste("éX".into())]);
+    let applied = styles(doc(&app), id);
+    assert_eq!(applied["text"], "abcéXdef");
+    for (i, c) in applied["chars"].as_array().unwrap().iter().enumerate() {
         assert_eq!(c["font"], FONTS[0]);
         assert_eq!(c["weight"], if (3..5).contains(&i) { 700 } else { 400 });
     }
-    let applied = saved(&h, id);
-    checkmark(&mut h);
-    assert_eq!(saved(&h, id), applied);
+    super::commit(&mut app);
+    assert_eq!(styles(doc(&app), id), applied);
     for name in ["probe.pcraft", "probe.psd"] {
-        let doc = h.state().session.active().unwrap().doc.clone();
-        let out = photocraft_io::export(&doc, name, &Default::default()).unwrap();
+        let out = photocraft_io::export(doc(&app), name, &Default::default()).unwrap();
         let back = photocraft_io::import(name, &out.bytes).unwrap().document;
         let imported_id = back.walk().into_iter().find_map(|(_, _, l)| matches!(l.content, LayerContent::Text(_)).then_some(l.id)).unwrap();
         assert_eq!(families(&styles(&back, imported_id)), families(&applied));
     }
-    assert!(h.state_mut().session.undo());
-    assert_eq!(saved(&h, id)["text"], "abcdef");
-    assert!(h.state_mut().session.redo());
-    assert_eq!(saved(&h, id), applied);
+    assert!(app.session.undo());
+    assert_eq!(styles(doc(&app), id)["text"], "abcdef");
+    assert!(app.session.redo());
+    assert_eq!(styles(doc(&app), id), applied);
 }
 
 #[test]
 fn an_existing_empty_layer_keeps_its_font_when_committed() {
-    {
-        let (mut h, id) = fixture(0, "abcdef");
-        h.state_mut().run("type.edit", json!({"layer": id.0, "text": ""})).unwrap();
-        select(&mut h, [0, 0]);
-        h.run();
-        choose(&mut h, FONTS[1], "enter");
-        checkmark(&mut h);
-        assert_eq!(saved(&h, id)["summary"], FONTS[1]);
-        let ctx = h.ctx.clone();
-        super::edit_active(h.state_mut(), &ctx).unwrap();
-        super::host::type_text(h.state_mut(), "X");
-        assert_eq!(families(&saved(&h, id)), [FONTS[1]]);
-    }
+    let (mut app, id) = caret_at("abcdef", 0);
+    app.run("type.edit", json!({"layer": id.0, "text": ""})).unwrap();
+    super::apply(&mut app, json!({"font": FONTS[1]}), None);
+    super::commit(&mut app);
+    assert_eq!(styles(doc(&app), id)["summary"], FONTS[1]);
+    let ctx = app.ctx().clone();
+    super::edit_active(&mut app, &ctx).unwrap();
+    super::host::type_text(&mut app, "X");
+    assert_eq!(fonts_of(&app, id), [FONTS[1]]);
 }
 
 /// A font chosen at the caret survives a Digits change there before typing (#10996): the typed digit takes the
 /// chosen font and the picked digit style.
 #[test]
 fn a_digits_change_at_the_caret_keeps_the_chosen_typing_font() {
-    let (mut h, id) = fixture(0, "abcdef");
-    select(&mut h, [3, 3]);
-    h.run();
-    choose(&mut h, FONTS[1], "enter");
-    assert!(super::insertion_style::pending(h.state()).is_some(), "a pending font at the caret");
-    super::apply(h.state_mut(), json!({"digits": "devanagari"}), None);
-    assert!(super::insertion_style::pending(h.state()).is_some(), "the Digits change keeps the pending font");
-    super::host::type_text(h.state_mut(), "5");
-    h.run();
-    assert_eq!(families(&saved(&h, id))[3], FONTS[1], "the typed digit takes the chosen font");
-    let t = layer(&h.state().session.active().unwrap().doc, id);
-    let mut offset = 0;
-    let digits = t.char_runs().into_iter().find_map(|r| {
-        offset += r.len;
-        (offset > 3).then_some(r.style.digits)
-    });
-    assert_eq!(digits, Some(photocraft_doc::text::Digits::Devanagari), "the typed digit takes the picked digit style");
+    let (mut app, id) = caret_at("abcdef", 3);
+    choose_at_caret(&mut app);
+    super::apply(&mut app, json!({"digits": "devanagari"}), None);
+    assert!(super::insertion_style::pending(&app).is_some(), "the Digits change keeps the pending font");
+    super::host::type_text(&mut app, "5");
+    let typed = char_style(&app, id, 3);
+    assert_eq!(typed.font_family, FONTS[1], "the typed digit takes the chosen font");
+    assert_eq!(typed.digits, photocraft_doc::text::Digits::Devanagari, "the typed digit takes the picked digit style");
 }
 
 /// An axis change at the caret after a font was chosen there wins over the chosen font's saved axes; the axes it does
 /// not set keep their chosen values.
 #[test]
 fn an_axis_change_at_the_caret_keeps_its_value_with_the_chosen_typing_font() {
-    let (mut h, id) = fixture(0, "abcdef");
-    h.state_mut().run("type.setStyle", json!({"layer": id.0, "variations": {"wght": 650, "wdth": 95}})).unwrap();
-    select(&mut h, [3, 3]);
-    h.run();
-    choose(&mut h, FONTS[1], "enter");
-    super::apply(h.state_mut(), json!({"variations": {"wdth": 110}}), None);
-    super::host::type_text(h.state_mut(), "X");
-    h.run();
-    assert_eq!(families(&saved(&h, id))[3], FONTS[1], "the typed letter takes the chosen font");
-    let mut offset = 0;
-    let axes = layer(&h.state().session.active().unwrap().doc, id)
-        .char_runs()
-        .into_iter()
-        .find_map(|r| {
-            offset += r.len;
-            (offset > 3).then_some(r.style.variations)
-        })
-        .unwrap();
+    let (mut app, id) = caret_at("abcdef", 3);
+    app.run("type.setStyle", json!({"layer": id.0, "variations": {"wght": 650, "wdth": 95}})).unwrap();
+    choose_at_caret(&mut app);
+    super::apply(&mut app, json!({"variations": {"wdth": 110}}), None);
+    super::host::type_text(&mut app, "X");
+    let typed = char_style(&app, id, 3);
+    assert_eq!(typed.font_family, FONTS[1], "the typed letter takes the chosen font");
+    let axes = typed.variations;
     assert!(axes.iter().any(|v| v.axis == "wdth" && v.value == 110.0), "the changed axis holds: {axes:?}");
     assert!(axes.iter().any(|v| v.axis == "wght" && v.value == 650.0), "an axis the change left keeps its value: {axes:?}");
 }
@@ -464,8 +444,8 @@ pub(super) fn renamed_face(source: &[u8], family: &str, style: &str, ps: &str, w
 }
 
 /// The style of the character after `at` characters of layer `id`.
-fn char_style(h: &H, id: LayerId, at: usize) -> photocraft_doc::text::CharStyle {
-    let t = layer(&h.state().session.active().unwrap().doc, id);
+fn char_style(app: &PhotocraftApp, id: LayerId, at: usize) -> photocraft_doc::text::CharStyle {
+    let t = layer(doc(app), id);
     let byte = t.text.char_indices().nth(at).map_or(t.text.len(), |(i, _)| i);
     let mut end = 0;
     t.char_runs()
@@ -486,16 +466,13 @@ fn a_named_face_without_a_postscript_name_survives_typing_at_the_caret() {
         text.fonts.register_font_data(caret_face(&photocraft_text::fonts::INTER_SEMIBOLD, "Outline", ""));
         text.fonts.register_font_data(caret_face(&photocraft_text::fonts::INTER_REGULAR, "Regular", "CaretFaceTestRegular"));
     }
-    let (mut h, id) = fixture(0, "abcdef");
-    select(&mut h, [3, 3]);
-    h.run();
-    super::apply(h.state_mut(), json!({"font": "Caret Face Test", "fontStyle": "Outline"}), None);
-    assert!(super::insertion_style::pending(h.state()).is_some(), "a pending face at the caret");
-    super::apply(h.state_mut(), json!({"tracking": 50}), None);
-    assert!(super::insertion_style::pending(h.state()).is_some(), "the tracking change keeps the pending face");
-    super::host::type_text(h.state_mut(), "X");
-    h.run();
-    let typed = char_style(&h, id, 3);
+    let (mut app, id) = caret_at("abcdef", 3);
+    super::apply(&mut app, json!({"font": "Caret Face Test", "fontStyle": "Outline"}), None);
+    assert!(super::insertion_style::pending(&app).is_some(), "a pending face at the caret");
+    super::apply(&mut app, json!({"tracking": 50}), None);
+    assert!(super::insertion_style::pending(&app).is_some(), "the tracking change keeps the pending face");
+    super::host::type_text(&mut app, "X");
+    let typed = char_style(&app, id, 3);
     assert_eq!(typed.font_family, "Caret Face Test");
     assert_eq!(typed.font_style, "Outline", "the chosen face, not the family's Regular");
     assert_eq!(typed.postscript_name, None, "no Regular PostScript name");
