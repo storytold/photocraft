@@ -87,7 +87,7 @@ pub fn layer_bounds(l: &Layer) -> Rect {
 /// `bounds` cut to what the layer mask reveals. Only a plain hard-edged pixel mask is measured: enabled, density 100 %,
 /// no feather, hidden by default, every painted pixel fully revealing, and something revealed. Any other mask (disabled, soft edges,
 /// density, feather, revealed by default), a layer that also has a vector mask, layer effects or clipping leave `bounds`
-/// as they are.
+/// as they are, and so does a mask tile whose scratch pixels can't be read. Tiles outside `bounds` are not read.
 fn masked(l: &Layer, bounds: Rect) -> Rect {
     let Some(m) = l.mask.as_ref().filter(|m| m.enabled && m.density == 1.0 && m.feather == 0.0) else { return bounds };
     if l.vector_mask.is_some() || l.clipped || photocraft_compose::effects::has_effects(l) {
@@ -103,8 +103,20 @@ fn masked(l: &Layer, bounds: Rect) -> Rect {
     for (c, tile) in m.surface.tiles() {
         let origin = c.rect();
         let r = origin.intersect(&bounds);
-        // 8-bit masks (the usual case) are read straight from the tile's bytes.
-        let bytes = if gray8 { Some(tile.bytes()) } else { None };
+        // A tile outside the layer can't change the slice: don't read it back from the scratch disk.
+        if r.is_empty() {
+            continue;
+        }
+        // 8-bit masks (the usual case) are read straight from the tile's bytes. An unreadable tile has no
+        // trustworthy pixels, so the bounds stay as they are.
+        let bytes = if gray8 {
+            match tile.try_bytes() {
+                Ok(b) => Some(b),
+                Err(_) => return bounds,
+            }
+        } else {
+            None
+        };
         for y in r.y0..r.y1 {
             for x in r.x0..r.x1 {
                 let v = match &bytes {
@@ -124,6 +136,18 @@ fn masked(l: &Layer, bounds: Rect) -> Rect {
     if revealed.is_empty() { bounds } else { revealed }
 }
 
+/// Whether a layer mask of `l` (or of a layer inside it, for a group) has scratch pixels that can't be read.
+/// Free while no tile in the process has failed.
+fn mask_unreadable(l: &Layer) -> bool {
+    if l.mask.as_ref().is_some_and(|m| m.surface.scratch_health().is_err()) {
+        return true;
+    }
+    match &l.content {
+        LayerContent::Group(g) => g.children.iter().any(mask_unreadable),
+        _ => false,
+    }
+}
+
 fn layer_slice_rect(doc: &Document, s: &Slice) -> Option<Rect> {
     let l = doc.layer(s.layer?)?;
     let b = layer_bounds(l);
@@ -132,7 +156,7 @@ fn layer_slice_rect(doc: &Document, s: &Slice) -> Option<Rect> {
 }
 
 /// Re-fits layer-based slices of the active document to their layers; drops slices whose layer
-/// was deleted (as Photoshop does). Not a history step. Runs after every command, so it reads through `active` and
+/// was deleted (as Photoshop does). A slice whose layer mask can't be read from scratch is left as it is. Not a history step. Runs after every command, so it reads through `active` and
 /// borrows the document to change only when a slice moves: the borrow moves its `Tracked` revision.
 pub(crate) fn refresh(s: &mut Session) {
     let Some(st) = s.active() else { return };
@@ -142,7 +166,13 @@ pub(crate) fn refresh(s: &mut Session) {
     let doc = &st.doc;
     let mut changes: Vec<(u32, Option<Rect>)> = Vec::new();
     for sl in doc.slices.list.iter().filter(|sl| sl.origin == SliceOrigin::Layer) {
+        let generation = photocraft_raster::spill::read_error_generation();
         let r = layer_slice_rect(doc, sl);
+        // Measuring a mask whose scratch pixels can't be read (or failed meanwhile) would shrink the slice to
+        // placeholder zeros: keep the slice as it is until the pixels are readable again.
+        if r.is_some() && (photocraft_raster::spill::check_since(generation).is_err() || sl.layer.and_then(|id| doc.layer(id)).is_some_and(mask_unreadable)) {
+            continue;
+        }
         if r != Some(sl.rect) {
             changes.push((sl.id, r));
         }
