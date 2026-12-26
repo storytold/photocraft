@@ -45,7 +45,7 @@ fn each_open_document_keeps_its_own_filter() {
 }
 
 /// The automation policy of the request below: no layer selection changes.
-fn no_selection_changes(id: &str, _: &Value) -> photocraft_engine::Result<()> {
+pub(super) fn no_selection_changes(id: &str, _: &Value) -> photocraft_engine::Result<()> {
     match id {
         "layer.select" | "select.deselectLayers" => Err(photocraft_engine::EngineError::Other("selection changes denied".into())),
         _ => Ok(()),
