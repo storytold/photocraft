@@ -1022,6 +1022,27 @@ fn clamp_satin_edit(fx: &mut Effect, opening: Option<[f32; 3]>) {
     }
 }
 
+/// Edit commands use the Bevel & Emboss page's ranges (#14842): Depth 1..1000 % (stored
+/// 0.01..10), Size 0..250 px, Soften 0..16 px, Angle -180..180 and Altitude 0..90, as the
+/// shadow and Satin commands keep theirs. Preset construction keeps the stored values, and a
+/// value a PSD snapshot already carries survives an edit that sends it back unchanged.
+fn clamp_bevel_edit(fx: &mut Effect, opening: Option<[f32; 5]>) {
+    let Effect::BevelEmboss(bevel) = fx else { return };
+    let [depth, size, soften, angle, altitude] = opening.map_or([None; 5], |values| values.map(Some));
+    for (value, before, lo, hi) in [
+        (&mut bevel.depth, depth, 0.01, 10.0),
+        (&mut bevel.size, size, 0.0, 250.0),
+        (&mut bevel.soften, soften, 0.0, 16.0),
+        (&mut bevel.angle, angle, -180.0, 180.0),
+        (&mut bevel.altitude, altitude, 0.0, 90.0),
+    ] {
+        // A dialog can send its displayed value back unchanged alongside a PSD snapshot.
+        if before != Some(*value) {
+            *value = value.clamp(lo, hi);
+        }
+    }
+}
+
 fn overlay_bevel(bv: &mut Bevel, p: &Value) {
     if let Some(x) = b_of(p, "enabled") {
         bv.enabled = x;
@@ -1257,8 +1278,11 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
                     check_stroke_style(&params, CMD)?;
                 }
                 let opening = if let Effect::Satin(satin) = &fx { Some([satin.angle, satin.distance, satin.size]) } else { None };
+                let opening_bevel =
+                    if let Effect::BevelEmboss(bevel) = &fx { Some([bevel.depth, bevel.size, bevel.soften, bevel.angle, bevel.altitude]) } else { None };
                 overlay_effect(&mut fx, &params);
                 clamp_satin_edit(&mut fx, opening);
+                clamp_bevel_edit(&mut fx, opening_bevel);
                 fx
             }
             None => {
@@ -1269,6 +1293,7 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 let mut fx = effect_from_params(kind, &params).ok_or_else(|| bad(CMD, format!("unknown effect {kind}")))?;
                 clamp_satin_edit(&mut fx, None);
+                clamp_bevel_edit(&mut fx, None);
                 fx
             }
         };
@@ -1369,6 +1394,7 @@ fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     }
     let mut fx = effect_from_params(kind, p).ok_or_else(|| EngineError::Other(format!("unknown effect {kind}")))?;
     clamp_satin_edit(&mut fx, None);
+    clamp_bevel_edit(&mut fx, None);
     let (fx, pattern) = crate::pattern_cmds::resolve_effect(s, fx)?;
     let (fx, stroke_pattern) = crate::pattern_cmds::resolve_stroke_pattern(s, fx, p)?;
     let pattern = pattern.or(stroke_pattern);
@@ -1646,6 +1672,8 @@ fn delete_effect(s: &mut Session, p: &Value, effect: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+#[cfg(test)]
+mod bevel_ranges_tests;
 #[cfg(test)]
 mod gradient_overlay_defaults_tests;
 #[cfg(test)]
