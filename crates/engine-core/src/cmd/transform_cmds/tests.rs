@@ -1303,6 +1303,21 @@ fn split_selected_lifts_up_to_the_selection_and_leaves_the_rest() {
     }
 }
 
+/// #29674: a layer without alpha is opaque where it holds its default pixel too (black here), so the selected part is
+/// lifted there as well.
+#[test]
+fn split_layer_pixels_lifts_default_pixels_of_a_layer_without_alpha() {
+    let mut surf = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, false));
+    let canvas = Rect::new(0, 0, 8, 4);
+    surf.fill_rect(Rect::new(0, 0, 4, 4), &[1.0, 0.0, 0.0]);
+    let mut sel = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+    sel.fill_rect(Rect::new(2, 1, 6, 3), &[1.0]);
+    let (lifted, rest) = split_layer_pixels(&surf, &sel, canvas).unwrap();
+    assert_eq!(lifted.content_bounds(), Rect::new(2, 1, 6, 3));
+    assert_eq!((lifted.rgba(5, 1), rest.rgba(5, 1)[3]), ([0.0, 0.0, 0.0, 1.0], 0.0), "a selected black pixel");
+    assert_eq!(rest.rgba(7, 1), [0.0, 0.0, 0.0, 1.0], "an unselected black pixel stays");
+}
+
 /// `stepName` names the step "Transform Path" (the shape tools' bounding box); without it the
 /// step stays "Free Transform"; any other name is refused and changes nothing.
 #[test]

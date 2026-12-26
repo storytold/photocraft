@@ -142,9 +142,10 @@ fn background_blocks(doc: &Document, id: &str) -> bool {
     {
         return true;
     }
-    // So does Puppet Warp, which an Indexed Color Background never takes (#29674).
+    // So does Puppet Warp, which an Indexed Color Background never takes (#29674). Bitmap and Multichannel were not
+    // measured and stay greyed.
     if id == "edit.puppetWarp" {
-        return !has_selection || doc.mode == ColorMode::Indexed;
+        return !has_selection || matches!(doc.mode, ColorMode::Indexed | ColorMode::Bitmap | ColorMode::Multichannel);
     }
     matches!(
         id,

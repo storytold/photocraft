@@ -51,9 +51,9 @@ fn the_session_meshes_shows_and_moves_the_selected_pixels_only() {
     let session = app.distort.puppet.as_ref().expect("the session is open");
     let on_mesh = |x, y| session.solver.mesh().rest_of(Point::new(x, y));
     let rest = on_mesh(25.0, 35.0).expect("a selected pixel takes a pin");
-    assert!(on_mesh(80.0, 60.0).is_none(), "an unselected pixel takes none");
+    assert!(on_mesh(55.0, 35.0).is_none(), "an unselected pixel near it takes none");
     // The preview draws the mesh over what the commit leaves behind.
-    assert!(pixel(&session.preview_doc, 80, 60)[3] > 0.0, "the unselected pixels stay in view");
+    assert!(pixel(&session.preview_doc, 44, 35)[3] > 0.0, "the unselected pixels stay in view");
     assert_eq!(pixel(&session.preview_doc, 25, 35)[3], 0.0, "the selected ones are on the mesh alone");
 
     session_apply(&mut app, PinEdit::replace(&[], vec![Pin::new(rest, Point::new(65.0, 35.0))], "Add Pin")).unwrap();
@@ -62,5 +62,5 @@ fn the_session_meshes_shows_and_moves_the_selected_pixels_only() {
     let after = &app.session.active().unwrap().doc;
     assert_eq!(pixel(after, 65, 35), pixel(&before, 25, 35), "the square moved");
     assert_eq!(pixel(after, 25, 35)[3], 0.0);
-    assert_eq!(pixel(after, 90, 70), pixel(&before, 90, 70), "the rest stayed");
+    assert_eq!(pixel(after, 5, 5), pixel(&before, 5, 5), "the rest stayed");
 }
