@@ -23,6 +23,8 @@ pub mod parity;
 pub mod plugin_ui;
 mod state;
 #[cfg(test)]
+mod type_anti_alias_locked_alert_tests;
+#[cfg(test)]
 mod type_convert_editing_greyed_tests;
 #[cfg(test)]
 mod type_menu_convert_slot_tests;
