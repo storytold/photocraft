@@ -719,6 +719,9 @@ fn measure_features_impl(
         })
         .collect();
     let mut sums = vec![0.0f64; n];
+    // Sum stored 8-bit levels exactly. Summing normalized f32 samples first
+    // can leave a fractional density even on a flat patch.
+    let byte_gray = mode == ColorMode::Grayscale && range == gray_range(SampleType::U8);
     let median_scale = median_scale(range);
     let mut values: Vec<Vec<u16>> = vec![Vec::new(); n];
     let mut float_values: Vec<Vec<f32>> = vec![Vec::new(); n];
@@ -741,7 +744,7 @@ fn measure_features_impl(
                 let g = quantise_gray(raw, range);
                 f.gray_min = f.gray_min.min(g);
                 f.gray_max = f.gray_max.max(g);
-                sums[l as usize] += g;
+                sums[l as usize] += if byte_gray { (g * range).round() } else { g };
                 // The histogram bins the raw sample, not the quantised level.
                 if levels.is_none()
                     && let Some(hist) = f.histograms.first_mut()
@@ -763,7 +766,10 @@ fn measure_features_impl(
     }
     for (i, f) in feats.iter_mut().enumerate() {
         f.perimeter = per[i];
-        f.gray_mean = sums[i] / f.area.max(1.0) * range;
+        f.gray_mean = sums[i] / f.area.max(1.0);
+        if !byte_gray {
+            f.gray_mean *= range;
+        }
         f.gray_min *= range;
         f.gray_max *= range;
         f.gray_median = if exact { median_f32(&mut float_values[i]) } else { median(&mut values[i], median_scale) * range };
@@ -2012,5 +2018,8 @@ mod scale_marker_selection_tests;
 
 #[cfg(test)]
 mod scale_marker_modes_tests;
+#[cfg(test)]
+#[path = "analysis_cmds/grayscale_density_tests.rs"]
+mod grayscale_density_tests;
 #[cfg(test)]
 mod tests;
