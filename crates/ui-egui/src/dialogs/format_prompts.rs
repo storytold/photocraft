@@ -55,6 +55,18 @@ impl ParkedSave {
         ExportSettings { document_save: self.record != "file.saveACopy", ..settings }
     }
 
+    /// Whether the answered save is a copy, decided again now: a save that was a copy only because the document's
+    /// Content Credentials were on, or its file couldn't hold it, adopts the file once that has changed meanwhile, however
+    /// the change was made (a script step, an action, the control channel). Only Save a Copy is a copy by choice, which
+    /// stays; a save parked as not a copy stays not a copy here (`write_document` adds what the setting makes of it).
+    /// A document closed meanwhile keeps the parked answer: the write reports it.
+    pub fn copy_now(&self, app: &mut PhotocraftApp) -> bool {
+        if !self.copy || self.record == "file.saveACopy" {
+            return self.copy;
+        }
+        app.with_document(self.doc, |app| app.saves_copy(&self.path, None)).unwrap_or(self.copy)
+    }
+
     /// The params the answered save is recorded with before the format adds its own: the path,
     /// none for a plain Save, which writes whichever file the action is played on (#3531).
     pub fn step(&self) -> Value {

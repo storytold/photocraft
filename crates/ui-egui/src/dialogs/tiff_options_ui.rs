@@ -179,8 +179,10 @@ pub(crate) fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedS
     }
     choice.record(&mut step);
     let settings = choice.apply(save.settings(app));
-    let ParkedSave { doc, path, copy, record, .. } = save;
-    app.write_answered_save(ctx, doc, path, &settings, copy || options.discard_layers, (record, step));
+    // Saving the layers away is a copy by choice; the rest is decided again now.
+    let copy = save.copy_now(app) || options.discard_layers;
+    let ParkedSave { doc, path, record, .. } = save;
+    app.write_answered_save(ctx, doc, path, &settings, copy, (record, step));
 }
 
 #[cfg(test)]

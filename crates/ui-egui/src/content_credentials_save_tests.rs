@@ -165,6 +165,25 @@ fn a_save_waiting_on_its_format_options_follows_a_switch_of_the_credentials() {
     }
 }
 
+/// A save waiting on its format options is decided again when it is answered, not by what the document was when it
+/// parked: a switch of the credentials by any way (here the session, as a script step or an action runs it) is seen. A
+/// Save a Copy stays a copy.
+#[test]
+fn a_parked_save_is_a_copy_by_what_the_credentials_are_when_it_is_answered() {
+    for (credentials_on, record, adopted) in [(false, "file.saveAs", true), (true, "file.saveAs", false), (false, "file.saveACopy", false)] {
+        let mut app = app();
+        let ctx = app.ctx().clone();
+        app.run("layer.new.layer", json!({})).unwrap();
+        // Parked while they were on: a copy.
+        crate::tiff_options_ui::park(&mut app, "a.tif".into(), true, record).unwrap();
+        app.session.execute("file.setContentCredentials", json!({"enabled": credentials_on})).unwrap();
+        crate::format_prompts::confirm(&mut app, &ctx);
+        let st = app.session.active().unwrap();
+        assert_eq!(st.path.as_deref() == Some("a.tif"), adopted, "{record}, credentials on {credentials_on}: {:?}", st.path);
+        assert_eq!(!st.is_dirty(), adopted, "{record}, credentials on {credentials_on}");
+    }
+}
+
 /// File › Save writes a flat file straight back only while it holds the document: switching the credentials on
 /// ends that, and Save asks for a name instead.
 #[test]
