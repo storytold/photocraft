@@ -22,6 +22,18 @@ fn fills_inside_the_outline_only_as_one_step() {
     assert!(white_px(&px(&s, 4, 4)), "undo restores the pixels");
 }
 
+/// As the Lasso selects it (#33243): sharp and feathered fills are rasterised apart.
+#[test]
+fn an_outline_twice_round_leaves_no_hole() {
+    let twice = [[1, 1], [19, 1], [19, 19], [1, 19], [1, 1], [5, 5], [15, 5], [15, 15], [5, 15], [5, 5]];
+    for feather in [0.0, 0.5] {
+        let mut s = white();
+        s.execute("paint.outlineFill", fill(json!({"points": twice, "feather": feather}))).unwrap();
+        assert!(red(&px(&s, 10, 10)), "feather {feather}: the twice-wound middle: {:?}", px(&s, 10, 10));
+        assert!(red(&px(&s, 3, 3)), "feather {feather}: the once-wound ring: {:?}", px(&s, 3, 3));
+    }
+}
+
 #[test]
 fn the_selection_clips_the_fill_and_stays_as_it_was() {
     let mut s = white();
