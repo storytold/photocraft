@@ -72,3 +72,22 @@ fn a_segment_with_handles_a_hair_off_its_anchors_still_drags() {
     let moved = anchors(&mut app);
     assert!(same(&moved[2..], &[[300.0, 540.0], [100.0, 540.0]]), "{moved:?}");
 }
+
+/// #33465: with Shift held a drag close to an axis moves the edge only along it, in one step; Shift may also go down
+/// during the drag (measured).
+#[test]
+fn shift_keeps_a_segment_drag_on_its_axis() {
+    for (at_press, to, bottom) in
+        [(Modifiers::SHIFT, [230.0, 515.0], [[330.0, 500.0], [130.0, 500.0]]), (Modifiers::NONE, [210.0, 540.0], [[300.0, 540.0], [100.0, 540.0]])]
+    {
+        let mut app = document(Tool::DeleteAnchorPoint);
+        let n = steps(&app);
+        testing::press(&mut app, [200.0, 500.0], at_press);
+        testing::move_to(&mut app, to, Modifiers::SHIFT);
+        testing::release(&mut app, to, Modifiers::SHIFT);
+        let moved = anchors(&mut app);
+        assert!(same(&moved, &[[100.0, 300.0], [300.0, 300.0], bottom[0], bottom[1]]), "{to:?}: {moved:?}");
+        assert_eq!(steps(&app), n + 1);
+        assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Drag Segment"));
+    }
+}
