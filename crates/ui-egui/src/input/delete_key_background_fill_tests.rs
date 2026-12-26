@@ -197,15 +197,11 @@ fn confirming_delete_fill_matches_the_direct_content_aware_command() {
 }
 
 #[test]
-fn background_without_selection_or_with_a_channel_target_keeps_its_existing_key_command() {
+fn background_without_selection_or_in_quick_mask_keeps_its_existing_key_command() {
     assert_eq!(delete_key_command(&white_background(), "edit.clear".into()), "layer.delete");
     let mut app = app_with_background_selection();
     app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
     assert_eq!(delete_key_command(&app, "edit.clear".into()), "layer.delete");
-    app.run("select.editInQuickMaskMode", json!({"on": false})).unwrap();
-    app.run("channel.new", json!({"name": "Alpha", "fill": "selection"})).unwrap();
-    assert!(matches!(app.session.active().unwrap().channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::Alpha(_)));
-    assert_eq!(delete_key_command(&app, "edit.clear".into()), "edit.clear");
 }
 
 #[test]

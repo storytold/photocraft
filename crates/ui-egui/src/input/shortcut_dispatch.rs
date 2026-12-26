@@ -813,6 +813,8 @@ fn held_by_action(taken: &[Chord], key: &str) -> bool {
 /// kind, as in Photoshop (#1077): Edit › Clear only clears pixel layers, so on an adjustment, fill,
 /// type or shape layer the key did nothing. A selection or a single channel keeps Clear, also in Quick Mask;
 /// with nothing selected there, its row active and a layer active, the layer is deleted too (#28363).
+/// With the Background active, a selection opens Fill for its pixels and for a targeted channel, but not under a path
+/// tool nor in the colour modes that clear (#18438, #28474).
 /// With the active layer's mask targeted the key edits the mask, never the layer's pixels: a
 /// selection is filled with the background colour in the mask (Photoshop's Delete on a mask), and
 /// with no selection the mask itself is deleted, as Layer › Layer Mask › Delete, unless several
@@ -846,8 +848,13 @@ pub(crate) fn delete_key_command(app: &PhotocraftApp, id: String) -> String {
     // Edit › Clear keeps `edit.clear` because it never goes through this remapping. Indexed Color and Bitmap documents,
     // where `edit.fill` refuses Content-Aware, keep clearing to the background colour.
     // The path tools own Delete: it deletes the selected path or anchors, so it never opens Fill under them.
+    // A colour, alpha or spot channel targeted over the Background opens Fill too, except in a Multichannel or Duotone
+    // document, which clears at once (#28474).
+    let channel =
+        matches!(st.channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::Color(_) | photocraft_engine::channel_cmds::ChannelTarget::Alpha(_))
+            && !matches!(st.doc.mode, photocraft_doc::ColorMode::Multichannel | photocraft_doc::ColorMode::Duotone);
     if st.doc.selection.is_some()
-        && composite
+        && (composite || channel)
         && !path_tool_owns_delete(app.ui.tool)
         && !photocraft_engine::fill_cmds::greyed_contents(st.doc.mode).contains(&"contentAware")
         && st.active_layer.and_then(|lid| st.doc.layer(lid)).is_some_and(|l| crate::doc_props_ui::is_background(&st.doc, l))
@@ -1445,7 +1452,7 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
         command.params = json!({ "targetColors": true });
     }
     if delete && command.id == crate::fill_ui::COMMAND {
-        // Delete on the Background opens Fill with its own starting values (#18438).
+        // Delete on the Background's pixels opens Fill with its own starting values (#18438).
         crate::fill_ui::opened_by_delete_key(ctx, || dispatch_as(app, ctx, &command, f.alt_variant));
         return;
     }
@@ -1607,6 +1614,10 @@ fn record(ctx: &egui::Context, id: &str, outcome: Outcome) {
 /// The whole-app key harness the key tests of this module share (`app_harness`, `tap`).
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "backspace_spot_channel_tests.rs"]
+mod backspace_spot_channel_tests;
 
 #[cfg(test)]
 #[path = "delete_key_background_fill_tests.rs"]
