@@ -91,6 +91,28 @@ fn several_selected_layers_until_one_is_selected() {
     assert_eq!(steps(&app), before + 1, "one selected layer paints");
 }
 
+/// Not measured (#33975): a hidden or locked active layer keeps its own alert when several layers are selected.
+#[test]
+fn several_selected_layers_keep_the_hidden_and_lock_alerts() {
+    for (prop, expected) in [("visible", HISTORY_BRUSH_HIDDEN), ("locked", HISTORY_BRUSH_LOCKED)] {
+        let mut app = app(Tool::HistoryBrush);
+        let painted = active(&app);
+        app.run("layer.new.layer", json!({})).unwrap();
+        let empty = active(&app);
+        app.run("history.setSource", json!({"state": 2})).unwrap();
+        app.run("layer.select", json!({"layers": [empty, painted]})).unwrap();
+        if prop == "visible" {
+            let target = active(&app);
+            app.run("layer.setProps", json!({"layer": target, "visible": false})).unwrap();
+        } else {
+            app.run("layer.lockLayers", json!({"all": true})).unwrap();
+        }
+        app.sync_views();
+        assert!(app.session.active().unwrap().selected_layers().len() > 1, "several layers stay selected");
+        assert_alert(&mut app, expected);
+    }
+}
+
 #[test]
 fn the_canvas_size_changed() {
     let mut app = app(Tool::HistoryBrush);

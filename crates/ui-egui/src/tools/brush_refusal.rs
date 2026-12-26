@@ -122,6 +122,16 @@ fn target_alert(app: &PhotocraftApp, tool: Tool) -> Option<String> {
 }
 
 pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, context: PressContext) -> Option<String> {
+    if tool == Tool::HistoryBrush {
+        // Which alert wins when a selected layer is also hidden, locked or a group, or when the source does not fit, was not
+        // measured (#33975): those keep their alerts and the status bar's hidden refusal, and only an otherwise valid press
+        // gets the several-layers one.
+        return press_alert(app, tool, hidden, context).or_else(|| if hidden { None } else { several_layers_alert(app, tool) });
+    }
+    press_alert(app, tool, hidden, context)
+}
+
+fn press_alert(app: &PhotocraftApp, tool: Tool, hidden: bool, context: PressContext) -> Option<String> {
     // The Pattern Stamp's colour-mode alert depends on its pattern too (#12887), but a layer refusal
     // is the more specific reason the press cannot paint.
     if tool == Tool::PatternStamp {
@@ -194,7 +204,7 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
     if tool == Tool::Remove {
         return remove_alert(app, hidden);
     }
-    if let Some(message) = several_layers_alert(app, tool).or_else(|| named_group_alert(app, tool, hidden)) {
+    if let Some(message) = early_layer_alert(app, tool, hidden) {
         return Some(message);
     }
     if tool == Tool::Brush && photocraft_engine::hidden_target::hidden_alpha_target(&app.session) {
@@ -330,6 +340,13 @@ pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, con
     Some(crate::i18n::fmt(tl!(template), &[("tool", name)]))
 }
 
+/// The several-layers alert and the named group alerts, which come before the other layer alerts. The History Brush's
+/// several-layers alert is added by `alert_for_press`, after its own alerts.
+fn early_layer_alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
+    let several = if tool == Tool::HistoryBrush { None } else { several_layers_alert(app, tool) };
+    several.or_else(|| named_group_alert(app, tool, hidden))
+}
+
 /// The Remove tool's alerts: a shown group with Sample All Layers off (#13090), an Indexed Color image
 /// (#32973), and Lock All on a pixel layer (#12552).
 /// A hidden target, a type, shape, Smart Object or fill layer were not measured and keep today's behaviour.
@@ -413,8 +430,9 @@ pub(crate) fn mask_target(target: &serde_json::Value) -> bool {
 
 /// The Brush's (#31937), the Eraser's (#28517), the Background Eraser's (#33251), the Clone Stamp's (#33264) and the History
 /// Brush's (#33975) alert when more than one layer is selected: there is no single layer to paint, so it comes before the
-/// alerts about the active layer, a group's included. An alpha channel, the Quick Mask or a filter mask as the target keeps
-/// each tool's own behaviour.
+/// alerts about the active layer, a group's included. The History Brush's comes after its hidden, group, source and lock
+/// alerts (`alert_for_press`). An alpha channel, the Quick Mask or a filter mask as the target keeps each tool's own
+/// behaviour.
 fn several_layers_alert(app: &PhotocraftApp, tool: Tool) -> Option<String> {
     let name = match tool {
         Tool::Brush => tl!("brush tool"),
