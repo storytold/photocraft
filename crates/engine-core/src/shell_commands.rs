@@ -29,6 +29,8 @@ pub const SHELL_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     // The options bar's grip floats it and the band under the menu bar docks it; no menu row does either.
     ("window.optionsBar.float", "Float Options Bar", &[], None),
     ("window.optionsBar.dock", "Dock Options Bar", &[], None),
+    // The button of Preferences › Workspace; no menu row does it.
+    ("workspace.restoreDefaults", "Restore Default Workspaces", &[], None),
     ("ui.dock", "Arrange Panels", &[], None),
     ("file.open", "Open…", &["File"], Some("Cmd+O")),
     ("file.save", "Save", &["File"], Some("Cmd+S")),
