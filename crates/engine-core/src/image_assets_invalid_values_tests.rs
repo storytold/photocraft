@@ -71,6 +71,22 @@ fn a_bad_file_does_not_stop_another_one_of_the_same_layer() {
     assert_eq!((files, errors.len()), (vec!["b.png".to_string()], 1));
 }
 
+#[test]
+fn a_name_full_of_impossible_values_is_reported_once_with_each_reason() {
+    let name = "a.jpg0, b.jpg11, ".repeat(20_000);
+    let (_dir, files, errors) = written(&[&name]);
+    assert!(files.is_empty(), "{files:?}");
+    assert_eq!(errors, [json!({"asset": name, "error": "invalid quality: 0, invalid quality: 110"})]);
+}
+
+#[test]
+fn too_many_files_do_not_hide_the_impossible_values() {
+    let flood = (0..5000).map(|i| format!("a{i}.png")).collect::<Vec<_>>().join(",");
+    let (_dir, files, errors) = written(&[&flood, "b.jpg0"]);
+    assert!(files.is_empty(), "{files:?}");
+    assert!(errors.len() == 2 && errors[1] == json!({"asset": "b.jpg0", "error": "invalid quality: 0"}), "{:?}", errors.last());
+}
+
 /// A layer name has no limit, so neither may the number of its scales.
 #[test]
 fn a_long_row_of_zero_scales_is_one_error() {

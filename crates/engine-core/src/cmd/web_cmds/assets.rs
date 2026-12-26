@@ -289,17 +289,22 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
         if matches!(l.content, LayerContent::Adjustment(_)) {
             continue;
         }
-        let (mut specs, mut invalid) = (Vec::new(), Vec::new());
+        let (mut specs, mut reasons, mut seen) = (Vec::new(), Vec::new(), std::collections::HashSet::new());
         for asset in parse_assets(&l.name, dpi) {
             match asset {
                 Ok(spec) => specs.push((l.id, spec)),
-                Err(why) => invalid.push(json!({"asset": l.name, "error": why})),
+                Err(why) => {
+                    if seen.insert(why.clone()) {
+                        reasons.push(why);
+                    }
+                }
             }
         }
         by_layer.push(specs);
-        errors.push(invalid);
+        // The name can be long and full of them, so it is there once.
+        errors.push((!reasons.is_empty()).then(|| json!({"asset": l.name, "error": reasons.join(", ")})));
     }
-    // Reported once per layer, however many sets a `default` layer adds.
+    // One entry per layer, however many sets a `default` layer adds.
     let mut errors: Vec<Value> = errors.into_iter().rev().flatten().collect();
     // Top layer first, as the Layers panel lists them (`walk` goes bottom to top).
     let jobs: Vec<(LayerId, AssetSpec)> = by_layer.into_iter().rev().flatten().collect();
@@ -313,15 +318,18 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
     };
     let file_key = |rel: &str| Ok::<_, EngineError>(asset_path_components(rel)?.join("/").to_lowercase());
     // Layer names multiply by the default variants into renders, encodes and writes.
-    let too_many = |max: usize, what: &str| (Vec::new(), vec![json!({"error": format!("the layer names ask for more than {max} {what} in one run")})]);
+    let too_many = |max: usize, what: &str, errors: Vec<Value>| {
+        let limit = json!({"error": format!("the layer names ask for more than {max} {what} in one run")});
+        (Vec::new(), std::iter::once(limit).chain(errors).collect())
+    };
     if jobs.len().saturating_mul(variants.len()) > MAX_ASSET_REQUESTS {
-        return too_many(MAX_ASSET_REQUESTS, "asset names");
+        return too_many(MAX_ASSET_REQUESTS, "asset names", errors);
     }
     let mut named = std::collections::HashSet::new();
     for (_, spec) in &jobs {
         named.extend(variants.iter().filter_map(|v| file_key(&relative(spec, v)).ok()));
         if named.len() > MAX_ASSET_FILES {
-            return too_many(MAX_ASSET_FILES, "asset files");
+            return too_many(MAX_ASSET_FILES, "asset files", errors);
         }
     }
     let mut files = Vec::new();
