@@ -1,0 +1,82 @@
+//! A new adjustment layer's mask takes the target over from an active alpha channel (#28270).
+
+use serde_json::json;
+
+use crate::Session;
+use crate::channel_cmds::{ChannelTarget, ChannelView};
+
+/// A document with one black channel of the kind `indicates` names, targeted.
+fn channel_targeted(indicates: &str) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    s.execute("channel.new", json!({"name": "Alpha 1", "fill": "black"})).unwrap();
+    s.execute("channel.options", json!({"channel": "Alpha 1", "indicates": indicates})).unwrap();
+    s.execute("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+    s
+}
+
+fn view(s: &Session) -> &ChannelView {
+    &s.active().unwrap().channel_view
+}
+
+fn alpha_sample(s: &Session) -> f32 {
+    s.active().unwrap().doc.channels[0].surface.sample_channel(8, 8, 0)
+}
+
+#[test]
+fn the_new_mask_takes_the_edits_and_undo_gives_the_alpha_channel_back() {
+    let mut s = channel_targeted("masked");
+    let before = view(&s).clone();
+    assert_eq!(before.target, ChannelTarget::Alpha(0));
+    let alpha = alpha_sample(&s);
+    s.execute("layer.newAdjustmentLayer.curves", json!({})).unwrap();
+    for round in 0..2 {
+        assert_eq!(view(&s).target, ChannelTarget::LayerMask, "{round}");
+        assert!(view(&s).is_plain(&s.active().unwrap().doc), "{round}: the canvas shows the image alone");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(*view(&s), before, "{round}");
+        s.execute("edit.redo", json!({})).unwrap();
+    }
+    s.execute("edit.fill", json!({"color": "#808080"})).unwrap();
+    let st = s.active().unwrap();
+    let mask = st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().unwrap();
+    assert!(mask.surface.sample_channel(8, 8, 0) < 0.9, "Fill changes the mask");
+    assert_eq!(alpha_sample(&s), alpha, "and not the alpha channel");
+}
+
+/// An alpha channel shown over the image stays on the canvas; an active path makes a vector mask, which is the target.
+#[test]
+fn an_alpha_overlay_stays_shown_and_a_vector_mask_is_targeted() {
+    let mut s = channel_targeted("masked");
+    s.execute("channel.setVisible", json!({"channel": "composite", "visible": true})).unwrap();
+    let path = json!({"subpaths": [{"closed": true, "knots": [{"anchor": [2, 2]}, {"anchor": [12, 2]}, {"anchor": [12, 12]}]}]});
+    s.execute("layer.newAdjustmentLayer.curves", json!({"path": path})).unwrap();
+    assert_eq!(view(&s).target, ChannelTarget::VectorMask);
+    assert!(view(&s).alpha_shown(0));
+    // An eye switched off after the undo stays off through the redo.
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    s.execute("channel.setVisible", json!({"channel": "red", "visible": false})).unwrap();
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(view(&s).target, ChannelTarget::VectorMask);
+    assert!(!view(&s).color_visible(0) && !view(&s).alpha_shown(0));
+}
+
+/// Unchanged by #28270: Quick Mask, which stays on, and what is not measured: a colour channel, a spot channel, and a new fill layer.
+#[test]
+fn other_channels_and_fill_layers_keep_the_target() {
+    let curves = "layer.newAdjustmentLayer.curves";
+    for (indicates, channel, command) in [("masked", "red", curves), ("spot", "Alpha 1", curves), ("masked", "Alpha 1", "layer.newFillLayer.solidColor")] {
+        let mut s = channel_targeted(indicates);
+        s.execute("channel.target", json!({"channel": channel})).unwrap();
+        let before = view(&s).clone();
+        s.execute(command, json!({})).unwrap();
+        assert_eq!(*view(&s), before, "{indicates}, {channel}, {command}");
+    }
+    let mut s = channel_targeted("masked");
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    s.execute("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+    let before = view(&s).clone();
+    s.execute(curves, json!({})).unwrap();
+    assert_eq!(*view(&s), before, "Quick Mask");
+}

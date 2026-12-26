@@ -42,6 +42,7 @@ pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, kind_label: &str,
     // Several layers selected is not measured (#28269): it keeps entering a collapsed active group.
     let several = s.active().is_some_and(|st| st.selected_layers().len() > 1);
     let place = if several { crate::layer_place::Place::Adjustment } else { crate::layer_place::Place::Auto };
+    let view_before = crate::channel_cmds::view_before_step(s);
     let id = s.edit(&label, |doc, active| {
         let mut l = Layer::new(name.clone().unwrap_or_else(|| doc.next_layer_name(kind_label)), LayerContent::Adjustment(adj));
         // The menu omits Amount. A script can set it and let the new layer choose a seed.
@@ -59,6 +60,7 @@ pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, kind_label: &str,
         *active = Some(id);
         Ok(id)
     })?;
+    crate::channel_cmds::target_new_mask_over_alpha(s, view_before);
     Ok(json!({ "layer": id.0 }))
 }
 
@@ -171,6 +173,9 @@ pub fn adjustment_kind(a: &Adjustment) -> &'static str {
     }
 }
 
+#[cfg(test)]
+#[path = "new_adjustment_layer_alpha_target_tests.rs"]
+mod alpha_target_tests;
 #[cfg(test)]
 #[path = "new_adjustment_layer_closed_group_tests.rs"]
 mod closed_group_tests;
