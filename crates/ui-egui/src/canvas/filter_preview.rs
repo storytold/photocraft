@@ -31,9 +31,10 @@ mod tests;
 /// [`crate::filter_dialog::FilterPreviewKey`] under a finished preview and recompute it inline,
 /// the very stall this avoids.
 pub(crate) fn filter_preview_factor(app: &PhotocraftApp, doc: &Document, cmd: &str, params: &serde_json::Value) -> u32 {
+    // The view's limit comes first: a size that fits at one factor can fit less well at a smaller one.
+    let k = filter_preview_view_limit(app, doc, crate::proxy::app_factor(app, doc));
     // A smart filter edit re-renders the whole stack: every stage constrains the factor.
-    let k = crate::filter_dialog::smart_preview_factor(doc, cmd, params, crate::proxy::app_factor(app, doc));
-    filter_preview_view_limit(app, doc, k)
+    crate::filter_dialog::smart_preview_factor(doc, cmd, params, k)
 }
 
 /// Plan an ordinary filter request, preserving the Smart Filter planner when the request targets a Smart Object.

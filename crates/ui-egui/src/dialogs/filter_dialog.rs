@@ -2599,15 +2599,18 @@ pub(crate) fn smart_preview_factor(doc: &Document, command: &str, params: &Value
     }
     let Some(layer) = params.get("layer").and_then(Value::as_u64).and_then(|id| doc.layer(photocraft_doc::LayerId(id))) else { return 1 };
     let photocraft_doc::LayerContent::Smart(sm) = &layer.content else { return 1 };
-    let mut factor = sm.smart_filters.iter().fold(k, |k, f| preview_factor(&f.command, &f.params, k));
-    if command == "layer.smartFilter.setParams"
-        && let Some(index) = params.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok())
-        && let Some(f) = sm.smart_filters.get(index)
-        && let Some(p) = params.get("params")
-    {
-        factor = preview_factor(&f.command, p, factor);
+    let index = params.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok());
+    let edited = index.and_then(|index| sm.smart_filters.get(index)).zip(params.get("params")).filter(|_| command == "layer.smartFilter.setParams");
+    // A smaller factor for one filter can fit another one less well, so all are asked again until none lowers it.
+    let mut factor = k;
+    loop {
+        let stored = sm.smart_filters.iter().fold(factor, |k, f| preview_factor(&f.command, &f.params, k));
+        let next = edited.map_or(stored, |(f, p)| preview_factor(&f.command, p, stored));
+        if next >= factor {
+            return factor;
+        }
+        factor = next;
     }
-    factor
 }
 
 /// Scale the pixel-sized parameters of `command` down by the preview proxy factor `k`, keeping each above its minimum and negative lengths negative.

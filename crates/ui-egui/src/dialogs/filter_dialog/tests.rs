@@ -1508,6 +1508,39 @@ fn median_proxy_preserves_radius_under_the_final_canvas_view_limit() {
     assert_eq!(crate::canvas::filter_preview::direct_filter_preview_factor(&app, doc, "filter.noise.median", &params), 3);
 }
 
+/// #31148: 13 px fit at a third of the size and not at half of it, where the view or another filter can bring the preview.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_motion_blur_fits_its_line_at_the_final_factor() {
+    let fits = |k: u32| {
+        let pixels = |distance: f64| f64::from(photocraft_algo::motion_blur_pixels(0.0, distance as f32));
+        (pixels(13.0 / f64::from(k)) * f64::from(k) - pixels(13.0)).abs() <= pixels(13.0) / 10.0
+    };
+    assert!(fits(3) && !fits(2));
+    let line = json!({"angle": 0.0, "distance": 13.0});
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 48})).unwrap();
+    app.preview_test_area_multiplier = 33_000;
+    app.ui.views[0].zoom = 0.5;
+    let factor = |app: &PhotocraftApp, command: &str, params: &Value| {
+        crate::canvas::filter_preview::direct_filter_preview_factor(app, &app.session.active().unwrap().doc, command, params)
+    };
+    assert_eq!(factor(&app, "filter.blur.gaussianBlur", &json!({"radius": 50.0})), 2, "the view's limit");
+    assert!(fits(factor(&app, "filter.blur.motionBlur", &line)), "limited by the view");
+
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("edit.fill", json!({"contents": "black"})).unwrap();
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.blur.motionBlur", line.clone()).unwrap();
+    app.session.execute("filter.blur.boxBlur", json!({"radius": 2})).unwrap();
+    app.ui.views[0].zoom = 0.25;
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    for index in 0..2 {
+        let params = json!({"layer": layer.0, "index": index, "blendMode": "normal"});
+        assert!(fits(factor(&app, "layer.smartFilter.blendingOptions", &params)), "limited by the box blur");
+    }
+}
+
 #[test]
 fn median_in_a_smart_filter_stack_keeps_the_existing_proxy_plan() {
     let mut app = new_app();
