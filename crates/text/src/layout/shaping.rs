@@ -580,11 +580,13 @@ impl<'a> Para<'a> {
     /// line holds nothing but the soft hyphen: its hyphen would draw on no line) and whether the
     /// line has room for it.
     pub(super) fn hyphen_ends(&self, layout: &Layout<RunBrush>, slots: &[Slot]) -> Vec<LineEnd> {
-        layout.lines().enumerate().filter_map(|(li, line)| self.hyphen_end(layout, &line, slots.get(li))).collect()
+        let squeezes = self.squeezes(layout);
+        layout.lines().enumerate().filter_map(|(li, line)| self.hyphen_end(&line, slots.get(li), squeezes)).collect()
     }
 
-    /// The hyphenation point `line` ends at (see `hyphen_ends`), if it ends at one.
-    fn hyphen_end(&self, layout: &Layout<RunBrush>, line: &parley::Line<'_, RunBrush>, slot: Option<&Slot>) -> Option<LineEnd> {
+    /// The hyphenation point `line` ends at (see `hyphen_ends`), if it ends at one. `squeezes`: the line may be squeezed
+    /// to the minimum spacing.
+    fn hyphen_end(&self, line: &parley::Line<'_, RunBrush>, slot: Option<&Slot>, squeezes: bool) -> Option<LineEnd> {
         let end = line.text_range().end;
         let at = end.saturating_sub(SOFT_HYPHEN.len());
         if !self.is_soft_hyphen(&(at..end)) {
@@ -607,7 +609,8 @@ impl<'a> Para<'a> {
             let m = line.metrics();
             let indent = if line.text_range().start == 0 { self.first_indent } else { 0.0 };
             let room = slot.map(|s| s.width).or(self.avail).map_or(f32::INFINITY, |w| (w - indent) / self.break_scale);
-            m.advance - m.trailing_whitespace - self.line_give(layout, line) + width.unwrap_or(0.0) <= room + HYPHEN_ROOM_SLACK
+            let text = if squeezes { self.least_width(line) / self.break_scale } else { m.advance - m.trailing_whitespace };
+            text + width.unwrap_or(0.0) <= room + HYPHEN_ROOM_SLACK
         };
         Some(LineEnd { at: point, width, fits })
     }
@@ -616,8 +619,9 @@ impl<'a> Para<'a> {
     /// its index and the point with its hyphen's advance. A line already in `tight` with that
     /// much taken off its width is as narrow as it gets.
     fn tight_line(&self, layout: &Layout<RunBrush>, slots: &[Slot], tight: &[(usize, f32)]) -> Option<(usize, (usize, f32))> {
+        let squeezes = self.squeezes(layout);
         layout.lines().enumerate().find_map(|(li, line)| {
-            let end = self.hyphen_end(layout, &line, slots.get(li)).filter(|e| !e.fits)?;
+            let end = self.hyphen_end(&line, slots.get(li), squeezes).filter(|e| !e.fits)?;
             let width = end.width?;
             (tight_room(tight, li) < width).then_some((li, (end.at, width)))
         })

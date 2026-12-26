@@ -502,6 +502,7 @@ impl Layouter {
         }
         let nlines = layout.len();
         let rtl = layout.is_rtl();
+        let limits = para.fits_to_limits(&layout);
         for (li, line) in layout.lines().enumerate() {
             // Area type: the slot the breaker gave this line.
             let slot = area_slots.get(li).copied();
@@ -513,7 +514,7 @@ impl Layouter {
                 flow.stop = true;
                 break;
             };
-            para.place_line(&mut self.optical, out, &line, &frame);
+            para.place_line(&mut self.optical, out, &line, &frame, limits);
         }
         if area_full {
             // The shape is full: later paragraphs are hidden too.

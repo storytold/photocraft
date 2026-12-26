@@ -2,8 +2,9 @@
 //! words, letters and glyphs up to its maximum.
 
 use photocraft_doc::TextLayer;
-use photocraft_doc::text::{ParagraphRun, ParagraphStyle, SpacingRange, TextAlign, TextShape};
+use photocraft_doc::text::{CharStyle, ListStyle, Orientation, ParagraphRun, ParagraphStyle, SpacingRange, TextAlign, TextRun, TextShape};
 
+use crate::render::PathEl;
 use crate::{TextEngine, TextLayout};
 
 const TEXT: &str = "First paragraph of text that wraps over several lines inside the box for testing.";
@@ -22,11 +23,14 @@ fn style(word: [f32; 3], letter: [f32; 3], glyph: [f32; 3]) -> ParagraphStyle {
     }
 }
 
-fn lay(text: &str, width: f32, style: ParagraphStyle) -> TextLayout {
+fn layer(text: &str, width: f32, style: ParagraphStyle) -> TextLayer {
     let shape = TextShape::Box { x: 0.0, y: 0.0, width, height: 400.0 };
     let paragraphs = vec![ParagraphRun { len: text.len(), style }];
-    TextEngine::new()
-        .layout(&TextLayer { text: text.into(), font_family: "Inter".into(), size_pt: 18.0, underline: true, shape, paragraphs, ..Default::default() }, 72.0)
+    TextLayer { text: text.into(), font_family: "Inter".into(), size_pt: 18.0, underline: true, shape, paragraphs, ..Default::default() }
+}
+
+fn lay(text: &str, width: f32, style: ParagraphStyle) -> TextLayout {
+    TextEngine::new().layout(&layer(text, width, style), 72.0)
 }
 
 /// How far line `line` reaches: the end of its last visible character.
@@ -34,13 +38,13 @@ fn end(l: &TextLayout, text: &str, line: usize) -> f32 {
     l.clusters.iter().filter(|c| c.line == line && text[c.range.clone()].trim() != "").map(|c| c.x + c.advance).fold(0.0, f32::max)
 }
 
-/// The least and most of a space the words of `line` are apart, the least and most added after the letters of its
-/// words (px), and the width factor of its glyphs, against the unjustified `plain` line.
+/// What the first word space and the first letter of `l` have on top of the unjustified `plain` line, and the width
+/// factor of its glyphs, without which the letter is compared.
 fn spacing(l: &TextLayout, plain: &TextLayout, text: &str) -> (f32, f32, f32) {
     let scale = l.glyphs[0].x_scale;
     let grown = |i: usize| l.clusters[i].advance - plain.clusters[i].advance * scale;
     let space = text.find(' ').unwrap();
-    (grown(space) + plain.clusters[space].advance * (scale - 1.0), grown(0), scale)
+    (l.clusters[space].advance - plain.clusters[space].advance, grown(0), scale)
 }
 
 #[test]
@@ -69,8 +73,19 @@ fn a_line_holds_the_words_that_fit_at_the_minimum_and_fills_the_box() {
         assert_eq!(TEXT[l.lines[0].range.clone()].trim_end(), first, "{name}");
         assert!((end(&l, TEXT, 0) - width).abs() < 0.1, "{name}: the line ends at {} of {width}", end(&l, TEXT, 0));
         let (word, letter, glyph) = spacing(&l, &wide, TEXT);
+        // The word spaces give their 20 % first; letters or glyphs only what is missing then.
+        let missing = 0.1 * gaps * space;
+        let (want_letter, want_glyph) = match name {
+            "letters" => (-missing / (SQUEEZED.len() - 1) as f32, 1.0),
+            "glyphs" => (0.0, 1.0 - missing / needs),
+            _ => (0.0, 1.0),
+        };
+        assert!((letter - want_letter).abs() < 0.02 && (glyph - want_glyph).abs() < 0.001, "{name}: {letter} {glyph}");
+        if name == "letters" || name == "glyphs" {
+            let want = -0.2 * space + want_letter + space * (want_glyph - 1.0);
+            assert!((word - want).abs() < 0.02, "{name}: words {word}, not {want}");
+        }
         assert_eq!(word < -0.01, squeezed, "{name}: {word}");
-        assert_eq!((letter < -0.001, glyph < 0.9999), (name == "letters", name == "glyphs"), "{name}: {letter} {glyph}");
         // The caret after a letter and the underline follow the squeezed line.
         let last = first.len();
         assert!((l.caret(last).0 - width).abs() < 0.1, "{name}: caret at {}", l.caret(last).0);
@@ -97,19 +112,113 @@ fn a_line_stretches_words_then_letters_then_glyphs() {
     let slack = 7.0 * space;
     let (even, some) = (slack / gaps, 0.33 * space);
     let after_words = slack - some * gaps;
+    let glyphs = 1.0 + (after_words - 0.01 * space * letters) / end(&line, LINE, 0);
     let cases = [
-        ("words alone", [0.0; 3], [1.0; 3], (even, 0.0, false)),
-        ("letters take the rest", [0.0, 0.0, 5.0], [1.0; 3], (some + after_words / letters, after_words / letters, false)),
-        ("letters to their maximum", [0.0, 0.0, 0.01], [1.0; 3], (even - 0.01 * space * (letters / gaps - 1.0), 0.01 * space, false)),
-        ("glyphs after letters", [0.0, 0.0, 0.01], [1.0, 1.0, 2.0], (0.0, 0.01 * space, true)),
+        ("words alone", [0.0; 3], [1.0; 3], (even, 0.0, 1.0)),
+        ("letters take the rest", [0.0, 0.0, 5.0], [1.0; 3], (some + after_words / letters, after_words / letters, 1.0)),
+        ("letters to their maximum", [0.0, 0.0, 0.01], [1.0; 3], (even - 0.01 * space * (letters / gaps - 1.0), 0.01 * space, 1.0)),
+        ("glyphs after letters", [0.0, 0.0, 0.01], [1.0, 1.0, 2.0], (some + 0.01 * space + space * (glyphs - 1.0), 0.01 * space, glyphs)),
     ];
-    for (name, letter, glyph, (want_word, want_letter, scaled)) in cases {
+    for (name, letter, glyph, (want_word, want_letter, want_scale)) in cases {
         let l = lay(TEXT, width, style([1.0, 1.0, 1.33], letter, glyph));
         assert_eq!(TEXT[l.lines[0].range.clone()].trim_end(), LINE, "{name}");
         assert!((end(&l, TEXT, 0) - width).abs() < 0.1, "{name}: the line ends at {}", end(&l, TEXT, 0));
         let (got_word, got_letter, scale) = spacing(&l, &plain, TEXT);
         assert!((got_letter - want_letter).abs() < 0.02, "{name}: letters {got_letter}, not {want_letter}");
-        assert_eq!(scale > 1.001, scaled, "{name}: {scale}");
-        assert!(scaled || (got_word - want_word).abs() < 0.02, "{name}: words {got_word}, not {want_word}");
+        assert!((scale - want_scale).abs() < 0.001, "{name}: {scale}, not {want_scale}");
+        assert!((got_word - want_word).abs() < 0.02, "{name}: words {got_word}, not {want_word}");
     }
+}
+
+/// Whatever the text and the values, a line that wraps ends at the box edge and none goes past it.
+#[test]
+fn every_wrapped_line_ends_at_the_box_edge() {
+    let wide = || style([0.0, 1.0, 1.33], [-0.1, 0.0, 0.1], [0.9, 1.0, 1.1]);
+    let base = |text: &str| layer(text, 0.0, wide());
+    let scaled = |scale: f32| CharStyle { font_family: "Inter".into(), size_pt: 18.0, horizontal_scale: scale, ..Default::default() };
+    let with = |style: ParagraphStyle| layer(TEXT, 0.0, style);
+    let half = TEXT.find("that").unwrap();
+    let runs = vec![TextRun { len: half, style: scaled(0.5) }, TextRun { len: TEXT.len() - half, style: scaled(1.5) }];
+    let cases = [
+        ("defaults", with(style([0.8, 1.0, 1.33], [0.0; 3], [1.0; 3]))),
+        ("all three", with(wide())),
+        ("changed desired values", with(style([1.0, 1.5, 2.0], [0.05, 0.1, 0.1], [0.8, 0.9, 1.0]))),
+        ("leading spaces", layer(&format!("     {TEXT}"), 0.0, style([0.5, 1.0, 1.0], [0.0; 3], [1.0; 3]))),
+        ("leading spaces, letters", base(&format!("     {TEXT}"))),
+        ("first-line indent", with(ParagraphStyle { first_line_indent_pt: 40.0, ..wide() })),
+        ("list", with(ParagraphStyle { list: Some(ListStyle::bullet("\u{2022}")), ..wide() })),
+        ("hyphenation", with(ParagraphStyle { hyphenate: true, ..wide() })),
+        ("whole pixels", TextLayer { fractional_widths: false, ..with(wide()) }),
+        ("mixed scales", TextLayer { runs, ..with(style([0.0, 1.0, 1.0], [-1.0, 0.0, 0.0], [1.0; 3])) }),
+    ];
+    let mut engine = TextEngine::new();
+    for (name, layer) in cases {
+        for width in (240..440).step_by(13).map(|w| w as f32) {
+            let shape = TextShape::Box { x: 0.0, y: 0.0, width, height: 2000.0 };
+            let l = engine.layout(&TextLayer { shape, ..layer.clone() }, 72.0);
+            let (last, wrapped) = l.lines.split_last().unwrap();
+            assert!(last.x1 < width + 0.1, "{name} at {width}: the last line ends at {}", last.x1);
+            for (i, line) in wrapped.iter().enumerate() {
+                assert!((line.x1 - width).abs() < 0.1, "{name} at {width}: line {i} ends at {}", line.x1);
+            }
+        }
+    }
+}
+
+/// Text the limits are not used for lies the same with and without them.
+#[test]
+fn other_text_ignores_the_minimum_and_maximum() {
+    let fixed = || style([1.0; 3], [0.0; 3], [1.0; 3]);
+    let wide = || style([0.0, 1.0, 1.0], [-0.1, 0.0, 0.5], [0.5, 1.0, 2.0]);
+    let tabbed = TEXT.replacen(' ', "\t", 1);
+    let hebrew = format!("{TEXT} \u{5e9}\u{5dc}\u{5d5}\u{5dd} {TEXT}");
+    let cases = [
+        ("a tab", tabbed.as_str(), Orientation::Horizontal, TextAlign::JustifyLeft),
+        ("a right-to-left word", &hebrew, Orientation::Horizontal, TextAlign::JustifyLeft),
+        ("vertical", TEXT, Orientation::Vertical, TextAlign::JustifyLeft),
+        ("not justified", TEXT, Orientation::Horizontal, TextAlign::Left),
+    ];
+    for (name, text, orientation, align) in cases {
+        for width in [300.0, 337.0, 371.0] {
+            let places = |style: ParagraphStyle| {
+                let layer = TextLayer { orientation, ..layer(text, width, ParagraphStyle { align, ..style }) };
+                let layer = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width, height: width }, ..layer };
+                let l = TextEngine::new().layout(&layer, 72.0);
+                l.glyphs.iter().map(|g| (g.id, g.x, g.y, g.x_scale)).collect::<Vec<_>>()
+            };
+            assert_eq!(places(wide()), places(fixed()), "{name} at {width}");
+        }
+    }
+}
+
+/// A line that stretches its glyphs draws them wider, accents stay on their letters, and a list marker keeps its width.
+#[test]
+fn drawing_applies_the_width_of_the_glyphs() {
+    let text = format!("q\u{303}{TEXT}");
+    let list = Some(ListStyle::bullet("\u{2022}"));
+    let plain = lay(&text, 4000.0, ParagraphStyle { list: list.clone(), ..Default::default() });
+    let l = lay(&text, 300.0, ParagraphStyle { list, ..style([1.0; 3], [0.0; 3], [1.0, 1.0, 2.0]) });
+    let bounds = |l: &TextLayout| -> Vec<(f64, f64)> {
+        crate::render::outlines(l, &photocraft_geom::Affine::IDENTITY, None)
+            .iter()
+            .map(|glyph| {
+                let xs = glyph.iter().filter_map(|el| match *el {
+                    PathEl::MoveTo(p) | PathEl::LineTo(p) | PathEl::QuadTo(_, p) | PathEl::CurveTo(_, _, p) => Some(p[0]),
+                    PathEl::Close => None,
+                });
+                xs.fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(x), b.max(x)))
+            })
+            .collect()
+    };
+    let (wide, own) = (bounds(&l), bounds(&plain));
+    let scale = f64::from(l.glyphs.iter().map(|g| g.x_scale).fold(0.0, f32::max));
+    assert!(scale > 1.01, "the first line stretches its glyphs: {scale}");
+    let width = |b: (f64, f64)| b.1 - b.0;
+    assert!((width(wide[0]) - width(own[0])).abs() < 0.01, "the marker keeps its width");
+    let (q, tilde) = (1, 2);
+    for i in [q, tilde] {
+        assert!((width(wide[i]) - scale * width(own[i])).abs() < 0.05, "glyph {i} is drawn {scale} as wide");
+    }
+    let offset = |b: &[(f64, f64)]| b[tilde].0 - b[q].0;
+    assert!((offset(&wide) - scale * offset(&own)).abs() < 0.1, "the accent is {} from its letter, not {scale} x {}", offset(&wide), offset(&own));
 }
