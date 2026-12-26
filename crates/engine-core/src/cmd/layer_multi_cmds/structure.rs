@@ -114,14 +114,15 @@ pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
 enum Toggle {
     /// Replace every lock with All (`lock`), or clear them all, like the topmost selected layer's All lock says.
     Replace { lock: bool, several: bool },
-    /// A group and a layer selected: not measured, so only the All lock switches, as before.
+    /// A single group, or a group and a layer (not measured): only the All lock switches, as before.
     AllOnly,
 }
 
 fn lock_toggle(doc: &Document, sel: &[LayerId]) -> Toggle {
     let roots = top_level(doc, sel);
     let is_group = |id: &LayerId| doc.layer(*id).is_some_and(Layer::is_group);
-    if roots.iter().any(is_group) && roots.iter().any(|id| !is_group(id)) {
+    // A single group (#30765: "as today") and a group with a layer (not measured) keep the All-only toggle.
+    if roots.iter().any(is_group) && (roots.len() == 1 || roots.iter().any(|id| !is_group(id))) {
         return Toggle::AllOnly;
     }
     let topmost_all = layers_top_down(doc, sel).first().and_then(|id| doc.layer(*id)).is_some_and(|l| l.locks.all);

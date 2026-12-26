@@ -116,17 +116,21 @@ fn the_history_step_is_named_by_what_it_did() {
 }
 
 #[test]
-fn a_single_group_toggles_only_its_own_all_lock() {
+fn a_single_group_toggles_only_its_own_all_lock_and_keeps_its_other_locks() {
     let mut s = session();
     let child = id_of(s.execute("layer.new.layer", json!({"name": "Child"})).unwrap());
     let group = id_of(s.execute("layer.groupLayers", json!({})).unwrap());
+    set_locks(&mut s, group, json!({"position": true, "transparency": true}));
     select(&mut s, &[group]);
+    let base = Locks { position: true, transparency: true, ..Locks::default() };
     press(&mut s);
-    assert_eq!(locks(&s, group), only(|l| l.all = true));
+    assert_eq!(locks(&s, group), Locks { all: true, ..base });
     assert_eq!(locks(&s, child), Locks::default());
+    assert_eq!(last_step(&s), "Lock Layers");
     press(&mut s);
-    assert_eq!(locks(&s, group), Locks::default());
+    assert_eq!(locks(&s, group), base);
     assert_eq!(locks(&s, child), Locks::default());
+    assert_eq!(last_step(&s), "Lock Layers");
 }
 
 #[test]
