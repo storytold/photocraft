@@ -507,3 +507,42 @@ fn next_preset_keeps_the_row_when_its_preset_or_group_is_renamed_or_moved() {
     let r = s.execute("gradient.fill.nextPreset", json!({})).unwrap();
     assert_eq!(r.get("preset").and_then(|p| p.as_str()).map(str::to_string), expected, "the moved preset");
 }
+
+/// #32956: with the Legacy group appended twice (two groups of one name), the step goes from the last preset of the
+/// first into the second and on to its end, instead of starting over in the first.
+#[test]
+fn next_preset_walks_on_through_two_groups_of_the_same_name() {
+    let mut s = session();
+    s.execute("gradient.presets.appendLegacy", json!({})).unwrap();
+    s.execute("gradient.presets.appendLegacy", json!({})).unwrap();
+    s.execute("gradient.fill.create", json!({"from": [6, 24], "to": [58, 24]})).unwrap();
+    let names: Vec<Vec<String>> = s.presets().gradients.iter().map(crate::presets::gradients::panel_names).collect();
+    let (first, second) = {
+        let at: Vec<usize> = s.presets().gradients.iter().enumerate().filter(|(_, g)| g.name == "Legacy Gradients").map(|(i, _)| i).collect();
+        assert_eq!(at.len(), 2);
+        (at[0], at[1])
+    };
+    assert_eq!(second, names.len() - 1, "the second copy is the last group");
+    let last_of_first = names[first].last().unwrap().clone();
+    s.execute("gradient.presets.select", json!({"preset": last_of_first, "group": "Legacy Gradients"})).unwrap();
+    for name in &names[second] {
+        assert_eq!(&step(&mut s), name, "{name}");
+    }
+    let steps = past(&s);
+    assert_eq!(s.execute("gradient.fill.nextPreset", json!({})).unwrap(), json!({"unchanged": true}), "the end of the library");
+    assert_eq!(past(&s), steps);
+}
+
+/// #32956: renaming the first of two groups of one name takes the notes of its presets along, not those of the second.
+#[test]
+fn next_preset_keeps_the_copy_when_the_first_of_two_same_named_groups_is_renamed() {
+    let mut s = session();
+    s.execute("gradient.presets.appendLegacy", json!({})).unwrap();
+    s.execute("gradient.presets.appendLegacy", json!({})).unwrap();
+    s.execute("gradient.fill.create", json!({"from": [6, 24], "to": [58, 24]})).unwrap();
+    s.execute("gradient.presets.select", json!({"preset": "Black, White", "presetPath": legacy_black_white()})).unwrap();
+    s.execute("gradient.presets.edit", json!({"action": "renameGroup", "group": "Legacy Gradients", "name": "Old Legacy"})).unwrap();
+    assert_eq!(step(&mut s), "Spectrum");
+    let groups = &s.presets().gradients;
+    assert!(groups.iter().any(|g| g.name == "Old Legacy") && groups.iter().any(|g| g.name == "Legacy Gradients"));
+}
