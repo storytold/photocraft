@@ -216,6 +216,7 @@ impl PhotocraftApp {
             layers_rows_focus: None,
             layers_held_arrows: Default::default(),
             smart_filter_picks: HashMap::new(),
+            smart_menu_open: Default::default(),
             find_layers_focus: false,
             canvas_hover_layer: None,
             clone_preview: None,

@@ -36,6 +36,7 @@ use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::smart_ui::MenuOn;
 
 const SOLID_COLOR: &str = "layer.newFillLayer.solidColor";
 const GRADIENT_FILL: &str = "layer.newFillLayer.gradient";
@@ -953,6 +954,10 @@ enum MenuKind {
     Layer(LayerId),
     /// A vector mask's thumbnail (#16781).
     VectorMask(LayerId),
+    /// A Smart Filter row: `None` is the header, `Some` the panel row (top filter first).
+    SmartFilter(LayerId, Option<usize>),
+    /// The filter mask thumbnail on the Smart Filters row.
+    FilterMask(LayerId),
     /// A group's disclosure arrow: open or close this group or the others (#17358).
     Arrow(LayerId),
     /// No menu.
@@ -963,6 +968,11 @@ fn menu_kind(tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> MenuKind {
     match &target.row {
         None => MenuKind::Empty,
         Some(LayerRowKey::Effects(id, _)) => MenuKind::Effects(*id),
+        // The filter mask thumbnail sits on the Smart Filters header, so that part wins over the header menu.
+        Some(LayerRowKey::Filters(id, row)) => match target.part {
+            Some(LayerPart::FilterMask) => MenuKind::FilterMask(*id),
+            _ => MenuKind::SmartFilter(*id, *row),
+        },
         Some(LayerRowKey::Layer(id)) => {
             let Some(l) = tree.layer(id) else { return MenuKind::None };
             // The `fx` badge opens the menu of the layer's Effects row (#18488).
@@ -995,7 +1005,8 @@ fn menu_kind(tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> MenuKind {
                 Some(LayerPart::Pixels) if l.frame.is_none() && l.artboard().is_none() && (measured_state || short_menu_today || tree.no_thumbnails) => {
                     MenuKind::Thumbnail(*id)
                 }
-                Some(LayerPart::LayerMask | LayerPart::VectorMask | LayerPart::FilterMask) => MenuKind::None,
+                Some(LayerPart::FilterMask) => MenuKind::FilterMask(*id),
+                Some(LayerPart::LayerMask | LayerPart::VectorMask) => MenuKind::None,
                 _ => MenuKind::Layer(*id),
             }
         }
@@ -1050,6 +1061,11 @@ pub(crate) const LAYER_CLEANUP: &str = "layersPanel:layerCleanup";
 pub(crate) const EFFECTS_TOGGLE: &str = "layersPanel:effectsVisible";
 /// A vector mask thumbnail's entries: the engine command after the prefix, run on the clicked layer.
 pub(crate) const VECTOR_MASK: &str = "layersPanel:vectorMask:";
+/// A Smart Filter row's entries: `layersPanel:smartFilter:{layer}:{index}:{action}`. `index` is the
+/// engine index (0 = bottom); `all` is the Smart Filters header.
+pub(crate) const SMART_FILTER: &str = "layersPanel:smartFilter:";
+/// The filter mask thumbnail's entries: `layersPanel:filterMask:{layer}:{action}`.
+pub(crate) const FILTER_MASK: &str = "layersPanel:filterMask:";
 pub(crate) const REPLACE_ADJUSTMENT: &str = "layersPanel:replaceAdjustment:";
 pub(crate) const THUMB_SIZE: &str = "layersPanel:thumbs:";
 pub(crate) const CLIP_THUMBS: &str = "layersPanel:clip:";
@@ -1060,6 +1076,114 @@ pub(crate) const MASK_REFINE: &str = "layersPanel:selectAndMask";
 pub(crate) const MASK_OPTIONS: &str = "layersPanel:maskOptions";
 /// Enhance edge: Select and Mask on the mask until the contextual task bar's own action lands (#16782, #16753).
 pub(crate) const MASK_ENHANCE: &str = "layersPanel:enhanceEdge";
+
+/// `layersPanel:smartFilter:{layer}:{index}:{action}`, `all` standing in for the header's missing index.
+pub(crate) fn smart_filter_menu_id(layer: LayerId, index: Option<usize>, action: &str) -> String {
+    let index = match index {
+        Some(index) => index.to_string(),
+        None => "all".to_string(),
+    };
+    format!("{SMART_FILTER}{}:{index}:{action}", layer.0)
+}
+
+/// The layer, engine index (`None` = the Smart Filters header) and action a [`SMART_FILTER`] entry names.
+pub(crate) fn parse_smart_filter_menu(command: &str) -> Option<(LayerId, Option<usize>, &str)> {
+    let rest = command.strip_prefix(SMART_FILTER)?;
+    let mut parts = rest.split(':');
+    let layer = LayerId(parts.next()?.parse().ok()?);
+    let index = match parts.next()? {
+        "all" => None,
+        n => Some(n.parse().ok()?),
+    };
+    let action = parts.next()?;
+    if action.is_empty() || parts.next().is_some() {
+        return None;
+    }
+    Some((layer, index, action))
+}
+
+/// `layersPanel:filterMask:{layer}:{action}`.
+pub(crate) fn filter_mask_menu_id(layer: LayerId, action: &str) -> String {
+    format!("{FILTER_MASK}{}:{action}", layer.0)
+}
+
+/// The layer and action a [`FILTER_MASK`] entry names.
+pub(crate) fn parse_filter_mask_menu(command: &str) -> Option<(LayerId, &str)> {
+    let rest = command.strip_prefix(FILTER_MASK)?;
+    let (layer, action) = rest.split_once(':')?;
+    if action.is_empty() || action.contains(':') {
+        return None;
+    }
+    Some((LayerId(layer.parse().ok()?), action))
+}
+
+fn smart_of(tree: &PhotoLayers, id: LayerId) -> Option<&photocraft_doc::SmartObject> {
+    match &tree.layer(&id)?.content {
+        LayerContent::Smart(sm) => Some(sm),
+        _ => None,
+    }
+}
+
+/// Edit Smart Filter Blending Options…, Edit Smart Filter… ― Disable/Enable Smart Filter, Delete
+/// Smart Filter. The Disable/Enable label is the only state signal, with no check mark. Edit Smart
+/// Filter… is greyed for a filter with no editor of its own (Find Edges), while its blending entry
+/// stays enabled. The header is Disable/Enable Smart Filters ― Delete Filter Mask ― Clear Smart Filters.
+/// A row is enabled as its command is on the active layer ([`crate::smart_ui::menu_admits`]); the
+/// menu records where it is open so the panel makes that smart object active ([`crate::smart_ui::menu_opened`]).
+fn smart_filter_menu(app: &PhotocraftApp, tree: &PhotoLayers, id: LayerId, row: Option<usize>) -> Vec<Entry<String>> {
+    let Some(sm) = smart_of(tree, id) else { return Vec::new() };
+    if sm.smart_filters.is_empty() {
+        return Vec::new();
+    }
+    let live = |command: &str| crate::smart_ui::menu_admits(app, id.0, command);
+    let Some(row) = row else {
+        app.smart_menu_open.set(Some((id, MenuOn::Filter(None))));
+        let label = if sm.filters_enabled { tl!("Disable Smart Filters") } else { tl!("Enable Smart Filters") };
+        return vec![
+            Entry::new(smart_filter_menu_id(id, None, "disable"), label.to_string()).enabled(live("layer.smartFilter.disableSmartFilters")),
+            Entry::separator(),
+            Entry::new(smart_filter_menu_id(id, None, "deleteMask"), tl!("Delete Filter Mask").to_string()).enabled(live("layer.smartFilter.deleteFilterMask")),
+            Entry::separator(),
+            Entry::new(smart_filter_menu_id(id, None, "clear"), tl!("Clear Smart Filters").to_string()).enabled(live("layer.smartFilter.clearSmartFilters")),
+        ];
+    };
+    let Some(index) = filter_index(tree.doc(), &id, row) else { return Vec::new() };
+    let Some(filter) = sm.smart_filters.get(index) else { return Vec::new() };
+    app.smart_menu_open.set(Some((id, MenuOn::Filter(Some(index)))));
+    let label = if filter.visible { tl!("Disable Smart Filter") } else { tl!("Enable Smart Filter") };
+    vec![
+        Entry::new(smart_filter_menu_id(id, Some(index), "blending"), tl!("Edit Smart Filter Blending Options…").to_string())
+            .enabled(live("layer.smartFilter.blendingOptions")),
+        Entry::new(smart_filter_menu_id(id, Some(index), "edit"), tl!("Edit Smart Filter…").to_string())
+            .enabled(live("layer.smartFilter.setParams") && crate::smart_ui::has_editor(filter)),
+        Entry::separator(),
+        Entry::new(smart_filter_menu_id(id, Some(index), "visible"), label.to_string()).enabled(live("layer.smartFilter.setVisible")),
+        Entry::new(smart_filter_menu_id(id, Some(index), "delete"), tl!("Delete Smart Filter").to_string()).enabled(live("layer.smartFilter.delete")),
+    ]
+}
+
+/// Disable/Enable Filter Mask ― Delete Filter Mask. Both follow `has_filter_mask`: with no mask they
+/// stay visible and disabled. Add/Subtract/Intersect Filter Mask with Selection need
+/// `select.loadSelection` to load a `filterMask` channel, which it does not, and Filter Mask Options…
+/// has no dialog yet, so those rows are omitted.
+fn filter_mask_menu(app: &PhotocraftApp, tree: &PhotoLayers, id: LayerId) -> Vec<Entry<String>> {
+    if tree.layer(&id).is_none() {
+        return Vec::new();
+    }
+    let label = match smart_of(tree, id).and_then(|sm| sm.filter_mask.as_ref()) {
+        Some(mask) if mask.enabled => tl!("Disable Filter Mask"),
+        Some(_) => tl!("Enable Filter Mask"),
+        None => tl!("Disable Filter Mask"),
+    };
+    app.smart_menu_open.set(Some((id, MenuOn::Mask)));
+    let live = crate::smart_ui::menu_admits(app, id.0, "layer.smartFilter.disableFilterMask");
+    let delete = crate::smart_ui::menu_admits(app, id.0, "layer.smartFilter.deleteFilterMask");
+    vec![
+        Entry::new(filter_mask_menu_id(id, "disable"), label.to_string()).enabled(live),
+        Entry::separator(),
+        Entry::new(filter_mask_menu_id(id, "delete"), tl!("Delete Filter Mask").to_string()).enabled(delete),
+    ]
+}
 
 /// A type row uses the Type menu's choice lists with checkmarks from the clicked layer.
 fn text_formatting_rows(app: &PhotocraftApp, text: &TextLayer) -> [MenuRow<String>; 4] {
@@ -1107,7 +1231,7 @@ fn replace_adjustment_row(app: &PhotocraftApp, current: &Adjustment) -> MenuRow<
 }
 
 /// The row menu at `target`: the layer menu (Photoshop's order, trimmed to the kind),
-/// a mask thumbnail's menu, a layer thumbnail's, an effects row's, or the empty space's.
+/// a mask thumbnail's menu, a Smart Filter row's, a layer thumbnail's, an effects row's, or the empty space's.
 pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> Vec<MenuRow<String>> {
     let has_selection = tree.doc().selection.is_some();
     let short_menu = |id: LayerId| {
@@ -1267,6 +1391,8 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                 entry("layer.rasterize.vectorMask", tl!("Rasterize Vector Mask")).enabled(mask.enabled),
             ]
         }
+        MenuKind::SmartFilter(id, row) => smart_filter_menu(app, tree, id, row),
+        MenuKind::FilterMask(id) => filter_mask_menu(app, tree, id),
         MenuKind::Effects(id) => {
             let Some(l) = tree.layer(&id) else { return Vec::new() };
             // The ten effects are check items, ticked when the layer has that effect.
