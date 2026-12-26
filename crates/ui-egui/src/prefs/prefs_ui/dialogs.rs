@@ -8,13 +8,14 @@
 
 use std::sync::Arc;
 
+use craft::behavior::IconId;
 use craft::host::Host;
 use craft::i18n::matcher::Matcher;
 use craft::i18n::{Collator, Folder, Lang};
 use craft::theme::variant::Tone;
 use craft::theme::{Rgba, Srgba};
 use craft::ui::contract::Bind;
-use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, PromptChoice, StackDialog, StandardPrompt, dialog_id};
 use craft::ui::patterns::preferences::{
     Closed, PageArrangement, PageInfo, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow,
     RowKind, SettingRule, SettingsDocument, SettingsDraft, StandardPage, Suggestion, results,
@@ -186,9 +187,25 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
         // Photoshop has no dialog: the menu opens the scale box (with params: the engine).
         crate::cas_transform::COMMAND => Some(crate::cas_transform::begin(app, ctx)),
         "edit.presets.presetManager" => Some(Ok(json!({"dialog": super::presets::open_manager(app).value().to_string()}))),
+        "edit.presets.migratePresets" => dialog(open_nothing_to_migrate(app)),
         "edit.presets.exportImportPresets" => Some(Ok(json!({"dialog": super::presets::open_io(app).value().to_string()}))),
         _ => None,
     }
+}
+
+/// Tags the box [`open_nothing_to_migrate`] opens. No `PROMPTS` row takes its answer: OK and Escape only close it.
+struct NothingToMigrate;
+
+/// Migrate Presets without a file: every installed version shares one settings folder, so no earlier version has
+/// presets to bring over, and an information box says so (#30854). Invoked again while it is up, the open box answers.
+fn open_nothing_to_migrate(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    let prompt = StandardPrompt::custom(tl!("No presets from an earlier version were found, so there is nothing to migrate."))
+        .title(tl!("PhotoCraft"))
+        .icon(IconId::new("info"))
+        .button(PromptChoice::Proceed, tl!("OK"))
+        .tag(NothingToMigrate);
+    crate::dialogs::alerts::open_prompt(app, prompt)
+        .or_else(|_| crate::dialogs::alerts::prompt_tagged::<NothingToMigrate>(app).ok_or_else(|| tl!("Another question is open.").to_owned()))
 }
 
 // ------------------------------------------------------------------ the window

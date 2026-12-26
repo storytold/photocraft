@@ -906,12 +906,12 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
             id,
             "pattern.import"
                 | "pattern.export"
-                | "edit.presets.migratePresets"
                 | "layer.videoLayers.newVideoLayerFromFile"
                 | "layer.videoLayers.replaceFootage"
                 | "layer.videoLayers.reloadFrame"
         )
-        || (id == "measurementLog.export" && params.get("path").is_some())
+        // Without a path the desktop's Migrate Presets only opens a message box (#30854).
+        || (matches!(id, "measurementLog.export" | "edit.presets.migratePresets") && params.get("path").is_some())
         || command_uses_ambient_path(id, params)
         || profile_command_may_read_ambient(id, params)
         || preferences_may_grant_ambient_paths(id, params)

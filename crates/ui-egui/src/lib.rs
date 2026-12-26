@@ -1835,6 +1835,9 @@ mod clone_source_label_tests;
 mod edit_presets_submenu_tests;
 
 #[cfg(test)]
+mod migrate_presets_menu_item_tests;
+
+#[cfg(test)]
 mod edit_menu_free_transform_path_label_tests;
 
 #[cfg(test)]

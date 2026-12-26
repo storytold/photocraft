@@ -969,6 +969,10 @@ fn filesystem_command_paths_and_profiles_fail_closed() {
     for key in ["importKys", "exportKys", "summarize"] {
         assert!(ks(serde_json::json!({ key: {"path": "/outside/set.kys"} })).is_err(), "{key}");
     }
+    // Migrate Presets: the menu item's message box is fine, a file is not (#30854).
+    let migrate = |p: serde_json::Value| authorize_desktop_engine_command("edit.presets.migratePresets", &p);
+    assert!(migrate(serde_json::json!({})).is_ok());
+    assert!(migrate(serde_json::json!({"path": "presets.json"})).is_err());
     // Toolbar presets the same way.
     let tb = |p: serde_json::Value| authorize_engine_command("edit.toolbar", &p);
     assert!(tb(serde_json::json!({"savePreset": true, "loadPreset": {"data": ""}})).is_ok());
