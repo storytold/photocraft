@@ -551,6 +551,7 @@ pub(crate) mod params {
                 }
             }
             if let Some(alert) = range {
+                let alert = filter_dialog::reworded_range_alert(ctx, key.as_deref().unwrap_or_default(), alert);
                 let _ = alerts::show(app, alert);
             }
             if let Some(request) = colour {
