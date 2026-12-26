@@ -9,6 +9,8 @@ use super::textures::texture_buffer;
 use super::{Document, PhotocraftApp};
 use photocraft_doc::LayerContent;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod duotone_preview_tests;
 #[cfg(test)]
 mod tests;
 
@@ -123,7 +125,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         } else if key == crate::dialogs::calculations_ui::COMMAND {
             // Calculations previews the result channel as a grey image over the whole canvas, not the
             // (unchanged) post-OK document: the values run as their New Document result (#14530).
-            crate::dialogs::calculations_ui::preview_request(app, &fields)
+            crate::dialogs::calculations_ui::preview_request(app, &fields)?
         } else {
             (key.clone(), app.with_mask_target(&key, crate::filter_dialog::params_of(&fields)))
         };
@@ -137,6 +139,14 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     let bounds = st.doc.bounds();
     // Fade previews at full size: it blends one area, like OK does, and has no proxy (#8230).
     let k = if cmd == FADE { 1 } else { direct_filter_preview_factor(app, &st.doc, &cmd, &params) };
+    let k = if cmd == crate::dialogs::calculations_ui::COMMAND && k > 1 && !photocraft_engine::channel_cmds::calculations_proxy_faithful(&app.session, &params)
+    {
+        // A source a reduced copy would draw wrongly (effect sizes, uncached shapes and patterns) previews at
+        // full size, as a document with a filter layer does (`proxy::app_factor`).
+        1
+    } else {
+        k
+    };
     let params = with_round_corner_layers(app, idx, &cmd, params);
     let request = crate::filter_dialog::FilterPreviewKey {
         doc: st.doc.id,
@@ -224,7 +234,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
                 }
                 .filter(|_| !cancel.cancelled())
                 .map(|doc| {
-                    let buffer = photocraft_compose::flatten(&doc);
+                    let buffer = canvas_buffer(&task.command, &doc);
                     (std::sync::Arc::new(doc), buffer)
                 });
                 crate::dialogs::filter_preview_worker::Computed { fast: fast && result.is_some(), result, ms: crate::gpu_canvas::now_ms() - t0 }
@@ -252,32 +262,49 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     let _ = ctx;
     if app.filter_preview.as_ref().is_none_or(|p| p.key != request) {
         let doc = app.session.documents().get(idx)?.doc.clone();
-        let documents: Vec<_> = app.session.documents().iter().map(|d| d.doc.clone()).collect();
         let t0 = crate::gpu_canvas::now_ms();
-        let computed = match fade_job(app, &request) {
-            Some(fade) => fade.and_then(|f| f.render().ok()),
-            None => crate::filter_dialog::preview_document_for_target(
-                &doc,
-                request.active,
-                &request.command,
-                &request.params,
-                request.k,
-                None,
-                request.target,
-                &documents,
-                &app.session.color().settings,
-                Some(request.tool_colors),
-            ),
-        }
-        .map(|doc| {
-            let buffer = photocraft_compose::flatten(&doc);
-            (std::sync::Arc::new(doc), buffer)
-        });
+        let computed = inline_preview(app, &doc, &request);
         publish_filter_preview(app, idx, request, computed, crate::gpu_canvas::now_ms() - t0, false);
     }
     let preview = app.filter_preview.as_ref()?;
     let result = preview.result.as_ref()?;
     Some((preview.key.k, key, [result.size.width, result.size.height]))
+}
+
+/// The inline path's preview of `request` on `doc`: the stored result and the pixels the canvas shows of it.
+fn inline_preview(
+    app: &PhotocraftApp,
+    doc: &Document,
+    request: &crate::filter_dialog::FilterPreviewKey,
+) -> Option<(std::sync::Arc<Document>, photocraft_compose::Buffer)> {
+    let documents: Vec<_> = app.session.documents().iter().map(|d| d.doc.clone()).collect();
+    match fade_job(app, request) {
+        Some(fade) => fade.and_then(|f| f.render().ok()),
+        None => crate::filter_dialog::preview_document_for_target(
+            doc,
+            request.active,
+            &request.command,
+            &request.params,
+            request.k,
+            None,
+            request.target,
+            &documents,
+            &app.session.color().settings,
+            Some(request.tool_colors),
+        ),
+    }
+    .map(|doc| {
+        let buffer = canvas_buffer(&request.command, &doc);
+        (std::sync::Arc::new(doc), buffer)
+    })
+}
+
+/// The pixels the canvas shows of the preview `doc` of `command`: Image › Mode › Duotone changes no pixels, so its preview
+/// is flattened with the inks on top, as the canvas shows the document after OK. The stored result stays without
+/// them, for the channel views.
+fn canvas_buffer(command: &str, doc: &Document) -> photocraft_compose::Buffer {
+    let inked = if command == "image.mode.duotone" { photocraft_engine::mode_cmds::display_document(doc) } else { None };
+    photocraft_compose::flatten(inked.as_ref().unwrap_or(doc))
 }
 
 /// Round Corners rounds every selected shape layer drawn as a path, but the preview's session selects the active
@@ -324,7 +351,21 @@ const FADE: &str = "edit.fade";
 pub(crate) fn session_of(key: &crate::filter_dialog::FilterPreviewKey) -> PreviewSession {
     let layer = key.active.map_or(0, |l| l.0 + 1);
     let addressed = ["document", "layer", "target", "sourceLayer"].map(|name| key.params.get(name));
-    let target = format!("{:?}|{:?}|{}|{:?}|{:?}", key.target, key.sources, key.command, key.tool_colors, addressed);
+    let mut target = format!("{:?}|{:?}|{}|{:?}|{:?}", key.target, key.sources, key.command, key.tool_colors, addressed);
+    if key.command == crate::dialogs::calculations_ui::COMMAND {
+        // A finished frame from another source selection cannot replace this Calculations preview.
+        use std::fmt::Write as _;
+        // The hosted Mask group sends flat selectors, unlike the two nested sources.
+        let flat_mask = ["maskDocument", "maskLayer", "maskChannel"].map(|name| key.params.get(name));
+        let _ = write!(
+            target,
+            "|{:?}|{flat_mask:?}",
+            ["source1", "source2", "mask"].map(|name| {
+                let source = key.params.get(name);
+                ["document", "layer", "channel"].map(|field| source.and_then(|source| source.get(field)))
+            })
+        );
+    }
     PreviewSession::new(key.doc.0, key.revision, layer).and(key.dialog.value()).and(key.open).and(settings_hash(&[target.as_bytes()]))
 }
 
