@@ -327,7 +327,7 @@ pub fn apply_coverage(
 /// the pixels at the per-pixel weight (a premultiplied mix, alpha included), so a transparent
 /// source pixel clears what is there instead of leaving it under the restored pixels. The special
 /// eight blend modes scale the source by the weight before the blend, as the Brush does (#33979),
-/// except on 32-bit targets. Everything else, Normal mode under locked transparency or without
+/// except on 32-bit targets and in Difference on 16-bit ones. Everything else, Normal mode under locked transparency or without
 /// alpha included, composites as [`apply_coverage`] does.
 #[allow(clippy::too_many_arguments)]
 pub fn restore_coverage(
@@ -433,8 +433,10 @@ fn composite_coverage(
             }
             let d = to_rgba(&fmt, px);
             let s = to_rgba(&fmt, src);
-            // A 32-bit target fades the finished blend in the special eight too, as the Brush does.
-            let o = match (replace && fmt.sample != SampleType::F32, lock_transparency) {
+            // As measured, a 32-bit target fades the finished blend in the special eight too, and a
+            // 16-bit one does in Difference.
+            let fades = fmt.sample == SampleType::F32 || (fmt.sample == SampleType::U16 && blend == BlendMode::Difference);
+            let o = match (replace && !fades, lock_transparency) {
                 (true, false) => photocraft_color::blend::composite_fill(blend, d, s, k),
                 (true, true) => photocraft_color::blend::composite_fill_atop(blend, d, s, k),
                 (false, false) => photocraft_color::blend::composite(blend, d, s, k),
@@ -997,26 +999,45 @@ mod tests {
         }
     }
 
-    /// #33979: only the History Brush scales the source in the special eight modes, under locked
-    /// transparency too; 32-bit targets and the other retouch tools fade the finished blend.
+    /// #33979: only the History Brush scales the source in the special eight modes, whatever
+    /// leaves the pixel below full strength. 32-bit targets, Difference at 16 bit and the other
+    /// retouch tools fade the finished blend.
     #[test]
-    fn special_modes_scale_the_source_only_for_the_history_brush_below_32_bit() {
+    fn special_modes_scale_the_source_only_for_the_history_brush() {
+        use photocraft_color::{ColorMode, blend};
         let r = Rect::new(0, 0, 4, 4);
-        let mut paint = Region::new(r, 4);
-        paint.data.chunks_mut(4).for_each(|p| p.copy_from_slice(&[0.5, 0.5, 0.5, 1.0]));
-        for (fmt, history, want) in [
-            (PixelFormat::RGBA8, true, 0.1), // |0.2 - 0.6 x 0.5|
-            (PixelFormat::RGBA16, true, 0.1),
-            (PixelFormat::RGBA32F, true, 0.26), // 0.4 x 0.2 + 0.6 x |0.2 - 0.5|
-            (PixelFormat::RGBA8, false, 0.26),
-        ] {
-            for (lock, alpha) in [(false, 1.0), (true, 0.5)] {
-                let mut s = Surface::new(fmt);
-                s.fill_rect(r, &[0.2, 0.2, 0.2, alpha]);
-                let composite = if history { restore_coverage } else { apply_coverage };
-                composite(&mut s, r, &[1.0; 16], 0.6, None, lock, &paint, BlendMode::Difference);
-                let p = s.rgba(1, 1);
-                assert!((p[0] - want).abs() < 0.01 && (p[3] - alpha).abs() < 0.01, "{fmt:?}, history {history}, lock {lock}: {p:?}");
+        let (base, source) = ([0.8, 0.4, 0.2], [0.16, 0.63, 0.24, 1.0]);
+        let mut partly = Surface::new(PixelFormat::GRAY8);
+        partly.fill_rect(r, &[0.6]);
+        let strengths = [(1.0, 0.6, None), (0.6, 1.0, None), (1.0, 1.0, Some(&partly))];
+        for mode in BlendMode::layer_modes().filter(|m| blend::fill_is_special(*m)) {
+            for sample in SampleType::ALL {
+                for (lock, alpha) in [(false, None), (false, Some(1.0)), (false, Some(0.5)), (true, Some(0.5))] {
+                    let fmt = PixelFormat::new(ColorMode::Rgb, sample, alpha.is_some());
+                    let pixel = |c: [f32; 3], a: f32| [c[0], c[1], c[2], a];
+                    let mut paint = Region::new(r, fmt.channels());
+                    paint.data.chunks_mut(fmt.channels()).for_each(|p| p.copy_from_slice(&source[..p.len()]));
+                    for history in [true, false] {
+                        let scales = history && sample != SampleType::F32 && (sample, mode) != (SampleType::U16, BlendMode::Difference);
+                        let expected = match (scales, lock) {
+                            (true, false) => blend::composite_fill,
+                            (true, true) => blend::composite_fill_atop,
+                            (false, false) => blend::composite,
+                            (false, true) => blend::composite_atop,
+                        }(mode, pixel(base, alpha.unwrap_or(1.0)), source, 0.6);
+                        for (cov, opacity, selection) in strengths {
+                            let mut s = Surface::new(fmt);
+                            s.fill_rect(r, &pixel(base, alpha.unwrap_or(1.0))[..fmt.channels()]);
+                            let composite = if history { restore_coverage } else { apply_coverage };
+                            composite(&mut s, r, &[cov; 16], opacity, selection, lock, &paint, mode);
+                            let got = s.rgba(1, 1);
+                            assert!(
+                                got.iter().zip(expected).all(|(g, e)| (g - e).abs() < 0.015),
+                                "{mode:?} {fmt:?} history {history} lock {lock} coverage {cov} opacity {opacity}: {got:?}, not {expected:?}"
+                            );
+                        }
+                    }
+                }
             }
         }
     }
