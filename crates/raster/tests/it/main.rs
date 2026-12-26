@@ -3,6 +3,7 @@
 mod scratch;
 mod scratch_capacity;
 mod scratch_recovery;
+mod scratch_setup_wait;
 mod scratch_slow_folder;
 mod scratch_translate;
 mod spill;

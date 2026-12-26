@@ -24,6 +24,8 @@ fn app_harness(theme: AppTheme, open: bool, prepare: impl FnOnce(&mut Photocraft
     let shown = theme.clone();
     let mut h = Harness::builder().with_step_dt(1.0 / 60.0).with_size(vec2(1200.0, 800.0)).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, shown.clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        photocraft_raster::spill::use_test_setup_wait(true);
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
         app.set_theme(&cc.egui_ctx, shown);
         prepare(&mut app);

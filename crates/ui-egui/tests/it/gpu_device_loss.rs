@@ -144,6 +144,8 @@ mod gpu_tests {
         let Some(rs) = render_state() else { return };
         #[cfg(not(target_arch = "wasm32"))]
         photocraft_raster::spill::use_test_volume_space();
+        #[cfg(not(target_arch = "wasm32"))]
+        photocraft_raster::spill::use_test_setup_wait(true);
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), photocraft_ui_egui::Services::default());
         app.set_wgpu(rs);
         app.run("file.new", json!({"width": 320, "height": 240})).unwrap();

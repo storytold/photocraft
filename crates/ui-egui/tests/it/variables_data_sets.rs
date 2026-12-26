@@ -97,6 +97,8 @@ fn pixel_replacement_harness() -> (tempfile::TempDir, H, String) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     photocraft_raster::spill::use_test_volume_space();
+    #[cfg(not(target_arch = "wasm32"))]
+    photocraft_raster::spill::use_test_setup_wait(true);
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), photocraft_ui_egui::Services::default());
     // The alert assertions use English text; don't follow the system locale.
     app.session.prefs.edit(|p| p.interface.language = "en".into());

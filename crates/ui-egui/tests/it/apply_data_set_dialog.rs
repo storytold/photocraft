@@ -20,6 +20,8 @@ const SETS: [&str; 3] = ["Zed", "Data Set 2", "Data Set 3"];
 fn app() -> Box<PhotocraftApp> {
     #[cfg(not(target_arch = "wasm32"))]
     photocraft_raster::spill::use_test_volume_space();
+    #[cfg(not(target_arch = "wasm32"))]
+    photocraft_raster::spill::use_test_setup_wait(true);
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), photocraft_ui_egui::Services::default());
     app.run("file.new", json!({"width": 64, "height": 64, "background": "white"})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
@@ -322,6 +324,8 @@ fn bad_index_from_the_control_channel_is_refused() {
 fn no_data_sets_shows_an_empty_list_and_apply_reports_it() {
     #[cfg(not(target_arch = "wasm32"))]
     photocraft_raster::spill::use_test_volume_space();
+    #[cfg(not(target_arch = "wasm32"))]
+    photocraft_raster::spill::use_test_setup_wait(true);
     let mut a = PhotocraftApp::new(photocraft_engine::Session::new(), photocraft_ui_egui::Services::default());
     a.run("file.new", json!({"width": 8, "height": 8})).unwrap();
     let mut h = harness(a);

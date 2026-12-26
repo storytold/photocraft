@@ -383,6 +383,8 @@ const RESERVE_MIN: u64 = 1 << 30;
 /// How long a caller waits for the scratch folder to answer. A healthy disk answers in far less;
 /// the query goes on after this and its answer still counts when it comes.
 const QUERY_WAIT: Duration = Duration::from_secs(2);
+/// The wait [`configure`] uses once a test setup asked for the longer one ([`use_test_setup_wait`]).
+const TEST_QUERY_WAIT: Duration = Duration::from_secs(15);
 static QUERY_WAIT_OVERRIDE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn query_wait() -> Duration {
@@ -430,6 +432,8 @@ static QUERIES: Mutex<Vec<Query>> = Mutex::new(Vec::new());
 /// Query threads alive, counted until they finish, including closing any file they opened;
 /// `QUERIES` only dedupes questions.
 static QUERY_THREADS: AtomicUsize = AtomicUsize::new(0);
+/// Set by [`use_test_setup_wait`]: [`configure`] then waits [`TEST_QUERY_WAIT`] for the folder.
+static TEST_SETUP_WAIT: AtomicBool = AtomicBool::new(false);
 static QUERY_HOOK: RwLock<Option<fn(&Path)>> = RwLock::new(None);
 
 static M: Manager = Manager {
@@ -1053,7 +1057,8 @@ pub fn set_size_cap(cap: Option<u64>) {
 /// retried with backoff (spilling stays paused meanwhile); the error is returned and reported.
 /// Waits up to 2 s for the folder; a folder that doesn't answer counts as unusable until it does.
 pub fn configure(dir: Option<&Path>, budget_bytes: usize) -> Result<(), String> {
-    configure_with_wait(dir, budget_bytes, query_wait())
+    let wait = if TEST_SETUP_WAIT.load(Ordering::Relaxed) { TEST_QUERY_WAIT } else { query_wait() };
+    configure_with_wait(dir, budget_bytes, wait)
 }
 
 fn configure_with_wait(dir: Option<&Path>, budget_bytes: usize, wait: Duration) -> Result<(), String> {
@@ -1262,7 +1267,14 @@ pub fn scratch_handle_for_tests() -> Option<std::fs::File> {
 /// ignoring a real setup error. Tests for unresponsive folders must use the production API.
 #[doc(hidden)]
 pub fn configure_for_tests(dir: &Path, budget_bytes: usize) -> Result<(), String> {
-    configure_with_wait(Some(dir), budget_bytes, Duration::from_secs(15))
+    configure_with_wait(Some(dir), budget_bytes, TEST_QUERY_WAIT)
+}
+
+/// Let [`configure`] wait longer for the folder, for test apps whose setup opens a real scratch
+/// file and must not be paused by a slow runner. Tests for unresponsive folders leave it off.
+#[doc(hidden)]
+pub fn use_test_setup_wait(on: bool) {
+    TEST_SETUP_WAIT.store(on, Ordering::Relaxed);
 }
 
 /// Use a volume with ample space for scratch tests. Missing folders still report unknown space.
