@@ -12,8 +12,9 @@ use skrifa::{MetadataProvider, Tag};
 use super::{SCRIPTS, font_ref, is_listed, mapped_chars, stands_in_text};
 use crate::FontDb;
 
-/// The most table entries one [`FontDb::feature_glyphs`] call reads. Offsets in a face can alias one another, so a
-/// small crafted face can name the same tables any number of times; past this the glyphs found so far are listed.
+/// The most table entries read for a face's feature list, and for the glyphs of one feature. Offsets in a face can alias
+/// one another, so a small crafted face can name the same tables any number of times; past this, what was found so far
+/// is listed.
 const MAX_STEPS: usize = 1 << 20;
 
 /// What a face adds to the category list.
@@ -22,7 +23,8 @@ pub struct FaceCategories {
     /// The [`SCRIPTS`] the face covers, in that order.
     pub scripts: Vec<&'static str>,
     /// The tags of its substitution features, each once: the scripts in the face's order, each with its default
-    /// language's features. See [`listed_features`] for the ones left out.
+    /// language's features. Left out are those that only work in a context, those that put several glyphs in place of
+    /// one, and those of the Hebrew script.
     pub features: Vec<String>,
 }
 
@@ -53,7 +55,7 @@ impl FontDb {
             };
             charmap.map(sample).is_some_and(|glyph| glyph.to_u32() != 0)
         };
-        let features = font.gsub().map_or_else(|_| Vec::new(), |gsub| listed_features(&gsub));
+        let features = font.gsub().map_or_else(|_| Vec::new(), |gsub| listed_features(&gsub, MAX_STEPS));
         FaceCategories { scripts: SCRIPTS.iter().copied().filter(|script| covers(script)).collect(), features }
     }
 
@@ -67,7 +69,7 @@ impl FontDb {
         let Some(face) = self.nearest_face(&named.font_family, named.weight, named.italic) else { return Vec::new() };
         let (Some(font), Ok(tag)) = (font_ref(&face), Tag::new_checked(tag.as_bytes())) else { return Vec::new() };
         let Ok(gsub) = font.gsub() else { return Vec::new() };
-        let reached = reached_by(&gsub, tag);
+        let reached = reached_by(&gsub, tag, MAX_STEPS);
         let count = font.maxp().map_or(0, |maxp| u32::from(maxp.num_glyphs()));
         let mut chars: HashMap<u32, char> = HashMap::new();
         for (c, glyph) in mapped_chars(&font).filter(|(c, glyph)| stands_in_text(*c) && reached.contains(glyph)) {
@@ -83,9 +85,8 @@ impl FontDb {
 /// The features the category list offers, in its order. As measured on nine faces in the reference application: a
 /// feature counts for a script when one of its lookups substitutes by itself, not only in a context, and none puts
 /// several glyphs in place of one. The Hebrew script's features do not count.
-fn listed_features(gsub: &Gsub<'_>) -> Vec<String> {
+fn listed_features(gsub: &Gsub<'_>, mut steps: usize) -> Vec<String> {
     let (Ok(scripts), Ok(features), Ok(lookups)) = (gsub.script_list(), gsub.feature_list(), gsub.lookup_list()) else { return Vec::new() };
-    let mut steps = MAX_STEPS;
     let mut order: Vec<Tag> = Vec::new();
     let (mut known, mut listed): (HashSet<Tag>, HashSet<Tag>) = (HashSet::new(), HashSet::new());
     let mut read: HashSet<u16> = HashSet::new();
@@ -111,7 +112,13 @@ fn listed_features(gsub: &Gsub<'_>) -> Vec<String> {
             for lookup in feature.lookup_list_indices() {
                 match lookups.lookups().get(usize::from(lookup.get())).and_then(|lookup| lookup.subtables()) {
                     Ok(SubstitutionSubtables::Multiple(_)) => multiple = true,
-                    Ok(SubstitutionSubtables::Contextual(_) | SubstitutionSubtables::ChainContextual(_) | SubstitutionSubtables::EmptyExtension) | Err(_) => {}
+                    Ok(
+                        SubstitutionSubtables::Contextual(_)
+                        | SubstitutionSubtables::ChainContextual(_)
+                        | SubstitutionSubtables::Reverse(_)
+                        | SubstitutionSubtables::EmptyExtension,
+                    )
+                    | Err(_) => {}
                     Ok(_) => direct = true,
                 }
             }
@@ -124,8 +131,8 @@ fn listed_features(gsub: &Gsub<'_>) -> Vec<String> {
 }
 
 /// The glyphs the lookups of feature `tag` substitute in, those of the lookups a contextual rule runs included.
-fn reached_by(gsub: &Gsub<'_>, tag: Tag) -> BTreeSet<u32> {
-    let mut walk = Walk { glyphs: BTreeSet::new(), lookups: Vec::new(), steps: MAX_STEPS };
+fn reached_by(gsub: &Gsub<'_>, tag: Tag, steps: usize) -> BTreeSet<u32> {
+    let mut walk = Walk { glyphs: BTreeSet::new(), lookups: Vec::new(), steps };
     let (Ok(features), Ok(list)) = (gsub.feature_list(), gsub.lookup_list()) else { return walk.glyphs };
     // A feature can have a record per script and language system.
     for record in features.feature_records().iter().filter(|record| record.feature_tag() == tag) {
@@ -325,8 +332,21 @@ mod tests {
             assert!(!found.is_empty(), "{tag}");
             assert!(!found.iter().any(|(_, c)| *c == Some('A')), "{tag} leaves A as it is");
         }
+        let tabular = db.feature_glyphs(&st, "tnum");
+        assert!(!tabular.iter().any(|(_, c)| c.is_some_and(|c| c.is_ascii_digit())), "the plain digits are what it replaces");
         assert!(db.feature_glyphs(&st, "zzzz").is_empty());
         assert!(db.feature_glyphs(&st, "not a tag").is_empty());
+    }
+
+    #[test]
+    fn reading_a_face_ends_at_the_limit() {
+        let mut db = FontDb::new();
+        let face = db.nearest_face(crate::fonts::DEFAULT_FAMILY, 400, false).unwrap();
+        let gsub = font_ref(&face).unwrap().gsub().unwrap();
+        let tag = Tag::new(b"aalt");
+        let (few, all) = (reached_by(&gsub, tag, 20), reached_by(&gsub, tag, MAX_STEPS));
+        assert!(few.len() <= 20 && few.len() < all.len());
+        assert!(listed_features(&gsub, 20).len() < listed_features(&gsub, MAX_STEPS).len());
     }
 
     #[test]
