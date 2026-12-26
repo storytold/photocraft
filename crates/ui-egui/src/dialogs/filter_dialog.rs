@@ -659,6 +659,15 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if command == warp_text_styles::COMMAND && p.key == warp_text_styles::KEY {
                 p = warp_text_styles::style_row(p);
             }
+            if command == "type.warpText" && p.key == "orientation" {
+                if let ParamKind::Choice { options, default, .. } = &p.kind {
+                    p.kind = ParamKind::radio(options.clone(), default.clone());
+                }
+                p = p.options_in_row().enabled_when_in(
+                    "style",
+                    ["arc", "arcLower", "arcUpper", "arch", "bulge", "shellLower", "shellUpper", "flag", "wave", "fish", "rise", "squeeze"],
+                );
+            }
             // Find What / Change To stop at 255 characters (#18269).
             if command == "edit.findAndReplaceText" && matches!(p.key.as_str(), "find" | "replace") {
                 p = p.max_chars(255);
@@ -3403,6 +3412,10 @@ mod define_brush_empty_area_before_name_tests;
 #[cfg(test)]
 #[path = "filter_dialog/warp_text_styles_tests.rs"]
 mod warp_text_styles_tests;
+
+#[cfg(test)]
+#[path = "warp_text_orientation_tests.rs"]
+mod warp_text_orientation_tests;
 
 #[cfg(test)]
 #[path = "color_settings_preview_tests.rs"]
