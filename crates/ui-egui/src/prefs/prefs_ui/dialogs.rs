@@ -193,20 +193,15 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
     }
 }
 
-/// Tags the box [`open_nothing_to_migrate`] opens. No `PROMPTS` row takes its answer: OK and Escape only close it.
-struct NothingToMigrate;
-
 /// Migrate Presets without a file: installed versions share one settings folder, so an upgrade leaves nothing to bring
-/// over, and an information box says so (#30854); no other folder is searched. Invoked again while it is up, the open box
-/// answers; under another open question it is refused.
+/// over, and an information box says so (#30854); no other folder is searched. No `PROMPTS` row takes
+/// its answer: OK and Escape only close it.
 fn open_nothing_to_migrate(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     let prompt = StandardPrompt::custom(tl!("There are no presets to migrate from an earlier version."))
         .title(tl!("PhotoCraft"))
         .icon(IconId::new("info"))
-        .button(PromptChoice::Proceed, tl!("OK"))
-        .tag(NothingToMigrate);
-    crate::dialogs::alerts::open_prompt(app, prompt)
-        .or_else(|_| crate::dialogs::alerts::prompt_tagged::<NothingToMigrate>(app).ok_or_else(|| tl!("Another question is open.").to_owned()))
+        .button(PromptChoice::Proceed, tl!("OK"));
+    crate::dialogs::alerts::open_prompt(app, prompt).map_err(|_| tl!("Another question is open.").to_owned())
 }
 
 // ------------------------------------------------------------------ the window
