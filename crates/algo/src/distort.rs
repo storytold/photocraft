@@ -145,10 +145,13 @@ fn shape(t: WaveType, phase: f32) -> f32 {
 pub(crate) fn wave(src: &Image, out: Rect, ctx: &Ctx, w: WaveSpec) -> Vec<f32> {
     let n = w.generators.clamp(1, MAX_WAVE_GENERATORS);
     let lerp = |(a, b): (f32, f32), t: f32| a + (b - a).max(0.0) * t;
+    // A sine generator spans two wavelengths per cycle and peaks at 25/32
+    // of the amplitude setting (#32438).
+    let (period, height) = if w.wave_type == WaveType::Sine { (2.0, 25.0 / 32.0) } else { (1.0, 1.0) };
     let gens: Vec<(f32, f32, f32, f32)> = (0..n)
         .map(|i| {
             let r = |k: u32| hash01(i as i32, k as i32, 7, w.seed);
-            (lerp(w.wavelength, r(1)).max(1.0), lerp(w.amplitude, r(2)), r(3) * std::f32::consts::TAU, r(4) * std::f32::consts::TAU)
+            (lerp(w.wavelength, r(1)).max(1.0) * period, lerp(w.amplitude, r(2)) * height, r(3) * std::f32::consts::TAU, r(4) * std::f32::consts::TAU)
         })
         .collect();
     let b = ctx.bounds;
