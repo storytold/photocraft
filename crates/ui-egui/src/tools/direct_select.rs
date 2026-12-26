@@ -489,7 +489,8 @@ pub(crate) fn edit_paths(app: &PhotocraftApp, bezier: BezierTool) -> (Vec<EditPa
             paths
         }
         BezierTool::AddAnchor | BezierTool::DeleteAnchor => {
-            let mut paths: Vec<(PathRef, Path)> = targeted(app).into_iter().filter(|(r, _)| !ignores(app, r)).collect();
+            let mut paths = if bezier == BezierTool::DeleteAnchor { drafted_and_active(app) } else { targeted(app) };
+            paths.retain(|(r, _)| !ignores(app, r));
             // A path the Paths panel selects (a saved one or the work path) is the only target (#12762).
             if let Some((index, _)) = crate::vector_ui::selected_saved_path_index(app) {
                 paths.retain(|(r, _)| *r == PathRef::Saved(index));
@@ -656,17 +657,24 @@ pub(crate) fn delete_key_added_anchors(app: &PhotocraftApp) -> Option<(PathRef, 
     Some((target, ds.anchors.clone()))
 }
 
-/// The Pen draft (as `candidates` builds it), then the active paths, then (not measured, so as today,
-/// #12762, #12705) every shown, unlocked shape layer inside a group, front first. A top-level shape
-/// layer is a target only as the active layer, and with Convert Point as any selected layer (#33381)
-/// unless a saved path or the Work Path is selected in the Paths panel (not measured, so as today).
+/// The Pen draft (as `candidates` builds it), then the active paths: what Delete Anchor Point edits. A
+/// shape layer, in a group or not, is a target only as the active layer (#12762, #33480).
+fn drafted_and_active(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
+    // The draft's destination is private to `vector_ui`, so it is not filtered here.
+    let pen = drafted(app).map(|p| (PathRef::Pen, crate::vector_ui::pen_path(p)));
+    pen.into_iter().chain(active_paths(app)).collect()
+}
+
+/// The targets of Add Anchor Point and Convert Point: [`drafted_and_active`], then (not measured for
+/// these two, so as before, #12705, #12735) every shown, unlocked shape layer inside a group, front
+/// first. A top-level shape layer is a target only as the active layer, and with Convert Point as any
+/// selected layer (#33381) unless a saved path or the Work Path is selected in the Paths panel (not
+/// measured, so as today).
 fn targeted(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
     let Some(st) = app.session.active() else {
         return Vec::new();
     };
-    // The draft's destination is private to `vector_ui`, so it is not filtered here.
-    let pen = drafted(app).map(|p| (PathRef::Pen, crate::vector_ui::pen_path(p)));
-    let mut out: Vec<(PathRef, Path)> = pen.into_iter().chain(active_paths(app)).collect();
+    let mut out = drafted_and_active(app);
     let path_row = app.ui.selected_path.as_deref() == Some("work") || crate::vector_ui::selected_saved_path_index(app).is_some();
     let selected = if app.ui.tool == Tool::ConvertPoint && !path_row { st.selected_layers() } else { &[] };
     let layers = st.doc.walk();

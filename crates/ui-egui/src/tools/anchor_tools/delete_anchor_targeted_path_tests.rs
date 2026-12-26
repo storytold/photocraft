@@ -1,12 +1,13 @@
 //! #12762: Delete Anchor Point edits only the targeted path: the path selected in the Paths panel
 //! or the active shape layer's. A shape layer that is not active is left alone.
 
+use craft::draw::ui::pen::BezierTool;
 use egui::Modifiers;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::canvas::testing;
-use crate::direct_select::PathRef;
+use crate::direct_select::{PathRef, edit_paths};
 use crate::state::Tool;
 
 /// 800 x 600, white Background, pixel layer "Red" active, and a shape layer from (450,100) to
@@ -112,10 +113,23 @@ fn with_the_work_path_selected_a_click_on_the_active_shape_does_nothing() {
     assert_eq!(steps(&app), n);
 }
 
+/// #33480: with the group or another layer active the shape inside the group shows no anchors and a
+/// click leaves it alone; with the shape itself active the tool edits it.
 #[test]
-fn a_shape_inside_a_group_that_is_not_active_keeps_todays_behaviour() {
+fn a_shape_inside_a_group_is_edited_only_as_the_active_layer() {
     let (mut app, shape) = setup(Tool::DeleteAnchorPoint);
-    group_shape(&mut app, shape);
+    let red = app.session.active().unwrap().active_layer.unwrap().0;
+    let group = group_shape(&mut app, shape);
+    for active in [red, group] {
+        select_layer(&mut app, active);
+        let (before, n) = (shape_path(&mut app, shape), steps(&app));
+        assert!(edit_paths(&app, BezierTool::DeleteAnchor).1.is_empty(), "no outline or anchors are drawn");
+        click(&mut app, [650.0, 250.0]);
+        assert_eq!(shape_path(&mut app, shape), before);
+        assert_eq!(steps(&app), n);
+    }
+
+    select_layer(&mut app, shape);
     let n = steps(&app);
     click(&mut app, [650.0, 250.0]);
     assert_eq!(shape_path(&mut app, shape)["subpaths"][0]["knots"].as_array().unwrap().len(), 3);
@@ -128,6 +142,7 @@ fn a_shape_inside_a_hidden_group_is_not_edited() {
     let (mut app, shape) = setup(Tool::DeleteAnchorPoint);
     let group = group_shape(&mut app, shape);
     app.run("layer.setProps", json!({"layer": group, "visible": false})).unwrap();
+    select_layer(&mut app, shape);
     let (before, n) = (shape_path(&mut app, shape), steps(&app));
     click(&mut app, [650.0, 250.0]);
     assert_eq!(shape_path(&mut app, shape), before);
