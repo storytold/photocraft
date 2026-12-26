@@ -89,8 +89,8 @@ fn escape_cancels_targa_options_before_deselecting() {
         PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
         app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
-        // The Move tool's idle Escape keeps the selection (#28387).
-        app.ui.tool = crate::state::Tool::RectMarquee;
+        // The Move tool's and the marquees' idle Escape keeps the selection (#28387, #33060).
+        app.ui.tool = crate::state::Tool::Lasso;
         app
     });
     let writes = targa_writes(h.state_mut());

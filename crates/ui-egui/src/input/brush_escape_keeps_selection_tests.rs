@@ -62,11 +62,23 @@ fn brush_escape_still_resets_a_rotated_view_and_leaves_full_screen() {
     assert_eq!(selection_bounds(&h), Some(SELECTED), "the selection stays");
 }
 
+/// #33060: an idle Escape with a marquee tool changes nothing.
+#[test]
+fn marquee_escape_keeps_the_selection_and_adds_no_history_state() {
+    let mut h = harness(Tool::RectMarquee);
+    let steps = history(&h);
+    for tool in [Tool::RectMarquee, Tool::EllipseMarquee, Tool::SingleRowMarquee, Tool::SingleColumnMarquee] {
+        h.state_mut().ui.tool = tool;
+        h.run_steps(2);
+        escape(&mut h);
+        assert_eq!(selection_bounds(&h), Some(SELECTED), "{tool:?}: the selection stays");
+        assert_eq!(history(&h), steps, "{tool:?}: no Deselect state");
+    }
+}
+
 #[test]
 fn other_tools_still_deselect_on_escape() {
-    for tool in [Tool::Pencil, Tool::RectMarquee] {
-        let mut h = harness(tool);
-        escape(&mut h);
-        assert_eq!(selection_bounds(&h), None, "{tool:?}: Escape deselects as before");
-    }
+    let mut h = harness(Tool::Lasso);
+    escape(&mut h);
+    assert_eq!(selection_bounds(&h), None, "Escape deselects as before");
 }

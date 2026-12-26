@@ -1659,7 +1659,8 @@ fn esc_leaves_full_screen_mode_unless_something_else_owns_it() {
 #[test]
 fn esc_in_full_screen_with_menu_bar_deselects_and_keeps_the_mode() {
     let (mut app, ctx) = app_with(1);
-    app.ui.tool = crate::Tool::RectMarquee;
+    // A marquee keeps the selection on an idle Esc (#33060); the Lasso still deselects.
+    app.ui.tool = crate::Tool::Lasso;
     app.run("select.all", json!({})).unwrap();
     screen_mode(&mut app, &ctx, "view.screenMode.fullScreenWithMenuBar");
     press_esc(&mut app, &ctx);
