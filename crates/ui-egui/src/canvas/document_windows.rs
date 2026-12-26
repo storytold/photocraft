@@ -7,10 +7,10 @@ use craft::behavior::kurbo::Size;
 use craft::host::target::WindowState;
 use craft::ui::canvas::{ToolHost, ViewCommands, ViewRequest};
 use craft::ui::contract::{Props as _, Show as _, ShowContainer as _, SizeLimits};
-use craft::ui::runtime::env::Env;
+use craft::ui::runtime::env::{Env, Overrides, with_env};
 use craft::ui::runtime::windows::{WindowAction, WindowHost, WindowLevel};
 use craft::ui::shell::{DocumentWindow, ScreenMode, ShellWords, Title, TitleBar};
-use craft::ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
+use craft::ui::tabs::{DocumentTab, DocumentTabLook, DocumentTabs, DocumentTabsEvent};
 use craft::window::policy::Frame;
 use egui::{Rect, Vec2, vec2};
 use photocraft_doc::DocId;
@@ -1000,6 +1000,8 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         // The OS title (taskbar, window switcher, screen readers) is the text the window's title bar shows (#24803).
         let title = bar_title.shown(&Env::of(ui).words::<ShellWords>());
         let window = DocumentWindow::new(title).id(window_id(id)).first_placed(rect).level(WindowLevel::Palette);
+        // This window's input hook runs as it is shown, with the edit and dialog state this pass has left so far (#28596).
+        crate::type_tool::note_text_edit_open(app, ui.ctx());
         let inner = window.overlay(|o| o.size_limits(SizeLimits::at_least(MIN_SIZE))).show(ui, |ui, cx| {
             app.framework.windows.note_document(ui);
             layer = ui.layer_id();
@@ -1033,7 +1035,14 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     .resizable(false)
                     .exact_size(height)
                     .frame(egui::Frame::NONE)
-                    .show(ui, |ui| DocumentTabs::new(tl!("Documents"), tabs).selected(*selected).large(large).tear_off(true).show(ui));
+                    .show(ui, |ui| {
+                        // The app-wide look shortens titles short of room (#27806); a floating window's tabs keep
+                        // whole titles.
+                        let whole = |set: &mut Overrides| {
+                            set.values.set(DocumentTabLook::Whole);
+                        };
+                        with_env(ui, whole, |ui| DocumentTabs::new(tl!("Documents"), tabs).selected(*selected).large(large).tear_off(true).show(ui))
+                    });
                 row_height = row.response.rect.height();
                 tab_rows.push((id, row.inner));
             }
