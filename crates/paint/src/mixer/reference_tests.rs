@@ -24,6 +24,13 @@ fn reference(
     let mut amount = if res.is_some() { state.amount.clamp(0.0, 1.0) } else { 0.0 };
     let mut pickup: Option<Vec<f32>> = state.pickup.map(native);
     let (wet, mix, flow, load) = (m.wet.clamp(0.0, 1.0), m.mix.clamp(0.0, 1.0), m.flow.clamp(0.0, 1.0), m.load.clamp(0.0, 1.0));
+    // The supply drain (#11943) is shared with the optimized kernel; it is not pickup or blending.
+    // The dab deposits what is left at its own distance, so the drain comes before the deposit.
+    let fresh = state.last_dab.is_none_or(|index| fp.index > index);
+    let before = if fresh && state.last_dab.is_some() { state.travelled } else { 0.0 };
+    let after = if fresh && fp.dab.path.is_finite() { fp.dab.path.max(before) } else { before };
+    let left = supply_left(load, before);
+    amount = if left > 0.0 { amount * supply_left(load, after) / left } else { 0.0 };
     let mut acc = vec![0.0f32; n];
     let mut paint = vec![0.0f32; n];
     // Transfer › Wetness / Mix Jitter scale the settings per dab.
@@ -109,17 +116,8 @@ fn reference(
             }
         }
     }
-    // The supply drain (#11943) is shared with the optimized kernel; it is not pickup or blending.
-    let (x, y) = (fp.dab.center.x, fp.dab.center.y);
-    let before = match state.last_dab {
-        Some((index, ..)) if fp.index > index => state.travelled,
-        _ => 0.0,
-    };
-    let step = state.last_dab.filter(|(index, ..)| fp.index > *index).map_or(0.0, |(_, lx, ly)| (x - lx).hypot(y - ly) as f32);
-    let after = before + if step.is_finite() { step } else { 0.0 };
-    amount *= supply_left(load, after) / supply_left(load, before);
     state.travelled = after;
-    state.last_dab = Some((fp.index, x, y));
+    state.last_dab = Some(fp.index);
     state.amount = amount;
     state.pickup = pickup.map(|p| to_rgba(&fmt, &p));
 }
@@ -258,6 +256,41 @@ fn sampled_dabs_clipped_by_the_working_rectangle_match_frozen_kernel() {
             apply_mixer_dab(&mut actual, &fp, fmt, Some(sample), &settings, &mut state, false);
             assert_eq!(actual, expected, "dab {i}");
             assert_eq!(state, expected_state, "state after dab {i}");
+        }
+    }
+}
+
+/// A dab that has walked a path deposits the supply left at its own distance, as the frozen kernel
+/// does: low Load, dabs along a growing path, one repeated index, and a first dab already far along.
+#[test]
+fn dabs_along_a_walked_path_match_frozen_kernel() {
+    use crate::retouch::Region;
+    use crate::{BrushContext, BrushSettings, Dab};
+    use photocraft_color::PixelFormat;
+    use photocraft_geom::Point;
+
+    let rect = Rect::new(0, 0, 48, 48);
+    let fmt = PixelFormat::RGBA8;
+    let mut surface = Surface::new(fmt);
+    surface.fill_rect(rect, &from_rgba(&fmt, [0.25, 0.5, 0.75, 0.6]));
+    let ctx = BrushContext::new(&BrushSettings { size: 16.0, ..Default::default() });
+    for load in [0.0, 0.01, 0.05] {
+        for (wet, mix) in [(0.0, 0.0), (0.7, 0.7)] {
+            let mut actual = Region::read(&surface, rect);
+            let mut expected = actual.clone();
+            let mut state = MixerState::default();
+            state.load([0.8, 0.2, 0.1, 1.0]);
+            let mut expected_state = state.clone();
+            let settings = MixerSettings { wet, mix, load, ..Default::default() };
+            for (i, (index, path)) in [(0, 300.0), (1, 450.0), (1, 700.0), (2, 380.0), (3, 900.0)].into_iter().enumerate() {
+                let mut dab = Dab::round(Point::new(20.0 + i as f64, 20.0), 8.0, 1.0);
+                dab.path = path;
+                let fp = ctx.footprint(&dab, index);
+                reference(&mut expected, &fp, fmt, None, &settings, &mut expected_state, false);
+                apply_mixer_dab(&mut actual, &fp, fmt, None, &settings, &mut state, false);
+                assert_eq!(actual, expected, "load={load} wet={wet} dab={i}");
+                assert_eq!(state, expected_state, "mixer state after dab {i} at load={load} wet={wet}");
+            }
         }
     }
 }

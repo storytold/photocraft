@@ -33,7 +33,14 @@ fn steps(brush: &BrushSettings, count: u64) -> Vec<Dab> {
     let mut out = Vec::new();
     for step in 0..count {
         builder.build(
-            &StepInput { point: StrokePoint::new(100.0 + step as f64 * 90.0, 100.0, 1.0), direction: 0.0, initial_direction: 0.0, step, timed: false },
+            &StepInput {
+                point: StrokePoint::new(100.0 + step as f64 * 90.0, 100.0, 1.0),
+                direction: 0.0,
+                initial_direction: 0.0,
+                step,
+                path: 0.0,
+                timed: false,
+            },
             &mut out,
         );
     }
