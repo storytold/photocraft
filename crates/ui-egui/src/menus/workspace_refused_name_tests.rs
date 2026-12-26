@@ -1,0 +1,96 @@
+//! #29131: New Workspace takes OK for any name, and a refused one opens an alert that says why.
+
+use craft::ui::dialog::DialogId;
+use craft::ui::patterns::dock::HostedNewWorkspace;
+use egui::accesskit::Role;
+use egui::vec2;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable as _;
+use serde_json::{Value, json};
+
+use super::{load, save, select};
+use crate::dialogs::alerts::alerts;
+use crate::{PhotocraftApp, Services, menus};
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+fn app() -> Box<PhotocraftApp> {
+    PhotocraftApp::new(photocraft_engine::Session::new(), Services::default())
+}
+
+fn invoke(app: &mut PhotocraftApp, id: &str, params: Value) -> Result<Value, String> {
+    let ctx = app.ctx().clone();
+    menus::invoke(app, &ctx, id, params)
+}
+
+/// The app's dialog pass with New Workspace open.
+fn new_workspace() -> H {
+    let mut app = app();
+    invoke(&mut app, "workspace.new", json!({})).unwrap();
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(vec2(900.0, 640.0))
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::studio());
+    h.run_steps(4);
+    h
+}
+
+fn press_ok(h: &mut H) {
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(4);
+}
+
+/// The open alert's message; its OK is pressed and it closes.
+fn dismiss_alert(h: &mut H) -> String {
+    let id: DialogId = *alerts(h.state()).first().expect("an alert is open");
+    let open = h.state().framework.dialogs.open_dialogs();
+    let fields = open.iter().find(|dialog| dialog.id == id).and_then(|dialog| dialog.fields.clone()).unwrap();
+    crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
+    h.run_steps(6);
+    assert!(alerts(h.state()).is_empty(), "OK closes the alert");
+    fields["message"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn ok_on_a_refused_name_says_why_and_returns_to_the_selected_name() {
+    let mut h = new_workspace();
+    press_ok(&mut h);
+    let empty = dismiss_alert(&mut h);
+    let mut reasons = vec![empty];
+    // Each name is typed over the refused one without a click or Select All: it is focused and selected.
+    for name in ["Painting", "Select and Mask"] {
+        h.event(egui::Event::Text(name.into()));
+        h.run_steps(2);
+        press_ok(&mut h);
+        let reason = dismiss_alert(&mut h);
+        assert!(reason.contains(&format!("\"{name}\"")), "the alert shows the name as typed: {reason}");
+        assert!(h.state().framework.dialogs.get::<HostedNewWorkspace<String>>().is_some(), "{name}: the dialog stays open");
+        assert!(h.state().workspaces.set.saved.is_empty(), "{name}: nothing is saved");
+        reasons.push(reason);
+    }
+    assert_ne!(reasons[0], reasons[1], "an empty name has its own reason");
+    h.event(egui::Event::Text("Mine".into()));
+    h.run_steps(2);
+    press_ok(&mut h);
+    let saved: Vec<&str> = h.state().workspaces.set.saved.iter().map(|w| w.name.as_str()).collect();
+    assert_eq!(saved, ["Mine"]);
+}
+
+#[test]
+fn the_command_refuses_the_names_in_words_and_an_older_save_under_one_still_works() {
+    let mut app = app();
+    for name in ["", "  ", "painting", "select and mask"] {
+        let error = invoke(&mut app, "window.workspace.newWorkspace", json!({"name": name})).unwrap_err();
+        assert!(error.contains(' ') && error.contains(name.trim()), "{name:?}: {error}");
+        assert!(app.workspaces.set.saved.is_empty(), "{name:?}");
+    }
+    // A workspace an earlier version saved under the name loads and can be picked.
+    app.workspaces.set.reserved.clear();
+    let id = save(&mut app, "Select and Mask").unwrap();
+    select(&mut app, "painting").unwrap();
+    load(&mut app);
+    select(&mut app, &id).unwrap();
+    assert_eq!(app.workspaces.set.current, id);
+    assert!(save(&mut app, "Select and Mask").is_err(), "the name is refused again after the load");
+}
