@@ -7,7 +7,6 @@
 use photocraft_algo::{
     self as algo, Distribution, FilterParams, PolarMode, Preserve, RadialMethod, RadialQuality, RippleSize, SpherizeMode, UndefinedAreas, WaveType,
 };
-use photocraft_color::{ColorMode, PixelFormat};
 use photocraft_doc::{Layer, LayerContent, SmartFilter};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
@@ -492,10 +491,10 @@ pub const SELECTED_AREA_EMPTY: &str = "Could not complete the command because th
 
 /// Whether the filter `id` is refused on an empty pixel layer. Other filters still run there: some, like Clouds, fill it.
 pub(crate) fn requires_pixels(id: &str) -> bool {
-    matches!(id, "filter.pixelate.crystallize" | "filter.noise.reduceNoise")
+    matches!(id, "filter.pixelate.crystallize" | "filter.pixelate.facet" | "filter.pixelate.fragment" | "filter.noise.reduceNoise")
 }
 
-/// Check the resolved pixel target before editing (#27719, #31760). Masks, channels and
+/// Check the resolved pixel target before editing (#27719, #30223, #31760). Masks, channels and
 /// an empty selected part of a painted layer still run.
 pub(crate) fn empty_layer_refusal(s: &Session, p: &Value) -> Result<()> {
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
@@ -552,13 +551,6 @@ pub(crate) fn box_blur_empty_refusal(s: &Session, p: &Value) -> Result<()> {
     Ok(())
 }
 
-/// `s` with its samples read as colour mode `mode`, which must have as many components. Nothing is converted.
-fn with_mode(s: &Surface, mode: ColorMode) -> Surface {
-    let mut out = Surface::with_default(PixelFormat { mode, ..s.format() }, &s.default_pixel());
-    out.put_tiles(s.tiles().map(|(c, t)| (*c, t.clone())));
-    out
-}
-
 pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
     if id == "filter.distort.displace" {
         crate::smart_cmds::mockup::validate_filter_edit(&Value::Null, p, false)?;
@@ -576,6 +568,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     let p = &prepared;
     let mut fp = params_for(id, p).ok_or_else(|| EngineError::Other(format!("unknown filter {id}")))?;
     crate::filters_ext::resolve(s, &mut fp, p)?;
+    crate::filters_ext::displace_map_refusal(&fp, p)?;
     let layer = crate::commands::layer_param(s, p)?;
     // A filter on a generative layer's pixels waits for Rasterize (#17243), on the layer the call
     // names and whatever the Channels panel targets: the precondition judges the active layer, and
@@ -709,13 +702,22 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 let before = surf.clone();
                 // Displace frames the layer's pixels past the canvas here too, as on all channels.
                 let frame = distort_frame(&id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()));
-                *surf = if matches!(fp, FilterParams::TraceContour { .. }) && before.format().mode == ColorMode::Lab {
-                    // On all channels it traces the lightness only (#32264); a targeted a or b is traced itself.
-                    let planes = filter(&with_mode(&before, ColorMode::Rgb), &fp, area, frame, selection.as_ref(), extent)?;
-                    with_mode(&planes, ColorMode::Lab)
+                // Monochromatic noise in Lab goes into L alone. Without L among the targets it goes into
+                // the targeted a or b, as in a mode that has no lightness channel (#27284). Trace Contour
+                // traces the lightness of all channels (#32264), but each channel of a partial target itself.
+                let format = surf.format();
+                let plain_channels = format.mode == photocraft_color::ColorMode::Lab
+                    && match &fp {
+                        FilterParams::AddNoise { monochromatic: true, .. } => !colors.contains(0),
+                        FilterParams::TraceContour { .. } => colors.len() < format.mode.color_channels(),
+                        _ => false,
+                    };
+                if plain_channels {
+                    let planes = filter(&with_mode(surf, photocraft_color::ColorMode::Rgb), &fp, area, frame, selection.as_ref(), extent)?;
+                    *surf = with_mode(&planes, photocraft_color::ColorMode::Lab);
                 } else {
-                    filter(surf, &fp, area, frame, selection.as_ref(), extent)?
-                };
+                    *surf = filter(surf, &fp, area, frame, selection.as_ref(), extent)?;
+                }
                 crate::color_channels::restrict_surface_in(&before, surf, colors, extent)?;
                 return Ok(fp);
             }
@@ -734,6 +736,15 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         },
         move |fp| json!({ "layer": layer_id, "filter": serde_json::to_value(&fp).unwrap_or(Value::Null) }),
     )
+}
+
+/// The samples of `surf` as they are, under another colour mode with as many channels. Nothing is
+/// converted and the tiles are shared.
+fn with_mode(surf: &photocraft_raster::Surface, mode: photocraft_color::ColorMode) -> photocraft_raster::Surface {
+    let format = photocraft_color::PixelFormat { mode, ..surf.format() };
+    let mut out = photocraft_raster::Surface::with_default(format, &surf.default_pixel());
+    out.put_tiles(surf.tiles().map(|(at, tile)| (*at, tile.clone())));
+    out
 }
 
 /// Lock transparency: put the layer's alpha back after a filter, in the tiles it changed.
@@ -877,13 +888,17 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: Some("Cmd+Alt+F"),
             params: "{}",
             enabled: |s| {
+                let last = last_filter(s);
                 // RAW Develop refuses more document modes than the other filters do. The mode comes first:
                 // a Type layer's reason offers to rasterize it, for a filter that would then refuse.
-                if last_filter(s).is_some_and(|(id, _)| id == crate::lens_cmds::RAW) {
+                if last.as_ref().is_some_and(|(id, _)| id == crate::lens_cmds::RAW) {
                     crate::lens_cmds::raw_mode(s)?;
                 }
-                has_filterable_layer(s)?;
-                last_filter(s).map(drop).ok_or_else(|| "no filter applied yet".into())
+                // On every ink of a Multichannel document it runs where the filter it repeats does (#27246).
+                if !last.as_ref().is_some_and(|(id, p)| crate::channel_cmds::filters_every_ink(s, id, p)) {
+                    has_filterable_layer(s)?;
+                }
+                last.map(drop).ok_or_else(|| "no filter applied yet".into())
             },
             run: |s, p| {
                 let (id, mut params) = last_filter(s).ok_or_else(|| EngineError::Other("no filter applied yet".into()))?;

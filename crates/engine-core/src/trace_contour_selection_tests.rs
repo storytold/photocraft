@@ -47,7 +47,10 @@ fn the_line_is_the_one_drawn_without_a_selection() {
 fn in_lab_a_targeted_channel_is_traced_and_the_others_stay() {
     // Every component steps at x 32, on a layer that ends at transparency from y 4 on.
     let (left, right) = ([0.2, 0.7, 0.3, 1.0], [0.8, 0.3, 0.7, 1.0]);
-    for (target, traced) in [(json!({"color": 1}), vec![1]), (json!({"colors": [0, 2]}), vec![0, 2]), (json!("pixels"), vec![0])] {
+    // All three together are the whole layer.
+    let targets =
+        [(json!({"color": 1}), vec![1]), (json!({"colors": [0, 2]}), vec![0, 2]), (json!({"colors": [0, 1, 2]}), vec![0]), (json!("pixels"), vec![0])];
+    for (target, traced) in targets {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": CANVAS.x1, "height": CANVAS.y1, "mode": "lab"})).unwrap();
         s.execute("layer.new.layer", json!({})).unwrap();
