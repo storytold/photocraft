@@ -9,8 +9,11 @@ use craft::ui::runtime::env::{Label, UnitKind, Units};
 
 /// The path that path commands act on without a name: the one selected in the Paths panel, else
 /// the work path while it is shown (not after Make Selection hid it, #6079), else the selected
-/// layer's shape path or vector mask; `None` when there's none.
+/// layer's shape path (unless a click deselected it, [`shape_path_unselected`]) or vector mask; `None` when there's none.
 pub fn active_path_name(app: &PhotocraftApp) -> Option<String> {
+    if shape_path_unselected(app) {
+        return None;
+    }
     let st = app.session.active()?;
     let rows = path_rows(&st.doc, st.active_layer);
     let key = |r: &PathEntry| match r.kind {
@@ -21,6 +24,38 @@ pub fn active_path_name(app: &PhotocraftApp) -> Option<String> {
     let selected = app.ui.selected_path.as_deref().filter(|s| rows.iter().any(|r| key(r) == *s)).map(str::to_string);
     let work = rows.iter().find(|r| r.kind == PathRow::Work).filter(|_| work_path_shown(app)).map(key);
     selected.or(work).or_else(|| rows.iter().find(|r| r.kind == PathRow::Layer).map(key))
+}
+
+/// Is the active shape layer's own path not selected (#27735)? A Path Selection click on another layer's shape with
+/// Select: Active Layers leaves the layer active, hides its path and greys the menu's path rows. It ends with a press on
+/// the layer's own shape, an edit of the document, or another mode, tool, layer selection or target path.
+pub(crate) fn shape_path_unselected(app: &PhotocraftApp) -> bool {
+    app.ui.unselected_shape_path.as_ref().is_some_and(|owner| owner.valid(app))
+        && !app.ui.tool_options.path_select_all_layers
+        // Anchors that Ctrl's Direct Selection picked select their path.
+        && app.ui.direct_selection.target.is_none()
+        && app.session.active().is_some_and(|st| st.selected_layers().len() == 1)
+}
+
+/// Path Selection's press at `at`: one on the active layer's own shape selects its path again. Whether a click there
+/// deselects it ([`deselect_shape_path`]): on another layer's shape in the measured case only, with Select: Active
+/// Layers, one selected layer, no other path targeted and no ⇧.
+pub(super) fn press_shape_path(app: &mut PhotocraftApp, at: [f64; 2], tol: f64, shift: bool) -> bool {
+    if crate::path_components::on_target(app, at, tol) || path_selection_pick(app, at, tol).is_some() {
+        app.ui.unselected_shape_path = None;
+        return false;
+    }
+    !shift
+        && !app.ui.tool_options.path_select_all_layers
+        && active_path_name(app).as_deref() == Some("layer")
+        && !active_path_is_saved(app)
+        && active_shape_path(app).is_some()
+        && app.session.active().is_some_and(|st| st.selected_layers().len() == 1 && pick_shape_at(&st.doc, at, tol).is_some())
+}
+
+/// The click [`press_shape_path`] began deselects the active shape layer's path.
+pub(super) fn deselect_shape_path(app: &mut PhotocraftApp) {
+    app.ui.unselected_shape_path = crate::direct_select::Owner::current(app);
 }
 
 /// Is the active path a saved path called "layer", not the active layer's own path (#23869)? The selection is a
@@ -943,6 +978,9 @@ impl PathSelectionDrag {
 pub(crate) struct PathSelectionTool {
     drag: Option<PathSelectionDrag>,
     events: Vec<PathSelectionEvent>,
+    /// Whether the last press, if it ends as a click, deselects the active shape's path (#27735). Kept here and not on the
+    /// drag, which is gone when the press and its release come in one pass.
+    pub(super) press_deselects: bool,
 }
 
 impl PathSelectionTool {

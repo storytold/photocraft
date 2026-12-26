@@ -213,7 +213,7 @@ impl Owner {
             && app.ui.selected_path_saved == self.saved
     }
 
-    fn valid(&self, app: &PhotocraftApp) -> bool {
+    pub(crate) fn valid(&self, app: &PhotocraftApp) -> bool {
         self.valid_path(app) && app.ui.tool == self.tool
     }
 
@@ -305,6 +305,10 @@ pub(crate) fn clear_stale_escape(app: &mut PhotocraftApp) {
 /// Clear stale anchors and gestures. True when a gesture was running and is cancelled with them.
 pub(crate) fn cancel_stale(app: &mut PhotocraftApp) -> bool {
     clear_stale_escape(app);
+    // Once anything ended it the shape layer's path stays selected (#27735).
+    if app.ui.unselected_shape_path.is_some() && !crate::vector_ui::shape_path_unselected(app) {
+        app.ui.unselected_shape_path = None;
+    }
     let ds = &app.ui.direct_selection;
     // A running gesture is held to the owner it began on, a selection to its own: a marquee begun with nothing
     // selected has a gesture and no selection yet.

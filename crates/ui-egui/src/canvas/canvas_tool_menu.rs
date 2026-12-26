@@ -3494,6 +3494,10 @@ mod shape_layer_rows_tests;
 mod path_selection_states_tests;
 
 #[cfg(test)]
+#[path = "canvas_tool_menu/path_selection_nothing_selected_tests.rs"]
+mod path_selection_nothing_selected_tests;
+
+#[cfg(test)]
 mod make_selection_dialog_tests;
 
 #[cfg(test)]
