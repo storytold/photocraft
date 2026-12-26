@@ -85,7 +85,11 @@ impl Desktop {
                 app.run("file.new", json!({"name": name, "width": 3000, "height": 2000, "background": "white"})).unwrap();
             }
             app.run("prefs.set", json!({"path": "general.animatedZoom", "value": false})).unwrap();
-            app.session.edit_prefs(|p| p.general.automatically_check_updates = false);
+            app.session.edit_prefs(|p| {
+                p.general.automatically_check_updates = false;
+                // A panned document would glide on under the next case.
+                p.tools.enable_flick_panning = false;
+            });
             app.sync_views();
             for view in &mut app.ui.views {
                 view.center = [1500.0, 1000.0];
