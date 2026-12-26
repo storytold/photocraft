@@ -26,6 +26,7 @@ use egui::{Color32, ColorImage};
 use photocraft_algo::vanishing::{Edge, PlaneCheck as AlgoCheck, Scene, VpPlane, clone_dabs_from, clone_source};
 use photocraft_doc::{DocId, Document, Layer, LayerContent, LayerId};
 use photocraft_engine::jobs::{JobEvent, JobId, JobOutcome};
+use photocraft_engine::layer_place::{Place, insert_new};
 use photocraft_engine::vp_cmds::{MAX_CLONE_DABS, MAX_CLONE_STROKES, VP, copy_changed, keep_unselected, over, paste_onto, visible_image};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
@@ -198,6 +199,8 @@ impl PaintContext {
 struct Key {
     planes: Vec<VanishingPlane>,
     context: PaintContext,
+    /// New Layer without strokes: the picture is the document in layer order, not the strokes' working image.
+    layered: bool,
 }
 
 /// The clone strokes painted onto the target layer so far.
@@ -205,6 +208,8 @@ struct StampState {
     key: Key,
     /// On a new layer: the visible image the strokes sample, with the strokes so far.
     work: Option<Surface>,
+    /// On a new layer without strokes: the document as OK leaves it, the new layer directly above the opened one.
+    layered: Option<Surface>,
     /// The sampled image before the current stroke, retained across batches.
     source: Option<(usize, Surface)>,
     /// With a selection: the sampled image with the whole current stroke on it. The dabs of its batches build up here,
@@ -287,6 +292,17 @@ impl Preview {
         self.paint(session, context, epoch)
     }
 
+    /// The document with `out` as the new layer OK inserts directly above the opened layer, flattened.
+    fn in_layer_order(&self, out: &Surface) -> Surface {
+        let mut doc = (*self.inputs.base).clone();
+        let mut layer = Layer::raster(doc.next_layer_name("Vanishing Point"), doc.pixel_format());
+        if let Some(surface) = layer.surface_mut() {
+            *surface = out.clone();
+        }
+        insert_new(&mut doc, Some(self.inputs.layer), layer, Place::AutoEditable);
+        visible_image(&doc)
+    }
+
     /// Paints what the picture does not show yet: the strokes after the ones painted, or everything when the planes,
     /// the paste or New Layer changed or the strokes are not a continuation. True when the picture changed.
     fn paint(&self, session: &VanishingPointSession, context: PaintContext, epoch: Option<u64>) -> bool {
@@ -302,7 +318,8 @@ impl Preview {
         let Some(sc) = self.scene.algo(&session.planes) else { return self.hide(&mut guard) };
         let canvas = self.inputs.canvas;
         let selection = self.inputs.base.selection.as_ref();
-        let key = Key { planes: session.planes.clone(), context };
+        let layered = context.new_layer && session.strokes.is_empty();
+        let key = Key { planes: session.planes.clone(), context, layered };
         let stale = guard.as_ref().is_none_or(|s| s.key != key || !extends(&s.painted, &session.strokes));
         let mut area = Rect::EMPTY;
         if stale {
@@ -317,12 +334,14 @@ impl Preview {
                     return self.hide(&mut guard);
                 }
             }
-            let work = context.new_layer.then(|| {
+            // Strokes sample the visible image; a paste alone shows as OK composes it, under the layers above.
+            let work = (context.new_layer && !layered).then(|| {
                 let mut w = visible_image(&self.inputs.base);
                 over(&mut w, &out);
                 w
             });
-            *guard = Some(StampState { key, work, source: None, stroke: None, out, painted: Vec::new() });
+            let layered = layered.then(|| self.in_layer_order(&out));
+            *guard = Some(StampState { key, work, layered, source: None, stroke: None, out, painted: Vec::new() });
         }
         let Some(st) = guard.as_mut() else { return false };
         let first = st.painted.len().saturating_sub(1);
@@ -371,7 +390,7 @@ impl Preview {
                 None => st.painted.push(c.clone()),
             }
         }
-        let shown = st.work.as_ref().unwrap_or(&st.out);
+        let shown = st.layered.as_ref().or(st.work.as_ref()).unwrap_or(&st.out);
         let changed = if stale {
             let image = surface_image(shown, canvas, usize::MAX);
             match self.picture.get() {

@@ -327,6 +327,32 @@ fn a_paste_alone_on_a_new_layer_shows_the_visible_image_like_ok() {
     assert!(done.rgba(100, 70)[0] > 0.9 && done.rgba(150, 70)[0] < 0.5, "OK pastes only inside the selection");
 }
 
+// OK puts the new layer directly above the layer the window opened on, so a layer above that one covers the paste.
+#[test]
+fn a_paste_alone_on_a_new_layer_stays_under_the_layers_above_like_ok() {
+    let mut app = app_with_layer();
+    copy_red_square(&mut app);
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("select.rect", json!({"x": 70, "y": 80, "width": 40, "height": 40})).unwrap();
+    app.session.execute("edit.fill", json!({"color": "#00ff00"})).unwrap();
+    app.session.execute("layer.select", json!({"layer": layer.0})).unwrap();
+    app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 130, "height": 160})).unwrap();
+    let mut h = open(app);
+    set(&mut h, json!({"planes": [full_plane()], "newLayer": true}));
+    let src = source(&h);
+    let at: Vec<(i32, i32)> = (10..200).step_by(10).map(|x| (x, 100)).collect();
+    let preview: Vec<[u8; 4]> = at.iter().map(|&(x, y)| read_at(src.image(), x, y)).collect();
+    let covered = at.iter().position(|&(x, _)| x == 80).unwrap();
+    assert!(preview[covered][1] > 230 && preview[covered][0] < 30, "the layer above covers the paste: {:?}", preview[covered]);
+    ok(&mut h);
+    let done = committed(h.state(), layer, true);
+    for (&(x, y), p) in at.iter().zip(&preview) {
+        assert!(close(*p, done.rgba(x, y)), "({x}, {y}): {p:?} vs {:?}", done.rgba(x, y));
+    }
+    assert!(done.rgba(60, 100)[0] < 0.5 && done.rgba(120, 100)[0] > 0.9, "the paste shows where nothing covers it");
+}
+
 #[test]
 fn stamp_preview_paints_over_the_paste_like_ok() {
     for new_layer in [false, true] {
