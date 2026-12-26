@@ -206,3 +206,28 @@ fn a_smart_object_under_a_blending_layer_ignores_the_pick_too() {
     });
     assert!(composites[0] == composites[1], "the composite follows the hidden pick");
 }
+
+#[test]
+fn a_smart_object_in_a_styled_masked_group_ignores_the_pick_too() {
+    let composites = [Interpolation::NearestNeighbor, Interpolation::Bilinear].map(|pick| {
+        let mut h = harness(Moving::Smart);
+        let app = h.state_mut();
+        let smart = app.session.active().unwrap().active_layer.unwrap();
+        let mut group = None;
+        app.session
+            .edit("group", |doc, _| {
+                let layer = doc.layers.pop().unwrap();
+                let around = photocraft_doc::Layer::group("group", vec![layer]);
+                group = Some(around.id);
+                doc.layers.push(photocraft_doc::Layer { mask: Some(photocraft_doc::LayerMask::reveal_all()), ..around });
+                Ok(())
+            })
+            .unwrap();
+        app.run("layer.select", json!({"layer": group.unwrap().0})).unwrap();
+        app.run("layer.layerStyle.stroke", json!({"size": 4, "color": "#ff0000", "position": "outside"})).unwrap();
+        app.run("layer.select", json!({"layer": smart.0})).unwrap();
+        let h = turn(h, "edit.freeTransform", Moving::Smart, Some(pick), Pref::BicubicAutomatic);
+        crate::tools::transform_tool::styled_composite(h.state(), 1.0).expect("composited in its place").0
+    });
+    assert!(composites[0] == composites[1], "the composite follows the hidden pick");
+}

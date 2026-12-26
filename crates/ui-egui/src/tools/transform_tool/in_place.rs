@@ -21,7 +21,6 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use craft::behavior::kurbo::Point;
-use craft::draw::ui::transform::Interpolation;
 use craft::imaging::ui::transform_preview::{PreviewMap, PreviewMesh, PreviewTextures, StylePlan, StyledContent, StyledPreview, StyledSource, resample};
 use craft::ui::canvas::PixelRect;
 use egui::ColorImage;
@@ -262,7 +261,7 @@ impl<'a> InPlaceSource<'a> {
             let masked = warped && !matches!(layer.content, LayerContent::Raster(_));
             (Change::Moved { textures, place, nearest, masked, columns }, false)
         } else {
-            let nearest = t.session.interpolation() == Interpolation::NearestNeighbor;
+            let nearest = super::draw::preview_nearest(app, t);
             nearest.hash(&mut hasher);
             let mut key = hasher.clone();
             quad.map(|p| p.map(f64::to_bits)).hash(&mut key);
