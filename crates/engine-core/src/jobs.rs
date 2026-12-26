@@ -647,6 +647,8 @@ struct Running {
     coalesce: Option<String>,
     color_restrict: Option<crate::color_channels::Restriction>,
     filter_mask_layer: Option<LayerId>,
+    /// The type layer rasterized for this job, brought back unless the job is applied (#30213).
+    unrasterize: Option<Box<crate::filters::one_step::Unrasterize>>,
     /// The document's layer selection when the job started: applying targets it, not whatever
     /// got selected meanwhile (a Type click does that without editing the document, #7366).
     layers: Option<LayerSelection>,
@@ -1023,6 +1025,7 @@ fn new_job<T: Send + 'static>(
         coalesce: s.coalesce_request.clone(),
         color_restrict: s.color_restrict,
         filter_mask_layer: s.filter_mask_layer,
+        unrasterize: None,
         layers,
         rx: None,
         stepper: None,
@@ -1847,6 +1850,28 @@ impl Session {
         self.cancel_job_unless(id, true)
     }
 
+    /// Bring the type layer `before` holds back if job `id` is cancelled or fails.
+    pub(crate) fn unrasterize_unless_applied(&mut self, id: JobId, before: crate::filters::one_step::Unrasterize) {
+        if let Some(job) = self.jobs.running.iter_mut().find(|job| job.id == id) {
+            job.unrasterize = Some(Box::new(before));
+        }
+    }
+
+    /// The type layers the running jobs would bring back.
+    pub(crate) fn kept_type_layers(&mut self) -> impl Iterator<Item = &mut crate::filters::one_step::Unrasterize> {
+        self.jobs.running.iter_mut().filter_map(|job| job.unrasterize.as_deref_mut())
+    }
+
+    /// Keeps every place that names a journal entry by its position right after the entry at `at` went out.
+    pub(crate) fn journal_entry_removed(&mut self, at: usize) {
+        crate::type_edit_steps::shift_folded(self, at, false);
+        let marks = self.recording.target.iter_mut().map(|(start, _)| start);
+        let files = self.recording.script_files.iter_mut().flat_map(|(start, end)| std::iter::once(start).chain(end));
+        for position in marks.chain(files).filter(|position| **position > at) {
+            *position -= 1;
+        }
+    }
+
     /// Cancel job `id`; with `finished`, not once its worker has produced its result.
     fn cancel_job_unless(&mut self, id: JobId, finished: bool) -> std::result::Result<(), CancelRefused> {
         let Some(i) = self.jobs.running.iter().position(|r| r.id == id) else { return Err(CancelRefused::NotRunning) };
@@ -2201,7 +2226,7 @@ impl Session {
             None
         };
         let expand_new_fx = crate::commands::layer_panel_option(self, "expandNewEffects", true);
-        self.coalesce_request = params.get("coalesce").and_then(Value::as_str).map(str::to_string);
+        self.coalesce_request = self.shared_step.clone().or_else(|| params.get("coalesce").and_then(Value::as_str).map(str::to_string));
         self.color_restrict = crate::channel_cmds::color_restriction(self, id, &run_params);
         self.filter_mask_layer = crate::channel_cmds::filter_mask_layer(self, id, &run_params);
         self.jobs.spawn = background;
@@ -2725,6 +2750,11 @@ impl Session {
         // Every terminal path invalidates a preview, including worker errors, cancellation
         // and discarded results whose document was closed or changed.
         self.live_commit = None;
+        if !matches!(outcome, JobOutcome::Done(_))
+            && let Some(before) = &job.unrasterize
+        {
+            before.restore(self);
+        }
         let (state, result, error) = match &outcome {
             JobOutcome::Done(v) if reports_partial(&job.command) && v.get("cancelled").and_then(Value::as_bool) == Some(true) => {
                 ("cancelled", Some(v.clone()), None)

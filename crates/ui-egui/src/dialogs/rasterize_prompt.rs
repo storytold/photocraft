@@ -9,7 +9,7 @@
 //! click paints. Cancel does nothing. The Patch tool's prompt is the exception (#12121): its drag is
 //! over when that prompt opens, so OK also applies the `paint.patch` the drag worked out.
 //!
-//! A filter on a type layer asks the same question (#4303), with Photoshop's Convert to Smart
+//! A filter on a type layer, except Last Filter (#30213), asks the same question (#4303), with Photoshop's Convert to Smart
 //! Object / Rasterize / Cancel: the layer is converted or rasterized, then the filter is chosen
 //! again from the menu (its dialog, window or mode opens, or it runs), a smart filter on the Smart
 //! Object. `ui.dialog.set` with `"choice": "alternate"` picks the conversion (the control adapter's `smartObject`);
@@ -401,9 +401,27 @@ pub fn filter_needs(app: &PhotocraftApp, id: &str) -> Option<(photocraft_doc::La
     (reason.contains("active layer is a Type layer") && reason.contains("pixel layer")).then(|| (layer, reason.starts_with("filters need a pixel layer")))
 }
 
-/// A filter chosen on a type layer: open the prompt instead and return its answer to the caller.
+/// A filter chosen on a type layer: open the prompt instead and return its answer to the caller. Last Filter asks
+/// nothing: it rasterizes the layer and filters it, as one history step, or does nothing when the last filter was
+/// Picture Frame (#30213). After another filter it can't repeat, it still asks.
 pub fn intercept_filter(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     let (layer, smart) = filter_needs(app, id)?;
+    if id == "filter.lastFilter" {
+        // A call with params says itself what it filters and whether it may rasterize.
+        if !(params.is_null() || params.as_object().is_some_and(|fields| fields.is_empty())) {
+            return Some(app.run(id, params.clone()));
+        }
+        // `last_filter` passes over the filters it can't repeat, and an older one would run in their place. Picture
+        // Frame does nothing here; after the others, not measured, the prompt still opens.
+        let known = photocraft_engine::filters::last_filter(&app.session).map(|(known, _)| known);
+        let newest = app.session.journal.iter().rev().map(|(id, _)| id).find(|id| id.starts_with("filter."));
+        if newest.is_some_and(|newest| newest == "filter.render.pictureFrame") {
+            return Some(Ok(Value::Null));
+        }
+        if newest == known.as_ref() {
+            return Some(app.run(id, json!({"rasterize": true})));
+        }
+    }
     let mut prompt = StandardPrompt::custom(tl!(Kind::Type.message()).to_owned())
         .title(tl!("PhotoCraft").to_owned())
         .button(PromptChoice::Proceed, tl!("Rasterize").to_owned());

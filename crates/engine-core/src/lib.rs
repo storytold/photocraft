@@ -280,6 +280,9 @@ pub struct Session {
     typed_layer: Option<(photocraft_doc::DocId, LayerId)>,
     /// Coalescing key of the command being executed.
     pub coalesce_request: Option<String>,
+    /// The coalescing key of every command run while it is set, whatever key its params name: their
+    /// edits are one history step, named after the last of them (`filters::one_step`).
+    pub(crate) shared_step: Option<String>,
     /// Set by the Type tools only while their gesture makes the layer a typing session edits
     /// (#17921). `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but
     /// the tools still edit and show their text on that working layer there, and their commit

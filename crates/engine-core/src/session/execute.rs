@@ -639,6 +639,10 @@ impl Session {
             st.history.set_current_layers(layers);
             let changes = visibility_changes(&before, &st.doc);
             st.history.add_current_visibility(&changes);
+            // Rasterizing for a filter is part of the filter's step, which takes its name once it has landed (#30213).
+            if key.as_deref().is_some_and(|key| key.starts_with(crate::filters::one_step::KEY)) {
+                st.history.set_current_label(label);
+            }
             st.coalesce = key;
         }
         let mode_changed = view_before_mode.is_some();

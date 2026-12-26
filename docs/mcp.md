@@ -220,8 +220,10 @@ are not jobs still run to the end.
 
 A filter refuses a shape, type or fill layer ("filters need a pixel layer"). With
 `"rasterize": true` in its params it first runs that layer's `layer.rasterize.*` command, then
-the filter, as two history steps (#8490). A filter refused before it starts leaves the layer as
-it was; a filter job cancelled or failing after it started leaves the rasterize step, which
+the filter, as two history steps (#8490). `filter.lastFilter` on a type layer is one step named
+after the filter, and a job of it that is cancelled or fails brings the type layer back, unless the
+document was closed or changed meanwhile. A filter refused before it starts leaves the layer as
+it was; any other filter's job cancelled or failing after it started leaves the rasterize step, which
 `edit.undo` takes back.
 
 `file.printOneCopy`, while another print is in the printer driver, may wait for it inside
