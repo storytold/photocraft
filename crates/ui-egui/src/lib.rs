@@ -18,10 +18,15 @@ pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
     ..craft::update::suite::PHOTOCRAFT
 };
 
-/// Translate a string literal into the current UI language: `tl!("Image Size…")`.
-macro_rules! tl {
-    ($s:expr) => {
-        $crate::i18n::t($s)
+/// `tl!("Image Size…")`: a string literal in the current UI language.
+#[macro_use(tl)]
+extern crate photocraft_ui_base;
+
+/// A string literal that stays English here because a menu translates it later; the name lets the translation
+/// coverage report list it: `tl_en!("Unlink Vector Mask")`.
+macro_rules! tl_en {
+    ($s:literal) => {
+        $s
     };
 }
 mod agent_panel;
@@ -32,6 +37,8 @@ mod channel_titles;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod control;
 pub mod dialogs;
+#[cfg(not(target_arch = "wasm32"))]
+mod doc_watch;
 pub mod dock;
 pub(crate) mod edit_session;
 pub mod file_dialog;
@@ -49,7 +56,13 @@ mod gpu_tests {
 }
 mod history_keys;
 pub mod home_recent_ui;
-pub mod i18n;
+/// The interface translations (`photocraft-ui-base`).
+pub mod i18n {
+    pub use photocraft_ui_base::i18n::*;
+
+    #[cfg(test)]
+    mod live_tests;
+}
 mod icon_data;
 pub mod icons;
 mod import_data_set_dialog;
@@ -58,7 +71,30 @@ pub(crate) mod last_brush;
 pub mod levels_clipping;
 pub mod links;
 pub mod memory_warning;
-pub mod menu_catalog;
+/// The menu tree (`photocraft-ui-base`), with the tests that need the live menus.
+pub mod menu_catalog {
+    pub use photocraft_ui_base::menu_catalog::*;
+
+    #[cfg(test)]
+    #[path = "../stack_mode_none_position_tests.rs"]
+    mod stack_mode_none_position_tests;
+
+    #[cfg(test)]
+    #[path = "../menus/type_menu_groups_tests.rs"]
+    mod type_menu_groups_tests;
+
+    #[cfg(test)]
+    #[path = "convert_to_frame_entry_tests.rs"]
+    mod convert_to_frame_entry_tests;
+
+    #[cfg(test)]
+    #[path = "customize_save_formats_position_tests.rs"]
+    mod customize_save_formats_position_tests;
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    #[path = "../edit_menu_search_entry_tests.rs"]
+    mod edit_menu_search_entry_tests;
+}
 pub mod menus;
 mod modifier_keys;
 pub mod monitor_status;
@@ -66,6 +102,8 @@ pub mod notices;
 pub mod os_window;
 pub mod panels;
 mod pattern_names;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod perf_report;
 pub mod preset_files_ui;
 pub mod proxy;
 pub mod render_path;
@@ -182,6 +220,7 @@ pub use dialogs::open_prompt;
 pub use dialogs::palette;
 pub use dialogs::paragraph_text_size;
 pub(crate) use dialogs::pattern_fill_ui;
+pub use dialogs::pdf_options_ui;
 pub use dialogs::preset_group_prompt;
 pub use dialogs::rasterize_prompt;
 pub use dialogs::screen_picker;
@@ -263,10 +302,10 @@ pub(crate) use services::saved_revision_after_write;
 pub use services::{
     AdoptAutosaveFn, AppendTextFn, AutomationAuthorizeFn, AutomationCommandFn, AutomationLocateFn, AutomationOpenPcraftFn, AutomationReadFn,
     AutomationServices, AutomationWriteFn, AutosaveFn, AutosaveResultsFn, CapsLockFn, ClipboardGetFn, ClipboardGetSvgFn, ClipboardSetFn, ClipboardUnreadableFn,
-    CursorPosFn, DiscardAutosaveFn, ExportFn, ExportSettings, ExternalSvgEditor, ExternalSvgSession, ExternalVectorSave, ExternalVectorSource, FileStamp,
-    FileStampFn, FormatChoices, ImportFn, Inbox, LoadTextFn, OpenExternalSvgFn, OpenUrlFn, OsEventsFn, PenBarrelFn, PenEndFn, PhotoshopShortcutsFn, PlaceInbox,
-    PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, SaveWindowFn, Services, SystemThemeFn, TabletPollFn, TrashFn,
-    TypeClipboard, WindowFrameFn, WriteFn,
+    CommandDownFn, CursorPosFn, DiscardAutosaveFn, ExportFn, ExportSettings, ExternalSvgEditor, ExternalSvgSession, ExternalVectorSave, ExternalVectorSource,
+    FileStamp, FileStampFn, FormatChoices, ImportFn, Inbox, LoadTextFn, OpenExternalSvgFn, OpenUrlFn, OsEventsFn, PenBarrelFn, PenEndFn, PhotoshopShortcutsFn,
+    PlaceInbox, PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, SaveWindowFn, Services, SystemThemeFn,
+    TabletPollFn, TrashFn, TypeClipboard, WindowFrameFn, WriteFn,
 };
 pub use services::{AutomationImportFn, AutomationReadResult, AutomationSaveFn};
 pub(crate) use services::{opaque_layer, saves_flat_in_place};
@@ -447,10 +486,25 @@ pub struct PhotocraftApp {
     /// Whether the main window was maximized when it was last seen in Standard Screen Mode: a launch after a quit in a
     /// full-screen mode opens the window as it was before that mode (`services.save_window`, #19901).
     standard_maximized: bool,
+    /// History as the last stroke left it, which ends a Block Eraser's ⇧-click line once it moves (#28495).
+    last_stroke_history: Option<canvas::strokes::StrokeHistory>,
+    /// Whether Tab shows the bars and panels in Full Screen Mode, as the shell's last pass had it (`view_cmds::chrome_hiding`).
+    full_screen_bars: bool,
     last_pencil_auto_erase: Option<canvas::strokes::PencilAutoEraseEndpoint>,
     /// Position and pen pressure at the last stroke's endpoint: ⇧-click interpolates from them (#178, #2827).
     last_stroke_end: Option<(DocId, [f64; 3])>,
+    /// Erase to History as the Block Eraser last had it, with Alt's reversal; `None` for other tools and modes
+    /// (`eraser_ui::track_history_option`).
+    block_eraser_history: Option<bool>,
+    /// Whether that changed since the last press (`eraser_ui::history_changed_since_press`).
+    block_eraser_history_changed: bool,
+    /// Alt as held for that: the keyboard's last change, or the last press's (`eraser_ui::track_history_input`).
+    block_eraser_alt: bool,
+    /// The keyboard's Alt as the window that has the keyboard last had it, every injected change included.
+    block_eraser_keyboard_alt: bool,
     pencil_auto_erase_chain: Option<canvas::strokes::PencilAutoEraseChain>,
+    /// `History::stroke_end` as the last Brush stroke left it: another one now means that Undo or Redo moved it (#31941).
+    brush_history_end: Option<[f64; 3]>,
     /// Control+Alt-drag brush resize in progress (`brush_resize`, #231).
     pub(crate) brush_resize: brush_resize::PaintResize,
     /// The layer a canvas click picked the Move tool way (its Auto-Select, or a ⌘-click from another
@@ -469,6 +523,9 @@ pub struct PhotocraftApp {
     control: Option<craft::automation::ControlChannel>,
     /// Window › Agent's conversation and agent thread (`agent_panel`).
     agent: agent_panel::Agent,
+    /// Help › Performance Report… (`perf_report`).
+    #[cfg(not(target_arch = "wasm32"))]
+    perf_report: perf_report::PerfReport,
     /// A waited automation request for View Full Screen, taken by its notice when that command opens it.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) full_screen_wait_reply: Option<std::sync::mpsc::Sender<ControlResponse>>,
@@ -600,6 +657,8 @@ pub struct PhotocraftApp {
     /// How many redraw blocks and reduced first pictures have landed (`background_redraw::poll`): they reach the GPU
     /// canvas between the document area's runs, so the area's version holds the count (`region_versions::canvas`).
     pub(crate) redraw_landed: u64,
+    /// The CPU canvas shows this drag at the screen's size.
+    pub(crate) drag_picture: Option<canvas::drag_picture::DragPicture>,
     /// The last finished background redraws, for going back to a state drawn a moment ago (#6528).
     pub(crate) kept: background_redraw::KeptComposites,
     /// Select › Color Range dialog preview (proxy document + mask / image textures).
@@ -641,8 +700,12 @@ pub struct PhotocraftApp {
     /// Action playbacks paused at a step dialog, by the token in that dialog's fields
     /// ([`actions::RESUME`]): what to play next and the automation gate it paused under.
     pub(crate) paused_playbacks: actions::PausedPlaybacks,
+    /// The layer selection as the Layers panel filter last left it (#27780).
+    pub(crate) layer_filter_settled: layer_filter_ui::settle::Settled,
     /// Levels/Curves histogram cache: (document, adjustment layer, revision it is valid for).
     pub(crate) tone_hist: Option<(DocId, photocraft_doc::LayerId, u64, std::sync::Arc<tone::Histograms>)>,
+    /// The Levels/Curves histogram being counted on a worker thread.
+    pub(crate) tone_hist_job: Option<tone::ToneJob>,
     /// Histogram panel: the document's histogram (`histogram_panel`).
     pub(crate) doc_hist: Option<histogram_panel::PanelHist>,
     /// Histogram panel: the histogram of the adjustment previewing on the canvas.
@@ -786,9 +849,11 @@ pub struct PhotocraftApp {
     pub(crate) color_picker_preview: Option<color_picker_preview::Preview>,
     /// The brush tip last drawn for the cursor, with the key it was built for (`brush_cursor`).
     pub(crate) brush_tip: Option<(brush_cursor::TipKey, craft::ui::canvas_controls::brush::BrushTip)>,
-    /// The pixel cell of the Pencil, or the Eraser in Pencil or Block mode, when this pass's cursor hides the pointer
-    /// for it: the canvas shows it in the pointer's place (`brush_feedback::show_tip_cell`).
-    pub(crate) tip_cell: Option<tools::brush_feedback::TipCellOutline>,
+    /// The footprint of the Pencil, or the Eraser in Pencil or Block mode, when this pass's cursor leaves it to the
+    /// canvas (`brush_feedback::show_tip_cell`).
+    pub(crate) tip_cell: Option<tools::brush_feedback::TipFootprint>,
+    /// The pixels the aliased tip fills, with the brush they were traced for (`brush_cursor`).
+    pub(crate) aliased_outline: Option<brush_cursor::AliasedOutline>,
     /// What the brush ring last read under the pointer and the look it gave, and the read still running
     /// (`brush_cursor::ring_tone`).
     pub(crate) ring_backdrop: brush_cursor::RingBackdrop,
@@ -844,6 +909,9 @@ pub struct PhotocraftApp {
     pub(crate) discard: Option<discard_ui::Prompt>,
     /// Original active document while an answered close resumes; outer None means no override.
     pub(crate) close_request_active: Option<Option<photocraft_doc::DocId>>,
+    /// Set while the document tab's menu runs Close All or Close Others, which go through the documents in another
+    /// order than the File menu's (see `discard_ui`).
+    pub(crate) close_from_tab_menu: bool,
     /// File › Save All saving the open documents one by one (see `save_all`).
     pub(crate) save_all: Option<dialogs::save_all::Run>,
     /// A save parked behind a format's options prompt (TIFF, Targa, JPEG, DDS), run when the
@@ -855,6 +923,9 @@ pub struct PhotocraftApp {
     /// Each document's own file as it was when the document was opened from it or saved to it
     /// (see [`FileStamp`]).
     pub(crate) disk_stamps: HashMap<photocraft_doc::DocId, (String, FileStamp)>,
+    /// Open documents whose own file another app changes ([`doc_watch`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) doc_watch: doc_watch::DocWatch,
     /// Files read but not opened yet: the first waits on its profile prompt, the rest behind it
     /// (see `open_prompt`).
     pub(crate) held_opens: std::collections::VecDeque<open_prompt::Held>,
@@ -943,6 +1014,12 @@ mod burn_bar_angle_pressure_tests;
 #[cfg(test)]
 mod cam_no_pixels_alert_tests;
 #[cfg(test)]
+mod character_styles_flyout_tests;
+#[cfg(test)]
+mod crystallize_dialog_last_size_tests;
+#[cfg(test)]
+mod custom_pixel_aspect_layout_tests;
+#[cfg(test)]
 mod custom_pixel_aspect_name_tests;
 #[cfg(test)]
 mod define_custom_shape_menu_state_tests;
@@ -962,6 +1039,8 @@ mod exposure_refusal_translation_tests;
 mod eyedropper_context_menu_tests;
 #[cfg(test)]
 mod global_light_refusal_translation_tests;
+#[cfg(test)]
+mod layer_content_options_enable_tests;
 #[cfg(test)]
 mod layer_harmonize_enable_tests;
 #[cfg(test)]
@@ -996,6 +1075,8 @@ mod pattern_stamp_picker_tests;
 mod pencil_behind_clear_refused_tests;
 #[cfg(test)]
 mod pencil_pressure_toggles_tests;
+#[cfg(test)]
+mod per_tool_fill_options_tests;
 #[cfg(test)]
 mod rasterize_prompt_smart_fill_history_name_tests;
 #[cfg(test)]
@@ -1183,13 +1264,19 @@ pub(crate) mod testing {
 mod navigator_gpu_tests;
 
 #[cfg(test)]
+mod character_styles_modifier_click_tests;
+#[cfg(test)]
 mod color_picker_drag_tests;
 #[cfg(test)]
 mod color_picker_position_memory_tests;
 #[cfg(test)]
 mod color_swatch_tests;
 #[cfg(test)]
+mod crystallize_slider_whole_numbers_tests;
+#[cfg(test)]
 mod dialog_title_ellipsis_tests;
+#[cfg(test)]
+mod displace_scripted_values_tests;
 
 #[cfg(test)]
 mod profile_open_tests;
@@ -1213,6 +1300,8 @@ mod pen_variants_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod adjustment_icon_define_tests;
+#[cfg(test)]
+mod character_styles_delete_confirm_tests;
 #[cfg(test)]
 mod color_replacement_digit_keys_tests;
 #[cfg(test)]
@@ -1266,6 +1355,8 @@ mod toolbar_group_order_tests;
 mod pixel_aspect_tests;
 
 #[cfg(test)]
+mod edit_clear_targeted_path_tests;
+#[cfg(test)]
 mod edit_paste_no_document_tests;
 #[cfg(test)]
 mod paste_shortcut_copied_files_tests;
@@ -1286,13 +1377,19 @@ mod transform_drag_start_tests;
 #[cfg(test)]
 mod artboard_from_group_label_tests;
 #[cfg(test)]
+mod free_transform_artboard_origin_tests;
+#[cfg(test)]
 mod free_transform_fill_layer_alert_tests;
+#[cfg(test)]
+mod free_transform_near_click_tests;
 #[cfg(test)]
 mod free_transform_points_one_anchor_tests;
 #[cfg(test)]
 mod free_transform_rotate_cursor_zone_tests;
 #[cfg(test)]
 mod free_transform_smart_filter_warning_tests;
+#[cfg(test)]
+mod free_transform_smart_object_interpolation_tests;
 #[cfg(test)]
 mod free_transform_smart_object_unchanged_commit_tests;
 #[cfg(test)]
@@ -1345,6 +1442,8 @@ mod move_target_default_tests;
 
 #[cfg(test)]
 mod paint_bucket_pasteboard_color_tests;
+#[cfg(test)]
+mod selection_edges_per_tool_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod selection_mode_per_tool_tests;
 #[cfg(test)]
@@ -1355,6 +1454,8 @@ mod move_history_names_tests;
 #[cfg(test)]
 mod move_shift_diagonal_tests;
 
+#[cfg(test)]
+mod layer_content_options_lock_all_tests;
 #[cfg(test)]
 mod layer_reveal_automation_tests;
 #[cfg(test)]
@@ -1378,10 +1479,14 @@ mod layers_thumbnail_checker_tests;
 #[cfg(test)]
 mod layers_thumbnail_layer_bounds_box_tests;
 #[cfg(test)]
+mod layers_thumbnail_pixel_aspect_tests;
+#[cfg(test)]
 mod layers_thumbnail_sizes_tests;
 #[cfg(test)]
 mod layers_thumbnail_tests;
 
+#[cfg(test)]
+mod character_styles_first_open_tests;
 #[cfg(test)]
 mod color_panel_tests;
 #[cfg(test)]
@@ -1444,6 +1549,8 @@ mod new_doc_remember_tests;
 
 #[cfg(test)]
 mod hidden_layer_tests;
+#[cfg(test)]
+mod layer_content_options_multi_select_tests;
 
 #[cfg(test)]
 mod warp_text_dialog_tests;
@@ -1455,7 +1562,11 @@ mod options_bar_field_wheel_focus_tests;
 #[cfg(test)]
 mod options_bar_field_wheel_modifiers_tests;
 #[cfg(test)]
+mod options_bar_label_drag_focus_tests;
+#[cfg(test)]
 mod options_bar_scrub_modifier_mid_drag_tests;
+#[cfg(test)]
+mod options_bar_size_stroke_rounding_tests;
 #[cfg(test)]
 mod options_bar_strict_field_invalid_entry_tests;
 #[cfg(test)]
@@ -1473,6 +1584,9 @@ mod options_bar_preset_gear_menu_tests;
 mod options_bar_preset_picker_row_tooltip_tests;
 #[cfg(test)]
 mod options_bar_preset_picker_tests;
+
+#[cfg(test)]
+mod character_styles_redefine_tests;
 
 #[cfg(test)]
 mod type_options_style_wheel_tests;
@@ -1528,10 +1642,15 @@ mod mixer_brush_settings_greyed_tests;
 mod marquee_tests;
 
 #[cfg(test)]
+mod single_line_marquee_layer_edge_snap_tests;
+#[cfg(test)]
 mod single_line_marquee_move_tests;
 
 #[cfg(test)]
 mod guide_cursor_tests;
+
+#[cfg(test)]
+mod guide_lock_deselect_tests;
 
 #[cfg(test)]
 mod canvas_menu_tests;
@@ -1541,12 +1660,20 @@ mod nudge_bundle_tests;
 
 #[cfg(test)]
 mod caps_lock_tests;
+#[cfg(test)]
+mod character_styles_new_empty_tests;
+
+#[cfg(test)]
+mod clone_source_angle_range_tests;
 
 #[cfg(test)]
 mod view_sync_tests;
 
 #[cfg(test)]
 mod stamp_tests;
+
+#[cfg(test)]
+mod clone_source_offset_fields_tests;
 
 #[cfg(test)]
 mod alt_click_tests;
@@ -1580,6 +1707,8 @@ mod polygon_lasso_point_on_release_tests;
 mod polygon_lasso_shift_axis_snap_tests;
 #[cfg(test)]
 mod polygon_lasso_tests;
+#[cfg(test)]
+mod polygon_sides_typed_text_tests;
 
 #[cfg(test)]
 mod window_frame_tests;
@@ -1613,6 +1742,8 @@ mod layer_comps_to_files_index_dialog_tests;
 #[cfg(test)]
 mod layer_comps_to_files_layout_tests;
 #[cfg(test)]
+mod layer_comps_to_files_options_dialog_tests;
+#[cfg(test)]
 mod layer_comps_to_files_remember_tests;
 #[cfg(test)]
 mod layer_comps_to_files_selected_tests;
@@ -1626,6 +1757,8 @@ mod select_and_mask_button_tests;
 mod select_mask_wheel_zoom_tests;
 #[cfg(test)]
 mod task_bar_more_menu_tests;
+#[cfg(test)]
+mod task_bar_selection_mask_icon_tests;
 #[cfg(test)]
 mod wand_tolerance_field_tests;
 #[cfg(test)]
@@ -1699,6 +1832,9 @@ mod red_eye_options_bar_tests;
 mod clone_stamp_indexed_bar_tests;
 
 #[cfg(test)]
+mod clone_source_label_tests;
+
+#[cfg(test)]
 mod edit_presets_submenu_tests;
 
 #[cfg(test)]
@@ -1711,6 +1847,9 @@ mod place_visible_centre_tests;
 mod screen_mode_tab_standard_tests;
 
 #[cfg(test)]
+mod screen_mode_menu_bar_status_tests;
+
+#[cfg(test)]
 mod screen_mode_reveal_overlay_tests;
 
 #[cfg(test)]
@@ -1721,6 +1860,9 @@ mod screen_mode_shift_tab_full_screen_tests;
 
 #[cfg(test)]
 mod screen_mode_tab_reveal_layout_tests;
+
+#[cfg(test)]
+mod screen_mode_task_bar_full_screen_tests;
 
 #[cfg(test)]
 mod file_info_categories_tests;
@@ -1742,10 +1884,21 @@ mod background_eraser_shift_line_spacing_tests;
 mod shape_stroke_width_alert_title_tests;
 
 #[cfg(test)]
+mod adjustment_brush_mode_discard_tests;
+#[cfg(test)]
 mod view_menu_no_document_tests;
+
+#[cfg(test)]
+mod view_pixel_aspect_order_tests;
+
+#[cfg(test)]
+mod view_pixel_aspect_correction_state_tests;
 
 #[cfg(test)]
 mod pattern_stamp_reset_defaults_tests;
 
 #[cfg(test)]
 mod save_copy_extension_case_tests;
+
+#[cfg(test)]
+mod view_pixel_aspect_label_tests;
