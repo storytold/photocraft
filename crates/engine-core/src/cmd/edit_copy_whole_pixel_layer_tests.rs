@@ -1,7 +1,9 @@
 //! #29629: Copy without a selection takes a pixel layer whole, so Paste gives a copy of the layer, as in the reference.
 
-use photocraft_doc::{BlendMode, Layer};
+use photocraft_color::PixelFormat;
+use photocraft_doc::{BlendMode, Effect, Layer, Pattern};
 use photocraft_geom::Rect;
+use photocraft_raster::Surface;
 use serde_json::json;
 
 use crate::Session;
@@ -103,4 +105,89 @@ fn paste_outside_and_plain_pixels_keep_the_clipboard_revision() {
     let revision = s.clipboard.revision();
     s.execute("edit.pasteSpecial.pasteInto", json!({})).unwrap();
     assert_eq!(s.clipboard.revision(), revision);
+}
+
+/// A 2 × 2 tile of one colour, under `id`.
+fn tile(id: &str, name: &str, color: [f32; 4]) -> Pattern {
+    let mut surface = Surface::new(PixelFormat::RGBA8);
+    surface.fill_rect(Rect::new(0, 0, 2, 2), &color);
+    Pattern { id: id.into(), ..Pattern::new(name, surface, 2, 2) }
+}
+
+fn add_patterns(s: &mut Session, patterns: &[Pattern]) {
+    s.edit("add patterns", |doc, _| {
+        doc.patterns.extend_from_slice(patterns);
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// Gives the active layer a Pattern Overlay that records `id` and `name`, as a loaded file can.
+fn overlay(s: &mut Session, pattern: &Pattern, id: &str, name: &str) {
+    s.execute("layer.layerStyle.patternOverlay", json!({"pattern": pattern.id})).unwrap();
+    s.edit("recorded reference", |doc, active| {
+        let Some(Effect::PatternOverlay { id: held, name: named, .. }) = doc.layer_mut(active.unwrap()).unwrap().effects.items.last_mut() else {
+            panic!("pattern overlay")
+        };
+        (*held, *named) = (id.into(), name.into());
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// The tile the active layer's Pattern Overlay draws.
+fn drawn(s: &Session) -> &Surface {
+    let Some(Effect::PatternOverlay { id, name, .. }) = active(s).effects.items.last() else { panic!("pattern overlay") };
+    &photocraft_doc::pattern::find(&s.active().unwrap().doc.patterns, id, name).expect("a pattern").surface
+}
+
+/// A pasted pixel layer brings only the tile it uses, and draws it also where the other document holds another tile
+/// under the same id.
+#[test]
+fn a_pasted_layer_keeps_its_tile_where_the_id_is_taken() {
+    let (green, red) = (tile("shared", "Green", [0.0, 1.0, 0.0, 1.0]), tile("shared", "Red", [1.0, 0.0, 0.0, 1.0]));
+    let mut s = session();
+    add_patterns(&mut s, &[green.clone(), tile("unused", "Unused", [1.0; 4])]);
+    overlay(&mut s, &green, "shared", "Green");
+    s.execute("edit.copy", json!({})).unwrap();
+
+    s.execute("file.new", json!({"width": 90, "height": 60})).unwrap();
+    add_patterns(&mut s, std::slice::from_ref(&red));
+    for _ in 0..2 {
+        s.execute("edit.paste", json!({})).unwrap();
+        assert_eq!(drawn(&s), &green.surface);
+        let held = &s.active().unwrap().doc.patterns;
+        assert!(held.len() == 2 && held[0] == red, "the document's own tile and one copy, also on a second paste");
+    }
+
+    s.execute("file.new", json!({"width": 90, "height": 60})).unwrap();
+    s.execute("edit.paste", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc.patterns, std::slice::from_ref(&green), "a free id stays; the unused tile stays behind");
+}
+
+/// An effect of the other document that finds its tile by name keeps showing it: one whose recorded id is the pasted
+/// tile's, and one matched by display name that the pasted tile's stored name would outrank.
+#[test]
+fn a_paste_leaves_the_tiles_of_other_layers() {
+    for (recorded, held, brought) in [("shared", "Mine", "Theirs"), ("gone", "$$$/Patterns/Water=Water", "Water")] {
+        let green = tile("shared", brought, [0.0, 1.0, 0.0, 1.0]);
+        let mut s = session();
+        add_patterns(&mut s, std::slice::from_ref(&green));
+        overlay(&mut s, &green, "shared", brought);
+        s.execute("edit.copy", json!({})).unwrap();
+
+        let red = tile("own", held, [1.0, 0.0, 0.0, 1.0]);
+        s.execute("file.new", json!({"width": 90, "height": 60})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        add_patterns(&mut s, std::slice::from_ref(&red));
+        let name = if held == "Mine" { held } else { brought };
+        overlay(&mut s, &red, recorded, name);
+        let own = active(&s).id;
+        assert_eq!(drawn(&s), &red.surface);
+
+        s.execute("edit.paste", json!({})).unwrap();
+        assert_eq!(drawn(&s), &green.surface, "{held}");
+        s.execute("layer.select", json!({"layer": own.0})).unwrap();
+        assert_eq!(drawn(&s), &red.surface, "{held}");
+    }
 }
