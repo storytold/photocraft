@@ -3,6 +3,7 @@
 use photocraft_geom::Rect;
 
 mod extrude;
+mod stagger;
 mod wind;
 
 use crate::fxutil::{MAXC, luma, native, ncol, subtractive, xy};
@@ -366,22 +367,25 @@ pub(crate) fn trace_contour(src: &Image, out: Rect, ctx: &Ctx, level: f32, upper
     res
 }
 
-/// Longest streak (or stagger shift) of a Wind method, px.
+/// Longest streak in pixels. Stagger uses the full bounds instead.
 pub(crate) fn wind_reach(method: WindMethod) -> f32 {
     match method {
         WindMethod::Wind => 16.0,
         WindMethod::Blast => 40.0,
-        WindMethod::Stagger => 12.0,
+        WindMethod::Stagger => 0.0,
     }
 }
 
 /// Wind: streaks trail downwind from edges (Blast: longer and denser);
-/// Stagger shifts random row segments along the wind.
+/// Stagger turns each row up to the end of a dark run by part of that run ([`stagger`]).
 pub(crate) fn wind(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right: bool, seed: u32) -> Vec<f32> {
     wind::streaks(src, out, ctx, method, from_right, seed).unwrap_or_else(|| wind_direct(src, out, ctx, method, from_right, seed))
 }
 
 fn wind_direct(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right: bool, seed: u32) -> Vec<f32> {
+    if method == WindMethod::Stagger {
+        return stagger::rows(src, out, ctx, from_right, seed);
+    }
     let n = src.ch;
     let lmax = wind_reach(method) as i32;
     // Streaks move downwind: from the left they extend to the right (+x).
@@ -396,16 +400,6 @@ fn wind_direct(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right
     let w = out.width() as usize;
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = (out.x0 + (i % w) as i32, out.y0 + (i / w) as i32);
-        if method == WindMethod::Stagger {
-            // Rows split into segments of 8–40 px, each shifted downwind by 0–lmax px.
-            let seg_len = 8 + (hash01(0, y, 41, seed) * 32.0) as i32;
-            let phase = (hash01(1, y, 42, seed) * seg_len as f32) as i32;
-            let seg = (x * d + phase).div_euclid(seg_len);
-            let shift = (hash01(seg, y, 43, seed).powi(2) * lmax as f32) as i32;
-            read_px(src, x - d * shift, y, &mut tmp[..n]);
-            px.copy_from_slice(&tmp[..n]);
-            continue;
-        }
         let strength = if method == WindMethod::Blast { 8.0 } else { 4.0 };
         let mut best = (0.0f32, x);
         for k in 1..=lmax {
