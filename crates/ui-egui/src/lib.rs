@@ -1035,6 +1035,8 @@ mod exposure_refusal_translation_tests;
 #[cfg(test)]
 mod eyedropper_context_menu_tests;
 #[cfg(test)]
+mod filter_other_menu_order_tests;
+#[cfg(test)]
 mod global_light_refusal_translation_tests;
 #[cfg(test)]
 mod layer_content_options_enable_tests;
