@@ -81,7 +81,8 @@ fn size_field(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomConte
     let percent = Arc::new(AtomicBool::new(false));
     let (noted, plain) = (Arc::clone(&percent), reader.clone());
     let codec = NumberCodec::new(reader, 1).at_least(0).keeps_leading_number().or_parse(move |text| {
-        let number = text.strip_suffix('%').and_then(|number| plain.read(number.trim_end(), None).ok());
+        let number = text.strip_suffix('%').filter(|number| !(comma && number.contains('.')));
+        let number = number.and_then(|number| plain.read(number.trim_end(), None).ok());
         noted.store(number.is_some(), Ordering::Relaxed);
         None
     });
@@ -112,6 +113,7 @@ fn size_field(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomConte
     if let Some(next) = next.filter(|v| v.is_finite()) {
         fields.set(key, FieldValue::Number(next));
     }
+    cx.gesture(&shown.edit.events);
     // The Enter that committed the entry shows its alert and does not also press OK.
     cx.unparsed(shown.edit.unparsed || alert.is_some());
     if let Some((mut range, invalid)) = alert {
@@ -182,6 +184,8 @@ fn open_with(app: &mut PhotocraftApp, at: [f64; 2], w: f64, h: f64, centred: boo
         "document": app.session.active().map(|st| json!(st.doc.id)).unwrap_or(Value::Null),
         "settings": s,
     });
+    // An alert the last dialog closed on is not this one's.
+    let _ = take_alert(app.ctx());
     let fields = DialogFields::from_pairs([(WIDTH, FieldValue::Number(w)), (HEIGHT, FieldValue::Number(h))]);
     params::open_param_unsaved(app, KEY, fields, captured, build(w, h))
 }
