@@ -413,6 +413,8 @@ fn modal_edit(app: &PhotocraftApp) -> bool {
     let ui = &app.ui;
     ui.text_edit.is_some()
         || ui.transform.is_some()
+        // A large layer's box still being prepared.
+        || app.transform_preparing.is_some()
         || ui.type_transform.is_some()
         || ui.cam_transform.is_some()
         || app.distort.active()

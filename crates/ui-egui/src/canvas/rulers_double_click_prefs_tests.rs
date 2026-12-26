@@ -74,25 +74,25 @@ fn the_corner_and_a_guide_drag_open_nothing() {
 }
 
 #[test]
-fn a_double_click_during_text_editing_or_a_transform_opens_nothing() {
+fn a_double_click_during_text_editing_or_a_transform_places_a_guide() {
     for command in ["type.editText", "edit.freeTransform"] {
         let mut h = canvas(false);
         h.state_mut().run("type.create", json!({"text": "Hello", "size": 14, "x": 4, "y": 22})).unwrap();
         let ctx = h.ctx.clone();
         crate::menus::invoke(h.state_mut(), &ctx, command, json!({})).unwrap();
         h.run_steps(2);
-        let ui = &h.state().ui;
-        assert!(ui.text_edit.is_some() || ui.transform.is_some(), "{command} is running");
+        let running = |h: &AppHarness| if command == "type.editText" { h.state().ui.text_edit.is_some() } else { h.state().ui.transform.is_some() };
+        assert!(running(&h), "{command} is running");
         let at = ruler_at(&h, true, 60.0, 40.0);
         click(&mut h, at, 2);
         assert_eq!(page(&h), None, "{command}");
-        let ui = &h.state().ui;
-        assert!(ui.text_edit.is_some() || ui.transform.is_some(), "{command} goes on");
+        assert_eq!(guides(h.state()).1.len(), 1, "{command}: the guide is placed");
+        assert!(running(&h), "{command} goes on");
     }
 }
 
 #[test]
-fn a_double_click_while_remove_strokes_wait_opens_nothing_and_keeps_them() {
+fn a_double_click_while_remove_strokes_wait_places_a_guide_and_keeps_them() {
     let mut h = canvas(false);
     h.state_mut().ui.tool = Tool::Remove;
     h.state_mut().ui.tool_options.remove_after_each_stroke = false;
@@ -102,5 +102,6 @@ fn a_double_click_while_remove_strokes_wait_opens_nothing_and_keeps_them() {
     let at = ruler_at(&h, true, 60.0, 40.0);
     click(&mut h, at, 2);
     assert_eq!(page(&h), None);
+    assert_eq!(guides(h.state()).1.len(), 1, "the guide is placed");
     assert_eq!(h.state().remove_pending.len(), 1, "the stroke still waits");
 }
