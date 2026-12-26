@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 
 use craft::behavior::geometry::{Constraint, SelectionOperation};
-use craft::behavior::kurbo::{Point, Rect};
+use craft::behavior::kurbo::{Point, Rect, Vec2};
 use craft::behavior::{CancelReason, Cursor, CursorIcon, EditEvent, Mixed, PaintedCursor, PixelSize, PointerButton, PointerGlyph};
 use craft::imaging::ui::select::{
     DragKind, LassoTool, MagneticLassoTool, MarqueeKind, MarqueeTool, PolygonLassoTool, PressRule, SelectEvent, SelectPhase, SelectSnap, SelectionDrag,
@@ -487,9 +487,13 @@ impl SelectionProbe for PcSelection {
         self.selection.as_ref().is_some_and(|sel| covers(sel, at, i32::from(self.shifted)))
     }
 
+    /// The outline's bounds where it is shown, which a drag of it snaps: a floating piece's at its offset.
     fn bounds(&self) -> Option<Rect> {
-        let b = self.selection.as_ref()?.content_bounds();
-        (!b.is_empty()).then(|| Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1)))
+        let piece = self.piece.as_ref();
+        let b = piece.and_then(|piece| piece.outline.as_ref()).or(self.selection.as_ref())?.content_bounds();
+        let (dx, dy) = piece.map_or((0, 0), |piece| piece.offset);
+        let shown = Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1));
+        (!b.is_empty()).then(|| shown + Vec2::new(f64::from(dx), f64::from(dy)))
     }
 
     fn floating(&self) -> bool {

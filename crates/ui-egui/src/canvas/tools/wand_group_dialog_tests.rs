@@ -1,10 +1,12 @@
 //! #11784: a Magic Wand press on a layer group with Sample All Layers off opens the reference's
 //! alert with OK; any other press, refused or not, opens nothing.
 
+use craft::imaging::ui::select::SelectionProbe;
 use egui::Modifiers;
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::canvas::tools::selection::PcSelection;
 use crate::canvas::{ToolEvent, tool_event};
 use crate::state::Tool;
 
@@ -125,6 +127,16 @@ fn a_drag_from_on_a_floating_piece_moves_the_outline_in_a_bitmap_document() {
     assert!(photocraft_engine::float_cmds::floating(doc).is_none(), "the piece is dropped");
     let bounds = doc.doc.selection.as_ref().map(|s| s.content_bounds()).expect("the outline stays");
     assert!(bounds.x0 > 4 && bounds.width() == 16, "the outline moved right from the piece: {bounds:?}");
+}
+
+/// The drag above snaps the outline from where it is shown, not from where the piece was cut.
+#[test]
+fn the_dragged_bounds_of_a_floating_piece_are_where_it_is_shown() {
+    let bounds = |app: &PhotocraftApp| SelectionProbe::bounds(&PcSelection::of(app)).expect("a selection");
+    let mut app = floating_bitmap_app();
+    let floating = bounds(&app);
+    app.run("select.drop", json!({})).unwrap();
+    assert_eq!(floating, bounds(&app), "the drop leaves the outline where it was shown");
 }
 
 fn refused_press_keeps_the_piece_floating(at: f64) {
