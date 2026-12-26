@@ -295,10 +295,11 @@ struct Field {
     grad: Vec<[f32; 2]>,
     /// The pixel is the strongest across its edge (non-maximum suppression).
     ridge: Vec<bool>,
-    /// The strength falls to a third or less two pixels away across the edge, on both sides (a step)
-    /// or on one side with a channel stepping back on the other (a thin line, whose other edge lies
-    /// there): not a stretch of a soft gradient, nor the end of one, where every channel keeps its
-    /// direction.
+    /// The gradient of each channel that is steep at the pixel falls to a third or less of the
+    /// strength two pixels away across the edge, on both sides (a step) or on one side with a
+    /// channel stepping back on the other (a thin line, whose other edge lies there): not a stretch
+    /// of a soft gradient, nor the end of one, where every channel keeps its direction. A weaker
+    /// step of another channel nearby does not matter.
     sharp: Vec<bool>,
     /// The strength from which the pixel is on an edge ([`Field::set_limits`]).
     limit: Vec<f32>,
@@ -403,7 +404,9 @@ impl Field {
                     let steep = |g: &[f32; 2]| scaled(g[0].hypot(g[1])) > third;
                     let side = |sign: i32| {
                         let far = sobel(x + 2 * sign * dx, y + 2 * sign * dy);
-                        let falls = scaled(steepest(&far).0) <= third;
+                        // Only the channels that are steep here count: a weaker step of another
+                        // channel beside the edge does not make it a stretch of a gradient.
+                        let falls = here.iter().zip(&far).all(|(a, b)| !steep(a) || !steep(b));
                         let back = here.iter().zip(&far).any(|(a, b)| a[0] * b[0] + a[1] * b[1] < 0.0 && steep(a) && steep(b));
                         (falls, back)
                     };

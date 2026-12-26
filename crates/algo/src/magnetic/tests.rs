@@ -80,6 +80,10 @@ fn a_faint_edge_is_followed_below_the_contrast() {
         let p = t.snap(&mut f, [from, 20.0], Settings::new(5.0, 0.1)).unwrap();
         assert!((p[0] - side).abs() <= 1.0, "{side}: {p:?}");
     }
+    // A weaker step of another channel two pixels beside a sharp one.
+    let mut f = image(|x, _| [[255, 255, 255, 255], [235, 255, 255, 255], [235, 240, 255, 255]][usize::from(x >= 20) + usize::from(x >= 22)], &read);
+    let p = Tracer::new(Rect::new(0, 0, 40, 40)).snap(&mut f, [16.0, 20.0], Settings::default()).unwrap();
+    assert!((p[0] - 20.0).abs() <= 1.0, "{p:?}");
     // Steps and lines a pixel or two from the image's border.
     for (from, to) in [(0, 1), (0, 2), (1, 3)] {
         let mut f = image(|x, _| grey(if (from..to).contains(&x) { 255 } else { 235 }), &read);
