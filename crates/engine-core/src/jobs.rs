@@ -2581,6 +2581,9 @@ impl Session {
         if journaled.is_err() && self.journal.len() == journaled_from {
             self.journal.push((id.to_string(), ran_with));
         }
+        if crate::actions_record::tool_stroke(id) {
+            crate::actions_record::compact_strokes(self);
+        }
     }
 
     /// Apply (or report the failure of) a job whose worker has delivered `r`.

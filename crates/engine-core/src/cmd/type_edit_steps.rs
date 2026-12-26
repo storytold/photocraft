@@ -190,6 +190,10 @@ fn take_entry(s: &mut Session, key: &str) -> Option<(usize, Entry)> {
     }
     let entry = s.journal.remove(at);
     shift_folded(s, at, false);
+    // A stroke that moved below the mark of what was compacted would keep its points for good.
+    if at < s.recording.compacted {
+        s.recording.compacted -= 1;
+    }
     Some((at, entry))
 }
 
