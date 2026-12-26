@@ -105,7 +105,7 @@ fn with_a_saved_path_targeted_stroke_width_and_type_are_greyed_and_empty_and_pat
 /// greyed. The Shape tools' mode list is not on it.
 #[test]
 fn direct_selection_keeps_every_cell_with_and_without_a_shape() {
-    const GEAR: &str = "Set additional pen and path options";
+    const GEAR: &str = "Path Options";
     let mode_list = |h: &H| h.query_all_by_role(egui::accesskit::Role::ComboBox).any(|n| n.accesskit_node().value().as_deref() == Some("Shape"));
     let check = |h: &H, case: &str, live: bool, ops: bool| {
         assert!(!mode_list(h), "{case}: no mode list");
@@ -156,14 +156,17 @@ fn direct_selection_keeps_every_cell_with_and_without_a_shape() {
 /// #33507: a W typed on a rounded rectangle keeps its corner radius and the anchor picked on it.
 #[test]
 fn typing_w_keeps_the_corner_radius_and_the_picked_anchor() {
-    use crate::canvas::{ToolEvent, tool_event};
+    use crate::direct_select::{DirectSelection, Owner, PathRef, still_valid};
     let mut h = harness(Tool::DirectSelection);
     h.state_mut().run("shape.create", json!({"kind": "roundedRect", "rect": [10, 10, 60, 40], "radii": 10, "fill": "#2050c0"})).unwrap();
     h.run_steps(4);
-    tool_event(h.state_mut(), ToolEvent::Down { x: 10.0, y: 20.0, pressure: 1.0 }, egui::Modifiers::NONE);
-    tool_event(h.state_mut(), ToolEvent::Up { x: 10.0, y: 20.0 }, egui::Modifiers::NONE);
-    let picked = h.state().ui.direct_selection.anchors.clone();
-    assert_eq!(picked.len(), 1, "one anchor picked");
+    let app = h.state_mut();
+    let layer = app.session.active().unwrap().active_layer.unwrap().0;
+    let picked = vec![[0, 5]];
+    let owner = Owner::current(app);
+    app.ui.direct_selection = DirectSelection { target: Some(PathRef::Layer(layer)), anchors: picked.clone(), owner, ..Default::default() };
+    h.run_steps(4);
+    assert_eq!(h.state().ui.direct_selection.anchors, picked, "one anchor picked");
     type_into(&mut h, W, "120");
     let Some(live @ photocraft_doc::LiveShape::Rect { rect, radii }) = live_shape(&h) else { panic!("still a live rectangle") };
     assert_eq!((rect, radii), ([10.0, 10.0, 120.0, 40.0], [10.0; 4]));
@@ -172,7 +175,7 @@ fn typing_w_keeps_the_corner_radius_and_the_picked_anchor() {
     let photocraft_doc::LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a shape layer") };
     assert_eq!(sh.path, photocraft_vector::shapes::live_path(&live), "the corners stay round");
     assert_eq!(app.ui.direct_selection.anchors, picked);
-    assert!(crate::direct_select::still_valid(app, &app.ui.direct_selection), "and still picked");
+    assert!(still_valid(app, &app.ui.direct_selection), "and still picked");
 }
 
 // ---------------------------------------------------------------------------------------------

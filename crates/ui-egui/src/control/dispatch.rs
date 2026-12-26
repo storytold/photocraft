@@ -80,6 +80,21 @@ fn engine_commands(app: &mut PhotocraftApp, p: &Value) -> std::result::Result<Va
 
 fn shell_commands(app: &mut PhotocraftApp) -> std::result::Result<Value, String> {
     let mut commands = app.run("command.list", json!({}))?;
+    // Waiting Remove strokes hold commands `engine.execute` refuses, so the list reports them greyed too (#33029).
+    if crate::retouch_ui::bar::strokes_wait(app)
+        && let Some(rows) = commands.as_array_mut()
+    {
+        for row in rows.iter_mut() {
+            if row["id"].as_str().is_some_and(|id| crate::retouch_ui::wait::blocks(app, id)) {
+                row["enabled"] = json!(false);
+                row["disabledReason"] = json!(crate::retouch_ui::wait::ANSWER_FIRST);
+            } else if row["id"].as_str().is_some_and(crate::retouch_ui::wait::takes_back_stroke) {
+                // Undo takes back the last stroke even when the document has no history step, as `engine.execute` and the menu do.
+                row["enabled"] = json!(true);
+                row["disabledReason"] = Value::Null;
+            }
+        }
+    }
     // Free Transform opens an editor session, so its current availability comes from the shell.
     let Some(&(id, label, menu, shortcut)) = crate::menus::UI_COMMANDS.iter().find(|command| command.0 == "edit.freeTransform") else {
         return Ok(commands);
@@ -197,6 +212,12 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
         && app.framework.dialogs.open_dialogs().last().is_some_and(|dialog| dialog.key.as_deref() == Some(id))
         && !crate::crop_ui::blocks(app, id);
     if !continuation && !crate::menus::allows(app, &CommandRef::new(id)) {
+        if crate::retouch_ui::wait::blocks(app, id) {
+            return control_error(EngineError::Automation {
+                code: AutomationErrorCode::CommandDisabled,
+                message: crate::retouch_ui::wait::ANSWER_FIRST.into(),
+            });
+        }
         let reason = "a modal dialog is open";
         return Reply::Done(json!({
             "ok": false, "error": "command is unavailable while a modal dialog is open", "errorCode": "command_disabled", "reason": reason,
@@ -264,6 +285,10 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
     // result). `ui.menu.invoke` behaves like a menu click, so it may open the dialog.
     if req.method == "engine.execute" && photocraft_engine::commands::find(id).is_some() {
         return run_waiting_command(app, wait, |app| {
+            // Waiting Remove strokes take Undo first, as in the menu: it takes back the last stroke and leaves the history.
+            if crate::retouch_ui::wait::takes_back_stroke(id) && crate::retouch_ui::remove_pending_undo_last(app) {
+                return Ok(json!({"strokes": app.remove_pending.len()}));
+            }
             // These bypass `menus::invoke`: apply a live Type box first unless only its view changes.
             if !crate::menus::invoke::keeps_box_drag(id) {
                 crate::type_box_preview::end_drag(app);
@@ -1524,6 +1549,11 @@ fn input_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::RequestPaste);
         return Some(ok(json!({"text": true, "pending": true})));
     }
+    // Ctrl+Shift+Backspace and Ctrl+Shift+Delete do nothing while text is edited, as the real keys (#28596): injected keys
+    // join the pass after `raw_input_hook` has dropped those.
+    if req.method == "ui.key" && app.ui.text_edit.is_some() && !app.dialog_open() && is_ctrl_shift_delete(&req.params) {
+        return Some(ok(json!({"ignored": true})));
+    }
     let alt_tap = if req.method == "ui.key" { alt_tap(&req.params) } else { None };
     let params = match alt_tap {
         Some(Ok(params)) => params,
@@ -1595,6 +1625,15 @@ fn pastes_typed_text(app: &PhotocraftApp, ctx: &egui::Context, params: &Value) -
     let command = press.mods.cmd || (press.mods.ctrl && !cfg!(target_os = "macos"));
     let typing = ctx.text_edit_focused() || app.ui.text_edit.is_some();
     press.key == Key::V && command && !press.mods.alt && !press.mods.shift && !press.hold && typing && WindowHost::of(ctx).injected_idle()
+}
+
+/// Whether `ui.key` `params` is Ctrl+Shift+Backspace or Ctrl+Shift+Delete, without Alt, off the Mac
+/// (`type_tool::drop_ctrl_shift_deletes` for the window's keys).
+fn is_ctrl_shift_delete(params: &Value) -> bool {
+    craft::automation::synthetic::KeyPress::from_params(params).is_ok_and(|press| {
+        let ctrl = press.mods.cmd || press.mods.ctrl;
+        !cfg!(target_os = "macos") && matches!(press.key, Key::Backspace | Key::Delete) && ctrl && press.mods.shift && !press.mods.alt
+    })
 }
 
 /// What one `ui.pointer` event does.

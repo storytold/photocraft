@@ -7,6 +7,8 @@
 //! [`bars`], the two panels in [`log_panel`] and [`notes_panel`], the dialogs in [`dialogs`], and the note alerts in
 //! [`note_alerts`].
 
+use std::collections::HashSet;
+
 use craft::behavior::Selection;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use photocraft_engine::analysis_cmds;
@@ -133,6 +135,10 @@ pub struct AnalysisUi {
     /// The Info panel and canvas hide sampler readouts and marks for this app session.
     #[serde(skip)]
     pub(crate) hide_color_samplers: bool,
+    /// The openings of documents a sampler was placed in while View › Extras was off: their marks show without Extras
+    /// until Extras is next turned off (#33281). Not the document ids: a file opened again keeps its id.
+    #[serde(skip)]
+    pub(crate) samplers_over_extras: HashSet<photocraft_engine::Opening>,
 }
 
 impl AnalysisUi {
@@ -158,6 +164,7 @@ impl Default for AnalysisUi {
             note_loaded: None,
             use_measurement_scale: false,
             hide_color_samplers: false,
+            samplers_over_extras: HashSet::new(),
         }
     }
 }
