@@ -559,6 +559,13 @@ pub struct UiState {
     pub brush_tool: Tool,
     #[serde(default)]
     pub tool_brushes: Vec<(Tool, photocraft_engine::paint::BrushSettings)>,
+    /// The library pattern Reset Tool gave the Brush's texture, while that reset is the last thing that set the
+    /// Brush's texture pattern: a Brush never reset (or reset with an empty library, or by Reset All Tools) has
+    /// none, even when its texture names the library's first pattern. A replacement is seen at the next frame, control
+    /// request or brush switch, so not one that an action or script takes back within a single run. Remembered across
+    /// restarts with the tool brushes (`tool_memory`), not with the UI state.
+    #[serde(skip)]
+    pub brush_reset_pattern: Option<String>,
     /// Pen path under construction. Not saved: its `EditSubpath` has no serde.
     #[serde(skip)]
     pub pen: Option<crate::vector_ui::PenPath>,
@@ -877,6 +884,7 @@ impl Default for UiState {
             selected_guide: None,
             brush_tool: Tool::Brush,
             tool_brushes: Vec::new(),
+            brush_reset_pattern: None,
             clone_source: None,
             clone_offset: None,
             alt_click_grabbed: false,
