@@ -569,7 +569,7 @@ fn crop_to_selection_and_trim() {
     s.execute("image.crop", json!({})).unwrap();
     let d = doc(&s);
     assert_eq!(d.size, Size::new(20, 10));
-    assert!(d.selection.is_none());
+    assert_eq!(d.selection.as_ref().unwrap().content_bounds(), d.bounds());
     assert_eq!(d.layers[1].surface().unwrap().content_bounds(), Rect::new(5, 3, 15, 10));
     // Trim transparent: hide the background, trim to the red square.
     let mut s = session();
