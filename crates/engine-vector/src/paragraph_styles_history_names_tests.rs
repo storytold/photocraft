@@ -78,6 +78,21 @@ fn redefine_clears_the_overrides_and_then_modifies_the_style() {
     assert_eq!(look(&s, layer), before);
 }
 
+/// The first state only clears: the sampled run goes on into the second paragraph, which is in a style that looks the same.
+#[test]
+fn clearing_for_redefine_leaves_the_other_paragraphs_style() {
+    let (mut s, layer, style) = styled();
+    let twin = json!({"name": "Twin", "attrs": {"size": 20, "align": "center"}, "fromSelection": false});
+    let twin = s.execute("type.paragraphStyle.new", twin).unwrap()["id"].clone();
+    s.execute("type.paragraphStyle.apply", json!({"id": twin, "layer": layer, "range": [8, 13]})).unwrap();
+    s.execute("type.setStyle", json!({"align": "right"})).unwrap();
+    let styles = |s: &Session| look(s, layer).0.paragraph_runs().iter().map(|run| json!(run.style.style_sheet)).collect::<Vec<_>>();
+    assert_eq!(names(&mut s, "type.paragraphStyle.redefine", json!({"id": style})), ["Clear Paragraph Overrides", "Modify named Paragraph Style"]);
+    assert_eq!(styles(&s), [style.clone(), style.clone()], "one run covers both paragraphs");
+    assert!(s.undo());
+    assert_eq!(styles(&s), [style, twin]);
+}
+
 /// Not measured, so Redefine stays the one state it was, also with an override that the style takes.
 #[test]
 fn redefine_keeps_its_name_where_it_was_not_measured() {
