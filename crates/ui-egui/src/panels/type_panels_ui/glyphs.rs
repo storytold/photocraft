@@ -111,28 +111,20 @@ impl GlyphSource for PhotoGlyphs {
     }
 }
 
-/// What the panel shows of the app: the font of the type being edited or of the active type layer, whether a glyph has
+/// What the panel shows of the app: its font (see [`face`]), whether a glyph has
 /// somewhere to go, and the recent glyphs, which change without a command when it has nowhere to go.
 pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool, &[RecentGlyph]) {
     (face(app), can_insert(app), &app.ui.type_panels.glyph_settings.recent)
 }
 
-/// Font family and style the panel shows: its own choice, else the type selection's font.
+/// Font family and style the panel shows: its own choice, else the font where an insertion goes, so that a grid glyph
+/// takes the font of the text there, not that of the layer's first run.
 fn face(app: &PhotocraftApp) -> (String, String) {
     // PLAN: assumed `TypePanelsUi.glyph_face: Option<(String, String)>` (panels-w42), the panel's own pick.
     if let Some((family, style)) = &app.ui.type_panels.glyph_face {
         return (family.clone(), if style.is_empty() { "Regular".into() } else { style.clone() });
     }
-    let layer = app.ui.text_edit.as_ref().map(|e| photocraft_doc::LayerId(e.layer)).or_else(|| app.session.active().and_then(|s| s.active_layer));
-    if let Some(st) = app.session.active()
-        && let Some(id) = layer
-        && let Some(photocraft_doc::LayerContent::Text(tl)) = st.doc.layer(id).map(|l| &l.content)
-        && let Some(r) = tl.char_runs().first()
-    {
-        let family = if r.style.font_family.is_empty() { photocraft_text::fonts::DEFAULT_FAMILY.to_string() } else { r.style.font_family.clone() };
-        return (family, type_tool::selected_style(&r.style));
-    }
-    (photocraft_text::fonts::DEFAULT_FAMILY.into(), "Regular".into())
+    font_at_insertion(app).unwrap_or_else(|| (photocraft_text::fonts::DEFAULT_FAMILY.into(), "Regular".into()))
 }
 
 /// Whether a glyph has somewhere to go: a text edit, or an active type layer.
@@ -285,5 +277,38 @@ mod tests {
         assert_ne!(after[0].1, "Georgia");
         // Where the glyph went is the font of the text there now.
         assert_eq!(font_at_insertion(&app).map(|f| f.0), Some("Georgia".to_string()));
+    }
+
+    #[test]
+    fn the_panel_follows_the_font_at_the_insertion_point_not_the_first_run() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 300, "height": 120, "background": "white"})).unwrap();
+        app.run("type.create", json!({"x": 10, "y": 60, "text": "ab", "font": "Inter"})).unwrap();
+        app.sync_views();
+        let runs = |app: &PhotocraftApp| {
+            let st = app.session.active().unwrap();
+            let Some(photocraft_doc::LayerContent::Text(t)) = st.active_layer.and_then(|id| st.doc.layer(id)).map(|l| &l.content) else { panic!("not text") };
+            t.char_runs().into_iter().map(|r| (r.len, type_tool::selected_style(&r.style))).collect::<Vec<_>>()
+        };
+        // A Regular run, then a Bold one.
+        assert!(insert(&mut app, "c", Some(&GlyphFont::new("Inter", "Bold"))));
+        // With the layer only selected the glyph goes to the end, in what a grid cell reports: the panel's font.
+        let (family, style) = face(&app);
+        assert_eq!(style, "Bold");
+        assert!(insert(&mut app, "€", Some(&GlyphFont::new(family, style))));
+        assert_eq!(runs(&app), [(2, "Regular".to_string()), (4, "Bold".to_string())]);
+        // At a caret in the first run the panel shows that run's font.
+        let layer = app.session.active().unwrap().active_layer.unwrap().0;
+        app.ui.text_edit = Some(crate::state::TextEdit {
+            layer,
+            document: None,
+            caret: 1,
+            anchor: 1,
+            session: "glyphs".into(),
+            created: false,
+            mask: false,
+            mask_start_mode: None,
+        });
+        assert_eq!(face(&app).1, "Regular");
     }
 }
