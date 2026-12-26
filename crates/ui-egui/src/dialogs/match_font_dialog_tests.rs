@@ -217,6 +217,30 @@ fn nothing_found_says_so_and_ok_changes_nothing() {
 }
 
 #[test]
+fn favorite_buttons_name_their_font_and_report_the_toggled_state() {
+    use egui::accesskit::Toggled;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let (mut app, _) = app_with("Inter");
+    opened(&mut app);
+    let found = command(&mut app, "search").unwrap();
+    let row = &found["results"][0];
+    let label = format!("Favorite: {}", row["name"].as_str().unwrap());
+    let mut h =
+        egui_kittest::Harness::builder().with_size(egui::vec2(960.0, 660.0)).build_ui_state(|ui, app: &mut Box<PhotocraftApp>| show(app, ui.ctx()), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
+    h.run_steps(4);
+    for (before, after) in [(Toggled::False, Toggled::True), (Toggled::True, Toggled::False)] {
+        let star = h.get_by_label(&label);
+        assert_eq!(star.accesskit_node().toggled(), Some(before));
+        star.click();
+        h.run_steps(3);
+        assert_eq!(h.get_by_label(&label).accesskit_node().toggled(), Some(after));
+        assert_eq!(inspect(h.state()).unwrap()["selected"], row["name"]);
+    }
+}
+
+#[test]
 fn a_star_toggles_the_font_favourite_and_selects_its_row() {
     let (mut app, _) = app_with("Inter");
     opened(&mut app);
