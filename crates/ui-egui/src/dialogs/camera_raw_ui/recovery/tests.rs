@@ -626,3 +626,181 @@ fn marks_with_an_edit_are_not_put_back_after_the_sidecar_changed() {
         }
     }
 }
+
+/// Presses Done, or Open, and lets what it starts finish.
+fn press(app: &mut PhotocraftApp, ctx: &egui::Context, open: bool) {
+    if !open {
+        done(app, ctx).unwrap();
+        return;
+    }
+    menu(app, ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    for _ in 0..3000 {
+        crate::jobs_ui::tick(app, ctx);
+        if app.raw_redevelop.is_empty() && !app.session.has_jobs() {
+            frames(app, 3);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("the jobs never finished")
+}
+
+/// Puts a copy of the file at `path` in its place, with the same bytes and modification time, and keeps the file itself as
+/// `away`: two files that only their identity tells apart.
+fn swap_for_a_copy(path: &str, away: &Path) {
+    let was = photocraft_io::OpenedFile::at(Path::new(path)).unwrap();
+    std::fs::rename(path, away).unwrap();
+    std::fs::write(path, std::fs::read(away).unwrap()).unwrap();
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(was.identity.modified).unwrap();
+    let now = photocraft_io::OpenedFile::at(Path::new(path)).unwrap();
+    assert_eq!((now.identity.len, now.identity.modified, now.content), (was.identity.len, was.identity.modified, was.content));
+    assert_ne!(now.identity, was.identity, "it is another file");
+}
+
+/// A trash that only lists what it is asked to take.
+fn listing_trash(app: &mut PhotocraftApp) -> Arc<Mutex<Vec<String>>> {
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let log = asked.clone();
+    app.services.trash = Some(Box::new(move |path: &str| {
+        log.lock().unwrap_or_else(PoisonError::into_inner).push(path.to_string());
+        Ok(())
+    }));
+    asked
+}
+
+/// The notices that say a delete mark was not put back.
+fn unmarked(app: &PhotocraftApp) -> Vec<String> {
+    app.ui.notices.iter().map(|notice| notice.title.clone()).filter(|title| title.contains("delete mark was not put back")).collect()
+}
+
+/// A review of three raws whose third has an edit, two stars and a delete mark, left open as a crash leaves it.
+fn crashed_with_an_edited_mark(tag: &str) -> Shoot {
+    let (shoot, mut app, ctx) = Shoot::new(tag, 3);
+    shoot.review(&mut app, &ctx);
+    shoot.edit(&mut app, &ctx);
+    ui(&mut app, &ctx, json!({"set": {"show": 2}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"exposure": 1.0}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"rating": 2}})).unwrap();
+    super::save(&mut app);
+    shoot
+}
+
+/// A copy with the same bytes and modification time in the marked file's place gets the edit and rating back, but not
+/// the mark: neither Done nor Open moves it, shown in the filmstrip or hidden by its filter. The user is told.
+fn check_mark_after_recovery(swapped: bool) {
+    for (open, hidden) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("open: {open}, hidden: {hidden}, swapped: {swapped}");
+        let shoot = crashed_with_an_edited_mark(&format!("copy-{open}-{hidden}-{swapped}"));
+        let marked = shoot.raws[2].clone();
+        if swapped {
+            swap_for_a_copy(&marked, &shoot.dir.join("marked.away"));
+        }
+        let (mut app, ctx) = shoot.start();
+        let trashed = listing_trash(&mut app);
+        super::offer(&mut app);
+        super::reopen(&mut app);
+        assert_eq!(app.raw_shelf[2].raw.trash, !swapped, "{case}");
+        assert_eq!(kept(&app, 2), Some(exposure(1.0)), "{case}: the edit is back");
+        assert_eq!(app.raw_shelf[2].raw.marks.rating, 2, "{case}: and the rating");
+        let said = unmarked(&app);
+        assert_eq!(said.len(), usize::from(swapped), "{case}: {:?}", app.ui.notices);
+        assert!(said.iter().all(|title| title.contains("IMG_0002.nef")), "{case}: {said:?}");
+
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        frames(&mut app, 3);
+        if hidden {
+            ui(&mut app, &ctx, json!({"set": {"browse": {"filter": {"stars": 4}}}})).unwrap();
+        }
+        assert_eq!(hosted(&app).unwrap().workspace().items()[2].delete, !swapped, "{case}");
+        press(&mut app, &ctx, open);
+        let trashed = trashed.lock().unwrap().clone();
+        if swapped {
+            assert_eq!(trashed, Vec::<String>::new(), "{case}");
+        } else {
+            assert_eq!(trashed.first(), Some(&marked), "{case}: {:?}", app.ui.notices);
+            assert!(trashed.iter().all(|path| *path == marked || *path == sidecar_path(&marked)), "{case}: {trashed:?}");
+        }
+        assert_eq!(std::fs::read(&marked).unwrap(), shoot.dng, "{case}");
+    }
+}
+
+#[test]
+fn a_delete_mark_is_not_put_back_on_a_copy_in_the_place_of_the_marked_file() {
+    check_mark_after_recovery(true);
+}
+
+#[test]
+fn a_delete_mark_is_put_back_on_the_marked_file_itself() {
+    check_mark_after_recovery(false);
+}
+
+/// A record that doesn't say which file was marked (an earlier version's, or one of a volume that gives files no
+/// identity) puts the edit back and not the mark. The user is told, and a mark alone stays on offer until they act.
+#[test]
+fn a_delete_mark_of_a_file_that_was_not_identified_is_not_put_back() {
+    for removed in [true, false] {
+        let (shoot, mut app, ctx) = Shoot::new(&format!("unidentified-{removed}"), 2);
+        shoot.review(&mut app, &ctx);
+        ui(&mut app, &ctx, json!({"set": {"exposure": 0.5}})).unwrap();
+        ui(&mut app, &ctx, json!({"set": {"markedForDeletion": true}})).unwrap();
+        ui(&mut app, &ctx, json!({"set": {"show": 1}})).unwrap();
+        ui(&mut app, &ctx, json!({"set": {"markedForDeletion": true}})).unwrap();
+        super::save(&mut app);
+        drop(app);
+        rewrite(&shoot, LIVE, |record| {
+            for photo in record["photos"].as_array_mut().unwrap() {
+                let photo = photo.as_object_mut().unwrap();
+                if removed {
+                    photo.remove("file_id");
+                } else {
+                    photo.insert("file_id".into(), Value::Null);
+                }
+            }
+        });
+        let (mut app, ctx) = shoot.start();
+        let trashed = listing_trash(&mut app);
+        super::offer(&mut app);
+        assert!(asked(&app) && app.raw_recovery.offered.len() == 2, "the record is read");
+        super::reopen(&mut app);
+        assert_eq!(kept(&app, 0), Some(exposure(0.5)));
+        assert!(app.raw_shelf.iter().all(|held| !held.raw.trash));
+        assert_eq!(unmarked(&app).len(), 2, "{:?}", app.ui.notices);
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        super::save(&mut app);
+        assert_eq!(shoot.record(LIVE).len(), 1, "the edit is this review's");
+        let offered = shoot.record(OFFERED);
+        assert!(offered.len() == 1 && offered[0].path == shoot.raws[1], "a mark alone is offered again after another crash");
+        done(&mut app, &ctx).unwrap();
+        assert!(trashed.lock().unwrap().is_empty());
+        assert!(!shoot.folder().join(LIVE).exists() && !shoot.folder().join(OFFERED).exists(), "the user has acted on both");
+        assert!(shoot.raws.iter().all(|path| std::fs::read(path).unwrap() == shoot.dng));
+    }
+}
+
+/// The mark is the photo's, not its sidecar's: a sidecar another program saved again with the same content is no reason
+/// to drop it.
+#[test]
+fn a_delete_mark_comes_back_beside_a_sidecar_replaced_by_the_same() {
+    let (shoot, mut app, ctx) = Shoot::new("same-sidecar", 1);
+    let sidecar = sidecar_path(&shoot.raws[0]);
+    std::fs::write(&sidecar, xmp::save_sidecar(&exposure(0.5), None, &Marks::default())).unwrap();
+    shoot.review(&mut app, &ctx);
+    ui(&mut app, &ctx, json!({"set": {"markedForDeletion": true}})).unwrap();
+    super::save(&mut app);
+    drop(app);
+    swap_for_a_copy(&sidecar, &shoot.dir.join("sidecar.away"));
+    let (mut app, _) = shoot.start();
+    super::offer(&mut app);
+    super::reopen(&mut app);
+    assert!(app.raw_shelf[0].raw.trash && unmarked(&app).is_empty(), "{:?}", app.ui.notices);
+}
+
+/// A volume that doesn't number its files leaves them unidentified, in the record and at the next start.
+#[cfg(windows)]
+#[test]
+fn a_file_without_a_number_is_not_identified() {
+    let (shoot, _app, _ctx) = Shoot::new("no-number", 1);
+    let file = photocraft_io::FileIdentity::of_path(Path::new(&shoot.raws[0])).unwrap();
+    assert!(super::FileId::of(&file).is_some());
+    assert_eq!(super::FileId::of(&photocraft_io::FileIdentity { windows_file_id: None, ..file }), None);
+}

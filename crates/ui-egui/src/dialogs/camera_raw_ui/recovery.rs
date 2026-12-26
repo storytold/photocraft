@@ -7,7 +7,8 @@
 //! The next start asks once whether to reopen those photos. Reopen opens them as File › Open does and puts the recorded
 //! changes back into the dialog as unsaved changes; Discard removes the record; Not Now keeps it for the next start.
 //! Nothing here writes a sidecar or moves a file: only Done and Open do, once the user chooses them. A photo whose file
-//! or saved settings changed since the record was made gets nothing back, and the user is told.
+//! or saved settings changed since the record was made gets nothing back, and the user is told. A delete mark goes back
+//! only on the very file that was marked ([`FileId`]): a copy in its place, however alike, gets the rest without it.
 //!
 //! The record is a file like any other: it may be cut short or damaged. One that can't be read is renamed where it
 //! is, never removed or written over, and a notice names the file; the review that is open is then recorded as usual.
@@ -36,6 +37,34 @@ const VERSION: u32 = 1;
 /// How many records that could not be read are kept set aside under names of their own.
 const ASIDE_NAMES: u32 = 1000;
 
+/// Which file a photo was, whatever it is called and holds: a copy with the same bytes and modification time is another.
+///
+/// On Windows the volume and the file's number on it, which NTFS gives to no other file; on FAT and exFAT, where it is
+/// the place of the name in its folder, a file put there after the first was removed can have it too. On Unix the change
+/// time as well, since an inode's number is used again: a file renamed or given other permissions is then not known.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct FileId {
+    volume: u64,
+    index: u64,
+    /// Seconds and nanoseconds.
+    changed: Option<(i64, i64)>,
+}
+
+impl FileId {
+    /// `None` where the system or the volume doesn't say.
+    fn of(file: &photocraft_io::FileIdentity) -> Option<Self> {
+        #[cfg(windows)]
+        return file.windows_file_id.map(|(volume, index)| Self { volume, index, changed: None });
+        #[cfg(unix)]
+        return Some(Self { volume: file.dev, index: file.ino, changed: Some((file.ctime_secs, file.ctime_nanos)) });
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = file;
+            None
+        }
+    }
+}
+
 /// One photo's unsaved changes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Photo {
@@ -47,6 +76,9 @@ pub(crate) struct Photo {
     /// What the photo file held then. A record without it gives nothing back.
     #[serde(default)]
     pub(super) content: Option<photocraft_io::ContentDigest>,
+    /// Which file it was. A record without it gives no delete mark back.
+    #[serde(default)]
+    pub(super) file_id: Option<FileId>,
     /// What its sidecar held then, or what the dialog wrote to it since; `None` when there was none.
     #[serde(default)]
     pub(super) sidecar: Option<photocraft_io::ContentDigest>,
@@ -264,6 +296,7 @@ fn photo(
         len: file.len,
         modified: (modified.as_secs(), modified.subsec_nanos()),
         content: raw.content,
+        file_id: FileId::of(file),
         sidecar: raw.sidecar_seen.as_deref().map(|bytes| photocraft_io::content_digest(bytes)),
         settings,
         read_rating: raw.read_marks.rating,
@@ -453,7 +486,7 @@ pub(super) fn discard(app: &mut PhotocraftApp) {
 
 /// The waiting raw `index` has just joined the dialog's queue: after Reopen, it gets back the changes the offered record
 /// holds for it, as unsaved changes. When its file or what its changes started from is no longer as recorded, it gets
-/// nothing, its record stays and a notice says so.
+/// nothing, its record stays and a notice says so. A notice also says when it got them without its delete mark.
 pub(super) fn joined(app: &mut PhotocraftApp, index: usize) {
     if !app.raw_recovery.restoring {
         return;
@@ -463,24 +496,37 @@ pub(super) fn joined(app: &mut PhotocraftApp, index: usize) {
         return;
     }
     let Some(photo) = app.raw_recovery.offered.iter().find(|photo| same_path(&photo.path, &path)).cloned() else { return };
-    if give_back(app, index, &photo) {
+    let given = give_back(app, index, &photo);
+    if given != Given::Nothing {
         app.raw_recovery.applied.push(photo.path);
         // Its record is taken out of the offered one as soon as the dialog's own holds it.
         app.raw_recovery.at = None;
-    } else {
-        let message = crate::i18n::fmt(
-            tl!("{name} or its saved settings changed since RAW Develop closed: its unsaved changes were not put back"),
-            &[("name", &photo.name)],
-        );
-        crate::notices::error(app, message);
     }
+    let refused = match given {
+        Given::All => return,
+        Given::NoDeleteMark => {
+            tl!("{name} could not be confirmed to be the file that was marked for deletion: its delete mark was not put back. Mark it again to delete it")
+        }
+        Given::Nothing => tl!("{name} or its saved settings changed since RAW Develop closed: its unsaved changes were not put back"),
+    };
+    crate::notices::error(app, crate::i18n::fmt(refused, &[("name", &photo.name)]));
 }
 
-/// Puts `photo`'s changes on the waiting raw `index`; `false`, with nothing changed, unless the raw is the file the
+/// What [`give_back`] put on a raw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Given {
+    All,
+    /// All but the delete mark, which is another file's or may be.
+    NoDeleteMark,
+    Nothing,
+}
+
+/// Puts `photo`'s changes on the waiting raw `index`; [`Given::Nothing`], with nothing changed, unless the raw is the file the
 /// record was made for and starts from the settings, rating and label the changes were made from. With a changed rating
-/// or label, or a delete mark, among them its sidecar must also hold what it held then.
-fn give_back(app: &mut PhotocraftApp, index: usize, photo: &Photo) -> bool {
-    let Some(held) = app.raw_shelf.get(index) else { return false };
+/// or label, or a delete mark, among them its sidecar must also hold what it held then. "The file" is what it holds: a
+/// copy of the photo has the same settings, but only the file that was marked is moved to the trash.
+fn give_back(app: &mut PhotocraftApp, index: usize, photo: &Photo) -> Given {
+    let Some(held) = app.raw_shelf.get(index) else { return Given::Nothing };
     let raw = &held.raw;
     let same_file = raw.file.as_ref().is_some_and(|file| {
         file.len == photo.len && file.modified.duration_since(UNIX_EPOCH).is_ok_and(|at| (at.as_secs(), at.subsec_nanos()) == photo.modified)
@@ -488,23 +534,24 @@ fn give_back(app: &mut PhotocraftApp, index: usize, photo: &Photo) -> bool {
         && raw.content == photo.content;
     let read = Marks { rating: photo.read_rating, label: photo.read_label.clone() };
     if !same_file || raw.sidecar_unread.is_some() || raw.read_marks != read {
-        return false;
+        return Given::Nothing;
     }
+    let marked_file = photo.file_id.is_some() && raw.file.as_ref().and_then(FileId::of) == photo.file_id;
     // Edits alone are checked against the settings they were made from. Marks have none, with an edit beside them or
     // not: they are given back only to the sidecar they were made over.
     let marks = photo.delete || super::filmstrip::marks_differ(&Marks { rating: photo.rating, label: photo.label.clone() }, &read);
     if (marks || photo.settings.is_none()) && raw.sidecar_seen.as_deref().map(|bytes| photocraft_io::content_digest(bytes)) != photo.sidecar {
-        return false;
+        return Given::Nothing;
     }
     if let Some(edited) = &photo.settings
         && !super::filmstrip::give_settings(app, index, edited.to.clone(), &edited.from)
     {
-        return false;
+        return Given::Nothing;
     }
-    let Some(held) = app.raw_shelf.get_mut(index) else { return false };
+    let Some(held) = app.raw_shelf.get_mut(index) else { return Given::Nothing };
     held.raw.marks = Marks { rating: photo.rating.min(5), label: photo.label.clone() };
-    held.raw.trash = photo.delete;
-    true
+    held.raw.trash = photo.delete && marked_file;
+    if photo.delete && !marked_file { Given::NoDeleteMark } else { Given::All }
 }
 
 #[cfg(test)]
