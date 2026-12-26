@@ -34,6 +34,12 @@ fn nudge(app: &mut PhotocraftApp, mods: Modifiers) {
 #[test]
 fn consecutive_nudges_are_one_nudge_path_step() {
     let mut app = app();
+    click(&mut app, [80.0, 120.0], Modifiers::NONE);
+    assert!(app.ui.direct_selection.anchors.is_empty(), "only the segment is selected");
+    let before = app.session.active().unwrap().doc.work_path.clone();
+    assert!(added(&mut app, |a| nudge(a, Modifiers::NONE)).is_empty(), "a segment is not nudged");
+    assert_eq!(app.session.active().unwrap().doc.work_path, before);
+
     click(&mut app, [40.0, 120.0], Modifiers::NONE);
     assert_eq!(app.ui.direct_selection.anchors, vec![[0, 3]]);
     let start = anchor(&app, 3);
@@ -72,18 +78,4 @@ fn another_selection_or_edit_starts_a_new_step() {
         nudge(a, Modifiers::NONE);
     });
     assert_eq!(steps, ["Drag Anchor Point", "Nudge Path"], "a drag in between");
-}
-
-#[test]
-fn a_segment_only_selection_is_not_nudged() {
-    let mut app = app();
-    click(&mut app, [80.0, 120.0], Modifiers::NONE);
-    assert!(app.ui.direct_selection.anchors.is_empty(), "only the segment is selected");
-    let before = app.session.active().unwrap().doc.work_path.clone();
-    let steps = added(&mut app, |a| {
-        nudge(a, Modifiers::NONE);
-        nudge(a, Modifiers::NONE);
-    });
-    assert!(steps.is_empty(), "{steps:?}");
-    assert_eq!(app.session.active().unwrap().doc.work_path, before);
 }

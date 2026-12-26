@@ -58,6 +58,8 @@ fn other_tools_keep_their_names() {
     let corner = json!({"subpath": 0, "knot": 1, "handle": "out", "to": [150, 60], "independent": true, "stepName": "Corner Drag"});
     assert_eq!(step(&mut s, "path.moveHandle", corner), "Corner Drag");
     assert_eq!(step(&mut s, "path.convertPoint", json!({"subpath": 0, "knot": 2, "stepName": "Change Anchor Point"})), "Change Anchor Point");
+    let curvature = json!({"subpath": 0, "knot": 2, "curvature": true, "stepName": "Change Anchor Point"});
+    assert_eq!(step(&mut s, "path.convertPoint", curvature), "Change Anchor Point");
     let whole = json!({"anchors": [[0, 0], [0, 1], [0, 2], [0, 3]], "move": [1, 1], "stepName": "Drag Path"});
     assert_eq!(step(&mut s, "path.moveAnchors", whole), "Drag Path");
     // The Curvature Pen's drag, and a one-anchor move that names no step (an arrow-key nudge).
@@ -74,6 +76,13 @@ fn an_unknown_step_name_is_refused_and_changes_nothing() {
         assert!(e.contains("\"Drag Path\" or \"Drag Anchor Point\""), "{bad}: {e}");
         let e = s.execute("path.moveHandle", json!({"subpath": 0, "knot": 1, "handle": "out", "to": [150, 60], "stepName": bad})).unwrap_err().to_string();
         assert!(e.contains("stepName") && e.contains("\"Corner Drag\""), "{bad}: {e}");
+    }
+    // path.convertPoint takes only "Change Anchor Point", with or without `curvature`.
+    for bad in [json!("Corner Drag"), json!("Change Anchor Point "), json!(""), json!(7), json!(true), json!(["Change Anchor Point"])] {
+        for curvature in [false, true] {
+            let e = s.execute("path.convertPoint", json!({"subpath": 0, "knot": 1, "curvature": curvature, "stepName": bad})).unwrap_err().to_string();
+            assert!(e.contains("stepName") && e.contains("\"Change Anchor Point\""), "{bad} (curvature {curvature}): {e}");
+        }
     }
     assert_eq!((s.active().unwrap().doc.work_path.clone(), s.active().unwrap().history.entries()), before);
 }
