@@ -174,13 +174,13 @@ fn a_sparse_pencil_tip_at_low_pressure_still_paints() {
             let at = |x: f64| StrokePoint::new(x, 200.0 + offset, 0.1);
             let m = stroke(&b, &[at(100.0), at(700.0)]);
             let r = m.bounds();
-            let ink = (r.y0..r.y1).flat_map(|y| (r.x0..r.x1).map(move |x| (x, y))).filter(|&(x, y)| m.get(x, y) > 0.1).count();
-            assert!(ink > 0, "{shape:?} offset {offset}: nothing painted");
+            // The columns with ink: the bounds take in the whole print, most of it empty.
+            let columns: Vec<i32> = (r.x0..r.x1).filter(|&x| (r.y0..r.y1).any(|y| m.get(x, y) > 0.1)).collect();
+            let (Some(first), Some(last)) = (columns.first(), columns.last()) else { panic!("{shape:?} offset {offset}: nothing painted") };
             // All along the stroke, not in one place.
-            assert!(r.width() > 500, "{shape:?} offset {offset}: {r:?}");
-            for x0 in (r.x0..r.x1 - 50).step_by(50) {
-                assert!((r.y0..r.y1).any(|y| (x0..x0 + 50).any(|x| m.get(x, y) > 0.1)), "{shape:?} offset {offset}: a gap at {x0}");
-            }
+            assert!(last - first > 500, "{shape:?} offset {offset}: {first}..{last}");
+            let gap = columns.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(0);
+            assert!(gap < 50, "{shape:?} offset {offset}: a gap of {gap}");
         }
     }
 }
