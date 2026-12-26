@@ -44,7 +44,10 @@ fn the_command_says_which_characters_it_refuses_and_keeps_spaces() {
 fn a_workspace_saved_under_a_refused_name_loads_shows_its_full_name_and_can_be_deleted() {
     let mut h: Harness<'static, Box<PhotocraftApp>> = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Services::default())
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Services::default());
+        // The options bar shows the switcher while a document is open.
+        app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+        app
     });
     // The earliest format of saved workspaces, which `load` moves into the set.
     h.state_mut().session.prefs.edit(|p| {
