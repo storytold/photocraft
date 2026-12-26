@@ -295,9 +295,9 @@ mod ellipse_shift_circle_tests;
 mod ellipse_press_path_ops_tests;
 
 #[cfg(test)]
-mod pen_path_options_gear_tests;
-#[cfg(test)]
 mod freeform_curve_fit_field_tests;
+#[cfg(test)]
+mod pen_path_options_gear_tests;
 #[cfg(test)]
 mod polygon_align_edges_tests;
 #[cfg(test)]
