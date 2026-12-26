@@ -382,6 +382,7 @@ fn only_plain_computed_brushes_are_stampable() {
         BrushSettings { wet_edges: true, ..plain.clone() },
         BrushSettings { noise: true, ..plain.clone() },
         BrushSettings { erase: true, ..plain.clone() },
+        BrushSettings { build_up: true, ..plain.clone() },
         BrushSettings { aliased: true, ..plain.clone() },
         BrushSettings { pressure_opacity: true, ..plain.clone() },
         BrushSettings { mode: BlendMode::Multiply, ..plain.clone() },

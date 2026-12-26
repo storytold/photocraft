@@ -413,9 +413,9 @@ impl TipGeometry {
         ((ux * self.cs + uy * self.sn) * self.fx, (-ux * self.sn + uy * self.cs) * self.fy)
     }
 
-    /// The tip profile at distance `d` from the centre.
+    /// The Gaussian tip profile at distance `d` from the centre, as evaluated by the stamp shader.
     pub fn falloff(&self, d: f32) -> f32 {
-        TipProfile { core: self.core, shoulder: self.shoulder, reach: 0.0 }.falloff(d)
+        TipProfile { core: self.core, shoulder: self.shoulder, reach: 0.0, power: 2.0 }.falloff(d)
     }
 
     /// The dab's value (before flow) at the pixel whose centre is `(dx, dy)` from the dab's.
