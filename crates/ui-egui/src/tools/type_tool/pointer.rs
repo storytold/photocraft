@@ -98,6 +98,11 @@ struct EditDrag {
 type HoverKey = (u64, u64, [u64; 2], u32, bool, u64);
 
 impl TypeState {
+    /// The text editor last shown over an edit.
+    pub(crate) fn editor(&self) -> Option<egui::Id> {
+        self.editor
+    }
+
     pub(crate) fn take_context(&mut self) -> Option<(egui::Pos2, Mods)> {
         self.context.take()
     }
