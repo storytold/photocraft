@@ -2193,3 +2193,6 @@ mod tests {
         assert!(est_reopen.total_bytes > est_in_memory.total_bytes, "reopen estimate includes encoded band-input buffers");
     }
 }
+
+#[cfg(test)]
+mod paragraph_styles_basic_round_trip_tests;
