@@ -5,37 +5,42 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 use crate::menus::invoke;
 
-/// Two type layers, the second one active with `lock` on it, and the first one selected too when `both`.
-fn app(lock: Value, both: bool) -> Box<PhotocraftApp> {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.session.execute("file.new", json!({"width": 60, "height": 60})).unwrap();
-    app.session.execute("type.create", json!({"x": 5, "y": 20, "text": "a", "size": 12})).unwrap();
-    let other = app.session.active().unwrap().active_layer.unwrap();
-    app.session.execute("type.create", json!({"x": 5, "y": 50, "text": "b", "size": 12})).unwrap();
-    app.session.execute("layer.lockLayers", lock).unwrap();
-    if both {
-        app.session.execute("layer.select", json!({"layer": other.0, "mode": "add"})).unwrap();
-    }
-    app.sync_views();
-    app
-}
-
 /// The messages of the open alerts.
 fn alerts(app: &PhotocraftApp) -> Vec<Value> {
     let open = app.framework.dialogs.open_dialogs().into_iter().filter(|d| d.key.as_deref() == Some("alert"));
     open.filter_map(|d| d.fields).map(|fields| fields["message"].clone()).collect()
 }
 
+fn active(app: &PhotocraftApp) -> u64 {
+    app.session.active().unwrap().active_layer.unwrap().0
+}
+
 #[test]
-fn only_a_single_layer_under_lock_all_gets_the_alert() {
-    let all = json!({"all": true});
-    for (lock, both, applies, alert) in [(all.clone(), false, false, true), (all, true, false, false), (json!({"position": true}), false, true, false)] {
-        let mut app = app(lock.clone(), both);
+fn only_a_single_layer_under_its_own_lock_all_gets_the_alert() {
+    for (case, applies, alert) in
+        [("locked", false, true), ("locked, pixel layer selected too", false, false), ("group locked", false, false), ("position", true, false)]
+    {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let mut run = |id: &str, params: Value| {
+            app.run(id, params).unwrap_or_else(|e| panic!("{case}: {id}: {e}"));
+            active(&app)
+        };
+        run("file.new", json!({"width": 60, "height": 60}));
+        let pixels = run("layer.new.layer", json!({}));
+        let text = run("type.create", json!({"x": 5, "y": 50, "text": "b", "size": 12}));
+        if case == "group locked" {
+            assert_ne!(run("layer.groupLayers", json!({})), text, "the group is active");
+        }
+        run("layer.lockLayers", if case == "position" { json!({"position": true}) } else { json!({"all": true}) });
+        run("layer.select", json!({"layer": text}));
+        if case == "locked, pixel layer selected too" {
+            run("layer.select", json!({"layer": pixels, "mode": "add"}));
+        }
+
         let st = app.session.active().unwrap();
         let (doc, steps) = (st.doc.clone(), st.history.past_len());
         let ctx = app.ctx().clone();
         let result = invoke(&mut app, &ctx, "type.antiAlias.none", json!({}));
-        let case = format!("{lock}, both: {both}");
         assert_eq!(result.is_ok(), applies, "{case}: {result:?}");
         let expected: &[&str] = if alert { &["Could not use the type tool because the layer is locked."] } else { &[] };
         assert_eq!(alerts(&app), expected, "{case}");

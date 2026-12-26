@@ -1340,7 +1340,7 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                     target[key] = value.clone();
                 }
             }
-            let locked = id.starts_with("type.antiAlias.") && only_target_locked(app, &target);
+            let locked = id.starts_with("type.antiAlias.") && params.as_object().is_none_or(|object| object.is_empty()) && only_locked_type_layer_selected(app);
             let result = app.run(id, target);
             if locked && result.is_err() {
                 crate::dialogs::alerts::alert(app, tl!("Could not use the type tool because the layer is locked."));
@@ -1385,13 +1385,13 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
     }
 }
 
-/// Whether `target` ([`crate::type_tool::formatting_params`]) is a single selected type layer under its own Lock All,
-/// which Type › Anti-Alias answers with an alert (#32315). Several type layers and a lock held by a group are not
-/// measured and keep the status text alone.
-fn only_target_locked(app: &PhotocraftApp, target: &Value) -> bool {
-    let Some([layer]) = target.get("layers").and_then(Value::as_array).map(Vec::as_slice) else { return false };
-    let layer = layer.as_u64().and_then(|id| app.session.active()?.doc.layer(photocraft_doc::LayerId(id)));
-    layer.is_some_and(|layer| layer.locks.all)
+/// Whether a type layer under its own Lock All is the whole layer selection, which Type › Anti-Alias answers with an
+/// alert (#32315). Several selected layers, a lock held by a group and a running text edit are not measured and keep
+/// the status text alone.
+fn only_locked_type_layer_selected(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active().filter(|_| app.ui.text_edit.is_none()) else { return false };
+    let [id] = st.selected_layers() else { return false };
+    st.doc.layer(*id).is_some_and(|layer| layer.locks.all && matches!(layer.content, photocraft_doc::LayerContent::Text(_)))
 }
 
 /// Commands already dispatched to the edited text or selected Type layers, rather than the
