@@ -358,7 +358,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.vectorMask.currentPath",
             "Vector Mask: Current Path",
             [],
-            r##"{"layer":id?,"name":str|"work"="work","hide":bool=false (Hide All: the path inverted; the Layers panel's Alt-click)}"##,
+            r##"{"layer":id?,"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"="work","hide":bool=false (Hide All: the path inverted; the Layers panel's Alt-click)}"##,
             has_layer,
             |s, p| { vector_mask_add(s, p, true) }
         ),

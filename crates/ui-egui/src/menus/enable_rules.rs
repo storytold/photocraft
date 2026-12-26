@@ -541,6 +541,10 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     if greyed_while_typing(id) && editing_here(app) {
         return true;
     }
+    // Current Path copies the path selected in the Paths panel or being drawn with the Pen, so it needs one (#30657).
+    if id == "layer.vectorMask.currentPath" && crate::vector_ui::current_path_params(app).is_none() {
+        return true;
+    }
     // Combine Shapes needs two or more selected shape layers and nothing else (#18450).
     if id.starts_with("layer.combineShapes.") && id != "layer.combineShapes.mergeShapeComponents" {
         let sel = st.selected_layers();
@@ -1062,6 +1066,10 @@ mod several_layers_distort_greyed_tests;
 #[cfg(test)]
 #[path = "../vector_mask_add_enabled_tests.rs"]
 mod vector_mask_add_enabled_tests;
+
+#[cfg(test)]
+#[path = "../vector_mask_current_path_tests.rs"]
+mod vector_mask_current_path_tests;
 
 #[cfg(test)]
 #[path = "transform_hidden_layer_enabled_tests.rs"]
