@@ -8,18 +8,17 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 
-/// Not measured on a locked layer: kept as they are today.
-const UNMEASURED: [&str; 2] = ["filter.lastFilter", "filter.render.lightingEffects"];
 /// Available in Photoshop with either lock on a pixel layer.
 const RENDER_KEPT: [&str; 3] = ["filter.render.flame", "filter.render.pictureFrame", "filter.render.tree"];
 const CONVERT: &str = "filter.convertForSmartFilters";
 
-/// Every Filter menu item but the unmeasured ones.
+/// Every Filter menu item.
 fn filters() -> impl Iterator<Item = &'static str> {
-    crate::menu_catalog::CATALOG.iter().filter(|c| c.0.first() == Some(&"Filter") && c.3 != "---").map(|c| c.3).filter(|id| !UNMEASURED.contains(id))
+    crate::menu_catalog::CATALOG.iter().filter(|c| c.0.first() == Some(&"Filter") && c.3 != "---").map(|c| c.3)
 }
 
-/// A 100 × 100 document with an active pixel layer "Paint" holding a red block.
+/// A 100 × 100 document with an active pixel layer "Paint" holding a red block, blurred once so Last
+/// Filter has a filter to repeat (#30208).
 fn app() -> (Box<PhotocraftApp>, LayerId) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
@@ -28,6 +27,7 @@ fn app() -> (Box<PhotocraftApp>, LayerId) {
     app.run("select.rect", json!({"x": 10, "y": 10, "width": 50, "height": 30})).unwrap();
     app.run("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
     app.run("select.deselect", json!({})).unwrap();
+    app.run("filter.blur.gaussianBlur", json!({"radius": 1})).unwrap();
     (app, paint)
 }
 

@@ -10,11 +10,12 @@ use photocraft_doc::{ColorMode, Document, Fill, Layer, LayerContent, LayerId, Sa
 /// Filter items Photoshop greys while the layer's pixels are locked (measured in Photoshop
 /// 28.0.0). Lock All and Lock Image Pixels grey every filter but Render's Flame, Picture Frame and
 /// Tree, which keep their state; Lock Image Pixels also keeps Convert for Smart Filters. On a smart
-/// object (which has no pixel lock) Lock All greys them all. Last Filter, Lighting Effects, a lock
-/// held by a group, a targeted mask, channel or Quick Mask, and type, shape or fill layers were not
-/// measured, so they keep their state; the engine still refuses an edit of locked pixels.
+/// object (which has no pixel lock) Lock All greys them all. Lighting Effects was not
+/// measured by itself and follows the other filters. A lock held by a group, a targeted mask, channel
+/// or Quick Mask, and type, shape or fill layers were not measured, so they keep their state; the
+/// engine still refuses an edit of locked pixels.
 pub(crate) fn locked_layer_blocks(id: &str, l: &Layer, target: &serde_json::Value) -> bool {
-    if !id.starts_with("filter.") || matches!(id, "filter.lastFilter" | "filter.render.lightingEffects") || !edits_pixels(target) {
+    if !id.starts_with("filter.") || !edits_pixels(target) {
         return false;
     }
     let drawing = is_locked_drawing(id);
@@ -36,6 +37,13 @@ fn edits_pixels(target: &serde_json::Value) -> bool {
 /// in an alert instead of opening their dialog.
 fn is_locked_drawing(id: &str) -> bool {
     matches!(id, "filter.render.flame" | "filter.render.pictureFrame" | "filter.render.tree")
+}
+
+/// Flame, Picture Frame and Tree are greyed on a group, as the rest of the Render submenu is (#30208). Only the menu
+/// state: the commands draw on a new layer there, so scripts and `newLayer: true` still run. An artboard, and a targeted
+/// mask, alpha channel or Quick Mask, were not measured and keep their state.
+fn group_blocks_drawing(id: &str, l: &Layer, target: &serde_json::Value) -> bool {
+    is_locked_drawing(id) && matches!(l.content, LayerContent::Group(_)) && l.artboard().is_none() && edits_pixels(target)
 }
 
 /// The alert `id` answers with instead of opening its dialog on the active layer: Flame, Picture
@@ -524,8 +532,13 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     let Some(st) = app.session.active() else { return false };
     let active = st.active_layer.and_then(|a| st.doc.layer(a));
     // A filter on locked pixels would open and then refuse its OK, so it is greyed instead.
-    if id.starts_with("filter.") && active.is_some_and(|l| locked_layer_blocks(id, l, &crate::canvas::paint_target(app))) {
-        return true;
+    if id.starts_with("filter.")
+        && let Some(l) = active
+    {
+        let target = crate::canvas::paint_target(app);
+        if locked_layer_blocks(id, l, &target) || group_blocks_drawing(id, l, &target) {
+            return true;
+        }
     }
     // Both convert commands remake the layer's text shape, which an open editing session holds the
     // caret and the selected range in: Photoshop greys them while the Type tool is editing and
@@ -1038,6 +1051,10 @@ mod select_menu_multichannel_tests;
 #[cfg(test)]
 #[path = "locked_layer_filter_enable_tests.rs"]
 mod locked_layer_filter_enable_tests;
+
+#[cfg(test)]
+#[path = "filter_locked_group_tests.rs"]
+mod filter_locked_group_tests;
 
 #[cfg(test)]
 #[path = "fill_several_layers_greyed_tests.rs"]
