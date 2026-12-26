@@ -19,8 +19,9 @@ pub fn parse_txt2(data: &[u8]) -> Option<E> {
 /// kerning modes (EngineData writes Optical and "0" alike as `AutoKerning true`) and the
 /// OpenType settings besides (discretionary) ligatures: stylistic sets, contextual alternates,
 /// swashes and the rest ([`TXT2_FEATURES`]), which Photoshop leaves out of EngineData, and the
-/// glyph alternates single characters are set to ([`txt2_alternate`]). Also the character
-/// direction of a numbered object (`/69`), which wins over EngineData's. Only when the layer's
+/// glyph alternates single characters are set to ([`txt2_alternate`]), and the hyphenation settings
+/// ([`apply_txt2_hyphenation`]). Also the character direction of a numbered object (`/69`), which
+/// wins over EngineData's. Only when the layer's
 /// `TextIndex` entry still holds the layer's text (an edit elsewhere leaves `Txt2` stale).
 ///
 /// Observed layout: `Txt2 /1` is the list of text objects; an object's `/0` is its text model
@@ -41,6 +42,7 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
     let numbered = txt2.path(&["1", "1"]).and_then(E::as_array).and_then(|a| a.get(index)).and_then(|o| o.get("0")).and_then(|model| {
         Some((model.get("0").and_then(E::as_str)?, model.path(&["6", "0"]).and_then(E::as_array)?, model.path(&["9", "0"]).and_then(E::as_array)))
     });
+    let paragraphs = txt2.path(&["1", "1"]).and_then(E::as_array).and_then(|a| a.get(index)).and_then(|o| o.path(&["0", "5", "0"])).and_then(E::as_array);
     let legacy = || {
         let model = txt2.path(&["DocumentObjects", "TextObjects"]).and_then(E::as_array).and_then(|a| a.get(index))?.get("Model")?;
         Some((model.get("Text").and_then(E::as_str)?, model.path(&["StyleRun", "RunArray"]).and_then(E::as_array)?))
@@ -89,7 +91,57 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
         });
     }
     layer.runs = runs;
+    if is_numbered && let Some(paragraphs) = paragraphs {
+        apply_txt2_hyphenation(layer, text, paragraphs);
+    }
     layer.sync_summary();
+}
+
+/// Applies the hyphenation limits (`/10` to `/15`) of the `Txt2` paragraph runs `runs` (`/5 /0`,
+/// each `<< /0 << /0 << /0 () /5 <<properties>> >> >> /1 utf16-length >>`, #29151). EngineData
+/// lacks capitalized words (`/15`), and the reference writes "no limit" of hyphens in a row
+/// (`/13` 0) there as 8. A paragraph run they change inside is split there. The Hyphenate switch
+/// (`/9`) is not read: the layer's own type data (`AutoHyphenate`) holds it, and every release
+/// writes the user's choice there on an edit, while the block's `/9` of a file saved by an earlier
+/// release may still be the one it was opened with.
+fn apply_txt2_hyphenation(layer: &mut TextLayer, text: &str, runs: &[E]) {
+    let lens = utf16_to_byte_lengths(text, &runs.iter().map(|r| r.get("1").and_then(E::as_f64).unwrap_or(0.0)).collect::<Vec<_>>());
+    let props = runs.iter().map(|r| r.path(&["0", "0", "5"]));
+    let segs: Vec<(usize, Option<&E>)> = lens.into_iter().zip(props).filter(|s| s.0 > 0).collect();
+    let mut out: Vec<ParagraphRun> = Vec::with_capacity(layer.paragraphs.len());
+    let (mut si, mut seg_end) = (0usize, segs.first().map_or(0, |s| s.0));
+    let mut at = 0usize;
+    for r in std::mem::take(&mut layer.paragraphs) {
+        let (start, end) = (at, at + r.len);
+        loop {
+            while at >= seg_end && si + 1 < segs.len() {
+                si += 1;
+                seg_end = seg_end.saturating_add(segs.get(si).map_or(0, |s| s.0));
+            }
+            let inside = at < seg_end;
+            let piece_end = if inside { end.min(seg_end) } else { end };
+            let mut style = r.style.clone();
+            if let Some(p) = segs.get(si).and_then(|s| s.1).filter(|_| inside) {
+                let count = |key: &str, field: &mut u32| *field = p.get(key).and_then(hyphen_count).unwrap_or(*field);
+                count("10", &mut style.hyphenate_word_size);
+                count("11", &mut style.hyphenate_after_first);
+                count("12", &mut style.hyphenate_before_last);
+                count("13", &mut style.hyphenate_limit);
+                style.hyphenation_zone = p.get("14").and_then(hyphenation_zone).unwrap_or(style.hyphenation_zone);
+                style.hyphenate_capitalized = p.get("15").and_then(E::as_bool).unwrap_or(style.hyphenate_capitalized);
+            }
+            let len = piece_end - at;
+            match out.last_mut().filter(|last| last.style == style) {
+                Some(last) if at > start => last.len += len,
+                _ => out.push(ParagraphRun { len, style }),
+            }
+            at = piece_end;
+            if at >= end {
+                break;
+            }
+        }
+    }
+    layer.paragraphs = out;
 }
 
 /// `runs` split where the `Txt2` runs `segs` of `text` (UTF-16 length, value) change, each piece
@@ -822,9 +874,22 @@ pub(crate) fn char_style(base: &[Option<&E>], d: &E, fonts: &[String], k: f32) -
     s
 }
 
+/// A hyphenation limit read from a file: a whole number from 0, held below the point where a sum
+/// with it could overflow.
+fn hyphen_count(v: &E) -> Option<u32> {
+    v.as_i64().and_then(|n| u32::try_from(n).ok()).map(|n| n.min(1000))
+}
+
+/// A hyphenation zone read from a file.
+fn hyphenation_zone(v: &E) -> Option<f32> {
+    v.as_f64().map(|z| z as f32).filter(|z| z.is_finite() && *z >= 0.0)
+}
+
 pub(crate) fn para_style(base: &[Option<&E>], d: &E, k: f32) -> ParagraphStyle {
     let num = |key: &str| lookup(d, base, key).and_then(E::as_f64);
     let numk = |key: &str, k: f32| num(key).map(|v| v as f32 * k).filter(|v| v.is_finite());
+    let count = |key: &str| lookup(d, base, key).and_then(hyphen_count);
+    let default = ParagraphStyle::default();
     ParagraphStyle {
         align: match num("Justification").map(|v| v as i64) {
             Some(1) => TextAlign::Right,
@@ -842,7 +907,13 @@ pub(crate) fn para_style(base: &[Option<&E>], d: &E, k: f32) -> ParagraphStyle {
         space_after_pt: numk("SpaceAfter", k).unwrap_or(0.0),
         auto_leading: numk("AutoLeading", 1.0).unwrap_or(1.2),
         hyphenate: lookup(d, base, "AutoHyphenate").and_then(E::as_bool).unwrap_or(false),
-        ..Default::default()
+        hyphenate_word_size: count("HyphenatedWordSize").unwrap_or(default.hyphenate_word_size),
+        hyphenate_after_first: count("PreHyphen").unwrap_or(default.hyphenate_after_first),
+        hyphenate_before_last: count("PostHyphen").unwrap_or(default.hyphenate_before_last),
+        hyphenate_limit: count("ConsecutiveHyphens").unwrap_or(default.hyphenate_limit),
+        // Not scaled with the resolution, unlike the lengths above.
+        hyphenation_zone: lookup(d, base, "Zone").and_then(hyphenation_zone).unwrap_or(default.hyphenation_zone),
+        ..default
     }
 }
 
