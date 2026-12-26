@@ -1922,3 +1922,27 @@ fn cancelled_nested_batch_keeps_its_code_and_partial_results() {
     result["failed"] = json!({"errorCode": "path_not_authorized"});
     assert_eq!(nested_step_failure(0, batch, message, result)["errorCode"], "path_not_authorized");
 }
+
+#[test]
+fn recorded_legacy_custom_kernels_replay_but_new_ones_stay_strict() {
+    // Steps recorded before kernel validation required int[25] hold short, long or
+    // non-integer kernels; playback normalizes them with the handler's old tolerant
+    // rule (pad, truncate, zero) instead of failing the step.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let mut short = vec![json!(0); 24];
+    short[12] = json!(1);
+    let mut long = vec![json!(0); 26];
+    long[12] = json!(1);
+    long[25] = json!(999);
+    let steps =
+        vec![ActionStep::new("filter.other.custom", json!({"kernel": short, "scale": 2})), ActionStep::new("filter.other.custom", json!({"kernel": long}))];
+    s.actions_mut().list.push(Action::new("Legacy", steps)).unwrap();
+    let played = s.execute("actions.play", json!({"action": 0})).unwrap();
+    assert_eq!(played["ran"], 2, "{played}");
+    assert!(played.get("failed").is_none(), "{played}");
+    // The padded identity at scale 2 halved the white, then the truncated identity kept it.
+    assert!((pixel(&s, 0, 4, 4)[0] - 0.5).abs() < 0.01, "{:?}", pixel(&s, 0, 4, 4));
+    // A new invocation with the same short kernel is still rejected.
+    assert!(s.execute("filter.other.custom", json!({"kernel": []})).is_err());
+}

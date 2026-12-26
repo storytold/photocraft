@@ -459,3 +459,24 @@ fn layer_params_accept_recorded_name_selectors() {
         assert!(err.contains("layer"), "{err}");
     }
 }
+
+/// Custom's kernel is documented `int[25]`: exactly the 5 × 5 whole-number cells. Any other
+/// array used to pass validation and run padded, truncated or with non-numbers zeroed, so a
+/// 3 × 3 identity shifted the image instead of failing like a mistyped scalar does.
+#[test]
+fn custom_kernel_must_be_25_integers() {
+    let id = "filter.other.custom";
+    let mut s = session(8);
+    let mut identity = vec![json!(0); 25];
+    identity[12] = json!(1);
+    s.execute(id, json!({"kernel": identity})).unwrap();
+    // Omitting the kernel keeps the identity default.
+    s.execute(id, json!({})).unwrap();
+    let mut fractional = vec![json!(0); 25];
+    fractional[12] = json!(0.5);
+    let mut text = vec![json!(0); 25];
+    text[12] = json!("1");
+    for kernel in [json!([]), json!([0, 0, 0, 0, 1, 0, 0, 0, 0]), json!(vec![0; 26]), json!(fractional), json!(text)] {
+        rejected(&mut s, id, "kernel", kernel);
+    }
+}

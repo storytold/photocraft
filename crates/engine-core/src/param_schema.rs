@@ -84,6 +84,18 @@ impl Ty {
             _ => return None,
         })
     }
+
+    fn accepts(self, v: &Value) -> bool {
+        match self {
+            Ty::Bool => v.is_boolean(),
+            Ty::Text => v.is_string(),
+            Ty::Number => v.as_f64().is_some_and(f64::is_finite),
+            Ty::Int => v.as_i64().is_some() || v.as_f64().is_some_and(|n| n.is_finite() && n.fract() == 0.0),
+            Ty::U32 => v.as_f64().is_some_and(|n| n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&n)),
+            Ty::Null => v.is_null(),
+            Ty::Id | Ty::Color | Ty::Json | Ty::Doc => true,
+        }
+    }
 }
 
 /// One alternative of a value (`a|b|c` lists several).
@@ -287,16 +299,11 @@ impl Kind {
             Kind::Range { min, max, .. } => v.as_f64().is_some_and(|n| n.is_finite() && *min <= n && n <= *max),
             Kind::Number { value, .. } => v.as_f64() == Some(*value),
             Kind::Choice(options) => v.as_str().is_some_and(|s| options.iter().any(|o| o == s || pattern_accepts(o, s))),
-            Kind::Type { ty, .. } => match ty {
-                Ty::Bool => v.is_boolean(),
-                Ty::Text => v.is_string(),
-                Ty::Number => v.as_f64().is_some_and(f64::is_finite),
-                Ty::Int => v.as_i64().is_some() || v.as_f64().is_some_and(|n| n.is_finite() && n.fract() == 0.0),
-                Ty::U32 => v.as_f64().is_some_and(|n| n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&n)),
-                Ty::Null => v.is_null(),
-                Ty::Id | Ty::Color | Ty::Json | Ty::Doc => true,
-            },
-            Kind::Sized { .. } | Kind::Array(_) => v.is_array(),
+            Kind::Type { ty, .. } => ty.accepts(v),
+            // `int[25]` is exactly 25 integers: a shorter, longer or non-integer array is not
+            // that value, however tolerantly the command itself would pad, truncate or zero it.
+            Kind::Sized { ty, len, .. } => v.as_array().is_some_and(|a| a.len() == *len && a.iter().all(|e| ty.accepts(e))),
+            Kind::Array(_) => v.is_array(),
             Kind::Object(_) => v.is_object(),
             Kind::Free(_) => true,
         }
