@@ -489,9 +489,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut AnalysisTools, _respons
                 }
                 let r = app.run("view.colorSamplers.add", json!({"x": at[0], "y": at[1]}));
                 if r.is_ok() {
-                    // As with Count below: a new point with no marker or Info row looks like the click did nothing, so
-                    // adding one shows Color Samplers again.
-                    app.ui.analysis.hide_color_samplers = false;
+                    reveal_samplers(app);
                     reveal_info_panel(app);
                 }
                 r
@@ -560,6 +558,25 @@ pub(crate) fn open_max_samplers_alert(app: &mut PhotocraftApp) {
     let _ = crate::dialogs::alerts::alert(app, message);
 }
 
+/// Shows the active document's sampler marks and Info rows after a click placed a sampler: a new point with no marker
+/// or Info row looks like the click did nothing. View › Extras and what else it hides stay off (#33281).
+pub(crate) fn reveal_samplers(app: &mut PhotocraftApp) {
+    app.ui.analysis.hide_color_samplers = false;
+    if !app.ui.view.extras
+        && let Some(st) = app.session.active()
+    {
+        app.ui.analysis.samplers_over_extras.insert(st.opening);
+    }
+}
+
+/// Whether the canvas draws the active document's sampler marks: the Info panel's Color Samplers is on, and View ›
+/// Extras is too unless a sampler was placed after Extras went off.
+pub(crate) fn sampler_marks_visible(app: &PhotocraftApp) -> bool {
+    let analysis = &app.ui.analysis;
+    let over_extras = || app.session.active().is_some_and(|st| analysis.samplers_over_extras.contains(&st.opening));
+    !analysis.hide_color_samplers && (app.ui.view.extras || over_extras())
+}
+
 /// Open the closed Info panel when a Color Sampler point is placed (#11745).
 pub(crate) fn reveal_info_panel(app: &mut PhotocraftApp) {
     if !crate::panel_docking::is_checked(app, "info") {
@@ -594,14 +611,18 @@ fn pixel_centre(at: [f64; 2]) -> [f64; 2] {
 
 /// The ruler line, the sampler marks, the count markers and the note cards over the document, in the canvas body over
 /// `rect`. The marks show with every tool; the line with its handles only with the Ruler. View › Extras off hides the
-/// line (View › Show has no Ruler entry, #11987) and the sampler marks, whose points and Info readouts stay (#11741).
+/// line (View › Show has no Ruler entry, #11987) and the sampler marks
+/// ([`sampler_marks_visible`]), whose points and Info readouts stay (#11741). The sampler marks are drawn only on
+/// canvases that show the active document.
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, host: CanvasHost) {
     let scale = scale_ruler_on(app, host);
     let view = &app.ui.view;
     let (show_count, show_notes, extras) = (view.shows(view.show.count), view.shows(view.show.notes), view.extras);
     let line =
         if app.ui.tool == Tool::Ruler { app.canvas_tools.analysis.ruler_draft.unwrap_or_else(|| ruler_line(app)) } else { ruler_line(app) }.filter(|_| extras);
-    let samplers = if extras && !app.ui.analysis.hide_color_samplers { samplers_of(app).map(|(samplers, _)| samplers) } else { None };
+    // The marks are the active document's: a canvas showing another document draws none.
+    let samplers =
+        if app.session.active_index() == Some(host.idx) && sampler_marks_visible(app) { samplers_of(app).map(|(samplers, _)| samplers) } else { None };
     let groups: Vec<CountGroupMarks> = if show_count {
         app.session.active().map_or_else(Vec::new, |d| {
             d.doc
@@ -670,11 +691,19 @@ enum CountEvent {
     Remove { group: usize, index: usize },
 }
 
-/// The Count tool's state: the marker a drag holds and the events not yet drained.
+/// What a held press of the Count tool does at its release.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CountHeld {
+    /// Adds a marker on the release pixel (#33359).
+    Add,
+    /// Moves the marker, which was at `from` at the press, to the release pixel.
+    Move { group: usize, index: usize, from: [f64; 2] },
+}
+
+/// The Count tool's state: what the held press does and the events not yet drained.
 #[derive(Debug, Default)]
 pub(crate) struct CountTool {
-    /// The marker being dragged: group, index and where the marker was at the press.
-    moving: Option<(usize, usize, [f64; 2])>,
+    held: Option<CountHeld>,
     events: Vec<CountEvent>,
 }
 
@@ -711,7 +740,9 @@ impl CountPass<'_> {
 
 impl CanvasTool for CountPass<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
-        let Some(at) = doc_at(cx, pointer.pos) else { return ToolAction::Ignored };
+        if doc_at(cx, pointer.pos).is_none() {
+            return ToolAction::Ignored;
+        }
         match Self::hit(self.scope, cx, pointer.pos) {
             Some((group, index)) if pointer.mods.alt => {
                 self.state.events.push(CountEvent::Remove { group, index });
@@ -721,14 +752,13 @@ impl CanvasTool for CountPass<'_> {
                 let marker =
                     self.scope.with_app(|app| app.session.active().and_then(|st| st.doc.measurement.count_groups.get(group)?.points.get(index).copied()));
                 let Some(marker) = marker else { return ToolAction::Ignored };
-                self.state.moving = Some((group, index, marker));
+                self.state.held = Some(CountHeld::Move { group, index, from: marker });
                 ToolAction::Claimed
             }
+            None if pointer.mods.alt => ToolAction::Done,
             None => {
-                if !pointer.mods.alt {
-                    self.state.events.push(CountEvent::Add { at: pixel_centre(at) });
-                }
-                ToolAction::Done
+                self.state.held = Some(CountHeld::Add);
+                ToolAction::Claimed
             }
         }
     }
@@ -736,20 +766,27 @@ impl CanvasTool for CountPass<'_> {
     fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        let Some((group, index, from)) = self.state.moving.take() else { return };
-        // A plain click on a marker re-centres it on the clicked pixel too; a marker already there moves nothing.
-        if let Some(to) = doc_at(cx, pointer.pos).map(pixel_centre).filter(|to| *to != from) {
-            self.state.events.push(CountEvent::Move { group, index, to });
+        let (Some(held), Some(to)) = (self.state.held.take(), doc_at(cx, pointer.pos).map(pixel_centre)) else { return };
+        match held {
+            CountHeld::Add => self.state.events.push(CountEvent::Add { at: to }),
+            // A plain click on a marker re-centres it on the clicked pixel too; a marker already there moves nothing.
+            CountHeld::Move { group, index, from } if to != from => self.state.events.push(CountEvent::Move { group, index, to }),
+            CountHeld::Move { .. } => {}
         }
     }
 
     fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {
-        self.state.moving = None;
+        self.state.held = None;
     }
 
     fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
 
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        // A held add stays one, whatever marker or modifier it meets on the way, while the host runs its gesture. A press
+        // left behind by a tool switch (no release or cancel reaches this pass) no longer shows the badge.
+        if self.state.held == Some(CountHeld::Add) && cx.gesture_id().is_some() {
+            return PaintedCursor::badged(CursorIcon::Default, CursorBadge::Count(CountMark::Add)).into();
+        }
         let hit = cx.pointer.as_ref().and_then(|p| Self::hit(self.scope, cx, p.pos));
         match (hit, cx.mods.alt) {
             (Some(_), true) => PaintedCursor::badged(CursorIcon::Default, CursorBadge::Count(CountMark::Delete)).into(),
@@ -913,7 +950,7 @@ struct CountGroupMarks {
     points: Vec<[f64; 2]>,
 }
 
-/// The style of the count markers and note cards: the number's ink and the halo under it.
+/// The note cards' style: the ink and halo of their lines and pencil.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub(crate) struct OverlayStyle {
@@ -921,16 +958,22 @@ pub(crate) struct OverlayStyle {
     metrics: Metrics,
     ink: StyleColor,
     halo: StyleColor,
-    /// The number's shadow offset.
-    shadow: f32,
 }
 
 fn overlay_style(cx: &StyleCx<'_>) -> OverlayStyle {
     let tokens = cx.tokens;
-    OverlayStyle { metrics: Metrics::new(), ink: cx.color(tokens.color.overlay.stroke), halo: cx.color(tokens.color.overlay.halo), shadow: tokens.stroke.thin }
+    OverlayStyle { metrics: Metrics::new(), ink: cx.color(tokens.color.overlay.stroke), halo: cx.color(tokens.color.overlay.halo) }
 }
 
-/// The count markers of the visible groups, numbered in each group, the numbers at the group's Label Size. Paint only.
+/// The count markers' style: empty, since a marker paints only in its group's colour.
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+pub(crate) struct CountMarksStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+}
+
+/// The count markers of the visible groups, numbered in each group, the numbers in the group's colour at its Label Size. Paint only.
 #[derive(craft::ui::contract::Component, craft::ui::contract::Props)]
 #[component(canvas_control)]
 pub(crate) struct CountMarks {
@@ -952,11 +995,11 @@ impl Component for CountMarks {
     const PARTS: bool = false;
     const STOPS: bool = false;
     const OVERLAYS: bool = false;
-    type Style = OverlayStyle;
+    type Style = CountMarksStyle;
     type Output = Response;
 
-    fn style(cx: &StyleCx<'_>, _: CountMarksStyleKey) -> OverlayStyle {
-        overlay_style(cx)
+    fn style(_: &StyleCx<'_>, _: CountMarksStyleKey) -> CountMarksStyle {
+        CountMarksStyle { metrics: Metrics::new() }
     }
 
     fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
@@ -966,20 +1009,17 @@ impl Component for CountMarks {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let Some(space) = canvas_space(&cx.env) else { return };
         let draw = ui.draw();
-        let style = &cx.style;
         for group in &self.groups {
             for (i, p) in group.points.iter().enumerate() {
                 let at = space.view.to_screen(Point::new(p[0], p[1]));
                 draw.data_fill(&PaintShape::Circle(at, group.radius), DataColor::new(group.color));
                 let number = (i + 1).to_string();
                 let anchor = at + vec2(2.0 + group.radius, -1.0);
-                for (offset, color) in [(Vec2::splat(style.shadow), style.halo), (Vec2::ZERO, style.ink)] {
-                    let runs = [DocRun::new(number.as_str(), FontRef::proportional(), group.label_size, DataColor::new(color.egui()))];
-                    let text = DocText::new(&runs);
-                    let height = cx.layout_doc(&text).size().y;
-                    let top_left = anchor + offset - vec2(0.0, height);
-                    draw.doc(Rect::from_min_size(top_left, vec2(NUMBER_ROOM, height)), &text);
-                }
+                // In the group's colour like its dot, with nothing drawn behind it (#33322).
+                let runs = [DocRun::new(number.as_str(), FontRef::proportional(), group.label_size, DataColor::new(group.color))];
+                let text = DocText::new(&runs);
+                let height = cx.layout_doc(&text).size().y;
+                draw.doc(Rect::from_min_size(anchor - vec2(0.0, height), vec2(NUMBER_ROOM, height)), &text);
             }
         }
     }

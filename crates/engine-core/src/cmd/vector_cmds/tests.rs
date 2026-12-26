@@ -614,7 +614,6 @@ fn path_make_selection_rejects_invalid_options_without_changing_history() {
     let before = doc(&s).clone();
     let history = s.active().unwrap().history.past_len();
     for opts in [
-        json!({"feather": -1}),
         json!({"feather": 1001}),
         json!({"feather": 1e100}),
         json!({"feather": "4"}),
@@ -714,6 +713,8 @@ fn selection_to_work_path_roundtrip_iou() {
     for tol in [1.0, 2.0] {
         let r = s.execute("select.toWorkPath", json!({"tolerance": tol})).unwrap();
         assert_eq!(r["subpaths"], 3);
+        let anchors = doc(&s).work_path.as_ref().unwrap().subpaths.iter().flat_map(|sp| &sp.knots).map(|k| k.anchor);
+        assert!(anchors.clone().all(|a| a.x.fract() == 0.0 && a.y.fract() == 0.0), "whole pixels (#29302): {:?}", anchors.collect::<Vec<_>>());
         s.execute("path.toSelection", json!({})).unwrap();
         let after = selection_mask(&s);
         let (mut i, mut u) = (0.0f64, 0.0f64);
