@@ -1,4 +1,4 @@
-//! The measured Freeform Pen Work Path gestures in #12836 and #33227.
+//! The measured Freeform Pen gestures from a path's end: the Work Path in #12836 and #33227, a shape in #33954.
 
 use super::*;
 use crate::canvas::testing;
@@ -98,6 +98,42 @@ fn either_unselected_end_continues_the_work_path() {
         assert!(app.session.undo());
         assert_eq!(work_path(&app), &before);
     }
+}
+
+/// #33954: a stroke from an end of the open shape carries it on; one from elsewhere makes its own layer.
+#[test]
+fn a_stroke_from_an_open_shapes_end_continues_it() {
+    let layers = |app: &PhotocraftApp| app.session.active().unwrap().doc.layers.len();
+    let shape = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        let LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("no shape layer") };
+        sh.clone()
+    };
+    let mut app = with_open_work_path();
+    app.ui.tool_options.vector_mode = VectorMode::Shape;
+    drag(&mut app, [100.0, 300.0], [300.0, 300.0]);
+    let (count, before) = (layers(&app), shape(&app));
+    let history = app.session.active().unwrap().history.past_len();
+    // The next new shape's Align Edges is not this one's.
+    app.ui.tool_options.align_edges = !before.use_aligned_rendering;
+
+    drag(&mut app, [300.0, 300.0], [300.0, 100.0]);
+    assert_eq!(layers(&app), count, "no second layer");
+    let after = shape(&app);
+    assert_eq!(after.path.subpaths.len(), 1);
+    assert!(!after.path.subpaths[0].closed && after.path.subpaths[0].knots.len() == 3, "{:?}", after.path);
+    assert_eq!((after.fill, after.stroke, after.use_aligned_rendering), (before.fill.clone(), before.stroke.clone(), before.use_aligned_rendering));
+    let h = &app.session.active().unwrap().history;
+    assert_eq!((h.past_len(), h.undo_label()), (history + 1, Some("Freeform Pen")));
+    assert!(app.session.undo());
+    assert_eq!(shape(&app).path, before.path);
+
+    // A locked shape refuses the edit, so the stroke makes a layer of its own there too.
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    drag(&mut app, [300.0, 300.0], [300.0, 100.0]);
+    assert_eq!(layers(&app), count + 1);
+    drag(&mut app, [500.0, 500.0], [600.0, 450.0]);
+    assert_eq!(layers(&app), count + 2);
 }
 
 #[test]
