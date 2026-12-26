@@ -580,6 +580,18 @@ fn opentype_offered(app: &PhotocraftApp, id: &str) -> Option<bool> {
     Some(any_row && row)
 }
 
+/// A pixel layer selected beside the type layers greys every row of Type › OpenType, and with them the submenu, as in
+/// the reference application (#32344). Other kinds of layers beside a type layer were not measured and keep the rows,
+/// as does an open text edit, whose layer the rows format whatever is selected. Only the menu, its shortcuts and
+/// clicks on it follow this: the Character panel's buttons and requests that name their layers do not.
+pub(crate) fn opentype_greyed_by_pixel_layer(app: &PhotocraftApp, id: &str) -> bool {
+    id.starts_with("type.openType.")
+        && app.ui.text_edit.is_none()
+        && app.session.active().is_some_and(|st| {
+            st.selected_layers().iter().filter_map(|id| st.doc.layer(*id)).any(|layer| matches!(layer.content, photocraft_doc::LayerContent::Raster(_)))
+        })
+}
+
 /// Type › OpenType's Japanese 78 / Expert / Traditional rows: enabled only when the font where the
 /// menu reads (the selection start while editing a range, else the layer's first run) has the
 /// form's feature and that run's language is Japanese, as in the reference application. `None` for

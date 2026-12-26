@@ -116,6 +116,18 @@ fn kana_and_roman_italics_are_enabled_as_their_menu_rows_are() {
     }
 }
 
+/// A pixel layer selected beside the type layer greys the menu's rows, not the panel's buttons (#32344).
+#[test]
+fn a_pixel_layer_in_the_selection_leaves_the_buttons_enabled() {
+    let (mut app, id) = one_layer(kana_font(), "ja");
+    let pixel = app.run("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    app.run("layer.select", json!({"layer": pixel, "mode": "replace"})).unwrap();
+    app.run("layer.select", json!({"layer": id.0, "mode": "add"})).unwrap();
+    let h = harness(app);
+    assert!(!crate::menus::is_enabled(h.state(), "type.openType.kana"), "the menu row is greyed");
+    assert!(!greyed(&h, KANA) && !greyed(&h, ITALICS), "the panel's buttons stay");
+}
+
 #[test]
 fn a_greyed_kana_takes_no_click() {
     let (app, id) = one_layer("Inter", "ja");
