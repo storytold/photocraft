@@ -15,6 +15,7 @@ use crate::state::Tool;
 /// The Magic Wand's options bar, with a document open, after a few settled frames.
 fn wand_bar() -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.use_en_us_number_region_in_raw_ui();
     app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
     app.ui.tool = Tool::MagicWand;
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1000.0, 60.0)).build_ui_state(
@@ -47,7 +48,7 @@ fn type_tolerance(h: &mut Harness<'_, Box<PhotocraftApp>>, text: &str) -> f32 {
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     h.run_steps(2);
-    h.state().ui.tool_options.tolerance
+    h.state().ui.tool_options.magic_wand_tolerance
 }
 
 /// A typed decimal rounds to the nearest whole number: the wand's option is never a fraction for it to floor

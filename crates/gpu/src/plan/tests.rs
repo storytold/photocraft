@@ -25,6 +25,68 @@ fn stops_closer_than_one_lut_step_stay_on_the_cpu() {
     assert!(check_gradient_stops(&[(0.0_f32, ()), (1.0, ())]).is_ok());
 }
 
+/// A peak narrower than one LUT entry is refused, so the dither's slope is never read off the
+/// LUT for a gradient the LUT cannot resolve: that document is composited on the CPU.
+#[test]
+fn narrow_peak_gradient_map_dither_stays_on_the_cpu() {
+    let stops = vec![(0.0, [0.5; 3]), (0.4999, [0.5; 3]), (0.5, [0.9; 3]), (0.5001, [0.5; 3]), (1.0, [0.5; 3])];
+    let adj = Adjustment::GradientMap { stops, reverse: false, dither: true, source: None };
+    let mut doc = Document::new("peak", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    doc.layers.push(Layer::new("gm", LayerContent::Adjustment(adj)));
+    let Err(e) = plan(&doc) else { panic!("a sub-entry peak must not be planned on the GPU") };
+    assert!(e.0.contains("coincident gradient stops"), "{}", e.0);
+}
+
+#[test]
+fn accepted_spacing_sharp_peak_gradient_map_dither_stays_on_the_cpu() {
+    let stops = vec![(0.0, [0.5; 3]), (0.49975, [0.5; 3]), (0.5, [0.525; 3]), (0.50025, [0.5; 3]), (1.0, [0.5; 3])];
+    assert!(check_gradient_stops(&stops).is_ok());
+
+    for reverse in [false, true] {
+        let adj = Adjustment::GradientMap { stops: stops.clone(), reverse, dither: true, source: None };
+        let mut doc = Document::new("sharp-peak", Size::new(16, 4), ColorMode::Rgb, SampleType::U8);
+        doc.layers.push(Layer::new("gm", LayerContent::Adjustment(adj)));
+        let Err(e) = plan(&doc) else { panic!("sharp corner clipped by LUT must fall back to CPU (reverse={reverse})") };
+        assert!(e.0.contains("sharp gradient map corner"), "{}", e.0);
+    }
+
+    let undithered = Adjustment::GradientMap { stops: stops.clone(), reverse: false, dither: false, source: None };
+    let mut doc = Document::new("undithered", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    doc.layers.push(Layer::new("gm", LayerContent::Adjustment(undithered)));
+    assert!(plan(&doc).is_ok());
+
+    for depth in [SampleType::U16, SampleType::F32] {
+        let adj = Adjustment::GradientMap { stops: stops.clone(), reverse: false, dither: true, source: None };
+        let mut doc = Document::new("ordered", Size::new(8, 8), ColorMode::Rgb, depth);
+        doc.layers.push(Layer::new("gm", LayerContent::Adjustment(adj)));
+        assert!(plan(&doc).is_ok(), "{depth:?} uses ordered Bayer dither");
+    }
+
+    for ordinary in [vec![(0.0, [0.0; 3]), (0.3, [0.9, 0.2, 0.1]), (1.0, [1.0; 3])], vec![(0.0, [0.0; 3]), (0.5, [1.0; 3]), (1.0, [0.0; 3])]] {
+        let adj = Adjustment::GradientMap { stops: ordinary, reverse: false, dither: true, source: None };
+        let mut doc = Document::new("ordinary", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+        doc.layers.push(Layer::new("gm", LayerContent::Adjustment(adj)));
+        assert!(plan(&doc).is_ok());
+    }
+
+    for invalid in [vec![(0.5, [0.0; 3]), (0.2, [1.0; 3]), (1.0, [0.0; 3])], vec![(0.0, [0.0; 3]), (0.5, [f32::NAN; 3]), (1.0, [1.0; 3])]] {
+        let adj = Adjustment::GradientMap { stops: invalid, reverse: false, dither: true, source: None };
+        let mut doc = Document::new("invalid", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+        doc.layers.push(Layer::new("gm", LayerContent::Adjustment(adj)));
+        assert!(plan(&doc).is_err());
+    }
+}
+
+#[test]
+fn gradient_map_dither_mode_follows_the_cpu() {
+    // compose::adjust: slope-scaled noise for 8-bit documents only; 16- and 32-bit share the
+    // ordered dither. The GPU parity tests check what each mode draws.
+    let adj = Adjustment::GradientMap { stops: vec![(0.0, [0.0; 3]), (1.0, [1.0; 3])], reverse: false, dither: true, source: None };
+    let mode = |depth| adjustment_program(&adj, Transfer::Srgb, depth, ColorMode::Rgb).1[0][1];
+    assert_ne!(mode(SampleType::U8), mode(SampleType::U16));
+    assert_eq!(mode(SampleType::U16), mode(SampleType::F32));
+}
+
 #[test]
 fn grayscale_gradient_map_at_8_and_16_bits_falls_back_to_the_cpu() {
     let adj = Adjustment::GradientMap { stops: vec![(0.0, [1.0, 0.0, 0.0]), (1.0, [0.0, 0.0, 1.0])], reverse: false, dither: false, source: None };
@@ -39,6 +101,44 @@ fn grayscale_gradient_map_at_8_and_16_bits_falls_back_to_the_cpu() {
         doc.depth = SampleType::F32;
         assert!(plan(&doc).is_ok(), "32-bit Grayscale");
     }
+}
+
+#[test]
+fn clarity_and_dehaze_is_composited_on_the_cpu() {
+    // The shader works pixel by pixel; Clarity and Dehaze read the pixels around each one (#22746).
+    let mut doc = Document::new("clarity", Size::new(4, 4), ColorMode::Rgb, SampleType::U8);
+    doc.layers.push(Layer::new("clarity", LayerContent::Adjustment(Adjustment::ClarityDehaze { clarity: 40.0, dehaze: 0.0 })));
+    assert!(plan(&doc).unwrap_err().0.contains("Clarity and dehaze"));
+    // Negative Dehaze alone reads no neighbours but lays a veil the shader lacks.
+    doc.layers[0].content = LayerContent::Adjustment(Adjustment::ClarityDehaze { clarity: 0.0, dehaze: -50.0 });
+    assert!(plan(&doc).unwrap_err().0.contains("Clarity and dehaze"));
+    assert!(!adjustment_on_gpu(&Adjustment::ClarityDehaze { clarity: 0.0, dehaze: -50.0 }, ColorMode::Rgb));
+    // Both at 0 change nothing, and nothing keeps the document off the GPU.
+    doc.layers[0].content = LayerContent::Adjustment(Adjustment::ClarityDehaze { clarity: 0.0, dehaze: 0.0 });
+    assert!(plan(&doc).is_ok());
+}
+
+#[test]
+fn a_light_layer_is_composited_on_the_cpu() {
+    // Its Contrast, Highlights, Shadows and Whites need the tones of the whole image (#6543).
+    let light = |exposure| Adjustment::Light { exposure, contrast: 0.0, highlights: 0.0, shadows: 0.0, whites: 0.0, blacks: 0.0 };
+    let mut doc = Document::new("light", Size::new(4, 4), ColorMode::Rgb, SampleType::U8);
+    doc.layers.push(Layer::new("light", LayerContent::Adjustment(light(1.0))));
+    assert!(plan(&doc).unwrap_err().0.contains("Light"));
+    assert!(!adjustment_on_gpu(&light(1.0), ColorMode::Rgb));
+    // All at 0 change nothing, and nothing keeps the document off the GPU.
+    doc.layers[0].content = LayerContent::Adjustment(light(0.0));
+    assert!(plan(&doc).is_ok());
+}
+
+#[test]
+fn raw_develop_layers_fall_back_to_the_cpu() {
+    // The planner has no RAW Develop kernel (#1755): lowering it as the identity would hide the layer's look.
+    let mut settings = photocraft_algo::camera_raw::CameraRaw::default();
+    settings.exposure = 1.0;
+    let mut doc = Document::new("raw", Size::new(4, 4), ColorMode::Rgb, SampleType::U8);
+    doc.layers.push(Layer::new("develop", LayerContent::Adjustment(Adjustment::RawDevelop { settings: Box::new(settings) })));
+    assert!(plan(&doc).unwrap_err().0.contains("RAW Develop"));
 }
 
 #[test]
@@ -61,7 +161,7 @@ fn lab_channel_adjustments_defer_to_the_cpu_in_lab_documents() {
     }
     // CMYK Hue/Saturation works on the inks (on the CPU); Colorize stays on the screen colour.
     let ranges = photocraft_doc::adjust::HueRange::defaults();
-    let hue = |colorize| Adjustment::HueSaturation { hue: 30.0, saturation: 10.0, lightness: 0.0, colorize, ranges: ranges.clone() };
+    let hue = |colorize| Adjustment::HueSaturation { hue: 30.0, saturation: 10.0, lightness: 0.0, colorize, ranges: ranges.clone(), inactive: None };
     assert!(!adjustment_on_gpu(&hue(false), ColorMode::Cmyk) && adjustment_on_gpu(&hue(true), ColorMode::Cmyk));
     assert!(adjustment_on_gpu(&hue(false), ColorMode::Rgb));
     // Screen-colour adjustments stay on the GPU in Lab documents.
@@ -128,6 +228,25 @@ fn color_lookup_with_an_overflowing_stored_size_uploads_no_table() {
             Adjustment::ColorLookup { name: "x".into(), lut: Some(std::sync::Arc::new(vec![0.5; 24])), size, tetrahedral: false, dither: false, source: None };
         let (kind, _, rows) = adjustment_program(&a, Transfer::Srgb, SampleType::U8, photocraft_color::ColorMode::Rgb);
         assert_eq!((kind, rows.is_none()), (0, true), "size {size}");
+    }
+}
+
+/// The GPU plan leaves a Color Lookup's 3D LUT out in 8-bit CMYK and Lab documents, as the CPU does, and keeps it for
+/// RGB and for the depths nobody measured (#25617).
+#[test]
+fn color_lookup_is_identity_in_8_bit_cmyk_and_lab_only() {
+    let table: Vec<f32> = (0..8).flat_map(|i| [1.0 - (i % 2) as f32, 1.0 - ((i / 2) % 2) as f32, 1.0 - (i / 4) as f32]).collect();
+    let a =
+        Adjustment::ColorLookup { name: "Inverted".into(), lut: Some(std::sync::Arc::new(table)), size: 2, tetrahedral: false, dither: false, source: None };
+    for (mode, depth, applied) in [
+        (ColorMode::Cmyk, SampleType::U8, false),
+        (ColorMode::Lab, SampleType::U8, false),
+        (ColorMode::Rgb, SampleType::U8, true),
+        (ColorMode::Cmyk, SampleType::U16, true),
+        (ColorMode::Lab, SampleType::F32, true),
+    ] {
+        let (kind, _, rows) = adjustment_program(&a, Transfer::Srgb, depth, mode);
+        assert_eq!((kind, rows.is_some()), if applied { (16, true) } else { (0, false) }, "{mode:?} {depth:?}");
     }
 }
 
@@ -255,6 +374,7 @@ fn shape_burst_stroke_defers_to_the_cpu() {
             position: StrokePosition::Outside,
             paint: FxPaint::Gradient(Gradient { style, ..Gradient::default() }),
             overprint: false,
+            fill: Default::default(),
         })
     };
     l.effects.items.push(stroke(GradientStyle::Linear));
@@ -263,6 +383,39 @@ fn shape_burst_stroke_defers_to_the_cpu() {
     d.layers[1].effects.items[0] = stroke(GradientStyle::ShapeBurst);
     let err = plan(&d).unwrap_err();
     assert!(err.0.contains("Shape Burst"), "{err}");
+}
+
+/// Below 1 / MAX_TAPS a pattern samples a box-blurred copy of its tile, which only the CPU
+/// compositor holds, so the GPU defers it and both show the same pixels (#11304); larger scales
+/// stay on the GPU.
+#[test]
+fn patterns_below_the_tap_cap_defer_to_the_cpu() {
+    use photocraft_doc::{Effect, FxCommon, Pattern};
+    let mut d = Document::with_background("t", Size::new(8, 8), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut tile = photocraft_raster::Surface::new(d.pixel_format());
+    tile.fill_rect(Rect::new(0, 0, 4, 4), &[0.0, 0.0, 0.0, 1.0]);
+    let pat = Pattern::new("lines", tile, 4, 4);
+    let (name, id) = (pat.name.clone(), pat.id.clone());
+    d.patterns.push(pat);
+    let overlay = |scale| Effect::PatternOverlay {
+        common: FxCommon::new(BlendMode::Normal, 1.0),
+        name: name.clone(),
+        id: id.clone(),
+        scale,
+        angle: 0.0,
+        link: true,
+        phase: (0.0, 0.0),
+    };
+    let mut l = Layer::raster("overlaid", d.pixel_format());
+    l.surface_mut().unwrap().fill_rect(Rect::new(2, 2, 5, 5), &[1.0, 0.0, 0.0, 1.0]);
+    l.effects.items.push(overlay(0.25));
+    d.layers.push(l);
+    assert!(plan(&d).is_ok(), "a pattern at 25 % stays on the GPU");
+    d.layers[1].effects.items[0] = overlay(0.05);
+    assert!(plan(&d).unwrap_err().0.contains("pattern drawn at"), "an overlay at 5 % goes to the CPU");
+    d.layers[1].effects.items.clear();
+    d.layers.push(Layer::new("fill", LayerContent::Fill(Fill::Pattern { name, id, scale: 0.05, angle: 0.0, link: true, phase: (0.0, 0.0) })));
+    assert!(plan(&d).unwrap_err().0.contains("pattern drawn at"), "a pattern fill at 5 % goes to the CPU");
 }
 
 #[test]
@@ -639,7 +792,7 @@ fn row_cached_adjustments() -> Vec<Adjustment> {
     vec![
         Adjustment::Levels { master: ch(1.3), per_channel: [ch(0.8), ch(1.0), ch(1.6)], space: ToneSpace::Rgb, black: Default::default() },
         Adjustment::Curves { master: pts.clone(), per_channel: [pts.clone(), vec![], pts], space: ToneSpace::Rgb, black: vec![], pencil: false },
-        Adjustment::HueSaturation { hue: 0.0, saturation: 10.0, lightness: 0.0, colorize: false, ranges },
+        Adjustment::HueSaturation { hue: 0.0, saturation: 10.0, lightness: 0.0, colorize: false, ranges, inactive: None },
         Adjustment::ColorBalance { shadows: [10.0, 0.0, -5.0], midtones: [0.0, 5.0, 0.0], highlights: [0.0, 0.0, 10.0], preserve_luminosity: true },
     ]
 }
@@ -650,7 +803,7 @@ fn cached_adjustment_rows_match_freshly_built_tables() {
         for a in row_cached_adjustments() {
             let fresh: Vec<Vec<f32>> = match &a {
                 Adjustment::Levels { .. } | Adjustment::Curves { .. } => adjust::tone_luts_depth(&a, Some(depth)).into_iter().take(3).collect(),
-                Adjustment::HueSaturation { ranges, .. } => adjust::hue_range_tables(ranges).into_iter().collect(),
+                Adjustment::HueSaturation { ranges, .. } => adjust::hue_range_tables(ranges, depth == SampleType::F32).into_iter().collect(),
                 Adjustment::ColorBalance { shadows, midtones, highlights, preserve_luminosity } => {
                     let curves = adjust::BalanceCurve::rgb([*shadows, *midtones, *highlights], *preserve_luminosity);
                     (0..3).map(|ch| (0..4096).map(|k| curves[ch].eval(k as f32 / 4095.0)).collect()).collect()
@@ -685,16 +838,18 @@ fn row_keys_cover_exactly_what_the_rows_are_built_from() {
     // Levels and Curves round to the document's quantum, so their keys hold the depth.
     assert_ne!(key(&levels, SampleType::U8), key(&levels, SampleType::U16));
     assert_ne!(key(&curves, SampleType::U16), key(&curves, SampleType::F32));
-    // Hue/Saturation range tables and Color Balance curves don't depend on depth.
-    assert_eq!(key(&hue_sat, SampleType::U8), key(&hue_sat, SampleType::F32));
+    // Hue/Saturation range tables add their saturations differently at 32 bits only; Color Balance
+    // curves don't depend on depth.
+    assert_eq!(key(&hue_sat, SampleType::U8), key(&hue_sat, SampleType::U16));
+    assert_ne!(key(&hue_sat, SampleType::U16), key(&hue_sat, SampleType::F32));
     assert_eq!(key(&balance, SampleType::U8), key(&balance, SampleType::U16));
     // Dragging the master Hue/Saturation sliders leaves the range tables (and their entry) alone.
     let Adjustment::HueSaturation { ranges, .. } = &hue_sat else { panic!("Hue/Saturation") };
-    let master = Adjustment::HueSaturation { hue: 40.0, saturation: -30.0, lightness: 12.0, colorize: false, ranges: ranges.clone() };
+    let master = Adjustment::HueSaturation { hue: 40.0, saturation: -30.0, lightness: 12.0, colorize: false, ranges: ranges.clone(), inactive: None };
     assert_eq!(key(&hue_sat, SampleType::U8), key(&master, SampleType::U8));
     let mut moved = ranges.clone();
     moved[4].bounds[2] += 1.0;
-    let moved = Adjustment::HueSaturation { hue: 0.0, saturation: 10.0, lightness: 0.0, colorize: false, ranges: moved };
+    let moved = Adjustment::HueSaturation { hue: 0.0, saturation: 10.0, lightness: 0.0, colorize: false, ranges: moved, inactive: None };
     assert_ne!(key(&hue_sat, SampleType::U8), key(&moved, SampleType::U8));
     // Values `==` can't tell apart still get their own rows.
     let black = |out_black: f32| {
@@ -717,7 +872,7 @@ fn row_keys_cover_exactly_what_the_rows_are_built_from() {
     assert_ne!(key(&balance, SampleType::U8), key(&plain, SampleType::U8));
     // Levels and Curves don't share keys with each other, and adjustments without rows have none.
     assert_ne!(key(&Adjustment::identity_levels(), SampleType::U8), key(&Adjustment::identity_curves(), SampleType::U8));
-    assert_eq!(lower::row_key(&Adjustment::Vibrance { vibrance: 10.0, saturation: 0.0, temperature: 0.0, tint: 0.0 }, SampleType::U8), None);
+    assert_eq!(lower::row_key(&Adjustment::Vibrance { vibrance: 10.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: true }, SampleType::U8), None);
 }
 
 #[test]
@@ -743,7 +898,7 @@ fn planning_reads_cached_rows_instead_of_rebuilding_them() {
             black: vec![],
             pencil: false,
         },
-        Adjustment::HueSaturation { hue: 0.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges },
+        Adjustment::HueSaturation { hue: 0.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges, inactive: None },
         Adjustment::ColorBalance { shadows: [17.0, 0.0, 0.0], midtones: [0.0; 3], highlights: [0.0; 3], preserve_luminosity: true },
     ];
     for (i, a) in adjustments.iter().enumerate() {
@@ -754,4 +909,19 @@ fn planning_reads_cached_rows_instead_of_rebuilding_them() {
         let (_, _, rows) = adjustment_program(a, Transfer::Srgb, SampleType::U8, ColorMode::Rgb);
         assert!(rows.as_ref() == Some(&planted), "{}: the plan rebuilt rows the cache held", a.label());
     }
+}
+
+#[test]
+fn cmyk_viewport_uses_cpu_for_ink_blends() {
+    let mut doc = Document::new("CMYK", Size::new(4, 4), ColorMode::Cmyk, SampleType::U8);
+    doc.layers.push(Layer::raster("base", doc.pixel_format()));
+    let mut top = Layer::raster("ink", doc.pixel_format());
+    top.blend = BlendMode::Multiply;
+    doc.layers.push(top);
+    assert!(plan(&doc).is_err());
+    doc.layers[1].visible = false;
+    assert!(plan(&doc).is_ok());
+    doc.layers[1].visible = true;
+    doc.layers[1].blend = BlendMode::Hue;
+    assert!(plan(&doc).is_ok());
 }

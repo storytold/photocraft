@@ -101,6 +101,13 @@ fn composite_modes_and_pixel_targets_still_sample_the_image() {
     let before = app.session.tools.foreground;
     click(&mut app, 4.5, 4.5, Modifiers::NONE);
     assert_eq!(app.session.tools.foreground, before, "the adjustment alone has no image pixels");
+    // The colour shown, red inverted, not its grey (#32923).
+    for mode in ["all", "currentAndBelow"] {
+        set_source(&mut app, mode);
+        app.run("tools.setColors", json!({"foreground": "#222222"})).unwrap();
+        click(&mut app, 4.5, 4.5, Modifiers::NONE);
+        assert_eq!(app.session.tools.foreground, [0.0, 1.0, 1.0, 1.0], "{mode}");
+    }
 
     let mut app = app_with_mask(false);
     app.run("channel.target.composite", json!({})).unwrap();
@@ -190,7 +197,7 @@ fn inactive_shown_mask_obeys_sample_source() {
     app.run(photocraft_engine::mask_view_cmds::ID, json!({"layer": layer.0, "mode": "gray"})).unwrap();
     for mode in ["current", "currentAndBelow"] {
         set_source(&mut app, mode);
-        let (rgb, inks) = super::inactive_pick(&app, 0, [2.5, 2.5]).unwrap();
+        let (rgb, inks) = super::inactive_pick(&app, crate::state::ViewKey::first(app.session.documents()[0].doc.id), [2.5, 2.5]).unwrap();
         assert!((rgb[0] - 0.5).abs() < 0.01 && rgb[0] == rgb[1] && rgb[1] == rgb[2], "{mode}: {rgb:?}");
         assert!(inks.is_none());
     }
@@ -199,7 +206,7 @@ fn inactive_shown_mask_obeys_sample_source() {
         let sampled = app.run("document.sampleColor", json!({"x": 2.5, "y": 2.5, "sampleLayer": mode})).unwrap();
         let [r, g, b, _]: [f32; 4] = serde_json::from_value(sampled).unwrap();
         let expected = photocraft_color::convert::rgb_to_gray([r, g, b]);
-        let (rgb, inks) = super::inactive_pick(&app, 0, [2.5, 2.5]).unwrap();
+        let (rgb, inks) = super::inactive_pick(&app, crate::state::ViewKey::first(app.session.documents()[0].doc.id), [2.5, 2.5]).unwrap();
         assert!((rgb[0] - expected).abs() < 0.01 && rgb[0] == rgb[1] && rgb[1] == rgb[2], "{mode}: {rgb:?} expected {expected}");
         assert!(inks.is_none());
     }

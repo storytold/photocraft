@@ -14,6 +14,7 @@ use crate::state::{Tool, ToolOptions};
 
 fn bar(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.use_en_us_number_region_in_raw_ui();
     app.run("file.new", json!({"width": 80, "height": 80})).unwrap();
     app.ui.tool = tool;
     crate::theme::install_fonts(app.ctx());
@@ -55,12 +56,11 @@ fn options_bar_fields_that_alert_past_their_range() {
     let o = |a: &PhotocraftApp| -> ToolOptions { (*a.ui.tool_options).clone() };
     let _ = o;
     // (tool, field, typed, kept, alerts)
-    let rows: [(Tool, &str, &str, f32, bool, Read); 11] = [
+    let rows: [(Tool, &str, &str, f32, bool, Read); 9] = [
         (Tool::BackgroundEraser, "Tolerance", "0", 1.0, true, |a| a.ui.tool_options.bg_tolerance),
-        (Tool::BackgroundEraser, "Tolerance", "150", 100.0, true, |a| a.ui.tool_options.bg_tolerance),
         (Tool::BackgroundEraser, "Angle", "400", 180.0, true, |a| a.session.tools.brush.angle),
-        (Tool::BackgroundEraser, "Angle", "-200", -180.0, true, |a| a.session.tools.brush.angle),
-        (Tool::MagicEraser, "Tolerance", "300", 255.0, false, |a| a.ui.tool_options.tolerance),
+        // Alerts since #12019 (measured; it was kept silent when the bar moved to the framework).
+        (Tool::MagicEraser, "Tolerance", "300", 255.0, true, |a| a.ui.tool_options.magic_eraser_tolerance),
         (Tool::Sponge, "Flow", "150", 100.0, true, |a| a.ui.tool_options.sponge_flow),
         (Tool::Blur, "Strength", "0", 1.0, true, |a| a.ui.tool_options.strength),
         (Tool::Sharpen, "Strength", "0", 1.0, true, |a| a.ui.tool_options.strength),

@@ -59,6 +59,10 @@ fn the_edit_menu_groups_follow_the_reference_order() {
         let clip = &groups[position(EDIT_CLEAR)];
         assert_eq!(clip.iter().position(|id| *id == EDIT_CLEAR), Some(clip.len() - 1), "{tool:?}: Clear ends the clipboard group: {clip:?}");
         assert!(["edit.cut", "edit.copy", "edit.paste"].iter().all(|id| clip.contains(id)), "{tool:?}: the clipboard rows share Clear's group: {clip:?}");
+        assert!(
+            clip.windows(2).any(|pair| pair == ["edit.paste", crate::type_tool::insertion_style::PASTE_PLAIN]),
+            "{tool:?}: Paste without Formatting immediately follows Paste: {clip:?}"
+        );
         let listed = ids(&menu);
         for gone in
             ["edit.undo", "type.rasterizeTypeLayer", "type.createWorkPath", "type.convertToShape", "type.orientation.horizontal", "type.orientation.vertical"]
@@ -103,6 +107,6 @@ fn clear_deletes_the_selected_characters_and_greys_at_a_caret() {
 fn the_type_mask_edit_keeps_its_own_rows() {
     let (_app, menu, _) = editing(Tool::VerticalTypeMask, point());
     let listed = ids(&menu);
-    assert!(listed.contains(&"edit.undo") && listed.contains(&"type.rasterizeTypeLayer"), "the mask edit's rows stay: {listed:?}");
+    assert!(listed.contains(&"edit.undo") && listed.contains(&"type.warpText"), "the mask edit's rows stay: {listed:?}");
     assert!(!listed.contains(&EDIT_CLEAR), "Clear was measured for type edits only: {listed:?}");
 }

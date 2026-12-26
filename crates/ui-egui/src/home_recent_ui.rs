@@ -4,11 +4,10 @@
 //! picture (the live composite of an open document, or a bounded decode of the file on disk as a background job),
 //! the version of that picture, and what each action does.
 
+use std::cell::Cell;
 use std::collections::HashMap;
-#[cfg(not(target_arch = "wasm32"))]
-use std::path::Path;
-use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 #[cfg(not(target_arch = "wasm32"))]
 use craft::ui::primitives::{LoadedPicture, ThumbJob};
@@ -24,6 +23,12 @@ use crate::PhotocraftApp;
 const OPEN_DOC_REGEN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
 #[cfg(all(not(target_arch = "wasm32"), test))]
 const OPEN_DOC_REGEN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// How many recent files one pass stats (each on a thread of its own with `background_jobs`), about the cards in view on
+/// a desktop window (the old cap of Home's list was 11). Home lists the whole history, so a full one of 100 files would
+/// otherwise stat every card on opening, also those below the fold; cards are asked for in list order, so the ones in
+/// view come first and the rest follow in later passes.
+pub(crate) const STATS_PER_PASS: usize = 12;
 
 /// How long a stat of a file on disk stays valid: frames in between never touch the disk.
 #[cfg(not(test))]
@@ -41,6 +46,9 @@ fn load_thumbnail_catching_panic(load: impl FnOnce() -> Option<ColorImage>) -> O
 struct DiskStamp {
     seen: Option<(Option<std::time::SystemTime>, u64)>,
     checked: std::time::Instant,
+    /// The cache's focus count at this stat: a file whose count is behind the cache's has not been statted since
+    /// the window last gained focus.
+    focus: u64,
 }
 
 /// What the revision of one path is built from.
@@ -54,9 +62,71 @@ struct Stamp {
     /// The last stat of the file on disk.
     #[cfg(not(target_arch = "wasm32"))]
     disk: Option<DiskStamp>,
+    /// A thread is at the next stat: it can take long on a network share that is off (#14027).
+    #[cfg(not(target_arch = "wasm32"))]
+    pending: bool,
+    /// The last stat before this generation found a file. Until this generation's stat lands, its picture stands in.
+    #[cfg(not(target_arch = "wasm32"))]
+    had_file: bool,
+}
+
+/// Stat the file at `path`.
+#[cfg(not(target_arch = "wasm32"))]
+fn stat(path: &str, focus: u64) -> DiskStamp {
+    let seen = std::fs::metadata(path).ok().map(|m| (m.modified().ok(), m.len()));
+    DiskStamp { seen, checked: web_time::Instant::now(), focus }
+}
+
+/// Stat the file at `path` on a thread of its own, so a share that is off holds up no other file, and write the result
+/// into `cache` unless the path was invalidated meanwhile. Asks for a frame only when Home has something to do with the
+/// result: it differs from the last one, or the window gained focus since. Reports whether the thread started.
+#[cfg(not(target_arch = "wasm32"))]
+fn stat_in_background(cache: &Arc<Mutex<ThumbnailCache>>, path: &str, generation: u64, focus: u64, ctx: &egui::Context) -> bool {
+    spawn_stat(cache, path, generation, focus, ctx, || {}).is_ok()
+}
+
+/// [`stat_in_background`]'s thread, which calls `after_stat` once the stat is made and before the cache is locked: a
+/// test learns from it that the stat has run, and can change the cache before the result is written.
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_stat(
+    cache: &Arc<Mutex<ThumbnailCache>>,
+    path: &str,
+    generation: u64,
+    focus: u64,
+    ctx: &egui::Context,
+    after_stat: impl FnOnce() + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    let (cache, path, ctx) = (Arc::clone(cache), path.to_owned(), ctx.clone());
+    let work = move || {
+        let disk = stat(&path, focus);
+        after_stat();
+        let mut cache = lock(&cache);
+        let focused_since = cache.focus > focus;
+        let Some(stamp) = cache.stamps.get_mut(&path).filter(|s| s.generation == generation) else { return };
+        let changed = stamp.disk.as_ref().is_none_or(|d| d.seen != disk.seen);
+        stamp.disk = Some(disk);
+        stamp.pending = false;
+        if changed || focused_since {
+            ctx.request_repaint();
+        }
+    };
+    std::thread::Builder::new().name("recent-file-stat".into()).spawn(work)
 }
 
 impl Stamp {
+    /// Start the next generation: not statted and with no stat out, but it keeps whether the file was there. The
+    /// generation survives: it is what makes the next revision differ from the one the store holds.
+    fn next_generation(&mut self) {
+        // Without a stat of this generation (a save invalidates twice), what was carried over still holds.
+        #[cfg(not(target_arch = "wasm32"))]
+        let had_file = self.disk.as_ref().map_or(self.had_file, |d| d.seen.is_some());
+        *self = Self { generation: self.generation + 1, ..Self::default() };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.had_file = had_file;
+        }
+    }
+
     /// The document revision the preview follows: the document's own, but moving at most once per
     /// `OPEN_DOC_REGEN_INTERVAL`. While it is held a repaint is scheduled, so the last revision is still picked up.
     #[cfg(not(target_arch = "wasm32"))]
@@ -80,14 +150,35 @@ impl Stamp {
         revision
     }
 
-    /// The revision of the file on disk, statted again only when the window gained focus or the last stat is older
-    /// than `recheck`.
+    /// The revision of the file on disk, statted while the pass's `budget` has stats left. A file never statted, or not
+    /// since the window last gained focus, must be statted: past the budget it sets `must_stat_waiting`, and a repaint
+    /// picks it up in the next pass. A stat that is only older than the budget's `recheck` is made again in a pass that
+    /// runs anyway and has stats to spare. It never asks for a pass: where one takes long (no GPU), the first files
+    /// would be old again before the last ones are through, and Home would never rest. With the budget's `background`, a
+    /// thread makes the stat and the last one stands until it is done.
     #[cfg(not(target_arch = "wasm32"))]
-    fn disk_revision(&mut self, path: &str, focus_gained: bool, recheck: std::time::Duration) -> Revision {
-        let due = focus_gained || self.disk.as_ref().is_none_or(|d| d.checked.elapsed() >= recheck);
-        if due {
-            let seen = std::fs::metadata(path).ok().map(|m| (m.modified().ok(), m.len()));
-            self.disk = Some(DiskStamp { seen, checked: std::time::Instant::now() });
+    fn disk_revision(&mut self, path: &str, budget: &StatBudget, must_stat_waiting: &mut bool, ctx: &egui::Context) -> Revision {
+        let must = self.disk.as_ref().is_none_or(|d| d.focus < budget.focus);
+        let old = self.disk.as_ref().is_some_and(|d| d.checked.elapsed() >= budget.recheck);
+        if self.pending {
+            // The start screen must not replay its last run in the pass the result asks for.
+            craft::ui::runtime::frame::note_unsettled(ctx);
+        } else if budget.left.get() > 0 && (must || (old && !budget.only_must)) {
+            budget.left.set(budget.left.get().saturating_sub(1));
+            match &budget.background {
+                Some(cache) => {
+                    self.pending = stat_in_background(cache, path, self.generation, budget.focus, ctx);
+                    craft::ui::runtime::frame::note_unsettled(ctx);
+                }
+                None => self.disk = Some(stat(path, budget.focus)),
+            }
+        } else if must {
+            // The start screen replays its last run while nothing it shows changed: this asks for a run of its own.
+            craft::ui::runtime::frame::request_repaint(ctx);
+            *must_stat_waiting = true;
+        }
+        if self.disk.is_none() {
+            return Revision::of(&(self.generation, "not statted"));
         }
         match self.disk.as_ref().and_then(|d| d.seen) {
             Some((modified, len)) => Revision::of(&(self.generation, modified, len)),
@@ -97,7 +188,7 @@ impl Stamp {
 
     /// The web has no files to stat: the picture only follows its generation.
     #[cfg(target_arch = "wasm32")]
-    fn disk_revision(&mut self, _path: &str, _focus_gained: bool, _recheck: std::time::Duration) -> Revision {
+    fn disk_revision(&mut self, _path: &str, _budget: &StatBudget, _must_stat_waiting: &mut bool, _ctx: &egui::Context) -> Revision {
         Revision::of(&(self.generation, "web"))
     }
 }
@@ -106,28 +197,62 @@ impl Stamp {
 /// invalidates a path when its file is saved, removed from the list or pushed out of it.
 pub(crate) struct ThumbnailCache {
     stamps: HashMap<String, Stamp>,
+    /// A pass left a file waiting that must be statted, for lack of stats ([`STATS_PER_PASS`]).
+    must_stat_waiting: bool,
     /// How long a stat of a file on disk stays valid (`RECHECK_INTERVAL`; a test sets its own).
     recheck: std::time::Duration,
+    /// How many times the window has gained focus: every file is due a new stat after each.
+    focus: u64,
 }
 
 impl Default for ThumbnailCache {
     fn default() -> Self {
-        Self { stamps: HashMap::new(), recheck: RECHECK_INTERVAL }
+        Self { stamps: HashMap::new(), must_stat_waiting: false, recheck: RECHECK_INTERVAL, focus: 0 }
     }
 }
 
 impl ThumbnailCache {
     /// Invalidate the cached thumbnail for a single path (e.g. after save, open, or remove).
     pub(crate) fn invalidate(&mut self, path: &str) {
-        let stamp = self.stamps.entry(path.to_string()).or_default();
-        // The generation survives: it is what makes the next revision differ from the one the store holds.
-        *stamp = Stamp { generation: stamp.generation + 1, ..Stamp::default() };
+        self.stamps.entry(path.to_string()).or_default().next_generation();
+    }
+
+    /// The size of the file at `path` from its last stat, which the thumbnails' revision makes within each pass's stat
+    /// budget (#12234); `None` before that stat, when it is missing, and on the web, which has no files.
+    fn size(&self, path: &str) -> Option<u64> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.stamps.get(path)?.disk.as_ref()?.seen.map(|(_, len)| len)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = path;
+            None
+        }
+    }
+
+    /// The paths whose file on disk has been statted.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn statted(&self) -> Vec<&str> {
+        self.stamps.iter().filter(|(_, s)| s.disk.is_some()).map(|(p, _)| p.as_str()).collect()
+    }
+
+    /// Set how long a stat stays valid.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn set_recheck(&mut self, recheck: std::time::Duration) {
+        self.recheck = recheck;
+    }
+
+    /// How many statted files have not been statted since the window last gained focus.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn stale_since_focus(&self) -> usize {
+        self.stamps.values().filter(|s| s.disk.as_ref().is_some_and(|d| d.focus < self.focus)).count()
     }
 
     /// Clear all cached thumbnails (e.g. on Clear Recent Files).
     pub(crate) fn clear(&mut self) {
         for stamp in self.stamps.values_mut() {
-            *stamp = Stamp { generation: stamp.generation + 1, ..Stamp::default() };
+            stamp.next_generation();
         }
     }
 }
@@ -137,20 +262,45 @@ fn lock(cache: &Mutex<ThumbnailCache>) -> MutexGuard<'_, ThumbnailCache> {
 }
 
 /// The recent files' thumbnail source for one pass: the open documents (their live pictures), the shared version
-/// cache and whether the window gained focus this pass.
+/// cache and this pass's stat budget.
 pub(crate) struct RecentThumbs<'a> {
     docs: &'a [craft::ui::contract::Tracked<photocraft_engine::DocState>],
     cache: &'a Mutex<ThumbnailCache>,
     ctx: egui::Context,
-    focus_gained: bool,
+    budget: StatBudget,
+}
+
+/// The stats of files on disk one pass may still make. The web has no files to stat.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) struct StatBudget {
+    /// How many more files this pass may stat ([`STATS_PER_PASS`]).
+    left: Cell<usize>,
+    /// The last pass left a file waiting that must be statted: this one stats only such files.
+    only_must: bool,
+    /// How long a stat of a file on disk stays valid ([`ThumbnailCache`]'s `recheck`).
+    recheck: std::time::Duration,
+    /// The cache's focus count: a file statted at an earlier count is due.
+    focus: u64,
+    /// The cache the stats go into when threads make them (the app's `background_jobs`); without it the pass waits.
+    background: Option<Arc<Mutex<ThumbnailCache>>>,
 }
 
 /// The thumbnail source of this pass. The focus gain is the frame's own `WindowFocused(true)` event, which egui
-/// gives only to the frame's first pass: a second pass sees no gain and applies the stats the first pass wrote (a
-/// path is statted at most once per `RECHECK_INTERVAL`, or once on a focus gain).
+/// gives only to the frame's first pass: it is counted in the cache, so a file the pass could not stat stays due
+/// in the passes that follow, and a second pass applies the stats the first pass wrote (a path is statted at most
+/// once per `RECHECK_INTERVAL`, or once per focus gain).
 pub(crate) fn source<'a>(app: &'a PhotocraftApp, ctx: &egui::Context) -> RecentThumbs<'a> {
     let focus_gained = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true))));
-    RecentThumbs { docs: app.session.documents(), cache: &app.thumbnail_cache, ctx: ctx.clone(), focus_gained }
+    let (only_must, recheck, focus) = {
+        let mut cache = lock(&app.thumbnail_cache);
+        if focus_gained {
+            cache.focus += 1;
+        }
+        (std::mem::take(&mut cache.must_stat_waiting), cache.recheck, cache.focus)
+    };
+    let background = app.background_jobs.then(|| Arc::clone(&app.thumbnail_cache));
+    let budget = StatBudget { left: Cell::new(STATS_PER_PASS), only_must, recheck, focus, background };
+    RecentThumbs { docs: app.session.documents(), cache: &app.thumbnail_cache, ctx: ctx.clone(), budget }
 }
 
 /// The thumbnails the Home screen stores its pictures in.
@@ -170,15 +320,15 @@ impl ThumbSource<ThumbKey> for RecentThumbs<'_> {
         // The template previews are not PhotoCraft's: it lists none.
         let ThumbKey::Recent(path) = key else { return Revision::new(0) };
         let path = path.to_string_lossy();
-        let mut cache = lock(self.cache);
-        let recheck = cache.recheck;
-        let stamp = cache.stamps.entry(path.to_string()).or_default();
+        let mut guard = lock(self.cache);
+        let ThumbnailCache { stamps, must_stat_waiting, .. } = &mut *guard;
+        let stamp = stamps.entry(path.to_string()).or_default();
         // An open document's live picture wins over the file on disk.
         if let Some(st) = self.open_doc(&path) {
             let held = stamp.held_revision(st.revision, &self.ctx);
             return Revision::of(&(stamp.generation, held));
         }
-        stamp.disk_revision(&path, self.focus_gained, recheck)
+        stamp.disk_revision(&path, &self.budget, must_stat_waiting, &self.ctx)
     }
 
     fn render(&self, key: &ThumbKey, request: &ThumbRequest) -> ThumbRender {
@@ -189,11 +339,17 @@ impl ThumbSource<ThumbKey> for RecentThumbs<'_> {
             return ThumbRender::Ready(ColorImage::from_rgba_unmultiplied([rgba.width as usize, rgba.height as usize], &rgba.pixels));
         }
         // The size comes from the stat the revision was made from: the job decodes the file that stat saw. A missing
-        // file has none, and the web has no files to decode.
+        // file has none, and the web has no files to decode. While the stat of a new generation is out, a file that was
+        // there gets a job too: `Blank` would drop the picture the card holds. It may have been saved since, so that job
+        // (`len` is `None`) takes the size itself.
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(len) = lock(self.cache).stamps.get(&*path).and_then(|s| s.disk.as_ref()).and_then(|d| d.seen).map(|(_, len)| len) {
+        if let Some(len) = lock(self.cache).stamps.get(&*path).and_then(|s| match &s.disk {
+            Some(disk) => disk.seen.map(|(_, len)| Some(len)),
+            None => s.had_file.then_some(None),
+        }) {
             let path = path.into_owned();
             let job: ThumbJob = Box::new(move |_cancel| {
+                let Some(len) = len.or_else(|| std::fs::metadata(&path).ok().map(|m| m.len())) else { return Ok(LoadedPicture::Blank) };
                 Ok(match load_thumbnail_catching_panic(|| load_thumbnail_image_bounded(&path, len)) {
                     Some(img) => LoadedPicture::Image(img),
                     None => LoadedPicture::Blank,
@@ -205,10 +361,30 @@ impl ThumbSource<ThumbKey> for RecentThumbs<'_> {
     }
 }
 
-/// The first `cap` recent files, newest first as the app keeps them. PhotoCraft stores no opened or created
-/// times, so the start screen's dates stay empty.
+/// The first `cap` recent files, newest first as the app keeps them, with when each was last opened or saved, its format and its
+/// size for the list's columns. A file opened before open times were kept has no time, one whose extension PhotoCraft
+/// does not name shows the extension, and a missing file has no size. PhotoCraft keeps no created times.
 pub(crate) fn recent_files(app: &PhotocraftApp, cap: usize) -> Vec<RecentFile> {
-    app.ui.recent_files.iter().take(cap).map(|p| RecentFile::new(PathBuf::from(p), crate::file_open::display_name(p))).collect()
+    let opened = &app.session.prefs().file_handling.recent_opened;
+    let cache = lock(&app.thumbnail_cache);
+    app.ui
+        .recent_files
+        .iter()
+        .take(cap)
+        .map(|p| {
+            let mut file = RecentFile::new(PathBuf::from(p), crate::file_open::display_name(p));
+            if let Some(&at) = opened.get(p) {
+                file = file.opened(at);
+            }
+            if let Some(kind) = Path::new(p).extension().and_then(|ext| ext.to_str()).and_then(crate::file_dialog::format_name) {
+                file = file.kind(tl!(kind));
+            }
+            if let Some(size) = cache.size(p) {
+                file = file.size(size);
+            }
+            file
+        })
+        .collect()
 }
 
 /// Run the start screen's `action` when it is a recent-file or Open action, and report whether it was one. New,
@@ -437,8 +613,8 @@ fn load_thumbnail_image_bounded(path: &str, file_len: u64) -> Option<ColorImage>
                     return downsample_rgba(rgba.width(), rgba.height(), rgba.data(), 256);
                 }
             }
-        } else if let Ok(bytes) = std::fs::read(std_path)
-            && let Ok(Some(png_bytes)) = photocraft_format::read_thumbnail(&bytes)
+        } else if let Ok(file) = std::fs::File::open(std_path)
+            && let Ok(Some(png_bytes)) = photocraft_format::read_thumbnail_seekable(file, MAX_THUMBNAIL_FILE_SIZE)
             && let Ok(img) = photocraft_codecs::decode_with(&png_bytes, &decode_opts)
         {
             let rgba = img.convert(photocraft_codecs::ChannelLayout::Rgba, photocraft_codecs::SampleType::U8);
@@ -474,7 +650,7 @@ fn open_recent_gate(app: &PhotocraftApp, path: &str) -> Result<(), String> {
     }
     // The Home list is File › Open Recent's first entries, so the card's index there is its id.
     let i = app.ui.recent_files.iter().position(|p| p == path).ok_or_else(|| "no such recent file".to_string())?;
-    authorize(&format!("file.openRecent.{i}"), &serde_json::json!({}))
+    authorize(&format!("file.openRecent.{i}"), &serde_json::json!({})).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -532,10 +708,12 @@ mod tests {
         std::fs::write(&path, flat_png([20, 60, 100, 255])).unwrap();
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.background_jobs = true;
-        app.push_recent(&path.to_string_lossy());
+        let path_string = path.to_string_lossy().into_owned();
+        app.push_recent(&path_string);
         let key = ThumbKey::Recent(path);
         let (mut frames, jobs) = manual_recent_thumbnails(&app);
 
+        wait_for_stat(&app, &path_string);
         assert!(matches!(recent_thumbnail_pass(&app, &mut frames, &key), craft::ui::primitives::TextureState::Loading { stand_in: None, .. }));
         assert_eq!(jobs.waiting(), 1, "the real source returned a background decoder, rather than decoding inline");
         assert!(jobs.run_next(), "the queued decoder actually ran to completion");
@@ -543,6 +721,26 @@ mod tests {
         let state = recent_thumbnail_pass(&app, &mut frames, &key);
         assert_recent_picture(&mut frames, state, [20, 60, 100, 255]);
         assert!(!jobs.run_next(), "the ready picture starts no duplicate job");
+
+        // A save invalidates twice. While the new stat is out the card keeps its picture, and the decode reads the file
+        // as it is now. `pending` stands for a stat that has not come back.
+        std::fs::write(&path_string, flat_png([20, 100, 60, 255])).unwrap();
+        for _ in 0..2 {
+            lock(&app.thumbnail_cache).invalidate(&path_string);
+        }
+        lock(&app.thumbnail_cache).stamps.get_mut(&path_string).unwrap().pending = true;
+        assert!(matches!(recent_thumbnail_pass(&app, &mut frames, &key), craft::ui::primitives::TextureState::Loading { stand_in: Some(_), .. }));
+        assert!(jobs.run_next(), "the decoder runs without the stat");
+        let state = recent_thumbnail_pass(&app, &mut frames, &key);
+        assert_recent_picture(&mut frames, state, [20, 100, 60, 255]);
+
+        // The stat lands: the picture is made once more, over the one already there.
+        lock(&app.thumbnail_cache).stamps.get_mut(&path_string).unwrap().pending = false;
+        wait_for_stat(&app, &path_string);
+        assert!(matches!(recent_thumbnail_pass(&app, &mut frames, &key), craft::ui::primitives::TextureState::Loading { stand_in: Some(_), .. }));
+        assert!(jobs.run_next());
+        let state = recent_thumbnail_pass(&app, &mut frames, &key);
+        assert_recent_picture(&mut frames, state, [20, 100, 60, 255]);
         assert!(thumbnails(app.ctx()).shutdown(std::time::Duration::from_secs(2)), "the completed loader has no running work");
     }
 
@@ -559,18 +757,20 @@ mod tests {
         let key = ThumbKey::Recent(path);
         let (mut frames, jobs) = manual_recent_thumbnails(&app);
 
+        wait_for_stat(&app, &path_string);
         assert!(matches!(recent_thumbnail_pass(&app, &mut frames, &key), craft::ui::primitives::TextureState::Loading { .. }));
         let before = revision_of(&app, &path_string);
         assert!(jobs.run_next(), "finish the actual decoder before invalidation and before its result is uploaded");
         assert_eq!(jobs.waiting(), 0);
         lock(&app.thumbnail_cache).invalidate(&path_string);
         assert_ne!(before, revision_of(&app, &path_string), "invalidation must change the real source's revision");
+        wait_for_stat(&app, &path_string);
         // Check invalidation with unchanged metadata first, then make stale and fresh decoder pixels distinct.
         std::fs::write(&path_string, flat_png([20, 100, 60, 255])).unwrap();
         // The revision read above statted the old file. Let that stat expire and read the new file now, so no
         // stat between the passes below changes the revision under the replacement decoder (#18011).
         std::thread::sleep(RECHECK_INTERVAL);
-        revision_of(&app, &path_string);
+        wait_for_stat(&app, &path_string);
 
         // The former picture may be a stand-in, but it cannot satisfy the invalidated revision as Ready.
         assert!(
@@ -584,6 +784,60 @@ mod tests {
         assert_eq!(jobs.waiting(), 0);
         assert!(!jobs.run_next());
         assert!(thumbnails(app.ctx()).shutdown(std::time::Duration::from_secs(2)), "both decoder jobs have terminated");
+    }
+
+    /// Have the file at `path` statted when it is due, and wait for the thread that does it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn wait_for_stat(app: &PhotocraftApp, path: &str) {
+        revision_of(app, path);
+        while lock(&app.thumbnail_cache).stamps[path].pending {
+            std::thread::yield_now();
+        }
+    }
+
+    /// #14027: a stat can take 20 s on a network share that is off, so Home goes on without its result.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn home_does_not_wait_for_the_stat_of_a_recent_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("recent.png");
+        std::fs::write(&file, flat_png([20, 60, 100, 255])).unwrap();
+        let path = file.to_str().unwrap();
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = true;
+        let ctx = app.ctx().clone();
+        let budget = source(&app, &ctx).budget;
+
+        // The test holds the cache, so no stat can finish before the revisions are read.
+        let mut cache = lock(&app.thumbnail_cache);
+        let stamp = cache.stamps.entry(path.to_owned()).or_default();
+        let waiting = stamp.disk_revision(path, &budget, &mut false, &ctx);
+        assert!(stamp.disk.is_none() && stamp.pending, "the pass goes on while the stat is out");
+        assert_eq!(stamp.disk_revision(path, &budget, &mut false, &ctx), waiting);
+        assert_eq!(budget.left.get(), STATS_PER_PASS - 1, "a file is statted once at a time");
+        cache.invalidate(path);
+        drop(cache);
+
+        wait_for_stat(&app, path);
+        let cache = lock(&app.thumbnail_cache);
+        assert_eq!(cache.stamps[path].generation, 1);
+        let old_len = std::fs::metadata(&file).unwrap().len();
+        assert_eq!(cache.size(path), Some(old_len), "the result arrives");
+
+        // A stat that finishes after its path was invalidated is not written; the stat of the new generation stands.
+        // The test holds the cache from before the stat runs, so the thread can only wait at the lock once its stat is made.
+        let mut cache = cache;
+        let generation = cache.stamps[path].generation;
+        let (stat_made, stat_is_made) = std::sync::mpsc::channel();
+        let stale = spawn_stat(&app.thumbnail_cache, path, generation, 0, &ctx, move || stat_made.send(()).unwrap());
+        stat_is_made.recv().unwrap();
+        std::fs::write(&file, vec![0u8; old_len as usize + 10]).unwrap();
+        cache.invalidate(path);
+        drop(cache);
+        stale.unwrap().join().unwrap();
+        assert!(lock(&app.thumbnail_cache).stamps[path].disk.is_none(), "the stale stat leaves the new generation alone");
+        wait_for_stat(&app, path);
+        assert_eq!(lock(&app.thumbnail_cache).size(path), Some(old_len + 10), "the stat of the new generation stands");
     }
 
     /// The thumbnail source of a fresh pass over `app`.

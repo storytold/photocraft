@@ -24,7 +24,7 @@ use super::textures::texture_buffer;
 use craft::behavior::CanvasView;
 
 use super::display::{LiveProposal, display_doc_live};
-use super::{canvas_display, damage_since, effect_reach, texture_key, visible_doc_rect};
+use super::{canvas_display, damage_since, texture_key, visible_doc_rect};
 use crate::PhotocraftApp;
 
 /// Document pixels per page side at the page's reduction.
@@ -325,7 +325,7 @@ impl Stream {
         }
     }
 
-    /// Window `view` is about to show `wanted` (call before [`Self::update`] in its frame).
+    /// Canvas `view` (its id's value) is about to show `wanted` (call before [`Self::update`] in its frame).
     pub fn view(&mut self, view: u64, wanted: &[PageId]) {
         self.views.insert(view, (self.clock + 1, wanted.to_vec()));
     }
@@ -616,20 +616,19 @@ fn render(
 }
 
 /// Draw document `idx` from viewport pages when its texture set doesn't fit the GPU canvas
-/// budget: true when the view should paint [`stream_key`] with the GPU canvas.
-pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, view: &CanvasView, zoom: f32, live: LiveProposal<'_>) -> bool {
+/// budget: true when the view should paint [`stream_key`] with the GPU canvas. `canvas` names the canvas that draws it
+/// (its id's value): each canvas's wanted pages are kept apart, so two canvases of one document in one viewport (two
+/// panes of its views) do not cancel each other's pages.
+pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, canvas: u64, view: &CanvasView, zoom: f32, live: LiveProposal<'_>) -> bool {
     let Some(gpu) = app.gpu.clone() else { return false };
-    if app.ui.view.pattern_preview || gpu.fault().is_some() {
+    // View › Pixel Art Preview needs the document's own pixels zoomed out, which reduced pages average: the CPU canvas
+    // draws a document too large for its texture set then, its reduced textures sampled (#9831).
+    if app.ui.view.pattern_preview || app.ui.view.pixel_art_preview || gpu.fault().is_some() {
         return false;
     }
-    let Some((revision, last_damage, id, size)) = app.session.documents().get(idx).map(|st| {
-        (
-            st.revision,
-            (st.damage_from(), st.last_damage.map(|r| if r.is_empty() { r } else { r.inflate(effect_reach(&st.doc.layers)) })),
-            st.doc.id,
-            st.doc.size,
-        )
-    }) else {
+    let Some((revision, last_damage, id, size)) =
+        app.session.documents().get(idx).map(|st| (st.revision, super::textures::committed_damage(st), st.doc.id, st.doc.size))
+    else {
         return false;
     };
     let size = [size.width, size.height];
@@ -692,7 +691,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, vie
     app.navigator_gpu.remove(&id);
     crate::render_path::note(app, id.0, crate::render_path::Path::Gpu { full: true });
     let stream = app.streams.entry(id).or_default();
-    stream.view(ctx.viewport_id().0.value(), &wanted);
+    stream.view(canvas, &wanted);
     let tx = stream.tx.clone();
     stream.update(&wanted, faithful, |page, epoch, exact, cancel, region| {
         spawn(ctx, tx.clone(), doc.clone(), display.clone(), (page, epoch, exact, region), cancel)

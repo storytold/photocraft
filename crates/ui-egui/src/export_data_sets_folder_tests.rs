@@ -103,5 +103,6 @@ fn direct_engine_calls_still_require_dir_and_other_exports_keep_their_default_fo
     h.run_steps(4);
     let modal = h.get_by_role(Role::Dialog);
     assert_eq!(modal.get_by_role_and_label(Role::TextInput, "Destination").accesskit_node().value().as_deref(), Some(saved.path().to_string_lossy().as_ref()));
-    assert!(!modal.get_by_role_and_label(Role::Button, "OK").accesskit_node().is_disabled());
+    // Layers to Files confirms with Run (#13971).
+    assert!(!modal.get_by_role_and_label(Role::Button, "Run").accesskit_node().is_disabled());
 }

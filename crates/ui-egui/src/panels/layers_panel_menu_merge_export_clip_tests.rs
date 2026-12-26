@@ -11,6 +11,7 @@ use crate::shortcuts::shortcut_label;
 
 fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    crate::layers_panel_nodes::full_layer_menus(&mut app);
     app.run("file.new", json!({"width": 32, "height": 24, "background": "white"})).unwrap();
     app
 }
@@ -99,4 +100,15 @@ fn release_clipping_mask_shows_the_clipping_key() {
     });
     assert!(shown.is_some(), "Release Clipping Mask shows a key");
     assert_eq!(shown, shortcut_label(&app, "layer.createClippingMask"));
+}
+
+/// The panel's New Layer… greys with the Layer menu's in Indexed Color (#24209), so choosing it can't end in an error.
+#[test]
+fn new_layer_greys_as_the_layer_menu_does() {
+    let enabled = |app: &PhotocraftApp| command_states(app).into_iter().find(|(c, _)| c.id == "layer.new.layer").map(|(_, s)| s.is_enabled());
+    let mut app = app();
+    assert_eq!(enabled(&app), Some(true));
+    app.run("image.mode.indexedColor", json!({})).unwrap();
+    assert!(!crate::menus::is_enabled(&app, "layer.new.layer"), "the Layer menu greys New Layer… in Indexed Color");
+    assert_eq!(enabled(&app), Some(false));
 }
