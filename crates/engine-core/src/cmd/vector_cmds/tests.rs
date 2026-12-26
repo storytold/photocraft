@@ -1690,6 +1690,49 @@ fn arrowhead_dimensions_take_the_field_ranges() {
     assert!(matches!(sh.live, Some(LiveShape::ArrowLine { weight, .. }) if weight == 0.0), "{:?}", sh.live);
 }
 
+/// #33235: the arrowhead sizes a line end's drag commits ("Transform Path"): a length scaled past 50,000 px is kept, and
+/// a disabled arrowhead's sizes under 0.1 px stay as they are. Another step name holds explicit lengths to the range.
+#[test]
+fn a_line_end_drag_commits_the_scaled_arrowhead_sizes() {
+    let mut s = session(160, 120, 8);
+    let sizes = |s: &Session, id: u64| match s.active().unwrap().doc.layer(LayerId(id)).map(|l| &l.content) {
+        Some(LayerContent::Shape(sh)) => match sh.live {
+            Some(LiveShape::ArrowLine { width, length, .. }) => (width, length),
+            _ => panic!("expected a live arrow: {:?}", sh.live),
+        },
+        _ => panic!("expected a shape layer"),
+    };
+    let created = s
+        .execute("shape.create", json!({"kind": "line", "from": [10, 20], "to": [110, 20], "arrowEnd": true, "arrowWidth": 20, "arrowLength": 50_000}))
+        .unwrap();
+    let id = created["layer"].as_u64().unwrap();
+    let longer = json!({"layer": id, "from": [10, 20], "to": [210, 20], "arrowLength": 100_000});
+    assert!(s.execute("shape.edit", longer.clone()).is_err(), "an explicit length stays within the range");
+    let mut dragged = longer.clone();
+    dragged["stepName"] = json!("Transform Path");
+    s.execute("shape.edit", dragged).unwrap();
+    assert_eq!(sizes(&s, id), (20.0, 100_000.0));
+    let mut under = longer;
+    under["stepName"] = json!("Transform Path");
+    under["arrowLength"] = json!(0.05);
+    assert!(s.execute("shape.edit", under).is_err(), "not under the 0.1 px the field takes");
+
+    let created = s
+        .execute(
+            "shape.create",
+            json!({"kind": "line", "from": [10, 20], "to": [110, 20], "arrowStart": false, "arrowEnd": false, "arrowWidth": 0.1, "arrowLength": 0.1}),
+        )
+        .unwrap();
+    let id = created["layer"].as_u64().unwrap();
+    s.execute("shape.edit", json!({"layer": id, "transform": [0.5, 0, 0, 0.5, 0, 0]})).unwrap();
+    assert_eq!(sizes(&s, id), (0.05, 0.05));
+    s.execute("shape.edit", json!({"layer": id, "from": [5, 10], "to": [80, 10], "stepName": "Transform Path"})).unwrap();
+    assert_eq!(sizes(&s, id), (0.05, 0.05));
+    // Turning an arrowhead on takes the sizes to the minimum.
+    s.execute("shape.edit", json!({"layer": id, "arrowEnd": true})).unwrap();
+    assert_eq!(sizes(&s, id), (0.1, 0.1));
+}
+
 /// Concavity takes -50..50 % (#13258); a shape saved with the old 0..100 range still edits.
 #[test]
 fn arrow_concavity_takes_minus_fifty_to_fifty() {

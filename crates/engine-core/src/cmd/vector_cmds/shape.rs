@@ -358,8 +358,12 @@ pub fn line_end_dragged(live: &LiveShape, moves_to: bool, at: [f64; 2], centred:
         LiveShape::ArrowLine { from, to, start, end, length: head, .. } => {
             (*from, *to) = (point(first), point(first + new));
             if *start || *end {
-                // The sizes `shape.edit` takes.
-                *head = (*head * scale).clamp(0.1, 50_000.0);
+                // Scaled like a box transform scales it, so past 50,000 px too; `shape.edit` takes it under the
+                // "Transform Path" step name. Never under the 0.1 px it takes.
+                *head = (*head * scale).max(0.1);
+                if !head.is_finite() {
+                    return None;
+                }
             }
         }
         _ => return None,
@@ -932,7 +936,24 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
             let kind = kind.ok_or_else(|| bad(CMD, "this shape has no live-shape parameters; pass `kind` or `path`"))?;
             // Explicit radii on a plain rectangle keep it a (now rounded) rectangle.
             let kind = if kind == "rect" && radii(p).is_some_and(|r| r.iter().any(|v| *v > 0.0)) { "roundedRect".to_string() } else { kind };
-            let l = live_from_params(CMD, &kind, p, sh.live.as_ref())?;
+            // A line end's drag (the "Transform Path" step) sends the arrowhead length it scaled with the line, which
+            // may pass the 50,000 px an explicit length is held to, as a box transform's scaling may. It is taken
+            // as it is, from 0.1 px, and the rest of the edit is checked as usual.
+            let scaled_length = (label == crate::transform_cmds::TRANSFORM_PATH && matches!(sh.live, Some(LiveShape::ArrowLine { .. })))
+                .then(|| p.get("arrowLength").and_then(Value::as_f64).filter(|v| v.is_finite() && *v >= 0.1))
+                .flatten();
+            let mut l = if scaled_length.is_some() {
+                let mut rest = p.clone();
+                if let Some(o) = rest.as_object_mut() {
+                    o.remove("arrowLength");
+                }
+                live_from_params(CMD, &kind, &rest, sh.live.as_ref())?
+            } else {
+                live_from_params(CMD, &kind, p, sh.live.as_ref())?
+            };
+            if let (Some(len), LiveShape::ArrowLine { length, .. }) = (scaled_length, &mut l) {
+                *length = len;
+            }
             // A transformed live shape's path may carry nonuniform corner scaling
             // that its scalar radii cannot represent. Re-entering unchanged values
             // must not regenerate the outline and silently discard that geometry.
