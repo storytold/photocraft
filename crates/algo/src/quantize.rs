@@ -609,6 +609,8 @@ pub enum BitmapMethod {
     /// Error diffusion over tones roughened by seeded noise, so flat areas come out grainy
     /// instead of in regular worms and checkerboards. Black and white are not roughened.
     GrainDiffusion,
+    /// The same grain with a caller-provided seed for the entire conversion.
+    SeededGrainDiffusion(u32),
     /// Halftone screen: lines per pixel-cell size, angle in degrees, dot shape.
     Halftone {
         cell: f32,
@@ -676,8 +678,8 @@ enum StripKind<'a> {
     /// Floyd–Steinberg: the error each pixel of the last converted row passes down.
     Diffusion {
         errs: Vec<f32>,
-        /// Peak-to-peak noise added to the grays before diffusing; 0 is plain Floyd–Steinberg.
-        grain: f32,
+        /// A grain seed shared across strips, or plain Floyd–Steinberg.
+        grain_seed: Option<u32>,
     },
     /// The spot function's values over a cell, sorted (its CDF ranks coverage by tone).
     Halftone {
@@ -700,8 +702,9 @@ impl<'a> BitmapStrips<'a> {
         let kind = match method {
             BitmapMethod::Threshold => StripKind::Threshold,
             BitmapMethod::Pattern => StripKind::Pattern,
-            BitmapMethod::Diffusion => StripKind::Diffusion { errs: Vec::new(), grain: 0.0 },
-            BitmapMethod::GrainDiffusion => StripKind::Diffusion { errs: Vec::new(), grain: DIFFUSION_GRAIN },
+            BitmapMethod::Diffusion => StripKind::Diffusion { errs: Vec::new(), grain_seed: None },
+            BitmapMethod::GrainDiffusion => StripKind::Diffusion { errs: Vec::new(), grain_seed: Some(11) },
+            BitmapMethod::SeededGrainDiffusion(seed) => StripKind::Diffusion { errs: Vec::new(), grain_seed: Some(seed) },
             BitmapMethod::Halftone { cell, angle, shape } => {
                 let (sin, cos) = angle.to_radians().sin_cos();
                 // Rank the spot function over the cell so coverage is proportional to the tone.
@@ -743,15 +746,14 @@ impl<'a> BitmapStrips<'a> {
                     *v = if *v > bayer8(x, y0 + r) + 0.5 { 1.0 } else { 0.0 };
                 }
             }),
-            StripKind::Diffusion { errs, grain } => {
-                let grain = *grain;
-                if grain > 0.0 {
+            StripKind::Diffusion { errs, grain_seed } => {
+                if let Some(seed) = *grain_seed {
                     // Seeded by image position, so strips join without a seam.
                     crate::par::chunks_mut(gray, w, par, |r, row| {
                         for (x, v) in row.iter_mut().enumerate() {
                             // The margin keeps a white that rounds to just under 1 solid.
                             if *v > 1e-4 && *v < 1.0 - 1e-4 {
-                                *v += (hash01(x, y0 + r, 11) - 0.5) * grain;
+                                *v += (hash01(x, y0 + r, seed) - 0.5) * DIFFUSION_GRAIN;
                             }
                         }
                     });

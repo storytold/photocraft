@@ -909,6 +909,26 @@ fn bitmap_pixels(d: &Document) -> Vec<f32> {
 }
 
 #[test]
+fn bitmap_diffusion_draws_new_grain_but_redo_restores_the_original_dots() {
+    let mut s = session(128, 300, 8, "grayscale");
+    let gray = 128.0 / 255.0;
+    paint(&mut s, |_, _| [gray, gray, gray, 1.0]);
+    let convert = |s: &mut Session| {
+        s.execute("image.mode.bitmap", json!({"method": "diffusion"})).unwrap();
+        let pixels = bitmap_pixels(doc(s));
+        let mean = pixels.iter().sum::<f32>() / pixels.len() as f32;
+        assert!((mean - gray).abs() <= 3.0 / 255.0);
+        pixels
+    };
+    let first = convert(&mut s);
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(bitmap_pixels(doc(&s)) == first);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(convert(&mut s) != first);
+}
+
+#[test]
 fn bitmap_in_bands_matches_one_full_canvas_conversion() {
     // #8477: 300 rows cross a 256-row compositor band. Diffusion carries its error across the
     // band edge, and pattern, halftone and custom
@@ -921,10 +941,11 @@ fn bitmap_in_bands_matches_one_full_canvas_conversion() {
     });
     // Three pattern rows do not divide the 256-row band: restarting at its edge changes the result.
     add_pattern(&mut s, "Cells", 3, 3, &[10, 200, 90, 250, 150, 40, 70, 220, 120]);
+    let grain_seed = 37;
     let cases = [
         ("threshold", None, Some(BitmapMethod::Threshold)),
         ("pattern", None, Some(BitmapMethod::Pattern)),
-        ("diffusion", None, Some(BitmapMethod::GrainDiffusion)),
+        ("diffusion", None, Some(BitmapMethod::SeededGrainDiffusion(grain_seed))),
         ("halftone", Some(53.0), None),
         ("customPattern", None, None),
     ];
@@ -939,7 +960,7 @@ fn bitmap_in_bands_matches_one_full_canvas_conversion() {
         if method == "customPattern" {
             p["pattern"] = json!("Cells");
         }
-        bitmap_in_bands(&mut s, &p, 256).unwrap();
+        bitmap_in_bands(&mut s, &p, 256, grain_seed).unwrap();
         let want = match method {
             "halftone" => {
                 let cell = (before.resolution_dpi / 53.0).max(2.0);

@@ -68,3 +68,20 @@ fn the_preview_keeps_the_canvas_size() {
     assert_eq!((shown.size.width, shown.size.height), (40, 20));
     assert_eq!(shown.mode, photocraft_color::ColorMode::Bitmap);
 }
+
+#[test]
+fn diffusion_preview_and_confirmation_share_the_dialog_seed() {
+    use craft::ui::patterns::form_dialogs::HostedParamDialog;
+
+    let mut app = app(72.0, 8);
+    app.run("edit.fill", json!({"contents": "color", "color": "#808080"})).unwrap();
+    let id = open(&mut app);
+    let dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap();
+    let params = crate::filter_dialog::command_params(COMMAND, dialog.fields());
+    assert!(params["seed"].as_f64().is_some());
+    let st = app.session.active().unwrap();
+    let shown = crate::filter_dialog::preview_document(&st.doc, st.active_layer, COMMAND, &params, 1).unwrap();
+    confirm(&mut app, id);
+    let applied = &app.session.active().unwrap().doc;
+    assert_eq!(shown.layers[0].surface().unwrap().read_region(shown.bounds()), applied.layers[0].surface().unwrap().read_region(applied.bounds()));
+}
