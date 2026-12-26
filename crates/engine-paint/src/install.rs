@@ -82,7 +82,8 @@ pub fn register(install: &mut Install) {
             return crate::redeye_cmds::target_refusal(s, params);
         }
         let refusal = match id {
-            // After the mode and target refusals, a locked layer before a generative one, as the commands do.
+            // After the mode and target refusals, a locked layer before a generative one, as the commands do. Both come
+            // ahead of the Magic Eraser's one-colour-channel refusal, which skips such a layer (#34065).
             "paint.magicEraser" => match s.active().and_then(|st| crate::eraser_cmds::magic_eraser_refusal(&st.doc)) {
                 Some(why) => Some(why),
                 None => return crate::eraser_cmds::target_layer_refusal(s, params).map_or(Ok(()), Err),
