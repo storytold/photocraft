@@ -123,3 +123,20 @@ fn more_unreadable_files_than_cells_still_give_one_blank_sheet() {
     assert!(sheets[0].is_empty());
     assert_eq!(r["errors"].as_array().unwrap().len(), 5);
 }
+
+#[test]
+fn a_folder_of_only_unreadable_files_keeps_its_own_white_sheet_when_grouped_by_folder() {
+    let dir = folder("cs-grouped-bad", &["a_good"], &[]);
+    let sub = format!("{dir}/b_folder");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(format!("{sub}/x_bad.png"), "not an image").unwrap();
+    std::fs::write(format!("{sub}/y_bad.png"), "not an image").unwrap();
+    let mut s = crate::session();
+    let p = json!({"input": dir, "groupByFolder": true, "units": "pixels", "width": 400, "height": 400, "resolution": 72, "columns": 2, "rows": 2,
+        "caption": false, "flatten": false});
+    let r = s.execute("file.automate.contactSheetII", p).unwrap();
+    assert_eq!((r["pages"].as_u64(), r["images"].as_u64()), (Some(2), Some(1)), "{r}");
+    let failed: Vec<&str> = r["errors"].as_array().unwrap().iter().map(|e| e["file"].as_str().unwrap()).collect();
+    assert_eq!(failed.len(), 2, "{r}");
+    assert!(failed.iter().all(|f| f.contains("b_folder")), "{r}");
+}

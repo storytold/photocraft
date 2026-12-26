@@ -1294,6 +1294,12 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
         if open.take().is_some() {
             contact_sheet_finish(s, flatten)?;
         }
+        // With several lists (one per folder) each one that has files starts its own sheet, readable or not.
+        if groups.len() > 1 && !group.is_empty() {
+            open = Some(contact_sheet_new(s, docs.len() + 1, [pw, ph], &mode, depth, res)?);
+            docs.push(s.active_index().ok_or(EngineError::NoDocument)?);
+            on_sheet = 0;
+        }
         for path in group {
             let source = read_file(path).and_then(|bytes| import(&file_name(path), &bytes));
             let src = match source {
