@@ -745,6 +745,8 @@ impl CanvasStep {
                 if crate::perspective_crop_cmds::is_rectangle(corners) {
                     draw_rectangles(doc, area);
                 }
+                // A knockout layer reaches down to the Background, which the steps before took its locks from.
+                lock_background(doc, background, true);
                 let merged = photocraft_compose::composite_to_surface(doc, area, doc.pixel_format(), None);
                 let mut layer = Layer::new("Layer 0", LayerContent::Raster(merged));
                 layer.id = background.unwrap_or(layer.id);
@@ -817,6 +819,9 @@ fn read(s: &mut Session, p: &Value) -> Result<Value> {
 fn open(s: &mut Session, _: &Value) -> Result<Value> {
     let before = s.before_image()?;
     let mut doc = (*before).clone();
+    // View and tool state of the opened file, not its picture.
+    doc.selection = None;
+    doc.quick_mask = None;
     let knocks_out = doc.walk().iter().any(|(_, _, l)| l.advanced.knockout != Knockout::None);
     if !knocks_out && s.active().is_some_and(|st| !Arc::ptr_eq(st.opened_document(), &before)) {
         // Its Background can have transparent area by now, which only a normal layer has. A knockout layer needs it to stay
