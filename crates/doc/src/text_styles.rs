@@ -233,7 +233,13 @@ impl TextStyles {
     /// The local overrides of a run (attributes that differ from its styles).
     pub fn char_overrides(&self, run: &CharStyle, para: Option<u32>, default_family: &str) -> StyleAttrs {
         let base = self.resolve_char(para, run.style_sheet, default_family);
-        diff_attrs(run, &base)
+        let mut overrides = diff_attrs(run, &base);
+        // CharStyle can spell the default family either as an empty string or by name.
+        let is_default = |family: &str| family.is_empty() || family == default_family;
+        if is_default(&run.font_family) && is_default(&base.font_family) {
+            overrides.remove("font_family");
+        }
+        overrides
     }
 
     /// The local overrides of a paragraph.
@@ -336,6 +342,26 @@ mod tests {
         // Clearing the character style keeps overrides on the paragraph basis.
         let r = new.restyle_char(&old, &run, None, None, None, "Inter");
         assert_eq!((r.size_pt, r.italic, r.underline, r.style_sheet), (12.0, true, false, None));
+    }
+
+    #[test]
+    fn default_family_follows_a_new_style_but_a_local_font_stays() {
+        let old = TextStyles::default();
+        let mut run = CharStyle::default();
+        assert!(old.char_overrides(&run, None, "Inter").is_empty());
+
+        let mut new = styles();
+        new.char_style_mut(1).unwrap().attrs.insert("font_family".into(), json!("Noto Sans"));
+        run.italic = true;
+        let styled = new.restyle_char(&old, &run, None, None, Some(1), "Inter");
+        assert_eq!(styled.font_family, "Noto Sans");
+        assert!(styled.italic);
+
+        run.font_family = "Georgia".into();
+        assert_eq!(new.restyle_char(&old, &run, None, None, Some(1), "Inter").font_family, "Georgia");
+        // Choosing the default over a named family is itself a local override.
+        let reset = CharStyle { font_family: String::new(), ..styled };
+        assert!(new.char_overrides(&reset, None, "Inter").contains_key("font_family"));
     }
 
     #[test]
