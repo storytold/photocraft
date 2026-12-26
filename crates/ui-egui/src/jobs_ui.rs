@@ -581,6 +581,14 @@ fn start_save_typed(
     use photocraft_engine::EngineError;
     use photocraft_engine::error::AutomationErrorCode;
     let st = app.session.active().ok_or_else(|| EngineError::Automation { code: AutomationErrorCode::NoDocument, message: "no document".into() })?;
+    // Same preview lifetime as Export As: a cancelled open leaves the preview flagged until
+    // the next frame closes it, after its worker has left `jobs.running`.
+    if st.preview {
+        return Err(EngineError::Automation {
+            code: AutomationErrorCode::CommandDisabled,
+            message: "This document is still a preview; wait for it to finish opening or close it".into(),
+        });
+    }
     if let Some(j) = app.session.job_on(st.doc.id) {
         // The engine's wording for a command refused while a job runs.
         return Err(EngineError::Automation {

@@ -217,6 +217,13 @@ fn cancelling_the_open_closes_its_preview() {
     assert!(cancel(&mut app, job));
     // The preview stays a tab until the next frame takes the job's end, and still says what it is.
     assert_eq!(app.session.execute("document.inspect", json!({"document": 1})).unwrap()["preview"], json!(true));
+    // Its worker already left `jobs.running`, so the export guard must refuse on the preview
+    // flag itself, before the next tick closes the preview.
+    assert!(app.session.jobs().is_empty());
+    let dialog_error = crate::export_dialog::open(&mut app).expect_err("a cancelled preview cannot open Export As");
+    assert!(dialog_error.contains("still a preview"), "{dialog_error}");
+    let replay_error = crate::export_dialog::replay(&mut app, &json!({"path": "preview.png", "format": "png"})).unwrap_err();
+    assert_eq!(replay_error, dialog_error, "replay applies the same document state");
     until_opened(&mut app);
     assert_eq!(app.session.documents().len(), 1);
     assert!(app.jobs.previews.is_empty() && app.session.jobs().is_empty());

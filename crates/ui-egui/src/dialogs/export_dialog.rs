@@ -707,9 +707,14 @@ fn source_document(app: &PhotocraftApp, f: &Map<String, Value>) -> Result<Arc<Do
     source_document_from(Arc::clone(active_export_document(app)?), f)
 }
 
-/// Only completed documents can be exported. A progressive RAW preview is locked by its open job.
+/// Only completed documents can be exported. A progressive RAW preview is locked by its open job,
+/// and stays refused after cancellation until the next frame closes it: `preview` is the document's
+/// own state, so the refusal does not depend on the worker still being listed.
 fn active_export_document(app: &PhotocraftApp) -> Result<&Arc<Document>, String> {
     let st = app.session.active().ok_or("no document")?;
+    if st.preview {
+        return Err("This document is still a preview; wait for it to finish opening or close it".to_string());
+    }
     if let Some(job) = app.session.job_on(st.doc.id) {
         return Err(format!("“{}” is still running on this document; wait for it to finish or cancel it (Esc)", job.label));
     }
