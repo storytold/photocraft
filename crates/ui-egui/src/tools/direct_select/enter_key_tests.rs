@@ -1,5 +1,7 @@
-//! #13208: bare Enter ends a saved path's idle Direct Selection anchor selection, without an edit.
+//! #13208, #33499: bare Enter ends an idle Direct Selection anchor selection and puts the saved path or Work Path away,
+//! without an edit.
 
+use craft::draw::ui::paths::PathsEvent;
 use egui::{Key, Modifiers};
 use photocraft_doc::vector::Path;
 use serde_json::json;
@@ -39,6 +41,12 @@ fn steps(app: &PhotocraftApp) -> usize {
     app.session.active().unwrap().history.entries().len()
 }
 
+fn drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2]) {
+    testing::press(app, from, Modifiers::NONE);
+    testing::move_to(app, to, Modifiers::NONE);
+    testing::release(app, to, Modifiers::NONE);
+}
+
 #[test]
 fn enter_clears_saved_path_anchors_and_target_without_history_or_revealing_work_path() {
     let mut app = app("Outline");
@@ -66,19 +74,28 @@ fn an_arrow_after_enter_cannot_nudge_the_previously_selected_saved_path_anchor()
     assert_eq!(steps(&app), n);
 }
 
+/// #33499: the Work Path is put away like a saved path, also when it is only shown and has no selected row. A drag where
+/// its corner was changes nothing, and its row in the Paths panel brings it back.
 #[test]
-fn enter_keeps_work_path_anchors_and_their_existing_nudge_behavior() {
-    let mut app = app("work");
-    select_anchor(&mut app, PathRef::Work);
-    let before = app.session.active().unwrap().doc.work_path.clone();
-    let (selection, n) = (app.ui.direct_selection.clone(), steps(&app));
-    testing::key(&mut app, Key::Enter, Modifiers::NONE);
-    assert_eq!(app.ui.direct_selection, selection);
-    assert_eq!(app.ui.selected_path.as_deref(), Some("work"));
-    assert_eq!(steps(&app), n);
-    testing::key(&mut app, Key::ArrowRight, Modifiers::NONE);
-    assert_ne!(app.session.active().unwrap().doc.work_path, before);
-    assert_eq!(steps(&app), n + 1);
+fn enter_puts_the_work_path_away_until_its_row_is_selected_again() {
+    for row in [Some("work"), None] {
+        let mut app = app("work");
+        app.ui.selected_path = row.map(str::to_owned);
+        select_anchor(&mut app, PathRef::Work);
+        let work = |app: &PhotocraftApp| app.session.active().unwrap().doc.work_path.clone();
+        let (before, n) = (work(&app), steps(&app));
+        testing::key(&mut app, Key::Enter, Modifiers::NONE);
+        assert_eq!(app.ui.direct_selection, DirectSelection::default(), "{row:?}");
+        assert_eq!(app.ui.selected_path, None, "{row:?}");
+        assert!(active_paths(&app).is_empty(), "no outline is drawn: {row:?}");
+        drag(&mut app, [30.0, 120.0], [50.0, 100.0]);
+        assert_eq!(work(&app), before, "the hidden path takes no drag: {row:?}");
+        assert_eq!(steps(&app), n, "{row:?}");
+
+        crate::vector_ui::apply_paths_event(&mut app, PathsEvent::Select(Some(PathRef::Work)));
+        drag(&mut app, [30.0, 120.0], [50.0, 100.0]);
+        assert_ne!(work(&app), before, "it can be edited again: {row:?}");
+    }
 }
 
 #[test]
