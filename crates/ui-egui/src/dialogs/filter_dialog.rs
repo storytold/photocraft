@@ -1621,9 +1621,9 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
     }
     let build = builder(app, command, title, params, reset, preview, false);
     let own_duotone = command == DUOTONE && document_duotone_type(app).is_some();
-    let id = if own_duotone || assign_memory.is_some() || matches!(command, HDR_TONING | SHADOWS_HIGHLIGHTS | SCALE_EFFECTS) {
-        // Assign Profile owns its per-model pick. HDR Toning (#14737), Shadows/Highlights (#26565)
-        // and Scale Effects (#14994) reopen at their defaults even if an older version saved values.
+    let id = if own_duotone || assign_memory.is_some() || matches!(command, HDR_TONING | SHADOWS_HIGHLIGHTS | SCALE_EFFECTS | crate::blur_pins::TILT) {
+        // Assign Profile owns its per-model pick. HDR Toning (#14737), Shadows/Highlights (#26565),
+        // Scale Effects (#14994) and Tilt-Shift (#32191) reopen at defaults even with older saved values.
         // On a Duotone document the document's own type wins over the last confirmed one (#29005).
         crate::dialogs::params::open_param_unsaved(app, command, fields, captured, build)
     } else {
