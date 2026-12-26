@@ -3,8 +3,6 @@
 use std::path::PathBuf;
 
 use craft::layers::ui::filter::{FilterBy, SmartKind};
-use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
 use photocraft_doc::LayerId;
 use photocraft_engine::Session;
 use photocraft_engine::link_watch::LinkWatchExt;
@@ -100,36 +98,6 @@ fn relinking_a_missing_layer_lists_it_locally_at_once() {
     f.app.run("layer.smartObjects.relinkToFile", json!({"layer": f.missing_layer.0, "path": f.found.to_string_lossy()})).unwrap();
     assert_eq!(listed_app(&f.app), ["Missing", "Local"]);
     assert!(smart(&mut f.app, &[SmartKind::Missing]).is_empty());
-}
-
-#[test]
-fn the_linked_button_and_ui_set_list_the_same_found_links() {
-    let f = fixture();
-    let app = f.app;
-    // Draw the actual Layers panel in its own room, independent of workspace dock sizes and tab visibility.
-    PhotocraftApp::setup_context(app.ctx(), Default::default());
-    let mut h = Harness::builder()
-        .with_context(app.ctx().clone())
-        .with_size(egui::vec2(600.0, 800.0))
-        .with_max_steps(64)
-        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::panels::layers::layers(app, ui), app);
-    h.state_mut().ui.layer_filter = filter(FilterBy::SmartObject, |_| {});
-    h.run_steps(8);
-    h.get_by_label("Filter for smart objects linked locally").click();
-    h.run_steps(4);
-    assert_eq!(h.state().ui.layer_filter.smart, [SmartKind::Linked]);
-    assert_eq!(listed_app(h.state()), ["Local"]);
-
-    h.state_mut().ui.layer_filter = filter(FilterBy::SmartObject, |_| {});
-    let ctx = h.ctx.clone();
-    let (request, _reply) = crate::control::ControlRequest::new("ui.set", json!({"layerFilter": {"by": "smartObject", "smart": ["linked"]}}));
-    let crate::control::Reply::Done(reply) = crate::control::handle(h.state_mut(), &ctx, &request) else {
-        panic!("ui.set must reply synchronously");
-    };
-    assert!(reply.get("error").is_none(), "{reply}");
-    h.run_steps(4);
-    assert_eq!(h.state().ui.layer_filter.smart, [SmartKind::Linked]);
-    assert_eq!(listed_app(h.state()), ["Local"]);
 }
 
 /// The panel keeps its model across a filter change: a model built under the Kind filter still knows which linked

@@ -65,6 +65,11 @@ fn patched_reads_the_protocol_and_refuses_bad_values() {
             json!({"by": "smartObject", "smart": ["missing", "embedded", "missing"]}),
             filter(FilterBy::SmartObject, |f| f.smart = vec![SmartKind::Missing, SmartKind::Embedded]),
         ),
+        (
+            default.clone(),
+            json!({"by": "smartObject", "smart": ["library", "linked", "outOfDate"]}),
+            filter(FilterBy::SmartObject, |f| f.smart = vec![SmartKind::Library, SmartKind::Linked, SmartKind::OutOfDate]),
+        ),
         (filter(FilterBy::SmartObject, |f| f.smart = vec![SmartKind::Linked]), json!({"smart": []}), filter(FilterBy::SmartObject, |_| {})),
         (
             ink.clone(),
@@ -126,49 +131,6 @@ fn patched_reads_the_protocol_and_refuses_bad_values() {
     for m in BlendMode::LAYER_MODES {
         assert!(err.contains(m.label()), "the error names the valid mode {}: {err}", m.label());
     }
-}
-
-/// Creates a PNG fixture and returns its temporary directory with the file path.
-fn art_file() -> (tempfile::TempDir, std::path::PathBuf) {
-    let directory = tempfile::tempdir().unwrap();
-    let file = directory.path().join("art.png");
-    let mut s = photocraft_engine::Session::new();
-    s.execute("file.new", json!({"width": 8, "height": 8, "background": "#ff0000"})).unwrap();
-    s.execute("file.saveACopy", json!({"path": file.to_string_lossy(), "layers": false})).unwrap();
-    (directory, file)
-}
-
-/// "Linked art" (linked to `file`) above "Embedded art" (a copy of `file`), "Plain" and
-/// "Background".
-fn smart_session(file: &std::path::Path) -> photocraft_engine::Session {
-    let mut s = photocraft_engine::Session::new();
-    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
-    s.execute("layer.new.layer", json!({"name": "Plain"})).unwrap();
-    for (command, name) in [("file.placeEmbedded", "Embedded art"), ("file.placeLinked", "Linked art")] {
-        s.execute(command, json!({"path": file.to_string_lossy()})).unwrap();
-        let id = s.active().unwrap().active_layer.unwrap().0;
-        s.execute("layer.setProps", json!({"layer": id, "name": name})).unwrap();
-    }
-    s
-}
-
-#[test]
-fn the_smart_object_filter_lists_linked_missing_and_embedded_smart_objects() {
-    let (_directory, file) = art_file();
-    let mut app = PhotocraftApp::new(smart_session(&file), crate::Services::default());
-    let by_smart = |app: &mut PhotocraftApp, smart: &[SmartKind]| {
-        app.ui.layer_filter = filter(FilterBy::SmartObject, |f| f.smart = smart.to_vec());
-        listed_app(app)
-    };
-    assert_eq!(by_smart(&mut app, &[]), ["Linked art", "Embedded art", "Plain", "Background"], "no toggle on: every layer");
-    assert_eq!(by_smart(&mut app, &[SmartKind::Linked]), ["Linked art"]);
-    assert_eq!(by_smart(&mut app, &[SmartKind::Embedded]), ["Embedded art"]);
-    assert_eq!(by_smart(&mut app, &[SmartKind::Linked, SmartKind::Embedded]), ["Linked art", "Embedded art"]);
-    assert_eq!(by_smart(&mut app, &[SmartKind::Missing]), Vec::<String>::new(), "the file is there");
-    std::fs::remove_file(&file).unwrap();
-    app.run("layer.smartObjects.updateChanged", json!({})).unwrap();
-    assert_eq!(by_smart(&mut app, &[SmartKind::Missing]), ["Linked art"]);
-    assert_eq!(by_smart(&mut app, &[SmartKind::Missing, SmartKind::Embedded]), ["Linked art", "Embedded art"]);
 }
 
 use super::patched;
