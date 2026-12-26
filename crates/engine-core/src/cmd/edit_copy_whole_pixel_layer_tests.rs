@@ -191,3 +191,88 @@ fn a_paste_leaves_the_tiles_of_other_layers() {
         assert_eq!(drawn(&s), &red.surface, "{held}");
     }
 }
+
+/// A tile of the other document that a recorded Last Document State shows by name keeps showing it: the pasted tile may
+/// not take over the id that state records.
+#[test]
+fn a_paste_leaves_the_tiles_of_the_last_document_state() {
+    let green = tile("shared", "Green", [0.0, 1.0, 0.0, 1.0]);
+    let mut s = session();
+    add_patterns(&mut s, std::slice::from_ref(&green));
+    overlay(&mut s, &green, "shared", "Green");
+    s.execute("edit.copy", json!({})).unwrap();
+
+    let red = tile("own", "Mine", [1.0, 0.0, 0.0, 1.0]);
+    s.execute("file.new", json!({"width": 90, "height": 60})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    add_patterns(&mut s, std::slice::from_ref(&red));
+    overlay(&mut s, &red, "shared", "Mine");
+    s.edit("record the state, then clear the style", |doc, active| {
+        let states = photocraft_doc::comps::capture_states(doc);
+        doc.last_document_state = Some(photocraft_doc::LayerComp {
+            id: 0,
+            name: "Last Document State".into(),
+            comment: String::new(),
+            apply_visibility: true,
+            apply_position: true,
+            apply_appearance: true,
+            states,
+        });
+        doc.layer_mut(active.unwrap()).unwrap().effects.items.clear();
+        Ok(())
+    })
+    .unwrap();
+
+    s.execute("edit.paste", json!({})).unwrap();
+    assert_eq!(drawn(&s), &green.surface);
+    let doc = &s.active().unwrap().doc;
+    let recorded = doc.last_document_state.as_ref().unwrap().states.iter().filter_map(|st| st.appearance.as_ref()).flat_map(|a| &a.effects.items);
+    let shown: Vec<&Surface> = recorded
+        .filter_map(|e| match e {
+            Effect::PatternOverlay { id, name, .. } => photocraft_doc::pattern::find(&doc.patterns, id, name).map(|p| &p.surface),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shown, [&red.surface], "the saved state still shows the document's own tile");
+}
+
+/// Two tiles stored with an empty id are two tiles: each pasted reference keeps the tile it found.
+#[test]
+fn tiles_without_an_id_keep_their_own_binding() {
+    let (green, red) = (tile("a", "Green", [0.0, 1.0, 0.0, 1.0]), tile("b", "Red", [1.0, 0.0, 0.0, 1.0]));
+    let mut s = session();
+    add_patterns(&mut s, &[green.clone(), red.clone()]);
+    overlay(&mut s, &green, "a", "Green");
+    s.edit("a second overlay and tiles stored without an id", |doc, active| {
+        let l = doc.layer_mut(active.unwrap()).unwrap();
+        let mut second = l.effects.items[0].clone();
+        if let Effect::PatternOverlay { id, name, .. } = &mut second {
+            (*id, *name) = ("b".into(), "Red".into());
+        }
+        l.effects.items.push(second);
+        for e in &mut l.effects.items {
+            if let Effect::PatternOverlay { id, .. } = e {
+                id.clear();
+            }
+        }
+        doc.patterns.iter_mut().for_each(|p| p.id.clear());
+        Ok(())
+    })
+    .unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+
+    s.execute("file.new", json!({"width": 90, "height": 60})).unwrap();
+    s.execute("edit.paste", json!({})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    assert_eq!(doc.patterns.len(), 2, "both tiles come along");
+    let shown: Vec<&Surface> = active(&s)
+        .effects
+        .items
+        .iter()
+        .filter_map(|e| match e {
+            Effect::PatternOverlay { id, name, .. } => photocraft_doc::pattern::find(&doc.patterns, id, name).map(|p| &p.surface),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shown, [&green.surface, &red.surface]);
+}

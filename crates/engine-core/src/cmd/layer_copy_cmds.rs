@@ -386,11 +386,12 @@ fn layer_pattern_refs<'a>(layers: &'a mut [Layer], out: &mut Vec<PatternRef<'a>>
     }
 }
 
-/// Every pattern reference of a document's `layers` and of the layer styles its `comps` recorded.
-fn document_pattern_refs<'a>(layers: &'a mut [Layer], comps: &'a mut [LayerComp]) -> Vec<PatternRef<'a>> {
+/// Every pattern reference of a document's `layers` and of the layer styles its `comps` and its last document state
+/// recorded.
+fn document_pattern_refs<'a>(layers: &'a mut [Layer], comps: &'a mut [LayerComp], last: Option<&'a mut LayerComp>) -> Vec<PatternRef<'a>> {
     let mut out = Vec::new();
     layer_pattern_refs(layers, &mut out);
-    for appearance in comps.iter_mut().flat_map(|c| &mut c.states).filter_map(|st| st.appearance.as_mut()) {
+    for appearance in comps.iter_mut().chain(last).flat_map(|c| &mut c.states).filter_map(|st| st.appearance.as_mut()) {
         effect_pattern_refs(&mut appearance.effects, &mut out);
     }
     out
@@ -410,7 +411,8 @@ fn patterns_used_by(layers: &[Layer], held: &[Pattern]) -> Vec<Pattern> {
 /// Leaves in `copies.patterns` only the tiles its layers use, each under an id that shows that tile once landed in
 /// `dest`, and binds the layers' references to those ids. A tile keeps its id unless `dest` holds another tile under
 /// it, or lacks it while something there records it (it shows by name, which the added tile would take over). It then
-/// gets a suffixed id, found again on a later paste.
+/// gets a suffixed id, found again on a later paste. `dest`'s layers, layer comps and last document state count as
+/// recording an id. A tile stored without an id gets one (`pattern`, suffixed the same way), each such tile its own.
 pub(crate) fn bind_copied_patterns(copies: &mut Document, dest: &Document) {
     let source = std::mem::take(&mut copies.patterns);
     let mut refs = Vec::new();
@@ -419,21 +421,25 @@ pub(crate) fn bind_copied_patterns(copies: &mut Document, dest: &Document) {
     if refs.is_empty() {
         return;
     }
-    let (mut layers, mut comps) = (dest.layers.to_vec(), dest.layer_comps.clone());
-    let recorded: HashSet<&str> = document_pattern_refs(&mut layers, &mut comps).into_iter().map(|(id, _)| id.as_str()).collect();
+    let (mut layers, mut comps, mut last) = (dest.layers.to_vec(), dest.layer_comps.clone(), dest.last_document_state.clone());
+    let recorded: HashSet<&str> = document_pattern_refs(&mut layers, &mut comps, last.as_mut()).into_iter().map(|(id, _)| id.as_str()).collect();
     let mut used: Vec<Pattern> = Vec::new();
-    let mut bound: HashMap<&str, String> = HashMap::new();
+    // Bound by the source tile (its position), not its id: tiles stored with an empty id are distinct tiles.
+    let mut bound: HashMap<usize, String> = HashMap::new();
     for (id, name) in refs {
         let Some(pattern) = photocraft_doc::pattern::find(&source, id, name) else { continue };
-        let to = bound.entry(&pattern.id).or_insert_with(|| {
+        let Some(at) = source.iter().position(|p| std::ptr::eq(p, pattern)) else { continue };
+        let to = bound.entry(at).or_insert_with(|| {
             let same = |p: &Pattern| (p.width, p.height, &p.surface) == (pattern.width, pattern.height, &pattern.surface);
-            let (mut to, mut n) = (pattern.id.clone(), 2u32);
+            // An empty stored id cannot be kept (it finds nothing by id): the tile gets one.
+            let base = if pattern.id.is_empty() { "pattern" } else { pattern.id.as_str() };
+            let (mut to, mut n) = (base.to_string(), 2u32);
             loop {
                 match dest.patterns.iter().chain(&used).find(|p| p.id == to) {
                     Some(p) if same(p) => break,
                     None if !recorded.contains(to.as_str()) => break,
                     _ => {
-                        to = format!("{}-{n}", pattern.id);
+                        to = format!("{base}-{n}");
                         n = n.saturating_add(1);
                     }
                 }
@@ -458,7 +464,7 @@ pub(crate) fn add_landed_patterns(doc: &mut Document, patterns: Vec<Pattern>) {
     let held = doc.patterns.len();
     doc.patterns.extend(patterns);
     let (before, _) = doc.patterns.split_at(held);
-    for (id, name) in document_pattern_refs(&mut doc.layers, &mut doc.layer_comps) {
+    for (id, name) in document_pattern_refs(&mut doc.layers, &mut doc.layer_comps, doc.last_document_state.as_mut()) {
         if let Some(shown) = photocraft_doc::pattern::find(before, id, name)
             && photocraft_doc::pattern::find(&doc.patterns, id, name).is_some_and(|now| now.id != shown.id)
         {
