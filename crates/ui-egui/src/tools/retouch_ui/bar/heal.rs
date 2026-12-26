@@ -57,18 +57,6 @@ pub(super) fn string_entries(items: &[(&str, &str)]) -> Vec<Entry<String>> {
     items.iter().map(|(value, label)| Entry::new((*value).to_owned(), (*label).to_owned())).collect()
 }
 
-/// A radio group over a string option, laid out on one line so the options bar does not clip the choices (#16337);
-/// only the items `enabled` keeps are available.
-fn radios(ui: &mut egui::Ui, label: &str, value: Bind<'_, String>, items: &[(&str, &str)], enabled: impl Fn(&str) -> bool) {
-    RadioGroup::new(label.to_owned(), value).show(ui, |ui, _| {
-        Row::new().show(ui, |ui, _| {
-            for (v, l) in items {
-                Radio::new((*v).to_owned()).label((*l).to_owned()).enabled(enabled(v)).show(ui);
-            }
-        });
-    });
-}
-
 /// The first alert of two cells, both of which have been shown.
 fn first(a: Option<RangeAlert>, b: Option<RangeAlert>) -> Option<RangeAlert> {
     a.or(b)
@@ -319,33 +307,38 @@ pub(super) fn content_aware_move(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> 
     first(structure, color)
 }
 
-/// Spot Healing's options. In an Indexed Color document, which the tool refuses, only Create Texture is offered (and
-/// shown chosen) and Sample All Layers greys, as the reference's bar does; the stored choices stay for other documents
-/// (#12582).
+/// Spot Healing's options. In Indexed Color the bar presents only Create Texture as available
+/// without changing the stored choice or sampling setting for other documents (#12582).
 pub(super) fn spot_healing(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
     const TEXTURE: &str = "createTexture";
     let indexed = crate::retouch_ui::spot_healing_indexed(app);
-    let types = [("contentAware", tl!("Content-Aware")), (TEXTURE, tl!("Create Texture")), ("proximityMatch", tl!("Proximity Match"))];
-    if indexed {
-        let (mut shown, mut sample_all) = (TEXTURE.to_owned(), false);
-        Field::new(tl!("Type")).show(ui, |ui, _| {
-            radios(ui, tl!("Type"), Bind::bound(&mut shown), &types, |v| v == TEXTURE);
-        });
-        Divider::vertical().show(ui);
-        check(ui, tl!("Sample All Layers"), Bind::bound(&mut sample_all), false, None);
-        return None;
-    }
-    let (spot_mode, mut spot_type, sample_all) = bind_tracked!(app.ui.tool_options => spot_mode, spot_type, sample_all.spot_healing);
-    let modes: Vec<_> = crate::brush_mode_menu::items(Tool::Healing)
-        .into_iter()
-        .map(|item| item.label().map_or_else(Entry::separator, |label| Entry::new(label.to_ascii_lowercase(), tl!(label).to_owned())))
-        .collect();
-    choose(ui, tl!("Mode"), spot_mode, &modes, true, None);
-    Field::new(tl!("Type")).show(ui, |ui, _| {
-        radios(ui, tl!("Type"), spot_type.reborrowed(), &types, |_| true);
+    let caption = tl!("Type");
+    let caption_tip = tl!("Choose how to heal the brushed area");
+    let sample_tip = tl!("Sample across visible layers");
+    let entries = [
+        Entry::new("contentAware".to_owned(), tl!("Content-Aware")).description(tl!("Repair using nearby image content")).enabled(!indexed),
+        Entry::new(TEXTURE.to_owned(), tl!("Create Texture")).description(tl!("Build a texture for the repair")),
+        Entry::new("proximityMatch".to_owned(), tl!("Proximity Match")).description(tl!("Match pixels near the repair")).enabled(!indexed),
+    ];
+    let mut indexed_type = TEXTURE.to_owned();
+    let mut indexed_sample = false;
+    let (mut spot_type, sample_all) = if indexed {
+        (Bind::bound(&mut indexed_type), Bind::bound(&mut indexed_sample))
+    } else {
+        let (spot_mode, spot_type, sample_all) = bind_tracked!(app.ui.tool_options => spot_mode, spot_type, sample_all.spot_healing);
+        let modes: Vec<_> = crate::brush_mode_menu::items(Tool::Healing)
+            .into_iter()
+            .map(|item| item.label().map_or_else(Entry::separator, |label| Entry::new(label.to_ascii_lowercase(), tl!(label).to_owned())))
+            .collect();
+        choose(ui, tl!("Mode"), spot_mode, &modes, true, None);
+        (spot_type, sample_all)
+    };
+    Row::new().show(ui, |ui, _| {
+        Text::new(caption).tooltip(caption_tip.to_owned()).show(ui);
+        Segmented::new(caption, spot_type.reborrowed(), &entries).show(ui);
     });
     Divider::vertical().show(ui);
-    check(ui, tl!("Sample All Layers"), sample_all, true, None);
+    check(ui, tl!("Sample All Layers"), sample_all, !indexed, Some(sample_tip));
     None
 }
 
@@ -442,3 +435,7 @@ pub(super) fn clone(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeA
 
 #[allow(dead_code)]
 fn _json_is_not_used(_: Json) {}
+
+#[cfg(test)]
+#[path = "../../../spot_healing_options_bar_tests.rs"]
+mod spot_healing_options_bar_tests;
