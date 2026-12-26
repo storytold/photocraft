@@ -530,11 +530,11 @@ fn defer_opentype() {
 }
 
 /// Whether a Type › OpenType row is available for the text the command behind it formats (the characters selected
-/// while editing a range, else every run of the layer; every selected type layer otherwise: the scope of
-/// `formatting_params`), when all of those runs have a language: the face of any run must offer the row's feature for
-/// the script of its text and its language (#18314). A selection that mixes languages keeps a row that any of its
-/// runs has the feature for, as the command formats all of them. A face that offers no feature any row sets for those
-/// languages greys every row, and with them the submenu (`opentype_submenu_availability` in the menu model); Numerals ›
+/// while editing a range, else every run of the layer), when all of those runs have a language: the face of any run
+/// must offer the row's feature for the script of its text and its language (#18314). With several layers
+/// selected, only the one selected first is asked (see [`first_selected_type_layer`]), though the command formats all of
+/// them (#32342); for a range, or when that one is no type layer, any selected type layer may offer the row. A face that offers
+/// no feature any row sets for those languages greys every row, and with them the submenu (`opentype_submenu_availability` in the menu model); Numerals ›
 /// Default stays available otherwise. `None` leaves the row to the engine: other ids, Kana and Roman Italics, no type
 /// layer, a run with no language (the engine's lock is not taken for it), a missing font, while the font scan still
 /// runs, or while a background job holds the font engine (the menu is built again once it is free, see
@@ -551,7 +551,10 @@ fn opentype_offered(app: &PhotocraftApp, id: &str) -> Option<bool> {
         Some(style) => NumeralsStyle::from_id(style).map(Some),
         None => opentype_tag(key).map(|_| None),
     }?;
-    let targets = crate::type_tool::formatting_targets(app);
+    let targets = match first_selected_type_layer(app) {
+        Some(first) => vec![(first, None)],
+        None => crate::type_tool::formatting_targets(app),
+    };
     // A run with no language keeps today's rows: the font-only result is not looked at, so the engine is not asked.
     if targets.is_empty() || !targets.iter().all(|(layer, range)| photocraft_text::opentype_features::runs_have_language(layer, *range)) {
         return None;
@@ -585,13 +588,31 @@ fn opentype_offered(app: &PhotocraftApp, id: &str) -> Option<bool> {
     Some(any_row && row)
 }
 
+/// The layer that was selected first, when it is a type layer. `None` while text is edited, and for a range (Shift-click
+/// or the keyboard), which has no click order: its anchor is another layer than the active one.
+fn first_selected_type_layer(app: &PhotocraftApp) -> Option<&photocraft_doc::TextLayer> {
+    if app.ui.text_edit.is_some() {
+        return None;
+    }
+    let st = app.session.active()?;
+    let active = st.active_layer?;
+    if st.layer_anchor.is_some_and(|anchor| anchor != active) || !st.selection().contains(&active) {
+        return None;
+    }
+    match &st.doc.layer(*st.selection().first()?)?.content {
+        photocraft_doc::LayerContent::Text(t) => Some(t),
+        _ => None,
+    }
+}
+
 /// Type › OpenType's Japanese 78 / Expert / Traditional rows: enabled only when the font where the
-/// menu reads (the selection start while editing a range, else the layer's first run) has the
+/// menu reads (the selection start while editing a range, else the first run of the layer selected first, or of the
+/// layer the Type controls show where [`first_selected_type_layer`] has none) has the
 /// form's feature and that run's language is Japanese, as in the reference application. `None` for
 /// other ids.
 fn japanese_form_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     let form = id.strip_prefix("type.openType.").and_then(photocraft_engine::type_extra_cmds::JapaneseForm::from_id)?;
-    let Some(t) = crate::type_tool::target_text(app) else { return Some(false) };
+    let Some(t) = first_selected_type_layer(app).or_else(|| crate::type_tool::target_text(app)) else { return Some(false) };
     let start = crate::type_tool::target(app).and_then(|(_, range)| range).map_or(0, |r| r[0]);
     let Some(st) = photocraft_engine::type_extra_cmds::style_at(t, start) else { return Some(false) };
     Some(photocraft_engine::type_extra_cmds::japanese_form_available(&st, form, |st, tag| {
