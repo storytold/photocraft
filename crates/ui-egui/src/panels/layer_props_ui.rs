@@ -224,11 +224,19 @@ fn apply_move(app: &mut PhotocraftApp, layer: &Layer, before: &TransformRow, aft
         return;
     }
     let (dx, dy) = (dx.round() as i32, dy.round() as i32);
-    if dx != 0 || dy != 0 {
-        // `nest`: a move by hand keeps a smart object's pixels, so the fields land on what was typed (#28338).
-        let params = crate::move_ui::pattern_wrap(app, json!({"layer": layer.id.0, "dx": dx, "dy": dy, "nest": false}));
-        run(app, "layer.translate", params);
+    if dx == 0 && dy == 0 {
+        return;
     }
+    // `nest`: a move by hand keeps a smart object's pixels, so the fields land on what was typed (#28338).
+    let mut params = json!({"layer": layer.id.0, "dx": dx, "dy": dy, "nest": false});
+    // A smart object moved here is the reference's one "Free Transform" step (#31368). It is the same move as for any
+    // other layer (canvas, linked layers, locks, hidden layers); only the step's name differs. A move that wraps the
+    // pattern preview stays "Move".
+    if matches!(layer.content, LayerContent::Smart(_)) && !app.ui.view.pattern_preview {
+        params["stepName"] = json!("Free Transform");
+    }
+    let params = crate::move_ui::pattern_wrap(app, params);
+    run(app, "layer.translate", params);
 }
 
 /// The live line of layer `id` as it is now, read again after an edit of the same pass.
@@ -1255,6 +1263,9 @@ mod path_components_properties_tests;
 #[cfg(test)]
 #[path = "properties_transform_live_tests.rs"]
 mod properties_transform_live_tests;
+#[cfg(test)]
+#[path = "smart_object_position_history_tests.rs"]
+mod smart_object_position_history_tests;
 
 #[cfg(test)]
 #[path = "properties_transform_units_menu_tests.rs"]

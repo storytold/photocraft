@@ -194,6 +194,17 @@ pub fn split_move(doc: &Document, roots: &[LayerId], aim: impl Into<MoveAim>) ->
     (alone, move_targets(doc, &rest))
 }
 
+/// `layer.translate`'s History step name: "Move", or the "Free Transform" Properties' X and Y name a smart object's move
+/// (#31368), the same move. Any other `stepName` is refused; `Session::admit` asks before a floating selection drops, so
+/// a refused call leaves it floating.
+pub(crate) fn translate_step_name(p: &Value) -> Result<&'static str> {
+    match p.get("stepName") {
+        None | Some(Value::Null) => Ok("Move"),
+        Some(Value::String(n)) if n == "Free Transform" => Ok("Free Transform"),
+        Some(_) => Err(bad("layer.translate", "`stepName` must be \"Free Transform\"")),
+    }
+}
+
 /// `layer.translate`: the explicit layer, or every selected layer, plus their linked layers.
 /// With `"target":"mask"` or `"vectorMask"` a layer whose mask of that kind is unlinked moves it
 /// alone.
@@ -228,6 +239,7 @@ fn translate_to(s: &mut Session, p: &Value, landing: Option<&Landing>) -> Result
         None | Some(Value::Null) => Ok(false),
         Some(v) => v.as_bool().ok_or_else(|| bad("layer.translate", format!("`{key}` must be a boolean"))),
     };
+    let step_name = translate_step_name(p)?;
     let carry = flag("selection")?;
     let nest = flag("nest")?;
     // Moves by hand (Move and Frame tool drags and arrow keys, the Properties panel's X / Y) name `nest`, on or off.
@@ -270,7 +282,7 @@ fn translate_to(s: &mut Session, p: &Value, landing: Option<&Landing>) -> Result
     let sel_wraps = carry && tile.is_some() && carried_selection_wraps(&before, &roots, aim);
     let mut shift = (0, 0);
     let preference = photocraft_geom::Interpolation::parse(s.prefs().general.image_interpolation.name());
-    let nested = s.edit("Move", |doc, _| {
+    let nested = s.edit(step_name, |doc, _| {
         let (alone, mut ids) = split_move(doc, &roots, aim);
         if ids.is_empty() && alone.is_empty() {
             return Err(EngineError::NoLayer(roots[0]));
