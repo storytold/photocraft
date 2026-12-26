@@ -90,7 +90,15 @@ fn can_distribute(s: &Session) -> std::result::Result<(), String> {
     if d.doc.background().is_some_and(|bg| sel.contains(&bg.id)) {
         return Err("cannot distribute layers with the Background selected".into());
     }
-    if sel.len() >= 3 { Ok(()) } else { Err("select three or more layers to distribute".into()) }
+    if sel.len() < 3 {
+        return Err("select three or more layers to distribute".into());
+    }
+    // A selected layer with Lock Position greys the entries, as for Align (#30481). Lock All is refused by the
+    // command only: its menu state was not measured. A layer inside a selected group travels with the group.
+    match position_locked(&d.doc, &top_level(&d.doc, sel), false) {
+        Some(refusal) => Err(refusal),
+        None => Ok(()),
+    }
 }
 fn can_link(s: &Session) -> std::result::Result<(), String> {
     let d = doc_state(s)?;
