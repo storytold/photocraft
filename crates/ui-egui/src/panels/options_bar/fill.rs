@@ -180,7 +180,12 @@ fn bucket_mode_entries_with(app: &PhotocraftApp, behind: bool) -> Vec<Entry<Pain
 
 /// The swatch's tooltip: the pattern's name, size and, when known, the mode of the document it was defined from.
 pub(crate) fn pattern_tip(p: &photocraft_doc::Pattern) -> String {
-    let (w, h) = (p.width.to_string(), p.height.to_string());
+    pattern_tip_at(p, (p.width, p.height))
+}
+
+/// A library preview may be much smaller than the tile it represents.
+pub(crate) fn pattern_tip_at(p: &photocraft_doc::Pattern, (width, height): (u32, u32)) -> String {
+    let (w, h) = (width.to_string(), height.to_string());
     match p.source_mode {
         Some(mode) => {
             let mode = tl!(crate::canvas::mode_name(mode));
