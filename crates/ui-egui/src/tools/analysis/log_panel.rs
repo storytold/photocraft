@@ -2,9 +2,10 @@
 
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, Selection};
 use craft::ui::buttons::{Button, IconButton};
-use craft::ui::contract::{Bind, ColumnSpec, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{Bind, CollectionEvent, ColumnSpec, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::layout_components::Row as LayoutRow;
 use craft::ui::list::ListRow;
+use craft::ui::menu::Menu;
 use craft::ui::runtime::env::Label;
 use craft::ui::table::Table;
 use photocraft_engine::analysis_cmds;
@@ -90,7 +91,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 
     let specs: Vec<ColumnSpec> = columns.iter().map(|(key, name)| ColumnSpec::new(ColumnKey::new(key), tl!(name), ColumnWidth::Content).resizable()).collect();
     // PLAN: assumed `AnalysisUi::log_selected` is a `Selection<u64>`.
-    Table::<u64>::new("Measurement Log", specs).striped(true).selection(Bind::bound(&mut app.ui.analysis.log_selected)).show_items(
+    let out = Table::<u64>::new("Measurement Log", specs).striped(true).selection(Bind::bound(&mut app.ui.analysis.log_selected)).show_items(
         ui,
         &Rows(&rows),
         &mut |key, icx| {
@@ -103,4 +104,39 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             row
         },
     );
+    row_menu(app, ui, &out);
+}
+
+const MENU_EXPORT: &str = "export";
+const MENU_DELETE: &str = "delete";
+
+/// The row menu: a right-click, or the keyboard's menu key, on a row makes it the only selected row and opens Export…
+/// and Delete for it. The empty area below the rows asks for no row menu.
+fn row_menu<E>(app: &mut PhotocraftApp, ui: &mut egui::Ui, out: &craft::ui::contract::CollectionResponse<u64, E>) {
+    for event in &out.events {
+        if let CollectionEvent::ContextMenu(request) = event {
+            let id = request.key;
+            app.ui.analysis.log_selected = Selection::new(vec![id], Some(id), Some(id));
+        }
+    }
+    let Some(row) = out.menu.as_ref().map(|request| request.key) else { return };
+    let entries = [Entry::new(MENU_EXPORT.to_owned(), tl!("Export…").to_string()), Entry::new(MENU_DELETE.to_owned(), tl!("Delete").to_string())];
+    match Menu::context(tl!("Measurement"), &out.response).pick(ui, &entries).picked.as_deref() {
+        Some(MENU_EXPORT) => {
+            if let Err(e) = export_log(app, Some(vec![row]))
+                && e != "cancelled"
+            {
+                app.ui.status = e;
+            }
+        }
+        Some(MENU_DELETE) => delete_row(app, row),
+        _ => {}
+    }
+}
+
+/// Delete for one row: it goes and nothing stays selected.
+fn delete_row(app: &mut PhotocraftApp, row: u64) {
+    if app.run("measurementLog.delete", json!({"rows": [row]})).is_ok() {
+        app.ui.analysis.log_selected = Selection::default();
+    }
 }
