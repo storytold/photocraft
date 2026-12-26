@@ -141,9 +141,33 @@ fn paint_edit(stroke: bool, change: &PaintChange, width: f32, inks: Option<[f32;
     }
 }
 
+/// Whether the radius that `p` proposes for the shape `live` has to wait, because it does not fit and its field is still
+/// being edited. The engine would store the largest that fits, and the field would take that for a change from outside: it ends
+/// the drag and drops the typed text. The committed value always goes to the engine.
+pub(crate) fn radius_waits<T>(live: Option<&photocraft_doc::LiveShape>, p: &Value, event: &EditEvent<T>) -> bool {
+    use photocraft_doc::LiveShape::{Polygon, Rect, Triangle};
+    let (Some(live), EditEvent::Update { .. }) = (live, event) else { return false };
+    let mut proposed = live.clone();
+    match &mut proposed {
+        Rect { radii, .. } => {
+            let Some(new) = p["radii"].as_array() else { return false };
+            radii.iter_mut().zip(new).for_each(|(radius, new)| *radius = new.as_f64().unwrap_or(*radius));
+        }
+        Triangle { corner_radius, .. } | Polygon { corner_radius, .. } => {
+            let Some(new) = p["cornerRadius"].as_f64() else { return false };
+            *corner_radius = new;
+        }
+        _ => return false,
+    }
+    photocraft_vector::shapes::fit_radii(proposed.clone()) != proposed
+}
+
 /// Runs `shape.edit` with `p` on the selected shape layer `s`; the edits of one field in one gesture
 /// are one History step. False, with the reason in the status bar, when the engine refused it.
 fn edit_selected<T>(app: &mut PhotocraftApp, s: &SelectedShape, mut p: Value, field: &str, event: &EditEvent<T>) -> bool {
+    if radius_waits(s.live.as_ref(), &p, event) {
+        return true;
+    }
     p["layer"] = json!(s.layer.0);
     p["coalesce"] = json!(crate::history_keys::coalesce(&format!("shape-options-{:?}-{}-{field}", s.doc, s.layer.0), event));
     match app.run("shape.edit", p) {
@@ -800,6 +824,9 @@ mod rectangle_radius_range_tests;
 #[cfg(test)]
 #[path = "rectangle_radius_target_tests.rs"]
 mod rectangle_radius_target_tests;
+#[cfg(test)]
+#[path = "shape_radius_past_the_limit_tests.rs"]
+mod shape_radius_past_the_limit_tests;
 
 #[cfg(test)]
 #[path = "polygon_sides_alert_tests.rs"]

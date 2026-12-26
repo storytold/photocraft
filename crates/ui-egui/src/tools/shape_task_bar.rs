@@ -389,6 +389,9 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, t: &Target, gradients: &[
                     None => "radius-all".to_owned(),
                     Some(i) => format!("radius-{i}"),
                 };
+                if crate::shape_options::radius_waits(t.shape.live.as_ref(), &patch, event) {
+                    continue;
+                }
                 (patch, coalesce(t, &field, event))
             }
         };

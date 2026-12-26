@@ -582,6 +582,9 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
             continue;
         };
         let mut patch = edit.patch;
+        if crate::shape_options::radius_waits(sh.live.as_ref(), &patch, event) {
+            continue;
+        }
         patch["layer"] = json!(id.0);
         if let Some(key) = history_keys::coalesce(&prefix(edit.field), event) {
             patch["coalesce"] = json!(key);

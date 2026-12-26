@@ -195,6 +195,29 @@ fn type_radius(h: &mut AppHarness, name: &str, text: &str) {
     h.run_steps(4);
 }
 
+/// #31383: 40 px is the largest radius that fits. The digits typed past it stay in the field until it is left.
+#[test]
+fn a_radius_typed_past_the_limit_is_limited_at_the_end() {
+    let (mut h, id) = harness(Tool::Move);
+    h.get_by_label("Corner radius").click();
+    h.run_steps(4);
+    let before = history(&h);
+    h.get_all_by_label("Corner radius").find(|n| n.accesskit_node().role() != egui::accesskit::Role::Button).expect("a field").click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    for digit in ["9", "5", "0"] {
+        h.event(egui::Event::Text(digit.into()));
+        h.run_steps(2);
+    }
+    h.key_press(Key::Backspace);
+    h.run_steps(1);
+    h.key_press(Key::Backspace);
+    h.run_steps(1);
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert_eq!((radii(&h, id), history(&h) - before), ([9.0; 4], 1));
+}
+
 #[test]
 fn corner_radius_popover_sets_all_corners_then_one_corner_one_step_each() {
     let (mut h, id) = harness(Tool::Move);
