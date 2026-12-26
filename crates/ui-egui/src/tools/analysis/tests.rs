@@ -626,6 +626,32 @@ fn a_note_made_with_a_click_takes_the_keyboard() {
     assert_eq!(h.state().session.active().unwrap().doc.notes[2].text, "hello", "typing goes into the new note");
 }
 
+/// Escape in a note's text keeps what was typed and leaves the box; the typing is one step that undo and redo carry (#33478).
+#[test]
+fn escape_in_a_note_keeps_the_typed_text() {
+    let mut h = notes_harness();
+    let text = |h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>| h.state().session.active().unwrap().doc.notes[0].text.clone();
+    h.state_mut().ui.analysis.note_selected = Some(0);
+    h.state_mut().ui.analysis.focus_note_text = true;
+    h.run_steps(3);
+    assert!(h.ctx.memory(|m| m.focused()).is_some(), "the caret is in the note's text");
+    for typed in [" and", " more"] {
+        h.event(egui::Event::Text(typed.into()));
+        h.run_steps(2);
+    }
+    let edited = text(&h);
+    assert!(edited.contains(" and more"), "the typing is in the note: {edited}");
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(text(&h), edited, "Escape keeps the typed text");
+    assert!(h.ctx.memory(|m| m.focused()).is_none(), "Escape leaves the text box");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(text(&h), "first", "one undo takes back the whole edit");
+    h.state_mut().run("edit.redo", json!({})).unwrap();
+    assert_eq!(text(&h), edited, "redo brings the text back");
+}
+
 #[test]
 fn ruler_drag_commits_line_and_shows_live_preview() {
     let (mut app, _) = app();
