@@ -11,9 +11,9 @@ use crate::PhotocraftApp;
 use crate::shortcut_dispatch::tests::{app_harness, tap};
 use crate::state::Tool;
 
-type H = Harness<'static, Box<PhotocraftApp>>;
+pub(super) type H = Harness<'static, Box<PhotocraftApp>>;
 
-fn click_at(h: &mut H, pos: Pos2) {
+pub(super) fn click_at(h: &mut H, pos: Pos2) {
     h.hover_at(pos);
     h.run_steps(1);
     for pressed in [true, false] {
@@ -32,14 +32,21 @@ fn control(h: &H, role: Role, name: &str) -> Pos2 {
         .center()
 }
 
-/// An edit of `ab` with all of it selected.
 fn editing() -> H {
     editing_with(Tool::Type)
 }
 
 /// [`editing`] with either kind of type session.
 fn editing_with(tool: Tool) -> H {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    editing_in_with(PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default()), tool)
+}
+
+/// An edit of `ab` with all of it selected, in a new document of `app`.
+pub(super) fn editing_in(app: Box<PhotocraftApp>) -> H {
+    editing_in_with(app, Tool::Type)
+}
+
+fn editing_in_with(mut app: Box<PhotocraftApp>, tool: Tool) -> H {
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
     app.ui.tool = tool;
     let mut h = app_harness(app);
@@ -73,7 +80,7 @@ fn type_m(h: &mut H) {
 }
 
 #[track_caller]
-fn assert_m_replaced_the_selection(h: &mut H, what: &str) {
+pub(super) fn assert_m_replaced_the_selection(h: &mut H, what: &str) {
     type_m(h);
     assert!(h.state().ui.text_edit.is_some(), "{what}: the edit stays open");
     assert_eq!(h.state().ui.tool, Tool::Type, "{what}: the letter picks no tool");

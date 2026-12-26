@@ -145,7 +145,8 @@ pub(super) fn step_baseline_shift(app: &mut PhotocraftApp, by: f32) -> bool {
 }
 
 /// ⇧⌘K/U/B/I/ at a bare caret in non-empty text (#28585): flips the toggle for the characters typed next only.
-/// `flipped` gives the `type.edit` run key and value that turn it over in the caret's style.
+/// `flipped` gives the `type.edit` run key and value that turn it over in the caret's style. The reset keys (#28588)
+/// give their setting's default.
 pub(super) fn toggle(app: &mut PhotocraftApp, flipped: impl FnOnce(&photocraft_doc::text::CharStyle) -> Option<(&'static str, serde_json::Value)>) {
     update_caret_style(app, |next, _| {
         if let Some((key, value)) = flipped(&next.style) {
@@ -500,6 +501,7 @@ pub(super) fn replace(app: &mut PhotocraftApp, start: usize, end: usize, text: &
         app.ui.status_error = true;
         return false;
     }
+    super::edit_marks::text_changed(app);
     if kind == EditKind::Pasted {
         super::editing::name_edit_history(app);
         set_paste_label(app, &ed, "Undo Paste Text");
