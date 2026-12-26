@@ -83,6 +83,26 @@ fn entries_leave_the_menu_with_what_they_act_on() {
     assert_eq!(shown(&app), without(&[DELETE_HIDDEN, COPY_STYLE, CLEAR_STYLE, RASTERIZE_STYLE]));
 }
 
+/// Lock All on a hidden layer greys Delete Hidden Layers in the Layer menu (#30491); the panel menu keeps the row, greyed.
+#[test]
+fn delete_hidden_layers_stays_greyed_while_a_hidden_layer_has_lock_all() {
+    let mut app = app();
+    app.run("prefs.set", json!({"path": "interface.simplifiedLayerMenus", "value": false})).unwrap();
+    let red = app.session.active().unwrap().active_layer.unwrap().0;
+    let hidden = app.session.active().unwrap().doc.walk().into_iter().find(|(_, _, l)| l.name == "Hidden").map(|(_, _, l)| l.id.0).unwrap();
+    let state = |app: &PhotocraftApp| command_states(app).into_iter().find(|(c, _)| c.id == DELETE_HIDDEN).map(|(_, s)| s.is_enabled());
+
+    app.run("layer.select", json!({"layer": hidden})).unwrap();
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    app.run("layer.select", json!({"layer": red})).unwrap();
+    assert_eq!(shown(&app), ENTRIES);
+    assert_eq!(state(&app), Some(false));
+
+    // Without a hidden layer there is nothing to delete, and the row leaves the menu.
+    app.run("layer.showLayers", json!({"layer": hidden})).unwrap();
+    assert!(!shown(&app).contains(&DELETE_HIDDEN));
+}
+
 #[test]
 fn a_fully_locked_layer_offers_no_delete_blending_or_conversion() {
     let mut app = app();

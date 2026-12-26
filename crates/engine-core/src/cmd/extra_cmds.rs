@@ -1093,6 +1093,16 @@ fn delete_where(s: &mut Session, label: &str, find: fn(&Document) -> Vec<LayerId
     Ok(json!({"deleted": n}))
 }
 
+/// Delete Hidden Layers is off while Lock All, its own or a group's, protects a layer whose eye is off (#30491).
+pub fn can_delete_hidden_layers(s: &Session) -> std::result::Result<(), String> {
+    let doc = &s.active().ok_or("no document open")?.doc;
+    let locked = doc.walk().into_iter().find(|(path, _, l)| {
+        // Layers of an artboard were not part of the measured refusal.
+        !l.visible && doc.locks_at(path).all && doc.artboard_of(l.id).is_none()
+    });
+    locked.map_or(Ok(()), |(_, _, l)| crate::commands::check_all_unlocked(doc, l.id).map_err(|e| e.to_string()))
+}
+
 fn hidden_layers(doc: &Document) -> Vec<LayerId> {
     doc.walk().into_iter().filter(|(_, _, l)| !l.visible).map(|(_, _, l)| l.id).collect()
 }
@@ -1835,7 +1845,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_layer,
             |s, p| rasterize(s, p, Some("smart"))
         ),
-        spec!("layer.delete.hiddenLayers", "Hidden Layers", &["Layer", "Delete"], None, "{}", has_doc, |s, _| delete_hidden_layers(s)),
+        spec!("layer.delete.hiddenLayers", "Hidden Layers", &["Layer", "Delete"], None, "{}", can_delete_hidden_layers, |s, _| delete_hidden_layers(s)),
         spec!("file.scripts.deleteAllEmptyLayers", "Delete All Empty Layers", &["File", "Scripts"], None, "{}", has_doc, |s, _| delete_where(
             s,
             "Delete All Empty Layers",
@@ -1892,6 +1902,9 @@ mod delete_empty_last_layer_tests;
 mod delete_empty_locked_tests;
 #[cfg(test)]
 mod delete_empty_smart_object_tests;
+#[cfg(test)]
+#[path = "../layer_delete_hidden_lock_all_tests.rs"]
+mod layer_delete_hidden_lock_all_tests;
 #[cfg(test)]
 #[path = "layer_from_background_modes_tests.rs"]
 mod layer_from_background_modes_tests;
