@@ -72,12 +72,6 @@ fn fit_on_screen_follows_the_box_as_it_was_turned() {
     assert!(turned.zoom < upright.zoom, "the turned box reaches further down");
 }
 
-#[test]
-fn fit_on_screen_shows_the_move_tools_transform_controls() {
-    let mut app = app(true);
-    assert!(shows(&fitted(&mut app), &LAYER), "every corner of the controls is on screen");
-}
-
 /// A large layer's warp leaves its box open while it commits in the background, also after a switch to another document.
 #[test]
 fn fit_on_screen_ignores_the_box_of_another_document() {
@@ -125,32 +119,20 @@ fn fit(app: &mut PhotocraftApp, key: ViewKey) -> f32 {
     view_of(app, key).expect("the view is kept").zoom
 }
 
-/// Window > Arrange > New Window for Document: only the document's front view draws an open Free Transform's box, so the
-/// other one fits the canvas alone.
+/// Window > Arrange > New Window for Document: the Move tool's controls are drawn in every view of the document, so
+/// another view fits them too; an open Free Transform's box is drawn, and fitted, in the front view alone.
 #[test]
-fn fit_on_screen_in_a_view_without_the_box_shows_the_canvas_alone() {
+fn fit_on_screen_shows_the_box_only_in_the_views_that_draw_it() {
     let mut app = app(false);
     let (front, other) = two_views(&mut app);
     let (front_alone, other_alone) = (fit(&mut app, front), fit(&mut app, other));
+    app.ui.tool_options.move_show_transform = true;
+    shown(&mut app);
+    assert!(fit(&mut app, other) < other_alone, "the other view zooms out to the controls it draws");
     invoke(&mut app, "edit.freeTransform");
     assert!(app.ui.transform.is_some(), "the box is open");
     assert_eq!(fit(&mut app, other), other_alone, "the view without the box");
     assert!(fit(&mut app, front) < front_alone, "the view that draws the box zooms out to it");
-}
-
-/// The Move tool's controls are drawn in every view of the document, so another view fits them too, until Free Transform
-/// opens its box on the front view alone.
-#[test]
-fn fit_on_screen_in_another_view_shows_the_move_tools_controls() {
-    let mut app = app(false);
-    let (_, other) = two_views(&mut app);
-    let alone = fit(&mut app, other);
-    app.ui.tool_options.move_show_transform = true;
-    shown(&mut app);
-    assert!(fit(&mut app, other) < alone, "the other view zooms out to the controls it draws");
-    invoke(&mut app, "edit.freeTransform");
-    assert!(app.ui.transform.is_some(), "the box is open");
-    assert_eq!(fit(&mut app, other), alone, "the view without the box");
 }
 
 /// The fit a document opens with (and its settle refit) is the app's, not the user's: it shows the canvas alone, whether

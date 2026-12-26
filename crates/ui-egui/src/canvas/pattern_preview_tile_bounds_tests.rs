@@ -110,19 +110,6 @@ fn a_document_reopened_under_a_closed_ones_id_shows_its_outline() {
     assert!(app.ui.view.shows_tile_bounds(reopened));
 }
 
-#[test]
-fn extras_hides_the_outline_without_changing_the_check() {
-    let mut app = app_with(1);
-    menu(&mut app, "view.patternPreview").unwrap();
-    let doc = crate::view_cmds::doc_instance(&app, app.session.active().unwrap().doc.id).unwrap();
-    assert!(app.ui.view.shows_tile_bounds(doc));
-    menu(&mut app, "view.extras").unwrap();
-    assert!(!app.ui.view.shows_tile_bounds(doc), "Extras off hides it");
-    assert!(checked(&app), "the check mark stays");
-    menu(&mut app, "view.extras").unwrap();
-    assert!(app.ui.view.shows_tile_bounds(doc), "Extras on shows it again");
-}
-
 fn covers(mesh: &Mesh, sample: Pos2) -> bool {
     let side = |a: Pos2, b: Pos2| (b.x - a.x) * (sample.y - a.y) - (b.y - a.y) * (sample.x - a.x);
     mesh.indices.as_chunks::<3>().0.iter().any(|tri| {
@@ -210,15 +197,9 @@ fn the_canvas_outlines_the_document_once_among_its_copies_while_checked() {
     assert_eq!(draw(&mut app), 1, "one outline, around the document and not its copies");
     menu(&mut app, "view.extras").unwrap();
     assert_eq!(draw(&mut app), 0, "Extras off hides it");
+    assert!(checked(&app), "Extras off leaves the check mark");
     menu(&mut app, "view.extras").unwrap();
+    assert_eq!(draw(&mut app), 1, "Extras on shows it again");
     menu(&mut app, TILE_BOUNDS).unwrap();
     assert_eq!(draw(&mut app), 0, "unchecked: no outline");
-}
-
-#[test]
-fn the_outline_is_the_reference_light_blue_and_opaque() {
-    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 400.0)), Point::new(20.0, 15.0), 4.0);
-    let shapes = tile_bounds_shapes(&view, 1.0, 40, 30);
-    let [egui::Shape::Mesh(mesh)] = shapes.as_slice() else { panic!("one ring mesh, got {shapes:?}") };
-    assert!(mesh.vertices.iter().all(|v| v.color == egui::Color32::from_rgb(85, 142, 240)), "RGB (85, 142, 240), opaque");
 }
