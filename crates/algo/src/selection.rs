@@ -1809,14 +1809,17 @@ impl ColorBvh {
         index
     }
 
-    /// With `translucent` only the points that are not opaque count.
-    fn matches_node(&self, index: usize, q: &[f32; 4], tol: f32, translucent: bool) -> bool {
+    /// Points with an alpha of `skip`, 0 or 1, don't count.
+    fn matches_node(&self, index: usize, q: &[f32; 4], tol: f32, skip: Option<f32>) -> bool {
         match self.nodes.get(index) {
             Some(ColorNode::Leaf { start, end }) => {
-                let near = |p: &[f32; 4]| (0..4).all(|c| (q[c] - p[c]).abs() <= tol + 1e-6) && !(translucent && p[3] >= 1.0);
+                let near = |p: &[f32; 4]| (0..4).all(|c| (q[c] - p[c]).abs() <= tol + 1e-6) && skip != Some(p[3].clamp(0.0, 1.0));
                 self.points.get(*start..*end).is_some_and(|pts| pts.iter().any(near))
             }
             Some(ColorNode::Branch { min, max, left, right }) => {
+                if skip.is_some_and(|alpha| min[3].clamp(0.0, 1.0) == alpha && max[3].clamp(0.0, 1.0) == alpha) {
+                    return false;
+                }
                 for c in 0..4 {
                     let d = if q[c] < min[c] {
                         min[c] - q[c]
@@ -1829,14 +1832,14 @@ impl ColorBvh {
                         return false;
                     }
                 }
-                self.matches_node(*left, q, tol, translucent) || self.matches_node(*right, q, tol, translucent)
+                self.matches_node(*left, q, tol, skip) || self.matches_node(*right, q, tol, skip)
             }
             None => false,
         }
     }
 
-    fn matches(&self, q: &[f32; 4], tol: f32, translucent: bool) -> bool {
-        self.nodes.len().checked_sub(1).is_some_and(|root| self.matches_node(root, q, tol, translucent))
+    fn matches(&self, q: &[f32; 4], tol: f32, skip: Option<f32>) -> bool {
+        self.nodes.len().checked_sub(1).is_some_and(|root| self.matches_node(root, q, tol, skip))
     }
 }
 
@@ -1910,7 +1913,12 @@ impl ColorMatcher {
         if q[3] == 0.0 && self.has_transparent {
             return true;
         }
-        self.tree.matches(&q, self.tol, self.apart && q[3] == 0.0)
+        let skip = match q[3].clamp(0.0, 1.0) {
+            0.0 if self.apart => Some(1.0),
+            1.0 if self.apart => Some(0.0),
+            _ => None,
+        };
+        self.tree.matches(&q, self.tol, skip)
     }
 }
 
