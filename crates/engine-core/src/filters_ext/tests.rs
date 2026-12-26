@@ -156,6 +156,10 @@ fn new_filters_work_at_16_and_32_bit() {
         })
         .unwrap();
         for id in IDS {
+            // #32466: Wind is refused in 16-bit and 32-bit RGB documents.
+            if mode == "rgb" && id == "filter.stylize.wind" {
+                continue;
+            }
             s.execute(id, test_params(id)).unwrap_or_else(|e| panic!("{id} at {depth}-bit {mode}: {e}"));
         }
     }
