@@ -58,8 +58,8 @@ pub(crate) fn add(src: &Image, out: Rect, ctx: &Ctx, amount: f32, dist: Distribu
     res
 }
 
-/// Median over a disc of `radius`. With `threshold` (Dust & Scratches) the window is instead the
-/// square of `2 * radius + 1` pixels a side, and a pixel takes the median of every colour
+/// Median over a square of `2 * radius + 1` pixels a side. With `threshold` (Dust & Scratches),
+/// a pixel takes the median of every colour
 /// channel when any of them differs from its median by more than `threshold` levels, and keeps
 /// all of them otherwise. Each channel of a Multichannel image decides alone. Alpha is copied
 /// through then, and fully transparent pixels stay as they are and don't count as neighbours (#29531).
@@ -68,15 +68,14 @@ pub(crate) fn median(src: &Image, out: Rect, radius: f32, threshold: Option<(f32
     if r == 0 {
         return src.crop(out);
     }
-    let square = threshold.is_some();
     let alpha = threshold.is_some_and(|(_, ctx)| ctx.alpha);
     let colours = src.ch - usize::from(alpha);
     let window = out.inflate(r);
     let holes = alpha && (window.y0..window.y1).any(|y| (window.x0..window.x1).any(|x| transparent(src.get(x, y, colours), false)));
     let mut res = match (r >= 2, holes) {
-        (false, _) => median_direct(src, out, r, square, colours, holes, false),
-        (true, false) => median_ranked::<false>(src, out, r, square, colours, false),
-        (true, true) => median_ranked::<true>(src, out, r, square, colours, false),
+        (false, _) => median_direct(src, out, r, colours, holes, false),
+        (true, false) => median_ranked::<false>(src, out, r, colours, false),
+        (true, true) => median_ranked::<true>(src, out, r, colours, false),
     };
     if let Some((t, ctx)) = threshold {
         let joint = if ctx.mode == ColorMode::Multichannel { 0 } else { colours };
@@ -109,9 +108,9 @@ pub(crate) fn median_locked(src: &Image, out: Rect, radius: f32, alpha: bool) ->
 /// colours is alpha.
 fn median_ranked_or_direct(src: &Image, out: Rect, r: i32, colours: usize, holes: bool) -> Vec<f32> {
     match (r >= 2, holes) {
-        (false, _) => median_direct(src, out, r, false, colours, holes, true),
-        (true, false) => median_ranked::<false>(src, out, r, false, colours, true),
-        (true, true) => median_ranked::<true>(src, out, r, false, colours, true),
+        (false, _) => median_direct(src, out, r, colours, holes, true),
+        (true, false) => median_ranked::<false>(src, out, r, colours, true),
+        (true, true) => median_ranked::<true>(src, out, r, colours, true),
     }
 }
 
@@ -130,27 +129,9 @@ fn apply_threshold(res: &mut [f32], original: &[f32], n: usize, joint: usize, t:
     }
 }
 
-/// Half-width of the median disc on each row `dy` in `-r..=r`: the largest `dx` with
-/// `dx^2 + dy^2 <= r^2 + r`.
-fn disc_rows(r: i32) -> Vec<i32> {
-    (-r..=r)
-        .map(|dy| {
-            let lim = r * r + r - dy * dy;
-            let mut hw = (lim as f64).sqrt() as i32;
-            while hw * hw > lim {
-                hw -= 1;
-            }
-            while (hw + 1) * (hw + 1) <= lim {
-                hw += 1;
-            }
-            hw
-        })
-        .collect()
-}
-
 /// [`median`] with a sliding histogram, at any depth: every sample of a channel's window is
 /// replaced by its rank among the window's distinct values (its level for 8-bit samples), so the
-/// histogram of the window (a disc, or a square) slides from pixel to pixel, removing one end and
+/// histogram of the square window slides from pixel to pixel, removing one end and
 /// adding the other end of each window row (or column) per step, and the median rank is tracked as
 /// it moves (Huang). Ranks are counted
 /// in fine bins and in blocks of bins, so the median crosses empty stretches of a large rank range
@@ -162,13 +143,12 @@ fn disc_rows(r: i32) -> Vec<i32> {
 /// is alpha, and only samples that are not [`transparent`] are in the histogram, so the middle rank
 /// follows their number. `locked` (locked transparency) takes the upper middle of an even number
 /// of samples and counts an alpha that is not a number as transparent.
-fn median_ranked<const HOLES: bool>(src: &Image, out: Rect, r: i32, square: bool, colours: usize, locked: bool) -> Vec<f32> {
+fn median_ranked<const HOLES: bool>(src: &Image, out: Rect, r: i32, colours: usize, locked: bool) -> Vec<f32> {
     let n = src.ch;
     let win = out.inflate(r);
     let (ww, wh) = (win.width() as usize, win.height() as usize);
-    // Half-width of the window on each row; both shapes are symmetric in x and y.
-    let rows = if square { vec![r; 2 * r as usize + 1] } else { disc_rows(r) };
-    let whole: usize = rows.iter().map(|&hw| (2 * hw + 1) as usize).sum();
+    let side = 2 * r as usize + 1;
+    let whole = side * side;
     let (ow, oh) = (out.width() as usize, out.height() as usize);
     let ru = r as usize;
     let mut res = if colours < n { src.crop(out) } else { vec![0.0f32; ow * oh * n] };
@@ -215,8 +195,8 @@ fn median_ranked<const HOLES: bool>(src: &Image, out: Rect, r: i32, square: bool
         blocks.fill(0);
         // Window of output pixel (0, 0), centred on plane pixel (r, r).
         let mut count = if HOLES { 0 } else { whole };
-        for (j, &hw) in rows.iter().enumerate() {
-            let row = j * ww + ru - hw as usize..=j * ww + ru + hw as usize;
+        for j in 0..side {
+            let row = j * ww..j * ww + side;
             for (i, &q) in row.clone().zip(&plane[row]) {
                 if counts(i) {
                     let q = q as usize;
@@ -236,20 +216,19 @@ fn median_ranked<const HOLES: bool>(src: &Image, out: Rect, r: i32, square: bool
                 let ox = if oy % 2 == 0 { step } else { ow - 1 - step };
                 // Plane pixel at the window's centre, and the two ends of each row or column.
                 let (cx, cy) = (ox + ru, oy + ru);
-                let moves = rows.iter().enumerate().map(|(j, &hw)| {
-                    let hw = hw as usize;
+                let moves = (0..side).map(|j| {
                     if step == 0 {
                         // Down from (cx, cy - 1): column cx - r + j loses its top, gains a bottom.
                         let x = cx + j - ru;
-                        ((cy - 1 - hw) * ww + x, (cy + hw) * ww + x)
+                        ((cy - 1 - ru) * ww + x, (cy + ru) * ww + x)
                     } else if oy % 2 == 0 {
                         // Right from (cx - 1, cy).
                         let y = (cy + j - ru) * ww;
-                        (y + cx - 1 - hw, y + cx + hw)
+                        (y + cx - 1 - ru, y + cx + ru)
                     } else {
                         // Left from (cx + 1, cy).
                         let y = (cy + j - ru) * ww;
-                        (y + cx + 1 + hw, y + cx - hw)
+                        (y + cx + 1 + ru, y + cx - ru)
                     }
                 });
                 if oy > 0 || step > 0 {
@@ -323,9 +302,9 @@ fn nearer_middle(original: f32, low: f32, high: f32) -> f32 {
 
 /// [`median`] by selecting the middle of every window's samples. `colours` and `holes` are as in
 /// [`median_ranked`], with `locked` too.
-fn median_direct(src: &Image, out: Rect, r: i32, square: bool, colours: usize, holes: bool, locked: bool) -> Vec<f32> {
+fn median_direct(src: &Image, out: Rect, r: i32, colours: usize, holes: bool, locked: bool) -> Vec<f32> {
     let n = src.ch;
-    let offs: Vec<(i32, i32)> = (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| (dx, dy))).filter(|(dx, dy)| square || dx * dx + dy * dy <= r * r + r).collect();
+    let offs: Vec<(i32, i32)> = (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| (dx, dy))).collect();
     let mut vals = Vec::with_capacity(offs.len());
     let mut res = Vec::with_capacity(out.width() as usize * out.height() as usize * n);
     for y in out.y0..out.y1 {
@@ -383,7 +362,7 @@ mod tests {
     }
 
     /// The sliding histogram leaves out the same transparent samples as the direct selection, on
-    /// every depth and in both shapes, with empty windows along the way (#29531).
+    /// every depth, with empty windows along the way (#29531).
     #[test]
     fn histogram_with_transparent_holes_matches_the_direct_selection() {
         let out = Rect::new(-14, -3, 30, 34);
@@ -394,10 +373,10 @@ mod tests {
                 let (x, y) = (i % 46, i / 46);
                 px[3] = f32::from(u8::from((x * 7 + y * 13) % 46 < x));
             }
-            for (r, square) in [2, 3, 7].into_iter().flat_map(|r| [(r, false), (r, true)]) {
+            for r in [2, 3, 7] {
                 let bits = |v: Vec<f32>| v.into_iter().map(f32::to_bits).collect::<Vec<_>>();
-                let (fast, direct) = (median_ranked::<true>(&img, out, r, square, 3, false), median_direct(&img, out, r, square, 3, true, false));
-                assert_eq!(bits(fast), bits(direct), "kind {kind} r {r} square {square}");
+                let (fast, direct) = (median_ranked::<true>(&img, out, r, 3, false), median_direct(&img, out, r, 3, true, false));
+                assert_eq!(bits(fast), bits(direct), "kind {kind} r {r}");
             }
         }
     }
@@ -409,16 +388,16 @@ mod tests {
         let out = Rect::new(-14, -3, 30, 34);
         for kind in 0..3 {
             let img = noisy(src_rect, kind);
-            // A small, a medium and a large window; 9 is the first whose square and disc both hold more than 256 samples.
+            // A small, a medium and a large window; the window of 9 holds more than 256 samples.
             // Locked transparency keeps the last channel as it is and lets only visible pixels vote.
-            for (r, square, locked) in [2, 3, 9].into_iter().flat_map(|r| [(r, false, false), (r, true, false), (r, false, true), (r, true, true)]) {
+            for (r, locked) in [2, 3, 9].into_iter().flat_map(|r| [(r, false), (r, true)]) {
                 let (expected, fast) = if locked {
-                    (median_direct(&img, out, r, square, 3, true, true), median_ranked::<true>(&img, out, r, square, 3, true))
+                    (median_direct(&img, out, r, 3, true, true), median_ranked::<true>(&img, out, r, 3, true))
                 } else {
-                    (median_direct(&img, out, r, square, 4, false, false), median_ranked::<false>(&img, out, r, square, 4, false))
+                    (median_direct(&img, out, r, 4, false, false), median_ranked::<false>(&img, out, r, 4, false))
                 };
                 let (expected, fast): (Vec<_>, Vec<_>) = (expected.into_iter().map(f32::to_bits).collect(), fast.into_iter().map(f32::to_bits).collect());
-                assert_eq!(fast, expected, "kind {kind} r {r} square {square} locked {locked}");
+                assert_eq!(fast, expected, "kind {kind} r {r} locked {locked}");
             }
         }
     }
