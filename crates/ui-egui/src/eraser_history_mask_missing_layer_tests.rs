@@ -1,4 +1,5 @@
-//! #17709: a missing mask layer in the History Eraser source is an OK alert, without an edit.
+//! #17709: a missing mask layer in the History Eraser source is an OK alert, without an edit. In Brush mode that is the
+//! alert of an Alt stroke; a plain one erases (#28521).
 
 use egui::accesskit::Role;
 use egui::{Modifiers, vec2};
@@ -72,10 +73,10 @@ fn pixels(app: &PhotocraftApp) -> Vec<[f32; 4]> {
     (0..64).flat_map(|y| (0..64).map(move |x| surface.rgba(x, y))).collect()
 }
 
-fn stroke(h: &mut H) {
-    tool_event(h.state_mut(), ToolEvent::Down { x: 20.0, y: 32.0, pressure: 1.0 }, Modifiers::NONE);
-    tool_event(h.state_mut(), ToolEvent::Move { x: 28.0, y: 32.0, pressure: 1.0 }, Modifiers::NONE);
-    tool_event(h.state_mut(), ToolEvent::Up { x: 28.0, y: 32.0 }, Modifiers::NONE);
+fn stroke(h: &mut H, modifiers: Modifiers) {
+    tool_event(h.state_mut(), ToolEvent::Down { x: 20.0, y: 32.0, pressure: 1.0 }, modifiers);
+    tool_event(h.state_mut(), ToolEvent::Move { x: 28.0, y: 32.0, pressure: 1.0 }, modifiers);
+    tool_event(h.state_mut(), ToolEvent::Up { x: 28.0, y: 32.0 }, modifiers);
     h.run_steps(4);
 }
 
@@ -112,7 +113,7 @@ fn a_missing_mask_layer_opens_one_inspectable_ok_alert_without_painting() {
     let before_mask = mask(h.state());
     let before_pixels = pixels(h.state());
     let history = h.state().session.active().unwrap().history.past_len();
-    stroke(&mut h);
+    stroke(&mut h, Modifiers::ALT);
     let inspected = inspect(&mut h);
     let dialogs = inspected["dialogs"].as_array().unwrap();
     assert_eq!(dialogs.len(), 1, "one refusal alert: {inspected}");
@@ -137,7 +138,7 @@ fn a_matching_history_mask_still_restores_the_mask_in_one_history_step() {
     let before_pixels = pixels(h.state());
     let history = h.state().session.active().unwrap().history.past_len();
     let before = layer(h.state()).mask.as_ref().unwrap().surface.sample_channel(20, 32, 0);
-    stroke(&mut h);
+    stroke(&mut h, Modifiers::NONE);
     let after = layer(h.state()).mask.as_ref().unwrap().surface.sample_channel(20, 32, 0);
     assert!(after < before, "the black history mask replaces the white current mask under the stroke");
     assert_eq!(h.state().session.active().unwrap().history.past_len(), history + 1);
@@ -150,10 +151,12 @@ fn the_history_eraser_and_history_brush_report_their_own_mask_source_refusals() 
     for (source, tool, alert) in [(Source::MissingMask, Tool::Eraser, None), (Source::MissingLayer, Tool::HistoryBrush, Some(HISTORY_BRUSH_MISSING_LAYER))] {
         let mut h = window(source);
         h.state_mut().ui.tool = tool;
+        // Pencil mode was not measured, so the Eraser keeps the command's refusal there (#28521).
+        h.state_mut().ui.tool_options.eraser_mode = "pencil".into();
         let before_mask = mask(h.state());
         let before_pixels = pixels(h.state());
         let history = h.state().session.active().unwrap().history.past_len();
-        stroke(&mut h);
+        stroke(&mut h, Modifiers::NONE);
         let inspected = inspect(&mut h);
         let dialogs = inspected["dialogs"].as_array().unwrap();
         if let Some(message) = alert {

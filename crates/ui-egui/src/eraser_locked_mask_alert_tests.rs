@@ -82,7 +82,7 @@ fn other_eraser_targets_keep_their_current_alert_paths() {
     pixels.run("layer.lockLayers", json!({"all": true})).unwrap();
     let history = steps(&pixels);
     stroke(&mut pixels);
-    assert!(alerts(&pixels).is_empty(), "the pixel-target refusal keeps its current presentation");
+    assert_eq!(alerts(&pixels), [MESSAGE], "the layer's pixels get the same alert (#28506)");
     assert_eq!(steps(&pixels), history);
 
     let mut adjustment = masked("brush");
