@@ -9,7 +9,8 @@ fn enabled(app: &PhotocraftApp) -> Vec<String> {
     let rows = crate::menus::menu_rows(app);
     let entries: Vec<_> = rows.iter().filter(|row| row.path == ["Layer", "Vector Mask"]).collect();
     assert!(!entries.is_empty(), "the submenu is listed");
-    entries.into_iter().filter(|row| row.enabled).map(|row| row.command.id.to_string()).collect()
+    let ids = entries.into_iter().filter(|row| row.enabled).map(|row| row.command.id.to_string());
+    ids.filter(|id| !id.is_empty()).collect() // separators have no id
 }
 
 #[test]
