@@ -43,7 +43,8 @@ pub(crate) fn reach() -> f32 {
 
 /// Spreads the step between the pixels before `behind` and those from there on, `stride` apart, of which `before` and `after`
 /// exist. Only what the step has on top of the slopes beside it counts, so a smooth ramp stays, and never more than the step
-/// itself: an edge one pixel further on is steep too, but there is nothing to spread.
+/// itself: an edge one pixel further on is steep too, but there is nothing to spread. The [`BLOCK_STEP`] limits go by the
+/// whole step, so a soft edge with steep sides is not taken for a small one.
 fn spread_step(luma: &mut [f32], behind: usize, stride: usize, before: usize, after: usize) {
     if before < 2 || after < 2 {
         return;
@@ -52,8 +53,7 @@ fn spread_step(luma: &mut [f32], behind: usize, stride: usize, before: usize, af
     let [p0, p1, q0, q1] = [ahead(0), ahead(1), behind, behind + stride].map(|at| luma[at]);
     let whole = q0 - p0;
     let extra = (whole - ((p0 - p1) + (q1 - q0)) / 2.0).clamp(whole.min(0.0), whole.max(0.0));
-    let size = extra.abs();
-    let step = extra.signum() * (size - 2.0 * (size - BLOCK_STEP).max(0.0)).max(0.0);
+    let step = extra.signum() * extra.abs().min((2.0 * BLOCK_STEP - whole.abs()).max(0.0));
     for (i, share) in BLOCK_SPREAD.into_iter().enumerate() {
         if i < before {
             luma[ahead(i)] += step * share;

@@ -176,6 +176,26 @@ fn an_edge_beside_the_border_of_a_block_gets_no_halo() {
 }
 
 #[test]
+fn a_soft_edge_on_the_border_of_a_block_gets_no_softer() {
+    // The levels at x = 85 to 90, with the border of a block in the middle, and flat on either side.
+    for levels in [[30.0, 37.0, 61.0, 99.0, 123.0, 130.0], [32.0, 32.0, 74.0, 126.0, 168.0, 168.0]] {
+        for turned in [false, true] {
+            let level = |at: i32| levels[(at - 85).clamp(0, 5) as usize];
+            let before = surface(|x, y| [level(if turned { y } else { x }) / 255.0; 3]);
+            let step = |s: &Surface| {
+                let [a, b] = [87, 88].map(|at| {
+                    let (x, y) = if turned { (100, at) } else { (at, 77) };
+                    values(s, Rect::new(x, y, x + 1, y + 1), brightness)[0]
+                });
+                b - a
+            };
+            let (was, is) = (step(&before), step(&run(&before)));
+            assert!(is > was - 0.5, "turned {turned}: the step of {was} becomes {is}");
+        }
+    }
+}
+
+#[test]
 fn the_blocks_are_counted_from_the_corner_of_the_document() {
     let before = noisy_edge();
     let tiled = |tile: i32| apply_tiled(&before, &JPEG, AREA, AREA, None, tile, Some(AREA)).read_region(AREA);
