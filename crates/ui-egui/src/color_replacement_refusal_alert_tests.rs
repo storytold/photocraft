@@ -97,6 +97,7 @@ fn a_hidden_locked_group_or_adjustment_layer_is_selected_too() {
     for (other, props) in [
         ("layer.new.layer", json!({"visible": false})),
         ("layer.new.layer", json!({"locks": {"all": true}})),
+        ("layer.new.layer", json!({"locks": {"pixels": true}})),
         ("layer.new.group", json!({})),
         ("layer.newAdjustmentLayer.invert", json!({})),
     ] {

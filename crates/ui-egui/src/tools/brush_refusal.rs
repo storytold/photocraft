@@ -342,12 +342,12 @@ fn color_replacement_alert(app: &PhotocraftApp, name: &str, target: &serde_json:
     (paints && several_paintable_layers(st)).then(|| crate::i18n::fmt(tl!(SEVERAL_LAYERS), &[("tool", name)]))
 }
 
-/// Whether more than one layer is selected, none of them hidden, locked, a group or an adjustment layer: with one of those
+/// Whether more than one layer is selected, none of them hidden, locked, a group, an adjustment or a filter layer: with one of those
 /// among them the reference wasn't measured (#33324), and a press does what it does on the active layer alone.
 fn several_paintable_layers(st: &photocraft_engine::DocState) -> bool {
     let paintable = |layer: &photocraft_doc::Layer| {
         !layer.is_group()
-            && !matches!(layer.content, photocraft_doc::LayerContent::Adjustment(_))
+            && !matches!(layer.content, photocraft_doc::LayerContent::Adjustment(_) | photocraft_doc::LayerContent::Filter(_))
             && !locked(st.doc.effective_locks(layer.id), Tool::ColorReplacement)
             && st.doc.path_of(layer.id).is_some_and(|path| st.doc.shown_at(&path))
     };
