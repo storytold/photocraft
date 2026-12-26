@@ -131,6 +131,52 @@ fn an_older_build_that_saves_the_preferences_loses_no_same_named_preset() {
     assert_eq!(rows(&back), [ink(20.0), crop, taken, ToolPreset { name: "Quill".into(), ..ink(80.0) }]);
 }
 
+/// An older build with Sort by Tool on sorts the saved list by name: the numbers of the saved names have one width, so
+/// the rows of a name keep their order past "Ink 9".
+#[test]
+fn an_older_build_that_sorts_the_list_keeps_the_order_of_same_named_presets() {
+    let mut s = crate::session();
+    s.presets_mut().tool_presets_sorted = true;
+    s.presets_mut().tool_presets = (1..=12).map(|size| ink(f64::from(size))).collect();
+    let mut file = s.prefs_value();
+    let mut older: Vec<ToolPreset> = serde_json::from_value(file["presets"]["tool_presets"].take()).unwrap();
+    older.sort_by_cached_key(|preset| preset.name.to_lowercase());
+    file["presets"]["tool_presets"] = json!(older);
+    let mut back = crate::session();
+    back.load_prefs_json(&file.to_string()).unwrap();
+    assert_eq!(rows(&back), rows(&s));
+}
+
+/// A preset file written from what an older build kept (a numbered name and the marker `to_saved` left in its options)
+/// gives its real name back when it is loaded or imported, and the marker never stays in the list.
+#[test]
+fn a_preset_file_from_an_older_build_gets_its_real_names_back() {
+    let mut s = crate::session();
+    s.presets_mut().tool_presets = vec![ink(20.0), ink(80.0)];
+    let file = s.prefs_value();
+    let older = file["presets"]["tool_presets"].clone();
+    assert_eq!(older[1]["name"], "Ink 2", "saved under a numbered name");
+    let data = json!({"format": crate::edit_menu_cmds::PRESET_FORMAT, "version": 1, "toolPresets": older});
+    let mut loaded = crate::session();
+    loaded.presets_mut().tool_presets = vec![];
+    let encoded = photocraft_paint::tile::b64_encode(data.to_string().as_bytes());
+    loaded.execute("tool.presets.load", json!({"data": encoded, "mode": "replace"})).unwrap();
+    assert_eq!(rows(&loaded), [ink(20.0), ink(80.0)]);
+
+    let mut imported = crate::session();
+    imported.presets_mut().tool_presets = vec![ink(5.0)];
+    imported.execute("edit.presets.exportImportPresets", json!({"action": "import", "kinds": ["tools"], "data": data})).unwrap();
+    assert_eq!(rows(&imported), [ink(20.0), ink(80.0)]);
+}
+
+#[test]
+fn a_new_preset_cannot_use_the_key_that_marks_a_saved_name() {
+    let mut s = crate::session();
+    let options = json!({"sameNamePreset": {"name": "Foo", "as": "Bar"}});
+    assert!(s.execute("tool.presets.new", json!({"name": "Bar", "tool": "crop", "options": options})).is_err());
+    assert!(s.presets().tool_presets.iter().all(|preset| preset.name != "Bar"));
+}
+
 #[test]
 fn a_new_preset_still_gets_a_numbered_name() {
     let mut s = two_inks();

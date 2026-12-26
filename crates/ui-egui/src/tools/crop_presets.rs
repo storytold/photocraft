@@ -211,8 +211,17 @@ impl StackDialog for DeleteCropPreset {
             .as_array()
             .and_then(|a| a.iter().map(|v| v.as_str().map(str::to_string)).collect())
             .ok_or_else(|| format!("field `selected` takes a list of the row keys in `presets`, got {value}"))?;
-        // Names that are no saved preset are dropped, as the list could not select them.
-        let items: Vec<String> = self.names.iter().filter(|n| picked.contains(n)).cloned().collect();
+        // Keys that are no saved preset are dropped, as the list could not select them. A name that only looks like a
+        // key, one that starts with the reserved prefix, still picks the first preset of that name, as it did before
+        // presets could share a name.
+        let wanted = |key: &String| {
+            picked.contains(key)
+                || match tool_presets::row_parts(key) {
+                    (name, Some(0)) => picked.contains(&name),
+                    _ => false,
+                }
+        };
+        let items: Vec<String> = self.names.iter().filter(|n| wanted(n)).cloned().collect();
         self.selected = Selection::new(items, None, None);
         ctx.request_repaint();
         Ok(())
@@ -387,6 +396,20 @@ mod tests {
             let expected: Vec<ToolPreset> = left.iter().map(|&n| two[n].clone()).collect();
             assert_eq!(app.session.presets().tool_presets, expected, "{picked:?} deleted");
         }
+    }
+
+    /// A preset whose name starts with the reserved row-key prefix has an encoded key; its name still picks it.
+    #[test]
+    fn a_name_that_looks_like_a_row_key_still_picks_its_preset() {
+        let files = std::sync::Arc::new(craft::settings::testing::MemoryFiles::new());
+        let mut app = app_over(&files);
+        let ctx = app.ctx().clone();
+        let crop = |name: &str| ToolPreset { name: name.into(), tool: "crop".into(), options: json!({"toolOptions": {"crop_ratio": "2:5"}}) };
+        app.session.presets_mut().tool_presets = vec![crop("tool-row:Poster"), crop("Poster")];
+        let id = open_delete(&mut app).unwrap();
+        set(&mut app, &ctx, id, "selected", json!(["tool-row:Poster"])).unwrap();
+        confirm(&mut app, &ctx, id).unwrap();
+        assert_eq!(app.session.presets().tool_presets, [crop("Poster")]);
     }
 
     #[test]

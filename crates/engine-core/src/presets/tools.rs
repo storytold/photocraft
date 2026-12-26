@@ -111,12 +111,16 @@ pub(super) fn to_saved(presets: &[ToolPreset]) -> Vec<ToolPreset> {
     let mut taken: std::collections::HashSet<String> = presets.iter().map(|preset| preset.name.clone()).collect();
     let mut seen = std::collections::HashSet::new();
     let mut saved = presets.to_vec();
+    // The numbers have one width, so an older build that sorts the list by name (Sort by Tool) keeps the rows of a name in
+    // their order: "Ink 02" sorts before "Ink 10", where "Ink 2" would sort after it.
+    let width = (presets.len() + 1).to_string().len();
     for preset in &mut saved {
         if seen.insert(preset.name.clone()) {
             continue;
         }
         let stem: String = preset.name.chars().take(MAX_TOOL_PRESET_NAME).collect();
-        let Some(name) = (2..=presets.len() + 1).map(|n| format!("{} {n}", stem.trim_end()).trim().to_owned()).find(|name| !taken.contains(name)) else {
+        let Some(name) = (2..=presets.len() + 1).map(|n| format!("{} {n:0width$}", stem.trim_end()).trim().to_owned()).find(|name| !taken.contains(name))
+        else {
             continue;
         };
         if !preset.options.is_object() {
@@ -129,8 +133,9 @@ pub(super) fn to_saved(presets: &[ToolPreset]) -> Vec<ToolPreset> {
     saved
 }
 
-/// Undoes [`to_saved`] for one preset. One that an older build renamed since keeps its new name.
-fn take_real_name(preset: &mut ToolPreset) {
+/// Undoes [`to_saved`] for one preset, and drops the marker either way, so no list in a session holds one. One that an
+/// older build renamed since keeps its new name.
+pub(crate) fn take_real_name(preset: &mut ToolPreset) {
     let Some(mark) = preset.options.as_object_mut().and_then(|options| options.remove(SAME_NAME)) else { return };
     if mark["as"] == preset.name.as_str()
         && let Some(name) = mark["name"].as_str()
@@ -492,6 +497,8 @@ fn load_file(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut set = Vec::with_capacity(file.tool_presets.len());
     for mut preset in file.tool_presets {
+        // A preset an older build saved under a numbered name has its real name back, and no marker stays in its options.
+        take_real_name(&mut preset);
         preset.name = checked_name(&preset.name, CMD)?;
         if preset.tool.trim().is_empty() || !preset.options.is_object() {
             return Err(bad(CMD, format!("tool preset \"{}\" has no tool or no options", preset.name)));
@@ -525,6 +532,10 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
     let mut options = p.get("options").cloned().unwrap_or_else(|| json!({}));
     if !options.is_object() {
         return Err(bad(CMD, "`options` must be an object"));
+    }
+    // Only [`to_saved`] writes this key: a preset made with it would be renamed at the next load.
+    if options.get(SAME_NAME).is_some() {
+        return Err(bad(CMD, format!("`options` must not use the reserved key `{SAME_NAME}`")));
     }
     // Brush-based tools carry the current brush unless the caller sent one.
     let brushy = [
@@ -1083,7 +1094,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Tool Preset…",
             menu: &[],
             shortcut: None,
-            params: r##"{"name":str?=tool (a longer name is cut to 240 characters; a taken name gets " 2", " 3"…),"tool":name ("crop" for Crop presets),"options":{…}? (opaque; "brush" defaults to the current brush for painting tools, "gradient" to the current gradient for the gradient tool),"includeColor":bool=false}"##,
+            params: r##"{"name":str?=tool (a longer name is cut to 240 characters; a taken name gets " 2", " 3"…),"tool":name ("crop" for Crop presets),"options":{…}? (opaque, but the key sameNamePreset is reserved and refused; "brush" defaults to the current brush for painting tools, "gradient" to the current gradient for the gradient tool),"includeColor":bool=false}"##,
             enabled: always,
             run: new_preset,
             journal: true,

@@ -309,6 +309,8 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                 let mut replaced = vec![false; tools.len()];
                 let mut added: Vec<crate::presets::tools::ToolPreset> = Vec::new();
                 for mut preset in file.tool_presets {
+                    // A preset an older build saved under a numbered name has its real name back before its slot is chosen.
+                    crate::presets::tools::take_real_name(&mut preset);
                     // Exact empty names are valid for tool presets (#19126); keep whitespace-only
                     // and otherwise malformed imported names on the ordinary validation path.
                     if !preset.name.is_empty() {
