@@ -667,7 +667,8 @@ pub fn gather(root: &Path) -> Result<Inputs, String> {
     let budgets = perf::parse_budgets(&std::fs::read_to_string(root.join(perf::BUDGETS)).map_err(|e| format!("read {}: {e}", perf::BUDGETS))?)?;
     let baseline = match std::fs::read_to_string(root.join(perf::BASELINE)) {
         Ok(t) => Some(serde_json::from_str(&t).map_err(|e| format!("{}: {e}", perf::BASELINE))?),
-        Err(_) => None,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("read {}: {e}", perf::BASELINE)),
     };
     let mut corpora = parse_corpus(&std::fs::read_to_string(root.join(CORPUS_RS)).map_err(|e| format!("read {CORPUS_RS}: {e}"))?);
     pinned_file_counts(&mut corpora, root)?;
@@ -1187,6 +1188,26 @@ cc  c.psd
     fn anchors() {
         assert_eq!(anchor("Workspace and UI"), "workspace-and-ui");
         assert_eq!(anchor("File compatibility"), "file-compatibility");
+    }
+
+    #[test]
+    fn gather_allows_a_missing_baseline_but_rejects_an_unreadable_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("scorecard")).unwrap();
+        for (path, text) in [(perf::BUDGETS, "[settings]"), (CORPUS_RS, ""), (PREFS_RS, PREFS)] {
+            let file = root.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+
+        assert!(gather(root).unwrap().baseline.is_none());
+        let baseline = root.join(perf::BASELINE);
+        std::fs::write(&baseline, b"\xff").unwrap();
+        assert!(gather(root).is_err_and(|e| e.contains(perf::BASELINE)));
+        std::fs::remove_file(&baseline).unwrap();
+        std::fs::create_dir(&baseline).unwrap();
+        assert!(gather(root).is_err_and(|e| e.contains(perf::BASELINE)));
     }
 
     #[test]
