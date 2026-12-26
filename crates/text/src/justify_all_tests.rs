@@ -153,6 +153,22 @@ fn a_final_ligature_reaches_the_box_edge_and_spread_letters_grow_their_advance()
     }
 }
 
+#[test]
+fn a_zero_width_space_after_blanks_keeps_the_last_letter_at_the_edge() {
+    for word in ["WORD", "H T\tLN", "TWO WORDS"] {
+        for fractional_widths in [true, false] {
+            let layer = TextLayer { fractional_widths, ..boxed(&format!("{word} \u{200B}")) };
+            let all = lay(&layer, TextAlign::JustifyAll);
+            let last = &all.clusters[word.len() - 1];
+            assert!((last.x + last.advance - LENGTH).abs() < 0.01, "{word:?}: {last:?}");
+            let plain = lay(&TextLayer { fractional_widths, ..boxed(word) }, TextAlign::JustifyAll);
+            for (before, after) in plain.glyphs.iter().zip(&all.glyphs) {
+                assert!((before.x - after.x).abs() < 0.01, "{word:?}: {after:?}");
+            }
+        }
+    }
+}
+
 /// A zero-width character between letters is no gap of its own: the visible letters spread evenly
 /// and the last visible letter, not a trailing zero-width one, ends at the box edge.
 #[test]

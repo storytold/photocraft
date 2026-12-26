@@ -474,13 +474,18 @@ fn justify_last(
         return 0.0;
     }
     let ids = &owners.clusters;
-    let Some(last_ink) = ids.iter().rposition(|&i| slots[i].ink && !slots[i].tab) else { return 0.0 };
+    let Some(end) = ids.iter().rposition(|&i| slots[i].ink && !slots[i].tab) else { return 0.0 };
     // The cluster each cluster moves with: a glyphless drawn cluster is a ligature component,
     // which follows its owner in visual order in both directions, and a zero-width one (a
     // zero-width space) is no letter of its own, so it follows the cluster before it. None
     // follows across the start of the final field: that would make it part of the tab.
-    let start = ids[..last_ink].iter().rposition(|&i| slots[i].tab && !hangs[i]).map_or(0, |i| i + 1);
+    let start = ids[..end].iter().rposition(|&i| slots[i].tab && !hangs[i]).map_or(0, |i| i + 1);
+    // Keep the tab boundary even if its entire field is invisible. A glyphless
+    // ligature continuation still contributes to its owner, unlike a trailing zero-width space.
     let zero_width = |i: usize| slots[i].advance <= 0.0;
+    let visible = |&i: &usize| slots[i].ink && (slots[i].first.is_none() || !zero_width(i));
+    let Some(offset) = ids[start..=end].iter().rposition(visible) else { return 0.0 };
+    let last_ink = start + offset;
     let mut head: Vec<usize> = Vec::with_capacity(ids.len());
     for (j, &i) in ids.iter().enumerate() {
         let follows = slots[i].ink && (slots[i].first.is_none() || zero_width(i));
@@ -488,7 +493,7 @@ fn justify_last(
     }
     let last = head[last_ink];
     // Leading spaces share the slack with interior spaces, including no-break spaces.
-    let space: Vec<bool> = ids.iter().enumerate().map(|(j, &i)| j >= start && slots[i].space && !hangs[i]).collect();
+    let space: Vec<bool> = ids.iter().enumerate().map(|(j, &i)| (start..last_ink).contains(&j) && slots[i].space && !hangs[i]).collect();
     if space.contains(&true) {
         return widen_spaces(out, (c0, g0, d0), owners, vertical, slack, &space);
     }
