@@ -194,6 +194,10 @@ fn a_bare_caret_changes_only_its_own_paragraph() {
     assert_eq!(pressed(&h), [false, false]);
     click(&mut h, NUMBERED);
     assert_eq!(lists(h.state(), id), "bnb");
+    // Reset Paragraph keeps to the caret's paragraph too (#31471).
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "type.resetParagraph", json!({})).unwrap();
+    assert_eq!(lists(h.state(), id), "b-b");
 }
 
 #[test]
