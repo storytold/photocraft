@@ -180,6 +180,14 @@ fn a_ratio_alone_greys_nothing_until_the_frame_is_drawn() {
         assert!(Edit::Crop.live(&h), "{picked} starts a crop");
         assert_frame_enabled(&h, Tool::Crop, &format!("after {picked}"));
     }
+    // The box's Undo and Redo bring back frames the ratios made, not drawn ones.
+    for command in ["edit.undo", "edit.redo"] {
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, command, json!({})).unwrap();
+        h.run_steps(6);
+        assert!(Edit::Crop.live(&h), "the crop goes on after {command}");
+        assert_frame_enabled(&h, Tool::Crop, &format!("after {command}"));
+    }
     Edit::Crop.start(&mut h);
     assert!(top_node(&h, "Home").1, "a drawn frame greys Home");
     ratio(&mut h, "4:3");
