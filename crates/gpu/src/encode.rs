@@ -4,7 +4,7 @@ use super::convert::lut_texture;
 use super::kit::FrameRes;
 use super::paging::{OVER_BUDGET, cell_rect, first_error, grid_rect_count, grid_rects, lru_victims, scoped_work, uniform_buffer_len};
 use super::textures::{ChunkOut, FxKey, ResKey, Resident, Stats};
-use super::{Compositor, Document, LayerId, Plan, Rect, Surface, Unsupported, plan, timing};
+use super::{Compositor, Document, LayerId, Plan, Rect, Role, Surface, Unsupported, plan, timing};
 
 impl Compositor {
     /// Composite `region` of `doc`. Each finished chunk is passed to `sink` while its encoder is
@@ -93,7 +93,8 @@ impl Compositor {
         // texture uploads or effect maps, so none of those cached pixels can be trusted.
         self.prefix.clear();
         self.suffix.clear();
-        self.residents.clear();
+        // An external mask's pixels come from stamping, not from uploads this encoder may lose.
+        self.drop_uploaded_residents();
         self.fx.clear();
         self.patterns.clear();
         self.temps.clear();
@@ -169,8 +170,13 @@ impl Compositor {
         // capture and resume only where a run starts.
         let mut runs = batch_runs(&plan);
         let (checkpoint, suffix) = if flush {
-            // The stack above shares the lower-stack allowance: zero switches both off.
-            let enabled = self.foreground_composite_caching && self.prefix.budget() > 0;
+            // A live external mask's pixels change without its document layer changing, so the
+            // prefix's snapshot comparison cannot see it: only the checkpoints below the lowest
+            // such layer are offered, and they stay cached while the stroke is drawn.
+            let floor = self.external.keys().filter_map(|id| doc.path_of(*id)?.first().copied()).min().unwrap_or(usize::MAX);
+            // The stack above shares the lower-stack allowance. It cannot cache a mask that
+            // changes without a matching change to the document.
+            let enabled = self.foreground_composite_caching && self.prefix.budget() > 0 && floor == usize::MAX;
             let suffix = self.suffix.prepare(doc, &plan, &plan.checkpoints, enabled);
             // Hiding the edited layer removes its passes, which regroups the runs above it: end
             // any run that would cross the cached boundary, so the executor can stop there.
@@ -178,7 +184,8 @@ impl Compositor {
                 break_runs_at(&plan, &mut runs, u.at.pass_end);
             }
             let starts = run_starts(&runs);
-            let resumable: Vec<_> = plan.checkpoints.iter().filter(|c| starts.get(c.pass_end).copied().unwrap_or(false)).copied().collect();
+            let resumable: Vec<_> =
+                plan.checkpoints.iter().filter(|c| c.layer_end <= floor && starts.get(c.pass_end).copied().unwrap_or(false)).copied().collect();
             (self.prefix.prepare(doc, &resumable), suffix)
         } else {
             (None, None)
@@ -292,7 +299,9 @@ impl Compositor {
         // toggling visibility costs no upload).
         let frame = self.frame;
         let live: std::collections::HashSet<LayerId> = doc.walk().into_iter().map(|(_, _, l)| l.id).collect();
-        self.residents.retain(|(id, _, _), r| r.doc != doc.id || r.last_used == frame || live.contains(id));
+        let external: Vec<LayerId> = self.external.keys().copied().collect();
+        self.residents
+            .retain(|(id, role, _), r| r.doc != doc.id || r.last_used == frame || live.contains(id) || (*role == Role::Mask && external.contains(id)));
         self.fx.retain(|(id, _, _), e| e.doc != doc.id || e.last_used == frame || live.contains(id));
         stats.evicted += self.evict().0;
         self.temps.retain(|(_, used)| frame.saturating_sub(*used) < 240);
@@ -362,10 +371,14 @@ impl Compositor {
     /// Drop least recently used resident pages until `incoming` more bytes fit in `budget`.
     /// Never drops what the current cell uses, nor `keep`. Returns how many pages were dropped
     /// and their bytes.
-    fn evict_residents(&mut self, budget: u64, incoming: u64, keep: Option<ResKey>) -> (usize, u64) {
+    pub(crate) fn evict_residents(&mut self, budget: u64, incoming: u64, keep: Option<ResKey>) -> (usize, u64) {
         let stamp = self.stamp;
-        let pages: Vec<(u64, ResKey, u64)> =
-            self.residents.iter().filter(|(k, r)| r.stamp != stamp && Some(**k) != keep).map(|(k, r)| (r.stamp, *k, r.bytes())).collect();
+        let pages: Vec<(u64, ResKey, u64)> = self
+            .residents
+            .iter()
+            .filter(|(k, r)| r.stamp != stamp && Some(**k) != keep && !self.is_external_mask(k))
+            .map(|(k, r)| (r.stamp, *k, r.bytes()))
+            .collect();
         let (mut n, mut freed) = (0, 0u64);
         for k in lru_victims(pages, self.resident_bytes(), incoming, budget) {
             if let Some(r) = self.residents.remove(&k) {

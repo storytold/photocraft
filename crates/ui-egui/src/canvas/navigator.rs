@@ -1,5 +1,5 @@
 use super::display::{canvas_display, display_doc, display_image};
-use super::strokes::live_stroke;
+use super::strokes::{live_stroke, pending_stroke};
 use super::textures::committed_damage;
 use super::{Document, PhotocraftApp, Rect};
 use egui::TextureOptions;
@@ -22,6 +22,7 @@ pub(super) fn navigator_waits_for_drag(app: &PhotocraftApp, idx: usize) -> bool 
         || crate::cam_preview::showing(app)
         || crate::cam_preview::drag_showing(app)
         || live_stroke(app, idx).is_some()
+        || pending_stroke(app, idx).is_some()
 }
 
 /// The Navigator panel's image of document `idx`. With the CPU canvas that is the canvas texture

@@ -24,6 +24,8 @@ impl PhotocraftApp {
     }
 
     fn run_typed_with_target(&mut self, id: &str, params: Value, target: Option<DocId>) -> EngineResult<Value> {
+        // A released stroke still being committed lands before anything else touches the document.
+        canvas::settle_pending_stroke(self, true);
         // A command waits for the open live-shape question, which applies only to the document
         // as it was asked.
         if let Some(why) = crate::dialogs::live_shape_prompt::refusal(self, id) {
