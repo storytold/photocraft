@@ -694,7 +694,7 @@ impl CanvasTool for SelectionPass<'_> {
             && let Some(at) = cx.space().map(|space| space.view.to_doc(pointer.pos))
             && let drag = drag_kind(&self.probe, at, pointer.mods, self.bar, PressRule::Drags)
             && !matches!(drag, Some(DragKind::Pixels { .. }))
-            && !(drag.is_none() && !pointer.mods.cmd && self.refused_wand())
+            && !(!pointer.mods.cmd && self.refused_wand())
         {
             self.probe = self.scope.with_app(|app| {
                 run(app, "select.drop", json!({}));

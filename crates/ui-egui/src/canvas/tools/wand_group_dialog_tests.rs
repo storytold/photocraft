@@ -91,9 +91,15 @@ fn a_press_in_a_bitmap_document_opens_the_error_dialog() {
     }
 }
 
-/// #27202: a refused press beside a moved floating piece leaves the piece floating and records no step.
+/// #27202: a refused press beside or on a moved floating piece leaves the piece floating and records no step.
 #[test]
 fn a_refused_press_beside_a_floating_piece_keeps_it_floating() {
+    for at in [48.0, 10.0] {
+        refused_press_keeps_the_piece_floating(at);
+    }
+}
+
+fn refused_press_keeps_the_piece_floating(at: f64) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
     app.run("image.mode.grayscale", json!({})).unwrap();
@@ -109,9 +115,9 @@ fn a_refused_press_beside_a_floating_piece_keeps_it_floating() {
     };
     let before = state(&app);
     assert!(before.0, "the piece floats before the press");
-    tool_event(&mut app, ToolEvent::Down { x: 48.0, y: 48.0, pressure: 1.0 }, Modifiers::NONE);
-    tool_event(&mut app, ToolEvent::Up { x: 48.0, y: 48.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Down { x: at, y: at, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Up { x: at, y: at }, Modifiers::NONE);
     let shown = alerts(&app);
-    assert!(shown.len() == 1 && shown[0].contains("Bitmap"), "{shown:?}");
-    assert_eq!(state(&app), before);
+    assert!(shown.len() == 1 && shown[0].contains("Bitmap"), "press at {at}: {shown:?}");
+    assert_eq!(state(&app), before, "press at {at}");
 }
