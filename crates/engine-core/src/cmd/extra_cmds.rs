@@ -552,11 +552,38 @@ fn paste_into(s: &mut Session, p: &Value, outside: bool) -> Result<Value> {
     Ok(r)
 }
 
-/// The canvas grown to every layer's pixels: Image › Reveal All's new canvas, and what the Crop
-/// tool shows while a frame is edited.
+/// The canvas grown to every layer's pixels, and to the effects (a drop shadow) of the visible
+/// top-level layers that reach past it (#30430): Image › Reveal All's new canvas, and what the
+/// Crop tool shows while a frame is edited. A hidden layer's effects, a group's and the effects of
+/// a group's children don't count.
 pub fn reveal_all_bounds(doc: &Document) -> Rect {
     let canvas = doc.bounds();
-    doc.walk().into_iter().filter_map(|(_, _, l)| l.surface().map(|s| visible_bounds(s, canvas))).fold(canvas, |a, b| a.union(&b))
+    doc.walk().into_iter().fold(canvas, |acc, (path, _, l)| {
+        let Some(s) = l.surface() else { return acc };
+        let acc = acc.union(&visible_bounds(s, canvas));
+        if path.len() == 1 { acc.union(&effects_bounds(doc, l, canvas)) } else { acc }
+    })
+}
+
+/// Where a visible layer's effects draw outside `canvas`, measured on the layer rendered alone: the
+/// compositor's bounds for effects are an upper bound (a shadow's reach on every side), not where
+/// the shadow lands. Empty when the layer has no effects past the canvas or can't be rendered.
+fn effects_bounds(doc: &Document, l: &Layer, canvas: Rect) -> Rect {
+    if !l.visible || !photocraft_compose::effects::has_effects(l) {
+        return Rect::EMPTY;
+    }
+    // Skip the render when even the upper bound stays on the canvas.
+    if photocraft_compose::composite_bounds_uncropped(l, canvas, &doc.global_light).is_none_or(|b| canvas.contains_rect(&b)) {
+        return Rect::EMPTY;
+    }
+    let mut solo = doc.clone();
+    solo.layers = vec![l.clone()].into();
+    let fmt = doc.pixel_format();
+    let fmt = photocraft_color::PixelFormat::new(fmt.mode, fmt.sample, true);
+    match crate::pixels::composite_layers_uncropped(&solo, fmt) {
+        Ok(out) => visible_bounds(&out, canvas),
+        Err(_) => Rect::EMPTY,
+    }
 }
 
 /// Bounds of `s`'s pixels outside `canvas` with alpha > 0, as Photoshop's layer bounds (#9379):
