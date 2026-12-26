@@ -1,6 +1,8 @@
 # PhotoCraft vs Adobe Photoshop: target-app parity
 
 > **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-12 · **Change:** minor (Toolbox tools row measured at 68 / 68, all 68 present with the Art History Brush partial; feature breadth recomputed from the table: 30 + 15 + 10×30/35 + 10 + 12 + 1.5 + 2 = 79.07, published ~79%; previously: point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment (#9945). JPEG Options shows the size the file will have, FILE-215-19 partial) · **Target:** Adobe Photoshop 2026
+> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-12 · **Change:** minor (Remove Background and Select Subject can use a local model on the desktop; Toolbox tools row measured at 68 / 68, all 68 present with the Art History Brush partial; feature breadth recomputed from the table: 30 + 15 + 10×30/35 + 10 + 12 + 1.5 + 2 = 79.07, published ~79%; previously: point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment (#9945). JPEG Options shows the size the file will have, FILE-215-19 partial) · **Target:** Adobe Photoshop 2026
+> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-12 · **Change:** minor (Toolbox tools row measured at 68 / 68, all 68 present with the Art History Brush partial; feature breadth recomputed from the table: 30 + 15 + 10×30/35 + 10 + 12 + 1.5 + 2 = 79.07, published ~79%; previously: point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment (#9945). JPEG Options shows the size the file will have, FILE-215-19 partial; Print: Japanese paper sizes — はがき, 往復はがき, JIS B5/B4, A6, L判, 2L判, KG判, 六切, 四切; Text: JIS X 4051 line-start prohibition (行頭禁則) for vertical paragraphs) · **Target:** Adobe Photoshop 2026
 
 The authoritative answer to "how close is PhotoCraft to Photoshop, and how much work is left". The
 one-page summary is [`ROADMAP.md`](../ROADMAP.md); the ranked work list is [`gaps.md`](gaps.md);
@@ -300,7 +302,7 @@ just presence.
 | Paint / brush engine, retouch (clone, healing) | ~85% | Solid; no Mixer Brush depth, no Content-Aware healing |
 | Adjustments + adjustment layers | ~90% | All kinds present; Camera Raw depth and a few toe-curve models approximate |
 | Filters (incl. Filter Gallery ×47, Liquify, blurs, render) | ~88% | Gallery looks are approximations; no Neural Filters |
-| Type / text engine, character & paragraph styles, glyphs | ~90% | Vertical type laid out and rendered (#199; no mojikumi yet); OpenType alternates thin |
+| Type / text engine, character & paragraph styles, glyphs | ~90% | Vertical type laid out and rendered (#199; JIS X 4051 line-start prohibition — 行頭禁則 — for vertical paragraphs, so small kana, the long-vowel mark, closing brackets and punctuation keep off the column start; line-end prohibition (行末禁則), hanging punctuation (ぶら下げ), full mojikumi and the upright-Roman option are still missing); OpenType alternates thin |
 | Color management (ICC v2/v4, intents, soft-proof) | ~90% | Own pure-Rust CMS; no Adobe CMYK profiles (synthetic) |
 | File I/O: PSD, native .pcraft, flats (png/jpg/tiff/webp/exr/…) | ~85% | PSD oracle ~65% pixel-exact; most structure round-trips |
 | Transform, warp, puppet, perspective, liquify | ~88% | No Face-Aware Liquify (needs a landmark model) |
@@ -633,6 +635,7 @@ See [method, raw measurements and reproduction](five-algorithm-performance.md).
 | 2026-10-23 | minor | Average preserves transparency; synthetic Photoshop 26.6.1 RGB8 observations and 8/16/32-bit engine regressions in [average-filter.md](average-filter.md). Broader colour-model and feathering parity remains unmeasured; percentages and corpus floors unchanged. |
 | 2026-10-22 | minor | Platforms: Help › Check for Updates and an opt-out check once per launch (#5485), DIST-220-1 partial; percentages unchanged |
 | 2026-10-22 | minor | Print: Japanese paper sizes (はがき, 往復はがき, JIS B5/B4, A6, L判, 2L判, KG判, 六切, 四切) in the Print dialog, `file.print` and the PDF page, by their customary names; no percentage changed |
+| 2026-10-22 | minor | Text: JIS X 4051 line-start prohibition (行頭禁則) for vertical paragraphs — a column no longer begins with a small kana, the long-vowel mark, a closing bracket, sentence punctuation or an iteration mark, and a forced line break is respected; horizontal type is unchanged. Line-end prohibition, hanging punctuation and mojikumi remain |
 | 2026-10-21 | minor | #8304: compound layer properties export as separate Set events, rename last; independent Photoshop replay pending; percentages and estimates unchanged |
 | 2026-10-19 | minor | JPEG Options dialog landed (FILE-215-19 partial: no Matte, progressive Scans or size preview); percentages unchanged |
 | 2026-10-18 | minor | Layers: with no selection, Copy takes fill and adjustment layers whole and Paste recreates them (#2344); UI-217-23 stays partial; percentages unchanged |
