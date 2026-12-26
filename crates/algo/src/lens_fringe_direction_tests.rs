@@ -50,3 +50,19 @@ fn fringe_settings_enlarge_only_images_whose_channels_move_apart() {
         }
     }
 }
+
+#[test]
+fn auto_scale_searches_as_far_as_a_turned_frame_needs() {
+    // On its side this frame needs a little more than 1.25^7 times its size for the red channel.
+    let frame = Rect::new(0, 0, 800, 169);
+    let lc = LensCorrection { angle: 90.0, red_cyan: 100.0, ..Default::default() };
+    let map = LensMap::new(&LensCorrection { scale: auto_scale(&lc, frame, ColorMode::Rgb), ..lc }, frame);
+    for x in [0.5, 799.5] {
+        for y in [0.5, 168.5] {
+            let s = map.sample(x, y).unwrap();
+            for [u, v] in [s.p, s.pr, s.pb] {
+                assert!((0.5..=799.5).contains(&u) && (0.5..=168.5).contains(&v), "{u} {v}");
+            }
+        }
+    }
+}

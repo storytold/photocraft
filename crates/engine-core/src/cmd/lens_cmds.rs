@@ -43,6 +43,18 @@ fn flag(p: &Value, k: &str, d: bool) -> bool {
 
 // ---------- params ----------
 
+/// The largest Lens Correction Scale (percent) a user sets.
+const MAX_USER_SCALE: f64 = 150.0;
+
+/// Private Smart Filter key: a Scale Auto Scale resolved past what a user sets. The filter's
+/// re-renders and edits take a Scale up to it.
+pub const RESOLVED_SCALE: &str = "_resolvedScale";
+
+/// The largest Scale Lens Correction takes, given the [`RESOLVED_SCALE`] its params record.
+pub fn scale_limit(resolved: Option<&Value>) -> f64 {
+    resolved.and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(MAX_USER_SCALE).clamp(MAX_USER_SCALE, lens::MAX_SCALE)
+}
+
 /// Lens Correction settings from params; `exif` resolves `"profile":"auto"`. `mode` is the colour
 /// mode of the pixels to correct (Auto Scale depends on it).
 pub fn lens_params(cmd: &str, p: &Value, frame: Rect, mode: ColorMode, info: Option<&exif::CameraInfo>) -> Result<LensCorrection> {
@@ -69,7 +81,7 @@ fn lens_params_with_profile(
         vertical: num(p, "vertical", 0.0).clamp(-100.0, 100.0),
         horizontal: num(p, "horizontal", 0.0).clamp(-100.0, 100.0),
         angle: num(p, "angle", 0.0),
-        scale: num(p, "scale", 100.0).clamp(50.0, 150.0),
+        scale: num(p, "scale", 100.0).clamp(50.0, scale_limit(p.get(RESOLVED_SCALE))),
         ..Default::default()
     };
     lc.edge = match p.get("edge").and_then(Value::as_str).unwrap_or("transparency") {
@@ -221,6 +233,11 @@ fn resolved_lens_params(p: &Value, lc: &LensCorrection, focal: Option<f64>) -> V
         m.remove("layer");
         m.insert("angle".into(), json!(lc.angle));
         m.insert("scale".into(), json!(lc.scale));
+        if lc.scale > MAX_USER_SCALE {
+            m.insert(RESOLVED_SCALE.into(), json!(lc.scale));
+        } else {
+            m.remove(RESOLVED_SCALE);
+        }
         match lc.profile.as_ref().and(focal) {
             Some(f) => {
                 m.insert("profile".into(), json!("generic"));
@@ -1285,6 +1302,36 @@ mod tests {
         assert_eq!(sm.smart_filters[0].command, LENS);
         let corner = active_px(&s, 3, 3);
         assert!(corner[0] > 0.4, "{corner:?}");
+    }
+
+    #[test]
+    fn lens_smart_filter_keeps_an_auto_scale_past_the_users_limit() {
+        // Turned 45 degrees, the document needs far more than the 150% a user can set.
+        let p = json!({"angle": 45, "autoScale": true, "edge": "transparency"});
+        let mut s = session(8);
+        let d = s.active().unwrap();
+        let src = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().clone();
+        let frame = d.doc.bounds();
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        let r = s.execute(LENS, p.clone()).unwrap();
+        let scale = r["scale"].as_f64().unwrap();
+        assert!(scale > 150.0, "{r}");
+        let layer = r["layer"].clone();
+        let stored = |s: &Session| {
+            let LayerContent::Smart(sm) = &s.active().unwrap().doc.layer(LayerId(layer.as_u64().unwrap())).unwrap().content else { panic!("smart") };
+            sm.smart_filters[0].params.clone()
+        };
+        let applied = |params: &Value| lens_params(LENS, params, frame, ColorMode::Rgb, None).unwrap().scale;
+        let original = lens::correct(&src, frame, &lens_params(LENS, &p, frame, ColorMode::Rgb, None).unwrap());
+        assert!(original == apply_to_surface(LENS, &stored(&s), &src, frame).unwrap(), "re-render differs");
+
+        // An edit of another setting keeps it, and it limits what the edit can ask for.
+        s.execute("layer.smartFilter.setParams", json!({"layer": layer, "index": 0, "params": {"redCyan": 10}})).unwrap();
+        assert_eq!(applied(&stored(&s)), scale);
+        s.execute("layer.smartFilter.setParams", json!({"layer": layer, "index": 0, "params": {"scale": 1999}})).unwrap();
+        assert_eq!(applied(&stored(&s)), scale);
+        // Without a resolved scale the user's limit holds.
+        assert_eq!(applied(&json!({"scale": 1999})), 150.0);
     }
 
     #[test]

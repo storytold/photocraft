@@ -1765,7 +1765,10 @@ pub(crate) fn radial_center_percent(recorded: &Map<String, Value>) -> Option<[f6
 /// `{layer, index, guard}` as the dialog's captured value. It remembers nothing.
 pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<String, Value>, target: Value) -> Result<DialogId, String> {
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
-    let params = params(app, command, spec.params);
+    let mut params = params(app, command, spec.params);
+    if command == photocraft_engine::lens_cmds::LENS {
+        lens_resolved_scale_row(&mut params, recorded);
+    }
     let base = fields(app, command, &params);
     let reset = reset_values(&params, &base);
     let mut opening = base;
@@ -1792,6 +1795,15 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     let build = builder(app, command, dialog_title(command, spec.label), params, reset, previews(command), true);
     // PLAN: assumed `open_param_unsaved`, as in `open_with_spec`.
     Ok(crate::dialogs::params::open_param_unsaved(app, command, opening, target, build))
+}
+
+/// A Lens Correction smart filter whose Auto Scale went past the Scale row's track records that
+/// limit; the row's field takes it, so the dialog opens on, and OK sends, what the filter renders.
+fn lens_resolved_scale_row(params: &mut [Param], recorded: &Map<String, Value>) {
+    let max = photocraft_engine::lens_cmds::scale_limit(recorded.get(photocraft_engine::lens_cmds::RESOLVED_SCALE));
+    if let Some(p) = params.iter_mut().find(|p| p.key == "scale") {
+        *p = p.clone().numeric_range(50.0..=max);
+    }
 }
 
 /// [`open_smart_edit`] for a dialog generated from `spec` rather than `command`'s engine spec (a plug-in's own

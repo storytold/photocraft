@@ -112,7 +112,7 @@ pub struct LensCorrection {
     pub horizontal: f64,
     /// Angle in degrees (positive turns the image clockwise).
     pub angle: f64,
-    /// Scale in percent (50..=150).
+    /// Scale in percent (50..=150 as a user sets it; Auto Scale goes up to [`MAX_SCALE`]).
     pub scale: f64,
     pub edge: EdgeMode,
 }
@@ -147,6 +147,9 @@ pub struct Sample {
     pub pb: [f64; 2],
     pub gain: f32,
 }
+
+/// Largest scale (percent) a [`LensMap`] applies.
+pub const MAX_SCALE: f64 = 2000.0;
 
 /// The inverse map of a [`LensCorrection`] over a frame.
 pub struct LensMap {
@@ -200,7 +203,7 @@ impl LensMap {
             vig_mid: lc.vignette_midpoint.clamp(0.0, 100.0) / 100.0,
             hinv,
             rot: (a.sin(), a.cos()),
-            scale: (lc.scale / 100.0).clamp(0.05, 20.0),
+            scale: (lc.scale / 100.0).clamp(0.05, MAX_SCALE / 100.0),
         }
     }
 
@@ -247,7 +250,8 @@ fn splits_channels(mode: ColorMode) -> bool {
 }
 
 /// Smallest scale (percent) at which every output pixel samples fully inside the frame (Auto Scale).
-/// `mode` is the colour mode of the pixels being corrected.
+/// `mode` is the colour mode of the pixels being corrected. The user's scale is kept when not even
+/// [`MAX_SCALE`] covers the frame.
 pub fn auto_scale(lc: &LensCorrection, frame: Rect, mode: ColorMode) -> f64 {
     // Under 2 px a side no pixel centre can sample half a pixel inside, so no scale would do.
     if frame.width() < 2 || frame.height() < 2 {
@@ -279,8 +283,11 @@ pub fn auto_scale(lc: &LensCorrection, frame: Rect, mode: ColorMode) -> f64 {
         return lc.scale;
     }
     let (mut lo, mut hi) = (lc.scale, lc.scale);
-    while !covers(hi) && hi < 400.0 {
-        hi *= 1.25;
+    while !covers(hi) {
+        if hi >= MAX_SCALE {
+            return lc.scale;
+        }
+        hi = (hi * 1.25).min(MAX_SCALE);
     }
     for _ in 0..30 {
         let mid = (lo + hi) / 2.0;
