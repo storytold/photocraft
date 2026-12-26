@@ -1325,12 +1325,12 @@ fn has_japanese_format_target(s: &Session, tag: &str) -> std::result::Result<(),
 /// The precondition of Kana and Roman Italics for a call that lists its `"layers"`: judged on those
 /// layers, which are the ones the command writes, not on the selection (#18312 review). A call
 /// naming one `"layer"` is judged with that layer active (`explicit_layer_enabled`). An orientation
-/// call that names its layers is not greyed by a lock on the selected one (#32350): the run checks the
-/// locks of the layers it names. `None` for other commands and calls.
+/// call that names its layers is judged on the layers it names, not on the selection, and is not greyed by
+/// a lock (#32350): the run checks the locks of the layers it names. `None` for other commands and calls.
 pub(crate) fn japanese_feature_enabled_with(id: &str, s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
     if matches!(id, "type.orientation.horizontal" | "type.orientation.vertical") {
         let named = ["layer", "layers"].iter().any(|key| p.get(key).is_some_and(|v| !v.is_null()));
-        return named.then(|| has_format_target(s));
+        return named.then(|| format_targets(s, p).map(|_| ()).map_err(|e| e.to_string()));
     }
     let tag = match id {
         "type.openType.kana" => KANA_FEATURE_TAG,

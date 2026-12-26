@@ -65,6 +65,20 @@ fn a_call_naming_an_unlocked_layer_runs_while_a_locked_one_is_selected() {
 }
 
 #[test]
+fn a_call_naming_an_unlocked_layer_runs_while_no_type_layer_is_selected() {
+    let calls: [fn(LayerId) -> Value; 2] = [|id| json!({"layer": id.0}), |id| json!({"layers": [id.0]})];
+    for call in calls {
+        let (mut s, first, second) = session();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        assert!(!s.is_enabled(VERTICAL), "no type layer is selected");
+        let params = call(first);
+        assert!(s.is_enabled_with(VERTICAL, &params), "{params}");
+        s.execute(VERTICAL, params.clone()).unwrap_or_else(|e| panic!("{params}: {e}"));
+        assert!(vertical(&s, first) && !vertical(&s, second), "{params}");
+    }
+}
+
+#[test]
 fn a_position_lock_and_other_type_commands_stay_available() {
     let (mut s, _, second) = session();
     lock(&mut s, second, "position");
