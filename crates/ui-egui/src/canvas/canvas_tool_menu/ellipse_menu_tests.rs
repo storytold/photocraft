@@ -262,6 +262,7 @@ fn path_mode_opens_the_menu_and_acts_on_the_shape_drawn_last() {
         }
 
         // An edit that moves no anchor ends it as well.
+        h.state_mut().run("select.deselect", json!({})).unwrap();
         h.state_mut().run("path.setOperation", json!({"subpaths": [1], "op": "subtract"})).unwrap();
         assert_eq!(live(&path_entries(&mut h, tool)), with_path("Fill Path…", "Stroke Path…"), "{tool:?}");
     }

@@ -1210,7 +1210,8 @@ fn polygon_path_menu(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
 /// with no path active, but not while a Pen path is being drawn. Pixels mode, Path mode elsewhere and
 /// other layer kinds keep opening nothing; so does the Rectangle's right-click on a shape where
 /// [`rectangle_keeps_right_click`] says so, and in Shape mode the Ellipse's on a pixel layer with a
-/// path active or being drawn, which #13232 left unmeasured. `zoom` is the clicked canvas's, in points per document pixel.
+/// path active or being drawn, which #13232 left unmeasured. `zoom` is the clicked canvas's, in points
+/// per document pixel.
 fn shape_menu_measured(app: &PhotocraftApp, tool: Tool, doc: [f64; 2], zoom: f64) -> bool {
     use craft::draw::ui::VectorMode;
     let Some(st) = app.session.active() else { return false };
@@ -3147,7 +3148,8 @@ fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, com
         return Err(NO_PATH.to_string());
     }
     // Fill Subpath…, Stroke Subpath… and Make Selection… act on the selected components only (#13289, #29267), the
-    // first two also on the shape the Ellipse or the Line drew last (#33967). Make Selection… takes a path that is selected whole as the path itself, inversion included.
+    // first two also on the shape the Ellipse or the Line drew last (#33967). Make Selection… takes
+    // a path that is selected whole as the path itself, inversion included.
     if matches!(command, "path.fill" | "path.stroke" | "path.toSelection")
         && !pending
         && let Some(subpaths) = selected_subpaths(app, menu, command)
