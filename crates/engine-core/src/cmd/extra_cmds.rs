@@ -295,6 +295,30 @@ fn equalize(s: &mut Session, p: &Value) -> Result<Value> {
     if crate::adjust_cmds::adjust_as_smart_filter(s, "equalize", "Equalize", p)? {
         return Ok(Value::Null);
     }
+    if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask {
+        let id = layer_param(s, p)?;
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let mask = crate::channel_cmds::read_target_surface(doc, Some(id), p)?;
+        let area = doc.selection.as_ref().map_or(doc.bounds(), |sel| sel.content_bounds().intersect(&doc.bounds()));
+        // Check the same covered brightness bins as Equalize before opening an edit.
+        let mut first = None;
+        let mut varied = false;
+        'rows: for y in area.y0..area.y1 {
+            for x in area.x0..area.x1 {
+                if doc.selection.as_ref().is_some_and(|sel| sel.sample_channel(x, y, 0) <= 0.0) {
+                    continue;
+                }
+                let gray = (mask.sample_channel(x, y, 0).clamp(0.0, 1.0) * 255.0).round() as u8;
+                if *first.get_or_insert(gray) != gray {
+                    varied = true;
+                    break 'rows;
+                }
+            }
+        }
+        if first.is_some() && !varied {
+            return Err(EngineError::Other("The mask has only one brightness value.".into()));
+        }
+    }
     map_pixels_in(s, "Equalize", p, whole, |_, px, cover| equalize_pixels(px, cover))
 }
 
@@ -1741,6 +1765,10 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod delete_empty_locked_tests;
+
+#[cfg(test)]
+#[path = "equalize_adjustment_mask_tests.rs"]
+mod equalize_adjustment_mask_tests;
 #[cfg(test)]
 #[path = "layer_from_background_modes_tests.rs"]
 mod layer_from_background_modes_tests;
