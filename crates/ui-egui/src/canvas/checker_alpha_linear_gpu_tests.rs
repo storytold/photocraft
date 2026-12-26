@@ -153,29 +153,6 @@ fn half_transparent_pixels_mix_with_the_checkerboard_in_linear_light() {
     assert_mixed(&mut h, "GPU canvas, 16 bits");
 }
 
-/// An edit refreshes only its damage in the CPU canvas's texture, whose texels hold the checkerboard; other cell
-/// colours refresh it all.
-#[test]
-fn the_cpu_canvas_mixes_the_cells_and_follows_edits_and_the_grid_setting() {
-    let _gpu = photocraft_testkit::gpu_lock();
-    let Some(mut h) = harness(false) else { return };
-    assert_mixed(&mut h, "CPU canvas");
-    run(&mut h, &["view.zoomIn"]);
-    assert_cells_under_the_mix(&mut h, "200 %");
-    run(&mut h, &["view.actualPixels"]);
-
-    let layer = h.state().session.active().unwrap().active_layer.unwrap();
-    h.state_mut().run("layer.setProps", json!({"layer": layer.0, "opacity": 1.0})).unwrap();
-    h.run_steps(4);
-    assert_near(&colors(&mut h, &cells(224.0)), &[[255, 0, 0]; 2], "opaque after the edit");
-    let grid = json!({"path": "transparencyAndGamut", "value": {"gridColors": "custom", "customLight": "#cccccc", "customDark": "#ffffff"}});
-    h.state_mut().run("prefs.set", grid).unwrap();
-    h.run_steps(4);
-    assert_near(&colors(&mut h, &cells(32.0)), &[RED_OVER[1], RED_OVER[0]], "swapped cells");
-    to_16_bits(&mut h);
-    assert_near(&colors(&mut h, &cells(32.0)), &[RED_OVER[1], RED_OVER[0]], "swapped cells, 16 bits");
-}
-
 /// Compare with Original: the opened image is seen through the view the current one is, so an unedited pixel is the same
 /// on both sides of the line, whatever the canvas draws with.
 #[test]
@@ -232,4 +209,27 @@ fn the_32_bit_preview_shows_on_both_sides_of_a_converted_image() {
     h.run_steps(8);
     let opened = blue(&mut h);
     assert!(current.iter().zip(opened).all(|(a, b)| a.abs_diff(b) <= 2), "current {current:?}, opened {opened:?}");
+}
+
+/// An edit refreshes only its damage in the CPU canvas's texture, whose texels hold the checkerboard; other cell
+/// colours refresh it all.
+#[test]
+fn the_cpu_canvas_mixes_the_cells_and_follows_edits_and_the_grid_setting() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut h) = harness(false) else { return };
+    assert_mixed(&mut h, "CPU canvas");
+    run(&mut h, &["view.zoomIn"]);
+    assert_cells_under_the_mix(&mut h, "200 %");
+    run(&mut h, &["view.actualPixels"]);
+
+    let layer = h.state().session.active().unwrap().active_layer.unwrap();
+    h.state_mut().run("layer.setProps", json!({"layer": layer.0, "opacity": 1.0})).unwrap();
+    h.run_steps(4);
+    assert_near(&colors(&mut h, &cells(224.0)), &[[255, 0, 0]; 2], "opaque after the edit");
+    let grid = json!({"path": "transparencyAndGamut", "value": {"gridColors": "custom", "customLight": "#cccccc", "customDark": "#ffffff"}});
+    h.state_mut().run("prefs.set", grid).unwrap();
+    h.run_steps(4);
+    assert_near(&colors(&mut h, &cells(32.0)), &[RED_OVER[1], RED_OVER[0]], "swapped cells");
+    to_16_bits(&mut h);
+    assert_near(&colors(&mut h, &cells(32.0)), &[RED_OVER[1], RED_OVER[0]], "swapped cells, 16 bits");
 }
