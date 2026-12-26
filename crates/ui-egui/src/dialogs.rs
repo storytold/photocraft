@@ -710,6 +710,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     assign_profile_layers_alert::answer,
     convert_profile_adjustment_alert::answer,
     convert_layers_filters_prompt::answer,
+    convert_smart_filters_info::answer,
     flatten_hidden_alert::answer,
     mode_change_vibrance::answer,
     grayscale_mode_prompt::answer,
@@ -1354,6 +1355,9 @@ mod convert_layers_filters_prompt_tests;
 mod convert_profile_adjustment_alert;
 #[cfg(test)]
 mod convert_profile_adjustment_alert_tests;
+pub(crate) mod convert_smart_filters_info;
+#[cfg(test)]
+mod convert_smart_filters_info_tests;
 pub(crate) mod flatten_hidden_alert;
 #[cfg(test)]
 mod flatten_hidden_alert_tests;
