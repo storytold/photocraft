@@ -426,19 +426,35 @@ fn blend_unclamped(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> Option<[f32; 
         let d = l - lum(c);
         c.map(|v| v + d)
     }
-    fn sat(c: [f32; 3]) -> f32 {
-        c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2])
-    }
-    fn set_sat(c: [f32; 3], s: f32) -> [f32; 3] {
+    fn set_sat_lum(c: [f32; 3], range: [f32; 3], target: f32) -> [f32; 3] {
         let mut i = [0, 1, 2];
         i.sort_by(|&a, &b| c[a].total_cmp(&c[b]));
         let (lo, mid, hi) = (i[0], i[1], i[2]);
         let mut out = [0.0; 3];
         if c[hi] > c[lo] {
-            out[mid] = (c[mid] - c[lo]) * s / (c[hi] - c[lo]);
+            let min = range[0].min(range[1]).min(range[2]);
+            let max = range[0].max(range[1]).max(range[2]);
+            let s = max - min;
+            let span = c[hi] - c[lo];
+            out[mid] = (c[mid] - c[lo]) * s / span;
             out[hi] = s;
+            // Opposite finite extremes can have an infinite span. Recover before
+            // SetLum sees a NaN from 0 × infinity or infinity / infinity.
+            if !span.is_finite() || !out[mid].is_finite() {
+                return set_sat_lum_wide(c, i, f64::from(max) - f64::from(min), target);
+            }
         }
-        out
+        set_lum(out, target)
+    }
+    #[cold]
+    fn set_sat_lum_wide(c: [f32; 3], [lo, mid, hi]: [usize; 3], s: f64, target: f32) -> [f32; 3] {
+        let c = c.map(f64::from);
+        let mut out = [0.0; 3];
+        out[mid] = (c[mid] - c[lo]) * s / (c[hi] - c[lo]);
+        out[hi] = s;
+        let shift = f64::from(target) - (0.3 * out[0] + 0.59 * out[1] + 0.11 * out[2]);
+        let limit = f64::from(f32::MAX);
+        out.map(|v| (v + shift).clamp(-limit, limit) as f32)
     }
     let each = |f: fn(f32, f32) -> f32| Some(std::array::from_fn(|i| f(cb[i], cs[i])));
     let out = match mode {
@@ -457,8 +473,8 @@ fn blend_unclamped(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> Option<[f32; 
                 b * 2f32.powi(39)
             }
         }),
-        BlendMode::Hue => Some(set_lum(set_sat(cs, sat(cb)), lum(cb))),
-        BlendMode::Saturation => Some(set_lum(set_sat(cb, sat(cs)), lum(cb))),
+        BlendMode::Hue => Some(set_sat_lum(cs, cb, lum(cb))),
+        BlendMode::Saturation => Some(set_sat_lum(cb, cs, lum(cb))),
         BlendMode::Color => Some(set_lum(cs, lum(cb))),
         BlendMode::Luminosity => Some(set_lum(cb, lum(cs))),
         _ => None,

@@ -179,6 +179,28 @@ fn paint_over(surface: &mut Surface, mode: BlendMode, gradient: [[f32; 4]; 2]) {
 }
 
 #[test]
+fn hue_and_saturation_stay_finite_after_dividing_signed_colours_by_black() {
+    let mut base = Surface::new(PixelFormat::RGBA32F);
+    base.fill_rect(Rect::new(0, 0, 800, 2), &[1.0, 0.0, 1.0, 1.0]);
+    paint_over(&mut base, BlendMode::Subtract, [[0.0, 1.0, 0.0, 1.0]; 2]);
+    for _ in 0..4 {
+        paint_over(&mut base, BlendMode::Divide, G1);
+    }
+    let max = f32::MAX;
+    assert_eq!(rgb(&base, 50, 0), [max, -max, max]);
+    // In units of MAX the backdrop has luminosity 0.30 - 0.59 + 0.11 = -0.18.
+    // Hue gives red a span of 2, then shifts by -0.18 - 0.60 before bounding.
+    // Saturation gives the backdrop a span of just 1 in absolute units.
+    for (mode, expected) in [(BlendMode::Hue, [1.0, -0.78, -0.78]), (BlendMode::Saturation, [-0.18; 3])] {
+        let mut layer = base.clone();
+        paint_over(&mut layer, mode, [RED; 2]);
+        let actual = rgb(&layer, 50, 0);
+        assert!(actual.iter().all(|v| v.is_finite()), "{mode:?} produced {actual:?}");
+        assert_near(actual.map(|v| v / max), expected, 1e-5, "signed gradient blend");
+    }
+}
+
+#[test]
 fn repeated_divide_by_black_stays_finite_and_later_draws_do_not_make_nan() {
     let mut surface = Surface::new(PixelFormat::RGBA32F);
     surface.fill_rect(Rect::new(0, 0, 800, 2), &[1.0, 1.0, 1.0, 1.0]);
