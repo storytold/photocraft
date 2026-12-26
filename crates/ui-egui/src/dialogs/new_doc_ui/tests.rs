@@ -208,7 +208,7 @@ fn create_makes_a_bitmap_document() {
 #[test]
 fn create_gives_the_new_document_the_picked_pixel_aspect() {
     let mut app = app();
-    app.ui.shell.custom_pars.push(crate::workspace_ui::CustomPar { name: "Cinema".into(), ratio: 1.25 });
+    app.ui.shell.custom_pars.push(crate::workspace_ui::CustomPar { name: "Cinema".into(), ratio: 1.25, id: None });
     assert_eq!(custom_pixel_aspects(&app), [("custom:1.25:Cinema".to_owned(), "Cinema".to_owned())], "saved ratios follow the presets");
     let mut h = harness(app);
     create_with(&mut h, |o| o.pixel_aspect = "d1DvNtsc".into());
