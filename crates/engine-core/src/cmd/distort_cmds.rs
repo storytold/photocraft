@@ -726,10 +726,20 @@ fn perspective(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
 fn liquify_enabled(s: &Session) -> std::result::Result<(), String> {
     crate::filters::has_filterable_layer(s)?;
     let d = s.active().ok_or("no document open")?;
+    // Not measured, so unchanged: a targeted mask, alpha channel or Quick Mask, and a smart object
+    // that already holds a Liquify smart filter.
+    if crate::channel_cmds::filters_target_a_channel(s) || holds_liquify_filter(d) {
+        return Ok(());
+    }
     match (d.doc.mode, d.doc.depth) {
         (ColorMode::Rgb, SampleType::F32) => Err("Liquify isn't available in 32-bit RGB documents".into()),
         _ => Ok(()),
     }
+}
+
+fn holds_liquify_filter(d: &crate::DocState) -> bool {
+    let Some(l) = d.active_layer.and_then(|id| d.doc.layer(id)) else { return false };
+    matches!(&l.content, LayerContent::Smart(sm) if sm.smart_filters.iter().any(|f| f.command == LIQUIFY))
 }
 
 pub fn specs() -> Vec<CommandSpec> {

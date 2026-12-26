@@ -81,3 +81,49 @@ fn unmeasured_modes_keep_their_behaviour() {
         assert!(s.is_enabled(LIQUIFY), "{name}");
     }
 }
+
+/// Not measured: a targeted layer mask, alpha channel or Quick Mask in a 32-bit RGB document keeps
+/// today's behaviour (the entry stays enabled and Liquify runs on the target).
+#[test]
+fn a_targeted_mask_or_channel_in_32_bit_rgb_keeps_its_behaviour() {
+    let mut mask = doc("rgb", 32);
+    mask.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    mask.execute("channel.target", json!({"channel": "mask"})).unwrap();
+    let mut alpha = doc("rgb", 32);
+    alpha.execute("channel.new", json!({"name": "Alpha"})).unwrap();
+    let mut quick = doc("rgb", 32);
+    quick.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    for (name, mut s) in [("layer mask", mask), ("alpha channel", alpha), ("Quick Mask", quick)] {
+        assert!(s.is_enabled(LIQUIFY), "{name}: menu entry");
+        s.execute(LIQUIFY, strokes()).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+/// Not measured: a Liquify smart filter already in a document that is then 32-bit RGB. Editing
+/// it goes through `layer.smartFilter.setParams`, not `filter.liquify`, and keeps working; the
+/// entry stays enabled on a smart object that already holds a Liquify filter.
+#[test]
+fn a_liquify_smart_filter_already_in_a_32_bit_document_keeps_its_behaviour() {
+    let mut s = doc("rgb", 16);
+    s.edit("paint", |doc, active| {
+        let surf = doc.layer_mut(active.ok_or(crate::EngineError::NoDocument)?).and_then(|l| l.surface_mut()).ok_or(crate::EngineError::NoDocument)?;
+        for y in 10..50 {
+            for x in 10..50 {
+                let v = ((x / 4 + y / 4) % 2) as f32;
+                surf.write_pixel(x, y, &[v, 1.0 - v, 0.5, 1.0]);
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute(LIQUIFY, strokes()).unwrap();
+    s.execute("image.mode.bits32", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc.depth, photocraft_doc::SampleType::F32);
+    let edit = json!({"strokes": [{"tool": "bloat", "size": 20, "points": [[30, 30], [30, 30]]}]});
+    s.execute("layer.smartFilter.setParams", json!({"params": edit, "replace": true})).unwrap();
+    assert!(s.is_enabled(LIQUIFY), "smart object holding a Liquify filter");
+    // A plain pixel layer of the same 32-bit document is greyed.
+    s.execute("layer.new.layer", json!({})).unwrap();
+    assert!(!s.is_enabled(LIQUIFY), "plain layer in the same document");
+}
