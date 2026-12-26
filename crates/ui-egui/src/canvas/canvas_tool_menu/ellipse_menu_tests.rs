@@ -1,7 +1,7 @@
 //! #13232, #34022: the Ellipse tool's Shape-mode canvas right-click opens the shape menu, in the reference
-//! application's order: on a pixel layer with no path and on an ellipse shape layer, inside the
-//! ellipse or off it. Its rows run what the menu bar or the Pen's menu runs. Path and Pixels mode,
-//! and other layer kinds, open no menu, as before.
+//! application's order: with no path on a pixel layer, a group, a smart object or a type layer, and
+//! on an ellipse shape layer, inside the ellipse or off it. Its rows run what the menu bar or the
+//! Pen's menu runs. Path and Pixels mode, and other layer kinds, open no menu, as before.
 
 use egui::Modifiers;
 use egui_kittest::Harness;
