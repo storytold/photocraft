@@ -247,6 +247,22 @@ fn a_purge_leaves_another_applications_image_to_paste() {
     window_was_away(&app);
     assert_eq!(paste_width(&mut app), 16);
 
+    // Copied there after our copy and before the purge: it can be pasted at once, without leaving the window again.
+    for purge in ["edit.purge.clipboard", "edit.purge.all"] {
+        let mut app = copied(&os);
+        *os.lock().unwrap() = theirs.clone();
+        window_was_away(&app);
+        invoke(&mut app, purge).unwrap();
+        assert_eq!(enabled(&app), [true; 3], "{purge}");
+        assert_eq!(paste_width(&mut app), 3, "{purge}");
+
+        // The window was away, but nothing was copied there: our purged copy stays unpasteable.
+        let mut app = copied(&os);
+        window_was_away(&app);
+        invoke(&mut app, purge).unwrap();
+        assert_eq!(enabled(&app), [false; 3], "{purge}");
+    }
+
     // Our own copy came back from there with one pixel changed.
     let mut app = copied(&os);
     invoke(&mut app, "edit.purge.clipboard").unwrap();

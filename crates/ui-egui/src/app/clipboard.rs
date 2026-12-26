@@ -219,7 +219,7 @@ impl PhotocraftApp {
             self.os_clip_purged = None;
             self.clip_unmirrored = false;
             // The kinds the menu probed before no longer describe the OS clipboard (#18253).
-            crate::menus::forget_clipboard_kinds(self.ctx());
+            crate::menus::note_clipboard_exported(self);
         }
     }
 
@@ -235,24 +235,23 @@ impl PhotocraftApp {
 
     /// Command `id` succeeded. When it was Edit › Purge › Clipboard or All (#29695), a copy still
     /// being converted no longer goes to the OS clipboard, and Paste greys unless another
-    /// application's image is there. Where our copy was on the OS clipboard, it is not read back:
-    /// that image can be large, and reading and hashing it on the UI thread would stall the window.
-    /// The window coming back to the front, or a paste, finds out whether something newer was
-    /// copied. Where none of our copies was exported, nothing of ours can be there, so the OS
-    /// clipboard is read here, as for a paste, to see whether another application's image is.
+    /// application's image is there. Where nothing can have followed our copy on the OS clipboard,
+    /// it is not read back: that image can be large, and reading and hashing it on the UI thread
+    /// would stall the window. Where the window was away since, or none of our copies was exported,
+    /// the OS clipboard is read here, as for a paste, to see whether another application's image is there.
     pub(crate) fn after_clipboard_purge(&mut self, id: &str) {
         if !matches!(id, "edit.purge.clipboard" | "edit.purge.all") {
             return;
         }
         self.drop_os_clipboard_export();
         self.os_clip_purged = self.os_clip_ours.take().or(self.os_clip_purged);
-        if self.os_clip_purged.is_some() {
+        if self.os_clip_purged.is_some() && !crate::menus::os_clipboard_may_be_newer(self) {
             crate::menus::note_clipboard_purged(self);
             return;
         }
         let Some(get) = self.services.clipboard_get_image.as_mut() else { return };
         match get() {
-            Ok(Some((w, h, bytes))) if holds_pixels(w, h, &bytes) => {
+            Ok(Some((w, h, bytes))) if holds_pixels(w, h, &bytes) && !self.is_purged_copy(w, h, &bytes) => {
                 // An earlier purge may have greyed Paste.
                 crate::menus::forget_clipboard_kinds(self.ctx());
                 return;

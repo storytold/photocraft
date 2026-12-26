@@ -42,11 +42,30 @@ fn purged_id() -> egui::Id {
     egui::Id::unique("photocraft-clipboard-purged")
 }
 
+fn may_be_newer_id() -> egui::Id {
+    egui::Id::unique("photocraft-clipboard-may-be-newer")
+}
+
+/// Whether something else may have reached the OS clipboard since the app put its own copy there or last found it
+/// empty of anything newer: the window was away, or the app copied text or another image (#29695).
+pub(crate) fn os_clipboard_may_be_newer(app: &PhotocraftApp) -> bool {
+    app.ctx().data(|d| d.get_temp(may_be_newer_id())).unwrap_or(false)
+}
+
+/// The app's own copy reached the OS clipboard: what the probes said before is outdated, and nothing newer is there.
+pub(crate) fn note_clipboard_exported(app: &PhotocraftApp) {
+    forget_clipboard_kinds(app.ctx());
+    app.ctx().data_mut(|d| d.remove::<bool>(may_be_newer_id()));
+}
+
 /// Edit › Purge emptied the clipboard and no other application's image is on the OS clipboard: Paste stays grey until
 /// the app copies again or [`forget_clipboard_kinds`] says something else may be there (#29695).
 pub(crate) fn note_clipboard_purged(app: &PhotocraftApp) {
     let revision = app.session.clipboard.revision();
-    app.ctx().data_mut(|d| d.insert_temp(purged_id(), revision));
+    app.ctx().data_mut(|d| {
+        d.insert_temp(purged_id(), revision);
+        d.remove::<bool>(may_be_newer_id());
+    });
 }
 
 /// Whether the clipboard is known to be empty since a purge ([`note_clipboard_purged`]).
@@ -61,6 +80,7 @@ pub(crate) fn forget_clipboard_kinds(ctx: &egui::Context) {
     ctx.data_mut(|d| {
         d.remove::<ClipboardKinds>(kinds_id());
         d.remove::<Revision>(purged_id());
+        d.insert_temp(may_be_newer_id(), true);
     });
 }
 
