@@ -106,7 +106,7 @@ fn letters_left_by_a_click_or_entered_in_another_type_unit_open_no_alert() {
     assert!(messages(&h).is_empty(), "a click elsewhere: {:?}", messages(&h));
     assert_eq!(field_text(&h), before, "a click elsewhere brings the old size back");
 
-    for unit in ["pixels", "millimeters"] {
+    for unit in ["pixels", "mm"] {
         let mut h = bar("en-US");
         h.state_mut().run("prefs.set", json!({"path": "unitsAndRulers.typeUnits", "value": unit})).unwrap();
         h.run_steps(4);
