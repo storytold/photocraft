@@ -337,3 +337,29 @@ fn delete_after_a_marquee_on_a_live_shape_removes_every_anchor_after_yes() {
     assert_eq!(anchors(&left.path, 0), (vec![[500.0, 500.0], [500.0, 400.0]], false), "the left edge stays");
     assert_eq!(steps(&app), n + 1, "one step");
 }
+
+/// #33084: every anchor of a Work Path of two lines is selected. The first line goes; the engine refuses to empty the
+/// path with the second. The anchors the refusal left stay selected, so the person sees what is still there, and the
+/// refusal is reported.
+#[test]
+fn a_refused_deletion_after_one_that_went_through_keeps_the_rest_selected() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 800, "height": 600, "background": "transparent"})).unwrap();
+    app.sync_views();
+    let lines = json!({"subpaths": [
+        {"closed": false, "knots": [[100, 300], [300, 300]]},
+        {"closed": false, "knots": [[400, 300], [600, 300]]},
+    ]});
+    app.run("path.set", json!({"path": lines})).unwrap();
+    app.ui.tool = Tool::DirectSelection;
+    marquee(&mut app, [50.0, 250.0], [650.0, 350.0]);
+    assert_eq!(app.ui.direct_selection.anchors, vec![[0, 0], [0, 1], [1, 0], [1, 1]], "the marquee selects every anchor");
+    let n = steps(&app);
+    press(&mut app, egui::Key::Delete);
+    let path = app.session.active().unwrap().doc.work_path.clone().unwrap();
+    assert_eq!((path.subpaths.len(), anchors(&path, 0).0), (1, vec![[100.0, 300.0], [300.0, 300.0]]), "the second line went, the first stays");
+    assert_eq!(steps(&app), n + 1, "one step for what went through");
+    assert!(app.ui.status_error, "the refusal is reported: {}", app.ui.status);
+    let ds = &app.ui.direct_selection;
+    assert_eq!((&ds.anchors, &ds.shown), (&vec![[0, 0], [0, 1]], &Some(vec![0])), "the line that stays is still selected");
+}
