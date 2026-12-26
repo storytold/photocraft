@@ -1158,12 +1158,12 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
         }
         JobOutcome::Done(ref result) if e.command == "select.loadSelection" || crate::shortcut_dispatch::loads_channel_by_key(&e.command) => {
             app.sync_views();
-            // As for an inline selection command (#5597): a new selection shows its outline
-            // even after View > Extras was hidden, if its document is still the one shown.
+            // As for an inline selection command (#5597, #21684): a new selection shows its outline
+            // even while View > Extras is off, if its document is still the one shown.
             // Not while an opening tab's progress is shown instead of the documents.
             let shown = e.document.is_some() && e.document == app.session.active().map(|st| st.doc.id) && app.jobs.focus.is_none();
             if shown && result.get("selected") == Some(&Value::Bool(true)) {
-                app.ui.view.extras = true;
+                app.reveal_selection_edges();
             }
             app.ui.status = e.label;
             app.ui.status_error = false;
