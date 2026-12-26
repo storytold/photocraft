@@ -6,6 +6,7 @@ use craft::cms::convert::CmykConverter;
 use craft::color_ui::ui::{ColorPanel, ColorPanelAction, ColorPanelCommand, ColorPanelMenu, ColorPanelState, PanelTarget, PickedColor};
 use craft::theme::Srgba;
 use craft::ui::contract::{Bind, MemoKey, MemoProps, MemoView, Outbox};
+use photocraft_color::{ColorMode, SampleType};
 use serde_json::json;
 
 use super::PhotocraftApp;
@@ -15,7 +16,7 @@ use crate::color_picker_ui::{PickTarget, converter, inks_of, remember_converter,
 pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let colors = [srgba(app.session.tools.foreground), srgba(app.session.tools.background)];
     let inks = std::array::from_fn(|role| app.session.tools.picked_role_cmyk(role));
-    let alpha = alpha_target(app);
+    let alpha = k_slider_view(app);
     let state = app.ui.color_panel.shown(alpha);
     let converter = panel_converter(app, state);
     let mut sent = Vec::new();
@@ -145,7 +146,7 @@ fn set_color(app: &mut PhotocraftApp, target: PanelTarget, event: &EditEvent<Pic
 /// and the panel's settings in that view, which its panel menu and the control channel change without running it.
 pub(crate) fn panel_key(app: &PhotocraftApp) -> u128 {
     let inks: [Option<[f32; 4]>; 2] = std::array::from_fn(|role| app.session.tools.picked_role_cmyk(role));
-    let state = app.ui.color_panel.shown(alpha_target(app));
+    let state = app.ui.color_panel.shown(k_slider_view(app));
     let cmyk_profile = panel_converter(app, state).profile().content_hash();
     MemoKey::of(&(state, inks, cmyk_profile))
 }
@@ -162,12 +163,29 @@ fn panel_converter_of(app: &PhotocraftApp, target: PanelTarget) -> CmykConverter
 }
 
 /// Whether an alpha channel is the editing target: the panel then shows one K slider (#17645). A spot channel, a
-/// layer mask and Quick Mask were not measured and keep the stored view.
+/// layer mask were not measured and keep the stored view (Quick Mask: see `k_slider_view`).
 pub(crate) fn alpha_target(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| {
         matches!(st.channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::Alpha(i)
             if st.doc.channels.get(i).is_some_and(|c| c.spot.is_none()))
     })
+}
+
+/// Whether the panel shows one K slider: an alpha channel is targeted (#17645), or Quick Mask is on in an RGB 8-bit
+/// document with the Quick Mask row active (#31904). The K slider view is not stored (`ColorPanelState::shown`/`take`).
+/// A layer mask, a spot channel, a picked colour channel and the other modes were not measured and keep the stored view.
+fn k_slider_view(app: &PhotocraftApp) -> bool {
+    alpha_target(app) || quick_mask_target(app)
+}
+
+fn quick_mask_target(app: &PhotocraftApp) -> bool {
+    app.session.tools.quick_mask_on
+        && app.session.active().is_some_and(|st| {
+            st.doc.mode == ColorMode::Rgb
+                && st.doc.depth == SampleType::U8
+                && st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::Composite
+                && st.channel_view.quick_mask_takes_composite(&st.doc)
+        })
 }
 
 fn target_name(target: PanelTarget) -> &'static str {
@@ -198,3 +216,7 @@ pub(crate) fn run_menu_command(app: &mut PhotocraftApp, command: ColorPanelComma
 #[cfg(test)]
 #[path = "../color_panel_channel_target_tests.rs"]
 mod color_panel_channel_target_tests;
+
+#[cfg(test)]
+#[path = "color_quick_mask_tests.rs"]
+mod color_quick_mask_tests;

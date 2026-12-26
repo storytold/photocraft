@@ -1,6 +1,6 @@
 //! #17645: with an alpha channel targeted the Color panel shows one K slider over the Grayscale Ramp, and moving it
-//! sets a grey foreground; back on the composite it shows its own mode again. Layer mask and Quick Mask targets keep
-//! today's panel.
+//! sets a grey foreground; back on the composite it shows its own mode again. A layer mask target keeps today's panel;
+//! Quick Mask shows the K slider too (#31904, `panels/color_quick_mask_tests.rs`).
 
 use craft::color_ui::ui::{ColorPanelMode, ColorPanelRamp};
 use egui::accesskit::Role;
@@ -84,7 +84,7 @@ fn an_alpha_target_shows_one_k_slider_and_the_composite_its_own_mode() {
 }
 
 #[test]
-fn layer_mask_and_quick_mask_targets_keep_the_panel() {
+fn layer_mask_target_keeps_the_panel_and_quick_mask_shows_one_k_slider() {
     let mut app = app();
     let top = app.session.active().unwrap().active_layer.unwrap();
     app.run("layer.layerMask.revealAll", json!({"layer": top.0})).unwrap();
@@ -96,9 +96,9 @@ fn layer_mask_and_quick_mask_targets_keep_the_panel() {
     let app = h.state_mut();
     app.run("channel.target", json!({"channel": "composite"})).unwrap();
     app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
-    assert!(!alpha_target(app), "Quick Mask");
+    assert!(!alpha_target(app), "Quick Mask is not an alpha target");
     h.run_steps(3);
-    assert_eq!(letters(&h), ["Red", "Green", "Blue"], "Quick Mask keeps RGB Sliders");
+    assert_eq!(letters(&h), ["Gray"], "Quick Mask shows one K slider (#31904)");
 }
 
 #[test]
