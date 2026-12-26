@@ -88,7 +88,7 @@ fn clearing_for_redefine_leaves_the_other_paragraphs_style() {
     s.execute("type.setStyle", json!({"align": "right"})).unwrap();
     let styles = |s: &Session| look(s, layer).0.paragraph_runs().iter().map(|run| json!(run.style.style_sheet)).collect::<Vec<_>>();
     assert_eq!(names(&mut s, "type.paragraphStyle.redefine", json!({"id": style})), ["Clear Paragraph Overrides", "Modify named Paragraph Style"]);
-    assert_eq!(styles(&s), [style.clone(), style.clone()], "one run covers both paragraphs");
+    assert_eq!(styles(&s), [style.clone()], "both paragraphs are in the redefined style");
     assert!(s.undo());
     assert_eq!(styles(&s), [style, twin]);
 }
