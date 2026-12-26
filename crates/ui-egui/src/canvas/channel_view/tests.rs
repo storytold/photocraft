@@ -62,7 +62,8 @@ fn quick_mask_overlay_is_red_over_masked_areas() {
     let st = s.active().unwrap();
     let px = render(&st.doc, &st.channel_view, st.doc.bounds(), 1, Look::default(), st.active_layer).unwrap();
     assert_eq!(px[0], Color32::TRANSPARENT, "selected: no overlay");
-    assert_eq!(px[6], Color32::from_rgba_premultiplied(128, 0, 0, 128), "masked: 50% red");
+    // #31903: the default red at 50 % mixed with the white picture in linear light, opaque.
+    assert_eq!(px[6], Color32::from_rgb(255, 188, 188), "masked: 50% red");
 }
 
 #[test]

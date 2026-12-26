@@ -119,13 +119,16 @@ fn the_tint_shows_over_a_channel_view_and_ticking_it_redraws_that_view() {
     app.run("select.editInQuickMaskMode", json!({})).unwrap();
     let untinted = prep(&mut app).expect("the Quick Mask view").revision;
     let ruby = over(&mut app, 150, 60).unwrap();
-    assert!(ruby.r() > 0 && ruby.b() == 0, "the rubylith alone: {ruby:?}");
+    // #31903: the default rubylith is mixed with the gray picture in linear light, so it adds red and no blue.
+    assert!(ruby.r() > ruby.g() && ruby.g() == ruby.b(), "the rubylith alone: {ruby:?}");
+    // The rubylith is mixed with the picture, which the adjustment changes where the mask reveals it.
+    let ruby_hidden = over(&mut app, 150, 180).unwrap();
 
     app.ui.tool_options.adjustment_brush_overlay = true;
     let tinted = prep(&mut app).unwrap();
     assert_ne!(tinted.revision, untinted);
     assert_eq!(tinted.source(&app).damage(untinted), None, "a texture of the untinted view is redrawn whole");
     let both = over(&mut app, 150, 60).unwrap();
-    assert!(both.b() > 0 && both.r() > both.b(), "the tint over the rubylith: {both:?}");
-    assert_eq!(over(&mut app, 150, 180).unwrap(), ruby, "only the rubylith where the mask hides");
+    assert!(both.b() > both.g() && both.r() > both.b(), "the tint over the rubylith: {both:?}");
+    assert_eq!(over(&mut app, 150, 180).unwrap(), ruby_hidden, "only the rubylith where the mask hides");
 }
