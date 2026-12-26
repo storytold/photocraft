@@ -169,8 +169,11 @@ impl MixerState {
         self.reservoir.is_some() && self.sampled_over == Some(foreground)
     }
     /// Before a stroke in `color`: choosing a color other than [`MixerState::color`] loads the
-    /// reservoir with it.
+    /// reservoir with it. The new stroke also starts its own length and dab count: nothing of the
+    /// previous stroke's last dab or travelled length carries over, as dab indices restart at 0.
     pub fn begin_stroke(&mut self, color: [f32; 4]) {
+        self.last_dab = None;
+        self.travelled = 0.0;
         if self.color != Some(color) {
             self.load(color);
             self.color = Some(color);
@@ -571,6 +574,19 @@ mod tests {
         // Both on: a fresh load with no pickup.
         st.end_stroke(green, true, true);
         assert_eq!((st.reservoir, st.amount, st.pickup), (Some(green), 1.0, None));
+    }
+
+    /// Dab indices restart at 0 in every stroke, so nothing of the last stroke's last dab may carry over.
+    #[test]
+    fn a_new_stroke_forgets_the_last_dab_of_the_previous_one() {
+        let blue = [0.0, 0.0, 1.0, 1.0];
+        let mut st = MixerState::default();
+        st.begin_stroke(blue);
+        st.last_dab = Some((40, 10.0, 10.0));
+        st.travelled = 123.0;
+        st.end_stroke(blue, false, true);
+        st.begin_stroke(blue);
+        assert_eq!((st.last_dab, st.travelled), (None, 0.0));
     }
 
     /// Clean Brush is not undone by the automatic Load after the next strokes (#15327).
