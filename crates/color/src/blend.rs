@@ -888,17 +888,30 @@ pub fn composite_inks(mode: BlendMode, backdrop: [f32; 4], ab: f32, source: [f32
         return (backdrop, ab);
     }
     let (cb, cs) = (backdrop.map(|v| 1.0 - v), source.map(|v| 1.0 - v));
-    let b = blend_inks(mode, cb, cs);
-    let (v, alpha): ([f32; 4], f32) = if atop {
-        (std::array::from_fn(|i| (1.0 - as_) * cb[i] + as_ * b[i]), ab)
-    } else {
-        let ao = as_ + ab * (1.0 - as_);
-        if ao <= 0.0 {
-            return ([0.0; 4], 0.0);
-        }
-        (std::array::from_fn(|i| ((1.0 - as_) * ab * cb[i] + (1.0 - ab) * as_ * cs[i] + as_ * ab * b[i]) / ao), ao)
-    };
+    let (v, alpha) = composite_native(cb, ab, cs, as_, blend_inks(mode, cb, cs), atop);
     (v.map(|v| (1.0 - v).clamp(0.0, 1.0)), alpha)
+}
+
+/// Multiply on Lab's stored components (L, a, b as 0..=1, a and b neutral in the middle), measured
+/// with the Pencil on two or more targeted channels (#28564): L is the plain product; a and b
+/// multiply below the middle of the backdrop and screen above it, so a neutral colour keeps them.
+/// `ab`, `as_` and `atop` as in [`composite_inks`]. Returns the components and the alpha.
+pub fn composite_lab_multiply(backdrop: [f32; 3], ab: f32, source: [f32; 3], as_: f32, atop: bool) -> ([f32; 3], f32) {
+    if as_ <= 0.0 {
+        return (backdrop, ab);
+    }
+    let blend = |i: usize| blend_channel(if i == 0 { BlendMode::Multiply } else { BlendMode::Overlay }, backdrop[i], source[i]);
+    let (v, alpha) = composite_native(backdrop, ab, source, as_, std::array::from_fn(blend), atop);
+    (v.map(|v| v.clamp(0.0, 1.0)), alpha)
+}
+
+/// Source-over (source-atop when `atop`) of the blended samples `b`, for any number of channels.
+fn composite_native<const N: usize>(cb: [f32; N], ab: f32, cs: [f32; N], as_: f32, b: [f32; N], atop: bool) -> ([f32; N], f32) {
+    if atop {
+        return (std::array::from_fn(|i| (1.0 - as_) * cb[i] + as_ * b[i]), ab);
+    }
+    let ao = as_ + ab * (1.0 - as_);
+    (std::array::from_fn(|i| ((1.0 - as_) * ab * cb[i] + (1.0 - ab) * as_ * cs[i] + as_ * ab * b[i]) / ao), ao)
 }
 
 #[cfg(test)]
