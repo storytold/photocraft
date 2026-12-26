@@ -138,6 +138,11 @@ fn center(h: &H, role: Role, name: &str) -> egui::Pos2 {
 /// The header greys what `hold` names and shows the layer's stored values; the rows and the footer stay live. A layer
 /// without pixels of its own never takes the pixel locks (#32061).
 fn header(h: &H, hold: TransformHold, pixel_locks: bool) {
+    header_with_values(h, hold, pixel_locks, (63.0, 47.0));
+}
+
+/// [`header`] for a layer whose stored opacity and fill (in percent) are `values`.
+fn header_with_values(h: &H, hold: TransformHold, pixel_locks: bool, values: (f64, f64)) {
     for (role, name, expected) in [
         (Role::ComboBox, "Kind filter type", hold.filter),
         (Role::Button, "Filter for pixel layers", hold.filter),
@@ -160,8 +165,11 @@ fn header(h: &H, hold: TransformHold, pixel_locks: bool) {
     ] {
         assert_eq!(disabled(h, role, name), expected, "{name} with {hold:?}");
     }
+    for name in ["Pixel", "Linked", "Shape"] {
+        assert!(!h.get_by_label(&format!("Visibility {name}")).accesskit_node().is_disabled(), "the eye of {name} stays enabled with {hold:?}");
+    }
     let panel = h.get_by_role_and_label(Role::TabPanel, "Layers");
-    for (name, expected) in [("Opacity", 63.0), ("Fill", 47.0)] {
+    for (name, expected) in [("Opacity", values.0), ("Fill", values.1)] {
         let value = panel.get_by_role_and_label(Role::SpinButton, name).accesskit_node().numeric_value().unwrap();
         assert!((value - expected).abs() < 0.001, "{name} shows its stored value, also when greyed: {value}");
     }
@@ -234,4 +242,13 @@ fn the_header_greys_what_the_box_holds_and_the_rest_still_edits_the_layer() {
     assert!((after.opacity - 0.35).abs() < 0.001, "Opacity still edits the layer: {}", after.opacity);
     assert!((after.fill_opacity - 0.25).abs() < 0.001, "Fill still edits the layer: {}", after.fill_opacity);
     assert!(h.state().ui.transform.is_some(), "the edits leave the box open");
+    header_with_values(&h, FILTER_AND_LOCKS, true, (35.0, 25.0));
+
+    // Done on the changed box applies it as a history step and gives the header back.
+    let count = history(&h);
+    crate::transform_tool::commit(h.state_mut());
+    h.run_steps(4);
+    assert!(h.state().ui.transform.is_none(), "Done closes the changed box");
+    assert!(history(&h) > count, "Done adds a history step for the changed box");
+    header_with_values(&h, NOTHING, true, (35.0, 25.0));
 }
