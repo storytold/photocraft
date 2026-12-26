@@ -175,8 +175,8 @@ pub(super) fn take_pick(ctx: &egui::Context) -> Option<PatternGear> {
 }
 
 /// Once per pass, after the Layer Style dialog `dialog` ran: the gear row `picked` in it, run with the Patterns
-/// panel's commands. New defines a pattern as the panel's New does, Delete removes the field's pattern from the
-/// library, Import reads a `.pat` file into the library and Export writes the field's pattern to one. A library
+/// panel's commands. New defines a pattern as the panel's New does, Delete asks and then removes the field's pattern
+/// from the library, Import reads a `.pat` file into the library and Export writes the field's pattern to one. A library
 /// changed here shows in the field's popup at the next opening, as the dialog takes its patterns when it opens.
 pub(super) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, picked: Option<PatternGear>, dialog: DialogId) {
     let Some(picked) = picked else { return };
@@ -251,8 +251,8 @@ fn ask_to_delete(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectId, 
         .button(PromptChoice::Proceed, tl!("OK").to_owned())
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
         .tag(PendingPatternDelete { dialog, instance, pattern });
-    // One question at a time: with another one open, say why nothing happened rather than drop the request.
-    if crate::dialogs::alerts::open_prompt(app, prompt).is_err() {
+    // A child of Layer Style, so it closes with it. One question at a time: with another one open, say why nothing happened rather than drop the request.
+    if crate::dialogs::alerts::open_prompt_under(app, prompt, Some(dialog)).is_err() {
         crate::dialogs::alerts::report_error(app, tl!("Answer the open question first, then delete the pattern again."));
     }
 }
@@ -286,8 +286,9 @@ fn delete(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectId, pattern
         .and_then(|effect| effect.params.get("pattern"));
     let Some(StyleValue::Text(now)) = value else { return };
     let names_deleted = photocraft_doc::pattern::find(std::slice::from_ref(pattern), now, now).is_some();
-    // A copy the document holds, or another pattern of that name, still answers to it.
-    if !names_deleted || photocraft_engine::pattern_cmds::resolve_id(&app.session, now).is_some() {
+    // A copy the document holds still answers to it.
+    let in_document = app.session.active().is_some_and(|s| photocraft_doc::pattern::find(&s.doc.patterns, now, now).is_some());
+    if !names_deleted || in_document {
         return;
     }
     let next = first_shown(app).unwrap_or_default();

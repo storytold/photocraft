@@ -9,12 +9,11 @@ use super::pattern_overlay_gear_tests::{field, gear_row, library, opened, set_fi
 
 type H = egui_kittest::Harness<'static, Box<crate::PhotocraftApp>>;
 
-/// Answers the open question: OK when `ok`, else Cancel.
-pub(super) fn confirm(h: &mut H, ok: bool) {
+/// Answers the open question with OK.
+pub(super) fn confirm(h: &mut H) {
     let app = h.state_mut();
     let id = crate::dialogs::alerts::prompt_tagged::<PendingPatternDelete>(app).expect("Delete Pattern… asks first");
-    let result = if ok { crate::dialogs::testing::confirm(app, id) } else { crate::dialogs::testing::cancel(app, id) };
-    result.expect("the question closes");
+    crate::dialogs::testing::confirm(app, id).expect("the question closes");
     h.run_steps(4);
 }
 
@@ -33,14 +32,18 @@ fn delete_pattern_asks_and_names_the_librarys_pattern() {
     assert_eq!(library(&h), before, "nothing is deleted before OK");
 }
 
-/// Cancel leaves the library and the field as they were.
+/// The picker closes under the question, so Escape reaches it: Cancel, which leaves the library and the field as they
+/// were and Layer Style open.
 #[test]
 fn cancel_leaves_the_library_and_the_field_unchanged() {
     let mut h = opened();
     set_field(&mut h, "tile-1");
     let before = library(&h);
     gear_row(&mut h, "Delete Pattern…");
-    confirm(&mut h, false);
+    assert!(h.query_all_by_label("Pattern Options").next().is_none(), "the picker closed");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(crate::dialogs::alerts::prompt_tagged::<PendingPatternDelete>(h.state()).is_none(), "the question closed");
     assert_eq!(library(&h), before, "the library is unchanged");
     assert_eq!(field(&h), "tile-1", "the field is unchanged");
 }
@@ -53,7 +56,8 @@ fn ok_keeps_a_pattern_changed_while_the_question_is_open() {
     let before = library(&h);
     gear_row(&mut h, "Delete Pattern…");
     h.state_mut().run("pattern.presets.edit", json!({"action": "rename", "preset": "tile-1", "name": "Renamed"})).expect("renamed");
-    confirm(&mut h, true);
+    confirm(&mut h);
+    assert!(h.state().ui.status_error, "the refusal is reported");
     assert_eq!(library(&h), before, "nothing is deleted");
     assert_eq!(field(&h), "tile-1", "the field is unchanged");
 }
@@ -65,7 +69,7 @@ fn ok_keeps_a_field_value_chosen_while_the_question_is_open() {
     set_field(&mut h, "tile-1");
     gear_row(&mut h, "Delete Pattern…");
     set_field(&mut h, "tile-2");
-    confirm(&mut h, true);
+    confirm(&mut h);
     assert!(!library(&h).contains(&"tile-1".to_string()), "the pattern is gone");
     assert_eq!(field(&h), "tile-2", "the newer value stays");
 }

@@ -159,7 +159,7 @@ fn delete_pattern_removes_the_fields_pattern_from_the_library() {
     let before = library(&h);
     assert!(before.contains(&held), "the field's pattern is a library pattern");
     gear_row(&mut h, "Delete Pattern…");
-    super::pattern_delete_confirm_tests::confirm(&mut h, true);
+    super::pattern_delete_confirm_tests::confirm(&mut h);
     let after = library(&h);
     assert!(!after.contains(&held), "the field's pattern left the library: {after:?}");
     assert!(before.iter().filter(|id| **id != held).all(|id| after.contains(id)), "the other patterns stay");
@@ -202,7 +202,7 @@ fn deleting_a_library_only_pattern_moves_the_field_off_it() {
     let mut h = opened();
     set_field(&mut h, "tile-1");
     gear_row(&mut h, "Delete Pattern…");
-    super::pattern_delete_confirm_tests::confirm(&mut h, true);
+    super::pattern_delete_confirm_tests::confirm(&mut h);
     let after = library(&h);
     assert!(!after.contains(&"tile-1".to_string()), "the field's pattern left the library: {after:?}");
     let now = field(&h);
