@@ -1547,7 +1547,7 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
                     rows.push(m);
                     if feats.len() > 1 {
                         for (i, f) in feats.iter().enumerate() {
-                            let mut m = base_row(s, &d, source, &format!("Feature {}", i + 1), &now);
+                            let mut m = base_row(s, &d, source, &format!("{label} - Feature {}", i + 1), &now);
                             // Photoshop leaves Count blank on per-feature rows of a disjoint selection (#16497).
                             feature_values(&mut m, f, None, factor);
                             rows.push(m);
@@ -1990,6 +1990,8 @@ mod analysis_straighten_enabled_tests;
 mod analysis_straighten_selection_tests;
 #[cfg(test)]
 mod data_points_empty_set_tests;
+#[cfg(test)]
+mod feature_label_tests;
 
 #[cfg(test)]
 mod area_rounding_tests;

@@ -297,7 +297,7 @@ fn record_selection_rows_respect_scale_and_data_points() {
             _ => 1.0,
         };
         assert!((sum["grayMean"].as_f64().unwrap() - white).abs() < white * 0.01, "{depth}: {sum}");
-        assert_eq!(rows[1]["values"]["label"], "Feature 1");
+        assert_eq!(rows[1]["values"]["label"], "Measurement 1 - Feature 1");
         assert_eq!(rows[2]["values"]["width"], 10.0);
         assert_eq!(rows[2]["values"]["height"], 2.5);
     }
