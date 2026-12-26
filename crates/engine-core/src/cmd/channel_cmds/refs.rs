@@ -58,13 +58,14 @@ pub fn parse_ref(v: &Value, doc: &Document) -> Option<ChanRef> {
                 "vectormask" | "vector mask" => return Some(ChanRef::VectorMask),
                 _ => {}
             }
-            if l == composite_name(mode).to_ascii_lowercase() || is_duotone(&l) {
+            if l == composite_name(mode).to_ascii_lowercase() {
                 return Some(ChanRef::Composite);
             }
             if let Some(k) = color_names(mode).iter().position(|n| n.eq_ignore_ascii_case(&l)) {
                 return Some(if color_names(mode).len() == 1 { ChanRef::Composite } else { ChanRef::Color(k) });
             }
-            doc.channels.iter().position(|c| c.name == *s).map(ChanRef::Alpha).or_else(|| is_index(s).then_some(ChanRef::Composite))
+            // An alpha channel of that very name wins over the Duotone channel's listed name, as it does over Index.
+            doc.channels.iter().position(|c| c.name == *s).map(ChanRef::Alpha).or_else(|| (is_index(s) || is_duotone(s)).then_some(ChanRef::Composite))
         }
         _ => None,
     }

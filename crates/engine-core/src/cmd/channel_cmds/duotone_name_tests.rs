@@ -59,3 +59,15 @@ fn the_listed_name_is_taken_back_by_name() {
         assert_eq!(list["alpha"].as_array().map(Vec::len), Some(3), "three copies of the listed channel: {list}");
     }
 }
+
+#[test]
+fn an_alpha_channel_of_that_name_is_still_taken_by_name() {
+    let mut s = grayscale();
+    s.execute("image.mode.duotone", json!({"type": "monotone"})).unwrap();
+    s.execute("channel.new", json!({"name": "Monotone"})).unwrap();
+    s.execute("channel.setVisible", json!({"channel": "Monotone", "visible": false})).unwrap();
+    let list = s.execute("channel.list", json!({})).unwrap();
+    assert_eq!(list["alpha"][0]["name"], json!("Monotone"), "{list}");
+    assert_eq!(list["alpha"][0]["visible"], json!(false), "the alpha channel took the name: {list}");
+    assert_eq!(list["colors"][0]["visible"], json!(true), "not the ink channel: {list}");
+}
