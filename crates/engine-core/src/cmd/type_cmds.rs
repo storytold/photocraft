@@ -122,14 +122,25 @@ fn check_auto_leading(p: &Value) -> std::result::Result<(), String> {
     }
 }
 
-/// The `check_params` hook: an `autoLeading` outside 0 to 500 % is refused before a floating selection drops, so a
-/// refused call changes nothing and adds no History step. The commands check it again when they run (direct callers).
+/// Refuses an `antialias` that names no method, instead of reading it as Smooth (#32314). `null` keeps the layer's own.
+fn check_antialias(p: &Value) -> std::result::Result<(), String> {
+    match p.get("antialias").filter(|v| !v.is_null()) {
+        Some(v) if !matches!(v.as_str(), Some("none" | "sharp" | "crisp" | "strong" | "smooth" | "windows" | "windowsLcd")) => {
+            Err("antialias must be none, sharp, crisp, strong, smooth, windows or windowsLcd".into())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The `check_params` hook: an `autoLeading` outside 0 to 500 % or a `type.edit` `antialias` that names no method is
+/// refused before a floating selection drops, so a refused call changes nothing and adds no History step. The commands check it again when they run (direct callers).
 pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
     if !matches!(id, "type.create" | "type.createSelection" | "type.setStyle" | "type.edit") {
         return Ok(());
     }
     // `type.edit` takes paragraph keys only in its `paragraph` object: a top-level or per-run `autoLeading` is not read.
     if id == "type.edit" {
+        check_antialias(p).map_err(|m| bad(id, m))?;
         return match p.get("paragraph") {
             Some(para) => check_auto_leading(para).map_err(|m| bad(id, format!("paragraph: {m}"))),
             None => Ok(()),
@@ -1553,7 +1564,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Type",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?,"text":str? (replace all, styles kept),"replace":{"start":char,"end":char,"text":str}? (with "paragraph":{type.setStyle's paragraph keys}? set on the paragraph at start, in the same step),"runs":[{"start":char,"end":char,"pastedStyle":json?,…character keys}]?,"box":[x,y,w,h]? (to paragraph text),"point":[x,y]? (to point text),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"antialias":"none|sharp|crisp|strong|smooth"?,"name":str?,"kerning":1/1000em|"metrics"|"optical"|"off"? (with "range":[startChar,endChar]?, default all),"kernPair":{"at":caretChar,"by":1/1000em}? (Alt+←/→: the pair before the caret becomes manual, its current kerning + by)}"##,
+            params: r##"{"layer":id?,"text":str? (replace all, styles kept),"replace":{"start":char,"end":char,"text":str}? (with "paragraph":{type.setStyle's paragraph keys}? set on the paragraph at start, in the same step),"runs":[{"start":char,"end":char,"pastedStyle":json?,…character keys}]?,"box":[x,y,w,h]? (to paragraph text),"point":[x,y]? (to point text),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"antialias":"none|sharp|crisp|strong|smooth|windows|windowsLcd"?,"name":str?,"kerning":1/1000em|"metrics"|"optical"|"off"? (with "range":[startChar,endChar]?, default all),"kernPair":{"at":caretChar,"by":1/1000em}? (Alt+←/→: the pair before the caret becomes manual, its current kerning + by)}"##,
             enabled: has_doc,
             journal: true,
             run: |s, p| {
@@ -1561,6 +1572,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let name = p.get("name").and_then(Value::as_str).map(str::to_string);
                 check_kerning(p).map_err(|m| bad("type.edit", m))?;
                 check_char_metrics(p).map_err(|m| bad("type.edit", m))?;
+                check_antialias(p).map_err(|m| bad("type.edit", m))?;
                 if let Some(para) = p.get("paragraph") {
                     check_list(para).map_err(|m| bad("type.edit", format!("paragraph: {m}")))?;
                     check_auto_leading(para).map_err(|m| bad("type.edit", format!("paragraph: {m}")))?;
@@ -1701,6 +1713,8 @@ pub fn specs() -> Vec<CommandSpec> {
                             "sharp" => AntiAlias::Sharp,
                             "crisp" => AntiAlias::Crisp,
                             "strong" => AntiAlias::Strong,
+                            "windows" => AntiAlias::Windows,
+                            "windowsLcd" => AntiAlias::WindowsLcd,
                             _ => AntiAlias::Smooth,
                         };
                     }
@@ -2049,6 +2063,9 @@ mod cut_text;
 #[cfg(test)]
 #[path = "type_cut_text_tests.rs"]
 mod cut_text_tests;
+#[cfg(test)]
+#[path = "type_edit_antialias_values_tests.rs"]
+mod edit_antialias_values_tests;
 #[cfg(test)]
 #[path = "type_rotate_roman_tests.rs"]
 mod rotate_roman_tests;
