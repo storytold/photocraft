@@ -18,6 +18,7 @@ fn from_transparency_respects_the_layers_own_pixel_locks() {
             assert!(s.is_enabled(FROM_ALPHA));
             s.execute("layer.hideLayers", json!({})).unwrap();
             assert!(s.is_enabled(FROM_ALPHA));
+            s.execute(FROM_ALPHA, json!({})).unwrap();
             continue;
         }
         let d = s.active().unwrap();
