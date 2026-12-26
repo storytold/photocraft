@@ -112,7 +112,7 @@ fn a_groups_mask_stays_in_place() {
 /// So do the masks of groups inside groups and a vector mask, over a layer with an effect as well.
 #[test]
 fn nested_groups_and_a_vector_mask_hide_a_styled_layer() {
-    for (kind, styled) in [("pixels", false), ("shape", true)] {
+    for (kind, styled) in [("pixels", false), ("type", true)] {
         let (mut app, _) = document(kind);
         if styled {
             app.run("layer.layerStyle.stroke", json!({"size": 8, "color": "#ff0000", "position": "outside"})).unwrap();
