@@ -1209,6 +1209,8 @@ pub(super) mod filter_preview_worker;
 #[cfg(test)]
 mod filter_reset_tests;
 pub(crate) mod find_replace_ui;
+#[cfg(test)]
+mod flame_type_order_tests;
 pub(crate) mod format_prompts;
 pub(crate) mod full_screen_notice;
 pub mod gallery_ui;
