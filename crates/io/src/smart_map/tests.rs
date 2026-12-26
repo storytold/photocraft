@@ -1803,6 +1803,15 @@ fn quad_moved_detects_corner_changes() {
     let mut spec = PlacedSpec { idnt: "id", placed: "pl", transform: t, perspective: None, size: (20.0, 10.0), dpi: 72.0, warp: None, filter_fx: None };
     let template = parse_sold(&sold_bytes(None, &spec, &mut w)).expect("parses").descriptor;
     assert!(!quad_moved(&template, &spec, spec.warp), "same placement");
+    let mut malformed = template.clone();
+    for (k, v) in &mut malformed.items {
+        if k.is("Trnf")
+            && let Value::List(pts) = v
+        {
+            pts.push(Value::Boolean(true));
+        }
+    }
+    assert!(quad_moved(&malformed, &spec, spec.warp), "a nine-entry Trnf is not the stored quad");
     spec.transform = Affine { m: [1.0, 0.0, 0.0, 1.0, 3.5, 4.0] };
     assert!(quad_moved(&template, &spec, spec.warp), "moved half a pixel");
     spec.transform = t;

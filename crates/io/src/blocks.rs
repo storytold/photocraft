@@ -925,6 +925,22 @@ pub(crate) fn perspective_frame(warp: Option<&photocraft_geom::warp::Warp>, w: f
     }
 }
 
+/// The eight placed corners stored under `key` (`Trnf` / `nonAffineTransform`: the x, y of each
+/// corner, top-left first). `None` unless the list holds exactly eight finite numbers: dropping a
+/// non-numeric entry instead would shift every later corner into the wrong slot and place the
+/// layer by a quad the file never stored.
+pub(crate) fn placed_corners(d: &Descriptor, key: &str) -> Option<[f64; 8]> {
+    let Some(Value::List(pts)) = d.get(key) else { return None };
+    if pts.len() != 8 {
+        return None;
+    }
+    let mut out = [0.0; 8];
+    for (o, v) in out.iter_mut().zip(pts) {
+        *o = num(Some(v)).filter(|x| x.is_finite())?;
+    }
+    Some(out)
+}
+
 /// Smart object identifier and transform from `SoLd`/`SoLE` (best effort). A `PlLd` block
 /// stores no source size, so its transform needs the embedded file: see [`parse_plld`].
 pub fn parse_smart(key: &[u8; 4], data: &[u8]) -> (String, Affine) {
@@ -936,10 +952,9 @@ pub fn parse_smart(key: &[u8; 4], data: &[u8]) -> (String, Affine) {
         _ => String::new(),
     };
     let mut affine = Affine::IDENTITY;
-    if let (Some(Value::List(pts)), Some(sz)) = (d.get("Trnf"), get_desc(&d, "Sz  ")) {
-        let p: Vec<f64> = pts.iter().filter_map(|v| num(Some(v))).collect();
+    if let (Some(p), Some(sz)) = (placed_corners(&d, "Trnf"), get_desc(&d, "Sz  ")) {
         let (w, h) = (num(sz.get("Wdth")).unwrap_or(0.0), num(sz.get("Hght")).unwrap_or(0.0));
-        if let (Ok(p), true) = (<[f64; 8]>::try_from(p), w > 0.0 && h > 0.0) {
+        if w > 0.0 && h > 0.0 {
             affine = corners_affine(&p, placed_frame(parse_placed_warp(key, data).as_ref(), w, h)).unwrap_or(Affine::IDENTITY);
         }
     }
@@ -1041,11 +1056,7 @@ pub fn parse_smart_perspective(key: &[u8; 4], data: &[u8]) -> Option<[f64; 9]> {
     let d = data.get(8..).and_then(parse_prefix_versioned)?;
     let sz = get_desc(&d, "Sz  ")?;
     let (w, h) = (num(sz.get("Wdth"))?, num(sz.get("Hght"))?);
-    let quad = |key: &str| -> Option<[[f64; 2]; 4]> {
-        let Some(Value::List(pts)) = d.get(key) else { return None };
-        let p: Vec<f64> = pts.iter().filter_map(|v| num(Some(v))).collect();
-        (p.len() == 8 && p.iter().all(|v| v.is_finite())).then(|| [[p[0], p[1]], [p[2], p[3]], [p[4], p[5]], [p[6], p[7]]])
-    };
+    let quad = |key: &str| placed_corners(&d, key).map(|p| [[p[0], p[1]], [p[2], p[3]], [p[4], p[5]], [p[6], p[7]]]);
     let q = quad("nonAffineTransform").or_else(|| quad("Trnf"))?;
     // The warp `parse_placed_warp` reads: a split warp's `quiltWarp` comes first.
     let warp = get_desc(&d, "quiltWarp").or_else(|| get_desc(&d, "warp")).and_then(warp_of).flatten();
