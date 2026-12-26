@@ -500,7 +500,7 @@ pub fn open(app: &mut PhotocraftApp) -> Result<(), String> {
     if let Some(why) = app.session.disabled_reason_with(KEY, &params) {
         return Err(why);
     }
-    // A layer without pixels, such as an adjustment layer: its targeted mask is what OK edits (#30210).
+    // A layer without pixels, such as an adjustment layer: its targeted mask or channel is what OK edits (#30210).
     let active = app.session.active().and_then(|st| st.active_layer.and_then(|id| st.doc.layer(id)));
     let has_pixels = active.is_some_and(|l| matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_)));
     let (layer, src, target) = if has_pixels {

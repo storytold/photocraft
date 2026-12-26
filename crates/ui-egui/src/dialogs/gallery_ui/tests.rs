@@ -650,3 +650,21 @@ fn the_gallery_edits_an_adjustment_layers_targeted_mask() {
     assert!(rest.layers == before.layers && rest.channels == before.channels, "only the mask changed");
     assert!(crate::menus::is_enabled(&app, "filter.lastFilter"));
 }
+
+/// A targeted alpha channel over an adjustment layer opens the same way: shown and edited itself (#30210).
+#[test]
+fn the_gallery_edits_an_alpha_channel_over_an_adjustment_layer() {
+    let (mut app, target) = crate::distort_ui::component_tests::gray_target("alpha");
+    let ctx = app.ctx().clone();
+    app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    app.run("channel.target", json!({"channel": "saved"})).unwrap();
+    open(&mut app).unwrap();
+    ui(&mut app, json!({"filter": "grain"})).unwrap();
+    let source = source_of(&app);
+    let plane = |app: &PhotocraftApp| crate::distort_ui::component_tests::plane(app, &target).read_region(source.canvas);
+    let before = plane(&app);
+    assert_eq!(source.src.read_region(source.canvas), before, "the gallery shows the channel");
+    ui(&mut app, json!({"commit": true})).unwrap();
+    take(&mut app, &ctx);
+    assert_ne!(plane(&app), before);
+}
