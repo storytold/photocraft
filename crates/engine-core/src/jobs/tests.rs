@@ -509,6 +509,20 @@ fn jobs_list_puts_running_jobs_before_ended_ones() {
 }
 
 #[test]
+fn a_job_applied_behind_the_active_document_does_not_count_as_use() {
+    let mut s = session(64, 64);
+    // The job applies when polled, so both documents below are opened while it is still running.
+    let id = job(s.start_job("filter.blur.gaussianBlur", json!({"radius": 2}), "Deferred Blur", true, |_| Ok(()), |_, ()| Ok(json!(null))).unwrap());
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let used_before = s.active().unwrap().doc.id;
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let event = wait_event(&mut s, id);
+    assert!(matches!(event.outcome, JobOutcome::Done(_)), "{event:?}");
+    s.execute("file.close", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc.id, used_before);
+}
+
+#[test]
 fn background_job_finishes_bookkeeping_on_edited_document_after_tab_switch() {
     let mut s = session(64, 64);
     let edited_doc = s.active().unwrap().doc.id;
@@ -2134,6 +2148,60 @@ fn matches_inline_as_a_job(cmd: &str, label: &str, p: serde_json::Value) {
     assert_eq!(pixels(&s), pixels(&inline), "{cmd}: same pixels as the synchronous command");
     assert!(s.undo());
     assert_eq!(pixels(&s), before, "{cmd}: undo");
+}
+
+/// Mode, depth, size and turn changes and the slow adjustments run in the background: the same document, result and
+/// Color Sampler points as inline, one undo step, whatever another document does meanwhile.
+#[test]
+fn slow_image_commands_run_as_jobs_with_the_inline_result() {
+    let shown = |s: &Session, i: usize| {
+        let st = &s.documents()[i];
+        let layers: Vec<_> =
+            st.doc.walk().into_iter().filter_map(|(_, _, l)| Some((l.name.clone(), l.surface()?.read_region(l.surface()?.content_bounds())))).collect();
+        (st.doc.mode, st.doc.depth, st.doc.size, st.color_samplers.clone(), st.history.past_len(), st.doc.selection.is_some(), layers)
+    };
+    let fresh = || {
+        let mut s = session(90, 60);
+        s.execute("layer.layerStyle.dropShadow", json!({"distance": 4, "size": 5})).unwrap();
+        s.active_mut().unwrap().color_samplers.push([40.5, 20.5]);
+        s
+    };
+    for (cmd, p) in [
+        ("image.mode.bits16", json!({})),
+        ("image.mode.cmyk", json!({})),
+        ("image.mode.indexedColor", json!({})),
+        ("image.imageSize", json!({"width": 45})),
+        ("image.rotation.arbitrary", json!({"angle": 7})),
+        ("image.adjustments.matchColor", json!({"luminance": 150})),
+        ("image.adjustments.hdrToning", json!({})),
+        ("image.applyImage", json!({"blending": "multiply"})),
+        ("image.calculations", json!({"result": "selection"})),
+        ("layer.layerStyle.createLayer", json!({})),
+    ] {
+        let mut inline = fresh();
+        let before = shown(&inline, 0);
+        let expected = inline.execute(cmd, p.clone()).unwrap();
+        assert_ne!(shown(&inline, 0), before, "{cmd} changes the document");
+
+        let mut s = fresh();
+        let id = job(s.start(cmd, p).unwrap());
+        assert_eq!(shown(&s, 0), before, "{cmd}: unchanged until the job lands");
+        s.execute("file.new", json!({"width": 90, "height": 60})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let e = wait_event(&mut s, id);
+        assert_eq!(e.outcome, JobOutcome::Done(expected), "{cmd}");
+        assert_eq!(shown(&s, 0), shown(&inline, 0), "{cmd}");
+    }
+}
+
+/// A turned crop is several edits, one of them the turn that runs as a job by itself: they stay in one inline step.
+#[test]
+fn a_turned_crop_keeps_its_steps_together() {
+    let p = json!({"x": 20, "y": 15, "width": 50, "height": 30, "angle": 5});
+    let (mut inline, mut s) = (session(90, 60), session(90, 60));
+    let expected = inline.execute("image.crop", p.clone()).unwrap();
+    assert_eq!(s.start("image.crop", p).unwrap(), Started::Done(expected));
+    assert_eq!(pixels(&s), pixels(&inline));
 }
 
 #[test]

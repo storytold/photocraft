@@ -17,11 +17,13 @@ use craft::ui::style::DataColor;
 use egui::Color32;
 use photocraft_doc::{DocId, Document, Layer, LayerContent, LayerId};
 use photocraft_engine::layer_multi_cmds::move_targets;
+use photocraft_engine::prefs::GuidesGridAndSlices;
 use photocraft_engine::snap::{PointTypeGuides, layer_rect, point_type_guides, stroked_path_rect, target_rect_of};
 
 use crate::PhotocraftApp;
 use crate::app::doc_queries::MovingLayers;
 use crate::canvas::document_windows;
+use crate::canvas::rulers::GuideKinds;
 use crate::state::Tool;
 
 /// What the cached targets were built from.
@@ -45,8 +47,13 @@ struct Key {
     boards_only: bool,
     /// A Path Selection drag leaves locked layers out (#20769); `build` checks the locks.
     skip_locked: bool,
+    /// The active artboard and Show Inactive Artboard Guides: they decide which guides are drawn, and only those pull
+    /// (#27081). Neither changes the document.
+    guide_rule: (Option<LayerId>, bool),
     /// Selected pixels move, which snap to no other layer (see [`Scope::floating`]).
     floating: bool,
+    /// Which kinds of guide are targets: the View › Show flags change them without a document edit (#26787).
+    guide_kinds: GuideKinds,
 }
 
 /// The last built targets, kept at `PhotocraftApp::snap_cache`.
@@ -155,7 +162,7 @@ fn skip_locked(app: &PhotocraftApp, idx: usize) -> bool {
 /// What a Move-tool drag lines up with of the place it started from.
 #[derive(Clone, Copy, PartialEq)]
 enum StartDrag {
-    /// One layer that is not a group: its own box, which only marks (#28344).
+    /// One layer that is not a group, or one artboard: its own box, which only marks (#28344).
     Layer(LayerId),
     /// Groups: the boxes of the layers in them, which also pull with Snap on (#28346).
     Groups,
@@ -174,11 +181,12 @@ fn drag_zoom(app: &PhotocraftApp) -> f32 {
     dragged.map_or_else(|| app.current_zoom(), |view| view.zoom)
 }
 
-/// The [`StartDrag`] of a drag of the selected layers. `None` for a tool other than the Move tool, an open transform
-/// box, and what was not measured for a group or several layers: artboards, groups selected together with layers,
+/// The [`StartDrag`] of a drag of the selected layers on a canvas at `zoom` (1 is 100 %). `None` for a tool other than
+/// the Move tool, an open transform box, and what was not measured for a group or several layers: groups selected
+/// together with layers, an artboard among several (one alone counts as a layer, by the board's rectangle, #28348),
 /// layers that move along by a link only, zooms other than 100 %, and several layers without a group while a selection
 /// cuts the box of a pixel layer among them (the dragged box is then smaller than the layers' union).
-fn start_drag(app: &PhotocraftApp) -> Option<StartDrag> {
+fn start_drag(app: &PhotocraftApp, zoom: f32) -> Option<StartDrag> {
     if app.ui.tool != Tool::Move || app.ui.transform.is_some() {
         return None;
     }
@@ -187,12 +195,12 @@ fn start_drag(app: &PhotocraftApp) -> Option<StartDrag> {
     let moved = move_targets(&st.doc, selected);
     let is_group = |id: &LayerId| st.doc.layer(*id).is_some_and(|l| l.is_group());
     if let [only] = moved.as_slice()
-        && !is_group(only)
+        && (!is_group(only) || st.doc.layer(*only).is_some_and(|l| l.artboard().is_some()))
     {
         return Some(StartDrag::Layer(*only));
     }
     let measured = |id: &LayerId| selected.contains(id) && st.doc.layer(*id).is_some_and(|l| l.artboard().is_none());
-    if moved.is_empty() || drag_zoom(app) != 1.0 || !moved.iter().all(measured) {
+    if moved.is_empty() || zoom != 1.0 || !moved.iter().all(measured) {
         return None;
     }
     let groups = moved.iter().filter(|id| is_group(id)).count();
@@ -256,32 +264,43 @@ fn add_start_box(targets: &mut SnapTargets, [x0, y0, x1, y1]: [f64; 4], except: 
     }
 }
 
+/// What [`start_marks`] finds.
+pub(crate) struct StartMarks {
+    pub(crate) targets: SnapTargets,
+    /// They are those of the one box the drag started from, not of the boxes of several layers.
+    pub(crate) own_box: bool,
+}
+
 /// Where a Move-tool drag started, as targets that only mark: the Move tool draws the lines of an exact match itself.
 /// `rect` is the box the drag started from. A single layer lines up with it but is never pulled there (#28344), so it
-/// stays out of the targets that pull. Groups and several layers line up with the start boxes of their layers instead,
-/// not with `rect`, their union (#28346); with View › Snap on (`snap_on`) a group's are also targets that pull, which
-/// [`build`] adds. With Snap off a single layer's marks are those measured for #28343: at 100 %, for a layer without a
-/// mask or effects that is neither type nor the Background.
-pub(crate) fn start_marks(app: &PhotocraftApp, rect: [f64; 4], snap_on: bool) -> Option<SnapTargets> {
+/// stays out of the targets that pull; an artboard does too, by the board's rectangle and not by its layers (#28348).
+/// Groups and several layers line up with the start boxes of their layers instead, not with `rect`, their union
+/// (#28346); with View › Snap on (`snap_on`) a group's are also targets that pull, which [`build`] adds. With Snap off a
+/// single layer's marks are those measured for #28343: at 100 %, for a layer without a mask or effects that is neither
+/// type nor the Background. A board's are measured under the same conditions only, with Snap on as well. `zoom` is the
+/// zoom of the canvas the drag runs on, in the unit of [`PhotocraftApp::current_zoom`] (1 is 100 %): a second window of
+/// the document has its own.
+pub(crate) fn start_marks(app: &PhotocraftApp, rect: [f64; 4], snap_on: bool, zoom: f32) -> Option<StartMarks> {
     let st = app.session.active()?;
-    let mut marks = SnapTargets::new().reach_past_spans();
-    match start_drag(app)? {
+    let mut targets = SnapTargets::new().reach_past_spans();
+    let drag = start_drag(app, zoom)?;
+    match drag {
         StartDrag::Layer(only) => {
-            let measured = |l: &Layer| is_plain(l) && !matches!(l.content, LayerContent::Text(_));
-            let plain = st.doc.layer(only).is_some_and(measured) && !st.doc.is_background(only);
-            if !snap_on && !(plain && drag_zoom(app) == 1.0) {
+            let layer = st.doc.layer(only)?;
+            let plain = is_plain(layer) && !matches!(layer.content, LayerContent::Text(_)) && !st.doc.is_background(only);
+            if (layer.artboard().is_some() || !snap_on) && !(plain && zoom == 1.0) {
                 return None;
             }
             // With Snap on the dragged box's bottom draws no line on the start's top (#25408); with Snap off it does (#28343).
-            add_start_box(&mut marks, rect, snap_on.then_some(SnapAnchor::HighEdge));
+            add_start_box(&mut targets, rect, snap_on.then_some(SnapAnchor::HighEdge));
         }
         StartDrag::Groups | StartDrag::Layers => {
             for start in start_boxes(&st.doc, &move_targets(&st.doc, st.selected_layers())) {
-                add_start_box(&mut marks, start, None);
+                add_start_box(&mut targets, start, None);
             }
         }
     }
-    Some(marks)
+    Some(StartMarks { targets, own_box: matches!(drag, StartDrag::Layer(_)) })
 }
 
 /// Whether the start boxes of the layers in the dragged groups pull (#28346): View › Snap on, whatever Smart Guides say.
@@ -293,7 +312,7 @@ fn pulls_to_group_start(app: &PhotocraftApp, options: &SnapOptions, floating: bo
         && !floating
         && !app.guide_dragging
         && app.session.active().is_some_and(group_selected)
-        && start_drag(app) == Some(StartDrag::Groups)
+        && start_drag(app, drag_zoom(app)) == Some(StartDrag::Groups)
 }
 
 /// Whether a moved box also snaps to where it makes equal gaps with the layers beside it (#19831): a Move-tool drag of
@@ -309,7 +328,7 @@ pub(crate) fn options(app: &PhotocraftApp, doc: Option<DocId>) -> SnapOptions {
     let show = app.document_show(doc);
     let mut o = SnapOptions::default();
     o.on = app.document_snap(doc);
-    o.guides = st.guides && show.guides && app.ui.view.shows(show.canvas_guides);
+    o.guides = st.guides && GuideKinds::shown(app, doc).any();
     o.grid = st.grid && app.grid_visible(doc);
     o.layers = st.layers;
     o.document_bounds = st.document_bounds;
@@ -327,11 +346,13 @@ fn snaps_to_slices(app: &PhotocraftApp) -> bool {
         && (moves_as_move_tool(app) || draws_to_slices(app))
 }
 
-/// Whether the active tool's drags snap to slice edges as measured in the reference application (#27954): the
-/// Rectangular Marquee, the Rectangle and the Crop tool. The other drawing tools are not measured. A guide dragged from
-/// the ruler and an open Free Transform are not the tool's own drag.
+/// Whether the active tool's drags snap to slice edges as measured in the reference application: the Rectangular
+/// Marquee, the Rectangle and the Crop tool (#27954), the Elliptical Marquee, the Ellipse and the Line tool (#32890).
+/// The other drawing tools are not measured. A guide dragged from the ruler and an open Free Transform are not the
+/// tool's own drag.
 fn draws_to_slices(app: &PhotocraftApp) -> bool {
-    matches!(app.ui.tool, Tool::RectMarquee | Tool::Rectangle | Tool::Crop) && !app.guide_dragging && app.ui.transform.is_none()
+    let draws = matches!(app.ui.tool, Tool::RectMarquee | Tool::EllipseMarquee | Tool::Rectangle | Tool::EllipseShape | Tool::Line | Tool::Crop);
+    draws && !app.guide_dragging && app.ui.transform.is_none()
 }
 
 /// Whether the artboards' boards are the only layer targets: while the Perspective Crop tool draws (not its Command
@@ -400,16 +421,18 @@ fn add_point_type_targets(targets: &mut SnapTargets, geometry: PointTypeGuides, 
     }
 }
 
-/// What `build` does besides the document's own targets: equal-spacing pulls, the start boxes of the dragged groups'
-/// layers, the slices' edges, and leaving
-/// out layers locked with Lock All or, for floating pixels, every layer but the canvas and the boards.
+/// What `build` does besides the document's own targets: the preferences and the kinds that decide which guides are
+/// drawn, equal-spacing pulls, the start boxes of the dragged groups' layers, the slices' edges, and leaving out layers
+/// locked with Lock All or, for floating pixels, every layer but the canvas and the boards.
 #[derive(Clone, Copy)]
-struct BuildFlags {
+struct BuildFlags<'a> {
+    prefs: &'a GuidesGridAndSlices,
     equal_gaps: bool,
     group_start: bool,
     slices: bool,
     skip_locked: bool,
     floating: bool,
+    guide_kinds: GuideKinds,
 }
 
 fn build(
@@ -417,14 +440,21 @@ fn build(
     options: &SnapOptions,
     exclude: &[LayerId],
     grid: (Point, Vec2),
-    BuildFlags { equal_gaps, group_start, slices, skip_locked, floating }: BuildFlags,
+    BuildFlags { prefs, equal_gaps, group_start, slices, skip_locked, floating, guide_kinds }: BuildFlags<'_>,
 ) -> SnapTargets {
     let doc = &st.doc;
     let bounds = Rect::new(0.0, 0.0, doc.size.width as f64, doc.size.height as f64);
-    let guides = doc.guides.vertical.iter().map(|g| (Axis::Y, *g)).chain(doc.guides.horizontal.iter().map(|g| (Axis::X, *g)));
     // Layer and selection edges snap a box beside them too, as in the reference application: their spans only shape
     // the drawn smart guide.
-    let mut t = SnapTargets::new().reach_past_spans().with_document(options, bounds, guides, Some(grid));
+    let mut t = SnapTargets::new().reach_past_spans().with_document(options, bounds, [], Some(grid));
+    if options.on && options.guides {
+        // The drawn guides, each over the length it is drawn with (#27081).
+        for guide in crate::rulers::drawn_guides(doc, st.active_layer, guide_kinds, prefs) {
+            let mut target = SnapTarget::new(guide.along, guide.position, SnapKind::Guide);
+            target.pull_extent = guide.extent;
+            t.add(target);
+        }
+    }
     if equal_gaps {
         t = t.pull_to_equal_gaps();
     }
@@ -519,6 +549,8 @@ fn targets_with_options(
     let slices = app.session.active_index() == Some(idx) && snaps_to_slices(app);
     let group_start = app.session.active_index() == Some(idx) && pulls_to_group_start(app, &options, floating);
     let skip_locked = path_drag || skip_locked(app, idx);
+    let prefs = &app.session.prefs().guides_grid_and_slices;
+    let guide_kinds = GuideKinds::shown(app, Some(st.doc.id));
     let key = Key {
         doc: st.doc.id,
         revision: st.revision,
@@ -531,7 +563,9 @@ fn targets_with_options(
         slices,
         boards_only,
         skip_locked,
+        guide_rule: (st.active_layer.and_then(|id| st.doc.artboard_of(id)), prefs.show_inactive_artboard_guides),
         floating,
+        guide_kinds,
     };
     let mut cache = app.snap_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(c) = cache.as_ref().filter(|c| c.key == key) {
@@ -545,7 +579,7 @@ fn targets_with_options(
     } else {
         exclude
     };
-    let targets = Arc::new(build(st, &options, exclude, grid, BuildFlags { equal_gaps, group_start, slices, skip_locked, floating }));
+    let targets = Arc::new(build(st, &options, exclude, grid, BuildFlags { prefs, equal_gaps, group_start, slices, skip_locked, floating, guide_kinds }));
     *cache = Some(SnapCache { key, targets: targets.clone() });
     targets
 }
@@ -674,6 +708,9 @@ pub(crate) fn smart_guide_color(app: &PhotocraftApp) -> Option<DataColor> {
 }
 
 #[cfg(test)]
+#[path = "snap_artboard_guides_tests.rs"]
+mod snap_artboard_guides_tests;
+#[cfg(test)]
 #[path = "snap_background_target_tests.rs"]
 mod snap_background_target_tests;
 #[cfg(test)]
@@ -697,6 +734,12 @@ mod snap_slices_drawing_tests;
 #[cfg(test)]
 #[path = "snap_slices_target_tests.rs"]
 mod snap_slices_target_tests;
+#[cfg(test)]
+#[path = "snap_start_position_artboard_tests.rs"]
+mod snap_start_position_artboard_tests;
+#[cfg(test)]
+#[path = "snap_start_position_centre_line_length_tests.rs"]
+mod snap_start_position_centre_line_length_tests;
 #[cfg(test)]
 #[path = "snap_start_position_group_tests.rs"]
 mod snap_start_position_group_tests;

@@ -757,6 +757,72 @@ fn composite_atop_with(blend: BlendRgb, mode: BlendMode, backdrop: [f32; 4], sou
     out
 }
 
+/// The "special eight": the modes for which a layer's Fill isn't just less coverage. Below 100% Fill
+/// they blend at full strength a source pulled toward the mode's neutral colour, the one that
+/// leaves the backdrop unchanged (Hard Mix has its own formula, [`blend_rgb_fill_with`]).
+pub fn fill_is_special(mode: BlendMode) -> bool {
+    matches!(
+        mode,
+        BlendMode::ColorBurn
+            | BlendMode::LinearBurn
+            | BlendMode::ColorDodge
+            | BlendMode::LinearDodge
+            | BlendMode::VividLight
+            | BlendMode::LinearLight
+            | BlendMode::HardMix
+            | BlendMode::Difference
+    )
+}
+
+/// `blend` (a [`blend_rgb`] variant) at `fill` (0..1): the special eight ([`fill_is_special`])
+/// change their blend below 100%; every other mode, or `fill >= 1`, is plain `blend`.
+pub fn blend_rgb_fill_with(blend: impl Fn(BlendMode, [f32; 3], [f32; 3]) -> [f32; 3], mode: BlendMode, cb: [f32; 3], cs: [f32; 3], fill: f32) -> [f32; 3] {
+    let f = fill.clamp(0.0, 1.0);
+    if f >= 1.0 || !fill_is_special(mode) {
+        return blend(mode, cb, cs);
+    }
+    let toward = |neutral: f32| -> [f32; 3] { std::array::from_fn(|i| neutral + (cs[i] - neutral) * f) };
+    match mode {
+        // Hard Mix at Fill f: (cb − f·(1 − cs)) / (1 − f), clamped. At f = 1 it is the hard
+        // threshold (cb + cs ≥ 1), at f = 0 the backdrop.
+        BlendMode::HardMix => std::array::from_fn(|i| ((cb[i] - f * (1.0 - cs[i])) / (1.0 - f)).clamp(0.0, 1.0)),
+        BlendMode::ColorBurn | BlendMode::LinearBurn => blend(mode, cb, toward(1.0)),
+        BlendMode::VividLight | BlendMode::LinearLight => blend(mode, cb, toward(0.5)),
+        _ => blend(mode, cb, toward(0.0)),
+    }
+}
+
+/// [`composite`] with the strength `fill` inside the blend for the special eight
+/// ([`fill_is_special`]), as a layer's Fill; over transparency it stays coverage. The other modes
+/// are plain [`composite`].
+pub fn composite_fill(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], fill: f32) -> [f32; 4] {
+    if fill >= 1.0 || !fill_is_special(mode) {
+        return composite(mode, backdrop, source, fill);
+    }
+    let (ab, over) = (backdrop[3], source[3]);
+    let alone = over * fill.max(0.0);
+    let ao = ab + (1.0 - ab) * alone;
+    if alone <= 0.0 || ao <= 0.0 {
+        return backdrop;
+    }
+    let b = blend_rgb_fill_with(blend_rgb, mode, [backdrop[0], backdrop[1], backdrop[2]], [source[0], source[1], source[2]], fill);
+    let mut out = [0.0, 0.0, 0.0, ao];
+    for i in 0..3 {
+        out[i] = (ab * (1.0 - over) * backdrop[i] + ab * over * b[i] + (1.0 - ab) * alone * source[i]) / ao;
+    }
+    out
+}
+
+/// [`composite_fill`] with the backdrop's alpha kept, as [`composite_atop`] does: every pixel
+/// takes the colour an opaque one gets.
+pub fn composite_fill_atop(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], fill: f32) -> [f32; 4] {
+    if fill >= 1.0 || !fill_is_special(mode) {
+        return composite_atop(mode, backdrop, source, fill);
+    }
+    let o = composite_fill(mode, [backdrop[0], backdrop[1], backdrop[2], 1.0], source, fill);
+    [o[0], o[1], o[2], backdrop[3]]
+}
+
 /// Whether CMYK paint blends `mode` on the inks themselves ([`blend_inks`]): the modes measured
 /// there (#18662). Normal, Dissolve and the rest keep the RGB path.
 pub fn blends_inks(mode: BlendMode) -> bool {
