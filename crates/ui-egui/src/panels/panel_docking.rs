@@ -698,14 +698,16 @@ impl DockPanels<String> for Panels<'_> {
         customized_rows(self.app, panel)
     }
 
-    /// A docked tab's menu and a docked icon's menu end with Auto-Show Hidden Panels and Interface Options…, after the
-    /// dock's Collapse to Icons (Expand Panels) and Auto-Collapse Iconic Panels rows (#11405).
+    /// A docked tab's menu, a docked icon's menu and the menu of a floating window's title bar (#27837) end with
+    /// Auto-Show Hidden Panels and Interface Options…, after the dock's Collapse to Icons (Expand Panels) and
+    /// Auto-Collapse Iconic Panels rows (#11405).
     fn tab_rows(&mut self, _panel: &String) -> Vec<PanelRow> {
         tab_rows(self.app)
     }
 
     /// A panel whose menu ends with its closing rows (`PanelEntry::closing_rows_only`) keeps only the dock's Close and
-    /// Close Tab Group; every other panel keeps every row the dock shows.
+    /// Close Tab Group; every other panel keeps every row the dock shows. The menu of a floating window's title bar
+    /// keeps its Collapse to Icons and Auto-Collapse Iconic Panels rows for such a panel too.
     fn show_dock_menu_command(&self, panel: &String, command: DockCommands) -> bool {
         let closing_only = registry::entry(panel).is_some_and(|entry| entry.closing_rows_only);
         !closing_only || matches!(command, DockCommands::ClosePanel | DockCommands::CloseGroup)
@@ -783,11 +785,11 @@ const AUTO_SHOW_HIDDEN_PANELS: &str = "workspace.autoShowHiddenPanels";
 /// The preference Auto-Collapse Iconic Panels sets, as Preferences › Workspace shows it.
 const AUTO_COLLAPSE_ICON_PANELS: &str = "workspace.autoCollapseIconPanels";
 
-/// The command the tab menu's Interface Options… row runs: Preferences open at Workspace, which holds the settings of the two toggles above it.
+/// The command the Interface Options… row of [`tab_rows`] runs: Preferences open at Workspace, which holds the settings of the two toggles above it.
 pub(crate) const INTERFACE_OPTIONS: &str = "edit.preferences.workspace";
 
-/// The `prefs.set` that turns Auto-Show Hidden Panels over from its value now: the tab menu's row runs it, and its
-/// state checks the row while the preference is on.
+/// The `prefs.set` that turns Auto-Show Hidden Panels over from its value now: the row of [`tab_rows`] runs it, and
+/// its state checks the row while the preference is on.
 fn auto_show_toggle(app: &PhotocraftApp) -> CommandRef {
     let on = app.session.prefs().workspace.auto_show_hidden_panels;
     CommandRef::with_params("prefs.set", json!({"path": AUTO_SHOW_HIDDEN_PANELS, "value": !on}))
@@ -879,7 +881,7 @@ pub(crate) fn tab_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     ]
 }
 
-/// The state of the tab menu's Auto-Show Hidden Panels row: checked while the preference is on.
+/// The state of the Auto-Show Hidden Panels row of [`tab_rows`]: checked while the preference is on.
 fn tab_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
     vec![(auto_show_toggle(app), CommandState::new().checked(app.session.prefs().workspace.auto_show_hidden_panels))]
 }

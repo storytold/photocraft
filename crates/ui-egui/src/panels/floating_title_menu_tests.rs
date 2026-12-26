@@ -58,7 +58,8 @@ fn a_floating_window_s_title_bar_menu_acts_on_the_window() {
         assert_eq!(labels, ["Close", toggle, "Auto-Collapse Iconic Panels", "Auto-Show Hidden Panels", "Interface Options…"]);
         press(&mut h, rows[1].1, PointerButton::Primary);
     }
-    let close = title_menu(&mut h)[0].1;
-    press(&mut h, close, PointerButton::Primary);
+    let rows = title_menu(&mut h);
+    assert_eq!(rows[1].0, "Collapse to Icons", "Expand Panels expanded the window again");
+    press(&mut h, rows[0].1, PointerButton::Primary);
     assert!(!is_shown(h.state(), "layers") && !is_shown(h.state(), "channels"), "Close closes both panels of the window");
 }
