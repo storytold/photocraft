@@ -420,6 +420,8 @@ pub(crate) struct PcSelection {
 /// A floating piece: where it is shown and the outline of its pixels.
 struct Piece {
     offset: (i32, i32),
+    /// It has moved at least once, so its drop makes the outline the selection.
+    moved: bool,
     outline: Option<photocraft_raster::Surface>,
 }
 
@@ -431,7 +433,8 @@ impl PcSelection {
             let b = st.doc.bounds();
             (st.doc.id.0 ^ app.session.active_generation(), PixelSize::new(b.width(), b.height()))
         });
-        let piece = st.and_then(photocraft_engine::float_cmds::floating).map(|f| Piece { offset: f.offset, outline: f.parts.outline().cloned() });
+        let piece =
+            st.and_then(photocraft_engine::float_cmds::floating).map(|f| Piece { offset: f.offset, moved: f.moved, outline: f.parts.outline().cloned() });
         let selection = st.and_then(|st| st.doc.selection.clone());
         let shifted = false;
         let type_layer = st.and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Text(_)));
@@ -487,9 +490,10 @@ impl SelectionProbe for PcSelection {
         self.selection.as_ref().is_some_and(|sel| covers(sel, at, i32::from(self.shifted)))
     }
 
-    /// The outline's bounds where it is shown, which a drag of it snaps: a floating piece's at its offset.
+    /// The bounds a drag of the outline snaps: with a floating piece, those the selection has once the piece drops
+    /// (`float_cmds::selection_after_drop`).
     fn bounds(&self) -> Option<Rect> {
-        let piece = self.piece.as_ref();
+        let piece = self.piece.as_ref().filter(|piece| piece.moved);
         let b = piece.and_then(|piece| piece.outline.as_ref()).or(self.selection.as_ref())?.content_bounds();
         let (dx, dy) = piece.map_or((0, 0), |piece| piece.offset);
         let shown = Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1));

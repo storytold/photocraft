@@ -129,14 +129,23 @@ fn a_drag_from_on_a_floating_piece_moves_the_outline_in_a_bitmap_document() {
     assert!(bounds.x0 > 4 && bounds.width() == 16, "the outline moved right from the piece: {bounds:?}");
 }
 
-/// The drag above snaps the outline from where it is shown, not from where the piece was cut.
+/// The drag above snaps the bounds the outline has once the piece drops: the moved pixels' where they are shown, and the
+/// selection's own, here larger than its pixels, for a piece that has not moved.
 #[test]
-fn the_dragged_bounds_of_a_floating_piece_are_where_it_is_shown() {
+fn the_dragged_bounds_of_a_floating_piece_are_those_after_its_drop() {
     let bounds = |app: &PhotocraftApp| SelectionProbe::bounds(&PcSelection::of(app)).expect("a selection");
-    let mut app = floating_bitmap_app();
-    let floating = bounds(&app);
-    app.run("select.drop", json!({})).unwrap();
-    assert_eq!(floating, bounds(&app), "the drop leaves the outline where it was shown");
+    for dx in [0, 4] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 8})).unwrap();
+        app.run("edit.fill", json!({"color": "#dc1e1e"})).unwrap();
+        app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 16})).unwrap();
+        app.run("select.float", json!({"dx": dx, "dy": 0})).unwrap();
+        let floating = bounds(&app);
+        app.run("select.drop", json!({})).unwrap();
+        assert_eq!(floating, bounds(&app), "moved by {dx}");
+    }
 }
 
 fn refused_press_keeps_the_piece_floating(at: f64) {
