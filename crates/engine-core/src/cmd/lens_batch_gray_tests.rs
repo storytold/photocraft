@@ -63,3 +63,21 @@ fn other_modes_and_depths_keep_their_mode() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// The batch runs `filter.lensCorrection` on each file, so a file in a mode that command refuses (#30206) is reported and
+/// not written, and the other files are still corrected.
+#[test]
+fn a_file_in_a_refused_mode_is_reported_and_the_others_are_corrected() {
+    let dir = temp_dir("refused");
+    source(&dir, "cmyk.psd", "cmyk", 8);
+    source(&dir, "rgb.psd", "rgb", 8);
+    let mut s = crate::session();
+    let r = s.execute(LENS_BATCH, json!({"input": dir.join("in").to_str().unwrap(), "output": dir.join("out").to_str().unwrap(), "format": "psd"})).unwrap();
+    let errors = r["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 1, "{r}");
+    assert!(errors[0]["file"].as_str().unwrap().ends_with("cmyk.psd"), "{r}");
+    assert!(errors[0]["error"].as_str().unwrap().contains("CMYK"), "{r}");
+    assert!(!dir.join("out").join("cmyk.psd").exists());
+    assert!(dir.join("out").join("rgb.psd").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
