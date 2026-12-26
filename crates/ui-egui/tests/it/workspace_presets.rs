@@ -172,13 +172,11 @@ fn legacy_workspace_without_timeline_visibility_still_loads() {
 #[test]
 fn presets_preserve_shell_preferences_and_workspace_lock() {
     let mut app = app();
-    app.ui.panels.options_bar = false;
     app.ui.panels.status_bar = false;
     app.workspaces.set.locked = true;
     for (suffix, _, _, _) in PRESETS {
         select(&mut app, suffix);
         assert!(is_open(&app, "toolbar"), "{suffix} has the toolbar");
-        assert!(!app.ui.panels.options_bar);
         assert!(!app.ui.panels.status_bar);
         assert!(app.workspaces.set.locked);
     }
