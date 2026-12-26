@@ -7,7 +7,8 @@ use craft::theme::Srgba;
 use craft::ui::contract::{Bind, SaveKey};
 use craft::ui::dialog::{DialogId, DialogResult, StackDialog};
 use craft::ui::patterns::form_dialogs::{
-    BackgroundContents, BitDepth, ColorMode as DialogMode, ColorProfiles, DocumentOptions, HostedNewDocument, NewDocumentDialog, PIXEL_ASPECTS, SQUARE_PIXELS,
+    BackgroundContents, BitDepth, ColorMode as DialogMode, ColorProfiles, DocumentOptions, DocumentPreset, HostedNewDocument, NewDocumentDialog, PIXEL_ASPECTS,
+    PresetCategory, SQUARE_PIXELS,
 };
 use craft::ui::patterns::presets::{GroupPath, NamedPresetEvent, PresetLibrary};
 use craft::ui::runtime::env::UnitKind;
@@ -50,6 +51,8 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
     let (print, screen) = (usable(units.print_resolution), usable(units.screen_resolution));
     let profiles = profiles(app);
     let custom = custom_pixel_aspects(app);
+    let recent: Vec<DocumentOptions> = app.session.presets().recent_documents.iter().map(to_options).collect();
+    let recent_defaults = recent_defaults(&recent);
     let dialog = HostedNewDocument::new(app.ctx(), options, move |options| {
         let mut dialog = NewDocumentDialog::new(Bind::bound(options))
             .background_color(background)
@@ -57,6 +60,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
             .unmanaged_profile(UNMANAGED)
             .custom_pixel_aspects(custom.clone())
             .app_name("PhotoCraft")
+            .recent_defaults(recent_defaults.clone())
             // Saved is the second tab, and Create (Enter too) is greyed while it holds no presets (#14037).
             .saved_after_recent(true)
             .grey_create_on_empty_saved(true)
@@ -73,8 +77,17 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
         dialog
     })
     .saved(saved_library(app))
-    .recent(app.session.presets().recent_documents.iter().map(to_options).collect());
+    .recent(recent);
     app.framework.dialogs.open(dialog)
+}
+
+/// The default sizes Recent offers after the `recent` documents. A recent document of the default size's own pixels and
+/// resolution (one made from the Photo tab) is listed under its name, so the default size is then left out: it follows
+/// the Print Resolution, and would be a second card of that name in another size.
+fn recent_defaults(recent: &[DocumentOptions]) -> Vec<DocumentPreset> {
+    let is_recent =
+        |preset: &DocumentPreset| recent.iter().any(|r| r.size == PixelSize::new(preset.width, preset.height) && r.pixels_per_inch == preset.pixels_per_inch);
+    PresetCategory::default_recent().into_iter().filter(|preset| preset.id != "default" || !is_recent(preset)).collect()
 }
 
 /// The dialog's pump (a `TAKERS` row). Each call carries only what the dialog queued since the last one: a colour

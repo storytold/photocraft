@@ -3,25 +3,34 @@
 
 use egui_kittest::kittest::Queryable;
 
-use crate::new_doc_remember_tests::{app, harness, open, press_create};
+use crate::new_doc_remember_tests::{AppHarness, app, harness, open, press_create};
 
 const PRINT: f64 = 250.0;
 const SCREEN: f64 = 96.0;
 
-/// The size and resolution of the document that the card `card` of `tab` creates with the two preferences set.
-fn created(tab: &str, card: &str) -> ((u32, u32), f64) {
+/// The app with the two preferences set.
+fn with_resolutions() -> AppHarness {
     let mut app = app();
     app.session.edit_prefs(|prefs| {
         prefs.units_and_rulers.print_resolution = PRINT;
         prefs.units_and_rulers.screen_resolution = SCREEN;
     });
-    let mut h = harness(app);
-    let id = open(&mut h);
+    harness(app)
+}
+
+/// The size and resolution of the document that the card `card` of `tab` creates with the two preferences set.
+fn created(tab: &str, card: &str) -> ((u32, u32), f64) {
+    pick(&mut with_resolutions(), tab, card)
+}
+
+/// Opens New Document, picks the card `card` of `tab` (the only one with that name) and presses Create.
+fn pick(h: &mut AppHarness, tab: &str, card: &str) -> ((u32, u32), f64) {
+    let id = open(h);
     h.get_by_label(tab).click();
     h.run_steps(3);
     h.get_by_label_contains(card).click();
     h.run_steps(3);
-    assert!(press_create(&mut h, id), "{tab}, {card}: Create is enabled");
+    assert!(press_create(h, id), "{tab}, {card}: Create is enabled");
     let doc = &h.state().session.active().expect("a document was created").doc;
     ((doc.size.width, doc.size.height), f64::from(doc.resolution_dpi))
 }
@@ -54,4 +63,13 @@ fn the_other_presets_keep_their_listed_size_and_resolution() {
 #[test]
 fn the_default_size_on_the_recent_tab_still_follows_the_print_resolution() {
     assert_eq!(created("Recent", "Default PhotoCraft Size"), ((1750, 1250), PRINT));
+}
+
+/// The Photo tab's default size is listed on Recent under the default's name, so Recent's own default size, which would
+/// take the Print Resolution, is not a second card of that name.
+#[test]
+fn recent_lists_one_default_size_after_the_photo_tabs_one_is_created() {
+    let mut h = with_resolutions();
+    let made = pick(&mut h, "Photo", "Default PhotoCraft Size");
+    assert_eq!(pick(&mut h, "Recent", "Default PhotoCraft Size"), made);
 }
