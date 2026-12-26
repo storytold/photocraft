@@ -323,6 +323,62 @@ pub fn render_fill_content_in(layer: &Layer, f: &Fill, canvas: Rect, patterns: &
     render_fill(f, canvas, fill_frame(layer, canvas), &prepared, None)
 }
 
+/// The native inks of the solid or gradient fill `f` over `canvas`, written into `out` block by block. They come in a
+/// surface, which holds whole tiles: a wide canvas is split into columns, not into thinner bands.
+fn render_cmyk_fill_blocks(f: &Fill, canvas: Rect, frame: Rect, depth: photocraft_color::SampleType, out: &mut Surface) {
+    let tile = photocraft_geom::TILE_SIZE as u64;
+    let width = u64::from(canvas.width()).min(crate::BAND_PIXELS / tile);
+    let height = crate::BAND_PIXELS / width / tile * tile;
+    let mut values: Vec<f32> = Vec::new();
+    for y in (canvas.y0..canvas.y1).step_by(height as usize) {
+        for x in (canvas.x0..canvas.x1).step_by(width as usize) {
+            let part = Rect::new(x, y, x.saturating_add(width as i32).min(canvas.x1), y.saturating_add(height as i32).min(canvas.y1));
+            if let Some(inks) = gradient_fill::render_cmyk_fill(f, part, frame, depth) {
+                let inks = if inks.format() == out.format() { inks } else { inks.convert(out.format()) };
+                inks.read_region_into(part, &mut values);
+                out.write_region(part, &values);
+            }
+        }
+    }
+}
+
+/// Writes into `out`, a surface in the pixel format of a document of `mode` and `depth`, the pixels the compositor draws
+/// for the fill layer `layer` over `canvas` in that document, laid out in the frame its masks give it but without applying
+/// them. A solid or gradient fill of a CMYK document keeps its native inks; a dithered gradient is rounded to the depth's
+/// levels. One band of rows at a time, each of about [`crate::BAND_PIXELS`] pixels, so a large canvas needs no buffer of
+/// its own size. Call it in the document's CMYK space ([`crate::cmyk_space`]). Writes nothing for another layer.
+pub fn render_fill_content_bands(
+    layer: &Layer,
+    canvas: Rect,
+    patterns: &[Pattern],
+    space: pattern::PatternSpace,
+    mode: photocraft_color::ColorMode,
+    depth: photocraft_color::SampleType,
+    out: &mut Surface,
+) {
+    let LayerContent::Fill(f) = &layer.content else { return };
+    if canvas.is_empty() {
+        return;
+    }
+    let prepared = pattern::PreparedPatterns::new(patterns, pattern::PREPARED_PATTERN_BYTES).in_space(space);
+    let frame = fill_frame(layer, canvas);
+    let fmt = out.format();
+    if mode == photocraft_color::ColorMode::Cmyk && !matches!(f, Fill::Pattern { .. }) {
+        return render_cmyk_fill_blocks(f, canvas, frame, depth, out);
+    }
+    let rows = (crate::BAND_PIXELS / u64::from(canvas.width().max(1))).clamp(1, u64::from(canvas.height().max(1))) as i32;
+    let mut values: Vec<f32> = Vec::new();
+    let mut y = canvas.y0;
+    while y < canvas.y1 {
+        let band = Rect::new(canvas.x0, y, canvas.x1, y.saturating_add(rows).min(canvas.y1));
+        let buf = render_fill(f, band, frame, &prepared, adjustment_quantum(depth));
+        values.clear();
+        values.extend(buf.px.iter().flat_map(|p| photocraft_raster::from_rgba(&fmt, *p)));
+        out.write_region(band, &values);
+        y = band.y1;
+    }
+}
+
 /// `quantum`: the document depth's levels, which a dithered gradient is rounded to
 /// ([`gradient_fill::render_quantized`]); `None` keeps it in float.
 pub(crate) fn render_fill(f: &Fill, rect: Rect, canvas: Rect, patterns: &pattern::PreparedPatterns<'_>, quantum: Option<f32>) -> Buffer {

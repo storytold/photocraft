@@ -5,7 +5,10 @@
 use std::sync::Arc;
 
 use photocraft_color::{ColorMode, SampleType};
-use photocraft_doc::{Color, Document, Effects, Fill, FillCache, Layer, LayerContent, LayerMask, PixelFormat, Size, VectorMask};
+use photocraft_doc::{
+    Affine, Artboard, Color, Document, Effects, Fill, FillCache, FilterLayer, GradientStyle, Group, Knockout, Layer, LayerContent, LayerMask, PixelFormat,
+    ShapeLayer, ShapeStroke, Size, SmartObject, SmartSource, StrokeAlign, TextLayer, VectorMask,
+};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
@@ -122,28 +125,37 @@ fn every_canvas_change_keeps_before_aligned_through_undo_and_redo() {
     }
 }
 
-/// The app runs these two on a worker, and Image Size can take noise out of what it enlarges: "before" gets both, too.
+/// A canvas change that runs in the background takes "before" along when it lands, and no edit of another document made
+/// meanwhile does. Noise Image Size takes out of the current image goes from "before" too.
 #[test]
-fn a_canvas_change_in_the_background_with_noise_reduction_reaches_before() {
-    let mut doc = picture();
-    let grain = doc.layers[0].surface_mut().unwrap();
-    for (x, y) in (0..60).flat_map(|y| (0..80).map(move |x| (x, y))).filter(|(x, y)| (x * 7 + y * 13) % 5 < 2) {
-        grain.fill_rect(Rect::from_xywh(x, y, 1, 1), &[0.8, 0.85, 0.8, 1.0]);
-    }
-    let mut s = crate::session();
-    s.add_document(doc, None);
+fn a_canvas_change_in_the_background_moves_before_of_its_own_document() {
     for (id, p) in [
-        ("image.imageSize", json!({"width": 160, "height": 120, "resample": "preserveDetails", "noise": 100})),
-        ("image.rotation.arbitrary", json!({"angle": 20})),
+        ("image.imageSize", json!({"width": 40})),
+        ("image.imageSize", json!({"width": 160, "resample": "preserveDetails", "noise": 60})),
+        ("image.rotation.arbitrary", json!({"angle": 7})),
     ] {
-        let crate::jobs::Started::Job(job) = s.start(id, p).unwrap() else { panic!("{id} ran inline") };
+        let open = || {
+            let mut s = crate::session();
+            s.add_document(picture(), None);
+            s
+        };
+        let mut inline = open();
+        run(&mut inline, id, p.clone());
+        let mut s = open();
+        let crate::jobs::Started::Job(job) = s.start(id, p.clone()).unwrap() else { panic!("{id} {p}: ran inline") };
+        s.add_document(picture(), None);
+        paint(&mut s);
+        let other = before(&s);
         s.wait_job(job).unwrap();
-        let (now, was) = (&s.active().unwrap().doc, before(&s));
-        assert_eq!(was.size, now.size, "{id}");
-        // Around the middle, away from the edge the Background blends in its own way.
-        let middle = Rect::from_xywh(now.size.width as i32 / 2 - 20, now.size.height as i32 / 2 - 20, 40, 40);
-        let (a, b) = (photocraft_compose::render(&was, middle), photocraft_compose::render(now, middle));
-        assert!(a.px.iter().flatten().zip(b.px.iter().flatten()).all(|(a, b)| (a - b).abs() < 0.02), "{id}: before was made in another way");
+        assert_eq!((other.size, before(&s).size), (Size::new(80, 60), Size::new(80, 60)), "{id} {p}: the other document stays");
+        run(&mut s, "document.activate", json!({"document": 0}));
+        let (now, was) = (s.active().unwrap().doc.clone(), before(&s));
+        assert_eq!(was.size, now.size, "{id} {p}");
+        let (now, was, straight) = (photocraft_compose::flatten(&now), photocraft_compose::flatten(&was), photocraft_compose::flatten(&before(&inline)));
+        assert_eq!(was.px, straight.px, "{id} {p}: as without a job");
+        if id == "image.imageSize" {
+            assert!(was.px.iter().flatten().zip(now.px.iter().flatten()).all(|(a, b)| (a - b).abs() < 0.01), "{p}: nothing was edited");
+        }
     }
 }
 
@@ -263,6 +275,25 @@ fn a_copy_over_the_own_file_changes_the_canvas_revert_goes_back_to() {
     assert_eq!(aligned(&s, "the copy over the own file"), turned);
 }
 
+/// What a copy over the own file holds is the document as it was written, whatever edit came after it.
+#[test]
+fn a_copy_over_the_own_file_records_the_canvas_that_was_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = dir.path().join("own.pcraft").to_string_lossy().into_owned();
+    let mut s = painted();
+    std::fs::write(&own, photocraft_format::save_to_bytes(&s.active().unwrap().doc, &Default::default()).unwrap()).unwrap();
+    s.saved_to(own.clone());
+    run(&mut s, "image.imageRotation.180", json!({}));
+    let turned = aligned(&s, "turned");
+    let written = s.active().unwrap().doc.canvas_state;
+    run(&mut s, "file.saveACopy", json!({"path": own, "overwrite": true}));
+    // The document is turned back after the file was written.
+    run(&mut s, "image.imageRotation.180", json!({}));
+    s.active_mut().unwrap().copied_to(&own, written);
+    run(&mut s, "file.revert", json!({}));
+    assert_eq!(aligned(&s, "the copy that was written"), turned);
+}
+
 #[test]
 fn before_shares_the_unchanged_tiles() {
     let mut s = crate::session();
@@ -272,7 +303,7 @@ fn before_shares_the_unchanged_tiles() {
     let (now, was) = (s.active().unwrap().doc.clone(), before(&s));
     let tiles = |d: &Document| d.layers[0].surface().unwrap().tiles().map(|(c, t)| (*c, t.clone())).collect::<std::collections::HashMap<_, _>>();
     let (now, was) = (tiles(&now), tiles(&was));
-    assert_eq!(now.iter().filter(|(c, t)| !Arc::ptr_eq(*t, &was[*c])).count(), 1, "only the painted tile is held twice");
+    assert_eq!(now.iter().filter(|(c, t)| !Arc::ptr_eq(t, &was[*c])).count(), 1, "only the painted tile is held twice");
     assert!(s.active().unwrap().memory_bytes() > bytes, "and counted");
 }
 
@@ -309,6 +340,21 @@ fn a_failed_change_does_not_move_before() {
     assert_eq!(aligned(&s, "after the failure"), Rect::new(50, 25, 70, 45));
 }
 
+/// An action played as one history state keeps a turn that leaves the pixels as they were: the blank canvas is turned.
+#[test]
+fn an_action_in_one_history_state_turns_before_on_a_blank_canvas() {
+    let mut s = crate::session();
+    s.add_document(picture(), None);
+    run(&mut s, "edit.fill", json!({"contents": "white"}));
+    let turn = crate::actions_cmds::ActionStep::new("image.imageRotation.180", json!({}));
+    s.actions_mut().list.push(crate::actions_cmds::Action::new("Turn", vec![turn])).unwrap();
+    assert!(s.prefs().actions.create_single_history_state);
+    run(&mut s, "actions.play", json!({"action": "Turn"}));
+    assert_eq!(bounds(&before(&s), RED), Rect::new(50, 25, 70, 45));
+    assert!(s.undo());
+    assert_eq!(bounds(&before(&s), RED), SQUARE);
+}
+
 /// An artboard added past the canvas origin moves everything over to make room; before moves along.
 #[test]
 fn before_moves_with_the_canvas_an_artboard_shifts() {
@@ -337,6 +383,33 @@ fn before_takes_the_size_of_a_bitmap_conversion() {
     let was = before(&s);
     assert_eq!((was.size, was.resolution_dpi), (s.active().unwrap().doc.size, dpi * 2.0));
     assert_eq!(bounds(&was, RED), Rect::new(20, 30, 60, 70));
+}
+
+/// Halving a layer, Image Size samples its edges in a way of its own, which Bitmap does not: "before" follows the conversion.
+#[test]
+fn a_bitmap_conversion_resamples_before_as_it_does_the_document() {
+    let page = || {
+        let mut doc = picture();
+        let mut square = Surface::new(PixelFormat::RGBA8);
+        square.fill_rect(Rect::new(51, 11, 71, 31), &GREEN);
+        doc.layers.push(Layer::new("Square", LayerContent::Raster(square)));
+        doc
+    };
+    let mut s = crate::session();
+    s.add_document(page(), None);
+    let dpi = s.active().unwrap().doc.resolution_dpi;
+    run(&mut s, "image.mode.grayscale", json!({}));
+    run(&mut s, "image.mode.bitmap", json!({"method": "threshold", "resolution": dpi * 0.5}));
+    let was = before(&s);
+    let resampled = |cmd: &str| {
+        let mut doc = page();
+        let Size { width, height } = was.size;
+        crate::image_cmds::resample_doc(&mut doc, cmd, width, height, photocraft_algo::resample::Resample::Bicubic).unwrap();
+        photocraft_compose::flatten(&doc)
+    };
+    let shown = photocraft_compose::flatten(&was);
+    assert!(shown.px == resampled("image.mode.bitmap").px);
+    assert!(shown.px != resampled("image.imageSize").px, "the two differ at the layer's edge");
 }
 
 /// A canvas change that moves no pixel copies none, so a large solid Background stays one shared tile.
@@ -377,6 +450,71 @@ fn a_small_perspective_crop_of_a_huge_canvas_has_a_before() {
     aligned(&s, "perspective crop");
 }
 
+/// Past the render limit a fill too large to draw as pixels refuses "before": left to lay itself out, its gradient would
+/// move with the canvas.
+#[test]
+fn a_gradient_too_large_to_draw_refuses_before() {
+    let mut doc = Document::new("huge", Size::new(60_000, 60_000), ColorMode::Rgb, SampleType::U8);
+    let mut fill = Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], 0.0, 1.0, GradientStyle::Linear, false);
+    if let Fill::Gradient { align, .. } = &mut fill {
+        *align = false;
+    }
+    doc.layers.push(Layer::new("Gradient", LayerContent::Fill(fill)));
+    let mut s = crate::session();
+    s.add_document(doc, None);
+    run(&mut s, "image.canvasSize", json!({"width": 60_100, "height": 60_000, "anchor": "topLeft"}));
+    let refused = s.execute("document.before", json!({})).unwrap_err().to_string();
+    assert!(refused.contains("too large to draw"), "{refused}");
+}
+
+/// A crop that only hid pixels leaves them in the opened image; a Perspective Crop whose corners reach back over them
+/// shows them again, in "before" too.
+#[test]
+fn a_perspective_crop_reads_the_pixels_an_earlier_crop_only_hid() {
+    let mut s = painted();
+    run(&mut s, "image.crop", json!({"x": 20, "y": 5, "width": 60, "height": 50, "deleteCroppedPixels": false}));
+    run(&mut s, "image.perspectiveCrop", json!({"corners": [[-20, 5], [50, 5], [50, 45], [-20, 45]], "width": 70, "height": 40}));
+    aligned(&s, "perspective crop over hidden pixels");
+}
+
+/// A crop to a rectangle keeps a rectangle shape as a shape, drawn again for the new canvas: what an earlier crop hid of it
+/// shows, in "before" too.
+#[test]
+fn a_perspective_crop_reads_the_part_of_a_shape_an_earlier_crop_hid() {
+    let mut s = crate::session();
+    s.add_document(Document::new("page", Size::new(80, 60), ColorMode::Rgb, SampleType::U8), None);
+    run(&mut s, "shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 30], "fill": "#00ff00"}));
+    let doc = (*s.active().unwrap().doc).clone();
+    let mut s = crate::session();
+    s.add_document(doc, None);
+    run(&mut s, "image.crop", json!({"x": 20, "y": 5, "width": 60, "height": 50, "deleteCroppedPixels": false}));
+    run(&mut s, "image.perspectiveCrop", json!({"corners": [[-20, 5], [50, 5], [50, 45], [-20, 45]], "width": 70, "height": 40}));
+    let (now, was) = (photocraft_compose::flatten(&s.active().unwrap().doc), photocraft_compose::flatten(&before(&s)));
+    assert!(now.px.iter().any(|p| p[3] > 0.5), "the current image shows the shape");
+    assert_eq!(now.px.len(), was.px.len());
+    for (i, (a, b)) in now.px.iter().zip(&was.px).enumerate() {
+        assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.02), "{},{}: {a:?} against {b:?}", i % 70, i / 70);
+    }
+}
+
+/// A turned crop drops the guides, and so does its "before"; a rotation turns them, and so does its "before".
+#[test]
+fn before_has_the_guides_the_current_image_has() {
+    for (id, p, kept) in
+        [("image.crop", json!({"x": 5, "y": 5, "width": 60, "height": 50, "angle": 12}), false), ("image.rotation.arbitrary", json!({"angle": 20}), true)]
+    {
+        let mut doc = picture();
+        doc.guides.vertical.push(20.0);
+        doc.guides.horizontal.push(30.0);
+        let mut s = crate::session();
+        s.add_document(doc, None);
+        run(&mut s, id, p);
+        let now = s.active().unwrap().doc.guides.clone();
+        assert_eq!(now.vertical.is_empty() && now.horizontal.is_empty(), !kept, "{id}");
+        assert_eq!(before(&s).guides, now, "{id}");
+    }
+}
+
 /// A fill layer has no edge of its own; in "before" it ends where the opened canvas did.
 #[test]
 fn a_fill_layer_leaves_the_added_area_transparent() {
@@ -402,48 +540,265 @@ fn what_reaches_past_the_canvas_does_not_show_in_the_added_area() {
     if let Some(photocraft_doc::Effect::DropShadow(shadow)) = to_the_right.items.first_mut() {
         shadow.angle = 180.0;
     }
-    let raster = |at: Rect| {
+    let pixels_of = |at: Rect| {
         let mut surface = Surface::new(PixelFormat::RGBA8);
         surface.fill_rect(at, &GREEN);
-        Layer::new("Pixels", LayerContent::Raster(surface))
+        surface
     };
+    let raster = |at: Rect| Layer::new("Pixels", LayerContent::Raster(pixels_of(at)));
     let fill = || Layer::new("Fill", LayerContent::Fill(Fill::Solid(Color::WHITE)));
     let path = || Some(VectorMask::new(photocraft_vector::shapes::rect(40.0, 10.0, 60.0, 30.0)));
+    // Across the right edge of the canvas.
+    let wide = || Some(VectorMask::new(photocraft_vector::shapes::rect(40.0, 10.0, 70.0, 30.0)));
+    let soft = || Some(VectorMask { feather: 4.0, ..VectorMask::new(photocraft_vector::shapes::rect(40.0, 10.0, 70.0, 30.0)) });
     let pixels = || {
         let mut mask = LayerMask::reveal_all();
         mask.surface.fill_rect(Rect::new(0, 0, 50, 60), &[0.5]);
         Some(mask)
     };
+    let half = || pixels().map(|mask| LayerMask { density: 0.5, ..mask });
+    let feathered = || pixels().map(|mask| LayerMask { feather: 6.0, ..mask });
+    // Its vector mask hides its effects instead of shaping them.
+    let hiding = |mut layer: Layer| {
+        layer.advanced.vector_mask_hides_effects = true;
+        layer
+    };
     let outside = Rect::new(82, 20, 98, 40);
     let across = Rect::new(30, 20, 98, 40);
+    let shape = Layer::new(
+        "Shape",
+        LayerContent::Shape(ShapeLayer {
+            path: photocraft_vector::shapes::rect(60.0, 10.0, 60.0, 30.0),
+            fill: Some(Fill::Solid(Color::rgba(0.0, 1.0, 0.0, 1.0))),
+            ..ShapeLayer::default()
+        }),
+    );
+    let text = Layer::new("Type", LayerContent::Text(TextLayer { cache: Some(pixels_of(across)), ..TextLayer::default() }));
+    let smart = Layer::new(
+        "Smart",
+        LayerContent::Smart(SmartObject::new(
+            SmartSource::Embedded { file_name: "inside.png".into(), bytes: Arc::new(Vec::new()) },
+            Affine::IDENTITY,
+            Some(pixels_of(across)),
+        )),
+    );
+    let group = |effects: Effects| {
+        let children = vec![raster(Rect::new(30, 20, 70, 40))];
+        let group = Group { children, expanded: true, artboard: None, frame_stroke: None };
+        Layer { effects, ..Layer::new("Group", LayerContent::Group(group)) }
+    };
+    let board = || {
+        let group = Group {
+            children: vec![raster(Rect::new(30, 20, 50, 40))],
+            expanded: true,
+            artboard: Some(Artboard::new(Rect::new(0, 0, 100, 60))),
+            frame_stroke: None,
+        };
+        Layer::new("Board", LayerContent::Group(group))
+    };
     let cases = [
         ("a shadow from outside", Layer { effects: shadow.clone(), ..raster(outside) }),
         ("pixels across the edge", raster(across)),
+        ("a shape across the edge", shape),
+        ("type across the edge", text),
+        ("a smart object across the edge", smart),
+        ("a group with a shadow", group(to_the_right.clone())),
+        ("an artboard past the canvas", board()),
         ("a vector mask", Layer { vector_mask: path(), ..raster(across) }),
         ("a vector mask and a shadow", Layer { vector_mask: path(), effects: shadow.clone(), ..raster(across) }),
         ("both masks", Layer { vector_mask: path(), mask: pixels(), ..raster(across) }),
+        ("both masks and a shadow thrown out", Layer { vector_mask: path(), mask: pixels(), effects: to_the_right.clone(), ..raster(across) }),
+        ("both masks and a shadow from outside", Layer { vector_mask: wide(), mask: pixels(), effects: shadow.clone(), ..raster(outside) }),
+        ("a soft vector mask and a half dense pixel mask", Layer { vector_mask: soft(), mask: half(), ..raster(across) }),
+        (
+            "a soft vector mask, a half dense pixel mask and a shadow thrown out",
+            Layer { vector_mask: soft(), mask: half(), effects: to_the_right.clone(), ..raster(across) },
+        ),
+        ("a feathered pixel mask and a soft vector mask", Layer { vector_mask: soft(), mask: feathered(), ..raster(across) }),
         ("a fill with a shadow", Layer { effects: to_the_right.clone(), ..fill() }),
-        ("a fill with a pixel mask and a shadow", Layer { mask: pixels(), effects: to_the_right, ..fill() }),
+        ("a fill with a pixel mask and a shadow", Layer { mask: pixels(), effects: to_the_right.clone(), ..fill() }),
+        (
+            "a soft vector mask that hides a shadow thrown out, and a pixel mask",
+            hiding(Layer { vector_mask: soft(), mask: pixels(), effects: to_the_right.clone(), ..raster(across) }),
+        ),
+        (
+            "a soft vector mask that hides a shadow from outside, and a pixel mask",
+            hiding(Layer { vector_mask: soft(), mask: pixels(), effects: shadow.clone(), ..raster(outside) }),
+        ),
         ("a fill with a vector mask", Layer { vector_mask: path(), ..fill() }),
         ("a fill with both masks", Layer { vector_mask: path(), mask: pixels(), ..fill() }),
+        ("a fill with a vector mask across the edge and a half dense pixel mask", Layer { vector_mask: wide(), mask: half(), ..fill() }),
+        ("a fill with a vector mask across the edge and a feathered pixel mask", Layer { vector_mask: wide(), mask: feathered(), ..fill() }),
+        ("a fill with both masks and a shadow", Layer { vector_mask: wide(), mask: pixels(), effects: to_the_right, ..fill() }),
     ];
     for (what, layer) in cases {
         let mut doc = Document::new("page", Size::new(80, 60), ColorMode::Rgb, SampleType::U8);
         doc.layers.push(layer);
-        let opened = photocraft_compose::flatten(&doc);
-        assert!(opened.px.iter().any(|p| p[3] > 0.2), "{what}: the opened image shows it");
+        crate::canvas_geom::refresh(&mut doc, crate::canvas_geom::Refresh::Shapes);
+        added_area_stays_transparent(what, doc, 0);
+    }
+}
+
+/// A layer that knocks out to the Background still does in "before", where that is a layer with transparent area and the
+/// knockout layer itself, whose masks can't take the canvas edge, is in a group.
+#[test]
+fn a_knockout_still_shows_the_background_in_before() {
+    let shadow = json!({"distance": 30, "size": 4, "angle": 0, "useGlobalLight": false, "opacity": 100});
+    let shadow = Effects { items: vec![crate::layer_style::effect_from_params("dropShadow", &shadow).unwrap()], enabled: true, ..Effects::default() };
+    let hole = Rect::new(20, 20, 60, 40);
+    for knockout in [Knockout::Shallow, Knockout::Deep] {
+        let mut doc = Document::with_background("page", Size::new(80, 60), ColorMode::Rgb, SampleType::U8, Color::rgba(1.0, 0.0, 0.0, 1.0));
+        let pixels = |at: Rect| {
+            let mut layer = Layer::raster("Pixels", PixelFormat::RGBA8);
+            layer.surface_mut().unwrap().fill_rect(at, &GREEN);
+            layer
+        };
+        doc.layers.push(pixels(doc.bounds()));
+        let mut top = Layer {
+            vector_mask: Some(VectorMask { feather: 2.0, ..VectorMask::new(photocraft_vector::shapes::rect(10.0, 10.0, 60.0, 40.0)) }),
+            mask: Some(LayerMask::reveal_all()),
+            effects: shadow.clone(),
+            fill_opacity: 0.0,
+            ..pixels(hole)
+        };
+        top.advanced.vector_mask_hides_effects = true;
+        top.advanced.knockout = knockout;
+        doc.layers.push(top);
+        let centre = |doc: &Document| photocraft_compose::render(doc, Rect::from_xywh(40, 30, 1, 1)).px[0];
+        let red = |p: [f32; 4]| p[0] > 0.9 && p[1] < 0.1;
+        assert!(red(centre(&doc)), "{knockout:?}: the opened image shows the Background through both layers");
         let mut s = crate::session();
         s.add_document(doc, None);
-        run(&mut s, "image.canvasSize", json!({"width": 100, "height": 60, "anchor": "topLeft"}));
+        // The second change starts from what the first one made.
+        for width in [100, 120] {
+            run(&mut s, "image.canvasSize", json!({"width": width, "height": 60, "anchor": "topLeft"}));
+            let was = before(&s);
+            assert!(red(centre(&was)), "{knockout:?}, {width} wide: {:?}", centre(&was));
+            assert_eq!(alpha(&was, 90, 30), 0.0, "{knockout:?}, {width} wide: the added area");
+        }
+    }
+}
+
+/// Makes the canvas of `doc`, 80 x 60, 100 wide: its "before" shows nothing in the added area and what the opened image
+/// showed in the rest, but for the `inset` columns at its right edge: a filter takes what lies beyond an edge from the
+/// canvas, which is a different one. A CMYK document keeps its inks too.
+fn added_area_stays_transparent(what: &str, doc: Document, inset: usize) {
+    let opened = photocraft_compose::flatten(&doc);
+    assert!(opened.px.iter().any(|p| p[3] > 0.2), "{what}: the opened image shows it");
+    let inks = |doc: &Document| {
+        let area = Rect::new(0, 0, 80, 60);
+        let mut samples = Vec::new();
+        photocraft_compose::composite_to_surface(doc, area, doc.pixel_format(), None).read_region_into(area, &mut samples);
+        samples
+    };
+    let opened_inks = (doc.mode == ColorMode::Cmyk).then(|| inks(&doc));
+    let mut s = crate::session();
+    s.add_document(doc, None);
+    run(&mut s, "image.canvasSize", json!({"width": 100, "height": 60, "anchor": "topLeft"}));
+    if let Some(opened) = opened_inks {
+        for (i, (a, b)) in inks(&before(&s)).iter().zip(&opened).enumerate() {
+            assert!((a - b).abs() < 0.01, "{what}: sample {i} is {a}, opened as {b}");
+        }
+    }
+    let was = photocraft_compose::flatten(&before(&s));
+    for (i, pixel) in was.px.iter().enumerate() {
+        let (x, y) = (i % 100, i / 100);
+        if x >= 80 {
+            assert_eq!(pixel[3], 0.0, "{what}: {x},{y} was added");
+        } else if x < 80 - inset {
+            let from = opened.px[y * 80 + x];
+            assert!(pixel.iter().zip(&from).all(|(a, b)| (a - b).abs() < 0.01), "{what}: {x},{y} is {pixel:?}, opened as {from:?}");
+        }
+    }
+}
+
+/// A filter layer filters what is beneath it over the whole canvas, and a frame's stroke is drawn over it, whatever masks
+/// the frame has: neither is in the area a canvas change adds, in "before".
+#[test]
+fn a_filter_layer_and_a_frame_stroke_end_at_the_opened_canvas() {
+    let mut surface = Surface::new(PixelFormat::RGBA8);
+    surface.fill_rect(Rect::new(50, 10, 80, 50), &GREEN);
+    let pixels = || Layer::new("Pixels", LayerContent::Raster(surface.clone()));
+    let blur = Layer::new("Blur", LayerContent::Filter(FilterLayer { command: "filter.blur.gaussianBlur".into(), params: json!({"radius": 2}) }));
+    let stroke = ShapeStroke { width: 4.0, align: StrokeAlign::Outside, paint: Fill::Solid(Color::rgba(0.0, 0.0, 1.0, 1.0)), ..ShapeStroke::default() };
+    let group = Group { children: vec![pixels()], expanded: true, artboard: None, frame_stroke: Some(stroke) };
+    // The path of the frame crosses the right edge of the canvas.
+    let frame = Layer {
+        vector_mask: Some(VectorMask::new(photocraft_vector::shapes::rect(50.0, 10.0, 50.0, 40.0))),
+        ..Layer::new("Frame", LayerContent::Group(group))
+    };
+    // The session installs the renderer of the filter layers; without it `flatten` draws the blur as nothing.
+    let _session = crate::session();
+    for (what, layers, inset) in [("a blur", vec![pixels(), blur], 10), ("a frame with a stroke", vec![frame], 0)] {
+        let mut doc = Document::new("page", Size::new(80, 60), ColorMode::Rgb, SampleType::U8);
+        doc.layers.extend(layers);
+        // What the current image shows there, as nothing hides it: the case is one.
+        let mut grown = doc.clone();
+        grown.size = Size::new(100, 60);
+        assert!(photocraft_compose::flatten(&grown).px.iter().enumerate().any(|(i, p)| i % 100 >= 80 && p[3] > 0.0), "{what}: the larger canvas shows it");
+        added_area_stays_transparent(what, doc, inset);
+    }
+}
+
+/// A gradient is laid out in the canvas, or in what its masks show of it: neither changes inside the opened canvas when
+/// the canvas grows, and the area it gains stays empty.
+#[test]
+fn a_gradient_keeps_its_layout_when_the_canvas_grows() {
+    let shadow = json!({"distance": 8, "size": 4, "angle": 180, "useGlobalLight": false, "opacity": 100});
+    let shadow = Effects { items: vec![crate::layer_style::effect_from_params("dropShadow", &shadow).unwrap()], enabled: true, ..Effects::default() };
+    // Black ink only, which a trip through RGB would turn into all four.
+    let ink = |c: [f32; 4]| Color { mode: ColorMode::Cmyk, c, alpha: 1.0 };
+    let gradient_of = |from: Color, to: Color, align: bool, dithered: bool| {
+        let mut fill = Fill::gradient(vec![(0.0, from), (1.0, to)], 0.0, 1.0, GradientStyle::Linear, false);
+        if let Fill::Gradient { align: a, dither, .. } = &mut fill {
+            (*a, *dither) = (align, dithered);
+        }
+        Layer::new("Gradient", LayerContent::Fill(fill))
+    };
+    let gradient = |align: bool| gradient_of(Color::BLACK, Color::rgba(0.0, 1.0, 0.0, 1.0), align, false);
+    // A hide-all mask that shows the middle of the canvas only.
+    let painted = |density: f32, feather: f32| {
+        let mut mask = LayerMask::hide_all();
+        mask.surface.fill_rect(Rect::new(10, 10, 70, 50), &[1.0]);
+        Some(LayerMask { density, feather, ..mask })
+    };
+    let across = || Some(VectorMask::new(photocraft_vector::shapes::rect(20.0, 5.0, 80.0, 50.0)));
+    let cases = [
+        ("a gradient", ColorMode::Rgb, gradient(true)),
+        ("a gradient not aligned with the layer", ColorMode::Rgb, gradient(false)),
+        ("a gradient with a feathered mask and a shadow", ColorMode::Rgb, Layer { mask: painted(1.0, 6.0), effects: shadow.clone(), ..gradient(true) }),
+        ("a gradient with a half dense mask and a shadow", ColorMode::Rgb, Layer { mask: painted(0.5, 0.0), effects: shadow, ..gradient(true) }),
+        ("a gradient with a feathered mask and a vector mask", ColorMode::Rgb, Layer { mask: painted(1.0, 6.0), vector_mask: across(), ..gradient(true) }),
+        ("a gradient with a half dense mask and a vector mask", ColorMode::Rgb, Layer { mask: painted(0.5, 0.0), vector_mask: across(), ..gradient(true) }),
+        ("a dithered gradient", ColorMode::Rgb, gradient_of(Color::BLACK, Color::rgb(0.0, 0.1, 0.0), true, true)),
+        ("a CMYK gradient", ColorMode::Cmyk, gradient_of(ink([0.0, 0.0, 0.0, 1.0]), ink([0.0, 0.0, 0.0, 0.2]), true, false)),
+    ];
+    for (what, mode, layer) in cases {
+        let mut doc = Document::new("page", Size::new(80, 60), mode, SampleType::U8);
+        doc.layers.push(layer);
+        added_area_stays_transparent(what, doc, 0);
+    }
+}
+
+/// A gradient of a CMYK document mixes the inks of its stops, in "before" as in the opened image, also on a canvas so wide
+/// that it is drawn in several columns, and with the document's own profile.
+#[test]
+fn a_cmyk_gradient_keeps_its_ink_mix_when_the_canvas_grows() {
+    let ink = |c: [f32; 4]| Color { mode: ColorMode::Cmyk, c, alpha: 1.0 };
+    let stops = vec![(0.0, ink([1.0, 0.0, 0.0, 0.0])), (1.0, ink([0.0, 0.0, 1.0, 0.0]))];
+    let profile = Arc::new(craft_cms::Builtin::CoatedFogra39.profile().to_bytes());
+    for (width, height, icc) in [(80, 60, None), (40_000, 2, None), (80, 60, Some(profile))] {
+        let mut doc = Document::new("page", Size::new(width, height), ColorMode::Cmyk, SampleType::U8);
+        doc.icc_profile = icc;
+        doc.layers.push(Layer::new("Gradient", LayerContent::Fill(Fill::gradient(stops.clone(), 0.0, 1.0, GradientStyle::Linear, false))));
+        let opened = photocraft_compose::flatten(&doc);
+        let mut s = crate::session();
+        s.add_document(doc, None);
+        run(&mut s, "image.canvasSize", json!({"width": width + 20, "height": height, "anchor": "topLeft"}));
         let was = photocraft_compose::flatten(&before(&s));
-        for (i, pixel) in was.px.iter().enumerate() {
-            let (x, y) = (i % 100, i / 100);
-            if x >= 80 {
-                assert_eq!(pixel[3], 0.0, "{what}: {x},{y} was added");
-            } else {
-                let from = opened.px[y * 80 + x];
-                assert!((pixel[3] - from[3]).abs() < 0.01 && (pixel[1] - from[1]).abs() < 0.01, "{what}: {x},{y} is {pixel:?}, opened as {from:?}");
-            }
+        for x in 0..width as usize {
+            let (from, to) = (opened.px[x], was.px[x]);
+            assert!(from.iter().zip(to).all(|(a, b)| (a - b).abs() < 0.01), "{width} wide: column {x} is {to:?}, opened as {from:?}");
         }
     }
 }
@@ -466,95 +821,22 @@ fn a_smaller_canvas_keeps_the_stored_pixels_of_a_fill() {
     }
 }
 
-/// 80 x 60 without a Background, the green layer `over` on top of a white one.
-fn layered(over: impl FnOnce(&mut Layer)) -> Session {
-    let mut doc = Document::new("layered", Size::new(80, 60), ColorMode::Rgb, SampleType::U8);
-    let mut white = Layer::raster("white", PixelFormat::RGBA8);
-    white.surface_mut().unwrap().fill_rect(doc.bounds(), &[1.0; 4]);
-    let mut layer = Layer::raster("over", PixelFormat::RGBA8);
-    layer.surface_mut().unwrap().fill_rect(Rect::new(70, 10, 95, 30), &GREEN);
-    over(&mut layer);
-    doc.layers.push(white);
+/// The opened image shows the pixels the file stored for a fill, so "before" does on any canvas.
+#[test]
+fn a_larger_canvas_keeps_the_stored_pixels_of_a_fill() {
+    let mut doc = Document::new("page", Size::new(80, 60), ColorMode::Rgb, SampleType::U8);
+    let fill = Fill::Solid(Color::WHITE);
+    let mut layer = Layer::new("Fill", LayerContent::Fill(fill.clone()));
+    let mut surface = Surface::new(PixelFormat::RGBA8);
+    surface.fill_rect(doc.bounds(), &GREEN);
+    layer.fill_cache = Some(FillCache { fill, surface });
     doc.layers.push(layer);
+    let opened = doc.bounds();
     let mut s = crate::session();
     s.add_document(doc, None);
-    s
-}
-
-/// The ways a canvas gets 20 pixels wider on the right.
-fn wider() -> [(&'static str, Value); 2] {
-    [("image.canvasSize", json!({"width": 100, "height": 60, "anchor": "topLeft"})), ("image.crop", json!({"x": 0, "y": 0, "width": 100, "height": 60}))]
-}
-
-/// What a layer holds past the opened canvas was not in the opened image.
-#[test]
-fn before_shows_nothing_from_outside_the_opened_canvas() {
-    for (id, p) in wider() {
-        let mut s = layered(|_| {});
-        run(&mut s, id, p.clone());
-        assert_eq!(bounds(&s.active().unwrap().doc, GREEN), Rect::new(70, 10, 95, 30), "{id}: the current image shows it");
-        assert_eq!(bounds(&before(&s), GREEN), Rect::new(70, 10, 80, 30), "{id}");
-        assert_eq!(alpha(&before(&s), 90, 20), 0.0, "{id}");
-
-        // A fill with a mask of its own that reaches past the canvas.
-        let mut s = layered(|l| {
-            l.content = LayerContent::Fill(Fill::Solid(Color::rgba(0.0, 1.0, 0.0, 1.0)));
-            l.vector_mask = Some(photocraft_doc::VectorMask::new(photocraft_vector::shapes::rect(70.0, 10.0, 25.0, 20.0)));
-        });
-        run(&mut s, id, p);
-        assert_eq!(bounds(&before(&s), GREEN), Rect::new(70, 10, 80, 30), "{id}: masked fill");
-        // A canvas change that starts from the image last made keeps the edge.
-        run(&mut s, "image.imageRotation.flipCanvasHorizontal", json!({}));
-        run(&mut s, "image.canvasSize", json!({"width": 120, "height": 60}));
-        assert_eq!(bounds(&before(&s), GREEN), Rect::new(30, 10, 40, 30), "{id}: then flipped and wider");
-    }
-}
-
-/// Pixels outside the canvas still count for what they show inside it, here a shadow.
-#[test]
-fn a_shadow_from_outside_the_canvas_stays_in_before() {
-    let mut s = layered(|l| {
-        let surface = l.surface_mut().unwrap();
-        *surface = Surface::new(PixelFormat::RGBA8);
-        surface.fill_rect(Rect::new(85, 10, 95, 30), &GREEN);
-        let mut shadow = photocraft_doc::Effect::default_drop_shadow();
-        if let photocraft_doc::Effect::DropShadow(s) = &mut shadow {
-            // The light on the right throws it into the canvas.
-            (s.angle, s.use_global_light, s.distance, s.size) = (0.0, false, 20.0, 0.0);
-        }
-        l.effects.items = vec![shadow];
-    });
-    let at = Rect::from_xywh(70, 20, 1, 1);
-    let opened = photocraft_compose::render(&s.active().unwrap().doc, at).px[0];
-    assert!(opened[0] < 0.9, "the shadow is in the opened image: {opened:?}");
-    run(&mut s, "image.canvasSize", json!({"width": 100, "height": 60, "anchor": "topLeft"}));
-    let was = photocraft_compose::render(&before(&s), at).px[0];
-    assert!(was.iter().zip(opened).all(|(a, b)| (a - b).abs() < 0.01), "{was:?} is not {opened:?}");
-}
-
-/// A larger canvas draws a fill again in the current image, but "before" keeps the pixels the file stored for it, also
-/// where a smaller canvas hid them for a while.
-#[test]
-fn a_larger_canvas_keeps_the_stored_pixels_of_a_fill_in_before() {
-    let smaller = json!({"x": 0, "y": 0, "width": 40, "height": 60});
-    for (id, p) in wider() {
-        for cut in [false, true] {
-            let mut s = layered(|l| {
-                let fill = Fill::Solid(Color::WHITE);
-                let mut surface = Surface::new(PixelFormat::RGBA8);
-                surface.fill_rect(Rect::new(0, 0, 80, 60), &GREEN);
-                l.content = LayerContent::Fill(fill.clone());
-                l.fill_cache = Some(FillCache { fill, surface });
-            });
-            if cut {
-                run(&mut s, "image.crop", smaller.clone());
-            }
-            run(&mut s, id, p.clone());
-            let (was, now) = (before(&s), &s.active().unwrap().doc);
-            assert_eq!(bounds(&was, GREEN), Rect::new(0, 0, 80, 60), "{id}, cut {cut}");
-            assert_eq!((alpha(&was, 90, 20), alpha(now, 90, 20)), (0.0, 1.0), "{id}, cut {cut}: the added area");
-        }
-    }
+    run(&mut s, "image.canvasSize", json!({"width": 100, "height": 70, "anchor": "topLeft"}));
+    let was = before(&s);
+    assert_eq!((bounds(&was, GREEN), alpha(&was, 90, 10)), (opened, 0.0));
 }
 
 /// The before image last made can be made again, so it takes no undo state out of a full history and goes itself.
