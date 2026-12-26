@@ -129,6 +129,19 @@ fn a_typed_size_and_leading_store_traditional_points() {
     assert!((style.baseline_shift_pt - 10.0 * TRADITIONAL).abs() < 1e-3, "{}", style.baseline_shift_pt);
 }
 
+/// The Leading field in the task bar's More text options is the task bar's own, not the Character panel's.
+#[test]
+fn the_task_bar_leading_reads_and_stores_traditional_points() {
+    let (mut h, id) = controls(TASK_BAR);
+    prefer(&mut h, "pointSize", "traditional");
+    h.get_by_label("More text options").click();
+    h.run_steps(4);
+    assert!(shown(&h, "Leading").starts_with("30.11"), "{}", shown(&h, "Leading"));
+    type_into(&mut h, "Leading", "48");
+    let leading = style(&h, id).leading_pt;
+    assert!(leading.is_some_and(|leading| (leading - 48.0 * TRADITIONAL).abs() < 1e-3), "{leading:?}");
+}
+
 #[test]
 fn pixels_and_millimetres_read_the_same_at_either_point_size() {
     for unit in ["pixels", "mm"] {

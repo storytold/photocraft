@@ -184,8 +184,8 @@ fn type_unit(app: &PhotocraftApp) -> (f64, &'static str) {
 const POINT_FIELD_DECIMALS: usize = 2;
 
 /// The range a field takes for the stored limits `min_pt..=max_pt` shown in `unit`. Points are of the size Point/Pica
-/// Size sets, so a stored limit can be a number the field cannot write (0.0100375 and 1300.8599567 for 0.01 and 1296
-/// under Traditional): the field would clamp the very number it shows and raise the range alert. Each end of a point
+/// Size sets, so a stored limit can be a number the field cannot write (0.0100375 for 0.01 under Traditional): the field
+/// would clamp the very number it shows and raise the range alert. Each end of a point
 /// range is therefore the nearest number the field writes, and [`stored_points`] maps a number typed at an end back to
 /// the stored limit. Other units keep the exact ends.
 fn shown_range(min_pt: f64, max_pt: f64, unit: f64, unit_label: &str) -> std::ops::RangeInclusive<f64> {
