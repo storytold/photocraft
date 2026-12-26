@@ -82,16 +82,13 @@ pub(super) fn joining_partners(doc: &Document, sel: &[LayerId]) -> Vec<LayerId> 
     with_links(doc, sel).into_iter().filter(|id| !sel.contains(id)).collect()
 }
 
-/// [`joining_partners`] for a distribution. A group around a selected layer does not join: its selected child keeps its
-/// own place in the row (#30479).
-pub(super) fn distribute_partners(doc: &Document, sel: &[LayerId]) -> Vec<LayerId> {
-    let mut partners = joining_partners(doc, sel);
-    if !partners.is_empty() {
-        let tree = doc.layers.index();
-        let around: Vec<LayerId> = sel.iter().flat_map(|id| std::iter::successors(tree.parent(*id), |p| tree.parent(*p))).collect();
-        partners.retain(|id| !around.contains(id));
-    }
-    partners
+/// [`joining_partners`] for a distribution, or `None` where links do not join and linked layers follow their partner.
+/// A linked group around a selected layer was not measured either, so it stops the joining as well (#30479).
+pub(super) fn distribute_partners(doc: &Document, sel: &[LayerId]) -> Option<Vec<LayerId>> {
+    let tree = doc.layers.index();
+    let linked: Vec<LayerId> = with_links(doc, sel).into_iter().filter(|id| doc.layer(*id).is_some_and(|l| l.link_group.is_some())).collect();
+    let in_linked_group = |id: &LayerId| std::iter::successors(tree.parent(*id), |p| tree.parent(*p)).any(|p| linked.contains(&p));
+    (links_join(doc, sel) && !sel.iter().any(in_linked_group)).then(|| joining_partners(doc, sel))
 }
 
 pub(super) fn align(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
@@ -232,10 +229,11 @@ pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
     let mut sel = selected(s);
     let kind = kind.to_string();
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
-    // Where links join (see `links_join`), linked layers are distributed as if they were selected, each by its own
+    // Where links join (see `distribute_partners`), linked layers are distributed as if they were selected, each by its own
     // move, and a position-locked one is refused before anything moves (#30479).
-    let linked_join = links_join(&before, &sel);
     let partners = distribute_partners(&before, &sel);
+    let linked_join = partners.is_some();
+    let partners = partners.unwrap_or_default();
     if let Some(refusal) = position_locked(&before, &partners, true) {
         return Err(EngineError::Other(refusal));
     }

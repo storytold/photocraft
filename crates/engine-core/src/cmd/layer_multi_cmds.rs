@@ -88,14 +88,14 @@ fn can_distribute(s: &Session) -> std::result::Result<(), String> {
     let d = doc_state(s)?;
     let sel = d.selected_layers();
     // Where links join, a layer linked to a selected one counts as selected (#30479).
-    let partners = align::distribute_partners(&d.doc, sel);
+    let partners = align::distribute_partners(&d.doc, sel).unwrap_or_default();
     if d.doc.background().is_some_and(|bg| sel.contains(&bg.id) || partners.contains(&bg.id)) {
         return Err("cannot distribute layers with the Background selected or linked to a selected layer".into());
     }
-    if let Some(refusal) = position_locked(&d.doc, &partners, false) {
-        return Err(refusal);
+    if sel.len() + partners.len() < 3 {
+        return Err("select three or more layers to distribute".into());
     }
-    if sel.len() + partners.len() >= 3 { Ok(()) } else { Err("select three or more layers to distribute".into()) }
+    position_locked(&d.doc, &partners, false).map_or(Ok(()), Err)
 }
 fn can_link(s: &Session) -> std::result::Result<(), String> {
     let d = doc_state(s)?;
