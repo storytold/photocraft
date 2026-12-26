@@ -829,11 +829,15 @@ fn offer_dab(app: &mut PhotocraftApp, mut live: Box<photocraft_engine::retouch_c
 
 /// A pen tap (a drag still at its one press point when released) paints its dab at the highest
 /// pressure the pen reached during the contact, not just the first sample's (#1798). A mouse is
-/// unchanged at full pressure.
+/// unchanged at full pressure. An Eraser tap also keeps the pressure it ended with, for the next ⇧-click line (#28526).
 // PLAN: the contract says `&PaintStroke`; the tap raises the stroke's one point, so this takes `&mut`.
 pub(super) fn tap_at_peak_pressure(app: &mut PhotocraftApp, stroke: &mut PaintStroke) {
     if app.stylus.sample().is_none() || stroke.points.len() != 1 {
         return;
+    }
+    // The other tools' lines still start from the peak.
+    if stroke.tool == Tool::Eraser {
+        stroke.tap_end_pressure = Some(f64::from(app.stylus.tap_end_pressure()));
     }
     let peak = f64::from(app.stylus.tap_pressure());
     let Some(p) = stroke.points.first_mut() else { return };
@@ -1062,6 +1066,7 @@ fn set_stroke_end(app: &mut PhotocraftApp, d: &PaintStroke, smoothing: Option<&p
     if let Some(st) = app.session.active() {
         app.last_stroke_end = Some((st.doc.id, [x, y, f64::from(end.pressure)]));
         app.stylus.stroke_end_tilt = [end.tilt_x, end.tilt_y];
+        app.stylus.stroke_end_tap_pressure = d.tap_end_pressure;
     }
 }
 
@@ -1356,6 +1361,10 @@ mod dodge_shift_click_undo_tests;
 #[cfg(test)]
 #[path = "eraser_shift_click_tool_switch_tests.rs"]
 mod eraser_shift_click_tool_switch_tests;
+
+#[cfg(test)]
+#[path = "shift_line_tap_pressure_tests.rs"]
+mod shift_line_tap_pressure_tests;
 
 #[cfg(test)]
 #[path = "brush_shift_click_undo_tests.rs"]
