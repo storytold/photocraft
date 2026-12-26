@@ -251,6 +251,25 @@ fn take_whole_subpaths(app: &PhotocraftApp, path: PathRef, order: &mut Vec<[usiz
     whole
 }
 
+/// ⌫ / Delete on the selected segment: `path.deleteSegment` with `params`. With Direct Selection the anchors left of its
+/// subpath are selected then ([`rest_of_subpaths`]), so the next Delete removes these and not the whole path (#33483).
+pub(crate) fn delete_segment(app: &mut PhotocraftApp, params: Value) {
+    let selected = app.ui.direct_selection.target.zip(app.ui.direct_selection.segment);
+    if selected.is_some_and(|(path, _)| refused(app, path)) {
+        return;
+    }
+    let before = selected.map_or(0, |(path, _)| subpath_count(app, path));
+    if let Err(e) = app.run("path.deleteSegment", params) {
+        fail(app, e);
+        return;
+    }
+    if let Some((path, segment)) = selected.filter(|_| app.ui.tool == Tool::DirectSelection) {
+        let counts = [before, subpath_count(app, path)];
+        app.ui.direct_selection =
+            rest_of_subpaths(app, path, &[segment], &counts, false).unwrap_or_else(|| DirectSelection { target: Some(path), ..Default::default() });
+    }
+}
+
 /// A closed subpath that loses an anchor with its segments opens there and starts at the next anchor, which renumbers
 /// the others (#27026): the rest of `order` (highest first) in that subpath gets the indices they have by then. The
 /// subpath is open from then on, so the later deletions, still highest first, renumber nothing that is left.
