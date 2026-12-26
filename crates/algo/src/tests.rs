@@ -732,6 +732,36 @@ fn find_edges_and_solarize_treat_cmyk_as_ink() {
     assert!(so.iter().zip([0.1, 0.2, 0.2, 1.0]).all(|(a, b)| (a - b).abs() < 0.01), "{so:?}");
 }
 
+/// The bilinear footprint can straddle the sampling frame or the stored image independently (#25520).
+#[test]
+fn bilinear_sampling_respects_both_the_frame_and_the_image() {
+    let full = Rect::new(-4, 3, 1, 7);
+    let narrow = Rect::new(-4, 3, -2, 7);
+    // A quarter pixel right and three quarters down from the centre of (-3, 4).
+    let taps = [(-3, 4, 3.0), (-2, 4, 1.0), (-3, 5, 9.0), (-2, 5, 3.0)];
+    for (rect, area) in [(full, full), (full, narrow), (narrow, full)] {
+        for (ch, alpha) in [(1, false), (2, true), (3, false), (4, true), (5, true)] {
+            let mut image = Image::new(rect, ch);
+            for (i, v) in image.data.iter_mut().enumerate() {
+                *v = (i % 7) as f32 / 8.0;
+            }
+            for edge in [Edge::Transparent, Edge::Repeat, Edge::Wrap] {
+                let mut out = vec![0.0; ch];
+                image.sample(-2.25, 5.25, edge, area, alpha, &mut out);
+                let weights = taps.map(|(x, y, w)| if alpha { w * image.get_edge(x, y, ch - 1, edge, area) } else { w });
+                let total = weights.iter().sum::<f32>();
+                if alpha {
+                    assert_eq!(out[ch - 1], total / 16.0);
+                }
+                for (c, &value) in out.iter().take(ch - usize::from(alpha)).enumerate() {
+                    let sum: f32 = taps.iter().zip(weights).map(|(&(x, y, _), w)| w * image.get_edge(x, y, c, edge, area)).sum();
+                    assert_eq!(value, if total > 0.0 { sum / total } else { 0.0 }, "{rect:?} {area:?} {edge:?} channel {c} of {ch}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn distortions_are_identity_at_zero() {
     let s = pattern(SampleType::U8, R);
