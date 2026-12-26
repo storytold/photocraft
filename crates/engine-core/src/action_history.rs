@@ -191,12 +191,17 @@ pub(crate) fn reconcile_history_removal(s: &mut Session, rows: &[u64]) {
 /// Fold ordinary edits while retaining real Clear History and irreversible purge boundaries.
 fn consolidate(s: &mut Session, group: &ActionHistory) {
     for before in &group.before {
+        let notes = crate::presets::gradients::given_states(s, before.id);
         let Some(st) = s.docs.iter_mut().find(|st| st.doc.id == before.id) else { continue };
         if st.history.was_purged_since(&before.saved.history) {
             st.history.end_visibility_capture();
             continue;
         }
         let mut history = before.saved.history.clone();
+        // The preset notes the action's steps made name states that are gone; the one state it leaves takes them over.
+        let first_made = before.saved.history.next_state_id();
+        let carried: Vec<u64> = notes.into_iter().filter(|state| *state >= first_made && st.history.derives_from(*state)).collect();
+        let mut folded_into = None;
         // Discarded command-local rows may have been visible while a dialog was open. Their
         // identifiers must not be allocated to a different state after consolidation.
         history.reserve_ids_from(&st.history);
@@ -223,6 +228,7 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             history.record_with_color_samplers(format!("Action: {}", group.name), before.doc.clone(), st.layer_target(), change);
             history.add_current_visibility(&visibility);
             st.coalesce = None;
+            folded_into = Some(history.current_id());
         }
         history.preserve_action_clear(&st.history);
         if let Some(source) = history.preserve_action_brush_source(&st.history) {
@@ -262,6 +268,9 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         {
             let after = crate::channel_cmds::RedoView::Whole(Box::new(st.channel_view.clone()));
             crate::channel_cmds::keep_step_view(st, from, before.channel_view.clone(), Some(after));
+        }
+        if let Some(state) = folded_into {
+            crate::presets::gradients::carry_given(s, before.id, &carried, state);
         }
     }
 }

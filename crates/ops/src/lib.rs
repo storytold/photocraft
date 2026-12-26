@@ -778,6 +778,11 @@ impl History {
         self.current_id
     }
 
+    /// The id the next state gets: every state made from now on has an id from here up, and none made before has.
+    pub fn next_state_id(&self) -> u64 {
+        self.next_id
+    }
+
     /// Whether the current state is the state with id `id` or was made from it, through any number of steps, whether
     /// or not History still holds the states between. A state an undo left behind and a step after it discarded (or
     /// moved before the new step in non-linear history) is no ancestor: row order says nothing about that. `false`

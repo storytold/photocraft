@@ -413,3 +413,56 @@ fn next_preset_follows_the_panels_group_order() {
     let r = s.execute("gradient.fill.nextPreset", json!({"groupOrder": first_last})).unwrap();
     assert_eq!(r["preset"], json!(groups[0][0]));
 }
+
+fn legacy_black_white() -> serde_json::Value {
+    json!(["Legacy Gradients", "Legacy Default Gradients", "Black, White"])
+}
+
+/// #32956: a preset chosen for the tool alone keeps its row for the layers drawn with it, so the step after the Legacy
+/// "Black, White" is the Legacy group's next preset, not the one after the equal Basics preset.
+#[test]
+fn next_preset_continues_from_the_row_selected_for_the_tool() {
+    let mut s = session();
+    s.execute("gradient.presets.appendLegacy", json!({})).unwrap();
+    s.execute("gradient.presets.select", json!({"preset": "Black, White", "presetPath": legacy_black_white(), "applyToLayer": false})).unwrap();
+    s.execute("gradient.fill.create", json!({"from": [6, 24], "to": [58, 24]})).unwrap();
+    assert_eq!(step(&mut s), "Spectrum");
+    // Another gradient for the tool leaves the row to the preset it names.
+    s.execute("gradient.presets.select", json!({"preset": "Black, White", "applyToLayer": false})).unwrap();
+    s.execute("gradient.fill.create", json!({"from": [6, 24], "to": [58, 24]})).unwrap();
+    assert_eq!(step(&mut s), "Blue_01", "the Basics copy");
+}
+
+/// #32956: a note keeps its row when the library changes: deleting a group before the preset's moves its position.
+#[test]
+fn next_preset_keeps_the_row_when_a_group_before_it_is_deleted() {
+    let mut s = session();
+    s.execute("gradient.presets.appendLegacy", json!({})).unwrap();
+    s.execute("gradient.fill.create", json!({"from": [6, 24], "to": [58, 24]})).unwrap();
+    s.execute("gradient.presets.select", json!({"preset": "Black, White", "presetPath": legacy_black_white()})).unwrap();
+    s.execute("gradient.presets.edit", json!({"action": "deleteGroup", "group": "Blues"})).unwrap();
+    assert_eq!(step(&mut s), "Spectrum");
+}
+
+/// #32956: an Action that gives a layer a preset folds into one history state, which keeps the preset it gave over
+/// an older note of the layer.
+#[test]
+fn next_preset_follows_a_preset_an_action_gave() {
+    let mut s = session();
+    let order = order(&s);
+    let twin = order.iter().position(|n| n == "Black, White").unwrap();
+    let id = LayerId(s.execute("gradient.fill.create", json!({"from": [6, 24], "to": [58, 24]})).unwrap()["layer"].as_u64().unwrap());
+    s.execute("actions.setHistory", json!({"singleState": true})).unwrap();
+    s.execute("actions.record", json!({"name": "Twin"})).unwrap();
+    click(&mut s, &order[twin]);
+    s.execute("layer.setProps", json!({"layer": id.0, "opacity": 0.5})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let steps = past(&s);
+    for _ in 0..2 {
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+    assert!(past(&s) < steps);
+    let played = s.execute("actions.play", json!({"action": "Twin"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(step(&mut s), order[twin + 1], "the layer has the preset the action gave");
+}
