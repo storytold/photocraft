@@ -3,8 +3,9 @@
 //!
 //! The set lives at `app.workspaces` and is written to `Preferences::workspace_set` by [`store`] after every change
 //! of it; what a workspace captures beside its layout (shortcuts, menus, toolbar), its options bar's place and
-//! whether that bar shows are in `Preferences::workspace_extras` by workspace id. [`ShellUi`] is the serialisable
-//! shell state of `UiState`.
+//! whether that bar shows are in `Preferences::workspace_extras` by workspace id. The shortcuts and menus of the
+//! workspaces that captured none are one general set, in `Preferences::workspace_general` while it is not in use.
+//! [`ShellUi`] is the serialisable shell state of `UiState`.
 
 use craft::behavior::IconId;
 use craft::behavior::dock::{NamedWorkspace, WorkspaceChrome, WorkspaceError, WorkspaceKeeps, WorkspaceSet};
@@ -20,7 +21,7 @@ use craft::ui::runtime::env::Label;
 use craft::ui::shell::OptionsBarPlace;
 use craft::ui::value_drag::SliderScale;
 use photocraft_engine::color_cmds::ColorExt;
-use photocraft_engine::prefs::Preferences;
+use photocraft_engine::prefs::{Preferences, ShortcutSet, WorkspaceSets};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -70,6 +71,10 @@ const BUILTIN: [(&str, &str); 6] = [
 
 /// The preference keys a workspace can capture beside its layout.
 const EXTRAS: [&str; 3] = ["shortcuts", "menus", "toolbar"];
+
+/// The key of a workspace's extras that holds the shortcuts and menus it was left with, as far as it captured them: a
+/// [`WorkspaceSets`]. The captured ones beside it stay as saved, for Reset.
+const EDITED: &str = "edited";
 
 /// The key of a workspace's extras that holds its options bar's place. Every workspace keeps it, whatever it captures.
 const OPTIONS_BAR: &str = "optionsBar";
@@ -335,7 +340,44 @@ fn captured(prefs: &Preferences, keeps: WorkspaceKeeps) -> Map<String, Value> {
     out
 }
 
-/// Restores the captured shortcuts, menus and toolbar of workspace `id`, as far as its keeps name them.
+/// Sets the live shortcuts and menus aside for workspace `left`, which is being left and captures `keeps`: those it
+/// captured with the workspace, the others as the general ones.
+fn keep_sets(app: &mut PhotocraftApp, left: String, keeps: WorkspaceKeeps) {
+    let live = WorkspaceSets::of(app.session.prefs());
+    app.session.prefs.edit(|p| {
+        // Settings from before the general sets have none: the ones in use at the update become them.
+        let general = &mut p.workspace_general;
+        if !keeps.shortcuts || general.shortcuts.is_none() {
+            general.shortcuts.clone_from(&live.shortcuts);
+        }
+        if !keeps.menus || general.menus.is_none() {
+            general.menus.clone_from(&live.menus);
+        }
+    });
+    if keeps.shortcuts || keeps.menus {
+        let own = live.only(keeps.shortcuts, keeps.menus);
+        set_extra(app, left, EDITED, serde_json::to_value(own).unwrap_or_default());
+    }
+}
+
+/// Puts the general shortcuts and menus in use, those that `keeps` does not name.
+fn use_general_sets(app: &mut PhotocraftApp, keeps: WorkspaceKeeps) {
+    app.session.prefs.edit(|p| p.workspace_general.clone().only(!keeps.shortcuts, !keeps.menus).load_into(p));
+}
+
+/// Puts the shortcuts and menus of workspace `id` in use: its own as it was left with them, the general ones for what
+/// it did not capture. A workspace not left since it was saved has the captured ones ([`restore_extras`]).
+fn use_sets(app: &mut PhotocraftApp, id: &str) {
+    let Some(keeps) = app.workspaces.set.find(id).map(|w| w.keeps) else { return };
+    use_general_sets(app, keeps);
+    let edited = app.session.prefs().workspace_extras.get(id).and_then(|extras| extras.get(EDITED)).cloned();
+    if let Some(edited) = edited.and_then(|v| serde_json::from_value::<WorkspaceSets>(v).ok()) {
+        app.session.prefs.edit(|p| edited.only(keeps.shortcuts, keeps.menus).load_into(p));
+    }
+}
+
+/// Restores the captured shortcuts, menus and toolbar of workspace `id`, as far as its keeps name them. The actions'
+/// function keys belong to the actions and stay.
 fn restore_extras(app: &mut PhotocraftApp, id: &str) {
     let Some(keeps) = app.workspaces.set.find(id).map(|w| w.keeps) else { return };
     let Some(extras) = app.session.prefs().workspace_extras.get(id).cloned() else { return };
@@ -344,12 +386,14 @@ fn restore_extras(app: &mut PhotocraftApp, id: &str) {
     // Saved with the main keys; a workspace without them leaves the further keys alone.
     let alternates = take("alternateShortcuts", keeps.shortcuts);
     app.session.prefs.edit(|p| {
+        let mut bindings = ShortcutSet::of(p);
         if let Some(v) = shortcuts.and_then(|v| serde_json::from_value(v).ok()) {
-            p.shortcuts = v;
+            bindings.shortcuts = v;
         }
         if let Some(v) = alternates.and_then(|v| serde_json::from_value(v).ok()) {
-            p.alternate_shortcuts = v;
+            bindings.alternate_shortcuts = v;
         }
+        bindings.load_into(p);
         if let Some(v) = menus.and_then(|v| serde_json::from_value(v).ok()) {
             p.menus = v;
         }
@@ -359,20 +403,23 @@ fn restore_extras(app: &mut PhotocraftApp, id: &str) {
     });
 }
 
-/// Makes workspace `id` current: its layout replaces the live one, its captured extras are restored, the dock's
-/// layout is remembered. The host's chrome flags (menu bar, rail) stay as the host has them. A built-in workspace
+/// Makes workspace `id` current: its layout replaces the live one, its captured toolbar is restored, its shortcuts and
+/// menus (its own or the general ones) come back as they were left, the dock's layout is remembered. The host's chrome flags (menu bar, rail) stay as the host has them. A built-in workspace
 /// takes the toolbar's current width in tool columns over (#13045); a saved one keeps its own.
 pub fn select(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
     let toolbar_steps = toolbar_steps(&app.ui.docking);
     let locked = app.workspaces.set.locked;
     let left = app.workspaces.set.current.clone();
+    let left_keeps = current_keeps(app);
     app.workspaces.set.select(id, std::sync::Arc::make_mut(&mut app.ui.docking)).map_err(refused)?;
     if let Some(steps) = toolbar_steps.filter(|_| app.workspaces.set.builtin.iter().any(|w| w.id == id)) {
         let action = craft::behavior::dock::Action::set_column_steps(crate::panels::registry::TOOLBAR.to_owned(), steps);
         // A workspace whose toolbar is closed or not in a column keeps its own toolbar.
         let _ = std::sync::Arc::make_mut(&mut app.ui.docking).apply(action, locked, |panel: &String| crate::panels::registry::permissions(panel));
     }
+    keep_sets(app, left.clone(), left_keeps);
     restore_extras(app, id);
+    use_sets(app, id);
     // Each workspace has its own options bar, shown or hidden and at its own place, whatever it captures.
     keep_options_shown(app, left);
     app.ui.panels.options_bar = options_shown_of(app.session.prefs(), id);
@@ -383,6 +430,12 @@ pub fn select(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
     crate::dock::persist(app);
     store(app);
     Ok(())
+}
+
+/// What the current workspace captured.
+fn current_keeps(app: &PhotocraftApp) -> WorkspaceKeeps {
+    let set = &app.workspaces.set;
+    set.find(&set.current).map_or(WorkspaceKeeps::new(false, false, false), |w| w.keeps)
 }
 
 /// The toolbar's width in tool columns: the steps of its column; `None` while it is closed or has no column.
@@ -399,7 +452,9 @@ pub fn save(app: &mut PhotocraftApp, name: &str) -> Result<String, String> {
 fn save_keeping(app: &mut PhotocraftApp, name: &str, keeps: WorkspaceKeeps) -> Result<String, String> {
     let live = craft::behavior::dock::Workspace::clone(&app.ui.docking);
     let left = app.workspaces.set.current.clone();
+    let left_keeps = current_keeps(app);
     let id = app.workspaces.set.save(name, live, WorkspaceChrome::default(), keeps).map_err(refused)?;
+    keep_sets(app, left.clone(), left_keeps);
     keep_options_shown(app, left);
     let mut extras = captured(app.session.prefs(), keeps);
     // The new workspace takes the live options bar, its place and whether it shows, with the live layout.
@@ -417,6 +472,8 @@ fn save_keeping(app: &mut PhotocraftApp, name: &str, keeps: WorkspaceKeeps) -> R
             p.workspace_extras.insert(id.clone(), Value::Object(extras));
         }
     });
+    // What the new workspace does not capture is general, also when the one it was made from had its own.
+    use_general_sets(app, keeps);
     store(app);
     Ok(id)
 }
@@ -1122,6 +1179,10 @@ fn extras_options() -> [(&'static str, &'static str); 13] {
 #[cfg(test)]
 #[path = "workspace_reset_captured_toolbar_tests.rs"]
 mod workspace_reset_captured_toolbar_tests;
+
+#[cfg(test)]
+#[path = "workspace_general_set_tests.rs"]
+mod workspace_general_set_tests;
 
 #[cfg(test)]
 #[path = "workspace_id_clash_tests.rs"]

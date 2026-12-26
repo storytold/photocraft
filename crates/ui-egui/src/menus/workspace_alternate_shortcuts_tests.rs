@@ -28,6 +28,7 @@ fn choosing_or_resetting_a_workspace_restores_the_further_keys() {
 
     // `edit.copy` had its default further keys when the workspace was saved.
     let changed = keys(&[("edit.paste", "F6"), ("edit.copy", "F7")]);
+    menus::workspace_ui::select(&mut app, "painting").unwrap();
     set_further_keys(&mut app, &changed);
     menus::workspace_ui::select(&mut app, &id).unwrap();
     assert_eq!(app.session.prefs().alternate_shortcuts, saved, "chosen");

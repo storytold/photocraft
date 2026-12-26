@@ -2424,6 +2424,59 @@ impl std::ops::Deref for ToolColors {
     }
 }
 
+/// The shortcuts and menus in use, set aside while another workspace is active: the general ones, or those of a
+/// workspace that captured its own (#29138). `None`: not set aside.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WorkspaceSets {
+    pub shortcuts: Option<WorkspaceShortcuts>,
+    pub menus: Option<WorkspaceMenus>,
+}
+
+/// Shortcuts set aside: the bindings without the actions' function keys, and the name of the saved set in use.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WorkspaceShortcuts {
+    pub bindings: ShortcutSet,
+    pub set: String,
+}
+
+/// Menus set aside: the customization, and the name of the saved set in use.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WorkspaceMenus {
+    pub menus: MenuCustomization,
+    pub set: String,
+}
+
+impl WorkspaceSets {
+    /// The shortcuts and menus `p` uses now.
+    pub fn of(p: &Preferences) -> Self {
+        Self {
+            shortcuts: Some(WorkspaceShortcuts { bindings: ShortcutSet::of(p), set: p.shortcut_set.clone() }),
+            menus: Some(WorkspaceMenus { menus: p.menus.clone(), set: p.menu_set.clone() }),
+        }
+    }
+
+    /// Only the sets named by `shortcuts` and `menus`.
+    pub fn only(self, shortcuts: bool, menus: bool) -> Self {
+        Self { shortcuts: self.shortcuts.filter(|_| shortcuts), menus: self.menus.filter(|_| menus) }
+    }
+
+    /// Use these shortcuts and menus in `p`; one that is `None` stays as it is there. The actions' function keys stay
+    /// too, and a saved set deleted meanwhile is no longer named as the one in use.
+    pub fn load_into(self, p: &mut Preferences) {
+        if let Some(WorkspaceShortcuts { bindings, set }) = self.shortcuts {
+            bindings.load_into(p);
+            p.shortcut_set = if p.shortcut_sets.contains_key(&set) { set } else { String::new() };
+        }
+        if let Some(WorkspaceMenus { menus, set }) = self.menus {
+            p.menus = menus;
+            p.menu_set = if p.menu_sets.contains_key(&set) { set } else { String::new() };
+        }
+    }
+}
+
 /// All preferences. JSON keys are the `edit.preferences.<section>` ids.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -2505,6 +2558,9 @@ pub struct Preferences {
     /// PhotoCraft's own state kept with each saved workspace, by workspace name. JSON owned by the
     /// shell.
     pub workspace_extras: BTreeMap<String, Value>,
+    /// The shortcuts and menus shared by every workspace that captured none, as they were when the shell last left
+    /// one. While such a workspace is active, the live ones above count instead.
+    pub workspace_general: WorkspaceSets,
     /// The live panel layout (dock group heights, order, collapsed groups, open panels), saved
     /// as the user changes it and restored at launch when Workspace › Remember Workspace
     /// Changes is on. JSON owned by the shell.
@@ -2725,6 +2781,11 @@ impl Preferences {
                 workspaces: std::mem::take(&mut self.workspaces),
                 workspace_set: std::mem::take(&mut self.workspace_set),
                 workspace_extras: std::mem::take(&mut self.workspace_extras),
+                // Reset like the live ones: `None` would let the active workspace's own take their place.
+                workspace_general: WorkspaceSets {
+                    shortcuts: self.workspace_general.shortcuts.as_ref().map(|_| WorkspaceShortcuts::default()),
+                    menus: self.workspace_general.menus.as_ref().map(|_| WorkspaceMenus::default()),
+                },
                 ..Self::default()
             };
             return Ok(());
