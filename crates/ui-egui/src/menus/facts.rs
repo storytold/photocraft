@@ -154,7 +154,8 @@ struct UiRuleFacts<'a> {
     services: (bool, bool, bool),
     /// File › Save is greyed with nothing to save; an open transform box with a change or a file changed on disk counts (#29977).
     nothing_to_save: bool,
-    /// Paste's rows read what the OS clipboard holds: (text, image beside text), probed on focus gain and own copies.
+    /// Paste's rows read what the OS clipboard holds: (text, an image to paste), probed on focus gain and own copies;
+    /// a purge changes it too.
     clipboard_kinds: (bool, bool),
     /// Edit › Paste while editing type: on a host without a text probe it also follows what was copied last (#18977).
     type_edit_paste: bool,
