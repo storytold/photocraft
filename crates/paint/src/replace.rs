@@ -1,8 +1,8 @@
 //! Color Replacement: recolour pixels similar to a sampled colour using a non-separable blend
 //! (Hue, Saturation, Color or Luminosity) with the foreground colour.
 
-use photocraft_color::BlendMode;
 use photocraft_color::blend::{blend_inks, blend_rgb};
+use photocraft_color::{BlendMode, SampleType};
 use photocraft_geom::Rect;
 use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 use serde::{Deserialize, Serialize};
@@ -117,19 +117,23 @@ fn dist(a: &[f32; 4], b: [f32; 3]) -> f32 {
 /// - Color: the foreground's a and b;
 /// - Luminosity: the foreground's L.
 ///
-/// A neutral colour has no direction to scale: a neutral pixel stays neutral in Saturation, and a
-/// neutral foreground makes the pixel neutral in Hue. Neutral is anything below half a stored 8-bit
-/// step, as white converts to an a a little off 0.
-fn blend_lab(mode: ReplaceMode, px: [f32; 3], fg: [f32; 3]) -> [f32; 3] {
+/// A neutral colour (both below half a stored step, as white converts to an a a little off 0) has
+/// no direction to scale. A neutral pixel stays neutral in Saturation. A neutral foreground makes the
+/// pixel neutral in Hue at 8 bits; at 16 bits the reference sets a and b both to the pixel's strength.
+fn blend_lab(mode: ReplaceMode, sample: SampleType, px: [f32; 3], fg: [f32; 3]) -> [f32; 3] {
+    let eight_bits = sample == SampleType::U8;
+    let half_step = if eight_bits { 0.5 } else { 0.5 * 255.0 / 65535.0 };
     let strength = |c: [f32; 3]| c[1].abs().max(c[2].abs());
     let at_strength = |c: [f32; 3], to: f32| {
         let from = strength(c);
-        let scale = if from >= 0.5 { to / from } else { 0.0 };
-        [px[0], c[1] * scale, c[2] * scale]
+        (from >= half_step).then(|| [px[0], c[1] * to / from, c[2] * to / from])
     };
     match mode {
-        ReplaceMode::Hue => at_strength(fg, strength(px)),
-        ReplaceMode::Saturation => at_strength(px, strength(fg)),
+        ReplaceMode::Hue => {
+            let to = strength(px);
+            at_strength(fg, to).unwrap_or(if eight_bits { [px[0], 0.0, 0.0] } else { [px[0], to, to] })
+        }
+        ReplaceMode::Saturation => at_strength(px, strength(fg)).unwrap_or(px),
         ReplaceMode::Color => [px[0], fg[1], fg[2]],
         ReplaceMode::Luminosity => [fg[0], px[1], px[2]],
     }
@@ -287,7 +291,7 @@ pub fn color_replacement_effect(pre: Surface, rs: ReplaceSettings) -> impl FnMut
         let recolor = |px: &[f32], k: f32, out: &mut [f32; 8]| {
             out[..n].copy_from_slice(px);
             if in_lab {
-                let b = blend_lab(rs.mode, [px[0] * 100.0, px[1] * 255.0 - 128.0, px[2] * 255.0 - 128.0], fg_lab);
+                let b = blend_lab(rs.mode, fmt.sample, [px[0] * 100.0, px[1] * 255.0 - 128.0, px[2] * 255.0 - 128.0], fg_lab);
                 let b = [b[0] / 100.0, (b[1] + 128.0) / 255.0, (b[2] + 128.0) / 255.0];
                 for i in 0..3 {
                     out[i] = px[i] + (b[i] - px[i]) * k;
