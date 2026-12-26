@@ -53,8 +53,10 @@ fn gamma_reaches_further_than_it_used_to() {
     assert_ne!(five, two, "gamma 5 differs from gamma 2");
     // Exposure and Gamma: past 5, and cut at 9.
     let eg = |g: f64| merged(json!({"method": "exposureGamma", "gamma": g})).1;
+    let eg5 = eg(5.0);
+    assert_ne!(eg(2.0), eg5, "values below 5 are not raised to 5");
     let nine = eg(9.0);
-    assert_ne!(nine, eg(5.0));
+    assert_ne!(nine, eg5);
     assert_eq!(nine, eg(20.0), "past 9 the value is clamped");
 }
 
