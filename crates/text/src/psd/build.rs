@@ -792,12 +792,13 @@ fn txt2_hyphenation(p: &ParagraphStyle) -> [(&'static str, E); 7] {
 /// the file. A run its paragraphs differ inside is split there; its copies are compacted when they
 /// would be too large, and the settings are refused ([`Txt2Error::ParagraphRunTooLarge`]) when
 /// they still are, or when the split would leave more runs than the import reads, rather than one
-/// paragraph's settings written over the others. The model is not left half written then.
+/// paragraph's settings written over the others. The run list is not left half written then.
+///
+/// Capitalized words kept whole are only in the paragraph runs. A model that has none (the bare
+/// one a file with only the older Photoshop's objects gets, or one whose run list is empty) is
+/// given them, or the setting would not be saved.
 fn set_txt2_hyphenation(model: &mut E, layer: &TextLayer) -> Result<(), Txt2Error> {
-    // Capitalized words kept whole are only in the paragraph runs. A model that has none (the bare
-    // one a file with only the older Photoshop's objects gets, or one whose run list is empty) is
-    // given them, or the setting would not be saved.
-    if layer.paragraphs.iter().any(|p| !p.style.hyphenate_capitalized) && !matches!(model.path(&["5", "0"]), Some(E::Array(runs)) if !runs.is_empty()) {
+    if holds_capitalized_off(layer) && !matches!(model.path(&["5", "0"]), Some(E::Array(runs)) if !runs.is_empty()) {
         let text = model.get("0").and_then(E::as_str).unwrap_or_default().to_string();
         let mut paragraphs = model.get("5").filter(|p| matches!(p, E::Dict(_))).cloned().unwrap_or_else(E::dict);
         paragraphs.set("0", default_paragraph_runs(&text));
@@ -823,9 +824,10 @@ fn set_txt2_hyphenation(model: &mut E, layer: &TextLayer) -> Result<(), Txt2Erro
     // list is not split beyond it (a list the file has longer is not made longer).
     let most_runs = super::import::MAX_ENGINE_RUNS.max(runs.len());
     let (mut start, mut first) = (0i64, 0usize);
-    for run in std::mem::take(runs) {
+    // The runs are read, not taken: a refusal below leaves the list as it was.
+    for run in runs.iter() {
         let Some(len) = run.get("1").and_then(E::as_i64).filter(|n| *n >= 0) else {
-            out.push(run);
+            out.push(run.clone());
             continue;
         };
         let end = start.saturating_add(len);
@@ -847,12 +849,12 @@ fn set_txt2_hyphenation(model: &mut E, layer: &TextLayer) -> Result<(), Txt2Erro
         // Each piece is a copy of the run: a run too large to copy that often is compacted (only
         // data no real file holds at that size is left out), else it cannot be split.
         let compacted;
-        let template = if pieces.len() > 1 && !copies_fit_plus(&run, pieces.len(), 16, 64) {
-            let fits = compact(&run, &["0", "0", "5"]).filter(|c| copies_fit_plus(c, pieces.len(), 16, 64));
+        let template = if pieces.len() > 1 && !copies_fit_plus(run, pieces.len(), 16, 64) {
+            let fits = compact(run, &["0", "0", "5"]).filter(|c| copies_fit_plus(c, pieces.len(), 16, 64));
             compacted = fits.ok_or(Txt2Error::ParagraphRunTooLarge)?;
             &compacted
         } else {
-            &run
+            run
         };
         let mut from = start;
         for (to, want) in pieces {
@@ -1062,6 +1064,16 @@ fn clear_txt2_hyphenation(model: &mut E) {
 /// in the document's points, as EngineData does). An error when a restyle would lose a style's
 /// fill colour ([`Txt2Error`]); nothing is written then.
 pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi: f32) -> Result<Vec<u8>, Txt2Error> {
+    build_txt2_counting(objects, previous, dpi).map(|(block, _)| block)
+}
+
+/// [`build_txt2_at`], and the number of layers whose hyphenation settings the block could not take
+/// ([`Txt2Error::ParagraphRunTooLarge`]): their objects are written without those settings, the
+/// other layers' as usual, so one layer's refusal never costs another its object (Optical
+/// kerning and the other settings only the block holds). The settings are then read from the
+/// layer's own type data on reopen, but for capitalized words, which only the block can hold.
+pub fn build_txt2_counting(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi: f32) -> Result<(Vec<u8>, usize), Txt2Error> {
+    let mut refused = 0usize;
     let prev = previous.and_then(parse_txt2);
     let prev_objects: &[E] = prev.as_ref().and_then(|p| p.path(&["1", "1"]).and_then(E::as_array)).unwrap_or(&[]);
     let mut slots: Vec<E> = prev_objects.to_vec();
@@ -1218,7 +1230,13 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
                 .collect()
         });
         model.set("0", E::String(text));
-        set_txt2_hyphenation(&mut model, layer)?;
+        // A layer whose settings the block cannot take does not stop the others: its object is
+        // written all the same, without the settings (a reader then takes them from the layer's
+        // own type data), and the layer is counted.
+        if set_txt2_hyphenation(&mut model, layer).is_err() {
+            clear_txt2_hyphenation(&mut model);
+            refused += 1;
+        }
         match model.get_mut("6") {
             Some(style_run @ E::Dict(_)) => style_run.set("0", E::Array(runs)),
             _ => model.set("6", E::Dict(vec![("0".into(), E::Array(runs))])),
@@ -1312,13 +1330,14 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
     if let (Some(bytes), Some(p)) = (previous, &prev)
         && *p == outer
     {
-        return Ok(bytes.to_vec());
+        return Ok((bytes.to_vec(), refused));
     }
-    Ok(match outer {
+    let block = match outer {
         E::Dict(items) => ed::write_bare(&items),
         // Unreachable: `parse_txt2` and the fallback above both yield a dictionary.
         _ => ed::write_bare(&[]),
-    })
+    };
+    Ok((block, refused))
 }
 
 /// The largest EngineData `AntiAlias` number a platform-mode file keeps; the named modes are 0-4.

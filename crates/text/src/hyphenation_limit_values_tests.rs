@@ -293,5 +293,17 @@ fn the_paragraph_runs_written_stay_within_what_the_import_reads() {
 
     let mut mixed = layer.clone();
     mixed.paragraphs = (0..70_000).map(|i| ParagraphRun { len: 2, style: ParagraphStyle { hyphenate_limit: 1 + i % 2, ..off.clone() } }).collect();
-    assert!(crate::psd::build_txt2_at(&[(0, &mixed)], None, 72.0).is_err());
+    // The refusal is that layer's: the other layer's object, with the Optical kerning only the
+    // block holds, is written all the same, and the layer refused is counted.
+    let mut optical = boxed("Two", 20.0, 100.0, ParagraphStyle::default());
+    optical.runs[0].style.kerning = photocraft_doc::text::Kerning::Optical;
+    let (block, refused) = crate::psd::build_txt2_counting(&[(0, &mixed), (1, &optical)], None, 72.0).unwrap();
+    assert_eq!(refused, 1);
+    let parsed = crate::psd::parse_txt2(&block).unwrap();
+    let objects = parsed.path(&["1", "1"]).and_then(E::as_array).unwrap();
+    assert_eq!(objects[1].path(&["0", "6", "0"]).and_then(E::as_array).unwrap()[0].path(&["0", "0", "6", "11"]).and_then(E::as_i64), Some(2));
+    assert_eq!(crate::psd::build_txt2_at(&[(0, &mixed), (1, &optical)], None, 72.0).unwrap(), block);
+    // The refused layer's paragraph runs say nothing about hyphenation, so its own type data does.
+    let refused_runs = objects[0].path(&["0", "5", "0"]).and_then(E::as_array).unwrap();
+    assert!(refused_runs.iter().all(|r| ["9", "10", "11", "12", "13", "14", "15"].iter().all(|k| r.path(&["0", "0", "5", k]).is_none())));
 }
