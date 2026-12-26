@@ -13,6 +13,8 @@ fn fields(app: &PhotocraftApp) -> Value {
 #[test]
 fn create_triangle_uses_the_active_outline_and_the_tool_radius() {
     let mut app = app();
+    // The shape's contextual task bar (#29033) would take presses meant for the canvas.
+    app.ui.panels.context_task_bar = false;
     app.ui.tool_options.corner_radius = 7.0;
     app.ui.tool_options.triangle_corner_radius = 5.0;
     click(&mut app, Tool::Triangle, [200.0, 150.0]);

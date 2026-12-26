@@ -205,7 +205,7 @@ fn closing_free_transform_hands_the_bar_back_to_the_selection() {
     }
 }
 
-/// The unpinned bar hangs the current shared TaskBar section gap below the actual quad, from its start edge.
+/// The unpinned bar hangs the current shared TaskBar section gap below the actual quad, centred on it.
 #[test]
 fn transform_task_bar_tracks_the_rotated_quad() {
     let mut h = open_box();
@@ -219,8 +219,7 @@ fn transform_task_bar_tracks_the_rotated_quad() {
         let anchor = Rect::from_points(&quad);
         let [x0, y0, x1, y1] = crate::transform_task_bar::shown_rect(app, &h.ctx).unwrap();
         let shown = Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
-        // The bar starts a little before the box's start edge instead of centring on it (#16756).
-        assert!(shown.left() < anchor.left() && anchor.left() - shown.left() < shown.right() - anchor.right(), "{shown:?} below {anchor:?}");
+        assert!((shown.center().x - anchor.center().x).abs() <= 1.0, "{shown:?} below {anchor:?}");
         assert!((shown.top() - anchor.bottom() - SECTION_GAP.with(Cell::get)).abs() <= 1.0, "{shown:?} below {anchor:?}");
         assert_eq!(bar(&mut h)["visible"], true);
     }

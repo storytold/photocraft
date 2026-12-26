@@ -1,6 +1,6 @@
 //! Consolidate document history after commands finish their own atomic transactions.
 use crate::symmetry_cmds::SavedHistory;
-use crate::{EngineError, Result, Session};
+use crate::{DocState, EngineError, Result, Session};
 use photocraft_doc::{DocId, Document};
 use photocraft_ops::{ColorSamplerChange, History, LayerTarget};
 use std::collections::HashSet;
@@ -24,7 +24,7 @@ struct BeforeDocument {
     channel_view: crate::channel_cmds::ChannelView,
     /// The channel views kept for Undo of the states before the action. A step that runs past the history limit drops
     /// those of the states it drops, and both come back when the action becomes one state.
-    undo_channel_views: Vec<(u64, u64, crate::channel_cmds::ChannelView, Vec<crate::channel_cmds::RedoView>)>,
+    undo_channel_views: Vec<(u64, u64, Option<crate::channel_cmds::ChannelView>, Vec<crate::channel_cmds::RedoView>)>,
 }
 
 impl BeforeDocument {
@@ -200,6 +200,7 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         // Discarded command-local rows may have been visible while a dialog was open. Their
         // identifiers must not be allocated to a different state after consolidation.
         history.reserve_ids_from(&st.history);
+        history.keep_watch_from(&st.history);
         history.max_states = st.history.max_states;
         history.max_bytes = st.history.max_bytes;
         history.non_linear = st.history.non_linear;
@@ -223,6 +224,7 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             history.add_current_visibility(&visibility);
             st.coalesce = None;
         }
+        history.set_stroke_end(st.history.stroke_end());
         history.preserve_action_clear(&st.history);
         if let Some(source) = history.preserve_action_brush_source(&st.history) {
             let (source, restore_on_clear_undo) = match source {
@@ -260,7 +262,7 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             && let Some(from) = from
         {
             let after = crate::channel_cmds::RedoView::Whole(Box::new(st.channel_view.clone()));
-            crate::channel_cmds::keep_step_view(st, from, before.channel_view.clone(), Some(after));
+            crate::channel_cmds::keep_step_view(st, from, Some(before.channel_view.clone()), Some(after));
         }
     }
 }
@@ -323,6 +325,17 @@ struct PausedDocument {
     source_snapshot: Option<u64>,
 }
 
+impl PausedDocument {
+    fn of(st: &DocState) -> Self {
+        Self { id: st.doc.id, doc: st.doc.clone(), history: HistoryBinding::of(&st.history), source_snapshot: st.source_snapshot }
+    }
+
+    /// Whether `st` still holds the document and history this was taken from.
+    fn matches(&self, st: &DocState) -> bool {
+        Arc::ptr_eq(&st.doc, &self.doc) && HistoryBinding::of(&st.history) == self.history && st.source_snapshot == self.source_snapshot
+    }
+}
+
 /// Exact document/history binding of a dialog continuation. Never stored in dialog JSON.
 #[derive(Clone, Debug)]
 pub struct ActionHistoryContinuation {
@@ -336,8 +349,8 @@ pub struct ActionHistoryContinuation {
 }
 
 impl ActionHistoryContinuation {
-    /// Resume before the dialog's edit; intervening edits must never join the original play.
-    pub fn resume(&self, s: &mut Session) -> Result<()> {
+    /// Whether the paused documents and their histories are still as this left them.
+    fn check(&self, s: &Session) -> Result<()> {
         if s.action_history.is_some() || s.active().map(|st| st.doc.id) != self.active {
             return Err(EngineError::Other("the paused action's document is no longer current".into()));
         }
@@ -345,10 +358,45 @@ impl ActionHistoryContinuation {
             let Some(st) = s.docs.iter().find(|st| st.doc.id == before.id) else {
                 return Err(EngineError::Other("a paused action's document was closed".into()));
             };
-            if !Arc::ptr_eq(&st.doc, &before.doc) || HistoryBinding::of(&st.history) != before.history || st.source_snapshot != before.source_snapshot {
+            if !before.matches(st) {
                 return Err(EngineError::Other("the paused action's document or history changed".into()));
             }
         }
+        Ok(())
+    }
+
+    /// Whether nothing changed since this was taken, so [`Self::resume`] would find its documents as it left them.
+    pub fn is_current(&self, s: &Session) -> bool {
+        self.check(s).is_ok()
+    }
+
+    /// The continuation after an edit of the paused action's document that is no step of the action and must not join
+    /// its history: the Remove tool's waiting strokes applied between two paced steps. The edit stays a History state of
+    /// its own, and the action's later steps start a new scope on top of it. Ask [`Self::is_current`] just before the
+    /// edit: this takes the paused action's document as it is now. `None` when another paused document changed or closed.
+    pub fn after_outside_edit(&self, s: &Session) -> Option<Self> {
+        let edited = self.active?;
+        let mut next = self.clone();
+        for paused in &mut next.documents {
+            let st = s.docs.iter().find(|st| st.doc.id == paused.id)?;
+            if paused.id == edited {
+                *paused = PausedDocument::of(st);
+            } else if !paused.matches(st) {
+                return None;
+            }
+        }
+        if let Some(group) = &mut next.group {
+            // Captured again at the action's next edit, from the document as the outside edit left it.
+            group.before.retain(|before| before.id != edited);
+            group.symmetry_steps.retain(|id| *id != edited);
+            group.mode_steps.retain(|id| *id != edited);
+        }
+        Some(next)
+    }
+
+    /// Resume before the dialog's edit; intervening edits must never join the original play.
+    pub fn resume(&self, s: &mut Session) -> Result<()> {
+        self.check(s)?;
         if self.resumed.swap(true, Ordering::SeqCst) {
             return Err(EngineError::Other("the paused action was already resumed".into()));
         }
@@ -408,7 +456,7 @@ impl ActionHistoryContinuation {
             .docs
             .iter()
             .filter(|st| Some(st.doc.id) == active || group.as_ref().is_some_and(|g| g.before.iter().any(|b| b.id == st.doc.id)))
-            .map(|st| PausedDocument { id: st.doc.id, doc: st.doc.clone(), history: HistoryBinding::of(&st.history), source_snapshot: st.source_snapshot })
+            .map(|st| PausedDocument::of(st))
             .collect();
         Self { _policy_lease: policy_lease, resumed: Arc::new(AtomicBool::new(false)), group, active, documents }
     }

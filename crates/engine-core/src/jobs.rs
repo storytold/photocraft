@@ -1062,6 +1062,8 @@ pub fn edit_job_then<R: Send + 'static>(
     let (base, active) = (st.doc.clone(), st.active_layer);
     let label_owned = label.to_string();
     let (restrict, filter_mask_layer) = (s.color_restrict, s.filter_mask_layer);
+    // Meant for this edit: held until it lands, or another document's next edit would use it up.
+    let (sampler_map, symmetry_map) = (s.sampler_map.take(), s.symmetry_map.take());
     run(
         s,
         label,
@@ -1074,12 +1076,66 @@ pub fn edit_job_then<R: Send + 'static>(
             Ok((doc, active, r))
         },
         move |s, (doc, new_active, r)| {
+            (s.sampler_map, s.symmetry_map) = (sampler_map, symmetry_map);
             s.edit_after_calibration(&label_owned, move |d, active| {
                 *d = doc;
                 *active = new_active;
                 Ok(())
             })?;
             finish(s, r)
+        },
+    )
+}
+
+/// [`edit_job`] for an edit that can turn out to change nothing: `same` is asked first, on the worker when started in
+/// the background (so it can be cancelled with the job, and does not hold up the caller), with the document the edit
+/// would start from. When it says the document stays as it is, no history step is made and `finish` gets `None`;
+/// else `f` edits and `finish` gets `Some` of its output.
+pub fn edit_job_unless_same<R: Send + 'static>(
+    s: &mut Session,
+    label: &str,
+    same: impl FnOnce(&Document, &JobCtx) -> Result<bool> + Send + 'static,
+    f: impl FnOnce(&mut Document, &mut Option<LayerId>, &JobCtx) -> Result<R> + Send + 'static,
+    finish: impl FnOnce(Option<R>) -> Value + Send + 'static,
+) -> Result<Value> {
+    if !s.jobs.threaded() {
+        let ctx = s.jobs.inline.clone().unwrap_or_default();
+        let st = s.active().ok_or(EngineError::NoDocument)?;
+        if same(&st.doc, &ctx)? {
+            return Ok(finish(None));
+        }
+        let r = s.edit(label, |doc, active| f(doc, active, &ctx))?;
+        return Ok(finish(Some(r)));
+    }
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let (base, active) = (st.doc.clone(), st.active_layer);
+    let label_owned = label.to_string();
+    let (restrict, filter_mask_layer) = (s.color_restrict, s.filter_mask_layer);
+    run(
+        s,
+        label,
+        true,
+        move |ctx| {
+            if same(&base, ctx)? {
+                return Ok(None);
+            }
+            ctx.check()?;
+            let mut doc = (*base).clone();
+            let mut active = active;
+            let r = f(&mut doc, &mut active, ctx)?;
+            Session::prepare_edit_document(&base, &mut doc, restrict, filter_mask_layer, ctx)?;
+            Ok(Some((doc, active, r)))
+        },
+        move |s, done| match done {
+            None => Ok(finish(None)),
+            Some((doc, new_active, r)) => {
+                s.edit_after_calibration(&label_owned, move |d, active| {
+                    *d = doc;
+                    *active = new_active;
+                    Ok(())
+                })?;
+                Ok(finish(Some(r)))
+            }
         },
     )
 }
@@ -1232,6 +1288,14 @@ impl Session {
     /// first failure.
     pub fn set_batch_failure_questions(&mut self, on: bool) {
         self.jobs.batch_failure_questions = on;
+    }
+
+    /// Runs `f` with its job-capable steps inline: a command made of several edits needs each one done before the next.
+    pub(crate) fn with_inline_jobs<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let spawn = std::mem::replace(&mut self.jobs.spawn, false);
+        let r = f(self);
+        self.jobs.spawn = spawn;
+        r
     }
 
     /// Defer sample conversions for a captured document until the caller drops its token.
@@ -1963,12 +2027,27 @@ impl Session {
         let live_commit = self.live_commit.take();
         self.sync_scratch_state();
         self.sync_mask_overlays();
-        // A refused Exact conversion or Fill must also undo its automatic floating-selection drop:
-        // their refusals (a palette that doesn't fit, a pattern too large to render, memory) say the
-        // document was not changed. The fill keys run Fill, so its refusals are theirs too (#27910).
+        // A refused Exact conversion, Fill, Fill Path or Replace Color must also undo its automatic
+        // floating-selection drop: their refusals (a palette that doesn't fit, a pattern too large
+        // to render, an empty target layer, memory) say the document was not changed. The fill keys
+        // run Fill, so its refusals are theirs too (#27910).
+        // The filters that need pixels too, for their empty-layer refusal (#27719, #30223, #31760): `admit`
+        // judges the layer before the drop, and a drop that could not allocate a tile can leave it empty.
+        // Trim too: `admit` judges the Background before the drop, and the dropped piece can make it cover
+        // the canvas, which Trim then refuses (#26687).
+        let requires_pixels = crate::filters::requires_pixels(id);
+        // Posterize too: a piece dropped beside the canvas can leave its layer empty (#25893).
+        let posterize = id == crate::adjust_cmds::POSTERIZE_ID;
+        // Displace too, for its refusal of a map file that is not 8 bits per channel (#29512), which
+        // leaves the document as it was.
         let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
-            || id == "edit.fill"
+            || matches!(id, "edit.fill" | "path.fill")
             || crate::channel_cmds::FILL_KEY_IDS.contains(&id)
+            || id == crate::adjust_cmds::REPLACE_COLOR_ID
+            || id == "image.trim"
+            || requires_pixels
+            || posterize
+            || id == "filter.distort.displace"
         {
             self.active.and_then(|index| {
                 self.docs
@@ -1979,6 +2058,8 @@ impl Session {
         } else {
             None
         };
+        // A job's refusal arrives after this returns, too late for the checkpoint: that conversion runs inline.
+        let background = background && !(checkpoint.is_some() && id == "image.mode.indexedColor");
         // Last-resort guard (AGENTS.md, Never crash) around the rest of the dispatch: the checks
         // before `run` and the bookkeeping after it see the same untrusted params as `run`
         // (#8604). A panic there leaves no per-command flag set for the next command, and fails
@@ -1998,7 +2079,8 @@ impl Session {
                 }
                 Err(EngineError::Other(format!("`{id}` failed with an internal error (logged)")))
             });
-        if result.is_err()
+        if let Err(error) = &result
+            && (!requires_pixels || matches!(error, EngineError::Other(why) if why == crate::filters::SELECTED_AREA_EMPTY))
             && let Some((index, state, action_history)) = checkpoint
             && self.docs.get(index).is_some_and(|current| current.doc.id == state.doc.id)
         {
@@ -2082,6 +2164,21 @@ impl Session {
                 supply_gradient_map_source(&mut params, || gradient_map_default_source(gradient_map_swatches(&self.tools)));
             }
         }
+        // A new Color Balance layer's omitted checkbox takes the session choice, written into the params that are both run and
+        // journaled so a recorded step repeats what it created. Action playback and batches keep their own default (checked); a script's steps take the session choice like direct commands.
+        if id == "layer.newAdjustmentLayer.colorBalance"
+            && self.recording.playing == 0
+            && self.recording.batch_depth == 0
+            && params.get("preserveLuminosity").is_none_or(Value::is_null)
+            && let Some(last) = self.edit_state.color_balance_preserve_luminosity
+        {
+            match &mut params {
+                Value::Object(map) => {
+                    map.insert("preserveLuminosity".into(), last.into());
+                }
+                _ => params = json!({"preserveLuminosity": last}),
+            }
+        }
         // Pixel commands follow the Channels panel target unless the caller names one.
         let run_params = self.admit(id, spec, &params)?;
         // This UI-only disclosure preference applies to both `execute` and `start`:
@@ -2122,6 +2219,9 @@ impl Session {
         // error instead of taking the app down. `edit` only commits a document after its closure
         // returns, so the documents are unchanged.
         self.live_commit = live_commit.filter(|live| live.cmd == id);
+        // Resolved now: the command can change what these names mean, as a copy that activates its destination.
+        let started =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hooks.start_params.iter().find_map(|resolve| resolve(self, id, &params)))).ok().flatten();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (spec.run)(self, &run_params)))
             .unwrap_or_else(|_| Err(EngineError::Other(format!("`{id}` failed with an internal error (logged); the document is unchanged"))));
         self.live_commit = None;
@@ -2153,6 +2253,9 @@ impl Session {
             self.note_pixel_change(doc.id, *revision);
         }
         if r.is_ok() {
+            if let Some(started) = started {
+                params = started;
+            }
             // The hooks rewrite a copy, kept once all of them have run: one that panics part way
             // leaves the params as the command ran with, never half rewritten, for the journal.
             let mut rewritten = params.clone();
@@ -2240,6 +2343,10 @@ impl Session {
         let checkpoint = self.docs.get(index).cloned().ok_or(EngineError::NoDocument)?;
         let action_history = self.action_history.clone();
         let journal_mark = self.journal.len();
+        let fade = self.edit_state.fade.clone();
+        // A plate's step can mark a recording automation's (`note_step_origin`); a rollback drops that step.
+        let provenance =
+            self.recording.target.and_then(|(_, idx)| crate::actions_cmds::ActionsExt::actions(self).list.action(idx).map(|a| (idx, a.automation)));
         // One key for the plates, so their edits share a step; a key the caller gave stays theirs.
         let key =
             params.get("coalesce").and_then(Value::as_str).map_or_else(|| format!("inks:{id}:{:?}:{}", checkpoint.doc.id, checkpoint.revision), str::to_string);
@@ -2254,6 +2361,12 @@ impl Session {
                 if let Some(st) = self.docs.get_mut(index).filter(|d| d.doc.id == checkpoint.doc.id) {
                     st.channel_view.all_inks = true;
                 }
+                if crate::channel_cmds::INK_FILTERS.contains(&id) {
+                    let own_key = params.get("coalesce").and_then(Value::as_str).is_none();
+                    self.journal_inks_as_one_step(journal_mark, own_key);
+                    // Fade holds the last ink alone: fading it would shift the colours (#27246).
+                    self.edit_state.fade = None;
+                }
                 Ok(Started::Done(last))
             }
             Err(e) => {
@@ -2261,12 +2374,34 @@ impl Session {
                     // In place: the document keeps its identity (`Tracked::source`), as in `dispatch`'s rollback.
                     **slot = checkpoint.into_inner();
                     self.action_history = action_history;
+                    // The inks that ran left a Fade of their own; the one from before fits the document again.
+                    self.edit_state.fade = fade;
                 }
                 // A plate that was kept before another failed is not a step of the recording.
                 self.journal.truncate(journal_mark);
+                if let Some((idx, automation)) = provenance {
+                    let _ = crate::actions_cmds::ActionsExt::actions_mut(self).list.set_automation(idx, automation);
+                }
                 Err(e)
             }
         }
+    }
+
+    /// A filter that ran on every ink is one step without a channel: played in another document it
+    /// finds the inks there, which may be fewer (#27246). `own_key`: the caller gave no history key.
+    fn journal_inks_as_one_step(&mut self, mark: usize, own_key: bool) {
+        if self.journal.len() <= mark {
+            return;
+        }
+        let Some((id, mut params)) = self.journal.pop() else { return };
+        if let Some(object) = params.as_object_mut() {
+            object.remove("target");
+            if own_key {
+                object.remove("coalesce");
+            }
+        }
+        self.journal.truncate(mark);
+        self.journal.push((id, params));
     }
 
     fn run_on_inks(&mut self, id: &str, params: &Value, inks: &[usize], key: &str, last: &mut Value) -> Result<()> {
@@ -2333,7 +2468,8 @@ impl Session {
         if !extra.is_empty()
             && let Some(st) = self.active_mut()
         {
-            st.last_damage = Some(d.union(&extra));
+            // The layer is laid out again under any Clarity and Dehaze or Light layer above it.
+            st.last_damage = Some(d.union(&crate::damage::grow_spatial(&st.doc, extra)));
             st.record_damage();
         }
     }
@@ -2389,6 +2525,7 @@ impl Session {
         if !journal || crate::actions_record::keeps_nothing(id, &params) {
             return;
         }
+        crate::filters::note_run(self, id, &params);
         if let Some(from) = nested_from.filter(|_| crate::actions_record::replayable(id)) {
             self.journal.truncate(from);
         }
@@ -2488,6 +2625,7 @@ impl Session {
             }
         }
         let prev_active = self.active;
+        let used = self.use_order();
         let target = match doc {
             // A job past its commit has done its work outside the session (a save wrote its
             // file); a closed document doesn't undo that, so its result still applies, to no
@@ -2569,6 +2707,10 @@ impl Session {
         if target.is_some() && self.active == target {
             self.active = prev_active.filter(|i| *i < self.docs.len()).or(self.active);
             self.note_active_change();
+        }
+        // The visit to the job's document is not the user's own use of it.
+        if target.is_some() {
+            self.restore_use_order(used);
         }
         r
     }
@@ -2683,6 +2825,10 @@ fn panic_at(step: &str) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "box_blur_multichannel_tests.rs"]
+mod box_blur_multichannel_tests;
 
 #[cfg(test)]
 #[path = "../../io/tests/support/recovery_psd.rs"]

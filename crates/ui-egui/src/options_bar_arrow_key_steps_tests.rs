@@ -154,7 +154,7 @@ fn ctrl_arrows_and_the_page_keys_change_nothing() {
 #[test]
 fn feather_steps_a_tenth_and_shift_a_pixel_from_the_value_as_it_is() {
     let mut h = bar(Tool::RectMarquee);
-    let feather = |h: &Bar| (f64::from(h.state().ui.tool_options.feather) * 10.0).round() / 10.0;
+    let feather = |h: &Bar| (f64::from(h.state().ui.tool_options.feather(Tool::RectMarquee)) * 10.0).round() / 10.0;
     // Whole numbers only: a typed decimal mark depends on the region.
     set(&mut h, "Feather", "10");
     assert_eq!(feather(&h), 10.0, "typed 10");
