@@ -271,6 +271,7 @@ const NOT_IN_RGB32: [BlendMode; 12] = [
 ];
 
 /// Can the Brush or Pencil paint in this Mode row on the active layer and document (#11815)?
+/// On a layer's own pixels the Pencil keeps Behind and Clear in 32-bit RGB too (#28568).
 /// Behind and Clear need an open document with transparency (not the Background). Indexed documents paint only in
 /// Threshold (the Normal row) and Dissolve, Bitmap ones also in Darken and Lighten, and 32-bit
 /// RGB loses Behind, Clear and the [`NOT_IN_RGB32`] modes. Other documents keep every row, except what the Pencil
@@ -347,7 +348,8 @@ fn document_enabled(app: &PhotocraftApp, item: Item) -> bool {
         (ColorMode::Indexed, b) => matches!(b, Some(BlendMode::Normal | BlendMode::Dissolve)),
         (ColorMode::Bitmap, b) => matches!(b, Some(BlendMode::Normal | BlendMode::Dissolve | BlendMode::Darken | BlendMode::Lighten)),
         (ColorMode::Rgb, Some(m)) if depth == SampleType::F32 => !NOT_IN_RGB32.contains(&m),
-        (ColorMode::Rgb, None) if depth == SampleType::F32 => false,
+        // Measured for the Pencil on a layer's pixels; the Brush and single channels are not.
+        (ColorMode::Rgb, None) if depth == SampleType::F32 && (app.ui.tool != Tool::Pencil || crate::canvas::paint_target(app) != json!("pixels")) => false,
         (_, None) => !on_background(app),
         _ => true,
     }
