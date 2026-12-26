@@ -202,7 +202,7 @@ fn crop_method(method: Resample, q: &[[f64; 2]; 4], w: u32, h: u32, canvas: Size
 /// Whether the quad (TL, TR, BR, BL) is a rectangle, at any angle: its map is then affine, so
 /// shape and fill layers can follow it as they are. The right-angle test allows for the rounding
 /// of the corners to f64, which far from the origin is larger than the angle of a short side.
-fn is_rectangle(q: &[[f64; 2]; 4]) -> bool {
+pub(crate) fn is_rectangle(q: &[[f64; 2]; 4]) -> bool {
     let [tl, tr, br, bl] = *q;
     let (u, v) = ([tr[0] - tl[0], tr[1] - tl[1]], [bl[0] - tl[0], bl[1] - tl[1]]);
     let (lu, lv) = (u[0].hypot(u[1]).max(1e-9), v[0].hypot(v[1]).max(1e-9));
@@ -345,7 +345,7 @@ fn warp_layers(layers: &mut [Layer], h: &Homography, interp: Resample, clip: Rec
     Ok(())
 }
 
-fn apply(doc: &mut Document, q: &[[f64; 2]; 4], h: &Homography, size: (u32, u32), interp: Resample, bg: [f32; 4]) -> Result<()> {
+pub(crate) fn apply(doc: &mut Document, q: &[[f64; 2]; 4], h: &Homography, size: (u32, u32), interp: Resample, bg: [f32; 4]) -> Result<()> {
     let (w, ht) = size;
     let clip = Rect::from_xywh(0, 0, w, ht);
     // The Background stays opaque, whatever the background colour's alpha.
@@ -457,6 +457,7 @@ fn perspective_crop(s: &mut Session, p: &Value) -> Result<Value> {
                 crate::extra_cmds::rasterize_one(s, id, None, &key)?;
             }
         }
+        s.set_canvas_step(crate::before_image_cmds::CanvasStep::Perspective { corners: q, map, size: Size::new(w, h), interp, resolution: res });
         s.edit("Perspective Crop", |doc, _| {
             apply(doc, &q, &map, (w, h), interp, bg)?;
             if let Some(r) = res {

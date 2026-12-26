@@ -9,6 +9,7 @@ use super::dialogs::front;
 use super::options::{pixel_aspect_ratio, show_slot, snap_slot};
 use super::screen_mode_names;
 use super::{GuideKinds, LANGUAGE, PhotocraftApp, SCREEN_MODES, Show, SnapTo, TILE_BOUNDS, Value, json};
+use crate::canvas::compare_split::COMMAND as COMPARE;
 
 /// The ids `panel_docking::command` runs for Window › panels and the Type menu's Character and Paragraph.
 const PANEL_IDS: [&str; 27] = [
@@ -88,6 +89,7 @@ pub fn handles(id: &str) -> bool {
                 | "view.pixelArtPreview"
                 | "view.rotateView"
                 | "view.actualSize"
+                | COMPARE
         )
 }
 
@@ -104,6 +106,7 @@ pub fn needs_document(id: &str) -> bool {
             | "view.extras"
             | "view.flipHorizontal"
             | "view.patternPreview"
+            | COMPARE
             | "view.pixelAspectRatioCorrection"
             | "view.pixelAspectRatio.custom"
             | "view.pixelAspectRatio.reset"
@@ -253,6 +256,7 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
         "view.screenMode.cycle" | "view.screenMode.cycleBack" => app.ui.text_edit.is_none() && doc,
         "view.screenMode.fullScreen" | "view.screenMode.fullScreenWithMenuBar" => doc,
         "view.rotateView" | "view.actualSize" => doc,
+        COMPARE => crate::canvas::compare_split::on(app) || crate::canvas::compare_split::available(app),
         // The tile bounds outline the document among the Pattern Preview copies, so there is nothing to show without them.
         TILE_BOUNDS => doc && app.ui.view.pattern_preview,
         // None has something to clear only while a Snap To target is checked (#19606).
@@ -384,6 +388,7 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         "view.flipHorizontal" => o.flip_horizontal,
         "view.pixelAspectRatioCorrection" => o.pixel_aspect_correction,
         "view.patternPreview" => o.pattern_preview,
+        COMPARE => crate::canvas::compare_split::on(app),
         "view.pixelArtPreview" => o.pixel_art_preview,
         _ => return None,
     })
@@ -697,6 +702,9 @@ fn flag_param(p: &Value, cur: bool) -> bool {
 fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
     if id == "view.rotateView" {
         return rotate_command(app, p);
+    }
+    if id == COMPARE {
+        return crate::canvas::compare_split::command(app, p);
     }
     // One store: the font picker reads the same preference.
     if let Some(k) = id.strip_prefix("type.fontPreviewSize.") {

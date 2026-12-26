@@ -417,6 +417,12 @@ pub struct UiState {
     /// Exposed to automation, never restored from settings.
     #[serde(default, skip_deserializing)]
     pub spring: Option<crate::spring_tools::Spring>,
+    /// View › Compare with Original while it is on. Never saved.
+    #[serde(skip)]
+    pub compare_split: Option<crate::canvas::compare_split::CompareSplit>,
+    /// The comparison said in this session that a converted document has no split view. Never saved.
+    #[serde(skip)]
+    pub compare_converted_told: bool,
     /// Recently opened file paths, most-recent first (File › Open Recent). Capped; de-duplicated.
     #[serde(default)]
     pub recent_files: craft::ui::contract::Tracked<Vec<String>>,
@@ -842,6 +848,8 @@ impl Default for UiState {
             import_data_set_dialog: Default::default(),
             group_tools: Vec::new(),
             spring: None,
+            compare_split: None,
+            compare_converted_told: false,
             recent_files: Default::default(),
             recent_fonts: Vec::new(),
             text_edit: None,

@@ -24,6 +24,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "contentAwareMove.noPixelsSelected",
     "layer.blankVideo.noPixelsSelected",
     "contentAwareFill.customSampling",
+    "compareWithOriginal.converted",
     "quickMask.noPixelsSelected",
     "ellipseMarquee.noPixelsSelected",
     "rectMarquee.noPixelsSelected",
