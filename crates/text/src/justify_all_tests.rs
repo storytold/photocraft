@@ -204,6 +204,7 @@ fn a_final_field_that_cannot_spread_moves_nothing() {
     layers.push(boxed(&format!("A B\tX{zwsp}")));
     layers.push(boxed(&format!("A B\tX {zwsp}")));
     layers.push(boxed(&format!("A B\t{zwsp}")));
+    layers.push(boxed(&format!("A B\t{zwsp}{zwsp}")));
     // A letter at 0 % horizontal scale has no width, like a zero-width space.
     layers.push(TextLayer { runs: vec![run(4, 1.0), run(1, 0.0)], ..boxed("A B\tX") });
     for layer in layers {

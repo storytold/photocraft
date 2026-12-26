@@ -947,17 +947,16 @@ impl Para<'_> {
         let m = *line.metrics();
         let mut slots = collect_kern_slots(line, self);
         if env.wraps && f.last && self.ps.align == TextAlign::JustifyAll {
-            // A trailing zero-width space may have a glyph. Let the blanks before
-            // it hang before measuring or rounding the line. Keep an empty tab
-            // field anchored, and leave glyphless ligature continuations alone.
-            for slot in slots.iter_mut().rev() {
-                if slot.tab {
-                    break;
-                }
-                if slot.ink {
-                    if slot.first.is_none() || slot.advance != 0.0 || self.text_of(slot.text_range.clone()) != "\u{200B}" {
-                        break;
-                    }
+            // A trailing zero-width space may have a glyph. Let preceding blanks
+            // hang before measuring and rounding, but only after ink in this field.
+            // An invisible field must keep its tab stop and the field before it fixed.
+            let ends_field = |slot: &KernSlot| {
+                slot.tab || (slot.ink && (slot.first.is_none() || slot.advance != 0.0 || self.text_of(slot.text_range.clone()) != "\u{200B}"))
+            };
+            if let Some(last) = slots.iter().rposition(ends_field)
+                && !slots[last].tab
+            {
+                for slot in &mut slots[last + 1..] {
                     slot.ink = false;
                 }
             }
