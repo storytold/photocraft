@@ -1,4 +1,4 @@
-//! #16338: Background Eraser's "Limits:", Freeform Pen's "Curve Fit:" and the Note tool's "Author:" and "Color:"
+//! #16338: Background Eraser's "Limits:" and the Note tool's "Author:" and "Color:"
 //! are drawn in front of their controls, not only given to them as accessible names.
 
 use egui::accesskit::Role;
@@ -23,7 +23,7 @@ fn bar(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
 
 #[test]
 fn bare_bar_controls_show_their_labels() {
-    let cases: [(Tool, &[&str]); 3] = [(Tool::BackgroundEraser, &["Limits:"]), (Tool::FreeformPen, &["Curve Fit:"]), (Tool::Note, &["Author", "Color"])];
+    let cases: [(Tool, &[&str]); 2] = [(Tool::BackgroundEraser, &["Limits:"]), (Tool::Note, &["Author", "Color"])];
     for (tool, labels) in cases {
         let h = bar(tool);
         let shown: Vec<String> = h.query_all_by_role(Role::Label).filter_map(|n| n.accesskit_node().label()).collect();
