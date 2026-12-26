@@ -15,6 +15,7 @@ const FROM_BACKGROUND: &str = "layer.new.layerFromBackground";
 /// A document with its Background and a pixel layer "Ink" above it; "Ink" is active.
 fn setup() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    crate::layers_panel_nodes::full_layer_menus(&mut app);
     app.run("file.new", json!({"width": 32, "height": 24, "background": "white"})).unwrap();
     app.run("layer.new.layer", json!({"name": "Ink"})).unwrap();
     app

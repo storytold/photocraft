@@ -1,5 +1,5 @@
 //! Live strokes paint on a thread of their own, so a heavy brush never holds up the frame: the
-//! canvas hands the new pen points over, waits a little for them (`LIVE_STROKE_WAIT`), and shows
+//! canvas hands the new pen points over, waits a little for them (`live_stroke_wait`), and shows
 //! the newest step the stroke has painted. While the thread is behind, points that arrive meanwhile
 //! are painted together as one step, and the cursor, panels and pen input keep their frame rate.
 //!
@@ -200,8 +200,13 @@ impl PaintThread {
     /// Is the stroke still painting points it was given, or holding steps `catch_up` hasn't taken?
     /// (A step can finish just after a frame's wait ran out; the next frame must collect it.)
     pub(super) fn busy(&self) -> bool {
-        let st = self.shared.lock();
-        !st.steps.is_empty() || (!st.idle() && self.thread.as_ref().is_some_and(|t| !t.is_finished()))
+        // In this order: a step that finishes in between is among the steps.
+        self.painting() || !self.shared.lock().steps.is_empty()
+    }
+
+    /// Is the stroke still painting points it was given?
+    pub(super) fn painting(&self) -> bool {
+        !self.shared.lock().idle() && self.thread.as_ref().is_some_and(|t| !t.is_finished())
     }
 
     pub(super) fn shown(&self) -> &Shown {
@@ -323,6 +328,7 @@ mod tests {
         thread.push(vec![StrokePoint::new(120.0, 50.0, 1.0)]);
         thread.peek(|_| ());
         assert!(thread.busy(), "a painted step nobody took yet");
+        assert!(!thread.painting(), "but it is painted: the next frame may wait for its own points");
         assert_eq!(thread.catch_up(Duration::ZERO).len(), 1);
         assert!(!thread.busy());
     }
