@@ -37,6 +37,53 @@ fn pasteboard_click_deselects_only_in_new_mode_and_is_undoable() {
     }
 }
 
+/// #34060: a drag that leaves nothing selected warns once, unless the warning was dismissed; a click that deselects
+/// and `select.lasso` itself never warn.
+#[test]
+fn a_drag_that_leaves_nothing_selected_warns() {
+    const INTERSECT: Modifiers = Modifiers { alt: true, shift: true, ..Modifiers::NONE };
+    let line: &[[f64; 2]] = &[[40.0, 200.0], [100.0, 200.0], [160.0, 200.0]];
+    let around: &[[f64; 2]] = &[[10.0, 10.0], [150.0, 10.0], [150.0, 150.0], [10.0, 150.0]];
+    let beside: &[[f64; 2]] = &[[200.0, 180.0], [260.0, 180.0], [260.0, 240.0]];
+    let alerts = |app: &PhotocraftApp| crate::dialogs::alerts::alerts(app).len();
+    for (selected, points, mods, dismissed) in [
+        (false, line, Modifiers::NONE, false),
+        (true, line, Modifiers::NONE, false),
+        (true, around, Modifiers::ALT, false),
+        (true, beside, INTERSECT, false),
+        (true, line, Modifiers::NONE, true),
+    ] {
+        let mut app = app();
+        // The task bar hangs under the selection and would take the presses.
+        app.ui.panels.context_task_bar = false;
+        app.ui.extras.snap = false;
+        if dismissed {
+            app.session.edit_prefs(|prefs| prefs.dialogs.insert("lasso.noPixelsSelected".into(), json!({"skip": true})));
+        }
+        if selected {
+            app.run("select.rect", json!({"x": 20, "y": 20, "width": 80, "height": 80})).unwrap();
+        }
+        let before = app.session.active().unwrap().history.past_len();
+        testing::press(&mut app, points[0], mods);
+        for &point in &points[1..] {
+            testing::move_to(&mut app, point, mods);
+        }
+        assert_eq!(alerts(&app), 0, "the warning waits for the release");
+        testing::release(&mut app, points[points.len() - 1], mods);
+        let state = app.session.active().unwrap();
+        assert!(state.doc.selection.is_none(), "{points:?}: nothing is left");
+        assert_eq!((state.history.past_len(), state.history.undo_label()), (before + 1, Some("Lasso")), "{points:?}: one step");
+        assert_eq!(alerts(&app), usize::from(!dismissed), "{points:?}, dismissed {dismissed}");
+    }
+
+    let mut app = app();
+    app.run("select.rect", json!({"x": 20, "y": 20, "width": 80, "height": 80})).unwrap();
+    testing::click(&mut app, [200.0, 200.0], Modifiers::NONE);
+    assert!(app.session.active().unwrap().doc.selection.is_none(), "the click deselects");
+    assert_eq!(app.run("select.lasso", json!({"points": line})).unwrap()["selected"], false);
+    assert_eq!(alerts(&app), 0, "neither warns");
+}
+
 #[test]
 fn lasso_drag_from_pasteboard_still_creates_a_selection() {
     let mut app = app();
