@@ -19,6 +19,7 @@ use photocraft_doc::text::{CharStyle, Digits, ListMarker, ParagraphStyle};
 
 use super::chosen_preset::{begin_gestures, finish_gestures, in_force};
 use super::defaults::{apply, default_styles, formatting_params, open_color_picker, shown_scale, target, target_doc, target_text};
+use super::editing::name_edit_history;
 use super::fonts;
 use super::options_bar::{kerning_at, styles_at};
 use super::panel::{opentype_command, toggle_opentype};
@@ -844,12 +845,18 @@ pub(crate) fn apply_character_events(app: &mut PhotocraftApp, events: &[EditEven
     super::options_bar::finish_size_gestures(app, events);
 }
 
-/// Applies the Paragraph controls' events in order, one history step per gesture.
+/// Applies the Paragraph controls' events in order, one history step per gesture. In an edit of an existing
+/// type layer they are part of its one Edit Type Layer state, also when they open it (#31465).
 pub(crate) fn apply_paragraph_events(app: &mut PhotocraftApp, events: &[EditEvent<ParagraphChange>]) {
     begin_gestures(app, events);
     let mut pending = Vec::new();
     collect(&mut pending, events, paragraph_step);
+    // Runs every frame: only a change names the edit's state.
+    let changes = !pending.is_empty();
     run(app, pending);
+    if changes {
+        name_edit_history(app);
+    }
     finish_gestures(app, events);
 }
 
@@ -914,3 +921,7 @@ mod character_panel_super_sub_tests;
 #[cfg(test)]
 #[path = "character_mixed_fields_tests.rs"]
 mod character_mixed_fields_tests;
+
+#[cfg(test)]
+#[path = "paragraph_edit_history_name_tests.rs"]
+mod paragraph_edit_history_name_tests;
