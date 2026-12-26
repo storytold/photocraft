@@ -311,7 +311,7 @@ fn a_stroke_turns_only_the_tiles_it_covers_and_paints_as_on_the_whole_tone() {
         let committed = &s.active().unwrap().doc;
         for (what, ink, alpha) in [("live", &ink.doc, &alpha.doc), ("committed", committed, committed)] {
             let (ink, alpha) = (&ink.channels[0].surface, &alpha.channels[1].surface);
-            assert!(ink.changed_rect(&original).is_some(), "{cmd} {extra}: the {what} stroke paints");
+            assert!(ink.changed_rect(&original).is_some_and(|r| !r.is_empty()), "{cmd} {extra}: the {what} stroke paints");
             for (c, tile) in ink.tiles() {
                 let same = tile.bytes().iter().zip(alpha.tile(*c).unwrap().bytes().iter()).all(|(ink, tone)| *ink == !*tone);
                 assert!(same, "{cmd} {extra}: {what} tile {c:?}");
@@ -320,4 +320,21 @@ fn a_stroke_turns_only_the_tiles_it_covers_and_paints_as_on_the_whole_tone() {
             assert!(std::sync::Arc::ptr_eq(ink.tile(last).unwrap(), original.tile(last).unwrap()), "{cmd} {extra}: {what}, a tile far off");
         }
     }
+}
+
+/// When one ink of a stroke on every ink fails, the whole stroke has failed: it takes no more points and is not offered
+/// to the commit, which would show the inks out of step.
+#[test]
+fn a_stroke_on_every_ink_stays_failed_when_one_ink_fails() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 24, "height": 24, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    let mut live = LiveStroke::begin(&s, &click("#000000", json!({}))).unwrap();
+    live.plates.last_mut().unwrap().1.tone_failed = true;
+    let point = [photocraft_paint::StrokePoint::new(16.0, 12.0, 1.0)];
+    assert!(live.push(&point).is_err());
+    let points = live.points.len();
+    assert!(live.push(&point).is_err());
+    assert_eq!(live.points.len(), points, "a failed stroke takes no more points");
+    assert!(live.into_commit().is_err());
 }

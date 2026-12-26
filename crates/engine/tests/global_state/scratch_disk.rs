@@ -207,11 +207,32 @@ fn a_live_stroke_on_an_ink_channel_refuses_unreadable_scratch_tiles() {
     for (_, tile) in doc.channels[0].surface.tiles() {
         tile.try_bytes().unwrap();
     }
-    let recovered = LiveStroke::begin(&session, &stroke).map(|live| live.doc.channels[0].surface.pixel(200, 200));
+    let mut live = LiveStroke::begin(&session, &stroke).unwrap();
+    let recovered = live.doc.channels[0].surface.pixel(200, 200);
     let stored = doc.channels[0].surface.pixel(200, 200);
+
+    // The tone the running stroke started from becomes unreadable for one step and reads again after it: what the step
+    // painted over placeholders must reach neither a later step nor the commit.
+    spill::settle();
+    spill::evict_all_for_tests();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    let mut good = Vec::new();
+    file.read_to_end(&mut good).unwrap();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&vec![0; good.len()]).unwrap();
+    file.sync_all().unwrap();
+    let point = |x| [photocraft_paint::StrokePoint::new(x, 40.0, 1.0)];
+    let failed = live.push(&point(60.0)).is_err();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&good).unwrap();
+    file.sync_all().unwrap();
+    let after = live.push(&point(80.0)).is_err();
+    let offered = live.into_commit().is_ok();
     drop((session, doc, file));
     spill::configure(None, 0).unwrap();
     let _ = std::fs::remove_dir_all(dir);
     assert!(refused.as_ref().is_some_and(|e| e.contains("scratch")), "{refused:?}");
-    assert_eq!(recovered.unwrap(), stored, "the pixels around the dab are the channel's own");
+    assert_eq!(recovered, stored, "the pixels around the dab are the channel's own");
+    assert!(failed && after, "the failed step {failed} and the one after it {after} are refused");
+    assert!(!offered, "a failed live stroke is not offered to the commit");
 }
