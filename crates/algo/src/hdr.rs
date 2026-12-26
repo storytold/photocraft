@@ -105,7 +105,7 @@ fn mismatch(w: usize, h: usize, (tr, er): (&[bool], &[bool]), (ti, ei): (&[bool]
     err as f64 / seen.max(1) as f64
 }
 
-/// A shift may add at most this fraction (1 in 4) of the mismatches it removes to the tiles that agreed without it.
+/// A shift may normally add at most this fraction (1 in 4) of the mismatches it removes to the tiles that agreed without it.
 const MAX_ADDED_SHARE_INV: u64 = 4;
 
 /// Tiles per side of the grid a found shift is judged on.
@@ -147,32 +147,47 @@ fn tile_mismatch(w: usize, h: usize, (tr, er): (&[bool], &[bool]), (ti, ei): (&[
 /// disagrees everywhere there is texture and removes it everywhere; a ghost disagrees in the few tiles it
 /// covers and no shift removes that, and a spurious shift that scores a little better on the ghost's edge
 /// removes nothing from the rest of the frame, where the frames agree already (#15236), and a shift that
-/// disagrees with the tiles that agreed before it is no alignment either. Judging by tiles, not by
-/// the mismatch as a whole, keeps a real shift when something also moved: the mass of the ghost's mismatch
-/// can't outvote the rest of the frame.
+/// disagrees with the tiles that agreed before it is suspect too. But when the shift explains background
+/// texture across most of the rows or columns independently of the newly disagreeing tiles, we can tolerate
+/// more mismatch from local motion (#22744).
 fn explained_by(w: usize, h: usize, r: (&[bool], &[bool]), i: (&[bool], &[bool]), found: (i32, i32)) -> bool {
     let (none, shifted) = (tile_mismatch(w, h, r, i, (0, 0)), tile_mismatch(w, h, r, i, found));
     // A tile disagrees when 2 % of its compared pixels do.
     let (mut disagree, mut explained) = (0usize, 0usize);
     // Mismatches the shift removes from the tiles that disagree, and adds to the tiles that agreed without it.
     let (mut removed, mut added) = (0u64, 0u64);
-    for ((err0, seen0), (err, seen)) in none.into_iter().zip(shifted) {
+    // Bits for the tile rows and columns containing improvements or newly disagreeing tiles.
+    let (mut explained_rows, mut explained_cols) = (0u64, 0u64);
+    let (mut harmed_rows, mut harmed_cols) = (0u64, 0u64);
+    for (tile, ((err0, seen0), (err, seen))) in none.into_iter().zip(shifted).enumerate() {
         if seen0 == 0 || seen == 0 {
             continue;
         }
+        let (row, col) = (1 << (tile / GATE_TILES), 1 << (tile % GATE_TILES));
         if err0 * 50 < seen0 {
             added += err.saturating_sub(err0);
+            if err * 50 >= seen {
+                harmed_rows |= row;
+                harmed_cols |= col;
+            }
             continue;
         }
         disagree += 1;
         removed += err0.saturating_sub(err);
         if (err as f64 / seen as f64) <= (1.0 - MIN_EXPLAINED) * (err0 as f64 / seen0 as f64) {
             explained += 1;
+            explained_rows |= row;
+            explained_cols |= col;
         }
     }
     // A moving object can explain every tile that disagrees while the shift misaligns the static rest of the
-    // frame: what it adds there must stay small beside what it removes.
-    explained >= 2 && explained * 2 > disagree && added * MAX_ADDED_SHARE_INV <= removed
+    // frame: what it adds there must stay small beside what it removes. Relax the budget to 1 in 2 only
+    // if a majority of tile rows or columns independently confirm the shift with no newly disagreeing tile.
+    // A compact ghost cannot supply that evidence, but sparse background texture running across the frame can.
+    let widespread_support =
+        (explained_rows & !harmed_rows).count_ones() as usize > GATE_TILES / 2 || (explained_cols & !harmed_cols).count_ones() as usize > GATE_TILES / 2;
+    let within_budget = added * MAX_ADDED_SHARE_INV <= removed || (widespread_support && added * 2 <= removed);
+    explained >= 2 && explained * 2 > disagree && within_budget
 }
 
 /// Translation `(dx, dy)` that aligns grey image `img` to `reference` (Ward's MTB), searching

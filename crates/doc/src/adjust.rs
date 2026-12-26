@@ -1,5 +1,6 @@
 //! Adjustment parameters (data only). Evaluation lives in `photocraft-compose`.
 
+use photocraft_color::{ColorMode, SampleType};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -236,6 +237,18 @@ pub enum Adjustment {
         contrast: f32,
         legacy: bool,
     },
+    /// Light (#6543): the Brightness/Contrast layer in its newest version, for 8 and 16-bit RGB
+    /// documents ([`Self::holds_light`]). `exposure` is in stops, -5..=5; the others run from -100
+    /// to 100. All 0 changes nothing. All but Exposure, Blacks and a lowered Whites follow the
+    /// whole image beneath the layer (`photocraft_compose::adjust::whole_image`).
+    Light {
+        exposure: f32,
+        contrast: f32,
+        highlights: f32,
+        shadows: f32,
+        whites: f32,
+        blacks: f32,
+    },
     /// R, G, B (or the channels `space` names) first, then the master (composite) record.
     /// In CMYK this also applies to `black`; in Lab the master is ignored.
     Levels {
@@ -359,7 +372,9 @@ pub enum Adjustment {
         /// The gradient as rendered: linear sRGB stops.
         stops: Vec<(f32, [f32; 3])>,
         reverse: bool,
-        /// Ordered dither of ±½ an 8-bit step to hide banding.
+        /// Dither to hide banding: in 8-bit documents, position-hashed noise that grows with the
+        /// gradient's slope (#14700); at other depths, and in 8-bit Lab and Grayscale documents
+        /// (which map by lightness), an ordered dither of ±½ an 8-bit step.
         #[serde(default)]
         dither: bool,
         /// The gradient as Photoshop's Gradient Editor holds it, when the map has one (#8351):
@@ -373,6 +388,28 @@ pub enum Adjustment {
     SelectiveColor {
         relative: bool,
         adjustments: [[f32; 4]; 9],
+    },
+    /// Clarity and Dehaze (#22746), each -100..=100 (0 = none). Clarity raises (or, negative,
+    /// lowers) local contrast in the midtones; Dehaze removes (or, negative, adds) haze. Unlike
+    /// the other kinds a pixel's result reads other pixels: Clarity its neighbours, so the
+    /// compositor renders a margin around every tile, and Dehaze the whole image's brightest
+    /// colour (`photocraft_compose::adjust::spatial_reach`).
+    ClarityDehaze {
+        clarity: f32,
+        dehaze: f32,
+    },
+    /// Monochrome film grain over what is below (#1748), keyed to the document pixel grid.
+    /// Amount, Size and Roughness run from 0 to 100; Size scales with the canvas.
+    Grain {
+        #[serde(default = "grain_default_amount")]
+        amount: f32,
+        #[serde(default = "grain_default_size")]
+        size: f32,
+        #[serde(default = "grain_default_roughness")]
+        roughness: f32,
+        /// An unassigned seed renders as 0. An explicit 0 remains assigned.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<i32>,
     },
     /// RAW Develop as an adjustment layer (#1755): the RAW Develop Filter's settings, applied to
     /// the composite below and editable later. Boxed: the settings are far larger than any other
@@ -396,6 +433,7 @@ impl Adjustment {
     pub fn label(&self) -> &str {
         match self {
             Adjustment::BrightnessContrast { .. } => "Brightness/Contrast",
+            Adjustment::Light { .. } => "Light",
             Adjustment::Levels { .. } => "Levels",
             Adjustment::Curves { .. } => "Curves",
             Adjustment::Exposure { .. } => "Exposure",
@@ -411,6 +449,8 @@ impl Adjustment {
             Adjustment::Threshold { .. } => "Threshold",
             Adjustment::GradientMap { .. } => "Gradient Map",
             Adjustment::SelectiveColor { .. } => "Selective Color",
+            Adjustment::ClarityDehaze { .. } => "Clarity and dehaze",
+            Adjustment::Grain { .. } => "Grain",
             Adjustment::RawDevelop { .. } => "RAW Develop",
             Adjustment::Unsupported { .. } => "Adjustment",
         }
@@ -426,6 +466,17 @@ impl Adjustment {
         }
     }
 
+    /// Whether a document of `mode` and `depth` holds Light layers: 8 and 16-bit RGB.
+    pub fn holds_light(mode: ColorMode, depth: SampleType) -> bool {
+        mode == ColorMode::Rgb && depth != SampleType::F32
+    }
+
+    /// The Brightness/Contrast layer a Light layer of this Contrast becomes in a document that does
+    /// not hold Light: Contrast is kept, within that layer's range, and the other settings are dropped.
+    pub fn light_as_brightness_contrast(contrast: f32) -> Self {
+        Adjustment::BrightnessContrast { brightness: 0.0, contrast: contrast.clamp(-50.0, 100.0), legacy: false }
+    }
+
     pub fn default_hue_saturation() -> Self {
         Adjustment::HueSaturation { hue: 0.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges: HueRange::defaults(), inactive: None }
     }
@@ -438,6 +489,28 @@ impl Adjustment {
     pub fn identity_levels() -> Self {
         Adjustment::Levels { master: LevelsChannel::default(), per_channel: Default::default(), space: ToneSpace::Rgb, black: LevelsChannel::default() }
     }
+
+    /// A new Grain layer's settings ([`GRAIN_DEFAULTS`]).
+    pub fn default_grain() -> Self {
+        let (amount, size, roughness) = GRAIN_DEFAULTS;
+        Adjustment::Grain { amount, size, roughness, seed: None }
+    }
+}
+
+/// A new Grain layer's Amount, Size and Roughness (percent); also what a `.pcraft`
+/// Grain record without the field reads.
+pub const GRAIN_DEFAULTS: (f32, f32, f32) = (0.0, 25.0, 50.0);
+
+fn grain_default_amount() -> f32 {
+    GRAIN_DEFAULTS.0
+}
+
+fn grain_default_size() -> f32 {
+    GRAIN_DEFAULTS.1
+}
+
+fn grain_default_roughness() -> f32 {
+    GRAIN_DEFAULTS.2
 }
 
 #[cfg(test)]
@@ -472,6 +545,8 @@ mod tests {
         assert!(matches!(c, Adjustment::Curves { space: ToneSpace::Rgb, pencil: false, .. }));
         let g: Adjustment = serde_json::from_str(r#"{"GradientMap":{"stops":[],"reverse":true}}"#).unwrap();
         assert!(matches!(g, Adjustment::GradientMap { dither: false, .. }));
+        let grain: Adjustment = serde_json::from_str(r#"{"Grain":{}}"#).unwrap();
+        assert_eq!(grain, Adjustment::default_grain());
     }
 
     #[test]

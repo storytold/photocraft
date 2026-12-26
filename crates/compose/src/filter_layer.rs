@@ -257,6 +257,11 @@ fn input_with<A: BufferAlloc>(
     if nested < MAX_NESTED {
         let _deeper = Nesting::set(nested + 1);
         composite_stack_at_with(stack.below, &mut input, cx, stack.scope, alloc)?;
+        // A spatial adjustment beneath (Clarity and Dehaze) is exact only a margin inside the tile's
+        // edges, and the wider composite is exact as far as the filter reads.
+        if super::render::spatial_margin_in(stack.below) > 0 {
+            return Ok(input);
+        }
     }
     // The tile holds what the stack composited there; only the margin is recomposited.
     paste(backdrop, &mut input);

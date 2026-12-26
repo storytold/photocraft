@@ -20,6 +20,7 @@ use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
 mod replace_color_range;
+pub mod shadows_highlights_shh;
 
 /// Built-in Color Lookup looks `(id, label)`.
 pub use craft_cms::lutfile::BUILTIN as LOOKS;
@@ -56,10 +57,11 @@ fn opt_bool(cmd: &str, p: &Value, key: &str) -> Result<Option<bool>> {
     }
 }
 
-/// A percentage in -100..100 (clamped); anything but a finite number is an error.
+/// A whole percentage in -100..100: clamped, then rounded half away from zero, as the reference
+/// holds only whole numbers (#26549); anything but a finite number is an error.
 fn percent(cmd: &str, key: &str, v: &Value) -> Result<f32> {
     let x = v.as_f64().filter(|x| x.is_finite()).ok_or_else(|| bad(cmd, format!("`{key}` must be a number")))?;
-    Ok((x as f32).clamp(-100.0, 100.0))
+    Ok(x.clamp(-100.0, 100.0).round() as f32)
 }
 
 /// Selective Color from params. Accepts per-range arrays (`"reds":[c,m,y,k]` in percent) and the
@@ -397,25 +399,36 @@ fn process_surface(surf: &mut Surface, selection: Option<&Surface>, f: &mut dyn 
 }
 
 /// One history step running `f` on the active pixel layer (or targeted channel or layer mask).
-fn rgba_edit(s: &mut Session, label: &str, p: &Value, mut f: impl FnMut(&mut Vec<[f32; 4]>, Rect)) -> Result<Value> {
+fn rgba_edit(s: &mut Session, label: &str, p: &Value, f: impl FnMut(&mut Vec<[f32; 4]>, Rect) + Send + 'static) -> Result<Value> {
+    rgba_edit_in(s, label, p, true, f)
+}
+
+/// [`rgba_edit`], with `in_selection` false changing the whole pixel layer whatever the selection
+/// (Match Color's Ignore Selection when Applying Adjustment, #25767). A targeted colour channel,
+/// saved channel or layer mask still goes through the selection.
+fn rgba_edit_in(s: &mut Session, label: &str, p: &Value, in_selection: bool, mut f: impl FnMut(&mut Vec<[f32; 4]>, Rect) + Send + 'static) -> Result<Value> {
     let id = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { crate::commands::layer_param(s, p).ok() };
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
-        return s.edit(label, |doc, _| {
+        let p = p.clone();
+        let edit = move |doc: &mut Document, _: &mut Option<photocraft_doc::LayerId>, _: &crate::jobs::JobCtx| {
             let sel = doc.selection.clone();
-            if let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, id, p)? {
+            if let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, id, &p)? {
                 process_surface(surf, sel.as_ref(), &mut f)?;
                 surf.prune();
             }
-            Ok(Value::Null)
-        });
+            Ok(())
+        };
+        return crate::jobs::edit_job(s, label, edit, |()| Value::Null);
     }
     let id = id.ok_or_else(|| EngineError::Other("no active layer".into()))?;
-    s.edit(label, |doc, _| {
-        let sel = doc.selection.clone();
+    // A colour channel resolves to the pixel target but only that channel may change: its unselected values stay.
+    let keep_selection = in_selection || crate::color_channels::target(s, p)?.is_some();
+    let edit = move |doc: &mut Document, _: &mut Option<photocraft_doc::LayerId>, _: &crate::jobs::JobCtx| {
+        let sel = doc.selection.clone().filter(|_| keep_selection);
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
-        process_surface(surf, sel.as_ref(), &mut f)?;
-        Ok(Value::Null)
-    })
+        process_surface(surf, sel.as_ref(), &mut f)
+    };
+    crate::jobs::edit_job(s, label, edit, |()| Value::Null)
 }
 
 fn has_pixels(s: &Session) -> std::result::Result<(), String> {
@@ -668,6 +681,67 @@ pub(crate) fn brightness_contrast_enabled_with(s: &Session, p: &Value) -> Option
     }
 }
 
+/// Image › Adjustments › Posterize's id.
+pub(crate) const POSTERIZE_ID: &str = "image.adjustments.posterize";
+/// The alert for Posterize in a 32-bit document or on a hidden pixel layer.
+pub const POSTERIZE_UNAVAILABLE: &str = "The command \"Posterize\" is not currently available.";
+/// The alert for Posterize on an empty pixel layer.
+pub const POSTERIZE_EMPTY: &str = "Could not complete the Posterize command because the active layer is empty.";
+
+/// Posterize's precondition with no params: the Channels panel's target, as
+/// [`posterize_enabled_with`] checks it, else [`has_adjustable`].
+pub(crate) fn posterize_enabled(s: &Session) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, POSTERIZE_ID, Value::Null);
+    posterize_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Posterize's precondition for a call with `p` (#25893): [`has_adjustable`]'s, and a 32-bit
+/// document or a hidden pixel layer (the active one or the one `"layer"` names) greys the item (a
+/// Bitmap document is refused earlier, by `Session::precondition`).
+/// `None` for a layer mask or a filter mask, which keep their own checks. A layer inside a hidden
+/// group and a hidden smart object keep today's behaviour.
+pub(crate) fn posterize_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    use photocraft_color::SampleType;
+    let target = crate::channel_cmds::target_of(p);
+    if matches!(target, Target::Mask | Target::FilterMask) {
+        return None;
+    }
+    let d = s.active()?;
+    if d.doc.depth == SampleType::F32 {
+        return Some(Err(POSTERIZE_UNAVAILABLE.into()));
+    }
+    if target == Target::Pixels {
+        let layer = crate::commands::layer_param(s, p).ok().and_then(|id| d.doc.layer(id));
+        if layer.is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_))) {
+            return Some(Err(POSTERIZE_UNAVAILABLE.into()));
+        }
+    }
+    Some(has_adjustable(s))
+}
+
+/// Posterize with `p` (its target filled in) stops on an empty pixel layer before it edits
+/// anything (#25893). Its other refusals are the precondition's, which `execute` checks first. Also
+/// run before a floating selection is dropped (`Session::admit`), so a refusal leaves it floating.
+pub(crate) fn posterize_empty_refusal(s: &Session, p: &Value) -> Result<()> {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if let LayerContent::Raster(surface) = &layer.content
+        // Without alpha, even a zero-valued tileless default is opaque image content.
+        && surface.format().alpha
+        && !has_visible_pixels(surface, d.doc.bounds())?
+    {
+        // A locked layer keeps its lock message.
+        crate::commands::check_pixels_unlocked(&d.doc, id)?;
+        return Err(EngineError::Other(POSTERIZE_EMPTY.into()));
+    }
+    Ok(())
+}
+
 /// Image › Adjustments › Channel Mixer's id.
 pub(crate) const CHANNEL_MIXER_ID: &str = "image.adjustments.channelMixer";
 /// The reference application's alert for Channel Mixer on a document or target it refuses.
@@ -811,10 +885,147 @@ pub(crate) fn color_lookup_refusal(s: &Session, p: &Value) -> Result<()> {
     Ok(())
 }
 
+/// Image › Adjustments › Selective Color's id.
+pub(crate) const SELECTIVE_COLOR_ID: &str = "image.adjustments.selectiveColor";
+/// The reference application's alert for Selective Color on a document or target it refuses.
+pub(crate) const SELECTIVE_COLOR_UNAVAILABLE: &str = "The command \"Selective Color\" is not currently available.";
+/// The reference application's alert for Selective Color on an empty pixel layer.
+pub(crate) const SELECTIVE_COLOR_EMPTY: &str = "Could not complete the Selective Color command because the active layer is empty.";
+
+/// Selective Color's precondition with no params: the Channels panel's target, as
+/// [`selective_color_enabled_with`] checks it, else [`has_adjustable`].
+pub(crate) fn selective_color_enabled(s: &Session) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, SELECTIVE_COLOR_ID, Value::Null);
+    selective_color_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Selective Color's precondition for a call with `p`, its target filled in from the Channels
+/// panel, as the reference application has it (#26545): it works only in RGB and CMYK documents,
+/// so it is greyed in Lab, Grayscale, Indexed, Bitmap and Multichannel ones, and on a targeted
+/// layer mask, a single targeted colour channel and a hidden pixel layer (the active one or the one
+/// `"layer"` names); otherwise the adjustability check on the layer the call edits. An alpha
+/// channel or Quick Mask target keeps [`has_adjustable`] alone, as before; `None` for a smart
+/// object's filter mask, which keeps its own check. Duotone, several targeted colour channels, a
+/// layer inside a hidden group and a hidden smart object keep today's behaviour (not measured).
+pub(crate) fn selective_color_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    use photocraft_color::ColorMode;
+    match crate::channel_cmds::target_of(p) {
+        Target::Mask => Some(Err(SELECTIVE_COLOR_UNAVAILABLE.into())),
+        Target::FilterMask => None,
+        Target::Alpha(_) | Target::QuickMask => Some(has_adjustable(s)),
+        Target::Pixels => {
+            let d = s.active()?;
+            if matches!(d.doc.mode, ColorMode::Lab | ColorMode::Grayscale | ColorMode::Indexed | ColorMode::Bitmap | ColorMode::Multichannel) {
+                return Some(Err(SELECTIVE_COLOR_UNAVAILABLE.into()));
+            }
+            if crate::color_channels::target(s, p).ok().flatten().is_some_and(|colors| colors.len() == 1) {
+                return Some(Err(SELECTIVE_COLOR_UNAVAILABLE.into()));
+            }
+            // A `"layer"` the document does not have is not judged on the active layer: the run
+            // reports the missing layer.
+            let layer = match crate::commands::explicit_layer(s, p) {
+                Ok(Some(id)) if d.doc.layer(id).is_some() => Some(id),
+                Ok(Some(_)) | Err(_) => return Some(Ok(())),
+                Ok(None) => d.active_layer,
+            };
+            let hidden = layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_)));
+            Some(if hidden { Err(SELECTIVE_COLOR_UNAVAILABLE.into()) } else { adjustable_layer_ok(s, layer) })
+        }
+    }
+}
+
+/// Why Selective Color with `p` (its target filled in) must stop before it edits anything
+/// (#26545): [`selective_color_enabled_with`]'s refusals, or an empty pixel layer. `Ok` for every
+/// target Selective Color works on.
+pub(crate) fn selective_color_refusal(s: &Session, p: &Value) -> Result<()> {
+    if let Some(Err(why)) = selective_color_enabled_with(s, p) {
+        return Err(EngineError::Disabled(SELECTIVE_COLOR_ID.into(), why));
+    }
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if let LayerContent::Raster(surface) = &layer.content
+        // Without alpha, even a zero-valued tileless default is opaque image content.
+        && surface.format().alpha
+        && !has_visible_pixels(surface, d.doc.bounds())?
+    {
+        return Err(EngineError::Other(SELECTIVE_COLOR_EMPTY.into()));
+    }
+    Ok(())
+}
+
+/// Image › Adjustments › Threshold's id.
+pub(crate) const THRESHOLD_ID: &str = "image.adjustments.threshold";
+/// The reference application's alert for Threshold on a document or target it refuses.
+pub(crate) const THRESHOLD_UNAVAILABLE: &str = "The command \"Threshold\" is not currently available.";
+/// The reference application's alert for Threshold on an empty pixel layer.
+pub(crate) const THRESHOLD_EMPTY: &str = "Could not complete the Threshold command because the active layer is empty.";
+
+/// Threshold's precondition with no params: the Channels panel's target, as
+/// [`threshold_enabled_with`] checks it, else [`has_adjustable`].
+pub(crate) fn threshold_enabled(s: &Session) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, THRESHOLD_ID, Value::Null);
+    threshold_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Threshold's precondition for a call with `p`, its target filled in from the Channels panel, as
+/// the reference application has it (#26665): greyed in a 32-bit document and on a hidden pixel
+/// layer (the active one or the one `"layer"` names); otherwise [`has_adjustable`]'s. An alpha
+/// channel, the Quick Mask and single colour channels were not measured and keep
+/// [`has_adjustable`], as do a layer inside a hidden group and a hidden smart object; `None` for a
+/// layer mask or a filter mask, which keep their own checks.
+pub(crate) fn threshold_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    if matches!(crate::channel_cmds::target_of(p), Target::Mask | Target::FilterMask) {
+        return None;
+    }
+    if !threshold_edits_whole_pixels(s, p) {
+        return Some(has_adjustable(s));
+    }
+    let d = s.active()?;
+    let layer = crate::commands::layer_param(s, p).ok().and_then(|id| d.doc.layer(id));
+    let hidden = layer.is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_)));
+    let refused = hidden || d.doc.depth == photocraft_color::SampleType::F32;
+    Some(if refused { Err(THRESHOLD_UNAVAILABLE.into()) } else { has_adjustable(s) })
+}
+
+/// Whether Threshold with `p` works on a layer's own pixels in every colour channel, the target
+/// its refusals were measured on.
+fn threshold_edits_whole_pixels(s: &Session, p: &Value) -> bool {
+    crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels && matches!(crate::color_channels::target(s, p), Ok(None))
+}
+
+/// Why Threshold with `p` (its target filled in) must stop before it edits anything (#26665):
+/// [`threshold_enabled_with`]'s refusals, or an empty pixel layer. `Ok` for every target Threshold
+/// works on.
+pub(crate) fn threshold_refusal(s: &Session, p: &Value) -> Result<()> {
+    if let Some(Err(why)) = threshold_enabled_with(s, p) {
+        return Err(EngineError::Disabled(THRESHOLD_ID.into(), why));
+    }
+    if !threshold_edits_whole_pixels(s, p) {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if let LayerContent::Raster(surface) = &layer.content
+        // Without alpha, even a zero-valued tileless default is opaque image content.
+        && surface.format().alpha
+        && !has_visible_pixels(surface, d.doc.bounds())?
+    {
+        return Err(EngineError::Other(THRESHOLD_EMPTY.into()));
+    }
+    Ok(())
+}
+
 /// Whether `s` has a pixel the layer shows, as the reference application's "the active layer is
 /// empty" counts it: alpha above 0, so pixels the Eraser cleared (it keeps their colour bytes) are
 /// empty. A tile that can't be read from scratch storage is an error, not an empty layer.
-fn has_visible_pixels(s: &Surface, canvas: Rect) -> Result<bool> {
+pub(crate) fn has_visible_pixels(s: &Surface, canvas: Rect) -> Result<bool> {
     let fmt = s.format();
     if !fmt.alpha {
         return Ok(!s.content_bounds().is_empty());
@@ -967,12 +1178,76 @@ pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_
     Ok(Some(out))
 }
 
+/// Image › Adjustments › Shadows/Highlights's id.
+pub(crate) const SHADOWS_HIGHLIGHTS_ID: &str = "image.adjustments.shadowsHighlights";
+/// The reference application's alert for Shadows/Highlights on a document or target it refuses.
+pub(crate) const SHADOWS_HIGHLIGHTS_UNAVAILABLE: &str = "The command \"Shadows/Highlights\" is not currently available.";
+/// The reference application's alert for Shadows/Highlights on an empty pixel layer.
+pub(crate) const SHADOWS_HIGHLIGHTS_EMPTY: &str = "Could not complete the Shadows/Highlights command because the active layer is empty.";
+
+/// Shadows/Highlights's precondition with no params: the Channels panel's target, as
+/// [`shadows_highlights_enabled_with`] checks it, else [`has_adjustable`].
+pub(crate) fn shadows_highlights_enabled(s: &Session) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, SHADOWS_HIGHLIGHTS_ID, Value::Null);
+    shadows_highlights_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Shadows/Highlights's precondition for a call with `p`, its target filled in from the Channels
+/// panel, as the reference application has it (#26564): greyed in 32-bit RGB, Indexed Color and
+/// Multichannel documents, on a hidden pixel layer and with several layers selected; otherwise
+/// [`has_adjustable`]'s (which already refuses type layers, groups and locked pixels). An alpha
+/// channel or Quick Mask target keeps [`has_adjustable`] alone; `None` for a layer mask or a filter
+/// mask, which keep their own checks. A layer inside a hidden group, a hidden smart object, 32-bit
+/// Grayscale, Bitmap and Duotone keep today's behaviour (not measured).
+pub(crate) fn shadows_highlights_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    use photocraft_color::{ColorMode, SampleType};
+    let d = s.active()?;
+    match crate::channel_cmds::target_of(p) {
+        Target::Mask | Target::FilterMask => None,
+        Target::Alpha(_) | Target::QuickMask => Some(has_adjustable(s)),
+        Target::Pixels => {
+            let rgb32 = d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::F32;
+            if rgb32 || matches!(d.doc.mode, ColorMode::Indexed | ColorMode::Multichannel) || d.selected_layers().len() > 1 {
+                return Some(Err(SHADOWS_HIGHLIGHTS_UNAVAILABLE.into()));
+            }
+            let layer = crate::commands::layer_param(s, p).ok().and_then(|id| d.doc.layer(id));
+            let hidden = layer.is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_)));
+            Some(if hidden { Err(SHADOWS_HIGHLIGHTS_UNAVAILABLE.into()) } else { has_adjustable(s) })
+        }
+    }
+}
+
+/// Why Shadows/Highlights with `p` (its target filled in) must stop before it edits anything
+/// (#26564): [`shadows_highlights_enabled_with`]'s refusals, or an empty pixel layer. Also run before
+/// a floating selection is dropped (`Session::admit`), so a refusal leaves the float in place.
+pub(crate) fn shadows_highlights_refusal(s: &Session, p: &Value) -> Result<()> {
+    if let Some(Err(why)) = shadows_highlights_enabled_with(s, p) {
+        return Err(EngineError::Disabled(SHADOWS_HIGHLIGHTS_ID.into(), why));
+    }
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if let LayerContent::Raster(surface) = &layer.content
+        // Without alpha, even a zero-valued tileless default is opaque image content.
+        && surface.format().alpha
+        && !has_visible_pixels(surface, d.doc.bounds())?
+    {
+        return Err(EngineError::Other(SHADOWS_HIGHLIGHTS_EMPTY.into()));
+    }
+    Ok(())
+}
+
 fn shadows_highlights(s: &mut Session, p: &Value) -> Result<Value> {
+    shadows_highlights_refusal(s, p)?;
     if adjust_as_smart_filter(s, "shadowsHighlights", "Shadows/Highlights", p)? {
         return Ok(Value::Null);
     }
     let sh = shadows_highlights_params(p);
-    rgba_edit(s, "Shadows/Highlights", p, |px, r| tone::shadows_highlights(px, r.width() as usize, r.height() as usize, &sh))
+    rgba_edit(s, "Shadows/Highlights", p, move |px, r| tone::shadows_highlights(px, r.width() as usize, r.height() as usize, &sh))
 }
 
 fn shadows_highlights_params(p: &Value) -> ShadowsHighlights {
@@ -1041,8 +1316,8 @@ fn replace_color(s: &mut Session, p: &Value) -> Result<Value> {
             return Ok(Value::Null);
         }
     }
-    // Localized Color Clusters, as in Select › Color Range: the colour only matches within Range
-    // (a percentage of the canvas's longer side) of where it was picked.
+    // Localized Color Clusters changes how the colour matches, not where (#26049): no distance fade from the
+    // clicked points, and a `range` from an old recording is accepted and ignored.
     let points = sample_points(p).map_err(|m| bad(CMD, m))?;
     // Several samples (Add to Sample / Subtract from Sample, #6280): the colours match as
     // Select › Color Range's do for the same clicks, through its own matcher.
@@ -1060,34 +1335,26 @@ fn replace_color(s: &mut Session, p: &Value) -> Result<Value> {
         if points.is_empty() {
             q["color"] = json!([c[0], c[1], c[2]]);
         }
-        for key in ["subtractPoints", "order", "localized", "range"] {
+        // Localized Color Clusters has no spatial part here (#26049): several samples keep their colour match without
+        // Color Range's distance fade, so `localized` and `range` stay behind.
+        for key in ["subtractPoints", "order"] {
             if let Some(v) = p.get(key) {
                 q[key] = v.clone();
             }
         }
         let samples = crate::selection_cmds::ColorRangeSamples::new(s, &q).map_err(|e| bad(CMD, e.to_string()))?;
-        return rgba_edit(s, "Replace Color", p, |px, r| {
+        return rgba_edit(s, "Replace Color", p, move |px, r| {
             let mask = samples.coverage(px, r.width() as usize, 1.0, [r.x0 as f32, r.y0 as f32]);
             tone::replace_color_masked(px, &mask, h, sat, l);
         });
     }
-    // Without clicked points, Localized Color Clusters still apply with `color` (default: foreground, #26047).
-    let localized = if localized_requested && !points.is_empty() {
-        let canvas = s.active().ok_or(EngineError::NoDocument)?.doc.bounds();
-        Some(num(p, "range", 100.0).clamp(0.0, 100.0) / 100.0 * canvas.width().max(canvas.height()) as f32)
-    } else {
-        None
-    };
-    rgba_edit(s, "Replace Color", p, |px, r| match localized {
-        Some(radius) => {
-            let samples: Vec<_> = points
-                .iter()
-                .map(|&(x, y)| photocraft_algo::selection::RangeSample { color: [c[0], c[1], c[2]], at: Some((x - r.x0 as f32, y - r.y0 as f32)) })
-                .collect();
-            let mask = photocraft_algo::selection::color_range_samples(px, r.width() as usize, &samples, fuzz, Some(radius));
+    // With or without a clicked point (#26047), Localized Color Clusters matches `color` (default: foreground) by its
+    // own colour rule, the same everywhere in the image (#26049).
+    rgba_edit(s, "Replace Color", p, move |px, _| {
+        if localized_requested {
+            let mask = tone::replace_color_localized_mask(px, [c[0], c[1], c[2]], fuzz);
             tone::replace_color_masked(px, &mask, h, sat, l);
-        }
-        None => {
+        } else {
             tone::replace_color(px, [c[0], c[1], c[2]], fuzz, h, sat, l);
         }
     })
@@ -1114,6 +1381,17 @@ fn sample_points(p: &Value) -> std::result::Result<Vec<(f32, f32)>, String> {
 /// Pixels plus an optional coverage mask.
 type Sample = (Vec<[f32; 4]>, Option<Vec<f32>>);
 
+/// `layer` of `doc` drawn alone, for reading its colours. A 32-bit document's samples are linear,
+/// and a Light layer in it draws only in 8 and 16-bit RGB: only a render that knows the document
+/// can tell.
+pub(crate) fn layer_alone(doc: &Document, layer: &photocraft_doc::Layer, area: photocraft_geom::Rect) -> photocraft_compose::Buffer {
+    if doc.depth == photocraft_color::SampleType::F32 || crate::adjust_params::holds_light_layer(std::slice::from_ref(layer)) {
+        photocraft_compose::render_layer_in(doc, layer, area)
+    } else {
+        photocraft_compose::render_layer(layer, area)
+    }
+}
+
 fn stats_pixels(doc: &Document, layer: Option<u64>, use_selection: bool) -> Result<Sample> {
     let area = doc.bounds();
     // Straight RGBA (16 B a pixel), and with the selection a coverage mask (4 B), over the whole
@@ -1134,9 +1412,9 @@ fn stats_pixels(doc: &Document, layer: Option<u64>, use_selection: bool) -> Resu
                 // clone so the source document's visibility/history/revision remain untouched.
                 let mut source = l.clone();
                 source.visible = true;
-                photocraft_compose::render_layer(&source, area).into_px()
+                layer_alone(doc, &source, area).into_px()
             } else {
-                photocraft_compose::render_layer(l, area).into_px()
+                layer_alone(doc, l, area).into_px()
             }
         }
         None => photocraft_compose::flatten(doc).into_px(),
@@ -1167,7 +1445,10 @@ fn match_color(s: &mut Session, p: &Value) -> Result<Value> {
     // Target statistics: the layer itself, restricted to the selection when asked.
     let target_sel = p.get("useSelectionInTarget").and_then(Value::as_bool).unwrap_or(false);
     let sel = s.active().and_then(|d| d.doc.selection.clone());
-    rgba_edit(s, "Match Color", p, |px, r| {
+    // Ignore Selection when Applying Adjustment (#25767): the whole layer changes, as with no
+    // selection; the statistics above still follow Use Selection in Target.
+    let in_selection = !p.get("ignoreSelection").and_then(Value::as_bool).unwrap_or(false);
+    rgba_edit_in(s, "Match Color", p, in_selection, move |px, r| {
         let mask: Option<Vec<f32>> = sel.as_ref().filter(|_| target_sel).map(|sel| photocraft_algo::selection::mask_from_surface(Some(sel), r));
         let Some(target) = tone::lab_stats(px, mask.as_deref()) else {
             return;
@@ -1244,7 +1525,7 @@ fn hdr_toning(s: &mut Session, p: &Value) -> Result<Value> {
         },
     };
     // Like Photoshop, HDR Toning flattens the image first (one history step).
-    s.edit("HDR Toning", |doc, active| {
+    let edit = move |doc: &mut Document, active: &mut Option<photocraft_doc::LayerId>, _: &crate::jobs::JobCtx| {
         let buf = photocraft_compose::flatten(doc).over_background([1.0, 1.0, 1.0]);
         let (w, hgt) = (buf.rect.width() as usize, buf.rect.height() as usize);
         let mut px = buf.into_px();
@@ -1259,8 +1540,8 @@ fn hdr_toning(s: &mut Session, p: &Value) -> Result<Value> {
         doc.layers = vec![bg].into();
         doc.selection = None;
         Ok(())
-    })?;
-    Ok(Value::Null)
+    };
+    crate::jobs::edit_job(s, "HDR Toning", edit, |()| Value::Null)
 }
 
 /// The Color Lookup built-ins (id, label) for UIs and agents.
@@ -1275,20 +1556,23 @@ macro_rules! spec {
 }
 
 pub fn specs() -> Vec<CommandSpec> {
+    let [save_shadows_highlights, load_shadows_highlights] = shadows_highlights_shh::specs();
     vec![
         spec!(
             "image.adjustments.shadowsHighlights",
             "Shadows/Highlights…",
             ["Image", "Adjustments"],
             r##"{"shadowAmount":0..100=35,"shadowTone":0..100=50,"shadowRadius":0..2500=30,"highlightAmount":0..100=0,"highlightTone":0..100=50,"highlightRadius":0..2500=30,"color":-100..100=20,"midtone":-100..100=0,"blackClip":0..50=0.01,"whiteClip":0..50=0.01}"##,
-            has_adjustable,
+            shadows_highlights_enabled,
             shadows_highlights
         ),
+        save_shadows_highlights,
+        load_shadows_highlights,
         spec!(
             "image.adjustments.replaceColor",
             "Replace Color…",
             ["Image", "Adjustments"],
-            r##"{"localized":bool=false,"color":color,"fuzziness":0..200=40,"range":0..100=100,"hue":-180..180=0,"saturation":-100..100=0,"lightness":-100..100=0,"points":[[x,y],…]?,"subtractPoints":[[x,y],…]?,"order":["+"|"-",…]?,"labMinimum":[L,a,b]?,"labMaximum":[L,a,b]?} (Lab bounds: a finite ordered D50 box, mutually exclusive with color/points/subtractPoints/order/localized/range; composite pixel-layer target only. Otherwise color ("#rrggbb") defaults to the foreground; localized points use range % of the longer side; several "points" (Add to Sample) or any "subtractPoints" (Subtract from Sample) match as select.colorRange does for the same samples, "order" the click order.)"##,
+            r##"{"localized":bool=false,"color":color,"fuzziness":0..200=40,"range":0..100=100,"hue":-180..180=0,"saturation":-100..100=0,"lightness":-100..100=0,"points":[[x,y],…]?,"subtractPoints":[[x,y],…]?,"order":["+"|"-",…]?,"labMinimum":[L,a,b]?,"labMaximum":[L,a,b]?} (Lab bounds: a finite ordered D50 box, mutually exclusive with color/points/subtractPoints/order/localized/range; composite pixel-layer target only. Otherwise color ("#rrggbb") defaults to the foreground; localized matches by its own colour rule wherever the colour is, and range is accepted from old recordings and ignored; several "points" (Add to Sample) or any "subtractPoints" (Subtract from Sample) match as select.colorRange does for the same samples, "order" the click order.)"##,
             has_adjustable,
             replace_color
         ),
@@ -1296,7 +1580,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.adjustments.matchColor",
             "Match Color…",
             ["Image", "Adjustments"],
-            r##"{"source":doc,"sourceLayer":json,"luminance":1..200=100,"intensity":1..200=100,"fade":0..100=0,"neutralize":bool=false,"useSelectionInSource":bool=false,"useSelectionInTarget":bool=false} (source: document index; sourceLayer: layer id, default the merged image)"##,
+            r##"{"source":doc,"sourceLayer":json,"luminance":1..200=100,"intensity":1..200=100,"fade":0..100=0,"neutralize":bool=false,"useSelectionInSource":bool=false,"useSelectionInTarget":bool=false,"ignoreSelection":bool=false} (source: document index; sourceLayer: layer id, default the merged image; ignoreSelection: change the whole layer even with a selection)"##,
             has_pixels,
             match_color
         ),
@@ -1461,6 +1745,15 @@ mod hdr_toning_enabled_tests;
 mod tests;
 
 #[cfg(test)]
+mod selective_color_rounding_tests;
+
+#[cfg(test)]
+mod shadows_highlights_availability_tests;
+
+#[cfg(test)]
+mod shadows_highlights_shh_tests;
+
+#[cfg(test)]
 #[path = "color_lookup_order_tests.rs"]
 mod color_lookup_order_tests;
 
@@ -1482,8 +1775,21 @@ mod color_lookup_layer_order_tests;
 mod hdr_toning_curve_validation_tests;
 
 #[cfg(test)]
+mod posterize_refusals_tests;
+
+#[cfg(test)]
 mod replace_color_localized_no_points_tests;
+
+#[cfg(test)]
+mod replace_color_localized_tests;
 
 #[cfg(test)]
 #[path = "adjust_match_color_hidden_source_tests.rs"]
 mod adjust_match_color_hidden_source_tests;
+#[cfg(test)]
+#[path = "adjust_match_color_ignore_selection_tests.rs"]
+mod adjust_match_color_ignore_selection_tests;
+
+#[cfg(test)]
+#[path = "threshold_refusals_tests.rs"]
+mod threshold_refusals_tests;

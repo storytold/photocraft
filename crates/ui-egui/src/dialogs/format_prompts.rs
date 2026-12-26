@@ -6,12 +6,12 @@
 //! (a `dialogs::TAKERS` entry) takes its answer: OK writes the save through the format's `finish`
 //! and journals it, Cancel drops it.
 
-use craft::ui::dialog::{DialogId, DialogResult};
+use craft::ui::dialog::{DialogId, DialogResult, StackDialog};
 use craft::ui::patterns::form_dialogs::{FormatOptions, HostedFormatOptions};
 use photocraft_doc::DocId;
 use serde_json::{Value, json};
 
-use super::{dds_options_ui, jpeg_options_ui, targa_options_ui, tiff_options_ui};
+use super::{dds_options_ui, jpeg_options_ui, pdf_options_ui, targa_options_ui, tiff_options_ui};
 use crate::{ExportSettings, PhotocraftApp};
 
 /// A save waiting on a format's options.
@@ -40,6 +40,8 @@ pub enum ParkedFormat {
     Targa,
     /// DDS Options.
     Dds,
+    /// Save as PDF, a dialog of its own ([`pdf_options_ui`]).
+    Pdf(Box<pdf_options_ui::Parked>),
 }
 
 impl ParkedSave {
@@ -59,7 +61,7 @@ impl ParkedSave {
 
 /// Parks `save` behind `dialog` and opens it; the id of the dialog. Refuses while another save
 /// waits.
-pub fn park(app: &mut PhotocraftApp, save: ParkedSave, dialog: HostedFormatOptions) -> Result<DialogId, String> {
+pub fn park<D: StackDialog>(app: &mut PhotocraftApp, save: ParkedSave, dialog: D) -> Result<DialogId, String> {
     if app.parked_save.is_some() {
         return Err(crate::SAVE_OPTIONS_OPEN.into());
     }
@@ -89,7 +91,7 @@ pub fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 }
 
 /// The save was canceled: nothing is written.
-fn canceled(app: &mut PhotocraftApp) {
+pub(super) fn canceled(app: &mut PhotocraftApp) {
     app.ui.status = tl!("Save canceled").into();
     app.ui.status_error = false;
 }
@@ -97,7 +99,8 @@ fn canceled(app: &mut PhotocraftApp) {
 /// The `formatOptions` dialog of the control API: parks a save of `params.path` as Save As
 /// does (no copy, recorded as `file.saveAs`) behind the options of `params.format` (`jpeg`,
 /// `tiff`, `targa` or `dds`). The request opens the prompt for the format it names, whatever the
-/// path's extension.
+/// path's extension. Save as PDF isn't offered: it reads and embeds profile files with the user's
+/// authority, and `app.save` takes its choices within the client's own.
 pub fn open(app: &mut PhotocraftApp, _ctx: &egui::Context, params: &Value) -> Result<DialogId, String> {
     let format = params.get("format").and_then(Value::as_str).ok_or("formatOptions: `format` must be a string")?;
     let path = params.get("path").and_then(Value::as_str).ok_or("formatOptions: `path` must be a string")?.to_owned();
@@ -107,6 +110,7 @@ pub fn open(app: &mut PhotocraftApp, _ctx: &egui::Context, params: &Value) -> Re
         "tiff" => tiff_options_ui::park_dialog(app, path, false, record),
         "targa" => targa_options_ui::park_dialog(app, path, false, record),
         "dds" => dds_options_ui::park_dialog(app, path, false, record),
+        "pdf" => Err("formatOptions: save a PDF with `app.save`, which takes `pdfStandard` and the other PDF choices".into()),
         other => Err(format!("unknown format options `{other}`")),
     }
 }

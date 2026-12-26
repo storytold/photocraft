@@ -3,8 +3,7 @@
 //! A right-click on an anchor selects it, and with anchors selected the Fill, Stroke and transform
 //! rows name what they act on: Fill / Stroke Subpath… (one subpath), Subpaths… (several), Free
 //! Transform Points. The shared steps live in `delete_anchor_menu_tests`. The rows are read on a
-//! menu opened on the square's right edge (300,400): a right-click on empty canvas under the anchor
-//! tools is the path overlay's background part and opens no menu, as for Delete Anchor Point.
+//! menu opened on the square's right edge (300,400).
 
 use egui::Modifiers;
 use egui_kittest::Harness;

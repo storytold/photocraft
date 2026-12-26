@@ -202,14 +202,26 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
             "ok": false, "error": "command is unavailable while a modal dialog is open", "errorCode": "command_disabled", "reason": reason,
         }));
     }
+    // Under an open transform box the Layer menu is greyed whatever the params say: its commands would act on the
+    // layers from before the box (#27896).
+    if req.method == "ui.menu.invoke" && crate::transform_tool::greys_layer_menu(app, id) {
+        return control_error(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: crate::transform_tool::COMMIT_FIRST.into() });
+    }
     // A bare click on a row `ui.menu.list` reports greyed does nothing in the menu, so it refuses here with the reason
     // instead of opening a dialog whose OK can only fail (#26187). A request with params is a call for that command and
-    // goes on to its own checks, and with no document open the command's own no-document reply stands.
-    if req.method == "ui.menu.invoke"
-        && params.as_object().is_none_or(serde_json::Map::is_empty)
+    // goes on to its own checks, and with no document open the command's own no-document reply stands. `engine.execute`
+    // of a menu-only id (Free Transform, which opens a box) runs it as that menu click, so it refuses the same (#26504).
+    // Free Transform's route takes no params, so `{"x":1}` refuses too instead of skipping to the menu's own checks,
+    // which miss the lock in place; other menu-only ids with params (`view.snapTo.grid {"on": true}`) are their own calls.
+    let bare = params.as_object().is_none_or(serde_json::Map::is_empty);
+    let menu_only = photocraft_engine::commands::find(id).is_none() && (bare || (req.method == "engine.execute" && id == "edit.freeTransform"));
+    // A greyed row whose command still runs directly (Pixel Aspect Ratio Correction at square pixels, #27926) refuses
+    // only the menu click.
+    let available = if req.method == "engine.execute" { crate::menus::can_run } else { crate::menus::is_enabled };
+    if ((req.method == "ui.menu.invoke" && bare) || menu_only)
         && app.session.active().is_some()
         && crate::menu_catalog::CATALOG.iter().any(|item| item.3 == id)
-        && !crate::menus::is_enabled(app, id)
+        && !available(app, id)
     {
         let reason = crate::enable_rules::refusal(app, id, &Value::Null).unwrap_or_else(|| crate::shortcut_dispatch::disabled_reason(app, id));
         return control_error(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: reason });
@@ -253,7 +265,7 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
     if req.method == "engine.execute" && photocraft_engine::commands::find(id).is_some() {
         return run_waiting_command(app, wait, |app| {
             // These bypass `menus::invoke`: apply a live Type box first unless only its view changes.
-            if id != photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND {
+            if !crate::menus::invoke::keeps_box_drag(id) {
                 crate::type_box_preview::end_drag(app);
             }
             let revealed = (id == "layer.select").then(|| crate::layer_reveal::mark(app));
@@ -483,7 +495,7 @@ impl UiSet {
         let crop = CropSet::parse(app, p)?;
         let panels = PanelSet::parse(app, p)?;
         let view = ViewSet::parse(app, p)?;
-        let theme = theme_param(app, p)?;
+        let theme = theme_param(app, ctx, p)?;
         let brush = BrushSet::parse(app, p)?;
         let selection_brush = SelectionBrushSet::parse(app, p)?;
         // The filter applies first and deselects the layers it hides: a `filterMaskTarget` it would leave
@@ -536,12 +548,13 @@ impl UiSet {
     }
 }
 
-/// `theme`: a suite theme id, shown in the mode on screen, or a name PhotoCraft took before theme
+/// `theme`: a suite theme id, shown in the mode on screen (the saved one while
+/// Preferences previews another), or a name PhotoCraft took before theme
 /// ids (`proMedium`, `Pro (Medium Gray)`, `gnome`, ...), shown in its own mode.
-fn theme_param(app: &PhotocraftApp, p: &Value) -> std::result::Result<Option<(craft::theme::ThemeId, bool)>, String> {
+fn theme_param(app: &PhotocraftApp, ctx: &egui::Context, p: &Value) -> std::result::Result<Option<(craft::theme::ThemeId, bool)>, String> {
     let Some(name) = str_param(p, "theme") else { return Ok(None) };
     let (id, dark) = photocraft_engine::prefs::theme_ids::parse(name).ok_or_else(|| format!("unknown theme `{name}`"))?;
-    Ok(Some((id, dark.unwrap_or(app.ui.theme.is_dark()))))
+    Ok(Some((id, dark.unwrap_or_else(|| crate::prefs_ui::saved_look(app, ctx).is_dark()))))
 }
 
 // -- tools: stroke, tool, gradient, eyedropper, Content-Aware Move, tile grid, layer filter, marquee --
@@ -580,7 +593,7 @@ impl ToolSet {
         let (marquee_style, marquee_size) = marquee_params(app, p)?;
         Ok(Self {
             use_aligned_rendering: bool_field(p, "useAlignedRendering")?,
-            gradient_blend: gradient_blend_param(p)?,
+            gradient_blend: gradient_blend_param(app, p)?,
             shape_stroke: shape_stroke_param(app, p)?,
             frame_shape: frame_shape_param(p)?,
             frame_sides: frame_sides_param(p)?,
@@ -809,13 +822,26 @@ fn marquee_params(app: &PhotocraftApp, p: &Value) -> std::result::Result<(Option
     Ok((style, size))
 }
 
-fn gradient_blend_param(p: &Value) -> std::result::Result<Option<photocraft_color::BlendMode>, String> {
+/// The Gradient tool's Mode: a mode its list greys for the document or target is refused, as the list can't pick it (#26504).
+fn gradient_blend_param(app: &PhotocraftApp, p: &Value) -> std::result::Result<Option<photocraft_color::BlendMode>, String> {
     let Some(value) = p.get("gradientBlendMode") else { return Ok(None) };
     let Some(name) = value.as_str() else { return Err("gradientBlendMode must be a blend mode name".into()) };
-    photocraft_engine::commands::parse_blend(name)
+    let mode = photocraft_engine::commands::parse_blend(name)
         .filter(|m| photocraft_color::BlendMode::LAYER_MODES.contains(m))
-        .map(Some)
-        .ok_or_else(|| format!("unknown gradient blend mode `{name}`"))
+        .ok_or_else(|| format!("unknown gradient blend mode `{name}`"))?;
+    // The mask target fields of the same request apply after the mode: check it against the target they leave. A vector
+    // mask target untargets the layer mask; a `false` one keeps the current target. A filter mask target applies last and
+    // moves a layer mask target (also the Channels panel's) onto the filter mask (`select_filter_mask_target`). A
+    // `frameTarget` with a frame selected runs first: it makes the frame or its content the active layer and untargets
+    // the mask (`frame_tool::select_result`), unless `maskTarget` targets it again.
+    let flag = |key| p.get(key).and_then(Value::as_bool);
+    let filter_mask = flag("filterMaskTarget") == Some(true);
+    let layer = frame_target_param(p)?.and_then(|target| crate::frame_tool::selected_target_layer(app, target));
+    let mask_target = if flag("vectorMaskTarget") == Some(true) { Some(false) } else { flag("maskTarget").or(layer.map(|_| false)) };
+    if crate::gradient_ui::mode_greyed(app, mode, mask_target, filter_mask, layer) {
+        return Err(format!("gradient blend mode `{name}` is not available for this document or target"));
+    }
+    Ok(Some(mode))
 }
 
 fn shape_stroke_param(app: &PhotocraftApp, p: &Value) -> std::result::Result<Option<Option<photocraft_doc::ShapeStroke>>, String> {
@@ -1167,7 +1193,7 @@ fn check_filter_mask_target(app: &PhotocraftApp) -> std::result::Result<(), Stri
         return Err("filterMaskTarget needs an active smart object with smart filters".into());
     }
     let composite = matches!(st.channel_view.target, ChannelTarget::Composite | ChannelTarget::LayerMask | ChannelTarget::VectorMask);
-    if !composite || st.doc.quick_mask.is_some() {
+    if !composite || st.channel_view.quick_mask_takes_composite(&st.doc) {
         return Err("filterMaskTarget can't be set while a single channel or Quick Mask is targeted".into());
     }
     Ok(())
@@ -1212,7 +1238,9 @@ impl ViewSet {
         }
         if self.fit {
             app.ui.views[i].clear_pending();
-            app.ui.views[i].place(craft::ui::canvas::ViewCommands::FitOnScreen);
+            // The menu's command, so both give the same zoom, but without its ease.
+            app.ui.views[i].request_zoom_jump();
+            app.ui.views[i].request(craft::ui::canvas::ViewCommands::FitOnScreen);
         }
         if let Some(r) = self.rotation {
             app.ui.views[i].rotation = crate::canvas::document_display::kept_angle(r) as f32;
@@ -1344,11 +1372,13 @@ fn picker_param(p: &Value) -> std::result::Result<Option<Option<[f32; 2]>>, Stri
 
 /// Validate `brushSize` before applying a mixed update. The journaled
 /// `tools.setBrush` command stores the size as f32, so a finite f64 that rounds
-/// to infinity must be rejected here. Nonnumeric values remain a no-op (#744).
+/// to infinity must be rejected here, and so must a size below the brush's minimum (#26499), which the command
+/// would refuse only after the other fields were applied. Nonnumeric values remain a no-op (#744).
 fn brush_size_param(p: &Value) -> std::result::Result<Option<f64>, String> {
     let Some(size) = p.get("brushSize").and_then(Value::as_f64) else { return Ok(None) };
-    if !(size as f32).is_finite() || size > f64::from(photocraft_paint::MAX_BRUSH_SIZE) {
-        return Err(format!("brushSize must be finite as f32 and at most {} px", photocraft_paint::MAX_BRUSH_SIZE));
+    let min = photocraft_engine::brush_defs::MIN_BRUSH_SIZE;
+    if !(size as f32).is_finite() || size < f64::from(min) || size > f64::from(photocraft_paint::MAX_BRUSH_SIZE) {
+        return Err(format!("brushSize must be between {min} and {} px", photocraft_paint::MAX_BRUSH_SIZE));
     }
     Ok(Some(size))
 }
@@ -1866,6 +1896,12 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
     if let Some(outcome) = open_pcraft_directory(app, path) {
         return outcome;
     }
+    // The version about to be read: one another app writes during the open is a change. Without a read location, the
+    // file is the one the tab would write back to.
+    #[cfg(not(target_arch = "wasm32"))]
+    let version = automation_location(app, path)
+        .or_else(|| app.services.automation_write_location.as_ref().and_then(|locate| locate(path)))
+        .and_then(|file| crate::doc_watch::version_at(&file));
     let opened = match app.services.automation_read.as_mut() {
         Some(read) => read(path),
         None => Err(EngineError::Automation { code: AutomationErrorCode::PathNotAuthorized, message: "automation read authority is not configured".into() }),
@@ -1876,11 +1912,41 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
         // Brushes/gradients go to the preset libraries: no document, no Open Recent entry.
         if !crate::preset_files_ui::is_preset_file(&name) {
             let recent = automation_location(app, path);
+            // Read through the automation read authority: nothing of the open reads its file's
+            // contents from the path, and a later version of the file is read through it too.
+            #[cfg(not(target_arch = "wasm32"))]
+            app.doc_watch.opening_for_automation(true);
             app.opened_from_listed(path, recent.as_deref());
+            // The file the tab writes back to, by where it is: a root-relative request path names a
+            // file in the working directory to File › Save and to the comparison of files (#21863).
+            // With a write-location service that names no location (the file's path isn't lossless
+            // text), the tab records no file, as an automation save does: File › Save asks where to
+            // save. The request path is the file only when no such service is configured.
+            let save_path = match (save_path, app.services.automation_write_location.as_ref()) {
+                (Some(request), Some(locate)) => locate(&request),
+                (save_path, _) => save_path,
+            };
+            let mut recorded = None;
             if let Some(state) = app.session.active_mut()
                 && state.path.is_some()
             {
                 state.path = save_path;
+                recorded = Some((state.doc.id, state.path.clone()));
+            }
+            // `opened_from_listed` stamped the request path; File › Save checks the recorded one for
+            // another app's changes, so stamp the file it names, or drop the stamp when it names none.
+            match recorded {
+                Some((doc, Some(own))) => app.remember_stamp(doc, &own),
+                Some((doc, None)) => {
+                    app.disk_stamps.remove(&doc);
+                }
+                None => {}
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            app.doc_watch.opening_for_automation(false);
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some((doc, own)) = app.session.active().and_then(|state| Some((state.doc.id, state.path.clone()?))) {
+                app.doc_watch.opened_by_automation(doc, path, recent.as_deref(), &own, &bytes, version);
             }
         }
         Ok(json!({"path": path, "name": name, "warnings": warnings}))

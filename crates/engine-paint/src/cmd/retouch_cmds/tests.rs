@@ -723,6 +723,7 @@ fn protect_detail_dabs_on_one_centre_apply_at_most_one_dab_at_each_pixel() {
         alpha: 1.0,
         angle: 0.0,
         roundness: 1.0,
+        height: 1.0,
         flip_x: false,
         flip_y: false,
         opacity: 1.0,
@@ -735,6 +736,7 @@ fn protect_detail_dabs_on_one_centre_apply_at_most_one_dab_at_each_pixel() {
         mix: 1.0,
         pressure: 1.0,
         timed: false,
+        fine: None,
     };
     let mut shares = super::dab::ProtectDetailShares::default();
     let (mut applied, mut largest) = (std::collections::HashMap::new(), std::collections::HashMap::new());
@@ -3444,7 +3446,7 @@ fn live_clone_rejects_a_source_document_changed_during_the_stroke() {
 fn clone_preview_reads_another_document() {
     use crate::presets::clone_source::{Mapping, SourceDoc};
     let mut s = two_documents(8, ramp, |_, _| [0.0, 0.0, 1.0, 1.0], [10, 12]);
-    let source = SourceDoc { id: s.documents()[0].doc.id, layer: s.documents()[0].active_layer };
+    let source = SourceDoc { id: s.documents()[0].doc.id, serial: s.document_serial(s.documents()[0].doc.id).unwrap(), layer: s.documents()[0].active_layer };
     let map = Mapping { source: (10.0, 12.0), anchor: (30.0, 30.0), m: [1.0, 0.0, 0.0, 1.0], document: Some(source) };
     // The public preview API's explicit mapping remains independent of the selected slot.
     s.execute("cloneSource.select", json!({"index": 1})).unwrap();
@@ -3458,13 +3460,34 @@ fn clone_preview_reads_another_document() {
 }
 
 #[test]
+fn a_kept_preview_mapping_does_not_read_a_later_document_with_the_closed_sources_id() {
+    use crate::presets::clone_source::{Mapping, SourceDoc};
+    for kind in ["clone", "healing"] {
+        let mut s = two_documents(8, ramp, |_, _| [0.0, 0.0, 1.0, 1.0], [10, 12]);
+        let id = s.documents()[0].doc.id;
+        let source = SourceDoc { id, serial: s.document_serial(id).unwrap(), layer: s.documents()[0].active_layer };
+        let map = Mapping { source: (10.0, 12.0), anchor: (30.0, 30.0), m: [1.0, 0.0, 0.0, 1.0], document: Some(source) };
+        let rect = Rect::new(30, 30, 31, 31);
+        let preview = |s: &Session| if kind == "clone" { clone_preview(s, rect, &map, "current") } else { healing_preview(s, rect, &map, "current") };
+        preview(&s).unwrap();
+        let copy = (*s.close(0).unwrap().doc).clone();
+        assert!(preview(&s).is_err(), "{kind}: the source is closed");
+        let opened = s.add_document(copy, None);
+        assert_eq!(s.documents()[opened].doc.id, id, "the fixture: the copy has the closed document's ID");
+        assert_ne!(s.document_serial(id), Some(source.serial));
+        let e = preview(&s).unwrap_err();
+        assert!(e.to_string().contains("closed"), "{kind}: {e}");
+    }
+}
+
+#[test]
 fn clone_source_document_closed_or_invalid_is_an_error() {
     let mut s = two_documents(8, ramp, |_, _| [0.0, 0.0, 1.0, 1.0], [10, 12]);
     s.execute("file.close", json!({"document": 0})).unwrap();
     let before = s.active().unwrap().doc.clone();
     for cmd in ["paint.cloneStamp", "paint.healingBrush"] {
         let e = s.execute(cmd, json!({"points": [[20, 20]], "size": 4})).unwrap_err();
-        assert!(e.to_string().contains("closed"), "{cmd}: {e}");
+        assert!(e.to_string().contains("missing `source`"), "{cmd}: {e}");
         assert!(LiveRetouch::begin(&s, cmd, &json!({"points": [[20, 20]], "size": 4})).is_err());
     }
     assert_eq!(s.active().unwrap().doc, before, "nothing painted");
@@ -3485,14 +3508,14 @@ fn a_copy_opened_after_the_clone_source_document_closed_is_not_the_source() {
     let source = s.documents()[0].doc.id;
     let copy = (*s.close(0).unwrap().doc).clone();
     let i = s.add_document(copy, None);
-    assert_ne!(s.documents()[i].doc.id, source, "a picked source reserves its document ID");
+    assert_eq!(s.documents()[i].doc.id, source, "the fixture: the copy has the closed document's ID");
     assert_eq!(s.execute("cloneSource.list", json!({})).unwrap()["sources"][0]["document"], Value::Null);
     // Neither in the other document nor in the copy itself does the stroke read the copy.
     for painted in [0, i] {
         assert!(s.set_active(painted));
         let before = s.active().unwrap().doc.clone();
         let e = s.execute("paint.cloneStamp", json!({"points": [[20, 20]], "size": 4})).unwrap_err();
-        assert!(e.to_string().contains("closed"), "document {painted}: {e}");
+        assert!(e.to_string().contains("missing `source`"), "document {painted}: {e}");
         assert!(LiveRetouch::begin(&s, "paint.cloneStamp", &json!({"points": [[20, 20]], "size": 4})).is_err());
         assert_eq!(s.active().unwrap().doc, before, "document {painted}: nothing painted");
     }

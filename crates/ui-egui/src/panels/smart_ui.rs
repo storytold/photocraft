@@ -10,13 +10,16 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
-/// The display name of a smart filter (its command's label without the ellipsis). A Photoshop
+/// The display name of a smart filter (usually its command's label without the ellipsis). A Photoshop
 /// filter PhotoCraft doesn't implement shows its own name and is marked as kept as is.
 pub(crate) fn filter_label(f: &photocraft_doc::SmartFilter) -> String {
     if f.params["__mockupSurface"] == true {
         return tl!("Mockup Settings").to_string();
     }
     let command = f.command.as_str();
+    if command == "image.adjustments.vibrance" {
+        return tl!("Color and vibrance").to_string();
+    }
     if command == photocraft_engine::smart_cmds::UNSUPPORTED_FILTER {
         let name = f.params.get("name").and_then(Value::as_str).unwrap_or("Smart filter");
         return format!("{} (kept, not editable)", name.trim_end_matches("...").trim_end_matches('…'));

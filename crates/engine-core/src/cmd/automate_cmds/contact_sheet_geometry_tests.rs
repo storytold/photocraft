@@ -31,8 +31,16 @@ fn sheet(dir: &str, extra: Value) -> Document {
     (*s.documents()[idx].doc).clone()
 }
 
+/// A caption is a text layer named after its source file, extension included; the image keeps the stem.
 fn bounds(d: &Document, name: &str, text: bool) -> Rect {
-    let l = d.layers.iter().find(|l| l.name == name && matches!(l.content, LayerContent::Text(_)) == text).unwrap();
+    let l = d
+        .layers
+        .iter()
+        .find(|l| {
+            matches!(l.content, LayerContent::Text(_)) == text
+                && if text { l.name.strip_prefix(name).is_some_and(|rest| rest.starts_with('.')) } else { l.name == name }
+        })
+        .unwrap();
     l.surface().unwrap().content_bounds()
 }
 
@@ -113,10 +121,13 @@ fn unmeasured_sizes_keep_every_image_and_caption_apart_on_the_page() {
         }
         let placed: Vec<Rect> = d.layers.iter().skip(1).map(|l| l.surface().unwrap().content_bounds()).collect();
         assert_eq!(placed.len(), if p["caption"] == false { 6 } else { 12 }, "{p}");
+        // With captions, a rounded image edge and an antialiased glyph edge may share one pixel row; more is an overlap or an escape.
+        let grown = Rect::new(page.x0 - 1, page.y0 - 1, page.x1 + 1, page.y1 + 1);
         for (i, a) in placed.iter().enumerate() {
-            assert!(!a.is_empty() && page.contains_rect(a), "{p}: {a:?} outside the page");
+            assert!(!a.is_empty() && grown.contains_rect(a), "{p}: {a:?} outside the page");
             for b in &placed[i + 1..] {
-                assert!(a.intersect(b).is_empty(), "{p}: {a:?} overlaps {b:?}");
+                let shared = a.intersect(b);
+                assert!(shared.is_empty() || (p["caption"] != false && shared.y1 - shared.y0 <= 1), "{p}: {a:?} overlaps {b:?}");
             }
         }
     }
@@ -134,5 +145,96 @@ fn a_wide_vertical_spacing_keeps_the_captions_in_their_cells() {
         let b = bounds(&d, &format!("img{k}"), true);
         let bottom = (k / 2 + 1) * 20;
         assert!(!b.is_empty() && b.y1 <= bottom, "img{k} caption {b:?}, cell bottom {bottom}");
+    }
+}
+
+fn image(dir: &std::path::Path, name: &str, w: u32, h: u32, color: &str) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width":w,"height":h,"background":color})).unwrap();
+    let path = dir.join(format!("{name}.png"));
+    crate::file_cmds::save_doc(&s.active().unwrap().doc, path.to_str().unwrap(), None).unwrap();
+}
+
+#[test]
+fn large_accented_caption_has_no_ink_in_its_thumbnail() {
+    let dir = tempfile::Builder::new().prefix("geometry-large-ink").tempdir().unwrap();
+    image(dir.path(), "Ág", 150, 150, "#808080");
+    let d = sheet(
+        dir.path().to_str().unwrap(),
+        json!({"units":"pixels","width":400,"height":400,"resolution":72,
+        "columns":2,"rows":2,"autoSpacing":false,"horizontal":0,"vertical":0,"fontSize":36}),
+    );
+    let (image, ink) = (bounds(&d, "Ág", false), bounds(&d, "Ág", true));
+    assert!(!ink.is_empty() && ink.y0 >= image.y1, "caption ink {ink:?} overlaps its image {image:?}");
+    assert!(Rect::new(0, 0, 200, 200).contains_rect(&ink), "caption ink {ink:?} leaves its cell");
+}
+
+#[test]
+fn a_descender_does_not_push_its_thumbnail_above_a_fractional_row() {
+    let plain = tempfile::tempdir().unwrap();
+    let descender = tempfile::tempdir().unwrap();
+    for (dir, label) in [(plain.path(), "B"), (descender.path(), "ZÁg")] {
+        image(dir, "A", 40, 40, "#c03030");
+        image(dir, label, 40, 40, "#30c030");
+    }
+    let options = json!({
+        "units":"pixels","width":100,"height":100,"resolution":35,"columns":1,"rows":3,
+        "font":"Inter","fontStyle":"Regular","fontSize":4,"autoSpacing":false,"horizontal":0,"vertical":0
+    });
+    let plain = sheet(plain.path().to_str().unwrap(), options.clone());
+    let descender = sheet(descender.path().to_str().unwrap(), options);
+    let image = bounds(&descender, "ZÁg", false);
+    let ink = bounds(&descender, "ZÁg", true);
+    assert!(image.y0 >= 34, "the second row starts at ceil(100/3): {image:?}");
+    assert!(!ink.is_empty() && ink.y0 >= image.y1, "caption {ink:?} must stay below thumbnail {image:?}");
+    assert!(ink.y1 <= 66, "caption stays inside the physical row: {ink:?}");
+    assert!(image.y1 <= 66, "the second row ends at floor(200/3): {image:?}");
+    for text in [false, true] {
+        let first = bounds(&descender, "A", text);
+        assert_eq!(first, bounds(&plain, "A", text), "the first row is unaffected");
+        assert!(first.y1 <= image.y0, "the second thumbnail must not intrude on the previous row");
+    }
+}
+
+#[test]
+fn oversized_caption_ink_does_not_escape_dense_rows_or_the_page() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["Ág", "Éy"] {
+        image(dir.path(), name, 40, 40, "#808080");
+    }
+    let mut s = crate::session();
+    let params = json!({"input":dir.path(),"flatten":false,"units":"pixels","width":100,"height":100,"resolution":72,"columns":1,"rows":2,
+            "font":"Inter","fontStyle":"Regular","fontSize":72,"autoSpacing":false,"horizontal":0,"vertical":0});
+    let reply = s.execute("file.automate.contactSheetII", params.clone()).unwrap();
+    assert_eq!(reply["images"], 2);
+    assert_eq!(reply["errors"], json!([]));
+    assert_eq!(reply["captionWarnings"].as_array().unwrap().len(), 2);
+    let d = &s.active().unwrap().doc;
+    for (name, row) in [("Ág", Rect::new(0, 0, 100, 50)), ("Éy", Rect::new(0, 50, 100, 100))] {
+        assert!(row.contains_rect(&bounds(d, name, false)), "thumbnail must stay in {row:?}");
+        assert!(!d.layers.iter().any(|l| l.name == format!("{name}.png") && matches!(l.content, LayerContent::Text(_))));
+        assert!(
+            reply["captionWarnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| { w["reason"] == "captionDoesNotFitRow" && w["file"].as_str().is_some_and(|path| stem(path) == name) })
+        );
+    }
+    for (caption, size, flatten) in [(false, 72, true), (true, 12, false)] {
+        let mut control = params.clone();
+        control["caption"] = json!(caption);
+        control["fontSize"] = json!(size);
+        control["flatten"] = json!(flatten);
+        let reply = s.execute("file.automate.contactSheetII", control).unwrap();
+        assert_eq!(reply["images"], 2);
+        assert_eq!(reply["errors"], json!([]));
+        assert!(reply.get("captionWarnings").is_none());
+        let d = &s.active().unwrap().doc;
+        if flatten {
+            assert_eq!(d.layers.len(), 1);
+        } else {
+            assert_eq!(d.layers.iter().filter(|l| matches!(l.content, LayerContent::Text(_))).count(), 2);
+        }
     }
 }

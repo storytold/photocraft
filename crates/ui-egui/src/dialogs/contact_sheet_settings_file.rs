@@ -169,8 +169,11 @@ pub(super) fn read(xml: &str, current: &Map<String, Value>) -> Result<Map<String
     if let (Some(units), Some(width), Some(height)) = size {
         f.extend([("units".into(), json!(units)), ("width".into(), json!(width)), ("height".into(), json!(height))]);
     }
-    put(&mut f, RES_UNIT, attr("document", "resUnits").and_then(|l| id_of(&RES_UNITS, l)).map(|id| json!(id)));
-    let per = if text(&f, RES_UNIT, "in") == "cm" { CM } else { 1.0 };
+    let stored_unit = attr("document", "resUnits");
+    put(&mut f, RES_UNIT, stored_unit.and_then(|label| id_of(&RES_UNITS, label)).map(|id| json!(id)));
+    // Older files without resUnits store pixels/inch even when the form displays pixels/cm.
+    // An explicit but unknown unit retains the existing current-unit fallback.
+    let per = if stored_unit.is_some() && text(&f, RES_UNIT, "in") == "cm" { CM } else { 1.0 };
     put(&mut f, "resolution", attr("document", "resolution").and_then(parse).and_then(|r| finite(r * per)));
     put(&mut f, "mode", attr("document", "mode").and_then(|l| id_of(&MODES, l)).map(|id| json!(id)));
     put(&mut f, "depth", attr("document", "bitDepth").and_then(|l| id_of(&DEPTHS, l)).map(|d| json!(d)));

@@ -53,8 +53,11 @@ impl MipCache {
         self.entries.retain(|e| e.samples.strong_count() > 0);
         self.bytes = self.entries.iter().fold(0usize, |n, e| n.saturating_add(e.bytes));
         let source_bytes = tip.data.len().saturating_mul(size_of::<u16>());
-        let bytes =
-            mips.levels.iter().chain(&mips.half).fold(source_bytes, |n, (_, _, values)| n.saturating_add(values.capacity().saturating_mul(size_of::<f32>())));
+        let bytes = mips
+            .levels
+            .iter()
+            .chain(&mips.reduced)
+            .fold(source_bytes, |n, (_, _, values)| n.saturating_add(values.capacity().saturating_mul(size_of::<f32>())));
         // An oversized tip still renders normally, without evicting useful cached tips or
         // extending the retention budget. Invalid tips retain Mips::new's ordinary fallback.
         if bytes > self.max_bytes || self.max_entries == 0 || !tip.is_valid() {

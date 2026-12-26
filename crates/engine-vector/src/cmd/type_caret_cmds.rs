@@ -64,7 +64,7 @@ struct Frame {
     /// Rendered ink in document pixels (empty text has none).
     ink: Option<Rect>,
     /// Set by [`hit_frame`] on a path or warped, or imported with its file's pixels off the layout (#24476): the glyphs
-    /// are drawn off the laid-out lines, so the pixels they cover are its hit (`photocraft_text::warp::hits_by_pixels`).
+    /// are drawn off the laid-out lines, so the visible raster determines its hit.
     by_pixels: bool,
     /// Set by [`hit_frame`] on imported type whose file's pixels sit off the layout: the layout is drawn nowhere, so
     /// its box is no hit (`photocraft_text::warp::shown_off_layout`).
@@ -94,8 +94,8 @@ fn hit_frame(doc: &Document, id: LayerId, cmd: &str) -> Result<Frame> {
     let mut f = frame(doc, id, cmd)?;
     if let Some(LayerContent::Text(t)) = doc.layer(id).map(|l| &l.content) {
         let laid = Some((&f.layout, &f.transform));
-        f.by_pixels = photocraft_text::warp::hits_by_pixels(t, laid);
         f.off_layout = photocraft_text::warp::shown_off_layout(t, laid);
+        f.by_pixels = f.off_layout || photocraft_text::warp::deforms(t);
     }
     Ok(f)
 }
@@ -112,11 +112,16 @@ fn doc_point(aff: Affine, x: f32, y: f32, cmd: &str) -> Result<[f64; 2]> {
 
 impl Frame {
     /// On one of the laid-out lines, the Type tool's first choice among overlapping layers. Text drawn off those lines
-    /// (`by_pixels`) has the pixels its glyphs cover stand for them; the empty rest of its ink's bounds is only a bounds
-    /// hit (`contains`).
+    /// uses its visible line bands for imported type or glyph pixels for deformed type. The rest of its ink's bounds
+    /// is only a bounds hit (`contains`).
     fn on_line(&self, doc: &Document, x: f64, y: f64) -> bool {
         if self.by_pixels {
-            return doc.layer(self.id).is_some_and(|l| matches!(&l.content, LayerContent::Text(t) if photocraft_text::warp::covers(t, x, y)));
+            let Some(LayerContent::Text(t)) = doc.layer(self.id).map(|l| &l.content) else { return false };
+            return if self.off_layout {
+                photocraft_text::warp::covers_imported_line(t, Some(&self.layout), x, y)
+            } else {
+                photocraft_text::warp::covers(t, x, y)
+            };
         }
         let (tx, ty) = to_text(self.transform, x, y);
         photocraft_text::text_point_on_line(&self.layout, tx, ty)

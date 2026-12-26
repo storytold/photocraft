@@ -26,6 +26,7 @@ pub mod budgets;
 mod error_code;
 pub mod files;
 pub mod headless;
+pub mod in_app;
 pub mod live;
 pub mod rpc;
 pub mod security;

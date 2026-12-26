@@ -173,6 +173,13 @@ fn a_legacy_effects_block_beside_an_undecodable_lfx2_survives_an_unchanged_save(
     l.effects.psd_raw = Some(std::sync::Arc::new(vec![0, 0]));
     l.psd_blocks.push((*b"lrFX", std::sync::Arc::new(legacy_drop_shadow())));
     d.layers.push(l);
-    let back = roundtrip(&d);
+    let mut back = roundtrip(&d);
     assert!(back.layers[1].psd_blocks.iter().any(|(k, b)| k == b"lrFX" && b.starts_with(&legacy_drop_shadow())), "the lrFX is written back");
+    assert!(back.layers[1].effects.items.is_empty());
+    assert!(back.layers[1].effects.psd_raw.is_some());
+
+    back.layers[1].effects.items.push(stroke(3.0, StrokePosition::Outside, FxPaint::Color(Color::BLACK), 1.0));
+    let edited = roundtrip(&back);
+    assert!(matches!(edited.layers[1].effects.items.as_slice(), [Effect::Stroke(s)] if s.size == 3.0));
+    assert!(!edited.layers[1].psd_blocks.iter().any(|(k, _)| k == b"lrFX"), "the new style supersedes the legacy block");
 }

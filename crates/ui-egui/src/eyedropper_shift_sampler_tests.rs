@@ -44,6 +44,17 @@ fn samplers(app: &PhotocraftApp) -> Vec<[f64; 2]> {
     app.session.active().unwrap().color_samplers.clone()
 }
 
+/// The samplers as the canvas draws them: a drag shows the one it carries before the release places it.
+fn live(app: &PhotocraftApp) -> Vec<[f64; 2]> {
+    crate::analysis::canvas::live_samplers(app)
+}
+
+/// The History list, oldest first, and the undo label.
+fn steps(app: &PhotocraftApp) -> (usize, Option<String>) {
+    let history = &app.session.active().unwrap().history;
+    (history.past_len(), history.undo_label().map(str::to_string))
+}
+
 fn foreground(app: &PhotocraftApp) -> [u8; 3] {
     let c = app.session.tools.foreground;
     [0, 1, 2].map(|i| (c[i] * 255.0).round() as u8)
@@ -177,8 +188,9 @@ fn the_sampler_follows_the_pointer_during_a_shift_drag() {
     let mut app = app();
     crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 50.3, y: 50.3, pressure: 1.0 }, SHIFT);
     crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 120.2, y: 90.2, pressure: 1.0 }, SHIFT);
-    assert_eq!(samplers(&app), vec![[120.5, 90.5]]);
+    assert_eq!(live(&app), vec![[120.5, 90.5]]);
     crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 120.2, y: 90.2 }, SHIFT);
+    assert_eq!(samplers(&app), vec![[120.5, 90.5]]);
 }
 
 /// A Shift press on a sampler grabs it: the drag moves that one, and no second one appears.
@@ -228,9 +240,10 @@ fn escape_during_a_shift_drag_puts_a_grabbed_sampler_back() {
     click(&mut app, 50.3, 50.3, SHIFT);
     crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 50.5, y: 50.5, pressure: 1.0 }, SHIFT);
     crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 200.2, y: 120.2, pressure: 1.0 }, SHIFT);
-    assert_eq!(samplers(&app), vec![[200.5, 120.5]], "the drag moved it");
+    assert_eq!(live(&app), vec![[200.5, 120.5]], "the drag moved it");
     crate::canvas::testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
     assert_eq!(samplers(&app), vec![[50.5, 50.5]], "Escape puts it back");
+    assert_eq!(live(&app), samplers(&app));
     crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 200.2, y: 120.2 }, SHIFT);
     assert_eq!(samplers(&app), vec![[50.5, 50.5]], "and the release moves nothing");
 }
@@ -241,7 +254,7 @@ fn escape_during_a_shift_drag_removes_the_sampler_the_press_added() {
     click(&mut app, 50.3, 50.3, SHIFT);
     crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 300.3, y: 300.3, pressure: 1.0 }, SHIFT);
     crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 320.2, y: 330.2, pressure: 1.0 }, SHIFT);
-    assert_eq!(samplers(&app).len(), 2, "the press added one that follows the pointer");
+    assert_eq!(live(&app).len(), 2, "the press added one that follows the pointer");
     crate::canvas::testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
     assert_eq!(samplers(&app), vec![[50.5, 50.5]], "Escape drops the new one and keeps the old");
     crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 320.2, y: 330.2 }, SHIFT);
@@ -353,4 +366,75 @@ fn shift_click_while_samplers_are_hidden_shows_them_again() {
     click(&mut app, 650.3, 400.3, SHIFT);
     assert_eq!(samplers(&app).len(), 1, "the Shift+click added a sampler");
     assert!(!app.ui.analysis.hide_color_samplers, "a successful add shows Color Samplers again");
+}
+
+/// #14734: a Shift+drag is one New Color Sampler step, recorded at the release, and Undo takes the sampler away.
+#[test]
+fn a_shift_drag_is_one_new_color_sampler_step() {
+    let mut app = app();
+    let before = steps(&app);
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 50.3, y: 50.3, pressure: 1.0 }, SHIFT);
+    for x in [120.2, 200.2, 650.2] {
+        crate::canvas::tool_event(&mut app, ToolEvent::Move { x, y: 400.2, pressure: 1.0 }, SHIFT);
+    }
+    assert_eq!(steps(&app), before, "nothing in History while the button is down");
+    let rows = crate::panels::info::sampler_readouts(&mut app);
+    assert_eq!(rows.len(), 1, "the Info panel lists the carried sampler");
+    assert_eq!(rows[0]["rgb"], json!([30, 30, 220]), "with the colour under it");
+    crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 650.2, y: 400.2 }, SHIFT);
+    assert_eq!(steps(&app), (before.0 + 1, Some("New Color Sampler".into())));
+    app.run("edit.undo", json!({})).unwrap();
+    assert!(samplers(&app).is_empty());
+    app.run("edit.redo", json!({})).unwrap();
+    assert_eq!(samplers(&app), vec![[650.5, 400.5]]);
+}
+
+/// #14734: a Shift+drag from a sampler is one Drag Color Sampler step, and Shift+Alt+click on it one Delete Color
+/// Sampler step.
+#[test]
+fn moving_and_deleting_a_sampler_are_one_step_each() {
+    let mut app = app();
+    click(&mut app, 50.3, 50.3, SHIFT);
+    let placed = steps(&app).0;
+    drag(&mut app, [50.5, 50.5], &[([120.2, 90.2], SHIFT), ([200.2, 120.2], SHIFT)], [300.4, 200.4], SHIFT);
+    assert_eq!(steps(&app), (placed + 1, Some("Drag Color Sampler".into())));
+    click(&mut app, 300.4, 200.4, SHIFT_ALT);
+    assert_eq!(steps(&app), (placed + 2, Some("Delete Color Sampler".into())));
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(samplers(&app), vec![[300.5, 200.5]]);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(samplers(&app), vec![[50.5, 50.5]]);
+}
+
+/// Gestures that change no sampler leave History alone: an Escape, a refused 11th sampler, a press off the document.
+#[test]
+fn a_shift_gesture_that_changes_nothing_makes_no_step() {
+    let mut app = app();
+    for k in 0..9 {
+        click(&mut app, 20.0 + 30.0 * f64::from(k), 50.0, SHIFT);
+    }
+    let before = steps(&app);
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 500.3, y: 300.3, pressure: 1.0 }, SHIFT);
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 520.2, y: 330.2, pressure: 1.0 }, SHIFT);
+    crate::canvas::testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
+    crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 520.2, y: 330.2 }, SHIFT);
+    click(&mut app, -20.0, 50.0, SHIFT);
+    assert_eq!(steps(&app), before);
+    click(&mut app, 500.0, 500.0, SHIFT);
+    let full = steps(&app);
+    click(&mut app, 600.0, 500.0, SHIFT);
+    assert_eq!(steps(&app), full, "the refused 11th");
+}
+
+/// An edge sampler grabbed from just off the canvas stays where it is when the drag never comes inside.
+#[test]
+fn a_shift_drag_that_stays_off_the_canvas_keeps_the_edge_sampler() {
+    let mut app = app();
+    click(&mut app, 0.3, 50.3, SHIFT);
+    let before = steps(&app);
+    drag(&mut app, [-1.5, 50.3], &[([-20.0, 60.0], SHIFT)], [-40.0, 70.0], SHIFT);
+    assert_eq!(samplers(&app), vec![[0.5, 50.5]]);
+    assert_eq!(steps(&app), before, "nothing changed, so no step");
+    drag(&mut app, [-1.5, 50.3], &[([30.3, 60.3], SHIFT)], [30.3, 60.3], SHIFT);
+    assert_eq!(samplers(&app), vec![[30.5, 60.5]], "the press did grab it");
 }

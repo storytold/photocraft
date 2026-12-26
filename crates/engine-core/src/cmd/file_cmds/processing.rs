@@ -86,8 +86,13 @@ pub(super) fn conditional_mode_change(s: &mut Session, p: &Value) -> Result<Valu
     if cur == to || !(from.iter().any(|f| f == "any" || f == cur)) {
         return Ok(json!({"changed": false, "mode": cur}));
     }
-    s.execute(&format!("image.mode.{to}"), json!({}))?;
-    Ok(json!({"changed": true, "mode": to}))
+    let converted = s.execute(&format!("image.mode.{to}"), json!({}))?;
+    let mut reply = json!({"changed": true, "mode": to});
+    // To Grayscale with one channel active keeps only that channel (#29064): say so.
+    if let Some(name) = converted.get("extracted") {
+        reply["extracted"] = name.clone();
+    }
+    Ok(reply)
 }
 
 /// One `[id, params]` / `{command, params}` / `{id, params}` step of an action.
@@ -306,6 +311,9 @@ struct ProcessorAction {
     script_spent: Cell<u64>,
     /// The caller's automation gate, which an action automation wrote keeps for the actions it calls.
     automation_gate: Option<fn(&str, &Value) -> Result<()>>,
+    /// The caller's package folder name ([`Session::package_folder_name`]), so a Package step names
+    /// its folder as when the action is played (#13098).
+    package_folder_name: Option<crate::PackageFolderName>,
     /// Whether the run is inside a played action, a batch or another processor: it hands its charges back.
     nested: bool,
 }
@@ -367,6 +375,7 @@ fn processor_action(s: &Session, p: &Value) -> Result<Option<ProcessorAction>> {
         spent,
         script_spent: Cell::new(s.recording.script_steps),
         automation_gate: s.automation_gate,
+        package_folder_name: s.package_folder_name.clone(),
         nested,
     }))
 }
@@ -400,6 +409,7 @@ fn run_processor_action(scratch: &mut Session, action: Option<&ProcessorAction>,
     scratch.recording.script_steps = action.script_spent.get();
     // An action automation wrote, called from this one, keeps the gate the caller's session holds.
     scratch.automation_gate = action.automation_gate;
+    scratch.package_folder_name = action.package_folder_name.clone();
     // The steps, and the actions they call, run under the gate of the caller or, with none, the one the action keeps.
     let caller_gate = scratch.authorize;
     scratch.authorize = caller_gate.or(action.gate);
@@ -563,6 +573,12 @@ pub(super) fn load_files_into_stack(s: &mut Session, p: &Value) -> Result<Value>
     let mut stack = Document::new(doc_name, photocraft_doc::Size::new(w, h), base.mode, depth);
     stack.resolution_dpi = base.resolution_dpi;
     stack.icc_profile = base.icc_profile.clone();
+    // Keep the bottom source's photographic metadata with its other document settings (#26330).
+    // The stack has its own layers and pixels, so PSD passthrough resources and cached composites
+    // from the source do not belong to it.
+    stack.metadata.exif = base.metadata.exif.clone();
+    stack.metadata.xmp = base.metadata.xmp.clone();
+    stack.metadata.text = base.metadata.text.clone();
     let fmt = stack.pixel_format();
     // The first file on top, the last at the bottom (layers are stored bottom first).
     let mut first = None;
@@ -586,13 +602,16 @@ pub(super) fn load_files_into_stack(s: &mut Session, p: &Value) -> Result<Value>
         let smart = crate::smart_cmds::layers_to_smart(&stack, &top_layer_name(&layers), layers)?;
         stack.layers = vec![smart].into();
     }
-    let i = s.add_document(stack, None);
+    let i = s.add_unsaved_document(stack);
     if align {
         s.execute("select.allLayers", json!({}))?;
         // Two files: the bottom layer, now the last file, is the reference (measured, #13995). Three or more
         // files are not measured and keep today's reference, the first file (it used to be the bottom layer).
         let reference = align_reference(first, n);
         s.execute("edit.autoAlignLayers", json!({"projection": "auto", "reference": reference}))?;
+        // The canvas grows to the union of the aligned layers, as the reference's does (#13999):
+        // no aligned layer is cut off, and the new area is transparent. Nothing moved, no change.
+        s.execute("image.revealAll", json!({}))?;
         if smart {
             s.edit("Convert to Smart Object", |doc, active| {
                 let layers = std::mem::take(&mut *doc.layers);
@@ -664,6 +683,8 @@ pub(super) fn flatten_all_effects(s: &mut Session) -> Result<Value> {
             let px = bake(doc, l, true, false);
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
             l.content = LayerContent::Raster(px);
+            // The bake holds only the shown pixels; another variation would undo it.
+            l.generative = None;
             l.effects = Default::default();
             l.fill_opacity = 1.0;
             l.fill_cache = None;
@@ -693,6 +714,7 @@ pub(super) fn flatten_all_masks(s: &mut Session) -> Result<Value> {
             let px = bake(doc, l, false, true);
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
             l.content = LayerContent::Raster(px);
+            l.generative = None;
             l.mask = None;
             l.vector_mask = None;
             l.psd_blocks.retain(|(k, _)| !matches!(k, b"vmsk" | b"vsms"));

@@ -8,7 +8,8 @@ use super::*;
 type Column = [Option<([u8; 3], u8)>; 5];
 
 const FIVE: [Stat; 5] = [Stat::Variance, Stat::StandardDeviation, Stat::Entropy, Stat::Skewness, Stat::Kurtosis];
-const DIRECT: [Stat; 6] = [Stat::Maximum, Stat::Minimum, Stat::Mean, Stat::Median, Stat::Range, Stat::Summation];
+// Summation is encoded at 8 and 16 bit too since #26642 (stack_summation_tests).
+const DIRECT: [Stat; 5] = [Stat::Maximum, Stat::Minimum, Stat::Mean, Stat::Median, Stat::Range];
 
 /// An 8-bit value as a sample of an 8- or 16-bit document.
 fn sample(v: u8, sixteen: bool) -> f32 {

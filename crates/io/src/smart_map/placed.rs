@@ -247,6 +247,27 @@ pub fn sold_bytes(template: Option<&Descriptor>, s: &PlacedSpec<'_>, warnings: &
     pad4(out)
 }
 
+/// Rewrites only `Sz  ` on an existing `SoLd` block to `size`, preserving all other placed-layer
+/// metadata (such as PDF page selection `PgNm`, `totalPages`, `Crop`, and linked-file ids).
+/// Returns `None` when `size` is invalid, `raw` is not a valid `SoLd` block, or `Sz  ` already
+/// matches `size`. Used when Reset Transforms rebases a smart object onto source-pixel coordinates
+/// without changing its source.
+pub fn rebase_sold_size(raw: &[u8], size: (f64, f64)) -> Option<Vec<u8>> {
+    if !size.0.is_finite() || !size.1.is_finite() || size.0 <= 0.0 || size.1 <= 0.0 {
+        return None;
+    }
+    let placed = super::parse_sold(raw)?;
+    if stored_size(&placed.descriptor) == Some(size) {
+        return None;
+    }
+    let mut d = placed.descriptor;
+    set(&mut d, "Sz  ", Value::Descriptor(Descriptor::new("Pnt ").with("Wdth", Value::Double(size.0)).with("Hght", Value::Double(size.1))));
+    let mut out = b"soLD".to_vec();
+    out.extend_from_slice(&4u32.to_be_bytes());
+    out.extend(VersionedDescriptor::new(d).to_bytes());
+    Some(pad4(out))
+}
+
 /// `PlLd` block data (`plcL` version 3): the legacy placed-layer record Photoshop writes next to
 /// `SoLd`. It has no split warp: it stores none, its corners framed by the source rect.
 pub fn plld_bytes(s: &PlacedSpec<'_>, warnings: &mut Vec<String>) -> Vec<u8> {

@@ -398,16 +398,40 @@ pub(super) fn prefs_view(s: &Session) -> Value {
     v
 }
 
+/// The preferences and colour settings a `prefs.set` batch builds before the session keeps them.
+pub(super) struct Candidate {
+    pub(super) prefs: Preferences,
+    pub(super) color: crate::color_cmds::ColorSettings,
+}
+
+impl Candidate {
+    /// The session's preferences and colour settings as they are.
+    pub(super) fn of(s: &Session) -> Self {
+        Self { prefs: s.prefs().clone(), color: s.color().settings.clone() }
+    }
+}
+
 /// Set one dotted path, routing `colorSettings.*` to the colour state.
 /// Batches defer colour validation until their complete candidate is staged. Returns
 /// whether colour settings were touched, including whole-section/root-object updates.
 pub(super) fn set_pref(s: &mut Session, path: &str, value: Value, validate_color: bool) -> std::result::Result<bool, String> {
+    let mut candidate = Candidate::of(s);
+    let color_changed = stage_pref(s, &mut candidate, path, value, validate_color)?;
+    if color_changed {
+        s.color_mut().settings = candidate.color;
+    }
+    s.prefs.edit(|p| *p = candidate.prefs);
+    Ok(color_changed)
+}
+
+/// [`set_pref`] on `candidate` instead of the session, which it only reads.
+pub(super) fn stage_pref(s: &Session, candidate: &mut Candidate, path: &str, value: Value, validate_color: bool) -> std::result::Result<bool, String> {
     // The section itself or a path inside it: `colorSettingsworkingRgb`, `colorSettings.` and
     // `colorSettings..workingRgb` are none, and the authorization policy doesn't treat them as one.
     if let Some(rest) =
         path.strip_prefix("colorSettings").filter(|r| r.is_empty() || r.strip_prefix('.').is_some_and(|c| c.split('.').all(|part| !part.is_empty())))
     {
-        let mut cur = serde_json::to_value(&s.color().settings).map_err(|e| e.to_string())?;
+        let mut cur = serde_json::to_value(&candidate.color).map_err(|e| e.to_string())?;
         let rest = rest.trim_start_matches('.');
         if rest.is_empty() {
             cur = value;
@@ -418,22 +442,21 @@ pub(super) fn set_pref(s: &mut Session, path: &str, value: Value, validate_color
         if validate_color {
             crate::color_cmds::validate_settings(&next)?;
         }
-        s.color_mut().settings = next;
-        s.prefs.edit(|_| ());
+        candidate.color = next;
         return Ok(true);
     }
-    let mut next = s.prefs().clone();
+    let mut next = candidate.prefs.clone();
     let mut color_changed = false;
     if path.is_empty() || SECTIONS.iter().any(|(id, _)| *id == path) || matches!(path, "shortcuts" | "alternateShortcuts" | "menus" | "toolbar" | "globalLight")
     {
         // Whole section (or everything): merge the object key by key so each value is checked.
         let obj = value.as_object().ok_or_else(|| format!("`{path}` needs an object"))?;
-        let current = s.prefs().interface.clone();
+        let current = candidate.prefs.interface.clone();
         let applies = |p: &str, v: &Value| p != "interface.theme" || current.section_theme_changes(v);
         for (k, v) in obj {
             let p = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
             if path.is_empty() && k == "colorSettings" {
-                color_changed |= set_pref(s, "colorSettings", v.clone(), validate_color)?;
+                color_changed |= stage_pref(s, candidate, "colorSettings", v.clone(), validate_color)?;
                 continue;
             }
             // A map keyed by command id or set name takes its object whole (its keys hold dots).
@@ -451,9 +474,9 @@ pub(super) fn set_pref(s: &mut Session, path: &str, value: Value, validate_color
     } else {
         next.set_inner(path, value, true)?;
     }
-    if next.actions.create_single_history_state != s.prefs().actions.create_single_history_state && crate::action_history::history_policy_in_use(s) {
+    if next.actions.create_single_history_state != candidate.prefs.actions.create_single_history_state && crate::action_history::history_policy_in_use(s) {
         return Err("cannot change action history settings during playback".into());
     }
-    s.prefs.edit(|p| *p = next);
+    candidate.prefs = next;
     Ok(color_changed)
 }

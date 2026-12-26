@@ -319,6 +319,21 @@ fn jpeg_quality_progressive_and_metadata() {
     assert!(decode(&lo).meta.xmp.is_none());
 }
 
+/// Save for Web PNG-24 writes `pHYs` only with metadata, as before #10105 made the PNG encoder
+/// write it whenever the resolution is known.
+#[test]
+fn png24_writes_the_resolution_only_with_metadata() {
+    let dir = tmp("png24_resolution");
+    let mut s = session(8);
+    s.execute("file.fileInfo", json!({"copyright": "© Example"})).unwrap();
+    for (metadata, phys) in [("none", false), ("copyright", true), ("all", true)] {
+        let path = format!("{dir}/{metadata}.png");
+        s.execute("file.export.saveForWebLegacy", json!({"format": "png24", "path": path, "metadata": metadata})).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(bytes.windows(4).any(|w| w == b"pHYs"), phys, "{metadata}");
+    }
+}
+
 /// WebP (#2415, #6391): lossy at the chosen quality or lossless, keeping translucency unless
 /// transparency is off, with the chosen metadata and an optional colour profile.
 #[test]
@@ -1330,6 +1345,9 @@ fn overlapping_slices_keep_the_later_slice_in_html() {
 
 #[path = "color_table_tests.rs"]
 mod color_table_tests;
+
+#[path = "gif_lossy_tests.rs"]
+mod gif_lossy_tests;
 
 /// A little-endian camera EXIF: IFD0 with Make, Orientation 6, 300 ppi and pointers to an Exif
 /// IFD (DateTimeOriginal) and a GPS IFD (GPSLatitudeRef); IFD0 links to an IFD1 thumbnail.

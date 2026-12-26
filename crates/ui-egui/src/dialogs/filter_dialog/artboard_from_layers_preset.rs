@@ -13,12 +13,32 @@ use crate::PhotocraftApp;
 
 pub(super) const COMMAND: &str = "layer.new.artboardFromLayers";
 /// The row's key, and the command param it sends.
-pub(super) const KEY: &str = "preset";
+pub(crate) const KEY: &str = "preset";
 /// The menu entry the Width and Height last took their values from (or showed on opening).
 const APPLIED: &str = "__presetApplied";
 
+/// Keeps a selected preset and its dimensions in step for hosted forms that reuse this menu.
+/// The same derivation is used by Artboard and Artboard from Layers.
+pub(crate) fn derive(fields: &mut craft::ui::patterns::form_dialogs::DialogFields) {
+    let preset = fields.text(KEY).unwrap_or_default().to_owned();
+    let shown = (fields.int("width"), fields.int("height"));
+    let applied = fields.text(APPLIED).unwrap_or_default().to_owned();
+    if preset != applied {
+        if let Some((w, h)) = size_of(&preset) {
+            fields.set("width", FieldValue::Number(w as f64));
+            fields.set("height", FieldValue::Number(h as f64));
+        }
+        fields.set(APPLIED, FieldValue::Text(preset));
+    } else if let Some((w, h)) = size_of(&preset)
+        && shown != (Some(w), Some(h))
+    {
+        fields.set(KEY, FieldValue::Text(String::new()));
+        fields.set(APPLIED, FieldValue::Text(String::new()));
+    }
+}
+
 /// The Preset row, in place of the spec's plain text: Custom first, then the presets New Artboard lists.
-pub(super) fn row(label: Label) -> Param {
+pub(crate) fn row(label: Label) -> Param {
     let mut options = vec![(String::new(), Label::from(tl!("Custom")))];
     options.extend(PRESETS.iter().map(|p| (p.0.to_owned(), Label::from(crate::i18n::t(p.0).to_owned()))));
     Param::new(KEY, label, ParamKind::choice(options, Some(String::new())))
@@ -32,22 +52,13 @@ fn size_of(name: &str) -> Option<(i64, i64)> {
 /// Keeps Preset and the size fields in step: a newly picked preset fills them, a changed size shows Custom.
 pub(crate) fn reconcile(app: &mut PhotocraftApp) {
     let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id(COMMAND)) else { return };
-    let fields = dialog.fields();
-    let preset = fields.text(KEY).unwrap_or_default().to_owned();
-    let shown = (fields.int("width"), fields.int("height"));
-    // Without a baseline the dialog opened on Custom, so a preset set before the first pass still fills Width and Height.
-    let applied = fields.text(APPLIED).unwrap_or_default().to_owned();
-    if preset != applied {
-        if let Some((w, h)) = size_of(&preset) {
-            dialog.set_field("width", FieldValue::Number(w as f64));
-            dialog.set_field("height", FieldValue::Number(h as f64));
+    let mut fields = dialog.fields().clone();
+    derive(&mut fields);
+    for key in ["width", "height", KEY, APPLIED] {
+        let changed = fields.get(key) != dialog.fields().get(key);
+        if changed && let Some(value) = fields.get(key).cloned() {
+            dialog.set_field(key, value);
         }
-        dialog.set_field(APPLIED, FieldValue::Text(preset));
-    } else if let Some((w, h)) = size_of(&preset)
-        && shown != (Some(w), Some(h))
-    {
-        dialog.set_field(KEY, FieldValue::Text(String::new()));
-        dialog.set_field(APPLIED, FieldValue::Text(String::new()));
     }
 }
 

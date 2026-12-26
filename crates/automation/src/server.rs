@@ -1500,6 +1500,8 @@ impl PhotocraftMcp {
 }
 
 mod conventions;
+/// What the server tells MCP clients about its tools when they connect.
+pub use conventions::INSTRUCTIONS as MCP_INSTRUCTIONS;
 mod progress;
 mod transport;
 

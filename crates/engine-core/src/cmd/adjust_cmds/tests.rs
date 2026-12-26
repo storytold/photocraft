@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "../../adjust_grain_seed_tests.rs"]
+mod grain_seed_tests;
+
 const DEPTHS: [u64; 3] = [8, 16, 32];
 const MODES: [&str; 4] = ["rgb", "gray", "cmyk", "lab"];
 
@@ -57,9 +60,12 @@ fn destructive_adjustments_all_depths_and_modes_one_undo_step() {
     for (id, params) in &cases {
         for depth in DEPTHS {
             for mode in MODES {
-                // CMYK and Lab documents grey HDR Toning (#14735, hdr_toning_enabled_tests).
+                // CMYK and Lab documents grey HDR Toning (#14735, hdr_toning_enabled_tests), and
+                // 32-bit RGB greys Shadows/Highlights (#26564, shadows_highlights_availability_tests).
                 let mut s = session(depth, mode);
-                if id.ends_with("hdrToning") && matches!(mode, "cmyk" | "lab") {
+                let refused =
+                    (id.ends_with("hdrToning") && matches!(mode, "cmyk" | "lab")) || (id.ends_with("shadowsHighlights") && depth == 32 && mode == "rgb");
+                if refused {
                     let steps = s.active().unwrap().history.past_len();
                     assert!(s.execute(id, params.clone()).is_err(), "{id} {depth} {mode}: refused");
                     assert_eq!(s.active().unwrap().history.past_len(), steps, "{id} {depth} {mode}: no history step");
@@ -266,7 +272,14 @@ fn selective_color_layer_and_destructive() {
             paint(&mut s, |_, _| [0.9, 0.1, 0.1, 1.0]);
             let before = rgba(&s, 1, 1);
             // Reds: −100 % cyan (absolute) makes red redder; +100 % black darkens.
-            s.execute("image.adjustments.selectiveColor", json!({"method": "absolute", "reds": [0, 0, 0, 60]})).unwrap();
+            let run = s.execute("image.adjustments.selectiveColor", json!({"method": "absolute", "reds": [0, 0, 0, 60]}));
+            if mode == "lab" {
+                // The command works only in RGB and CMYK documents (#26545).
+                assert!(matches!(run, Err(EngineError::Disabled(..))), "{depth} {mode}: {run:?}");
+                assert_eq!(rgba(&s, 1, 1), before, "{depth} {mode}: pixels unchanged");
+                continue;
+            }
+            run.unwrap();
             let after = rgba(&s, 1, 1);
             assert!(after[0] < before[0] - 0.05, "{depth} {mode}: {before:?} → {after:?}");
         }
@@ -439,6 +452,37 @@ fn adjustment_of(s: &Session, id: photocraft_doc::LayerId) -> Adjustment {
     }
 }
 
+/// A Grain layer (#1748) is made, edited and undone by command at every depth and mode; there is no
+/// destructive Image › Adjustments › Grain.
+#[test]
+fn grain_layer_by_command_at_every_depth_and_mode() {
+    let flat = |s: &Session| photocraft_compose::flatten(doc(s)).px.clone();
+    for depth in DEPTHS {
+        for mode in MODES {
+            let what = format!("{depth} {mode}");
+            let mut s = session(depth, mode);
+            let plain = flat(&s);
+            let made = s.execute("layer.newAdjustmentLayer.grain", json!({"amount": 80, "size": 10})).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let id = photocraft_doc::LayerId(made["layer"].as_u64().unwrap());
+            assert!(matches!(adjustment_of(&s, id), Adjustment::Grain { roughness: 50.0, .. }), "{what}: defaults fill the rest");
+            let grainy = flat(&s);
+            assert!(plain.iter().zip(&grainy).any(|(a, b)| changed(*a, *b) > 1e-3), "{what}: the grain shows");
+            s.execute("layer.setAdjustment", json!({"layer": id.0, "amount": 0})).unwrap();
+            // Within half an 8-bit level: an adjustment layer's result is rounded to the document's depth (in CMYK
+            // and Lab after the trip through screen RGB), with or without grain.
+            let worst = plain.iter().zip(&flat(&s)).map(|(a, b)| changed(*a, *b)).fold(0.0, f32::max);
+            assert!(worst <= 0.5 / 255.0 + 1e-6, "{what}: Amount 0 adds no grain ({worst})");
+
+            s.execute("edit.undo", json!({})).unwrap();
+            assert_eq!(flat(&s), grainy, "{what}: undo the edit");
+            s.execute("edit.undo", json!({})).unwrap();
+            assert!(doc(&s).layer(id).is_none(), "{what}: undo the layer");
+        }
+    }
+    let mut s = session(8, "rgb");
+    assert!(matches!(s.execute("image.adjustments.grain", json!({})), Err(EngineError::UnknownCommand(_))));
+}
+
 #[test]
 fn selective_color_and_color_lookup_reject_wrong_typed_params() {
     let cube = "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
@@ -473,7 +517,12 @@ fn selective_color_and_color_lookup_reject_wrong_typed_params() {
                 let what = format!("{kind} {p} {depth} {mode}");
                 let mut s = session(depth, mode);
                 let (layers, steps, px) = (doc(&s).layers.len(), s.active().unwrap().history.past_len(), rgba(&s, 3, 3));
-                named(s.execute(&format!("image.adjustments.{kind}"), p.clone()), key, &what);
+                let run = s.execute(&format!("image.adjustments.{kind}"), p.clone());
+                // The command is refused in a Lab document (#26545), before the params its schema
+                // does not check are read.
+                if !(*kind == "selectiveColor" && mode == "lab" && matches!(run, Err(EngineError::Disabled(..)))) {
+                    named(run, key, &what);
+                }
                 named(s.execute(&format!("layer.newAdjustmentLayer.{kind}"), p.clone()), key, &what);
                 assert_eq!(doc(&s).layers.len(), layers, "{what}: no layer added");
                 assert_eq!(s.active().unwrap().history.past_len(), steps, "{what}: no history step");
@@ -912,8 +961,10 @@ fn curves_on_grey_targets_ignore_the_document_colour_mode() {
     }
 }
 
+/// #26049: Localized Color Clusters changes how the colour matches, not where: the same colour far from the clicked
+/// point changes as the clicked one does, and Range is ignored.
 #[test]
-fn replace_color_localized_clusters_only_change_the_colour_near_the_sample() {
+fn replace_color_localized_clusters_change_the_colour_far_from_the_sample_too() {
     // The same cream on the left (x < 8) and the right (x ≥ 40), grey between.
     let cream = [0.9, 0.88, 0.79, 1.0];
     let mut s = session(8, "rgb");
@@ -925,21 +976,21 @@ fn replace_color_localized_clusters_only_change_the_colour_near_the_sample() {
     s.execute("image.adjustments.replaceColor", shift.clone()).unwrap();
     assert!(changed(rgba(&s, 3, 16), left) > 0.05 && changed(rgba(&s, 44, 16), right) > 0.05);
     s.execute("edit.undo", json!({})).unwrap();
-    // Picked on the left with Range 50 % (24 px): only the left cream changes.
+    // Picked on the left with Range 50 % (24 px): the right cream changes too.
     let mut local = shift.clone();
     local["points"] = json!([[2, 16]]);
     local["localized"] = json!(true);
     local["range"] = json!(50);
     s.execute("image.adjustments.replaceColor", local.clone()).unwrap();
     assert!(changed(rgba(&s, 3, 16), left) > 0.05, "near the sample");
-    assert_eq!(rgba(&s, 44, 16), right, "the same colour far from the sample");
+    assert!(changed(rgba(&s, 44, 16), right) > 0.05, "the same colour far from the sample");
     assert_eq!(rgba(&s, 20, 16), grey);
     s.execute("edit.undo", json!({})).unwrap();
-    // Inside a selection that doesn't start at the origin the sample stays where it was picked.
+    // Inside a selection that doesn't start at the origin both creams inside it change.
     s.execute("select.rect", json!({"x": 1, "y": 4, "width": 46, "height": 24})).unwrap();
     s.execute("image.adjustments.replaceColor", local).unwrap();
     assert!(changed(rgba(&s, 3, 16), left) > 0.05);
-    assert_eq!(rgba(&s, 44, 16), right);
+    assert!(changed(rgba(&s, 44, 16), right) > 0.05);
     // Without clicked points, localized clusters apply with the sample colour (#26047);
     // malformed points are still refused.
     s.execute("image.adjustments.replaceColor", json!({"localized": true})).unwrap();
@@ -1096,8 +1147,8 @@ fn replace_color_follows_the_click_order_as_color_range_does() {
     assert_eq!(lifted, covered[3], "Replace Color matches black as Color Range does");
 }
 
-/// FredApps review on #10443: Localized Color Clusters with several samples. A matching colour
-/// is replaced only near one of the samples, as in Select › Color Range.
+/// FredApps review on #10443: Localized Color Clusters with several samples. Since #26049 it has no distance fade:
+/// a matching colour far from both samples is replaced too, as Select › Color Range covers it without clusters.
 #[test]
 fn replace_color_localized_clusters_with_several_samples() {
     // Two creams, sampled at x = 2 and x = 24; the first cream again far right (x ≥ 40).
@@ -1116,15 +1167,16 @@ fn replace_color_localized_clusters_with_several_samples() {
     s.execute("image.adjustments.replaceColor", p.clone()).unwrap();
     assert!(changed(rgba(&s, 44, 16), before[2]) > 0.05, "far cream without clusters");
     s.execute("edit.undo", json!({})).unwrap();
-    // Range 20 % of 48 px: within about 10 px of either sample.
-    p["localized"] = json!(true);
-    p["range"] = json!(20);
-    s.execute("image.adjustments.replaceColor", p.clone()).unwrap();
+    // Range 20 % of 48 px is ignored: the far cream changes too.
+    let mut local = p.clone();
+    local["localized"] = json!(true);
+    local["range"] = json!(20);
+    s.execute("image.adjustments.replaceColor", local).unwrap();
     assert!(changed(rgba(&s, 3, 16), before[0]) > 0.05, "near the first sample");
     assert!(changed(rgba(&s, 24, 16), before[1]) > 0.05, "near the second sample");
-    assert_eq!(rgba(&s, 44, 16), before[2], "the same cream far from both samples");
+    assert!(changed(rgba(&s, 44, 16), before[2]) > 0.05, "the same cream far from both samples");
     assert_eq!(rgba(&s, 14, 16), before[3], "grey isn't sampled");
-    // Select › Color Range agrees for the same clicks.
+    // Select › Color Range without clusters agrees for the same clicks.
     s.execute("edit.undo", json!({})).unwrap();
     for k in ["hue", "saturation"] {
         p.as_object_mut().unwrap().remove(k);
@@ -1132,7 +1184,7 @@ fn replace_color_localized_clusters_with_several_samples() {
     s.execute("select.colorRange", p).unwrap();
     let sel = doc(&s).selection.clone().unwrap();
     let covered: Vec<bool> = at.iter().map(|&(x, y)| sel.read_region(Rect::from_xywh(x, y, 1, 1))[0] > 0.5).collect();
-    assert_eq!(covered, [true, true, false, false]);
+    assert_eq!(covered, [true, true, true, false]);
 }
 
 /// #10443 review: with only Subtract from Sample clicks, the dialog's From colour is what the

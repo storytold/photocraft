@@ -29,7 +29,7 @@ fn app_named(triangle: &str, square: &str) -> Box<PhotocraftApp> {
 fn custom_keys(app: &PhotocraftApp) -> Vec<String> {
     let groups = all_groups(&app.session);
     let at = groups.iter().position(|g| g.name == CUSTOM_GROUP).unwrap();
-    shape_keys(&groups).swap_remove(at)
+    shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session)).swap_remove(at)
 }
 
 fn knots(path: &photocraft_doc::Path) -> usize {
@@ -67,7 +67,7 @@ fn shapes_of_one_name_get_their_own_keys() {
     assert_eq!(shape_ref(&keys[1], true), json!({"preset": "TriS", "group": CUSTOM_GROUP, "position": 1}));
     // A unique name is still its own key.
     let groups = all_groups(&app.session);
-    let heart = shape_keys(&groups).into_iter().flatten().find(|k| k == "Heart");
+    let heart = shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session)).into_iter().flatten().find(|k| k == "Heart");
     assert_eq!(heart.as_deref(), Some("Heart"));
     assert_eq!(shape_ref("Heart", true), json!({"preset": "Heart"}));
 }
@@ -182,14 +182,14 @@ fn renaming_the_group_of_a_shared_name_keeps_the_selection() {
     let groups = all_groups(&app.session);
     let (gi, ii) = groups.iter().enumerate().find_map(|(gi, g)| Some((gi, g.items.iter().position(|s| s.name == "Heart")?))).unwrap();
     let group = groups[gi].name.clone();
-    let heart = shape_keys(&groups)[gi][ii].clone();
+    let heart = shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session))[gi][ii].clone();
     assert_ne!(heart, "Heart", "the preset Heart shares its name with the custom one");
     app.ui.presets_ui.selected.insert(SHAPES.id.into(), heart.clone());
     app.ui.presets_ui.custom_shape = heart;
     apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::rename(PresetKey::Group(group), "Mine")]);
     let groups = all_groups(&app.session);
     assert_eq!(groups[gi].name, "Mine");
-    let heart = shape_keys(&groups)[gi][ii].clone();
+    let heart = shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session))[gi][ii].clone();
     assert_eq!(app.ui.presets_ui.selected.get(SHAPES.id), Some(&heart));
     assert_eq!(app.ui.presets_ui.custom_shape, heart);
 }
@@ -282,18 +282,18 @@ fn a_name_like_a_key_names_its_own_shape() {
     app.run("edit.defineCustomShape", json!({"name": literal})).unwrap();
     let groups = all_groups(&app.session);
     let at = groups.iter().position(|g| g.name == CUSTOM_GROUP).unwrap();
-    let key = shape_keys(&groups)[at].last().unwrap().clone();
+    let key = shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session))[at].last().unwrap().clone();
     assert_eq!(super::shape_name(&key), literal);
-    assert_eq!(super::shape_at(&groups, &key), Some((at, groups[at].items.len() - 1)));
+    assert_eq!(super::shape_at(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session), &key), Some((at, groups[at].items.len() - 1)));
     // Shared names in groups whose names hold the separator, or the escape, round-trip too.
     let shape = |name: &str| ShapePreset { name: name.into(), ..groups[at].items[0].clone() };
     let odd = [
         Group { name: "a\u{1f}b".into(), items: vec![shape("x\u{1f}y"), shape("x\u{1f}y")], subgroups: Vec::new() },
         Group { name: "c\u{1e}\u{1f}".into(), items: vec![shape("\u{1e}"), shape("\u{1e}")], subgroups: Vec::new() },
     ];
-    for (gi, keys) in shape_keys(&odd).iter().enumerate() {
+    for (gi, keys) in shape_keys(&odd, false).iter().enumerate() {
         for (ii, key) in keys.iter().enumerate() {
-            assert_eq!(super::shape_at(&odd, key), Some((gi, ii)), "{key:?}");
+            assert_eq!(super::shape_at(&odd, false, key), Some((gi, ii)), "{key:?}");
             let r = shape_ref(key, true);
             assert_eq!((r["preset"].as_str(), r["group"].as_str()), (Some(odd[gi].items[ii].name.as_str()), Some(odd[gi].name.as_str())));
         }
@@ -310,8 +310,11 @@ fn deleting_the_tools_group_clears_the_tools_choice() {
     let groups = all_groups(&app.session);
     let (gi, ii) = groups.iter().enumerate().find_map(|(gi, g)| Some((gi, g.items.iter().position(|s| s.name == "Heart")?))).unwrap();
     let group = groups[gi].name.clone();
-    app.ui.presets_ui.custom_shape = shape_keys(&groups)[gi][ii].clone();
-    app.ui.presets_ui.selected.insert(SHAPES.id.into(), shape_keys(&groups)[gi][ii].clone());
+    app.ui.presets_ui.custom_shape = shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session))[gi][ii].clone();
+    app.ui
+        .presets_ui
+        .selected
+        .insert(SHAPES.id.into(), shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session))[gi][ii].clone());
     apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::Delete(PresetKey::Group(group.clone()))]);
     assert!(all_groups(&app.session).iter().all(|g| g.name != group), "the group is gone");
     assert!(app.ui.presets_ui.custom_shape.is_empty(), "cleared, not {:?}", app.ui.presets_ui.custom_shape);
@@ -336,7 +339,7 @@ fn both_hearts_rename_and_delete_from_the_panel() {
     };
     let heart_keys = |app: &PhotocraftApp| {
         let groups = all_groups(&app.session);
-        let keys = shape_keys(&groups);
+        let keys = shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session));
         let builtin = groups.iter().enumerate().find_map(|(gi, g)| Some(keys[gi][g.items.iter().position(|s| s.name == "Heart")?].clone())).unwrap();
         (builtin, custom_keys(app)[0].clone())
     };
@@ -383,15 +386,20 @@ fn moving_shapes_keeps_the_tool_on_its_shape() {
         app.run("shape.presets.reset", json!({"append": true})).unwrap();
         let found = hearts(&app);
         assert_eq!(found.len(), 2, "two Hearts after Append");
-        let key = shape_keys(&all_groups(&app.session))[found[1].0][found[1].1].clone();
+        let key = shape_keys(&all_groups(&app.session), photocraft_engine::presets::shapes::has_custom_shapes(&app.session))[found[1].0][found[1].1].clone();
         app.ui.presets_ui.custom_shape = key.clone();
         app.ui.presets_ui.selected.insert(SHAPES.id.into(), key.clone());
         (app, found[1], key)
     };
     let chosen = |app: &PhotocraftApp| {
         let groups = all_groups(&app.session);
-        let selected = app.ui.presets_ui.selected.get(SHAPES.id).and_then(|key| super::shape_at(&groups, key));
-        (super::shape_at(&groups, &app.ui.presets_ui.custom_shape), selected)
+        let selected = app
+            .ui
+            .presets_ui
+            .selected
+            .get(SHAPES.id)
+            .and_then(|key| super::shape_at(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session), key));
+        (super::shape_at(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session), &app.ui.presets_ui.custom_shape), selected)
     };
     // The second Heart moves to the end of the first group.
     let (mut app, _, key) = setup();
@@ -404,7 +412,7 @@ fn moving_shapes_keeps_the_tool_on_its_shape() {
     // shape too, moves up a place and stays chosen.
     let (mut app, (gi, _), _) = setup();
     let groups = all_groups(&app.session);
-    let keys = shape_keys(&groups);
+    let keys = shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session));
     let (out, kept) = (keys[gi][0].clone(), keys[gi][1].clone());
     assert_ne!(kept, groups[gi].items[1].name, "keyed by group and position");
     app.ui.presets_ui.custom_shape = kept.clone();
@@ -425,7 +433,7 @@ fn a_library_group_named_like_the_custom_shapes_is_keyed_apart() {
     let triangle = all_groups(&app.session).pop().unwrap().items.swap_remove(0);
     app.session.presets_mut().shapes.push(Group::new(CUSTOM_GROUP, vec![triangle]));
     let groups = all_groups(&app.session);
-    let keys = shape_keys(&groups);
+    let keys = shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session));
     let mut all: Vec<&String> = keys.iter().flatten().collect();
     let count = all.len();
     all.sort();
@@ -433,11 +441,13 @@ fn a_library_group_named_like_the_custom_shapes_is_keyed_apart() {
     assert_eq!(all.len(), count, "every shape has its own key");
     for (gi, row) in keys.iter().enumerate() {
         for (ii, key) in row.iter().enumerate() {
-            assert_eq!(super::shape_at(&groups, key), Some((gi, ii)), "{key:?}");
+            assert_eq!(super::shape_at(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session), key), Some((gi, ii)), "{key:?}");
         }
     }
     let (saved, custom) = (groups.len() - 2, groups.len() - 1);
-    assert_eq!(keys[custom][1], shape_keys(&all_groups(&app_named("TriS", "TriS").session)).pop().unwrap()[1], "the custom keys stay");
+    let other = app_named("TriS", "TriS");
+    let other_keys = shape_keys(&all_groups(&other.session), photocraft_engine::presets::shapes::has_custom_shapes(&other.session));
+    assert_eq!(keys[custom][1], other_keys.last().unwrap()[1], "the custom keys stay");
     perform(&mut app, PresetEvent::Delete(PresetKey::Item(keys[saved][0].clone())));
     assert!(app.session.presets().shapes[saved].items.is_empty(), "the library TriS is deleted");
     assert_eq!(library(&app), [("TriS".to_string(), 3), ("TriS".to_string(), 4)], "the custom shapes stay");
@@ -456,15 +466,33 @@ fn a_move_into_a_new_custom_shapes_group_keeps_the_tool_on_its_shape() {
     let groups = all_groups(&app.session);
     assert_eq!(groups[groups.len() - 2].name, CUSTOM_GROUP, "the move made a library group of that name");
     let custom = groups.len() - 1;
-    assert_eq!(super::shape_at(&groups, &app.ui.presets_ui.custom_shape), Some((custom, 0)), "the tool stays on the first TriS");
-    let selected = app.ui.presets_ui.selected.get(SHAPES.id).and_then(|key| super::shape_at(&groups, key));
+    assert_eq!(
+        super::shape_at(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session), &app.ui.presets_ui.custom_shape),
+        Some((custom, 0)),
+        "the tool stays on the first TriS"
+    );
+    let selected = app
+        .ui
+        .presets_ui
+        .selected
+        .get(SHAPES.id)
+        .and_then(|key| super::shape_at(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session), key));
     assert_eq!(selected, Some((custom, 1)), "the selection stays on the second");
     // A second move into the library group, which now exists, comes after the defined shapes' group by name too.
     apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::move_to(PresetKey::Item("Heart".into()), PresetKey::Group(CUSTOM_GROUP.into()))]);
     let groups = all_groups(&app.session);
     assert_eq!(groups[custom - 1].items.len(), 2, "the Heart joined the library group");
-    assert_eq!(super::shape_at(&groups, &app.ui.presets_ui.custom_shape), Some((custom, 0)), "the tool still on the first TriS");
-    let selected = app.ui.presets_ui.selected.get(SHAPES.id).and_then(|key| super::shape_at(&groups, key));
+    assert_eq!(
+        super::shape_at(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session), &app.ui.presets_ui.custom_shape),
+        Some((custom, 0)),
+        "the tool still on the first TriS"
+    );
+    let selected = app
+        .ui
+        .presets_ui
+        .selected
+        .get(SHAPES.id)
+        .and_then(|key| super::shape_at(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session), key));
     assert_eq!(selected, Some((custom, 1)), "the selection still on the second");
 }
 
@@ -480,8 +508,8 @@ fn new_with_a_custom_shapes_name_selects_the_new_row() {
     assert_eq!(groups[new.0].items[new.1].name, "Shape", "New appends a library \"Shape\" to the first group");
     let selected = app.ui.presets_ui.selected.get(SHAPES.id).cloned().unwrap();
     assert_ne!(selected, "Shape", "the name is shared, so the key has its group and position");
-    assert_eq!(super::shape_at(&groups, &selected), Some(new), "the new row is selected");
-    assert_eq!(selected, shape_keys(&groups)[new.0][new.1]);
+    assert_eq!(super::shape_at(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session), &selected), Some(new), "the new row is selected");
+    assert_eq!(selected, shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session))[new.0][new.1]);
 }
 
 /// Two library groups named "Set", each with a "Badge": with the Custom Shape tool and the selection on the second
@@ -498,14 +526,23 @@ fn a_move_elsewhere_keeps_the_tool_in_the_second_of_two_groups_of_one_name() {
     app.session.presets_mut().shapes.push(Group::new("Set", vec![square]));
     let groups = all_groups(&app.session);
     let second = (groups.iter().rposition(|g| g.name == "Set").unwrap(), 0);
-    let key = shape_keys(&groups)[second.0][second.1].clone();
+    let key = shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session))[second.0][second.1].clone();
     app.ui.presets_ui.custom_shape = key.clone();
     app.ui.presets_ui.selected.insert(SHAPES.id.into(), key);
     let first = groups[0].name.clone();
     apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::move_to(PresetKey::Item("Star".into()), PresetKey::Group(first))]);
     let groups = all_groups(&app.session);
-    assert_eq!(super::shape_at(&groups, &app.ui.presets_ui.custom_shape), Some(second), "the tool stays on the second Badge");
-    let selected = app.ui.presets_ui.selected.get(SHAPES.id).and_then(|key| super::shape_at(&groups, key));
+    assert_eq!(
+        super::shape_at(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session), &app.ui.presets_ui.custom_shape),
+        Some(second),
+        "the tool stays on the second Badge"
+    );
+    let selected = app
+        .ui
+        .presets_ui
+        .selected
+        .get(SHAPES.id)
+        .and_then(|key| super::shape_at(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session), key));
     assert_eq!(selected, Some(second), "the selection stays on the second Badge");
 }
 
@@ -525,6 +562,10 @@ fn new_with_the_tools_shape_name_keeps_the_tool_on_its_shape() {
         apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::Footer(PresetFooterEvent::New)]);
         let groups = all_groups(&app.session);
         let custom = groups.len() - 1;
-        assert_eq!(super::shape_at(&groups, &app.ui.presets_ui.custom_shape), Some((custom, 0)), "empty library {empty}: the tool stays on the defined Shape");
+        assert_eq!(
+            super::shape_at(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session), &app.ui.presets_ui.custom_shape),
+            Some((custom, 0)),
+            "empty library {empty}: the tool stays on the defined Shape"
+        );
     }
 }

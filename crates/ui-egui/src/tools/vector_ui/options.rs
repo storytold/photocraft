@@ -3,7 +3,7 @@ use craft::behavior::kurbo::Rect;
 use craft::behavior::{EditEvent, IconId};
 use craft::color_ui::ui::Paint;
 use craft::draw::ui::pen::PathOptionsPopover;
-use craft::draw::ui::shape::{self as fw, Arrowheads, ArrowheadsPopover, ShapePanel, StrokeCells, VectorMode, VectorModeSelect};
+use craft::draw::ui::shape::{self as fw, Arrowheads, ArrowheadsPopover, ShapePanel, VectorMode, VectorModeSelect};
 use craft::theme::Srgba;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, SideLabel, bind_tracked, clicked};
@@ -214,29 +214,7 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
         // their popups; a pick sets the tool defaults the next Pen shape is painted with.
         crate::shape_options::pen_paint_swatches(app, ui);
         let ppi = document_ppi(app);
-        let o = &app.ui.tool_options;
-        let look = fw::ShapeAppearance::new(Paint::None, Paint::None, f64::from(o.stroke_width)).stroke_style((&o.shape_stroke).into());
-        // An options bar's field in the Shape tools' unit (#16812, #16814).
-        let unit = o.shape_stroke_width_unit;
-        let out = StrokeCells::new(&look, ppi).corners(true).bar_field().length_unit(unit).stroke_open(Bind::bound(&mut app.ui.shape_stroke_open)).show(ui);
-        if let Some(unit) = out.unit {
-            app.ui.tool_options.shape_stroke_width_unit = unit;
-        }
-        for event in &out.events {
-            match event.value() {
-                Some(fw::ShapeChange::StrokeWidth(w)) => app.ui.tool_options.stroke_width = *w as f32,
-                Some(fw::ShapeChange::StrokeStyle { style, width, .. }) => {
-                    app.ui.tool_options.shape_stroke = crate::shape_stroke_ui::StrokeOptions::from_style(style);
-                    if let Some(w) = width {
-                        app.ui.tool_options.stroke_width = *w as f32;
-                    }
-                }
-                _ => {}
-            }
-        }
-        if let Some(alert) = out.out_of_range {
-            crate::option_cells::range_alert(app, ui, &alert);
-        }
+        crate::shape_options::pen_stroke_cells(app, ui, ppi);
         // W and H (#12907): 0 px with no shape and the live size of the shape being drawn. What
         // typing into them does was not measured, so it keeps today's behaviour — there was no
         // field and no effect: these fields apply no edit (the Shape tools have no size fields
@@ -321,22 +299,24 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
     }
 }
 
-/// The W / H the Pen Shape-mode bar shows (#12907): the size of the shape being drawn, 0 px when
-/// there is none. The Pen and the Curvature Pen draw into `app.ui.pen`, measured with the crate's
-/// one finite-guarded path bounds helper (`photocraft_text::area::path_bounds`, anchors and
-/// handles): the measured shapes are straight (200 × 200 px), and what a handle beyond the anchors
-/// or a typed size does was not measured and changes nothing today. A Freeform Pen trace is not a
-/// path while the pointer is down: the tool keeps its live points in its own outline draft and fits
-/// them into a path only when the pass ends, so that tool's row measures the draft's points and
-/// falls back to `app.ui.pen` (the fitted path of a trace whose commit failed) once no trace is in
-/// progress.
+/// The W / H the Pen Shape-mode bar shows (#12907): the size of the shape being drawn, else the
+/// selected shape layer's (#26846), 0 px when there is neither. The Pen and the Curvature Pen draw
+/// into `app.ui.pen`, measured with the crate's one finite-guarded path bounds helper
+/// (`photocraft_text::area::path_bounds`, anchors and handles): the measured shapes are straight
+/// (200 × 200 px), and what a handle beyond the anchors or a typed size does was not measured and
+/// changes nothing today. A Freeform Pen trace is not a path while the pointer is down: the tool
+/// keeps its live points in its own outline draft and fits them into a path only when the pass
+/// ends, so that tool's row measures the draft's points and falls back to `app.ui.pen` (the fitted
+/// path of a trace whose commit failed) once no trace is in progress.
 fn pen_shape_size(app: &PhotocraftApp, tool: Tool) -> (f64, f64) {
     if tool == Tool::FreeformPen
         && let Some(size) = freeform_trace_size(&app.canvas_tools.vector.freeform.draft)
     {
         return size;
     }
-    let Some(pen) = app.ui.pen.as_ref().filter(|p| !p.draft.knots.is_empty()) else { return (0.0, 0.0) };
+    let Some(pen) = app.ui.pen.as_ref().filter(|p| !p.draft.knots.is_empty()) else {
+        return crate::shape_options::selected_shape_size(&app.session).unwrap_or((0.0, 0.0));
+    };
     photocraft_text::area::path_bounds(&super::pen_path(pen)).map_or((0.0, 0.0), |(x0, y0, x1, y1)| (x1 - x0, y1 - y0))
 }
 

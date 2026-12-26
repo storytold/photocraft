@@ -355,3 +355,50 @@ fn a_unit_picked_in_the_rulers_menu_is_the_one_they_measure_in() {
     open_menu(&mut h);
     assert_eq!(checked(&h), ["Inches"], "the rulers count inches");
 }
+
+/// A guide placed by double-pressing a ruler commits in the pass of its second press, with no drag pass before it to
+/// tell the canvas's snap a guide is placed: with a box marquee active the selection is still a target for it (#28094).
+#[test]
+fn a_guide_placed_by_a_double_press_snaps_to_the_selection_under_the_box_marquees() {
+    use crate::menus::view_cmds::SnapTo;
+    for tool in [Tool::RectMarquee, Tool::EllipseMarquee] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 1000, "height": 800})).unwrap();
+        app.run("select.rect", json!({"x": 200, "y": 100, "width": 200, "height": 100})).unwrap();
+        app.sync_views();
+        app.ui.extras.rulers = true;
+        app.ui.extras.snap = true;
+        app.ui.view.snap_to = SnapTo { guides: true, grid: true, layers: true, slices: true, document_bounds: true };
+        app.ui.tool = tool;
+        let mut h = egui_kittest::Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1000.0, 700.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+            |ui, app: &mut Box<PhotocraftApp>| {
+                if !ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
+                    return;
+                }
+                egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
+            },
+            app,
+        );
+        PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+        h.run_steps(4);
+        let v = &mut h.state_mut().ui.views[0];
+        (v.zoom, v.center) = (1.0, [500.0, 419.0]);
+        v.clear_pending();
+        h.run_steps(2);
+        // The top ruler's strip lies just above the view, and a double press there puts a horizontal guide at the
+        // document row under the pointer: three rows below the selection's top edge.
+        let at = ruler_at(&h, true, 300.0, 0.0);
+        let row = testing::view(h.state()).expect("the canvas showed").to_doc(at).y;
+        assert!((row - 103.0).abs() < 1.0, "{tool:?}: the strip is level with row {row}");
+        h.event(egui::Event::PointerMoved(at));
+        h.run_steps(1);
+        for _ in 0..2 {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+            h.run_steps(1);
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+            h.run_steps(1);
+        }
+        h.run_steps(2);
+        assert_eq!(guides(h.state()).1, [100.0], "{tool:?}: the guide lands on the selection's top edge");
+    }
+}

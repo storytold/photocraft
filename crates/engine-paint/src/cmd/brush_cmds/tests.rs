@@ -196,6 +196,43 @@ fn paint_commands_bound_hostile_time_and_reject_oversized_brushes() {
 }
 
 #[test]
+fn brush_size_and_spacing_below_or_above_their_range_are_refused_everywhere() {
+    let mut s = session(40, 40);
+    let before = s.tools.brush.clone();
+    // tools.setBrush, top level and nested: size below 0.5 px, spacing outside 1..1000 %.
+    for patch in [
+        json!({"size": -5}),
+        json!({"size": 0}),
+        json!({"size": 0.4}),
+        json!({"spacing": 99999}),
+        json!({"spacing": 0}),
+        json!({"spacing": -1}),
+        json!({"brush": {"size": -5}}),
+        json!({"brush": {"spacing": 99999}}),
+        json!({"brush": {"dualBrush": {"enabled": true, "size": 0}}}),
+        json!({"brush": {"dualBrush": {"enabled": true, "spacing": 99999}}}),
+    ] {
+        let err = s.execute("tools.setBrush", patch.clone()).expect_err(&format!("{patch} must be refused"));
+        assert!(err.to_string().contains("between"), "{patch}: {err}");
+    }
+    assert_eq!(s.tools.brush.size, before.size, "a refused update leaves the session brush alone");
+    assert_eq!(s.tools.brush.spacing, before.spacing);
+    // The ends of the ranges stay valid.
+    s.execute("tools.setBrush", json!({"size": 0.5, "spacing": 0.01})).unwrap();
+    s.execute("tools.setBrush", json!({"size": 5000, "spacing": 10})).unwrap();
+
+    // Every preset write refuses them too, and nothing is stored.
+    let count = s.execute("brush.presets.list", json!({})).unwrap().to_string();
+    for brush in [json!({"size": -5, "spacing": 99999}), json!({"size": 0}), json!({"spacing": 99999})] {
+        assert!(s.execute("brush.presets.save", json!({"name": "Neg", "brush": brush})).is_err(), "{brush}");
+    }
+    assert_eq!(s.execute("brush.presets.list", json!({})).unwrap().to_string(), count, "no bad preset was stored");
+    s.execute("brush.presets.save", json!({"name": "Fine", "brush": {"size": 12, "spacing": 0.5}})).unwrap();
+    assert!(s.execute("brush.presets.update", json!({"name": "Fine", "brush": {"size": -5}})).is_err());
+    assert!(s.execute("paint.stroke", json!({"points": [[8, 8]], "brush": {"size": -5}})).is_err(), "strokes refuse them as well");
+}
+
+#[test]
 fn replay_is_deterministic() {
     let params = json!({"points": [[10, 50], [60, 30, 0.7], [120, 60, 0.9], [180, 40]], "preset": "Spatter", "color": "#ff8800"});
     let run = || {
@@ -370,6 +407,26 @@ fn live_color_replacement_matches_the_commit() {
     }
 }
 
+/// A stroke that ends where spacing puts a dab leaves that dab out, in the preview as in the commit
+/// (#12524): a pixel only that dab reaches keeps its colour.
+#[test]
+fn the_live_color_replacement_ends_where_the_commit_does() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 40, "background": "#ff0000"})).unwrap();
+    s.execute("tools.setColors", json!({"foreground": "#00ff00"})).unwrap();
+    let opts = |p: Value| json!({"points": p, "size": 20, "hardness": 100, "spacing": 0.5, "target": "pixels"});
+    let mut live = live_color_replacement(&s, &opts(json!([[20, 20]]))).unwrap();
+    live.push(&[StrokePoint::new(60.0, 20.0, 1.0)]).unwrap();
+    let shown = live.doc.clone();
+    s.execute("paint.colorReplacement", opts(json!([[20, 20], [60, 20]]))).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    for (what, doc) in [("preview", &shown), ("commit", &s.active().unwrap().doc)] {
+        let surf = doc.layer(id).unwrap().surface().unwrap();
+        assert!(surf.rgba(55, 20)[1] > 0.4, "{what}: the last dab inside the stroke");
+        assert_eq!(surf.rgba(65, 20), [1.0, 0.0, 0.0, 1.0], "{what}: no dab on the end");
+    }
+}
+
 /// The Anti-alias-off preview modulates its first dabs like the commit: `with_footprint_mods`
 /// decides how a footprint is rasterised, per dab, so the points the live stroke starts with must
 /// not be rendered before it is set. With Wet Edges on a soft tip the commit leaves half strength
@@ -512,7 +569,7 @@ fn presets_save_captures_size_tool_settings_and_color_as_asked() {
     s.execute("brush.presets.save", json!({"name": "Red", "color": true})).unwrap();
     let caps = |n: &str| s.tools.presets.iter().find(|p| p.name == n).unwrap().captures.clone();
     assert!(caps("Legacy").is_default(), "no boxes, the captures of any other preset");
-    assert_eq!(caps("Bare"), PresetCaptures { size: false, tool_settings: false, color: false });
+    assert_eq!(caps("Bare"), PresetCaptures { size: false, tool_settings: false, color: false, pattern: None });
     assert!(caps("Red").color);
 
     // Change the tool, then pick each.
@@ -656,6 +713,24 @@ fn every_size_change_scales_the_dual_tip_and_keeps_its_proportion() {
     // Painting with the sub-pixel dual tip works (the renderer bounds it).
     s.execute("tools.setBrush", json!({"brush": {"size": 1}})).unwrap();
     s.execute("paint.stroke", json!({"points": [[4, 16], [28, 16]]})).unwrap();
+}
+
+/// The size range check has no floor for the dual tip: a 1000 px brush with a 5 px dual tip shrunk
+/// to 1 px (0.005 px dual tip) is accepted and grows back to 5 px, while a typed 0 or negative dual
+/// size is still refused (#26499, #4809).
+#[test]
+fn a_tiny_scaled_dual_tip_is_accepted_and_grows_back() {
+    let mut s = session(32, 32);
+    s.execute("tools.setBrush", json!({"brush": {"size": 1000, "dualBrush": {"enabled": true, "size": 5}}})).unwrap();
+    s.execute("tools.setBrush", json!({"brush": {"size": 1}})).unwrap();
+    assert_eq!(s.tools.brush.size, 1.0);
+    assert!(s.tools.brush.dual_brush.size < 0.01, "scaled below the old floor: {}", s.tools.brush.dual_brush.size);
+    s.execute("paint.stroke", json!({"points": [[4, 16], [28, 16]], "size": 1})).unwrap();
+    s.execute("tools.setBrush", json!({"brush": {"size": 1000}})).unwrap();
+    assert!((s.tools.brush.dual_brush.size - 5.0).abs() < 1e-3, "back to 5 px: {}", s.tools.brush.dual_brush.size);
+    for typed in [0.0, -3.0] {
+        assert!(s.execute("tools.setBrush", json!({"brush": {"dualBrush": {"size": typed}}})).is_err(), "{typed}");
+    }
 }
 
 /// Picking a preset that captured its size sets both diameters from the preset: the dual tip is
@@ -957,6 +1032,32 @@ fn stroke_coordinate_validation_keeps_the_existing_bounds() {
     // The command parser still rejects empty strokes and shares the same inclusive boundary.
     assert!(parse_points(&json!({"points": []}), "paint.stroke").is_err());
     assert!(parse_points(&json!({"points": [[MAX_COORD, -MAX_COORD]]}), "paint.stroke").is_ok());
+}
+
+/// #32204: a stroke over the canvas edge ends at that edge, live and committed, a second stroke
+/// over the same edge too. On a layer that reaches past the canvas it ends at the layer's bounds,
+/// in the rows the layer does not reach as well.
+#[test]
+fn a_stroke_over_the_canvas_edge_ends_at_the_edge() {
+    let mut s = session(64, 64);
+    let canvas = s.active().unwrap().doc.bounds();
+    let stroke = json!({"points": [[-20, 32], [84, 32]], "size": 11, "seed": 7});
+    let live = LiveStroke::begin(&s, &stroke).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let shown = live.doc.layer(id).unwrap().surface().unwrap().covered_bounds();
+    for _ in 0..2 {
+        s.execute("paint.stroke", stroke.clone()).unwrap();
+        let painted = surface(&s).covered_bounds();
+        assert_eq!((painted.x0, painted.x1), (canvas.x0, canvas.x1), "the stroke crosses the whole canvas and stops at its edges");
+        assert_eq!(shown, painted, "the live stroke shows what the commit paints");
+    }
+
+    s.execute("layer.translate", json!({"dx": 30, "dy": 0})).unwrap();
+    let moved = surface(&s).covered_bounds();
+    s.execute("paint.stroke", json!({"points": [[40, 10], [150, 10]], "size": 11})).unwrap();
+    let painted = surface(&s);
+    assert_eq!(painted.covered_bounds().x1, moved.x1, "the paint ends where the layer did");
+    assert!(painted.rgba(moved.x1 - 5, 10)[3] > 0.0, "and reaches past the canvas up to there");
 }
 
 #[test]
@@ -1419,8 +1520,8 @@ fn out_of_range_scatter_is_rejected_and_the_maximum_still_paints() {
         assert!(off_canvas || (d[0].abs() < 1000 && d[1].abs() < 1000 && d[2] > 0 && d[3] > 0), "{r}");
     }
     // Control: 200 % scatter paints where it did before the cap (the soft default tip reaches a
-    // little past its radius).
-    let mut s = new();
+    // little past its radius), on a canvas that holds the whole dab: paint ends at its edge.
+    let mut s = session(64, 64);
     s.execute("tools.setBrush", json!({ "brush": scatter(2.0) })).unwrap();
     assert_eq!(s.execute("paint.stroke", stroke).unwrap(), json!({"damage": [15, 12, 27, 27]}));
 }
@@ -1635,7 +1736,11 @@ fn restored_brush_settings_are_clamped_or_rejected() {
     assert_eq!((b.size, b.opacity, b.flow, b.hardness, b.smoothing.amount), (1.0, 1.0, 0.0, 0.25, 1.0));
     let round = restored_settings(&s, &remembered_settings(&b).unwrap()).unwrap();
     assert_eq!(round, b, "a remembered brush reads back as it was");
-    for bad in [json!({"size": 1e30}), json!({"size": "big"}), json!(null), json!([1]), json!("brush")] {
+    let low = restored_settings(&s, &json!({"spacing": 0.0})).unwrap();
+    assert!(low.spacing > 0.0, "a spacing remembered below its range reads back at the minimum");
+    let dual = restored_settings(&s, &json!({"dualBrush": {"enabled": true, "spacing": 0.0, "size": 0.0}})).unwrap();
+    assert!(dual.dual_brush.enabled && dual.dual_brush.spacing > 0.0 && dual.dual_brush.size > 0.0, "a dual tip remembered below its range reads back lifted");
+    for bad in [json!({"spacing": 99999}), json!({"size": 1e30}), json!({"size": "big"}), json!(null), json!([1]), json!("brush")] {
         assert!(restored_settings(&s, &bad).is_none(), "{bad}");
     }
 }
@@ -1852,6 +1957,18 @@ fn picking_a_preset_whose_tip_file_is_broken_keeps_the_current_brush() {
     let err = t.execute("tools.setBrush", json!({"preset": "Lost"})).unwrap_err().to_string();
     assert!(err.contains(&key), "{err}");
     assert_eq!(*t.tools.brush, before, "a failed pick leaves the brush alone");
+
+    // A tip grid's click names the preset before it sets the brush.
+    let current = t.tools.current_preset.clone();
+    assert!(t.execute("brush.presets.setCurrent", json!({"name": "Lost"})).is_err());
+    assert_eq!(t.tools.current_preset, current, "nor does it become the current preset");
+
+    // The click copies the tip alone, so a texture or dual tip that can't be loaded does not matter.
+    let lib = std::sync::Arc::make_mut(&mut *t.tools.presets);
+    let lost = lib.iter_mut().find(|p| p.name == "Lost").unwrap();
+    lost.brush.dual_brush.tip = std::mem::replace(&mut *lost.brush.tip, TipShape::Round);
+    t.execute("brush.presets.setCurrent", json!({"name": "Lost"})).unwrap();
+    assert_eq!(t.tools.current_preset.as_deref(), Some("Lost"));
 }
 
 #[test]
