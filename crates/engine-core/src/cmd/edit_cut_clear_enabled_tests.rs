@@ -1,5 +1,5 @@
 //! #29608: Edit › Cut and Clear need a selection on the layer's own pixels; without one they emptied the whole layer.
-//! A targeted mask, channel or Quick Mask keeps working without a selection (not measured).
+//! A targeted mask or channel, and Clear in Quick Mask, keep working without a selection (not measured).
 
 use serde_json::{Value, json};
 
@@ -41,20 +41,27 @@ fn cut_and_clear_on_pixels_without_a_selection_are_greyed_and_change_nothing() {
 
 #[test]
 fn a_targeted_mask_or_channel_and_the_whole_layer_need_no_selection() {
-    // Setup command and its parameters, then the parameters of Cut and Clear.
-    let cases: [(&str, Value, Value); 5] = [
-        ("layer.layerMask.revealAll", json!({}), json!({"target": "mask"})),
-        ("channel.target", json!({"channel": "red"}), json!({})),
-        ("channel.new", json!({"fill": "white"}), json!({})),
-        ("channel.new", json!({"fill": "white"}), json!({"target": {"color": 0}})),
-        ("select.deselect", json!({}), json!({"wholeLayer": true})),
+    // Setup command and its parameters, the parameters of Cut and Clear, and the layer's pixel after them: the red one,
+    // without its red, or nothing.
+    let red = [200.0 / 255.0, 30.0 / 255.0, 40.0 / 255.0, 1.0];
+    let cases: [(&str, Value, Value, [f32; 4]); 5] = [
+        ("layer.layerMask.revealAll", json!({}), json!({"target": "mask"}), red),
+        ("channel.target", json!({"channel": "red"}), json!({}), [0.0, red[1], red[2], 1.0]),
+        ("channel.new", json!({"fill": "white"}), json!({}), red),
+        ("channel.new", json!({"fill": "white"}), json!({"target": {"color": 0}}), [0.0, red[1], red[2], 1.0]),
+        ("select.deselect", json!({}), json!({"wholeLayer": true}), [0.0; 4]),
     ];
-    for (setup, setup_params, params) in cases {
+    for (setup, setup_params, params, want) in cases {
         for command in ["edit.cut", "edit.clear"] {
+            let case = format!("{setup}, {command} {params}");
             let mut s = session(true);
+            s.tools.background = [0.0, 0.0, 0.0, 1.0];
             s.execute(setup, setup_params.clone()).unwrap();
-            assert!(s.is_enabled_with(command, &params), "{setup}, {command} {params}");
-            s.execute(command, params.clone()).unwrap_or_else(|e| panic!("{setup}, {command} {params}: {e}"));
+            assert!(s.is_enabled_with(command, &params), "{case}");
+            s.execute(command, params.clone()).unwrap_or_else(|e| panic!("{case}: {e}"));
+            let st = s.active().unwrap();
+            let got = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(8, 8);
+            assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.01), "{case}: {got:?}");
         }
     }
 }

@@ -72,7 +72,7 @@ impl PhotocraftApp {
     /// `params` aimed at the active layer's mask (`"target":"mask"`) when the Layers panel targets
     /// it and command `id` edits the target (adjustments, filters, fills) without naming one:
     /// ⌘I then inverts the mask, as in Photoshop (#780). A targeted alpha channel or Quick Mask
-    /// mode wins, as the engine routes those itself.
+    /// mode wins, as the engine routes those itself. Edit › Cut and Clear also get their `"wholeLayer"` here.
     pub fn with_mask_target(&self, id: &str, params: Value) -> Value {
         if !photocraft_engine::channel_cmds::follows_target(id) || params.get("target").is_some() {
             return params;
@@ -123,9 +123,10 @@ impl PhotocraftApp {
     }
 
     /// `params` asking Edit › Cut and Clear for the whole layer while a path is selected in the Paths panel or a vector
-    /// mask is targeted: there both run without a selection, which the engine refuses otherwise (#29608).
+    /// mask is targeted: there both run without a selection, which the engine refuses otherwise (#29608). Only a call
+    /// it would refuse gets it, so a recorded Cut of a selection or a channel stays as it is.
     fn with_whole_layer(&self, id: &str, params: Value) -> Value {
-        if !matches!(id, "edit.cut" | "edit.clear") || params.get("wholeLayer").is_some() || !(self.path_selected() || self.vector_mask_targeted()) {
+        if !(self.path_selected() || self.vector_mask_targeted()) || !photocraft_engine::cmd::needs_selection(&self.session, id, &params) {
             return params;
         }
         match params {
@@ -139,11 +140,11 @@ impl PhotocraftApp {
 
     /// A path of the active document is selected in the Paths panel. A path that is gone (its creation undone), or a
     /// selection made in another document and not dropped yet by `sync_views`, doesn't count.
-    fn path_selected(&self) -> bool {
+    pub(crate) fn path_selected(&self) -> bool {
         let (Some(name), Some(st)) = (self.ui.selected_path.as_deref(), self.session.active()) else { return false };
         self.path_document.as_ref().is_some_and(|(id, ..)| *id == st.doc.id)
             && match name {
-                "work" => st.doc.work_path.is_some(),
+                "work" if st.doc.work_path.is_some() => true,
                 "layer" if crate::vector_ui::has_layer_row(&st.doc, st.active_layer) => true,
                 name => st.doc.paths.iter().any(|path| path.name == name),
             }

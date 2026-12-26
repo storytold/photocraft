@@ -51,18 +51,27 @@ pub(crate) fn fill_several_layers_refusal(s: &Session, id: &str, p: &Value) -> O
 
 /// Why Edit › Cut or Clear (`id`) with `p` (its target filled in) can't run while nothing is selected
 /// (#29608): on the layer's own pixels it would empty the whole layer, so the reference application
-/// greys both. A targeted mask, channel or Quick Mask was not measured and keeps running without a
-/// selection. `"wholeLayer": true` asks for the whole layer outright: the shell sends it while a
-/// path is selected in the Paths panel, where both entries stay live.
+/// greys both. A targeted mask (the vector mask included) or channel was not measured and keeps
+/// running without a selection, and so does Clear in Quick Mask. `"wholeLayer": true` lets a call
+/// without a selection take the whole layer; a selection still limits it. The shell sends it while a
+/// path is selected in the Paths panel or a vector mask is targeted, where both entries stay live.
 pub(crate) fn needs_selection_refusal(s: &Session, id: &str, p: &Value) -> Option<&'static str> {
     use crate::channel_cmds::{ChannelTarget, Target, target_of};
     if !matches!(id, "edit.cut" | "edit.clear") || p.get("wholeLayer").and_then(Value::as_bool) == Some(true) {
         return None;
     }
     let st = s.active()?;
-    let whole_layer =
-        target_of(p) == Target::Pixels && st.channel_view.target == ChannelTarget::Composite && matches!(crate::color_channels::target(s, p), Ok(None));
-    (whole_layer && st.doc.selection.is_none()).then_some("nothing is selected")
+    let view = &st.channel_view;
+    // A target the call names counts before the panel's. In Multichannel the composite is the first ink plus `all_inks`.
+    let composite = p.get("target").is_some() || view.target == ChannelTarget::Composite || view.all_inks && st.doc.mode == ColorMode::Multichannel;
+    let pixels = composite && target_of(p) == Target::Pixels && matches!(crate::color_channels::target(s, p), Ok(None));
+    (pixels && st.doc.selection.is_none()).then_some("nothing is selected")
+}
+
+/// Whether Edit › Cut or Clear (`id`) called with `p` is refused for want of a selection alone, so that
+/// `"wholeLayer": true` would let it run.
+pub fn needs_selection(s: &Session, id: &str, p: &Value) -> bool {
+    needs_selection_refusal(s, id, &crate::channel_cmds::inject_target(s, id, p.clone())).is_some()
 }
 
 /// Surface a paint command writes to: the layer's pixels, its mask with `"target":"mask"`, or a

@@ -74,7 +74,19 @@ fn cut_and_clear_are_greyed_without_a_selection_until_a_path_is_selected() {
         assert!(app.session.clipboard.is_none(), "{id}");
     }
     let mut app = app();
-    assert!(crate::menus::is_enabled(&app, "edit.cut"));
+    app.run(
+        "path.set",
+        json!({"name": "Saved", "path": {"subpaths": [{"closed": true, "knots": [{"anchor": [5, 5]}, {"anchor": [25, 5]}, {"anchor": [25, 20]}]}]}}),
+    )
+    .unwrap();
+    // The panel's pick alone changes the cached menu.
+    app.ui.selected_path = None;
+    let unselected = crate::menus::facts::key(&app);
+    for path in ["Saved", "work"] {
+        app.ui.selected_path = Some(path.into());
+        assert!(crate::menus::is_enabled(&app, "edit.cut"), "{path}");
+        assert_ne!(crate::menus::facts::key(&app), unselected, "{path}");
+    }
     let ctx = app.ctx().clone();
     crate::menus::invoke(&mut app, &ctx, "edit.cut", json!({})).unwrap();
     assert_eq!(alpha(&app), 0.0, "Cut takes the layer's pixels as before");
@@ -89,6 +101,8 @@ fn clear_with_a_selection_empties_the_selected_pixels() {
     let mut app = app();
     app.run("select.all", json!({})).unwrap();
     app.ui.selected_path = Some("work".into());
+    // A plain step, which an action file can hold and which needs a selection when it is played.
+    assert!(app.with_mask_target("edit.clear", json!({})).get("wholeLayer").is_none());
     clear(&mut app);
     assert!(has_work_path(&app));
     assert_eq!(alpha(&app), 0.0);
