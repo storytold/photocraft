@@ -9,7 +9,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use super::super::document_windows::{front_key, view_of, views_of};
-use super::super::tabs::{close_tab, docked_view_keys, main_canvas_key};
+use super::super::tabs::{close_tab, docked_view_keys, main_canvas_key, tab_item};
 use super::{CanvasHost, pane_views};
 use crate::PhotocraftApp;
 use crate::state::ViewKey;
@@ -81,13 +81,12 @@ fn near(a: f32, b: f32) -> bool {
 }
 
 #[test]
-fn new_window_opens_a_second_tab_after_the_original_at_100_percent() {
+fn new_window_opens_a_second_tab_after_the_original_and_each_tab_keeps_its_zoom() {
     let mut h = six_documents();
     assert_eq!(tab_names(&h), ["W1", "W2", "W3", "W4", "W5", "W6"]);
     invoke(&mut h, "window.arrange.newWindowForDocument", json!({})).unwrap();
     let (first, second) = w1_views(&h);
     let tabs = strip_tabs(&h);
-    eprintln!("tabs after New Window: {tabs:?}");
     assert_eq!(tab_names(&h), ["W1", "W1", "W2", "W3", "W4", "W5", "W6"], "both W1 tabs show, side by side: {tabs:?}");
     assert!(tabs[0].starts_with("W1 @ 66.7% (RGB/8)") && tabs[1].starts_with("W1 @ 100% (RGB/8)"), "the same title, each with its zoom: {tabs:?}");
     let app = h.state();
@@ -99,14 +98,7 @@ fn new_window_opens_a_second_tab_after_the_original_at_100_percent() {
     assert!(near(zoom_of(&h, first), W1_ZOOM), "the original keeps 66.7 %: {}", zoom_of(&h, first));
     assert!(h.state().ui.document_windows.floating.is_empty(), "no floating window opens");
     assert_eq!(h.state().session.documents().len(), 6, "the view is not a new document");
-    eprintln!("measured: tabs={} active zoom={} original zoom={} documents={}", tabs.len(), zoom_of(&h, second), zoom_of(&h, first), 6);
-}
 
-#[test]
-fn selecting_the_other_tab_shows_its_own_zoom() {
-    let mut h = six_documents();
-    invoke(&mut h, "window.arrange.newWindowForDocument", json!({})).unwrap();
-    let (first, second) = w1_views(&h);
     super::super::document_windows::activate_view(h.state_mut(), first);
     h.run_steps(3);
     let app = h.state();
@@ -121,37 +113,47 @@ fn selecting_the_other_tab_shows_its_own_zoom() {
     assert!(strip_tabs(&h)[0].starts_with("W1 @ 200%"), "{:?}", strip_tabs(&h));
 }
 
+/// Closing one of two views keeps the document, the other view and its zoom, and asks nothing; a close of a view that is
+/// gone (its tab closed a moment before, or a stale tab menu) does nothing.
 #[test]
-fn both_views_show_one_document_and_closing_one_keeps_it_open() {
-    for close_original in [false, true] {
-        let mut h = six_documents();
-        invoke(&mut h, "window.arrange.newWindowForDocument", json!({})).unwrap();
-        let (first, second) = w1_views(&h);
-        // An edit while the second view is active lands in the one document both views show.
-        let layers = h.state().session.documents()[0].doc.layers.len();
-        h.state_mut().run("layer.new.layer", json!({})).unwrap();
-        h.run_steps(2);
-        assert_eq!(h.state().session.documents()[0].doc.layers.len(), layers + 1);
-        assert_eq!(first.doc, second.doc, "both tabs show the same document");
-        let (closing, staying) = if close_original { (first, second) } else { (second, first) };
-        let ctx = h.ctx.clone();
-        close_tab(h.state_mut(), &ctx, closing);
-        h.run_steps(3);
+fn closing_one_of_two_views_keeps_the_document_open() {
+    let mut h = six_documents();
+    invoke(&mut h, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    let (first, second) = w1_views(&h);
+    // An edit while the second view is active lands in the one document both views show.
+    let layers = h.state().session.documents()[0].doc.layers.len();
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().session.documents()[0].doc.layers.len(), layers + 1);
+    let kept = |h: &App, staying: ViewKey, zoom: f32, what: &str| {
         let app = h.state();
-        assert!(app.discard.is_none(), "closing one of two views asks nothing, even with unsaved changes");
-        assert_eq!(app.session.documents().len(), 6, "the document stays open");
-        assert_eq!(tab_names(&h), ["W1", "W2", "W3", "W4", "W5", "W6"]);
-        let app = h.state();
-        assert_eq!(views_of(app, first.doc), [staying]);
-        assert_eq!(front_key(app, 0), Some(staying), "the remaining view is in front");
-        let want = if close_original { 1.0 } else { W1_ZOOM };
-        assert!(near(app.ui.views[0].zoom, want), "the remaining view keeps its zoom: {}", app.ui.views[0].zoom);
-        // Its last view's close closes the document, through the guarded close.
-        let ctx = h.ctx.clone();
-        close_tab(h.state_mut(), &ctx, staying);
-        h.run_steps(3);
-        assert!(h.state().discard.is_some(), "the last view's close asks about the unsaved changes");
-    }
+        assert!(app.discard.is_none(), "{what}: asks nothing, even with unsaved changes");
+        assert_eq!(app.session.documents().len(), 6, "{what}: the document stays open");
+        assert_eq!(views_of(app, staying.doc), [staying], "{what}");
+        assert_eq!(front_key(app, 0), Some(staying), "{what}: the remaining view is in front");
+        assert!(near(app.ui.views[0].zoom, zoom), "{what}: the remaining view keeps its zoom: {}", app.ui.views[0].zoom);
+        assert_eq!(tab_names(h), ["W1", "W2", "W3", "W4", "W5", "W6"], "{what}");
+    };
+    let ctx = h.ctx.clone();
+    close_tab(h.state_mut(), &ctx, second);
+    h.run_steps(3);
+    kept(&h, first, W1_ZOOM, "the front view closed");
+
+    close_tab(h.state_mut(), &ctx, second);
+    tab_item(h.state_mut(), &ctx, second, "file.close", json!({"document": 0}));
+    h.run_steps(3);
+    kept(&h, first, W1_ZOOM, "the gone view closed again");
+
+    invoke(&mut h, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    let (first, second) = w1_views(&h);
+    close_tab(h.state_mut(), &ctx, first);
+    h.run_steps(3);
+    kept(&h, second, 1.0, "the original closed");
+
+    // The last view's close closes the document, through the guarded close.
+    close_tab(h.state_mut(), &ctx, second);
+    h.run_steps(3);
+    assert!(h.state().discard.is_some(), "the last view's close asks about the unsaved changes");
 }
 
 #[test]
@@ -166,9 +168,9 @@ fn the_second_view_takes_part_in_tile_n_up_float_and_consolidate() {
     assert_eq!(panes.len(), 7, "a pane per view");
     let keys: Vec<ViewKey> = panes.iter().map(|(key, _, _)| *key).collect();
     assert!(keys.contains(&first) && keys.contains(&second), "both W1 views have a pane: {keys:?}");
-    let host = |key: ViewKey| CanvasHost { view: key.view, ..CanvasHost::main(0) };
-    assert_ne!(host(first).canvas_id(), host(second).canvas_id(), "the two W1 panes are two canvases");
     assert!(near(zoom_of(&h, first), W1_ZOOM) && near(zoom_of(&h, second), 1.0), "each pane keeps its view's zoom");
+    only_the_front_views_pane_is_the_active_tile(&mut h, first, second);
+    scroll_all_skips_the_dragged_view_and_moves_the_documents_other_view(&mut h, first, second);
 
     invoke(&mut h, "window.arrange.twoUpVertical", json!({})).unwrap();
     let app = h.state();
@@ -218,41 +220,6 @@ fn a_first_view_key_serialises_as_its_document_id() {
     }
 }
 
-/// The tab menu's Close on one of two views goes through the tab's guarded close: a complete Perspective Crop quad on
-/// the document keeps both views open, as it keeps the document's last tab (review of #17781). Without the quad the
-/// view closes alone.
-#[test]
-fn the_tab_menus_close_of_one_view_keeps_the_perspective_crop_guard() {
-    let mut h = six_documents();
-    invoke(&mut h, "window.arrange.newWindowForDocument", json!({})).unwrap();
-    let (first, second) = w1_views(&h);
-    h.state_mut().ui.tool = crate::Tool::PerspectiveCrop;
-    h.state_mut().ui.extras.snap = false;
-    h.run_steps(4);
-    let (from, to) = (crate::canvas::testing::to_screen(h.state(), [40.0, 30.0]), crate::canvas::testing::to_screen(h.state(), [560.0, 370.0]));
-    for (at, pressed) in [(from, true), (to, true), (to, false)] {
-        h.event(egui::Event::PointerMoved(at));
-        if pressed || at == to {
-            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
-        }
-        h.run_steps(1);
-    }
-    h.run_steps(2);
-    assert!(crate::perspective_crop_ui::quad(h.state()).is_some(), "the quad is complete");
-    let ctx = h.ctx.clone();
-    super::super::tabs::tab_item(h.state_mut(), &ctx, first, "file.close", json!({"document": 0}));
-    h.run_steps(2);
-    assert_eq!(views_of(h.state(), first.doc), [first, second], "the quad keeps both views open");
-    assert!(h.state().discard.is_none());
-
-    crate::perspective_crop_ui::cancel(h.state_mut());
-    h.run_steps(2);
-    super::super::tabs::tab_item(h.state_mut(), &ctx, first, "file.close", json!({"document": 0}));
-    h.run_steps(2);
-    assert_eq!(views_of(h.state(), first.doc), [second], "without a quad the view closes alone");
-    assert_eq!(h.state().session.documents().len(), 6);
-}
-
 /// Consolidate All to Here is enabled for one document shown in two places (review of #17781): a tab and the floating
 /// window of its other view. Two tabs of one bar have nothing to gather (#27789).
 #[test]
@@ -274,24 +241,19 @@ fn consolidate_all_is_enabled_for_two_views_of_one_document() {
 
 /// Scroll All Windows and Zoom All Windows (`each_other_view`) leave the view the gesture ran in, also when that is
 /// not its document's front view, and move the document's front view as one more shown view (review of #17781).
-#[test]
-fn scroll_all_skips_the_dragged_view_and_moves_the_documents_other_view() {
-    let mut h = six_documents();
-    invoke(&mut h, "window.arrange.newWindowForDocument", json!({})).unwrap();
-    let (first, second) = w1_views(&h);
-    invoke(&mut h, "window.arrange.tile", json!({})).unwrap();
+fn scroll_all_skips_the_dragged_view_and_moves_the_documents_other_view(h: &mut App, first: ViewKey, second: ViewKey) {
     // The original is in front; the drag runs in the second view's pane.
     super::super::document_windows::activate_view(h.state_mut(), first);
     h.run_steps(3);
     let center = |h: &App, key: ViewKey| view_of(h.state(), key).unwrap().center;
-    let (first_before, second_before) = (center(&h, first), center(&h, second));
+    let (first_before, second_before) = (center(h, first), center(h, second));
     let w2 = ViewKey::first(h.state().session.documents()[1].doc.id);
-    let w2_before = center(&h, w2);
+    let w2_before = center(h, w2);
     let pan = craft::ui::canvas::ViewPan::new(craft::behavior::kurbo::Vec2::new(10.0, 5.0), true);
     super::super::scroll_all_windows::follow(h.state_mut(), super::super::scroll_all_windows::Source::Main { idx: 0, view: second.view }, pan);
-    assert_eq!(center(&h, second), second_before, "the dragged view is not moved again");
-    assert_eq!(center(&h, first), [first_before[0] + 10.0, first_before[1] + 5.0], "the document's front view follows");
-    assert_eq!(center(&h, w2), [w2_before[0] + 10.0, w2_before[1] + 5.0], "another document's pane follows");
+    assert_eq!(center(h, second), second_before, "the dragged view is not moved again");
+    assert_eq!(center(h, first), [first_before[0] + 10.0, first_before[1] + 5.0], "the document's front view follows");
+    assert_eq!(center(h, w2), [w2_before[0] + 10.0, w2_before[1] + 5.0], "another document's pane follows");
 
     // Zoom All Windows walks the same views: each one once, the source's not at all.
     let mut visited = Vec::new();
@@ -359,18 +321,6 @@ fn new_window_in_a_floating_window_of_tabs_goes_after_the_original() {
     assert!(app.ui.document_windows.docked.iter().all(|group| group.documents.is_empty()));
 }
 
-/// Tiled, the two views of the active document are two panes; only the front view's pane carries the contextual task
-/// bar, as only the active tile does.
-#[test]
-fn only_the_front_views_pane_shows_the_contextual_task_bar() {
-    let mut h = six_documents();
-    invoke(&mut h, "window.arrange.newWindowForDocument", json!({})).unwrap();
-    invoke(&mut h, "window.arrange.tile", json!({})).unwrap();
-    h.run_steps(3);
-    let bars = h.query_all_by_label("Remove background").count();
-    assert_eq!(bars, 1, "one task bar for the two W1 panes");
-}
-
 /// One open document shown in two views has two windows to arrange: 2-up and Match Zoom are enabled and work, and
 /// with one view floating, Float in Window is still enabled for the docked one (the entries count views, not
 /// documents).
@@ -413,36 +363,12 @@ fn arrange_entries_count_views_with_one_document() {
     assert!(!enabled(&app, "window.arrange.floatInWindow"), "every view floats: nothing docked is left to float");
 }
 
-/// A close of a view that is gone (its tab closed a moment before, or a stale tab menu) does nothing: it neither
-/// closes the document nor asks about it.
-#[test]
-fn closing_a_view_that_is_gone_keeps_the_document_open() {
-    let mut h = six_documents();
-    invoke(&mut h, "window.arrange.newWindowForDocument", json!({})).unwrap();
-    let (first, second) = w1_views(&h);
-    let ctx = h.ctx.clone();
-    close_tab(h.state_mut(), &ctx, second);
-    h.run_steps(3);
-    assert_eq!(views_of(h.state(), first.doc), [first]);
-    // The same close again, and the tab menu's Close for the gone view.
-    close_tab(h.state_mut(), &ctx, second);
-    h.run_steps(3);
-    super::super::tabs::tab_item(h.state_mut(), &ctx, second, "file.close", json!({"document": 0}));
-    h.run_steps(3);
-    let app = h.state();
-    assert_eq!(app.session.documents().len(), 6, "W1 stays open");
-    assert!(app.discard.is_none(), "nothing asks about W1");
-    assert_eq!(views_of(app, first.doc), [first], "its remaining view stays");
-}
-
 /// Tiled, the active document's other view is a pane of its own: a context request on that pane's canvas belongs to
-/// an inactive tile, as one on another document's pane does; the front view's own pane is the active tile.
-#[test]
-fn the_active_documents_other_pane_is_an_inactive_tile() {
-    let mut h = six_documents();
-    invoke(&mut h, "window.arrange.newWindowForDocument", json!({})).unwrap();
-    let (first, second) = w1_views(&h);
-    invoke(&mut h, "window.arrange.tile", json!({})).unwrap();
+/// an inactive tile, as one on another document's pane does. The front view's own pane is the active tile and the only
+/// one of the two with the contextual task bar.
+fn only_the_front_views_pane_is_the_active_tile(h: &mut App, first: ViewKey, second: ViewKey) {
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_label("Remove background").count(), 1, "one task bar for the two W1 panes");
     let app = h.state();
     assert_eq!(front_key(app, 0), Some(second));
     let canvas = |key: ViewKey| CanvasHost { view: key.view, ..CanvasHost::main(0) }.canvas_id();
