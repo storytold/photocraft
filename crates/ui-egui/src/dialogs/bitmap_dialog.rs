@@ -43,8 +43,9 @@ fn input_resolution(app: &PhotocraftApp) -> f64 {
 /// Open defaults: Output starts at the document's resolution (Input, as in Photoshop), Custom
 /// Pattern at the Patterns panel's pattern.
 pub(crate) fn defaults(app: &PhotocraftApp, f: &mut DialogFields) {
-    // A single draw belongs to the dialog, including every preview and the final conversion.
-    f.set("seed", FieldValue::Number(f64::from(photocraft_engine::filters_ext::fresh_seed())));
+    // One draw for this opening: every preview and OK show the same grain, and a recorded step does not keep it.
+    let seed = photocraft_engine::filters_ext::fresh_seed();
+    f.set(photocraft_engine::mode_cmds::BITMAP_DIALOG_SEED, FieldValue::Number(f64::from(seed)));
     f.set("resolution", FieldValue::Number(input_resolution(app)));
     match photocraft_engine::pattern_cmds::resolve(&app.session, "") {
         Some(p) => f.set("pattern", FieldValue::Text(p.id.to_string())),

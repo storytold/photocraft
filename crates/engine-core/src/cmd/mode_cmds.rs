@@ -865,9 +865,23 @@ fn custom_pattern_map(s: &Session, cmd: &str, p: &Value) -> Result<(Vec<f32>, us
     Ok((map, pat.width as usize, pat.height as usize))
 }
 
+/// The grain seed the Bitmap dialog draws when it opens, so that OK applies the dots its preview shows. It belongs to
+/// that one conversion: a recorded step drops it ([`forget_bitmap_dialog_seed`]), while a caller's own `seed` stays.
+pub const BITMAP_DIALOG_SEED: &str = "__seed";
+
+/// Drops the dialog's grain seed from a step's `params`, so each replay draws a new grain, as each conversion does.
+pub(crate) fn forget_bitmap_dialog_seed(id: &str, params: &mut Value) {
+    if id == "image.mode.bitmap"
+        && let Some(object) = params.as_object_mut()
+    {
+        object.remove(BITMAP_DIALOG_SEED);
+    }
+}
+
 fn bitmap(s: &mut Session, p: &Value) -> Result<Value> {
-    let seed = match p.get("seed") {
-        None | Some(Value::Null) => crate::filters_ext::fresh_seed(),
+    let given = |key: &str| p.get(key).filter(|value| !value.is_null());
+    let seed = match given("seed").or_else(|| given(BITMAP_DIALOG_SEED)) {
+        None => crate::filters_ext::fresh_seed(),
         Some(value) => value
             .as_f64()
             .filter(|n| n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(n))
