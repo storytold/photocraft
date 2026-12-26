@@ -28,6 +28,9 @@ fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
     app.sync_views();
+    // Each line is the drag's own, not pulled onto the ones before it, whose task bar would take its press.
+    app.ui.extras.snap = false;
+    app.ui.panels.context_task_bar = false;
     app.ui.tool = Tool::Line;
     app
 }
@@ -52,35 +55,24 @@ fn line(app: &PhotocraftApp) -> ([f64; 2], [f64; 2], photocraft_doc::vector::Pat
     }
 }
 
-/// The measured ⇧-drags end where Photoshop ends them.
+/// ⇧ held from the press ends the measured drags where the reference application ends them, up-left, up-right and
+/// down-left ones mirrored, and ⇧ pressed after the start gives the same line.
 #[test]
-fn shift_drags_end_where_photoshop_ends_them() {
+fn shift_snaps_the_line_in_every_direction() {
+    let mut app = app();
+    let mirrored = [([200.0, 180.0], [280.0, 180.0]), ([520.0, 100.0], [520.0, 180.0]), ([380.0, 100.0], [399.5, 100.0]), ([200.0, 310.0], [200.0, 299.5])];
+    let mut shift_drag = |to, at_press| {
+        // A pixel layer active: ⇧ at the press on a line would add to it (#13250).
+        app.run("layer.new.layer", json!({})).unwrap();
+        drag(&mut app, START, to, at_press, Modifiers::SHIFT);
+        line(&app)
+    };
     for (to, want) in CASES {
-        let mut app = app();
-        drag(&mut app, START, to, Modifiers::SHIFT, Modifiers::SHIFT);
-        let (from, end, _) = line(&app);
-        assert_eq!([from, end], want, "⇧-drag 400,300 → {to:?}");
+        let held = shift_drag(to, Modifiers::SHIFT);
+        assert_eq!([held.0, held.1], want, "⇧-drag 400,300 → {to:?}");
+        assert_eq!(shift_drag(to, Modifiers::NONE), held, "⇧ at the press or after it, → {to:?}");
     }
-}
-
-/// ⇧ pressed after the drag started constrains the line as ⇧ held from the press does.
-#[test]
-fn shift_pressed_after_the_start_gives_the_same_line() {
-    for (to, _) in CASES {
-        let mut held = app();
-        drag(&mut held, START, to, Modifiers::SHIFT, Modifiers::SHIFT);
-        let mut later = app();
-        drag(&mut later, START, to, Modifiers::NONE, Modifiers::SHIFT);
-        assert_eq!(line(&held), line(&later), "⇧ at the press or after it, → {to:?}");
-    }
-}
-
-/// Up-left, up-right and down-left drags snap the same way, mirrored.
-#[test]
-fn shift_snaps_every_direction() {
-    for (to, want) in [([200.0, 180.0], [280.0, 180.0]), ([520.0, 100.0], [520.0, 180.0]), ([380.0, 100.0], [399.5, 100.0]), ([200.0, 310.0], [200.0, 299.5])] {
-        let mut app = app();
-        drag(&mut app, START, to, Modifiers::SHIFT, Modifiers::SHIFT);
-        assert_eq!(line(&app).1, want, "⇧-drag 400,300 → {to:?}");
+    for (to, want) in mirrored {
+        assert_eq!(shift_drag(to, Modifiers::SHIFT).1, want, "⇧-drag 400,300 → {to:?}");
     }
 }

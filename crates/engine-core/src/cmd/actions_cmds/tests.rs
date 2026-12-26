@@ -515,6 +515,25 @@ fn recording_folds_wrapped_move_tool_nudges() {
     );
 }
 
+/// The Frame tool's arrow keys name `nest: false`, which keeps a smart object's pixels: their run folds too, apart from
+/// nudges without it, which can draw the object anew on playback.
+#[test]
+fn recording_folds_nudges_that_keep_their_pixels() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 24, "height": 24, "background": "transparent"})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Target"})).unwrap();
+    s.execute("actions.record", json!({"name": "Nudge"})).unwrap();
+    for dx in [1, 2] {
+        s.execute("layer.translate", json!({"dx": dx, "dy": 0, "nest": false, "coalesce": "nudge:1"})).unwrap();
+    }
+    s.execute("layer.translate", json!({"dx": 1, "dy": 0, "coalesce": "nudge:1"})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    assert_eq!(
+        s.actions().list.actions()[0].steps,
+        [ActionStep::new("layer.translate", json!({"dx": 3.0, "dy": 0.0, "nest": false})), ActionStep::new("layer.translate", json!({"dx": 1.0, "dy": 0.0}))]
+    );
+}
+
 /// Each nudge moves by whole pixels, so two 0.6 px steps fold into the 2 px they moved, not 1.2.
 #[test]
 fn folded_nudges_add_whole_pixel_steps() {
@@ -1530,12 +1549,12 @@ fn arrange_that_cannot_move_is_a_noop_in_playback() {
     s.execute("layer.select", json!({"layer": a})).unwrap();
     s.execute("layer.groupLayers", json!({})).unwrap();
     s.execute("layer.new.layer", json!({"name": "B"})).unwrap();
-    let cmds = [("layer.arrange.bringForward", 1), ("layer.arrange.bringToFront", 1), ("layer.arrange.sendBackward", -1), ("layer.arrange.sendToBack", -1)];
+    let cmds = ["layer.arrange.bringForward", "layer.arrange.bringToFront", "layer.arrange.sendBackward", "layer.arrange.sendToBack"];
     let ids: Vec<_> = s.active().unwrap().doc.walk().into_iter().map(|(_, _, l)| l.id).collect();
     let bg = crate::background_cmds::background_id(&s.active().unwrap().doc);
     for id in ids.into_iter().filter(|id| Some(*id) != bg) {
-        for (cmd, dir) in cmds {
-            let at_end = super::super::ops::arrange_at_end(&s.active().unwrap().doc, id, dir);
+        for cmd in cmds {
+            let at_end = noop_step(&s, cmd, &json!({"layer": id.0}));
             let history = s.active().unwrap().history.past_len();
             let ran = s.execute(cmd, json!({"layer": id.0}));
             if at_end {
