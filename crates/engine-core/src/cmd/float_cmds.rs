@@ -472,8 +472,15 @@ fn keeps_floating(id: &str) -> bool {
             | "brush.mixer.sample"
             | "brush.mixer.load"
             | "brush.mixer.clean"
+            // Reorders the open documents: a tab dragged along the strip, a floating window docked last (#26018).
+            | "document.move"
+            // Shadows/Highlights settings files: Load… and Save… read and write a file, not a document.
+            | "shadowsHighlights.presets.save"
+            | "shadowsHighlights.presets.load"
             // Hide Symmetry only hides the axis on the canvas (#17380).
             | "paint.symmetryHide"
+            // The key left of 1 only changes which channels the canvas shows (#29289).
+            | "channel.toggleColors"
             // AI Blend into Scene has no AI service to run it yet: it refuses and changes nothing (#19634).
             // Drop the piece for it once a service can take the job.
             | "layer.blendIntoScene"
@@ -535,6 +542,14 @@ pub(crate) fn before_command(s: &mut Session, id: &str) -> Result<Option<Value>>
 pub(crate) fn before_dispatch(s: &mut Session, id: &str, spec: &CommandSpec, params: &Value) -> Result<Option<Value>> {
     // Artboard from Group run on a layer it doesn't convert (or one not there) changes nothing, so the piece stays (#14560).
     if id == "layer.new.artboardFromGroup" && crate::artboard_cmds::from_group_does_nothing(s, params) {
+        return Ok(None);
+    }
+    // Load Selection of a group's transparency (not an artboard's) loads nothing, so the piece stays (#17050).
+    if id == "select.loadSelection" && drops_for(s, id) && crate::channel_cmds::loads_nothing(s, params) {
+        return Ok(None);
+    }
+    // Arrange Slice with the slice already at that end changes nothing, so the piece stays too.
+    if crate::slice_cmds::arrange_does_nothing(s, id, params) {
         return Ok(None);
     }
     if drops_for(s, id) {

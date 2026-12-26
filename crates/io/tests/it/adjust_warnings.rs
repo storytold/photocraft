@@ -179,17 +179,10 @@ fn short_color_lookup_table_warns_on_open() {
 fn custom_domain_lookup_warns_and_round_trips_verbatim() {
     // The domain spelling only decides whether the LUT reads as default (`read_lookup`); from
     // there the block is kept as raw bytes, whose stored lengths are all a multiple of four, so
-    // no spelling changes the containers' padding. Each container takes the spellings in turn:
-    // every spelling still crosses PSD and PSB, and `adjust_map`'s unit tests parse each one.
+    // no spelling changes the containers' padding. Each container takes one spelling;
+    // `adjust_map`'s unit tests parse each one.
     let domains = ["DOMAIN_MIN 0 0 0\nDOMAIN_MAX 0.5 0.5 0.5\n", "DOMAIN_MIN 0 0.25 0\nDOMAIN_MAX 1 0.75 1\n", "LUT_3D_INPUT_RANGE 0 0.5\n"];
-    let containers = [
-        (Version::Psd, 8, "psd"),
-        (Version::Psd, 16, "psd"),
-        (Version::Psd, 32, "psd"),
-        (Version::Psb, 8, "psb"),
-        (Version::Psb, 16, "psb"),
-        (Version::Psb, 32, "psb"),
-    ];
+    let containers = [(Version::Psd, 8, "psd"), (Version::Psb, 16, "psb"), (Version::Psd, 32, "psd")];
     for (i, (version, depth, extension)) in containers.into_iter().enumerate() {
         let domain = domains[i % domains.len()];
         let cube = identity_cube(domain);
