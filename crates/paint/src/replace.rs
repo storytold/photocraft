@@ -63,7 +63,7 @@ pub struct ReplaceSettings {
     pub mode: ReplaceMode,
     pub sampling: Sampling,
     pub limits: Limits,
-    /// 0..1 (max per-channel RGB distance).
+    /// 0..1: the largest channel rise plus the largest drop from the sampled RGB colour (`dist`).
     pub tolerance: f32,
     /// Whether [`ReplaceSettings::tolerance`] follows the pen pressure, dab by dab.
     pub tolerance_control: ToleranceControl,
@@ -106,8 +106,14 @@ mod replace_stroke_end_tests;
 #[path = "replace_tolerance_pressure_tests.rs"]
 mod replace_tolerance_pressure_tests;
 
+/// How far a colour is from the sampled one, on the scale of the Tolerance: the largest rise of a
+/// channel plus the largest drop, as the reference measures (#33074). Channels that all move the
+/// same way give the largest single change.
 fn dist(a: &[f32; 4], b: [f32; 3]) -> f32 {
-    (a[0] - b[0]).abs().max((a[1] - b[1]).abs()).max((a[2] - b[2]).abs())
+    let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let rise = d.iter().fold(0.0f32, |m, v| m.max(*v));
+    let drop = d.iter().fold(0.0f32, |m, v| m.max(-*v));
+    rise + drop
 }
 
 /// Replace colours along a stroke. Returns the damaged rectangle, or an error for a stroke too large to run.

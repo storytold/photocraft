@@ -828,9 +828,12 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             src_layer.duplicate()
         };
-        // A dragged Background arrives as an ordinary layer (the destination keeps its own).
+        // A Background arrives as an ordinary layer (the destination keeps its own). Duplicate Layer (`centerOutside`)
+        // keeps its name, also among several layers (#32915); a drag was not measured.
         if sdoc.is_background(*id) {
-            l.name = ddoc.next_layer_name("Layer");
+            if !flag("centerOutside") {
+                l.name = ddoc.next_layer_name("Layer");
+            }
             l.locks = Default::default();
         }
         copies.layers.push(l);
