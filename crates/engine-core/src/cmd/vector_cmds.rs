@@ -94,8 +94,8 @@ use shape::{
     shape_rasterize,
 };
 pub use shape::{
-    line_end_dragged, line_frame_min_size, line_frame_scale, line_frame_size, line_side_dragged, line_sides, preview_shape_stroke, refresh_shape,
-    shape_path, transform_shape, translate_vectors,
+    line_end_dragged, line_frame_min_size, line_frame_scale, line_frame_size, line_side_dragged, line_sides, preview_shape_stroke, refresh_shape, shape_path,
+    transform_shape, translate_vectors,
 };
 pub(crate) use shape::{map_path, map_shape, shift_shape, translate_vectors_wrapped};
 pub use shape::{shape_attributes_paste_refusal, shape_look_locked};

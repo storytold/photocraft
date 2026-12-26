@@ -291,8 +291,11 @@ fn a_line_side_drag_makes_the_line_thicker() {
     for (arrow, handle, dragged_to, weight) in [(true, [487.0, 377.0], [473.0, 404.0], 30.1), (false, [495.5, 359.0], [486.5, 377.0], 40.1)] {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
-        app.run("shape.create", json!({"kind": "line", "from": [400, 300], "to": [600, 400], "weight": 20, "arrowEnd": arrow, "arrowWidth": 60, "arrowLength": 40}))
-            .unwrap();
+        app.run(
+            "shape.create",
+            json!({"kind": "line", "from": [400, 300], "to": [600, 400], "weight": 20, "arrowEnd": arrow, "arrowWidth": 60, "arrowLength": 40}),
+        )
+        .unwrap();
         app.ui.tool = Tool::Line;
         app.run("view.fitOnScreen", json!({})).unwrap();
         testing::frame(&mut app);
