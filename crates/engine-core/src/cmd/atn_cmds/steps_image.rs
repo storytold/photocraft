@@ -107,13 +107,16 @@ pub(super) fn transform_to(id: &str, p: &Value) -> Option<Descriptor> {
     if given("withBackground") && p["withBackground"] != json!(false) {
         return None;
     }
-    // `keepRadii` (a size typed in Properties) has no field either: a replay would scale the corners. Only
-    // `edit.transform` reads it; `select.transformSelection` has no radii and exports as it did.
-    if id == "edit.transform" && given("keepRadii") && p["keepRadii"] != json!(false) {
-        return None;
-    }
     // Skew and warp still have no descriptor mapping (#7517, #7518, #7519).
     let nonzero = |k: &str| p.get(k).is_some_and(|v| !v.is_null() && v.as_f64() != Some(0.0));
+    // `keepRadii` (a size typed in Properties) has no field either: a replay would scale the corners. Only
+    // `edit.transform` reads it, and only for a new size: `select.transformSelection` has no radii, and a move alone
+    // (no scale other than 100 %, no rotation) draws nothing anew, so both export as they did.
+    let unscaled = |k: &str| !given(k) || p[k].as_f64() == Some(100.0);
+    let moves_only = unscaled("scaleX") && unscaled("scaleY") && !nonzero("rotate");
+    if id == "edit.transform" && given("keepRadii") && p["keepRadii"] != json!(false) && !moves_only {
+        return None;
+    }
     if nonzero("skewX") || nonzero("skewY") || ["warp", "style", "mesh", "grid"].iter().any(|k| given(k)) {
         return None;
     }

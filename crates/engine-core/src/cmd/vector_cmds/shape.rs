@@ -502,14 +502,21 @@ pub fn transform_shape(sh: &mut ShapeLayer, a: &Affine) {
     sh.psd_raw = None;
 }
 
-/// The corner radii of a layer that is a live rectangle and has the outline they give. A stretched one has corners that no
-/// radius describes, and one with more outlines would lose them in a new drawing.
+/// The corner radii of a layer that is a live rectangle and has the outline they give: every anchor and both control
+/// points of every knot lie within 0.1 px of a knot of the drawing. A stretched one has corners that no radius
+/// describes, and one with more outlines would lose them in a new drawing.
 pub(crate) fn corner_radii(layer: &Layer) -> Option<[f64; 4]> {
     let LayerContent::Shape(ShapeLayer { live: Some(live @ LiveShape::Rect { radii, .. }), path, .. }) = &layer.content else { return None };
     let [outline] = path.subpaths.as_slice() else { return None };
     let drawn = vector::shapes::live_path(live);
-    // A file holds rounded positions, and can start at another corner.
-    let near = |a: &photocraft_doc::Knot| drawn.subpaths.iter().flat_map(|s| &s.knots).any(|b| (a.anchor.x - b.anchor.x).hypot(a.anchor.y - b.anchor.y) < 0.1);
+    let close = |a: photocraft_geom::Point, b: photocraft_geom::Point| (a.x - b.x).hypot(a.y - b.y) < 0.1;
+    // A file holds rounded positions, can start at another corner and can run the other way round.
+    let near = |a: &photocraft_doc::Knot| {
+        drawn.subpaths.iter().flat_map(|s| &s.knots).any(|b| {
+            close(a.anchor, b.anchor)
+                && ((close(a.in_ctrl, b.in_ctrl) && close(a.out_ctrl, b.out_ctrl)) || (close(a.in_ctrl, b.out_ctrl) && close(a.out_ctrl, b.in_ctrl)))
+        })
+    };
     outline.knots.iter().all(near).then_some(*radii)
 }
 

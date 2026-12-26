@@ -126,12 +126,12 @@ fn only_the_transformed_shapes_keep_their_radii() {
 fn a_move_alone_keeps_the_stored_outline() {
     let mut h = harness(true);
     let id = h.state().session.active().unwrap().active_layer.unwrap();
-    // The anchors are those of a fresh drawing, a control point is not: a redraw would show.
+    // The anchors and the control points are within 0.1 px of a fresh drawing's, yet not the same: a redraw would show.
     h.state_mut()
         .session
         .edit("bend", |doc, _| {
             let LayerContent::Shape(shape) = &mut doc.layer_mut(id).unwrap().content else { panic!("a shape layer") };
-            shape.path.subpaths[0].knots[1].out_ctrl.x += 3.0;
+            shape.path.subpaths[0].knots[1].out_ctrl.x += 0.05;
             Ok(())
         })
         .unwrap();
@@ -144,4 +144,26 @@ fn a_move_alone_keeps_the_stored_outline() {
     let kept = moved(&mut h, true);
     assert_eq!(kept, moved(&mut h, false), "a move is not a new size");
     assert_ne!(kept.path, photocraft_vector::shapes::live_path(&kept.live.unwrap()), "not drawn anew");
+}
+
+#[test]
+fn a_bent_outline_scales_as_before() {
+    let mut h = harness(true);
+    let id = h.state().session.active().unwrap().active_layer.unwrap();
+    // The anchors are those of a fresh drawing, a control point is 3 px off: no radius describes this corner.
+    h.state_mut()
+        .session
+        .edit("bend", |doc, _| {
+            let LayerContent::Shape(shape) = &mut doc.layer_mut(id).unwrap().content else { panic!("a shape layer") };
+            shape.path.subpaths[0].knots[1].out_ctrl.x += 3.0;
+            Ok(())
+        })
+        .unwrap();
+    let wider = |h: &mut H, keep: bool| {
+        h.state_mut().run("edit.transform", json!({"scaleX": 200, "scaleY": 200, "keepRadii": keep})).unwrap();
+        let after = shape(h);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        after
+    };
+    assert_eq!(wider(&mut h, true), wider(&mut h, false));
 }
