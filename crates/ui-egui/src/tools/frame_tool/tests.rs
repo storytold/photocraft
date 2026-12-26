@@ -196,6 +196,41 @@ fn star_drag_previews_the_outline_it_commits() {
     }
 }
 
+/// A click that slips by up to 3 screen pixels makes no frame, whether it ends with a release or Escape; the limit
+/// follows the zoom (#33942).
+#[test]
+fn a_slipped_click_makes_no_frame() {
+    let cases = [
+        (1.0, [3., 3.], false),
+        (1.0, [5., 4.], true),
+        // The same distances on screen in a magnified and a reduced view.
+        (4.0, [2., 2.], true),
+        (0.5, [6., 6.], false),
+    ];
+    for (zoom, [w, h], makes) in cases {
+        for escape in [false, true] {
+            let mut app = app();
+            let v = &mut app.ui.views[0];
+            v.zoom = zoom;
+            v.center = [200., 150.];
+            v.clear_pending();
+            let steps = app.session.active().unwrap().history.past_len();
+            crate::canvas::testing::frame(&mut app);
+            let m = egui::Modifiers::NONE;
+            tool_event(&mut app, ToolEvent::Down { x: 200., y: 150., pressure: 1. }, m);
+            tool_event(&mut app, ToolEvent::Move { x: 200. + w, y: 150. + h, pressure: 1. }, m);
+            if escape {
+                crate::canvas::testing::key(&mut app, egui::Key::Escape, m);
+            } else {
+                tool_event(&mut app, ToolEvent::Up { x: 200. + w, y: 150. + h }, m);
+            }
+            let frame = selected(&app).map(|l| l.frame.as_ref().unwrap().transform.m);
+            assert_eq!(frame, makes.then_some([w, 0., 0., h, 200., 150.]), "{w} x {h} at {zoom}, Escape: {escape}");
+            assert_eq!(app.session.active().unwrap().history.past_len(), steps + usize::from(makes), "{w} x {h} at {zoom}");
+        }
+    }
+}
+
 /// Dragging the Frame-target box's bottom-right corner resizes the frame as one step and creates no layer.
 #[test]
 fn markers_survive_release_and_handles_resize_the_frame_without_creating_another() {

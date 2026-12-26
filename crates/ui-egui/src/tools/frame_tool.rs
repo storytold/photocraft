@@ -210,10 +210,12 @@ pub(crate) struct FrameTool {
     image: Option<ImageMove>,
     content: Option<ContentPress>,
     next_gesture: GestureId,
+    /// Screen (device) pixels per document pixel in the view the frame is drawn in.
+    zoom: f64,
 }
 impl Default for FrameTool {
     fn default() -> Self {
-        Self { draw: ShapeDragTool::new(), moving: None, image: None, content: None, next_gesture: GestureId::new(1) }
+        Self { draw: ShapeDragTool::new(), moving: None, image: None, content: None, next_gesture: GestureId::new(1), zoom: 1.0 }
     }
 }
 impl FrameTool {
@@ -806,7 +808,7 @@ fn drag_options(f: &FrameToolUi) -> ShapeDragOptions {
 pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut FrameTool, _response: &ToolHostResponse) {
     for event in state.draw.take_events() {
         let ShapeDragEvent::Draw(EditEvent::Commit { after, .. }) = event else { continue };
-        make_frame(app, after.bounds());
+        make_frame(app, after.bounds(), state.zoom);
     }
 }
 
@@ -816,9 +818,19 @@ fn rounded_frame_rect(b: KRect) -> Option<[i64; 4]> {
     (r[2] > r[0] && r[3] > r[1]).then_some(r)
 }
 
-/// Makes a frame in the drawn box, around the active layer's image when the box overlaps it, and selects it.
-fn make_frame(app: &mut PhotocraftApp, b: KRect) {
-    let Some(r) = rounded_frame_rect(b) else { return };
+/// The shortest drag that makes a frame, in screen (device) pixels: a drawn box shorter than this both ways is a
+/// click that slipped.
+const MIN_DRAG: f64 = 4.0;
+
+/// Whether the box `r`, drawn at `zoom` screen pixels per document pixel, is large enough for a frame.
+fn drawn_on_purpose(r: [i64; 4], zoom: f64) -> bool {
+    let side = |from: i64, to: i64| (to.saturating_sub(from) as f64 * zoom).round();
+    side(r[0], r[2]).max(side(r[1], r[3])) >= MIN_DRAG
+}
+
+/// Makes a frame in the box drawn at `zoom`, around the active layer's image when the box overlaps it, and selects it.
+fn make_frame(app: &mut PhotocraftApp, b: KRect, zoom: f64) {
+    let Some(r) = rounded_frame_rect(b).filter(|r| drawn_on_purpose(*r, zoom)) else { return };
     let mut p = shape_params(app, r);
     match content_layer(app, r) {
         Ok(Some(id)) => p["layer"] = json!(id),
@@ -837,6 +849,14 @@ fn make_frame(app: &mut PhotocraftApp, b: KRect) {
             }
         }
         Err(e) => report(app, Err(e)),
+    }
+}
+
+impl FramePass<'_> {
+    /// Screen (device) pixels per document pixel in the view this pass runs on.
+    fn screen_zoom(&self, cx: &ToolContext<'_>) -> f64 {
+        let (zoom, ppp) = self.scope.with_app(|app| (f64::from(app.current_zoom()), f64::from(app.canvas_ppp())));
+        cx.space().map_or(zoom, |space| space.view.zoom * ppp)
     }
 }
 
@@ -932,6 +952,7 @@ impl CanvasTool for FramePass<'_> {
                 }
             });
         } else {
+            self.state.zoom = self.screen_zoom(cx);
             self.state.draw.release(pointer, cx);
         }
     }
@@ -944,6 +965,7 @@ impl CanvasTool for FramePass<'_> {
         // Escape while a frame is drawn makes it as drawn, as the reference application does (#13866); a drag still
         // inside the click distance has no shape and makes nothing.
         let drawn = (reason == CancelReason::Escape).then(|| self.state.draw.shape().map(|shape| shape.bounds())).flatten();
+        let zoom = self.screen_zoom(cx);
         scope.with_app(|app| {
             app.frame_preview = None;
             app.ui.frame_tool.moving = None;
@@ -951,7 +973,7 @@ impl CanvasTool for FramePass<'_> {
                 cancel_content(app, c, reason, time);
             }
             if let Some(b) = drawn {
-                make_frame(app, b);
+                make_frame(app, b, zoom);
             }
         });
         self.state.draw.cancel(reason, cx);
