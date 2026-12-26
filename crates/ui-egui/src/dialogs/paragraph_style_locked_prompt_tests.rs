@@ -69,7 +69,7 @@ fn automation_sees_and_answers_the_question() {
         assert!(has(&h, QUESTION) && !is_open(&h), "{method}: {reply}");
         let question = h.state().framework.dialogs.stack().top().unwrap().value().to_string();
         assert!(reply.contains(&format!("\"{question}\"")), "{method} replies with the question's id {question}: {reply}");
-        let listed = call(&mut h, "ui.inspect", json!({}))["dialogs"].to_string();
+        let listed = call(&mut h, "ui.inspect", json!({}))["result"]["dialogs"].to_string();
         assert!(listed.contains(QUESTION) && listed.contains(&format!("\"{question}\"")), "{listed}");
         call(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "choice", "value": "yes"}));
         call(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
