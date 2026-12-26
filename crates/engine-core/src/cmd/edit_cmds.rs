@@ -1372,8 +1372,45 @@ fn toggle_last_state(s: &mut Session) -> Result<Value> {
     if s.prefs().legacy_undo_keys {
         return Ok(json!(s.legacy_toggle()));
     }
+    // Right after a click on a History state it swaps the clicked state with the one before the click (#30339).
+    if let Some(c) = st.click_return.filter(|c| c.armed && c.generation == st.history.generation()) {
+        let to = if st.history.current_id() == c.clicked { c.before } else { c.clicked };
+        if (st.history.current_id() == c.clicked || st.history.current_id() == c.before)
+            && let Some(row) = st.history.row_of(to)
+        {
+            // One ordinary Undo / Redo step per state crossed: each opens the action's history boundary and
+            // brings back the channel view the step kept (a target on an alpha channel), as Toggle Last State did.
+            if !step_to_row(s, row) {
+                return Err(EngineError::Other("the history can't step right now".into()));
+            }
+            if let Some(st) = s.active_mut() {
+                st.click_return = Some(crate::ClickReturn { generation: st.history.generation(), ..c });
+            }
+            return Ok(json!(true));
+        }
+    }
     let redo = st.history.can_redo();
-    Ok(json!(if redo { s.step_forward() } else { s.step_back() }))
+    let taken = if redo { s.step_forward() } else { s.step_back() };
+    // A click right after this step stays unarmed, as one after a click does: it records a disarmed return here.
+    if taken && let Some(st) = s.active_mut() {
+        let now = st.history.current_id();
+        st.click_return = Some(crate::ClickReturn { generation: st.history.generation(), before: now, clicked: now, armed: false });
+    }
+    Ok(json!(taken))
+}
+
+/// Step the document along the History list to row `row` with Edit › Undo / Redo's own step, one state at a time.
+/// Returns whether it got there.
+fn step_to_row(s: &mut Session, row: usize) -> bool {
+    let Some(from) = s.active().map(|st| st.history.past_len()) else { return false };
+    for _ in 0..from.abs_diff(row) {
+        let Some(at) = s.active().map(|st| st.history.past_len()) else { return false };
+        let taken = if row < at { s.step_back() } else { s.step_forward() };
+        if !taken || s.active().is_none_or(|st| st.history.past_len() == at) {
+            return false;
+        }
+    }
+    s.active().is_some_and(|st| st.history.past_len() == row)
 }
 
 /// The Edit menu's first entry in a run started with Use Legacy Undo Shortcuts, which runs

@@ -94,13 +94,15 @@ fn steps_and_a_click_in_the_history_panel_leave_it_enabled() {
         if undone {
             press(&mut s, UNDO);
         }
+        let mut left_by_click = at(&s);
         for (id, params) in [("history.stepBackward", json!({})), ("history.stepForward", json!({})), ("history.selectState", json!({"state": 1}))] {
+            left_by_click = at(&s);
             s.execute(id, params).unwrap();
             assert!(s.is_enabled(TOGGLE), "after {id}, undone first: {undone}");
         }
-        let before = at(&s);
         press(&mut s, TOGGLE);
-        assert_eq!(at(&s), before + 1, "it steps to the later state, as before");
+        // Changed by #30339: right after a click it returns to the state the click left.
+        assert_eq!(at(&s), left_by_click, "it returns to the state before the click");
     }
 }
 
