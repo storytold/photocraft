@@ -14,6 +14,7 @@ use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use crate::Session;
+use crate::actions_cmds::ActionsExt;
 
 const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
@@ -786,7 +787,7 @@ fn a_gradient_keeps_its_layout_when_the_canvas_grows() {
 fn a_cmyk_gradient_keeps_its_ink_mix_when_the_canvas_grows() {
     let ink = |c: [f32; 4]| Color { mode: ColorMode::Cmyk, c, alpha: 1.0 };
     let stops = vec![(0.0, ink([1.0, 0.0, 0.0, 0.0])), (1.0, ink([0.0, 0.0, 1.0, 0.0]))];
-    let profile = Arc::new(craft_cms::Builtin::CoatedFogra39.profile().to_bytes());
+    let profile = craft_cms::Builtin::CoatedFogra39.profile().to_bytes();
     for (width, height, icc) in [(80, 60, None), (40_000, 2, None), (80, 60, Some(profile))] {
         let mut doc = Document::new("page", Size::new(width, height), ColorMode::Cmyk, SampleType::U8);
         doc.icc_profile = icc;
