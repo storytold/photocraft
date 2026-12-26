@@ -41,11 +41,8 @@ pub fn takes_path_mask(id: &str) -> bool {
 pub fn selected_document_path(app: &PhotocraftApp) -> Option<String> {
     let st = app.session.active()?;
     let sel = app.ui.selected_path.as_deref()?;
-    let listed = path_rows(&st.doc, st.active_layer).iter().any(|r| match r.kind {
-        PathRow::Work => sel == "work",
-        PathRow::Saved => r.name == sel,
-        PathRow::Layer => false,
-    });
+    // Asked on every frame for the menus, so it copies no path (`path_rows` does).
+    let listed = (sel == "work" && st.doc.work_path.is_some()) || st.doc.paths.iter().any(|p| p.name == sel);
     listed.then(|| sel.to_string())
 }
 

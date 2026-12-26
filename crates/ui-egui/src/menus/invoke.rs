@@ -866,8 +866,8 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
     if id == "view.newGuidesFromShape" {
         return crate::canvas::rulers::run_adding_guides(app, id, params);
     }
-    // Current Path from the menu names the path selected in the Paths panel (#30657); without a name the command reads
-    // the Work Path, as scripts and actions rely on.
+    // Current Path from the menu names the path selected in the Paths panel or being drawn with the Pen (#30657);
+    // without a name the command reads the Work Path, as scripts and actions rely on.
     let params = if id == "layer.vectorMask.currentPath" { crate::vector_ui::with_current_path(app, params) } else { params };
     if let Some(up) = crate::move_hover::boundary_command(id) {
         return boundary_step(app, ctx, &params, up).map_err(EngineError::Other);

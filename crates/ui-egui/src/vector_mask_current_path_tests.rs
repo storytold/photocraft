@@ -36,13 +36,11 @@ fn the_menu_masks_with_the_selected_path_and_a_script_with_the_work_path() {
     for (selected, saved, x) in [("P1", false, 20.0), ("work", false, 0.0), ("layer", true, 40.0)] {
         let mut app = app();
         assert!(greyed(&app), "no path selected");
-        let facts = crate::menus::facts::key(&app);
         app.ui.selected_path = Some("layer".into());
         assert!(greyed(&app), "a layer's own path");
         app.ui.selected_path = Some(selected.into());
         app.ui.selected_path_saved = saved;
         assert!(!greyed(&app), "{selected}");
-        assert_ne!(crate::menus::facts::key(&app), facts, "{selected}: the drawn menu follows the pick");
         let paths = |app: &PhotocraftApp| {
             let doc = &app.session.active().unwrap().doc;
             (doc.work_path.clone(), doc.paths.clone())

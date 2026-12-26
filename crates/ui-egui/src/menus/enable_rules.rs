@@ -537,7 +537,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     if greyed_while_typing(id) && editing_here(app) {
         return true;
     }
-    // Current Path copies the path selected in the Paths panel, so it needs one (#30657).
+    // Current Path copies the path selected in the Paths panel or being drawn with the Pen, so it needs one (#30657).
     if id == "layer.vectorMask.currentPath" && crate::vector_ui::current_path_params(app).is_none() {
         return true;
     }
