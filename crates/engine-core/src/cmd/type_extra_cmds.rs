@@ -1253,10 +1253,18 @@ fn set_japanese_form(s: &mut Session, p: &Value, form: JapaneseForm) -> Result<V
 }
 
 fn toggle_opentype(s: &mut Session, p: &Value, tag: &'static str) -> Result<Value> {
-    // The toggle direction follows the style where the edit starts.
-    let (t, start_char) = representative_start(s, p)?;
-    let cur = t.is_some_and(|t| feature_on_at(t, start_char, tag));
-    let on = p.get("on").and_then(Value::as_bool).unwrap_or(!cur);
+    let on = if let Some(on) = p.get("on").and_then(Value::as_bool) {
+        on
+    } else if matches!(tag, "liga" | "calt" | "dlig" | "swsh" | "onum" | "salt" | "titl" | "ornm" | "ordn" | "frac")
+        && (p.get("range").is_none() || (p.get("layers").is_some() && p.get("layer").is_none()))
+    {
+        // A mixed layer selection turns on. Each whole layer votes with its first character.
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        format_targets(s, p)?.into_iter().any(|id| matches!(doc.layer(id).map(|l| &l.content), Some(LayerContent::Text(t)) if !feature_on_at(t, 0, tag)))
+    } else {
+        let (t, start_char) = representative_start(s, p)?;
+        !t.is_some_and(|t| feature_on_at(t, start_char, tag))
+    };
     with_opentype_targets(s, p, |t, (a, b)| {
         style_range(t, a.min(b), a.max(b), &|st| set_feature(st, tag, on));
         Ok(())
@@ -2277,3 +2285,7 @@ mod font_download;
 #[cfg(test)]
 #[path = "type_missing_fonts_download_tests.rs"]
 mod missing_fonts_download_tests;
+
+#[cfg(test)]
+#[path = "type_opentype_mixed_toggle_tests.rs"]
+mod type_opentype_mixed_toggle_tests;
