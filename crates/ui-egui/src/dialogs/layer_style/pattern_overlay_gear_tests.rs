@@ -163,6 +163,7 @@ fn delete_pattern_removes_the_fields_pattern_from_the_library() {
     let after = library(&h);
     assert!(!after.contains(&held), "the field's pattern left the library: {after:?}");
     assert!(before.iter().filter(|id| **id != held).all(|id| after.contains(id)), "the other patterns stay");
+    assert_eq!(field(&h), held, "the document's copy keeps the field");
 }
 
 /// A view picked in the gear is the one the popup shows, and the next opening starts on it.

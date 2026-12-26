@@ -273,7 +273,8 @@ pub(crate) fn answer_delete(app: &mut PhotocraftApp, _ctx: &egui::Context, answe
 
 /// Delete Pattern…: `pattern` out of the library, as the Patterns panel deletes it. A field still naming a pattern only
 /// the library held can no longer be applied, so it moves to the picker's first pattern; OK would otherwise fail on it.
-/// A field given another value while the question was open keeps it.
+/// A field given another value while the question was open keeps it; one holding a name does not turn into another library
+/// pattern of that name.
 fn delete(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectId, pattern: &Pattern) {
     if let Err(error) = app.run("pattern.presets.edit", json!({"action": "delete", "preset": pattern.id})) {
         return report(app, error);

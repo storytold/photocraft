@@ -18,7 +18,7 @@ pub(super) fn confirm(h: &mut H) {
 }
 
 /// The gear row asks and removes nothing yet. The question names the library's entry, the one OK deletes, also when the
-/// document's copy of the pattern carries another name.
+/// document's copy of the pattern carries another name. It closes with Layer Style, here when another document opens.
 #[test]
 fn delete_pattern_asks_and_names_the_librarys_pattern() {
     let mut h = opened();
@@ -29,7 +29,10 @@ fn delete_pattern_asks_and_names_the_librarys_pattern() {
     let before = library(&h);
     gear_row(&mut h, "Delete Pattern…");
     assert!(h.query_all_by_label("Delete the pattern \"Library name\"?").next().is_some(), "the question names the library's pattern");
-    assert_eq!(library(&h), before, "nothing is deleted before OK");
+    h.state_mut().run("file.new", json!({"width": 8, "height": 8})).expect("another document");
+    h.run_steps(6);
+    assert!(crate::dialogs::alerts::prompt_tagged::<PendingPatternDelete>(h.state()).is_none(), "the question closed with Layer Style");
+    assert_eq!(library(&h), before, "nothing is deleted without OK");
 }
 
 /// The picker closes under the question, so Escape reaches it: Cancel, which leaves the library and the field as they
