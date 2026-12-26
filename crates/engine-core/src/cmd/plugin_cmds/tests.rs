@@ -394,7 +394,7 @@ fn a_late_folder_load_yields_to_what_was_chosen_meanwhile() {
     // The setting is off by the time the folder was read.
     let late = folder_load().begin(folder);
     sync_prefs(&s);
-    finish(folder, late, read(folder));
+    finish(folder, late, read(folder, &|| true));
     assert!(registry::get(other).is_none(), "the folder is no longer wanted");
     assert_eq!(s.execute("plugin.list", json!({})).unwrap()["folder"], Value::Null);
 
@@ -403,11 +403,25 @@ fn a_late_folder_load_yields_to_what_was_chosen_meanwhile() {
     let late = folder_load().begin(folder);
     s.execute("plugin.install", json!({"data": b64(&wat_plugin(replaced, "{}", GREY))})).unwrap();
     s.execute("plugin.remove", json!({"id": removed})).unwrap();
-    finish(folder, late, read(folder));
+    finish(folder, late, read(folder, &|| true));
     assert!(registry::get(replaced).unwrap().source().is_none(), "the installed one, not the folder's");
     assert!(registry::get(removed).is_none());
     assert!(registry::get(other).is_some());
     for id in [replaced, other] {
+        registry::remove(id);
+    }
+
+    // An install that must not replace, made while the folder is read, waits for what the folder brings.
+    let late = folder_load().begin(folder);
+    let read_later = folder.to_string();
+    let loader = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        finish(&read_later, late, read(&read_later, &|| true));
+    });
+    let refused = s.execute("plugin.install", json!({"data": b64(&wat_plugin(other, "{}", GREY)), "replace": false}));
+    assert!(refused.is_err(), "the folder's plug-in is there first");
+    loader.join().unwrap();
+    for id in [replaced, removed, other] {
         registry::remove(id);
     }
 }

@@ -448,6 +448,8 @@ pub struct ColorState {
     pub main_display: Option<u32>,
     display_cache: Mutex<HashMap<DisplayKey, Arc<Transform>>>,
     working_cmyk: Mutex<Option<WorkingCmyk>>,
+    /// What keeps a silent file of the RGB, CMYK and Gray working space being asked again while the setting names it.
+    held: [Mutex<Option<crate::silent_path::Hold>>; 3],
     pub(crate) display: crate::display_color::DisplayCaches,
     /// View › 32-bit Preview Options per document.
     pub hdr: HashMap<DocId, crate::proof_sim::HdrPreview>,
@@ -456,19 +458,6 @@ pub struct ColorState {
 /// When a profile file was last written and how long it is: enough to tell that the file behind a working-space
 /// setting was replaced, without reading it every frame.
 type FileStamp = (std::time::SystemTime, u64);
-
-/// The [`FileStamp`] of `spec` when it names an ICC file (as `resolve_profile` reads it) that exists.
-fn file_stamp(spec: &str) -> Option<FileStamp> {
-    let lower = spec.to_ascii_lowercase();
-    if !(lower.ends_with(".icc") || lower.ends_with(".icm") || spec.contains('/') || spec.contains('\\')) {
-        return None;
-    }
-    if !crate::silent_path::answers(spec) {
-        return None;
-    }
-    let m = std::fs::metadata(spec).ok()?;
-    Some((m.modified().ok()?, m.len()))
-}
 
 struct WorkingCmyk {
     spec: Option<String>,
@@ -480,7 +469,7 @@ impl ColorState {
     /// The working CMYK converter, refreshed when the selected profile or its file changes.
     pub fn working_cmyk_converter(&self) -> CmykConverter {
         let spec = self.working_space_spec(ColorMode::Cmyk);
-        let stamp = spec.and_then(file_stamp);
+        let stamp = spec.and_then(|spec| self.file_stamp(ColorSpace::Cmyk, spec));
         let mut cached = self.working_cmyk.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(entry) = cached.as_ref().filter(|entry| entry.spec.as_deref() == spec && entry.stamp == stamp) {
             return entry.converter.clone();
@@ -511,10 +500,52 @@ impl ColorState {
         self.working_space_spec(mode).and_then(|spec| self.configured_working_profile(mode, spec)).unwrap_or_else(|| working_profile(mode))
     }
 
+    /// Whether the working space `spec` of `space` can be read without a long wait (a built-in always can).
+    fn working_file_answers(&self, space: ColorSpace, spec: &str) -> bool {
+        let (answered, hold) = if spec_is_path(spec) { crate::silent_path::answers(spec) } else { (true, None) };
+        let held = match space {
+            ColorSpace::Rgb => self.held.first(),
+            ColorSpace::Cmyk => self.held.get(1),
+            ColorSpace::Gray => self.held.get(2),
+            _ => None,
+        };
+        if let Some(held) = held {
+            // The retries follow the setting: a path this working space named before is let go.
+            *held.lock().unwrap_or_else(|e| e.into_inner()) = hold;
+        }
+        answered
+    }
+
+    /// The [`FileStamp`] of the working space `spec` of `space` when it names an ICC file (as `resolve_profile` reads it)
+    /// that exists and answers.
+    fn file_stamp(&self, space: ColorSpace, spec: &str) -> Option<FileStamp> {
+        if !self.working_file_answers(space, spec) || !spec_is_path(spec) {
+            return None;
+        }
+        let m = std::fs::metadata(spec).ok()?;
+        Some((m.modified().ok()?, m.len()))
+    }
+
+    /// Waits for the working space file `spec` names (as [`Self::working_reads_file`] takes it), as long as the system
+    /// does. A command that writes pixels or a profile tag from a working space calls this first, so the built-in
+    /// profile that stands in for a slow file never ends up in its result.
+    pub(crate) fn await_working(&self, spec: Option<&str>, mode: ColorMode) {
+        if let Some(path) = working_space_named(spec, mode).and_then(|space| self.settings.working_spec(space)).filter(|path| spec_is_path(path)) {
+            crate::silent_path::wait_for(path);
+        }
+    }
+
+    /// [`Self::await_working`] for the profile [`Self::document_profile`] takes `doc` in.
+    pub(crate) fn await_untagged(&self, doc: &Document) {
+        if matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale) && embedded_profile(doc).is_none() {
+            self.await_working(None, doc.mode);
+        }
+    }
+
     fn configured_working_profile(&self, mode: ColorMode, spec: &str) -> Option<Arc<Profile>> {
         let space = mode_space(mode);
         // A file on a server that is off counts as missing until it answers.
-        if spec_is_path(spec) && !crate::silent_path::answers(spec) {
+        if !self.working_file_answers(space, spec) {
             return None;
         }
         resolve_profile(spec, None, Some(mode)).ok().filter(|p| {
@@ -528,13 +559,7 @@ impl ColorState {
     /// working space from Color Settings that is not a built-in profile, i.e. a file. Automation
     /// sessions refuse that: it is a path the caller's directory capabilities do not cover.
     pub fn working_reads_file(&self, spec: Option<&str>, mode: ColorMode) -> bool {
-        let space = match spec {
-            None | Some("working" | "default") => mode_space(mode),
-            Some("working-rgb" | "workingRgb") => ColorSpace::Rgb,
-            Some("working-cmyk" | "workingCmyk") => ColorSpace::Cmyk,
-            Some("working-gray" | "workingGray") => ColorSpace::Gray,
-            Some(_) => return false,
-        };
+        let Some(space) = working_space_named(spec, mode) else { return false };
         // As `resolve_profile` reads it: a stale id that is neither built in nor a path reads
         // nothing (`working` falls back to the built-in default).
         self.settings.working_spec(space).is_some_and(|working| Builtin::from_id(working).is_none() && spec_is_path(working))
@@ -663,7 +688,7 @@ impl ColorState {
         let spec = self.settings.working_spec(space).map(str::to_owned);
         // A working space named by an ICC file resolves to whatever that file holds now: replacing or restoring the
         // file changes the answer although the setting's text doesn't (CodeRabbit on #16082).
-        let stamp = spec.as_deref().and_then(file_stamp);
+        let stamp = spec.as_deref().and_then(|spec| self.file_stamp(space, spec));
         // `working()` only accepts a profile that converts both ways under the current rendering intent, so the intent
         // is part of the answer too (CodeRabbit on #16082).
         let intent = self.settings.intent();
@@ -986,6 +1011,7 @@ pub(crate) fn export_working_profile(s: &Session, mode: ColorMode) -> Result<Arc
     if let Some(spec) = s.color().settings.working_spec(mode_space(mode)) {
         crate::jobs::authorize_render_command("edit.profileInfo", &json!({"profile": spec}))?;
     }
+    s.color().await_working(None, mode);
     Ok(s.color().working(mode))
 }
 
@@ -1142,6 +1168,17 @@ pub fn composite_profile(doc: &Document) -> Arc<Profile> {
         }
         _ => Arc::new(Builtin::Srgb.profile().clone()),
     }
+}
+
+/// The working space `spec` asks for, with `None` and "working" meaning that of `mode`; `None` for any other spec.
+fn working_space_named(spec: Option<&str>, mode: ColorMode) -> Option<ColorSpace> {
+    Some(match spec {
+        None | Some("working" | "default") => mode_space(mode),
+        Some("working-rgb" | "workingRgb") => ColorSpace::Rgb,
+        Some("working-cmyk" | "workingCmyk") => ColorSpace::Cmyk,
+        Some("working-gray" | "workingGray") => ColorSpace::Gray,
+        Some(_) => return None,
+    })
 }
 
 /// Whether [`resolve_profile`] reads a spec that is not a built-in profile from the filesystem.
@@ -1583,6 +1620,11 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
             if untagged_indexed_rgb { ColorMode::Rgb } else { doc.mode }
         )));
     }
+    // The conversion is written into the document: a slow working space file is waited for.
+    if !(preserve_indexed_rgb && embedded_profile(doc).is_some()) {
+        s.color().await_working(spec, mode);
+    }
+    s.color().await_untagged(doc);
     let dst = match spec {
         Some(spec) => s.color().resolve(spec, Some(doc), Some(mode))?,
         // Indexed → RGB keeps its samples and its ICC bytes, so the space of the document that
@@ -1946,6 +1988,8 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
     if doc.mode == ColorMode::Bitmap {
         return Err(EngineError::Other("Convert to Profile is not available for Bitmap documents".into()));
     }
+    s.color().await_working(Some(spec), doc.mode);
+    s.color().await_untagged(doc);
     let dst = s.color().resolve(spec, Some(doc), None)?;
     admit_profile(doc, &dst)?;
     let intent = intent_or(p, s.color().settings.intent())?;
@@ -2249,6 +2293,7 @@ fn profile_mismatch(s: &mut Session, p: &Value) -> Result<Value> {
     match action {
         "preserve" | "useEmbedded" => Ok(json!({"action": "kept"})),
         "convert" | "convertToWorking" => {
+            s.color().await_working(None, mode);
             let dst = s.color().working(mode);
             admit_profile(&s.active().ok_or(EngineError::NoDocument)?.doc, &dst)?;
             let (intent, bpc) = (s.color().settings.intent(), s.color().settings.bpc);
@@ -2266,6 +2311,7 @@ fn profile_mismatch(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(json!({"action": "discarded"}))
         }
         "assignWorking" => {
+            s.color().await_working(None, mode);
             let w = s.color().working(mode);
             s.edit("Assign Profile", |doc, _| {
                 doc.icc_profile = Some(w.to_bytes());

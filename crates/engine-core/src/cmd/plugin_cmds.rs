@@ -7,7 +7,7 @@
 //! Runs respect the selection and are one undo step.
 
 use std::collections::BTreeSet;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Condvar, Mutex, MutexGuard};
 
 use photocraft_doc::{LayerContent, SmartFilter};
 use photocraft_plugins::{Plugin, registry};
@@ -101,6 +101,7 @@ pub fn scale_for_preview(p: &mut Value, k: u32) {
 
 fn plugin_by_id(cmd: &str, p: &Value) -> Result<std::sync::Arc<Plugin>> {
     let id = p.get("id").and_then(Value::as_str).ok_or_else(|| bad(cmd, "missing `id` (see plugin.list)"))?;
+    await_plugin(id, &crate::jobs::JobCtx::new())?;
     registry::get(id).ok_or_else(|| err(photocraft_plugins::Error::NotFound(id.into())))
 }
 
@@ -162,13 +163,19 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Smart-filter re-render of a recorded `plugin.run` (see `filters::apply_filter_to_surface`).
 /// `None` when `command` isn't a plug-in run or the plug-in isn't installed (the smart filter is
-/// then skipped, as for other unknown filters) or fails.
-pub(crate) fn apply_to_surface(command: &str, params: &Value, surf: &Surface, selection: Option<&Surface>, canvas: photocraft_geom::Rect) -> Option<Surface> {
-    if command != RUN {
-        return None;
-    }
-    let plugin = registry::get(params.get("id")?.as_str()?)?;
-    plugin.apply(surf, canvas, selection, params.get("params").unwrap_or(&Value::Null)).ok()
+/// then skipped, as for other unknown filters) or fails. A plug-in the folder is still loading is
+/// waited for; `Err` when the job is cancelled meanwhile.
+pub(crate) fn apply_to_surface(
+    command: &str,
+    params: &Value,
+    surf: &Surface,
+    selection: Option<&Surface>,
+    canvas: photocraft_geom::Rect,
+    ctx: &crate::jobs::JobCtx,
+) -> Result<Option<Surface>> {
+    let Some(id) = params.get("id").and_then(Value::as_str).filter(|_| command == RUN) else { return Ok(None) };
+    await_plugin(id, ctx)?;
+    Ok(registry::get(id).and_then(|plugin| plugin.apply(surf, canvas, selection, params.get("params").unwrap_or(&Value::Null)).ok()))
 }
 
 /// Largest base64 payload `plugin.install` accepts (the module limit, encoded).
@@ -328,6 +335,10 @@ fn install(_s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "give `path` (a .wasm file) or `data` (the module as base64)"));
     };
     let replace = p.get("replace").and_then(Value::as_bool).unwrap_or(true);
+    if !replace {
+        // The folder may still bring the plug-in this must not replace.
+        await_plugin(plugin.id(), &crate::jobs::JobCtx::new())?;
+    }
     let existing = registry::get(plugin.id());
     if !replace && existing.is_some() {
         return Err(bad(CMD, format!("a plug-in with id {:?} is already installed", plugin.id())));
@@ -368,6 +379,27 @@ fn folder_load() -> MutexGuard<'static, FolderLoad> {
     FOLDER.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Signalled when a load ends.
+static FOLDER_ENDED: Condvar = Condvar::new();
+
+/// Waits while the folder is still loading and plug-in `id` may yet come from it: what treats it as missing meanwhile
+/// would leave a smart filter out of a result, or miss a plug-in it must not replace.
+#[cfg(not(target_arch = "wasm32"))]
+fn await_plugin(id: &str, ctx: &crate::jobs::JobCtx) -> Result<()> {
+    let mut load = folder_load();
+    while load.running && !load.kept.contains(id) && registry::get(id).is_none() {
+        ctx.check()?;
+        load = FOLDER_ENDED.wait_timeout(load, std::time::Duration::from_millis(100)).unwrap_or_else(|e| e.into_inner()).0;
+    }
+    Ok(())
+}
+
+/// The web build loads no folder in the background.
+#[cfg(target_arch = "wasm32")]
+fn await_plugin(_: &str, _: &crate::jobs::JobCtx) -> Result<()> {
+    Ok(())
+}
+
 impl FolderLoad {
     /// Begins a load of `folder`, outdating one still running, and returns its number.
     fn begin(&mut self, folder: &str) -> u64 {
@@ -381,6 +413,7 @@ impl FolderLoad {
         self.report = report;
         self.running = false;
         self.kept.clear();
+        FOLDER_ENDED.notify_all();
     }
 
     /// Notes that a command installed or removed `id`.
@@ -421,7 +454,12 @@ fn load_folder_briefly(folder: String, generation: u64) {
     let worker_folder = folder.clone();
     let thread = std::thread::Builder::new().name("pc-plugin-folder".into()).spawn(move || {
         let _done = done;
-        finish(&worker_folder, generation, read(&worker_folder));
+        // A scan the setting has moved away from stops at its next module.
+        let wanted = || {
+            let load = folder_load();
+            load.running && load.generation == generation
+        };
+        finish(&worker_folder, generation, read(&worker_folder, &wanted));
     });
     match thread {
         Ok(_) => {
@@ -442,7 +480,7 @@ fn load_folder_briefly(folder: String, generation: u64) {
 
 #[cfg(target_arch = "wasm32")]
 fn load_folder_briefly(folder: String, generation: u64) {
-    finish(&folder, generation, read(&folder));
+    finish(&folder, generation, read(&folder, &|| true));
 }
 
 /// Installs what load number `generation` of `folder` read and keeps its report, unless the folder was given up or a
@@ -460,8 +498,8 @@ fn finish(folder: &str, generation: u64, loaded: std::result::Result<Loaded, Str
 type Loaded = registry::FolderModules;
 
 #[cfg(not(target_arch = "wasm32"))]
-fn read(folder: &str) -> std::result::Result<Loaded, String> {
-    registry::read_folder(std::path::Path::new(folder)).map_err(|e| e.to_string())
+fn read(folder: &str, wanted: &dyn Fn() -> bool) -> std::result::Result<Loaded, String> {
+    registry::read_folder(std::path::Path::new(folder), wanted).map_err(|e| e.to_string())
 }
 
 /// Installs `loaded` without the plug-ins in `kept` and describes the result.
@@ -476,7 +514,7 @@ fn install_report(folder: &str, mut loaded: Loaded, kept: &BTreeSet<String>) -> 
 type Loaded = std::convert::Infallible;
 
 #[cfg(target_arch = "wasm32")]
-fn read(_: &str) -> std::result::Result<Loaded, String> {
+fn read(_: &str, _: &dyn Fn() -> bool) -> std::result::Result<Loaded, String> {
     Err("plug-in folders are not available on the web".into())
 }
 
@@ -500,7 +538,7 @@ fn reload(s: &mut Session, p: &Value) -> Result<Value> {
     if folder.is_empty() {
         return Err(bad("plugin.reload", "no folder: pass `path` or set Preferences › Plug-ins › Additional Plug-ins Folder"));
     }
-    let loaded = read(&folder).map_err(EngineError::Other)?;
+    let loaded = read(&folder, &|| true).map_err(EngineError::Other)?;
     // Under the lock, and as a new load: one still running for the preference folder must not install over this one.
     let mut load = folder_load();
     load.begin(&folder);
@@ -544,6 +582,7 @@ pub fn specs() -> Vec<CommandSpec> {
             enabled: always,
             run: |_, p| {
                 let id = p.get("id").and_then(Value::as_str).ok_or_else(|| bad("plugin.remove", "missing `id`"))?;
+                await_plugin(id, &crate::jobs::JobCtx::new())?;
                 let Some(existing) = registry::get(id) else {
                     return Err(err(photocraft_plugins::Error::NotFound(id.into())));
                 };

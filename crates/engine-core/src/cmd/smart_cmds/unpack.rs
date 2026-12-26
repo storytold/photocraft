@@ -41,6 +41,7 @@ fn contents(s: &Session, doc: &Document, mut src: Document, intent: Intent, bpc:
     if src.pixel_format().mode != mode || src.icc_profile != doc.icc_profile {
         // An untagged document is taken in its working space (#14224): the contents are re-encoded
         // into that space so they keep their look once they are layers on this canvas.
+        s.color().await_untagged(doc);
         let destination = s.color().document_profile(doc);
         crate::color_cmds::convert_document(&mut src, &destination, intent, bpc)?;
         if src.pixel_format().mode != mode {
