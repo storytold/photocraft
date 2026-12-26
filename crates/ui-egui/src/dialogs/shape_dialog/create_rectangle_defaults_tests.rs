@@ -55,8 +55,9 @@ fn ellipse_triangle_and_polygon_keep_their_own_opening() {
         click(&mut app, tool, [300.0, 200.0]);
         only_dialog(&app);
         let f = fields(&app);
-        // Ellipse and Triangle use the active shape and their opening options. Polygon recalls its last OK.
-        let from_center = tool == Tool::Polygon;
+        // Ellipse and Triangle use the active shape and their opening options. Polygon recalls its last OK, and the
+        // Ellipse's OK turned the tool's From Center on (#13233).
+        let from_center = tool != Tool::Triangle;
         assert_eq!((f["width"].clone(), f["height"].clone(), f["fromCenter"].clone()), (json!(150.0), json!(80.0), json!(from_center)), "{tool:?}");
         // Their Width keeps its 1 px minimum: OK with 0 is refused and the dialog stays.
         let id = only_dialog(&app);

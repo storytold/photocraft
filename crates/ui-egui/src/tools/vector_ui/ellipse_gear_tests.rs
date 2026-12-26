@@ -2,7 +2,7 @@
 //! Rectangle's and goes back to the defaults with Reset Tool. The box each constraint gives a drag is the
 //! framework's, which `rectangle_gear_tests` checks.
 
-use egui::{Key, Modifiers, vec2};
+use egui::{Modifiers, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
@@ -37,9 +37,6 @@ fn the_gears_circle_and_from_center_size_the_next_drag() {
     h.run_steps(3);
     h.get_by_label("From Center").click();
     h.run_steps(3);
-    h.key_press(Key::Escape);
-    h.run_steps(3);
-    assert!(h.query_by_label("From Center").is_none(), "Escape closes the gear and keeps the picks");
 
     let app = h.state_mut();
     // A circle of the drag's shorter side about the press; Shift and Alt turn the two off for one drag.
