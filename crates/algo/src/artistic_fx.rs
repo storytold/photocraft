@@ -244,8 +244,10 @@ fn vnoise(x: f32, y: f32, seed: u32) -> f32 {
     let (tx, ty) = (x - ix as f32, y - iy as f32);
     let (sx, sy) = (tx * tx * (3.0 - 2.0 * tx), ty * ty * (3.0 - 2.0 * ty));
     let h = |a: i32, b: i32| hash01(a, b, 0, seed);
-    let top = h(ix, iy) + (h(ix + 1, iy) - h(ix, iy)) * sx;
-    let bot = h(ix, iy + 1) + (h(ix + 1, iy + 1) - h(ix, iy + 1)) * sx;
+    // There is a lattice behind the last coordinate as well.
+    let (nx, ny) = (ix.wrapping_add(1), iy.wrapping_add(1));
+    let top = h(ix, iy) + (h(nx, iy) - h(ix, iy)) * sx;
+    let bot = h(ix, ny) + (h(nx, ny) - h(ix, ny)) * sx;
     top + (bot - top) * sy
 }
 
@@ -331,7 +333,7 @@ fn texture(kind: &str, x: f32, y: f32, s: f32) -> f32 {
             let (u, v) = (x.rem_euclid(b) / b, y.rem_euclid(b) / b);
             (u.min(1.0 - u).min(v.min(1.0 - v)) * 4.0).min(1.0)
         }
-        "frosted" => fbm(x / 2.5, y / 2.5, 95),
+        "frosted" => vnoise(x, y, 95),
         "tinyLens" => {
             let p = 12.0;
             let (u, v) = ((x.rem_euclid(p) / p - 0.5) * 2.0, (y.rem_euclid(p) / p - 0.5) * 2.0);
@@ -455,7 +457,7 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::Spatter => (g("sprayRadius") * 1.5).ceil() as i32 + 2,
         F::SprayedStrokes => g("sprayRadius").ceil() as i32 + (g("strokeLength") / 2.0) as i32 + 3,
         F::SumiE => gs(g("strokeWidth") * 0.2) + (g("strokeWidth") / 2.0) as i32 + 2,
-        F::Glass => (g("distortion") * 2.0).ceil() as i32 + 2,
+        F::Glass => glass_limit(e).ceil() as i32 + 2,
         F::OceanRipple => {
             let (amplitude, drift) = ocean_ripple_shift(g("rippleMagnitude"));
             (amplitude + drift).ceil() as i32 + 2
@@ -962,6 +964,87 @@ fn ocean_ripple_shift(magnitude: f32) -> (f32, f32) {
     (0.9 * magnitude + magnitude.powi(4) / 3200.0, magnitude * magnitude / 32.0)
 }
 
+/// The furthest Glass moves a pixel along each axis.
+fn glass_limit(e: &GalleryEffect) -> f32 {
+    e.get("distortion") * if e.choice("texture") == "frosted" { 8.6 } else { 2.0 }
+}
+
+/// The distance to either side that Glass takes the slope of its texture over, and the blur of the texture.
+fn glass_step_and_blur(e: &GalleryEffect) -> (usize, f32) {
+    let smoothness = e.get("smoothness");
+    if e.choice("texture") == "frosted" { (1, 0.3 * smoothness.max(3.0)) } else { (2, 0.3 * (smoothness - 3.0)) }
+}
+
+/// Bytes Glass holds beside a window of `w` x `h` pixels: the window's colours and their copy, its two texture grids (a margin
+/// wider than the window on every side, see [`glass_shifts`]) and the shift of every pixel. The widest Glass of `effects` counts; none gives 0.
+fn glass_scratch_bytes(effects: &[GalleryEffect], w: u64, h: u64) -> u64 {
+    let margin = effects
+        .iter()
+        .map(GalleryEffect::clamped)
+        .filter(|e| e.filter == F::Glass)
+        .map(|e| {
+            let (step, blur) = glass_step_and_blur(&e);
+            gs(blur) as u64 + step as u64
+        })
+        .max();
+    let Some(margin) = margin else { return 0 };
+    let grids = w.saturating_add(2 * margin).saturating_mul(h.saturating_add(2 * margin)).saturating_mul(2 * std::mem::size_of::<f32>() as u64);
+    let pixel = 2 * std::mem::size_of::<Px>() + std::mem::size_of::<(f32, f32)>();
+    grids.saturating_add(w.saturating_mul(h).saturating_mul(pixel as u64))
+}
+
+/// What the Glass effects of a stack hold at once, for the admission of a run with `workers` tiles in flight. A stack without a
+/// Cutout runs Glass on each worker's `side` x `side` source window. With one, the effects before the last Cutout run over the
+/// whole `w` x `h` image once, and then the later ones over each worker's window grown by their reach.
+pub(crate) fn glass_bytes(effects: &[GalleryEffect], global: Option<(u64, u64)>, side: u64, workers: u64) -> u64 {
+    let cut = global.zip(effects.iter().rposition(|e| e.filter == F::Cutout));
+    let Some(((w, h), last)) = cut else { return glass_scratch_bytes(effects, side, side).saturating_mul(workers) };
+    let rest = effects.get(last + 1..).unwrap_or_default();
+    let window = side.saturating_add(2 * reach(rest).max(0) as u64);
+    glass_scratch_bytes(effects.get(..last).unwrap_or_default(), w, h).max(glass_scratch_bytes(rest, window, window).saturating_mul(workers))
+}
+
+/// How far Glass moves every pixel of `r` along x and y: the slope of its texture times a gain. The numbers for Frosted fit the
+/// measurements in #28680 (Distortion, Scaling) and #28688 (Smoothness). The other textures were measured at the default
+/// Smoothness of 3 only and are there as before.
+fn glass_shifts(e: &GalleryEffect, r: Rect) -> Vec<(f32, f32)> {
+    let (distortion, smoothness, scale) = (e.get("distortion"), e.get("smoothness"), (e.get("scaling") / 100.0).clamp(0.5, 2.0));
+    let kind = e.choice("texture");
+    let (step, blur) = glass_step_and_blur(e);
+    let (gain, scale) = if kind == "frosted" {
+        // Frost is no finer than a pixel, so below 100 % only the shift shrinks.
+        let strength = 0.84 * distortion + 0.0017 * distortion.powi(3);
+        (11.3 * strength * scale.sqrt().min(1.0), scale.max(1.0))
+    } else {
+        (3.0 * distortion, scale)
+    };
+    let gain = if e.flag("invert") { -gain } else { gain };
+    let limit = glass_limit(e);
+    // Below Smoothness 3 the finest detail comes back, and at 1 neighbouring grains move independently. Up to Scaling 100 a
+    // grain is a pixel, and above it grows with the texture (the two together were not measured).
+    let fine = ((3.0 - smoothness) / 2.0).max(0.0);
+
+    // The grid goes `margin` pixels beyond `r` on every side, also where the coordinates of a document end.
+    let margin = gs(blur) as usize + step;
+    let (w, h) = (r.width() as usize + 2 * margin, r.height() as usize + 2 * margin);
+    let place = |start: i32, i: usize| (i64::from(start) - margin as i64 + i as i64) as f32;
+    let raw: Vec<f32> = (0..w * h).map(|i| texture(kind, place(r.x0, i % w), place(r.y0, i / w), scale)).collect();
+    let mut soft = raw.clone();
+    if blur >= 0.3 {
+        blur1(&mut soft, w, h, blur);
+    }
+    let shift = |i: usize, stride: usize| {
+        let far = soft[i + step * stride] - soft[i - step * stride];
+        let near = (raw[i + stride] - raw[i - stride]) * step as f32;
+        ((far + (near - far) * fine) * gain).clamp(-limit, limit)
+    };
+    let inside = (margin..h - margin).flat_map(|row| (margin..w - margin).map(move |column| row * w + column));
+    // The iterator does not know its length, and a vector that grows takes up to twice the memory.
+    let mut shifts = Vec::with_capacity(r.width() as usize * r.height() as usize);
+    shifts.extend(inside.map(|i| (shift(i, 1), shift(i, w))));
+    shifts
+}
+
 /// Distort filters.
 fn apply_distort(e: &GalleryEffect, win: &mut Win) -> bool {
     let g = |k: &str| e.get(k);
@@ -982,21 +1065,10 @@ fn apply_distort(e: &GalleryEffect, win: &mut Win) -> bool {
             }
         }
         F::Glass => {
-            let dist = g("distortion");
-            let step = 0.5 + g("smoothness") * 0.5;
-            let kind = e.choice("texture");
-            let s = (g("scaling") / 100.0).clamp(0.5, 2.0);
-            let sign = if e.flag("invert") { -1.0 } else { 1.0 };
-            let max = dist * 2.0;
             let src = Win { r: win.r, w, h, c: win.c.clone() };
-            for i in 0..win.c.len() {
+            for (i, (dx, dy)) in glass_shifts(e, win.r).into_iter().enumerate() {
                 let (x, y) = win.xy(i);
-                let (fx, fy) = (x as f32, y as f32);
-                let gx = texture(kind, fx + step, fy, s) - texture(kind, fx - step, fy, s);
-                let gy = texture(kind, fx, fy + step, s) - texture(kind, fx, fy - step, s);
-                let dx = (gx * sign * dist * 3.0).clamp(-max, max);
-                let dy = (gy * sign * dist * 3.0).clamp(-max, max);
-                win.c[i] = src.sample(fx + 0.5 + dx, fy + 0.5 + dy);
+                win.c[i] = src.sample(x as f32 + 0.5 + dx, y as f32 + 0.5 + dy);
             }
         }
         F::OceanRipple => {
