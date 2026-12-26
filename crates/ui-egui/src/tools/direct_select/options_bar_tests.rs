@@ -57,6 +57,7 @@ fn open_path_operations(h: &mut Harness<'_, Box<PhotocraftApp>>) {
 /// is the Pen's setting. Path Selection's Select: (#13272), which Direct Selection's picking does not read, is left out.
 #[test]
 fn the_bar_shows_path_operations_without_new_layer_or_select() {
+    assert!(bar(app(), Tool::PathSelection).query_by_label("Select:").is_some());
     let mut app = app();
     app.ui.tool_options.vector_mode = craft::draw::ui::shape::VectorMode::Shape;
     let mut h = bar(app, Tool::DirectSelection);

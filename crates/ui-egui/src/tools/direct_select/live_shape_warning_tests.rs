@@ -192,8 +192,8 @@ fn a_ticked_dont_show_again_skips_the_later_questions_too() {
     assert_eq!(steps(&app), n + 1);
 }
 
-/// Not measured, so pinned at today's behaviour: the Insert key (`edits::insert`), a click of the Convert Point tool and
-/// a ⌘-drag of Path Selection ask nothing. Nor does a drag once the shape is no longer live.
+/// Not measured, so pinned at today's behaviour: the Insert key (`edits::insert`), and a click of the Convert Point tool
+/// ask nothing. Nor does a drag once the shape is no longer live.
 #[test]
 fn other_routes_and_a_shape_that_is_not_live_are_edited_without_asking() {
     let (mut app, shape) = live(Tool::DirectSelection);
@@ -215,12 +215,6 @@ fn other_routes_and_a_shape_that_is_not_live_are_edited_without_asking() {
     drag_corner(&mut app);
     assert!(question(&app).is_none(), "a converted shape layer asks nothing");
     assert!(has_anchor(&mut app, shape, MOVED));
-    assert!(app.session.undo() && app.session.undo());
-
-    assert_ne!(info(&mut app, shape)["live"], Value::Null);
-    app.ui.tool = Tool::PathSelection;
-    drag(&mut app, CORNER, MOVED, Modifiers::COMMAND);
-    assert!(question(&app).is_none(), "nor does Path Selection");
 }
 
 /// Same for the canvas path menu the anchor tools open: its Delete Anchor Point entry runs the

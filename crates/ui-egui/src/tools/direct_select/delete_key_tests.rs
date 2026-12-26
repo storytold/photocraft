@@ -72,18 +72,6 @@ fn anchors(path: &Path, s: usize) -> (Vec<[f64; 2]>, bool) {
 fn delete_on_a_selected_anchor_or_segment_of_a_saved_path_keeps_every_layer() {
     let mut app = app();
     let (before, n, count) = (path1(&app), steps(&app), layers(&app));
-    click(&mut app, [300.0, 300.0]);
-    assert_eq!(app.ui.direct_selection.anchors, vec![[0, 1]], "the click selects the corner");
-    assert_eq!(steps(&app), n, "a click moves nothing");
-    press(&mut app, egui::Key::Delete);
-    assert_eq!(layers(&app), count, "every layer is still there");
-    let p = path1(&app).unwrap();
-    assert_eq!(anchors(&p, 0), (vec![[300.0, 500.0], [100.0, 500.0], [100.0, 300.0]], false), "the square opens at the next anchor");
-    assert_eq!(anchors(&p, 1).0.len(), 2, "the line is untouched");
-    assert_eq!((steps(&app), last_step(&app).as_deref()), (n + 1, Some("Delete Anchor Point")));
-    assert!(app.session.undo());
-    assert_eq!(path1(&app), before, "Undo restores the closed square");
-
     click(&mut app, [100.0, 400.0]);
     assert_eq!((app.ui.direct_selection.segment, app.ui.direct_selection.anchors.len()), (Some([0, 3]), 0), "the left edge");
     press(&mut app, egui::Key::Backspace);
@@ -96,6 +84,18 @@ fn delete_on_a_selected_anchor_or_segment_of_a_saved_path_keeps_every_layer() {
     assert_eq!((steps(&app), last_step(&app).as_deref()), (n + 1, Some("Delete Anchor Point")));
     assert!(app.session.undo());
     assert_eq!(path1(&app), before);
+
+    click(&mut app, [300.0, 300.0]);
+    assert_eq!(app.ui.direct_selection.anchors, vec![[0, 1]], "the click selects the corner");
+    assert_eq!(steps(&app), n, "a click moves nothing");
+    press(&mut app, egui::Key::Delete);
+    assert_eq!(layers(&app), count, "every layer is still there");
+    let p = path1(&app).unwrap();
+    assert_eq!(anchors(&p, 0), (vec![[300.0, 500.0], [100.0, 500.0], [100.0, 300.0]], false), "the square opens at the next anchor");
+    assert_eq!(anchors(&p, 1).0.len(), 2, "the line is untouched");
+    assert_eq!((steps(&app), last_step(&app).as_deref()), (n + 1, Some("Delete Anchor Point")));
+    assert!(app.session.undo());
+    assert_eq!(path1(&app), before, "Undo restores the closed square");
 
     click(&mut app, [400.0, 300.0]);
     press(&mut app, egui::Key::Delete);

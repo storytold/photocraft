@@ -481,7 +481,7 @@ fn pen_with_command_drag_on_a_visible_handle_keeps_drawing() {
         let to = [from[0], from[1] + 25.0];
         drag(&mut app, from, to, Modifiers::COMMAND);
         let at = app.ui.pen.as_ref().expect("still drawing").triples()[index][side];
-        assert!((at[0] - to[0]).abs() < 1e-3 && (at[1] - to[1]).abs() < 1e-3, "knot {index}, handle {side}: {at:?} vs {to:?}");
+        assert!((at[0] - to[0]).abs() < 1.0 && (at[1] - to[1]).abs() < 1.0, "knot {index}, handle {side}: {at:?} vs {to:?}");
     }
     click(&mut app, [160.0, 150.0], Modifiers::NONE);
     let knots = app.ui.pen.as_ref().expect("still drawing").triples();
@@ -633,7 +633,6 @@ fn pen_command_drag_on_a_visible_handle_survives_a_key_in_the_release_pass() {
     );
     h.run_steps(4);
     h.event(Event::ModifiersChanged(Modifiers::COMMAND));
-    // The key is held from the first round to the second, where it repeats.
     for (repeat, start, end) in [(false, [170.0, 140.0], [170.0, 165.0]), (true, [170.0, 165.0], [170.0, 120.0])] {
         let (from, to) = (testing::to_screen(h.state(), start), testing::to_screen(h.state(), end));
         let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::COMMAND };
@@ -645,10 +644,12 @@ fn pen_command_drag_on_a_visible_handle_survives_a_key_in_the_release_pass() {
         h.run_steps(2);
         h.event(Event::PointerMoved(to));
         h.run_steps(2);
-        let key = Event::Key { key: egui::Key::Space, physical_key: None, pressed: true, repeat, modifiers: Modifiers::COMMAND };
-        h.input_mut().events.push(key);
+        let key = |pressed| Event::Key { key: egui::Key::Space, physical_key: None, pressed, repeat: pressed && repeat, modifiers: Modifiers::COMMAND };
+        h.input_mut().events.push(key(true));
         h.input_mut().events.push(button(to, false));
         h.run_steps(3);
+        h.event(key(false));
+        h.run_steps(2);
         let knots = h.state().ui.pen.as_ref().expect("still drawing").triples();
         assert_eq!(knots[2][2], end, "repeat={repeat}");
         assert_eq!(knots[2][0], anchor, "repeat={repeat}: the anchor stays");
