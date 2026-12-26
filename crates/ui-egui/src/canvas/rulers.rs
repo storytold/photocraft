@@ -142,11 +142,15 @@ pub(crate) struct GuideKinds {
 impl GuideKinds {
     const ALL: Self = Self { canvas: true, artboard: true };
 
-    /// The kinds a document shows: View › Show › Canvas Guides and Artboard Guides, each under Guides and Extras.
+    /// The kinds a document shows: View › Show › Canvas Guides and Artboard Guides, each under Guides and Extras. A kind
+    /// left out in Show Extras Options shows with Extras off too (#31966).
     pub(crate) fn shown(app: &PhotocraftApp, doc: Option<photocraft_doc::DocId>) -> Self {
         let show = app.document_show(doc);
-        let shown = |kind: bool| show.guides && app.ui.view.shows(kind);
-        Self { canvas: shown(show.canvas_guides), artboard: shown(show.artboard_guides) }
+        let view = &app.ui.view;
+        Self {
+            canvas: show.guides && view.shows_item(show.canvas_guides, |s| s.canvas_guides),
+            artboard: show.guides && view.shows_item(show.artboard_guides, |s| s.artboard_guides),
+        }
     }
 
     /// The kinds that `guides` have on the artboards of `doc`.

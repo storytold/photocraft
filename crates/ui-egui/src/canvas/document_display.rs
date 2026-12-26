@@ -245,7 +245,7 @@ pub(crate) fn doc_point_at(app: &PhotocraftApp, pos: Pos2) -> Option<Point> {
 pub(crate) fn ants_shown(app: &PhotocraftApp, idx: usize, window: Option<u64>) -> Option<(i32, i32)> {
     let doc = app.session.documents().get(idx).map(|st| st.doc.id);
     let outlined = doc.is_some_and(|doc| app.canvas_tools.selection.replaces_selection_on(doc, window));
-    if !app.ui.view.shows(app.document_show(doc).selection_edges) || outlined || crate::cam_transform::active(app) {
+    if !app.ui.view.shows_item(app.document_show(doc).selection_edges, |s| s.selection_edges) || outlined || crate::cam_transform::active(app) {
         return None;
     }
     let active = app.session.active_index() == Some(idx);
@@ -752,7 +752,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
                 // A mapped picture has no pixels past the document, and an overlay lies on the whole of it.
                 // The pixel grid reads the picture in document pixels where the zoom on screen (a zoom ease may run
                 // between the stored one and the target) is past its own threshold.
-                let grid_reads = app.ui.view.shows(app.ui.view.show.pixel_grid) && craft::ui::canvas_controls::PixelGrid::shows_at(space.zoom_device());
+                let grid_reads = app.ui.view.shows_item(app.ui.view.show.pixel_grid, |s| s.pixel_grid)
+                    && craft::ui::canvas_controls::PixelGrid::shows_at(space.zoom_device());
                 let whole = pattern || crate::crop_ui::shows_beyond_canvas(app) || overlay.is_some() || grid_reads;
                 let shown = (!whole).then(|| (view.zoom, super::textures::redraw_focus(&given, &drawn)));
                 CompositePrep::in_view_over_checker(app, ctx, idx, output, live.as_ref(), shown, (baked, cells.is_some())).map(Prepared::Cpu)
@@ -766,7 +767,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         // The grid reads the committed composite: with the GPU picture on there is no CPU one yet, and one with the
         // checkerboard mixed in has the cells' colours, which matters only at the zooms the grid draws at.
         let baked_grid = baked.is_some() && craft::ui::canvas_controls::PixelGrid::shows_at(space.zoom_device());
-        let grid_prep = (app.ui.view.shows(app.ui.view.show.pixel_grid) && (baked_grid || matches!(prepared, Some(Prepared::Gpu(_)))))
+        let grid_prep = (app.ui.view.shows_item(app.ui.view.show.pixel_grid, |s| s.pixel_grid) && (baked_grid || matches!(prepared, Some(Prepared::Gpu(_)))))
             .then(|| CompositePrep::new(app, ctx, idx, output, live.as_ref().filter(|_| matches!(prepared, Some(Prepared::Cpu(_))))))
             .flatten();
         // The canvas edge isn't outlined while the pixels past it show (Photoshop's crop preview), nor while the Crop
@@ -840,7 +841,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             space.paint_picture(ctx, layer_edge_shapes(&space.view, ppp, &edges));
         }
         // The grid is drawn over the picture.
-        if app.ui.view.shows(app.ui.view.show.pixel_grid) {
+        if app.ui.view.shows_item(app.ui.view.show.pixel_grid, |s| s.pixel_grid) {
             let own = grid_prep.map(|prep| prep.source(app));
             let source: Option<&dyn RasterSource> = own.as_ref().or(composite.as_ref()).map(|c| c as &dyn RasterSource);
             if let Some(source) = source {
@@ -1058,7 +1059,7 @@ fn selection_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, id
     let color = app.ui.tool_options.selection_brush_overlay;
     // Selection Edges off hides the preview as it hides the tint the stroke leaves.
     let doc = app.session.documents().get(idx).map(|st| st.doc.id);
-    let edges = app.ui.view.shows(app.document_show(doc).selection_edges);
+    let edges = app.ui.view.shows_item(app.document_show(doc).selection_edges, |s| s.selection_edges);
     if edges && let Some(preview) = app.session.documents().get(idx).and_then(|st| crate::selection_brush_preview::live(app, st.doc.id)) {
         RasterDisplay::new(format!("{label} Selection Brush preview"), &preview.source(color) as &dyn RasterSource).show_at(ui, rect);
         return;

@@ -238,9 +238,9 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
         let view = &app.ui.view;
         let snap = &view.snap_to;
         return Some(match target {
-            "guides" => view.extras,
+            "guides" => view.extras || GuideKinds::shown(app, Some(active.doc.id)).any(),
             "grid" => view.extras && app.ui.extras.grid,
-            "slices" => view.extras && view.show.slices,
+            "slices" => view.shows_item(view.show.slices, |s| s.slices),
             "all" => !(snap.guides && snap.grid && snap.layers && snap.slices && snap.document_bounds),
             _ => true,
         });
@@ -390,11 +390,14 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 /// Whether the View › Show item `id` shows the dash in place of its check (#18536): it is on, and
-/// Extras being off hides it. Guides and Pattern Preview Tile Bounds, which Show Extras Options
-/// does not list, keep their check: the reference keeps Tile Bounds' check with Extras off, and
-/// Guides is not measured.
+/// Extras being off hides it, which it doesn't do to an item left out in Show Extras Options
+/// (#31966). Guides and Pattern Preview Tile Bounds, which Show Extras Options does not list, keep
+/// their check: the reference keeps Tile Bounds' check with Extras off, and Guides is not measured.
 pub fn show_dashed(app: &PhotocraftApp, id: &str) -> bool {
-    id.starts_with("view.show.") && !matches!(id, "view.show.guides" | TILE_BOUNDS) && !app.ui.view.extras && checked(app, id) == Some(true)
+    let Some(key) = id.strip_prefix("view.show.") else { return false };
+    let mut in_extras = app.ui.view.in_extras;
+    let left_out = show_slot(&mut in_extras, key).is_some_and(|included| !*included);
+    !matches!(id, "view.show.guides" | TILE_BOUNDS) && !left_out && !app.ui.view.extras && checked(app, id) == Some(true)
 }
 
 /// Checkmarks of the Type menu's anti-aliasing, orientation and OpenType items, for the layer the
@@ -754,21 +757,7 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             {
                 app.ui.view.tile_bounds_hidden.push(doc);
             }
-            app.ui.view.show = Show {
-                layer_edges: false,
-                selection_edges: false,
-                target_path: false,
-                pixel_grid: false,
-                smart_guides: false,
-                brush_preview: false,
-                slices: false,
-                notes: false,
-                mesh: false,
-                edit_pins: false,
-                count: false,
-                canvas_guides: false,
-                artboard_guides: false,
-            };
+            app.ui.view.show = Show::every(false);
             app.ui.extras.grid = false;
             app.ui.extras.guides = false;
             app.ui.document_show.defaults.grid = false;

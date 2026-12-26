@@ -224,7 +224,7 @@ pub(crate) fn options(app: &PhotocraftApp, doc: Option<DocId>) -> SnapOptions {
     o.layers = st.layers;
     o.document_bounds = st.document_bounds;
     o.selection = !selection_moves(app, moving_pixels(app).unwrap_or(false)) && !draws_marquee(app);
-    o.smart_guides = app.ui.view.shows(show.smart_guides);
+    o.smart_guides = app.ui.view.shows_item(show.smart_guides, |s| s.smart_guides);
     o
 }
 
@@ -233,7 +233,7 @@ pub(crate) fn options(app: &PhotocraftApp, doc: Option<DocId>) -> SnapOptions {
 /// hidden, or another tool, keep today's behaviour.
 fn snaps_to_slices(app: &PhotocraftApp) -> bool {
     app.ui.view.snap_to_of(app.session.active().map(|st| st.doc.id)).slices
-        && app.ui.view.shows(app.active_show().slices)
+        && app.ui.view.shows_item(app.active_show().slices, |s| s.slices)
         && (moves_as_move_tool(app) || draws_to_slices(app))
 }
 

@@ -201,14 +201,16 @@ fn each_kind_is_painted_only_while_its_entry_is_on() {
 }
 
 #[test]
-fn the_extras_options_box_hides_artboard_guides_as_the_menu_entry_does() {
+fn artboard_guides_left_out_of_extras_show_with_extras_off() {
     let (mut app, a, _) = app();
     guide(&mut app, true, 140.0);
+    guide(&mut app, true, 230.0);
     let ctx = app.ctx().clone();
     assert_eq!(click_on(&mut app, a, 140.0, 150.0), Some((true, 140.0)));
     crate::menus::invoke(&mut app, &ctx, "view.show.showExtrasOptions", json!({"artboard_guides": false})).unwrap();
-    assert_eq!(guide_select::selected(&app), None, "a hidden guide does not stay selected");
-    assert_eq!(click_on(&mut app, a, 140.0, 150.0), None);
+    crate::menus::invoke(&mut app, &ctx, "view.extras", json!({})).unwrap();
+    assert_eq!(click_on(&mut app, a, 140.0, 150.0), Some((true, 140.0)), "left out of Extras, the board's guide stays");
+    assert_eq!(click_on(&mut app, a, 230.0, 150.0), None, "Extras hides the canvas guide");
 }
 
 /// The entries keep their guides while no board is active, though every guide then looks like a canvas guide.
