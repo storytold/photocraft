@@ -162,10 +162,30 @@ const BRIT_CGED_KEYS: [&str; 9] = ["Vrsn", "Brgh", "Cntr", "means", "Lab ", "use
 /// Whether a `brit` layer's `CgEd` descriptor holds settings Brightness/Contrast has no place
 /// for. Photoshop 2026's Light adjustment (Exposure, Contrast, Highlights, Shadows, Whites,
 /// Blacks) is stored under the `brit` key; read as Brightness/Contrast it kept only Contrast and
-/// lost the rest without a word (#6542), so such a layer stays [`Adjustment::Unsupported`].
+/// lost the rest without a word (#6542). [`parse_light`] reads it; what that can't read stays
+/// [`Adjustment::Unsupported`].
 pub fn is_extended_brit(cged: Option<&[u8]>) -> bool {
     cged.and_then(|c| VersionedDescriptor::parse_prefix(c).ok())
         .is_some_and(|(v, _)| v.descriptor.items.iter().any(|(k, _)| !BRIT_CGED_KEYS.iter().any(|n| k.is(n))))
+}
+
+/// The Light layer an extended `brit` / `CgEd` pair ([`is_extended_brit`]) stores (#6543); `None`,
+/// so the block is kept raw, for another `brightnessMode` or when one of the six settings is missing.
+fn parse_light(cged: &[u8]) -> Option<Adjustment> {
+    let (v, _) = VersionedDescriptor::parse_prefix(cged).ok()?;
+    let d = v.descriptor;
+    if desc_enum(&d, "brightnessMode") != Some(b"brightnessModeLight") {
+        return None;
+    }
+    let setting = |key: &str, limit: f32| desc_num(&d, key).filter(|v| v.is_finite()).map(|v| v.clamp(-limit, limit));
+    Some(Adjustment::Light {
+        exposure: setting("brightnessExposure", 5.0)?,
+        contrast: setting("Cntr", 100.0)?,
+        highlights: setting("brightnessHighlights", 100.0)?,
+        shadows: setting("brightnessShadows", 100.0)?,
+        whites: setting("brightnessWhites", 100.0)?,
+        blacks: setting("brightnessBlacks", 100.0)?,
+    })
 }
 
 /// Why [`parse`] keeps a block as [`Adjustment::Unsupported`], when there is more to say than
@@ -257,8 +277,9 @@ fn parse_any(key: &[u8; 4], data: &[u8], cged: Option<&[u8]>) -> Adjustment {
         b"nvrt" => Some(Adjustment::Invert),
         b"thrs" => be16(data, 0).map(|v| Adjustment::Threshold { level: f32::from(v) / 255.0 }),
         b"post" => be16(data, 0).map(|v| Adjustment::Posterize { levels: u32::from(v) }),
-        // Kept raw (with its `CgEd`, which the PSD writer keeps while the layer is unchanged).
-        b"brit" if is_extended_brit(cged) => None,
+        // A Light layer; any other extended block is kept raw (with its `CgEd`, which the PSD writer
+        // keeps while the layer is unchanged).
+        b"brit" if is_extended_brit(cged) => cged.and_then(parse_light),
         b"brit" => {
             let modern = cged.and_then(|c| VersionedDescriptor::parse_prefix(c).ok()).and_then(|(v, _)| {
                 let d = v.descriptor;
@@ -622,7 +643,8 @@ fn versioned(d: &[u8]) -> Option<Descriptor> {
 /// key (every file from before the key existed, and legacy layers since) means Use Legacy on.
 fn parse_vibrance(d: &[u8]) -> Option<Adjustment> {
     let desc = versioned(d)?;
-    let get = |k: &str| desc_num(&desc, k).unwrap_or(0.0).clamp(-100.0, 100.0);
+    // A NaN number (a `doub` from a file) reads as 0, like a missing key, so it never reaches the model.
+    let get = |k: &str| desc_num(&desc, k).filter(|v| !v.is_nan()).unwrap_or(0.0).clamp(-100.0, 100.0);
     Some(Adjustment::Vibrance {
         vibrance: get("vibrance"),
         saturation: get("Strt"),
@@ -862,6 +884,9 @@ pub fn write(adj: &Adjustment) -> Vec<([u8; 4], Vec<u8>)> {
         Adjustment::Threshold { level } => return block(b"thrs", encode::words(&[q255(*level).max(1), 0])),
         Adjustment::Posterize { levels } => return block(b"post", encode::words(&[(*levels).clamp(2, 255) as u16, 0])),
         Adjustment::BrightnessContrast { brightness, contrast, legacy } => return encode::brightness_contrast(*brightness, *contrast, *legacy),
+        Adjustment::Light { exposure, contrast, highlights, shadows, whites, blacks } => {
+            return encode::light(*exposure, [*contrast, *highlights, *shadows, *whites, *blacks]);
+        }
         Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, inactive } => {
             return block(b"hue2", encode::hue_saturation([*hue, *saturation, *lightness], *colorize, ranges, *inactive));
         }
@@ -919,3 +944,6 @@ pub fn write(adj: &Adjustment) -> Vec<([u8; 4], Vec<u8>)> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod vibrance_zero_values_tests;
