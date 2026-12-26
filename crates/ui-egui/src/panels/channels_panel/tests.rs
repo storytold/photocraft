@@ -46,6 +46,22 @@ fn newest_dialog_channel(app: &PhotocraftApp) -> Value {
     crate::dialogs::params::captured(app, open.key.as_deref().expect("a keyed dialog"))["channel"].clone()
 }
 
+/// A click on a row while a comparison holds `channel.target` back changes no target: not the mask's flag either, which
+/// strokes after the comparison follow.
+#[test]
+fn a_row_clicked_during_a_comparison_leaves_the_target_alone() {
+    let mut app = masked_app();
+    target(&mut app, Row::Composite, false);
+    crate::canvas::compare_split::command(&mut app, &json!({"on": true})).unwrap();
+    target(&mut app, Row::LayerMask, false);
+    assert!(!app.ui.mask_target && app.ui.status_error, "the pixels stay the target, and the status line says why");
+    crate::canvas::compare_split::command(&mut app, &json!({"on": false})).unwrap();
+    target(&mut app, Row::LayerMask, false);
+    crate::canvas::compare_split::command(&mut app, &json!({"on": true})).unwrap();
+    target(&mut app, Row::Composite, false);
+    assert!(app.ui.mask_target, "the mask stays the target");
+}
+
 /// The thumbnail revision of a colour key follows the pixels and Show Channels in Color, not the selection (#4518).
 #[test]
 fn channel_thumbs_follow_their_inputs() {

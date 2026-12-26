@@ -757,6 +757,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["View"], "Actual Size", None, "view.actualSize"),
     (&["View"], "---", None, "---"),
     (&["View"], "Flip Horizontal", None, "view.flipHorizontal"),
+    (&["View"], "Compare with Original", None, "view.compareWithOriginal"),
     (&["View", "Screen Mode"], "Standard Screen Mode", None, "view.screenMode.standard"),
     (&["View", "Screen Mode"], "Full Screen Mode With Menu Bar", None, "view.screenMode.fullScreenWithMenuBar"),
     (&["View", "Screen Mode"], "Full Screen Mode", None, "view.screenMode.fullScreen"),

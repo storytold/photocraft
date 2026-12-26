@@ -633,6 +633,16 @@ impl Headless {
                 photocraft_engine::history_options_cmds::snapshot_on_save(&mut this.session);
                 Ok(())
             })?;
+        } else {
+            // A workspace path is relative to its roots, so the file read and the file written say whether they are one.
+            let own = self.sources.get(&doc.id.0).map(|source| written.as_deref() == Some(source.as_path()));
+            if let Some(st) = self.session.document_mut(doc.id) {
+                match own {
+                    Some(true) => st.own_file_rewritten(doc.canvas_state),
+                    Some(false) => {}
+                    None => st.copied_to(&target.to_string_lossy(), doc.canvas_state),
+                }
+            }
         }
         Ok(json!({ "path": target.to_string_lossy(), "warnings": warnings }))
     }

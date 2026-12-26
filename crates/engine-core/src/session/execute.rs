@@ -508,6 +508,7 @@ impl Session {
         let filter_mask_layer = self.filter_mask_layer;
         let sampler_map = self.sampler_map.take();
         let symmetry_map = self.symmetry_map.take();
+        let canvas_step = self.canvas_step.take();
         let st = self.active_mut().ok_or(EngineError::NoDocument)?;
         let before = st.doc.clone();
         // Only this document's pixels gate its edits: an unreadable tile elsewhere (another
@@ -529,6 +530,9 @@ impl Session {
             return Err(EngineError::Other(error));
         }
         ctx.check()?;
+        // An edit without a canvas step can still resize the canvas; its map holds the shift (Auto-Align).
+        let shift = symmetry_map.filter(|a| doc.size != before.size && a.m[..4] == [1.0, 0.0, 0.0, 1.0]).map_or((0, 0), |a| (a.m[4] as i32, a.m[5] as i32));
+        st.before.note(&mut doc, canvas_step, shift);
         // The view the document had before another colour mode replaced its channels (#29067).
         let view_before_mode = (doc.mode != before.mode).then(|| st.channel_view.clone());
         *st.doc_mut() = Arc::new(doc);

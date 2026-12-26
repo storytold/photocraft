@@ -66,6 +66,15 @@ impl Session {
             }
             let ids = |first: bool| -> Vec<LayerId> { layers.iter().filter(|l| l.doc == doc_id && l.first_snapshot == first).map(|l| l.layer).collect() };
             let Some(st) = self.docs.iter_mut().find(|st| st.doc.id == doc_id) else { continue };
+            // The kept opened document gets the same refresh ([`DocState::before_image`]): it shares the snapshot's or
+            // the open document's while it still is one of them.
+            let opened = st.before.opened().clone();
+            if !Arc::ptr_eq(&opened, &st.doc)
+                && !st.snapshots().iter().any(|s| s.id == 0 && Arc::ptr_eq(&s.doc, &opened))
+                && let Some(doc) = refresh_text_layers(&opened, &ids(true))
+            {
+                st.before.redrawn(Arc::new(doc));
+            }
             // The first snapshot is the document as opened (#2966, #6087): it was taken before the
             // font arrived, so its type layers get the same refresh, or returning to it brings the
             // fallback-font pixels back. While it still is the open document, it shares the
@@ -75,12 +84,16 @@ impl Session {
                 && let Some(first) = st.snapshots_mut().iter_mut().find(|s| s.id == 0)
                 && let Some(doc) = refresh_text_layers(&first.doc, &ids(true))
             {
-                first.doc = Arc::new(doc);
+                let doc = Arc::new(doc);
+                let was = std::mem::replace(&mut first.doc, doc.clone());
+                if Arc::ptr_eq(&was, &opened) {
+                    st.before.redrawn(doc);
+                }
             }
-            // While shared, a layer picked in the snapshot is a layer of the open document too
-            // (a document busy when its font arrived can be back at the snapshot by the retry).
+            // While shared, a layer picked in the snapshot or the kept opened document is a layer of the
+            // open document too (a document busy when its font arrived can be back at it by the retry).
             let mut open = ids(false);
-            if first_is_doc {
+            if first_is_doc || Arc::ptr_eq(&opened, &st.doc) {
                 for id in ids(true) {
                     if !open.contains(&id) {
                         open.push(id);
@@ -93,6 +106,9 @@ impl Session {
                 first.doc = doc.clone();
             }
             let clean = st.saved_revision == st.revision;
+            if Arc::ptr_eq(&opened, &st.doc) {
+                st.before.redrawn(doc.clone());
+            }
             let before = std::mem::replace(st.doc_mut(), doc);
             st.revision += 1;
             st.record_unknown_damage();

@@ -90,6 +90,9 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
             message: tl!("This command is unavailable while a Perspective Crop is pending.").into(),
         });
     }
+    if crate::canvas::compare_split::blocks(app, id) {
+        return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: crate::canvas::compare_split::refusal() });
+    }
     // The regions that ran before it in this pass show its change in the next one. A view command changes only what
     // the view's regions hold in their versions.
     if !crate::panels::region_versions::changes_only_the_view(app, id) {
@@ -140,6 +143,7 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
     {
         return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message });
     }
+    crate::canvas::compare_split::end_before_close(app, id, &params);
     if crate::discard_ui::intercept(app, id, &params) {
         return Ok(Value::Null);
     }
@@ -1687,6 +1691,8 @@ fn invoke_window_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
             let before = crate::view_cmds::BeforeActivation::capture(app);
             app.session.set_active(next);
             crate::view_cmds::limit_activated_tab(app, &before);
+            // Switching back before the next frame must not bring the comparison back.
+            crate::canvas::compare_split::settle(app);
             crate::canvas::document_windows::request_raise(app, ctx, true);
             app.jobs.focus = None;
             // Choosing a document shows it, so it leaves the Home screen opened over the documents (#16802).

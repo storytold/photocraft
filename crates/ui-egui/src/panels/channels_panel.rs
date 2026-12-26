@@ -461,6 +461,10 @@ fn report<T>(app: &mut PhotocraftApp, result: Result<T, String>) {
 /// A click on a row targets its channel; the mask row targets the layer mask, the composite and colour rows the pixels.
 fn target(app: &mut PhotocraftApp, key: Row, extend: bool) {
     let Some((mode, quick_inactive)) = app.session.active().map(|st| (st.doc.pixel_format().mode, st.channel_view.quick_mask_inactive)) else { return };
+    // A comparison holds the command back, so the mask target must stay as it is too.
+    if crate::canvas::compare_split::blocks(app, "channel.target") {
+        return report::<()>(app, Err(crate::canvas::compare_split::refusal()));
+    }
     if key == Row::QuickMask && quick_inactive {
         // The composite reference would keep the colour channels active.
         let _ = app.run("channel.target", json!({ "channel": key.reference() }));

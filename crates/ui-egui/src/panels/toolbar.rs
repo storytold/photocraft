@@ -4,7 +4,7 @@ use craft::behavior::{IconId, Proposal};
 use craft::color_ui::ui::{PairWell, SwatchPair, Well};
 use craft::ui::buttons::{IconButton, PopupMark};
 use craft::ui::contract::overlay::{Anchor, HoverOpen, HoverOpener, HoverStep, Place};
-use craft::ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, PopupKind, Props as _, Show as _, ShowContainer as _, Tracked, clicked};
+use craft::ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, PopupKind, Props as _, Show as _, ShowContainer as _, TooltipSpec, Tracked, clicked};
 use craft::ui::docking::{DockGrid, DockSizes};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
@@ -23,7 +23,10 @@ use photocraft_engine::prefs::ToolbarCustomization;
 use std::sync::Arc;
 
 use crate::app::framework::{SourceStates, derived_states};
+use crate::canvas::compare_split::{COMMAND as COMPARE, button_live};
 
+#[path = "toolbar_compare_tip.rs"]
+mod compare_tip;
 #[path = "toolbar_quick_mask_tip.rs"]
 mod quick_mask_tip;
 #[path = "toolbar_tool_cards.rs"]
@@ -35,6 +38,9 @@ mod toolbar_add_image_show_toggle_tests;
 #[cfg(test)]
 #[path = "../toolbar_add_image_slot_tests.rs"]
 mod toolbar_add_image_slot_tests;
+#[cfg(test)]
+#[path = "../toolbar_compare_view_button_tests.rs"]
+mod toolbar_compare_view_button_tests;
 #[cfg(test)]
 #[path = "toolbar_docking_tests.rs"]
 mod toolbar_docking_tests;
@@ -210,15 +216,15 @@ pub(crate) fn cells(app: &PhotocraftApp) -> usize {
     visible_slots(&app.toolbar_slots.get(&app.session.prefs), &[]).len() + usize::from(shown(app).0)
 }
 
-/// The toolbar's five Show flags (#14622, #25470): its "…" slot, then the footer's colour chips, Quick Mask
-/// button, Screen Mode button and "Add or generate images" button. While Customize Toolbar is open its Show row
-/// decides them (#28257), else the stored preferences.
-pub(super) fn shown(app: &PhotocraftApp) -> (bool, bool, bool, bool, bool) {
+/// The toolbar's six Show flags (#14622, #25470, #28256): its "…" slot, then the footer's colour chips, Quick Mask
+/// button, Compare with Original button, Screen Mode button and "Add or generate images" button. While Customize
+/// Toolbar is open its Show row decides them (#28257), else the stored preferences.
+pub(super) fn shown(app: &PhotocraftApp) -> (bool, bool, bool, bool, bool, bool) {
     if let Some(live) = crate::prefs_ui::customize_toolbar_live_show(app) {
         return live.into();
     }
     let toolbar = &app.session.prefs().toolbar;
-    (toolbar.show_more, toolbar.show_colors, toolbar.show_quick_mask, toolbar.show_screen_mode, toolbar.show_add_images)
+    (toolbar.show_more, toolbar.show_colors, toolbar.show_quick_mask, toolbar.show_compare, toolbar.show_screen_mode, toolbar.show_add_images)
 }
 
 /// The Edit in Quick Mask Mode command, which the rail's footer shows as a rail button.
@@ -267,17 +273,21 @@ impl QuickMaskState {
     }
 }
 
-/// The Quick Mask button's accessible description follows the active document's mask.
+/// The footer's command states: the Quick Mask button's accessible description follows the active document's mask, and
+/// the Compare with Original button is greyed while its command is ([`button_live`], #28256).
 pub(super) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
     let state = QuickMaskState::of(app);
-    let facts = (state, crate::i18n::current().code());
+    let compare = button_live(app);
+    let facts = (state, crate::i18n::current().code(), compare);
     derived_states(app, name, &facts, || {
         let hint = match state {
-            QuickMaskState::Off => return Vec::new(),
-            QuickMaskState::MaskedAreas => tl!("Color marks masked areas"),
-            QuickMaskState::SelectedAreas => tl!("Color marks selected areas"),
+            QuickMaskState::Off => None,
+            QuickMaskState::MaskedAreas => Some(tl!("Color marks masked areas")),
+            QuickMaskState::SelectedAreas => Some(tl!("Color marks selected areas")),
         };
-        vec![(CommandRef::new(QUICK_MASK), CommandState::new().hint(hint.to_string()))]
+        let mut states = vec![(CommandRef::new(COMPARE), CommandState::new().enabled(compare))];
+        states.extend(hint.map(|hint| (CommandRef::new(QUICK_MASK), CommandState::new().hint(hint.to_string()))));
+        states
     })
 }
 
@@ -295,6 +305,22 @@ fn quick_mask_button(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     let out = button.show_with_tip(ui, |ui| tip.show(&0, ui));
     quick_mask_tip::after_button(app, ui, out.double_clicked);
+}
+
+/// A rail button that runs View › Compare with Original (#28256), selected while the comparison shows and greyed
+/// while the command is: no document, artboards, or an edit or dialog open. The button takes the enabled state itself:
+/// from its command it takes only the look, and assistive technology would read a greyed button as live.
+fn compare_button(app: &PhotocraftApp, ui: &mut egui::Ui) {
+    let tools = [RailTool::new(0_u8, CommandRef::new(COMPARE)).icon(IconSpec::svg(IconId::new("compare-with-original")))];
+    let tip = compare_tip::CompareTip::new(app);
+    let button =
+        FlyoutButton::new(&tools, &0).id_salt("compare-with-original").selected(crate::canvas::compare_split::on(app)).enabled(button_live(app)).tips(&tip);
+    if tip.has(&0) {
+        // Like the tools' cards, this one also shows while the plain tooltips are off.
+        button.tooltip(TooltipSpec::new(Label::Empty).independent_rich_content()).show_with_tip(ui, |ui| tip.show(&0, ui));
+    } else {
+        button.show(ui);
+    }
 }
 
 /// Whether the pointer over a toolbar button opens its flyout (#28430): Preferences › Tools › Show Tool Groups on Hover
@@ -451,10 +477,33 @@ fn footer(app: &mut PhotocraftApp, ui: &mut egui::Ui, rail: RailFooter, measurin
     .show(ui);
 }
 
-/// The footer's content: the colour chips, then the Quick Mask and Screen Mode buttons, and the Add or generate images
-/// button (#16880), each drawn only while its Show flag is on (#14622, #25470). The footer's version holds the flags.
+/// A mode button of the footer, in the order it shows them.
+#[derive(Clone, Copy)]
+enum ModeButton {
+    QuickMask,
+    Compare,
+    ScreenMode,
+}
+
+impl ModeButton {
+    fn show(self, app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+        match self {
+            Self::QuickMask => quick_mask_button(app, ui),
+            Self::Compare => compare_button(app, ui),
+            Self::ScreenMode => {
+                let on_hover = opens_on_hover(app);
+                let button = ScreenModeButton::new(app.ui.view.screen_mode).hover_opens(on_hover).marks(corner_marks(on_hover)).show(ui);
+                crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
+            }
+        }
+    }
+}
+
+/// The footer's content: the colour chips, then the Quick Mask, Compare with Original (#28256) and Screen Mode buttons,
+/// and the Add or generate images button (#16880), each drawn only while its Show flag is on (#14622, #25470). The footer's
+/// version holds the flags.
 fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measuring: bool) {
-    let (_, show_colors, show_quick_mask, show_screen_mode, show_add_images) = shown(app);
+    let (_, show_colors, show_quick_mask, show_compare, show_screen_mode, show_add_images) = shown(app);
     // The Add or generate images flyout's open flag is kept under an id of the footer, not of the button, so a footer
     // that stops drawing the button (its Show flag off) can drop the flag: switched on again, the button comes back
     // with its flyout closed.
@@ -465,22 +514,17 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
     if show_colors {
         color_chips(app, ui, columns);
     }
-    let modes = |ui: &mut egui::Ui, app: &mut PhotocraftApp| {
-        if show_quick_mask {
-            quick_mask_button(app, ui);
-        }
-        if show_screen_mode {
-            let button = ScreenModeButton::new(app.ui.view.screen_mode).hover_opens(opens_on_hover(app)).marks(corner_marks(opens_on_hover(app))).show(ui);
-            crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
-        }
-    };
-    // The buttons sit centred in the rail's columns, side by side in two columns. A two-column rail is two cells wide,
-    // so the mode buttons take one row and Add or generate images the next: all three in one row would hang past the
-    // panel's right edge (#16880).
+    let modes: Vec<ModeButton> = [(show_quick_mask, ModeButton::QuickMask), (show_compare, ModeButton::Compare), (show_screen_mode, ModeButton::ScreenMode)]
+        .into_iter()
+        .filter_map(|(show, mode)| show.then_some(mode))
+        .collect();
+    // The buttons sit centred in the rail's columns, side by side in two columns or more. The rail is as many cells wide
+    // as it has columns, so a row holds that many mode buttons and Add or generate images takes the next row: one more
+    // in a row would hang past the panel's right edge (#16880).
     let row = || Row::new().fill_width().align(RowAlign::Center).gap(Gap::Tight);
     if columns > 1 {
-        if show_quick_mask || show_screen_mode {
-            row().show(ui, |ui, _| modes(ui, app));
+        for in_row in modes.chunks(columns) {
+            row().show(ui, |ui, _| in_row.iter().for_each(|mode| mode.show(app, ui)));
         }
         if show_add_images {
             row().show(ui, |ui, _| add_image_button(app, ui, measuring, flyout_key));
@@ -488,15 +532,8 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
     } else {
         // The mode and image buttons can have different widths. Give each its own centered row.
         Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
-            if show_quick_mask {
-                row().show(ui, |ui, _| quick_mask_button(app, ui));
-            }
-            if show_screen_mode {
-                row().show(ui, |ui, _| {
-                    let button =
-                        ScreenModeButton::new(app.ui.view.screen_mode).hover_opens(opens_on_hover(app)).marks(corner_marks(opens_on_hover(app))).show(ui);
-                    crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
-                });
+            for mode in &modes {
+                row().show(ui, |ui, _| mode.show(app, ui));
             }
             if show_add_images {
                 row().show(ui, |ui, _| add_image_button(app, ui, measuring, flyout_key));
@@ -515,7 +552,7 @@ struct MeasureKey {
     room: [u32; 2],
     slots: super::tool_commands::RailSlots,
     /// The Show flags, which the open Customize Toolbar dialog changes without a new `slots` (#28257).
-    shown: (bool, bool, bool, bool, bool),
+    shown: (bool, bool, bool, bool, bool, bool),
     opens: Side,
     pixels_per_point: u32,
     rtl: bool,
@@ -620,8 +657,8 @@ fn is_shown(slots: &[ToolSlot<Tool>], extras: &ToolSlot<Tool>, current: &Tool, r
     shown == Some(tool)
 }
 
-/// The tool palette: a `ToolRail` over the slots, with the colour chips and then the Quick Mask, Screen Mode and
-/// Add or generate images buttons in its footer. The Toolbar panel's group view shows it in the group's full rect; the
+/// The tool palette: a `ToolRail` over the slots, with the colour chips and then the Quick Mask, Compare with
+/// Original, Screen Mode and Add or generate images buttons in its footer. The Toolbar panel's group view shows it in the group's full rect; the
 /// rail takes as many tool columns as the rect's width holds.
 ///
 /// A frame can run this twice. Every outcome comes from the pass's own widgets (a click, a drop), and the slots and
@@ -636,7 +673,9 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let opens = FLYOUTS_OPEN;
     // The rail takes its current tool as the last one used in its group. A shown tool that isn't the selected one is no
     // choice of the user's, so what the rail reports as last used is dropped then.
-    let shows_selected = current == app.ui.tool;
+    // While the comparison stands on the Hand, that is its own pick, not the user's: the keyboard path remembers the tool it
+    // gives back (`tool_memory::selected`).
+    let shows_selected = current == app.ui.tool && !crate::canvas::compare_split::on(app);
     let (show_more, ..) = shown(app);
     // Rich Tooltips (#17389): a tool's button and flyout row show its card in place of the plain label.
     let cards = tool_cards::ToolCards::new(app);
@@ -683,6 +722,12 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         crate::tool_memory::select(app, Tool::EditToolbar);
     }
     if out.edit_toolbar_row {
+        // As the greyed Edit › Toolbar…: Done could not keep the changes while comparing.
+        if crate::canvas::compare_split::blocks(app, "edit.toolbar") {
+            app.ui.status = crate::canvas::compare_split::refusal();
+            app.ui.status_error = true;
+            return;
+        }
         crate::prefs_ui::open_customize_toolbar(app);
     }
 }

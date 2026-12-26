@@ -1,3 +1,4 @@
+use super::before_image_cmds::BeforeImage;
 use super::{Arc, Document, History, LayerId, LayerTarget, channel_cmds, float_cmds, history_cmds, symmetry_cmds};
 
 /// The ⌥-click solo state: the layer shown alone and every layer's visibility before.
@@ -172,6 +173,8 @@ pub struct DocState {
     /// rows) change only when it moves, so a selection-only or view-only step keeps them. Written only by
     /// `Session::dispatch` and the job apply path.
     pub pixel_revision: u64,
+    /// The document as opened or created, for a compare view ([`DocState::before_image`]).
+    pub(crate) before: BeforeImage,
 }
 
 /// Read-only document and layer selection inputs. Mutations go through `DocState` methods.
@@ -237,22 +240,34 @@ impl DocState {
         format!("{}/{}{dots}", channel.unwrap_or(mode.short_name()), self.doc.depth.bits())
     }
 
-    /// Trim the history to its budget, counting the tiles only History panel snapshots hold
-    /// against it too (#4530). Returns how many states were dropped.
+    /// Trim the history to its budget, counting the tiles only History panel snapshots hold against it too (#4530). The
+    /// kept opened document ([`Self::before_image`]) does not: it costs no undo state, as without the first snapshot it
+    /// is the only thing that would hold the opened pixels once the history dropped them. [`Self::memory_bytes`] still
+    /// counts it. Returns how many states were dropped.
     pub fn trim_history(&mut self) -> usize {
+        // The before image last made costs no undo state either: it can be made again, so it goes when memory is short.
         let snaps: Vec<&Document> = self.snapshots.iter().map(|s| &*s.doc).chain(self.type_steps.documents().map(|d| &**d)).collect();
-        self.history.trim_with(&self.inputs.doc, &snaps)
+        let dropped = self.history.trim_with(&self.inputs.doc, &snaps);
+        let max = self.history.max_bytes;
+        if dropped > 0 || (max > 0 && self.before.is_held() && self.memory_bytes() > max) {
+            self.before.release();
+        }
+        dropped
     }
 
     /// Pixel bytes of the document, the tiles only its history holds and the tiles only its
-    /// History panel snapshots and open type edit's steps hold; embedded smart object contents
+    /// History panel snapshots, open type edit's steps and the kept opened document hold; embedded smart object contents
     /// count too.
     pub fn memory_bytes(&self) -> usize {
-        let snaps: Vec<&Document> = self.snapshots.iter().map(|s| &*s.doc).chain(self.type_steps.documents().map(|d| &**d)).collect();
+        let before = self.before.documents();
+        let snaps: Vec<&Document> =
+            self.snapshots.iter().map(|s| &*s.doc).chain(self.type_steps.documents().map(|d| &**d)).chain(before.iter().map(|d| &**d)).collect();
         self.history.pixel_bytes(&self.inputs.doc).saturating_add(self.history.extra_bytes(&self.inputs.doc, &snaps))
     }
 
-    pub fn new(doc: Document, path: Option<String>) -> Self {
+    pub fn new(mut doc: Document, path: Option<String>) -> Self {
+        // A copy of another document starts its own canvas changes.
+        doc.canvas_state = Default::default();
         let active_layer = doc.top_layer();
         let mut history = History::default();
         let target = LayerTarget { active: active_layer, selected: active_layer.into_iter().collect() };
@@ -270,6 +285,7 @@ impl DocState {
         // Photoshop's first snapshot: the document as opened, named after it, so the History
         // panel's top row can always bring it back (#2966). It is also the History Brush's default
         // source (#12845).
+        let before = BeforeImage::new(doc.clone());
         let first = history_cmds::Snapshot { id: 0, name: doc.name.clone(), doc: doc.clone(), layers: target };
         // A document whose active symmetry path came with it mirrors across it from the start (#17376).
         let symmetry = symmetry_cmds::active_in(&doc);
@@ -321,6 +337,7 @@ impl DocState {
             opening: Opening::next(),
             layer_from_background: None,
             pixel_revision: 0,
+            before,
         }
     }
     /// The History panel snapshots, oldest first.

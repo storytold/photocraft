@@ -126,6 +126,8 @@ struct UiRuleFacts<'a> {
     crop: (Option<bool>, Option<bool>, bool),
     /// Perspective Crop blocks File and Window rows once a complete quad exists.
     perspective_crop: bool,
+    /// View › Compare with Original: whether it is on, which holds most rows back, and whether it can start.
+    compare: (bool, bool),
     /// Mask targets the rules fill into a command's target, and a multi-channel colour target.
     targets: (bool, bool, bool, bool),
     /// Symmetry › Transform.
@@ -295,6 +297,7 @@ impl<'a> RuleFacts<'a> {
                 pen: (crate::vector_ui::pen_history_enabled(app, "edit.undo"), crate::vector_ui::pen_history_enabled(app, "edit.redo")),
                 crop: (crate::crop_ui::is_enabled(app, "edit.undo"), crate::crop_ui::is_enabled(app, "edit.redo"), crate::crop_ui::pending(app)),
                 perspective_crop: crate::perspective_crop_ui::menu_document(app).is_some(),
+                compare: (crate::canvas::compare_split::on(app), crate::canvas::compare_split::available(app)),
                 targets: (app.filter_mask_targeted(), app.vector_mask_targeted(), app.layer_mask_targeted(), crate::canvas::multiple_color_target(app)),
                 symmetry: crate::symmetry_ui::can_transform(app),
                 modal: (

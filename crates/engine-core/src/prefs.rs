@@ -2161,8 +2161,8 @@ impl MenuCustomization {
 }
 
 /// Edit › Toolbar: the toolbar's group layout (tool names as in `ui.set {tool}`), the older flat
-/// `hidden` list, and the five Show flags that say which of the toolbar's further items it draws
-/// (#14622, #25470).
+/// `hidden` list, and the six Show flags that say which of the toolbar's further items it draws
+/// (#14622, #25470, #28256).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ToolbarCustomization {
@@ -2182,6 +2182,8 @@ pub struct ToolbarCustomization {
     pub show_colors: bool,
     /// Draw the Quick Mask button in the toolbar's footer.
     pub show_quick_mask: bool,
+    /// Draw the Compare with Original button in the toolbar's footer (#28256). Toolbar preset files don't hold it.
+    pub show_compare: bool,
     /// Draw the Screen Mode button in the toolbar's footer.
     pub show_screen_mode: bool,
     /// Draw the "Add or generate images" button at the bottom of the toolbar's footer (#25470).
@@ -2203,6 +2205,7 @@ impl Default for ToolbarCustomization {
             show_more: true,
             show_colors: true,
             show_quick_mask: true,
+            show_compare: true,
             show_screen_mode: true,
             show_add_images: true,
             disable_hidden_shortcuts: false,

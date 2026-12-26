@@ -183,10 +183,24 @@ fn open_with(app: &mut PhotocraftApp, key: &'static str, fields: DialogFields, c
     params::open_param(app, key, fields, captured, build(key, channel))
 }
 
+/// Whether Compare with Original holds command `id` back: the dialog's OK would run it and be refused, and the values
+/// set in it would be gone. Says so in the status line, as the greyed commands do.
+fn held_by_comparison(app: &mut PhotocraftApp, id: &str) -> bool {
+    let held = crate::canvas::compare_split::blocks(app, id);
+    if held {
+        app.ui.status = crate::canvas::compare_split::refusal();
+        app.ui.status_error = true;
+    }
+    held
+}
+
 /// Opens New Channel for the current selection: OK runs `select.saveSelection` with the dialog's
 /// options, and is refused while another document is active. Refuses where `select.saveSelection`
 /// or `channel.new` does.
 pub fn open_save_selection(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    if held_by_comparison(app, SAVE_SELECTION) {
+        return Err(crate::canvas::compare_split::refusal());
+    }
     if let Some(why) = app.session.disabled_reason(SAVE_SELECTION).or_else(|| app.session.disabled_reason(NEW_CHANNEL)) {
         return Err(why);
     }
@@ -207,14 +221,20 @@ pub fn save_selection_command(app: &PhotocraftApp, key: &str, fields: &Value) ->
     Some((SAVE_SELECTION.to_owned(), params(&fields, &Value::Null)))
 }
 
-/// Opens Channel Options on `channel`, or `None` if it doesn't exist.
+/// Opens Channel Options on `channel`, or `None` if it doesn't exist or the comparison holds the command back.
 pub fn open(app: &mut PhotocraftApp, channel: &Value) -> Option<DialogId> {
+    if held_by_comparison(app, COMMAND) {
+        return None;
+    }
     let f = fields(app, channel)?;
     Some(open_with(app, COMMAND, f, channel.clone()))
 }
 
 /// Opens New Channel when the engine can create a channel in the active document.
 pub fn open_new_channel(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    if held_by_comparison(app, NEW_CHANNEL) {
+        return Err(crate::canvas::compare_split::refusal());
+    }
     if let Some(why) = app.session.disabled_reason(NEW_CHANNEL) {
         return Err(why);
     }
@@ -224,6 +244,9 @@ pub fn open_new_channel(app: &mut PhotocraftApp) -> Result<DialogId, String> {
 
 /// Opens New Spot Channel, or `None` without a document.
 pub fn open_new_spot(app: &mut PhotocraftApp) -> Option<DialogId> {
+    if held_by_comparison(app, NEW_SPOT) {
+        return None;
+    }
     let f = new_spot_fields(app)?;
     Some(open_with(app, NEW_SPOT, f, Value::Null))
 }

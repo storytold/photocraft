@@ -205,7 +205,7 @@ fn type_edit_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
 /// The first rules of [`is_enabled`], ahead of the history and layer rules: a pending Perspective Crop, the shortcut-only
 /// and tool ids, and the items whose own state decides.
 fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
-    if crate::perspective_crop_ui::blocks_menu(app, id) {
+    if crate::perspective_crop_ui::blocks_menu(app, id) || crate::canvas::compare_split::blocks(app, id) {
         return Some(false);
     }
     if id == "type.convertTextShape" {
@@ -285,7 +285,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         return true;
     }
     // Rulers, Flip Horizontal, Pattern Preview, Extras and Pixel Aspect Ratio are greyed with no document open (#19551).
-    if crate::view_cmds::needs_document(id) {
+    if crate::view_cmds::needs_document(id) && id != crate::canvas::compare_split::COMMAND {
         return app.session.active().is_some();
     }
     // The full-window preview needs a readable source, which can be a mask on a layer without pixels.

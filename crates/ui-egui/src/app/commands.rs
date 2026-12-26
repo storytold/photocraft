@@ -31,6 +31,13 @@ impl PhotocraftApp {
             self.ui.status_error = true;
             return Err(EngineError::Other(why));
         }
+        // Panels and automation reach the engine here without the menus' check.
+        if crate::canvas::compare_split::blocks(self, id) {
+            let message = crate::canvas::compare_split::refusal();
+            self.ui.status = message.clone();
+            self.ui.status_error = true;
+            return Err(EngineError::Automation { code: photocraft_engine::error::AutomationErrorCode::CommandDisabled, message });
+        }
         // Selecting a layer, also the one already active, shows its own values in the type controls again (#31404).
         if id == "layer.select" {
             self.ui.chosen_type_preset = None;
@@ -624,6 +631,7 @@ impl PhotocraftApp {
                 if let Some(before) = &before_activation {
                     crate::view_cmds::limit_activated_tab(self, before);
                 }
+                crate::canvas::compare_split::settle_after(self, id);
                 self.tell_side_results(id, reply);
             }
             Err(error) => {

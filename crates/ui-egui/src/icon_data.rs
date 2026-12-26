@@ -27,6 +27,7 @@ pub static ICONS: &[(&str, &[u8])] = &[
     ("blend-normal", include_bytes!("../../../assets/icons/blend-normal.svg")),
     ("circle-dashed", include_bytes!("../../../assets/icons/circle-dashed.svg")),
     ("colors-swap", include_bytes!("../../../assets/icons/colors-swap.svg")),
+    ("compare-with-original", include_bytes!("../../../assets/icons/compare-with-original.svg")),
     ("ellipsis", include_bytes!("../../../assets/icons/ellipsis.svg")),
     ("fg-bg-colors", include_bytes!("../../../assets/icons/fg-bg-colors.svg")),
     ("file-plus", include_bytes!("../../../assets/icons/file-plus.svg")),

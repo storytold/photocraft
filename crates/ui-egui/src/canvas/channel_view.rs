@@ -645,6 +645,13 @@ impl Overlay {
         Some(Overlay { view, look, active: st.active_layer, screen, key })
     }
 
+    /// Whether it shows a layer mask of `doc` and no channel.
+    pub(crate) fn is_layer_mask(&self, doc: &Document) -> bool {
+        self.view
+            .shown_layer_mask(doc)
+            .is_some_and(|(_, mode)| mode == MaskViewMode::Gray || ChannelView { layer_mask: None, ..self.view.clone() }.is_plain(doc))
+    }
+
     /// The view's pixels over `r` of `doc`, one sample every `factor` pixels from `r`'s origin, row by row
     /// (`r`'s size divided by `factor`, rounded up); `None` where it draws nothing.
     pub(crate) fn render(&self, doc: &Document, r: Rect, factor: u32) -> Option<Vec<Color32>> {

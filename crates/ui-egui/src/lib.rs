@@ -1898,4 +1898,7 @@ mod pattern_stamp_reset_defaults_tests;
 mod save_copy_extension_case_tests;
 
 #[cfg(test)]
+mod view_compare_split_mode_tests;
+
+#[cfg(test)]
 mod view_pixel_aspect_label_tests;

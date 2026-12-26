@@ -20,13 +20,14 @@ use crate::shortcut_dispatch::tests::{app_harness, tap};
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// The accessible names of what the toggles decide in the toolbar, in the row's order.
-const ITEMS: [&str; 5] = ["Edit Toolbar", "Switch Foreground and Background Colors", "Edit in Quick Mask Mode", "Screen Mode", "Add or generate images"];
+const ITEMS: [&str; 6] =
+    ["Edit Toolbar", "Switch Foreground and Background Colors", "Edit in Quick Mask Mode", "Compare with Original", "Screen Mode", "Add or generate images"];
 
 const QUICK_MASK: usize = 2;
-const SCREEN_MODE: usize = 3;
+const SCREEN_MODE: usize = 4;
 
 /// The app with a document and `flags` stored, before the dialog opens.
-fn app(flags: [bool; 5]) -> Box<PhotocraftApp> {
+fn app(flags: [bool; 6]) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 20, "height": 10})).unwrap();
     let params: serde_json::Map<String, Value> = SHOW.iter().zip(flags).map(|((flag, ..), on)| ((*flag).to_string(), json!(on))).collect();
@@ -35,7 +36,7 @@ fn app(flags: [bool; 5]) -> Box<PhotocraftApp> {
 }
 
 /// The whole app over [`app`], with the dialog open.
-fn harness(flags: [bool; 5]) -> H {
+fn harness(flags: [bool; 6]) -> H {
     let mut app = app(flags);
     open(&mut app);
     app_harness(app)
@@ -48,7 +49,7 @@ fn item(h: &H, at: usize) -> Option<Rect> {
     h.query_all_by_label_contains(ITEMS[at]).map(|node| node.rect()).find(|rect| rect.center().x < edge)
 }
 
-fn drawn(h: &H) -> [bool; 5] {
+fn drawn(h: &H) -> [bool; 6] {
     std::array::from_fn(|at| item(h, at).is_some())
 }
 
@@ -72,21 +73,21 @@ fn kept(h: &H) -> (String, usize) {
 
 #[test]
 fn each_toggle_hides_and_shows_its_own_button_while_the_dialog_is_open() {
-    let mut h = harness([true; 5]);
+    let mut h = harness([true; 6]);
     let before = kept(&h);
-    assert_eq!(drawn(&h), [true; 5], "every item is drawn first");
+    assert_eq!(drawn(&h), [true; 6], "every item is drawn first");
     for (at, (flag, _, tip)) in SHOW.into_iter().enumerate() {
         click(&mut h, tip);
         assert_eq!(drawn(&h), std::array::from_fn(|other| other != at), "{flag} off: its item alone is gone");
         click(&mut h, tip);
-        assert_eq!(drawn(&h), [true; 5], "{flag} on: its item is back");
+        assert_eq!(drawn(&h), [true; 6], "{flag} on: its item is back");
     }
     assert_eq!(kept(&h), before, "nothing is stored and no history state is added before Done");
 }
 
 #[test]
 fn the_buttons_below_a_hidden_one_move_up_and_done_keeps_it_hidden() {
-    let mut h = harness([true; 5]);
+    let mut h = harness([true; 6]);
     // Tall enough for one tool column with everything shown, where each button has a row of its own.
     h.set_size(egui::vec2(1440.0, 1600.0));
     h.run_steps(4);
@@ -97,24 +98,24 @@ fn the_buttons_below_a_hidden_one_move_up_and_done_keeps_it_hidden() {
     click(&mut h, "Done");
     assert!(super::live_show(h.state()).is_none(), "Done closed the dialog");
     assert!(!h.state().session.prefs().toolbar.show_quick_mask, "and stored the flag");
-    assert_eq!(drawn(&h), [true, true, false, true, true]);
+    assert_eq!(drawn(&h), [true, true, false, true, true, true]);
 }
 
 #[test]
 fn restore_defaults_shows_every_button_at_once() {
-    let mut h = harness([false; 5]);
+    let mut h = harness([false; 6]);
     let before = kept(&h);
-    assert_eq!(drawn(&h), [false; 5], "every item is hidden first");
+    assert_eq!(drawn(&h), [false; 6], "every item is hidden first");
     click(&mut h, "Restore Defaults");
-    assert_eq!(drawn(&h), [true; 5]);
+    assert_eq!(drawn(&h), [true; 6]);
     click(&mut h, SHOW[QUICK_MASK].2);
-    assert_eq!(drawn(&h), [true, true, false, true, true], "a toggle after it hides its item alone");
+    assert_eq!(drawn(&h), [true, true, false, true, true, true], "a toggle after it hides its item alone");
     assert_eq!(kept(&h), before, "nothing is stored before Done");
 }
 
 #[test]
 fn leaving_without_done_gives_back_the_stored_toolbar() {
-    let stored = [true, false, true, false, true];
+    let stored = [true, false, true, false, true, false];
     for leave in ["Cancel", "Close", "Escape"] {
         let mut h = harness(stored);
         let before = kept(&h);
@@ -138,20 +139,20 @@ fn a_loaded_presets_flags_wait_for_done_and_a_toggle_after_it_still_shows() {
     let mut other = photocraft_engine::Session::new();
     let reply = other.execute("edit.toolbar", json!({"showColors": false, "savePreset": true})).unwrap();
     let preset = b64_decode(reply["preset"].as_str().unwrap()).unwrap();
-    let mut h = harness([true; 5]);
+    let mut h = harness([true; 6]);
     load_preset(h.state_mut(), &preset).unwrap();
     h.run_steps(3);
-    assert_eq!(drawn(&h), [true; 5], "the preset only fills the dialog");
+    assert_eq!(drawn(&h), [true; 6], "the preset only fills the dialog");
     click(&mut h, SHOW[QUICK_MASK].2);
-    assert_eq!(drawn(&h), [true, true, false, true, true], "the toggle shows, the preset still waits");
+    assert_eq!(drawn(&h), [true, true, false, true, true, true], "the toggle shows, the preset still waits");
     click(&mut h, "Done");
-    assert_eq!(drawn(&h), [true, false, false, true, true], "Done keeps the row");
+    assert_eq!(drawn(&h), [true, false, false, true, true, true], "Done keeps the row");
 }
 
 /// The dock lays the toolbar out by its kept height and its grid's cells, which must follow the dialog too.
 #[test]
 fn the_toolbars_measured_height_and_cells_follow_the_dialog() {
-    let mut app = app([true; 5]);
+    let mut app = app([true; 6]);
     open(&mut app);
     let all = cells(&app);
     let seen: Rc<RefCell<f32>> = Rc::default();

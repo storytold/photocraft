@@ -646,6 +646,7 @@ impl PhotocraftApp {
                 self.session.own_mask_overlay(index);
             }
             let mut doc = self.session.active().ok_or("no document")?.doc.clone();
+            let instance = crate::view_cmds::doc_instance(self, doc.id);
             if params.get("layers").and_then(Value::as_bool) == Some(false) {
                 photocraft_engine::file_cmds::flatten_copy(std::sync::Arc::make_mut(&mut doc)).map_err(|e| e.to_string())?;
             }
@@ -655,9 +656,9 @@ impl PhotocraftApp {
                 let mut copy = (*doc).clone();
                 let tiff_layers = choices.apply(self.save_settings()).tiff_layers;
                 photocraft_io::tiff_layers::drop_alpha_channels_for_copy(&mut copy, &path, tiff_layers);
-                return crate::view_cmds::write_copy(self, &copy, &path, choices);
+                return crate::view_cmds::write_copy(self, (&copy, instance), &path, choices);
             }
-            return crate::view_cmds::write_copy(self, &doc, &path, choices);
+            return crate::view_cmds::write_copy(self, (&doc, instance), &path, choices);
         }
         let path = self.recorded_save_path(params)?;
         self.save_as_step(path, params.get("tiffLayers").and_then(Value::as_bool), choices)
@@ -882,6 +883,14 @@ impl PhotocraftApp {
         self.ui.status = crate::i18n::fmt(tl!("Saved {name}"), &[("name", path)]);
         // The file was written, copy or not: another tab bound to it no longer matches it.
         self.detach_others_from_file(path, doc);
+        if (copy || !arm)
+            && let Some(st) = self.session.document_mut(doc).filter(|st| st.revision == revision)
+        {
+            // Over the document's own file, Revert goes back to the canvas that was written. The live canvas is that one
+            // unless an edit came since: then none is known.
+            let written = st.doc.canvas_state;
+            st.copied_to(path, written);
+        }
         if !copy {
             // A background save may finish while another document is active (or after its
             // document was closed, when there is nothing left to record).
@@ -906,7 +915,11 @@ impl PhotocraftApp {
                     // History Options › Automatically Create New Snapshot When Saving (#2966).
                     photocraft_engine::history_options_cmds::snapshot_on_save(&mut app.session);
                 }
-                // "Save Document" script events and File › Generate › Image Assets.
+                // "Save Document" script events and File › Generate › Image Assets. Their scripts may edit the document, so
+                // a comparison with the opened image of it ends first.
+                if hooks {
+                    crate::canvas::compare_split::end_before_scripts(app, "saveDocument");
+                }
                 if hooks && let Some(r) = photocraft_engine::automate_cmds::document_saved(&mut app.session, doc) {
                     let files = r["files"].as_array().map_or(0, Vec::len);
                     asset_ok = files;

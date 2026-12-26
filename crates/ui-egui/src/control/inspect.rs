@@ -168,6 +168,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         "scratch": photocraft_raster::spill::stats(),
         "memory": photocraft_raster::memory::stats(),
         "tool": app.ui.tool,
+        "compareSplit": crate::canvas::compare_split::report(app),
         "selectionMode": app.ui.selection_mode(),
         "toolOptions": tool_options,
         "artboardTool": app.ui.artboard_tool,

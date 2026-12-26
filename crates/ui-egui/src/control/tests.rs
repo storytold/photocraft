@@ -1394,8 +1394,9 @@ fn mockup_control_save_and_save_a_copy_preserve_the_original() {
     let doc = app.session.active().unwrap().doc.clone();
 
     assert!(app.save_automation(Some("source.psd".into())).unwrap_err().contains("preserve the editable original"));
+    let instance = crate::view_cmds::doc_instance(&app, doc.id);
     assert!(
-        crate::view_cmds::write_copy(&mut app, &doc, "/work/source.psd", crate::FormatChoices::default())
+        crate::view_cmds::write_copy(&mut app, (&doc, instance), "/work/source.psd", crate::FormatChoices::default())
             .unwrap_err()
             .contains("preserve the editable original")
     );

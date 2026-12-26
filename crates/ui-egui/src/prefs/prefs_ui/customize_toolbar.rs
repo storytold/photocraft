@@ -30,11 +30,11 @@
 //! Keyboard Shortcuts dialog uses; Cancel drops them. The `letters` field (tool name to letter, `""` for none) reads and
 //! sets them over the control channel.
 //!
-//! The "Show:" row under the lists (#20034) holds five toggle buttons, all on by default: the "…" slot, the
-//! foreground/background colour chips, the Quick Mask button, the Screen Mode button and the "Add or generate images"
+//! The "Show:" row under the lists (#20034) holds six toggle buttons, all on by default: the "…" slot, the
+//! foreground/background colour chips, the Quick Mask button, the Compare with Original button (#28256), the Screen Mode button and the "Add or generate images"
 //! button (#25470). Each is an icon-only toggle whose tooltip is also its accessible name, reported toggled or not; on,
-//! its icon sits on a filled plate, off, the icon stands alone. Done writes the five with the lists (`showMore`,
-//! `showColors`, `showQuickMask`, `showScreenMode`, `showAddImages` of `edit.toolbar`); Restore Defaults turns them all on; Cancel drops the changes. The fields of those names read and set
+//! its icon sits on a filled plate, off, the icon stands alone. Done writes the six with the lists (`showMore`,
+//! `showColors`, `showQuickMask`, `showCompare`, `showScreenMode`, `showAddImages` of `edit.toolbar`); Restore Defaults turns them all on; Cancel drops the changes. The fields of those names read and set
 //! them over the control channel. While the dialog is open the toolbar itself follows the row ([`live_show`], #28257): a
 //! toggle or Restore Defaults shows or hides the buttons at once, and a dialog left without Done gives back the stored
 //! toolbar. The lists and a loaded preset show in the toolbar only after Done.
@@ -88,12 +88,16 @@ const LETTER_WIDTH: f32 = 22.0;
 /// double-click on it.
 const LETTER_SLOT: f32 = 30.0;
 
+/// The compare button's `edit.toolbar` flag, the one Show flag a toolbar preset file doesn't hold.
+const SHOW_COMPARE: &str = "showCompare";
+
 /// The Show row's toggles in the order the dialog shows them: the `edit.toolbar` flag each writes, its icon, and its
 /// tooltip, which is also its accessible name.
-pub(super) const SHOW: [(&str, &str, &str); 5] = [
+pub(super) const SHOW: [(&str, &str, &str); 6] = [
     ("showMore", "ellipsis", "Toggle showing extra tools in the last toolbar slot"),
     ("showColors", "fg-bg-colors", "Show Foreground/Background Colors"),
     ("showQuickMask", "quick-mask-off", "Show Quick Mask Mode"),
+    (SHOW_COMPARE, "compare-with-original", "Show Compare with Original"),
     ("showScreenMode", "app_window", "Show Screen Mode"),
     ("showAddImages", "image-plus", "Add or generate images"),
 ];
@@ -116,17 +120,17 @@ fn label(text: &str) -> Label {
     Label::from(text.to_string())
 }
 
-/// The two lists the dialog edits, each a list of groups of tool names, the Show row's five toggles, and the last preset
+/// The two lists the dialog edits, each a list of groups of tool names, the Show row's six toggles, and the last preset
 /// Load Preset… read (base64), whose letters Done keeps too, with the letters every preset loaded since the open set.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ToolLists {
     pub toolbar: Vec<Vec<String>>,
     pub extras: Vec<Vec<String>>,
     /// The Show toggles as set in the dialog, in [`SHOW`] order; while `restored`, they all show on.
-    pub show: [bool; 5],
+    pub show: [bool; 6],
     /// The Show flags the toolbar draws while the dialog is open, in [`SHOW`] order; while `restored`, they are all on.
     /// They differ from `show` only after Load Preset…, whose flags wait for Done.
-    live: [bool; 5],
+    live: [bool; 6],
     /// Disable Shortcuts for Hidden Toolbar Extras as set in the dialog; [`Self::shortcuts_disabled`] is what it shows.
     pub disable_hidden_shortcuts: bool,
     pub preset: Option<String>,
@@ -142,7 +146,7 @@ pub struct ToolLists {
 impl ToolLists {
     fn of(toolbar: &ToolbarCustomization) -> Self {
         let ToolbarLayout { toolbar: groups, extras } = toolbar.layout();
-        let show = [toolbar.show_more, toolbar.show_colors, toolbar.show_quick_mask, toolbar.show_screen_mode, toolbar.show_add_images];
+        let show = [toolbar.show_more, toolbar.show_colors, toolbar.show_quick_mask, toolbar.show_compare, toolbar.show_screen_mode, toolbar.show_add_images];
         let disable_hidden_shortcuts = toolbar.disable_hidden_shortcuts;
         ToolLists { toolbar: groups, extras, show, live: show, disable_hidden_shortcuts, preset: None, preset_letters: BTreeMap::new(), restored: false }
     }
@@ -174,13 +178,13 @@ impl ToolLists {
     }
 
     /// The Show toggles as the dialog shows them and Done writes them, in [`SHOW`] order.
-    pub(crate) fn shown(&self) -> [bool; 5] {
-        if self.restored { [true; 5] } else { self.show }
+    pub(crate) fn shown(&self) -> [bool; 6] {
+        if self.restored { [true; 6] } else { self.show }
     }
 
     /// The Show flags the toolbar draws while the dialog is open, in [`SHOW`] order.
-    fn live(&self) -> [bool; 5] {
-        if self.restored { [true; 5] } else { self.live }
+    fn live(&self) -> [bool; 6] {
+        if self.restored { [true; 6] } else { self.live }
     }
 
     /// Turns the Show toggle at `at` ([`SHOW`] order) on or off; the others keep what they show.
@@ -213,8 +217,8 @@ impl ToolLists {
     /// Makes what Restore Defaults shows the dialog's own values, before one of them changes.
     fn take_restored(&mut self) {
         if self.restored {
-            self.show = [true; 5];
-            self.live = [true; 5];
+            self.show = [true; 6];
+            self.live = [true; 6];
             self.disable_hidden_shortcuts = false;
             self.restored = false;
         }
@@ -1115,7 +1119,7 @@ impl StackDialog for CustomizeToolbarDialog {
 
 /// The Show flags the toolbar draws while the dialog is open, in [`SHOW`] order (#28257); `None` while it is closed, when
 /// the stored flags count.
-pub(crate) fn live_show(app: &PhotocraftApp) -> Option<[bool; 5]> {
+pub(crate) fn live_show(app: &PhotocraftApp) -> Option<[bool; 6]> {
     app.framework.dialogs.get_by_id::<CustomizeToolbarDialog>(dialog_key()).map(|dialog| dialog.lists.live())
 }
 
@@ -1144,7 +1148,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
 }
 
 /// The dialog's result pump (a `TAKERS` row). A refused letter's alert opens over the dialog, and a preset button asks
-/// for its file. Done makes the two lists the toolbar's layout and writes the five Show flags as the Show row shows them
+/// for its file. Done makes the two lists the toolbar's layout and writes the six Show flags as the Show row shows them
 /// (all on after Restore Defaults), with a loaded preset's letters; the single-tool `hidden` list is cleared, so the
 /// lists say everything (a tool it held is already in Extra Tools here). The changed letters go through
 /// `edit.keyboardShortcuts`; a letter back at the tool's default drops the override, so the tool keeps its group's Shift
@@ -1253,7 +1257,13 @@ pub(super) fn load_preset(app: &mut PhotocraftApp, bytes: &[u8]) -> Result<Value
         return Err(format!("could not read the toolbar preset: it is larger than {} bytes", craft_psd::tbr::MAX_BYTES));
     }
     let data = photocraft_engine::paint::tile::b64_encode(bytes);
-    let reply = app.run("edit.toolbar", json!({"loadPreset": {"data": data}, "apply": false}))?;
+    let mut params = json!({"loadPreset": {"data": data}, "apply": false});
+    // The file doesn't say whether the compare button shows, so the dialog's own toggle stays.
+    let dialog = app.framework.dialogs.get_by_id::<CustomizeToolbarDialog>(dialog_key()).ok_or("the Customize Toolbar dialog closed")?;
+    if let Some((_, on)) = SHOW.iter().zip(dialog.lists.shown()).find(|((flag, ..), _)| *flag == SHOW_COMPARE) {
+        params[SHOW_COMPARE] = json!(on);
+    }
+    let reply = app.run("edit.toolbar", params)?;
     let groups = |key: &str| serde_json::from_value::<Vec<Vec<String>>>(reply[key].clone()).map_err(|e| e.to_string());
     // The preset's Show flags show in the Show row, so Done keeps them.
     let show = SHOW.map(|(flag, ..)| reply[flag].as_bool().unwrap_or(true));

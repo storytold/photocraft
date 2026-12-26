@@ -2921,6 +2921,7 @@ fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
     }
     let doc = app.session.active().ok_or("no document")?.doc.clone();
     let has_file = app.session.active().is_some_and(|d| d.path.is_some());
+    let instance = crate::view_cmds::doc_instance(app, doc.id);
     let handling = &app.session.prefs().file_handling;
     // The web build's download name keeps its lower-case extension (#25909).
     let lowercase_extension = handling.lowercase_extension || cfg!(target_arch = "wasm32");
@@ -2948,7 +2949,7 @@ fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
                 return Ok(true);
             }
             if crate::pdf_options_ui::is_pdf_path(&path) {
-                let waiting = crate::pdf_options_ui::Parked { copy_of: Some(doc.clone()), ..Default::default() };
+                let waiting = crate::pdf_options_ui::Parked { copy_of: Some((doc.clone(), instance)), ..Default::default() };
                 crate::pdf_options_ui::park(app, path.clone(), "file.saveACopy", waiting)?;
                 return Ok(true);
             }
@@ -2957,7 +2958,7 @@ fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
         if parked {
             return Ok(json!({"path": path, "warnings": []}));
         }
-        let r = write_copy(app, &doc, &path, crate::FormatChoices::default())?;
+        let r = write_copy(app, (&doc, instance), &path, crate::FormatChoices::default())?;
         let mut step = json!({"path": path});
         app.record_copy_overwrite(doc.id, &path, &mut step);
         photocraft_engine::actions_cmds::note_automation_step(&mut app.session, "file.saveACopy", &step);
@@ -2966,16 +2967,19 @@ fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
     })
 }
 
+/// A document as it was when a copy of it was asked for, and which open document that was.
+pub(crate) type Asked<'a> = (&'a photocraft_doc::Document, Option<crate::view_cmds::DocInstance>);
+
 /// Writes `doc` to `path` as a copy (Save a Copy, and its replayed action step): the document's
-/// path and saved state are untouched. `choices` are the Targa, DDS and JPEG answers, when there
+/// path and saved state are untouched. `doc` comes with the open document it was taken from. `choices` are the Targa, DDS and JPEG answers, when there
 /// are any.
-pub(crate) fn write_copy(app: &mut PhotocraftApp, doc: &photocraft_doc::Document, path: &str, choices: crate::FormatChoices) -> Result<Value, String> {
-    let settings = app.with_pdf_choice(&choices, doc, path, choices.apply(app.save_settings()), false)?;
+pub(crate) fn write_copy(app: &mut PhotocraftApp, doc: Asked<'_>, path: &str, choices: crate::FormatChoices) -> Result<Value, String> {
+    let settings = app.with_pdf_choice(&choices, doc.0, path, choices.apply(app.save_settings()), false)?;
     write_copy_with(app, doc, path, &settings)
 }
 
 /// [`write_copy`] with the export settings worked out.
-pub(crate) fn write_copy_with(app: &mut PhotocraftApp, doc: &photocraft_doc::Document, path: &str, settings: &crate::ExportSettings) -> Result<Value, String> {
+pub(crate) fn write_copy_with(app: &mut PhotocraftApp, (doc, instance): Asked<'_>, path: &str, settings: &crate::ExportSettings) -> Result<Value, String> {
     app.check_mockup_export(doc, path, false)?;
     crate::app::ensure_memory_to_save(doc, path, settings)?;
     let export = app.services.export.as_ref().ok_or("no exporter configured")?;
@@ -2984,6 +2988,13 @@ pub(crate) fn write_copy_with(app: &mut PhotocraftApp, doc: &photocraft_doc::Doc
     write(path, &bytes)?;
     app.detach_others_from_file(path, doc.id);
     app.restamp_own_file(doc.id, path);
+    // Not a document opened again since under the same id: its canvas states are others.
+    if crate::view_cmds::doc_instance(app, doc.id) == instance
+        && let Some(st) = app.session.document_mut(doc.id)
+    {
+        // Over the document's own file, Revert goes back to the canvas that was written, not to the live one.
+        st.copied_to(path, doc.canvas_state);
+    }
     let template = "Saved a copy as {path}";
     app.ui.status = crate::i18n::fmt(tl!(template), &[("path", path)]);
     app.ui.status_error = false;

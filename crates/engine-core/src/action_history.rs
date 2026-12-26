@@ -210,7 +210,9 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         let symmetry_step = group.symmetry_steps.contains(&before.id) && st.symmetry != before.symmetry;
         let samplers_changed =
             st.history.color_sampler_history_revision() != before.saved.history.color_sampler_history_revision() && st.color_samplers != before.color_samplers;
-        if st.doc.as_ref() == before.doc.as_ref() && !symmetry_step && !samplers_changed {
+        // The documents compare equal without it: a turned blank canvas is another one for "before" (#28251).
+        let canvas_changed = st.doc.canvas_state.0 != before.doc.canvas_state.0;
+        if st.doc.as_ref() == before.doc.as_ref() && !symmetry_step && !samplers_changed && !canvas_changed {
             *st.doc_mut() = before.doc.clone();
             st.coalesce = before.coalesce.clone();
             if before.clean && st.saved_revision == before.saved_revision {

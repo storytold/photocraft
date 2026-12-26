@@ -626,8 +626,8 @@ fn candidates(app: &PhotocraftApp, doc: &Document) -> Vec<Candidate> {
 #[derive(Default)]
 pub struct Parked {
     /// Save a Copy: the document as it was when asked, which is what the copy holds even if a job
-    /// changes the document while the dialog is open.
-    pub copy_of: Option<Arc<Document>>,
+    /// changes the document while the dialog is open, and which open document it is of.
+    pub copy_of: Option<(Arc<Document>, Option<crate::view_cmds::DocInstance>)>,
     /// The spot plate choice the caller gave.
     pub spot_plates: Option<bool>,
 }
@@ -676,7 +676,7 @@ pub fn park(app: &mut PhotocraftApp, path: String, record: &'static str, waiting
     let doc = app.active_doc_id()?;
     let copy = waiting.copy_of.is_some() || app.saves_copy(&path, None)?;
     let dialog = match &waiting.copy_of {
-        Some(copy) => dialog(app, copy, waiting.spot_plates),
+        Some((copy, _)) => dialog(app, copy, waiting.spot_plates),
         None => dialog(app, &app.session.active().ok_or("no document")?.doc, waiting.spot_plates),
     };
     format_prompts::park(app, ParkedSave { doc, path, copy, record, format: ParkedFormat::Pdf(Box::new(waiting)) }, dialog)
@@ -719,7 +719,7 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedSave, answer
         step["pdfSpotPlates"] = plates.into();
     }
     // The document may have been closed meanwhile; the write below reports that.
-    let doc = copy_of.clone().or_else(|| app.session.documents().iter().find(|d| d.doc.id == id).map(|d| d.doc.clone()));
+    let doc = copy_of.as_ref().map(|(doc, _)| doc.clone()).or_else(|| app.session.documents().iter().find(|d| d.doc.id == id).map(|d| d.doc.clone()));
     if let (Some(doc), Some(output)) = (doc, output) {
         // An edit while the dialog was open can give the file another trim or colour than approved.
         let options = if params.standard.is_some() && Approved::of(&doc) != approved {
@@ -739,14 +739,14 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedSave, answer
             }
         }
     }
-    if let Some(doc) = copy_of {
+    if let Some((doc, instance)) = copy_of {
         let written = app.with_document(id, |app| {
             // A save still writing this file could land after the copy and replace it.
             if let Some(message) = crate::jobs_ui::save_running_to(app, &path, None, false) {
                 return Err(message);
             }
             app.record_copy_overwrite(id, &path, &mut step);
-            crate::view_cmds::write_copy_with(app, &doc, &path, &settings)
+            crate::view_cmds::write_copy_with(app, (&doc, instance), &path, &settings)
         });
         match written {
             Ok(_) => {

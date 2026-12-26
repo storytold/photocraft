@@ -98,6 +98,7 @@ pub use cmd::artboard_cmds;
 pub use cmd::atn_cmds;
 pub use cmd::automate_cmds;
 pub use cmd::background_cmds;
+pub use cmd::before_image_cmds;
 pub use cmd::brush_preset_cmds;
 pub use cmd::channel_cmds;
 pub use cmd::color_cmds;
@@ -398,6 +399,9 @@ pub struct Session {
     /// The same edit's map in edge coordinates, for the painting symmetry (Image Rotation maps the
     /// samplers' pixel centres instead). Consumed by the edit.
     symmetry_map: Option<photocraft_geom::Affine>,
+    /// The canvas change the next [`Session::edit`] makes, for the document's before image
+    /// ([`DocState::before_image`]). Consumed by the edit.
+    canvas_step: Option<before_image_cmds::CanvasStep>,
     /// Each open document's linked smart objects' files: size and modification time when last
     /// seen ([`link_watch`]).
     pub link_stamps: std::collections::HashMap<(u64, String), state::Stamp>,
@@ -452,6 +456,8 @@ mod blur_filter_kernel_tests;
 mod box_blur_empty_layer_tests;
 #[cfg(test)]
 mod clone_source_closed_document_tests;
+#[cfg(test)]
+mod compare_before_image_tests;
 #[cfg(test)]
 mod displace_map_modes_tests;
 #[cfg(test)]
