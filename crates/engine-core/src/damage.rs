@@ -264,6 +264,8 @@ fn doc_pixels_equal(a: &Document, b: &Document) -> bool {
         timeline: _,
         file_encoding: _,
         from_artboard,
+        // Only the menu's label: nothing composited.
+        effects_hidden: _,
     } = a;
     *size == b.size
         && resolution_dpi.to_bits() == b.resolution_dpi.to_bits()
@@ -426,12 +428,14 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         file_encoding,
         // Compared with the pixels it changes.
         from_artboard: _,
+        effects_hidden,
     } = a;
     // The ignored fields above are the pixel ones `pixels_equal_with` already compares.
     pixels_equal_with(a, b, video_frames_equal)
         && *id == b.id
         && *name == b.name
         && *gray_before_linear == b.gray_before_linear
+        && *effects_hidden == b.effects_hidden
         && *layers == b.layers
         && *guides == b.guides
         && *ruler_origin == b.ruler_origin

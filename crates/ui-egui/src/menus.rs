@@ -21,6 +21,8 @@ mod items;
 pub mod native_menu;
 pub mod parity;
 pub mod plugin_ui;
+#[cfg(test)]
+mod show_all_effects_tests;
 mod state;
 #[cfg(test)]
 mod type_convert_editing_greyed_tests;

@@ -1227,6 +1227,10 @@ pub struct Document {
     /// artboard. The render still lays their effects out as inside one (see
     /// [`Document::in_artboard`]). Empty in a document being edited.
     pub from_artboard: Vec<LayerId>,
+    /// Layer › Layer Style › Hide All Effects ran last (Show All Effects clears it), so the menu entry reads
+    /// Show All Effects. Part of the document, so undo and redo move it with the effects. Not saved: a reopened
+    /// file's entry reads Hide All Effects.
+    pub effects_hidden: bool,
 }
 
 /// The encoder settings a document's file was opened or saved with: what File › Save and the
@@ -1306,6 +1310,7 @@ impl Document {
             timeline: None,
             file_encoding: FileEncoding::default(),
             from_artboard: Vec::new(),
+            effects_hidden: false,
         }
     }
 
