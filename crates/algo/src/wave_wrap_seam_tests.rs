@@ -5,7 +5,7 @@ fn wave_wrap_repeats_the_last_pixel_at_each_seam() {
     let bounds = Rect::new(10, 1_048_576, 14, 1_048_580);
     let ctx = Ctx { bounds, mode: ColorMode::Rgb, alpha: false };
     let mut src = Image::new(bounds, 3);
-    for (i, pixel) in src.data.chunks_exact_mut(3).enumerate() {
+    for (i, pixel) in src.data.as_chunks_mut::<3>().0.iter_mut().enumerate() {
         pixel[0] = (i % 4) as f32 / 3.0;
         pixel[1] = (i / 4) as f32 / 3.0;
     }
@@ -26,7 +26,7 @@ fn wave_wrap_repeats_the_last_pixel_at_each_seam() {
     let wrapped = render(UndefinedAreas::Wrap, 0.25);
     let repeated = render(UndefinedAreas::Repeat, 0.25);
     let last = src.px(13, bounds.y1 - 1);
-    for (i, pixel) in wrapped.chunks_exact(3).enumerate() {
+    for (i, pixel) in wrapped.as_chunks::<3>().0.iter().enumerate() {
         let ordinary = &repeated[i * 3..][..3];
         assert_eq!(pixel[0], if i % 4 == 3 { last[0] } else { ordinary[0] });
         assert_eq!(pixel[1], if i / 4 == 3 { last[1] } else { ordinary[1] });
