@@ -47,7 +47,13 @@ fn has_layer_for_slice(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
     let id = d.active_layer.ok_or("no active layer")?;
     let l = d.doc.layer(id).ok_or("no active layer")?;
-    if matches!(l.content, LayerContent::Adjustment(_)) {
+    // Groups and artboards have no layer-based slice: refuse when one is anywhere in the selection.
+    let selected = crate::layer_multi_cmds::targets(s, &json!({})).unwrap_or_default();
+    if selected.iter().chain(std::iter::once(&id)).any(|t| d.doc.layer(*t).is_some_and(|l| matches!(l.content, LayerContent::Group(_)))) {
+        return Err("groups and artboards can't have a layer-based slice".into());
+    }
+    // One adjustment layer stays available; inside a multi-layer selection it keeps today's refusal.
+    if matches!(l.content, LayerContent::Adjustment(_)) && selected.len() > 1 {
         return Err("adjustment layers have no bounds to slice".into());
     }
     if d.doc.is_background(id) {
