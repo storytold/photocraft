@@ -67,6 +67,10 @@ fn command_keys_during_a_held_stroke_run_nothing() {
     for x in [40, 100, 160] {
         assert!(alpha(&app, x, 100) > 0.5, "painted from start to end, x = {x}");
     }
+    app.run("edit.undo", json!({})).unwrap();
+    for x in [40, 100, 160] {
+        assert_eq!(alpha(&app, x, 100), 0.0, "one Undo takes the whole held stroke back, x = {x}");
+    }
     assert!(alpha(&app, 100, 40) > 0.5, "the first stroke is still there");
 }
 
