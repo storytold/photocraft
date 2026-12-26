@@ -323,7 +323,8 @@ fn set_orientation(s: &mut Session, p: &Value, o: Orientation) -> Result<Value> 
 }
 
 /// The precondition of Type › Orientation: a selected type layer, which isn't a single one with Lock All of its own
-/// (#32350). A locked layer among several, and a Lock All that comes from a group, are left to the run, which refuses them.
+/// (#32350). A locked layer among several, and a Lock All that comes from a group, stay enabled and are refused when
+/// the command is called ([`orientation_lock_refusal`] with a floating selection, else the run).
 fn has_orientation_target(s: &Session) -> std::result::Result<(), String> {
     let ids = format_targets(s, &Value::Null).map_err(|e| e.to_string())?;
     let doc = &s.active().ok_or("no document open")?.doc;
@@ -331,6 +332,18 @@ fn has_orientation_target(s: &Session) -> std::result::Result<(), String> {
         [only] if doc.layer(*only).is_some_and(|l| l.locks.all) => check_text_unlocked(doc, *only).map_err(|e| e.to_string()),
         _ => Ok(()),
     }
+}
+
+/// The lock refusal of a Type › Orientation run with `p`, for a check before a floating selection
+/// drops: a call naming its layers, a locked layer among several and a group's Lock All pass the
+/// precondition, so only the run would stop them. `Ok` for other commands.
+pub(crate) fn orientation_lock_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if !matches!(id, "type.orientation.horizontal" | "type.orientation.vertical") {
+        return Ok(());
+    }
+    let ids = format_targets(s, p)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    ids.iter().try_for_each(|layer| check_text_unlocked(doc, *layer))
 }
 
 // ---------- point ⇄ paragraph ----------
@@ -1326,7 +1339,8 @@ fn has_japanese_format_target(s: &Session, tag: &str) -> std::result::Result<(),
 /// layers, which are the ones the command writes, not on the selection (#18312 review). A call
 /// naming one `"layer"` is judged with that layer active (`explicit_layer_enabled`). An orientation
 /// call that names its layers is judged on the layers it names, not on the selection, and is not greyed by
-/// a lock (#32350): the run checks the locks of the layers it names. `None` for other commands and calls.
+/// a lock (#32350): the run checks the locks of the layers it names, and `orientation_lock_refusal` checks them
+/// before a floating selection drops. `None` for other commands and calls.
 pub(crate) fn japanese_feature_enabled_with(id: &str, s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
     if matches!(id, "type.orientation.horizontal" | "type.orientation.vertical") {
         let named = ["layer", "layers"].iter().any(|key| p.get(key).is_some_and(|v| !v.is_null()));

@@ -79,6 +79,48 @@ fn a_call_naming_an_unlocked_layer_runs_while_no_type_layer_is_selected() {
 }
 
 #[test]
+fn a_lock_refusal_leaves_a_floating_selection_floating() {
+    // The second type layer is locked by `lock_on` (itself or its group); the call names it, or runs on a
+    // selection that holds it, while pixels of the raster layer float.
+    for (lock_on_group, key) in [(false, Some("layer")), (false, Some("layers")), (false, None), (true, Some("layers"))] {
+        let (mut s, first, second) = session();
+        let locked = if lock_on_group {
+            s.execute("layer.groupLayers", json!({})).unwrap();
+            s.active().unwrap().active_layer.unwrap()
+        } else {
+            second
+        };
+        // Outside the group, so that the raster layer isn't locked with it.
+        s.execute("layer.select", json!({"layer": first.0})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let raster = s.active().unwrap().active_layer.unwrap();
+        s.edit("paint", |doc, _| {
+            doc.layer_mut(raster).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(10, 10, 30, 30), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        lock(&mut s, locked, "all");
+        if key.is_none() {
+            s.execute("layer.select", json!({"layers": [first.0, second.0]})).unwrap();
+            s.execute("layer.select", json!({"layer": raster.0, "mode": "add"})).unwrap();
+        }
+        s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+        s.execute("select.float", json!({"dx": 15, "dy": 0})).unwrap();
+        let steps = s.active().unwrap().history.entries();
+        let params = match key {
+            Some("layer") => json!({"layer": second.0}),
+            Some(_) => json!({"layers": [second.0]}),
+            None => json!({}),
+        };
+        let error = s.execute(VERTICAL, params.clone()).unwrap_err().to_string();
+        assert!(error.contains("is locked"), "{lock_on_group} {params}: {error}");
+        let st = s.active().unwrap();
+        assert!(crate::float_cmds::floating(st).is_some(), "{lock_on_group} {params}: still floating");
+        assert_eq!(st.history.entries(), steps, "{lock_on_group} {params}: no history step");
+    }
+}
+
+#[test]
 fn a_position_lock_and_other_type_commands_stay_available() {
     let (mut s, _, second) = session();
     lock(&mut s, second, "position");
