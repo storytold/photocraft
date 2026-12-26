@@ -205,6 +205,36 @@ pub(super) fn type_style_from_active_layer(app: &PhotocraftApp) -> Option<serde_
     (point && st.doc.layers.index().parent(id).is_none()).then(|| mask_style_from_active_layer(app)).flatten()
 }
 
+/// Once per frame: the Type tool's stored anti-aliasing method becomes the active text layer's when that layer
+/// becomes active, with any tool, or its method changes (#28616). Leaving the layer keeps the method, and a pick, a
+/// tool preset or a reset stays until the next such change. Measured with one selected horizontal point text layer;
+/// others leave the stored method alone, and so does the working text of an Indexed or Bitmap document.
+pub(crate) fn follow_anti_alias(app: &mut PhotocraftApp) {
+    let active = active_anti_alias(app);
+    if active == app.ui.type_aa_followed {
+        return;
+    }
+    app.ui.type_aa_followed = active;
+    if let Some((_, _, method)) = active
+        && app.ui.tool_options.type_aa != method
+    {
+        app.ui.tool_options.type_aa = method.into();
+    }
+}
+
+/// The layer [`follow_anti_alias`] follows, with its document source and method.
+pub(super) fn active_anti_alias(app: &PhotocraftApp) -> Option<(u64, u64, &'static str)> {
+    let st = app.session.active_tracked()?;
+    let id = st.active_layer.filter(|id| st.selected_layers() == [*id])?;
+    if app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask && ed.layer == id.0) {
+        return None;
+    }
+    let t = text_layer(&st.doc, id)?;
+    let measured = matches!(t.shape, photocraft_doc::text::TextShape::Point) && t.orientation == photocraft_doc::text::Orientation::Horizontal;
+    (measured && !photocraft_engine::type_cmds::commits_as_selection(st.doc.mode, t))
+        .then(|| (st.source(), id.0, photocraft_engine::type_extra_cmds::aa_name(t.antialias)))
+}
+
 /// Style numbers become f32 in the engine. JSON itself permits finite f64 values too large
 /// for that conversion; a hand-edited setting must not inject infinity into a new layer.
 /// Style collections (features, axes, colour) contain only scalar values, so no recursion.
@@ -251,6 +281,22 @@ fn default_styles_with(app: &PhotocraftApp, find_font: bool) -> (photocraft_doc:
     (c, para)
 }
 
+/// A newly chosen family or style brings its own width and slant, as it does on a layer, so the
+/// `wdth` and `slnt` values kept for new type that it replaces go. They are compared with the
+/// family the tool options hold now: call this before `type_font` takes the chosen family, since
+/// the font pickers set it ahead of applying the choice. Before the font scan ends there are no
+/// axes to read, and the font controls are not shown.
+pub(super) fn drop_replaced_shape_defaults(app: &mut PhotocraftApp, props: &serde_json::Map<String, serde_json::Value>) {
+    if !(props.contains_key("font") || props.contains_key("fontStyle")) || photocraft_text::try_shared().is_none() {
+        return;
+    }
+    let o = &mut app.ui.tool_options;
+    let family = o.type_font.clone();
+    if let Some(axes) = o.type_style_defaults.get_mut("variations").and_then(serde_json::Value::as_object_mut) {
+        photocraft_engine::type_cmds::drop_replaced_shape_axes(&family, &serde_json::Value::Object(props.clone()), axes);
+    }
+}
+
 /// Change tool defaults without creating a document edit. The engine owns the style schema;
 /// keep its property names rather than maintaining another style parser in the shell.
 /// An explicit size also becomes the active document's choice for new horizontal type.
@@ -259,6 +305,7 @@ pub(crate) fn apply_defaults(app: &mut PhotocraftApp, props: &serde_json::Value)
     if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {
         super::options_bar::remember_size_choice(app, size as f32);
     }
+    drop_replaced_shape_defaults(app, props);
     let o = &mut app.ui.tool_options;
     for (key, value) in props {
         match key.as_str() {
