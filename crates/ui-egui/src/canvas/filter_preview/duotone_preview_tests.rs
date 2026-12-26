@@ -50,6 +50,8 @@ fn duotone_preview_shows_the_inks_ok_shows() {
     // Flipped and aspect-corrected views use this same CPU picture even on a GPU host.
     let canvas = |app: &mut PhotocraftApp| canvas_picture(app, &ctx, 0, None, ProxyPreview::Document, None).expect("CPU canvas").doc;
     let inked = canvas(&mut app);
+    // Looking up the committed greys between repaints must not displace the preview with the same document id.
+    assert_eq!(document_pixels(&mut app), grey);
     assert!(std::sync::Arc::ptr_eq(&inked, &canvas(&mut app)), "repaints reuse the completed ink display");
     let cpu = photocraft_compose::flatten(&inked).into_px();
     let (channels, _) = filter_channel_preview(&mut app, 0, &ctx).expect("the channel preview");

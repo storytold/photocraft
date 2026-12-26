@@ -31,6 +31,14 @@ pub mod channel_view;
 pub(crate) mod crop_past_canvas;
 pub(crate) mod cursor_policy;
 mod display;
+
+/// The preview keeps the session document's id. Both pictures can be requested in one paint.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum DisplaySource {
+    Session,
+    Filter,
+}
+
 pub(crate) mod document_area;
 pub(crate) mod document_display;
 #[cfg(test)]

@@ -4,7 +4,7 @@ use super::display::{GPU_OUTPUT, LiveProposal, canvas_display, display_doc_live,
 use super::filter_preview::{DUOTONE, filter_channel_preview};
 use super::navigator::navigator_waits_for_drag;
 use super::strokes::live_stroke;
-use super::{Document, PhotocraftApp};
+use super::{DisplaySource, Document, PhotocraftApp};
 use photocraft_doc::LayerContent;
 use photocraft_geom::Rect as DRect;
 
@@ -90,7 +90,7 @@ pub(crate) fn canvas_picture(
         let filter = app.filter_preview.as_ref()?;
         let k = filter.key.k.max(1);
         let preview = if filter.key.command == DUOTONE {
-            memo_display(app, &preview, key, || photocraft_engine::mode_cmds::display_document(&preview)).unwrap_or(preview)
+            memo_display(app, DisplaySource::Filter, &preview, key, || photocraft_engine::mode_cmds::display_document(&preview)).unwrap_or(preview)
         } else {
             preview
         };
