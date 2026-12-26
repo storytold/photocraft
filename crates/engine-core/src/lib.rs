@@ -351,10 +351,6 @@ pub struct Session {
     /// The running command is one of the runs over every targeted ink (`dispatch_on_each_ink`): a hidden
     /// ink is painted with the others (#28468).
     on_each_ink: bool,
-    /// The running command is a recorded plate step of such a run, played back from an action: its params carried
-    /// the mark `dispatch_on_each_ink` puts on them (`jobs::INK_PLATE`), which only that run and a playing action
-    /// can bring in (#28468).
-    ink_plate: bool,
     /// Smart object whose filter mask the running command edits (`"target":"filterMask"`): each
     /// edit re-renders it, in the same history step.
     filter_mask_layer: Option<LayerId>,
