@@ -446,6 +446,12 @@ fn delete_id(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The name New Workspace opens with: "Untitled-1", or the first numbered one no workspace has.
+fn untitled(set: &WorkspaceSet<String>) -> String {
+    let base = tl!("Untitled");
+    (1..).map(|n| format!("{base}-{n}")).find(|name| matches!(set.check_name(name), Ok((_, None)))).unwrap_or_default()
+}
+
 /// Runs a workspace command. New and Delete without a name open their hosted dialog and return its id; Delete with
 /// nothing to delete opens a message instead.
 pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceCommands) -> Result<Value, String> {
@@ -454,7 +460,9 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceComm
     panel_docking::keep_layers_name(app, before);
     match ask {
         Some(WorkspaceAsk::Name) => {
-            let dialog = HostedNewWorkspace::new(&app.workspaces.set).offered(WorkspaceKeeps::new(true, true, true));
+            let mut value = NewWorkspace::default();
+            value.name = untitled(&app.workspaces.set);
+            let dialog = HostedNewWorkspace::new(&app.workspaces.set).offered(WorkspaceKeeps::new(true, true, true)).value(value);
             let id = app.framework.dialogs.open(dialog);
             return Ok(json!({"dialog": id.value().to_string()}));
         }
@@ -1130,6 +1138,10 @@ mod workspace_reset_captured_toolbar_tests;
 #[cfg(test)]
 #[path = "workspace_id_clash_tests.rs"]
 mod workspace_id_clash_tests;
+
+#[cfg(test)]
+#[path = "workspace_default_name_tests.rs"]
+mod workspace_default_name_tests;
 
 #[cfg(test)]
 #[path = "delete_workspace_nothing_left_tests.rs"]
