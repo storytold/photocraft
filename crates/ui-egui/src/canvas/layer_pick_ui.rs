@@ -161,10 +161,17 @@ pub fn select_topmost(app: &mut PhotocraftApp, x: f64, y: f64) -> bool {
 
 /// Choose a layer from the menu: select it (one `layer.select`) and close the menu.
 pub fn choose(app: &mut PhotocraftApp, layer: u64) {
+    let id = photocraft_doc::LayerId(layer);
+    let already_active = app.session.active().is_some_and(|st| st.active_layer == Some(id));
     app.ui.canvas_tool_menu = None;
     match app.run("layer.select", json!({"layer": layer, "mode": "replace"})) {
         Ok(_) => {
             crate::layer_filter_ui::settle::refuse_hidden_pick(app);
+            // Command dispatch only reveals a changed active layer. An explicit pick
+            // also reveals the same layer if the user has scrolled away from it.
+            if already_active && app.session.active().is_some_and(|st| st.active_layer == Some(id)) {
+                app.pending_reveal = Some((id, craft::layers::ui::panel::Groups::Open));
+            }
         }
         Err(e) => app.ui.status = e,
     }
@@ -252,6 +259,18 @@ mod tests {
         choose(&mut a, red);
         assert_eq!(a.session.active().unwrap().active_layer.unwrap().0, red);
         assert!(a.ui.canvas_tool_menu.is_none());
+    }
+
+    #[test]
+    fn choosing_the_active_layer_again_requests_reveal() {
+        let (mut app, _, red, _) = app();
+        let id = photocraft_doc::LayerId(red);
+        choose(&mut app, red);
+        assert_eq!(crate::layer_reveal::take(&mut app).map(|(layer, _)| layer), Some(id));
+
+        choose(&mut app, red);
+
+        assert_eq!(crate::layer_reveal::take(&mut app).map(|(layer, _)| layer), Some(id));
     }
 
     #[test]
