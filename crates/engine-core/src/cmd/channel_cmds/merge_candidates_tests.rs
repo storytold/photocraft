@@ -59,7 +59,9 @@ fn three_sixteen_bit_documents_merge_without_an_eight_bit_one() {
 /// The command is unavailable when the active document does not qualify, however many others do.
 #[test]
 fn merge_is_unavailable_when_the_active_document_does_not_qualify() {
-    for (active, extra, layer) in [("layered", json!({}), true), ("one layer", json!({"background": "transparent"}), false), ("rgb", json!({"mode": "rgb"}), false)] {
+    for (active, extra, layer) in
+        [("layered", json!({}), true), ("one layer", json!({"background": "transparent"}), false), ("rgb", json!({"mode": "rgb"}), false)]
+    {
         let mut s = crate::session();
         for name in ["a", "b", "c"] {
             open(&mut s, name, json!({}));
@@ -79,7 +81,8 @@ fn merge_is_unavailable_when_the_active_document_does_not_qualify() {
 /// Explicit `documents` refuse a layered document or one of another depth, name it and close nothing.
 #[test]
 fn explicit_documents_refuse_layered_and_other_depth_documents() {
-    for (odd, extra, layer) in [("layered", json!({}), true), ("one layer", json!({"background": "transparent"}), false), ("deep", json!({"depth": 16}), false)] {
+    for (odd, extra, layer) in [("layered", json!({}), true), ("one layer", json!({"background": "transparent"}), false), ("deep", json!({"depth": 16}), false)]
+    {
         let mut s = crate::session();
         open(&mut s, "a", json!({}));
         open(&mut s, "b", json!({}));
