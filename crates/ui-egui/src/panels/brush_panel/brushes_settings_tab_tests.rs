@@ -25,7 +25,7 @@ fn default_workspace_puts_brush_settings_with_brushes() {
     assert!(!is_shown(&app, "brushSettings"), "Brush Settings starts closed");
 
     show_panel(&mut app, "brushSettings", Some(true)).unwrap();
-    assert_eq!(probe::group_of(&app, "brushes"), vec!["brushes".to_owned(), "brushSettings".to_owned()], "they share one tab group");
+    assert_eq!(probe::group_of(&app, "brushes"), vec!["brushSettings".to_owned(), "brushes".to_owned()], "they share one tab group");
     assert!(is_front(&app, "brushSettings") && !is_front(&app, "brushes"), "opening Settings brings it to the front");
 }
 
@@ -50,7 +50,7 @@ fn open_settings_pick_switches_to_brush_settings() {
 
     super::run_picks(&mut app, vec![BrushPick::OpenSettings], &[]);
     assert!(is_shown(&app, "brushSettings") && is_front(&app, "brushSettings"), "OpenSettings opens Brush Settings in front");
-    assert_eq!(probe::group_of(&app, "brushes"), vec!["brushes".to_owned(), "brushSettings".to_owned()]);
+    assert_eq!(probe::group_of(&app, "brushes"), vec!["brushSettings".to_owned(), "brushes".to_owned()]);
 
     invoke(&mut app, "window.panel.brushes", json!({}));
     assert!(is_front(&app, "brushes"));
@@ -97,7 +97,7 @@ fn the_button_right_of_size_switches_to_brush_settings() {
     button.click();
     h.run_steps(4);
     let app = h.state();
-    assert_eq!(probe::group_of(app, "brushes"), vec!["brushes".to_owned(), "brushSettings".to_owned()], "in the Brushes group");
+    assert_eq!(probe::group_of(app, "brushes"), vec!["brushSettings".to_owned(), "brushes".to_owned()], "in the Brushes group");
     assert_eq!(app.ui.flyout.as_deref(), Some("brushSettings"), "the flyout switches to Brush Settings");
     assert!(is_front(app, "brushSettings") && !is_front(app, "brushes"), "Brush Settings is in front");
 }

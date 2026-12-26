@@ -60,7 +60,8 @@ fn type_value(f: &mut Fixture, text: &str) {
 }
 
 fn feather(app: &App) -> f32 {
-    app.borrow().ui.tool_options.feather
+    let app = app.borrow();
+    app.ui.tool_options.feather(app.ui.tool)
 }
 
 fn alert(app: &App) -> Option<String> {

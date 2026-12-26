@@ -1454,7 +1454,7 @@ fn open_photomerge_result(s: &mut Session, doc: Document, unblended: Option<Docu
     };
     let all: Vec<photocraft_doc::LayerId> = doc.layers.iter().map(|l| l.id).collect();
     let bottom = doc.layers.first().map(|l| l.id);
-    let idx = s.add_document(doc, None);
+    let idx = s.add_unsaved_document(doc);
     if let Some(st) = s.active_mut() {
         st.history.set_current_label(label);
         // The first snapshot (History Options › Automatically Create First Snapshot) is the
@@ -1756,7 +1756,7 @@ fn merge_to_hdr(s: &mut Session, p: &Value) -> Result<Value> {
     bg.locks.transparency = true;
     bg.locks.position = true;
     doc.layers.push(bg);
-    let idx = s.add_document(doc, None);
+    let idx = s.add_unsaved_document(doc);
     let ev0 = exposures[order[0]];
     Ok(json!({
         "document": idx,
@@ -1832,7 +1832,7 @@ fn scan_copy(doc: &Document, name: String, size: Size, px: Surface, background: 
     copy
 }
 
-/// Validate the selected layer, then open cropped scan photos without editing the source document.
+/// Validate the selected layer, then open cropped scan photos. The source document only loses its selection.
 fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
     crop_ready(s)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
@@ -1873,10 +1873,11 @@ fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
         }
         // One copy of the whole document (#29937).
         let copy = scan_copy(&doc, format!("{} copy 1", doc.name), doc.size, flat, doc.background().is_some());
-        let idx = s.add_document(copy, None);
+        let idx = s.add_unsaved_document(copy);
         return Ok(json!({"photos": [], "copy": {"document": idx, "width": doc.size.width, "height": doc.size.height}}));
     }
     let mut out = Vec::new();
+    let mut copies = Vec::new();
     for (k, f) in found.iter().enumerate() {
         let (pw, ph) = (f.width.round().max(1.0) as u32, f.height.round().max(1.0) as u32);
         let corners = f.corners();
@@ -1894,7 +1895,18 @@ fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
         }
         px.write_region(keep, &data);
         let nd = scan_copy(&doc, format!("{} copy {}", doc.name, k + 1), Size::new(pw, ph), px, true);
-        let idx = s.add_document(nd, None);
+        copies.push((nd, pw, ph, f));
+    }
+    // The run uses up the selection (#29955). Every copy is ready, so a failure above kept it, and the scan is still
+    // the active document until the first copy is added.
+    if doc.selection.is_some() && !copies.is_empty() {
+        s.edit("Crop and Straighten Photos", |doc, _| {
+            doc.selection = None;
+            Ok(())
+        })?;
+    }
+    for (nd, pw, ph, f) in copies {
+        let idx = s.add_unsaved_document(nd);
         out.push(json!({"document": idx, "width": pw, "height": ph, "angle": f.angle, "center": f.center}));
     }
     Ok(json!({"photos": out}))
@@ -1957,6 +1969,8 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod crop_straighten_nothing_found_tests;
+#[cfg(test)]
+mod crop_straighten_selection_tests;
 #[cfg(test)]
 mod hdr_ghost_exposure_tests;
 #[cfg(test)]
