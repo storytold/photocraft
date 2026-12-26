@@ -36,6 +36,7 @@ fn select_work_path_row(app: &mut PhotocraftApp) {
     app.ui.hidden_work_path = None;
     app.ui.selected_path = Some("work".into());
     testing::frame(app);
+    assert_eq!(app.ui.selected_path.as_deref(), Some("work"), "the row selects the Work Path");
 }
 
 fn press(h: &mut H, key: Key) {
@@ -51,6 +52,12 @@ fn work_starts(h: &H) -> Vec<[f64; 2]> {
 fn starts(app: &PhotocraftApp) -> Vec<[f64; 2]> {
     let doc = &app.session.active().unwrap().doc;
     doc.work_path.iter().flat_map(|p| &p.subpaths).filter_map(|s| s.knots.first()).map(|k| [k.anchor.x.round(), k.anchor.y.round()]).collect()
+}
+
+/// How many subpaths the path "Saved" has.
+fn saved_subpaths(app: &PhotocraftApp) -> Option<usize> {
+    let doc = &app.session.active().unwrap().doc;
+    doc.paths.iter().find(|p| p.name == "Saved").map(|p| p.path.subpaths.len())
 }
 
 /// Make: Selection… and Shape (Mask's label isn't the bar's alone in the full app).
@@ -170,12 +177,12 @@ fn enter_does_nothing_after_selecting_the_work_path_in_the_paths_panel() {
         app.run("path.set", json!({"name": name, "path": saved})).unwrap();
     }
     select_work_path_row(&mut app);
-    assert_eq!(app_state(&app).0.as_deref(), Some("work"), "the row selects the Work Path");
     assert_enter_changes_nothing(&mut app, "no stroke since it was selected");
 
     app.ui.selected_path = Some("Saved".into());
     stroke(&mut app, &LINE);
-    assert_eq!(starts(&app), [[10.0, 90.0]], "the stroke went into the saved path");
+    assert_eq!(starts(&app), [[10.0, 90.0]], "the Work Path is as it was");
+    assert_eq!(saved_subpaths(&app), Some(2), "the stroke went into the saved path");
     select_work_path_row(&mut app);
     assert_enter_changes_nothing(&mut app, "a saved path stroke, then the Work Path selected");
 
@@ -202,8 +209,7 @@ fn enter_keeps_a_saved_or_shape_layer_path_selected() {
     app.run("path.set", json!({"name": "Saved", "path": saved})).unwrap();
     app.ui.selected_path = Some("Saved".into());
     stroke(&mut app, &LINE);
-    let doc = &app.session.active().unwrap().doc;
-    assert_eq!(doc.paths.iter().find(|p| p.name == "Saved").map(|p| p.path.subpaths.len()), Some(2), "the stroke joined the saved path");
+    assert_eq!(saved_subpaths(&app), Some(2), "the stroke joined the saved path");
     assert_enter_changes_nothing(&mut app, "a saved path");
 
     app.ui.tool_options.vector_mode = VectorMode::Shape;
@@ -242,7 +248,6 @@ fn enter_in_another_document_after_a_stroke_changes_nothing() {
     testing::frame(&mut app);
     select_work_path_row(&mut app);
     assert_eq!(app.session.active().unwrap().revision, revision, "only the document tells the two strokes apart");
-    assert_eq!(app_state(&app).0.as_deref(), Some("work"), "the row selects B's Work Path");
     assert_enter_changes_nothing(&mut app, "a stroke in another document");
     stroke(&mut app, &LOWER);
     assert_eq!(starts(&app), [[20.0, 20.0], [30.0, 50.0]], "the next stroke joins B's line");
