@@ -66,11 +66,59 @@ pub(super) fn apply_raw_conversions(app: &mut PhotocraftApp, index: usize, d: &p
 /// weighted by the block rows it stands for (a one-row domain read the same row `k` times, which
 /// is quadratic in its width).
 fn box_average(surf: &photocraft_raster::Surface, area: Rect, k: usize) -> Vec<[f32; 4]> {
-    // Never asked to stop, it finishes: the fallback is not reached.
-    box_average_until(surf, area, k, &|| false).unwrap_or_default()
+    let (w, h) = (area.width() as usize, area.height() as usize);
+    let (pw, ph) = (w.div_ceil(k), h.div_ceil(k));
+    let mut proxy = vec![[0.0f32; 4]; pw * ph];
+    let mut row = vec![[0.0f32; 4]; w];
+    for py in 0..ph {
+        // f64: a weighted f32 sample near f32::MAX would overflow to infinity.
+        let mut acc = vec![[0.0f64; 5]; pw];
+        for sy in py * k..((py + 1) * k).min(h) {
+            let weight = if sy == h - 1 { ((py + 1) * k - sy) as f64 } else { 1.0 };
+            let y = area.y0 + sy as i32;
+            surf.read_rgba_into(Rect::new(area.x0, y, area.x1, y + 1), &mut row);
+            for (x, q) in row.iter().enumerate() {
+                let a = &mut acc[x / k];
+                for c in 0..4 {
+                    a[c] += f64::from(q[c]) * weight;
+                }
+                a[4] += weight;
+            }
+        }
+        for (x, a) in acc.iter().enumerate() {
+            proxy[py * pw + x] = [0, 1, 2, 3].map(|c| (a[c] / a[4]) as f32);
+        }
+    }
+    proxy
 }
 
-/// [`box_average`], asking `stop` before each source row: `None` when it ended early.
+/// What the preview develops, and its size: the engine filter domain, including pixels outside the
+/// canvas, since spatial Camera Raw stages (vignette, grain, local contrast) must agree with the
+/// committed result.
+pub(super) fn preview_area(canvas: Rect, surf: &photocraft_raster::Surface) -> Result<(Rect, usize, usize), String> {
+    let area = canvas.union(&surf.content_bounds());
+    let width = area.x1.checked_sub(area.x0).filter(|n| (1..=1_048_576).contains(n));
+    let height = area.y1.checked_sub(area.y0).filter(|n| (1..=1_048_576).contains(n));
+    let (Some(w), Some(h)) = (width, height) else {
+        return Err("RAW Develop preview bounds are too large".into());
+    };
+    let (w, h) = (w as usize, h as usize);
+    if w.checked_mul(h).is_none_or(|pixels| pixels > 512_000_000) {
+        return Err("RAW Develop preview bounds are too large".into());
+    }
+    Ok((area, w, h))
+}
+
+/// `area` of `surf` (`w`×`h`) box-averaged down to at most [`PROXY_SIDE`] pixels on its long side:
+/// the proxy, its size, and the side of the blocks averaged.
+pub(super) fn box_proxy(surf: &photocraft_raster::Surface, area: Rect, w: usize, h: usize) -> (Vec<[f32; 4]>, usize, usize, usize) {
+    let k = w.max(h).div_ceil(PROXY_SIDE).max(1);
+    let (pw, ph) = (w.div_ceil(k), h.div_ceil(k));
+    let proxy = box_average(surf, area, k);
+    (proxy, pw, ph, k)
+}
+
+/// [`box_average`] for the screen-sized develop, asking `stop` before each source row: `None` when it ended early.
 pub(super) fn box_average_until(surf: &photocraft_raster::Surface, area: Rect, k: usize, stop: &dyn Fn() -> bool) -> Option<Vec<[f32; 4]>> {
     let (w, h) = (area.width() as usize, area.height() as usize);
     let (pw, ph) = (w.div_ceil(k), h.div_ceil(k));
@@ -99,32 +147,6 @@ pub(super) fn box_average_until(surf: &photocraft_raster::Surface, area: Rect, k
         }
     }
     Some(proxy)
-}
-
-/// What the preview develops, and its size: the engine filter domain, including pixels outside the
-/// canvas, since spatial Camera Raw stages (vignette, grain, local contrast) must agree with the
-/// committed result.
-pub(super) fn preview_area(canvas: Rect, surf: &photocraft_raster::Surface) -> Result<(Rect, usize, usize), String> {
-    let area = canvas.union(&surf.content_bounds());
-    let width = area.x1.checked_sub(area.x0).filter(|n| (1..=1_048_576).contains(n));
-    let height = area.y1.checked_sub(area.y0).filter(|n| (1..=1_048_576).contains(n));
-    let (Some(w), Some(h)) = (width, height) else {
-        return Err("RAW Develop preview bounds are too large".into());
-    };
-    let (w, h) = (w as usize, h as usize);
-    if w.checked_mul(h).is_none_or(|pixels| pixels > 512_000_000) {
-        return Err("RAW Develop preview bounds are too large".into());
-    }
-    Ok((area, w, h))
-}
-
-/// `area` of `surf` (`w`×`h`) box-averaged down to at most [`PROXY_SIDE`] pixels on its long side:
-/// the proxy, its size, and the side of the blocks averaged.
-pub(super) fn box_proxy(surf: &photocraft_raster::Surface, area: Rect, w: usize, h: usize) -> (Vec<[f32; 4]>, usize, usize, usize) {
-    let k = w.max(h).div_ceil(PROXY_SIDE).max(1);
-    let (pw, ph) = (w.div_ceil(k), h.div_ceil(k));
-    let proxy = box_average(surf, area, k);
-    (proxy, pw, ph, k)
 }
 
 /// A raw being opened: what the open-time dialog starts from.
