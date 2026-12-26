@@ -559,6 +559,9 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
     }
     let colors = crate::color_channels::target(s, p)?;
+    // A target that lists every colour channel filters as the composite does.
+    let color_count = s.active().map_or(0, |st| crate::channel_cmds::color_count(&st.doc));
+    let partial = colors.is_some_and(|c| c.len() < color_count);
     if id == BOX_BLUR_ID {
         box_blur_empty_refusal(s, p)?;
     }
@@ -681,7 +684,11 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 // Displace frames the layer's pixels past the canvas here too, as on all channels.
                 let frame = distort_frame(&id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()));
                 // Only some channels are kept, so High Pass in 16-bit Lab keeps today's 0.5 middle (#30324).
-                *surf = algo::with_partial_channels(|| filter(surf, &fp, area, frame, selection.as_ref(), extent))?;
+                *surf = if partial {
+                    algo::with_partial_channels(|| filter(surf, &fp, area, frame, selection.as_ref(), extent))?
+                } else {
+                    filter(surf, &fp, area, frame, selection.as_ref(), extent)?
+                };
                 crate::color_channels::restrict_surface_in(&before, surf, colors, extent)?;
                 return Ok(fp);
             }

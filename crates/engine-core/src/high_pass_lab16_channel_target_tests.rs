@@ -42,3 +42,10 @@ fn only_lightness_targeted_is_unchanged_by_the_middle() {
     let [l, a, b] = high_pass(Some(json!({"colors": [0]})));
     assert!(near(l, 0.5) && near(a, NEUTRAL) && near(b, NEUTRAL), "{l} {a} {b}");
 }
+
+/// Every colour channel targeted is the composite: the Lab middle applies.
+#[test]
+fn all_three_colour_channels_targeted_match_no_target() {
+    let [l, a, b] = high_pass(Some(json!({"colors": [0, 1, 2]})));
+    assert!(near(l, 0.5) && near(a, NEUTRAL) && near(b, NEUTRAL), "{l} {a} {b}");
+}
