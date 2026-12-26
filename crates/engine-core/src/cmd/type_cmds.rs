@@ -334,6 +334,10 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
                 s.weight = resolved.weight;
                 s.italic = resolved.italic;
                 s.postscript_name = Some(v.to_string());
+            } else if let Some(installed) = text.fonts.family_by_any_name(v) {
+                // The name the font gives itself in another language ("맑은 고딕"), or its name
+                // with other spaces. Documents keep the family the database lists.
+                s.font_family = installed;
             }
         } else if other_family {
             // Another family's face has its own width and slant: the last one's do not follow.
