@@ -699,7 +699,8 @@ impl DockPanels<String> for Panels<'_> {
     }
 
     /// A docked tab's menu and a docked icon's menu end with Auto-Show Hidden Panels and Interface Options…, after the
-    /// dock's Collapse to Icons (Expand Panels) and Auto-Collapse Iconic Panels rows (#11405).
+    /// dock's Collapse to Icons (Expand Panels) and Auto-Collapse Iconic Panels rows (#11405). So does the menu of the
+    /// header of a panel column that collapses, which the toolbar's does not (#27817).
     fn tab_rows(&mut self, _panel: &String) -> Vec<PanelRow> {
         tab_rows(self.app)
     }
@@ -870,8 +871,8 @@ pub(crate) fn shortcut_panel_rows(app: &PhotocraftApp) -> Vec<(String, String, C
     rows
 }
 
-/// The host's rows of a docked tab's and a docked icon's menu: Auto-Show Hidden Panels, checked from the preference,
-/// and Interface Options…, which opens Preferences › Workspace.
+/// The host's rows of a docked tab's, a docked icon's and a panel column header's menu: Auto-Show Hidden Panels,
+/// checked from the preference, and Interface Options…, which opens Preferences › Workspace.
 pub(crate) fn tab_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     vec![
         PanelRow::Labelled(Label::from(tl!("Auto-Show Hidden Panels").to_string()), auto_show_toggle(app)),
