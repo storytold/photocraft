@@ -134,19 +134,21 @@ fn stated_limit(alert: &str) -> f64 {
     after.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{alert}"))
 }
 
-/// The refusal speaks in the Bleed dialog's unit, without the engine's command id or its inches, and the limit it gives
-/// is a width that dialog takes. In points: millimetres are what the dialog falls back to.
+/// The refusal speaks in the unit picked in the Bleed dialog, without the engine's command id or its inches, and the
+/// limit it gives is a width that dialog takes.
 #[test]
 fn a_refused_bleed_names_a_limit_the_dialog_takes_in_its_unit_and_keeps_the_bleed() {
     let (mut h, id) = print_dialog_with(json!({"width": 1584, "height": 792, "resolution": 72, "name": "Bleed"}), json!({"scale": 10.0, "bleed": 0.1}));
-    let alert = refusal_alert(&mut h, id, "pt", "216");
-    close_alert(&mut h);
-    assert!(!alert.contains("file.print"), "no command id: {alert}");
-    assert!(!alert.contains("3.000"), "not the engine's inches: {alert}");
-    assert!(alert.contains(" pt or less."), "the limit is in points: {alert}");
-    let limit = stated_limit(&alert);
-    let taken = bleed_after_ok(&mut h, id, "pt", &limit.to_string());
-    assert!(limit > 0.0 && (taken - limit / 72.0).abs() < 1e-6, "the stated limit {limit} is taken, not {taken}: {alert}");
+    for (unit, width, per_inch) in [("pt", "216", 72.0), ("mm", "76.2", 25.4), ("in", "3", 1.0)] {
+        let alert = refusal_alert(&mut h, id, unit, width);
+        close_alert(&mut h);
+        assert!(!alert.contains("file.print"), "no command id: {alert}");
+        assert!(!alert.contains("3.000"), "not the engine's inches: {alert}");
+        assert!(alert.contains(&format!(" {unit} or less.")), "the limit is in {unit}: {alert}");
+        let limit = stated_limit(&alert);
+        let taken = bleed_after_ok(&mut h, id, unit, &limit.to_string());
+        assert!(limit > 0.0 && (taken - limit / per_inch).abs() < 1e-6, "the stated limit {limit} is taken, not {taken}: {alert}");
+    }
 }
 
 /// The limit is the widest width of two decimals the engine lays out with, and the next hundredth is refused: it is not
