@@ -71,8 +71,12 @@ pub(crate) fn fps_param(cmd: &str, p: &Value) -> Result<Option<f32>> {
         .ok_or_else(|| bad(cmd, format!("`fps` must be a number above 0 and at most {MAX_FPS}, got {v}")))
 }
 
+/// The length in frames of a timeline created without a `duration`: 5 seconds at the default 30 fps (#32228).
+pub(crate) const DEFAULT_DURATION: usize = 150;
+
 fn create(s: &mut Session, p: &Value) -> Result<Value> {
-    let duration = duration_param("timeline.create", p)?.unwrap_or(30);
+    // A new timeline lasts 5 seconds at 30 fps, as in the reference application (#32228).
+    let duration = duration_param("timeline.create", p)?.unwrap_or(DEFAULT_DURATION);
     let fps = fps_param("timeline.create", p)?.unwrap_or(30.0);
     with_timeline(s, |t| *t = Some(Timeline::new(duration, fps)))
 }
@@ -182,7 +186,7 @@ macro_rules! spec {
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        spec!("timeline.create", "Create Video Timeline", r#"{duration?:30, fps?:30} → {timeline}"#, has_doc, |s, p| create(s, p)),
+        spec!("timeline.create", "Create Video Timeline", r#"{duration?:150, fps?:30} → {timeline}"#, has_doc, |s, p| create(s, p)),
         spec!("timeline.delete", "Delete Timeline", "{} → {timeline:null}", has_timeline, |s, _| delete(s)),
         spec!("timeline.setFrame", "Go to Frame", r#"{frame} → {timeline}"#, has_timeline, |s, p| set_frame(s, p)),
         spec!("timeline.nextFrame", "Next Frame", "{} → {timeline}", has_timeline, |s, _| step(s, 1)),
@@ -191,6 +195,10 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("timeline.info", "Timeline Info", "{} → {timeline:{…, tracks:[{kind, name, layer, clip:{start, length}}]}}", has_doc, |s, _| info(s)),
     ]
 }
+
+#[cfg(test)]
+#[path = "timeline_default_length_tests.rs"]
+mod default_length_tests;
 
 #[cfg(test)]
 #[path = "timeline_layer_tracks_tests.rs"]
@@ -282,7 +290,7 @@ mod tests {
         assert_eq!(current(&mut s), MAX_DURATION - 1);
         // Control: `null` means "use the default", as before.
         let r = s.execute("timeline.create", json!({"duration": null, "fps": null})).unwrap();
-        assert_eq!((r["timeline"]["duration"].as_u64(), r["timeline"]["fps"].as_f64()), (Some(30), Some(30.0)));
+        assert_eq!((r["timeline"]["duration"].as_u64(), r["timeline"]["fps"].as_f64()), (Some(150), Some(30.0)));
     }
 
     /// #1009: `timeline.setProps` could store the same out-of-range `duration` and `fps`.
